@@ -43,14 +43,14 @@ pub fn sys_swapon(path: u64, flags: u32) -> SyscallResult {
         let request = header::request(flags).ok_or(EINVAL as u64)?;
         let node = node(path)?;
         let (device, claim) = disks::claimed(node, Claim::swap)?;
-        if let disks::Node::Loop(number) = node {
-            loops::sole_mount(number).map_err(|errno| errno as u64)?;
-        }
         if disks::holds_install(device.extent()).map_err(disks::table_errno)? {
             return Err(EBUSY as u64);
         }
         if device.is_read_only() {
             return Err(EROFS as u64);
+        }
+        if let disks::Node::Loop(number) = node {
+            loops::sole_swap(number).map_err(|errno| errno as u64)?;
         }
         let slots = Slots::new(last_page(device.as_ref())?).ok_or(ENOMEM as u64)?;
         if request.discard {

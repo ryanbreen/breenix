@@ -746,7 +746,8 @@ fn read_timespec(ptr: u64) -> Result<crate::syscall::time::Timespec, u64> {
 ///
 /// A word is read under the futex table's lock, where a fault may not wait for
 /// swap and gives EFAULT. The word's page is then brought back and the call
-/// made again: a read of the word that fails comes before the call's changes.
+/// made again: a read of the word that fails comes before the call's changes,
+/// and a relative timeout runs from the first time.
 pub(crate) fn sys_futex(
     uaddr: u64,
     op: u32,
@@ -758,10 +759,11 @@ pub(crate) fn sys_futex(
     attribution: Option<&crate::profile::futex::FutexCall>,
 ) -> SyscallResult {
     const SWAP_TRIES: u32 = 4;
+    let mut began = None;
     let mut tries = 0;
     loop {
         let result = futex(
-            uaddr, op, val, timeout, uaddr2, val3,
+            &mut began, uaddr, op, val, timeout, uaddr2, val3,
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             attribution,
         );
@@ -779,7 +781,9 @@ pub(crate) fn sys_futex(
     }
 }
 
+/// `began` is the monotonic time the call began at, once it was read.
 fn futex(
+    began: &mut Option<u64>,
     uaddr: u64,
     op: u32,
     val: u32,
@@ -798,7 +802,7 @@ fn futex(
 
     match cmd {
         FUTEX_WAIT => futex_wait(
-            uaddr, val, timeout, val3, private,
+            began, uaddr, val, timeout, val3, private,
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             attribution,
         ),
@@ -1182,6 +1186,7 @@ fn futex_requeue(
 /// FUTEX_WAIT: atomically check *uaddr == expected_val and enqueue the
 /// current thread if it matches.
 fn futex_wait(
+    began: &mut Option<u64>,
     uaddr: u64,
     expected_val: u32,
     timeout_ptr: u64,
@@ -1227,8 +1232,10 @@ fn futex_wait(
             return SyscallResult::Err(super::errno::EINVAL as u64);
         }
 
-        let (cur_secs, cur_nanos) = crate::time::get_monotonic_time_ns();
-        let now_ns = cur_secs as u64 * 1_000_000_000 + cur_nanos as u64;
+        let now_ns = *began.get_or_insert_with(|| {
+            let (cur_secs, cur_nanos) = crate::time::get_monotonic_time_ns();
+            cur_secs as u64 * 1_000_000_000 + cur_nanos as u64
+        });
         #[cfg(feature = "boot_tests")]
         {
             deadline_base_ns = Some(now_ns);

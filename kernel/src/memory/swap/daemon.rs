@@ -5,8 +5,9 @@
 //! (`KernelFaultEnv::reclaim`), which then waits for a pass to end.
 
 use super::paging::{Batch, BATCH};
-use super::{next_space, shadow, AREAS};
+use super::{last_process, next_space, shadow, AREAS};
 use crate::memory::layout::USER_STACK_REGION_END;
+use crate::memory::zone::ZONES;
 use crate::sync::Progress;
 use crate::syscall::errno::ENOMEM;
 use crate::task::park::{self, WaitMode};
@@ -15,6 +16,11 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The frames asked for since the last pass began.
 static WANTED: AtomicUsize = AtomicUsize::new(0);
+/// The zones they may come from, a bit for each. Those of one pass's requests
+/// are taken together.
+static WANTED_IN: AtomicUsize = AtomicUsize::new(0);
+/// Frames of either zone: a user page can be in each.
+pub(crate) const ANY_ZONE: usize = (1 << ZONES) - 1;
 static WAKE: WaitQueueHead = WaitQueueHead::new();
 /// Moves at the end of each pass. Set once `swapd` runs.
 static PASSES: spin::Once<Progress> = spin::Once::new();
@@ -37,23 +43,25 @@ pub(super) fn start() -> Result<(), u64> {
     Ok(())
 }
 
-/// Ask for `frames` frames, and return the progress to wait on for the pass
-/// that looks for them. Without a free slot there is no pass to wait
+/// Ask for `frames` frames of `zones`, and return the progress to wait on for
+/// the pass that looks for them. Without a free slot there is no pass to wait
 /// for.
-pub(crate) fn ask(frames: usize) -> Option<(&'static Progress, u64)> {
+pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64)> {
     if !super::on() || AREAS.lock().room() == 0 {
         return None;
     }
     let passes = PASSES.get()?;
     // Read before the request: the pass that sees the request ends later.
     let seen = passes.seq();
+    // The zones first, as the pass reads them last.
+    WANTED_IN.fetch_or(zones, Ordering::SeqCst);
     WANTED.fetch_max(frames.max(1), Ordering::SeqCst);
     WAKE.wake_up();
     Some((passes, seen))
 }
 
 fn swapd() {
-    let mut hand = Hand { pid: 0, address: 0 };
+    let mut hand = Hand { pid: 0, address: 0, last: 0 };
     let mut batch = Batch::new();
     loop {
         let asked = || WANTED.load(Ordering::SeqCst) != 0;
@@ -64,6 +72,11 @@ fn swapd() {
             batch.write();
             continue;
         }
+        // An earlier pass can have taken this request's zones with its own.
+        batch.zones = match WANTED_IN.swap(0, Ordering::SeqCst) {
+            0 => ANY_ZONE,
+            zones => zones,
+        };
         hand.pass(want.max(BATCH), &mut batch);
         if let Some(passes) = PASSES.get() {
             passes.advance();
@@ -76,6 +89,9 @@ fn swapd() {
 struct Hand {
     pid: u64,
     address: u64,
+    /// The last process of this round. One made since has its turn in the next,
+    /// so a round ends however fast processes are made.
+    last: u64,
 }
 
 impl Hand {
@@ -87,13 +103,13 @@ impl Hand {
         let mut turns = 0;
         batch.looked = 0;
         while turns < 3 && !batch.waiting() {
-            let Some((pid, space)) = next_space(self.pid) else {
+            let Some((pid, space)) = next_space(self.pid, self.last) else {
                 turns += 1;
-                *self = Self { pid: 0, address: 0 };
+                *self = Self { pid: 0, address: 0, last: last_process() };
                 continue;
             };
             if pid != self.pid {
-                *self = Self { pid, address: 0 };
+                (self.pid, self.address) = (pid, 0);
             }
             while self.address < USER_STACK_REGION_END {
                 // Kept for when no memory is left to record a page with.
@@ -110,7 +126,7 @@ impl Hand {
                     return;
                 }
             }
-            *self = Self { pid: pid + 1, address: 0 };
+            (self.pid, self.address) = (pid + 1, 0);
         }
     }
 }

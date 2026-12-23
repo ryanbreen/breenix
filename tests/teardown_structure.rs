@@ -4518,7 +4518,7 @@ const RETURN_LEASE_BOOT_FIXTURE_CALLS: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const TABLE_RECORDER_SITES: &[(&str, &str, usize)] = &[
-    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn map_page", 1),
+    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn map_page_as", 1),
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn update_page_flags", 1),
 ];
 #[rustfmt::skip]

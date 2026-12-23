@@ -5,7 +5,7 @@ use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
 use crate::block::{stacked, BlockDevice, BlockError};
-use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
+use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -27,6 +27,8 @@ struct Shared {
     /// The threads that did I/O, and whether each was known as a worker.
     callers: Mutex<Vec<(ThreadId, bool)>>,
     closed: AtomicBool,
+    /// Others than root may open the file.
+    open_to_others: AtomicBool,
 }
 
 struct File(Arc<Shared>);
@@ -81,6 +83,9 @@ impl Backing for File {
     }
     fn size(&self) -> Result<u64, BlockError> {
         Ok(self.0.bytes.lock().unwrap().len() as u64)
+    }
+    fn private(&self) -> Result<bool, BlockError> {
+        Ok(!self.0.open_to_others.load(Ordering::SeqCst))
     }
 }
 
@@ -404,6 +409,70 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
         loops::detach(number).unwrap();
     }
     drop(nodes);
+}
+
+/// Another device with the same bytes could change a page that is in swap, or
+/// show it to whoever may read that device. One that is only attached counts,
+/// since it can be opened later.
+#[test]
+fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
+    let file = FileId { mount: 0x57, device: 1, inode: 9 };
+    let shared = image(16 * 512);
+    let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
+    let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
+    let _nodes = [50, 51, 52].map(opened);
+    attach(50, window(0, 8)).unwrap();
+    for read_only in [false, true] {
+        attach(51, Settings { read_only, ..window(7 * 512, 8) }).unwrap();
+        assert_eq!(loops::sole_swap(50), Err(EBUSY), "read_only {read_only}");
+        loops::detach(51).unwrap();
+    }
+    attach(51, window(8 * 512, 4)).unwrap();
+    let swap = Claim::swap(loops::extent(50)).unwrap();
+    assert_eq!(loops::sole_swap(50), Ok(()));
+
+    // Nor does one get them while the area is on.
+    for read_only in [false, true] {
+        assert_eq!(attach(52, Settings { read_only, ..window(0, 1) }), Err(EBUSY), "read_only {read_only}");
+    }
+    let status = loops::status(51).unwrap();
+    assert_eq!(loops::set_status(51, &Info64 { offset: 7 * 512, ..status }), Err(EBUSY));
+    loops::set_status(51, &Info64 { offset: 9 * 512, ..status }).unwrap();
+    drop(swap);
+    attach(52, window(0, 1)).unwrap();
+    let _: [(); 3] = [50, 51, 52].map(|number| loops::detach(number).unwrap());
+}
+
+/// A device grows when its file does, which must not reach a swap area's bytes.
+#[test]
+fn k41_a_device_does_not_grow_into_a_swap_area() {
+    let file = FileId { mount: 0x58, device: 1, inode: 9 };
+    let shared = image(4 * 512);
+    let nodes = [53, 54].map(opened);
+    let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
+    attach(53, Settings::NEW).unwrap();
+    shared.bytes.lock().unwrap().resize(8 * 512, 0);
+    attach(54, Settings { offset: 4 * 512, ..Settings::NEW }).unwrap();
+    let swap = Claim::swap(loops::extent(54)).unwrap();
+    assert_eq!(loops::sole_swap(54), Ok(()));
+    assert_eq!(loops::set_capacity(53), Err(EBUSY));
+    assert_eq!(nodes[0].num_blocks(), 4);
+    drop(swap);
+    loops::set_capacity(53).unwrap();
+    assert_eq!(nodes[0].num_blocks(), 8);
+    let _: [(); 2] = [53, 54].map(|number| loops::detach(number).unwrap());
+}
+
+/// Whoever can read the file can read each page that goes to swap in it.
+#[test]
+fn k41_a_file_open_to_others_is_not_for_swap() {
+    let (_node, shared) = (opened(55), image(4 * 512));
+    loops::attach(55, File(shared.clone()), FileId { mount: 0x59, ..FILE }, Settings::NEW).unwrap();
+    shared.open_to_others.store(true, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(55), Err(EACCES));
+    shared.open_to_others.store(false, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(55), Ok(()));
+    loops::detach(55).unwrap();
 }
 
 #[test]

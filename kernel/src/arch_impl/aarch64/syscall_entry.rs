@@ -230,7 +230,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             // snapshot parent registers.
             if crate::syscall::clone::is_fork_style(arg1, arg2) {
                 match crate::syscall::clone::ForkClone::from_args(arg1, arg2, arg3, arg4, arg5) {
-                    Ok(clone) => sys_fork_aarch64(frame, clone),
+                    Ok((clone, _stay)) => sys_fork_aarch64(frame, clone),
                     Err(errno) => (-(errno as i64)) as u64,
                 }
             } else {

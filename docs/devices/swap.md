@@ -32,22 +32,27 @@ handle the mappings.
 unmapped, recorded, and flushed from the TLBs. The locks are then dropped and
 the pages written. A slot names its page's frame until the write has reached the
 device, so a page wanted back early comes from memory. After a failed write the
-page stays in its frame and the area takes no more pages. A device that had no
-memory for the write, as a loop device on a file can, is asked again 200 ms later.
+page stays in its frame and the area takes no more pages, whatever a later
+`swapoff` that fails does. A device that had no memory for the write, as a loop
+device on a file can, is asked again 200 ms later.
 
 **In.** A fault on a swapped page takes a reference to the slot, drops the
 locks, reads the page into a new frame, and maps it if the entry is still the
-same. A read error is SIGBUS, and maps no page. The fault counts
-as a major fault. A kernel copy that may not sleep gets EFAULT, as it does for an
-absent page of a file; `futex(2)` brings the page back and tries again.
+same. A read error is SIGBUS, and maps no page, unless another fault has brought
+the page back. The fault counts as a major fault. A kernel copy that may not
+sleep gets EFAULT, as it does for an absent page of a file; `futex(2)` brings the
+page back and tries again, with the deadline it had. `clone(2)` with
+`CLONE_CHILD_SETTID` keeps the caller's pages in memory until it has stored the ID.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
-asks it for frames when clean file pages were not enough, and a fault that finds
-no frame waits for one of its passes, at most four times. It goes round the
-address spaces in turn. On x86-64 a page used since the last pass gets another
+asks it for frames of the zones that are short when clean file pages were not
+enough, and a fault that finds no frame waits for one of its passes, at most four
+times. It goes round the address spaces in turn; a process made during a round
+has its turn in the next. On x86-64 a page used since the last pass gets another
 turn, unless the pass has already looked at 16384 pages. ARM64 entries carry no
 such record here, so there the order alone decides.
-`MADV_PAGEOUT` writes the caller's own range out at once.
+`MADV_PAGEOUT` writes the caller's own range out at once, and maps the pages
+again that the device had no memory for.
 
 **Off.** `swapoff` closes the area to new pages, brings each address space's
 pages back, and removes the area when no slot is in use. If memory runs out, a
@@ -63,8 +68,16 @@ the area is on as before.
   or made swap twice, and a mounted or open one is refused (EBUSY). So is each
   partition of the disk that holds the installed system.
 - A slot is read only for the page that was written to it, into a frame that is
-  mapped only after the whole page was read. No process can reach another's
-  bytes through swap. The device itself keeps old pages, and only root can read it.
+  mapped only after the whole page was read, with the permissions the page has at
+  that time. No process can reach another's bytes through swap.
+- The device keeps old pages. Only root can read a device node. The file behind a
+  loop device must be root's, with no permission for the group or others (EACCES).
+  An open made before the permissions were taken away still reads it, so make the
+  file with mode 0600.
+- No other loop device has any of an area's bytes: `swapon` is refused while one
+  does, and an attachment, a move, or a growth that would give it some is refused
+  while the area is on. A file on BreenFS takes no other writes while a device that
+  can be written has it. Root can still write to one on another filesystem.
 
 ## Errors
 
@@ -74,7 +87,9 @@ the area is on as before.
 | unknown flag, not a block device, a file on any filesystem, no valid header | EINVAL |
 | a name that does not exist | ENOENT |
 | mounted, open for writing, already swap, or on the installed system's disk | EBUSY |
-| a loop device whose bytes are mounted or swap through another | EBUSY |
+| a loop device while another device has some of the same bytes | EBUSY |
+| a loop device on a file that is not root's, or that the group or others may use | EACCES |
+| a loop device that is given, moved to, or grows into bytes of an area | EBUSY |
 | `LOOP_CLR_FD`, or a new offset, limit, or block size, of a loop device that is swap | EBUSY |
 | read-only device | EROFS |
 | the header cannot be read | EIO |

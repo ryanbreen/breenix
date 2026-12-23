@@ -155,12 +155,23 @@ impl Shadow {
     }
 
     /// Take out the last region's entries, for a teardown that works in steps.
-    /// False when there was no region left.
-    pub fn clear_last(&mut self, mut release: impl FnMut(Entry)) -> bool {
-        let Some(region) = self.regions.pop() else { return false };
-        self.pages -= u64::from(region.held);
-        region.entries.iter().copied().filter_map(Entry::from_word).for_each(&mut release);
-        true
+    /// It costs one of `budget`, and one for each entry whose `release` says
+    /// that it freed a frame, and stops when `budget` is 0.
+    pub fn clear_last(&mut self, budget: &mut u32, mut release: impl FnMut(Entry) -> bool) {
+        let Some(region) = self.regions.last_mut() else { return };
+        *budget = budget.saturating_sub(1);
+        for word in region.entries.iter_mut() {
+            let Some(entry) = Entry::from_word(core::mem::take(word)) else { continue };
+            region.held -= 1;
+            self.pages -= 1;
+            *budget = budget.saturating_sub(u32::from(release(entry)));
+            if *budget == 0 {
+                break;
+            }
+        }
+        if region.held == 0 {
+            self.regions.pop();
+        }
     }
 
     /// Give this space, which has no swapped pages, the entries `other` has

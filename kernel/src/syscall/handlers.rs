@@ -1598,7 +1598,7 @@ pub fn sys_clone_fork_with_frame(
     child_tid: u64,
     tls: u64,
 ) -> SyscallResult {
-    let clone = match super::clone::ForkClone::from_args(flags, stack, parent_tid, child_tid, tls) {
+    let (clone, _stay) = match super::clone::ForkClone::from_args(flags, stack, parent_tid, child_tid, tls) {
         Ok(clone) => clone,
         Err(errno) => return SyscallResult::Err(errno),
     };

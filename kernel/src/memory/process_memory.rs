@@ -1669,6 +1669,18 @@ impl ProcessPageTable {
         frame: PhysFrame<Size4KiB>,
         flags: PageTableFlags,
     ) -> Result<(), &'static str> {
+        self.map_page_as(page, frame, flags, flags.contains(PageTableFlags::USER_ACCESSIBLE))
+    }
+
+    /// `map_page`, for a page that is the process's (`user_mapping`) even when
+    /// `flags` give the process no access to it, as PROT_NONE does.
+    pub(crate) fn map_page_as(
+        &mut self,
+        page: Page<Size4KiB>,
+        frame: PhysFrame<Size4KiB>,
+        flags: PageTableFlags,
+        user_mapping: bool,
+    ) -> Result<(), &'static str> {
         self.assert_not_copying();
         log::trace!(
             "ProcessPageTable::map_page called for page {:#x}",
@@ -1683,8 +1695,7 @@ impl ProcessPageTable {
             // First, ensure we're not trying to map kernel/non-canonical addresses as user pages.
             // Use the arch-specific canonical boundary instead of an x86_64 constant.
             let page_addr = page.start_address().as_u64();
-            if page_addr >= USER_STACK_REGION_END && flags.contains(PageTableFlags::USER_ACCESSIBLE)
-            {
+            if page_addr >= USER_STACK_REGION_END && user_mapping {
                 log::error!(
                     "Attempting to map kernel address {:#x} as user-accessible!",
                     page_addr
@@ -1707,7 +1718,6 @@ impl ProcessPageTable {
                 );
                 return Err("Cannot map into an inherited root page-table slot");
             }
-            let user_mapping = flags.contains(PageTableFlags::USER_ACCESSIBLE);
 
             // CRITICAL FIX: Check if page is already mapped before attempting to map
             // This handles the case where L3 tables are shared between processes
@@ -1775,7 +1785,7 @@ impl ProcessPageTable {
             // Page is not mapped, proceed with mapping
             // CRITICAL FIX: Use map_to_with_table_flags to ensure USER_ACCESSIBLE
             // is set on intermediate page tables (PML4, PDPT, PD) not just the final PT entry
-            let table_flags = if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+            let table_flags = if user_mapping {
                 // For user pages, intermediate tables need USER_ACCESSIBLE too
                 PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE
             } else {
@@ -2075,7 +2085,7 @@ impl ProcessPageTable {
     /// replacement does not change the record's ownership key.
     pub(crate) fn release_mapped_leaves(&mut self) {
         self.assert_not_copying();
-        while self.swapped.clear_last(super::swap::release) {}
+        self.swapped.clear(0, u64::MAX, super::swap::release);
         if self.leaves.released {
             return;
         }
@@ -2110,14 +2120,11 @@ impl ProcessPageTable {
     /// the caller's frame budget, which is also used by table retirement.
     pub(crate) fn release_mapped_leaves_bounded(&mut self, budget: &mut u32) -> RetireProgress {
         self.assert_not_copying();
-        // One step gives up at most 512 slots, and frees no more frames than
-        // the writes that failed kept.
         while !self.swapped.is_empty() {
             if *budget == 0 {
                 return RetireProgress::Budgeted;
             }
-            *budget -= 1;
-            self.swapped.clear_last(super::swap::release);
+            self.swapped.clear_last(budget, super::swap::release_frame);
         }
         if self.leaves.released {
             return RetireProgress::Complete;
@@ -2875,7 +2882,7 @@ impl ProcessPageTable {
 impl Drop for ProcessPageTable {
     fn drop(&mut self) {
         self.assert_not_copying();
-        while self.swapped.clear_last(super::swap::release) {}
+        self.swapped.clear(0, u64::MAX, super::swap::release);
         // A retired root was unregistered before its frame went back, and the
         // address may already be a new space's root. Any other disposition
         // keeps the frame, so the address cannot be reissued and the entry

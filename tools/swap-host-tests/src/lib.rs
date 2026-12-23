@@ -145,11 +145,27 @@ fn pages_go_to_the_highest_priority_and_take_equal_ones_in_turn() {
     }
     assert_eq!((taken[left], taken[right], taken[low], taken[lower]), (2, 2, 2, 0), "{order:?}");
     assert_ne!(order[0], order[1], "equal priorities take turns");
-    areas.set_closed(low, true);
+    areas.set_draining(low, true);
     assert!(areas.get(low).unwrap().closed() && !areas.get(lower).unwrap().closed());
     assert_eq!(areas.take(7).unwrap().area(), lower, "a closed area takes no page");
     assert_eq!(areas.room(), 3);
     assert_eq!(areas.totals(), [12, 7, 7]);
+}
+
+/// A swapoff that fails leaves the area on as before, and an area whose device
+/// refused a write must not take pages again because of it.
+#[test]
+fn a_failed_swapoff_does_not_reopen_an_area_that_lost_a_write() {
+    let mut areas = Areas::new();
+    let index = add(&mut areas, "disk", 4, None);
+    areas.set_draining(index, true);
+    areas.set_draining(index, false);
+    assert!(areas.take(1).is_some());
+    areas.set_draining(index, true);
+    areas.set_failed(index);
+    areas.set_draining(index, false);
+    assert!(areas.get(index).unwrap().closed());
+    assert_eq!((areas.take(2), areas.room()), (None, 0));
 }
 
 #[test]
@@ -217,9 +233,41 @@ fn a_shadow_finds_its_pages_in_order_and_ends_empty() {
     assert_eq!(shadow.remove(2 * MIB - 4096), None);
     assert_eq!(shadow.pages(), 2);
     gone.clear();
-    while shadow.clear_last(|entry| gone.push(entry)) {}
+    let mut steps = u32::MAX;
+    while !shadow.is_empty() {
+        shadow.clear_last(&mut steps, |entry| {
+            gone.push(entry);
+            false
+        });
+    }
     assert_eq!(gone, [entries[0], entries[4]]);
-    assert!(shadow.is_empty());
+}
+
+/// A process that exits after failed writes gives a frame back with each entry.
+/// A teardown step frees no more frames than its budget.
+#[test]
+fn a_teardown_step_stops_at_its_budget_of_frames() {
+    let mut areas = Areas::new();
+    add(&mut areas, "disk", 600, None);
+    let mut shadow = Shadow::new();
+    for (index, entry) in entries(&mut areas, 600).into_iter().enumerate() {
+        shadow.insert(index as u64 * 4096, entry, &mut None).unwrap();
+    }
+    let mut freed = 0;
+    let mut steps = 0;
+    while !shadow.is_empty() {
+        let (mut budget, before) = (64, freed);
+        while budget != 0 && !shadow.is_empty() {
+            shadow.clear_last(&mut budget, |_| {
+                freed += 1;
+                true
+            });
+        }
+        assert!(freed - before <= 64, "{} frames in one step", freed - before);
+        steps += 1;
+    }
+    assert_eq!((freed, shadow.pages()), (600, 0));
+    assert!(steps <= 11, "{steps} steps");
 }
 
 /// Fork: the child refers to the slots its parent does, except in the ranges
@@ -238,7 +286,7 @@ fn a_fork_shares_slots_and_either_side_can_leave_first() {
     child.copy_from(&parent, |address| address == 4096, |entry| areas.hold(entry)).unwrap();
     assert_eq!((child.pages(), child.get(4096)), (2, None));
     assert_eq!(child.get(8192), parent.get(8192));
-    while parent.clear_last(|entry| assert_eq!(areas.release(entry), None)) {}
+    parent.clear(0, u64::MAX, |entry| assert_eq!(areas.release(entry), None));
     assert_eq!(areas.totals()[1], 2, "the child still has its pages");
     child.clear(0, u64::MAX, |entry| assert_eq!(areas.release(entry), None));
     assert!(areas.remove(area).is_some());

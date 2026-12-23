@@ -37,8 +37,10 @@ pub struct Area<D> {
     pub device: D,
     pub priority: i32,
     slots: Slots,
-    /// No page goes to it: swapoff(2) is emptying it, or a write failed.
-    closed: bool,
+    /// swapoff(2) is emptying it.
+    draining: bool,
+    /// A write failed.
+    failed: bool,
     /// When a page last went to it, to take areas of one priority in turn.
     turn: u64,
 }
@@ -71,7 +73,7 @@ impl<D> Areas<D> {
         let priority = priority.unwrap_or_else(|| {
             self.list.iter().flatten().map(|area| area.priority).min().unwrap_or(0).min(0) - 1
         });
-        self.list[index] = Some(Area { device, priority, slots, closed: false, turn: 0 });
+        self.list[index] = Some(Area { device, priority, slots, draining: false, failed: false, turn: 0 });
         Ok(index)
     }
 
@@ -93,7 +95,7 @@ impl<D> Areas<D> {
     pub fn take(&mut self, frame: u64) -> Option<Entry> {
         let area = (0..MOST_AREAS)
             .filter(|&index| {
-                self.list[index].as_ref().is_some_and(|area| !area.closed && area.slots.used() < area.slots.total())
+                self.list[index].as_ref().is_some_and(|area| !area.closed() && area.slots.used() < area.slots.total())
             })
             .max_by_key(|&index| {
                 let area = self.list[index].as_ref().expect("filtered");
@@ -124,10 +126,18 @@ impl<D> Areas<D> {
         self.slots(entry).release(entry.slot)
     }
 
-    /// Whether pages may go to the area.
-    pub fn set_closed(&mut self, index: usize, closed: bool) {
+    /// swapoff(2) began to empty the area, or gave up.
+    pub fn set_draining(&mut self, index: usize, draining: bool) {
         if let Some(area) = self.list[index].as_mut() {
-            area.closed = closed;
+            area.draining = draining;
+        }
+    }
+
+    /// The device refused a write: the area takes no page until it is turned
+    /// off and on again.
+    pub fn set_failed(&mut self, index: usize) {
+        if let Some(area) = self.list[index].as_mut() {
+            area.failed = true;
         }
     }
 
@@ -138,7 +148,7 @@ impl<D> Areas<D> {
 
     /// Pages that could still go out: the free slots of the open areas.
     pub fn room(&self) -> u64 {
-        self.iter().filter(|(_, area)| !area.closed).map(|(_, area)| u64::from(area.slots.total() - area.slots.used())).sum()
+        self.iter().filter(|(_, area)| !area.closed()).map(|(_, area)| u64::from(area.slots.total() - area.slots.used())).sum()
     }
 
     /// The areas' pages, those in use, and those still in a frame.
@@ -151,8 +161,9 @@ impl<D> Areas<D> {
 }
 
 impl<D> Area<D> {
+    /// Whether no page may go to it.
     pub fn closed(&self) -> bool {
-        self.closed
+        self.draining || self.failed
     }
 
     pub fn usage(&self) -> Usage {

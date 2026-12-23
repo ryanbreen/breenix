@@ -1984,10 +1984,11 @@ fn page_daemon() {
         );
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
-            // What clean pages did not give, `swapd` looks for.
-            let want = pressure_wants().iter().sum();
-            if want != 0 {
-                let _ = super::swap::ask(want);
+            // What clean pages did not give, `swapd` looks for in the same zones.
+            let wants = pressure_wants();
+            let zones = (0..wants.len()).filter(|&zone| wants[zone] != 0).fold(0, |zones, zone| zones | 1 << zone);
+            if zones != 0 {
+                let _ = super::swap::ask(wants.iter().sum(), zones);
             }
         }
         report_refusals(&mut reported);

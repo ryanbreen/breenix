@@ -121,11 +121,13 @@ pub struct Tables {
     /// Top of the user stack, fixed when it is allocated.
     pub stack_top: u64,
     pub memory_locks: super::locked::MemoryLocks,
+    /// No page goes to swap while this is not 0 (`swap::Stay`).
+    pub stays: u32,
 }
 
 impl Tables {
     pub fn new(table: Option<Box<ProcessPageTable>>) -> Self {
-        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default() }
+        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), stays: 0 }
     }
 }
 
@@ -366,7 +368,7 @@ impl FaultEnv for KernelFaultEnv {
     }
 
     fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {
-        super::swap::ask(1)
+        super::swap::ask(1, super::swap::ANY_ZONE)
     }
 
     fn restarted(&self, restarts: u32) {

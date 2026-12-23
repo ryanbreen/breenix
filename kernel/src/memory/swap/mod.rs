@@ -14,8 +14,8 @@ pub(crate) mod report;
 pub(crate) mod shadow;
 pub(crate) mod slots;
 
-pub(crate) use daemon::ask;
-pub(crate) use paging::{bring_back, look, page_out_current, Failed, Found, SwapIn};
+pub(crate) use daemon::{ask, ANY_ZONE};
+pub(crate) use paging::{bring_back, look, page_out_current, Failed, Found, Stay, SwapIn};
 
 use self::areas::{Areas, Entry, Usage};
 use self::slots::Slots;
@@ -91,10 +91,16 @@ fn free(number: u64) {
 
 /// Give up a reference to a slot: a page table's, for a page it no longer has.
 pub(crate) fn release(entry: Entry) {
+    release_frame(entry);
+}
+
+/// `release`, and whether that freed a frame.
+pub(crate) fn release_frame(entry: Entry) -> bool {
     let frame = AREAS.lock().release(entry);
     if let Some(frame) = frame {
         free(frame);
     }
+    frame.is_some()
 }
 
 /// Take a reference to a slot for another page table.
@@ -166,12 +172,12 @@ pub(crate) fn turn_off(extent: Extent) -> Result<(), u64> {
         let mut areas = AREAS.lock();
         let found = areas.iter().find(|(_, area)| area.device.extent == extent).map(|(index, _)| index);
         let index = found.ok_or(EINVAL as u64)?;
-        areas.set_closed(index, true);
+        areas.set_draining(index, true);
         index
     };
     let emptied = empty(index);
     if emptied.is_err() {
-        AREAS.lock().set_closed(index, false);
+        AREAS.lock().set_draining(index, false);
     }
     emptied
 }
@@ -186,8 +192,10 @@ fn empty(index: usize) -> Result<(), u64> {
     static PAUSE: WaitQueueHead = WaitQueueHead::new();
     let mut progress = (0, now());
     loop {
+        // A process made after the round began has its turn in the next.
+        let last = last_process();
         let mut pid = 0;
-        while let Some((found, space)) = next_space(pid) {
+        while let Some((found, space)) = next_space(pid, last) {
             pid = found + 1;
             bring_all_back(&space, index)?;
         }
@@ -217,13 +225,13 @@ fn empty(index: usize) -> Result<(), u64> {
 
 fn bring_all_back(space: &AddressSpace, index: usize) -> Result<(), u64> {
     let mut from = 0;
-    while let Some(page) = SwapIn::next_of(space, &mut from, index)? {
-        page.run(space).map_err(Failed::errno)?;
-        if park::kill_pending() {
+    loop {
+        if park::kill_pending() || crate::syscall::check_signals_for_eintr().is_some() {
             return Err(EINTR as u64);
         }
+        let Some(page) = SwapIn::next_of(space, &mut from, index)? else { return Ok(()) };
+        page.run(space).map_err(Failed::errno)?;
     }
-    Ok(())
 }
 
 fn now() -> u64 {
@@ -231,12 +239,21 @@ fn now() -> u64 {
     (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64)
 }
 
-/// The process with the lowest ID from `pid` up that has an address space.
-fn next_space(pid: u64) -> Option<(u64, Arc<AddressSpace>)> {
+/// The highest process ID there is.
+fn last_process() -> u64 {
+    let last = crate::process::with_process_manager(|manager| {
+        manager.iter_processes().map(|(id, _)| id.as_u64()).max()
+    });
+    last.flatten().unwrap_or(0)
+}
+
+/// The process with the lowest ID from `pid` to `last` that has an address
+/// space.
+fn next_space(pid: u64, last: u64) -> Option<(u64, Arc<AddressSpace>)> {
     crate::process::with_process_manager(|manager| {
         manager
             .iter_processes()
-            .filter(|(id, process)| id.as_u64() >= pid && process.address_space.is_some())
+            .filter(|(id, process)| (pid..=last).contains(&id.as_u64()) && process.address_space.is_some())
             .min_by_key(|(id, _)| id.as_u64())
             .and_then(|(id, process)| Some((id.as_u64(), process.address_space.clone()?)))
     })

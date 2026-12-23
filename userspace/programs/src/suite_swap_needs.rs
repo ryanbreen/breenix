@@ -14,7 +14,7 @@ use super::suite_loop_needs::{
 };
 use super::suite_mount::{mount, umount, Mounted};
 use super::{
-    as_user, cpath, ok, read_all, refused, sc, status_text, try_open, wait, want, Checked, Dir, A, EPERM, O_WRONLY,
+    as_user, chmod, cpath, ok, read_all, refused, sc, status_text, try_open, wait, want, Checked, Dir, A, EPERM, O_WRONLY,
     PROT_READ, PROT_WRITE, SIGKILL,
 };
 use breenix_suite::suite::{case_ms_left, CaseResult};
@@ -22,12 +22,14 @@ use libbreenix::io;
 use libbreenix::process::{self, ForkResult};
 use libbreenix::syscall::nr::{MADVISE, MMAP, MUNMAP, SWAPOFF, SWAPON};
 use std::cell::Cell;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 const ENOENT: i64 = 2;
+const EACCES: i64 = 13;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
 const EROFS: i64 = 30;
@@ -86,7 +88,9 @@ impl Area {
     fn new(name: &str, pages: u32) -> Result<Self, String> {
         let dir = Dir::at(&format!("/home/users-{}-{name}", super::pid()), 0o755, 0, 0)?;
         let file = dir.path("area");
-        let mut data = text("create the area", File::create(&file))?;
+        // Other processes' pages go here too, so the file is root's alone.
+        let create = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file);
+        let mut data = text("create the area", create)?;
         text("size the area", data.set_len(u64::from(pages) * PAGE as u64))?;
         write_at(&mut data, 0, &header(pages - 1))?;
         drop(data);
@@ -265,7 +269,17 @@ pub(super) fn requests() -> CaseResult {
         text("fsync", data.sync_all())?;
     }
 
+    ok("chmod the area", chmod(&area.file, 0o644))?;
+    refused("swapon of a file that others can read", swapon(&path, 0), EACCES)?;
+    ok("chmod the area", chmod(&area.file, 0o600))?;
+    let second = Loop::new()?;
+    ok("LOOP_CONFIGURE", second.configure(&area.file, false, 0, NOTHING))?;
+    refused("swapon while another device has the bytes", swapon(&path, 0), EBUSY)?;
+    refused("swapon of a read-only device", swapon(&node(second.number), 0), EROFS)?;
+    second.detach()?;
+
     area.turn_on(SWAP_FLAG_PREFER | 7)?;
+    refused("give another device an area's bytes", second.configure(&area.file, false, 0, NOTHING), EBUSY)?;
     let shown = area.listed()?;
     let size = u64::from(PAGES - 1) * 4;
     want(shown == Some(("partition".to_string(), size, 0, 7)), format!("/proc/swaps shows {shown:?}"))?;
@@ -286,10 +300,6 @@ pub(super) fn requests() -> CaseResult {
     area.turn_off()?;
     refused("swapoff of an area that is off", swapoff(&path), EINVAL)?;
 
-    let second = Loop::new()?;
-    ok("LOOP_CONFIGURE", second.configure(&area.file, false, 0, NOTHING))?;
-    refused("swapon of a read-only device", swapon(&node(second.number), 0), EROFS)?;
-    second.detach()?;
     let image = area.dir.path("image");
     make_volume(&image)?;
     second.attach(&image)?;

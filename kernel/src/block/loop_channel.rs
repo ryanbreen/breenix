@@ -21,6 +21,8 @@ pub trait Backing: Send {
     fn sync(&self) -> Result<(), BlockError>;
     /// The file's length in bytes.
     fn size(&self) -> Result<u64, BlockError>;
+    /// Whether the file is root's and its mode lets no other user open it.
+    fn private(&self) -> Result<bool, BlockError>;
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +31,7 @@ enum Request {
     Write { offset: u64, data: *const u8, len: usize },
     Sync,
     Size,
+    Private,
     Stop,
 }
 
@@ -99,6 +102,10 @@ impl Channel {
 
     pub fn size(&self) -> Result<u64, BlockError> {
         self.call(Request::Size)
+    }
+
+    pub fn private(&self) -> Result<bool, BlockError> {
+        self.call(Request::Private).map(|private| private != 0)
     }
 
     /// End the worker. When this returns the file is closed, and synced unless
@@ -179,6 +186,7 @@ impl Channel {
                 }
                 Request::Sync => writes.sync(&file).map(|()| 0),
                 Request::Size => patiently(|| file.size()),
+                Request::Private => patiently(|| file.private()).map(u64::from),
                 Request::Stop => break true,
             };
             self.reply(reply);
