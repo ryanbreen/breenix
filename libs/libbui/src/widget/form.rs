@@ -22,7 +22,8 @@
 //!
 //! A row is named by its key, which is unique in the form. `set_sections` keeps the focus, the
 //! scroll, a press in progress, and what is typed in a field for each row whose key is still
-//! there, so an app can call it as often as its state changes.
+//! there, so an app can call it as often as its state changes. A field that becomes a password
+//! field, or stops being one, starts again without the old text.
 //!
 //! A section is a caption, a card, buttons under the card, and a note. The card holds rows, or
 //! one list to select from, which Tab reaches as one stop. A row with content of its own
@@ -101,7 +102,10 @@ impl Control {
                 old.checked = new.checked;
                 Control::Check(old)
             }
-            (Control::Field(old), Control::Field(_)) => Control::Field(old),
+            // One plain and one secret: the new field, empty of what the old one held.
+            (Control::Field(old), Control::Field(new)) if old.secret_bytes().is_some() == new.secret_bytes().is_some() => {
+                Control::Field(old)
+            }
             (Control::Stepper(old), Control::Stepper(new)) => Control::Stepper(new.after(old)),
             (Control::Choice(mut old), Control::Choice(new)) if old.options() == new.options() => {
                 old.choose(new.chosen());

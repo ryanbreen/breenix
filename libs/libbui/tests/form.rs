@@ -81,6 +81,32 @@ fn a_changed_description_keeps_the_focus_and_the_text() {
     assert_eq!(f.focused(), None);
 }
 
+/// What is typed in a password field whose key was a plain field's before is a secret: the tree
+/// does not show it, and it is wiped with the others. Neither field takes the other's text.
+#[test]
+fn a_field_that_becomes_a_password_field_hides_and_wipes_its_text() {
+    let plain = || vec![Section::new("").row(Row::field("value", "Account", 32))];
+    let secret = || vec![Section::new("").row(Row::secret("value", "Password"))];
+    let mut f = Form::new(PLACE);
+    f.set_sections(plain());
+    f.focus(Some("value"));
+    f.key(&KeyInput::text("guest"));
+    f.set_sections(secret());
+    assert_eq!((f.focused(), f.chars("value")), (Some("value"), 0));
+    f.key(&KeyInput::text("hunter2"));
+    f.set_sections(secret());
+    assert_eq!((f.text("value"), f.bytes("value")), ("", &b"hunter2"[..]));
+    let nodes = f.tree_nodes("form", None, PLACE, Theme::active());
+    assert!(!format!("{nodes:?}").contains("hunter2"), "the tree shows the password");
+    assert_eq!(f.secrets().collect::<Vec<_>>(), ["value"]);
+    f.set_sections(plain());
+    assert_eq!((f.secrets().count(), f.chars("value")), (0, 0));
+    f.set_sections(secret());
+    f.key(&KeyInput::text("hunter2"));
+    f.clear_secrets();
+    assert_eq!(f.chars("value"), 0);
+}
+
 #[test]
 fn a_control_acts_on_a_release_over_it_and_a_choice_is_picked_from_its_menu() {
     let mut f = form();
