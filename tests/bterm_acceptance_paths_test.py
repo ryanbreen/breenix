@@ -59,7 +59,9 @@ impl HotkeyManager {
 {METHODS}
 }
 use route::*;
-mod key { pub const F1:u16=59; }
+mod key { pub const F1:u16=59; pub const ESC:u16=1; }
+mod menu { pub fn close()->bool { false } }
+struct Drags; impl Drags { fn cancel(&mut self)->bool { false } }
 mod input_keys { pub fn chord_key(code:u16)->u8 { if code==30 {b'a'} else {0} } }
 struct Event { code:u16, value:i32 }
 struct Stack;
@@ -69,7 +71,7 @@ fn compose_full_redraw(_: &mut (),_: &(),_: &Stack,_: &(),_: &mut ()) {}
 fn press(hotkey_mgr:&mut HotkeyManager, code:u16) {
     let event=Event {code,value:1}; let current_mods=modifier::SUPER;
     let mut stack=Stack; let windows=(); let mut gpu=(); let clock_text=(); let mut ui_font=();
-    let mut full_redraw=false; let mut consumed=false; let slot=code;
+    let mut full_redraw=false; let mut consumed=false; let slot=code; let mut drags=Drags;
     let mut consumed_keys=std::collections::HashSet::new(); let mut hotkey_actions=Vec::new();
     if event.value != 0 {
 {DISPATCH}

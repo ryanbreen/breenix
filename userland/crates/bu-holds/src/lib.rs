@@ -53,6 +53,8 @@ pub struct File {
     pub size: Option<u64>,
     pub pos: Option<u64>,
     pub access: u8,
+    /// The socket itself, where the descriptor's record holds its addresses.
+    socket: Option<net::Socket>,
 }
 impl File {
     fn new(fd: String, path: PathBuf, meta: Option<Metadata>, access: u8) -> Self {
@@ -101,6 +103,7 @@ impl File {
             size,
             pos: None,
             access,
+            socket: None,
         }
     }
     // proc_pid_fdinfo(5) gives octal flags. open(2) defines the two low
@@ -235,7 +238,7 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
         file.kind = "REG";
         files.push(file)
     }
-    let descriptors = match p.fd(pid) {
+    let descriptors = match p.open_files(pid) {
         Ok(entries) => entries,
         Err(e) => {
             if e.kind() == std::io::ErrorKind::PermissionDenied {
@@ -244,12 +247,12 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
             return files;
         }
     };
-    for (n, path) in descriptors {
-        let meta = p.metadata(format!("{pid}/fd/{n}")).ok();
-        let mut file = File::new(n.to_string(), path, meta, b'f');
-        if let Ok(info) = p.read(format!("{pid}/fdinfo/{n}")) {
+    for (n, open) in descriptors {
+        let mut file = File::new(n.to_string(), open.path, open.metadata, b'f');
+        if let Some(info) = open.info {
             file.info(&info)
         }
+        file.socket = open.internet.map(Into::into);
         files.push(file)
     }
     files

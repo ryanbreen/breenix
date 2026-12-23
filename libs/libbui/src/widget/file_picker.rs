@@ -36,7 +36,6 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 
 use crate::drawing as shapes;
@@ -47,9 +46,10 @@ use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
 use crate::widget::button::{draw_button, ButtonState, Kind as ButtonKind};
-use crate::widget::dialog::{replace, Dialog, DialogEvent};
-use crate::widget::file_browser::{path, Choose, Entry, Event, FileBrowser, FolderSource, Held, Place};
-use crate::widget::text_field::TextField;
+use crate::widget::dialog::{draw_backdrop, draw_panel, replace, Dialog, DialogEvent};
+use crate::widget::file_browser::{path, Choose, Clock, Entry, Event, FileBrowser, FolderSource, Held, Place};
+use crate::widget::menu_panel::{draw_arrow, MenuItem, MenuPanel};
+use crate::widget::text_field::{TextEvent, TextField};
 use crate::widget;
 
 /// Whether the picker chooses a file to open or a place to save one.
@@ -132,7 +132,6 @@ const NO: u32 = 0;
 const YES: u32 = 1;
 
 const NEW_FOLDER: Shortcut = Shortcut::cmd_shift(b'n');
-const SELECT_ALL: Shortcut = Shortcut::cmd(b'a');
 
 /// The panel's largest size, in logical units; a smaller window gets a smaller panel.
 const PANEL_W: i32 = 820;
@@ -280,9 +279,10 @@ impl FilePicker {
         self.browser.set_time(time_ms);
     }
 
-    /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        self.browser.set_clock(now, offset);
+    /// The time and the zone for the Modified column. `exchange` takes them from a source that
+    /// has them.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.browser.set_clock(clock);
     }
 
     /// Whether a folder is being read or made: the app should wake soon.
@@ -298,14 +298,20 @@ impl FilePicker {
 
     // ---- The system ----
 
-    /// Hand the source the folders to read or make, and take in what it has done.
+    /// Hand the source the folders to read or make, and take in what it has done, and its clock.
     pub fn exchange(&mut self, source: &mut dyn PickerSource) -> PickerEvent {
+        if let Some(clock) = source.clock() {
+            self.set_clock(clock);
+        }
         for p in self.browser.take_requests() {
             source.request(&p);
         }
         while let Some((folder, listing)) = source.poll() {
             self.browser.deliver(&folder, listing);
         }
+        // A "Go to" that waited for one of them.
+        let went = self.browser.take_event();
+        self.browser_event(went);
         if let Some(p) = self.to_make.take() {
             source.make_folder(&p);
             self.making = Some(p);
@@ -390,27 +396,17 @@ impl FilePicker {
         if input.key == Key::Enter {
             return self.choose();
         }
-        if input.primary() {
-            if SELECT_ALL.matches(input) {
-                if let Some(f) = &mut self.name {
-                    let n = f.text().chars().count();
-                    f.select(0, n);
-                    self.redraw = true;
-                }
-                return PickerEvent::None;
-            }
-            // Command K, Command Shift period, Command Up: the browser's.
+        // Command K, Command Shift period, and Command Up are the browser's.
+        if input.primary() && !self.name.as_ref().is_some_and(|f| f.takes_chord(input)) {
             let event = self.browser.key(input);
             return self.browser_event(event);
         }
         if let Some(f) = &mut self.name {
-            let before = String::from(f.text());
-            f.key(input);
-            if f.text() != before {
+            if f.key(input) == TextEvent::Changed {
                 self.error = None;
                 self.pending = None;
             }
-            self.redraw |= f.last_update_redraw() || f.text() != before;
+            self.redraw |= f.last_update_redraw();
         }
         PickerEvent::None
     }
@@ -894,25 +890,32 @@ impl FilePicker {
             Part::NewFolder => Rect::new(f.x, f.y, self.button_width("New Folder"), f.h),
             Part::Kind => {
                 let row = self.top_row();
-                let widest = self.kinds.iter().map(|k| self.label_width(&k.label)).max().unwrap_or(0);
-                // At most half the row, so the name keeps room beside it.
-                let w = (widest + 2 * self.theme.space.l + 16).min(row.w / 2);
+                // As wide as its list, and at most half the row, so the name keeps room beside it.
+                let w = self.kind_items().content_width(&self.theme).min(row.w / 2);
                 Rect::new(row.right() - w, row.y, w, row.h)
             }
         }
     }
 
-    /// Row `i` of the open kind list, under its button.
-    fn kind_row(&self, i: usize) -> Rect {
-        let b = self.part(Part::Kind);
-        let h = self.theme.row_height;
-        Rect::new(b.x, b.bottom() + self.theme.space.xs + self.theme.space.s + i as i32 * h, b.w, h)
+    /// The kinds as a menu, the chosen one checked.
+    fn kind_items(&self) -> MenuPanel {
+        MenuPanel::new(self.kinds.iter().enumerate()
+            .map(|(i, k)| MenuItem::checkable(k.label.clone().into_bytes(), i as u16 + 1, Shortcut::NONE, i == self.kind)).collect())
     }
 
-    fn kind_list_rect(&self) -> Rect {
-        let first = self.kind_row(0);
-        let s = self.theme.space.s;
-        Rect::new(first.x, first.y - s, first.w, self.kinds.len() as i32 * first.h + 2 * s)
+    /// The open kind list: the shared menu, as wide as its button and under it.
+    fn kind_menu(&self) -> MenuPanel {
+        let (t, b) = (&self.theme, self.part(Part::Kind));
+        let mut menu = self.kind_items();
+        let y = b.bottom() + t.space.s + t.space.xs;
+        menu.set_rect(Rect::new(b.x, y, b.w, menu.size(t).1), t);
+        menu.set_hovered(self.kind_list, t);
+        menu
+    }
+
+    /// Row `i` of the open kind list.
+    fn kind_row(&self, i: usize) -> Rect {
+        self.kind_menu().item_rect(i, &self.theme).unwrap_or(Rect::new(0, 0, 0, 0))
     }
 
     fn name_label(&self) -> &'static str {
@@ -923,8 +926,8 @@ impl FilePicker {
     fn name_rect(&self) -> Rect {
         let row = self.top_row();
         let x = row.x + self.label_width(self.name_label()) + self.theme.space.m;
-        let right = if self.kinds.len() > 1 { self.part(Part::Kind).x - self.theme.space.xl } else { row.right() };
-        Rect::new(x, row.y, (right - x).clamp(80, 360), row.h)
+        let right = if self.kinds.len() > 1 { self.part(Part::Kind).x - self.theme.space.m } else { row.right() };
+        Rect::new(x, row.y, (right - x).max(80), row.h)
     }
 
     fn lay_out(&mut self) {
@@ -946,11 +949,9 @@ impl FilePicker {
     /// Dim the window, then draw the panel over it.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let t = theme;
-        let d = t.dialog;
-        let w = self.window;
-        shapes::shade(fb, w.x, w.y, w.w, w.h, d.dim_color, d.dim);
         let p = self.panel();
-        self.draw_panel(fb, p, t);
+        draw_backdrop(fb, self.window, t);
+        draw_panel(fb, p, t);
         let pad = self.pad();
         let title_y = p.y + pad;
         text::draw_text_medium_at(fb, self.title.as_bytes(), p.x + pad, title_y, t.text.heading, t.text_primary, t);
@@ -970,6 +971,9 @@ impl FilePicker {
         let frame = self.frame();
         shapes::fill_rect(fb, frame.x, frame.y, frame.w, frame.h, t.border);
         self.browser.draw(fb, t);
+        if t.radius > 0 {
+            widget::group::draw_rounded_edge(fb, &frame, t.radius, t.border, t.group.back, t);
+        }
 
         // The buttons, and why the last choice failed.
         for part in [Part::NewFolder, Part::Cancel, Part::Default] {
@@ -982,7 +986,7 @@ impl FilePicker {
         let right = self.part(Part::Cancel).x - t.space.l;
         let note = Rect::new(left, f.y, (right - left).max(0), f.h);
         let (message, color) = match &self.error {
-            Some(e) => (e.clone(), d.error_text),
+            Some(e) => (e.clone(), t.dialog.error_text),
             None => (self.status(), t.text_secondary),
         };
         if !message.is_empty() && note.w > 0 {
@@ -995,7 +999,7 @@ impl FilePicker {
         }
 
         if self.kind_list.is_some() {
-            self.draw_kind_list(fb, t);
+            self.kind_menu().draw(fb, t);
         }
         if let Some((dialog, _)) = &self.question {
             dialog.draw(fb, t);
@@ -1019,21 +1023,6 @@ impl FilePicker {
         }
     }
 
-    /// The look's floating panel, as the shared dialog draws its own: a soft shadow, then the
-    /// group's fill inside a hairline.
-    fn draw_panel(&self, fb: &mut FrameBuf, p: Rect, t: &Theme) {
-        let d = t.dialog;
-        let line = t.border_width;
-        let radius = if t.radius > 0 { t.group.radius } else { 0 };
-        let layer = (d.shadow / 3).max(12);
-        for i in (1..=5).rev() {
-            let spread = 2 * i;
-            shapes::shade(fb, p.x - spread + 2, p.y - spread + 4 + i, p.w + 2 * spread - 4, p.h + 2 * spread - 4, Color::rgb(0, 0, 0), if i > 3 { layer / 2 } else { layer });
-        }
-        round(fb, p, radius, t.border);
-        round(fb, Rect::new(p.x + line, p.y + line, p.w - 2 * line, p.h - 2 * line), (radius - line).max(0), t.group.back);
-    }
-
     fn draw_button(&self, fb: &mut FrameBuf, part: Part, t: &Theme) {
         let (label, kind, enabled) = match part {
             Part::NewFolder => ("New Folder", ButtonKind::Plain, true),
@@ -1052,44 +1041,12 @@ impl FilePicker {
         let fill = if hovered { t.controls.button_hover } else { t.controls.button };
         widget::draw_frame(fb, &r, t, fill, false);
         let label = self.kinds.get(self.kind).map_or("", |k| k.label.as_str());
-        text::draw_label_at(fb, label.as_bytes(), r.x + t.space.l, &r, t.text.body, t.text_primary, t);
-        // An up-and-down chevron at the right, as a pop-up button shows.
-        let cx = r.right() - t.space.l - 4;
-        let cy = r.y + r.h / 2;
-        for k in 0..4 {
-            shapes::fill_rect(fb, cx - k, cy - 2 - 3 + k, 2 * k + 1, 1, t.text_secondary);
-            shapes::fill_rect(fb, cx - k, cy + 2 + 3 - k, 2 * k + 1, 1, t.text_secondary);
-        }
-    }
-
-    fn draw_kind_list(&self, fb: &mut FrameBuf, t: &Theme) {
-        let r = self.kind_list_rect();
-        let radius = if t.radius > 0 { t.radius + 2 } else { 0 };
-        shapes::shade(fb, r.x - 2, r.y + 2, r.w + 4, r.h + 4, Color::rgb(0, 0, 0), 60);
-        round(fb, r, radius, t.border);
-        let line = t.border_width;
-        round(fb, Rect::new(r.x + line, r.y + line, r.w - 2 * line, r.h - 2 * line), (radius - line).max(0), t.group.back);
-        for (i, k) in self.kinds.iter().enumerate() {
-            let row = self.kind_row(i);
-            let inner = Rect::new(row.x + t.space.s, row.y, row.w - 2 * t.space.s, row.h);
-            let on = self.kind_list == Some(i);
-            if on {
-                round(fb, inner, t.radius.max(0), t.accent);
-            }
-            let ink = if on { t.text_active } else { t.text_primary };
-            if i == self.kind {
-                // A check before the kind chosen.
-                let x = inner.x + t.space.s;
-                let y = inner.y + inner.h / 2;
-                for k in 0..3 {
-                    shapes::fill_rect(fb, x + k, y + k - 1, 1, 2, ink);
-                }
-                for k in 0..6 {
-                    shapes::fill_rect(fb, x + 3 + k, y + 1 - k, 1, 2, ink);
-                }
-            }
-            text::draw_label_at(fb, k.label.as_bytes(), inner.x + t.space.s + 14, &inner, t.text.body, ink, t);
-        }
+        // The mark a `Choice` has, and its label.
+        let mark = Rect::new(r.right() - t.space.m - t.check_size, r.y, t.check_size, r.h);
+        let x = r.x + t.space.l;
+        let room = Rect::new(x, r.y, (mark.x - t.space.s - x).max(0), r.h);
+        text::draw_in(fb, label, &room, text::Align::Left, t.text.body, t.text_primary, t);
+        draw_arrow(fb, mark, false, t);
     }
 
     // ---- The UI tree ----
@@ -1110,9 +1067,9 @@ impl FilePicker {
         let browser = format!("{key}/files");
         out.extend(self.browser.tree_nodes(&browser, Some(key), clip, &self.theme));
         if let Some(f) = &self.name {
-            let mut n = f.tree_node(&format!("{key}/name"), Some(key), clip);
-            n.name = self.name_label().into();
-            out.push(n);
+            let mut nodes = f.tree_nodes(&format!("{key}/name"), Some(key), clip, &self.theme);
+            nodes[0].name = self.name_label().into();
+            out.append(&mut nodes);
         }
         for part in PARTS {
             if !self.shown(part) {
@@ -1134,7 +1091,7 @@ impl FilePicker {
         }
         if self.kind_list.is_some() {
             let list = format!("{key}/kinds");
-            out.push(widget::node(&list, Some(key), Role::Menu, "Kinds", self.kind_list_rect(), clip));
+            out.push(widget::node(&list, Some(key), Role::Menu, "Kinds", self.kind_menu().rect(), clip));
             for (i, k) in self.kinds.iter().enumerate() {
                 let mut n = widget::node(&format!("{list}/{i}"), Some(&list), Role::Menuitem, &k.label, self.kind_row(i), clip);
                 widget::flag(&mut n, Flag::Checked, i == self.kind);
@@ -1164,14 +1121,6 @@ impl widget::Widget for FilePicker {
     }
     fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, _theme: &Theme) -> Vec<Node> {
         FilePicker::tree_nodes(self, key, parent, clip)
-    }
-}
-
-fn round(fb: &mut FrameBuf, r: Rect, radius: i32, c: Color) {
-    if radius > 0 {
-        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, c);
-    } else {
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, c);
     }
 }
 

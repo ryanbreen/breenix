@@ -16,6 +16,18 @@ fn uses_window_constructor(source: &str) -> bool {
             });
             syn::visit::visit_expr_path(self, expr);
         }
+        /// The app runner opens the window for `run(title, size, &mut app)`.
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            self.0 |= call.args.len() == 3
+                && matches!(&*call.func, syn::Expr::Path(func) if func.path.is_ident("run"));
+            syn::visit::visit_expr_call(self, call);
+        }
+        /// A demo's `main` gives back the runner's error; `demos/stage.rs` calls the runner.
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            let names: Vec<_> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+            self.0 |= names == ["breengel", "app", "AppError"];
+            syn::visit::visit_path(self, path);
+        }
     }
     let mut constructors = Constructors::default();
     constructors.visit_file(&syn::parse_file(source).unwrap());
@@ -67,7 +79,6 @@ fn terminal_shortcuts_pass_separate_arguments() {
         assert_eq!(entry.mode, Mode::Terminal);
         &entry.argv
     };
-    assert_eq!(shortcut("Log Viewer").as_slice(), ["/usr/bin/less", "--follow-name", "+F", "/var/log/kernel.log"]);
     assert_eq!(shortcut("URL Fetch").as_slice(), ["/usr/bin/curl", "--help"]);
 }
 

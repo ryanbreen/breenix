@@ -1,4 +1,4 @@
-//! Breenix Log: shows log files as they grow, one to a tab. Opens the files it is given, or
+//! Log Viewer: shows log files as they grow, one to a tab. Opens the files it is given, or
 //! `/var/log/kernel.log`. `blog/screen.rs` draws it.
 //!
 //! Navigation:
@@ -10,7 +10,7 @@
 //!   G/End        Go to bottom, enable follow
 //!   f            Toggle follow mode
 //!   /            Search; n and N go to the next match and the one before
-//!   Tab          Next tab
+//!   Tab          Next tab, and with Shift the one before; Control Tab does too, even in a search
 //!   q            Quit
 #[path = "blog/layout.rs"]
 mod layout;
@@ -24,7 +24,7 @@ mod tail;
 mod view;
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
@@ -43,11 +43,10 @@ struct Log(Screen);
 /// Take in what a tab's file has gained, or its new contents when it was cut short or
 /// replaced. Whether the tab changed. A file that cannot be read keeps what was read before.
 fn read_file(tab: &mut Tab) -> bool {
-    let before = (tab.open, tab.tail.offset());
+    let before = (tab.open, tab.tail.offset(), tab.error.take());
     let mut action = Action::Read;
     // Opening the path each time finds a file that log rotation renamed another over.
-    // The window says it waits for a file that is not there; it need not say why.
-    let _ = File::open(&tab.path).and_then(|mut file| {
+    let read = File::open(&tab.path).and_then(|mut file| {
         let meta = file.metadata()?;
         action = tab.tail.observe(meta.ino(), meta.len() as usize);
         tab.open = true;
@@ -59,7 +58,12 @@ fn read_file(tab: &mut Tab) -> bool {
         }
         Ok(())
     });
-    action != Action::Read || (tab.open, tab.tail.offset()) != before
+    // The window waits for a file that is not there, and says why it cannot read one that is.
+    tab.error = read.err().filter(|e| e.kind() != ErrorKind::NotFound).map(|e| match e.kind() {
+        ErrorKind::PermissionDenied => "You do not have permission to read it.".into(),
+        _ => e.to_string(),
+    });
+    action != Action::Read || (tab.open, tab.tail.offset()) != (before.0, before.1) || tab.error != before.2
 }
 
 impl Log {
@@ -91,7 +95,7 @@ impl App for Log {
             }
             UiEvent::Poll => self.read(),
             UiEvent::Pointer(input) => self.0.pointer(input),
-            UiEvent::Wheel { dy, .. } => self.0.wheel(*dy),
+            UiEvent::Wheel { dy, .. } => self.0.wheel(ui.pointer(), *dy),
             UiEvent::Key(key) if !self.0.searching() && types_text(key) && matches!(key.text, "q" | "Q") => {
                 ui.quit();
                 false

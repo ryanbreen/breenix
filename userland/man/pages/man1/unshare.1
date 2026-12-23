@@ -1,0 +1,118 @@
+.TH UNSHARE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+unshare \- run a program in new namespaces
+.SH SYNOPSIS
+.B unshare
+[options] [PROGRAM [ARGUMENT]...]
+.SH DESCRIPTION
+Make new namespaces, then run a program in them, or $SHELL (/bin/sh by
+default) when none is named. Everything outside the chosen namespaces stays
+shared.
+.PP
+A namespace ends with its last process. With =FILE after a long option, an
+existing file, unshare mounts the namespace there, which keeps it until
+umount(8). nsenter(1) enters it again. The file for a mount namespace has to be
+on a mount with private propagation.
+.SH NAMESPACES
+.TP
+\fB\-m\fR, \fB\-\-mount\fR[=\fIFILE\fR]
+The mount namespace.
+.TP
+\fB\-u\fR, \fB\-\-uts\fR[=\fIFILE\fR]
+The UTS namespace: host name and domain name.
+.TP
+\fB\-i\fR, \fB\-\-ipc\fR[=\fIFILE\fR]
+The IPC namespace: System V IPC and POSIX message queues.
+.TP
+\fB\-n\fR, \fB\-\-net\fR[=\fIFILE\fR]
+The network namespace.
+.TP
+\fB\-p\fR, \fB\-\-pid\fR[=\fIFILE\fR]
+The PID namespace. Only the children of unshare are in it, so use \-\-fork.
+.TP
+\fB\-U\fR, \fB\-\-user\fR[=\fIFILE\fR]
+The user namespace.
+.TP
+\fB\-C\fR, \fB\-\-cgroup\fR[=\fIFILE\fR]
+The cgroup namespace.
+.TP
+\fB\-T\fR, \fB\-\-time\fR[=\fIFILE\fR]
+The time namespace.
+.SH USER NAMESPACES
+.TP
+\fB\-r\fR, \fB\-\-map\-root\-user\fR
+Map the caller's user and group to root, which gives the program every capability inside. Implies \-\-user and \-\-setgroups=deny.
+.TP
+\fB\-c\fR, \fB\-\-map\-current\-user\fR
+Map the caller's user and group to themselves. Implies \-\-user and \-\-setgroups=deny.
+.TP
+\fB\-\-map\-user\fR \fIUSER\fR, \fB\-\-map\-group\fR \fIGROUP\fR
+Map the caller to this user or group, a name or a number.
+.TP
+\fB\-\-map\-users\fR \fIIDS\fR, \fB\-\-map\-groups\fR \fIIDS\fR
+Map a range: INNER:OUTER:COUNT. auto maps the caller's range in /etc/subuid or /etc/subgid from 0 on, subids maps it to itself, and all maps every ID to itself. These can be repeated, and need newuidmap(1) and newgidmap(1) unless the caller is root.
+.TP
+\fB\-\-map\-auto\fR, \fB\-\-map\-subids\fR
+Both of \-\-map\-users and \-\-map\-groups, with auto or with subids.
+.TP
+\fB\-\-setgroups\fR allow|deny
+Let setgroups(2) work in the user namespace, or not. An ordinary user can map a group only with deny.
+.TP
+\fB\-\-keep\-caps\fR
+Keep the capabilities of the user namespace in the program, whatever its user ID.
+.SH OTHER OPTIONS
+.TP
+\fB\-f\fR, \fB\-\-fork\fR
+Run the program as a child, and end as it ends.
+.TP
+\fB\-\-kill\-child\fR[=\fISIGNAL\fR]
+Send the child SIGNAL, KILL by default, when unshare ends. Implies \-\-fork.
+.TP
+\fB\-\-mount\-proc\fR[=\fIDIR\fR]
+Mount proc(5) on DIR, /proc by default, before the program runs. Implies \-\-mount.
+.TP
+\fB\-\-mount\-binfmt\fR[=\fIDIR\fR]
+Mount binfmt_misc on DIR, /proc/sys/fs/binfmt_misc by default. Implies \-\-mount and \-\-user.
+.TP
+\fB\-l\fR, \fB\-\-load\-interp\fR \fIRULE\fR
+Register an interpreter in the namespace's binfmt_misc. Implies \-\-mount\-binfmt.
+.TP
+\fB\-\-propagation\fR \fIMODE\fR
+The propagation of the mounts in a new mount namespace: private (the default), shared, slave, or unchanged.
+.TP
+\fB\-\-monotonic\fR \fISECONDS\fR, \fB\-\-boottime\fR \fISECONDS\fR
+Offset a clock of the time namespace. This needs \-\-time.
+.TP
+\fB\-R\fR, \fB\-\-root\fR \fIDIR\fR
+Run the program with DIR as its root directory.
+.TP
+\fB\-w\fR, \fB\-\-wd\fR \fIDIR\fR
+Run the program in DIR.
+.TP
+\fB\-S\fR, \fB\-\-setuid\fR \fIUID\fR
+Run the program with this user ID.
+.TP
+\fB\-G\fR, \fB\-\-setgid\fR \fIGID\fR
+Run the program with this group ID and no supplementary groups.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH NOTES
+Without \-\-user, each namespace needs the CAP_SYS_ADMIN capability.
+.PP
+A user ID, a group ID, or a mapping that is out of range is refused.
+.SH EXIT STATUS
+The program's own status. 1 when unshare fails, 126 when the program cannot be
+run, and 127 when it is not found. With \-\-fork, unshare ends by the signal
+that ended the child.
+.SH EXAMPLE
+.EX
+unshare \-r \-p \-f \-\-mount\-proc ps
+unshare \-\-uts=/root/uts sh \-c 'hostname inner'
+nsenter \-\-uts=/root/uts hostname
+.EE
+.SH SEE ALSO
+nsenter(1), lsns(8), setpriv(1), unshare(2), namespaces(7), user_namespaces(7)

@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ScreenSelection(unittest.TestCase):
     def test_screen_replacement(self):
-        source = (ROOT / 'userspace/programs/src/bterm.rs').read_text()
-        wrapper = source[source.index('struct TermEmu {'):source.index('    /// Paint changed cells:')]
+        source = (ROOT / 'userspace/programs/src/bterm/grid.rs').read_text()
+        wrapper = source[source.index('pub struct TermEmu {'):source.index('    /// Paint changed cells:')]
         fixture = (ROOT / 'tests/fixtures/bterm_screen_selection_host.rs').read_text()
         fixture = fixture.replace('SELECTION_PATH', str(ROOT / 'userspace/programs/src/bterm/selection.rs'))
         fixture = fixture.replace('// TERMINAL_CODE', wrapper + '\n}')

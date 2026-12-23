@@ -68,6 +68,8 @@ pub enum Key {
     Char,
     PageUp,
     PageDown,
+    /// A function key, by its number.
+    F(u8),
 }
 
 #[derive(Clone, Copy, Debug)]

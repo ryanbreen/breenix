@@ -16,6 +16,7 @@ dependencies = [
 name = "breengel"
 version = "0.1.0"
 dependencies = [
+ "bu-time",
  "libbreenix",
  "libbui",
  "libclipboard",

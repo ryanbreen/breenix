@@ -1,0 +1,6 @@
+.lf 1 text
+foo
+ .so inc.1
+text .so inc.1
+.so p
+.if 1 .so inc.1

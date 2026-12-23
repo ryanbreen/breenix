@@ -12,7 +12,9 @@ use std::{
     process::ExitCode,
 };
 
+pub mod front;
 pub mod map;
+pub mod unicode;
 
 pub const K_RAW: u8 = 0;
 pub const K_XLATE: u8 = 1;

@@ -1,0 +1,13 @@
+show-loopback	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+show-missing	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+list-loopback	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+stats	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+add-refused	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+add-gre	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+add-sit	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+change-refused	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+del-missing	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+add-no-mode	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+add-key	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+bad-address	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3
+short-address	sha256:79a16a19c55dc1a3eb68830dc8bfb47cb05b5844b21fdd5783d465b6b6f05b46 iptunnel	net-tools 2.10-1.3

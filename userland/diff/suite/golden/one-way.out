@@ -1,0 +1,4 @@
+Only in l: gone
+diff -rP -X list l/more r/more
+0a1
+> right

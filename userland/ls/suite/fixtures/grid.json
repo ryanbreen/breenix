@@ -1,0 +1,9 @@
+{"entries": [
+  {"path": "grid", "kind": "directory"},
+  {"path": "grid/a.zz", "kind": "file"},
+  {"path": "grid/bbbbbb.c", "kind": "file"},
+  {"path": "grid/cc.a", "kind": "file"},
+  {"path": "grid/dddddddddd", "kind": "file"},
+  {"path": "grid/e.c", "kind": "file"},
+  {"path": "grid/ff", "kind": "file"}
+]}

@@ -61,41 +61,6 @@ fn passwd_uid(passwd: &[u8], name: &[u8]) -> Option<u32> {
     std::str::from_utf8(field).ok()?.parse().ok()
 }
 
-/// A whole field read as strtoul(3) reads one in base 0: leading white
-/// space, an optional plus sign, then `0x` for hexadecimal, a leading `0`
-/// for octal, or decimal digits, up to the end of the field. A minus sign
-/// or a value past 64 bits does not parse.
-fn number(field: &[u8]) -> Option<u64> {
-    let field = field.trim_ascii_start();
-    let field = field.strip_prefix(b"+").unwrap_or(field);
-    let (radix, digits) = match field {
-        [b'0', b'x' | b'X', rest @ ..] if rest.first().is_some_and(u8::is_ascii_hexdigit) => (16, rest),
-        [b'0', rest @ ..] if !rest.is_empty() => (8, rest),
-        _ => (10, field),
-    };
-    if digits.is_empty() {
-        return None;
-    }
-    digits.iter().try_fold(0u64, |value, &b| {
-        let digit = (b as char).to_digit(radix)?;
-        value.checked_mul(u64::from(radix))?.checked_add(u64::from(digit))
-    })
-}
-
-/// The ranges in `text` that belong to `user`, whose user ID is `uid`.
-fn ranges(text: &[u8], user: &[u8], uid: Option<u32>) -> Vec<(u64, u64)> {
-    let uid = uid.map(|n| n.to_string());
-    text.split(|&b| b == b'\n')
-        .filter_map(|line| {
-            let mut fields = line.split(|&b| b == b':');
-            let owner = fields.next()?;
-            let (start, count) = (fields.next()?, fields.next()?);
-            let ours = owner == user || uid.as_deref().is_some_and(|id| owner == id.as_bytes());
-            ours.then_some((number(start)?, number(count)?))
-        })
-        .collect()
-}
-
 pub fn run(args: &[OsString], source: &mut dyn Source, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // The reference reads its arguments by place, not with getopt(3): only
     // a first argument of -g or -h is an option.
@@ -121,7 +86,11 @@ pub fn run(args: &[OsString], source: &mut dyn Source, out: &mut dyn Write, err:
         return 1;
     };
     let found = match source.ranges(groups) {
-        Ok(text) => ranges(&text, user, source.uid(user)),
+        Ok(text) => {
+            let uid = source.uid(user).map(|uid| uid.to_string());
+            let uid = uid.as_ref().map_or(user, |uid| uid.as_bytes());
+            bu_subid::ranges(&text, &[user, uid])
+        }
         Err(_) => Vec::new(),
     };
     if found.is_empty() {

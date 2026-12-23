@@ -3668,7 +3668,7 @@ fn change_credentials(
             if peer == pid
                 || (!row.is_terminated() && row.thread_group_id.unwrap_or(peer.as_u64()) == group)
             {
-                row.cred = credentials.clone();
+                row.cred.adopt(&credentials);
                 row.publish_identity();
             }
         }

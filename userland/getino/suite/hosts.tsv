@@ -1,0 +1,10 @@
+userns	macos-unsupported	host lacks the facility
+userns	freebsd-unsupported	host lacks the facility
+two-processes	macos-unsupported	host lacks the facility
+two-processes	freebsd-unsupported	host lacks the facility
+same-option-twice	macos-unsupported	host lacks the facility
+same-option-twice	freebsd-unsupported	host lacks the facility
+missing	macos-unsupported	host lacks the facility
+missing	freebsd-unsupported	host lacks the facility
+missing-namespace	macos-unsupported	host lacks the facility
+missing-namespace	freebsd-unsupported	host lacks the facility

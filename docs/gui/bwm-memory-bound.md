@@ -18,7 +18,7 @@ unlimited number of clients consumes constant memory.
 
 | Retained allocation and source | Growth trigger | Bound and retirement |
 |---|---|---|
-| Window metadata, `bwm.rs:160`, `bwm/desk.rs:284` | One fixed-size `Window` per discovered client | O(N) capacity; no title allocation (inline 32 bytes); discovery removes departed windows at `desk.rs:204`. No append for an ordinary client commit. |
+| Window metadata, `bwm.rs:160`, `bwm/desk.rs:284` | One fixed-size `Window` per discovered client | O(N) capacity; no title allocation (two titles inline, 64 bytes each); discovery removes departed windows at `desk.rs:204`. No append for an ordinary client commit. |
 | Stack order, creation order, chromeless ids and minimized ids, `bwm/stack.rs:4` | Window creation/minimization | Four O(N) vectors; duplicate membership is refused, removal retires ids at `stack.rs:87`. Raises remove and insert at unchanged length. |
 | Working frame layers, `bwm.rs:217`, `bwm/chrome.rs:445` | Visible client count | O(N) `Layer` capacity. Previously collected a replacement each presentation; now clears and extends the working vector. Eight layers occupy 640 capacity bytes on the tested host. |
 | Saved validation layers, `bwm/chrome.rs:8`, `bwm/chrome/validation.rs:19`, `bwm.rs:653` | Successful presentation | One O(N) scene; a presentation updates that single scene. `PresentedScene::clone_from` reuses its layer vector; the working scene is returned to the loop for reuse. Invalidation drops the saved scene at `validation.rs:49`; a later reacquisition can allocate it again. |

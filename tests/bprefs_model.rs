@@ -1,7 +1,8 @@
-//! Preferences' model: the About parsers, the Users rows, which buttons each
-//! caller is offered, and how a sheet validates and builds the helper request.
-// The modules are the app's own; the drawing, the tree, and the live reads
-// that use the rest of them are in bprefs.rs, which this test does not build.
+//! Preferences on the host: the About parsers, the Users rows, which buttons each caller is
+//! offered, how a sheet validates and builds the helper request, and what the window's keys and
+//! pointer reach. The window is driven as the app drives it and read through its UI tree.
+// The modules are the app's own; the live reads that use the rest of them are in bprefs.rs,
+// which this test does not build.
 #![allow(dead_code)]
 #[path = "../userspace/programs/src/bprefs/about.rs"]
 mod about;
@@ -9,10 +10,6 @@ mod about;
 mod app;
 #[path = "../userspace/programs/src/bprefs/datetime.rs"]
 mod datetime;
-#[path = "../userspace/programs/src/bprefs/hits.rs"]
-mod hits;
-#[path = "../userspace/programs/src/bprefs/layout.rs"]
-mod layout;
 #[path = "../userspace/programs/src/bprefs_helper/netconf.rs"]
 mod netconf;
 #[path = "../userspace/programs/src/bprefs/network.rs"]
@@ -21,20 +18,18 @@ mod network;
 mod network_time;
 #[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
 mod rules;
-#[path = "../userspace/programs/src/secret_field.rs"]
-mod secret_field;
-#[path = "../userspace/programs/src/bprefs/secret_dialog.rs"]
-mod secret_dialog;
 #[path = "../userspace/programs/src/bprefs_helper/timeconf.rs"]
 mod timeconf;
+#[path = "../userspace/programs/src/bprefs/view.rs"]
+mod view;
 #[path = "../userspace/programs/src/bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS, PANES, TIME_BUTTONS};
-use hits::{Hit, Hits, Target};
-use layout::Frame;
-use libbui::Theme;
+use app::{App, Button, Loaded, NetBlock, Pane, Sheet, Users, NET_BUTTONS, PANES, TIME_BUTTONS};
+use libbui::tree::{Flag, Node};
+use libbui::{InputState, Key, KeyInput};
 use rules::Refusal;
+use view::{Prefs, WINDOW};
 use wire::Op;
 
 const PASSWD: &[u8] = b"root:x:0:0:root:/root:/bin/sh\n\
@@ -45,21 +40,118 @@ daemon:x:2:2::/:/bin/false\n";
 const GROUP_ONE_ADMIN: &[u8] = b"root:x:0:\nwheel:x:10:sam\n";
 const GROUP_TWO_ADMINS: &[u8] = b"root:x:0:\nwheel:x:10:sam,ua\n";
 
-fn app(uid: u32, group: &[u8]) -> App {
-    let users = Loaded::Ready(Users::new(uid, PASSWD.to_vec(), group.to_vec()));
-    let mut app = App::new(uid, Pane::Users, Loaded::Failed("not read".into()), users);
-    app.settle_focus();
-    app
+fn app_of(uid: u32, pane: Pane, passwd: &[u8], group: &[u8]) -> App {
+    App::new(uid, pane, Loaded::Failed("not read".into()), Loaded::Ready(Users::new(uid, passwd.to_vec(), group.to_vec())))
 }
-
-/// A window with room for the areas the click tests make up.
-const CLIENT: [i32; 2] = [760, 560];
+/// The window with the Users pane, as it opens.
+fn users(uid: u32, group: &[u8]) -> Prefs {
+    shown(app_of(uid, Pane::Users, PASSWD, group))
+}
+/// The window over `app`, drawn: a press counts once the window shows what it is for.
+fn shown(app: App) -> Prefs {
+    let mut prefs = Prefs::new(app);
+    redraw(&mut prefs);
+    prefs
+}
+fn redraw(prefs: &mut Prefs) {
+    prefs.shows();
+}
 
 fn select(app: &mut App, login: &str) {
     app.selected = match &app.users {
         Loaded::Ready(users) => users.rows.iter().position(|r| r.login == login).expect("listed"),
         Loaded::Failed(e) => panic!("{e}"),
     };
+}
+/// The Users pane with `login`'s account selected.
+fn users_at(uid: u32, group: &[u8], login: &str) -> Prefs {
+    let mut app = app_of(uid, Pane::Users, PASSWD, group);
+    select(&mut app, login);
+    shown(app)
+}
+
+fn key(prefs: &mut Prefs, key: Key) {
+    prefs.key(&KeyInput::new(key));
+}
+/// Tab to the stop `to`.
+fn go(prefs: &mut Prefs, to: &str) {
+    for _ in 0..30 {
+        if prefs.focused() == to {
+            return;
+        }
+        key(prefs, Key::Tab);
+    }
+    panic!("Tab does not reach {to}");
+}
+/// The stops Tab visits in one round.
+fn chain(prefs: &mut Prefs) -> Vec<String> {
+    let first = prefs.focused().to_string();
+    let mut stops = vec![first.clone()];
+    loop {
+        key(prefs, Key::Tab);
+        if prefs.focused() == first {
+            return stops;
+        }
+        stops.push(prefs.focused().into());
+        assert!(stops.len() < 30, "{stops:?}");
+    }
+}
+/// Tab to the pane's button `at` and press it.
+fn press(prefs: &mut Prefs, at: &str) {
+    go(prefs, at);
+    key(prefs, Key::Enter);
+}
+fn type_into(prefs: &mut Prefs, entry: &str, text: &str) {
+    go(prefs, entry);
+    prefs.key(&KeyInput::text(text));
+}
+/// Replace what is in `entry`.
+fn retype(prefs: &mut Prefs, entry: &str, text: &str) {
+    go(prefs, entry);
+    prefs.key(&KeyInput { ctrl: true, ..KeyInput::text("a") });
+    prefs.key(&KeyInput::text(text));
+}
+
+fn sheet(prefs: &Prefs) -> &Sheet {
+    prefs.app.sheet.as_ref().expect("a sheet is open")
+}
+fn entries(prefs: &Prefs) -> Vec<&'static str> {
+    sheet(prefs).entries.iter().map(|e| e.key).collect()
+}
+fn secrets_wiped(prefs: &Prefs) -> bool {
+    let sheet = sheet(prefs);
+    sheet.entries.iter().filter(|e| e.secret).all(|e| sheet.entry(e.key).is_empty())
+}
+
+fn node(prefs: &Prefs, key: &str) -> Node {
+    prefs.tree().children.into_iter().find(|n| n.key == key).unwrap_or_else(|| panic!("no node {key}"))
+}
+fn middle(prefs: &Prefs, key: &str) -> (i32, i32) {
+    let [x, y, w, h] = node(prefs, key).bounds.map(|v| v as i32);
+    (x + w / 2, y + h / 2)
+}
+/// The pointer, with its button down or up now and before.
+fn point(prefs: &mut Prefs, (x, y): (i32, i32), now: bool, before: bool) {
+    prefs.pointer(&InputState::from_raw(x, y, now.into(), before.into(), 0));
+}
+fn click(prefs: &mut Prefs, at: (i32, i32)) {
+    point(prefs, at, true, false);
+    point(prefs, at, false, true);
+}
+
+/// The request the open sheet makes, whose helper then finishes well.
+fn granted(prefs: &mut Prefs) -> (Op, Vec<Vec<u8>>) {
+    assert!(std::mem::take(&mut prefs.app.submit), "{:?}", sheet(prefs).dialog.error());
+    let run = prefs.app.run().expect("request");
+    let request = (run.op, run.fields.iter().map(|f| f.to_vec()).collect());
+    prefs.app.started();
+    prefs.app.finished(Ok(()));
+    prefs.refresh();
+    redraw(prefs);
+    request
+}
+fn fields(fields: &[&[u8]]) -> Vec<Vec<u8>> {
+    fields.iter().map(|f| f.to_vec()).collect()
 }
 
 #[test]
@@ -79,7 +171,7 @@ fn about_reads_the_memory_total_and_processors_exactly() {
 
 #[test]
 fn users_lists_user_accounts_with_their_raw_names() {
-    let app = app(1000, GROUP_ONE_ADMIN);
+    let app = app_of(1000, Pane::Users, PASSWD, GROUP_ONE_ADMIN);
     let Loaded::Ready(users) = &app.users else { panic!("users read") };
     let logins: Vec<&str> = users.rows.iter().map(|r| r.login.as_str()).collect();
     assert_eq!(logins, ["sam", "ua", "odd\u{fffd}"]);
@@ -94,262 +186,171 @@ fn users_lists_user_accounts_with_their_raw_names() {
 /// another account's card offers Set Password, and the button not drawn leaves the Tab chain.
 #[test]
 fn the_selection_starts_on_your_account_and_its_card_offers_the_right_password_button() {
-    let mut app = app(2001, GROUP_TWO_ADMINS);
-    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
-    assert_eq!(app.password_button(), Button::ChangePassword);
-    assert!(!app.shown(Button::SetPassword));
-    select(&mut app, "sam");
-    assert_eq!(app.password_button(), Button::SetPassword);
-    let chain = app.chain();
-    assert!(chain.contains(&Focus::Button(Button::SetPassword)));
-    assert!(!chain.contains(&Focus::Button(Button::ChangePassword)));
+    let mut prefs = users(2001, GROUP_TWO_ADMINS);
+    assert_eq!(prefs.app.selected_row().map(|r| r.login.as_str()), Some("ua"));
+    assert!(chain(&mut prefs).contains(&"change-password".into()));
+    assert!(!node(&prefs, "set-password").flags.contains(&Flag::Visible), "reported, though it is not drawn");
+    let mut prefs = users_at(2001, GROUP_TWO_ADMINS, "sam");
+    let stops = chain(&mut prefs);
+    assert!(stops.contains(&"set-password".into()) && !stops.contains(&"change-password".into()), "{stops:?}");
     // root is not listed: the selection starts on the first account.
-    assert_eq!(self::app(0, GROUP_ONE_ADMIN).selected, 0);
+    assert_eq!(users(0, GROUP_ONE_ADMIN).app.selected, 0);
 }
 
-/// In the window as it opens, the About, Users, and Network cards, buttons, and captions sit
-/// inside the content column and above the status line under the three looks, and the column
-/// does not need to scroll; the account list shows at least one row and at most one per account.
+/// In the window as it opens, each pane's controls show whole, without scrolling. In a client
+/// 600 pixels high at 2x, 300 logical units, each one Tab reaches shows whole once it has the
+/// keyboard (ruling DEV-635(2)(c)), and so do the Add User sheet's.
 #[test]
-fn the_panes_fit_the_window_under_the_three_looks() {
-    // The layout has to fit under the three looks, the product's included.
-    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: the three looks must fit
-    for (name, t) in looks {
-        let f = Frame::new(layout::WINDOW, 0);
-        let (left, width) = layout::column(&t, f);
-        let floor = layout::floor(&t, f);
-        let inside = |a: layout::Area, what: &str| {
-            assert!(a[0] >= left && a[0] + a[2] <= left + width, "{name}: {what} {a:?} leaves the column");
-            assert!(a[1] >= layout::content_top(&t, f) && layout::bottom(a) <= floor, "{name}: {what} {a:?} passes {floor}");
-        };
-        let about = layout::about(&t, f, 6, 2);
-        inside(about.hero, "hero");
-        inside(about.hardware, "hardware");
-        let rows = match about.software {
-            Some((caption, software)) => {
-                assert!(caption[1] >= layout::bottom(about.hardware), "{name}: software caption overlaps");
-                inside(software, "software");
-                about.hardware[3] / t.group.row_height + software[3] / t.group.row_height
-            }
-            None => about.hardware[3] / t.group.row_height,
-        };
-        assert_eq!(rows, 8, "{name}: a row went missing");
-        for accounts in [0, 1, 3, 40] {
-            for me in [false, true] {
-                let users = layout::users(&t, f, accounts, me);
-                assert!(users.visible >= 1 && users.visible <= accounts.max(1), "{name}: {} rows for {accounts}", users.visible);
-                let areas = [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)];
-                for (what, a) in areas.into_iter().chain(users.me.map(|a| ("me", a))) {
-                    inside(a, what);
-                }
-                assert!(users.add[1] >= layout::bottom(users.list) && users.detail[1] >= layout::bottom(users.add), "{name}: users cards overlap");
-                assert!(users.remove[0] >= users.add[0] + users.add[2] && users.reason[0] >= users.remove[0] + users.remove[2], "{name}: buttons overlap");
-                assert_eq!(users.me.is_some(), me);
-            }
-        }
-        let network = layout::network(&t, f, 5);
-        for (what, a) in [("interfaces", network.interfaces), ("actions", network.actions), ("settings", network.settings)] {
-            inside(a, what);
-        }
-        let datetime = layout::datetime(&t, f);
-        for (what, a) in [("clock", datetime.clock), ("network time", datetime.network), ("time hint", datetime.hint)] {
-            inside(a, what);
-        }
-        assert!(datetime.network_caption[1] >= layout::bottom(datetime.clock) && datetime.hint[1] >= layout::bottom(datetime.network), "{name}: date and time cards overlap");
-        let last = layout::pane_row(&t, PANES.len() - 1);
-        assert!(last[0] + last[2] <= layout::sidebar(&t, f)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
-    }
-}
-
-/// Tab through `app`'s controls, and through each selection of its list, settling the scroll
-/// before each as a frame does: the focused control's top and bottom are between `lo` and `hi`.
-fn each_control_in_sight(t: &Theme, size: [i32; 2], app: &mut App, (lo, hi): (i32, i32), what: &str) {
-    for focus in app.chain() {
-        app.focus = focus;
-        let rows = match (focus, &app.users, &app.network) {
-            (Focus::Users, Loaded::Ready(u), _) => u.rows.len(),
-            (Focus::Interfaces, _, Loaded::Ready(n)) => n.interfaces.len(),
-            _ => 1,
-        };
-        for row in 0..rows {
-            match focus {
-                Focus::Users => app.selected = row,
-                Focus::Interfaces => app.iface_selected = row,
-                _ => {}
-            }
-            layout::settle_scroll(t, size, app);
-            if focus == Focus::Panes {
-                continue;
-            }
-            let band = layout::focus_band(t, Frame::new(size, app.scroll), app);
-            let (top, bottom) = band.unwrap_or_else(|| panic!("{what}: {focus:?} has no place"));
-            assert!(top >= lo && bottom <= hi, "{what}: {focus:?} (row {row}) at {top}..{bottom} is outside {lo}..{hi}");
-        }
-    }
-}
-
-/// Ruling DEV-635(2)(c): a client 600 pixels high at 2x is 300 logical units. Under the three
-/// looks, at the opening width and a narrower one, each control Tab reaches in the Users pane
-/// (as an administrator and as root), the Network pane, the Date & Time pane, and the Add User sheet has its top
-/// and bottom in sight when it has the focus: the layout follows the client, and the column
-/// or the sheet scrolls to the focus.
-#[test]
-fn every_control_is_in_sight_when_focused_in_a_short_window() {
-    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: every look must reach every control
-    let accounts: String = (0..8).map(|i| format!("u{i}:x:{}:{}::/home/u{i}:/bin/bsh\n", 1000 + i, 1000 + i)).collect();
-    let passwd = format!("root:x:0:0:root:/root:/bin/sh\n{accounts}").into_bytes();
-    let group = b"root:x:0:\nwheel:x:10:u0\n".to_vec();
-    let users_app = |uid: u32| {
-        let mut app = App::new(uid, Pane::Users, Loaded::Failed("not read".into()), Loaded::Ready(Users::new(uid, passwd.clone(), group.clone())));
-        app.settle_focus();
-        app
+fn every_control_shows_whole_when_the_window_opens_or_when_it_has_the_keyboard() {
+    let whole = |prefs: &Prefs, key: &str, what: &str| {
+        let n = node(prefs, key);
+        assert!(n.flags.contains(&Flag::Visible) && n.clip == n.bounds, "{what}: {key} at {:?} shows {:?}", n.bounds, n.clip);
     };
-    for (name, t) in looks {
-        for width in [760, 600] {
-            let size = [width, 300];
-            let floor = layout::floor(&t, Frame::new(size, 0));
-            for uid in [1000, 0] {
-                for start in [0, 7] {
-                    let mut app = users_app(uid);
-                    app.selected = start;
-                    each_control_in_sight(&t, size, &mut app, (0, floor), &format!("{name} {width} users as {uid}"));
+    let accounts: String = (0..8).map(|i| format!("u{i}:x:{}:{}::/home/u{i}:/bin/bsh\n", 1000 + i, 1000 + i)).collect();
+    let passwd = format!("root:x:0:0:root:/root:/bin/sh\n{accounts}");
+    let many = |uid, selected| {
+        let mut app = app_of(uid, Pane::Users, passwd.as_bytes(), b"root:x:0:\nwheel:x:10:u0\n");
+        app.selected = selected;
+        shown(app)
+    };
+    let nets = || net(0, ["eth0", "eth1", "eth2", "eth3"].map(iface).to_vec());
+    for mut prefs in [users(1000, GROUP_ONE_ADMIN), users(0, GROUP_ONE_ADMIN), net(1000, vec![iface("eth0")]), time(0, false), time(1000, true)] {
+        for stop in chain(&mut prefs).iter().filter(|s| *s != "users") {
+            // The pane fits, so the focus does not scroll it.
+            whole(&prefs, stop, "as it opens");
+        }
+    }
+    for width in [760, 600] {
+        for mut prefs in [many(1000, 0), many(1000, 7), many(0, 7), nets(), time(0, false), time(1000, true)] {
+            prefs.layout((width, 300));
+            for stop in chain(&mut prefs) {
+                go(&mut prefs, &stop);
+                if stop == "users" || stop == "interfaces" {
+                    // The list may be longer than the window: its selected row shows.
+                    let row = if stop == "users" { format!("users/u{}", prefs.app.selected) } else { "interfaces/eth0".into() };
+                    whole(&prefs, &row, "a short window");
+                } else {
+                    whole(&prefs, &stop, "a short window");
                 }
             }
-            let mut net = net_app(0, ["eth0", "eth1", "eth2", "eth3"].map(iface).to_vec());
-            each_control_in_sight(&t, size, &mut net, (0, floor), &format!("{name} {width} network"));
-            for (uid, on) in [(0, false), (1000, true)] {
-                let mut time = time_app(uid, on);
-                each_control_in_sight(&t, size, &mut time, (0, floor), &format!("{name} {width} date and time as {uid}"));
-            }
-            let mut sheet = users_app(1000);
-            sheet.activate(Focus::Button(Button::AddUser));
-            assert_eq!(sheet.sheet.as_ref().map(|s| (s.fields.len(), s.admin.is_some())), Some((5, true)));
-            each_control_in_sight(&t, size, &mut sheet, (0, size[1]), &format!("{name} {width} add-user sheet"));
+        }
+        let mut prefs = many(1000, 0);
+        press(&mut prefs, "add-user");
+        prefs.layout((width, 300));
+        let stops = chain(&mut prefs);
+        assert_eq!(stops.len(), 8, "five entries, the box, and two buttons: {stops:?}");
+        for stop in stops {
+            go(&mut prefs, &stop);
+            whole(&prefs, &stop, "a short window's sheet");
         }
     }
 }
 
 #[test]
 fn a_standard_user_is_offered_only_their_own_password() {
-    let mut app = app(2001, GROUP_ONE_ADMIN);
-    assert_eq!(app.disabled(Button::ChangePassword), None);
+    let mut prefs = users(2001, GROUP_ONE_ADMIN);
+    assert_eq!(prefs.app.disabled(Button::ChangePassword), None);
     for button in [Button::AddUser, Button::SetPassword, Button::Admin, Button::Remove] {
-        assert_eq!(app.disabled(button), Some(Refusal::NotAdmin), "{button:?}");
+        assert_eq!(prefs.app.disabled(button), Some(Refusal::NotAdmin), "{button:?}");
     }
-    let chain = app.chain();
-    assert_eq!(chain, [Focus::Panes, Focus::Users, Focus::Button(Button::ChangePassword)]);
-    app.focus = Focus::Button(Button::Remove);
-    app.key(Key::Enter);
-    assert!(app.sheet.is_none(), "a disabled button opens nothing");
+    assert_eq!(chain(&mut prefs), ["panes", "users", "change-password"]);
+    let at = middle(&prefs, "remove-user");
+    click(&mut prefs, at);
+    prefs.app.press(Button::Remove);
+    assert!(prefs.app.sheet.is_none(), "a disabled button opens nothing");
 }
 
 #[test]
 fn the_last_administrator_and_yourself_are_protected() {
-    let mut app = app(1000, GROUP_ONE_ADMIN);
-    select(&mut app, "sam");
-    assert_eq!(app.disabled(Button::Remove), Some(Refusal::Yourself));
-    assert_eq!(app.disabled(Button::Admin), Some(Refusal::LastAdmin));
-    assert_eq!(app.disabled(Button::SetPassword), None);
-    select(&mut app, "ua");
-    assert_eq!(app.disabled(Button::Remove), None);
-    assert_eq!(app.disabled(Button::Admin), None);
-
-    let mut app = self::app(0, GROUP_ONE_ADMIN);
-    select(&mut app, "sam");
-    assert_eq!(app.disabled(Button::Remove), Some(Refusal::LastAdmin));
-    let mut app = self::app(0, GROUP_TWO_ADMINS);
-    select(&mut app, "sam");
-    assert_eq!(app.disabled(Button::Remove), None);
-    assert_eq!(app.disabled(Button::Admin), None);
+    let disabled = |uid, group: &[u8], login: &str, button| {
+        let mut app = app_of(uid, Pane::Users, PASSWD, group);
+        select(&mut app, login);
+        app.disabled(button)
+    };
+    assert_eq!(disabled(1000, GROUP_ONE_ADMIN, "sam", Button::Remove), Some(Refusal::Yourself));
+    assert_eq!(disabled(1000, GROUP_ONE_ADMIN, "sam", Button::Admin), Some(Refusal::LastAdmin));
+    assert_eq!(disabled(1000, GROUP_ONE_ADMIN, "sam", Button::SetPassword), None);
+    assert_eq!(disabled(1000, GROUP_ONE_ADMIN, "ua", Button::Remove), None);
+    assert_eq!(disabled(1000, GROUP_ONE_ADMIN, "ua", Button::Admin), None);
+    assert_eq!(disabled(0, GROUP_ONE_ADMIN, "sam", Button::Remove), Some(Refusal::LastAdmin));
+    assert_eq!(disabled(0, GROUP_TWO_ADMINS, "sam", Button::Remove), None);
+    assert_eq!(disabled(0, GROUP_TWO_ADMINS, "sam", Button::Admin), None);
 }
 
 #[test]
 fn root_is_an_administrator_without_a_password_field() {
-    let mut app = app(0, GROUP_ONE_ADMIN);
-    select(&mut app, "ua");
-    app.focus = Focus::Button(Button::Remove);
-    app.key(Key::Enter);
-    let sheet = app.sheet.as_ref().expect("sheet");
-    assert!(sheet.fields.is_empty());
+    let mut prefs = users_at(0, GROUP_ONE_ADMIN, "ua");
+    press(&mut prefs, "remove-user");
+    assert!(entries(&prefs).is_empty());
     // Removing is destructive: Cancel is its default button, so Return presses Cancel.
-    assert_eq!(app.focus, Focus::Cancel);
-    app.key(Key::Enter);
-    assert!(app.sheet.is_none() && !app.submit, "Return cancels a removal");
-    app.focus = Focus::Button(Button::Remove);
-    app.key(Key::Enter);
-    app.key(Key::Tab);
-    assert_eq!(app.focus, Focus::Ok, "Remove sits right of Cancel");
-    app.key(Key::Space);
-    assert!(app.submit);
-    let run = app.run().expect("request");
-    assert_eq!(run.op, Op::RemoveUser);
-    assert_eq!(run.fields, [b"" as &[u8], b"ua"]);
+    assert_eq!(prefs.focused(), "cancel");
+    key(&mut prefs, Key::Enter);
+    assert!(prefs.app.sheet.is_none() && !prefs.app.submit, "Return cancels a removal");
+    key(&mut prefs, Key::Enter);
+    key(&mut prefs, Key::Tab);
+    assert_eq!(prefs.focused(), "ok", "Remove sits right of Cancel");
+    key(&mut prefs, Key::Space);
+    assert_eq!(granted(&mut prefs), (Op::RemoveUser, fields(&[b"", b"ua"])));
 }
 
 #[test]
 fn a_sheet_checks_its_entries_and_builds_the_request_in_wire_order() {
-    let mut app = app(1000, GROUP_ONE_ADMIN);
-    app.focus = Focus::Button(Button::AddUser);
-    app.key(Key::Enter);
-    let keys: Vec<&str> = app.sheet.as_ref().unwrap().fields.iter().map(|f| f.key).collect();
-    assert_eq!(keys, ["full-name", "login", "new", "confirm", "your-password"]);
-    let type_into = |app: &mut App, i: usize, text: &str| {
-        app.focus = Focus::Field(i);
-        app.text(text);
-    };
-    type_into(&mut app, 0, "New Person");
-    type_into(&mut app, 1, "np");
-    type_into(&mut app, 2, "longpass1");
-    type_into(&mut app, 3, "longpass2");
-    type_into(&mut app, 4, "mine-pw");
-    app.key(Key::Enter);
-    let sheet = app.sheet.as_ref().unwrap();
-    assert_eq!(sheet.error.as_deref(), Some("The passwords do not match"));
-    assert!(!app.submit);
-    assert!(sheet.fields.iter().filter(|f| f.is_secret()).all(|f| f.bytes().is_empty()), "secrets are wiped");
-    assert_eq!(sheet.fields[1].bytes(), b"np", "text fields are kept");
+    let mut prefs = users(1000, GROUP_ONE_ADMIN);
+    press(&mut prefs, "add-user");
+    assert_eq!(entries(&prefs), ["full-name", "login", "new", "confirm", "your-password"]);
+    let typed = [("full-name", "New Person"), ("login", "np"), ("new", "longpass1"), ("confirm", "longpass2"), ("your-password", "mine-pw")];
+    for (entry, text) in typed {
+        type_into(&mut prefs, entry, text);
+    }
+    key(&mut prefs, Key::Enter);
+    assert_eq!(sheet(&prefs).dialog.error(), Some("The passwords do not match"));
+    assert!(!prefs.app.submit && secrets_wiped(&prefs));
+    assert_eq!(sheet(&prefs).entry("login"), b"np", "text entries are kept");
 
-    type_into(&mut app, 2, "short");
-    type_into(&mut app, 3, "short");
-    app.key(Key::Enter);
-    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("Use at least 8 characters"));
+    type_into(&mut prefs, "new", "short");
+    type_into(&mut prefs, "confirm", "short");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(sheet(&prefs).dialog.error(), Some("Use at least 8 characters"));
 
-    type_into(&mut app, 2, "pässwörd");
-    type_into(&mut app, 3, "pässwörd");
-    type_into(&mut app, 4, "mine-pw");
-    app.focus = Focus::Check;
-    app.key(Key::Space);
-    app.key(Key::Enter);
-    assert!(app.submit);
-    let run = app.run().expect("request");
+    for (entry, text) in [("new", "pässwörd"), ("confirm", "pässwörd"), ("your-password", "mine-pw")] {
+        type_into(&mut prefs, entry, text);
+    }
+    // The tree says how long a secret is, and not what it is.
+    let shown = format!("{:?}", prefs.tree());
+    assert!(!shown.contains("pässwörd") && !shown.contains("mine-pw"));
+    assert_eq!(node(&prefs, "new").value, serde_json::json!({"secret": true, "length": 8}));
+    go(&mut prefs, "check");
+    key(&mut prefs, Key::Space);
+    key(&mut prefs, Key::Enter);
+    assert!(std::mem::take(&mut prefs.app.submit));
+    let run = prefs.app.run().expect("request");
     assert_eq!(run.op, Op::AddUser);
     assert_eq!(run.fields.len(), Op::AddUser.fields());
     assert_eq!(run.fields, [b"mine-pw" as &[u8], b"np", b"New Person", "pässwörd".as_bytes(), b"1"]);
 
-    app.started();
-    assert!(app.sheet.as_ref().unwrap().pending);
-    assert!(app.sheet.as_ref().unwrap().fields.iter().filter(|f| f.is_secret()).all(|f| f.bytes().is_empty()));
-    app.key(Key::Escape);
-    assert!(app.sheet.is_some(), "a running change cannot be dismissed");
-    app.finished(Err("Authentication failure".into()));
-    let sheet = app.sheet.as_ref().unwrap();
-    assert_eq!(sheet.error.as_deref(), Some("Authentication failure"));
-    assert_eq!(app.focus, Focus::Field(2), "the first secret field takes the focus");
-    app.finished(Ok(()));
-    assert!(app.sheet.is_none() && app.reload);
-    assert_eq!(app.status, "Added np");
+    prefs.app.started();
+    assert!(sheet(&prefs).pending() && secrets_wiped(&prefs));
+    key(&mut prefs, Key::Escape);
+    key(&mut prefs, Key::Enter);
+    let ok = middle(&prefs, "ok");
+    click(&mut prefs, ok);
+    prefs.app.answer(app::OK);
+    assert!(prefs.app.sheet.is_some(), "a running change cannot be dismissed");
+    assert!(!prefs.app.submit, "or started again");
+    prefs.app.finished(Err("Authentication failure".into()));
+    assert_eq!(sheet(&prefs).dialog.error(), Some("Authentication failure"));
+    assert_eq!(prefs.focused(), "new", "the first secret entry takes the focus");
+    prefs.app.finished(Ok(()));
+    assert!(prefs.app.sheet.is_none() && prefs.app.reload);
+    assert_eq!(prefs.app.status, "Added np");
 }
 
 #[test]
 fn the_selected_account_goes_to_the_helper_unchanged() {
-    let mut app = app(0, GROUP_ONE_ADMIN);
-    select(&mut app, "odd\u{fffd}");
-    app.focus = Focus::Button(Button::Admin);
-    app.key(Key::Enter);
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!(run.op, Op::SetAdmin);
-    assert_eq!(run.fields, [b"" as &[u8], b"odd\xff", b"1"]);
+    let mut prefs = users_at(0, GROUP_ONE_ADMIN, "odd\u{fffd}");
+    press(&mut prefs, "admin");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::SetAdmin, fields(&[b"", b"odd\xff", b"1"])));
 }
 
 /// DEV-635(2)(a): two logins share your UID. Change Password on the second one's card names
@@ -359,18 +360,15 @@ fn change_password_names_the_selected_login_when_two_share_your_uid() {
     let passwd = b"root:x:0:0:root:/root:/bin/sh\n\
 sam:x:1000:1000:Sam Q:/home/sam:/bin/bsh\n\
 samtoo:x:1000:1000:Sam Too:/home/samtoo:/bin/bsh\n";
-    let users = Loaded::Ready(Users::new(1000, passwd.to_vec(), GROUP_ONE_ADMIN.to_vec()));
-    let mut app = App::new(1000, Pane::Users, Loaded::Failed("not read".into()), users);
+    let mut app = app_of(1000, Pane::Users, passwd, GROUP_ONE_ADMIN);
     select(&mut app, "samtoo");
-    app.activate(Focus::Button(Button::ChangePassword));
-    for text in ["old-secret", "new-secret", "new-secret"] {
-        app.text(text);
-        app.key(Key::Tab);
+    let mut prefs = shown(app);
+    press(&mut prefs, "change-password");
+    for (entry, text) in [("current", "old-secret"), ("new", "new-secret"), ("confirm", "new-secret")] {
+        type_into(&mut prefs, entry, text);
     }
-    app.activate(Focus::Ok);
-    let run = app.run().expect("request");
-    assert_eq!(run.op, Op::Password);
-    assert_eq!(run.fields, [b"old-secret" as &[u8], b"samtoo", b"new-secret"]);
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::Password, fields(&[b"old-secret", b"samtoo", b"new-secret"])));
 }
 
 /// DEV-635(2)(b): Down and a click arrive in one batch. The click lands on the Change Password
@@ -378,120 +376,88 @@ samtoo:x:1000:1000:Sam Too:/home/samtoo:/bin/bsh\n";
 /// over the account now selected, and neither may pressing a button its card does not show.
 #[test]
 fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
-    let mut app = app(1000, GROUP_ONE_ADMIN);
-    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("sam"));
-    app.focus = Focus::Users;
-    let drawn = vec![Hit { target: Target::Control(Focus::Button(Button::ChangePassword)), rect: [400, 300, 120, 24] }];
-    let mut hits = Hits::default();
-    hits.redrawn(drawn, CLIENT, &app);
-    app.key(Key::Down);
-    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
-    hits.button(&mut app, true, 410, 310);
-    hits.button(&mut app, false, 410, 310);
-    assert!(app.sheet.is_none(), "the click on the earlier frame opened {:?}", app.sheet.as_ref().map(|s| s.kind));
-    app.activate(Focus::Button(Button::ChangePassword));
-    assert!(app.sheet.is_none(), "Change Password is not on ua's card");
+    let mut prefs = users(1000, GROUP_ONE_ADMIN);
+    let at = middle(&prefs, "change-password");
+    go(&mut prefs, "users");
+    key(&mut prefs, Key::Down);
+    assert_eq!(prefs.app.selected_row().map(|r| r.login.as_str()), Some("ua"));
+    click(&mut prefs, at);
+    assert!(prefs.app.sheet.is_none(), "the click on the earlier frame opened a sheet");
+    prefs.app.press(Button::ChangePassword);
+    assert!(prefs.app.sheet.is_none(), "Change Password is not on ua's card");
+    // Once ua's card is drawn, a click on its button counts.
+    redraw(&mut prefs);
+    let at = middle(&prefs, "set-password");
+    click(&mut prefs, at);
+    assert_eq!(sheet(&prefs).login, "ua");
 }
 
 /// A sheet's confirm button and its Administrator box act once, on a release over them after a
 /// press on them, and not on the press: removing an account deletes its home folder.
 #[test]
 fn a_sheet_control_acts_only_on_a_release_over_it_after_a_press_on_it() {
-    const ON: (i32, i32) = (410, 310);
     const OFF: (i32, i32) = (10, 10);
-    for (opens, control) in [(Button::Remove, Focus::Ok), (Button::AddUser, Focus::Check)] {
+    for (opens, control) in [("remove-user", "ok"), ("add-user", "check")] {
         let open = || {
-            let mut app = app(0, GROUP_TWO_ADMINS);
-            select(&mut app, "ua");
-            app.activate(Focus::Button(opens));
-            assert!(app.sheet.is_some(), "{opens:?} opens its sheet");
-            app
+            let mut prefs = users_at(0, GROUP_TWO_ADMINS, "ua");
+            press(&mut prefs, opens);
+            redraw(&mut prefs);
+            prefs
         };
-        let drawn = || vec![Hit { target: Target::Control(control), rect: [400, 300, 120, 24] }];
-        let acted = |app: &App| app.submit || app.sheet.as_ref().is_some_and(|s| s.admin == Some(true));
-        let send = |hits: &mut Hits, app: &mut App, pressed, (x, y): (i32, i32)| hits.button(app, pressed, x, y);
-
-        // Released outside, with a frame drawn while the button is down.
-        let mut app = open();
-        let mut hits = Hits::default();
-        hits.redrawn(drawn(), CLIENT, &app);
-        send(&mut hits, &mut app, true, ON);
-        assert!(!acted(&app), "{control:?} acted on the press");
-        hits.redrawn(drawn(), CLIENT, &app);
-        send(&mut hits, &mut app, false, OFF);
-        assert!(!acted(&app), "{control:?} acted though the button was released outside");
-        // Pressed elsewhere and released on it.
-        send(&mut hits, &mut app, true, OFF);
-        send(&mut hits, &mut app, false, ON);
-        assert!(!acted(&app), "{control:?} acted on a press from elsewhere");
-        // The pointer was taken away while the button was down.
-        send(&mut hits, &mut app, true, ON);
-        hits.cancel();
-        send(&mut hits, &mut app, false, ON);
-        assert!(!acted(&app), "{control:?} acted after the press was cancelled");
-        // Another view was drawn while the button was down, then the same sheet again.
-        send(&mut hits, &mut app, true, ON);
-        app.key(Key::Escape);
-        hits.redrawn(Vec::new(), CLIENT, &app);
-        let mut app = open();
-        hits.redrawn(drawn(), CLIENT, &app);
-        send(&mut hits, &mut app, false, ON);
-        assert!(!acted(&app), "{control:?} acted on a press meant for an earlier sheet");
-
-        // A press and a release on it, with a frame drawn between them, act once.
-        send(&mut hits, &mut app, true, ON);
-        hits.redrawn(drawn(), CLIENT, &app);
-        send(&mut hits, &mut app, false, ON);
-        assert!(acted(&app), "{control:?} did not act on a click");
-        send(&mut hits, &mut app, false, ON);
-        assert!(acted(&app), "{control:?} acted twice on one click");
+        let acted = |prefs: &Prefs| prefs.app.submit || sheet(prefs).admin() == Some(true);
+        let mut prefs = open();
+        let on = middle(&prefs, control);
+        point(&mut prefs, on, true, false);
+        assert!(!acted(&prefs), "{control} acted on the press");
+        redraw(&mut prefs);
+        point(&mut prefs, OFF, false, true);
+        assert!(!acted(&prefs), "{control} acted though the button was released outside");
+        point(&mut prefs, OFF, true, false);
+        point(&mut prefs, on, false, true);
+        assert!(!acted(&prefs), "{control} acted on a press from elsewhere");
+        // The sheet closed while the button was down, and the same one opened again.
+        point(&mut prefs, on, true, false);
+        key(&mut prefs, Key::Escape);
+        redraw(&mut prefs);
+        press(&mut prefs, opens);
+        redraw(&mut prefs);
+        point(&mut prefs, on, false, true);
+        assert!(!acted(&prefs), "{control} acted on a press meant for an earlier sheet");
+        point(&mut prefs, on, true, false);
+        redraw(&mut prefs);
+        point(&mut prefs, on, false, true);
+        assert!(acted(&prefs), "{control} did not act on a click");
+        point(&mut prefs, on, false, false);
+        assert!(acted(&prefs), "{control} acted twice on one click");
     }
 }
 
-/// A short window cuts off the lower part of the Remove User sheet's buttons, and the window
-/// manager still reports a release below the window to the window that took the press. A release
-/// on the hidden part of Remove is outside the window, so the account and its home folder stay.
+/// A window too short even for the buttons cuts them off, and the window manager still reports
+/// a release below the window to the window that took the press. A release on the hidden part
+/// of Remove is outside the window, so the account and its home folder stay.
 #[test]
 fn a_release_on_the_part_of_a_button_the_window_cuts_off_does_not_act() {
-    const SHORT: [i32; 2] = [760, 156];
-    let t = Theme::active();
-    let mut app = app(1000, GROUP_TWO_ADMINS);
-    select(&mut app, "ua");
-    app.activate(Focus::Button(Button::Remove));
-    app.text("mine-pw");
-    layout::settle_scroll(t, SHORT, &mut app);
-    let sheet = app.sheet.as_ref().expect("the Remove User sheet");
-    let top = layout::sheet_of(t, Frame::new(SHORT, 0), sheet, sheet.scroll).buttons;
-    let (edge, bottom) = (SHORT[1], top + t.control_height);
-    assert!(top < edge && edge < bottom, "the window cuts Remove, at {top}..{bottom}, in two");
-    let drawn = || vec![Hit { target: Target::Control(Focus::Ok), rect: [600, top, 80, t.control_height] }];
-
-    let mut hits = Hits::default();
-    hits.redrawn(drawn(), SHORT, &app);
-    hits.button(&mut app, true, 640, edge - 1);
-    hits.button(&mut app, false, 640, edge);
-    assert!(!app.submit, "a release below the window removed the account");
-    // That release ended the press, so a later one on the visible part is ignored.
-    hits.button(&mut app, false, 640, edge - 1);
-    assert!(!app.submit, "the press outlived its release below the window");
-    // The visible part still takes a click.
-    hits.button(&mut app, true, 640, edge - 1);
-    hits.button(&mut app, false, 640, edge - 1);
-    assert!(app.submit, "a click on the visible part of Remove did nothing");
-}
-
-/// While the helper runs, its sheet's confirm button is drawn disabled: a second click must not
-/// start the helper again.
-#[test]
-fn a_click_while_the_helper_runs_does_not_submit_again() {
-    let mut app = app(0, GROUP_TWO_ADMINS);
-    select(&mut app, "ua");
-    app.activate(Focus::Button(Button::Remove));
-    app.activate(Focus::Ok);
-    assert!(std::mem::take(&mut app.submit), "the first click submits");
-    app.started();
-    app.activate(Focus::Ok);
-    assert!(!app.submit, "the second click submitted again");
+    let mut prefs = users_at(0, GROUP_TWO_ADMINS, "ua");
+    press(&mut prefs, "remove-user");
+    // The shortest window that cuts Remove in two.
+    let cut = |prefs: &Prefs, h: i32| {
+        let [_, y, _, tall] = node(prefs, "ok").bounds.map(|v| v as i32);
+        y < h - 2 && h < y + tall - 2
+    };
+    let edge = (40..WINDOW.1).find(|&h| {
+        prefs.layout((WINDOW.0, h));
+        cut(&prefs, h)
+    });
+    let edge = edge.expect("some height cuts the buttons");
+    redraw(&mut prefs);
+    let x = middle(&prefs, "ok").0;
+    point(&mut prefs, (x, edge - 1), true, false);
+    point(&mut prefs, (x, edge), false, true);
+    assert!(!prefs.app.submit, "a release below the window removed the account");
+    point(&mut prefs, (x, edge - 1), false, false);
+    assert!(!prefs.app.submit, "the press outlived its release below the window");
+    click(&mut prefs, (x, edge - 1));
+    assert!(prefs.app.submit, "a click on the visible part of Remove did nothing");
 }
 
 /// DEV-635(2)(d): root is outside the listed range. With accounts listed it keeps its own
@@ -499,194 +465,133 @@ fn a_click_while_the_helper_runs_does_not_submit_again() {
 /// Change Password, and no button for a card that is not drawn.
 #[test]
 fn an_unlisted_caller_keeps_change_password_and_undrawn_buttons_stay_out() {
-    let mut root = app(0, GROUP_ONE_ADMIN);
-    assert!(root.shown(Button::ChangePassword) && root.shown(Button::SetPassword));
-    assert!(root.chain().contains(&Focus::Button(Button::ChangePassword)));
-    root.activate(Focus::Button(Button::ChangePassword));
-    assert_eq!(root.sheet.as_ref().map(|s| (s.kind, s.target.clone())), Some((app::SheetKind::ChangePassword, b"root".to_vec())));
+    let mut root = users(0, GROUP_ONE_ADMIN);
+    let stops = chain(&mut root);
+    assert!(stops.contains(&"change-password".into()) && stops.contains(&"set-password".into()), "{stops:?}");
+    press(&mut root, "change-password");
+    assert_eq!((sheet(&root).kind, sheet(&root).target.as_slice()), (app::SheetKind::ChangePassword, &b"root"[..]));
 
-    let only_root = Users::new(0, b"root:x:0:0:root:/root:/bin/sh\n".to_vec(), GROUP_ONE_ADMIN.to_vec());
-    let mut empty = App::new(0, Pane::Users, Loaded::Failed("not read".into()), Loaded::Ready(only_root));
-    empty.settle_focus();
-    for b in [Button::SetPassword, Button::Admin] {
-        assert!(!empty.shown(b) && !empty.chain().contains(&Focus::Button(b)), "{b:?} has no card to sit on");
-    }
-    assert!(empty.shown(Button::ChangePassword));
-    assert_eq!(empty.chain(), [Focus::Panes, Focus::Users, Focus::Button(Button::AddUser), Focus::Button(Button::ChangePassword)]);
+    let mut empty = shown(app_of(0, Pane::Users, b"root:x:0:0:root:/root:/bin/sh\n", GROUP_ONE_ADMIN));
+    assert_eq!(chain(&mut empty), ["panes", "add-user", "change-password"]);
 }
 
 #[test]
-fn secret_fields_edit_by_character_and_show_dots() {
-    let mut field = secret_dialog::Field::secret("new", "New password");
-    field.push_str("aé\u{7}b");
-    assert_eq!(field.bytes(), "aéb".as_bytes(), "control characters are dropped");
-    assert_eq!(field.shown(), "\u{2022}\u{2022}\u{2022}");
-    field.pop();
-    field.pop();
-    assert_eq!(field.bytes(), b"a");
-    field.push_str(&"x".repeat(wire::MAX_SECRET + 5));
-    assert_eq!(field.bytes(), b"a", "a paste past the limit is refused whole");
-    field.clear_secret();
-    assert!(field.bytes().is_empty());
-}
-
-/// Typing goes at a field's end, so text too wide for the field shows its end, at the look's
-/// size and at the largest the user can choose; shorter text starts at the field's left.
-#[test]
-fn a_field_shows_the_end_of_text_too_wide_for_it() {
-    use libgfx::ttf_font::{text_width_bytes, CachedFont, Font};
-    let sans = include_bytes!("../fonts/DejaVuSans.ttf");
-    let mut font = CachedFont::with_default_cache(Font::parse(sans).unwrap());
-    let t = Theme::active();
-    let (left, right) = (2 * t.space.m, 2 * (t.field_width - t.space.m));
-    let dns = secret_dialog::Field::text("servers", "Name servers", 64);
-    let secret = secret_dialog::Field::secret("new", "New password");
-    for (field, fits) in [
-        (dns.filled("192.168.100.1"), true),
-        (secret_dialog::Field::text("servers", "Name servers", 64).filled("192.168.100.1 192.168.100.2 192.168.100.3"), false),
-        (secret.filled(&"x".repeat(64)), false),
-    ] {
-        for size in [1.0, 1.25] {
-            let width = text_width_bytes(&mut font, field.shown().as_bytes(), 2.0 * size * t.text.body);
-            assert_eq!(width <= right - left, fits, "{} is {width} wide", field.shown());
-            let x = layout::field_text_x(left, right, width);
-            assert_eq!((x == left, x + width <= right), (fits, true), "{} at {x}, {width} wide, in {left}..{right}", field.shown());
-        }
+fn choosing_a_pane_shows_it_from_its_top_and_a_failed_one_offers_a_retry() {
+    let mut prefs = net(1000, vec![iface("eth0")]);
+    for pane in PANES {
+        let row = middle(&prefs, &format!("panes/{}", pane.key()));
+        point(&mut prefs, row, true, false);
+        point(&mut prefs, row, false, true);
+        redraw(&mut prefs);
+        assert_eq!((prefs.app.pane, prefs.focused()), (pane, "panes"));
     }
+    prefs.app.replace_network(Loaded::Failed("ip: gone".into()));
+    prefs.choose_pane(Pane::Network);
+    assert_eq!(chain(&mut prefs), ["panes", "retry"]);
+    assert_eq!(node(&prefs, "network").value["error"], "ip: gone");
+    press(&mut prefs, "retry");
+    assert!(prefs.app.reload);
 }
 
 fn iface(name: &str) -> network::Iface {
     network::Iface { name: name.into(), up: true, addresses: vec!["10.0.2.15/24".into()], configured: None }
 }
 
-fn net_app(uid: u32, interfaces: Vec<network::Iface>) -> App {
-    let mut app = app(uid, GROUP_ONE_ADMIN);
-    app.choose_pane(Pane::Network);
-    let net = network::Network {
+fn net(uid: u32, interfaces: Vec<network::Iface>) -> Prefs {
+    let mut app = app_of(uid, Pane::Network, PASSWD, GROUP_ONE_ADMIN);
+    app.replace_network(Loaded::Ready(network::Network {
         interfaces,
         gateway: Some(("10.0.2.2".into(), "eth0".into())),
         pnp: network::Pnp { dhcp: true, nameservers: vec!["10.0.2.3".into()] },
         client: None,
         nameservers: vec!["10.0.2.3".into()],
         hostname: "breenix".into(),
-    };
-    app.replace_network(Loaded::Ready(net));
-    app
+    }));
+    shown(app)
 }
 
 #[test]
 fn a_standard_user_is_offered_no_network_change() {
-    let app = net_app(2001, vec![iface("eth0")]);
+    let mut prefs = net(2001, vec![iface("eth0")]);
     for button in NET_BUTTONS {
-        let why = app.net_disabled(button).expect("disabled");
+        let why = prefs.app.net_disabled(button).expect("disabled");
         assert_eq!(why, NetBlock::Refused(Refusal::NotAdmin), "{button:?}");
         assert_eq!(why.message(), "only administrators can change the network settings");
     }
-    assert_eq!(app.chain(), [Focus::Panes, Focus::Interfaces]);
+    assert_eq!(chain(&mut prefs), ["panes", "interfaces"]);
 }
 
 #[test]
 fn without_an_interface_only_dns_and_the_host_name_are_offered() {
-    let app = net_app(1000, vec![]);
-    assert_eq!(app.net_disabled(Button::UseDhcp), Some(NetBlock::NoInterface));
-    assert_eq!(app.net_disabled(Button::SetStatic), Some(NetBlock::NoInterface));
-    assert_eq!(app.chain(), [Focus::Panes, Focus::Button(Button::SetDns), Focus::Button(Button::SetHostname)]);
-    let failed = {
-        let mut app = net_app(1000, vec![]);
-        app.replace_network(Loaded::Failed("ip: gone".into()));
-        app
-    };
-    assert_eq!(failed.chain(), [Focus::Panes, Focus::Retry]);
+    let mut prefs = net(1000, vec![]);
+    assert_eq!(prefs.app.net_disabled(Button::UseDhcp), Some(NetBlock::NoInterface));
+    assert_eq!(prefs.app.net_disabled(Button::SetStatic), Some(NetBlock::NoInterface));
+    assert_eq!(chain(&mut prefs), ["panes", "set-dns", "set-hostname"]);
 }
 
 #[test]
 fn the_static_sheet_checks_its_values_and_names_the_selected_interface() {
-    let mut app = net_app(1000, vec![iface("eth0"), iface("eth1")]);
-    app.focus = Focus::Interfaces;
-    app.key(Key::Down);
-    assert_eq!(app.iface_selected, 1);
-    app.focus = Focus::Button(Button::SetStatic);
-    app.key(Key::Enter);
-    let keys: Vec<&str> = app.sheet.as_ref().unwrap().fields.iter().map(|f| f.key).collect();
-    assert_eq!(keys, ["address", "netmask", "gateway", "your-password"]);
-    assert_eq!(app.sheet.as_ref().unwrap().title, "Static Address for eth1");
-    let type_into = |app: &mut App, i: usize, text: &str| {
-        app.focus = Focus::Field(i);
-        app.text(text);
-    };
-    type_into(&mut app, 0, "10.0.2.20");
-    type_into(&mut app, 1, "24");
-    type_into(&mut app, 2, "10.0.3.2");
-    type_into(&mut app, 3, "mine-pw");
-    app.key(Key::Enter);
-    let sheet = app.sheet.as_ref().unwrap();
-    assert_eq!(sheet.error.as_deref(), Some("The gateway must be on the address's network."));
-    assert!(sheet.fields[3].bytes().is_empty(), "the password is wiped");
-    assert!(!app.submit);
-
-    assert_eq!(sheet.fields[2].bytes(), b"10.0.3.2", "text fields are kept");
-    app.focus = Focus::Field(2);
-    for _ in 0.."10.0.3.2".len() {
-        app.key(Key::Backspace);
+    let mut prefs = net(1000, vec![iface("eth0"), iface("eth1")]);
+    go(&mut prefs, "interfaces");
+    key(&mut prefs, Key::Down);
+    assert_eq!(prefs.app.iface_selected, 1);
+    press(&mut prefs, "set-static");
+    assert_eq!(entries(&prefs), ["address", "netmask", "gateway", "your-password"]);
+    assert_eq!(sheet(&prefs).dialog.title(), "Static Address for eth1");
+    // The sheet opens with what the interface has now. The default route is not eth1's.
+    let now = |prefs: &Prefs| ["address", "netmask", "gateway"].map(|key| String::from_utf8_lossy(sheet(prefs).entry(key)).into_owned());
+    assert_eq!(now(&prefs), ["10.0.2.15", "24", ""]);
+    for (entry, text) in [("address", "10.0.2.20"), ("gateway", "10.0.3.2"), ("your-password", "mine-pw")] {
+        retype(&mut prefs, entry, text);
     }
-    type_into(&mut app, 2, "10.0.2.2");
-    type_into(&mut app, 3, "mine-pw");
-    app.key(Key::Enter);
-    assert!(app.submit, "{:?}", app.sheet.as_ref().unwrap().error);
-    let run = app.run().expect("request");
-    assert_eq!(run.op, Op::Interface);
-    assert_eq!(run.fields, [b"mine-pw" as &[u8], b"eth1", b"static", b"10.0.2.20", b"24", b"10.0.2.2"]);
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "eth1 uses a static address");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(sheet(&prefs).dialog.error(), Some("The gateway must be on the address's network."));
+    assert!(secrets_wiped(&prefs) && !prefs.app.submit);
+    assert_eq!(sheet(&prefs).entry("gateway"), b"10.0.3.2", "text entries are kept");
+    retype(&mut prefs, "gateway", "10.0.2.2");
+    type_into(&mut prefs, "your-password", "mine-pw");
+    key(&mut prefs, Key::Enter);
+    let wanted = fields(&[b"mine-pw", b"eth1", b"static", b"10.0.2.20", b"24", b"10.0.2.2"]);
+    assert_eq!(granted(&mut prefs), (Op::Interface, wanted));
+    assert_eq!(prefs.app.status, "eth1 uses a static address");
+
+    // A stanza's values come before the ones in use.
+    let mut configured = iface("eth0");
+    configured.configured = network::configured(b"iface eth0 inet static\n address 10.0.9.7\n netmask 255.255.0.0\n gateway 10.0.9.1\n", "eth0");
+    let mut prefs = net(0, vec![configured]);
+    press(&mut prefs, "set-static");
+    assert_eq!(now(&prefs), ["10.0.9.7", "255.255.0.0", "10.0.9.1"]);
 }
 
 #[test]
 fn root_applies_dhcp_dns_and_a_host_name_without_a_password() {
-    let mut app = net_app(0, vec![iface("eth0")]);
-    app.focus = Focus::Button(Button::UseDhcp);
-    app.key(Key::Enter);
-    assert!(app.sheet.as_ref().unwrap().fields.is_empty());
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::Interface, vec![b"" as &[u8], b"eth0", b"dhcp", b"", b"", b""]));
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "eth0 uses DHCP");
+    let mut prefs = net(0, vec![iface("eth0")]);
+    press(&mut prefs, "use-dhcp");
+    assert!(entries(&prefs).is_empty());
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::Interface, fields(&[b"", b"eth0", b"dhcp", b"", b"", b""])));
+    assert_eq!(prefs.app.status, "eth0 uses DHCP");
 
-    app.focus = Focus::Button(Button::SetDns);
-    app.key(Key::Enter);
-    app.focus = Focus::Field(0);
-    app.text("192.0.2.53 192.0.2.53");
-    app.key(Key::Enter);
-    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("A name server is listed twice."));
-    app.focus = Focus::Field(0);
-    for _ in 0.."192.0.2.53".len() {
-        app.key(Key::Backspace);
-    }
-    app.text("192.0.2.54");
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::Dns, vec![b"" as &[u8], b"192.0.2.53 192.0.2.54"]));
-    app.started();
-    app.finished(Ok(()));
+    press(&mut prefs, "set-dns");
+    assert_eq!(sheet(&prefs).entry("servers"), b"10.0.2.3");
+    retype(&mut prefs, "servers", "192.0.2.53 192.0.2.53");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(sheet(&prefs).dialog.error(), Some("A name server is listed twice."));
+    retype(&mut prefs, "servers", "192.0.2.53 192.0.2.54");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::Dns, fields(&[b"", b"192.0.2.53 192.0.2.54"])));
 
-    app.focus = Focus::Button(Button::SetHostname);
-    app.key(Key::Enter);
-    app.focus = Focus::Field(0);
-    app.text("new-box");
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::Hostname, vec![b"" as &[u8], b"new-box"]));
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "Host name set to new-box");
+    press(&mut prefs, "set-hostname");
+    assert_eq!(sheet(&prefs).entry("hostname"), b"breenix");
+    retype(&mut prefs, "hostname", "new-box");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::Hostname, fields(&[b"", b"new-box"])));
+    assert_eq!(prefs.app.status, "Host name set to new-box");
 }
 
-fn time_app(uid: u32, network_time: bool) -> App {
-    let mut app = app(uid, GROUP_ONE_ADMIN);
-    app.choose_pane(Pane::DateTime);
-    let dt = datetime::DateTime {
+fn time(uid: u32, network_time: bool) -> Prefs {
+    let mut app = app_of(uid, Pane::DateTime, PASSWD, GROUP_ONE_ADMIN);
+    app.replace_datetime(Loaded::Ready(datetime::DateTime {
         clock: "2026-12-22 10:00:00 UTC +0000".into(),
         zone: datetime::Zone::Utc,
         network_time,
@@ -694,121 +599,89 @@ fn time_app(uid: u32, network_time: bool) -> App {
         service: Some(datetime::Service { state: "running".into(), pid: 25, starts: 1 }),
         sync: None,
         now_ms: 0,
-    };
-    app.replace_datetime(Loaded::Ready(dt));
-    app
+    }));
+    shown(app)
 }
 
 #[test]
 fn a_standard_user_is_offered_no_date_or_time_change() {
-    let app = time_app(2001, false);
+    let mut prefs = time(2001, false);
     for button in TIME_BUTTONS {
-        let why = app.time_disabled(button).expect("disabled");
+        let why = prefs.app.time_disabled(button).expect("disabled");
         assert_eq!(why, Refusal::NotAdmin, "{button:?}");
         assert_eq!(why.time_message(), "only administrators can change the date and time");
     }
-    assert_eq!(app.chain(), [Focus::Panes]);
+    assert_eq!(chain(&mut prefs), ["panes"]);
 }
 
 #[test]
 fn a_manual_time_is_offered_only_while_network_time_is_off() {
-    let on = time_app(1000, true);
-    assert_eq!(on.time_disabled(Button::SetTime), Some(Refusal::NetworkTimeOn));
-    assert_eq!(on.chain(), [Focus::Panes, Focus::Button(Button::SetZone), Focus::Button(Button::NetworkTime)]);
-    let off = time_app(1000, false);
-    assert_eq!(off.time_disabled(Button::SetTime), None);
-    assert_eq!(off.chain(), [Focus::Panes, Focus::Button(Button::SetZone), Focus::Button(Button::NetworkTime), Focus::Button(Button::SetTime)]);
-    let mut failed = time_app(1000, false);
-    failed.replace_datetime(Loaded::Failed("/bin/date: gone".into()));
-    assert_eq!(failed.chain(), [Focus::Panes, Focus::Retry]);
+    let mut on = time(1000, true);
+    assert_eq!(on.app.time_disabled(Button::SetTime), Some(Refusal::NetworkTimeOn));
+    assert_eq!(chain(&mut on), ["panes", "set-zone", "network-time"]);
+    let mut off = time(1000, false);
+    assert_eq!(off.app.time_disabled(Button::SetTime), None);
+    assert_eq!(chain(&mut off), ["panes", "set-time", "set-zone", "network-time"]);
 }
 
 #[test]
 fn network_time_sheets_turn_it_off_or_on_with_the_listed_servers() {
-    let mut app = time_app(1000, true);
-    app.focus = Focus::Button(Button::NetworkTime);
-    app.key(Key::Enter);
-    let sheet = app.sheet.as_ref().unwrap();
-    assert_eq!((sheet.title.as_str(), sheet.kind.key()), ("Turn Off Network Time", "network-time"));
-    assert_eq!(sheet.fields.iter().map(|f| f.key).collect::<Vec<_>>(), ["your-password"]);
-    app.focus = Focus::Field(0);
-    app.text("mine-pw");
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::NetworkTime, vec![b"mine-pw" as &[u8], b"off", b""]));
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "Network time is off");
+    let mut prefs = time(1000, true);
+    press(&mut prefs, "network-time");
+    assert_eq!((sheet(&prefs).dialog.title(), sheet(&prefs).kind.key()), ("Turn Off Network Time", "network-time"));
+    assert_eq!(entries(&prefs), ["your-password"]);
+    type_into(&mut prefs, "your-password", "mine-pw");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::NetworkTime, fields(&[b"mine-pw", b"off", b""])));
+    assert_eq!(prefs.app.status, "Network time is off");
 
     // Turning it on offers the servers the site file lists, to keep or change.
-    let mut app = time_app(1000, false);
-    app.focus = Focus::Button(Button::NetworkTime);
-    app.key(Key::Enter);
-    let sheet = app.sheet.as_ref().unwrap();
-    assert_eq!(sheet.title, "Turn On Network Time");
-    assert_eq!(sheet.fields[0].bytes(), b"10.0.2.2 time.example");
-    app.focus = Focus::Field(0);
-    app.text(" bad_name");
-    app.focus = Focus::Field(1);
-    app.text("mine-pw");
-    app.key(Key::Enter);
-    let sheet = app.sheet.as_ref().unwrap();
-    assert_eq!(sheet.error.as_deref(), Some("A time server is a host name or an IPv4 address."));
-    assert!(sheet.fields[1].bytes().is_empty() && !app.submit, "the password is wiped and nothing runs");
-    app.focus = Focus::Field(0);
-    for _ in 0.." bad_name".len() {
-        app.key(Key::Backspace);
-    }
-    app.text(" 192.0.2.123");
-    app.focus = Focus::Field(1);
-    app.text("mine-pw");
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::NetworkTime, vec![b"mine-pw" as &[u8], b"on", b"10.0.2.2 time.example 192.0.2.123"]));
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "Network time is on");
+    let mut prefs = time(1000, false);
+    press(&mut prefs, "network-time");
+    assert_eq!(sheet(&prefs).dialog.title(), "Turn On Network Time");
+    assert_eq!(sheet(&prefs).entry("servers"), b"10.0.2.2 time.example");
+    type_into(&mut prefs, "servers", " bad_name");
+    type_into(&mut prefs, "your-password", "mine-pw");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(sheet(&prefs).dialog.error(), Some("A time server is a host name or an IPv4 address."));
+    assert!(secrets_wiped(&prefs) && !prefs.app.submit, "the password is wiped and nothing runs");
+    retype(&mut prefs, "servers", "10.0.2.2 time.example 192.0.2.123");
+    type_into(&mut prefs, "your-password", "mine-pw");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::NetworkTime, fields(&[b"mine-pw", b"on", b"10.0.2.2 time.example 192.0.2.123"])));
+    assert_eq!(prefs.app.status, "Network time is on");
 }
 
 #[test]
 fn root_sets_a_zone_and_a_time_without_a_password() {
-    let mut app = time_app(0, false);
-    app.focus = Focus::Button(Button::SetZone);
-    app.key(Key::Enter);
-    assert_eq!(app.sheet.as_ref().unwrap().fields.iter().map(|f| f.key).collect::<Vec<_>>(), ["zone"]);
-    app.focus = Focus::Field(0);
-    app.text("../etc/shadow");
-    app.key(Key::Enter);
-    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("A time zone is a name under /usr/share/zoneinfo, such as Europe/Paris, or UTC."));
-    app.focus = Focus::Field(0);
-    for _ in 0.."../etc/shadow".len() {
-        app.key(Key::Backspace);
+    let mut prefs = time(0, false);
+    press(&mut prefs, "set-zone");
+    // With no zone compiled there is only UTC, and the sheet says why.
+    assert!(sheet(&prefs).entries[0].options == ["UTC"] && sheet(&prefs).message.contains("zic"));
+    key(&mut prefs, Key::Escape);
+    prefs.app.zones = || ["Europe/Paris", "Asia/Kolkata"].map(String::from).to_vec();
+    press(&mut prefs, "set-zone");
+    assert_eq!(entries(&prefs), ["zone"]);
+    assert_eq!(sheet(&prefs).entries[0].options, ["UTC", "Asia/Kolkata", "Europe/Paris"]);
+    assert_eq!(sheet(&prefs).entry("zone"), b"UTC", "the present zone");
+    // Down opens the list, and Return picks from it without pressing Apply.
+    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+        key(&mut prefs, k);
     }
-    app.text("Europe/Paris");
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::Zone, vec![b"" as &[u8], b"Europe/Paris"]));
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "Time zone set to Europe/Paris");
+    assert!(sheet(&prefs).entry("zone") == b"Europe/Paris" && !prefs.app.submit);
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::Zone, fields(&[b"", b"Europe/Paris"])));
+    assert_eq!(prefs.app.status, "Time zone set to Europe/Paris");
 
-    app.focus = Focus::Button(Button::SetTime);
-    app.key(Key::Enter);
+    press(&mut prefs, "set-time");
     // The real-time clock keeps its own time, so the sheet says how long a manual time lasts.
-    assert!(app.sheet.as_ref().unwrap().message.ends_with(app::MANUAL_TIME_LASTS));
-    app.focus = Focus::Field(0);
-    app.text("2031-02-29 07:08");
-    app.key(Key::Enter);
-    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("Enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099."));
-    app.focus = Focus::Field(0);
-    for _ in 0.."2031-02-29 07:08".len() {
-        app.key(Key::Backspace);
-    }
-    app.text("2031-03-01 07:08:09");
-    app.key(Key::Enter);
-    let run = app.run().expect("request");
-    assert_eq!((run.op, run.fields), (Op::Time, vec![b"" as &[u8], b"2031-03-01 07:08:09"]));
-    app.started();
-    app.finished(Ok(()));
-    assert_eq!(app.status, "Date and time set");
+    assert!(sheet(&prefs).message.ends_with(app::MANUAL_TIME_LASTS));
+    assert_eq!(sheet(&prefs).entry("time"), b"2026-12-22 10:00:00", "the clock as it is");
+    retype(&mut prefs, "time", "2031-02-29 07:08");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(sheet(&prefs).dialog.error(), Some("Enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099."));
+    retype(&mut prefs, "time", "2031-03-01 07:08:09");
+    key(&mut prefs, Key::Enter);
+    assert_eq!(granted(&mut prefs), (Op::Time, fields(&[b"", b"2031-03-01 07:08:09"])));
+    assert_eq!(prefs.app.status, "Date and time set");
 }

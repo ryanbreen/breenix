@@ -49,6 +49,15 @@ pub trait Page {
     }
     /// The time, in milliseconds, of the next key.
     fn set_time(&mut self, _time_ms: u64) {}
+    /// While a live control waits to do more, how many milliseconds later to call `tick`; each
+    /// wait is given once.
+    fn wake(&mut self) -> Option<u64> {
+        None
+    }
+    /// The wait is over: true when the page should be drawn again.
+    fn tick(&mut self, _now_ms: u64) -> bool {
+        false
+    }
     /// Wheel `steps` (positive up) at (`x`, `y`): true when a live control scrolled.
     fn wheel(&mut self, _x: i32, _y: i32, _steps: i32) -> bool {
         false
@@ -208,11 +217,14 @@ impl<'t> Layout<'t> {
     /// reported. Returns the live copy's area.
     pub fn try_it(&mut self, h: i32) -> Rect {
         self.section("Try it");
-        let line = self.theme.control_height.max(em(self.theme.text.small) + 12);
-        let card = Rect::new(self.x, self.y, self.w, h + 2 * PAD + line);
+        let small = em(self.theme.text.small);
+        let line = self.theme.control_height.max(small + 12);
+        // Under the line's text, the padding the card has everywhere else.
+        let foot = (PAD - (line - small) / 2).max(0);
+        let card = Rect::new(self.x, self.y, self.w, h + 2 * PAD + line + foot);
         self.cards.push(card);
         self.y += card.h;
-        self.report = Some(Rect::new(card.x, card.y + card.h - line, card.w, line));
+        self.report = Some(Rect::new(card.x, card.y + card.h - foot - line, card.w, line));
         Rect::new(card.x + PAD, card.y + PAD, card.w - 2 * PAD, h)
     }
 

@@ -9,6 +9,10 @@
 //! Tab move the focus through the fields and buttons, Space presses the focused button, and a
 //! button may carry a Command shortcut (Don't Save's is Command D).
 //!
+//! A dialog that asks for more than a line or two hosts a `Form` (`Dialog::with_form`), whose
+//! rows Tab goes through before the buttons, and which scrolls when the window is too short, so
+//! the buttons stay in sight. The app reads the form when the dialog is answered.
+//!
 //! The layout rule (ruling DEV-657(5)): a dialog or card is as tall as its content, stands in
 //! the middle of its window or the screen, and has one accent button, at the bottom right or
 //! the full width. `Dialog` follows it. A card with content of its own, such as the login
@@ -26,7 +30,7 @@ use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
 pub use crate::widget::button::{draw_button, ButtonState, Kind};
-use crate::widget::{self, button::Button, text_field::TextField, Widget};
+use crate::widget::{self, button::Button, form::Form, text_field::TextField, Widget};
 
 /// The answer a dialog gives: the id of the button pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +94,12 @@ pub struct Dialog {
     title: String,
     message: String,
     error: Option<String>,
+    /// What the app does with the last answer, while it does it (`set_busy`).
+    busy: Option<String>,
     fields: Vec<Field>,
+    form: Option<Form>,
     choices: Vec<Choice>,
-    /// Fields first, then buttons, in the order they are added.
+    /// Fields first, then the form as one, then buttons, in the order they are added.
     focus: usize,
     window: Rect,
     panel: Rect,
@@ -156,7 +163,9 @@ impl Dialog {
             title: title.into(),
             message: message.into(),
             error: None,
+            busy: None,
             fields: Vec::new(),
+            form: None,
             choices: Vec::new(),
             focus: 0,
             window: Rect::new(0, 0, 0, 0),
@@ -228,6 +237,12 @@ impl Dialog {
         self
     }
 
+    /// Ask with `form`, whose rows stand between the message and the buttons without a card.
+    pub fn with_form(mut self, form: Form) -> Self {
+        self.form = Some(form.plain());
+        self
+    }
+
     /// Measure and place everything with `theme`, centred over `window`, and focus the first
     /// field, or the default button in a dialog without fields.
     pub fn open(mut self, window: Rect, theme: &Theme) -> Self {
@@ -235,8 +250,15 @@ impl Dialog {
         for f in &mut self.fields {
             f.field.set_theme(theme);
         }
-        self.focus = if self.fields.is_empty() {
-            self.fields.len() + self.choices.iter().position(|c| c.button.is(Kind::Default)).unwrap_or(0)
+        let first = self.form.as_mut().and_then(|form| {
+            form.set_theme(theme);
+            form.stops().first().map(|key| String::from(*key))
+        });
+        if let (Some(form), Some(key), true) = (&mut self.form, &first, self.fields.is_empty()) {
+            form.focus(Some(key));
+        }
+        self.focus = if self.fields.is_empty() && first.is_none() {
+            self.first_choice() + self.choices.iter().position(|c| c.button.is(Kind::Default)).unwrap_or(0)
         } else {
             0
         };
@@ -267,6 +289,7 @@ impl Dialog {
             text::text_width_at(self.message.as_bytes(), m.body, &theme),
             buttons,
             if self.fields.is_empty() { 0 } else { theme.field_width },
+            self.form.as_ref().map_or(0, |form| form.preferred_width() - sp.s - sp.xl),
         ];
         let mut content = wanted.into_iter().max().unwrap_or(0).clamp(least, most).max(buttons.min(most));
         // A message that wraps is balanced: the narrowest width that keeps its line count, so
@@ -279,7 +302,7 @@ impl Dialog {
             }
             let longest = text::wrap(&self.message, measure, m.body, &theme).iter()
                 .map(|l| text::text_width_at(l.as_bytes(), m.body, &theme)).max().unwrap_or(0);
-            content = [wanted[0], wanted[2], wanted[3], longest].into_iter().max().unwrap_or(0).clamp(least, content);
+            content = [wanted[0], wanted[2], wanted[3], wanted[4], longest].into_iter().max().unwrap_or(0).clamp(least, content);
         }
         let x0 = centered(window, content + 2 * d.pad, 0).x + d.pad;
 
@@ -300,6 +323,19 @@ impl Dialog {
             // The text may be in a new font, or the box narrower: keep the caret in view.
             f.field.set_theme(&theme);
             y += theme.control_height;
+        }
+        let error = self.error.as_ref().map_or(0, |e| sp.m + m.small_line * text::wrap(e, content, m.small, &theme).len() as i32);
+        if let Some(form) = &mut self.form {
+            // The form's margins, which hold its focus rings and its scroll bar, lie in the
+            // dialog's own. A form with no room for its rows scrolls them.
+            y += sp.l - sp.s;
+            let below = error + sp.xl + sp.s + d.button_height + d.pad;
+            form.set_window(window);
+            form.set_rect(Rect::new(x0 - sp.s, y, content + sp.s + sp.xl, 0));
+            let (whole, room) = (form.content_height(), window.h - 2 * sp.m - y - below);
+            let h = if whole - sp.s <= room { whole } else { whole.min(room.max(2 * theme.control_height)) };
+            form.set_rect(Rect::new(x0 - sp.s, y, content + sp.s + sp.xl, h));
+            y += if h < whole { h } else { h - sp.s };
         }
         self.error_lines = match &self.error {
             Some(e) => {
@@ -329,6 +365,10 @@ impl Dialog {
         for c in &mut self.choices {
             c.button.rect.y += top;
         }
+        if let Some(form) = &mut self.form {
+            let r = form.rect();
+            form.set_rect(Rect::new(r.x, r.y + top, r.w, r.h));
+        }
         self.redraw = true;
     }
 
@@ -340,6 +380,47 @@ impl Dialog {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Say what is being done with the last answer, or that it is done. While a dialog is busy
+    /// it takes no input.
+    pub fn set_busy(&mut self, busy: Option<&str>) {
+        self.busy = busy.map(Into::into);
+        let enabled = busy.is_none();
+        for f in &mut self.fields {
+            f.field.set_enabled(enabled);
+        }
+        for c in &mut self.choices {
+            c.button.set_enabled(enabled);
+        }
+        if let Some(form) = &mut self.form {
+            form.set_enabled(enabled);
+        }
+        self.redraw = true;
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
+    /// The form from `with_form`.
+    pub fn form(&self) -> Option<&Form> {
+        self.form.as_ref()
+    }
+
+    pub fn form_mut(&mut self) -> Option<&mut Form> {
+        self.form.as_mut()
+    }
+
+    /// Give the keyboard to the form's row `key`, as to the one to put right after an error.
+    pub fn focus_row(&mut self, key: &str) {
+        if let Some(form) = &mut self.form {
+            form.focus(Some(key));
+            if form.focused().is_some() {
+                self.focus = self.fields.len();
+                self.apply_focus();
+            }
+        }
     }
 
     pub fn title(&self) -> &str {
@@ -358,10 +439,10 @@ impl Dialog {
 
     /// The id of the button with the focus, if a button has it.
     pub fn focused_button(&self) -> Option<u32> {
-        self.focus.checked_sub(self.fields.len()).and_then(|i| self.choices.get(i)).map(|c| c.id)
+        self.focus.checked_sub(self.first_choice()).and_then(|i| self.choices.get(i)).map(|c| c.id)
     }
 
-    /// The field with the keyboard focus, for an app's clipboard work (`breengel::dialog_key`).
+    /// The field with the keyboard focus.
     pub fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         self.fields.get_mut(self.focus).map(|f| &mut f.field)
     }
@@ -376,8 +457,36 @@ impl Dialog {
         self.redraw
     }
 
+    /// The place of the first button among the stops.
+    fn first_choice(&self) -> usize {
+        self.fields.len() + usize::from(self.form.is_some())
+    }
+
     fn stops(&self) -> usize {
-        self.fields.len() + self.choices.len()
+        self.first_choice() + self.choices.len()
+    }
+
+    /// The form, while the focus is in it.
+    fn focused_form(&mut self) -> Option<&mut Form> {
+        self.form.as_mut().filter(|_| self.focus == self.fields.len())
+    }
+
+    /// Move the focus to the next stop or the one before, going through the form's own.
+    fn step(&mut self, forward: bool) {
+        let n = self.stops();
+        // At most each stop once, for a form without any.
+        for _ in 0..n {
+            if self.focused_form().is_some_and(|form| form.step(forward)) {
+                break;
+            }
+            self.focus = if forward { (self.focus + 1) % n } else { (self.focus + n - 1) % n };
+            if self.focused_form().is_none() {
+                break;
+            }
+        }
+        self.ring = true;
+        self.apply_focus();
+        self.redraw = true;
     }
 
     fn apply_focus(&mut self) {
@@ -385,7 +494,10 @@ impl Dialog {
         for (i, f) in self.fields.iter_mut().enumerate() {
             f.field.set_focused(i == focus);
         }
-        let (first, ring) = (self.fields.len(), self.ring);
+        let (first, ring) = (self.first_choice(), self.ring);
+        if self.focused_form().is_none() {
+            self.form.iter_mut().for_each(|form| form.focus(None));
+        }
         for (i, c) in self.choices.iter_mut().enumerate() {
             c.button.set_focused(ring && first + i == focus);
         }
@@ -398,30 +510,37 @@ impl Dialog {
     /// Handle a key; the app sends its keys here while the dialog is open.
     pub fn key(&mut self, input: &KeyInput<'_>) -> DialogEvent {
         self.redraw = false;
+        if self.is_busy() {
+            return DialogEvent::None;
+        }
+        if let Some(form) = self.form.as_mut().filter(|form| form.holds_pointer()) {
+            form.key(input);
+            self.redraw = form.last_update_redraw();
+            return DialogEvent::None;
+        }
         match input.key {
             Key::Escape => return self.id_of(Kind::Cancel).or(self.id_of(Kind::Default)).map_or(DialogEvent::None, DialogEvent::Chose),
             Key::Enter => return self.id_of(Kind::Default).map_or(DialogEvent::None, DialogEvent::Chose),
             Key::Tab => {
-                let n = self.stops();
-                if n > 0 {
-                    self.focus = if input.shift { (self.focus + n - 1) % n } else { (self.focus + 1) % n };
-                    self.ring = true;
-                    self.apply_focus();
-                    self.redraw = true;
-                }
+                self.step(!input.shift);
                 return DialogEvent::None;
             }
             _ => {}
         }
         // Command or Control with a letter is a shortcut, not typed text: a button's, or else
-        // the focused field's (Command A, Z, and the line keys).
+        // the focused field's (Command A, X, C, V, Z, and the line keys).
         if input.primary() {
             if let Some(c) = self.choices.iter().find(|c| c.key.matches(input)) {
                 return DialogEvent::Chose(c.id);
             }
-            if self.focus >= self.fields.len() {
+            if self.focus >= self.first_choice() {
                 return DialogEvent::None;
             }
+        }
+        if let Some(form) = self.focused_form() {
+            form.key(input);
+            self.redraw = form.last_update_redraw();
+            return DialogEvent::None;
         }
         if let Some(field) = self.fields.get_mut(self.focus) {
             field.field.key(input);
@@ -437,26 +556,49 @@ impl Dialog {
     }
 
     /// Handle the pointer: buttons hover, press, and answer on release over themselves; a
-    /// press in a field focuses it. Presses elsewhere are dropped.
+    /// press in a field focuses it, and a drag from there selects. Presses elsewhere are dropped.
     pub fn update(&mut self, input: &InputState) -> DialogEvent {
         self.redraw = false;
+        // A window too short for its dialog cuts it off: what is past its edge is not there to
+        // be pressed, though the window hears of a release there.
+        let mut input = *input;
+        if !self.window.contains(input.mouse_x, input.mouse_y) && !input.mouse_down {
+            (input.mouse_x, input.mouse_y) = (i32::MIN / 2, i32::MIN / 2);
+        }
+        let input = &input;
+        if let Some(form) = &mut self.form {
+            let open = form.holds_pointer();
+            form.update(input);
+            self.redraw = form.last_update_redraw();
+            if open {
+                return DialogEvent::None;
+            }
+            let pressed = input.mouse_pressed && self.busy.is_none() && form.rect().contains(input.mouse_x, input.mouse_y);
+            if pressed && form.focused().is_some() {
+                self.focus = self.fields.len();
+            }
+        }
         let mut answer = DialogEvent::None;
-        let fields = self.fields.len();
+        let first = self.first_choice();
         for (i, c) in self.choices.iter_mut().enumerate() {
             if c.button.clicked(input) {
                 answer = DialogEvent::Chose(c.id);
             }
             if input.mouse_pressed && c.button.rect.contains(input.mouse_x, input.mouse_y) {
-                self.focus = fields + i;
+                self.focus = first + i;
             }
             self.redraw |= c.button.last_update_redraw();
         }
-        if input.mouse_pressed {
-            if let Some(i) = self.fields.iter().position(|f| f.field.rect.contains(input.mouse_x, input.mouse_y)) {
+        for (i, f) in self.fields.iter_mut().enumerate() {
+            if input.mouse_pressed {
+                if !f.field.rect.contains(input.mouse_x, input.mouse_y) { continue; }
                 self.focus = i;
-                self.fields[i].field.update(input);
                 self.redraw = true;
             }
+            f.field.update(input);
+            self.redraw |= f.field.last_update_redraw();
+        }
+        if input.mouse_pressed {
             self.apply_focus();
         }
         answer
@@ -483,6 +625,15 @@ impl Dialog {
         for c in &self.choices {
             c.button.draw(fb, theme);
         }
+        if let (Some(busy), Some(r)) = (&self.busy, self.choices.first().map(|c| c.button.rect)) {
+            let x = self.panel.x + d.pad;
+            let room = Rect::new(x, r.y, (r.x - theme.space.m - x).max(0), r.h);
+            text::draw_in(fb, busy, &room, text::Align::Left, m.small, theme.text_secondary, theme);
+        }
+        // Last, for the menu a choice in it has open.
+        if let Some(form) = &self.form {
+            form.draw(fb, theme);
+        }
     }
 
     /// The dialog, its text, fields, and buttons, keyed under `key`.
@@ -493,9 +644,12 @@ impl Dialog {
         message.value = self.error.clone().map_or(serde_json::Value::Null, Into::into);
         out.push(message);
         for (i, f) in self.fields.iter().enumerate() {
-            let mut n = Widget::tree_node(&f.field, &format!("{key}.field{i}"), Some(key), clip);
-            n.name = f.label.clone();
-            out.push(n);
+            let mut nodes = Widget::tree_nodes(&f.field, &format!("{key}.field{i}"), Some(key), clip, &self.theme);
+            nodes[0].name = f.label.clone();
+            out.append(&mut nodes);
+        }
+        if let Some(form) = &self.form {
+            out.extend(form.tree_nodes(&format!("{key}.form"), Some(key), clip, &self.theme));
         }
         let focused = self.focused_button();
         for c in &self.choices {
@@ -509,7 +663,7 @@ impl Dialog {
 }
 
 /// Dim `window`, which a dialog over it keeps from taking input. An app that draws its own
-/// dialog content (Preferences' sheets, whose secret fields stay in their own buffers) uses
+/// dialog content (the login screen's card) uses
 /// this, `draw_panel`, and `draw_button`, so it looks like `Dialog`.
 pub fn draw_backdrop(fb: &mut FrameBuf, window: Rect, theme: &Theme) {
     let d = theme.dialog;

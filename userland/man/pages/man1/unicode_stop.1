@@ -1,0 +1,28 @@
+.TH UNICODE_STOP 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+unicode_stop \- take the console out of UTF-8 mode
+.SH SYNOPSIS
+.B unicode_stop
+.SH DESCRIPTION
+unicode_stop undoes
+.BR unicode_start (1)
+on the virtual console on standard input. Its keyboard sends single bytes,
+erasing takes a byte at a time, and the console reads what programs write in
+its default 8-bit character set. The font and the keymap stay as they are.
+.PP
+When standard input is another kind of terminal, or none, unicode_stop says on
+standard output that it skipped it, and changes nothing.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.PP
+These count only as the one argument. Any other argument is ignored.
+.SH EXIT STATUS
+0 on success, and also when the terminal was skipped; 1 when the console
+refuses a change.
+.SH SEE ALSO
+.BR kbd_mode (1), " " unicode_start (1), " " setfont (8)

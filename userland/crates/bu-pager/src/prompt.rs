@@ -68,7 +68,13 @@ impl PromptInfo<'_> {
                 // medium capture rounds the fraction to the nearest percent.
                 numeric(((at as u128 * 100 + src.len as u128 / 2) / src.len as u128) as usize)
             }
-            b'L' if !self.opt.no_lines => src.total.and_then(numeric),
+            b'L' if !self.opt.no_lines => {
+                // A pipe read to its end has a line count to show.
+                if src.pipe && self.page.end {
+                    src.count_lines()?
+                }
+                src.total.and_then(numeric)
+            }
             b'D' => src.total.and_then(|n| numeric(n.div_ceil(self.height))),
             b'l' | b'd' | b'P' if !self.opt.no_lines => {
                 let Some(n) = src.number(at)? else {
@@ -100,8 +106,13 @@ impl PromptInfo<'_> {
                         out.push(b)
                     }
                 }
-                b':' if !parents.is_empty() => show = parents.last() == Some(&true) && !show,
-                b'.' if !parents.is_empty() => show = parents.pop().unwrap_or(true),
+                // Outside a conditional, a colon skips to the next period.
+                b':' if parents.is_empty() => {
+                    parents.push(true);
+                    show = false
+                }
+                b':' => show = parents.last() == Some(&true) && !show,
+                b'.' => show = parents.pop().unwrap_or(true),
                 b'?' | b'%' => {
                     let Some(k) = bytes.next() else { break };
                     let pos = if b"bdlpP".contains(&k) {

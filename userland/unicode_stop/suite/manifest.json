@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "program": "unicode_stop",
+  "binary": "unicode_stop",
+  "provenance": "unicode_stop(1), kbd_mode(1), and console_codes(4) (ESC % @).",
+  "cases": [
+    {"id": "no-terminal", "argv": [], "source": "gnu"},
+    {"id": "operand", "argv": ["extra"], "source": "gnu"}
+  ]
+}

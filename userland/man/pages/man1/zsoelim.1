@@ -1,0 +1,47 @@
+.TH ZSOELIM 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+zsoelim \- satisfy the include requests of a manual page
+.SH SYNOPSIS
+\fBzsoelim\fR [\fB\-Cd\fR] [\fIFILE\fR]...
+.SH DESCRIPTION
+Copy each FILE, or standard input, to standard output, with the contents of the
+named file in place of each line of the form
+.PP
+.EX
+\&.so \fIname\fR
+.EE
+.PP
+An included file may include others. A FILE of \- is standard input. All of the
+files may be compressed, and an included one is also found by its name without
+the compression suffix.
+.PP
+A name is looked for from the current directory only. A page's request for
+man1/other.1 needs zsoelim to run in the top directory of the page's hierarchy.
+.PP
+Requests with .lf tell the formatter each file's name and line number, so that its
+messages are about the original files. A request whose file is missing is
+reported and copied as it is. Requests in macro definitions are copied as they are.
+.SH OPTIONS
+.TP
+\fB\-C\fR, \fB\-\-compatible\fR
+Accepted for compatibility.
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Name each file that is read on standard error.
+.TP
+\fB\-?\fR, \fB\-h\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, even when an include request failed, and 1 for a usage error.
+.SH EXAMPLE
+.EX
+zsoelim man1/foo.1 | nroff -man
+.EE
+.SH SEE ALSO
+man(1), nroff(1)

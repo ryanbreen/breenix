@@ -1,0 +1,7 @@
+{"entries": [
+  {"path": "odd", "kind": "directory"},
+  {"path": "odd/back\\slash", "kind": "file"},
+  {"path": "odd/quo\"te", "kind": "file"},
+  {"path": "odd/tab\there", "kind": "file"},
+  {"path": "odd/two words", "kind": "file"}
+]}

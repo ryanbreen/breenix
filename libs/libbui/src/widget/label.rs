@@ -35,11 +35,13 @@ impl Label {
         let color = self.color.unwrap_or(theme.text_primary);
         crate::drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
         let line = alloc::string::String::from_utf8_lossy(self.text);
+        // A box too short for a line of the look's text shows a smaller one whole.
+        let size = if theme.radius > 0 { text::size_in(theme.text.body, self.rect.h, theme) } else { theme.text.body };
         // Three dots, as this widget's approved picture has. A box too narrow for them shows
         // what it can of them.
-        let mut line = text::fit_with(&line, self.rect.w, theme.text.body, theme, "...");
+        let mut line = text::fit_with(&line, self.rect.w, size, theme, "...");
         if line.is_empty() && !self.text.is_empty() { line = "...".into(); }
-        text::draw_text(fb, line.as_bytes(), self.rect.x, self.rect.y, color, theme);
+        text::draw_text_at(fb, line.as_bytes(), self.rect.x, self.rect.y, size, color, theme);
         fb.pop_clip();
     }
 }

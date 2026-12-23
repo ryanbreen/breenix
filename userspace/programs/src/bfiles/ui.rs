@@ -8,18 +8,21 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use breengel::drag::{Answer as Takes, Offer};
 use libbui::drag::{self, Drag, DragEvent, DragLabel};
 use libbui::shortcut::Shortcut;
 use libbui::tree::{Flag, Node, Role};
 use libbui::widget::dialog::{Dialog, DialogEvent, Kind as ButtonKind};
 use libbui::widget::file_browser::icons::{self, Icon, Palette};
 use libbui::widget::file_browser::{
-    path, Action, Choose, Column, Event as BrowserEvent, FileBrowser, FolderSource, Held, Place, PlaceIcon, Sort,
+    path, Action, Choose, Column, Event as BrowserEvent, FileBrowser, FolderSource, Held, Kind, Place, PlaceIcon, Sort,
 };
 use libbui::widget::context_menu::ContextMenu;
 use libbui::widget::menu_bar::{bar_height, Menu, MenuBar, MenuEvent, MenuItem};
 use libbui::widget::progress::{Progress as Bar, ProgressBar, ProgressEvent};
+use libbui::widget::tooltip::{Hint, Tooltip};
 use libbui::widget::Widget;
 use libbui::{drawing as shapes, text, InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
@@ -39,7 +42,16 @@ pub enum Effect {
     Title(String),
     /// Close the window and end.
     Quit,
+    /// Hand the drag under way to the desktop; `handed_over` follows if it takes it.
+    Drag(Offer),
+    /// Say what a release of the drag over this window would do.
+    Takes(Takes),
+    /// A drop on this window has done its work.
+    Finish,
 }
+
+/// What a drag of files offers: their paths, each ended by a NUL.
+pub const FILES: &str = "files";
 
 // Menu actions.
 const NEW_WINDOW: u16 = 1;
@@ -107,7 +119,21 @@ struct Running {
     bar: ProgressBar,
     /// Select what the operation made, once listed, when it ends in the shown folder.
     select: bool,
+    /// It is a drop's: the window the items came from hears when it ends.
+    dropped: bool,
 }
+
+/// A drag over this window that the desktop carries, from another window or this one.
+struct Incoming {
+    paths: Vec<Vec<u8>>,
+    at: (i32, i32),
+    option: bool,
+    /// What the desktop last heard a release would do.
+    told: Option<Takes>,
+}
+
+/// How often a drag held near the rows' top or bottom scrolls them.
+const SCROLL_EVERY: Duration = Duration::from_millis(25);
 
 /// The status bar's height and the toolbar buttons' size, in logical units.
 const STATUS_H: i32 = 30;
@@ -130,8 +156,12 @@ pub struct App {
     option: bool,
     dialog: Option<(Dialog, Asking)>,
     running: Option<Running>,
-    queue: VecDeque<(Op, bool)>,
+    /// Operations waiting for the running one: whether each selects, and whether it is a drop's.
+    queue: VecDeque<(Op, bool, bool)>,
+    /// A drag of this window's own, until the desktop takes it over.
     drag: Drag<Vec<Vec<u8>>>,
+    incoming: Option<Incoming>,
+    scrolled: Instant,
     /// The drop target under a drag, and its outline.
     target: Option<(Vec<u8>, Rect)>,
     /// A press on one of several selected rows: select it alone on release, unless it dragged.
@@ -142,11 +172,14 @@ pub struct App {
     pending_rename: Option<Vec<u8>>,
     hover: Option<Tool>,
     pressed: Option<Tool>,
+    /// A toolbar button's name, once the pointer has rested on it, and when to look again.
+    tooltip: Tooltip,
+    tooltip_due: Option<(Instant, u64)>,
+    now_ms: u64,
     effects: Vec<Effect>,
     redraw: bool,
-    /// Local seconds east of UTC, for the Trash's records.
-    offset: i64,
-    now: i64,
+    /// The local time now, for the Trash's records.
+    local_now: i64,
     title: String,
 }
 
@@ -246,16 +279,20 @@ impl App {
             running: None,
             queue: VecDeque::new(),
             drag: Drag::default(),
+            incoming: None,
+            scrolled: Instant::now(),
             target: None,
             collapse: None,
             pending_select: Vec::new(),
             pending_rename: None,
             hover: None,
             pressed: None,
+            tooltip: Tooltip::new(Rect::new(0, 0, w, h)),
+            tooltip_due: None,
+            now_ms: 0,
             effects: Vec::new(),
             redraw: true,
-            offset: 0,
-            now: 0,
+            local_now: 0,
             title: String::new(),
         };
         app.set_places(places);
@@ -276,25 +313,35 @@ impl App {
         std::mem::take(&mut self.redraw) | browser
     }
 
-    /// Whether the loop should wake soon: a folder or an operation is under way.
+    /// Whether the loop should wake soon: a folder or an operation is under way, or a drag is
+    /// held where it scrolls.
     pub fn busy(&self) -> bool {
-        self.browser.loading() || self.running.is_some() || !self.pending_select.is_empty() || self.pending_rename.is_some()
-    }
-
-    /// The time now and the local offset east of UTC, in seconds.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        self.now = now;
-        self.offset = offset;
-        self.browser.set_clock(now, offset);
+        self.scroll_step() != 0 || self.browser.loading() || self.running.is_some() || !self.pending_select.is_empty() || self.pending_rename.is_some()
     }
 
     pub fn set_time(&mut self, time_ms: u64) {
+        self.now_ms = time_ms;
         self.browser.set_time(time_ms);
+    }
+
+    /// How long the loop may sleep: until the tooltip is due, or `most`. It shows a tooltip that
+    /// is due.
+    pub fn rest(&mut self, most: Duration) -> Duration {
+        let now = Instant::now();
+        if let Some((_, target_ms)) = self.tooltip_due.filter(|(at, _)| *at <= now) {
+            self.tooltip_due = None;
+            self.redraw |= self.tooltip.tick(target_ms);
+        }
+        if let Some(delay) = self.tooltip.wake() {
+            self.tooltip_due = Some((now + Duration::from_millis(delay), self.now_ms + delay));
+        }
+        self.tooltip_due.map_or(most, |(at, _)| most.min(at.saturating_duration_since(now)))
     }
 
     pub fn set_focused(&mut self, focused: bool) {
         self.browser.set_focused(focused);
         if !focused {
+            self.tooltip.hide();
             self.held = Held::default();
             self.option = false;
             self.context = None;
@@ -328,6 +375,8 @@ impl App {
         let lead = 2 * TOOL_W + TOOL_GAP + theme.space.s;
         let trail = 3 * TOOL_W + 2 * TOOL_GAP + theme.space.s;
         self.browser.set_bar_room(lead, trail);
+        self.tooltip.set_rect(Rect::new(0, 0, self.w, self.h));
+        self.tooltip_due = None;
         if let Some(r) = &mut self.running {
             let pad = theme.space.l;
             let area = Rect::new(rect.x, rect.bottom(), rect.w, panel);
@@ -362,6 +411,7 @@ impl App {
         self.held = Held { shift: input.shift, primary: input.logo || input.ctrl };
         self.option = input.alt;
         self.redraw = true;
+        self.tooltip.hide();
         if let Some((d, asking)) = &mut self.dialog {
             let asking = *asking;
             if let DialogEvent::Chose(id) = d.key(input) {
@@ -414,6 +464,7 @@ impl App {
     }
 
     pub fn wheel(&mut self, delta_y: i32) {
+        self.redraw |= self.tooltip.hide();
         if let Some(m) = &mut self.context {
             m.scroll_by(delta_y.signum());
             self.redraw = true;
@@ -436,6 +487,7 @@ impl App {
             return;
         }
         self.menu.close();
+        self.tooltip.hide();
         if let BrowserEvent::ContextMenu { paths, x, y } = self.browser.secondary(x, y) {
             self.sync_menus();
             let items = self.context_items(&paths);
@@ -514,6 +566,11 @@ impl App {
     /// at logical coordinates.
     pub fn pointer(&mut self, input: &InputState) {
         let (x, y) = (input.mouse_x, input.mouse_y);
+        let covered = self.context.is_some() || self.dialog.is_some() || self.drag.is_dragging() || self.menu.is_open();
+        let tools = if covered { Vec::new() } else { self.tool_rects() };
+        self.tooltip.update(input, tools.iter().filter(|(t, _)| !matches!(t, Tool::PutBack | Tool::Empty))
+            .map(|&(t, control)| Hint { control, text: tool_name(t), shortcut: tool_shortcut(t) }));
+        self.redraw |= self.tooltip.last_update_redraw();
         if let Some(m) = &mut self.context {
             let event = m.update(input);
             self.context_event(event);
@@ -533,16 +590,25 @@ impl App {
         if self.drag.is_armed() || self.drag.is_dragging() {
             let window = Rect::new(0, 0, self.w, self.h);
             match self.drag.update(input, window) {
-                DragEvent::Started | DragEvent::Moved(_) => {
+                event @ (DragEvent::Started | DragEvent::Moved(_)) => {
+                    if event == DragEvent::Started {
+                        self.browser.forget_click();
+                    }
                     self.collapse = None;
                     let dragged = self.drag.payload().cloned().unwrap_or_default();
-                    self.aim(x, y, &dragged);
+                    if event == DragEvent::Started {
+                        let (name, icon) = self.face(&dragged);
+                        let data = dragged.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
+                        self.effects.push(Effect::Drag(Offer { kind: FILES.into(), name, count: dragged.len() as u32, icon, data }));
+                    }
+                    self.aim((x, y), &dragged);
+                    self.redraw = true;
                     return;
                 }
                 DragEvent::Dropped { payload, at } => {
                     // The drag gave its payload to the event, so aim with the event's.
-                    self.aim(at.0, at.1, &payload);
-                    self.drop_on(payload);
+                    self.aim(at, &payload);
+                    self.drop_on(payload, self.option, false);
                     return;
                 }
                 DragEvent::Cancelled => {
@@ -630,6 +696,8 @@ impl App {
         if self.drag.is_armed() || self.drag.is_dragging() {
             self.drag.cancel();
         }
+        self.browser.forget_click();
+        self.tooltip.hide();
         self.target = None;
         self.hover = None;
         self.pressed = None;
@@ -644,36 +712,139 @@ impl App {
 
     // ---- Drag and drop ----
 
-    /// Find the drop target under (`x`, `y`): a folder that is not one of the dragged items,
-    /// nor inside one, not the folder they are already in, and not inside a trashed item.
-    fn aim(&mut self, x: i32, y: i32, dragged: &[Vec<u8>]) {
-        let target = self.browser.drop_target_at(x, y).filter(|(folder, _)| {
-            let into_itself = dragged.iter().any(|d| path::within(folder, d));
-            let already_there = dragged.iter().all(|d| path::split(d).0 == folder.as_slice());
-            !into_itself && !already_there && self.trash.takes_drops(&path_of(folder))
-        });
-        // Near the rows' top or bottom, scroll.
-        let step = self.drag.edge_scroll(self.browser.list_rect());
-        if step != 0 {
-            self.browser.scroll_by(step);
+    /// Whether a drag of this window's own is under way.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_dragging()
+    }
+
+    /// The desktop has taken this window's drag: it comes back as `drag_over` while it is over
+    /// this window.
+    pub fn handed_over(&mut self) {
+        self.drag.cancel();
+        self.target = None;
+        self.unhover();
+    }
+
+    /// A drag the desktop carries is at (`x`, `y`) over this window, with Option held or not.
+    /// `read` gives the files it drags, if that is what they are.
+    pub fn drag_over(&mut self, at: (i32, i32), option: bool, read: impl FnOnce() -> Option<Vec<u8>>) {
+        let (paths, told): (Vec<Vec<u8>>, _) = match self.incoming.take() {
+            Some(i) => (i.paths, i.told),
+            None => {
+                self.menu.close();
+                self.context = None;
+                self.tooltip.hide();
+                self.unhover();
+                let data = read().unwrap_or_default();
+                (data.split(|&b| b == 0).filter(|p| p.first() == Some(&b'/')).map(<[u8]>::to_vec).collect(), None)
+            }
+        };
+        self.aim(at, &paths);
+        self.incoming = Some(Incoming { paths, at, option, told });
+        self.tell();
+    }
+
+    /// Tell the desktop what a release would do, when that changes.
+    fn tell(&mut self) {
+        let Some(i) = &mut self.incoming else { return };
+        let takes = match &self.target {
+            None => Takes::No,
+            Some((folder, _)) if i.option && path_of(folder) != self.trash.files => Takes::Copy,
+            Some(_) => Takes::Move,
+        };
+        if i.told != Some(takes) {
+            i.told = Some(takes);
+            self.effects.push(Effect::Takes(takes));
         }
-        self.target = target;
+    }
+
+    /// The desktop's drag left this window, or was cancelled.
+    pub fn drag_leave(&mut self) {
+        self.incoming = None;
+        self.target = None;
         self.redraw = true;
     }
 
-    fn drop_on(&mut self, payload: Vec<Vec<u8>>) {
+    /// The desktop's drag was released at (`x`, `y`).
+    pub fn drag_drop(&mut self, at: (i32, i32), option: bool) {
+        let paths = self.incoming.take().map(|i| i.paths).unwrap_or_default();
+        self.aim(at, &paths);
+        self.drop_on(paths, option, true);
+    }
+
+    /// A drag that began in this window is over, and so is what its drop did.
+    pub fn drag_ended(&mut self) {
+        self.browser.refresh();
+        self.redraw = true;
+    }
+
+    /// No row or place is under the pointer: a drag has it.
+    fn unhover(&mut self) {
+        self.browser.pointer(&InputState::from_raw(-1, -1, 0, 0, self.now_ms), Held::default());
+        self.hover = None;
+        self.redraw = true;
+    }
+
+    /// The name and icon a drag of `items` shows.
+    fn face(&self, items: &[Vec<u8>]) -> (String, Option<Kind>) {
+        let Some(first) = items.first() else { return Default::default() };
+        let name = String::from_utf8_lossy(path::split(first).1).into_owned();
+        (name, self.browser.entry_at(first).map(|e| e.kind()))
+    }
+
+    /// How far a drag under way scrolls the rows now: it is near their top or bottom.
+    fn scroll_step(&self) -> i32 {
+        let at = self.incoming.as_ref().filter(|i| !i.paths.is_empty()).map(|i| i.at).or(self.drag.at());
+        at.filter(|_| self.dialog.is_none()).map_or(0, |at| drag::edge_scroll(at, self.browser.list_rect()))
+    }
+
+    /// Scroll the rows under a drag, whether or not the pointer moves.
+    fn scroll_under_drag(&mut self) {
+        let step = self.scroll_step();
+        if step == 0 || self.scrolled.elapsed() < SCROLL_EVERY {
+            return;
+        }
+        self.scrolled = Instant::now();
+        self.browser.scroll_by(step);
+        if let Some(i) = self.incoming.take() {
+            self.aim(i.at, &i.paths);
+            self.incoming = Some(i);
+            self.tell();
+        } else if let (Some(at), Some(dragged)) = (self.drag.at(), self.drag.payload().cloned()) {
+            self.aim(at, &dragged);
+        }
+    }
+
+    /// Find the drop target under a point: a folder that is not one of the dragged items,
+    /// nor inside one, not the folder they are already in, and not inside a trashed item.
+    fn aim(&mut self, (x, y): (i32, i32), dragged: &[Vec<u8>]) {
+        let open = self.dialog.is_none();
+        let target = self.browser.drop_target_at(x, y).filter(|(folder, _)| {
+            let into_itself = dragged.iter().any(|d| path::within(folder, d));
+            let already_there = dragged.iter().all(|d| path::split(d).0 == folder.as_slice());
+            open && !into_itself && !already_there && self.trash.takes_drops(&path_of(folder))
+        });
+        self.redraw |= target != self.target;
+        self.target = target;
+    }
+
+    /// Move or copy the dragged items into the target; `dropped` when the desktop carried them.
+    fn drop_on(&mut self, payload: Vec<Vec<u8>>, copy: bool, dropped: bool) {
+        self.redraw = true;
         let Some((folder, _)) = self.target.take() else {
-            self.redraw = true;
+            if dropped {
+                self.effects.push(Effect::Finish);
+            }
             return;
         };
         let sources: Vec<PathBuf> = payload.iter().map(|p| path_of(p)).collect();
         let into = path_of(&folder);
         if into == self.trash.files {
-            let op = Op::Trash { sources, trash: self.trash.clone(), now: self.now + self.offset };
-            return self.start(op, false);
+            let op = Op::Trash { sources, trash: self.trash.clone(), now: self.local_now };
+            return self.start_for(op, false, dropped);
         }
-        let op = if self.option { Op::Copy { sources, into } } else { Op::Move { sources, into } };
-        self.start(op, true);
+        let op = if copy { Op::Copy { sources, into } } else { Op::Move { sources, into } };
+        self.start_for(op, true, dropped);
     }
 
     // ---- Actions ----
@@ -829,7 +1000,7 @@ impl App {
         for s in &sources {
             self.history.forget(&bytes(s));
         }
-        self.start(Op::Trash { sources, trash: self.trash.clone(), now: self.now + self.offset }, false);
+        self.start(Op::Trash { sources, trash: self.trash.clone(), now: self.local_now }, false);
     }
 
     fn paste(&mut self) {
@@ -896,27 +1067,45 @@ impl App {
     // ---- Operations ----
 
     fn start(&mut self, op: Op, select: bool) {
+        self.start_for(op, select, false);
+    }
+
+    fn start_for(&mut self, op: Op, select: bool, dropped: bool) {
         if self.running.is_some() {
-            self.queue.push_back((op, select));
+            self.queue.push_back((op, select, dropped));
             return;
         }
         let title = op.title();
         match Job::start(op) {
             Ok(job) => {
                 let bar = ProgressBar::new(Rect::new(0, 0, 200, 40)).title(title).detail("Preparing\u{2026}").cancellable(true);
-                self.running = Some(Running { job, bar, select });
+                self.running = Some(Running { job, bar, select, dropped });
                 self.lay_out();
             }
-            Err(e) => self.notice("The operation couldn\u{2019}t start.", &e.to_string()),
+            Err(e) => {
+                self.notice("The operation couldn\u{2019}t start.", &e.to_string());
+                if dropped {
+                    self.effects.push(Effect::Finish);
+                }
+            }
         }
     }
 
     /// Take in what folder reads and the running operation have done.
     pub fn exchange(&mut self, source: &mut dyn FolderSource) {
+        if let Some(clock) = source.clock() {
+            self.local_now = clock.now + (clock.offset)(clock.now);
+        }
         if self.browser.exchange(source) {
             self.redraw = true;
         }
+        // A Go to Folder that waited for its folder's listing moves the window now.
+        match self.browser.take_event() {
+            BrowserEvent::None => {}
+            went => self.browser_event(went),
+        }
         self.poll_job();
+        self.scroll_under_drag();
         if !self.pending_select.is_empty() {
             let wanted = std::mem::take(&mut self.pending_select);
             if wanted.iter().any(|p| self.browser.entry_at(p).is_some()) {
@@ -968,7 +1157,10 @@ impl App {
     }
 
     fn finish(&mut self, outcome: Outcome) {
-        let select = self.running.take().is_some_and(|r| r.select);
+        let (select, dropped) = self.running.take().map_or((false, false), |r| (r.select, r.dropped));
+        if dropped {
+            self.effects.push(Effect::Finish);
+        }
         self.browser.refresh();
         if select {
             let here = self.browser.folder().to_vec();
@@ -980,8 +1172,8 @@ impl App {
             self.notice("Some items couldn\u{2019}t be finished.", &message);
         }
         self.lay_out();
-        if let Some((op, select)) = self.queue.pop_front() {
-            self.start(op, select);
+        if let Some((op, select, dropped)) = self.queue.pop_front() {
+            self.start_for(op, select, dropped);
         }
         self.sync_menus();
     }
@@ -1206,14 +1398,15 @@ impl App {
             text::draw_label_at(fb, label.as_bytes(), r.x + (r.w - lw) / 2, &r, t.text.small, ink, t);
         }
 
+        self.tooltip.draw(fb, t);
         // Menus over everything but a drag and a dialog.
         self.menu.draw(fb, t);
         if let Some(m) = &self.context {
             m.draw(fb, t);
         }
         if let (true, Some(at), Some(items)) = (self.drag.is_dragging(), self.drag.at(), self.drag.payload()) {
-            let name = items.first().map(|p| String::from_utf8_lossy(path::split(p).1).into_owned()).unwrap_or_default();
-            drag::draw_drag_label(fb, at, &DragLabel { name: &name, count: items.len(), copying: self.option }, t);
+            let (name, icon) = self.face(items);
+            drag::draw_drag_label(fb, at, &DragLabel { icon, name: &name, count: items.len(), copying: self.option }, t);
         }
         if let Some((d, _)) = &self.dialog {
             d.draw(fb, t);
@@ -1237,16 +1430,27 @@ impl App {
         let whole = Rect::new(0, 0, self.w, self.h);
         let mut out = Vec::new();
         out.extend(self.menu.tree_nodes("menu", Some("root"), whole, theme));
-        out.extend(self.browser.tree_nodes("browser", Some("root"), whole, theme));
+        let mut browser = self.browser.tree_nodes("browser", Some("root"), whole, theme);
+        if let Some((_, r)) = &self.target {
+            // The rows' empty space stands for the shown folder; otherwise a row or a place.
+            let (x, y) = (i64::from(r.x + r.w / 2), i64::from(r.y + r.h / 2));
+            let all = *r == self.browser.list_rect();
+            let marked = browser.iter_mut().find(|n| {
+                let [bx, by, bw, bh] = n.bounds;
+                if all { n.key == "browser/rows" } else { n.role == Role::Listitem && x >= bx && x < bx + bw && y >= by && y < by + bh }
+            });
+            if let Some(n) = marked {
+                n.flags.push(Flag::Hovered);
+            }
+        }
+        out.extend(browser);
+        if let (true, Some(at), Some(items)) = (self.drag.is_dragging(), self.drag.at(), self.drag.payload()) {
+            let (name, icon) = self.face(items);
+            let label = DragLabel { icon, name: &name, count: items.len(), copying: self.option };
+            out.push(drag::drag_label_node("drag-label", Some("root"), at, &label, whole, theme));
+        }
         for (tool, r) in self.tool_rects() {
-            let name = match tool {
-                Tool::Back => "Back",
-                Tool::Forward => "Forward",
-                Tool::NewFolder => "New Folder",
-                Tool::Info => "Get Info",
-                Tool::Trash => "Move to Trash",
-                Tool::PutBack | Tool::Empty => status_label(tool),
-            };
+            let name = tool_name(tool);
             let mut flags = vec![Flag::Visible];
             if self.tool_enabled(tool) {
                 flags.push(Flag::Enabled);
@@ -1260,6 +1464,7 @@ impl App {
             out.extend(run.bar.tree_nodes("progress", Some("root"), whole, theme));
         }
         out.push(node("status", Role::Status, &self.status_line(), self.status_rect(), vec![Flag::Visible, Flag::Enabled]));
+        out.extend(self.tooltip.tree_nodes("tooltip", Some("root"), whole, theme));
         if let Some(m) = &self.context {
             out.extend(m.tree_nodes("context", Some("root"), whole, theme));
         }
@@ -1267,6 +1472,29 @@ impl App {
             out.extend(d.tree_nodes("dialog", Some("root"), whole));
         }
         out
+    }
+}
+
+/// A button's name, as its tooltip and the UI tree give it.
+fn tool_name(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Back => "Back",
+        Tool::Forward => "Forward",
+        Tool::NewFolder => "New Folder",
+        Tool::Info => "Get Info",
+        Tool::Trash => "Move to Trash",
+        Tool::PutBack | Tool::Empty => status_label(tool),
+    }
+}
+
+/// The shortcut the menus give a toolbar button's action.
+fn tool_shortcut(tool: Tool) -> Shortcut {
+    match tool {
+        Tool::Back => Shortcut::cmd(b'['),
+        Tool::Forward => Shortcut::cmd(b']'),
+        Tool::NewFolder => Shortcut::cmd_shift(b'n'),
+        Tool::Info => Shortcut::cmd(b'i'),
+        Tool::Trash | Tool::PutBack | Tool::Empty => Shortcut::NONE,
     }
 }
 

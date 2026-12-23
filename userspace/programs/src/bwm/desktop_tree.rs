@@ -33,6 +33,8 @@ pub(super) struct WindowState<'a> {
 pub(super) struct Chrome {
     pub title: Bounds,
     pub close: Bounds,
+    /// Absent for a window that keeps its size. The flag says it is at full size.
+    pub maximize: Option<(Bounds, bool)>,
     pub minimize: Bounds,
 }
 
@@ -93,6 +95,9 @@ pub(super) fn build<'a>(stack: &Stack, windows: impl IntoIterator<Item = WindowS
         if let Some(chrome) = &win.chrome {
             part("title", Role::Label, title, Value::Null, chrome.title);
             part("close", Role::Button, "Close", Value::Null, chrome.close);
+            if let Some((bounds, full)) = chrome.maximize {
+                part("maximize", Role::Button, if full { "Restore" } else { "Maximize" }, Value::Null, bounds);
+            }
             part("minimize", Role::Button, "Minimize", Value::Null, chrome.minimize);
         }
         part("content", Role::Canvas, "Content", json!({"corners":win.corners}), win.content);

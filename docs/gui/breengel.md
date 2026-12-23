@@ -534,6 +534,23 @@ newline. Anything else is malformed, including a file cut short.
   after *t*, whether or not the window receives events (`text/fontwatch-idle`). Breengel delivers
   `Event::FontChanged` to the window when a change is applied.
 
+### 9.4 `breengel::local_time`
+
+The clock in bwm's bar and on the login screen, the dates in Files and Get Info, and the file picker's dates
+are local time from one place, `breengel::local_time`. The zone is the system's: `/etc/localtime`, read
+with `bu-time`, as `date` and `ls` read it, and again after 10 seconds, so a zone set in Preferences shows
+without a restart. On a system without that file it is the zone in `/etc/desktop-zone`, one `TZ` value: the
+image ships US Eastern time there, an upgrade adds the file where it is missing and keeps a changed one, and
+choosing UTC in Preferences writes `UTC` to it. Without either file the zone is UTC. When the zone comes from
+`/etc/desktop-zone` and is not UTC, bdm gives the desktop session a `TZ` with it, so `date` and `ls` agree. A
+command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
+read `TZ`.
+
+An app that opens the picker or a browser does no work for this: they take the time and the zone from
+`breengel::folders::Reader`, and draw again when the local day or the zone changes. A window that draws dates
+itself, as Get Info does, draws again when `local_time::zone()` changes. The offset now does not tell two zones
+apart: New York and Lima have the same one in December, and not in July.
+
 ## 10. Font parsing
 
 `libfont::Font::parse(bytes) -> Result<Font, FontError>` accepts TrueType outlines (`glyf`) with `head`,
@@ -734,9 +751,9 @@ its label in `text_secondary`, its background unchanged, and reports no events.
 - **Label**: text wider than its bounds is drawn cut at the last whole glyph that fits with `...` (three <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   dots, width from §8.3 advances), and nothing outside the bounds.
 - **Tab bar** `(x, y, w, h)` of `n` tabs: tabs are at least `text_width(label) + 16` wide; when they fit,
-  tab `i` is `(x + i·⌊w / n⌋, y, ⌊w / n⌋, h)`. A release over tab `j` other than the selected one selects it
-  and reports `ValueChanged(j)`. When they do not fit, the bar scrolls (`scroll_by(tabs)`) so that every tab
-  can be brought into view and selected.
+  tab `i` is `(x + i·⌊w / n⌋, y, ⌊w / n⌋, h)`. A press and release on tab `j` other than the selected one
+  selects it and reports `Selected(j)`. When they do not fit, the bar scrolls (`scroll_by(tabs)`) to bring the
+  others into view.
 - **Scroll bar** `(x, y, w, h)` over content `C` with view `V`: `max_scroll = max(C − V, 0)`; the thumb is
   `max(⌊V / C × h⌋, 20)` pixels long, capped at `h`, at `y + ⌊offset / max_scroll × (h − thumb)⌋`. It is
   drawn as the track `(x, y, w, h)` in `scroll_track` and the thumb `(x + 2, thumb_y + 1, w − 4, thumb − 2)` in
@@ -767,7 +784,14 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   before and after it; Left, Right, Home and End move it by one character or to either end; Shift with an
   arrow extends a selection, and typing or pasting replaces it and leaves the cursor after the inserted
   text. Characters are Unicode scalar values: a multi-byte character inserts and deletes as one. Input past
-  `max_chars` is refused whole. Text wider than the field scrolls so the cursor stays visible.
+  `max_chars` is refused whole. Text wider than the field scrolls so the cursor stays visible. A press
+  puts the cursor under the pointer, a drag selects, and a second and a third press select a word and
+  the whole text. `key` returns a `TextEvent`: `Changed`, or `Submitted` for Return. Command or Control with X, C, and V goes
+  through `libbui::clipboard`, which Breengel connects to bwm's; pasted newlines are dropped, and a tab
+  becomes a space. Command Z takes back up to 100 edits, a run of typing as one. `secret()` keeps the text in
+  one 1,024-byte buffer that is wiped (`libbui::secret_field`), draws dots, keeps no undo, refuses Copy and Cut,
+  and gives the tree `{"secret": true, "length": n}`. In the tree the field's value is its text; while it is
+  focused, its `<key>/caret` child has the value `{"at": n, "selection": [start, end] or null}`.
 - **Focus traversal** (`libbui::focus::FocusChain`): Tab moves focus to the next focusable widget in
   insertion order, Shift+Tab to the previous, both wrapping and skipping disabled widgets; a press on a
   focusable widget focuses it.
@@ -912,7 +936,8 @@ architecture only.
 `FrameStage` is `{ id: u64, frame: u64, stage: u32, reserved: u32 }` at offsets
 0, 8, 16 and 20. `FRAME_STAGE` accepts an owner-supplied frame identity and stage
 0 through 6 (begin, acquired, tab draw finished, terminal render finished, tree
-built, present begin, present end); `reserved` must be zero. It only records
+built, present begin, present end); `reserved` must be zero. Terminal records stages 1 through 4,
+the parts of a frame that are its own; `breengel::app` acquires and presents. It only records
 observations in the existing bounded window-pipeline ring, without waking the
 compositor, changing a watermark or advancing a frame. It is available in
 production and has no per-boot enable switch. Diagnostic failure does not change
@@ -1015,7 +1040,8 @@ Argument structures (offsets in bytes):
 - `RecordQuery`: `serial: u64 @0`, `ptr: u64 @8` (a `CompositeRecord`), `len: u32 @16`, reserved `@20`.
 - `Readback`: `dst: u64 @0`, `dst_len: u64 @8`, `record: u64 @16` (an `ObservationRecord`),
   `record_len: u32 @24` (1,024), reserved `@28`, *out* `serial: u64 @32`, *out* `reason:u32 @40`, reserved u32 `@44`.
-- `Cursor`: `shape: u32 @0` (0 arrow, 1 to 4 the resize shapes, 5 hidden), `visible: u32 @4`, `x: i32 @8`,
+- `Cursor`: `shape: u32 @0` (0 arrow, 1 to 4 the resize shapes, 5 hidden; 6 text
+  and 7 hand are bwm's own to draw, and refused here), `visible: u32 @4`, `x: i32 @8`,
   `y: i32 @12`.
 - `Give`: `pid: u32 @0`, reserved `@4`.
 - `MetaQuery`: `id: u64 @0`, `meta: u64 @8` (pointer to a `Meta` the kernel fills), *out* `commit_id: u64 @16` (the
@@ -1353,20 +1379,21 @@ The claim is singleton, not an ownership-stack entry. The stage normally needs n
 | 68 | `text_len: u32` | bytes of `text`, at most 240 |
 | 72 | `lost: u32` | events lost before this one, `Overflow` only |
 | 76 | `clicks: u32` | pointer-button click count; other kinds require 0 |
-| 80 | `text: [u8; 240]` | UTF-8, `KeyPress` (the text the compositor attached) and `Text` |
+| 80 | `text: [u8; 240]` | UTF-8, `KeyPress` (the text the compositor attached), `Text`, and `DragOver` (what kind of data) |
 
 <!-- claim-lint:ok: Normative event kinds specified by coordinator B41 and #2312. -->
 Kinds: 1 `KeyPress`, 2 `KeyRelease`, 3 `Text`, 4 `PointerMove`, 5 `PointerButton`, 6 `Scroll`,
 7 `FocusGained`, 8 `FocusLost`, 9 `CloseRequested`, 10 `Resized`, 11 `ResizeFailed`, 12 `FontChanged`
-(made by Breengel, section 9.3), 13 `CompositorChanged`, 14 `Overflow`, 15 `ResizeRequested`, 16 `PointerEnter`, 17 `PointerLeave`, 18 `PointerCancel`. No field carries another field's
+(made by Breengel, section 9.3), 13 `CompositorChanged`, 14 `Overflow`, 15 `ResizeRequested`, 16 `PointerEnter`, 17 `PointerLeave`, 18 `PointerCancel`,
+19 `DragOver`, 20 `DragLeave`, 21 `DragDrop`, 22 `DragEnded` (section 19.5). No field carries another field's
 meaning. Breengel maps an unknown kind to `Event::Unknown { kind }`, never to a key press.
 The ABI's `event_kind::LAST` names the highest assigned kind. The unknown-kind
-example is `LAST + 1` (19 after PointerCancel), as required by W12.
+example is `LAST + 1` (23 after DragEnded), as required by W12.
 
 ### 19.2 Delivery
 
 <!-- claim-lint:ok: Normative request validation specified by coordinator B41 and #2312. -->
-- `WRITE_EVENTS` (compositor only) queues events on one window's ring of 64. A kind outside 1 to 18, the kind
+- `WRITE_EVENTS` (compositor only) queues events on one window's ring of 64. A kind outside 1 to 22, the kind
   Breengel makes (`FontChanged`), a kind the kernel makes (`Resized`, `ResizeFailed`, `CompositorChanged`), a `ResizeRequested` whose width or height is outside 1 to 4,096 (section 17.2) or a
   `text_len` above 240 is EINVAL, and nothing in that call is delivered.
   Writing to a destroyed window is ENOENT.
@@ -1427,6 +1454,51 @@ a frame acquired after its handler returned is committed. Serials Breengel refus
 metadata the newest successfully published commit owns, with that commit's id. Pending acceptance
 does not advance this watermark; a rejected accepted id can be skipped. There is no asynchronous
 render-failure event: late EIO is delivered once by ACQUIRE, with WindowEvent still exactly 320 bytes.
+
+### 19.5 Drags between windows, and the pointer's shape
+
+An app starts a drag by itself: `libbui::drag::Drag` finds that a press has moved 4 units. It then calls
+`breengel::drag::start(window, offer)` with what it drags, and from there the compositor owns the pointer.
+The app hears no release of that press. bwm draws the label, over everything but the pointer, and keeps
+its words, count, and plus as a `status` node named `drag-label` in the desktop's tree.
+
+| Event | To | Fields |
+| --- | --- | --- |
+| `DragOver` | the window whose content is under the pointer, the source too | `x`, `y`, `modifiers`, and the offer's kind in `text` |
+| `DragLeave` | the window it was over, when it leaves or is cancelled | |
+| `DragDrop` | the window it was released over | `x`, `y`, `modifiers` |
+| `DragEnded` | the source, once the drag was cancelled or its drop is finished | |
+
+`DragOver` comes again when the pointer or the modifiers change. A window that knows the kind reads the data
+with `drag::read`, marks its target, and answers with `drag::answer`: `No`, `Move`, or `Copy`, which puts the plus on
+the label. It answers again only when that changes. A release where the answer is `Move` or `Copy` is a
+`DragDrop`, and the window comes to the front. It looks at the target again, does the work, and
+calls `drag::finish`, even if it found no work to do. Where the answer is `No`, or no window is under the
+pointer, the release cancels. A window that has not answered yet has one second to do so after the release.
+Escape, the source or the target closing, and the target being minimized cancel too. A cancelled
+drag moves and copies no files.
+
+The requests travel over `/run/bwm/drag`, a socket that a process keeps open. Each is a 24-byte header, with
+little-endian numbers: `BDRAG001`, the request (`u32`), the body's length (`u32`), and the window (`u64`). The window must
+belong to the process at the other end.
+
+| Request | Body | Reply |
+| --- | --- | --- |
+| 1 start | count, icon, and the lengths of the kind and the name (each `u32`), then the kind (1 to 240 bytes), the name (at most 1,024), and the data (at most 1 MiB) | a status |
+| 2 read | | a status and the data |
+| 3 answer | `u32`: 0 no, 1 move, 2 copy | |
+| 4 finish | | |
+| 5 pointer | `u32`: a `cursor_shape` | |
+
+A reply is a `u32` status (0, or 1 for refused), the data's length (`u32`), and the data. `start` is refused unless
+the window holds the left button, so a release that is already on its way ends the app's own drag as before.
+An app whose `start` fails keeps the drag inside its window. That is so on the login screen, where
+bwm does not open the socket.
+
+Request 5 is the pointer's shape over a window's content, until the window sends another. bwm draws it while
+the pointer is over that window, or while the window holds a press. During a drag and over a window's frame the
+shape is bwm's. Apps do not call it: a libbui control asks for its shape with `libbui::pointer::want` as it handles the
+pointer, and `app::run` sends the last one asked for when it changes.
 
 ## 20. Scanout observation
 

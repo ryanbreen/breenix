@@ -1,8 +1,8 @@
 """Execute each app's text/layout calculation at UI scales one and two.
 
 APPS_SCALE_BASELINE reads the pre-fix calculations from that revision, so the
-same checks can demonstrate the reported defect at f18a7974. (System Check has no pixel layout
-of its own any more: libbui's controls lay it out in logical units.)
+same checks can demonstrate the reported defect at f18a7974. (System Check, Font Picker, and the
+launcher have no pixel layout of their own any more: they are laid out in logical units.)
 """
 from pathlib import Path
 import os
@@ -54,26 +54,13 @@ let l = layout::Layout::new(Some(font), 14.0, scale, ''' + size + ''');
         else:
             # Execute original production expressions (not a replacement scale model).
             constants = '\n'.join(re.findall(r'^const (?:TAB_BAR_H|STATUS_BAR_H|LIST_TOP|ITEM_H|PREVIEW_HEIGHT|LIST_START_Y|ROW_H|FOOTER_H|PADDING|SEARCH_H|PANEL_W|MAX_VISIBLE):[^\n]+', app_source, re.M))
-            if app in ('blog', 'blauncher'):
-                size = re.search(r'let font_size = .*?;', app_source).group().replace('win.mono_size()', '14.0_f32').replace('win.display_size()', '14.0_f32')
-                if app == 'blog':
-                    start = app_source.index('let metrics = font.metrics(font_size);')
-                    end = app_source.index('println!("[blog] font loaded', start)
-                    calc = app_source[start:end]
-                    body = calc + '(font_size, vec![char_w, line_h, TAB_BAR_H * scale as i32, STATUS_BAR_H])'
-                else:
-                    code = constants + '\n' + item(app_source, 'struct PanelLayout {') + '\n' + item(app_source, 'fn compute_layout(')
-                    code += '\nfn sample(_font: &libfont::Font, scale: u32) -> (f32, Vec<i32>) {\n' + size
-                    code += '\nlet l=compute_layout(600 * scale as usize,540 * scale as usize,3); let _=(l.y,l.search_x,l.search_y,l.search_w,l.visible_count); (font_size,vec![l.x,l.w,l.h,l.list_y,ITEM_H])\n}'
-                    constants = ''
-                    body = None
-                if body:
-                    code = constants + '\nfn sample(font: &libfont::Font, scale: u32) -> (f32, Vec<i32>) {\nlet _=(font,scale);\n' + size + '\n' + body + '\n}'
-            elif app == 'bfontpicker':
-                draw = re.search(r'bitmap_font::draw_text\(fb, b"System Font Picker".*?;', app_source).group()
-                self.assertIn(', 10, 8,', draw)
-                # The original draw_text is the 16px raster; list and hit-test share these constants.
-                code = constants + '\nfn sample(_: &libfont::Font, _: u32)->(f32,Vec<i32>){ let _=PREVIEW_HEIGHT; (16.0,vec![LIST_TOP as i32,ITEM_H as i32]) }'
+            if app == 'blog':
+                size = re.search(r'let font_size = .*?;', app_source).group().replace('win.mono_size()', '14.0_f32')
+                start = app_source.index('let metrics = font.metrics(font_size);')
+                end = app_source.index('println!("[blog] font loaded', start)
+                calc = app_source[start:end]
+                body = calc + '(font_size, vec![char_w, line_h, TAB_BAR_H * scale as i32, STATUS_BAR_H])'
+                code = constants + '\nfn sample(font: &libfont::Font, scale: u32) -> (f32, Vec<i32>) {\nlet _=(font,scale);\n' + size + '\n' + body + '\n}'
             else:
                 draw = re.search(r'font::draw_text\(fb,b"ICON LIBRARY".*?;', app_source).group()
                 bitmap_scale = int(re.search(r'Color::WHITE,(\d+)\)', draw).group(1))
@@ -111,12 +98,6 @@ fn main() {
     def test_blog(self):
         # Its window's size, and what it keeps for tabs and the status bar, are logical units.
         self.check_app('blog', 'let r=l.row_rect(2); assert!((l.advance-l.text.size*0.602).abs()<0.1); assert!(l.visible>0); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.content.x,l.content.y,l.content.w,l.content.h,r[0],r[1],r[2],r[3]])', size='(600, 540), 24, 24')
-
-    def test_bfontpicker(self):
-        self.check_app('bfontpicker', 'let preview=layout::Layout::new(Some(font),48.0,scale,600*scale as i32,540*scale as i32); let metrics=text::ScaledText::new(Some(font),48.0,scale); assert!(preview.preview_h >= 2*metrics.line_h+metrics.px(32)); let r=l.row_rect(2); assert_eq!(l.hit_row(r[0],r[1],0),Some(2)); assert_eq!(l.hit_row(r[0]-1,r[1],0),None); assert_eq!(l.hit_row(r[0],l.list_bottom,0),None); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.list_top,l.row_h,l.preview_y,r[0],r[1],r[2],r[3]])')
-
-    def test_blauncher(self):
-        self.check_app('blauncher', 'let l=l.panel(3,0); let r=l.list_rect(); assert_eq!(r[3],3*l.item_h); (l.text.size,vec![l.x,l.w,l.h,l.list_y,l.item_h,r[0],r[1],r[2],r[3]])')
 
     def test_biconkit(self):
         self.check_app('biconkit', 'let (x,y)=l.grid_center(1); let r=l.icon_rect(1); assert_eq!(l.logical_point(x,y),input::grid_center(1)); (l.text.size,vec![x,y,l.text.cell_w,l.text.line_h,l.radius(),r[0],r[1],r[2],r[3]])')

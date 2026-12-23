@@ -1,0 +1,17 @@
+a\ b\~c\0d\|e\^f\&g\-h\(hyi\(emj\(enk\(mil
+.br
+\(bu \(co \(rg \(tm \(lq \(rq \(oq \(cq \(aq \(dq \(rs \(ha \(ti \(ga \(aa \(de \(+- \(mu \(di \(pl \(eq \(sl \(ul \(br \(sq \(ct \(dg \(dd \(sc \(ps
+.br
+\[u2014] \[u00E9] \(:u \('e \(*a \(*W \(<= \(>= \(!= \(-> \(<- \(ua \(da \(if \(sr \(is \(es \(mo \(pt \(OK \(sh \(Do \(Eu \(Po \(Ye
+.br
+e\e x \\ y \' \` \_ z
+.br
+back\
+slash
+.br
+comment\" gone
+.br
+x\#gone
+y
+.br
+\N'65' \C'co' \[nosuch] end

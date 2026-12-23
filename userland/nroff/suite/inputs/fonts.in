@@ -1,0 +1,17 @@
+plain \fBbold\fR and \fIitalic\fP then \f(BIboth\fP \fRroman
+.br
+.ft B
+bold
+.ft
+roman
+.br
+.ul
+underlined words here
+next
+.br
+.cu
+continuous underline
+next
+.br
+.bd I 3
+\fIx\fP

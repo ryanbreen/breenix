@@ -1,0 +1,52 @@
+.TH PEEKFD 1 "December 2026" Breenix "User Commands"
+.SH NAME
+peekfd \- show what a running process reads and writes
+.SH SYNOPSIS
+.B peekfd
+[options] PID [FD]...
+.SH DESCRIPTION
+Attach to a running process and show the data of its read(2) and write(2)
+calls, on each file descriptor FD, or on every descriptor when none is given.
+peekfd goes on until the process ends or peekfd is interrupted, and the process
+then runs on by itself.
+.PP
+A line such as "writing fd 1:" comes before the data whenever the descriptor or
+the direction changes. Printable characters and newlines are shown as they are,
+a carriage return as a newline, a delete as a backspace, and any other byte as
+its value, such as [1b]. NUL bytes are left out.
+.SH OPTIONS
+.TP
+\fB\-8\fR, \fB\-\-eight\-bit\-clean\fR
+Write the bytes as they are.
+.TP
+\fB\-n\fR, \fB\-\-no\-headers\fR
+Leave out the lines that name the descriptor.
+.TP
+\fB\-c\fR, \fB\-\-follow\fR
+Show the new children of the process too.
+.TP
+\fB\-t\fR, \fB\-\-tgid\fR
+Show every thread of the process, and name the thread in the headers.
+.TP
+\fB\-d\fR, \fB\-\-duplicates\-removed\fR
+Leave out data equal to the data just before it. This hides a terminal's echo.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH DIAGNOSTICS
+"Error attaching to pid N": there is no such process, it is already traced, or
+the caller may not trace it (ptrace(2)), or the kernel has no ptrace(2).
+.SH EXIT STATUS
+0 when the process has ended, and 1 on an error.
+.SH BUGS
+Other calls that move data, such as writev(2), pread(2), and sendto(2), are not
+shown. A traced process runs more slowly.
+.SH EXAMPLE
+.EX
+peekfd \-n 1234 0 1 2
+.EE
+.SH SEE ALSO
+strace(1), lsof(8), ps(1), ptrace(2)

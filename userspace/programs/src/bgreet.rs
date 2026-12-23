@@ -14,8 +14,6 @@
 //! Keys: Up and Down choose an account, Tab and Shift+Tab move the focus, Enter goes on, logs
 //! in, or sets the password, Backspace deletes a character, and Escape clears the password,
 //! then goes back to the accounts (or leaves the new-password form).
-#[path = "clock_text.rs"]
-mod clock_text;
 #[path = "bgreet/greeter_side.rs"]
 mod greeter_side;
 #[path = "bgreet/mark.rs"]
@@ -24,16 +22,13 @@ mod mark;
 mod model;
 #[path = "bgreet/protocol.rs"]
 mod protocol;
-#[path = "secret_field.rs"]
-mod secret_field;
 #[path = "bgreet/tree.rs"]
 mod tree;
 #[path = "bgreet/view.rs"]
 mod view;
-/// The secret field's bound, which bprefs takes from its helper's wire format.
-mod wire {
-    pub use crate::protocol::MAX_SECRET;
-}
+use libbui::secret_field;
+// The longest password the shared field takes is the longest bdm takes.
+const _: () = assert!(secret_field::MAX_SECRET == protocol::MAX_SECRET);
 
 use breengel::{Event, Handled, Window};
 use model::{Key, Model};
@@ -152,9 +147,7 @@ fn release(model: &mut Model, target: Target) -> Option<Vec<u8>> {
 
 /// The time to the minute, as "HH:MM ET".
 fn minute() -> String {
-    let mut text = [0; 11];
-    clock_text::format_clock((libbreenix::ui_clock::wall_ns() / 1_000_000_000) as i64, &mut text);
-    let text = String::from_utf8_lossy(&text);
+    let text = breengel::local_time::clock((libbreenix::ui_clock::wall_ns() / 1_000_000_000) as i64);
     format!("{}{}", &text[..5], &text[8..])
 }
 

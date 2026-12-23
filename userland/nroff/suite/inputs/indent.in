@@ -1,0 +1,15 @@
+.in 5
+indented five
+.br
+.ti +3
+temporary indent then this text continues on over several lines so that the effect is seen clearly
+.br
+.in +4n
+more
+.br
+.in -4
+.ll 40
+short lines are filled to forty columns of width and not beyond that
+.in
+.br
+back

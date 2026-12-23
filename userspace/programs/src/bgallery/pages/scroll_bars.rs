@@ -5,7 +5,7 @@ use libbui::widget::Widget;
 use libbui::{InputState, Rect, Theme};
 use libgfx::surface::Surface;
 
-use crate::page::{self, press_at, Layout, Reply};
+use crate::page::{self, hover_at, press_at, Layout, Reply};
 
 const LINES: i32 = 40;
 const LINE_H: i32 = 20;
@@ -32,7 +32,7 @@ impl page::Page for Page {
         "Scroll bars"
     }
     fn about(&self) -> &'static str {
-        "A vertical bar whose thumb shows and moves the part of the content in view."
+        "The thumb shows and moves the part of the content in view. A press beside it scrolls a page."
     }
     fn lay(&mut self, l: &mut Layout) {
         let (w, h) = (ScrollBar::DEFAULT_WIDTH, 120);
@@ -43,6 +43,9 @@ impl page::Page for Page {
         middle.scroll(-6);
         let mut bottom = bar(l.cell("At the bottom", w, h));
         bottom.scroll(-100);
+        let mut hovered = bar(l.cell("Hover", w, h));
+        let r = hovered.rect();
+        hovered.update(&hover_at(r.x + w / 2, r.y + 6));
         let mut dragging = bar(l.cell("Dragging", w, h));
         let r = dragging.rect();
         dragging.update(&press_at(r.x + w / 2, r.y + 6));
@@ -56,15 +59,19 @@ impl page::Page for Page {
             b.scroll(-3);
             b
         };
+        let mut across = ScrollBar::horizontal(l.cell("Across", 160, w), 600, 160);
+        across.scroll(-4);
         self.states = vec![
             ("At the top", top),
             ("Middle", middle),
             ("At the bottom", bottom),
+            ("Hover", hovered),
             ("Dragging", dragging),
             ("Disabled", disabled),
             ("Content fits", fits),
             ("Very small", small),
             ("Large", large),
+            ("Across", across),
         ];
         let area = l.try_it(160);
         self.view = Rect::new(area.x, area.y, 300.min(area.w), 160);
@@ -96,6 +103,16 @@ impl page::Page for Page {
             self.moved("pointer");
         }
         Reply { redraw: self.live.last_update_redraw(), pressed: None }
+    }
+    fn wake(&mut self) -> Option<u64> {
+        self.live.wake()
+    }
+    fn tick(&mut self, now_ms: u64) -> bool {
+        let moved = self.live.tick(now_ms);
+        if moved {
+            self.moved("held press");
+        }
+        moved
     }
     fn wheel(&mut self, x: i32, y: i32, steps: i32) -> bool {
         if !self.view.contains(x, y) {

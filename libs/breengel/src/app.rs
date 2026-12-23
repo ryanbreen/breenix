@@ -36,10 +36,10 @@
 use core::fmt;
 use std::time::{Duration, Instant};
 
-use libbreenix::window::abi::limits::MAX_TITLE;
-use libbreenix::{errno::Errno, error::Error, input::abi::derived_source};
+use libbreenix::{errno::Errno, error::Error, input::abi::{derived_source, source_order}};
 use libbui::focus::FocusChain;
 use libbui::input::PointerCapture;
+use libbui::pointer::Shape;
 use libbui::shortcut::types_text;
 use libbui::tree::Tree;
 use libbui::{InputState, Key, KeyInput, Theme};
@@ -52,8 +52,8 @@ use crate::window::{Handled, Window};
 /// What the runner tells an app. Positions are logical and window-local.
 #[derive(Clone, Copy, Debug)]
 pub enum UiEvent<'a> {
-    /// Lay out at `ui.size()`: before the first frame, after a resize, and after the user
-    /// chose another font or size.
+    /// Lay out at `ui.size()`: before the first frame, after a resize, after the user chose
+    /// another font or size, and after a frame was lost.
     Layout,
     /// The pointer moved, or its left button changed. Outside the window it is at (-1, -1),
     /// where a press the desktop took away also ends, so no control acts on it.
@@ -66,6 +66,8 @@ pub enum UiEvent<'a> {
     Key(KeyInput<'a>),
     /// Tab or a press moved `ui.focus` to this stop.
     Focus(Option<usize>),
+    /// The window got the keyboard, or lost it.
+    WindowFocus(bool),
     /// A timer from `Ui::timer`; `missed` counts the further periods that passed.
     Timer { id: u64, missed: u64 },
     /// Time for the animation `Ui::set_animating` started, once per frame.
@@ -78,13 +80,19 @@ pub enum UiEvent<'a> {
 pub trait App {
     /// Take an event, and say whether the window looks different after it.
     fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled;
-    /// Draw the whole window.
+    /// Draw the whole window. The surface still shows the frame before, for an app that draws
+    /// only what changed; it draws everything after a `UiEvent::Layout`.
     fn draw(&mut self, fb: &mut Surface, theme: &Theme);
     /// What the window shows now, in logical units.
     fn tree(&self) -> Tree;
     /// The user asked to close the window: false keeps it open, for an app that asks first or
     /// has work to finish. It calls `Ui::quit` when it is ready.
     fn close(&mut self) -> bool {
+        true
+    }
+    /// Whether Command (or Control) W and Q close the window. An app that gives them a meaning
+    /// of its own says false, and gets them as keys.
+    fn close_keys(&self) -> bool {
         true
     }
 }
@@ -109,6 +117,8 @@ pub struct Ui {
     title: Option<String>,
     poll: Option<Duration>,
     mono: Mono,
+    /// The user's display font, which libbui draws text in: its file, and its configured size.
+    display: (String, f32),
 }
 
 /// The user's fixed-width font, for an app whose content needs one.
@@ -137,6 +147,7 @@ impl Ui {
             title: None,
             poll: None,
             mono: Mono::default(),
+            display: (String::new(), 0.0),
         };
         ui.resized(width, height);
         ui
@@ -208,6 +219,13 @@ impl Ui {
     pub fn mono_path(&self) -> &str {
         &self.mono.path
     }
+    /// The user's display font, for an app that reports it. libbui's text is already in it.
+    pub fn display_path(&self) -> &str {
+        &self.display.0
+    }
+    pub fn display_size(&self) -> f32 {
+        self.display.1
+    }
 
     fn input(&self, held: bool) -> InputState {
         let (x, y) = self.pointer;
@@ -240,14 +258,18 @@ pub struct Runner<'a, A: App> {
     /// Animation time that came in this round and the app has not had yet.
     ticks: u64,
     max_ticks: u64,
-    /// The text of the last key press, which the compositor sends again as a text event.
-    typed: Option<String>,
+    /// The last key press that typed: its input event and text, which the compositor sends
+    /// again as a text event. A repeat's text comes only with the key.
+    typed: Option<(u64, String)>,
     /// The input event that gave the window the keyboard.
     focused_by: Option<u64>,
     resize: Option<(u32, u32)>,
     fonts_changed: bool,
     /// Whether the tree had a reader at the last frame.
     read: bool,
+    /// The pointer's shape after the last pointer event, and as the compositor last heard it.
+    shape: Shape,
+    told: Shape,
 }
 
 impl<'a, A: App> Runner<'a, A> {
@@ -265,6 +287,8 @@ impl<'a, A: App> Runner<'a, A> {
             resize: None,
             fonts_changed: false,
             read: false,
+            shape: Shape::Arrow,
+            told: Shape::Arrow,
         }
     }
 
@@ -301,12 +325,14 @@ impl<'a, A: App> Runner<'a, A> {
         let before = self.ui.focus.focused();
         let now = self.ui.focus.update(&input);
         let focus = if now == before { Handled::NoChange } else { self.send(&UiEvent::Focus(now)) };
+        libbui::pointer::take();
         let pointer = self.send(&UiEvent::Pointer(input));
+        self.shape = libbui::pointer::take();
         if focus == Handled::Redraw { focus } else { pointer }
     }
 
     fn key(&mut self, key: &KeyInput<'_>) -> Handled {
-        if libbui::shortcut::window_action(key).is_some() {
+        if self.app.close_keys() && libbui::shortcut::window_action(key).is_some() {
             return self.close();
         }
         if key.key == Key::Tab && types_text(key) && !key.alt {
@@ -360,23 +386,32 @@ impl<'a, A: App> Runner<'a, A> {
             }
             Event::FocusGained => {
                 self.focused_by = derived_source(serial).map(|(source, _)| source);
-                Handled::NoChange
+                self.send(&UiEvent::WindowFocus(true))
             }
             Event::PointerCancel | Event::FocusLost => {
                 self.focused_by = None;
                 self.ui.capture.cancel();
-                if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange }
+                let ended = if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange };
+                if !matches!(delivered.event, Event::FocusLost) { return ended; }
+                let left = self.send(&UiEvent::WindowFocus(false));
+                if ended == Handled::Redraw { ended } else { left }
             }
             Event::Scroll { delta_x, delta_y } if (*delta_x, *delta_y) != (0, 0) => {
                 self.send(&UiEvent::Wheel { dx: *delta_x, dy: *delta_y })
             }
-            event @ Event::KeyPress { text, .. } => {
-                self.typed = Some(text.clone()).filter(|t| !t.is_empty());
+            event @ Event::KeyPress { text, repeat, .. } => {
+                if !repeat {
+                    self.typed = source_order(serial).map(|(source, _)| (source, text.clone()));
+                }
                 event.key_input().map_or(Handled::NoChange, |key| self.key(&key))
             }
             // The compositor sends a key's text with the key and again on its own; text no key
             // press brought (an input method's, say) comes only on its own.
-            Event::Text { text } if self.typed.take().as_ref() != Some(text) && !text.is_empty() => {
+            Event::Text { text } => {
+                let again = self.typed.take().is_some_and(|(source, typed)| {
+                    typed == *text && source_order(serial).is_some_and(|(of, _)| of == source)
+                });
+                if again || text.is_empty() { return Handled::NoChange; }
                 self.send(&UiEvent::Key(KeyInput::text(text)))
             }
             Event::CloseRequested => self.close(),
@@ -423,7 +458,7 @@ impl<'a, A: App> Runner<'a, A> {
         });
         let fonts = core::mem::take(&mut self.fonts_changed);
         if fonts {
-            self.load_mono(win);
+            self.load_fonts(win);
         }
         if resized || fonts {
             self.ui.resized(win.width(), win.height());
@@ -436,20 +471,24 @@ impl<'a, A: App> Runner<'a, A> {
             win.set_animating(animating);
         }
         if let Some(title) = self.ui.title.take() {
-            // The kernel keeps so many bytes; cut a longer title between characters.
-            let end = (0..=title.len().min(MAX_TITLE)).rev().find(|&i| title.is_char_boundary(i)).unwrap_or(0);
-            if let Err(e) = libbreenix::window::set_title(win.id(), &title.as_bytes()[..end]) {
+            if let Err(e) = win.set_title(&title) {
                 eprintln!("{}: title: {e}", program());
             }
         }
+        if self.shape != self.told {
+            // On the login screen bwm does not listen, and the pointer stays the arrow.
+            let _ = crate::drag::pointer(win.id(), self.shape);
+            self.told = self.shape;
+        }
     }
 
-    fn load_mono(&mut self, win: &mut Window) {
+    fn load_fonts(&mut self, win: &mut Window) {
         if let Some(font) = win.take_mono_font() {
             self.ui.mono.font = Some(font);
         }
         self.ui.mono.size = win.mono_size();
         self.ui.mono.path = win.mono_path().into();
+        self.ui.display = (win.display_path().into(), win.display_size());
     }
 
     fn draw(&mut self, win: &mut Window) -> Result<(), Error> {
@@ -511,7 +550,7 @@ pub fn run<A: App>(title: &str, size: (i32, i32), app: &mut A) -> Result<(), App
     let device = |v: i32| v.max(1) as u32 * scale;
     let mut win = Window::new(title.as_bytes(), device(size.0), device(size.1)).map_err(AppError::Open)?;
     let mut runner = Runner::new(app, (win.width(), win.height()), scale, win.id());
-    runner.load_mono(&mut win);
+    runner.load_fonts(&mut win);
     runner.layout();
     let mut polled = Instant::now();
     loop {
@@ -554,6 +593,8 @@ fn frame<A: App>(runner: &mut Runner<'_, A>, win: &mut Window) -> Result<(), App
             Err(e) => {
                 eprintln!("{}: frame, trying again: {e}", program());
                 std::thread::sleep(Duration::from_millis(20));
+                // What the lost frame drew is not in the surface the next one starts from.
+                runner.layout();
             }
         }
     }

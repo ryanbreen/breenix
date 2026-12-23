@@ -50,8 +50,6 @@ mod bitmap_font {
     pub fn metrics_at(_:RasterHeight)->Metrics{Metrics{char_width:7}}
     pub fn draw_text_at(_: &mut Surface,_:&[u8],_:usize,_:usize,_:Color,_:RasterHeight){panic!("TTF fixture used bitmap");}
 }
-type Fd=u32;
-mod io {pub fn write(_:super::Fd,_:&[u8])->Result<usize,()>{Err(())}}
 #[path = "SELECTION_PATH"] mod selection;
 mod ttf_font {
     use super::*;
@@ -121,7 +119,7 @@ fn main(){
     let mut screen=String::from("\x1b[2J\x1b[H");
     for y in 0..37{screen.push_str(&format!("\x1b[{};1H\x1b[2K[ INFO] kernel::elf: Loaded program {y:02}; image ready; process waiting for input",y+1));}
     screen.push_str("\x1b[38;1H\x1b[7m\x1b[2KWaiting for data... (^X or interrupt to abort)\x1b[0m");
-    term.feed(screen.as_bytes(),0);
+    term.feed(screen.as_bytes());
     let mut fb=Surface::new();let mut font=CachedFont::new();
     ALLOCS.store(0,Ordering::Relaxed);let started=std::time::Instant::now();draw(&mut term,&mut fb,&mut font);let elapsed=started.elapsed();let allocations=ALLOCS.load(Ordering::Relaxed);
     println!("cold cells=4674 glyph_draws={} allocations={} host_elapsed_us={}",fb.glyphs,allocations,elapsed.as_micros());
@@ -129,10 +127,10 @@ fn main(){
     // coverage token per glyph, not several heap allocations per occupied cell.
 
     let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels);margins(&fb,123,38);
-    fb.glyphs=0;fb.fills=0;term.feed(screen.as_bytes(),0);draw(&mut term,&mut fb,&mut font);
+    fb.glyphs=0;fb.fills=0;term.feed(screen.as_bytes());draw(&mut term,&mut fb,&mut font);
     println!("unchanged glyph_draws={} fills={}",fb.glyphs,fb.fills);
     let unchanged=(fb.glyphs,fb.fills);
-    term.feed(b"\x1b[2;10H!\x1b[3;1H\x1b[2K",0);draw(&mut term,&mut fb,&mut font);
+    term.feed(b"\x1b[2;10H!\x1b[3;1H\x1b[2K");draw(&mut term,&mut fb,&mut font);
     let expected=full(&mut term,&mut font);assert_eq!(fb.pixels,expected.pixels,"erased cells or old cursor survived");
     term.resize(123,38);
     let cells=||selection::Geometry{x:GRID.x,y:GRID.y,w:6,h:13};

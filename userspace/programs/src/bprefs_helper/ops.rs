@@ -36,6 +36,9 @@ const NTP_SERVICE: &[u8] = b"ntp";
 /// manual time removes it, so the next synchronization steps to the server's
 /// time instead of slewing from the time set by hand.
 const NTP_STEPPED: &str = "/run/breenix/ntp-stepped";
+/// The desktop's zone on a system without /etc/localtime, as a `TZ` value
+/// (`breengel::local_time`).
+const DESKTOP_ZONE: &str = "/etc/desktop-zone";
 /// The largest configuration file the helper rewrites.
 const FILE_LIMIT: u64 = 1024 * 1024;
 
@@ -193,15 +196,17 @@ fn sync_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Point /etc/localtime at the zone `name` under /usr/share/zoneinfo, or
-/// remove it for UTC. The zone must be a compiled zone (a TZif file) that
-/// stays inside the zone directory once its links are followed. The new link
-/// is made beside /etc/localtime and renamed over it, so a crash leaves the
-/// old zone or the new one.
+/// remove it for UTC. The desktop has a zone of its own for a system without
+/// that file, so UTC is written there first. The zone must be a compiled zone
+/// (a TZif file) that stays inside the zone directory once its links are
+/// followed. The new link is made beside /etc/localtime and renamed over it,
+/// so a crash leaves the old zone or the new one.
 fn zone(name: &str) -> Result<(), String> {
     use std::os::unix::fs::symlink;
     let localtime = Path::new(timeconf::LOCALTIME);
     let Some(etc) = localtime.parent() else { return Err(format!("{}: not a file path", timeconf::LOCALTIME)) };
     if name == timeconf::UTC {
+        publish(DESKTOP_ZONE, format!("{}\n", timeconf::UTC).as_bytes())?;
         match std::fs::remove_file(localtime) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

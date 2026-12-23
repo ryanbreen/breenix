@@ -24,40 +24,18 @@ mod trash;
 mod ui;
 
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
+use breengel::drag;
 use breengel::folders::{self, Reader};
+use breengel::local_time;
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{Event, Handled, Window};
+use libbui::pointer::{self, Shape};
 use libbui::{InputState, Key, Theme};
 
-#[repr(C)]
-struct Tm {
-    sec: i32,
-    min: i32,
-    hour: i32,
-    mday: i32,
-    mon: i32,
-    year: i32,
-    wday: i32,
-    yday: i32,
-    isdst: i32,
-    gmtoff: core::ffi::c_long,
-    zone: *const u8,
-}
-
 unsafe extern "C" {
-    fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
     fn getuid() -> u32;
-}
-
-/// The time now in seconds after the epoch, and the local offset east of UTC.
-fn clock() -> (i64, i64) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: core::ptr::null() };
-    // SAFETY: both pointers are valid for the call; localtime_r writes only `tm`.
-    let ok = unsafe { !localtime_r(&now, &mut tm).is_null() };
-    (now, if ok { tm.gmtoff as i64 } else { 0 })
 }
 
 const USAGE: &str = "usage: bfiles [FOLDER] | bfiles --info PATH";
@@ -150,11 +128,10 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
     let mut mods = Mods::default();
     let mut down = false;
     let mut right = false;
+    let mut shape = Shape::Arrow;
     let mut places_checked = Instant::now();
     let mut first = true;
     loop {
-        let (now, offset) = clock();
-        app.set_clock(now, offset);
         if places_checked.elapsed().as_secs() >= 2 {
             places_checked = Instant::now();
             app.set_places(folders::places(&home_bytes));
@@ -168,11 +145,26 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                     }
                 }
                 ui::Effect::Title(t) => {
-                    let _ = libbreenix::window::set_title(win.id(), t.as_bytes());
+                    let _ = win.set_title(&t);
                 }
                 ui::Effect::Quit => return Ok(()),
+                // Refused, as on an older compositor, the drag stays this window's own.
+                ui::Effect::Drag(offer) => {
+                    if app.dragging() && drag::start(win.id(), offer).is_ok() {
+                        down = false;
+                        app.handed_over();
+                    }
+                }
+                ui::Effect::Takes(takes) => {
+                    let _ = drag::answer(win.id(), takes);
+                }
+                ui::Effect::Finish => {
+                    let _ = drag::finish(win.id());
+                }
             }
         }
+        let most = std::time::Duration::from_millis(if app.busy() { 30 } else { 1000 });
+        let rest = app.rest(most);
         let redraw = app.take_redraw() || first;
         if redraw {
             first = false;
@@ -183,9 +175,11 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 eprintln!("bfiles: presentation refused: {e}");
             }
         }
-        let timeout = if app.busy() { 30_000_000 } else { 1_000_000_000 };
+        let timeout = rest.as_nanos() as u64;
         let mut resize = None;
         let mut changed = false;
+        let mut wanted = shape;
+        let id = win.id();
         let result = win.wait_dispatch(timeout, |d| {
             let t = d.time_ns / 1_000_000;
             app.set_time(t);
@@ -206,6 +200,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::MouseButton { button, pressed, x, y } if *button == breengel::buttons::LEFT => {
                     down = *pressed;
                     app.pointer(&InputState::from_raw(x / s, y / s, u32::from(*pressed), u32::from(!*pressed), t));
+                    wanted = pointer::take();
                 }
                 // The right button opens the context menu; while it is open, its release and
                 // moves with it held reach the menu, which takes whichever button is held.
@@ -220,7 +215,14 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::MouseMove { x, y } => {
                     let b = u32::from(down || (right && app.context_open()));
                     app.pointer(&InputState::from_raw(x / s, y / s, b, b, t));
+                    wanted = pointer::take();
                 }
+                Event::DragOver { x, y, modifiers, kind } => {
+                    app.drag_over((x / s, y / s), modifiers.alt, || if kind == ui::FILES { drag::read(id).ok() } else { None });
+                }
+                Event::DragLeave => app.drag_leave(),
+                Event::DragDrop { x, y, modifiers } => app.drag_drop((x / s, y / s), modifiers.alt),
+                Event::DragEnded => app.drag_ended(),
                 Event::Scroll { delta_y, .. } => app.wheel(*delta_y),
                 Event::PointerCancel => {
                     down = false;
@@ -252,6 +254,10 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Err(e) => eprintln!("bfiles: resize refused: {w}x{h}: {e}"),
             }
         }
+        if wanted != shape {
+            shape = wanted;
+            let _ = drag::pointer(win.id(), shape);
+        }
         if count != 0 && !changed {
             let _ = win.commit_no_change();
         }
@@ -264,17 +270,22 @@ fn run_info(path: &Path) -> Result<(), String> {
     let title = format!("{} Info", info.name());
     let mut win = Window::new(title.as_bytes(), dw, dh).map_err(|e| format!("window: {e}"))?;
     let mut redraw = true;
+    let mut zone = local_time::zone();
     loop {
         if info.poll() {
             redraw = true;
         }
+        // The dates shown are of any season, so any new zone can change them.
+        if zone != local_time::zone() {
+            zone = local_time::zone();
+            redraw = true;
+        }
         if redraw {
             redraw = false;
-            let (_, offset) = clock();
             let b = [0, 0, i64::from(win.width()), i64::from(win.height())];
             let name = Node { key: "name".into(), parent: Some("root".into()), role: Role::Label, name: info.name(), value: serde_json::json!({"kind": info.kind, "size": info.size_line(), "mode": format!("{:o}", info.mode & 0o7777), "owner": info.owner, "group": info.group}), bounds: b, clip: b, flags: vec![Flag::Visible] };
             let tree = Tree { root: root(&title, &win), children: vec![name] };
-            if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, offset, Theme::active())) {
+            if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, local_time::offset, Theme::active())) {
                 eprintln!("bfiles: presentation refused: {e}");
             }
         }

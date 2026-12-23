@@ -8,6 +8,5 @@ publish.workspace = true
 [dependencies]
 bu-sys = { path = "../bu-sys" }
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+[lints]
+workspace = true

@@ -61,8 +61,8 @@ fn state(tree: &Tree, id: u64, z: usize, window: &Node) -> Result<(), String> {
 /// The desktop's structure as canonical JSON:
 ///
 /// - `windows`, from the bottom up: `title`, `owner`, `focused`, `minimized`, and the
-///   rectangles `frame`, `content`, `title_bar`, `close`, and `minimize`. The last three are null
-///   for a window without chrome.
+///   rectangles `frame`, `content`, `title_bar`, `close`, `maximize`, and `minimize`. The last four
+///   are null for a window without chrome, and `maximize` for one that keeps its size.
 /// - `clock`: its text, empty when it is hidden.
 /// - `buttons`, the app bar's from the left: `label`, `focused`, and `minimized`.
 /// - `pointer`: its shape, or null when bwm draws it on no frame.
@@ -89,9 +89,10 @@ pub fn desktop_snapshot(tree: &Tree) -> Result<Value, String> {
             Ok(part.bounds)
         };
         let content = part("content")?;
-        let mut chrome = [Value::Null, Value::Null, Value::Null];
+        let mut chrome = [Value::Null, Value::Null, Value::Null, Value::Null];
         if window.value["chromeless"] != json!(true) {
-            for (slot, name) in chrome.iter_mut().zip(["title", "close", "minimize"]) {
+            for (slot, name) in chrome.iter_mut().zip(["title", "close", "maximize", "minimize"]) {
+                if name == "maximize" && !tree.children.iter().any(|node| node.key == format!("maximize-{id}")) { continue; }
                 let bounds = part(name)?;
                 if bounds[1] + bounds[3] > content[1] {
                     return Err(format!("tree-mismatch: desktop {name}-{id} {bounds:?} reaches into content {content:?}"));
@@ -99,10 +100,10 @@ pub fn desktop_snapshot(tree: &Tree) -> Result<Value, String> {
                 *slot = json!(bounds);
             }
         }
-        let [title_bar, close, minimize] = chrome;
+        let [title_bar, close, maximize, minimize] = chrome;
         rows.push(json!({"title":window.name, "owner":window.value["owner"],
             "focused":window.flags.contains(&Flag::Focused), "minimized":window.value["minimized"],
-            "frame":frame, "content":content, "title_bar":title_bar, "close":close, "minimize":minimize}));
+            "frame":frame, "content":content, "title_bar":title_bar, "close":close, "maximize":maximize, "minimize":minimize}));
     }
     if focused > 1 { return Err(format!("tree-mismatch: desktop has {focused} focused windows")); }
     let (taskbar, clock, appbar) = (node(tree, "taskbar")?, node(tree, "clock")?, node(tree, "appbar")?);

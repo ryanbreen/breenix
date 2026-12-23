@@ -1,0 +1,2 @@
+{prog}: option '--s' is ambiguous; possibilities: '--set-capacity' '--sector-size' '--sizelimit' '--show'
+Try '{prog} --help' for more information.

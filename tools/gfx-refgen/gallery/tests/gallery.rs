@@ -67,6 +67,10 @@ fn a_click_on_each_sidebar_row_opens_its_page() {
     let mut g = Gallery::new(WIDTH, HEIGHT);
     let names = g.page_names();
     for i in (0..names.len()).rev() {
+        // The sidebar has more rows than the window is high: the wheel brings each into it.
+        let r = g.row(i);
+        g.pointer(&InputState::from_raw(r.x + r.w / 2, HEIGHT / 2, 0, 0, 0));
+        g.wheel(if r.y + r.h > HEIGHT { -100 } else if r.y < 0 { 100 } else { 0 });
         let r = g.row(i);
         click(&mut g, r.x + r.w / 2, r.y + r.h / 2);
         assert_eq!(g.current(), i, "row {i}");
@@ -74,8 +78,10 @@ fn a_click_on_each_sidebar_row_opens_its_page() {
         assert_eq!(tree.root.value["page"], names[i]);
         let row = tree.children.iter().find(|n| n.role == Role::Listitem && n.name == names[i]).unwrap();
         assert!(row.flags.contains(&Flag::Selected), "{}: row not selected", names[i]);
-        // The sidebar names each page, whichever is open.
-        assert_eq!(tree.children.iter().filter(|n| n.role == Role::Listitem && n.parent.as_deref() == Some("sidebar")).count(), names.len());
+        // The sidebar names each page whose row is in the window, whichever is open.
+        let seen: Vec<_> = (0..names.len()).filter(|&i| { let r = g.row(i); r.y + r.h > 0 && r.y < HEIGHT }).map(|i| names[i]).collect();
+        let rows = tree.children.iter().filter(|n| n.role == Role::Listitem && n.parent.as_deref() == Some("sidebar"));
+        assert_eq!(rows.map(|n| n.name.as_str()).collect::<Vec<_>>(), seen);
     }
 }
 
@@ -272,6 +278,21 @@ fn a_narrow_windows_live_buttons_and_pickers_cancel_take_clicks() {
     let mut g = at_try_it("File picker", w, h);
     click_node(&mut g, "page/try-it/cancel");
     assert_eq!(g.tree().root.value["report"], "Cancelled");
+}
+
+#[test]
+fn a_tile_is_chosen_when_the_button_comes_up_over_it() {
+    let mut g = at_try_it("Scroll views", WIDTH, HEIGHT);
+    let [x, y, ..] = bounds(&g, "page/try-it").expect("the live view");
+    let (on, off) = ((x + 20, y + 20), (x - 20, y + 20));
+    let before = report(&g);
+    for (up, chosen) in [(off, false), (on, true)] {
+        g.pointer(&InputState::from_raw(on.0, on.1, 0, 0, 0));
+        g.pointer(&InputState::from_raw(on.0, on.1, 1, 0, 10));
+        assert_eq!(report(&g), before, "the press alone chooses nothing");
+        g.pointer(&InputState::from_raw(up.0, up.1, 0, 1, 20));
+        assert_eq!(report(&g).starts_with("Tile 1 in view"), chosen, "released at {up:?}");
+    }
 }
 
 #[test]

@@ -27,6 +27,8 @@ use view::{Check, Status, View};
 
 /// How often a running check is looked at.
 const LOOK: Duration = Duration::from_millis(50);
+/// The timer a held press on the scroll bar's track scrolls on by.
+const SCROLL: u64 = 1;
 
 struct SystemCheck {
     view: View,
@@ -97,7 +99,8 @@ impl App for SystemCheck {
                 self.step(ui)
             }
             UiEvent::Pointer(input) => self.view.pointer(input),
-            UiEvent::Wheel { dy, .. } => self.view.wheel(*dy),
+            UiEvent::Timer { id: SCROLL, .. } => self.view.tick(ui.now_ms()),
+            UiEvent::Wheel { dx, dy } => self.view.wheel(*dx, *dy),
             UiEvent::Key(key) if key.key == Key::Escape || (types_text(key) && matches!(key.text, "q" | "Q")) => {
                 if self.close() {
                     ui.quit();
@@ -107,6 +110,9 @@ impl App for SystemCheck {
             UiEvent::Key(key) => self.view.key(key),
             _ => false,
         };
+        if let Some(delay_ms) = self.view.wake() {
+            ui.timer(SCROLL, delay_ms, 0);
+        }
         if changed { Handled::Redraw } else { Handled::NoChange }
     }
     fn draw(&mut self, fb: &mut Surface, theme: &Theme) {

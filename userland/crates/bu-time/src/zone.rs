@@ -243,6 +243,12 @@ impl Zone {
             Err(Error::Date)
         })
     }
+    /// The midnight that starts the local day `days` after the one `t` is in.
+    /// A day whose midnight a transition skips starts where the clock resumes.
+    pub fn midnight(&self, t: Timestamp, days: i64) -> Result<Timestamp> {
+        let day = (t.seconds() + self.at(t.seconds()).east).div_euclid(DAY) + days;
+        Timestamp::new(self.shifted(day * DAY)?, 0)
+    }
     pub(super) fn abbreviation(&self, s: &str, now: i64) -> Option<bool> {
         // Only the current and upcoming seasonal names are local. Older
         // TZif types must not shadow the parser's fixed zone names.

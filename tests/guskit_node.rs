@@ -4,11 +4,11 @@ extern crate self as libbui;
 pub mod tree;
 #[path = "../userspace/programs/src/guskit/node.rs"]
 mod node;
-use libbui::tree::{Flag, Role};
+use libbui::tree::Role;
 use serde_json::json;
 
 #[test]
-fn builders_publish_canvas_status_tools_and_controls() {
+fn builders_publish_canvas_status_and_controls() {
     let bounds = [1, 2, 100, 100];
     let canvas = node::canvas(bounds, 2, 3, [0xab; 32]);
     assert_eq!(canvas.role, Role::Canvas);
@@ -16,10 +16,8 @@ fn builders_publish_canvas_status_tools_and_controls() {
     let status = node::status(bounds, &node::Status { tool: "brush", size: "medium", color: [1,2,3], undo: 2, redo: 1, dirty: true, file: Some("a.bmp"), message: "saved", font_path: "/fonts/display.ttf", font_size: 16.0 });
     assert_eq!(status.role, Role::Status);
     assert_eq!(status.value, json!({"tool":"brush","size":"medium","color":[1,2,3],"undo":2,"redo":1,"dirty":true,"file":"a.bmp","message":"saved","font":{"path":"/fonts/display.ttf","size":16.0}}));
-    let tools = node::tools([bounds; 7], "brush");
-    assert_eq!(tools.len(), 7);
-    assert_eq!(tools.iter().filter(|n| n.flags.contains(&Flag::Selected)).map(|n| n.key.as_str()).collect::<Vec<_>>(), ["tool-brush"]);
-    assert!(tools.iter().all(|n| n.role == Role::Button));
+    let well = node::well(bounds, [1, 2, 3], true);
+    assert_eq!((well.key.as_str(), well.role, well.value), ("color-well", Role::Button, json!({"color":[1,2,3],"open":true})));
     assert_eq!(node::hue(bounds).key, "hue");
     assert_eq!(node::sv(bounds).key, "sv");
 }
@@ -34,4 +32,11 @@ fn picker_mapping_matches_restored_controls() {
     assert_eq!(node::hsv_to_rgb(240, 255, 255), [0,0,255]);
     assert_eq!(node::hsv_to_rgb(30, 255, 255), [255,128,0]);
     assert_eq!(node::hsv_to_rgb(45, 0, 42), [42; 3]);
+    // A swatch puts the knobs where its colour is; a grey leaves the hue where it was.
+    assert_eq!(node::rgb_to_hsv([42; 3]), (None, 0, 42));
+    for color in [[255, 0, 0], [255, 0, 128], [230, 126, 34], [39, 174, 96], [41, 128, 185], [12, 9, 200]] {
+        let (hue, sat, val) = node::rgb_to_hsv(color);
+        let back = node::hsv_to_rgb(hue.expect("a hue"), sat, val);
+        assert!(back.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 3), "{color:?} came back as {back:?}");
+    }
 }

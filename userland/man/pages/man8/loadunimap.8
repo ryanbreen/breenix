@@ -1,0 +1,61 @@
+.TH LOADUNIMAP 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+loadunimap \- load the console's Unicode map
+.SH SYNOPSIS
+.B loadunimap
+.RB [ \-C " device" ]
+.RB [ \-o " file" ]
+.RI [ map ]
+.SH DESCRIPTION
+The console's Unicode map says which glyph of its font shows each character.
+loadunimap replaces it with the one in \fImap\fR, saves the one in use, or
+both. A font that carries its own map does not need this, and
+.BR setfont (8)
+loads a font and a map together.
+.PP
+\fImap\fR is a file. When there is none of that name, loadunimap looks for it
+in /usr/share/unimaps, and there with .uni added too. A \fImap\fR that holds a
+slash is looked for only where it says, as it is and with .uni added.
+.SH OPTIONS
+.TP
+.BR \-o ", " \-\-output= \fIfile\fR
+Save the map in use to \fIfile\fR before loading the new one, as text that
+loadunimap reads.
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Use this console device. Otherwise loadunimap uses standard input, the
+controlling terminal, or the foreground console, whichever is a console
+first.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH MAP FILE FORMAT
+The lines are those of a font table, which
+.BR psfaddtable (1)
+describes, with these differences. A character sequence is not allowed. A
+range of glyphs may be followed by a single character. The last line need not
+end with a newline. A glyph's number is at most 511.
+.PP
+The rest of a line that loadunimap does not understand is reported and
+ignored. When two lines name a character, the last one counts. A map that
+names no character is not loaded.
+.SH EXIT STATUS
+0 on success, and also when the map was empty and so not loaded; 1 when there
+is no console or it refuses a request; 64 for a usage error, including a
+command line with neither \-o nor a map; 65 when a line of the map cannot be
+used or \fIfile\fR cannot be written; and 66 when the map cannot be read.
+.SH FILES
+.TP
+.I /usr/share/unimaps
+Where maps are looked up by name.
+.SH NOTES
+loadunimap uses the GIO_UNIMAP and PIO_UNIMAP requests of ioctl_console(2);
+loading a map needs root.
+.PP
+kbd's manual gives def as the map to load when none is named, but its
+loadunimap prints its usage then, and so does this one.
+.SH SEE ALSO
+.BR psfaddtable (1), " " mapscrn (8), " " setfont (8)

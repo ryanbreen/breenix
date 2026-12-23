@@ -3,8 +3,8 @@ use super::*;
 // ─── Window Defaults (Position/Size Memory) ─────────────────────────────────
 
 pub(super) struct WindowDefaults {
-    pub(super) title: [u8; 32],
-    pub(super) title_len: usize,
+    /// The title its window opened with, padded with zeros.
+    pub(super) title: [u8; 64],
     pub(super) x: i32,
     pub(super) y: i32,
     pub(super) width: usize,
@@ -15,10 +15,7 @@ pub(super) struct WindowDefaults {
 pub(super) fn save_window_defaults(win: &Window, defaults: &mut [WindowDefaults; MAX_DEFAULTS]) {
     let mut slot = None;
     for i in 0..MAX_DEFAULTS {
-        if defaults[i].valid
-            && defaults[i].title_len == win.title_len
-            && defaults[i].title[..win.title_len] == win.title[..win.title_len]
-        {
+        if defaults[i].valid && defaults[i].title == win.opened_as {
             slot = Some(i);
             break;
         }
@@ -32,10 +29,11 @@ pub(super) fn save_window_defaults(win: &Window, defaults: &mut [WindowDefaults;
         }
     }
     if let Some(i) = slot {
-        defaults[i].title = win.title;
-        defaults[i].title_len = win.title_len;
-        defaults[i].x = win.x;
-        defaults[i].y = win.y;
+        // A window at full size opens again where it was before.
+        let (x, y) = win.back.map_or((win.x, win.y), |back| (back.x, back.y));
+        defaults[i].title = win.opened_as;
+        defaults[i].x = x;
+        defaults[i].y = y;
         defaults[i].width = win.width;
         defaults[i].height = win.height;
         defaults[i].valid = true;
@@ -43,10 +41,10 @@ pub(super) fn save_window_defaults(win: &Window, defaults: &mut [WindowDefaults;
 }
 
 pub(super) fn find_window_defaults(
-    title: &[u8], title_len: usize, defaults: &[WindowDefaults; MAX_DEFAULTS],
+    title: &[u8; 64], defaults: &[WindowDefaults; MAX_DEFAULTS],
 ) -> Option<(i32, i32, usize, usize)> {
     for d in defaults.iter() {
-        if d.valid && d.title_len == title_len && d.title[..d.title_len] == title[..title_len] {
+        if d.valid && d.title == *title {
             return Some((d.x, d.y, d.width, d.height));
         }
     }
@@ -60,8 +58,11 @@ pub(super) struct Window {
     pub(super) y: i32,
     pub(super) width: usize,
     pub(super) height: usize,
-    pub(super) title: [u8; 32],
+    /// What the app calls it now, padded with zeros.
+    pub(super) title: [u8; 64],
     pub(super) title_len: usize,
+    /// The title it opened with, by which its place is remembered.
+    pub(super) opened_as: [u8; 64],
     pub(super) window_id: u64,
     pub(super) owner_pid: u32,
     /// The first composed frame showing this client has been checked.
@@ -72,6 +73,12 @@ pub(super) struct Window {
     pub(super) resize_queue: gesture::ResizeQueue,
     pub(super) resize_right: Option<i32>,
     pub(super) resize_bottom: Option<i32>,
+    /// Where a window at full size goes back to.
+    pub(super) back: Option<Place>,
+    /// Where it goes, and what `back` becomes, once its app takes the size it was asked for.
+    pub(super) moving: Option<(Place, Option<Place>)>,
+    /// bwm's own questions and errors keep their size, and have no control for it.
+    pub(super) fixed: bool,
     /// Composed frames whose check found this client had committed again since the frame
     /// sampled it.
     pub(super) check_moved: u32,
@@ -81,20 +88,93 @@ pub(super) struct Window {
     /// Detected by title prefix \x01.
     pub(super) chromeless: bool,
     pub(super) published_stack: Option<(u32, bool, bool)>,
-    /// The control the pointer is over.
+    /// The control the pointer is over, and whether it is held down there.
     pub(super) hovered: Option<Control>,
+    pub(super) held: bool,
 }
+
+/// A window's frame origin and its content's size, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Place { pub(super) x: i32, pub(super) y: i32, pub(super) size: (u32, u32) }
 
 /// A button in a window's title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Control { Minimize, Close }
+pub(super) enum Control { Minimize, Maximize, Close }
 
-impl Control {
-    /// The controls from the title bar's right end.
-    pub(super) const ALL: [Control; 2] = [Control::Close, Control::Minimize];
+/// What a window has at a point.
+pub(super) enum Part { Edge(ResizeEdge), Control(Control), Title, Body }
+
+/// The topmost window at a point between the bars, and its part there.
+pub(super) fn part_at(windows: &[Window], stack: &Stack, x: i32, y: i32) -> Option<(usize, Part)> {
+    let work = ui().layout.work;
+    if y < work.y || y >= work.y + work.height as i32 || menu::covers(x, y) { return None; }
+    stack.order().iter().rev().filter(|id| !stack.minimized(**id)).find_map(|id| {
+        let i = windows.iter().position(|w| w.window_id == *id)?;
+        let win = &windows[i];
+        let part = if let Some(control) = win.control_at(x, y) { Part::Control(control) }
+            // The edges reach slightly outside the frame.
+            else if let Some(edge) = win.hit_resize_edge(x, y) { Part::Edge(edge) }
+            else if win.hit_title(x, y) { Part::Title }
+            else if win.hit_any(x, y) { Part::Body }
+            else { return None };
+        Some((i, part))
+    })
+}
+
+/// The control at a point, with its window.
+pub(super) fn control_over(windows: &[Window], stack: &Stack, x: i32, y: i32) -> Option<(u64, Control)> {
+    match part_at(windows, stack, x, y)? {
+        (i, Part::Control(control)) => Some((windows[i].window_id, control)),
+        _ => None,
+    }
+}
+
+/// Whether an app that was asked to go from one size to another and took `taken` did as asked: a
+/// terminal stops at a whole row, but another change of size is the app's own.
+fn answers(from: (u32, u32), asked: (u32, u32), taken: (u32, u32)) -> bool {
+    let between = |a: u32, b: u32, n: u32| n >= a.min(b) && n <= a.max(b);
+    between(from.0, asked.0, taken.0) && between(from.1, asked.1, taken.1)
 }
 
 impl Window {
+    fn place(&self) -> Place {
+        Place { x: self.x, y: self.y, size: (self.content_width() as u32, self.content_height() as u32) }
+    }
+
+    /// The place that fills the room between the bars. A window is at most 4,096 pixels a side.
+    pub(super) fn full(&self) -> Place {
+        let work = ui().layout.work;
+        let size = |room: usize, chrome: usize| room.saturating_sub(chrome).clamp(1, 4096) as u32;
+        Place { x: work.x, y: work.y, size: (size(work.width, self.width - self.content_width()),
+            size(work.height, self.height - self.content_height())) }
+    }
+
+    /// Go to full size, or back from it. Returns the size to ask the app for: the window moves
+    /// when the app takes it. A window that has that size already moves now.
+    pub(super) fn toggle_full(&mut self) -> Option<(u32, u32)> {
+        if self.fixed || self.chromeless { return None; }
+        let now = self.place();
+        let (to, back) = match self.back { Some(back) => (back, None), None => (self.full(), Some(now)) };
+        self.resize_queue.begin();
+        (self.resize_right, self.resize_bottom, self.moving) = (None, None, None);
+        if to == now { return None; }
+        if to.size == now.size {
+            (self.x, self.y, self.back) = (to.x, to.y, back);
+            return None;
+        }
+        self.moving = Some((to, back));
+        Some(to.size)
+    }
+
+    /// The user gave the window a size: it is no longer at full size, or on its way.
+    pub(super) fn sized_by_hand(&mut self) { (self.back, self.moving) = (None, None); }
+
+    /// The controls from the title bar's right end.
+    pub(super) fn controls(&self) -> &'static [Control] {
+        if self.fixed { &[Control::Close, Control::Minimize] }
+        else { &[Control::Close, Control::Maximize, Control::Minimize] }
+    }
+
     pub(super) fn content_x(&self) -> i32 {
         if self.chromeless { self.x } else { self.x + px(look().border_width) as i32 }
     }
@@ -115,6 +195,17 @@ impl Window {
         [self.x, self.y, self.x + self.width as i32, self.y + self.total_height() as i32]
     }
 
+    /// What the desktop draws around the client: the frame, or for a chromeless window its
+    /// border line alone, whose corners and shadow match a frame's. One that covers the screen
+    /// has no outline.
+    pub(super) fn outline(&self) -> Option<look::Rect> {
+        let frame = self.frame();
+        if !self.chromeless { return Some(frame); }
+        let (screen, line) = (ui().mode, pxi(look().border_line));
+        let covers = frame[0] <= 0 && frame[1] <= 0 && frame[2] >= screen.width as i32 && frame[3] >= screen.height as i32;
+        (!covers).then(|| [frame[0] - line, frame[1] - line, frame[2] + line, frame[3] + line])
+    }
+
     /// The client's pixels, before the frame's rounded corners cut them.
     pub(super) fn content_rect(&self) -> look::Rect {
         let (x, y) = (self.content_x(), self.content_y());
@@ -123,7 +214,7 @@ impl Window {
 
     /// The side in pixels of the squares at the frame's corners that its curve cuts.
     pub(super) fn corners(&self) -> i32 {
-        if self.chromeless || !look().rounded(self.frame(), pxi(1)) { 0 } else { pxi(look().radius) }
+        if self.outline().is_some_and(|frame| look().rounded(frame, pxi(1))) { pxi(look().radius) } else { 0 }
     }
 
     /// The title bar: what takes a press that moves the window.
@@ -154,8 +245,7 @@ impl Window {
     /// What the window paints: its frame and the shadow around it. The shadow only darkens
     /// what lies under it; no hit test reaches it.
     pub(super) fn bounds(&self) -> (i32, i32, i32, i32) {
-        let frame = self.frame();
-        let [x0, y0, x1, y1] = if self.chromeless { frame } else { look().reach(frame, pxi(1)) };
+        let [x0, y0, x1, y1] = self.outline().map_or(self.frame(), |frame| look().reach(frame, pxi(1)));
         (x0, y0, x1, y1)
     }
 
@@ -170,32 +260,19 @@ impl Window {
     /// The square that takes a control's clicks: one size, evenly spaced from the right,
     /// centred in the title bar.
     pub(super) fn control_rect(&self, control: Control) -> (i32, i32, usize, usize) {
-        let place = Control::ALL.iter().position(|c| *c == control).unwrap_or(0) as i32;
+        let place = self.controls().iter().position(|c| *c == control).unwrap_or(0) as i32;
         let (size, step) = (px(look().control_size), px(look().control_size + look().control_gap) as i32);
         let x = self.x + self.width as i32 - px(look().border_width) as i32 - (place + 1) * step;
         let y = self.y + (px(look().title_bar_height + look().border_width) - size) as i32 / 2;
         (x, y, size, size)
     }
 
-    pub(super) fn close_btn_rect(&self) -> (i32, i32, usize, usize) { self.control_rect(Control::Close) }
-
-    pub(super) fn minimize_btn_rect(&self) -> (i32, i32, usize, usize) { self.control_rect(Control::Minimize) }
-
-    pub(super) fn hit_close_button(&self, mx: i32, my: i32) -> bool {
-        let (bx, by, bw, bh) = self.close_btn_rect();
-        mx >= bx && mx < bx + bw as i32 && my >= by && my < by + bh as i32
-    }
-
-    pub(super) fn hit_minimize_button(&self, mx: i32, my: i32) -> bool {
-        let (bx, by, bw, bh) = self.minimize_btn_rect();
-        mx >= bx && mx < bx + bw as i32 && my >= by && my < by + bh as i32
-    }
-
     pub(super) fn control_at(&self, mx: i32, my: i32) -> Option<Control> {
         if self.chromeless { return None; }
-        if self.hit_close_button(mx, my) { Some(Control::Close) }
-        else if self.hit_minimize_button(mx, my) { Some(Control::Minimize) }
-        else { None }
+        self.controls().iter().copied().find(|control| {
+            let (bx, by, bw, bh) = self.control_rect(*control);
+            mx >= bx && mx < bx + bw as i32 && my >= by && my < by + bh as i32
+        })
     }
 
     pub(super) fn hit_resize_edge(&self, mx: i32, my: i32) -> Option<ResizeEdge> {
@@ -266,15 +343,26 @@ pub(super) fn sync_windows(
     let removed = before > windows.len();
 
     let mut added = false;
-    let mut resized = false;
+    let mut changed = false;
     for info in win_infos {
+        // The kernel holds a title to 64 bytes of whole characters.
+        let title_len = (info.title_len as usize).min(info.title.len());
+        let mut title = [0u8; 64];
+        title[..title_len].copy_from_slice(&info.title[..title_len]);
         if let Some(w) = windows.iter_mut().find(|w| w.window_id == info.id) {
+            if (w.title, w.title_len) != (title, title_len) {
+                (w.title, w.title_len) = (title, title_len);
+                changed = true;
+            }
             let width = info.width as usize + if w.chromeless { 0 } else { px(look().border_width) * 2 };
             let height = info.height as usize + if w.chromeless { 0 } else { px(look().title_bar_height) + px(look().border_width) * 2 };
             if (w.width, w.height) != (width, height) {
                 if let Some(right) = w.resize_right { w.x = right - width as i32; }
                 if let Some(bottom) = w.resize_bottom { w.y = bottom - height as i32; }
                 let old = (w.content_width() as u32, w.content_height() as u32);
+                if let Some((to, back)) = w.moving.take().filter(|(to, _)| answers(old, to.size, (info.width, info.height))) {
+                    (w.x, w.y, w.back) = (to.x, to.y, back);
+                }
                 let next = w.resize_queue.observed(old, (info.width, info.height));
                 if let Some((width, height)) = next {
                     input::send_id(w.window_id, Input::Resize { width, height });
@@ -284,15 +372,12 @@ pub(super) fn sync_windows(
                 w.frame_checked = false;
                 w.check_moved = 0;
                 w.check_after_ms = now_ms().unwrap_or(0) + 150;
-                resized = true;
+                changed = true;
             }
             continue;
         }
 
         let n = windows.len();
-        let mut title = [0u8; 32];
-        let title_len = (info.title_len as usize).min(32);
-        title[..title_len].copy_from_slice(&info.title[..title_len]);
 
         // Chromeless windows (title prefix \x01) have no frame/chrome
         let chromeless = title_len > 0 && title[0] == 1;
@@ -311,9 +396,7 @@ pub(super) fn sync_windows(
         // Adopt published positions before saved defaults or initial placement.
         let (win_x, win_y, win_w, win_h) = match adopt::frame_origin(info, chromeless, ui().scale)
             .map(|(x, y)| (x, y, total_w, total_h))
-            .or_else(|| find_window_defaults(
-            &title[..title_len], title_len, win_defaults,
-        )) {
+            .or_else(|| find_window_defaults(&title, win_defaults)) {
             Some((dx, dy, _, _)) => (dx, dy, total_w, total_h),
             None => {
                 if chromeless && total_w >= screen_w && total_h >= screen_h {
@@ -345,17 +428,21 @@ pub(super) fn sync_windows(
         *next_order += 1;
         windows.push(Window {
             x: win_x, y: win_y, width: win_w, height: win_h,
-            title, title_len, window_id: info.id,
+            title, title_len, opened_as: title, window_id: info.id,
             owner_pid: info.owner_pid,
             frame_checked: false,
             check_after_ms: 0,
             resize_queue: gesture::ResizeQueue::default(),
             resize_right: None,
             resize_bottom: None,
+            back: None,
+            moving: None,
+            fixed: info.owner_pid == std::process::id(),
             check_moved: 0,
             creation_order: order,
             chromeless,
             hovered: None,
+            held: false,
             published_stack: {
                 use libbreenix::window::abi::win_flags;
                 (info.flags & (win_flags::VISIBLE | win_flags::MINIMIZED) != 0).then_some((
@@ -367,7 +454,7 @@ pub(super) fn sync_windows(
         added = true;
     }
 
-    removed || added || resized
+    removed || added || changed
 }
 
 /// Publish each window's place: its content position, its stacking (z from the bottom) and

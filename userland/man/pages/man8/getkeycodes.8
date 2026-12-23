@@ -1,0 +1,31 @@
+.TH GETKEYCODES 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+getkeycodes \- print the table from scancodes to keycodes
+.SH SYNOPSIS
+.B getkeycodes
+.SH DESCRIPTION
+A keyboard sends scancodes, and the console turns each into a keycode, which
+the keymap gives a meaning. getkeycodes prints the table that does so, in rows
+of eight: first the plain scancodes, 00 to 7f, and then those the keyboard
+sends after e0. Scancodes are in hexadecimal and keycodes in decimal, and a
+scancode that has no keycode shows \-.
+.PP
+The first rows are left out while each scancode in them is its own keycode,
+which the line above the table says.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.PP
+There is no option to name a console. getkeycodes uses standard input, the
+controlling terminal, or the foreground console, whichever is a console first.
+.SH EXIT STATUS
+0 when the table was printed, 1 when there is no console, and 64 for an option
+getkeycodes does not know.
+.SH NOTES
+getkeycodes uses the KDGETKEYCODE request of ioctl_console(2).
+.SH SEE ALSO
+.BR dumpkeys (1), " " loadkeys (1), " " showkey (1), " " setkeycodes (8)

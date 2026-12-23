@@ -126,18 +126,32 @@ fn text_top((y0, y1): (i32, i32), size: f32, ttf: &Option<CachedFont>) -> i32 {
     }
 }
 
-/// `text`, or as much of it as fits `room` pixels with an ellipsis after it.
+/// `text`, or as much of it as fits `room` pixels with an ellipsis after it. Where not even one
+/// character fits beside the ellipsis, the characters alone: they still name something.
 fn fitted<'a>(text: &'a [u8], room: i32, size: f32, ttf: &mut Option<CachedFont>) -> std::borrow::Cow<'a, [u8]> {
     let width = |text: &[u8], ttf: &mut Option<CachedFont>| { let (x0, x1) = ink(text, size, ttf); x1 - x0 };
     if width(text, ttf) <= room { return text.into(); }
     let mark: &[u8] = if ttf.is_some() { "\u{2026}".as_bytes() } else { b"." };
-    for end in (0..text.len()).rev() {
-        // Cut between characters.
-        if text[end] & 0xC0 == 0x80 { continue; }
-        let cut = [text[..end].trim_ascii_end(), mark].concat();
-        if width(&cut, ttf) <= room { return cut.into(); }
+    for mark in [mark, b""] {
+        for end in (1..text.len()).rev() {
+            // Cut between characters.
+            if text[end] & 0xC0 == 0x80 { continue; }
+            let cut = [text[..end].trim_ascii_end(), mark].concat();
+            if width(&cut, ttf) <= room { return cut.into(); }
+        }
     }
     Vec::new().into()
+}
+
+/// The columns `room` gives to `text` when it is centred on the column `middle`, or as near to
+/// it as it fits.
+fn centred(text: &[u8], middle: i32, room: [i32; 2], size: f32, ttf: &mut Option<CachedFont>) -> [i32; 2] {
+    let (x0, x1) = ink(text, size, ttf);
+    // A second strike may follow the text.
+    let wide = x1 - x0 + 1;
+    if wide >= room[1] - room[0] { return room; }
+    let left = (middle - wide / 2).clamp(room[0], room[1] - wide);
+    [left, left + wide]
 }
 
 /// Draw `text` centred in `area`, shortened when it is wider. `medium` weights it with a
@@ -156,13 +170,60 @@ fn draw_label(fb: &mut Surface, text: &[u8], area: look::Rect, size: f32, color:
     }
 }
 
-/// Draw a floating window's frame: its rounded outline, title bar and controls. The border's
-/// curves and the shadow blend over the windows beneath, so the compositor draws those.
+/// A square's outline `weight` pixels wide, on whole pixels: maximize, and with a second square
+/// behind it, restore.
+fn draw_squares(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, two: bool, color: Color) {
+    // The front square moves down and left by twice the stroke, so a stroke's width parts them.
+    let step = if two { 2 * weight } else { 0 };
+    let (front, top, small) = (side - step, y + step, side - 2 * weight - step);
+    fb.batch(|fb| {
+        let mut bar = |x: i32, y: i32, w: i32, h: i32| fill_rect(fb, x, y, w.max(0) as usize, h.max(0) as usize, color);
+        bar(x, top, front, weight);
+        bar(x, top + front - weight, front, weight);
+        bar(x, top + weight, weight, small);
+        bar(x + front - weight, top + weight, weight, small);
+        if two {
+            bar(x + step, y, front, weight);
+            bar(x + side - weight, y + weight, weight, front - weight);
+        }
+    });
+}
+
+/// The straight parts of a frame's border line.
+fn draw_border([x0, y0, x1, y1]: look::Rect, color: look::Rgb, fb: &mut Surface) {
+    let curve = if look().rounded([x0, y0, x1, y1], pxi(1)) { pxi(look().radius) } else { 0 };
+    let (long, tall) = ((x1 - x0 - 2 * curve).max(0) as usize, (y1 - y0 - 2 * curve).max(0) as usize);
+    let line = pxi(look().border_line);
+    for (x, y, w, h) in [(x0 + curve, y0, long, line as usize), (x0 + curve, y1 - line, long, line as usize),
+        (x0, y0 + curve, line as usize, tall), (x1 - line, y0 + curve, line as usize, tall)] {
+        fill_rect(fb, x, y, w, h, rgb(color));
+    }
+}
+
+/// A frame of one colour with no title bar: a chromeless window's, and the menu's.
+fn draw_panel(fb: &mut Surface, frame: look::Rect, fill: look::Rgb, border: look::Rgb) {
+    fb.batch(|fb| {
+        for [x0, y0, x1, y1] in look().outline(frame, pxi(1)) {
+            fill_rect(fb, x0, y0, (x1 - x0) as usize, (y1 - y0) as usize, rgb(fill));
+        }
+        draw_border(frame, border, fb);
+    });
+}
+
+/// Draw a window's frame: its rounded outline, title bar and controls. The border's curves and
+/// the shadow blend over the windows beneath, so the compositor draws those. A chromeless
+/// window has the outline alone, and one that covers the screen has no frame.
 pub(super) fn draw_window_frame(fb: &mut Surface, win: &Window, focused: bool,
                      ui_font: &mut Option<CachedFont>) {
+    if win.chromeless {
+        if let Some(frame) = win.outline() {
+            draw_panel(fb, frame, look().empty_content, look().style(focused).border);
+        }
+        return;
+    }
     let s = pxi(1);
     let style = look().style(focused);
-    let [x0, y0, x1, y1] = win.frame();
+    let [x0, y0, x1, _] = win.frame();
     let title_rows = win.content_y() - y0;
     let curve = if look().rounded(win.frame(), s) { look().radius * s } else { 0 };
     fb.batch(|fb| {
@@ -179,27 +240,27 @@ pub(super) fn draw_window_frame(fb: &mut Surface, win: &Window, focused: bool,
         }
         // Until the client's first frame, its area is dark.
         fill_rect(fb, win.content_x(), win.content_y(), win.content_width(), win.content_height(), rgb(look().empty_content));
-        let (long, tall) = ((x1 - x0 - 2 * curve).max(0) as usize, (y1 - y0 - 2 * curve).max(0) as usize);
-        let line = pxi(look().border_line);
-        for (x, y, w, h) in [(x0 + curve, y0, long, line as usize), (x0 + curve, y1 - line, long, line as usize),
-            (x0, y0 + curve, line as usize, tall), (x1 - line, y0 + curve, line as usize, tall)] {
-            fill_rect(fb, x, y, w, h, rgb(style.border));
-        }
+        draw_border(win.frame(), style.border, fb);
     });
 
-    // The title is centred on the window, with the controls' width kept clear at both ends.
-    let leftmost = Control::ALL.iter().map(|control| win.control_rect(*control).0).min().unwrap_or(x1);
-    let reserved = x1 - leftmost + pxi(look().title_clear);
-    draw_label(fb, &win.title[..win.title_len], [x0 + reserved, y0, x1 - reserved, y0 + title_rows],
+    // The title is centred on the window. A long one moves away from the controls, and is
+    // shortened only when it fills the bar up to them.
+    let title = &win.title[..win.title_len];
+    let clear = pxi(look().title_clear);
+    let leftmost = win.controls().iter().map(|control| win.control_rect(*control).0).min().unwrap_or(x1);
+    let [left, right] = centred(title, (x0 + x1) / 2, [x0 + curve.max(clear), leftmost - clear],
+                                text_size(look().title_size), ui_font);
+    draw_label(fb, title, [left, y0, right, y0 + title_rows],
                text_size(look().title_size), rgb(style.title_text), look().title_medium, ui_font);
 
-    for control in Control::ALL {
+    for &control in win.controls() {
         let (bx, by, size, _) = win.control_rect(control);
         let (fill, glyph) = match (control, win.hovered == Some(control)) {
             (Control::Close, true) => (look().close_hover, look().hover_glyph),
             (_, true) => (look().control_hover, look().hover_glyph),
             (_, false) => (style.control, style.glyph),
         };
+        let fill = if win.held && win.hovered == Some(control) { look::pressed(fill) } else { fill };
         // The controls share one disc, inside the larger square that takes the click, and one
         // square of it for their glyphs.
         let disc = pxi(look().control_disc);
@@ -210,22 +271,25 @@ pub(super) fn draw_window_frame(fb: &mut Surface, win: &Window, focused: bool,
         match control {
             Control::Close => libgfx::smooth::cross(fb, gx, gy, side, weight, rgb(glyph)),
             Control::Minimize => libgfx::smooth::dash(fb, gx, gy, side, weight, rgb(glyph)),
+            // An outline looks as heavy as the other glyphs in a thinner stroke.
+            Control::Maximize => draw_squares(fb, gx, gy, side, (weight * 2 / 3).max(1), win.back.is_some(), rgb(glyph)),
         }
     }
 }
 
-/// Show the pointer's control as hovered and clear the last one. Returns the pixels that
-/// changed, repainted in the desktop target.
+/// Show the pointer's control as hovered, or as held down, and clear the last one. Returns the
+/// pixels that changed, repainted in the desktop target.
 pub(super) fn hover_control(gpu: &mut Compositor, windows: &mut [Window], stack: &Stack, clock: &[u8],
-    over: Option<(u64, Control)>, ui_font: &mut Option<CachedFont>,
+    over: Option<(u64, Control)>, held: bool, ui_font: &mut Option<CachedFont>,
 ) -> Option<[i32; 4]> {
     let mut changed: Option<[i32; 4]> = None;
     for win in windows.iter_mut() {
         let hovered = over.filter(|(id, _)| *id == win.window_id).map(|(_, control)| control);
-        if win.hovered == hovered { continue; }
-        win.hovered = hovered;
+        let held = held && hovered.is_some();
+        if (win.hovered, win.held) == (hovered, held) { continue; }
+        (win.hovered, win.held) = (hovered, held);
         if stack.minimized(win.window_id) { continue; }
-        let ((x0, y0, _, _), (x1, _, w, h)) = (win.minimize_btn_rect(), win.close_btn_rect());
+        let ((x0, y0, _, _), (x1, _, w, h)) = (win.control_rect(Control::Minimize), win.control_rect(Control::Close));
         let r = [x0, y0, x1 + w as i32, y0 + h as i32];
         changed = Some(changed.map_or(r, |c| [c[0].min(r[0]), c[1].min(r[1]), c[2].max(r[2]), c[3].max(r[3])]));
     }
@@ -288,9 +352,9 @@ fn background_rows(w: usize, h: usize, mut y0: usize, end: usize, mut emit: impl
 
 // ─── Taskbar & App Bar ──────────────────────────────────────────────────────
 
-pub(super) fn format_clock(utc_secs: i64, buf: &mut [u8; 11]) {
-    if !settings().clock_visible { buf.fill(b' '); return; }
-    super::clock::format_clock(utc_secs, buf);
+pub(super) fn format_clock(utc_secs: i64, text: &mut Vec<u8>) {
+    text.clear();
+    if settings().clock_visible { text.extend_from_slice(breengel::local_time::clock(utc_secs).as_bytes()); }
 }
 
 /// A bar over rows `y0..y1`: `tint` with the wallpaper showing through it. Windows do not:
@@ -347,93 +411,43 @@ pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Op
             draw_text_at(fb, clock_text, clock_x, label_y, text_color, None);
         }
     }
-    if MENU.load(Ordering::Relaxed) == MENU_OPEN {
-        let pen = menu_geometry(ui_font).2;
-        let color = rgb(look().accent);
-        match ui_font.as_mut() {
-            Some(font) => {
-                let clip = fb.clip();
-                draw_runs(fb, font, &[ttf_font::TextRun { bytes: LOG_OUT, x: pen, y: label_y, size, fg: color, clip }]);
-            }
-            None => draw_text_at(fb, LOG_OUT, pen, label_y, color, None),
-        }
-    }
 }
 
 // ─── Session menu ───────────────────────────────────────────────────────────
-//
-// In a desktop session (`BREENIX_SESSION=desktop`) the taskbar's name opens a menu, drawn
-// in the bar after the name, whose one item logs out. Outside a session the name is a
-// label, as before sessions.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-
-const MENU_NONE: u8 = 0;
-const MENU_CLOSED: u8 = 1;
-const MENU_OPEN: u8 = 2;
-static MENU: AtomicU8 = AtomicU8::new(MENU_NONE);
-const LOG_OUT: &[u8] = b"Log out";
-
-/// Give the name its menu: bwm calls this once at start in a desktop session.
-pub(super) fn enable_session_menu() {
-    MENU.store(MENU_CLOSED, Ordering::Relaxed);
+/// The part of the taskbar that opens the session menu: from the screen's corner past the name.
+pub(super) fn menu_name(ui_font: &mut Option<CachedFont>) -> look::Rect {
+    let (x0, x1) = ink(look::NAME, text_size(look().label_size), ui_font);
+    [0, 0, x1 - x0 + 2 * pxi(look().bar_inset), px(look().taskbar_height - look().bar_line) as i32]
 }
 
-/// The name's and the Log out item's rectangles (`[x0, y0, x1, y1]`, the bar's rows above
-/// its edge line, the columns of their ink) and the pen where the item's text starts.
-fn menu_geometry(ui_font: &mut Option<CachedFont>) -> ([i32; 4], [i32; 4], i32) {
-    let size = text_size(look().label_size);
-    let edge = px(look().taskbar_height - look().bar_line) as i32;
-    let inset = pxi(look().bar_inset);
-    let (n0, n1) = ink(look::NAME, size, ui_font);
-    let name_pen = inset - n0;
-    let name = [name_pen + n0, 0, name_pen + n1, edge];
-    let (l0, l1) = ink(LOG_OUT, size, ui_font);
-    let pen = name[2] + 2 * inset - l0;
-    (name, [pen + l0, 0, pen + l1, edge], pen)
+/// The open session menu, over the windows' frames.
+fn draw_menu(fb: &mut Surface, ui_font: &mut Option<CachedFont>) {
+    let Some((panel, item, lit)) = menu::open() else { return };
+    let (style, size) = (look().style(true), text_size(look().label_size));
+    draw_panel(fb, panel, style.title_bottom, style.border);
+    let [x0, y0, x1, y1] = item;
+    if lit { libgfx::smooth::rounded_rect(fb, x0, y0, x1 - x0, y1 - y0, pxi(look().radius) / 2, rgb(look().accent)); }
+    let ink = if lit { look().hover_glyph } else { style.title_text };
+    let x = x0 + pxi(8) - self::ink(menu::LOG_OUT, size, ui_font).0;
+    let y = text_top((y0, y1), size, ui_font);
+    draw_text_at(fb, menu::LOG_OUT, x, y, rgb(ink), ui_font.as_mut().map(|font| (font, size)));
 }
 
-/// What a click on the taskbar did.
-pub(super) enum BarClick {
-    Nothing,
-    /// The menu opened or closed: the bar needs drawing again.
-    Menu,
-    LogOut,
-}
-
-/// A press at `(x, y)` on the taskbar.
-pub(super) fn taskbar_click(x: i32, y: i32, ui_font: &mut Option<CachedFont>) -> BarClick {
-    let state = MENU.load(Ordering::Relaxed);
-    if state == MENU_NONE {
-        return BarClick::Nothing;
-    }
-    let (name, item, _) = menu_geometry(ui_font);
-    let inside = |[x0, y0, x1, y1]: [i32; 4]| x >= x0 && x < x1 && y >= y0 && y < y1;
-    if inside(name) {
-        MENU.store(if state == MENU_OPEN { MENU_CLOSED } else { MENU_OPEN }, Ordering::Relaxed);
-        return BarClick::Menu;
-    }
-    if state != MENU_OPEN {
-        return BarClick::Nothing;
-    }
-    MENU.store(MENU_CLOSED, Ordering::Relaxed);
-    if inside(item) { BarClick::LogOut } else { BarClick::Menu }
-}
-
-/// Close the menu for a press elsewhere; whether it was open.
-pub(super) fn close_menu() -> bool {
-    MENU.compare_exchange(MENU_OPEN, MENU_CLOSED, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+/// Light the menu's item while the pointer is over it. Returns the pixels that changed,
+/// repainted in the desktop target.
+pub(super) fn hover_menu(gpu: &mut Compositor, windows: &[Window], stack: &Stack, clock: &[u8],
+    at: (i32, i32), ui_font: &mut Option<CachedFont>) -> Option<[i32; 4]> {
+    let item = menu::hover(at)?;
+    let [x0, y0, x1, y1] = item.map(|v| v.max(0) as usize);
+    compose_partial_redraw(gpu, windows, stack, clock, x0, y0, x1, y1, ui_font);
+    Some(item)
 }
 
 fn menu_bounds(ui_font: &mut Option<CachedFont>) -> Option<desktop_tree::Menu> {
-    let state = MENU.load(Ordering::Relaxed);
-    if state == MENU_NONE {
-        return None;
-    }
-    let (name, item, _) = menu_geometry(ui_font);
-    Some(desktop_tree::Menu {
-        name: desktop_publish::bounds(name),
-        log_out: (state == MENU_OPEN).then(|| desktop_publish::bounds(item)),
+    menu::enabled().then(|| desktop_tree::Menu {
+        name: desktop_publish::bounds(menu_name(ui_font)),
+        log_out: menu::open().map(|(_, item, _)| desktop_publish::bounds(item)),
     })
 }
 
@@ -444,31 +458,16 @@ pub(super) fn redraw_clock(fb: &mut Surface, text: &[u8], font: &mut Option<Cach
     fb.pop_clip();
 }
 
-/// The app bar's buttons, each with its window's index: what is drawn and what takes clicks.
+/// The app bar's buttons, each with its window's index, in the order the windows opened: what is
+/// drawn and what takes clicks.
 fn appbar_buttons(windows: &[Window], screen: [i32; 2], ui_font: &mut Option<CachedFont>) -> Vec<(usize, look::Rect)> {
-    let (sorted, n) = sorted_by_creation(windows);
-    let shown: Vec<usize> = sorted[..n].iter().copied().filter(|&i| !windows[i].chromeless).collect();
+    let mut shown: Vec<usize> = (0..windows.len()).filter(|&i| !windows[i].chromeless).collect();
+    shown.sort_by_key(|&i| windows[i].creation_order);
     let labels: Vec<i32> = shown.iter().map(|&i| {
         let (x0, x1) = ink(&windows[i].title[..windows[i].title_len], text_size(look().label_size), ui_font);
         x1 - x0
     }).collect();
     shown.into_iter().zip(look().appbar_buttons(&labels, screen, pxi(1))).collect()
-}
-
-/// Build indices sorted by creation_order (stable appbar layout).
-pub(super) fn sorted_by_creation(windows: &[Window]) -> ([usize; 16], usize) {
-    let n = windows.len().min(16);
-    let mut idx = [0usize; 16];
-    for i in 0..n { idx[i] = i; }
-    // Insertion sort (at most 16 elements)
-    for i in 1..n {
-        let mut j = i;
-        while j > 0 && windows[idx[j]].creation_order < windows[idx[j - 1]].creation_order {
-            idx.swap(j, j - 1);
-            j -= 1;
-        }
-    }
-    (idx, n)
 }
 
 pub(super) fn draw_appbar(fb: &mut Surface, windows: &[Window], stack: &Stack,
@@ -489,7 +488,8 @@ pub(super) fn draw_appbar(fb: &mut Surface, windows: &[Window], stack: &Stack,
         if let Some(fill) = pill.fill {
             libgfx::smooth::rounded_rect(fb, x0, y0, x1 - x0, y1 - y0, (y1 - y0) / 2, rgb(fill));
         }
-        let pad = pxi(look().button_pad);
+        // A button narrower than its label asks for gives up half its padding first.
+        let pad = pxi(look().button_pad) / 2;
         draw_label(fb, &win.title[..win.title_len], [x0 + pad, y0, x1 - pad, y1],
                    text_size(look().label_size), rgb(pill.text), false, ui_font);
         if pill.underline {
@@ -538,9 +538,10 @@ pub(super) fn redraw_all_windows(fb: &mut Surface, windows: &[Window], stack: &S
 fn draw_window_chrome(fb: &mut Surface, windows: &[Window], stack: &Stack,
     ui_font: &mut Option<CachedFont>) {
     for win in ordered_windows(windows, stack) {
-        if stack.minimized(win.window_id) || win.chromeless { continue; }
+        if stack.minimized(win.window_id) { continue; }
         draw_window_frame(fb, win, stack.focus() == Some(win.window_id), ui_font);
     }
+    draw_menu(fb, ui_font);
     draw_appbar(fb, windows, stack, ui_font);
     libuitest::startup::mark("chrome-appbar-ready");
 }
@@ -583,7 +584,7 @@ pub(super) fn compose_partial_redraw(
         draw_taskbar(fb, clock, ui_font);
     }
     for win in ordered_windows(windows, stack) {
-        if stack.minimized(win.window_id) || win.chromeless { continue; }
+        if stack.minimized(win.window_id) { continue; }
         let (wx0, wy0, wx1, wy1) = win.bounds();
         // The shadow, and so the bounds, may start left of or above the screen.
         if wx1 > dx0 as i32 && wx0 < dx1 as i32 && wy1 > dy0 as i32 && wy0 < dy1 as i32
@@ -591,6 +592,7 @@ pub(super) fn compose_partial_redraw(
             draw_window_frame(fb, win, stack.focus() == Some(win.window_id), ui_font);
         }
     }
+    draw_menu(fb, ui_font);
     if dy1 > screen_h - px(look().appbar_height) {
         draw_appbar(fb, windows, stack, ui_font);
     }
@@ -598,23 +600,22 @@ pub(super) fn compose_partial_redraw(
 }
 
 /// The visible client windows as the compositor stacks them, bottom to top: each one's
-/// shadow and frame (as `draw_window_frame` paints it) beneath its content.
+/// shadow and frame (as `draw_window_frame` paints it) beneath its content. The open session
+/// menu is a frame with no client, over the windows.
 pub(super) fn frame_layers(windows: &[Window], stack: &Stack, layers: &mut Vec<Layer>) {
+    let frame = |rect, focused| compositor::Frame { rect, focused, shadow_top: pxi(look().taskbar_height as i32) };
     layers.clear();
     layers.extend(ordered_windows(windows, stack)
         .filter(|w| !stack.minimized(w.window_id))
         .map(|w| {
             Layer {
                 window_id: w.window_id,
-                frame: (!w.chromeless).then(|| compositor::Frame {
-                    rect: w.frame(),
-                    focused: stack.focus() == Some(w.window_id),
-                    shadow_top: pxi(look().taskbar_height as i32),
-                }),
+                frame: w.outline().map(|rect| frame(rect, stack.focus() == Some(w.window_id))),
                 content: [w.content_x(), w.content_y(), w.content_width() as i32, w.content_height() as i32],
             }
         })
     );
+    layers.extend(menu::open().map(|(panel, _, _)| Layer { window_id: 0, frame: Some(frame(panel, true)), content: [0; 4] }));
 }
 
 /// Show that the desktop covers the whole scanout at the chosen scale. bwm composes the

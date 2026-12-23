@@ -60,14 +60,14 @@ fn uname() -> Result<(String, String), String> {
     Ok((field(2), field(4)))
 }
 
-fn read_text(path: &str) -> Result<String, String> {
+pub(super) fn read_text(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))
 }
 
 /// Run `/bin/cat path` in a forked child with its standard output on a pipe,
 /// and return what it printed: the file as a process that went through exec
 /// sees it.
-fn cat_after_exec(path: &str) -> Result<String, String> {
+pub(super) fn cat_after_exec(path: &str) -> Result<String, String> {
     let (r, w) = libbreenix::io::pipe().map_err(|e| format!("pipe: {e}"))?;
     match process::fork().map_err(|e| format!("fork: {e}"))? {
         ForkResult::Child => {
@@ -98,7 +98,7 @@ fn cat_after_exec(path: &str) -> Result<String, String> {
 
 /// Fork a child that runs `f`; passes when it exits 0. `f` reports a failed
 /// step as its exit code, since the child has no other way back.
-fn in_child(what: &str, f: impl FnOnce() -> i32) -> Checked {
+pub(super) fn in_child(what: &str, f: impl FnOnce() -> i32) -> Checked {
     match process::fork().map_err(|e| format!("fork: {e}"))? {
         ForkResult::Child => process::exit(f()),
         ForkResult::Parent(child) => {

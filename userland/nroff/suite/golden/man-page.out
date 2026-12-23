@@ -1,0 +1,27 @@
+_F_O_O(1)                            User Manual                           _F_O_O(1)
+
+NNAAMMEE
+       foo - do things
+
+SSYYNNOOPPSSIISS
+       ffoooo [--aa] _f_i_l_e
+
+DDEESSCCRRIIPPTTIIOONN
+       Hello  world.  This is a paragraph of ordinary text that is long enough
+       to be filled and adjusted over several lines by the formatter.
+
+       Another paragraph.
+
+       --aa     Option text goes here and continues over a line boundary so that
+              we can see how the hanging indent works.
+
+       ----lloonngg--ooppttiioonn
+              More.
+
+   SSuubb sseeccttiioonn
+       Text.
+
+SSEEEE AALLSSOO
+       bbaarr(1)
+
+Pkg 1.0                           2020-01-02                            _F_O_O(1)

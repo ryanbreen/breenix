@@ -34,6 +34,7 @@ pub mod handler;
 // - dispatcher is x86_64-only (ARM64 dispatch is in arch_impl/aarch64/syscall_entry.rs)
 // - handlers is shared across architectures (arch-specific parts are cfg-gated internally)
 pub mod affinity;
+pub mod capability;
 pub mod personality;
 pub mod sched;
 pub mod sched_attr;
@@ -999,6 +1000,16 @@ pub const PRCTL_SYSCALL_NUMBER: u64 = 157;
 #[cfg(target_arch = "aarch64")]
 pub const PRCTL_SYSCALL_NUMBER: u64 = 167;
 
+/// capget(2) and capset(2) (rust-lang libc crate, SYS_capget and SYS_capset).
+#[cfg(target_arch = "x86_64")]
+pub const CAPGET_SYSCALL_NUMBER: u64 = 125;
+#[cfg(target_arch = "x86_64")]
+pub const CAPSET_SYSCALL_NUMBER: u64 = 126;
+#[cfg(target_arch = "aarch64")]
+pub const CAPGET_SYSCALL_NUMBER: u64 = 90;
+#[cfg(target_arch = "aarch64")]
+pub const CAPSET_SYSCALL_NUMBER: u64 = 91;
+
 /// personality(2) (rust-lang libc crate, SYS_personality).
 #[cfg(target_arch = "x86_64")]
 pub const PERSONALITY_SYSCALL_NUMBER: u64 = 135;
@@ -1127,7 +1138,9 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         FALLOCATE_SYSCALL_NUMBER => fs::sys_fallocate(a[0] as i32, a[1] as u32, a[2] as i64, a[3] as i64),
         PREADV_SYSCALL_NUMBER => iovec::sys_preadv(a[0] as i32, a[1], a[2] as i32, a[3] as i64),
         PWRITEV_SYSCALL_NUMBER => iovec::sys_pwritev(a[0] as i32, a[1], a[2] as i32, a[3] as i64),
-        PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2]),
+        PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2], a[3], a[4]),
+        CAPGET_SYSCALL_NUMBER => capability::sys_capget(a[0], a[1]),
+        CAPSET_SYSCALL_NUMBER => capability::sys_capset(a[0], a[1]),
         PERSONALITY_SYSCALL_NUMBER => personality::sys_personality(a[0]),
         SCHED_SETATTR_SYSCALL_NUMBER => sched::sys_sched_setattr(a[0], a[1], a[2]),
         SCHED_GETATTR_SYSCALL_NUMBER => sched::sys_sched_getattr(a[0], a[1], a[2], a[3]),

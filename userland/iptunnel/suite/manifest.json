@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "iptunnel",
+  "binary": "iptunnel",
+  "provenance": "iptunnel(8) and netdevice(7), run by an ordinary account, which the kernel refuses a change.",
+  "cases": [
+    {"id":"show-loopback","argv":["show","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-missing","argv":["show","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"list-loopback","argv":["list","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"stats","argv":["-s","show","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-refused","argv":["add","tun9","mode","ipip","remote","127.0.0.2","local","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-gre","argv":["add","tun9","mode","gre","remote","127.0.0.2","key","5","ttl","64","csum","seq"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-sit","argv":["add","tun9","mode","sit","remote","127.0.0.2","tos","0x10","nopmtudisc","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"change-refused","argv":["change","tunl0","mode","ipip","ttl","5"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"del-missing","argv":["del","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-no-mode","argv":["add","tun9"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-key","argv":["add","tun9","mode","ipip","key","5"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-address","argv":["add","tun9","mode","ipip","remote","bogus"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"short-address","argv":["add","tun9","mode","ipip","local","127.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}
+  ]
+}

@@ -168,6 +168,11 @@ impl Peer {
         }
         Ok(p)
     }
+    /// The socket of a peer that only holds its port, for a runner that has to
+    /// give it to another process.
+    pub fn held(&self) -> Option<&UdpSocket> {
+        self.bound.as_ref()
+    }
     pub fn finish(mut self) -> io::Result<()> {
         self.join()
     }

@@ -1,21 +1,39 @@
-//! Vertical scroll bar widget.
+//! Scroll bar: how far content larger than its view is scrolled, down or across.
 //!
-//! Tracks a scroll offset for content that exceeds the visible area.
-//! Renders a track with a draggable thumb.
+//! The thumb is as long as the part of the content in view and can be dragged. A press on the
+//! track scrolls a page toward the pointer, and goes on while it is held: the app asks
+//! [`ScrollBar::wake`] when to call [`ScrollBar::tick`]. [`super::scroll_view::ScrollView`]
+//! keeps two bars beside a view and is what most apps want.
 
 use libgfx::surface::Surface as FrameBuf;
-use crate::drawing as shapes;
 
+use super::file_browser::icons::mix;
+use super::rows::fill_round;
+use crate::drawing as shapes;
 use crate::input::InputState;
 use crate::rect::Rect;
 use crate::theme::Theme;
 
-/// Vertical scroll bar widget.
-///
-/// Tracks a scroll offset for content taller than the visible area.
-/// Renders a track with a proportional draggable thumb.
-///
-/// # Usage
+/// The track's width, and the thumb's at rest; under the pointer the thumb fills the track.
+const TRACK_W: i32 = 8;
+const THUMB_W: i32 = 6;
+const MIN_THUMB: i32 = 20;
+/// A held press on the track scrolls again after this long, and then this often.
+const HOLD_MS: u64 = 400;
+const REPEAT_MS: u64 = 60;
+
+/// A press held on the track.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    /// Where the pointer is along the bar, and whether the press was past the thumb.
+    at: i32,
+    forward: bool,
+    due_ms: u64,
+    /// Whether `wake` has told the app of `due_ms`.
+    told: bool,
+}
+
+/// A scroll bar for content longer than the view.
 ///
 /// ```
 #[doc = concat!("use ", env!("CARGO_CRATE_NAME"), "::{InputState, Rect, widget::scroll_bar::ScrollBar};")]
@@ -35,232 +53,258 @@ use crate::theme::Theme;
 /// bar.update(&input);
 ///
 /// ```
+#[derive(Clone, Copy, Debug)]
 pub struct ScrollBar {
-    /// Position and size of the scroll bar track.
     rect: Rect,
-    /// Total content height in pixels.
-    content_height: i32,
-    /// Visible area height in pixels.
-    view_height: i32,
-    /// Current scroll offset (0 = top, max = content_height - view_height).
+    /// Whether it lies along the bottom and scrolls across.
+    across: bool,
+    /// The lengths of the content and of the part in view, and the units scrolled past.
+    content: i32,
+    view: i32,
     offset: i32,
-    /// Whether the thumb is currently being dragged.
-    dragging: bool,
-    /// Y offset within the thumb where the drag began.
-    drag_anchor: i32,
+    /// Where a drag of the thumb began, along the bar, and the offset then.
+    grab: Option<(i32, i32)>,
+    hold: Option<Hold>,
+    /// The pointer, unless a button was pressed elsewhere.
+    pointer: Option<(i32, i32)>,
+    hovered: bool,
+    now_ms: u64,
     enabled: bool,
     redraw: bool,
 }
 
 impl ScrollBar {
-    /// Default scrollbar track width in pixels.
+    /// The room a bar takes beside the content.
     pub const DEFAULT_WIDTH: i32 = 12;
+    /// How far one step of the wheel or an arrow key scrolls.
+    pub const STEP: i32 = 40;
 
-    /// Create a new vertical scroll bar.
-    ///
-    /// `rect` is the bounding box of the track (typically a narrow vertical strip
-    /// along the right edge of the content area).
-    ///
-    /// `content_height` is the total rendered content height in pixels.
-    /// `view_height` is how many pixels are actually visible.
-    pub fn new(rect: Rect, content_height: i32, view_height: i32) -> Self {
+    /// A bar in `rect`, down the right side of content `content` units high in a view `view`
+    /// units high.
+    pub fn new(rect: Rect, content: i32, view: i32) -> Self {
         Self {
-            rect,
-            content_height,
-            view_height,
-            offset: 0,
-            dragging: false,
-            drag_anchor: 0,
-            enabled: true,
-            redraw: false,
+            rect, across: false, content, view, offset: 0, grab: None, hold: None, pointer: None,
+            hovered: false, now_ms: 0, enabled: true, redraw: false,
         }
     }
 
-    /// The current scroll offset in pixels (0 = top).
+    /// A bar in `rect`, along the bottom of content `content` units wide in a view `view`
+    /// units wide.
+    pub fn horizontal(rect: Rect, content: i32, view: i32) -> Self {
+        Self { across: true, ..Self::new(rect, content, view) }
+    }
+
+    /// The units scrolled past the content's start.
     pub fn offset(&self) -> i32 {
         self.offset
     }
 
-    /// Update content and view heights after content changes or window resizes.
-    ///
-    /// The offset is clamped to the new valid range automatically.
-    pub fn set_dimensions(&mut self, content_height: i32, view_height: i32) {
-        if (self.content_height, self.view_height) != (content_height, view_height) {
-            self.content_height = content_height;
-            self.view_height = view_height;
-            self.clamp_offset();
-            crate::layout::layout_changed();
+    /// The new lengths of the content and the view; the offset stays, or goes to the new end.
+    pub fn set_dimensions(&mut self, content: i32, view: i32) {
+        if (self.content, self.view) != (content, view) {
+            (self.content, self.view) = (content, view);
+            self.offset = self.offset.clamp(0, self.max_scroll());
+            self.moved();
         }
     }
 
-    /// Update the scrollbar's bounding rect (e.g., after a window resize).
     pub fn set_rect(&mut self, rect: Rect) {
         if self.rect != rect {
             self.rect = rect;
-            crate::layout::layout_changed();
+            self.moved();
         }
     }
 
-    /// Scroll by `delta_y` units.
-    ///
-    /// Positive `delta_y` scrolls up (offset decreases toward 0).
-    /// Negative `delta_y` scrolls down (offset increases toward max).
-    ///
-    /// Each unit corresponds to approximately 3 rows of 13px text (about 40px).
-    pub fn scroll(&mut self, delta_y: i32) {
-        let before = self.offset;
-        if self.enabled {
-            self.offset = (i64::from(self.offset) - i64::from(delta_y) * 40)
-                .clamp(0, i64::from(self.max_scroll())) as i32;
+    /// Scroll to `offset`, or as near as the content reaches. Returns whether it moved.
+    pub fn set_offset(&mut self, offset: i32) -> bool {
+        self.scroll_to(offset.into())
+    }
+
+    fn scroll_to(&mut self, to: i64) -> bool {
+        let to = to.clamp(0, self.max_scroll().into()) as i32;
+        let moved = to != self.offset;
+        self.offset = to;
+        if moved {
+            self.moved();
         }
-        self.redraw = before != self.offset;
-        if self.redraw { crate::layout::layout_changed(); }
+        moved
+    }
+
+    /// The thumb moved: publish it, and see whether it is now under a still pointer.
+    fn moved(&mut self) {
+        crate::layout::layout_changed();
+        self.hovered = self.enabled && self.can_scroll()
+            && self.pointer.is_some_and(|(x, y)| self.thumb_rect().contains(x, y));
+    }
+
+    /// The wheel: positive `steps` scroll toward the start, 40 units each.
+    pub fn scroll(&mut self, steps: i32) {
+        self.redraw = self.enabled
+            && self.scroll_to(i64::from(self.offset) - i64::from(steps) * i64::from(Self::STEP));
+    }
+
+    /// Scroll a view's length on, or back, keeping one step of it in sight.
+    pub fn page(&mut self, forward: bool) -> bool {
+        let page = i64::from((self.view - Self::STEP).max(self.view / 2).max(1));
+        self.scroll_to(i64::from(self.offset) + if forward { page } else { -page })
     }
 
     /// Whether the most recent input changed the scrollbar's drawing.
     pub fn last_update_redraw(&self) -> bool {
         self.redraw
     }
+
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {
-            self.dragging = false;
+            (self.grab, self.hold, self.hovered) = (None, None, false);
         }
     }
-    /// Process mouse input for drag interaction.
-    /// Returns true when consumed; callers should not pass it to widgets behind the bar.
+
+    /// Whether the bar has a press: the thumb is dragged, or the track held.
+    pub fn held(&self) -> bool {
+        self.grab.is_some() || self.hold.is_some()
+    }
+
+    /// Process mouse input. Returns true when consumed; callers should not pass it to widgets
+    /// behind the bar.
     pub fn update(&mut self, input: &InputState) -> bool {
         self.redraw = false;
         if !self.enabled {
             return false;
         }
-        let before = (self.offset, self.dragging);
+        self.now_ms = input.time_ms;
+        let before = (self.offset, self.grab.is_some(), self.hovered);
         let consumed = self.update_inner(input);
-        self.redraw = before != (self.offset, self.dragging);
-        if before.0 != self.offset { crate::layout::layout_changed(); }
+        let elsewhere = input.mouse_down && !self.held();
+        self.pointer = (!elsewhere).then_some((input.mouse_x, input.mouse_y));
+        self.hovered = self.can_scroll()
+            && self.pointer.is_some_and(|(x, y)| self.thumb_rect().contains(x, y));
+        self.redraw = before != (self.offset, self.grab.is_some(), self.hovered);
         consumed
     }
+
     fn update_inner(&mut self, input: &InputState) -> bool {
-        let max_scroll = self.max_scroll();
-        if max_scroll <= 0 {
-            self.dragging = false;
-            return false;
+        let (x, y) = (input.mouse_x, input.mouse_y);
+        let at = if self.across { x } else { y };
+        if !self.can_scroll() || !input.mouse_down {
+            // The release of a press that the bar had is the bar's too.
+            let had = self.held();
+            (self.grab, self.hold) = (None, None);
+            return had;
         }
-
-        let thumb = self.thumb_rect();
-
-        if input.mouse_pressed && self.rect.contains(input.mouse_x, input.mouse_y) {
-            if thumb.contains(input.mouse_x, input.mouse_y) {
-                // Start drag from within the thumb
-                self.dragging = true;
-                self.drag_anchor = input.mouse_y - thumb.y;
+        if input.mouse_pressed {
+            (self.grab, self.hold) = (None, None);
+            if !self.rect.contains(x, y) {
+                return false;
+            }
+            if self.thumb_rect().contains(x, y) {
+                self.grab = Some((at, self.offset));
             } else {
-                // Click on track: jump to the clicked position
-                let track_y = input.mouse_y - self.rect.y;
-                let ratio = track_y as f32 / self.rect.h as f32;
-                self.offset = (ratio * max_scroll as f32) as i32;
-                self.clamp_offset();
+                let forward = at >= self.thumb().0;
+                self.hold = Some(Hold { at, forward, due_ms: input.time_ms.saturating_add(HOLD_MS), told: false });
+                self.page(forward);
             }
             return true;
         }
-
-        if self.dragging {
-            if input.mouse_down {
-                // Continue dragging — map mouse Y to scroll offset
-                let thumb_top = input.mouse_y - self.drag_anchor - self.rect.y;
-                let track_range = self.rect.h - thumb.h;
-                if track_range > 0 {
-                    let ratio = thumb_top as f32 / track_range as f32;
-                    self.offset = (ratio * max_scroll as f32) as i32;
-                    self.clamp_offset();
-                }
-                return true;
-            } else {
-                self.dragging = false;
-            }
+        if let Some((from, offset)) = self.grab {
+            let room = i64::from((self.span().1 - self.thumb().1).max(1));
+            let by = i64::from(at) - i64::from(from);
+            self.scroll_to(i64::from(offset) + by * i64::from(self.max_scroll()) / room);
         }
-
-        false
+        if let Some(hold) = &mut self.hold {
+            hold.at = at;
+        }
+        self.held()
     }
 
-    /// Draw the scrollbar track and thumb.
-    ///
-    /// When `can_scroll()` is false (content fits in the view), nothing is drawn.
+    /// While the track is held, how many milliseconds after the last input or tick to call
+    /// `tick`. A wait is given once, so an app can ask after each event.
+    pub fn wake(&mut self) -> Option<u64> {
+        let now = self.now_ms;
+        let hold = self.hold.as_mut().filter(|hold| !hold.told)?;
+        hold.told = true;
+        Some(hold.due_ms.saturating_sub(now))
+    }
+
+    /// Time passed: scroll on toward a press held on the track, until the thumb is under it.
+    /// Returns whether the bar moved.
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        self.now_ms = now_ms;
+        let (from, length) = self.thumb();
+        let Some(hold) = self.hold.as_mut().filter(|hold| now_ms >= hold.due_ms) else { return false };
+        (hold.due_ms, hold.told) = (now_ms.saturating_add(REPEAT_MS), false);
+        let forward = hold.forward;
+        let beyond = if forward { hold.at >= from + length } else { hold.at < from };
+        beyond && self.page(forward)
+    }
+
+    /// Draw the track and the thumb, unless the content fits in the view.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         if !self.can_scroll() {
             return;
         }
+        let (r, thumb) = (self.rect, self.thumb_rect());
+        let live = self.grab.is_some() || self.hovered;
+        let color = if live { theme.scroll_thumb_active } else { theme.scroll_thumb };
+        if theme.radius <= 0 {
+            // A look with square corners fills the whole track, and insets the thumb in it.
+            shapes::fill_rect(fb, r.x, r.y, r.w, r.h, theme.scroll_track);
+            let (dx, dy) = if self.across { (1, 2) } else { (2, 1) };
+            shapes::fill_rect(fb, thumb.x + dx, thumb.y + dy, (thumb.w - 2 * dx).max(2), (thumb.h - 2 * dy).max(2), color);
+            return;
+        }
+        let track = self.lane(r, TRACK_W, 2);
+        fill_round(fb, track, track.w.min(track.h) / 2, theme.scroll_track);
+        let (width, ends) = if live { (TRACK_W, 2) } else { (THUMB_W, 3) };
+        let thumb = self.lane(thumb, width, ends);
+        let color = if self.enabled { color } else { mix(theme.scroll_thumb, theme.scroll_track, 140) };
+        fill_round(fb, thumb, thumb.w.min(thumb.h) / 2, color);
+    }
 
-        // Track background
-        shapes::fill_rect(
-            fb,
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.scroll_track,
-        );
-
-        // Thumb — inset by 2px on sides, 1px top/bottom for a rounded appearance
-        let thumb = self.thumb_rect();
-        let thumb_color = if self.dragging {
-            theme.scroll_thumb_active
+    /// `r`, a part of the bar, narrowed to `width` in its middle and by `ends` at each end.
+    fn lane(&self, r: Rect, width: i32, ends: i32) -> Rect {
+        if self.across {
+            let h = width.min(r.h);
+            Rect::new(r.x + ends, r.y + (r.h - h) / 2, (r.w - 2 * ends).max(0), h)
         } else {
-            theme.scroll_thumb
-        };
-        shapes::fill_rect(
-            fb,
-            thumb.x + 2,
-            thumb.y + 1,
-            (thumb.w - 4).max(2),
-            (thumb.h - 2).max(2),
-            thumb_color,
-        );
+            let w = width.min(r.w);
+            Rect::new(r.x + (r.w - w) / 2, r.y + ends, w, (r.h - 2 * ends).max(0))
+        }
     }
 
-    /// Whether the content exceeds the view height (scrollbar is needed).
+    /// Whether there is more content than the view shows.
     pub fn can_scroll(&self) -> bool {
-        self.content_height > self.view_height
+        self.content > self.view
     }
 
-    /// Maximum scroll offset = content_height - view_height.
+    /// The offset at the content's end.
     pub fn max_scroll(&self) -> i32 {
-        (self.content_height - self.view_height).max(0)
+        self.content.saturating_sub(self.view).max(0)
     }
 
-    // ── Private helpers ──────────────────────────────────────────────────────
+    /// The bar's start and length, along it.
+    fn span(&self) -> (i32, i32) {
+        if self.across { (self.rect.x, self.rect.w) } else { (self.rect.y, self.rect.h) }
+    }
 
-    fn clamp_offset(&mut self) {
-        let max = self.max_scroll();
-        if self.offset < 0 {
-            self.offset = 0;
+    /// The thumb's start and length, along the bar: as much of the bar as the view shows of
+    /// the content, but long enough to press.
+    fn thumb(&self) -> (i32, i32) {
+        let (start, length) = self.span();
+        let max = i64::from(self.max_scroll());
+        if max == 0 {
+            return (start, length);
         }
-        if self.offset > max {
-            self.offset = max;
-        }
+        let shown = i64::from(length) * i64::from(self.view) / i64::from(self.content);
+        let thumb = (shown as i32).max(MIN_THUMB).min(length);
+        let room = i64::from(length - thumb);
+        (start + (room * i64::from(self.offset) / max) as i32, thumb)
     }
 
     fn thumb_rect(&self) -> Rect {
-        let max_scroll = self.max_scroll();
-        if max_scroll <= 0 || self.content_height <= 0 {
-            return Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h);
-        }
-
-        // Thumb height proportional to visible fraction of total content
-        let ratio = self.view_height as f32 / self.content_height as f32;
-        let thumb_h = ((ratio * self.rect.h as f32) as i32)
-            .max(20) // minimum 20px so it's always clickable
-            .min(self.rect.h);
-
-        // Thumb Y position proportional to scroll offset
-        let track_range = self.rect.h - thumb_h;
-        let thumb_y = if max_scroll > 0 {
-            self.rect.y + (self.offset as f32 / max_scroll as f32 * track_range as f32) as i32
-        } else {
-            self.rect.y
-        };
-
-        Rect::new(self.rect.x, thumb_y, self.rect.w, thumb_h)
+        let ((at, length), r) = (self.thumb(), self.rect);
+        if self.across { Rect::new(at, r.y, length, r.h) } else { Rect::new(r.x, at, r.w, length) }
     }
 }
 
@@ -274,7 +318,7 @@ impl super::Widget for ScrollBar {
         let mut n = super::node(key, parent, Role::Scrollbar, "", self.rect, clip);
         n.value = self.offset.into();
         super::flag(&mut n, crate::tree::Flag::Enabled, self.enabled);
-        super::flag(&mut n, crate::tree::Flag::Pressed, self.dragging);
+        super::flag(&mut n, crate::tree::Flag::Pressed, self.held());
         let visible = self.can_scroll() && n.clip[2] > 0 && n.clip[3] > 0;
         super::flag(&mut n, crate::tree::Flag::Visible, visible);
         n
@@ -285,7 +329,8 @@ impl super::Widget for ScrollBar {
         let mut thumb = super::node(&alloc::format!("{key}/thumb"), Some(key), Role::ScrollThumb,
             "", self.thumb_rect(), self.rect.intersection(clip));
         super::flag(&mut thumb, Flag::Enabled, self.enabled);
-        super::flag(&mut thumb, Flag::Pressed, self.dragging);
+        super::flag(&mut thumb, Flag::Pressed, self.grab.is_some());
+        super::flag(&mut thumb, Flag::Hovered, self.hovered);
         let visible = self.can_scroll() && thumb.clip[2] > 0 && thumb.clip[3] > 0;
         super::flag(&mut thumb, Flag::Visible, visible);
         alloc::vec![track, thumb]

@@ -95,6 +95,25 @@ pub fn fork() -> io::Result<Fork> {
 /// Replace the process. Std's exec would also reset the signal mask and
 /// SIGPIPE. This returns only on failure.
 pub fn execute(path: &CStr, args: &[CString], env: &[CString]) -> io::Error {
+    replace_program(path, &Strings::new(args.to_vec()), &Strings::new(env.to_vec()))
+}
+
+/// Terminated strings with the null-terminated array of pointers to them that
+/// execve(2) reads.
+struct Strings {
+    pointers: Vec<*const c_char>,
+    /// The pointers lead into these, whose bytes stay where they are when the
+    /// vector moves.
+    _owned: Vec<CString>,
+}
+impl Strings {
+    fn new(owned: Vec<CString>) -> Self {
+        let pointers = owned.iter().map(|s| s.as_ptr()).chain([ptr::null()]).collect();
+        Self { pointers, _owned: owned }
+    }
+}
+
+fn replace_program(path: &CStr, args: &Strings, env: &Strings) -> io::Error {
     extern "C" {
         fn execve(
             path: *const c_char,
@@ -102,19 +121,87 @@ pub fn execute(path: &CStr, args: &[CString], env: &[CString]) -> io::Error {
             env: *const *const c_char,
         ) -> i32;
     }
-    fn vector(strings: &[CString]) -> Vec<*const c_char> {
-        strings
-            .iter()
-            .map(|s| s.as_ptr())
-            .chain([ptr::null()])
-            .collect()
-    }
-    let (args, env) = (vector(args), vector(env));
     // SAFETY: execve(2) only reads the terminated path and two
     // null-terminated arrays of terminated strings, which outlive the call.
     // Std cannot pass an entry that is not NAME=VALUE.
-    unsafe { execve(path.as_ptr(), args.as_ptr(), env.as_ptr()) };
+    unsafe { execve(path.as_ptr(), args.pointers.as_ptr(), env.pointers.as_ptr()) };
     io::Error::last_os_error()
+}
+
+/// An environment to start a program with, at an address that is known before
+/// the execve(2) call.
+pub struct Environment {
+    strings: Strings,
+    path: Option<std::ffi::OsString>,
+}
+
+impl Environment {
+    /// A copy of this process's environment.
+    pub fn current() -> Self {
+        Self::new(&std::env::vars_os().collect::<Vec<_>>())
+    }
+
+    pub fn new(entries: &[(std::ffi::OsString, std::ffi::OsString)]) -> Self {
+        let string = |(name, value): &(std::ffi::OsString, std::ffi::OsString)| {
+            let bytes = [name.as_encoded_bytes(), b"=", value.as_encoded_bytes()].concat();
+            // The environment and the account files hold no NUL.
+            CString::new(bytes).ok()
+        };
+        Self {
+            strings: Strings::new(entries.iter().filter_map(string).collect()),
+            path: entries.iter().find(|(name, _)| name == "PATH").map(|(_, value)| value.clone()),
+        }
+    }
+
+    /// The third argument of the execve(2) calls that `exec` makes.
+    pub fn address(&self) -> u64 {
+        self.strings.pointers.as_ptr() as u64
+    }
+
+    /// Replace the process with the program `words` names, found through this
+    /// environment's PATH as execvp(3) finds it. This returns only on failure.
+    pub fn exec(&self, words: &[&std::ffi::OsStr]) -> io::Error {
+        let Some(name) = words.first().map(|name| name.as_encoded_bytes()) else {
+            return io::ErrorKind::NotFound.into();
+        };
+        let paths = match &self.path {
+            _ if name.contains(&b'/') => vec![name.to_vec()],
+            _ if name.is_empty() => Vec::new(),
+            path => path
+                .as_ref()
+                .map_or(&b"/bin:/usr/bin"[..], |path| path.as_encoded_bytes())
+                .split(|&b| b == b':')
+                .map(|dir| if dir.is_empty() { name.to_vec() } else { [dir, b"/", name].concat() })
+                .collect(),
+        };
+        self.exec_first(&paths, words)
+    }
+
+    /// Replace the process with the first of the programs `paths` names that
+    /// starts. Its arguments are `words`, whose first is its name. This returns
+    /// only on failure.
+    pub fn exec_first(&self, paths: &[Vec<u8>], words: &[&std::ffi::OsStr]) -> io::Error {
+        let string = |bytes: &[u8]| CString::new(bytes).map_err(io::Error::from);
+        let args: io::Result<Vec<CString>> = words.iter().map(|word| string(word.as_encoded_bytes())).collect();
+        let args = match args {
+            Ok(args) => Strings::new(args),
+            Err(e) => return e,
+        };
+        let mut found = io::Error::from_raw_os_error(2);
+        for path in paths {
+            let error = match string(path) {
+                Ok(path) => replace_program(&path, &args, &self.strings),
+                Err(e) => return e,
+            };
+            match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {}
+                // Go on looking, but report this if nothing else is found.
+                io::ErrorKind::PermissionDenied => found = error,
+                _ => return error,
+            }
+        }
+        found
+    }
 }
 
 /// Wait for one child, or for any when `pid` is -1. An empty result means that

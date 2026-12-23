@@ -1,105 +1,96 @@
 //! Folder reading for libbui's file browser, off the drawing thread, and the places a
 //! Breenix desktop offers.
 //!
-//! [`Reader`] answers each folder on a thread of its own, so a slow or lost Samba share holds
+//! [`Reader`] answers each folder in a [`Job`] of its own, so a slow or lost Samba share holds
 //! only its own read: the window keeps drawing, the folder's row says it is loading, and other
 //! folders still arrive. A shell polls it through `FileBrowser::exchange` and, while
 //! `FileBrowser::loading()` says a read is out, waits on a short timer instead of for input.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::sync::mpsc::{channel, Receiver, Sender};
 
-use libbui::widget::file_browser::{Answer, Entry, FolderSource, Place, PlaceIcon};
+use libbui::widget::file_browser::{Answer, Clock, Entry, FolderSource, Place, PlaceIcon};
 use libbui::widget::file_picker::PickerSource;
 
+use crate::job::Job;
+use crate::local_time;
 
 /// One folder made, or why it could not be.
 type Made = (Vec<u8>, Result<(), Vec<u8>>);
 
-/// Reads folders on worker threads (see the module's documentation), and makes them there for
+/// Reads folders in jobs of their own (see the module's documentation), and makes them there for
 /// the file picker's New Folder.
+#[derive(Default)]
 pub struct Reader {
-    sent: Sender<Answer>,
-    answers: Receiver<Answer>,
-    out: BTreeSet<Vec<u8>>,
-    made_sent: Sender<Made>,
-    made: Receiver<Made>,
-}
-
-impl Default for Reader {
-    fn default() -> Self {
-        Self::new()
-    }
+    reads: BTreeMap<Vec<u8>, Job<Result<Vec<Entry>, Vec<u8>>>>,
+    /// Folders no job could be started for.
+    refused: Vec<Answer>,
+    making: Vec<Job<Made>>,
+    /// Folders made without a job, for want of a thread.
+    made: Vec<Made>,
 }
 
 impl Reader {
     pub fn new() -> Self {
-        let (sent, answers) = channel();
-        let (made_sent, made) = channel();
-        Self { sent, answers, out: BTreeSet::new(), made_sent, made }
+        Self::default()
     }
 
     /// Whether a read has not come back yet.
     pub fn busy(&self) -> bool {
-        !self.out.is_empty()
+        !(self.reads.is_empty() && self.refused.is_empty())
     }
 }
 
 impl FolderSource for Reader {
     fn request(&mut self, path: &[u8]) {
         // One read of a folder at a time: a stuck share is not asked again and again.
-        if !self.out.insert(path.to_vec()) {
+        if self.reads.contains_key(path) || self.refused.iter().any(|(p, _)| p == path) {
             return;
         }
-        let sent = self.sent.clone();
         let path = path.to_vec();
-        let spawned = std::thread::Builder::new().name("folder-reader".into()).spawn({
-            let path = path.clone();
-            move || {
-                let listing = read(&path);
-                let _ = sent.send((path, listing));
+        let folder = path.clone();
+        match Job::start("folder-reader", move |_| read(&folder)) {
+            Ok(job) => {
+                self.reads.insert(path, job);
             }
-        });
-        if let Err(e) = spawned {
             // No thread to spare. Reading here would hold the drawing thread on a slow share,
             // so the folder's row shows why instead; a refresh asks again.
-            let mut message = b"No thread to read this folder: ".to_vec();
-            message.extend_from_slice(e.to_string().as_bytes());
-            let _ = self.sent.send((path, Err(message)));
+            Err(e) => self.refused.push((path, Err(format!("No thread to read this folder: {e}").into_bytes()))),
         }
     }
 
     fn poll(&mut self) -> Option<Answer> {
-        let answer = self.answers.try_recv().ok()?;
-        self.out.remove(&answer.0);
-        Some(answer)
+        let read = self.reads.iter_mut().find_map(|(path, job)| Some((path.clone(), job.poll()?)));
+        let Some((path, listing)) = read else { return self.refused.pop() };
+        self.reads.remove(&path);
+        Some((path, listing.unwrap_or_else(|_| Err(b"Reading this folder failed".to_vec()))))
+    }
+
+    fn clock(&self) -> Option<Clock> {
+        Some(Clock { now: local_time::now(), zone: local_time::zone(), offset: local_time::offset })
     }
 }
 
 impl PickerSource for Reader {
     fn make_folder(&mut self, path: &[u8]) {
-        let path = path.to_vec();
-        let make = |path: &[u8]| std::fs::create_dir(Path::new(OsStr::from_bytes(path))).map_err(|e| e.to_string().into_bytes());
-        let sent = self.made_sent.clone();
-        let spawned = std::thread::Builder::new().name("folder-maker".into()).spawn({
-            let path = path.clone();
-            move || {
-                let result = make(&path);
-                let _ = sent.send((path, result));
-            }
-        });
-        if spawned.is_err() {
-            let result = make(&path);
-            let _ = self.made_sent.send((path, result));
+        let make = |path: Vec<u8>| {
+            let result = std::fs::create_dir(Path::new(OsStr::from_bytes(&path))).map_err(|e| e.to_string().into_bytes());
+            (path, result)
+        };
+        let folder = path.to_vec();
+        match Job::start("folder-maker", move |_| make(folder)) {
+            Ok(job) => self.making.push(job),
+            Err(_) => self.made.push(make(path.to_vec())),
         }
     }
 
     fn made(&mut self) -> Option<Made> {
-        self.made.try_recv().ok()
+        let made = self.making.iter_mut().find_map(Job::poll);
+        self.making.retain(Job::running);
+        made.and_then(Result::ok).or_else(|| self.made.pop())
     }
 }
 

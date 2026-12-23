@@ -122,7 +122,8 @@ root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid
 the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the
 account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/null` on its input and
 `session.log` in the runtime directory (0600, opened as the account) on its output, and runs `/usr/bin/bsession`
-with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, and `BREENIX_RUNTIME_DIR`. bdm records the session in utmp,
+with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, `BREENIX_RUNTIME_DIR`, and, when the desktop's zone
+comes from `/etc/desktop-zone` and is not UTC, `TZ` with that zone (`docs/gui/breengel.md` section 9.4). bdm records the session in utmp,
 wtmp, and lastlog on the line `seat0`, and writes an authentication log line (`bdm[pid] ... tty=seat0`).
 
 bsession runs as the account. It starts bwm with the write end of a pipe at descriptor 3, named by
@@ -133,7 +134,7 @@ owners of registered windows, so bsession cannot read it. Then bsession starts e
 absolute path and its arguments per line, with `#` starting a comment. It restarts bwm when bwm fails, and it
 ends the session when bwm exits with the log out status (10) or fails three times within 5 seconds of starting.
 
-In a session (`BREENIX_SESSION=desktop`), the taskbar's name opens a menu whose Log out item ends bwm with
+In a session (`BREENIX_SESSION=desktop`), the taskbar's name opens a menu below it whose Log out item ends bwm with
 that status. bsession then sends SIGTERM to its process group and exits. bdm first gives the seat back to
 `greeter`, so a process left of the session loses the display, the compositor, input, and sound. bdm is the session's
 subreaper, so the session is exactly bdm's descendants, and each of them holds the session's login-session tag

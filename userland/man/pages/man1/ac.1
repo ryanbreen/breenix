@@ -1,0 +1,91 @@
+.TH AC 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+ac \- total the time users were logged in
+.SH SYNOPSIS
+.B ac
+[\fIoptions\fR] [\fIuser\fR...]
+.SH DESCRIPTION
+Print how many hours users were logged in, from the login and logout records
+of /var/log/wtmp (utmp(5)). The total is for all users, or for each
+.I user
+named.
+.PP
+A session ends at its logout, at a shutdown, or at run level 0 or 6. One that
+is still open counts up to now. When the clock was set, and the records show
+the old time and the new, the change does not count.
+.PP
+The records can leave a session without an end, because the system restarted,
+the terminal was used again, or the time jumped. Its time is then left out,
+unless an option below says otherwise, except for what was already counted at
+a midnight. When the records go on to a later day without a jump, open
+sessions are counted up to the first midnight between. Later midnights, after
+days with no records, count only with \-d and \-a.
+.PP
+For a login at 22:00 and a restart at 02:00 the next day, ac counts 2 hours,
+or 4 with \-\-reboots. When the restart is a day later, with no records
+between, ac still counts 2 hours, or 26 with \-d and \-a, or 28 with
+\-\-reboots.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-daily\-totals
+Print a total for each day. A session over midnight is divided between the
+days.
+.TP
+.BR \-p ", " \-\-individual\-totals
+Print a total for each user, in the order of the reference's table, which is
+not sorted.
+.TP
+.BR \-f ", " \-\-file " " \fIfile\fR
+Read this file. When the option is repeated, the files are read in turn as
+one history.
+.TP
+.BR \-a ", " \-\-all\-days
+With \-d, keep each day's time apart. Without it, the time of days with no
+records is counted with the next day that has some.
+.TP
+.BR \-y ", " \-\-print\-year
+Print the year in dates.
+.TP
+.BR \-z ", " \-\-print\-zeros
+Print totals that are zero, which are left out otherwise, except the last.
+.TP
+.B \-\-complain
+Report the problems found in the records.
+.TP
+.B \-\-reboots
+Count a session up to a reboot with no logout before it.
+.TP
+.B \-\-supplants
+Count a session up to the next login on its terminal when there is no logout
+between.
+.TP
+.B \-\-timewarps
+When the records jump in time, count open sessions up to the end of the day.
+.TP
+.B \-\-compatibility
+The three options above.
+.TP
+.BI \-\-tw\-leniency " seconds"
+Let a record be this much older than the one before it. The default is 60.
+.TP
+.BI \-\-tw\-suspicious " seconds"
+Take a longer gap than this for a jump in time. The default is 31536000, a
+year.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0, or 1 when an option is refused or a session would count for less than no
+time. A file that cannot be read is reported and passed over.
+.SH NOTES
+Days begin at midnight in the zone that TZ names.
+.SH EXAMPLE
+.EX
+ac -p
+ac -d --file /var/log/wtmp.1 alice
+.EE
+.SH SEE ALSO
+dump\-utmp(8), last(1), utmp(5)

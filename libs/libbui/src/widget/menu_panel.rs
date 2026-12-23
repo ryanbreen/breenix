@@ -151,7 +151,13 @@ impl MenuPanel {
     /// least the look's narrowest menu and at most `max_width(theme)`.
     pub fn size(&self, theme: &Theme) -> (i32, i32) {
         let m = Metrics::of(theme);
-        let mut w = m.min_width;
+        (self.content_width(theme).max(m.min_width).min(max_width(theme)), self.rows_height(&m) + 2 * m.pad_y)
+    }
+
+    /// The width that shows the widest row whole.
+    pub fn content_width(&self, theme: &Theme) -> i32 {
+        let m = Metrics::of(theme);
+        let mut w = 0;
         for item in self.items.iter().filter(|item| !item.separator) {
             let mut row = self.label_offset(&m) + text::text_width(&item.label, theme) + m.pad_x;
             if item.shortcut.is_some() {
@@ -159,7 +165,12 @@ impl MenuPanel {
             }
             w = w.max(row);
         }
-        (w.min(max_width(theme)), self.rows_height(&m) + 2 * m.pad_y)
+        w
+    }
+
+    /// Item `i`'s row.
+    pub fn item_rect(&self, i: usize, theme: &Theme) -> Option<Rect> {
+        self.rows(theme).nth(i).map(|(_, _, row)| row)
     }
 
     /// The highlighted item.
@@ -515,7 +526,7 @@ fn draw_check(fb: &mut FrameBuf, cell: &Rect, color: Color, theme: &Theme) {
 
 /// A chevron pointing up or down in the middle of `strip`, the scroll arrows: the lower or
 /// upper half of the look's smooth cross.
-fn draw_arrow(fb: &mut FrameBuf, strip: Rect, up: bool, theme: &Theme) {
+pub(super) fn draw_arrow(fb: &mut FrameBuf, strip: Rect, up: bool, theme: &Theme) {
     let s = fb.ui_scale() as i32;
     let reach = ((Metrics::of(theme).line * s * 2 + 2) / 5).min(strip.h * s * 2 / 3);
     let weight = ((theme.check_size * s + 4) / 9).max(2);

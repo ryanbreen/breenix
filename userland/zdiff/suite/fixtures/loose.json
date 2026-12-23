@@ -1,0 +1,6 @@
+{"entries": [
+  {"path": "l.gz", "kind": "file", "hex": "1f8b08000000000002ff53562833e472cc29c8485450484a2d49e4cacf4be52c494ce22a294acccc5150e0ca492c2ee1e502001dfbb7d127000000"},
+  {"path": "l", "kind": "file", "text": "# v2\nAlpha beta\none     tab\n\ntrail\nlast\n"},
+  {"path": "t.gz", "kind": "file", "hex": "1f8b08000000000002ffcbcf4be52c494ce22a294acccc5150e002003eee17b510000000"},
+  {"path": "t", "kind": "file", "text": "one     tab\ntrail\n"}
+]}

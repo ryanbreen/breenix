@@ -12,14 +12,17 @@ const RESIZE_GRAB: usize = 8;
 thread_local! { static SCALE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) }; }
 fn px(n: usize) -> usize { SCALE.with(|s| n * s.get()) }
 fn pxi(n: i32) -> i32 { px(n as usize) as i32 }
+struct Mode { width: usize, height: usize }
+struct Ui { mode: Mode }
+fn ui() -> Ui { Ui { mode: Mode { width: 2560, height: 1600 } } }
 #[derive(Debug, PartialEq)]
 enum ResizeEdge { TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }
 CONTROL
-struct Window { x: i32, y: i32, width: usize, height: usize, chromeless: bool }
+struct Window { x: i32, y: i32, width: usize, height: usize, chromeless: bool, fixed: bool }
 impl Window { METHODS }
 fn window() -> Window {
     Window { x: 100, y: 80, width: 800 + px(2 * look().border_width),
-             height: 600 + px(look().title_bar_height + 2 * look().border_width), chromeless: false }
+             height: 600 + px(look().title_bar_height + 2 * look().border_width), chromeless: false, fixed: false }
 }
 '''
 
@@ -36,15 +39,14 @@ class ResizeContent(unittest.TestCase):
     def run_window(self, names, body):
         source = (ROOT / "userspace/programs/src/bwm/desk.rs").read_text()
         methods = "\n".join(item(source, f"pub(super) fn {name}(") for name in names).replace("pub(super)", "")
-        control = ("#[derive(Clone, Copy, PartialEq)]\n" + item(source, "pub(super) enum Control {")
-                   + "\n" + item(source, "impl Control {")).replace("pub(super)", "")
+        control = ("#[derive(Clone, Copy, PartialEq)]\n" + item(source, "pub(super) enum Control {")).replace("pub(super)", "")
         # One harness serves both cases; each extracts only the methods it drives.
         run_rust(self, "#![allow(dead_code)]" + LOOK + HARNESS.replace("CONTROL", control).replace("METHODS", methods) + body)
 
     def test_content_edges_deliver_to_client_and_frame_still_resizes(self):
         self.run_window(["content_x", "content_y", "content_width", "content_height",
                          "total_height", "frame", "hit_content", "input", "hit_resize_edge", "control_at",
-                         "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
+                         "controls", "control_rect"], r'''
 #[test]
 fn client_edges_and_frame() {
     for scale in [1, 2] {
@@ -71,8 +73,8 @@ fn client_edges_and_frame() {
     def test_rounded_corners_resize_and_the_shadow_is_never_hit(self):
         """The client has no pixels past the curve, and a click on the shadow falls through."""
         self.run_window(["content_x", "content_y", "content_width", "content_height", "total_height",
-                         "frame", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "input",
-                         "hit_resize_edge", "control_at", "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
+                         "frame", "outline", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "input",
+                         "hit_resize_edge", "control_at", "controls", "control_rect"], r'''
 #[test]
 fn corners_and_shadow() {
     for scale in [1, 2] {
@@ -108,21 +110,21 @@ fn corners_and_shadow() {
             for x in (x0..x1).step_by(3) {
                 let near = x >= w.x - g && x < right + g && y >= w.y - g && y < bottom + g;
                 let hit = w.hit_any(x, y) || w.hit_title(x, y) || w.hit_content(x, y)
-                    || w.hit_close_button(x, y) || w.hit_minimize_button(x, y) || w.hit_resize_edge(x, y).is_some();
+                    || w.control_at(x, y).is_some() || w.hit_resize_edge(x, y).is_some();
                 assert!(near || !hit, "scale={scale}: the shadow at ({x}, {y}) took a click");
             }
         }
         // The controls keep the look's targets, clear of the corner's curve, and every pixel of
         // them is the control's, not the resize margin's, which bwm's press and hover loops
         // ask first.
-        for (bx, by, bw, bh) in [w.close_btn_rect(), w.minimize_btn_rect()] {
+        for (bx, by, bw, bh) in w.controls().iter().map(|control| w.control_rect(*control)) {
             assert_eq!((bw, bh), (px(look().control_size), px(look().control_size)));
             for (x, y) in (by..by + bh as i32).flat_map(|y| (bx..bx + bw as i32).map(move |x| (x, y))) {
                 assert!(w.control_at(x, y).is_some(), "scale={scale}: ({x}, {y}) is no control's");
                 assert_eq!(w.hit_resize_edge(x, y), None, "scale={scale}: the margin takes the control at ({x}, {y})");
             }
             for (x, y) in [(bx, by), (bx + bw as i32 - 1, by), (bx, by + bh as i32 - 1), (bx + bw as i32 - 1, by + bh as i32 - 1)] {
-                assert!(w.hit_title(x, y) && (w.hit_close_button(x, y) || w.hit_minimize_button(x, y)));
+                assert!(w.hit_title(x, y) && w.control_at(x, y).is_some());
                 assert!(look().contains(w.frame(), scale as i32, x, y));
             }
         }

@@ -1,0 +1,8 @@
+{"entries": [
+  {"path": "old.gz", "kind": "file", "hex": "1f8b08000000000002ffcbcc2b51c8cf4bd528cbcf4cd1e4aae6e2cc040a242ad82a185a73717116a5969416e529245a73d57281244acaf351552601551a5943d8c940b63192ae24902e007956437560000000"},
+  {"path": "new.gz", "kind": "file", "hex": "1f8b08000000000002ffcbcc2b51c8cf4bd528cbcf4cd1e4aae6e2cc040a242ad82a185a73717116a5969416e529245a73d57281244acaf351552603559a20a94cb2e6e2d4d75248cd4b51d0d2076a020038354e885f000000"},
+  {"path": "a.gz", "kind": "file", "hex": "1f8b08000000000002ff4be44ae24ae64a04924940b282ab920b00614b555d12000000"},
+  {"path": "a", "kind": "file", "text": "c\nb\na\nb\na\nc\ny\n"},
+  {"path": "same.gz", "kind": "file", "hex": "1f8b08000000000002ff2b4ecc4de50200ebd39a4305000000"},
+  {"path": "same", "kind": "file", "text": "same\n"}
+]}

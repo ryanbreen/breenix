@@ -1,0 +1,9 @@
+{"entries": [
+  {"path": "f", "kind": "file", "text": "abc", "mtime": 1234567890},
+  {"path": "x", "kind": "file", "text": "#!", "mode": "0755"},
+  {"path": "Link", "kind": "symlink", "target": "f"},
+  {"path": "gone", "kind": "symlink", "target": "missing"},
+  {"path": "d", "kind": "directory"},
+  {"path": "d/g", "kind": "file", "text": "abcde"},
+  {"path": "list", "kind": "file", "text": "f\u0000d/g\u0000"}
+]}

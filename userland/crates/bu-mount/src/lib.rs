@@ -25,6 +25,11 @@ pub struct Mount {
     pub propagation: &'static str,
     pub pass: u32,
 }
+/// Decode the octal escapes that fstab(5) and the kernel's tables write for
+/// white space and backslashes.
+pub fn unescape(field: &[u8]) -> OsString {
+    self::field(field)
+}
 fn field(mut s: &[u8]) -> OsString {
     let mut b = Vec::new();
     while let Some((&first, rest)) = s.split_first() {
@@ -51,9 +56,15 @@ fn number(n: &[u8]) -> io::Result<u64> {
         .ok_or_else(invalid)
 }
 pub fn parse(data: &[u8], info: bool) -> io::Result<Vec<Mount>> {
-    parse_rows(data, info, false)
+    parse_rows(data, info, None)
 }
-fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
+/// `ignored` is there for an fstab file, and gets the number of each line that
+/// does not parse.
+fn parse_rows(
+    data: &[u8],
+    info: bool,
+    mut ignored: Option<&mut dyn FnMut(usize)>,
+) -> io::Result<Vec<Mount>> {
     if data.len() > LIMIT as usize {
         return Err(invalid());
     }
@@ -68,7 +79,7 @@ fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
         if f.is_empty() {
             continue;
         }
-        if fstab {
+        if let Some(ignored) = &mut ignored {
             if f.len() == 3 {
                 f.push(b"defaults");
             }
@@ -78,7 +89,7 @@ fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
                     .take(2)
                     .any(|s| number(s).ok().and_then(|n| u32::try_from(n).ok()).is_none())
             {
-                eprintln!("mount: parse error at line {} -- ignored", index + 1);
+                ignored(index + 1);
                 continue;
             }
         }
@@ -160,9 +171,15 @@ fn parse_rows(data: &[u8], info: bool, fstab: bool) -> io::Result<Vec<Mount>> {
 }
 const LIMIT: u64 = 1024 * 1024;
 pub fn read_fstab(path: &OsStr) -> io::Result<Vec<Mount>> {
+    read_fstab_with(path, &mut |line| {
+        eprintln!("mount: parse error at line {line} -- ignored")
+    })
+}
+/// `read_fstab` for a command that reports the lines that do not parse itself.
+pub fn read_fstab_with(path: &OsStr, ignored: &mut dyn FnMut(usize)) -> io::Result<Vec<Mount>> {
     let mut data = Vec::new();
     File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
-    parse_rows(&data, false, true)
+    parse_rows(&data, false, Some(ignored))
 }
 pub fn read(path: &OsStr, info: bool) -> io::Result<Vec<Mount>> {
     let mut data = Vec::new();

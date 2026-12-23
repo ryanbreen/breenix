@@ -1,0 +1,94 @@
+File: tea.info,  Node: Top,  Next: Leaves,  Up: (dir)
+
+Tea
+***
+
+How to make tea.  *Note Water::, for heat, and *note the pot: Pot.
+
+* Menu:
+
+* Leaves::        What to buy.
+* Water::         How hot.
+* Pot: Pot.       What to brew in.
+* Biscuits: (snack)Biscuits.  Another manual.
+* Index::         Where things are.
+
+File: tea.info,  Node: Leaves,  Next: Water,  Prev: Top,  Up: Top
+
+1 Leaves
+********
+
+Loose leaves, not dust.
+
+* Menu:
+
+* Green::    Unoxidized.
+* Black::    Oxidized.
+
+File: tea.info,  Node: Green,  Next: Black,  Up: Leaves
+
+1.1 Green
+=========
+
+Use cooler water.  Café style.
+
+File: tea.info,  Node: Black,  Prev: Green,  Up: Leaves
+
+1.2 Black
+=========
+
+Use boiling water.(1)
+
+   ---------- Footnotes ----------
+
+   (1) At sea level.
+
+File: tea.info,  Node: Water,  Next: Pot,  Prev: Leaves,  Up: Top
+
+2 Water
+*******
+
+Fresh water, just off the boil.
+See *note Green::.
+
+File: tea.info,  Node: Pot,  Next: Index,  Prev: Water,  Up: Top
+
+3 Pot
+*****
+
+Warm the pot.
+
+Step 1.
+Step 2.
+Step 3.
+Step 4.
+Step 5.
+Step 6.
+Step 7.
+Step 8.
+Step 9.
+Step 10.
+Step 11.
+Step 12.
+Step 13.
+Step 14.
+Step 15.
+Step 16.
+Step 17.
+Step 18.
+Step 19.
+Step 20.
+
+File: tea.info,  Node: Index,  Prev: Pot,  Up: Top
+
+Index
+*****
+
+
+* Menu:
+
+* boiling:                               Water.                 (line 6)
+* green tea:                             Green.                 (line 6)
+* pot, warming:                          Pot.                   (line 6)
+* water, boiling:                        Black.                 (line 6)
+

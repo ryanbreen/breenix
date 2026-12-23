@@ -12,7 +12,11 @@ by default.
 .TP
 .B \-H, \-L, \-P
 Follow only starting links, follow all links or inspect links themselves.
-Place these options before paths.
+Place these options before paths. The last one given applies.
+.TP
+.B \-O LEVEL
+Accept an optimization level from 0 to 3, written as in -O2. It does not
+change the results.
 .TP
 .B \-mindepth N, \-maxdepth N, \-xdev
 Start testing or stop descending at depth N. The starting point has depth

@@ -65,17 +65,19 @@ fn main(){
 
     def test_bterm_records_the_frame_before_and_after_each_draw_stage(self):
         source = (ROOT / 'userspace/programs/src/bterm.rs').read_text()
-        begin = source.index('        if need_redraw {')
-        frame = source[begin:source.index('        } else {\n            // Nothing to draw', begin)]
-        boundaries = ['frame_stage::BEGIN', 'win.surface()', 'frame_stage::ACQUIRED',
-            'tab_bar.draw(', 'frame_stage::TABS', 'tab.emu.render(', 'frame_stage::TERMINAL',
-            'terminal_node::terminal_value(', 'win.set_tree(', 'frame_stage::TREE',
-            'frame_stage::PRESENT_BEGIN', 'win.present()', 'frame_stage::PRESENT_END']
-        positions = []
-        for boundary in boundaries:
-            self.assertIn(boundary, frame, f'missing measured boundary: {boundary}')
-            positions.append(frame.index(boundary))
-        self.assertEqual(positions, sorted(positions), 'frame stage labels must match the work they measure')
+        # The app runner acquires and presents the surface, around the app's draw and tree.
+        draw = item(source, 'fn draw(&mut self, fb: &mut Surface')
+        tree = item(source, 'fn tree(&self) -> Tree')
+        for body, boundaries in [
+            (draw, ['frame_stage::ACQUIRED', 'screen.draw_tabs(', 'frame_stage::TABS',
+                    'screen.draw_grid(', 'screen.draw_menu(', 'frame_stage::TERMINAL']),
+            (tree, ['screen.tree(', 'frame_stage::TREE']),
+        ]:
+            positions = []
+            for boundary in boundaries:
+                self.assertIn(boundary, body, f'missing measured boundary: {boundary}')
+                positions.append(body.index(boundary))
+            self.assertEqual(positions, sorted(positions), 'frame stage labels must match the work they measure')
         self.assertIn('record(45,', (ROOT / 'kernel/src/window/ops.rs').read_text(), 'pending GPU acceptance must be timed')
         self.assertIn('record(46,', (ROOT / 'kernel/src/window/ops.rs').read_text(), 'seal decision must be timed')
         desktop = (ROOT / 'userspace/programs/src/guiapps_suite/desktop.rs').read_text()

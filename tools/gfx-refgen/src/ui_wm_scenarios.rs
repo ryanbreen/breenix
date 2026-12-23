@@ -40,7 +40,7 @@ fn window(id: u64, title: &str, owner: u32, at: [i64; 2], scale: u32) -> desktop
         input: [x - 8 * s, y - 8 * s, w + 16 * s, h + 16 * s],
         content: [x + border, y + bar + border, SCENE[0] * s, SCENE[1] * s],
         corners: if l.rounded(frame, scale as i32) { i64::from(l.radius) * s } else { 0 },
-        chrome: Some(desktop_tree::Chrome { title: [x, y, w, bar], close: control(0), minimize: control(1) }),
+        chrome: Some(desktop_tree::Chrome { title: [x, y, w, bar], close: control(0), maximize: Some((control(1), false)), minimize: control(2) }),
     }
 }
 

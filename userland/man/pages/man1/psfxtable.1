@@ -1,0 +1,66 @@
+.TH PSFXTABLE 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+psfxtable \- add, read out, or remove a console font's Unicode table
+.SH SYNOPSIS
+.B psfxtable
+.RB [ \-i " infont" ]
+.RB [ \-o " outfont" ]
+.RB [ \-it " intable" ]
+.RB [ \-ot " outtable" ]
+.RB [ \-nt ]
+.SH DESCRIPTION
+psfxtable reads the console font \fIinfont\fR and writes the font, its Unicode
+table, or both.
+.BR psfaddtable (1),
+.BR psfgettable (1),
+and
+.BR psfstriptable (1)
+do its common jobs.
+.PP
+A file named \- is standard input or standard output.
+.SH OPTIONS
+The options are whole words, and cannot be shortened or joined. When one is
+given twice, the last counts.
+.TP
+.BR \-i ", " \-if " \fIinfont\fR"
+Read this font. The default is standard input.
+.TP
+.BR \-o ", " \-of " \fIoutfont\fR"
+Write the font to this file. A font that has no table, and is given none, is
+written with an empty one.
+.TP
+.BR \-it " \fIintable\fR"
+Give the font the table in this text file, which
+.BR psfaddtable (1)
+describes. The font's own table is not read then, so \-it cannot be used
+with \-ot.
+.TP
+.BR \-ot " \fIouttable\fR"
+Write the table of \fIinfont\fR to this file, as text.
+.TP
+.B \-nt
+Write the font without a table, even when \-it is given.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.PP
+\-h, \-\-help, \-V, and \-\-version count only as the one argument.
+.SH EXIT STATUS
+0 on success, 64 for a usage error, 65 when an input file is not a font, a
+line of the table cannot be used, or \-it and \-ot are both given,
+66 when an input file cannot be opened, 73 when an output file cannot be
+opened, and 74 when it cannot be written.
+.SH NOTES
+Both forms of PC Screen Font are read, the first (256 or 512 glyphs, 8 pixels
+wide) and the second (any number, any width), and a font is written in the
+form it was read in. A font without either form's header is refused.
+.PP
+Every file is opened before any is read, so an output file is emptied even
+when the font turns out to be bad.
+An output file that is also an input file
+or the other output file, under any name is refused, with status 73, and nothing is changed.
+.SH SEE ALSO
+.BR psfaddtable (1), " " psfgettable (1), " " psfstriptable (1), " " setfont (8)

@@ -2,6 +2,7 @@
 use breengel::app::{App, Next, Runner, Ui, UiEvent};
 use breengel::tree::{Node, Role, Tree};
 use breengel::{buttons, keys, Delivered, Event, Handled, Modifiers, Surface, Theme};
+use libbreenix::input::abi::derived_serial;
 use libbui::Rect;
 
 /// An app that keeps what it is told, and has an unsaved document until told otherwise.
@@ -10,6 +11,8 @@ struct Notes {
     typed: String,
     log: Vec<String>,
     saved: bool,
+    /// Command and Control W and Q are its own keys.
+    own_keys: bool,
     stops: Vec<Rect>,
 }
 
@@ -43,6 +46,9 @@ impl App for Notes {
     fn close(&mut self) -> bool {
         self.saved
     }
+    fn close_keys(&self) -> bool {
+        !self.own_keys
+    }
 }
 
 fn event(serial: u64, event: Event) -> Delivered {
@@ -66,14 +72,16 @@ fn started(app: &mut Notes) -> Runner<'_, Notes> {
 fn typed_text_arrives_once() {
     let mut app = Notes::default();
     let mut runner = started(&mut app);
-    // The compositor sends a key's text with the key and again by itself, a held key's too;
-    // the last two come with no key press.
+    // The compositor sends a key's text with the key and again by itself, a held key's text
+    // only with each repeat; the last three come with no key press.
     let plain = Modifiers::default();
-    for e in [key(1, 30, "a", plain), text(2, "a"), key(3, 30, "a", plain), text(4, "a"), key(5, 48, "b", plain), text(6, "b"),
-        text(7, "b"), text(8, "\u{e9}")] {
+    let from = |source, index| derived_serial(source, index).unwrap();
+    let repeat = |serial| event(serial, Event::KeyPress { ascii: 0, keycode: 30, modifiers: plain, text: "a".into(), repeat: true });
+    for e in [key(1, 30, "a", plain), text(from(1, 1), "a"), key(2, 48, "b", plain), text(from(2, 1), "b"), text(from(3, 1), "b"),
+        key(4, 30, "a", plain), text(from(4, 1), "a"), repeat(from(4, 2)), repeat(from(4, 3)), text(from(5, 1), "a"), text(from(6, 1), "\u{e9}")] {
         runner.deliver(&e);
     }
-    assert_eq!(app.typed, "aabb\u{e9}");
+    assert_eq!(app.typed, "abbaaaa\u{e9}");
 }
 
 #[test]
@@ -121,6 +129,14 @@ fn close_can_be_refused() {
         runner.deliver(request);
         assert!(runner.quit(), "{request:?}");
     }
+    // A terminal's program gets them.
+    let mut app = Notes { saved: true, own_keys: true, ..Notes::default() };
+    let mut runner = started(&mut app);
+    for request in &requests[1..] {
+        runner.deliver(request);
+        assert!(!runner.quit(), "{request:?}");
+    }
+    assert_eq!(app.typed, "wq");
 }
 
 #[test]

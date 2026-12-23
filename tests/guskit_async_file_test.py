@@ -6,7 +6,7 @@ GUSKIT_IO_BASELINE selects the production source revision under test.
 import os
 import subprocess
 import unittest
-from guskit_new_save_test import ROOT, run_host
+from guskit_new_save_test import ROOT, job_module, run_host, stand_ins
 from gt710_gr_live_unwind_test import item
 
 
@@ -20,6 +20,7 @@ class AsyncFiles(unittest.TestCase):
         names = ['save', 'save_to', 'open_file', 'file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_file_result']
         methods = '\n'.join(item(app, f'    fn {name}(') for name in names if f'    fn {name}(' in app)
         io_module = source('userspace/programs/src/guskit/file_io.rs') if 'mod file_io;' in app else ''
+        methods = stand_ins(app, methods)
         # These are the I/O boundary replacements, including baseline synchronous I/O.
         methods = methods.replace('std::fs::read(&path)', 'blocked_read(&path)')
         io_module = io_module.replace('std::fs::read(&path)', 'crate::check::blocked_read(&path)')
@@ -27,7 +28,7 @@ class AsyncFiles(unittest.TestCase):
         frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw {') + ' else { false };'
         frame = frame.replace('&mut win', 'win').replace('&mut app', 'app')
         code = (ROOT / 'tests/fixtures/guskit_async_file.rs').read_text()
-        code = code.replace('// FILE_IO_MODULE', 'mod file_io { use super::libbreenix;\n' + io_module.replace('//!', '//') + '\n}' if io_module else '')
+        code = code.replace('// FILE_IO_MODULE', '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + job_module() + io_module.replace('//!', '//') + '\n}' if io_module else '')
         code = code.replace('// FILE_IO_FIELD', 'file_io: file_io::State,' if io_module else '')
         code = code.replace('// FILE_IO_INIT', 'file_io: file_io::State::default(),' if io_module else '')
         code = code.replace('// FILE_METHODS', methods)

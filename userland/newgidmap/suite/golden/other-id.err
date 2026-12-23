@@ -1,0 +1,1 @@
+{prog}: gid range [0-1) -> [100000-100001) not allowed

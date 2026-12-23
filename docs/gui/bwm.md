@@ -1,5 +1,26 @@
 # Breenix window manager
 
+## Window frames
+
+A window's title is whatever its app last set, up to the kernel's 64 bytes. An app sets it with
+`Ui::set_title` or `Window::set_title`, and the title bar and the app bar follow. A title is
+centred on the window. A long one moves away from the controls, and is cut at a character, with
+an ellipsis, only when it fills the bar. bwm remembers a closed window's place by the title the
+window opened with, so a document's name in the title does not lose the place.
+
+Close, Maximize, and Minimize light under the pointer, darken while they are held, and act when
+they are released. A press dragged off a control is dropped, even if the pointer comes back.
+
+Maximize, or a double-click on the title bar, asks the app for the size that fills the room
+between the bars. The window moves when the app takes a size toward it, so an app that refuses
+stays where it is, and a terminal may stop at a whole row. Maximize then becomes Restore. Dragging
+a window at full size moves it and keeps its way back; resizing it by an edge gives it that size
+for good. A display mode change fits a window at full size to the new screen. bwm's own windows,
+the "not responding" question and the launch error, keep their size and have no Maximize.
+
+The app bar has a button for each framed window. The buttons narrow as windows open, and at
+their narrowest show a title's first letters.
+
 ## Closing a window
 
 The close button, the close hotkey, and the launcher's hotkey when the launcher is open go
@@ -43,6 +64,18 @@ of this shutdown and launch behavior when ARM execution is released.
 ### Launch errors
 
 A failed launch opens one bwm-owned BreenGL window. It identifies a missing executable, a fork failure, or another spawn error. A launch that has not presented a window within five seconds of UI time reports a timeout. Later errors replace its contents; closing the window dismisses it. Suite-mode point 34 can refuse one fork for a target caller.
+
+## Dragging between windows
+
+A drag that begins in one window can end in another. A small label with an icon, the item's name or "3 items",
+and a plus when the drop will copy follows the pointer. The window under the pointer outlines the place that
+will take the items. A window that hears a drag need not be in front, and a drop brings it there. Escape
+cancels the drag, as does a release over a place that does not take it. Files drags to and from its own windows this way;
+Option copies. The protocol is in [breengel.md, section 19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape).
+
+The pointer is an I-beam over text that a press puts the caret in, a hand over a link, and arrows over a divider
+between columns, as the window under it asks. While a label shows, bwm does not check
+frames against the screen; it does so when the drag is over.
 
 ### Clipboard framing
 
