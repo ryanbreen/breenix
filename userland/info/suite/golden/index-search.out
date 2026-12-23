@@ -1,0 +1,12 @@
+before 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 6 1 visible true
+1|Next: Pot,  Prev: Leaves,  Up: Top
+3|2 Water
+4|*******
+6|Fresh water, just off the boil.
+7|See *note Green::.
+13|-----Info: (tea)Water, 8 lines --All------------------------
+14|Found 'BOILing' in Index. (',' tries to find next.)
+after 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0

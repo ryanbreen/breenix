@@ -279,6 +279,21 @@ impl Gallery {
         redraw
     }
 
+    /// While a scroll bar's track is held, how many milliseconds later to call `tick`; each wait
+    /// is given once.
+    pub fn wake(&mut self) -> Option<u64> {
+        self.side.wake().or_else(|| self.bar.wake()).or_else(|| self.pages[self.current].wake())
+    }
+
+    /// The wait is over: scroll on. True when the window should be drawn again.
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        let page = self.bar.tick(now_ms);
+        if page {
+            self.lay();
+        }
+        self.side.tick(now_ms) | page | self.pages[self.current].tick(now_ms)
+    }
+
     /// Wheel steps, positive up, at the last pointer position.
     pub fn wheel(&mut self, steps: i32) -> bool {
         let (x, y) = self.pointer;

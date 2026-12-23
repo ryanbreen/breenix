@@ -1,0 +1,2 @@
+{prog}: unrecognized option '--nosuch'
+Try '{prog} --help' or 'catman --usage' for more information.

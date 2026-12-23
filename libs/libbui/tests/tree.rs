@@ -24,10 +24,10 @@ fn widget_set_reports_roles_values_flags_and_children() {
     let label = Label::new(r, b"Status");
     let bar = ScrollBar::new(r, 400, 100);
     let widgets: Vec<(&str, &dyn Widget<Event = WidgetEvent>)> = vec![
-        ("submit", &button), ("accept", &check), ("amount", &slider),
-        ("entry", &field), ("status", &label),
+        ("submit", &button), ("accept", &check), ("amount", &slider), ("status", &label),
     ];
-    let nodes: Vec<_> = widgets.iter().map(|(key, w)| w.tree_node(key, Some("root"), clip)).collect();
+    let mut nodes: Vec<_> = widgets.iter().map(|(key, w)| w.tree_node(key, Some("root"), clip)).collect();
+    nodes.insert(3, field.tree_node("entry", Some("root"), clip));
     assert_eq!(nodes.iter().map(|n| (n.key.as_str(), n.role)).collect::<Vec<_>>(), vec![
         ("submit", Role::Button), ("accept", Role::Checkbox), ("amount", Role::Slider),
         ("entry", Role::Textfield), ("status", Role::Label),

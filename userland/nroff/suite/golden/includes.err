@@ -1,0 +1,3 @@
+troff:<standard input>:1: error: can't open '/etc/passwd-nosuch': No such file or directory
+troff:<standard input>:2: warning: can't open macro file 'nosuch.tmac': No such file or directory
+message 1560

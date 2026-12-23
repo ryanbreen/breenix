@@ -76,7 +76,7 @@ is that size scaled to the user's choice.
 ## Using a control
 
 Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
-`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`,
+`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollView`, `TabBar`, `MenuBar`,
 `FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
 
 - pass pointer input with `update(&InputState)` (or `pointer` for the file browser) and read
@@ -92,6 +92,14 @@ press can be taken back by moving off. Give the button that Return presses `Kind
 that loses something `Kind::Destructive`, and size a button with `preferred_width(theme)`. Use a
 `Switch` for a setting that takes effect at once, and a `Checkbox` for one that waits for a button.
 
+A `TextField` holds one line. Give it a `name`, and a `placeholder` if you like. `key` reports
+`TextEvent::Changed` when the text changed and `TextEvent::Submitted` for Return. Keep passing it
+the pointer while the button is down, so a drag can select past its side. Selecting, moving by words,
+undo, and Command X, C, and V are the field's own work; the runner connects the desktop's
+clipboard. Mark a wrong entry with `set_error(true)` and say why beside it. For a password add
+`.secret()`: it shows dots, reports only its length in the UI tree, and wipes its text; read it
+with `secret_bytes`.
+
 A `List` takes its rows as `ListItem`s: a key, a name, and if you like an icon, a second line, or
 a section heading. Change them with `set_items`; the selection stays on the row with the same
 key. It reports `ListEvent::Selected(row)` when the selection moves and `ListEvent::Activated(row)`
@@ -99,6 +107,14 @@ for a double-click or Return, and it scrolls by the wheel (`scroll`), its bar, a
 `set_time` before `key` so typing can jump to a name. Give it `empty_message` for when it has no
 rows, and draw a row's content yourself with `draw_with` if a name and a second line are not
 enough.
+
+A `ScrollView` shows content larger than its rectangle. Tell it the size with
+`set_content(width, height)`, where 0 does not scroll that way, lay your content out from (0, 0),
+and draw it inside `draw_with`, each part where `place(part)` says it is. Give the view the pointer
+first: when `update` returns true, a bar took it. `wheel` and `key` scroll, and `reveal(part)`
+scrolls just enough to show a part, such as the control that takes the focus. After each event,
+if `wake()` returns a delay, start a timer with it and call `tick` when it fires, so that a
+press held on a bar goes on scrolling.
 
 ## Menus and shortcuts
 

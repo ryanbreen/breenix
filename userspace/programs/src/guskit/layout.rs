@@ -7,8 +7,9 @@
 //! edge; the image takes the rest, below a one-row status line. The well opens the picker over
 //! the image: the hue bar, the saturation and value square, the preset swatches, and the recent
 //! colours, sized from the same grid and kept inside the window's current client, so a resize
-//! lays it out again.
-use libbui::{widget::menu_bar::bar_height, Rect, Theme};
+//! lays it out again. An image larger than its view scrolls: `canvas_part` and `point` map
+//! between the image and the window through the scroll view's offset, in image pixels.
+use libbui::{widget::{menu_bar::bar_height, scroll_bar::ScrollBar, scroll_view::ScrollView}, Rect, Theme};
 
 /// The look's grid, in logical units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,8 +65,10 @@ pub struct Layout {
     pub status: Rect,
     pub canvas_x: i32,
     pub canvas_y: i32,
-    /// The backdrop kept right of and below the image's view.
+    /// The backdrop kept right of and below the image's view, with room for a scroll bar.
     pub margin: i32,
+    /// The image's scroll view, in logical units, which are the image's pixels.
+    pub scroll: ScrollView,
     /// A hairline's width: the toolkit's border, at the display's scale.
     pub line: i32,
 }
@@ -146,7 +149,10 @@ impl Layout {
         let popover = r(px, py, pw, ph);
         let palette = r(x0, hue_y, bar, sv_y + side_sv - hue_y);
         let canvas_x = side + step;
-        Self {
+        // A bar in the margin clears the hairline round the image.
+        let line = theme.border_width.max(1);
+        let margin = step.max(ScrollBar::DEFAULT_WIDTH + line);
+        let mut layout = Self {
             scale, grid: g,
             sidebar: r(0, top, side, 4096),
             tools_header, tools, tool_icons, sizes_header, sizes, colors_header, well,
@@ -154,16 +160,21 @@ impl Layout {
             status: r(canvas_x, top, 4096, row),
             canvas_x: canvas_x * scale,
             canvas_y: (top + row) * scale,
-            margin: step * scale,
-            line: theme.border_width.max(1) * scale,
-        }
+            margin: margin * scale,
+            scroll: ScrollView::new(Rect::new(0, 0, 0, 0)),
+            line: line * scale,
+        };
+        let (w, h) = layout.content_size(width, height);
+        layout.scroll = ScrollView::new(Rect::new(canvas_x, top + row, w as i32 + margin, h as i32 + margin)).with_gutter(margin);
+        layout
     }
     pub fn canvas(&self, width: usize, height: usize) -> Rect {
         self.canvas_part(0, 0, width as i32, height as i32)
     }
     /// Where a part of the image lies in the window.
     pub fn canvas_part(&self, x: i32, y: i32, w: i32, h: i32) -> Rect {
-        Rect::new(self.canvas_x + x * self.scale, self.canvas_y + y * self.scale, w * self.scale, h * self.scale)
+        let (x0, y0) = self.scroll.offset();
+        Rect::new(self.canvas_x + (x - x0) * self.scale, self.canvas_y + (y - y0) * self.scale, w * self.scale, h * self.scale)
     }
     /// The part of a window of that size that shows the image.
     pub fn view(&self, width: i32, height: i32) -> Rect {

@@ -6,8 +6,10 @@
 //! keyed one. Files with no macOS counterpart, such as smaps and io, do
 //! not exist here. A task directory is named by the thread's 64-bit ID, as
 //! pthread_threadid_np(3) reports it.
+use crate::{Internet, Open};
 use bu_sys::procinfo as host;
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fs,
     io::{self, Result},
@@ -225,6 +227,63 @@ fn fdinfo(d: &host::Descriptor) -> Vec<u8> {
     out.into_bytes()
 }
 
+fn link(d: &host::Descriptor) -> PathBuf {
+    PathBuf::from(OsString::from_vec(link_text(d)))
+}
+
+fn status_of(target: &Path) -> Result<fs::Metadata> {
+    if !target.is_absolute() {
+        return Err(missing());
+    }
+    fs::metadata(target)
+}
+
+/// The link text of every descriptor.
+pub fn links(pid: u32) -> Result<BTreeMap<u32, PathBuf>> {
+    let list = host::descriptors(pid)?;
+    Ok(list.iter().map(|d| (d.fd as u32, link(d))).collect())
+}
+
+fn internet(s: &host::Internet) -> Internet {
+    let tcp = s.protocol == 6;
+    let peer = (!s.peer.ip().is_unspecified() || s.peer.port() != 0).then_some(s.peer);
+    Internet {
+        tcp,
+        local: s.local,
+        peer,
+        // The three TCP states observed here, as Linux numbers them. Any other
+        // is 0, which has no name. Linux shows a UDP socket as established (1)
+        // when it has a peer, and as closed (7) when it has none.
+        state: match (tcp, s.state) {
+            (true, 1) => 10,
+            (true, 4) => 1,
+            (true, 5) => 8,
+            (true, _) => 0,
+            (false, _) if peer.is_some() => 1,
+            (false, _) => 7,
+        },
+    }
+}
+
+/// Every descriptor's records, from one listing.
+pub fn open_files(pid: u32) -> Result<BTreeMap<u32, Open>> {
+    let open = |d: &host::Descriptor| {
+        let path = link(d);
+        let metadata = status_of(&path).ok();
+        let info = Some(fdinfo(d));
+        (
+            d.fd as u32,
+            Open {
+                path,
+                metadata,
+                info,
+                internet: d.internet.as_ref().map(internet),
+            },
+        )
+    };
+    Ok(host::descriptors(pid)?.iter().map(open).collect())
+}
+
 fn uptime() -> Result<Vec<u8>> {
     let boot = host::boot_time()?;
     let now = SystemTime::now()
@@ -357,11 +416,7 @@ pub fn read_link(name: &Path) -> Result<PathBuf> {
 }
 
 pub fn metadata(name: &Path) -> Result<fs::Metadata> {
-    let target = read_link(name)?;
-    if !target.is_absolute() {
-        return Err(missing());
-    }
-    fs::metadata(target)
+    status_of(&read_link(name)?)
 }
 
 pub fn entries(name: &Path) -> Result<Vec<OsString>> {
@@ -463,6 +518,42 @@ mod tests {
             p.metadata(format!("{me}/fd/{n}")).unwrap().ino(),
             file.metadata().unwrap().ino()
         );
+        // The single pass gives the records that the lookups give.
+        let open = &p.open_files(me).unwrap()[&n];
+        assert_eq!(open.path, std::env::current_exe().unwrap());
+        assert_eq!(open.info.as_deref(), Some(&info[..]));
+        assert_eq!(
+            open.metadata.as_ref().unwrap().ino(),
+            file.metadata().unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn sockets_carry_their_addresses() {
+        use std::{
+            net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+            os::fd::AsRawFd,
+        };
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let open = Proc::new("/").open_files(std::process::id()).unwrap();
+        let find = |fd: i32| {
+            let s = open[&(fd as u32)].internet.as_ref().unwrap();
+            (
+                s.tcp,
+                SocketAddr::V4(s.local),
+                s.peer.map(SocketAddr::V4),
+                s.state,
+            )
+        };
+        // proc_net_tcp's states: 7 is closed, 10 listens, and 1 is established.
+        let local = udp.local_addr().unwrap();
+        assert_eq!(find(udp.as_raw_fd()), (false, local, None, 7));
+        let server = listener.local_addr().unwrap();
+        assert_eq!(find(listener.as_raw_fd()), (true, server, None, 10));
+        let ours = client.local_addr().unwrap();
+        assert_eq!(find(client.as_raw_fd()), (true, ours, Some(server), 1));
     }
 
     #[test]

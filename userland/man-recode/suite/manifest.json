@@ -1,0 +1,153 @@
+{
+  "format": 1,
+  "program": "man-recode",
+  "binary": "man-recode",
+  "provenance": "man-db 2.13.1 man-recode in the pinned Debian image",
+  "cases": [
+    {
+      "id": "suffix",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "--suffix=.new",
+        "d1"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "d1",
+        "d1.new"
+      ]
+    },
+    {
+      "id": "suffix-many",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "--suffix",
+        ".new",
+        "l1",
+        "u8",
+        "d1"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "l1.new",
+        "u8.new",
+        "d1.new"
+      ]
+    },
+    {
+      "id": "in-place",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "--in-place",
+        "d1"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "d1"
+      ]
+    },
+    {
+      "id": "in-place-many",
+      "argv": [
+        "--to-code=UTF-8",
+        "--in-place",
+        "d1",
+        "l1",
+        "asc"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "d1",
+        "l1",
+        "asc"
+      ]
+    },
+    {
+      "id": "declared-tbl",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "--in-place",
+        "dt"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "dt"
+      ]
+    },
+    {
+      "id": "to-latin",
+      "argv": [
+        "-t",
+        "ISO-8859-1",
+        "--suffix=.l1",
+        "u8",
+        "du"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "u8.l1",
+        "du.l1"
+      ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "--suffix=.new",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "l1"
+      ]
+    },
+    {
+      "id": "no-code",
+      "argv": [
+        "--in-place",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "u8"
+      ]
+    },
+    {
+      "id": "no-output",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "u8"
+      ]
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "u8"
+      ]
+    }
+  ]
+}

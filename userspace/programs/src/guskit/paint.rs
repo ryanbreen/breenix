@@ -181,13 +181,13 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     shapes::fill_rect(fb, r.x, r.y, r.w - line, fb.height() as i32 - r.y, side);
     libgfx::blit::blit(fb, &app.controls.as_ref().expect("palette rendered above").1, c.x, c.y);
     shapes::fill_rect(fb, r.x + r.w - line, r.y, line, fb.height() as i32 - r.y, edge);
-    // An image larger than the window's view of it still keeps the content inset.
+    // An image larger than the window's view of it scrolls, and still keeps the content inset.
     let view = l.view(fb.width() as i32, fb.height() as i32);
     let r = l.canvas(app.width, app.height);
     // The frame follows the image drawn, which a join's provisional document can make differ
     // from the view's size until its sync completes.
     let (w, h) = (width as i32 * l.scale, height as i32 * l.scale);
-    let shown = Rect::new(r.x, r.y, w.min(view.w), h.min(view.h));
+    let shown = Rect::new(r.x, r.y, w, h).intersection(view);
     // The frame: four hairlines round the part of the image the view shows.
     if shown.w > 0 && shown.h > 0 {
         let (x, y, w, h) = (shown.x - line, shown.y - line, shown.w + 2 * line, shown.h + 2 * line);
@@ -204,6 +204,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
             r.x+(bounds.x+x as i32)*l.scale,r.y+(bounds.y+y as i32)*l.scale,width as i32*l.scale,l.scale,rgb(c)));
     }
     fb.pop_clip();
+    app.draw_bars(fb, theme);
     // The status line names the image, then says what last happened to it.
     let r = l.status;
     let name = app.file.as_ref().and_then(|p| p.file_name()).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned());

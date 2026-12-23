@@ -1,0 +1,2 @@
+{prog}: must use either --suffix or --in-place
+Try '{prog} --help' or 'man-recode --usage' for more information.

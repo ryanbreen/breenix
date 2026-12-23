@@ -2,16 +2,42 @@
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Edge { Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight }
 
-pub(super) struct Drag { id: Option<u64>, offset: (i32, i32) }
+/// A title bar held down. The window follows the pointer at once, except on the second press of
+/// a double-click, which stays one until the pointer has moved `slack` pixels.
+pub(super) struct Drag { id: Option<u64>, offset: (i32, i32), slack: Option<((i32, i32), i32)> }
 impl Drag {
     pub(super) fn new(id: u64, point: (i32, i32), origin: (i32, i32)) -> Self {
-        Self { id: Some(id), offset: (point.0 - origin.0, point.1 - origin.1) }
+        Self { id: Some(id), offset: (point.0 - origin.0, point.1 - origin.1), slack: None }
     }
+    pub(super) fn second(id: u64, point: (i32, i32), origin: (i32, i32), slack: i32) -> Self {
+        Self { slack: Some((point, slack)), ..Self::new(id, point, origin) }
+    }
+    /// Whether its release now ends a double-click.
+    pub(super) fn double_click(&self) -> bool { self.slack.is_some() }
     pub(super) fn id(&self) -> Option<u64> { self.id }
     pub(super) fn motion(&mut self, ids: &[u64], point: (i32, i32)) -> Option<(usize, (i32, i32))> {
         let index = ids.iter().position(|id| Some(*id) == self.id);
         if index.is_none() { self.id = None; }
+        if let Some(((x, y), slack)) = self.slack {
+            if (point.0 - x).abs() <= slack && (point.1 - y).abs() <= slack { return None; }
+            self.slack = None;
+        }
         index.map(|i| (i, (point.0 - self.offset.0, point.1 - self.offset.1)))
+    }
+}
+
+/// A title bar control held down. It acts when it is released over itself, unless the pointer has
+/// left it since the press.
+#[derive(Clone, Copy)]
+pub(super) struct Press<C> { pub id: u64, pub control: C, dropped: bool }
+impl<C: Copy + PartialEq> Press<C> {
+    pub(super) fn new(id: u64, control: C) -> Self { Self { id, control, dropped: false } }
+    /// The pointer moved, and is over control `at` of a window. Leaving this one drops the press
+    /// for good, and the button stays this gesture's until it is released.
+    pub(super) fn motion(&mut self, at: Option<(u64, C)>) { self.dropped |= !self.over(at); }
+    /// Whether a release over control `at` of a window acts.
+    pub(super) fn over(&self, at: Option<(u64, C)>) -> bool {
+        !self.dropped && at == Some((self.id, self.control))
     }
 }
 

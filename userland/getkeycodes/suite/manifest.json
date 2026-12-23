@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "program": "getkeycodes",
+  "binary": "getkeycodes",
+  "provenance": "getkeycodes(8) and ioctl_console(2) (KDGETKEYCODE).",
+  "cases": [
+    {"id": "no-console", "argv": [], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "operand", "argv": ["extra"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}}
+  ]
+}

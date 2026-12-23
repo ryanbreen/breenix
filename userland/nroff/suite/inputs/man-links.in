@@ -1,0 +1,16 @@
+.TH X 1
+.SH A
+See
+.UR https://example.org/
+the site
+.UE .
+Mail
+.MT user@example.org
+a person
+.ME ,
+and
+.UR https://example.org/
+.UE
+or
+.MR ls 1 .
+Done.

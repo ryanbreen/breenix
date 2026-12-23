@@ -1,0 +1,16 @@
+.TH X 1
+.SH A
+.IP \(bu 2
+bullet one text that is long enough to be wrapped to a second line of the output for the test
+.IP \(bu
+bullet two
+.IP
+no tag
+.IP "long tag here" 6
+text
+.IP 1. 4
+num
+.IP 10. 4
+num
+.LP
+end

@@ -16,8 +16,10 @@ dependencies = [
 name = "breengel"
 version = "0.1.0"
 dependencies = [
+ "bu-time",
  "libbreenix",
  "libbui",
+ "libclipboard",
  "libfont",
  "libgfx",
  "serde_json",
@@ -39,6 +41,10 @@ dependencies = [
  "libpixcheck",
  "screen-capture",
 ]
+
+[[package]]
+name = "bu-time"
+version = "0.1.0"
 
 [[package]]
 name = "gpu-abi"
@@ -71,6 +77,10 @@ dependencies = [
  "libgfx",
  "serde_json",
 ]
+
+[[package]]
+name = "libclipboard"
+version = "0.1.0"
 
 [[package]]
 name = "libfont"

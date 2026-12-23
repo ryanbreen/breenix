@@ -1,0 +1,21 @@
+.TH FOO 1 2020-01-02 "Pkg 1.0" "User Manual"
+.SH NAME
+foo \- do things
+.SH SYNOPSIS
+.B foo
+[\fB\-a\fR]
+.I file
+.SH DESCRIPTION
+Hello world. This is a paragraph of ordinary text that is long enough to be filled and adjusted over several lines by the formatter.
+.PP
+Another paragraph.
+.TP
+.B \-a
+Option text goes here and continues over a line boundary so that we can see how the hanging indent works.
+.TP
+.B \-\-long\-option
+More.
+.SS Sub section
+Text.
+.SH "SEE ALSO"
+.BR bar (1)

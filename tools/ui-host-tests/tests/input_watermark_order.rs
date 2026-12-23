@@ -20,6 +20,10 @@ mod app_window;
 mod look {
     pub(crate) fn apply() {}
 }
+/// A window names itself to the clipboard before it delivers events; no field here uses it.
+mod clipboard {
+    pub(crate) fn speak_for(_: u64) {}
+}
 #[path = "../../../userspace/programs/src/wm_suite/client_input.rs"]
 mod client_input;
 pub use event::buttons;
@@ -108,6 +112,10 @@ mod window {
     pub fn map_tree_readers(id: u64) -> Result<abi::MapTree, Error> {
         assert_eq!(id, 1);
         Ok(abi::MapTree::default())
+    }
+
+    pub fn set_title(_: u64, _: &[u8]) -> Result<u64, Error> {
+        panic!("no title change in this test");
     }
 
     pub fn resize(_: u64, _: u32, _: u32) -> Result<abi::Resize, Error> {

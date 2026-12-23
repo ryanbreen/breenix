@@ -1,0 +1,42 @@
+before 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 6 1 visible true
+1|Step 16.
+2|Step 17.
+3|Step 18.
+4|Step 19.
+5|Step 20.
+13|-----Info: (tea)Pot, 28 lines --Bot-------------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Prev: Pot,  Up: Top
+3|Index
+4|*****
+7|* Menu:
+9|* boiling:                               Water.            \
+10|     (line 6)
+11|* green tea:                             Green.            \
+12|     (line 6)
+13|-----Info: (tea)Index, 17 lines --Top-----------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Step 16.
+2|Step 17.
+3|Step 18.
+4|Step 19.
+5|Step 20.
+13|-----Info: (tea)Pot, 28 lines --Bot-------------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Index,  Prev: Water,  Up: Top
+3|3 Pot
+4|*****
+6|Warm the pot.
+8|Step 1.
+9|Step 2.
+10|Step 3.
+11|Step 4.
+12|Step 5.
+13|-----Info: (tea)Pot, 28 lines --Top-------------------------
+after 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0

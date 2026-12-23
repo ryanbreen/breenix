@@ -26,8 +26,8 @@ const MIN_THUMB: i32 = 24;
 const WHEEL_STEP: i32 = 40;
 /// How long typed letters keep adding to one name to jump to.
 const TYPE_PAUSE_MS: u64 = 1000;
-const DOUBLE_CLICK_MS: u64 = 400;
-const DOUBLE_CLICK_REACH: i32 = 4;
+pub(crate) const DOUBLE_CLICK_MS: u64 = 400;
+pub(crate) const DOUBLE_CLICK_REACH: i32 = 4;
 
 /// `count` rows of one height, scrolled in `rect`.
 #[derive(Clone, Copy, Debug)]

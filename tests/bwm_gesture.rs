@@ -3,7 +3,7 @@ mod gesture;
 #[allow(dead_code)] // Only the sizes are read here.
 #[path = "../userspace/programs/src/bwm/look.rs"]
 mod look;
-use gesture::{Drag, Edge, Resize, ResizeQueue};
+use gesture::{Drag, Edge, Press, Resize, ResizeQueue};
 
 /// What the frame adds to its content, and the two bars, in logical units.
 fn chrome() -> (u32, u32, u32, u32) {
@@ -22,6 +22,29 @@ fn drag_tracks_id_after_reorder_and_ends_on_removal() {
     assert_eq!(windows, [(20, (40, 40)), (10, (20, 20))]);
     assert!(drag.motion(&[20], (40, 50)).is_none());
     assert!(drag.motion(&[10, 20], (40, 50)).is_none());
+}
+
+/// A double-click's second press rides out the hand's tremor, and a real move turns it into a drag.
+#[test]
+fn a_double_click_ends_as_one_unless_the_title_bar_was_dragged() {
+    let mut drag = Drag::second(10, (20, 30), (10, 10), 4);
+    assert!(drag.motion(&[10], (24, 27)).is_none() && drag.double_click());
+    assert_eq!(drag.motion(&[10], (25, 30)), Some((0, (15, 10))));
+    assert!(!drag.double_click());
+    assert!(!Drag::new(10, (20, 30), (10, 10)).double_click());
+}
+
+#[test]
+fn a_press_that_leaves_its_control_stays_dropped_when_the_pointer_returns() {
+    let close = Some((10, 'x'));
+    for off in [None, Some((10, 'm')), Some((20, 'x'))] {
+        let mut press = Press::new(10, 'x');
+        press.motion(close);
+        assert!(press.over(close), "a move within the control keeps the press");
+        press.motion(off);
+        press.motion(close);
+        assert!(!press.over(close), "left for {off:?}");
+    }
 }
 
 #[test]

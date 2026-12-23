@@ -28,14 +28,14 @@ mod network;
 mod network_time;
 #[path = "bprefs_helper/rules.rs"]
 mod rules;
-#[path = "secret_field.rs"]
-mod secret_field;
 #[path = "bprefs/secret_dialog.rs"]
 mod secret_dialog;
 #[path = "bprefs_helper/timeconf.rs"]
 mod timeconf;
 #[path = "bprefs_helper/wire.rs"]
 mod wire;
+// The longest password the shared field takes is the longest the helper takes.
+const _: () = assert!(libbui::secret_field::MAX_SECRET == wire::MAX_SECRET);
 
 use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, MANUAL_TIME_LASTS, NET_BUTTONS, PANES, TIME_BUTTONS};
 use breengel::tree::{Flag, Node, Role, Tree};

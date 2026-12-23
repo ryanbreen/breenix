@@ -1,0 +1,348 @@
+{
+  "format": 1,
+  "program": "lexgrog",
+  "binary": "lexgrog",
+  "provenance": "man-db 2.13.1 lexgrog in the pinned Debian image",
+  "cases": [
+    {
+      "id": "plain",
+      "argv": [
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "several.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "breaks",
+      "argv": [
+        "breaks.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "fonts",
+      "argv": [
+        "fonts.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "macros",
+      "argv": [
+        "macros.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "quoted",
+      "argv": [
+        "quoted.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "german",
+      "argv": [
+        "german.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "dash",
+      "argv": [
+        "dash.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "emdash",
+      "argv": [
+        "emdash.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "comment",
+      "argv": [
+        "comment.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "mdoc",
+      "argv": [
+        "mdoc.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "noname",
+      "argv": [
+        "noname.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "nodash",
+      "argv": [
+        "nodash.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "empty.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "utf8",
+      "argv": [
+        "utf8.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "table",
+      "argv": [
+        "table.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "declared",
+      "argv": [
+        "declared.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "all.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "page-cat",
+      "argv": [
+        "-c",
+        "page.cat"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "bold-cat",
+      "argv": [
+        "-c",
+        "bold.cat"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "latin-declared",
+      "argv": [
+        "-E",
+        "ISO-8859-1",
+        "latin.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "latin-long",
+      "argv": [
+        "--encoding=ISO-8859-1",
+        "latin.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "man",
+      "argv": [
+        "-m",
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "man-long",
+      "argv": [
+        "--man",
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "cat-long",
+      "argv": [
+        "--cat",
+        "page.cat"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "cat-as-man",
+      "argv": [
+        "page.cat"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "man-and-cat",
+      "argv": [
+        "-m",
+        "-c",
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "whatis",
+      "argv": [
+        "-w",
+        "plain.1",
+        "several.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "whatis-long",
+      "argv": [
+        "--whatis",
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "filters",
+      "argv": [
+        "-f",
+        "table.1",
+        "declared.1",
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "filters-all",
+      "argv": [
+        "--filters",
+        "all.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "filters-whatis",
+      "argv": [
+        "-fw",
+        "table.1",
+        "breaks.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "plain.1",
+        "noname.1",
+        "quoted.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "follow",
+      "argv": [
+        "m/man1/ref.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "follow-missing",
+      "argv": [
+        "m/man1/badref.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "none.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "missing-first",
+      "argv": [
+        "none.1",
+        "plain.1"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

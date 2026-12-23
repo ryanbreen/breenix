@@ -1,5 +1,6 @@
 # Workspace member paths. Top-level members are commands.
 # Dispatcher and support packages
+accessdb
 accton
 addgroup
 addpart
@@ -8,6 +9,7 @@ adduser
 adjtimex
 agetty
 anacron
+apropos
 ar
 arch
 arp
@@ -41,6 +43,7 @@ bzmore
 cal
 captoinfo
 cat
+catman
 cfdisk
 chacl
 chage
@@ -68,6 +71,7 @@ column
 comm
 cp
 cpio
+cron
 crond
 cronnext
 crontab
@@ -115,8 +119,10 @@ envsubst
 ex
 exch
 expand
+expiry
 expr
 factor
+fadvise
 faillog
 fallocate
 false
@@ -152,6 +158,7 @@ getconf
 getent
 getfacl
 getfattr
+getkeycodes
 getopt
 getsubids
 gettext
@@ -186,6 +193,7 @@ ifconfig
 ifdown
 ifup
 inetd
+info
 infocmp
 infotocap
 install
@@ -193,6 +201,7 @@ ionice
 iostat
 ip
 ipcalc
+ipcmk
 ipcrm
 ipcs
 ipmaddr
@@ -200,6 +209,7 @@ irqtop
 isosize
 join
 kbd_mode
+kbdinfo
 kbdrate
 kill
 killall
@@ -213,26 +223,31 @@ ldd
 less
 lessecho
 lesskey
+lexgrog
 link
 ln
 loadkeys
+loadunimap
 locale
 localedef
 locate
 logger
 login
 logname
+logoutd
 logrotate
 logsave
 look
 ls
 lsattr
 lsblk
+lsclocks
 lscpu
 lsfd
 lsipc
 lsirq
 lslocks
+lslogins
 lsmem
 lsof
 lspci
@@ -251,6 +266,10 @@ lzmore
 lzop
 m4
 man
+man-recode
+manconv
+mandb
+manpath
 mapscrn
 mcookie
 md5sum
@@ -290,6 +309,7 @@ nm
 nohup
 nologin
 nproc
+nroff
 nslookup
 ntpd
 numfmt
@@ -316,8 +336,13 @@ poweroff
 pr
 printenv
 printf
+prlimit
 prtstat
 ps
+psfaddtable
+psfgettable
+psfstriptable
+psfxtable
 psh
 pslog
 pstree
@@ -383,6 +408,8 @@ sha224sum
 sha256sum
 sha384sum
 sha512sum
+shar
+showconsolefont
 showkey
 shred
 shuf
@@ -408,6 +435,7 @@ sudo
 sulogin
 sum
 swaplabel
+switch_root
 sync
 sysctl
 syslogd
@@ -417,6 +445,7 @@ tail
 tar
 taskset
 tee
+telinit
 telnet
 telnetd
 test
@@ -447,10 +476,13 @@ umount
 uname
 uncompress
 unexpand
+unicode_start
+unicode_stop
 uniq
 unix2dos
 unlink
 unlzma
+unshar
 unxz
 unzip
 unzstd
@@ -481,6 +513,7 @@ watchdog
 wc
 wdctl
 wget
+whatis
 whereis
 which
 who
@@ -518,6 +551,7 @@ zipsplit
 zless
 zmore
 znew
+zsoelim
 zstd
 zstdcat
 zstdgrep
@@ -525,6 +559,7 @@ zstdless
 crates/bu
 crates/bu-accounts
 crates/bu-acct
+crates/bu-acl
 crates/bu-activity
 crates/bu-ar
 crates/bu-archive
@@ -563,7 +598,9 @@ crates/bu-locale
 crates/bu-login
 crates/bu-lzo
 crates/bu-lzw
+crates/bu-machine
 crates/bu-magic
+crates/bu-man
 crates/bu-minix
 crates/bu-mount
 crates/bu-netcfg
@@ -574,6 +611,7 @@ crates/bu-part
 crates/bu-pcre
 crates/bu-probe
 crates/bu-proc
+crates/bu-psf
 crates/bu-quote
 crates/bu-regex
 crates/bu-roff

@@ -534,6 +534,23 @@ newline. Anything else is malformed, including a file cut short.
   after *t*, whether or not the window receives events (`text/fontwatch-idle`). Breengel delivers
   `Event::FontChanged` to the window when a change is applied.
 
+### 9.4 `breengel::local_time`
+
+The clock in bwm's bar and on the login screen, the dates in Files and Get Info, and the file picker's dates
+are local time from one place, `breengel::local_time`. The zone is the system's: `/etc/localtime`, read
+with `bu-time`, as `date` and `ls` read it, and again after 10 seconds, so a zone set in Preferences shows
+without a restart. On a system without that file it is the zone in `/etc/desktop-zone`, one `TZ` value: the
+image ships US Eastern time there, an upgrade adds the file where it is missing and keeps a changed one, and
+choosing UTC in Preferences writes `UTC` to it. Without either file the zone is UTC. When the zone comes from
+`/etc/desktop-zone` and is not UTC, bdm gives the desktop session a `TZ` with it, so `date` and `ls` agree. A
+command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
+read `TZ`.
+
+An app that opens the picker or a browser does no work for this: they take the time and the zone from
+`breengel::folders::Reader`, and draw again when the local day or the zone changes. A window that draws dates
+itself, as Get Info does, draws again when `local_time::zone()` changes. The offset now does not tell two zones
+apart: New York and Lima have the same one in December, and not in July.
+
 ## 10. Font parsing
 
 `libfont::Font::parse(bytes) -> Result<Font, FontError>` accepts TrueType outlines (`glyf`) with `head`,
@@ -767,7 +784,14 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   before and after it; Left, Right, Home and End move it by one character or to either end; Shift with an
   arrow extends a selection, and typing or pasting replaces it and leaves the cursor after the inserted
   text. Characters are Unicode scalar values: a multi-byte character inserts and deletes as one. Input past
-  `max_chars` is refused whole. Text wider than the field scrolls so the cursor stays visible.
+  `max_chars` is refused whole. Text wider than the field scrolls so the cursor stays visible. A press
+  puts the cursor under the pointer, a drag selects, and a second and a third press select a word and
+  the whole text. `key` returns a `TextEvent`: `Changed`, or `Submitted` for Return. Command or Control with X, C, and V goes
+  through `libbui::clipboard`, which Breengel connects to bwm's; pasted newlines are dropped, and a tab
+  becomes a space. Command Z takes back up to 100 edits, a run of typing as one. `secret()` keeps the text in
+  one 1,024-byte buffer that is wiped (`libbui::secret_field`), draws dots, keeps no undo, refuses Copy and Cut,
+  and gives the tree `{"secret": true, "length": n}`. In the tree the field's value is its text; while it is
+  focused, its `<key>/caret` child has the value `{"at": n, "selection": [start, end] or null}`.
 - **Focus traversal** (`libbui::focus::FocusChain`): Tab moves focus to the next focusable widget in
   insertion order, Shift+Tab to the previous, both wrapping and skipping disabled widgets; a press on a
   focusable widget focuses it.

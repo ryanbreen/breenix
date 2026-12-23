@@ -1,6 +1,6 @@
 //! Reader-gated publication for the current compositor claim.
 use libbreenix::{error::Error, window::{self, abi::{self, cursor_shape, op}}};
-use super::desktop_tree::{Bounds, Chrome, WindowState};
+use super::{desk::Control, desktop_tree::{Bounds, Chrome, WindowState}};
 
 /// Mappings belong to this compositor claim; external mappings count as readers.
 pub(super) struct Publisher {
@@ -65,7 +65,10 @@ pub(super) fn bounds([x0, y0, x1, y1]: [i32; 4]) -> Bounds {
 
 /// What the tree says of a window, from the geometry that draws it and takes its clicks.
 fn state(win: &super::desk::Window) -> WindowState<'_> {
-    let ((cx, cy, cw, ch), (mx, my, mw, mh)) = (win.close_btn_rect(), win.minimize_btn_rect());
+    let control = |control| {
+        let (x, y, w, h) = win.control_rect(control);
+        bounds([x, y, x + w as i32, y + h as i32])
+    };
     let (x0, y0, x1, y1) = win.bounds();
     WindowState {
         id: win.window_id,
@@ -78,8 +81,9 @@ fn state(win: &super::desk::Window) -> WindowState<'_> {
         corners: i64::from(win.corners()),
         chrome: (!win.chromeless).then(|| Chrome {
             title: bounds(win.title_rect()),
-            close: bounds([cx, cy, cx + cw as i32, cy + ch as i32]),
-            minimize: bounds([mx, my, mx + mw as i32, my + mh as i32]),
+            close: control(Control::Close),
+            maximize: (!win.fixed).then(|| (control(Control::Maximize), win.back.is_some())),
+            minimize: control(Control::Minimize),
         }),
     }
 }

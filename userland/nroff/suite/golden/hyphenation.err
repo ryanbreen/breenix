@@ -1,0 +1,10 @@
+troff:<standard input>:2: warning [p 1, 0.2i]: cannot adjust line
+troff:<standard input>:5: warning [p 1, 1.0i]: cannot adjust line
+troff:<standard input>:5: warning [p 1, 1.2i]: cannot break line
+troff:<standard input>:5: warning [p 1, 1.3i]: cannot adjust line
+troff:<standard input>:5: warning [p 1, 1.5i]: cannot adjust line
+troff:<standard input>:5: warning [p 1, 1.7i]: cannot adjust line
+troff:<standard input>:8: warning [p 1, 2.0i]: cannot adjust line
+troff:<standard input>:8: warning [p 1, 2.3i]: cannot adjust line
+troff:<standard input>:8: warning [p 1, 2.7i]: cannot adjust line
+troff:<standard input>:13: warning [p 1, 3.3i]: cannot adjust line

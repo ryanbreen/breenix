@@ -403,6 +403,9 @@ pub fn over(colour: Rgb, alpha: u8, under: Rgb) -> Rgb {
     core::array::from_fn(|i| (colour[i] as u32 + div255(under[i] as u32 * (255 - alpha as u32))).min(255) as u8)
 }
 
+/// A control's colour while it is held down: a quarter darker.
+pub fn pressed(colour: Rgb) -> Rgb { over([0; 3], 64, colour) }
+
 /// `colour` at `coverage`, premultiplied.
 fn premultiplied(colour: Rgb, coverage: u8) -> Rgb {
     colour.map(|c| div255(c as u32 * coverage as u32) as u8)

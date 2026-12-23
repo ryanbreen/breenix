@@ -1,0 +1,104 @@
+.TH UNSHAR 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+unshar \- unpack shell archives, such as those in mail
+.SH SYNOPSIS
+.B unshar
+[\fIoption\fR]... [\fIfile\fR]...
+.SH DESCRIPTION
+.B unshar
+finds the shell archive in each
+.IR file ,
+and gives it to
+.BR sh (1)
+on standard input. Lines before the archive, such as a mail header, are
+skipped. Without
+.IR file ,
+or when it is \-, the text comes from standard input. The name of each file
+that has an archive is printed.
+.PP
+An archive starts at the first line that starts, after any blanks, with
+.B #
+or
+.BR : ,
+or with one of the words
+.BR echo ,
+.BR if ,
+.BR cat ,
+and
+.BR sed .
+It also starts after a line that has the words "cut" and "here", or "tear" and
+"here", in that order, and both in small letters or both in capitals. A line of
+C, such as #include or the start of a comment, ends the search of that
+.IR file .
+.PP
+An archive is a program, and it runs with your permissions. Read one from a
+stranger before unpacking it.
+.B unshar
+runs nothing but
+.IR /bin/sh .
+.SH OPTIONS
+.TP
+\fB\-d\fR, \fB\-\-directory=\fIdir\fR
+Unpack in
+.IR dir ,
+which must exist.
+.TP
+.BR \-c ", " \-\-overwrite ", " \-f ", " \-\-force
+Pass
+.B \-c
+to the archive, which has the archives of
+.BR shar (1)
+overwrite files that exist.
+.TP
+\fB\-E\fR, \fB\-\-split\-at=\fImark\fR
+End an archive with the first line that starts with
+.IR mark ,
+and look for another after it. Otherwise, an archive goes on to the end of the
+.IR file .
+.TP
+.BR \-e ", " \-\-exit\-0
+The same as \fB\-\-split\-at="exit 0"\fR. Most archives end with that line, so
+this unpacks a mail folder that has several.
+.TP
+.BR \-D ", " \-\-debug
+Have the shell show each command that it runs.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-v ", " \-\-version
+Show the version.
+.SH EXIT STATUS
+.TP
+0
+Each
+.I file
+was read. One without an archive is reported, and an archive can fail, with this
+status too.
+.TP
+1
+An option is wrong.
+.TP
+2
+The shell could not be run.
+.TP
+4
+The directory for
+.B \-d
+cannot be used.
+.TP
+66
+A
+.I file
+could not be read. The others were unpacked.
+.SH EXAMPLE
+.EX
+mkdir new
+unshar \-d new \-e saved\-mail
+.EE
+.SH NOTES
+The options that save and load settings are not provided.
+.SH SEE ALSO
+.BR shar (1),
+.BR sh (1),
+.BR uudecode (1)

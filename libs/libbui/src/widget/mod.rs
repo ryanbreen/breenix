@@ -13,6 +13,7 @@ pub mod progress;
 pub mod radio;
 pub mod rows;
 pub mod scroll_bar;
+pub mod scroll_view;
 pub mod shortcut_label;
 pub mod slider;
 pub mod split_pane;
