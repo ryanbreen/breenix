@@ -104,7 +104,7 @@ impl Address for ipv6::Addr {
     }
 
     fn tell_pktinfo(arrival: &Arrival<Self>, control: &mut ControlList) {
-        control.push(IPPROTO_IPV6, IPV6_PKTINFO, &PktInfo6::bytes(arrival.link, arrival.local));
+        control.push(IPPROTO_IPV6, IPV6_PKTINFO, &PktInfo6::bytes(arrival.link, arrival.dst));
     }
 
     fn tell_ttl(arrival: &Arrival<Self>, control: &mut ControlList) {

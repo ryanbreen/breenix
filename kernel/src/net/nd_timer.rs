@@ -13,13 +13,20 @@ static WORK: WaitQueueHead = WaitQueueHead::new();
 static SLEEPS_UNTIL_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Something fell due before that.
 static KICK: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Start the thread at boot, once kernel threads can be made. It brings IPv6
-/// up on an `eth0` that is ready by then.
+/// up on an `eth0` that is ready by then. The thread is the queue's one
+/// waiter, so with room for it here its waits do not allocate.
 pub fn init() {
-    if crate::task::kthread::kthread_run(run, "kndiscd").is_err() {
+    if !WORK.try_reserve_waiters(1) || crate::task::kthread::kthread_run(run, "kndiscd").is_err() {
         log::error!("failed to start kndiscd; IPv6 stays off eth0");
     }
+}
+
+/// Whether the thread runs. IPv6 stays off `eth0` without it.
+pub fn running() -> bool {
+    RUNNING.load(Ordering::Acquire)
 }
 
 /// Neighbor discovery has something to do at `due`: wake the thread if it
@@ -32,6 +39,7 @@ pub fn note(due: Option<u64>) {
 }
 
 fn run() {
+    RUNNING.store(true, Ordering::Release);
     inet6::refresh();
     loop {
         KICK.store(false, Ordering::Release);

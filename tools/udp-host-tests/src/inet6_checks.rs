@@ -8,7 +8,7 @@ use super::*;
 use crate::errno::*;
 use crate::net::interface::Link;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, Payload};
-use crate::net::{icmpv6, inet6, ndisc, FRAMES, NOW_MS, OFFLINE};
+use crate::net::{icmpv6, inet6, nd_timer, ndisc, FRAMES, NOW_MS, OFFLINE};
 use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
 use crate::socket::control::PktInfo6;
@@ -80,16 +80,29 @@ fn frames() -> Vec<([u8; 6], Vec<u8>)> {
 /// Move the clock on by `ms` and run what is due.
 fn after(ms: u64) {
     NOW_MS.fetch_add(ms, Ordering::Relaxed);
-    inet6::pump();
+    nd_timer::run();
+}
+
+/// Bring `eth0` up and wait out the random delay before its duplicate address
+/// probe (RFC 4862 section 5.4.2), up to the moment that is sent.
+fn probing() {
+    OFFLINE.store(true, Ordering::Relaxed);
+    inet6::refresh();
+    frames();
+    OFFLINE.store(false, Ordering::Relaxed);
+    inet6::refresh();
+    for _ in 0..1000 {
+        if !FRAMES.lock().unwrap().is_empty() {
+            return;
+        }
+        after(1);
+    }
+    panic!("no probe");
 }
 
 /// Take `eth0` down and up, and wait out duplicate address detection.
 fn fresh() {
-    OFFLINE.store(true, Ordering::Relaxed);
-    inet6::refresh();
-    OFFLINE.store(false, Ordering::Relaxed);
-    inet6::refresh();
-    after(1000);
+    probing();
     after(1000);
     assert_eq!(inet6::own().map(|own| own.status), Some(ndisc::Status::Valid));
     frames();
@@ -117,6 +130,19 @@ fn send(sk: &Arc<Socket>, data: &[u8], dest: Option<SockAddr>, info6: Option<Pkt
 
 fn request() -> Vec<u8> {
     echo(128, 0x7777, b"payload")
+}
+
+/// Request number `n`.
+fn numbered(n: u8) -> Vec<u8> {
+    let mut request = request();
+    request[7] = n;
+    request
+}
+
+/// The numbers of the echo requests among `sent`, each of which went to `to`.
+fn numbers(sent: &[([u8; 6], Vec<u8>)], to: [u8; 6]) -> Vec<u8> {
+    let requests = sent.iter().filter(|(_, packet)| packet[40] == 128);
+    requests.map(|(mac, packet)| { assert_eq!(*mac, to); packet[47] }).collect()
 }
 
 fn set(sk: &Arc<Socket>, name: i32, value: i32) -> Result<(), i32> {
@@ -208,6 +234,15 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
 }
 
 #[test]
+fn the_checksum_is_the_one_worked_out_by_hand() {
+    // RFC 8200 section 8.1 over 52 bytes, the last a pad, by another program.
+    let src = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0b];
+    let mut message = echo(128, 0x1234, b"abc");
+    icmpv6::seal(&src, &OWN, &mut message);
+    assert_eq!(message[2..4], [0x28, 0x59]);
+}
+
+#[test]
 fn duplicate_address_detection_precedes_the_address() {
     let _serial = serial();
     OFFLINE.store(true, Ordering::Relaxed);
@@ -221,7 +256,7 @@ fn duplicate_address_detection_precedes_the_address() {
     assert!(!inet6::listens(&[0x33, 0x33, 0, 0, 0, 2]));
     let sk = socket();
     assert_eq!(sk.ops().bind(&sk, &at(OWN, ETH)), Err(EADDRNOTAVAIL), "a tentative address is not assigned");
-    after(1000);
+    probing();
     let sent = frames();
     assert_eq!(sent.len(), 1);
     let (to, packet) = &sent[0];
@@ -236,16 +271,18 @@ fn duplicate_address_detection_precedes_the_address() {
     // Our own solicitation looped back carries our nonce, so it is no conflict.
     inet6::receive(to, packet);
     assert!(inet6::if_inet6("lo", "eth0", true).unwrap().ends_with("fe80000000000000505400fffe123456 02 40 20 c0     eth0\n"));
+    // Until then an echo reply does not reach it (RFC 4862 5.4).
+    let early = socket();
+    send(&early, &request(), Some(at(ipv6::LOOPBACK, 0)), None).unwrap();
+    recv(&early, 100, 0).0.unwrap();
+    arrive_icmp(PEER, OWN, 64, echo(129, ident(&early), b"early"));
+    assert_eq!(recv(&early, 100, 0).0, Err(EAGAIN));
     after(1000);
     assert!(inet6::if_inet6("lo", "eth0", false).unwrap().starts_with("fe80000000000000505400fffe123456 02 40 20 80     eth0\n"));
     // A solicitation from another node probing the same address, or an
     // advertisement of it, fails the detection.
     for conflict in [(ipv6::UNSPECIFIED, 135, vec![14, 1, 9, 9, 9, 9, 9, 9]), (OWN, 136, link_option(2, PEER_MAC))] {
-        OFFLINE.store(true, Ordering::Relaxed);
-        inet6::refresh();
-        OFFLINE.store(false, Ordering::Relaxed);
-        inet6::refresh();
-        after(1000);
+        probing();
         let dst = if conflict.1 == 135 { ipv6::solicited_node(&OWN) } else { ipv6::ALL_NODES };
         arrive_icmp(conflict.0, dst, 255, neighbor(conflict.1, 0x20, OWN, &conflict.2));
         after(5000);
@@ -260,9 +297,9 @@ fn a_probe_the_device_refuses_is_sent_again() {
     let _serial = serial();
     OFFLINE.store(true, Ordering::Relaxed);
     inet6::refresh();
+    net::REFUSE.store(true, Ordering::Relaxed);
     OFFLINE.store(false, Ordering::Relaxed);
     inet6::refresh();
-    net::REFUSE.store(true, Ordering::Relaxed);
     after(1000);
     after(1000);
     net::REFUSE.store(false, Ordering::Relaxed);
@@ -325,8 +362,8 @@ fn a_neighbor_is_resolved_then_confirmed_then_forgotten() {
     let _serial = serial();
     fresh();
     let sk = socket();
-    for _ in 0..4 {
-        assert_eq!(send(&sk, &request(), Some(at(PEER, ETH)), None), Ok(15));
+    for n in 1..=4 {
+        assert_eq!(send(&sk, &numbered(n), Some(at(PEER, ETH)), None), Ok(15));
     }
     let sent = frames();
     assert_eq!(sent.len(), 1, "one solicitation for four packets");
@@ -337,8 +374,7 @@ fn a_neighbor_is_resolved_then_confirmed_then_forgotten() {
     assert!(frames().is_empty());
     resolve_peer();
     let sent = frames();
-    assert_eq!(sent.len(), 3, "RFC 4861 7.2.2: a full queue drops the oldest");
-    assert!(sent.iter().all(|(to, packet)| *to == PEER_MAC && packet[40] == 128));
+    assert_eq!((sent.len(), numbers(&sent, PEER_MAC)), (3, vec![2, 3, 4]), "RFC 4861 7.2.2: a full queue drops the oldest");
     // Reachable for up to 45 s, then stale: used, and probed 5 s later.
     after(46_000);
     send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
@@ -350,12 +386,15 @@ fn a_neighbor_is_resolved_then_confirmed_then_forgotten() {
     assert_eq!((sent.len(), sent[0].0, sent[0].1[40]), (1, PEER_MAC, 135), "a unicast solicitation");
     // An answer without Override and with another address does not replace it.
     arrive_icmp(PEER, OWN, 255, neighbor(136, 0x40, PEER, &link_option(2, [2, 0, 0, 0, 0, 0x66])));
-    send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
-    assert!(frames().iter().all(|(to, _)| *to == PEER_MAC));
-    for _ in 0..3 {
+    send(&sk, &numbered(9), Some(at(PEER, ETH)), None).unwrap();
+    assert_eq!(numbers(&frames(), PEER_MAC), [9]);
+    for _ in 0..2 {
         after(1000);
+        let sent = frames();
+        assert_eq!((sent.len(), sent[0].0, sent[0].1[40]), (1, PEER_MAC, 135), "MAX_UNICAST_SOLICIT is 3");
     }
-    frames();
+    after(1000);
+    assert!(frames().is_empty());
     // Unconfirmed, it is resolved afresh.
     send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
     let sent = frames();
@@ -374,6 +413,9 @@ fn a_flood_of_neighbors_does_not_displace_one_in_use() {
         addr[14] = 1;
         addr[15] = n;
         arrive_icmp(addr, ipv6::solicited_node(&OWN), 255, neighbor(135, 0, OWN, &link_option(1, [2, 0, 0, 0, 1, n])));
+        // Strangers whose echo requests have this host look for them.
+        addr[14] = 2;
+        arrive_icmp(addr, OWN, 64, echo(128, 5, b""));
     }
     frames();
     send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
@@ -401,12 +443,51 @@ fn a_neighbor_that_never_answers_is_reported_unreachable() {
     assert_eq!((&msg.data[..1], &msg.data[8..]), (&[128u8][..], &b"payload"[..]), "the message, header included");
     assert_eq!(msg.from, Some(at(PEER, ETH)));
     let messages = control(&msg);
+    let mut info = OWN.to_vec();
+    info.extend_from_slice(&ETH.to_ne_bytes());
+    assert_eq!(messages[0], (41, 50, info), "the report came to this host's address");
     let (level, kind, data) = messages.last().unwrap();
     assert_eq!((*level, *kind, data.len()), (41, 25, 44));
     assert_eq!(data[..4], EHOSTUNREACH.to_ne_bytes());
     assert_eq!(data[4..8], [3, 1, 3, 0], "SO_EE_ORIGIN_ICMP6, address unreachable");
     assert_eq!(data[16..18], 10u16.to_ne_bytes());
     assert_eq!((&data[24..40], &data[40..44]), (&OWN[..], &ETH.to_ne_bytes()[..]));
+    // Each waiting packet is reported, with `lo` down too, but not to a
+    // socket without IPV6_RECVERR.
+    net::LO_DOWN.store(true, Ordering::Relaxed);
+    let quiet = socket();
+    quiet.ops().connect(&quiet, &at(PEER, ETH), false).unwrap();
+    for n in [7, 8] {
+        send(&sk, &numbered(n), Some(at(PEER, ETH)), None).unwrap();
+    }
+    send(&quiet, &request(), None, None).unwrap();
+    for _ in 0..3 {
+        after(1000);
+    }
+    net::LO_DOWN.store(false, Ordering::Relaxed);
+    for n in [7, 8] {
+        assert_eq!(recv(&sk, 100, MSG_ERRQUEUE).1.data[7], n);
+    }
+    assert_eq!(recv(&quiet, 100, 0).0, Err(EAGAIN));
+    sk.common.take_error();
+}
+
+#[test]
+fn a_waiting_packet_over_a_lowered_mtu_does_not_leave() {
+    let _serial = serial();
+    fresh();
+    let sk = socket();
+    let mut big = numbered(1);
+    big.resize(1400, 0);
+    send(&sk, &big, Some(at(PEER, ETH)), None).unwrap();
+    send(&sk, &numbered(2), Some(at(PEER, ETH)), None).unwrap();
+    net::MTU.store(1280, Ordering::Relaxed);
+    inet6::refresh();
+    frames();
+    resolve_peer();
+    let sent = frames();
+    net::MTU.store(1500, Ordering::Relaxed);
+    assert_eq!(numbers(&sent, PEER_MAC), [2]);
 }
 
 #[test]
@@ -432,6 +513,7 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
     for (src, dst) in [
         (ipv6::LOOPBACK, OWN), (PEER, ipv6::LOOPBACK), (OWN, OWN), (ipv6::UNSPECIFIED, OWN),
         (ipv6::ALL_NODES, OWN), (PEER, PEER), (PEER, GLOBAL), (GLOBAL, OWN),
+        (PEER, ipv6::INTERFACE_ALL_NODES),
     ] {
         arrive_icmp(src, dst, 64, echo(128, 5, b"abc"));
         assert!(frames().is_empty(), "{src:?} to {dst:?}");
@@ -458,6 +540,18 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
     assert_eq!(sent[0].1[40..42], [4, 1]);
     assert_eq!(sent[0].1[44..48], 6u32.to_be_bytes());
     assert_eq!(sent[0].1[48 + 40..48 + 48], [7; 8], "the packet it answers");
+    // An error draws no error (RFC 4443 2.4(e)); an echo request behind the
+    // same option does.
+    for (kind, answers) in [(1, 0), (137, 0), (128, 1)] {
+        after(1000);
+        let mut payload = vec![58, 0, 0xde, 4, 0, 0, 0, 0];
+        payload.extend_from_slice(&sealed(PEER, OWN, echo(kind, 5, b"abc")));
+        arrive(PEER, OWN, 60, 64, &payload);
+        assert_eq!(frames().len(), answers, "type {kind}");
+    }
+    // Forged from this host's own address, an advertisement changes no entry.
+    arrive_icmp(OWN, OWN, 255, neighbor(136, 0x60, PEER, &link_option(2, [2, 0, 0, 0, 0, 0x66])));
+    reply(OWN);
 }
 
 #[test]
@@ -635,6 +729,15 @@ fn icmpv6_errors_reach_the_socket_whose_echo_they_quote() {
             }
         }
     }
+    // An error goes to the source of the packet it quotes, so one from the wire
+    // is not about a packet from ::1.
+    let sk = socket();
+    sk.ops().connect(&sk, &at(ipv6::LOOPBACK, 0), false).unwrap();
+    let mut message = vec![1, 4, 0, 0, 0, 0, 0, 0];
+    let quoted = sealed(ipv6::LOOPBACK, ipv6::LOOPBACK, echo(128, ident(&sk), b""));
+    message.extend_from_slice(&ipv6::build(&ipv6::LOOPBACK, &ipv6::LOOPBACK, 58, 1, &quoted).unwrap());
+    arrive_icmp(PEER, OWN, 64, message);
+    assert_eq!(sk.common.take_error(), 0);
     // An unconnected socket hears only of packets this host sent, and not of a
     // quotation cut short, of another version, or of another protocol.
     let sk = socket();

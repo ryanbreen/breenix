@@ -193,12 +193,7 @@ impl<'a> Ipv6Packet<'a> {
                 HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT => {}
                 _ => return unrecognized,
             }
-            if rest.len() < 8 {
-                return Payload::Discard;
-            }
-            // A Fragment header's second byte is reserved: it is 8 bytes long.
-            let len = if next == FRAGMENT { 8 } else { (usize::from(rest[1]) + 1) * 8 };
-            let Some(header) = rest.get(..len) else {
+            let Some(header) = extension(next, rest) else {
                 return Payload::Discard;
             };
             match next {
@@ -226,9 +221,28 @@ impl<'a> Ipv6Packet<'a> {
                     }
                 }
             }
-            (next, named_at, at) = (header[0], at, at + len);
+            (next, named_at, at) = (header[0], at, at + header.len());
         }
     }
+
+    /// The type of the ICMPv6 message behind the extension headers, whatever
+    /// those ask for.
+    pub fn icmp_type(&self) -> Option<u8> {
+        let (mut next, mut at) = (self.bytes[NEXT_HEADER_AT], HEADER_SIZE);
+        while matches!(next, HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT) {
+            let header = extension(next, &self.bytes[at..])?;
+            (next, at) = (header[0], at + header.len());
+        }
+        self.bytes.get(at).copied().filter(|_| next == ICMPV6)
+    }
+}
+
+/// The extension header `kind` at the start of `rest`, unless it is cut short.
+/// It is 8 bytes or more.
+fn extension(kind: u8, rest: &[u8]) -> Option<&[u8]> {
+    // A Fragment header's second byte is reserved: it is 8 bytes long.
+    let len = if kind == FRAGMENT { 8 } else { (usize::from(*rest.get(1)?) + 1) * 8 };
+    rest.get(..len)
 }
 
 /// How the options in `area`, at `at` in the packet, end the packet's

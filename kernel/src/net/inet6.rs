@@ -18,7 +18,7 @@ use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Payload};
-use super::ndisc::{self, Action, Ndisc, Own, Status};
+use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
 use super::{counters, dhcp, ethernet, nd_timer, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
@@ -63,14 +63,18 @@ pub fn on() -> bool {
     ON.load(Ordering::Acquire)
 }
 
-/// Bring IPv6 up or down on `eth0` to match the interface: it needs a
-/// hardware address, to be up with a carrier, and the MTU RFC 8200 asks for.
+/// Bring IPv6 up or down on `eth0` to match the interface: it needs
+/// `kndiscd` for its timers, a hardware address, to be up with a carrier, and
+/// the MTU RFC 8200 asks for.
 /// Run after each change of those. It reads them again until they hold still,
 /// so concurrent changes end at the interface's state.
 pub fn refresh() {
     let wanted = || {
         let config = super::config();
-        let able = config.up && dhcp::carrier() && usize::from(config.mtu) >= ipv6::MIN_MTU;
+        let able = nd_timer::running()
+            && config.up
+            && dhcp::carrier()
+            && usize::from(config.mtu) >= ipv6::MIN_MTU;
         super::own_mac().filter(|_| able)
     };
     let mut mac = wanted();
@@ -121,24 +125,37 @@ fn carry_out(action: Action) {
     match action {
         Action::Discover { to, message, probe } => {
             // A lost solicitation is sent again when its timer fires.
-            if transmit(&to, message.bytes()).is_err() && probe {
+            let sent = transmit(&to, message.bytes()).is_ok();
+            if probe {
                 let now = now_ms();
-                with_nd(|nd| nd.probe_lost(now));
+                with_nd(|nd| nd.probe_done(sent, now));
             }
         }
-        // The send was accepted when the packet was queued.
+        // The send was accepted when the packet was queued. The MTU may have
+        // been lowered since.
         Action::Forward { to, packet } => {
-            let _ = transmit(&to, &packet);
+            if packet.len() <= usize::from(super::config().mtu) {
+                let _ = transmit(&to, &packet);
+            }
         }
-        Action::Unreachable(packet) => {
+        Action::Unreachable(packets) => {
             let Some(own) = own_valid() else { return };
-            let kind = (icmpv6::DESTINATION_UNREACHABLE, icmpv6::ADDRESS_UNREACHABLE);
-            // Without memory for it the error is lost, as it can be on a wire.
-            if let Ok(error) = icmpv6::error(&own, &own, kind, 0, &packet) {
-                let _ = output(&own, &own, HOP_LIMIT, &error, false);
+            for packet in packets.iter().flatten() {
+                // Without memory for it the error is lost, as it can be on a
+                // wire.
+                let _ = report_unreachable(&own, packet);
             }
         }
     }
+}
+
+/// Tell this host, at `own`, that `packet`'s neighbor did not answer. The
+/// report does not go by `lo`, which may be down.
+fn report_unreachable(own: &Addr, packet: &[u8]) -> Result<(), TxError> {
+    let kind = (icmpv6::DESTINATION_UNREACHABLE, icmpv6::ADDRESS_UNREACHABLE);
+    let error = icmpv6::error(own, own, kind, 0, packet)?;
+    let report = ipv6::build(own, own, ipv6::ICMPV6, HOP_LIMIT, &error)?;
+    super::enqueue_local_packet(report, Link::Ethernet)
 }
 
 fn transmit(to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
@@ -217,12 +234,18 @@ pub fn output(
         return Ok(());
     }
     let (packet, now) = (packet()?, now_ms());
-    match with_nd(|nd| nd.send(dst, packet, now)) {
-        Some((mac, packet)) => transmit(&mac, &packet),
-        None => {
+    let (sent, due) = with_nd(|nd| (nd.send(src, dst, packet, now), nd.next_due()));
+    match sent {
+        Sent::Now(mac, packet) => {
+            // The neighbor may have to confirm its address later.
+            nd_timer::note(due);
+            transmit(&mac, &packet)
+        }
+        Sent::Held => {
             pump();
             Ok(())
         }
+        Sent::Refused => Err(TxError::NoRoute),
     }
 }
 
@@ -233,22 +256,30 @@ pub fn receive(mac: &[u8; 6], data: &[u8]) {
     let Some(own) = own() else { return };
     let Some(ip) = Ipv6Packet::parse(data, Link::Ethernet) else { return };
     let group = ipv6::is_multicast(&ip.dst);
-    // Drop what is not from this link and for this host. A packet to one host
+    // Drop what is not from this link and for this host. The interface-local
+    // scope has no wire (RFC 4291 section 2.7), and a packet to one host
     // inside a frame to many could make each of them answer it (RFC 4443
     // section 2.4(e)).
     if !(ip.src == ipv6::UNSPECIFIED || ipv6::is_link_local(&ip.src))
         || !(ip.dst == own.addr || member(&ip.dst, &own.addr))
+        || group && ipv6::group_scope(&ip.dst) <= 1
         || !group && mac[0] & 1 != 0
     {
         return;
     }
+    let kind = match ip.payload() {
+        Payload::Icmp { message, .. } => message.first().copied(),
+        _ => None,
+    };
     // Another node with this host's address is told of by its advertisement;
     // whatever else comes from that address is forged.
-    let advertised = matches!(
-        ip.payload(),
-        Payload::Icmp { message: [ndisc::NEIGHBOR_ADVERTISEMENT, ..], .. }
-    );
-    if ip.src == own.addr && !advertised {
+    if ip.src == own.addr && kind != Some(ndisc::NEIGHBOR_ADVERTISEMENT) {
+        return;
+    }
+    // Until the address is this host's, only neighbor discovery reaches it
+    // (RFC 4862 section 5.4).
+    let discovery = matches!(kind, Some(ndisc::NEIGHBOR_SOLICITATION | ndisc::NEIGHBOR_ADVERTISEMENT));
+    if !group && own.status != Status::Valid && !discovery {
         return;
     }
     let _ = handle(&ip);
@@ -302,8 +333,9 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
             watchers.deliver(ip, message);
         }
         _ => {
-            // Only this host's own packets have senders here to tell.
-            let ours = |quote: &Quote| quote.src == ipv6::LOOPBACK || Some(quote.src) == own_valid();
+            // An error goes to the source of the packet it quotes, which was
+            // one of this host's addresses if a socket here sent it.
+            let ours = |quote: &Quote| quote.src == ip.dst && !ipv6::is_multicast(&ip.dst);
             if let Some(quote) = Quote::of(message).filter(ours) {
                 let Some(watchers) = Watchers::of(quote.ident) else {
                     return Handled::Retry;
@@ -343,6 +375,9 @@ fn answer_echo(ip: &Ipv6Packet, message: &[u8]) {
 /// Tell `ip`'s sender that this host could not process it: a Parameter
 /// Problem (RFC 4443 section 3.4), at most one per `ERROR_INTERVAL_MS`.
 fn complain(ip: &Ipv6Packet, code: u8, pointer: u32) {
+    if ip.icmp_type().is_some_and(|kind| !icmpv6::draws_errors(kind)) {
+        return;
+    }
     let Some(src) = answers_from(ip) else { return };
     let (last, now) = (LAST_ERROR_MS.load(Ordering::Relaxed), now_ms());
     let due = now >= last.saturating_add(ERROR_INTERVAL_MS);

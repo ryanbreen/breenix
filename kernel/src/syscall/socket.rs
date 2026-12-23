@@ -529,7 +529,13 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         // Only the option's own bytes are read, so a value that ends at the
         // end of a page is never read past.
         let mut value = [0u8; 16];
-        let n = opts::value_len(level as i32, name as i32, len as usize).min(value.len());
+        // ipv6(7)'s options are IPv6 sockets'; to another they are unknown.
+        let n = if level as i32 == opts::IPPROTO_IPV6 && sk.family != AF_INET6 {
+            len as usize
+        } else {
+            opts::value_len(level as i32, name as i32, len as usize)
+        }
+        .min(value.len());
         user(userptr::read_user_bytes(value.as_mut_ptr(), optval, n))?;
         opts::setsockopt(&sk, level as i32, name as i32, &value[..n])?;
         Ok(0)

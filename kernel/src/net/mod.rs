@@ -1444,6 +1444,9 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
         if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
             if ip.protocol == ipv4::PROTOCOL_TCP {
                 tap_received_frames(frames);
+                if !passes_multicast(&frame.dst_mac) {
+                    return Ok(());
+                }
                 begin_frame(&frame, frames.len());
                 ipv4::handle_ipv4_frames(&ip, packet, batch);
                 return Ok(());

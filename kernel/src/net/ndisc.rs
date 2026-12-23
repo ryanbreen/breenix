@@ -81,12 +81,23 @@ impl Message {
 #[derive(Debug)]
 pub enum Action {
     /// Send `message` to the hardware address `to`. `probe` is a duplicate
-    /// address probe, whose failure `probe_lost` must hear of.
+    /// address probe: tell `probe_done` whether the device took it.
     Discover { to: [u8; 6], message: Message, probe: bool },
     /// Send a packet that waited for `to`.
     Forward { to: [u8; 6], packet: Vec<u8> },
-    /// Tell the packet's sender that the neighbor did not answer.
-    Unreachable(Vec<u8>),
+    /// Tell the packets' senders that the neighbor did not answer.
+    Unreachable([Option<Vec<u8>>; PENDING]),
+}
+
+/// What became of a packet given to `send`.
+#[derive(Debug)]
+pub enum Sent {
+    /// It goes to this hardware address now.
+    Now([u8; 6], Vec<u8>),
+    /// It waits for the neighbor's answer.
+    Held,
+    /// Its source is not the interface's address, or not usable any more.
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,12 +121,20 @@ struct Interface {
     mac: [u8; 6],
     own: Own,
     nonce: [u8; 6],
-    /// While tentative: when the next step is due, and whether the
-    /// solicitation went out.
-    due: u64,
-    probed: bool,
+    probe: Probe,
     /// This boot's reachable time (section 6.3.2 spreads it).
     reachable_ms: u64,
+}
+
+/// The duplicate address probe of a tentative address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Probe {
+    /// To be sent at this time.
+    Due(u64),
+    /// With the caller, which says when the device has it (`probe_done`).
+    Sending,
+    /// Sent: the address is ours if no other node has answered by this time.
+    Sent(u64),
 }
 
 /// Section 7.3.2's states.
@@ -230,8 +249,7 @@ impl Ndisc {
             nonce,
             // RFC 4862 section 5.4.2 delays the first message, so that nodes
             // started together do not send at the same time.
-            due: now + random[1] % MAX_SOLICITATION_DELAY_MS,
-            probed: false,
+            probe: Probe::Due(now + random[1] % MAX_SOLICITATION_DELAY_MS),
             // Section 6.3.2: 0.5 to 1.5 times the base.
             reachable_ms: REACHABLE_MS / 2 + (random[1] >> 32) % REACHABLE_MS,
         });
@@ -264,10 +282,16 @@ impl Ndisc {
         let at = (0..NEIGHBORS)
             .find(|&at| self.neighbors[at].as_ref().is_some_and(|neighbor| neighbor.addr == *addr))
             .or_else(|| (0..NEIGHBORS).find(|&at| self.neighbors[at].is_none()))
-            // One learned from its own solicitation and not yet sent to goes
-            // first, so a flood of those does not displace one in use.
+            // One that has not answered, or was learned from its own
+            // solicitation and not yet sent to, goes first, so a flood of
+            // either does not displace one in use.
             .or_else(|| {
-                (0..NEIGHBORS).min_by_key(|&at| self.neighbors[at].as_ref().map(|neighbor| neighbor.used))
+                (0..NEIGHBORS).min_by_key(|&at| {
+                    self.neighbors[at].as_ref().map(|neighbor| {
+                        let answered = !matches!(neighbor.state, State::Incomplete { .. });
+                        (answered && neighbor.used != 0, neighbor.used)
+                    })
+                })
             })
             .unwrap_or(0);
         let slot = &mut self.neighbors[at];
@@ -283,9 +307,12 @@ impl Ndisc {
         })
     }
 
-    /// Send `packet` to the on-link neighbor `dst`: the hardware address it
-    /// goes to now, unless it has to wait for the neighbor's answer.
-    pub fn send(&mut self, dst: &Addr, packet: Vec<u8>, now: u64) -> Option<([u8; 6], Vec<u8>)> {
+    /// Send `packet` from `src` to the on-link neighbor `dst`. It may set a
+    /// deadline (`next_due`) even when the packet goes now.
+    pub fn send(&mut self, src: &Addr, dst: &Addr, packet: Vec<u8>, now: u64) -> Sent {
+        if self.own() != Some(Own { addr: *src, status: Status::Valid }) {
+            return Sent::Refused;
+        }
         let known = self.find(dst).is_some();
         let neighbor = self.entry(dst, [0; 6]);
         if !known {
@@ -295,7 +322,7 @@ impl Ndisc {
         match neighbor.state {
             State::Incomplete { .. } => {
                 neighbor.hold(packet);
-                return None;
+                return Sent::Held;
             }
             State::Reachable { until } if now < until => {}
             State::Reachable { .. } | State::Stale => {
@@ -303,7 +330,7 @@ impl Ndisc {
             }
             State::Delay { .. } | State::Probe { .. } => {}
         }
-        Some((neighbor.mac, packet))
+        Sent::Now(neighbor.mac, packet)
     }
 
     /// Handle `message`, a solicitation in `ip`, and give the advertisement it
@@ -377,6 +404,11 @@ impl Ndisc {
             }
             return;
         }
+        // From another node with this host's address, which speaks for that
+        // address alone.
+        if ip.src == interface.own.addr {
+            return;
+        }
         let reachable = State::Reachable { until: now + interface.reachable_ms };
         // An advertisement nobody asked for makes no entry.
         let Some(neighbor) = self.find(&target) else {
@@ -411,16 +443,17 @@ impl Ndisc {
     pub fn poll(&mut self, now: u64) -> Option<Action> {
         let interface = self.interface.as_mut()?;
         let (own, mac) = (interface.own.addr, interface.mac);
-        if interface.own.status == Status::Tentative && now >= interface.due {
-            interface.due = now + RETRANS_MS;
-            if interface.probed {
-                interface.own.status = Status::Valid;
-            } else {
-                interface.probed = true;
-                let group = ipv6::solicited_node(&own);
-                let option = Some((NONCE, interface.nonce));
-                let message = Message::new(NEIGHBOR_SOLICITATION, 0, &UNSPECIFIED, &group, &own, option);
-                return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: true });
+        if interface.own.status == Status::Tentative {
+            match interface.probe {
+                Probe::Due(at) if now >= at => {
+                    interface.probe = Probe::Sending;
+                    let group = ipv6::solicited_node(&own);
+                    let option = Some((NONCE, interface.nonce));
+                    let message = Message::new(NEIGHBOR_SOLICITATION, 0, &UNSPECIFIED, &group, &own, option);
+                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: true });
+                }
+                Probe::Sent(until) if now >= until => interface.own.status = Status::Valid,
+                _ => {}
             }
         }
         for slot in &mut self.neighbors {
@@ -448,11 +481,11 @@ impl Ndisc {
                     let message = solicit(&group, &neighbor.addr);
                     return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: false });
                 }
+                // The entry goes with its packets, so a later send starts over.
                 State::Incomplete { .. } => {
-                    if let Some(packet) = neighbor.take_pending() {
-                        return Some(Action::Unreachable(packet));
-                    }
+                    let packets = core::mem::take(&mut neighbor.pending);
                     *slot = None;
+                    return Some(Action::Unreachable(packets));
                 }
                 State::Probe { sent, .. } if sent >= MAX_SOLICITS => *slot = None,
                 state => {
@@ -466,13 +499,13 @@ impl Ndisc {
         None
     }
 
-    /// The device did not take a duplicate address probe, so silence does not
-    /// mean the address is free: send it again later.
-    pub fn probe_lost(&mut self, now: u64) {
+    /// Whether the device took the duplicate address probe. Silence after one
+    /// it did not take does not mean the address is free: that is sent again.
+    pub fn probe_done(&mut self, sent: bool, now: u64) {
         if let Some(interface) = self.interface.as_mut() {
-            if interface.own.status == Status::Tentative {
-                interface.probed = false;
-                interface.due = now + RETRANS_MS;
+            if interface.probe == Probe::Sending {
+                let next = now + RETRANS_MS;
+                interface.probe = if sent { Probe::Sent(next) } else { Probe::Due(next) };
             }
         }
     }
@@ -480,7 +513,10 @@ impl Ndisc {
     /// When `poll` next has something to do.
     pub fn next_due(&self) -> Option<u64> {
         let interface = self.interface.as_ref()?;
-        let probe = (interface.own.status == Status::Tentative).then_some(interface.due);
+        let probe = match interface.probe {
+            Probe::Due(at) | Probe::Sent(at) if interface.own.status == Status::Tentative => Some(at),
+            _ => None,
+        };
         self.neighbors.iter().flatten().filter_map(Neighbor::due).chain(probe).min()
     }
 }

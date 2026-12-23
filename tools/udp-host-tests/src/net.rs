@@ -23,7 +23,10 @@ pub fn config() -> interface::NetConfig {
     let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
     let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
     table.set_static([10, 0, 2, 15], [255, 255, 255, 0], gateway);
-    table.config(|| 0)
+    let mut config = table.config(|| 0);
+    config.mtu = MTU.load(core::sync::atomic::Ordering::Relaxed);
+    config.loopback_up = !LO_DOWN.load(core::sync::atomic::Ordering::Relaxed);
+    config
 }
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)
@@ -112,10 +115,28 @@ pub mod inet6;
 pub mod ipv6;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
-/// The checks run what is due themselves (`inet6::pump`), as `kndiscd` would.
+/// `kndiscd`'s part, played by the checks' clock: discovery runs again only at
+/// a deadline it was told of.
 pub mod nd_timer {
-    pub fn note(_: Option<u64>) {}
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static DUE: AtomicU64 = AtomicU64::new(u64::MAX);
+    pub fn running() -> bool {
+        true
+    }
+    pub fn note(due: Option<u64>) {
+        DUE.fetch_min(due.unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+    pub fn run() {
+        if DUE.load(Ordering::Relaxed) <= super::NOW_MS.load(Ordering::Relaxed) {
+            DUE.store(u64::MAX, Ordering::Relaxed);
+            note(super::inet6::run_due());
+        }
+    }
 }
+/// The MTU SIOCSIFMTU set.
+pub static MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(1500);
+/// Set while `lo` is down.
+pub static LO_DOWN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// The frames IPv6 sent, as (destination, payload).
 pub static FRAMES: std::sync::Mutex<Vec<([u8; 6], Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
 /// The monotonic clock, which only the checks move.

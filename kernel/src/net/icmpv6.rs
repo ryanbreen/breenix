@@ -15,12 +15,20 @@ pub const PARAMETER_PROBLEM: u8 = 4;
 const FIRST_INFORMATIONAL: u8 = 128;
 pub const ECHO_REQUEST: u8 = 128;
 pub const ECHO_REPLY: u8 = 129;
+/// RFC 4861 section 4.5.
+const REDIRECT: u8 = 137;
 /// Destination Unreachable's code for a neighbor that does not answer
 /// (RFC 4861 section 7.2.2).
 pub const ADDRESS_UNREACHABLE: u8 = 3;
 
 /// Type, code, checksum, and four bytes that depend on the type.
 pub const MESSAGE_HEADER: usize = 8;
+
+/// Whether a message of type `kind` may be answered with an error (section
+/// 2.4(e)).
+pub fn draws_errors(kind: u8) -> bool {
+    kind >= FIRST_INFORMATIONAL && kind != REDIRECT
+}
 
 /// Fill in the checksum of `message`, from `src` to `dst`.
 pub fn seal(src: &Addr, dst: &Addr, message: &mut [u8]) {

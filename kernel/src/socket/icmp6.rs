@@ -277,16 +277,18 @@ impl Icmp6Sock {
             return Ok(ident);
         }
         with_registry(|entries| {
-            self.with_state(|s| {
-                if let Some(ident) = s.ident {
-                    return Ok(ident);
-                }
-                let ident = free_ident(entries)?;
-                enter(entries, Some(ident), sk)?;
-                s.ident = Some(ident);
-                Ok(ident)
+            self.with_state(|s| match s.ident {
+                Some(ident) => Ok(ident),
+                None => Self::choose(s, entries, sk),
             })
         })
+    }
+
+    fn choose(s: &mut State, entries: &mut Vec<icmp::Entry>, sk: &Arc<Socket>) -> Result<u16, i32> {
+        let ident = free_ident(entries)?;
+        enter(entries, Some(ident), sk)?;
+        s.ident = Some(ident);
+        Ok(ident)
     }
 }
 
@@ -303,9 +305,17 @@ impl ProtoOps for Icmp6Sock {
             return Err(EINVAL);
         }
         bindable(sk, &addr, scope_id)?;
-        self.identify(sk)?;
-        self.with_state(|s| s.local = addr);
-        Ok(())
+        with_registry(|entries| {
+            self.with_state(|s| {
+                // Another bind or send may have been first.
+                if s.ident.is_some() {
+                    return Err(EINVAL);
+                }
+                Self::choose(s, entries, sk)?;
+                s.local = addr;
+                Ok(())
+            })
+        })
     }
 
     fn connect(&self, sk: &Arc<Socket>, addr: &SockAddr, _nonblock: bool) -> Result<(), i32> {

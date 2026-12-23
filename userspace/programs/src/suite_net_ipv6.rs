@@ -158,7 +158,7 @@ pub(super) fn loopback() -> CaseResult {
             inet[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
             refused("an IPv4 address", sock.sendto(&echo(b""), Some(&inet)), EAFNOSUPPORT)?;
             refused("a global address", sock.sendto(&echo(b""), Some(&name(GLOBAL, 0, 0))), ENETUNREACH)?;
-            refused("another host's address", sock.named(nr::BIND, &name(GLOBAL, 0, 0)), EADDRNOTAVAIL)?;
+            refused("another host's address", open()?.named(nr::BIND, &name(GLOBAL, 0, 0)), EADDRNOTAVAIL)?;
             ok("IPV6_UNICAST_HOPS", sock.set(IPPROTO_IPV6, IPV6_UNICAST_HOPS, &9i32.to_ne_bytes()))?;
             want(sock.get_int(IPPROTO_IPV6, IPV6_UNICAST_HOPS) == Ok(9), "IPV6_UNICAST_HOPS reads back another value")?;
             refused("256 hops", sock.set(IPPROTO_IPV6, IPV6_UNICAST_HOPS, &256i32.to_ne_bytes()), EINVAL)
@@ -227,9 +227,10 @@ pub(super) fn neighbor() -> CaseResult {
         ok("the echo request", sock.sendto(&echo(b"anyone"), Some(&name(NOBODY, 0, ETHERNET))))?;
         // Three solicitations a second apart (RFC 4861 section 10), then the
         // error.
-        let asked = tap.collect(Duration::from_secs(4), 3, |data, from| {
+        let ours = |data: &[u8], from: &[u8]| {
             data.len() >= 72 && data[40] == NEIGHBOR_SOLICITATION && data[48..64] == NOBODY && from[10] == PACKET_OUTGOING
-        })?;
+        };
+        let asked = tap.collect(Duration::from_secs(4), 3, ours)?;
         want(asked.len() == 3, format!("{} solicitations went out", asked.len()))?;
         let mut group = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0, 0, 0];
         group[13..].copy_from_slice(&NOBODY[13..]);
@@ -240,6 +241,7 @@ pub(super) fn neighbor() -> CaseResult {
             )?;
         }
         let got = receive(&sock, "the error", MSG_ERRQUEUE, Duration::from_secs(4))?;
+        want(tap.collect(Duration::from_millis(100), 1, ours)?.is_empty(), "a fourth solicitation went out")?;
         want(got.data[8..] == *b"anyone" && got.from == name(NOBODY, 0, ETHERNET), "the error is about another packet")?;
         let Some((_, _, error)) = got.control.iter().find(|(level, kind, _)| (*level, *kind) == (IPPROTO_IPV6, IPV6_RECVERR)) else {
             return fail("no IPV6_RECVERR message");
