@@ -112,6 +112,7 @@ fn main() {
     save("users", &mut users, WINDOW);
     users.app.selected = 1;
     users.app.status = "Password set for robin".into();
+    users.say(0);
     users.key(&KeyInput::new(Key::Tab));
     save("users-other", &mut users, WINDOW);
     users.key(&KeyInput::new(Key::Tab));

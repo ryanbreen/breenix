@@ -243,7 +243,11 @@ pub fn size_in(size: f32, height: i32, theme: &Theme) -> f32 {
 }
 /// `fit` with `mark` in the ellipsis's place.
 pub(crate) fn fit_with<'a>(text: &'a str, width: i32, size: f32, theme: &Theme, mark: &str) -> Cow<'a, str> {
-    let measure = |s: &str| text_width_at(s.as_bytes(), size, theme);
+    fit_measured(text, width, mark, |s| text_width_at(s.as_bytes(), size, theme))
+}
+/// `fit` with `mark` in the ellipsis's place, for text the app draws in a font of its own:
+/// `measure` gives a text's width in that font.
+pub fn fit_measured<'a>(text: &'a str, width: i32, mark: &str, mut measure: impl FnMut(&str) -> i32) -> Cow<'a, str> {
     if text.is_empty() || (width > 0 && measure(text) <= width) { return Cow::Borrowed(text); }
     if width <= 0 || measure(mark) > width { return Cow::Borrowed(""); }
     let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();

@@ -19,6 +19,7 @@ use libgfx::surface::{Rect as Clip, Surface as FrameBuf};
 use crate::clipboard;
 use crate::drawing as shapes;
 use crate::input::{Key, KeyInput};
+use crate::pointer;
 use crate::secret_field::{wipe, SecretField};
 use crate::shortcut::{self, standard};
 use crate::text::{self, Align};
@@ -556,6 +557,9 @@ impl TextField {
             return TextEvent::None;
         }
         let (x, y) = (input.mouse_x, input.mouse_y);
+        // A press that began elsewhere keeps its own pointer on its way over the field.
+        let held = input.mouse_down && !input.mouse_pressed;
+        if self.drag.is_some() || !held && self.rect.contains(x, y) { pointer::want(pointer::Shape::Text); }
         let old = (self.cursor, self.anchor, self.scroll, self.focused);
         if input.mouse_pressed {
             self.focused = self.rect.contains(x, y);

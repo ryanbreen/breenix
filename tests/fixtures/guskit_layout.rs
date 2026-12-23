@@ -146,7 +146,9 @@ impl App {
     fn logical_window(&self)->Rect {Rect::new(0,0,self.window.0 as i32/self.layout.scale,self.window.1 as i32/self.layout.scale)}
     fn draw_modal(&self,_:&mut Surface,_:&Theme) {}
     fn draw_bars(&self,_:&mut Surface,_:&Theme) {}
-    // The buttons, the popover's panel and the tooltip draw through the toolkit too.
+    // The status line, the buttons, the popover's panel, and the tooltip do too.
+    fn fit_name(&self,_:Option<&mut CachedFont>,_:f32,name:&str,_:&Theme)->String {name.into()}
+    fn draw_status(&self,_:&mut Surface,_:i32,_:&Theme) {}
     fn draw_controls(&self,_:&mut Surface,_:&Theme) {}
     fn draw_popover(&self,_:&mut Surface,_:&Theme) {}
     fn draw_tooltip(&self,_:&mut Surface,_:&Theme) {}

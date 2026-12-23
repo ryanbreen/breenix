@@ -1,0 +1,15 @@
+1:int one(void)
+2:{
+3:	int a = 1;
+4:
+5:	return a;
+6:}
+7:int two(void)
+8:{
+9:	int b = 2;
+10:	int c = 3;
+9:	int c = 4;
+11:
+12:	return b;
+12:	/* end */
+13:}

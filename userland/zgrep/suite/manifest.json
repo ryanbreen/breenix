@@ -172,6 +172,23 @@
       "tree": [
         "pwned"
       ]
-    }
+    },
+    {"id": "extended", "argv": ["-En", "^(cat|ID).*[0-9]", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "basic", "argv": ["-Gn", "c\\(a\\)t\\|ID", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "perl", "argv": ["-Po", "ID=\\K\\d+", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "words", "argv": ["-win", "cat", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "exact", "argv": ["-vxc", "cat 42", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "case-kept", "argv": ["-y", "--no-ignore-case", "-n", "CAT", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "colour", "argv": ["--color=always", "cat", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "list", "argv": ["-l", "cat", "log.gz", "b"], "source": "gnu", "fixture": "log"},
+    {"id": "unlisted", "argv": ["-L", "cat", "log.gz", "b"], "source": "gnu", "fixture": "log"},
+    {"id": "limit", "argv": ["-m1", "-nA1", "cat", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "before", "argv": ["-nB1", "--group-separator=gap", "nap\\|42", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "around", "argv": ["-nC1", "--no-group-separator", "alpha\\|42", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "offsets", "argv": ["-HobT", "cat", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "passed-on", "argv": ["-sU", "--line-buffered", "-Dread", "cat", "log.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "label", "argv": ["-H", "--label=input", "cat"], "source": "gnu"},
+    {"id": "binary-files", "argv": ["--binary-files=text", "-c", "hit", "bin.gz"], "source": "gnu", "fixture": "log"},
+    {"id": "binary-skip", "argv": ["-I", "hit", "bin.gz"], "source": "gnu", "fixture": "log"}
   ]
 }

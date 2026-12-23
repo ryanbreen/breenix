@@ -1,0 +1,14 @@
+int one(void)	   (
+{		   (
+	int a =    (
+		   (
+	return a   (
+}		   (
+int two(void)	   (
+{		   (
+	int b =    |		int c = 
+	int c =    <
+		   (
+	return b   (
+		   >		/* end *
+}		   (

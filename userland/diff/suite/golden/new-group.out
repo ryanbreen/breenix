@@ -1,0 +1,4 @@
+	int b = 2;
+	int c = 3;
+new:	int c = 4;
+new:	/* end */

@@ -78,6 +78,18 @@ pub enum Event {
     PointerEnter { x: i32, y: i32 },
     PointerLeave { x: i32, y: i32 },
     PointerCancel,
+    /// Something is being dragged over this window, from this one or another: `kind` names what
+    /// it is. Read it with `drag::read`, and say with `drag::answer` whether a release here
+    /// would take it. It comes again as the pointer moves and as the modifiers change.
+    DragOver { x: i32, y: i32, modifiers: Modifiers, kind: String },
+    /// The drag that was over this window left it, or was cancelled.
+    DragLeave,
+    /// The drag this window accepted was released here. Call `drag::finish` once the drop has
+    /// done its work.
+    DragDrop { x: i32, y: i32, modifiers: Modifiers },
+    /// The drag this window started is over, and so is whatever its drop did: what it dragged
+    /// may have moved.
+    DragEnded,
     /// Scroll steps: `delta_y` > 0 scrolls up, `delta_x` > 0 right.
     Scroll { delta_x: i32, delta_y: i32 },
     /// This window gained keyboard focus.
@@ -144,6 +156,10 @@ impl Event {
             event_kind::POINTER_ENTER => Event::PointerEnter { x: raw.x, y: raw.y },
             event_kind::POINTER_LEAVE => Event::PointerLeave { x: raw.x, y: raw.y },
             event_kind::POINTER_CANCEL => Event::PointerCancel,
+            event_kind::DRAG_OVER => Event::DragOver { x: raw.x, y: raw.y, modifiers, kind: text },
+            event_kind::DRAG_LEAVE => Event::DragLeave,
+            event_kind::DRAG_DROP => Event::DragDrop { x: raw.x, y: raw.y, modifiers },
+            event_kind::DRAG_ENDED => Event::DragEnded,
             event_kind::SCROLL => Event::Scroll { delta_x: raw.scroll_x, delta_y: raw.scroll_y },
             event_kind::FOCUS_GAINED => Event::FocusGained,
             event_kind::FOCUS_LOST => Event::FocusLost,

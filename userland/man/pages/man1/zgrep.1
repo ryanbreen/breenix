@@ -22,8 +22,19 @@ default when you supply several files.
 .TP
 .B \-i, \-n, \-c, \-l, \-q
 Ignore case, number lines, count matching lines, list matching files,
-or suppress output. Other search options are described in grep(1).
+or suppress output.
+.TP
+.B \-E, \-F, \-G, \-P
+Read the pattern as an extended, fixed, basic, or Perl expression.
+.TP
+.B \-v, \-w, \-x, \-o
+Select lines that do not match, whole words, or whole lines, or print only
+the matching text.
+.TP
+.B \-A N, \-B N, \-C N, \-m N
+Show lines after, before, or around each match, or stop after N matches.
 .PP
+These and the other search options work as grep(1) describes.
 Recursive search, directory actions, inclusion and exclusion filters,
 and NUL modes are unsupported. Use \-\- before a pattern starting with a dash.
 .SH ENVIRONMENT

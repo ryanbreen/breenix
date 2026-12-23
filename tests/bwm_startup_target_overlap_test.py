@@ -48,7 +48,7 @@ mod pace{#[derive(Default)]pub struct Timing;}
 #[derive(Default)]struct CheckWorkspace;
 const BLACK:u32=0;
 fn wait_for_admission()->Result<(),String>{Ok(())}
-struct Compositor{context:u64,width:u32,height:u32,scene:u64,atlas:u64,scanout:[u64;2],last_serial:u64,last_timing:pace::Timing,next:usize,desktop:Surface,background:Surface,sampled:Vec<()>,check_first:u64,check_workspace:CheckWorkspace,appbar_top:i32,scale:i32,full:bool}
+struct Compositor{context:u64,width:u32,height:u32,scene:u64,atlas:u64,scanout:[u64;2],last_serial:u64,last_timing:pace::Timing,next:usize,desktop:Surface,background:Surface,sampled:Vec<()>,check_first:u64,check_workspace:CheckWorkspace,appbar_top:i32,scale:i32,full:bool,label:Option<()>}
 impl Compositor{@METHODS@}
 @DROP@
 #[test]fn claim_can_remain_pending_until_all_targets_exist(){
@@ -57,7 +57,7 @@ impl Compositor{@METHODS@}
  assert_eq!(epoch,19);let gpu=opened.unwrap();
  assert_eq!(CONTEXTS.load(Ordering::SeqCst),1);assert_eq!(CLEARS.load(Ordering::SeqCst),1);assert_eq!(ATLASES.load(Ordering::SeqCst),1,"shadows were not drawn");
  assert_eq!((gpu.context,gpu.width,gpu.height,gpu.appbar_top,gpu.scale),(7,2560,1600,1528,2));
- assert_eq!((gpu.last_serial,gpu.next,gpu.check_first,gpu.full),(0,0,0,true));
+ assert_eq!((gpu.last_serial,gpu.next,gpu.check_first,gpu.full,gpu.label),(0,0,0,true,None));
  let _=(&gpu.desktop,&gpu.background,&gpu.last_timing,&gpu.sampled,&gpu.check_workspace);
  drop(gpu);assert_eq!(DROPPED.load(Ordering::SeqCst),4);
  // Recovery uses the same allocation/clear path without a claim wait.

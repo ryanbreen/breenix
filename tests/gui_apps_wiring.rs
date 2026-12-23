@@ -57,6 +57,7 @@ fn apps_on_the_runner_have_no_loop_of_their_own() {
         ("bcheck", include_str!("../userspace/programs/src/bcheck.rs")),
         ("blog", include_str!("../userspace/programs/src/blog.rs")),
         ("blauncher", include_str!("../userspace/programs/src/blauncher.rs")),
+        ("bfontpicker", include_str!("../userspace/programs/src/bfontpicker.rs")),
         ("bounce", include_str!("../userspace/programs/src/bounce.rs")),
         ("stage", stage),
         ("particles", include_str!("../userspace/programs/src/particles.rs")),
@@ -79,14 +80,6 @@ fn apps_on_the_runner_have_no_loop_of_their_own() {
     for required in ["win.wait_dispatch(", "win.commit_no_change()", "win.set_tree(", "win.present()", "win.apply_resize("] {
         assert!(runner.contains(required), "runner: missing {required}");
     }
-}
-
-#[test]
-fn bfontpicker_dispatches_input_before_presenting() {
-    let source = include_str!("../userspace/programs/src/bfontpicker.rs");
-    assert!(!source.contains("win.poll_events()"));
-    assert!(source.contains("win.dispatch(|delivered|"));
-    assert!(source.contains("Handled::Redraw"));
 }
 
 #[test]

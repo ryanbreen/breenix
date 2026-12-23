@@ -50,6 +50,11 @@ pub(super) enum Action {
     Wheel(i32),
     Cancel,
 }
+/// The topmost window whose content is at `point`.
+pub(super) fn topmost(stack: &Stack, contents: &[Content], point: (i32, i32)) -> Option<Content> {
+    stack.order().iter().rev().filter(|id| !stack.minimized(**id))
+        .find_map(|&id| contents.iter().copied().find(|c| c.id == id && c.contains(point)))
+}
 pub(super) fn motion_action(previous: (i32, i32), current: (i32, i32)) -> Action {
     if previous == current { Action::Stationary } else { Action::Move }
 }
@@ -90,6 +95,20 @@ impl Router {
     }
     pub(super) fn grabbed(&self, device: u32) -> bool {
         self.devices.get(&device).is_some_and(|d| d.grab.is_some())
+    }
+    /// Take the press window `id` holds, for a drag that may leave it: the window hears no more of
+    /// it. Gives the device while the left button is down.
+    pub(super) fn hand_over(&mut self, id: u64) -> Option<u32> {
+        let (&device, d) = self.devices.iter_mut().find(|(_, d)| d.captured & 1 != 0 && d.grab.is_some_and(|g| g.id == id))?;
+        (d.grab, d.captured) = (None, 0);
+        Some(device)
+    }
+    /// The window that holds a press, or else the one under the pointer.
+    pub(super) fn over(&self) -> Option<u64> {
+        self.holder().or(self.hover.map(|(_, c)| c.id))
+    }
+    pub(super) fn holder(&self) -> Option<u64> {
+        self.devices.values().find_map(|d| d.grab).map(|c| c.id)
     }
     /// Cancel disappearing or minimized targets using their last known geometry.
     pub(super) fn reconcile(&mut self, stack: &Stack, contents: &[Content]) -> Vec<Notice> {
@@ -153,19 +172,7 @@ impl Router {
             }
             return out;
         }
-        let hit = content_enabled
-            .then(|| {
-                stack.order().iter().rev().find_map(|&id| {
-                    if stack.minimized(id) {
-                        return None;
-                    }
-                    contents
-                        .iter()
-                        .copied()
-                        .find(|c| c.id == id && c.contains(point))
-                })
-            })
-            .flatten();
+        let hit = content_enabled.then(|| topmost(stack, contents, point)).flatten();
         let d = self.devices.entry(device).or_default();
         d.point = point;
         if self.hover.map(|(_, c)| c.id) != hit.map(|c| c.id) {

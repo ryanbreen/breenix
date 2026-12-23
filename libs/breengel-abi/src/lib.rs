@@ -547,6 +547,9 @@ pub mod cursor_shape {
     pub const RESIZE_NWSE: u32 = 3;
     pub const RESIZE_NESW: u32 = 4;
     pub const HIDDEN: u32 = 5;
+    /// The shapes from here on are ones a compositor draws itself; `SET_CURSOR` refuses them.
+    pub const TEXT: u32 = 6;
+    pub const HAND: u32 = 7;
 }
 
 /// Argument of `SET_CURSOR`.
@@ -725,8 +728,16 @@ pub mod event_kind {
     pub const POINTER_ENTER: u16 = 16;
     pub const POINTER_LEAVE: u16 = 17;
     pub const POINTER_CANCEL: u16 = 18;
+    /// A drag is over this window at `x`, `y`; `text` names what it carries.
+    pub const DRAG_OVER: u16 = 19;
+    /// The drag that was over this window left it, or was cancelled.
+    pub const DRAG_LEAVE: u16 = 20;
+    /// The drag this window accepted was released at `x`, `y`.
+    pub const DRAG_DROP: u16 = 21;
+    /// The drag this window started is over, and so is whatever its drop did.
+    pub const DRAG_ENDED: u16 = 22;
     /// Highest assigned event kind; extend with the catalogue.
-    pub const LAST: u16 = POINTER_CANCEL;
+    pub const LAST: u16 = DRAG_ENDED;
 }
 
 /// `WindowEvent.flags` bit 0: a repeat.

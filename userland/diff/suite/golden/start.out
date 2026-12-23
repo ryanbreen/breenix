@@ -1,0 +1,7 @@
+Only in r: more
+diff -r -S more --no-dereference -- l/skip.o r/skip.o
+1c1
+< 1
+---
+> 2
+Symbolic links l/zlink and r/zlink differ

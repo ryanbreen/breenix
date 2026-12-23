@@ -1,9 +1,11 @@
 /* Breenix process-control extension. ISO C17/POSIX.1-2024 do not specify
  * these operations. SET_CHILD_SUBREAPER takes an int (nonzero enables), and
  * GET_CHILD_SUBREAPER takes an int * receiving 0 or 1. The setting survives
- * exec and is not inherited by fork. Other requests return ENOSYS.
+ * exec and is not inherited by fork.
  * Request IDs are our reserved "BR" namespace (ASCII B=0x42, R=0x52 in the
- * implementation's execution character set), followed by an ordinal. */
+ * implementation's execution character set), followed by an ordinal.
+ * The requests about capabilities and no_new_privs keep the numbers and the
+ * long arguments prctl(2) publishes. Other requests return ENOSYS. */
 #ifndef _SYS_PRCTL_H
 #define _SYS_PRCTL_H
 
@@ -17,8 +19,18 @@
 #define PR_GET_NAME 0x42520006
 #define PR_SET_CHILD_SUBREAPER 0x42520007
 #define PR_GET_CHILD_SUBREAPER 0x42520008
-#define PR_SET_NO_NEW_PRIVS 0x42520009
-#define PR_GET_NO_NEW_PRIVS 0x4252000a
+
+#define PR_CAPBSET_READ 23
+#define PR_CAPBSET_DROP 24
+#define PR_GET_SECUREBITS 27
+#define PR_SET_SECUREBITS 28
+#define PR_SET_NO_NEW_PRIVS 38
+#define PR_GET_NO_NEW_PRIVS 39
+#define PR_CAP_AMBIENT 47
+#define PR_CAP_AMBIENT_IS_SET 1L
+#define PR_CAP_AMBIENT_RAISE 2L
+#define PR_CAP_AMBIENT_LOWER 3L
+#define PR_CAP_AMBIENT_CLEAR_ALL 4L
 
 __BREENIX_BEGIN_DECLS
 
