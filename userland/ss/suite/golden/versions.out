@@ -1,0 +1,7 @@
+State      Recv-Q Send-Q Local Address:Port     Peer Address:Port 
+LISTEN     0      128          {wildcard}:http-alt      {wildcard}:*    
+LISTEN     0      5          {loopback}:ssh           {wildcard}:*    
+CLOSE-WAIT 1      0          {loopback}:ssh         {loopback}:40001
+ESTAB      5      0          {loopback}:ssh         {loopback}:40000
+ESTAB      2      0          {loopback}:40000       {loopback}:ssh  
+FIN-WAIT-2 0      0          {loopback}:40001       {loopback}:ssh  

@@ -232,6 +232,9 @@ impl DevfsState {
 
 static DEVFS: Mutex<DevfsState> = Mutex::new(DevfsState::new());
 
+/// The major and minor numbers of `/dev/rtc0`.
+pub const RTC_NUMBERS: (u32, u32) = (254, 0);
+
 /// Initialize devfs with standard devices
 pub fn init() {
     let mut devfs = DEVFS.lock();
@@ -280,7 +283,7 @@ pub fn init() {
     #[cfg(not(target_arch = "aarch64"))]
     let has_rtc = true;
     if has_rtc {
-        devfs.devices.push(DeviceNode::new(DeviceType::Rtc, 254, 0));
+        devfs.devices.push(DeviceNode::new(DeviceType::Rtc, RTC_NUMBERS.0, RTC_NUMBERS.1));
     }
 
     devfs.initialized = true;

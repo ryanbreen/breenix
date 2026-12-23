@@ -4,7 +4,8 @@ use bu_elf::Symbol;
 
 // Keep the encoded words for the entry column. Count the expanded addresses
 // without allocating an array for up to 63 locations per word.
-pub(super) fn report(e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
+pub(super) fn report(v: &View, s: &Section, w: &mut dyn Write) -> Result {
+    let e = v.e;
     if s.entsize != 8 || !s.data.len().is_multiple_of(8) {
         return Err(bad("invalid RELR entry size"));
     }
@@ -23,7 +24,7 @@ pub(super) fn report(e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
             }
         })
         .sum();
-    write!(w, "\nRelocation section '")?;
+    v.title(w, "Relocation section", "relocation section")?;
     w.write_all(s.name)?;
     writeln!(
         w,

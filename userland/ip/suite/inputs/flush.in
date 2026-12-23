@@ -1,0 +1,9 @@
+rule flush dscp 5
+rule flush sport 10
+route flush dev test0 via 127.7.0.2
+rule show
+route show
+rule flush to all
+route flush via 127.7.0.2
+rule show
+route show

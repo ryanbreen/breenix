@@ -1,3 +1,5 @@
 # These captures include the HTTP header terminator and literal CRLF bytes.
 golden/head.out binary
+golden/data.out binary
+golden/form.out binary
 golden/post.out binary

@@ -1,0 +1,4 @@
+State  Recv-Q Send-Q Local Address:Port   Peer Address:Port                                    
+ESTAB  0      0          {loopback}:40002     {loopback}:domain ino:6232704 sk:110fc cgroup:/ <->
+UNCONN 0      0       {loopback}%lo:domain      {wildcard}:*      ino:6232703 sk:110f3 cgroup:/ <->
+UNCONN 0      0              [::1]:ntp            [::]:*      ino:6232705 sk:110f4 cgroup:/ v6only:1 <->

@@ -1,0 +1,27 @@
+POST /echo HTTP/1.1
+Content-Length: 543
+Content-Type: multipart/form-data; boundary=BOUNDARY
+Host: {loopback}:49416
+
+--BOUNDARY
+Content-Disposition: form-data; name="name"
+
+a value
+--BOUNDARY
+Content-Disposition: form-data; name="file"; filename="up.txt"
+Content-Type: text/x-note
+
+line one
+line two
+
+--BOUNDARY
+Content-Disposition: form-data; name="text"
+
+line one
+line two
+
+--BOUNDARY
+Content-Disposition: form-data; name="raw"
+
+@up.txt
+--BOUNDARY--

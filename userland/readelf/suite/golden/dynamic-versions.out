@@ -1,0 +1,17 @@
+
+'RELA' relocation section at offset 0x340 contains 24 bytes:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000030578  0000000000000403 R_AARCH64_RELATIVE                        10388
+
+'PLT' relocation section at offset 0x358 contains 48 bytes:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000020568  0000000100000402 R_AARCH64_JUMP_SLOT    0000000000000000 twice@API_1 + 0
+0000000000020570  0000000200000402 R_AARCH64_JUMP_SLOT    0000000000000000 nextval@API_2 + 0
+
+Symbol table for image contains 3 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND twice@API_1 (2)
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND nextval@API_2 (3)
+
+No version information found in this file.

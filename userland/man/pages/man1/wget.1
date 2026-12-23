@@ -9,7 +9,8 @@ Download each URL to the current directory. A directory URL uses index.html.
 Without continuation, timestamping, or recursion, an existing file receives
 a numbered sibling. HTTP redirects keep the original local file name,
 except when a same-host redirect adds a trailing slash during recursion.
-FTP uses passive binary transfers.
+FTP uses passive binary transfers. Cookies that a reply sets go back to that
+site in later requests of the same run.
 .SH LOGINS
 A login can be part of a URL, as in http://user:password@host/, or come from
 the options below. The URL wins, for the name and the password separately.
@@ -39,11 +40,42 @@ Combine all downloads in FILE. Use a single dash for standard output.
 Except when continuing, truncate FILE before downloading.
 Recursive downloads with this option need a regular file.
 .TP
+.BI "\-P, \-\-directory\-prefix=" DIR
+Save files below DIR, and make it if needed.
+.TP
+.B \-nc, \-\-no\-clobber
+Skip a download whose local file exists. A recursive run still follows the
+links of that file, and asks an HTTP server for its type if the name does not
+end in .html, .htm, or .css before any query, or if it is the index.html of a
+directory whose URL lacks the final slash. The links start from the
+URL that the server redirects to. With
+.B \-O
+the run ends with status 1.
+.TP
+.B \-\-content\-disposition
+Take the file name that the server gives in Content-Disposition, without any
+directory.
+.TP
+.B \-\-trust\-server\-names
+After a redirect, take the file name from the last URL.
+.TP
+.B \-E, \-\-adjust\-extension
+End the names of HTML pages in .html, and of style sheets in .css.
+.TP
 .BI "\-i, \-\-input\-file=" FILE
 Read additional URLs, one per line. A dash reads standard input.
 .TP
 .B \-q, \-\-quiet
 Suppress ordinary diagnostics and progress messages.
+.TP
+.B \-nv, \-\-no\-verbose
+Print one line for each file, and errors.
+.B \-v
+ends this and
+.BR \-q .
+.TP
+.BI "\-o, \-\-output\-file=" "FILE" ", \-a, \-\-append\-output=" FILE
+Write messages to FILE, or to its end. A dash selects standard output.
 .TP
 .B \-S, \-\-server\-response
 Print response headers or FTP replies on standard error, even in quiet mode.
@@ -67,6 +99,84 @@ Use these in place of
 and
 .B \-\-password
 for HTTP and HTTPS.
+.TP
+.B \-\-auth\-no\-challenge
+Send the login with Basic at once. Use it for a server that hides its
+challenge.
+.TP
+.BI "\-\-header=" "NAME: VALUE"
+Send this field with each HTTP request, in place of an earlier or a usual one
+of that name. An empty argument forgets the earlier ones. Another server
+does not get a Host, Authorization, Proxy-Authorization, or Cookie field.
+.TP
+.BI "\-U, \-\-user\-agent=" NAME ", \-\-referer=" URL
+Set these fields. An empty NAME sends no User-Agent.
+.TP
+.B \-\-no\-cache
+Ask caches on the way for a new copy.
+.TP
+.BI "\-\-compression=" TYPE
+With auto or gzip, ask for a gzip body, and decompress it. The default is none.
+.TP
+.BI "\-\-post\-data=" DATA ", \-\-post\-file=" FILE
+Send DATA, or the contents of FILE, to each HTTP URL with POST. The media type
+is that of a web form unless
+.B \-\-header
+gives another. A redirect repeats the request, and a 303 turns it into a GET.
+.TP
+.BI "\-\-method=" VERB
+Send VERB instead of GET. The body, if any, comes from
+.BI \-\-body\-data= DATA
+or
+.BI \-\-body\-file= FILE
+in the same way.
+.TP
+.BI "\-\-load\-cookies=" FILE ", \-\-save\-cookies=" FILE
+Start with the cookies in FILE, or write them to FILE at the end. Session
+cookies are left out unless
+.B \-\-keep\-session\-cookies
+is given.
+.B \-\-no\-cookies
+turns cookies off.
+.TP
+.BI "\-\-max\-redirect=" N
+Follow at most N redirects. The default is 20.
+.TP
+.B \-4, \-\-inet4\-only
+Connect only to IPv4 addresses.
+.TP
+.BI "\-T, \-\-timeout=" TIME
+Limit each connection attempt, and each wait for data, to TIME seconds. The
+suffixes m, h, and d stand for minutes, hours, and days. Zero is no limit.
+.BI \-\-connect\-timeout= TIME
+and
+.BI \-\-read\-timeout= TIME
+set one of the two. By default a connection has 60 seconds, and a read has no
+limit.
+.TP
+.BI "\-t, \-\-tries=" N
+Try each file up to N times when a connection breaks or times out. Use 0 or
+inf for no limit. Unlike in GNU wget the default is one try, or 20 if one of
+the next two options is given. With
+.B \-c
+another try continues the file, and otherwise it starts over. Output that
+went to standard output is not repeated.
+.TP
+.BI "\-\-waitretry=" TIME
+Pause for one second before the second try, two before the third, and so on,
+up to TIME. The default is 10.
+.TP
+.BI "\-\-retry\-on\-http\-error=" LIST
+Also try again after these HTTP statuses, as in 503,429.
+.TP
+.BI "\-w, \-\-wait=" TIME
+Pause between files.
+.B \-\-random\-wait
+varies the pause from half to one and a half times TIME.
+.TP
+.BI "\-\-limit\-rate=" SIZE
+Receive at most SIZE bytes a second on average, with suffixes as for
+.BR \-\-quota .
 .TP
 .BI "\-Q, \-\-quota=" SIZE
 Start no further file for
@@ -96,6 +206,56 @@ Follow links to DEPTH instead of five. Use 0 or inf for no limit.
 Restrict recursive links to the starting directory and its descendants.
 End a directory URL with a slash.
 .TP
+.B \-p, \-\-page\-requisites
+Also get the images, scripts, frames, icons, and style sheets that a page
+needs, and what its style sheets need, at any depth. Without
+.B \-r
+follow no other links.
+.TP
+.B \-k, \-\-convert\-links
+After the downloads, change the links in saved pages. A link to a saved file
+becomes a relative one, and any other becomes a whole URL.
+.TP
+.B \-K, \-\-backup\-converted
+With
+.BR \-k ,
+keep each original as FILE.orig, which
+.B \-N
+then compares with the server's.
+.TP
+.BI "\-A, \-\-accept=" LIST ", \-R, \-\-reject=" LIST
+Save only, or do not save, files that fit LIST. An entry is the end of a file
+name or, with *, ?, or [, a pattern for the whole name. A query is not a part
+of the name. An HTML page that does not fit is read for its links and not
+saved.
+.TP
+.BI "\-I, \-\-include\-directories=" LIST ", \-X, \-\-exclude\-directories=" LIST
+Follow links only into, or not into, these directories and those below them.
+An entry with *, ?, or [ stands for directories at its own depth only.
+.TP
+.B \-H, \-\-span\-hosts
+Follow links to other hosts, as their robots.txt files permit.
+.TP
+.BI "\-D, \-\-domains=" LIST ", \-\-exclude\-domains=" LIST
+Follow links only to, or not to, these domains and the names below them. For
+other hosts this needs
+.BR \-H .
+.TP
+.B \-L, \-\-relative
+Follow only relative links that do not start with a slash.
+.TP
+.B \-nd, \-\-no\-directories
+Save all files in one directory, and number those with the same name.
+.TP
+.B \-x, \-\-force\-directories
+Make directories for a single file too.
+.TP
+.B \-nH, \-\-no\-host\-directories
+Do not start with a directory for the host.
+.TP
+.BI "\-\-cut\-dirs=" N
+Leave out the first N directories of the path.
+.TP
 .B \-m, \-\-mirror
 Recurse with timestamping, remove the depth limit, and keep FTP listings.
 A later
@@ -105,6 +265,9 @@ sets a limit again.
 .B \-\-spider
 Test availability without writing files. HTTP uses HEAD for a single
 resource and retrieves documents when following links.
+.TP
+.BI "\-\-ca\-certificate=" FILE
+Trust the certificate authorities in FILE, and no others.
 .TP
 .B \-\-no\-check\-certificate
 Skip certificate chain and name verification. The connection remains
@@ -118,9 +281,12 @@ On macOS an empty store falls back to /etc/ssl/cert.pem.
 All downloads succeeded. A quota that ends a recursive download is a success.
 .TP
 .B 1
-A quota left URLs of the input file unread, or
+A quota left URLs of the input file unread,
 .B \-r
-has an unsuitable output file.
+has an unsuitable output file, options exclude each other, or
+.B \-nc
+found the file of
+.BR \-O .
 .TP
 .B 2
 An option or a URL is invalid.
@@ -129,7 +295,8 @@ An option or a URL is invalid.
 A local file cannot be read or written.
 .TP
 .B 4
-The network failed.
+The network failed, or the last try ended with a status of
+.BR \-\-retry\-on\-http\-error .
 .TP
 .B 5
 The TLS connection or the server's certificate was refused.
@@ -147,7 +314,7 @@ After several errors, the status is the lowest of their numbers.
 .SH LIMITS
 File data streams to the destination. Each URL and request target can
 hold 8192 bytes. HTTP headers and trailers each have a 64 KiB budget.
-A download follows at most 20 redirects.
+A download never goes from HTTPS back to HTTP.
 Recursion has no limit on URLs, links, or the size of a page or FTP listing.
 It keeps every URL it has found in memory. Use
 .B \-\-quota
@@ -162,7 +329,13 @@ The trust store reader considers up to 4096 entries, 8 MiB, and 2048 roots.
 Names must match a DNS or IP subject alternative name.
 Unsupported critical extensions and unsupported constraints prevent trust.
 There is no online revocation check.
+.PP
+These have no support: proxies, WARC files, HSTS, client certificates,
+progress bars, background downloads, and regular expressions for URLs. A
+.B \-k
+run does not touch a page that an earlier run converted and that is still
+current.
 .SH REFERENCES
-RFC 7616, RFC 7617, RFC 8446, RFC 9110, and RFC 9112.
+RFC 6265, RFC 7616, RFC 7617, RFC 8446, RFC 9110, and RFC 9112.
 .SH SEE ALSO
 .BR ftp (1)

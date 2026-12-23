@@ -541,7 +541,7 @@ are local time from one place, `breengel::local_time`. The zone is the system's:
 with `bu-time`, as `date` and `ls` read it, and again after 10 seconds, so a zone set in Preferences shows
 without a restart. On a system without that file it is the zone in `/etc/desktop-zone`, one `TZ` value: the
 image ships US Eastern time there, an upgrade adds the file where it is missing and keeps a changed one, and
-choosing UTC in Preferences writes `UTC` to it. Without either file the zone is UTC. When the zone comes from
+choosing UTC or US Eastern time (`America/New_York`) in Preferences writes that zone's value to it. Without either file the zone is UTC. When the zone comes from
 `/etc/desktop-zone` and is not UTC, bdm gives the desktop session a `TZ` with it, so `date` and `ls` agree. A
 command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
 read `TZ`.
@@ -1466,15 +1466,19 @@ its words, count, and plus as a `status` node named `drag-label` in the desktop'
 | --- | --- | --- |
 | `DragOver` | the window whose content is under the pointer, the source too | `x`, `y`, `modifiers`, and the offer's kind in `text` |
 | `DragLeave` | the window it was over, when it leaves or is cancelled | |
-| `DragDrop` | the window it was released over | `x`, `y`, `modifiers` |
+| `DragDrop` | the window it was released over | `x`, `y`, `modifiers`, and in `time_ns` the time of the input event in which the button came up |
 | `DragEnded` | the source, once the drag was cancelled or its drop is finished | |
 
 `DragOver` comes again when the pointer or the modifiers change. A window that knows the kind reads the data
 with `drag::read`, marks its target, and answers with `drag::answer`: `No`, `Move`, or `Copy`, which puts the plus on
-the label. It answers again only when that changes. A release where the answer is `Move` or `Copy` is a
-`DragDrop`, and the window comes to the front. It looks at the target again, does the work, and
-calls `drag::finish`, even if it found no work to do. Where the answer is `No`, or no window is under the
-pointer, the release cancels. A window that has not answered yet has one second to do so after the release.
+the label. It answers each `DragOver`, with the point that event gave, and again if what is at that point changes.
+A release where the last answer is `Move` or `Copy` is a `DragDrop`, and the window comes to the front. It finds
+the target that was at the point at the event's time, by `ui_clock`, since its content may have scrolled between the
+release and the event. The content can also move under a still pointer before the release, by a key for example. bwm
+sends no `DragOver` for that, so the window looks for its target again itself. It does the work and calls `drag::finish`,
+even if it found no work to do. Files also holds its rows still for a quarter of a second before
+a drag near their top or bottom scrolls them. Where the answer for the point is `No`, or no window is under the pointer, the release cancels. A window that has not answered yet, or whose
+`No` was for an earlier point, has one second to answer from when bwm handles the release.
 Escape, the source or the target closing, and the target being minimized cancel too. A cancelled
 drag moves and copies no files.
 
@@ -1486,7 +1490,7 @@ belong to the process at the other end.
 | --- | --- | --- |
 | 1 start | count, icon, and the lengths of the kind and the name (each `u32`), then the kind (1 to 240 bytes), the name (at most 1,024), and the data (at most 1 MiB) | a status |
 | 2 read | | a status and the data |
-| 3 answer | `u32`: 0 no, 1 move, 2 copy | |
+| 3 answer | `u32`: 0 no, 1 move, 2 copy; then the point's `x` and `y` (each `i32`) | |
 | 4 finish | | |
 | 5 pointer | `u32`: a `cursor_shape` | |
 
@@ -1498,7 +1502,9 @@ bwm does not open the socket.
 Request 5 is the pointer's shape over a window's content, until the window sends another. bwm draws it while
 the pointer is over that window, or while the window holds a press. During a drag and over a window's frame the
 shape is bwm's. Apps do not call it: a libbui control asks for its shape with `libbui::pointer::want` as it handles the
-pointer, and `app::run` sends the last one asked for when it changes.
+pointer, and `app::run` sends the last one asked for when it changes. A context menu that opens has the arrow, and
+after it closes the app gets the pointer once more where it is, so the shape is right before the next move. An app
+with its own loop, as Files and Gus Kit have, does the same with `libbui::pointer::Followed`.
 
 ## 20. Scanout observation
 

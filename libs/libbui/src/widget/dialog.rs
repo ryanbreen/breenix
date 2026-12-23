@@ -250,14 +250,15 @@ impl Dialog {
         for f in &mut self.fields {
             f.field.set_theme(theme);
         }
-        let first = self.form.as_mut().and_then(|form| {
+        let mut in_form = false;
+        if let Some(form) = &mut self.form {
             form.set_theme(theme);
-            form.stops().first().map(|key| String::from(*key))
-        });
-        if let (Some(form), Some(key), true) = (&mut self.form, &first, self.fields.is_empty()) {
-            form.focus(Some(key));
+            in_form = !form.stops().is_empty();
+            if self.fields.is_empty() {
+                form.focus_first();
+            }
         }
-        self.focus = if self.fields.is_empty() && first.is_none() {
+        self.focus = if self.fields.is_empty() && !in_form {
             self.first_choice() + self.choices.iter().position(|c| c.button.is(Kind::Default)).unwrap_or(0)
         } else {
             0

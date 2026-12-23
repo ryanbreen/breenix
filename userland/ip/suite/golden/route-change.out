@@ -1,0 +1,14 @@
+unicast default proto boot scope global 
+	nexthop via 127.5.0.3 dev test0 weight 2 
+	nexthop via 127.7.0.3 dev test1 weight 3 
+unicast 127.5.0.0/24 dev test0 proto kernel scope link src 127.5.0.1 
+unicast 127.7.0.0/16 dev test1 proto kernel scope link src 127.7.0.1 
+unicast 127.9.0.0/16 via 127.5.0.2 dev test0 proto static scope global src 127.5.0.1 metric 7 onlink realms 3/4 mtu lock 1300 window 9000 rtt 30ms rttvar 5ms ssthresh 20 cwnd 10 advmss 1200 reordering 4 initcwnd 11 features ecn rto_min lock 200ms initrwnd 12 quickack 1 congctl reno fastopen_no_cookie 1 
+unicast 127.9.0.0/16 via 127.5.0.4 dev test0 proto boot scope global metric 7 
+unicast default proto boot scope global 
+	nexthop via 127.5.0.3 dev test0 weight 2 
+	nexthop via 127.7.0.3 dev test1 weight 3 
+unicast 127.5.0.0/24 dev test0 proto kernel scope link src 127.5.0.1 
+unicast 127.7.0.0/16 dev test1 proto kernel scope link src 127.7.0.1 
+unicast 127.9.0.0/16 via 127.5.0.4 dev test0 proto boot scope global metric 7 
+unicast 127.11.0.0/16 dev test0 proto boot scope link metric 1 

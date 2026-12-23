@@ -1,0 +1,2 @@
+zstd: text: unknown suffix (.zst/.tzst/.gz/.tgz/.lzma/.xz/.txz/.lz4/.tlz4 expected). Can't derive the output file name. Specify it with -o dstFileName. Ignoring.
+1 files decompressed :     17 bytes total 

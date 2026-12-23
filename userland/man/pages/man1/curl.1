@@ -7,8 +7,25 @@ curl \- transfer data over HTTP or HTTPS
 .SH DESCRIPTION
 Fetch each URL over IPv4 using HTTP/1.1. With no output option, the body
 goes to standard output. A URL without a scheme uses HTTP.
-URL globbing is unsupported. Percent-encode literal braces and brackets.
+URL globbing is unsupported. Percent-encode literal braces and brackets, or
+use
+.BR \-g .
 HTTPS uses TLS 1.3 with the same trust anchors and name checks as wget.
+.SH CONFIGURATION
+.TP
+.B \-K, \-\-config FILE
+Read options from FILE, or from standard input for a dash, as if they stood
+here. Each line holds one long option without its dashes and the value, with
+a space, an equals sign, or a colon between them, or an option as on the
+command line. Put a value with spaces in double quotes, where \e", \e\e, \et,
+\en, \er, and \ev have their usual meanings. A number sign starts a comment line.
+.IP
+Without this option, read the first of these files that exists before the
+command line: .curlrc in $CURL_HOME, curlrc in $XDG_CONFIG_HOME, .curlrc in
+$HOME, and .config/curlrc in $HOME.
+.TP
+.B \-q, \-\-disable
+As the first argument, do not read that file.
 .SH REQUESTS
 .TP
 .B \-4, \-\-ipv4
@@ -39,7 +56,17 @@ instead treats an initial @ as ordinary text.
 .TP
 .B \-\-data-urlencode DATA
 Escape the value in name=value or the entire argument for a bare value.
-Use name@file to read the value from a file.
+A space becomes a plus sign. Use name@file to read the value from a file.
+.TP
+.B \-F, \-\-form NAME=CONTENT
+Send a multipart form with POST. CONTENT is the value itself, @FILE to attach
+a file, or <FILE to take the value from one. Separate several attached files
+with commas, and use a dash for standard input. Put content with a comma or a
+semicolon in double quotes. Any of these can follow: ;type=MEDIA/TYPE,
+;filename=NAME, and ;headers="FIELD: VALUE".
+.B \-\-form-string
+sends its value as it is, so use it for text that you did not write.
+Forms inside forms and ;encoder= are unsupported.
 .TP
 .B \-\-json DATA
 Send binary data with JSON request and response media types.
@@ -47,19 +74,99 @@ Send binary data with JSON request and response media types.
 .B \-G, \-\-get
 Append the data to the query instead of sending a body.
 .TP
-.B \-A STRING, \-e URL, \-b NAME=VALUE, \-r RANGE
-Set the user agent, referring URL, literal cookie, or byte range.
+.B \-T, \-\-upload-file FILE
+Send FILE, or standard input for a dash, with PUT, STOR, or a TFTP write.
+A URL that ends in a slash gets the name of the file.
+.TP
+.B \-A STRING, \-e URL, \-r RANGE
+Set the user agent, referring URL, or byte range.
+.TP
+.B \-b, \-\-cookie DATA|FILE
+Send the cookies in DATA, as in "a=1; b=2". Without an equals sign the
+argument names a cookie file to start from, which can be missing. That also
+makes later requests send the cookies that replies set.
+.TP
+.B \-c, \-\-cookie-jar FILE
+Keep the cookies that replies set, and write them to FILE at the end. A dash
+selects standard output. A cookie returns only to the host or domain and the path it is for, and a
+Secure one only over HTTPS or to this machine. No site can set a cookie for a common shared suffix such as co.uk, but
+there is no full list of those.
+.TP
+.B \-\-compressed
+Ask for a gzip or deflate body, and decompress it.
+.TP
+.B \-z, \-\-time-cond DATE|FILE
+Fetch only what changed after the date, or after the file did. With a dash in
+front, fetch only what did not. Dates are in GMT, as in "1 Jan 2026 12:00:00".
+Otherwise write nothing, and leave the output file alone, but
+.B \-i
+and
+.B \-I
+still write the header.
+.TP
+.B \-g, \-\-globoff
+Send braces and brackets in the URL as they are.
 .TP
 .B \-L, \-\-location
-Follow redirects. A 301, 302, or 303 drops the POST body.
+Follow redirects. A 301, 302, or 303 drops the POST body. An upload goes
+again, except after a 303.
 .B \-\-max-redirs N
 sets the limit (default 50).
+.TP
+.B \-\-proto LIST, \-\-proto-redir LIST
+Allow only some of http, https, ftp, and tftp, at all or after a redirect.
+Commas separate the names. An equals sign in front allows only that one, a
+minus sign forbids it, and a plus sign or nothing adds it. The word all stands
+for every one.
 .TP
 .B \-\-resolve HOST:PORT:ADDRESS
 Choose a connection address without changing the origin.
 .TP
+.B \-\-connect-to HOST1:PORT1:HOST2:PORT2
+For requests to the first host and port, connect to the second instead. The
+URL, the certificate check, and the headers keep the first. An empty part
+matches anything, or changes nothing.
+.TP
+.B \-x, \-\-proxy [http://][USER:PASSWORD@]HOST[:PORT]
+Send requests through an HTTP proxy, on port 1080 unless the argument says
+otherwise. HTTPS goes through a CONNECT tunnel, so the proxy sees only the
+name of the server.
+.B \-U, \-\-proxy-user USER:PASSWORD
+gives its login, which goes out with Basic. A Proxy-Authorization field from
+.B \-H
+reaches only a proxy for HTTP, never the server at the end of a tunnel. FTP,
+TFTP, and other kinds of proxy are unsupported.
+.IP
+Without this option, the variables http_proxy, https_proxy, HTTPS_PROXY,
+all_proxy, and ALL_PROXY name the proxy. An empty argument turns them off.
+.TP
+.B \-\-noproxy LIST
+Use no proxy for these hosts, the names below them, and addresses in ranges
+such as 127.0.0.0/8. Commas separate them, and * is every host. This replaces
+no_proxy and NO_PROXY.
+.TP
 .B \-\-connect-timeout SECONDS, \-m SECONDS
 Limit TCP and TLS setup time or total transfer time, respectively.
+.TP
+.B \-\-limit-rate SPEED
+Keep the average at or below SPEED bytes a second. The suffixes k, m, and g
+stand for powers of 1024. TFTP has no limit.
+.TP
+.B \-\-retry N
+Try up to N more times after a timeout, an FTP reply from 400 to 499, or an
+HTTP status of 408, 429, 500, 502, 503, 504, 522, or 524. The pause starts at one
+second and doubles, up to ten minutes. A Retry-After field in the reply sets
+it instead. Each try starts the output file over, or from where
+.B \-C
+began.
+.TP
+.B \-\-retry-delay SECONDS, \-\-retry-max-time SECONDS
+Set a fixed pause, or start no pause that would end later than this after the
+first try.
+.TP
+.B \-\-retry-connrefused, \-\-retry-all-errors
+Also try again when the server refuses the connection, or after any error.
+Output that already reached standard output stays there.
 .SH AUTHENTICATION
 .TP
 .B \-u, \-\-user NAME[:PASSWORD]
@@ -79,6 +186,19 @@ challenge with a preference for Digest. Basic needs HTTPS for privacy.
 Credentials apply only to the original scheme, host, and port.
 Redirects cannot select another login.
 .TP
+.B \-\-oauth2-bearer TOKEN
+Send this token with Bearer instead of a login, to the original origin only.
+.TP
+.B \-\-location-trusted
+Follow redirects, and send the login, the token, and the cookies given on the
+command line to every server they lead to. Use it only when you trust them all.
+.TP
+.B \-\-cacert FILE
+Trust the certificate authorities in FILE, and no others.
+.TP
+.B \-\-tlsv1.2, \-\-tlsv1.3
+Require at least this version. Every connection uses TLS 1.3 already.
+.TP
 .B \-k, \-\-insecure
 Skip peer certificate checks. This permits impersonation.
 .SH OUTPUT
@@ -91,18 +211,40 @@ Write to FILE. A dash selects standard output.
 .TP
 .B \-O, \-\-remote-name
 Use the final path component of the original URL.
+.B \-\-remote-name-all
+does so for each URL that has no
+.B \-o
+of its own.
+.TP
+.B \-J, \-\-remote-header-name
+With
+.BR \-O ,
+use the name that the server gives in Content-Disposition, without any
+directory. A file that already has that name stays, and the transfer fails.
+This does not combine with
+.BR \-C .
+.TP
+.B \-\-output-dir DIR
+Put the files of
+.B \-o
+and
+.B \-O
+in DIR.
+.TP
+.B \-R, \-\-remote-time
+Give the file the modification time that the server reports.
 .TP
 .B \-\-create-dirs
 Create missing parent directories with mode 0750, subject to the
 umask, when opening the output file.
 .TP
-.B \-C \-, \-\-continue-at \-
-Resume a download from the length of the local file.
+.B \-C, \-\-continue-at OFFSET
+Skip OFFSET bytes of the source, and append the rest to the output. With a
+dash, resume a download from the length of the local file.
 Before appending, check that the server returned a partial response
 starting at that offset. A 416 response reporting the same total
 length as the local file succeeds without appending.
-Numeric offsets and combining this option
-with \-r are unsupported.
+Combining this option with \-r is unsupported.
 .TP
 .B \-i, \-\-include
 Include response headers. With \-L, both \-i and \-I print redirect
@@ -120,8 +262,14 @@ If a redirect chain ends in an HTTP error, leave the output file untouched.
 keeps the body.
 .TP
 .B \-s, \-\-silent
-Suppress transfer errors. Add \-S to restore them.
+Suppress transfer errors and warnings. Add \-S to restore the errors.
 Use \-v to see method, target, and status.
+.TP
+.B \-N, \-\-no-buffer
+Write to standard output as soon as data arrives.
+.TP
+.B \-\-no-progress-meter
+Change nothing, as this curl never shows a progress meter.
 .TP
 .B \-w, \-\-write-out FORMAT
 Print transfer details on standard output. Use %{http_code},
@@ -131,7 +279,14 @@ Unknown names produce a warning. Before any response the status is 000.
 Use \en for a newline.
 .SH EXIT STATUS
 The final transfer sets the status. Success returns 0.
-Common failures include 6 for lookup, 7 for connection, 22 for HTTP
-failure with \-f, 28 for timeout, 47 for excessive redirects, and 60 for TLS verification.
+Common failures include 1 for a protocol that \-\-proto forbids, 5 for the
+lookup of a proxy, 6 for lookup, 7 for connection, 22 for HTTP failure with
+\-f, 23 for output, 26 for input, 28 for timeout, 47 for excessive redirects,
+52 for an empty reply, 56 for a refused proxy tunnel, 60 for TLS verification,
+61 for an unknown compression, and 77 for the file of \-\-cacert.
+.SH LIMITS
+These have no support: globbing, HTTP/2 and later, NTLM, Negotiate, and
+Kerberos logins, client certificates, SOCKS, parallel transfers, and
+.BR \-\-next .
 .SH SEE ALSO
 .BR wget (1)

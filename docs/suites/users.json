@@ -437,6 +437,26 @@
           "title": "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)"
         },
         {
+          "id": "rtcwake",
+          "title": "/sys/class/rtc/rtc0 agrees with /dev/rtc0's requests, a device held with O_PATH opens through /proc/self/fd with its own permission check (EACCES), and rtcwake shows, sets, and disables the alarm, which is off at the end"
+        },
+        {
+          "id": "ns-links",
+          "title": "/proc/<pid>/ns has ten links whose text, st_dev, and st_ino agree between processes; each names a read-only nsfs file no one may open for writing (EPERM), and another user's are private (EACCES)"
+        },
+        {
+          "id": "ns-ioctls",
+          "title": "NS_GET_NSTYPE, NS_GET_USERNS, and NS_GET_OWNER_UID describe an initial namespace, which has no parent (EPERM for pid and user, EINVAL for the rest)"
+        },
+        {
+          "id": "ns-setns",
+          "title": "setns joins each initial namespace by its file or by a pidfd, refuses the caller's own user namespace, a mismatched type (EINVAL), and a reaped process (ESRCH), and is root's alone (EPERM)"
+        },
+        {
+          "id": "ns-setns-caller",
+          "title": "Joining the mount namespace returns a chrooted process to its root, and is refused while the root is shared (EINVAL); a threaded process may not join a time namespace (EUSERS)"
+        },
+        {
           "id": "no-new-privs",
           "title": "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec"
         },

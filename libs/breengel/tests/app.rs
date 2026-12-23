@@ -84,6 +84,15 @@ fn typed_text_arrives_once() {
     assert_eq!(app.typed, "abbaaaa\u{e9}");
 }
 
+/// The last row of a window 481 pixels high belonged to no logical unit, so it was not drawn (DEV-678 (2)).
+#[test]
+fn a_window_of_an_odd_size_is_laid_out_to_its_last_pixel() {
+    let mut app = Notes::default();
+    Runner::new(&mut app, (641, 481), 2, 1).layout();
+    Runner::new(&mut app, (640, 480), 2, 1).layout();
+    assert_eq!(app.log, ["layout (321, 241)", "layout (320, 240)"]);
+}
+
 #[test]
 fn an_idle_app_commits_nothing() {
     let mut app = Notes::default();

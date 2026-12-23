@@ -31,7 +31,8 @@ use breengel::folders::{self, Reader};
 use breengel::local_time;
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{Event, Handled, Window};
-use libbui::pointer::{self, Shape};
+use libbui::layout::logical;
+use libbui::pointer;
 use libbui::{InputState, Key, Theme};
 
 unsafe extern "C" {
@@ -123,12 +124,16 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
     let mut win = Window::new(b"Files", dw, dh).map_err(|e| format!("window: {e}"))?;
     let s = scale as i32;
     let home_bytes = folders::home();
-    let mut app = ui::App::new(dw as i32 / s, dh as i32 / s, &home, &start, folders::places(&home_bytes), trash, pasteboard);
+    let mut app = ui::App::new(logical(dw as usize, scale), logical(dh as usize, scale), &home, &start, folders::places(&home_bytes), trash, pasteboard);
     let mut reader = Reader::new();
     let mut mods = Mods::default();
     let mut down = false;
     let mut right = false;
-    let mut shape = Shape::Arrow;
+    let mut shape = pointer::Followed::default();
+    // Where the pointer is, in logical units, or outside the window.
+    let mut pointed = ui::OUTSIDE;
+    // Where the desktop's drag last was, as its event gave it.
+    let mut over = (0, 0);
     let mut places_checked = Instant::now();
     let mut first = true;
     loop {
@@ -156,7 +161,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                     }
                 }
                 ui::Effect::Takes(takes) => {
-                    let _ = drag::answer(win.id(), takes);
+                    let _ = drag::answer(win.id(), takes, over);
                 }
                 ui::Effect::Finish => {
                     let _ = drag::finish(win.id());
@@ -178,11 +183,14 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
         let timeout = rest.as_nanos() as u64;
         let mut resize = None;
         let mut changed = false;
-        let mut wanted = shape;
         let id = win.id();
         let result = win.wait_dispatch(timeout, |d| {
             let t = d.time_ns / 1_000_000;
             app.set_time(t);
+            if let Event::MouseMove { x, y } | Event::MouseButton { x, y, .. } = d.event {
+                pointed = (x / s, y / s);
+            }
+            pointer::take();
             match &d.event {
                 Event::KeyPress { keycode, .. } if MODIFIER_KEYS.contains(keycode) => {
                     mods.key(*keycode, true);
@@ -200,7 +208,6 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::MouseButton { button, pressed, x, y } if *button == breengel::buttons::LEFT => {
                     down = *pressed;
                     app.pointer(&InputState::from_raw(x / s, y / s, u32::from(*pressed), u32::from(!*pressed), t));
-                    wanted = pointer::take();
                 }
                 // The right button opens the context menu; while it is open, its release and
                 // moves with it held reach the menu, which takes whichever button is held.
@@ -215,13 +222,18 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::MouseMove { x, y } => {
                     let b = u32::from(down || (right && app.context_open()));
                     app.pointer(&InputState::from_raw(x / s, y / s, b, b, t));
-                    wanted = pointer::take();
+                }
+                // Outside the window it is over no row. A press that began inside keeps it.
+                Event::PointerLeave { .. } if !down && !right => {
+                    pointed = ui::OUTSIDE;
+                    app.pointer_leave(t);
                 }
                 Event::DragOver { x, y, modifiers, kind } => {
+                    over = (*x, *y);
                     app.drag_over((x / s, y / s), modifiers.alt, || if kind == ui::FILES { drag::read(id).ok() } else { None });
                 }
                 Event::DragLeave => app.drag_leave(),
-                Event::DragDrop { x, y, modifiers } => app.drag_drop((x / s, y / s), modifiers.alt),
+                Event::DragDrop { x, y, modifiers } => app.drag_drop((x / s, y / s), modifiers.alt, d.time_ns),
                 Event::DragEnded => app.drag_ended(),
                 Event::Scroll { delta_y, .. } => app.wheel(*delta_y),
                 Event::PointerCancel => {
@@ -236,10 +248,13 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 }
                 Event::CloseRequested => app.close(),
                 Event::ResizeRequested { width, height } => resize = Some((*width, *height)),
-                Event::Resized { width, height } => app.resize(*width as i32 / s, *height as i32 / s),
+                Event::Resized { width, height } => app.resize(logical(*width as usize, scale), logical(*height as usize, scale)),
                 Event::FontChanged => app.lay_out(),
                 _ => return Handled::NoChange,
             }
+            let of_pointer = matches!(d.event, Event::MouseMove { .. } | Event::MouseButton { button: breengel::buttons::LEFT, .. } | Event::PointerLeave { .. });
+            let held = u32::from(down);
+            shape.after(of_pointer, || app.pointer(&InputState::from_raw(pointed.0, pointed.1, held, held, t)));
             changed = true;
             Handled::Redraw
         });
@@ -250,12 +265,11 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
         };
         if let Some((w, h)) = resize {
             match win.apply_resize(w, h) {
-                Ok(()) => app.resize(w as i32 / s, h as i32 / s),
+                Ok(()) => app.resize(logical(w as usize, scale), logical(h as usize, scale)),
                 Err(e) => eprintln!("bfiles: resize refused: {w}x{h}: {e}"),
             }
         }
-        if wanted != shape {
-            shape = wanted;
+        if let Some(shape) = shape.news() {
             let _ = drag::pointer(win.id(), shape);
         }
         if count != 0 && !changed {

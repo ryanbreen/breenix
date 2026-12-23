@@ -95,6 +95,171 @@
         "libpair.so"
       ],
       "fixture": "versions"
+    },
+    {
+      "id": "debugging",
+      "source": "gnu",
+      "argv": [
+        "-a",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "lines",
+      "source": "gnu",
+      "argv": [
+        "-B",
+        "-l",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "sysv",
+      "source": "gnu",
+      "argv": [
+        "-f",
+        "sysv",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "indirect",
+      "source": "gnu",
+      "argv": [
+        "--ifunc-chars=Fi",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "unsorted",
+      "source": "gnu",
+      "argv": [
+        "-p",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "reverse",
+      "source": "gnu",
+      "argv": [
+        "-r",
+        "-W",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "recursion",
+      "source": "gnu",
+      "argv": [
+        "-C",
+        "--no-recurse-limit",
+        "--recurse-limit",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "mangled",
+      "source": "gnu",
+      "argv": [
+        "-C",
+        "--no-demangle",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "by-size",
+      "source": "gnu",
+      "argv": [
+        "--size-sort",
+        "-S",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "synthetic",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "--synthetic",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "unicode",
+      "source": "gnu",
+      "argv": [
+        "--unicode=escape",
+        "-X",
+        "32_64",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "mapping",
+      "source": "gnu",
+      "argv": [
+        "--target=elf64-littleaarch64",
+        "--special-syms",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "with-versions",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "--with-symbol-versions",
+        "demo"
+      ],
+      "fixture": "versions"
+    },
+    {
+      "id": "without-versions",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "--without-symbol-versions",
+        "demo"
+      ],
+      "fixture": "versions"
+    },
+    {
+      "id": "arguments",
+      "source": "gnu",
+      "argv": [
+        "@args"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "other-target",
+      "source": "gnu",
+      "argv": [
+        "--target=elf32-big",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "one-indirect",
+      "source": "gnu",
+      "argv": [
+        "--ifunc-chars=F",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
     }
   ]
 }

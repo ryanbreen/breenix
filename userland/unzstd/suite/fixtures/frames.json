@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {"kind": "file", "path": "text.zst", "hex": "28b52ffd241189000054687265650a666f75720a54485245450aabd3ef5f", "mode": "0604", "mtime": 1600000000},
+    {"kind": "file", "path": "b.zst", "hex": "28b52ffd20042100006162630a"},
+    {"kind": "file", "path": "sum.zst", "hex": "28b52ffd241189000054687265650a666f75720a54485245450aab58595a"},
+    {"kind": "file", "path": "junk.zst", "hex": "28b52ffd241189000054687265650a666f75720a54485245450aabd3ef5f4a554e4b"},
+    {"kind": "file", "path": "wide.zst", "hex": "28b52ffd04a819000068690a343d5092"},
+    {"kind": "file", "path": "flat.zst", "hex": "28b52ffd045819000068690a343d5092"},
+    {"kind": "file", "path": "cut.zst", "hex": "28b52ffd241189000054687265650a666f75720a"},
+    {"kind": "file", "path": "bad.zst", "hex": "28b52ffd08"},
+    {"kind": "file", "path": "b", "text": "older\n"}
+  ]
+}

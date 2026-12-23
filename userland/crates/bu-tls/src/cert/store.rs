@@ -37,7 +37,7 @@ fn decode(body: &[u8]) -> Option<Vec<u8>> {
     (pending == 0 && bits == 2 * padding && padding <= 2).then_some(out)
 }
 
-fn import(input: &[u8], anchors: &mut Vec<Vec<u8>>) {
+pub(crate) fn import(input: &[u8], anchors: &mut Vec<Vec<u8>>) {
     let mut insert = |raw: Vec<u8>| {
         if anchors.len() < 2048
             && super::Certificate::parse(&raw).is_some_and(|c| c.ca)

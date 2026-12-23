@@ -1,0 +1,8 @@
+Netid State  Recv-Q Send-Q Local Address:Port    Peer Address:Port   
+u_str LISTEN 1      3        /tmp/stream 6232710            * 0      
+u_dgr ESTAB  0      0      /tmp/datagram 6232712            * 0      
+u_str ESTAB  0      0                  * 6232711            * 0      
+u_dgr ESTAB  0      0                  * 6232713            * 6232712
+u_str ESTAB  0      768                * 6232715            * 6232716
+u_str ESTAB  6      0                  * 6232716            * 6232715
+u_seq LISTEN 0      1          @abstract 6232714            * 0      

@@ -1,15 +1,16 @@
 //! Passive FTP. Ignore the advertised address and reuse the control peer.
 use super::*;
+use bu_http::Paced;
 use spider::Walk;
 
-struct Session {
+struct Session<'a> {
     input: BufReader<TcpStream>,
-    show: bool,
+    opt: &'a Options,
 }
-impl Session {
+impl Session<'_> {
     fn receive(&mut self) -> Result<Vec<u8>> {
-        if self.show {
-            bu_ftp::reply(&mut self.input, io::stderr().lock())
+        if self.opt.show {
+            bu_ftp::reply(&mut self.input, self.opt.messages.writer())
         } else {
             bu_ftp::reply(&mut self.input, io::sink())
         }
@@ -39,7 +40,10 @@ impl Session {
             answer = self.ok(b"PASV", b"")?
         }
         addr.set_port(bu_ftp::passive_port(&answer)?);
-        bu_inet::connect(addr, Some(Duration::from_secs(60)))
+        let (limit, read) = limits(self.opt);
+        let stream = bu_inet::connect(addr, limit)?;
+        stream.set_read_timeout(read)?;
+        Ok(stream)
     }
 }
 fn check(line: &[u8], class: u8) -> Result<()> {
@@ -115,8 +119,8 @@ pub(super) fn get(
 ) -> Result<()> {
     let opt = job.opt;
     let mut session = Session {
-        input: BufReader::new(connect(url)?),
-        show: opt.show,
+        input: BufReader::new(connect(opt, url)?),
+        opt,
     };
     check(&session.receive()?, b'2')?;
     let login = opt.login(url)?;
@@ -144,7 +148,7 @@ pub(super) fn get(
         session.ok(b"CWD", &url::decode(&url.dir()[1..url.dir().len() - 1]))?;
     }
     if url.path().ends_with(b"/") {
-        if opt.spider && !opt.recursive {
+        if opt.spider && !opt.walks() {
             return Ok(());
         }
         let mut data = BufReader::new(session.data()?);
@@ -153,7 +157,7 @@ pub(super) fn get(
         let base = std::rc::Rc::new(url.clone());
         let mut received = 0;
         {
-            let mut output = if opt.mirror || !opt.recursive {
+            let mut output = if opt.mirror || !opt.walks() {
                 Some(target.writer(job, false)?)
             } else {
                 None
@@ -208,10 +212,8 @@ pub(super) fn get(
         .modified
         .zip(time)
         .is_some_and(|(local, remote)| local >= remote)
-        && target
-            .file
-            .as_ref()
-            .is_some_and(|f| f.metadata().is_ok_and(|m| Some(m.len()) == length))
+        && length.is_some()
+        && target.size(opt) == length
     {
         return Ok(());
     }
@@ -225,14 +227,22 @@ pub(super) fn get(
             .starts_with(b"350");
     check(&session.send(b"RETR", &name)?, b'1')?;
     let mut output = target.writer(job, append)?;
-    let n = io::copy(&mut data, &mut output)?;
+    let mut paced = Paced::new(&mut output, Some(opt.rate), None);
+    let n = io::copy(&mut data, &mut paced)?;
     drop(data);
     output.flush()?;
     drop(output);
     job.received = job.received.saturating_add(n);
     check(&session.receive()?, b'2')?;
-    if length.is_some_and(|len| len != n.saturating_add(if append { target.offset } else { 0 })) {
+    let size = n.saturating_add(if append { target.offset } else { 0 });
+    if length.is_some_and(|len| len != size) {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
+    job.done = Some(Done {
+        url: url.clone(),
+        size,
+        total: length,
+        css: None,
+    });
     target.timestamp(time)
 }

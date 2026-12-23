@@ -1,0 +1,2 @@
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+LISTEN 0      5              [::1]:8081         [::]:*   

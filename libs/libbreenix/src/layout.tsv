@@ -134,6 +134,7 @@ bin funzip usr/bin 0755 0
 bin zipnote usr/bin 0755 0
 bin zipsplit usr/bin 0755 0
 bin zstd usr/bin 0755 0
+bin zstdmt usr/bin 0755 0
 bin unzstd usr/bin 0755 0
 bin zstdcat usr/bin 0755 0
 bin zstdgrep usr/bin 0755 0
@@ -691,7 +692,7 @@ links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb
 links usr/libexec/breenix/bu bu iconv locale localedef zic zdump tzselect getfattr setfattr attr
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
 links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
-links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless
+links usr/libexec/breenix/bu bu zstd zstdmt unzstd zstdcat zstdgrep zstdless
 links usr/libexec/breenix/bu bu setleds kbdrate setvtrgb mapscrn resizecons setterm
 links usr/libexec/breenix/bu bu choom pipesz waitpid accton sa lastcomm dump-acct ctrlaltdel
 links usr/libexec/breenix/bu bu chattr lsattr filefrag fstrim blkdiscard partx addpart delpart resizepart exch

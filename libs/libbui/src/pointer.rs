@@ -4,6 +4,9 @@
 //! event, so an app only passes its pointer events on. The window loop
 //! takes the request after each pointer event with [`take`] and tells the desktop. Without a
 //! request the pointer is the arrow. An app calls `want` itself for a part it draws, such as a link.
+//!
+//! A menu also comes and goes under a pointer that stays still. It says so with [`cover`], and
+//! [`Followed`] settles the shape for a loop after each event.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -31,4 +34,46 @@ pub fn want(shape: Shape) {
 pub fn take() -> Shape {
     let wanted = WANTED.swap(Shape::Arrow as u8, Ordering::Relaxed);
     [Shape::Text, Shape::Hand, Shape::ResizeColumns].into_iter().find(|s| *s as u8 == wanted).unwrap_or_default()
+}
+
+/// 1 when a menu has opened since the loop last looked, 2 when one has closed.
+static COVERED: AtomicU8 = AtomicU8::new(0);
+
+/// A menu opened, and has the pointer, or closed, and what lies under the pointer has it again.
+pub(crate) fn cover(open: bool) {
+    COVERED.store(if open { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// The shape as a window's loop follows it, and as the desktop last heard it.
+#[derive(Debug, Default)]
+pub struct Followed {
+    shape: Shape,
+    told: Shape,
+}
+
+impl Followed {
+    /// The app has had an event, a `pointer` one or another. `again` gives it the pointer once
+    /// more where it is, with no press or release: a menu that closed does not know what it lay
+    /// over.
+    pub fn after(&mut self, pointer: bool, again: impl FnOnce()) {
+        if pointer {
+            self.shape = take();
+        }
+        match COVERED.swap(0, Ordering::Relaxed) {
+            1 => self.shape = Shape::Arrow,
+            2 => {
+                take();
+                again();
+                self.shape = take();
+            }
+            _ => {}
+        }
+    }
+
+    /// The shape, if the desktop has not heard it yet.
+    pub fn news(&mut self) -> Option<Shape> {
+        let news = self.shape != self.told;
+        self.told = self.shape;
+        news.then_some(self.shape)
+    }
 }

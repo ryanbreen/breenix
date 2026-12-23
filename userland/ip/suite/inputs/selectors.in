@@ -1,0 +1,14 @@
+route show table 101 from ::/0
+route show table 101 from match ::1
+route show table 101 via inet6 ::/0
+route show table 101 src ::/0
+route show table 101 ::/0
+route show table 101 from match 127.0.0.1 via 0/0 src 0/0
+route show table 101 all
+route show table all default
+route show table 101 realms 1/
+route show table 101 realms 65536
+route show table 101 realms 65541
+route show table 101 tos 10
+rule show tos 0
+neigh show protocol 0

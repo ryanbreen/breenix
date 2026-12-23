@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"kind": "file", "path": "text", "text": "Three\nfour\nTHREE\n"},
+    {"kind": "file", "path": "text.zst", "text": "abc\n"}
+  ]
+}

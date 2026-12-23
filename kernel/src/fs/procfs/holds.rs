@@ -3,8 +3,8 @@
 use super::{pid_path, text::Text, Hold};
 use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::process::{privilege, process::Process, ProcessId};
-use crate::syscall::held_open::PathOnly;
+use crate::process::{namespace, privilege, process::Process, ProcessId};
+use crate::syscall::{held_open::PathOnly, namespace::NamespaceFile};
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
 pub(crate) type HeldFd = FileDescriptor;
@@ -56,10 +56,14 @@ pub(crate) fn authorize(path: &str) -> Result<(), u64> {
     Ok(())
 }
 
-pub(crate) fn list_fds(path: &str) -> Option<Result<Vec<String>, u64>> {
-    let (pid, Hold::Fd | Hold::FdInfo) = parse(path)? else {
-        return None;
-    };
+/// The names in a process's `fd`, `fdinfo`, or `ns` directory.
+pub(crate) fn list_held(path: &str) -> Option<Result<Vec<String>, u64>> {
+    let (pid, hold) = parse(path)?;
+    match hold {
+        Hold::Fd | Hold::FdInfo => {}
+        Hold::Ns => return Some(inspect(pid, |_| list_namespaces())),
+        _ => return None,
+    }
     Some(inspect(pid, |p| {
         let mut names = Vec::new();
         names
@@ -72,6 +76,15 @@ pub(crate) fn list_fds(path: &str) -> Option<Result<Vec<String>, u64>> {
     }))
 }
 
+fn list_namespaces() -> Result<Vec<String>, u64> {
+    let mut names = Vec::new();
+    names.try_reserve_exact(namespace::Link::NAMES.len()).map_err(|_| 12u64)?;
+    for name in namespace::Link::NAMES {
+        names.push(super::text::render(format_args!("{name}")).map_err(|_| 12u64)?);
+    }
+    Ok(names)
+}
+
 fn descriptor(pid: u64, n: i32) -> Result<HeldFd, u64> {
     inspect(pid, |p| {
         p.fd_table
@@ -82,11 +95,21 @@ fn descriptor(pid: u64, n: i32) -> Result<HeldFd, u64> {
     })
 }
 
+/// The object a magic link names: an open descriptor, or a namespace of a
+/// process the caller may inspect.
 pub(crate) fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
-    let (pid, Hold::Link(n)) = parse(path)? else {
-        return None;
-    };
-    Some(descriptor(pid, n))
+    match parse(path)? {
+        (pid, Hold::Link(n)) => Some(descriptor(pid, n)),
+        (pid, Hold::NsLink(link)) => {
+            Some(inspect(pid, |_| Ok(())).and_then(|()| NamespaceFile::opened(link.kind(), 0)))
+        }
+        _ => None,
+    }
+}
+
+/// namespaces(7): the type and inode number a namespace link shows.
+fn namespace_text(kind: namespace::Kind) -> Result<Vec<u8>, u64> {
+    rendered(format_args!("{}:[{}]", kind.name(), kind.inode()))
 }
 
 pub(crate) fn held_node(fd: &HeldFd) -> Option<(usize, alloc::sync::Arc<crate::fs::vfs::VNode>)> {
@@ -152,14 +175,23 @@ pub(super) fn target(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
         })?;
         return namei::shown_dir(&dir);
     }
-    let Hold::Link(n) = h else { return Err(22) };
-    fd_target(descriptor(pid, n)?)
+    match h {
+        Hold::Link(n) => fd_target(descriptor(pid, n)?),
+        Hold::NsLink(link) => {
+            inspect(pid, |_| Ok(()))?;
+            namespace_text(link.kind())
+        }
+        _ => Err(22),
+    }
 }
 
 fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
     use FdKind::*;
     if let Some(held) = PathOnly::held(&fd.kind) {
         return fd_target(held.try_snapshot().map_err(|e| e as u64)?);
+    }
+    if let Some(kind) = NamespaceFile::of(&fd.kind) {
+        return namespace_text(kind);
     }
     let name = match &fd.kind {
         RegularFile(f) => return f.name.as_ref().ok_or(2u64)?.shown(),
@@ -225,7 +257,10 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         ProcfsDirectory {
             position, inode, ..
         } => (position, 0, inode),
-        _ => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
+        _ => match NamespaceFile::of(&fd.kind) {
+            Some(kind) => (0, 0, kind.inode()),
+            None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
+        },
     };
     rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n"))
 }

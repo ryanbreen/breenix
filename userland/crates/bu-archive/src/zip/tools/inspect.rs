@@ -173,7 +173,6 @@ impl Archive {
                 .source
                 .as_ref()
                 .ok_or_else(|| bad("missing archive"))?
-                .metadata()?
                 .len();
             writeln!(
                 w,

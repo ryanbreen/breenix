@@ -1,0 +1,54 @@
+
+Symbol table '.dynsym' contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis+Other Ndx(SecName) Name [+ Version Info]
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND           
+     1: 0000000000000390     0 SECTION LOCAL  DEFAULT    9 (.text)   .text
+     2: 0000000000002008     0 SECTION LOCAL  DEFAULT   15 (.data)   .data
+     3: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND           call_out
+     4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND           elsewhere
+     5: 00000000000003a8   112 FUNC    GLOBAL DEFAULT    9 (.text)   entry
+     6: 0000000000002008     4 OBJECT  GLOBAL DEFAULT   15 (.data)   visible
+
+Symbol table '.symtab' contains 41 entries:
+   Num:    Value          Size Type    Bind   Vis+Other Ndx(SecName) Name [+ Version Info]
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND           
+     1: 00000000000001c8     0 SECTION LOCAL  DEFAULT    1 (.note.gnu.build-id) .note.gnu.build-id
+     2: 00000000000001f0     0 SECTION LOCAL  DEFAULT    2 (.hash)   .hash
+     3: 0000000000000220     0 SECTION LOCAL  DEFAULT    3 (.gnu.hash) .gnu.hash
+     4: 0000000000000248     0 SECTION LOCAL  DEFAULT    4 (.dynsym) .dynsym
+     5: 00000000000002f0     0 SECTION LOCAL  DEFAULT    5 (.dynstr) .dynstr
+     6: 0000000000000318     0 SECTION LOCAL  DEFAULT    6 (.rela.dyn) .rela.dyn
+     7: 0000000000000348     0 SECTION LOCAL  DEFAULT    7 (.rela.plt) .rela.plt
+     8: 0000000000000360     0 SECTION LOCAL  DEFAULT    8 (.plt)    .plt
+     9: 0000000000000390     0 SECTION LOCAL  DEFAULT    9 (.text)   .text
+    10: 0000000000000418     0 SECTION LOCAL  DEFAULT   10 (.eh_frame_hdr) .eh_frame_hdr
+    11: 0000000000000438     0 SECTION LOCAL  DEFAULT   11 (.eh_frame) .eh_frame
+    12: 0000000000001ea0     0 SECTION LOCAL  DEFAULT   12 (.dynamic) .dynamic
+    13: 0000000000001fd0     0 SECTION LOCAL  DEFAULT   13 (.got)    .got
+    14: 0000000000001fe8     0 SECTION LOCAL  DEFAULT   14 (.got.plt) .got.plt
+    15: 0000000000002008     0 SECTION LOCAL  DEFAULT   15 (.data)   .data
+    16: 000000000000200c     0 SECTION LOCAL  DEFAULT   16 (.bss)    .bss
+    17: 0000000000000000     0 SECTION LOCAL  DEFAULT   17 (.comment) .comment
+    18: 0000000000000000     0 SECTION LOCAL  DEFAULT   18 (.debug_aranges) .debug_aranges
+    19: 0000000000000000     0 SECTION LOCAL  DEFAULT   19 (.debug_info) .debug_info
+    20: 0000000000000000     0 SECTION LOCAL  DEFAULT   20 (.debug_abbrev) .debug_abbrev
+    21: 0000000000000000     0 SECTION LOCAL  DEFAULT   21 (.debug_line) .debug_line
+    22: 0000000000000000     0 SECTION LOCAL  DEFAULT   22 (.debug_str) .debug_str
+    23: 0000000000000000     0 SECTION LOCAL  DEFAULT   23 (.debug_line_str) .debug_line_str
+    24: 0000000000000000     0 SECTION LOCAL  DEFAULT   24 (.debug_loclists) .debug_loclists
+    25: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS           lines.c
+    26: 0000000000000390     0 NOTYPE  LOCAL  DEFAULT    9 (.text)   $x
+    27: 0000000000000390    24 FUNC    LOCAL  DEFAULT    9 (.text)   helper
+    28: 0000000000002008     0 NOTYPE  LOCAL  DEFAULT   15 (.data)   $d
+    29: 000000000000200c     0 NOTYPE  LOCAL  DEFAULT   16 (.bss)    $d
+    30: 000000000000200c     4 OBJECT  LOCAL  DEFAULT   16 (.bss)    calls.0
+    31: 000000000000044c     0 NOTYPE  LOCAL  DEFAULT   11 (.eh_frame) $d
+    32: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS           
+    33: 0000000000001ea0     0 OBJECT  LOCAL  DEFAULT  ABS           _DYNAMIC
+    34: 0000000000000418     0 NOTYPE  LOCAL  DEFAULT   10 (.eh_frame_hdr) __GNU_EH_FRAME_HDR
+    35: 0000000000001fd0     0 OBJECT  LOCAL  DEFAULT  ABS           _GLOBAL_OFFSET_TABLE_
+    36: 0000000000000360     0 NOTYPE  LOCAL  DEFAULT    8 (.plt)    $x
+    37: 00000000000003a8   112 FUNC    GLOBAL DEFAULT    9 (.text)   entry
+    38: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND           call_out
+    39: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND           elsewhere
+    40: 0000000000002008     4 OBJECT  GLOBAL DEFAULT   15 (.data)   visible

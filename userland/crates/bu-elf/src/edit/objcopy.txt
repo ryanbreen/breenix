@@ -1,0 +1,104 @@
+Usage: objcopy [OPTION]... INPUT [OUTPUT]
+Copy an ELF object, executable, or archive, and change it on the way.
+Without OUTPUT, objcopy replaces INPUT.
+
+Formats:
+  -I, --input-target=FORMAT    the format of INPUT (binary makes a data object)
+  -O, --output-target=FORMAT   the format of OUTPUT (binary writes memory contents)
+  -F, --target=FORMAT          the format of both
+  -B, --binary-architecture=ARCH
+                               the machine of a binary input
+      --gap-fill=BYTE          fill gaps in binary output with BYTE
+      --pad-to=ADDRESS         extend binary output to ADDRESS
+      --alt-machine-code=N     set the ELF machine number to N
+
+Sections (NAME may be a pattern, and !NAME excludes):
+  -j, --only-section=NAME      copy only the section NAME
+  -R, --remove-section=NAME    leave out the section NAME
+      --keep-section=NAME      keep the section NAME whatever else is removed
+      --remove-relocations=NAME
+                               leave out the relocations of the section NAME
+      --add-section=NAME=FILE  add a section with the contents of FILE
+      --update-section=NAME=FILE
+                               replace the contents of a section
+      --dump-section=NAME=FILE write the contents of a section to FILE
+      --rename-section=OLD=NEW[,FLAGS]
+                               rename a section, and set its flags
+      --prefix-sections=TEXT   put TEXT before every section name
+      --prefix-alloc-sections=TEXT
+                               put TEXT before the names of loaded sections
+      --set-section-flags=NAME=FLAGS
+      --set-section-alignment=NAME=BYTES
+      --add-gnu-debuglink=FILE add a section that points at debugging FILE
+      --compress-debug-sections[=none|zlib|zlib-gabi|zlib-gnu|zstd]
+      --decompress-debug-sections
+      --extract-dwo            copy only the DWARF .dwo sections
+      --strip-dwo              leave out the DWARF .dwo sections
+      --only-keep-debug        empty everything but debugging sections
+      --extract-symbol         keep the symbols, and empty the sections
+      --strip-section-headers  leave out the section headers
+      --reverse-bytes=N        reverse each group of N bytes
+  -i N, --interleave[=N]       copy some bytes of every N (4)
+  -b, --byte=N                 the first byte to copy in each group
+      --interleave-width=N     how many bytes to copy in each group (1)
+  -M, --merge-notes            report objects with no build notes to merge
+      --no-merge-notes         leave build notes alone (they are never merged)
+
+Addresses (CHANGE is =ADDRESS, +BYTES, or -BYTES):
+      --set-start=ADDRESS      set the entry point
+      --change-start=BYTES, --adjust-start=BYTES
+      --change-addresses=BYTES, --adjust-vma=BYTES
+      --change-section-address=NAME CHANGE, --adjust-section-vma=NAME CHANGE
+      --change-section-vma=NAME CHANGE
+      --change-section-lma=NAME CHANGE
+      --change-warnings, --adjust-warnings
+                               report a change that names no section (the default)
+      --no-change-warnings, --no-adjust-warnings
+
+Symbols:
+  -S, --strip-all              leave out every symbol and relocation
+  -g, --strip-debug            leave out debugging symbols and sections
+      --strip-unneeded         leave out symbols that no relocation needs
+  -N, --strip-symbol=NAME      leave out the symbol NAME
+      --strip-unneeded-symbol=NAME
+                               leave out NAME unless a relocation needs it
+  -K, --keep-symbol=NAME       keep the symbol NAME whatever else is removed
+      --keep-file-symbols      keep the symbols that name source files
+      --keep-section-symbols   keep the symbols that name sections
+  -x, --discard-all            leave out local symbols
+  -X, --discard-locals         leave out compiler-generated local symbols (.L*)
+  -L, --localize-symbol=NAME   make NAME local
+      --localize-hidden        make every hidden symbol local
+  -G, --keep-global-symbol=NAME
+                               make every other global symbol local
+      --globalize-symbol=NAME  make NAME global
+  -W, --weaken-symbol=NAME     make NAME weak
+      --weaken                 make every global symbol weak
+      --redefine-sym=OLD=NEW   rename a symbol
+      --redefine-syms=FILE     rename the pairs of symbols in FILE
+      --strip-symbols=FILE, --strip-unneeded-symbols=FILE, --keep-symbols=FILE,
+      --keep-global-symbols=FILE, --localize-symbols=FILE,
+      --globalize-symbols=FILE, --weaken-symbols=FILE
+                               do the same for the NAME on each line of FILE
+      --prefix-symbols=TEXT    put TEXT before every symbol name
+      --remove-leading-char    drop the leading character that a format puts
+                               before symbol names (ELF has none)
+      --change-leading-char    add or drop it for the output format (ELF has none)
+      --add-symbol=NAME=[SECTION:]VALUE[,FLAG]...
+      --elf-stt-common=yes|no  the type to give common symbols
+      --binary-symbol-prefix=TEXT
+                               name the symbols of a binary input TEXT_start,
+                               TEXT_end, and TEXT_size
+  -w, --wildcard               let symbol names be patterns; !NAME excludes
+
+Files:
+  -p, --preserve-dates         keep the access and modification times
+  -D, --enable-deterministic-archives
+                               write archives without dates, owners, and modes
+  -U, --disable-deterministic-archives
+                               keep the dates, owners, and modes of members
+  -v, --verbose                name each file as it is written
+      --info                   list the formats, and exit
+  -V, --version                print the version, and exit
+  -h, --help                   print this help, and exit
+  @FILE                        read more words from FILE
