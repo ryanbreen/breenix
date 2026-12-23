@@ -59,7 +59,8 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         Ok(parent) => parent,
         Err(errno) => return SyscallResult::Err(errno.into()),
     };
-    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None) {
+    let acl = crate::fs::vfs::acl::access(&*fs, parent.ino, attrs.attrs, &cred);
+    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None, acl.as_ref()) {
         Ok(gid) => gid,
         Err(e) => return SyscallResult::Err(e),
     };
@@ -76,7 +77,7 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
     {
         return SyscallResult::Err(device_node.errno());
     }
-    let mode = super::fifo_policy::creation_mode(mode, &cred, gid, false);
+    let (mode, inherit) = super::fifo_policy::creation_mode_in(attrs.attrs, mode, &cred, gid, false);
     let attrs = InodeAttrs::new(mode.into(), cred.euid, gid);
     // Keep the syscall's existing device-number truncation at its ABI boundary.
     let rdev = u64::from(dev as u32);
@@ -88,8 +89,16 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         0o140000 => NewNode::Socket { attrs },
         _ => return SyscallResult::Err(EINVAL as u64),
     };
-    match fs.create(parent.ino, resolved.final_name(), node) {
-        Ok(_) => SyscallResult::Ok(0),
+    let created = fs.create(parent.ino, resolved.final_name(), node).and_then(|ino| match inherit {
+        Some(bits) => {
+            use crate::fs::vfs::acl::{inherit, Created};
+            let created = if kind == 0o100000 { Created::File } else { Created::Node };
+            inherit(&*fs, parent.ino, resolved.final_name(), ino, cred.euid, created, bits)
+        }
+        None => Ok(()),
+    });
+    match created {
+        Ok(()) => SyscallResult::Ok(0),
         Err(error) => SyscallResult::Err(error.into()),
     }
 }

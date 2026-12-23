@@ -26,32 +26,15 @@
 //!
 //! # Quick Start
 //!
-//! This example requires Breenix and a running BWM server; host doctests compile it only.
-//!
-//! ```rust,no_run
-//! use breengel::{Window, Event};
-//!
-//! let mut win = Window::new(b"My App", 400, 300).unwrap();
-//! loop {
-//!     // Poll for input events
-//!     for event in win.poll_events() {
-//!         match event {
-//!             Event::KeyPress { ascii, .. } => { /* handle key */ }
-//!             Event::CloseRequested => std::process::exit(0),
-//!             _ => {}
-//!         }
-//!     }
-//!     // Draw into the acquired GPU target
-//!     let surface = win.surface().unwrap();
-//!     surface.clear(libgfx::color::Color::BLACK);
-//!     win.present().unwrap();
-//! }
-//! ```
+//! An app implements `app::App` and hands itself to `app::run`, which owns the window, the
+//! events, and the frames; `app` has an example, and `docs/gui/writing-an-app.md` is the guide.
+//! `Window` is the layer below, for a program that needs its own loop.
 
 mod window;
 mod tree_commit;
 mod event;
 mod edit;
+pub mod app;
 pub mod clock;
 pub mod timer;
 pub mod folders;

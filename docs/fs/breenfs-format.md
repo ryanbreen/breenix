@@ -102,7 +102,7 @@ Inode (128)                            Directory record (10 + n)
  64 12 atime (i64 s, u32 ns)            16 4 num_blocks (>= 1)
  76 12 mtime     88 12 ctime            20 4 flags = 0
 100 12 btime    112 4 flags (0x10 immutable, 0x20 append, 0x40 nodump)
-116 12 zero
+116 4 acl (1 access, 2 default)    120 8 zero
 ```
 
 The root directory is inode 2; other inode numbers start at 16 and are not reused within a root. Directories store
@@ -236,6 +236,10 @@ and a kernel that predates it rejects that slot and any later one. If an older s
 older kernel mounts it writable, recovery erases the newer slots and loses the commits made since the first flags
 were set. Keep an older kernel off a volume once its files carry flags.
 
+POSIX_ACL (incompat bit 3) carries it too. The first checkpoint that stores an inode with an ACL mark sets the
+bit, so a kernel, checker, extractor or boot manager that predates it refuses that slot and the slots written after it. Keep
+an older kernel off a volume once a file on it has had an ACL.
+
 ## 3. Invariants
 
 The writer keeps these at each commit; `breenfs-check` reports violations by number. Abandoned slots and nodes under a
@@ -318,7 +322,7 @@ The following tables specify field offsets within each structure or item payload
 | 56 | 8 | total_blocks |
 | 64 | 8 | compat |
 | 72 | 8 | ro_compat: TRIM = bit 0 |
-| 80 | 8 | incompat: BASE = bit 0, JOURNAL = bit 1, INODE_FLAGS = bit 2 (a checkpoint stored an inode with flags; it stays set) |
+| 80 | 8 | incompat: BASE = bit 0, JOURNAL = bit 1, INODE_FLAGS = bit 2 (a checkpoint stored an inode with flags; it stays set), POSIX_ACL = bit 3 (a checkpoint stored an inode with an ACL mark; it stays set) |
 | 88 | 24 | space_root BlockPtr |
 | 112 | 8 | free_blocks |
 | 120 | 8 | global_reserve |
@@ -391,7 +395,8 @@ The following tables specify field offsets within each structure or item payload
 | 88 | 12 | ctime |
 | 100 | 12 | btime |
 | 112 | 4 | flags: FS_IMMUTABLE_FL 0x10, FS_APPEND_FL 0x20, FS_NODUMP_FL 0x40 (ioctl_iflags(2)); other bits are refused; nonzero needs incompat INODE_FLAGS |
-| 116 | 12 | zero | <!-- claim-lint:ok: Normative format requirement; docs/fs/breenfs-design.md sections 2–3. -->
+| 116 | 4 | acl: ACCESS 1, DEFAULT 2, the `system.posix_acl_access` and `system.posix_acl_default` XATTR items the inode has (acl(5)); other bits are refused; nonzero needs incompat POSIX_ACL. The mode is authoritative for the owner, mask and other entries: an access ACL item stores them, and a read replaces them from the mode. The mark, the mode and the items change in one mutation, so they land in the same generation. |
+| 120 | 8 | zero | <!-- claim-lint:ok: Normative format requirement; docs/fs/breenfs-design.md sections 2–3. -->
 
 DIR_ENTRY payloads consist of consecutive directory records; DIR_INDEX contains exactly one. A directory record has:
 

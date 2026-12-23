@@ -1,8 +1,13 @@
 //! The attributes an access check reads, whatever filesystem holds the file.
 //!
 //! A filesystem (ext2 today, the copy-on-write filesystem later) or a virtual
-//! node (devfs, procfs) reports these three fields, and `permissions::Credentials::may`
+//! node (devfs, procfs) reports these fields, and `permissions::Credentials::may`
 //! decides on them alone, so no check depends on how a filesystem stores its inodes.
+//! A file with a POSIX ACL (`posix_acl`, acl(5)) says so in `acl`; its check
+//! also needs the ACL's entries (`Credentials::may_acl`).
+
+#[path = "posix_acl.rs"]
+pub mod posix_acl;
 
 /// A file's type and permission bits, owner and group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,11 +16,29 @@ pub struct InodeAttrs {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
+    /// `posix_acl::ACCESS` and `posix_acl::DEFAULT`: the ACLs the file has.
+    pub acl: u8,
 }
 
 impl InodeAttrs {
     pub const fn new(mode: u32, uid: u32, gid: u32) -> Self {
-        Self { mode, uid, gid }
+        Self { mode, uid, gid, acl: 0 }
+    }
+
+    /// The same attributes, for a file with the ACLs `acl` marks.
+    pub const fn with_acl(self, acl: u8) -> Self {
+        Self { acl, ..self }
+    }
+
+    /// Whether the file has an access ACL, which a check must read.
+    pub const fn has_access_acl(&self) -> bool {
+        self.acl & posix_acl::ACCESS != 0
+    }
+
+    /// Whether the directory has a default ACL: what it creates inherits that
+    /// instead of the creator's umask (acl(5)).
+    pub const fn has_default_acl(&self) -> bool {
+        self.acl & posix_acl::DEFAULT != 0
     }
 
     pub const fn is_dir(&self) -> bool {

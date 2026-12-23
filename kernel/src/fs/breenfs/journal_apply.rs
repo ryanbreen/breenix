@@ -434,7 +434,7 @@ pub fn merge_inode(current: &mut Inode, before: &Inode, after: &Inode) {
         ($($field:ident),*) => { $(if after.$field != before.$field { current.$field = after.$field; })* };
     }
     merge!(mode, nlink, uid, gid, size, parent, rdev, next_index, created_generation,
-        atime, mtime, ctime, btime, flags);
+        atime, mtime, ctime, btime, flags, acl);
 }
 
 /// The DATA records a replay skips (design 4.1): each one a later DATA

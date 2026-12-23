@@ -15,6 +15,7 @@ const RING_A_FIRST: u64 = 16;
 const INCOMPAT_BASE: u64 = 1;
 const INCOMPAT_JOURNAL: u64 = 2;
 const INCOMPAT_INODE_FLAGS: u64 = 4;
+const INCOMPAT_POSIX_ACL: u64 = 8;
 const MIN_BLOCKS: u64 = 16384;
 const MAX_BLOCKS: u64 = 1 << 48;
 const JOURNAL_MAX_BLOCKS: u64 = 65536;
@@ -139,8 +140,11 @@ fn validate(raw: Vec<u8>, ring: u8, index: u8, block: u64, partition_blocks: u64
         return Err(format!("slot field {} for generation {generation} in slot {index}", raw[41]));
     }
     let incompat = u64_at(&raw, 80);
-    if incompat & INCOMPAT_BASE == 0 || incompat & !(INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS) != 0 {
-        return Err(format!("incompat {incompat:#x} (BASE, bit 0, with optional JOURNAL, bit 1, and INODE_FLAGS, bit 2)"));
+    let known = INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS | INCOMPAT_POSIX_ACL;
+    if incompat & INCOMPAT_BASE == 0 || incompat & !known != 0 {
+        return Err(format!(
+            "incompat {incompat:#x} (BASE, bit 0, with optional JOURNAL, bit 1, INODE_FLAGS, bit 2, and POSIX_ACL, bit 3)"
+        ));
     }
     let journal = (incompat & INCOMPAT_JOURNAL != 0).then(|| (u64_at(&raw, 296), u64_at(&raw, 304)));
     let total_blocks = u64_at(&raw, 56);

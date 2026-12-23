@@ -60,10 +60,22 @@ pub fn timestamp_change(
     cred: &Credentials,
     access: TimesAccess,
 ) -> Result<SetAttr, Errno> {
+    timestamp_change_acl(attrs, None, atime, mtime, cred, access)
+}
+
+/// `timestamp_change` with the file's access ACL (acl(5)), when it has one.
+pub fn timestamp_change_acl(
+    attrs: InodeAttrs,
+    acl: Option<&crate::fs::attrs::posix_acl::Acl>,
+    atime: Option<Timestamp>,
+    mtime: Option<Timestamp>,
+    cred: &Credentials,
+    access: TimesAccess,
+) -> Result<SetAttr, Errno> {
     if !cred.privileged() && cred.euid != attrs.uid {
         match access {
             TimesAccess::Owner => return Err(Errno(EPERM)),
-            TimesAccess::OwnerOrWrite if !cred.may(attrs, 2) => return Err(Errno(EACCES)),
+            TimesAccess::OwnerOrWrite if !cred.may_acl(attrs, acl, 2) => return Err(Errno(EACCES)),
             TimesAccess::OwnerOrWrite => {}
         }
     }

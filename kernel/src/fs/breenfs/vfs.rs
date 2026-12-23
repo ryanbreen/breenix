@@ -10,6 +10,8 @@ mod dirty_pool;
 use dirty_pool::{DirtyMount, DirtyPool, QueueTicket};
 #[path = "vfs_admission.rs"]
 mod admission;
+#[path = "vfs_acl.rs"]
+mod acl_xattr;
 #[path = "fallocate.rs"]
 mod fallocate;
 use admission::reaches_background;
@@ -815,6 +817,10 @@ mod worker_wakes;
 mod storage_needs;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/w2_fs_needs.rs"]
+mod w2_fs_needs;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_frames.rs"]
 mod dirty_frames;
 
@@ -856,7 +862,7 @@ mod orphan_cleanup_bound;
 #[path = "../../../../tools/breenfs-host-tests/src/write_space_pool.rs"]
 mod write_space_pool;
 
-use crate::fs::{permissions::Credentials, vfs::xattr::ENODATA};
+use crate::fs::{attrs::posix_acl, permissions::Credentials, vfs::xattr::ENODATA};
 
 // Shared across cache/wait implementations and both boot and explicit mounts.
 // Admission releases the registry lock before recovery I/O.
@@ -908,7 +914,15 @@ trait Publisher: Send + Sync {
 }
 impl<W: Wait + 'static> Publisher for Mount<W> {
     fn publish(self: Arc<Self>) -> Result<(), Errno> {
-        BreenFs { inner: self }.sync_generation(None, false)
+        // A writer being frozen or frozen holds its commit worker until its
+        // thaw, so a read-only mount beside it is refused rather than left
+        // waiting for a checkpoint. The hold keeps a freeze from starting
+        // until the checkpoint lands.
+        let fs = BreenFs { inner: self };
+        let Some(_hold) = fs.inner.freeze.try_enter() else {
+            return Err(Errno(EBUSY));
+        };
+        fs.sync_generation(None, false)
     }
 }
 /// A read-only mount counted in `DeviceMounts::beside_readers`.
@@ -1159,6 +1173,9 @@ struct Mount<W: Wait + 'static> {
     // overlay append checks it under live exclusion; mapping refusal and
     // touch() can read it without either lock.
     root_frozen: AtomicBool,
+    // FIFREEZE (fsfreeze(8)): mutators enter it first; while it is frozen the
+    // commit worker skips its passes and sync() returns without writing.
+    freeze: crate::fs::vfs::freeze::FreezeGate,
     // Booted-tree changes counted without MountLock: FIFO writes' time
     // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
     root_unlocked_changes: AtomicU64,
@@ -1934,9 +1951,12 @@ struct JournalRecords {
     // An encoding was refused: the buffer has lost a change made since the
     // last entry. The next freeze drops the buffer and starts a gap.
     refused: bool,
-    // Records before `gap_end` that no entry holds: entries can be written
-    // only once a checkpoint containing them is durable.
-    gap_end: u64,
+    // Changes no entry holds are in checkpoint generation `gap_generation`
+    // and later ones: entries can be written only once it is durable. A
+    // record number cannot mark the gap, since a refusal with no record
+    // numbered since the durable checkpoint leaves the next checkpoint
+    // naming the same first record (review round 3).
+    gap_generation: u64,
     // The last freeze's first record number not in its checkpoint, and the
     // buffer's length then: at that checkpoint's install the bytes before it
     // are no longer needed. Cleared once an entry took the buffer.
@@ -1945,28 +1965,28 @@ struct JournalRecords {
 impl JournalRecords {
     /// An empty buffer whose next record is numbered `first`.
     fn starting(first: u64) -> Self {
-        Self { bytes: Vec::new(), records: 0, first, refused: false, gap_end: 0, mark: None }
+        Self { bytes: Vec::new(), records: 0, first, refused: false, gap_generation: 0, mark: None }
     }
     /// The next record's number.
     fn next(&self) -> u64 {
         self.first + u64::from(self.records)
     }
-    /// Whether an entry written now holds the changes since `durable` (the
-    /// durable checkpoint's first record number not in it) without a gap.
+    /// Whether an entry written now holds the changes since the durable
+    /// checkpoint, generation `durable`, without a gap.
     fn usable(&self, durable: u64) -> bool {
-        !self.refused && self.gap_end <= durable
+        !self.refused && self.gap_generation <= durable
     }
-    /// A checkpoint freezes: its first record number not contained, and the
-    /// mark its install trims to. A refused buffer is dropped here, and
-    /// entries wait until this checkpoint is durable.
-    fn freeze(&mut self) -> u64 {
+    /// Checkpoint `generation` freezes: its first record number not
+    /// contained, and the mark its install trims to. A refused buffer is
+    /// dropped here, and entries wait until this checkpoint is durable.
+    fn freeze(&mut self, generation: u64) -> u64 {
         let first_out = self.next();
         if self.refused {
             self.bytes.clear();
             self.records = 0;
             self.first = first_out;
             self.refused = false;
-            self.gap_end = first_out;
+            self.gap_generation = generation;
         }
         self.mark = Some((first_out, self.bytes.len()));
         first_out
@@ -2344,7 +2364,7 @@ fn merge_inode(current: &mut Inode, before: &Inode, after: &Inode) {
     macro_rules! merge {
         ($($field:ident),*) => { $(if after.$field != before.$field { current.$field = after.$field; })* };
     }
-    merge!(mode, nlink, uid, gid, size, parent, rdev, next_index, created_generation, flags,
+    merge!(mode, nlink, uid, gid, size, parent, rdev, next_index, created_generation, flags, acl,
         atime, mtime, ctime, btime);
 }
 impl<W: Wait + 'static> OpenFiles<W> {
@@ -4517,6 +4537,9 @@ impl<W: Wait> MountState<W> {
         self.metadata_reserved = self.metadata_reserved.saturating_add(blocks);
         self.metadata_edits = self.metadata_edits.wrapping_add(1);
         self.files.files = trial;
+        // The trial edited the trees, not the journal records, so no journal
+        // entry holds this release: the next fsync takes a checkpoint.
+        if let Some(records) = self.files.journal.as_mut() { records.refused = true; }
         Ok(())
     }
 
@@ -5901,13 +5924,25 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// replays those entries into a checkpoint before it counts, so the
     /// space report publishes them the same way first. A failed or closed
     /// mount has no entries to publish: its last checkpoint is what it holds.
+    /// A frozen mount must not write: its freezer's sync published the
+    /// entries written before the freeze, and an fsync waits for the thaw.
+    /// A freeze still starting may fail before that sync, so the report
+    /// waits for it to hold or fail. Otherwise the report holds the gate
+    /// before it looks for entries, so a freeze waits for its checkpoint.
     fn publish_entries(&self) -> Result<(), Errno> {
+        let hold = self.inner.freeze.enter_unless_frozen()?;
         let entries = {
             let state = self.inner.state.lock();
             !state.failed && !state.closed
                 && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries)
         };
-        if entries { self.sync_generation(None, false) } else { Ok(()) }
+        match (hold, entries) {
+            (_, false) => Ok(()),
+            (Some(_hold), true) => self.sync_generation(None, false),
+            // Entries a frozen mount still holds stay unpublished until the
+            // thaw, and the state row marks them.
+            (None, true) => Err(Errno(EBUSY)),
+        }
     }
     /// Query for snapshot deletion admission; shutdown alone retains custody.
     pub fn check_root_unmounted(&self, root_id: u64) -> Result<(), Errno> {
@@ -6109,6 +6144,38 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Err((Errno(EBUSY), epoch));
         }
         Ok((epoch, was))
+    }
+    /// sync(2)'s work, without the freeze gate: for the freezer, whose freeze
+    /// is starting, and for a caller that already holds the gate.
+    fn sync_mount(&self) -> Result<(), Errno> {
+        let target = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().required_generation(None));
+        self.sync_mappings(None)?;
+        self.sync_generation(None, false)?;
+        if let Some(target) = target {
+            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+        }
+        Ok(())
+    }
+    /// FIFREEZE's refusal: a store through a writable shared mapping enters
+    /// no admission, so a freeze could not halt it (fsfreeze(8) halts
+    /// writers). EBUSY while a file of the mount has one. The gate already
+    /// reads as not thawed: a binding counted after this read sees that and
+    /// is refused (`refuses_shared_write`, `MapInner::gain_writable_shared`).
+    fn freeze_mappings(&self) -> Result<(), Errno> {
+        let state = self.foreground_lock()?;
+        let mapped = state.nodes.values().any(|entry| {
+            entry.vnode(state.overlay.as_deref()).or_else(|| entry.mapped.clone())
+                .is_some_and(|node| node.map.writable_shared() != 0)
+        });
+        if mapped { Err(Errno(EBUSY)) } else { Ok(()) }
+    }
+    /// An unmount or an orderly shutdown ends a freeze first: the mount's
+    /// final commit has to write.
+    fn thaw_for_stop(&self) {
+        if self.inner.freeze.thaw().is_ok() {
+            self.inner.signal.worker.wake();
+        }
     }
     /// Undo a freeze whose caller could not be given E2. Taken under the
     /// exclusion admission reads the flag under, when it can be.
@@ -6507,6 +6574,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             _beside: beside,
             frozen,
             root_frozen: AtomicBool::new(false),
+            freeze: crate::fs::vfs::freeze::FreezeGate::new(),
             root_unlocked_changes: AtomicU64::new(0),
             writable,
             signal,
@@ -9944,7 +10012,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // N's dirty pages that no entry holds go in the next entry, so an
         // fsync before N installs is durable on top of N-1 as well.
         if let Some(journal) = state.journal.as_mut() {
-            let record = state.files.journal.as_mut().map_or(0, JournalRecords::freeze);
+            let generation = state.committer.as_ref().map_or(0, Committer::open_generation);
+            let record = state.files.journal.as_mut().map_or(0, |records| records.freeze(generation));
             let fields = format::JournalFields { start: journal.start, blocks: journal.blocks,
                 seq: journal.next_seq(), head: journal.head(), record };
             journal.frozen_logged = false;
@@ -10137,7 +10206,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             (state.overlay.is_some(), reason::OVERLAY),
             (touched, reason::PENDING_TIMES),
             (!state.committer.as_ref().is_some_and(|c| !c.read_only()), reason::COMMITTER),
-            (!state.files.journal.as_ref().is_some_and(|records| records.usable(state.durable.journal_record)),
+            (!state.files.journal.as_ref().is_some_and(|records| records.usable(state.durable.generation)),
                 reason::RECORDS_FAILED),
             // A read-only mount of this device reads checkpoints only.
             (self.inner.mounted_root.device.beside_readers.load(Ordering::SeqCst) != 0, reason::READERS),
@@ -10848,7 +10917,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let mut unchanged = 0;
             loop {
                 #[cfg(test)] measurement::snapshot_syncing();
-                self.sync()?;
+                // The request holds the freeze gate (`snapshot_request`).
+                self.sync_mount()?;
                 let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
                 state.writable()?;
                 // A writer may have won admission after the receipt. Close
@@ -11129,6 +11199,12 @@ fn resize<W: Wait + 'static>(
 impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn ioctl(&self, node: &VNode, request: u64, arg: u64) -> Result<u64, Errno> {
         self.check_node(node)?;
+        // The requests that change the volume wait out a freeze.
+        let _frozen = if matches!(request, SNAPSHOT_CREATE | SNAPSHOT_DELETE | SNAPSHOT_RENAME | ROOT_FREEZE) {
+            Some(self.inner.freeze.enter()?)
+        } else {
+            None
+        };
         match request {
             #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
             super::commit::faults::abi::ARM_PUBLICATION => {
@@ -11231,14 +11307,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
     fn sync(&self) -> Result<(), Errno> {
-        let target = self.inner.overlay.get()
-            .and_then(|readers| readers.live.lock().required_generation(None));
-        self.sync_mappings(None)?;
-        self.sync_generation(None, false)?;
-        if let Some(target) = target {
-            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
-        }
-        Ok(())
+        // A frozen mount wrote out its dirty state at its freeze: it has no
+        // change to write and must not write. A freeze still starting may
+        // fail before its own sync, so the sync waits for it to hold or fail.
+        // A sync that starts holds the gate, so a freeze waits for it rather
+        // than parking its receipt.
+        let Some(_hold) = self.inner.freeze.enter_unless_frozen()? else {
+            return Ok(());
+        };
+        self.sync_mount()
     }
     fn check_live(&self) -> Result<(), Errno> {
         self.check_durable_roots(None)
@@ -11296,11 +11373,22 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         let Some(inner) = mount.upgrade() else {
                             break;
                         };
+                        // A frozen mount publishes no generation until its thaw,
+                        // which wakes this loop (fsfreeze(8)). A pass begun while
+                        // a freeze starts ends before FIFREEZE returns.
+                        if !inner.freeze.begin_pass() {
+                            drop(inner);
+                            if signal.worker.wait(observed, None).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         let fs = Self { inner };
                         // A park::Braked pass (E2.2, design §3.2): the worker keeps its CPU except
                         // while it sleeps, as a syscall does, and its waits are sleepable.
                         let braked = crate::task::park::Braked::new();
                         let result = fs.commit_due(monotonic_ns());
+                        fs.inner.freeze.end_pass();
                         // A refused allocation leaves N open or frozen and unchanged
                         // (E1-15, DEV-88(3)): the pass waits for memory, below.
                         let refused = result == Err(Errno(ENOMEM));
@@ -11354,10 +11442,33 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.inner.state.lock().closed = false;
         Ok(())
     }
+    fn freeze(&self) -> Result<(), Errno> {
+        if !self.inner.writable {
+            return Err(Errno(EOPNOTSUPP));
+        }
+        self.inner.freeze.freeze(|| self.freeze_mappings(), || self.sync_mount())
+    }
+    fn thaw(&self) -> Result<(), Errno> {
+        if !self.inner.writable {
+            return Err(Errno(EOPNOTSUPP));
+        }
+        self.inner.freeze.thaw()?;
+        self.inner.signal.worker.wake();
+        Ok(())
+    }
+    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, posix_acl::Acl)>, Errno> {
+        self.stored_acl(ino, default)
+    }
+    fn inherit_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
+        self.apply_inherited_acls(dir, ino, bits)
+    }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        self.thaw_for_stop();
         self.stop_mount(Some(name), deadline)
     }
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        self.thaw_for_stop();
         let result = self.stop_mount(None, deadline);
         if self.inner.owner.is_some() {
             let generation = self.inner.state.lock().durable.generation;
@@ -11645,6 +11756,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if !self.inner.writable || self.check_node(node).is_err() {
             return;
         }
+        // fsfreeze(8): a freeze suspends time updates. Nonblocking, as FIFO
+        // callers need; the hold ends with this record.
+        let Some(_frozen) = self.inner.freeze.try_enter() else {
+            return;
+        };
         let Some(pin) = node.pin::<NodePin<W>>() else {
             return;
         };
@@ -11807,11 +11923,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }))
     }
     fn fsync(&self, node: &VNode, _: bool) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let result = self.fsync_seen(node, None);
         if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
         result
     }
     fn fsync_description(&self, node: &VNode, _: bool, seen: &AtomicU64) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let result = self.fsync_seen(node, Some(seen));
         if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
         result
@@ -11823,7 +11941,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     /// DEV-44(2a): while ROOT_FREEZE holds, no booted-tree file gains a
     /// writable shared mapping. Booted-tree inode numbers carry no tag bit.
     fn refuses_shared_write(&self, node: &VNode) -> bool {
-        node.ino & ops::TREE_TAGS == 0 && self.inner.root_frozen.load(Ordering::Acquire)
+        (node.ino & ops::TREE_TAGS == 0 && self.inner.root_frozen.load(Ordering::Acquire))
+            || !self.inner.freeze.is_thawed()
     }
     fn mapping_io(&self, node: &VNode) -> Result<Box<dyn MappingIo>, Errno> {
         self.check_node(node)?;
@@ -11899,6 +12018,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(true)
     }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
         let _exact;
@@ -11952,6 +12072,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if flags & !format::INODE_FLAGS_KNOWN != 0 {
             return Err(Errno(EINVAL));
         }
+        let _frozen = self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
         let lock = || self.mutation_admission_lock(CostOp::Setattr);
@@ -11972,6 +12093,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         state.finish_metadata(&[ino], grant, result)
     }
     fn create(&self, dir: u64, name: &[u8], node: NewNode<'_>) -> Result<u64, Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
         let (attrs, bits, rdev, target) = match node {
@@ -12024,6 +12146,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         check: &dyn Fn(NodeAttrs) -> Result<InodeAttrs, Errno>,
         prepare: &mut dyn FnMut(Arc<VNode>) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
         let _exact;
@@ -12136,6 +12259,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.finish_create_open(state, dir, name, ino, node, inode, parent_incarnation, overlay.zip(slot))
     }
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Link, CostPhase::Operation);
         let _exact;
@@ -12169,6 +12293,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         state.finish_metadata(&[ino, dir], grant, result)
     }
     fn remove(&self, dir: u64, name: &[u8], which: Remove) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         self.remove_entry(dir, name, which.directory, |parent, victim, owner| {
             if which.expected != victim || which.owner != owner || which.parent != parent.attrs {
                 return Err(Errno(EAGAIN));
@@ -12180,6 +12305,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         &self, dir: u64, name: &[u8], check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
     ) -> Option<Result<(), Errno>> {
         self.pathname_cache(dir)?;
+        let _frozen = match self.inner.freeze.enter() {
+            Ok(hold) => hold,
+            Err(error) => return Some(Err(error)),
+        };
         match self.remove_entry(dir, name, false, |parent, _, owner| check(parent, owner)) {
             // The ordinary walk handles directory covers and the VFS retry.
             Err(Errno(EISDIR | EAGAIN)) => None,
@@ -12195,6 +12324,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         mode: RenameMode,
         check: &RenameCheck<'_>,
     ) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Rename, CostPhase::Operation);
         let _exact;
@@ -12301,6 +12431,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(())
     }
     fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
+        let _frozen = self.inner.freeze.enter()?;
         // The work runs in a closure so an ENOMEM it returns is reported (`report_nomem`).
         let result = (|| -> Result<WriteResult, WriteError> {
             let _mutation = i7::exception("mutation");
@@ -12345,6 +12476,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         result
     }
     fn fallocate(&self, node: &VNode, mode: u32, offset: u64, len: u64, clear_setid: bool) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         resize(self, node, || self.allocate_range(node, mode, offset, len, clear_setid))
     }
     fn resize(
@@ -12354,6 +12486,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         clear_setid: bool,
         check: &dyn Fn(NodeAttrs) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        let _frozen = self.inner.freeze.enter()?;
         resize(self, node, || {
         // Shrinking can keep one zeroed partial tail page.
         let mut admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
@@ -12645,6 +12778,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
     }
     fn clear_mapping_privilege(&self, node: &VNode) -> Result<(), Errno> {
+        // The shared write mapping this clear precedes is refused with EBUSY
+        // while a freeze holds or starts (`refuses_shared_write`); the clear is
+        // refused with it, before it changes the inode.
+        let _frozen = self.inner.freeze.try_enter().ok_or(Errno(EBUSY))?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
         self.check_node(node)?;
@@ -12673,13 +12810,24 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             _ => {
                 let bytes = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
                     let inode = state.inode(ino)?;
-                    xattr::check(&op, attributes(ino, inode)?.attrs, cred)?;
-                    let result = read_xattr(&state.files.files, ino, &op, cred);
+                    let attrs = attributes(ino, inode)?.attrs;
+                    let acl = if acl_xattr::needs_access(attrs, cred) {
+                        let result = state.files.files.xattr_value::<ops::Error>(ino, posix_acl::ACCESS_NAME);
+                        acl_xattr::decode(state.observed(result)?)?
+                    } else {
+                        None
+                    };
+                    xattr::check(&op, attrs, acl.as_ref(), cred)?;
+                    let result = read_xattr(&state.files.files, ino, attrs, &op, cred);
                     state.observed(result)
                 }))?;
                 return copy_xattr(op, &bytes);
             }
         };
+        let _frozen = self.inner.freeze.enter()?;
+        if xattr::is_acl(name) {
+            return self.set_acl_xattr(ino, name, value, mode, cred);
+        }
         let _operation = self.inner.costs.span(CostOp::Xattr, CostPhase::Operation);
         let _mutation = i7::exception("mutation");
         let lock = || self.mutation_admission_lock(CostOp::Xattr);
@@ -12688,7 +12836,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let (mut state, grant) = self.reserve_with_pressure(CostOp::Xattr, state, lock, |state| {
             state.writable()?;
             let inode = state.inode(ino)?;
-            xattr::check(&op, attributes(ino, inode)?.attrs, cred)?;
+            let attrs = attributes(ino, inode)?.attrs;
+            let acl = if acl_xattr::needs_access(attrs, cred) {
+                let result = state.files.files.xattr_value::<ops::Error>(ino, posix_acl::ACCESS_NAME);
+                acl_xattr::decode(state.observed(result)?)?
+            } else {
+                None
+            };
+            xattr::check(&op, attrs, acl.as_ref(), cred)?;
             let result = state.files.xattr_value(ino, name);
             let old = state.observed(result)?;
             match mode {
@@ -12952,11 +13107,33 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn clear_mapping_privilege(&self, _: &VNode) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
+    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, posix_acl::Acl)>, Errno> {
+        let (marker, name) = if default {
+            (posix_acl::DEFAULT, posix_acl::DEFAULT_NAME)
+        } else {
+            (posix_acl::ACCESS, posix_acl::ACCESS_NAME)
+        };
+        // The inode and its ACL in one read, so the two agree.
+        let (inode, bytes) = self.read_files(|files| {
+            let inode = files.inode(ino)?;
+            if u32::from(marker) & inode.acl == 0 {
+                return Ok((inode, None));
+            }
+            Ok((inode, files.xattr_value::<ReadError>(ino, name)?))
+        })?;
+        let attrs = attributes(ino, inode)?.attrs;
+        Ok(acl_xattr::decode(bytes)?.map(|acl| (attrs, acl)))
+    }
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
         if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) { return Err(Errno(EROFS)); }
         let attrs = self.getattr(ino)?.attrs;
-        xattr::check(&op, attrs, cred)?;
-        let bytes = self.read_files(|files| read_xattr(files, ino, &op, cred))?;
+        let acl = if acl_xattr::needs_access(attrs, cred) {
+            self.posix_acl(ino, false)?.map(|(_, acl)| acl)
+        } else {
+            None
+        };
+        xattr::check(&op, attrs, acl.as_ref(), cred)?;
+        let bytes = self.read_files(|files| read_xattr(files, ino, attrs, &op, cred))?;
         copy_xattr(op, &bytes)
     }
 }
@@ -12980,9 +13157,10 @@ fn read_directory<S: super::btree::NodeStore>(
 }
 
 fn read_xattr<S: super::btree::NodeStore, E: From<ops::Error>>(
-    files: &Files<'_, S>, ino: u64, op: &Xattr<'_>, cred: Option<&Credentials>,
+    files: &Files<'_, S>, ino: u64, attrs: InodeAttrs, op: &Xattr<'_>, cred: Option<&Credentials>,
 ) -> Result<Vec<u8>, E> {
     match op {
+        Xattr::Get { name, .. } if xattr::is_acl(name) => acl_xattr::read_acl(files, ino, attrs, name),
         Xattr::Get { name, .. } => files.xattr_value::<E>(ino, name)?.ok_or_else(|| ops::Error::ENODATA.into()),
         Xattr::List { .. } => files.xattr_list(ino, |name| xattr::visible(name, cred)),
         _ => Err(ops::Error::EINVAL.into()),
@@ -13295,7 +13473,7 @@ fn attributes(ino: u64, i: Inode) -> Result<NodeAttrs, Errno> {
     Ok(NodeAttrs {
         ino,
         kind: kind(i.mode)?,
-        attrs: InodeAttrs::new(i.mode, i.uid, i.gid),
+        attrs: InodeAttrs::new(i.mode, i.uid, i.gid).with_acl(i.acl as u8),
         nlink: u64::from(i.nlink),
         size: i.size,
         blocks: i

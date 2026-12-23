@@ -31,6 +31,12 @@ impl FocusChain {
         });
         id
     }
+    /// Move stop `id`, as when its window is laid out again.
+    pub fn set_rect(&mut self, id: usize, rect: Rect) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.rect = rect;
+        }
+    }
     pub fn focused(&self) -> Option<usize> {
         self.focused
     }

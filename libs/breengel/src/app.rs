@@ -1,0 +1,561 @@
+//! The app runner: a desktop app's window, event loop, and frames. An app says what an event
+//! changed, how it draws, and what it reports; everything here is in logical units.
+//!
+//! ```rust,no_run
+//! use breengel::app::{self, App, Ui, UiEvent};
+//! use breengel::tree::{Flag, Node, Role, Tree};
+//! use breengel::{Handled, Surface, Theme};
+//!
+//! #[derive(Default)]
+//! struct Hello { size: (i32, i32) }
+//!
+//! impl App for Hello {
+//!     fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled {
+//!         match event {
+//!             UiEvent::Layout => self.size = ui.size(),
+//!             _ => return Handled::NoChange,
+//!         }
+//!         Handled::Redraw
+//!     }
+//!     fn draw(&mut self, fb: &mut Surface, theme: &Theme) { fb.clear(theme.panel_bg); }
+//!     fn tree(&self) -> Tree {
+//!         let bounds = [0, 0, self.size.0.into(), self.size.1.into()];
+//!         Tree {
+//!             root: Node {
+//!                 key: "hello".into(), parent: Default::default(), role: Role::Window, name: "Hello".into(),
+//!                 value: "".into(), bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible],
+//!             },
+//!             children: Vec::new(),
+//!         }
+//!     }
+//! }
+//!
+//! fn main() -> Result<(), app::AppError> { app::run("Hello", (320, 200), &mut Hello::default()) }
+//! ```
+
+use core::fmt;
+use std::time::{Duration, Instant};
+
+use libbreenix::window::abi::limits::MAX_TITLE;
+use libbreenix::{errno::Errno, error::Error, input::abi::derived_source};
+use libbui::focus::FocusChain;
+use libbui::input::PointerCapture;
+use libbui::shortcut::types_text;
+use libbui::tree::Tree;
+use libbui::{InputState, Key, KeyInput, Theme};
+use libgfx::surface::Surface;
+use libgfx::ttf_font::CachedFont;
+
+use crate::event::{buttons, Delivered, Event};
+use crate::window::{Handled, Window};
+
+/// What the runner tells an app. Positions are logical and window-local.
+#[derive(Clone, Copy, Debug)]
+pub enum UiEvent<'a> {
+    /// Lay out at `ui.size()`: before the first frame, after a resize, and after the user
+    /// chose another font or size.
+    Layout,
+    /// The pointer moved, or its left button changed. Outside the window it is at (-1, -1),
+    /// where a press the desktop took away also ends, so no control acts on it.
+    Pointer(InputState),
+    /// The right button went down here.
+    SecondaryPress { x: i32, y: i32 },
+    /// Wheel steps at `ui.pointer()`: `dy` > 0 scrolls up, `dx` > 0 right.
+    Wheel { dx: i32, dy: i32 },
+    /// A key, with the text it types. Typed text arrives here, once.
+    Key(KeyInput<'a>),
+    /// Tab or a press moved `ui.focus` to this stop.
+    Focus(Option<usize>),
+    /// A timer from `Ui::timer`; `missed` counts the further periods that passed.
+    Timer { id: u64, missed: u64 },
+    /// Time for the animation `Ui::set_animating` started, once per frame.
+    Frame { elapsed_ms: u64 },
+    /// `Ui::poll_every`'s interval passed.
+    Poll,
+}
+
+/// A desktop app, for `run`.
+pub trait App {
+    /// Take an event, and say whether the window looks different after it.
+    fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled;
+    /// Draw the whole window.
+    fn draw(&mut self, fb: &mut Surface, theme: &Theme);
+    /// What the window shows now, in logical units.
+    fn tree(&self) -> Tree;
+    /// The user asked to close the window: false keeps it open, for an app that asks first or
+    /// has work to finish. It calls `Ui::quit` when it is ready.
+    fn close(&mut self) -> bool {
+        true
+    }
+}
+
+/// What an app can ask of its window while it handles an event.
+pub struct Ui {
+    /// The stops Tab visits. The runner moves it on Tab and on a press, and sends
+    /// `UiEvent::Focus`. An app that adds no stops gets Tab as a key.
+    pub focus: FocusChain,
+    /// Which control holds a press. The runner cancels it when the desktop takes the press.
+    pub capture: PointerCapture,
+    size: (i32, i32),
+    scale: u32,
+    window: u64,
+    pointer: (i32, i32),
+    held: bool,
+    raised: bool,
+    now_ms: u64,
+    quit: bool,
+    timers: Vec<(u64, u64, u64)>,
+    animating: Option<bool>,
+    title: Option<String>,
+    poll: Option<Duration>,
+    mono: Mono,
+}
+
+/// The user's fixed-width font, for an app whose content needs one.
+#[derive(Default)]
+struct Mono {
+    font: Option<CachedFont>,
+    size: f32,
+    path: String,
+}
+
+impl Ui {
+    fn new((width, height): (u32, u32), scale: u32, window: u64) -> Self {
+        let mut ui = Self {
+            focus: FocusChain::new(),
+            capture: PointerCapture::default(),
+            size: (0, 0),
+            scale: scale.max(1),
+            window,
+            pointer: (-1, -1),
+            held: false,
+            raised: false,
+            now_ms: 0,
+            quit: false,
+            timers: Vec::new(),
+            animating: None,
+            title: None,
+            poll: None,
+            mono: Mono::default(),
+        };
+        ui.resized(width, height);
+        ui
+    }
+
+    fn resized(&mut self, width: u32, height: u32) {
+        self.size = ((width / self.scale) as i32, (height / self.scale) as i32);
+    }
+
+    /// The window's size.
+    pub fn size(&self) -> (i32, i32) {
+        self.size
+    }
+    /// Device pixels to the logical unit.
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+    /// Where the pointer is, or (-1, -1) outside the window.
+    pub fn pointer(&self) -> (i32, i32) {
+        self.pointer
+    }
+    /// The event's time in UI milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+    /// Whether the press being handled also gave this window the keyboard: an app may take it
+    /// as only that.
+    pub fn raised_window(&self) -> bool {
+        self.raised
+    }
+    /// The kernel's id for the window, which the clipboard and drags name it by.
+    pub fn window(&self) -> u64 {
+        self.window
+    }
+    /// Close the window, without asking `App::close`.
+    pub fn quit(&mut self) {
+        self.quit = true;
+    }
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = Some(title.into());
+    }
+    /// Send `UiEvent::Timer` after `delay_ms`, then each `period_ms` unless it is 0.
+    pub fn timer(&mut self, id: u64, delay_ms: u64, period_ms: u64) {
+        self.timers.push((id, delay_ms, period_ms));
+    }
+    /// Send `UiEvent::Frame`, and draw, for as long as something moves by itself.
+    pub fn set_animating(&mut self, animating: bool) {
+        self.animating = Some(animating);
+    }
+    /// Send `UiEvent::Poll` at this interval of real time, for something that cannot send an
+    /// event of its own (a file, a child process). An empty interval stops it.
+    pub fn poll_every(&mut self, interval: Option<Duration>) {
+        self.poll = interval;
+    }
+    /// Take the user's fixed-width font to draw with. On each `UiEvent::Layout`, put the old
+    /// one back and take it again: it may have changed.
+    pub fn take_mono_font(&mut self) -> Option<CachedFont> {
+        self.mono.font.take()
+    }
+    /// Return a font from `take_mono_font`; one the user has replaced since is dropped.
+    pub fn put_mono_font(&mut self, font: Option<CachedFont>) {
+        if self.mono.font.is_none() {
+            self.mono.font = font;
+        }
+    }
+    pub fn mono_size(&self) -> f32 {
+        self.mono.size
+    }
+    pub fn mono_path(&self) -> &str {
+        &self.mono.path
+    }
+
+    fn input(&self, held: bool) -> InputState {
+        let (x, y) = self.pointer;
+        InputState::from_raw(x, y, held.into(), self.held.into(), self.now_ms)
+    }
+}
+
+/// What the loop owes the desktop after a round of events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The window looks different: draw and publish it.
+    Frame,
+    /// Events came, and the window looks the same: say they were handled, with no frame.
+    Acknowledge,
+    /// No event came: do not commit.
+    Nothing,
+}
+
+/// The most time one frame advances an animation by, so one that was held up does not race to
+/// catch up. A test that steps the UI clock gets the whole step.
+const MAX_CATCH_UP_MS: u64 = 64;
+
+/// The loop without its window: it turns window events into the app's, and decides whether a
+/// frame follows. `run` drives it, and so can a test.
+pub struct Runner<'a, A: App> {
+    app: &'a mut A,
+    ui: Ui,
+    changed: bool,
+    unanswered: bool,
+    /// Animation time that came in this round and the app has not had yet.
+    ticks: u64,
+    max_ticks: u64,
+    /// The text of the last key press, which the compositor sends again as a text event.
+    typed: Option<String>,
+    /// The input event that gave the window the keyboard.
+    focused_by: Option<u64>,
+    resize: Option<(u32, u32)>,
+    fonts_changed: bool,
+    /// Whether the tree had a reader at the last frame.
+    read: bool,
+}
+
+impl<'a, A: App> Runner<'a, A> {
+    /// A runner for a window of `size` device pixels. The app's first event is `layout`'s.
+    pub fn new(app: &'a mut A, size: (u32, u32), scale: u32, window: u64) -> Self {
+        Self {
+            app,
+            ui: Ui::new(size, scale, window),
+            changed: true,
+            unanswered: false,
+            ticks: 0,
+            max_ticks: if crate::clock::configured() { u64::MAX } else { MAX_CATCH_UP_MS },
+            typed: None,
+            focused_by: None,
+            resize: None,
+            fonts_changed: false,
+            read: false,
+        }
+    }
+
+    /// Have the app lay out, and draw what it laid out.
+    pub fn layout(&mut self) {
+        self.send(&UiEvent::Layout);
+        self.changed = true;
+    }
+
+    /// Whether the app is done.
+    pub fn quit(&self) -> bool {
+        self.ui.quit
+    }
+
+    fn send(&mut self, event: &UiEvent<'_>) -> Handled {
+        let handled = self.app.event(event, &mut self.ui);
+        self.changed |= handled == Handled::Redraw;
+        handled
+    }
+
+    /// Hand the app the animation time that came before the next event, in one piece.
+    fn animate(&mut self) {
+        let elapsed_ms = core::mem::take(&mut self.ticks).min(self.max_ticks);
+        if elapsed_ms != 0 {
+            self.send(&UiEvent::Frame { elapsed_ms });
+        }
+    }
+
+    fn pointer(&mut self, x: i32, y: i32, held: bool) -> Handled {
+        let scale = self.ui.scale as i32;
+        self.ui.pointer = (x.div_euclid(scale), y.div_euclid(scale));
+        let input = self.ui.input(held);
+        self.ui.held = held;
+        let before = self.ui.focus.focused();
+        let now = self.ui.focus.update(&input);
+        let focus = if now == before { Handled::NoChange } else { self.send(&UiEvent::Focus(now)) };
+        let pointer = self.send(&UiEvent::Pointer(input));
+        if focus == Handled::Redraw { focus } else { pointer }
+    }
+
+    fn key(&mut self, key: &KeyInput<'_>) -> Handled {
+        if libbui::shortcut::window_action(key).is_some() {
+            return self.close();
+        }
+        if key.key == Key::Tab && types_text(key) && !key.alt {
+            let before = self.ui.focus.focused();
+            let now = self.ui.focus.key(key);
+            if now != before {
+                return self.send(&UiEvent::Focus(now));
+            }
+            if now.is_some() {
+                return Handled::NoChange;
+            }
+        }
+        self.send(&UiEvent::Key(*key))
+    }
+
+    fn close(&mut self) -> Handled {
+        if self.app.close() {
+            self.ui.quit = true;
+        }
+        self.changed = true;
+        Handled::Redraw
+    }
+
+    /// Take one window event.
+    pub fn deliver(&mut self, delivered: &Delivered) -> Handled {
+        let Delivered { serial, time_ns, .. } = *delivered;
+        if let Event::AnimationTick { time_ms } = delivered.event {
+            self.ui.now_ms = time_ms;
+            self.ticks += 1;
+            // The window counts the tick as drawn only if it is told so now.
+            self.changed = true;
+            return Handled::Redraw;
+        }
+        self.animate();
+        self.unanswered |= serial != 0;
+        if time_ns != 0 {
+            self.ui.now_ms = time_ns / 1_000_000;
+        }
+        let outside = -(self.ui.scale as i32);
+        self.ui.raised = false;
+        match &delivered.event {
+            Event::MouseMove { x, y } | Event::PointerEnter { x, y } => self.pointer(*x, *y, self.ui.held),
+            Event::PointerLeave { .. } => self.pointer(outside, outside, self.ui.held),
+            Event::MouseButton { button: buttons::LEFT, pressed, x, y } => {
+                self.ui.raised = *pressed && self.focused_by.take() == Some(serial);
+                self.pointer(*x, *y, *pressed)
+            }
+            Event::MouseButton { button: buttons::RIGHT, pressed: true, x, y } => {
+                let scale = self.ui.scale as i32;
+                self.send(&UiEvent::SecondaryPress { x: x.div_euclid(scale), y: y.div_euclid(scale) })
+            }
+            Event::FocusGained => {
+                self.focused_by = derived_source(serial).map(|(source, _)| source);
+                Handled::NoChange
+            }
+            Event::PointerCancel | Event::FocusLost => {
+                self.focused_by = None;
+                self.ui.capture.cancel();
+                if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange }
+            }
+            Event::Scroll { delta_x, delta_y } if (*delta_x, *delta_y) != (0, 0) => {
+                self.send(&UiEvent::Wheel { dx: *delta_x, dy: *delta_y })
+            }
+            event @ Event::KeyPress { text, .. } => {
+                self.typed = Some(text.clone()).filter(|t| !t.is_empty());
+                event.key_input().map_or(Handled::NoChange, |key| self.key(&key))
+            }
+            // The compositor sends a key's text with the key and again on its own; text no key
+            // press brought (an input method's, say) comes only on its own.
+            Event::Text { text } if self.typed.take().as_ref() != Some(text) && !text.is_empty() => {
+                self.send(&UiEvent::Key(KeyInput::text(text)))
+            }
+            Event::CloseRequested => self.close(),
+            Event::ResizeRequested { width, height } => {
+                self.resize = Some((*width, *height));
+                self.changed = true;
+                Handled::Redraw
+            }
+            Event::FontChanged => {
+                self.fonts_changed = true;
+                Handled::Redraw
+            }
+            Event::Timer { id, missed } => self.send(&UiEvent::Timer { id: *id, missed: *missed }),
+            _ => Handled::NoChange,
+        }
+    }
+
+    /// The interval `Ui::poll_every` set has passed.
+    pub fn poll(&mut self) {
+        self.send(&UiEvent::Poll);
+    }
+
+    /// End a round of events: what to do now. `reader` is whether something reads the window's
+    /// tree, which goes out only with a frame: a new reader has to wait for the next one.
+    pub fn next(&mut self, reader: bool) -> Next {
+        self.animate();
+        let came = !core::mem::replace(&mut self.read, reader) && reader;
+        let unanswered = core::mem::take(&mut self.unanswered);
+        match core::mem::take(&mut self.changed) || came {
+            true => Next::Frame,
+            false if unanswered => Next::Acknowledge,
+            false => Next::Nothing,
+        }
+    }
+
+    /// Carry out on the window what the app and the desktop asked for.
+    fn settle(&mut self, win: &mut Window) {
+        let resized = self.resize.take().is_some_and(|(width, height)| match win.apply_resize(width, height) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("{}: resize to {width}x{height}: {e}", program());
+                false
+            }
+        });
+        let fonts = core::mem::take(&mut self.fonts_changed);
+        if fonts {
+            self.load_mono(win);
+        }
+        if resized || fonts {
+            self.ui.resized(win.width(), win.height());
+            self.layout();
+        }
+        for (id, delay, period) in self.ui.timers.drain(..) {
+            win.timer(id, delay, period);
+        }
+        if let Some(animating) = self.ui.animating.take() {
+            win.set_animating(animating);
+        }
+        if let Some(title) = self.ui.title.take() {
+            // The kernel keeps so many bytes; cut a longer title between characters.
+            let end = (0..=title.len().min(MAX_TITLE)).rev().find(|&i| title.is_char_boundary(i)).unwrap_or(0);
+            if let Err(e) = libbreenix::window::set_title(win.id(), &title.as_bytes()[..end]) {
+                eprintln!("{}: title: {e}", program());
+            }
+        }
+    }
+
+    fn load_mono(&mut self, win: &mut Window) {
+        if let Some(font) = win.take_mono_font() {
+            self.ui.mono.font = Some(font);
+        }
+        self.ui.mono.size = win.mono_size();
+        self.ui.mono.path = win.mono_path().into();
+    }
+
+    fn draw(&mut self, win: &mut Window) -> Result<(), Error> {
+        let app = &mut *self.app;
+        win.surface()?.batch(|fb| app.draw(fb, Theme::active()));
+        win.set_tree(scaled(self.app.tree(), i64::from(self.ui.scale)));
+        win.present()
+    }
+}
+
+/// `tree` in device pixels, as a window publishes it.
+fn scaled(mut tree: Tree, scale: i64) -> Tree {
+    for node in core::iter::once(&mut tree.root).chain(&mut tree.children) {
+        node.bounds = node.bounds.map(|v| v * scale);
+        node.clip = node.clip.map(|v| v * scale);
+    }
+    tree
+}
+
+fn program() -> String {
+    std::env::args().next().map_or_else(|| "app".into(), |path| path.rsplit('/').next().unwrap_or("app").into())
+}
+
+/// Why `run` stopped before the app was done.
+pub enum AppError {
+    /// No window: there may be no desktop.
+    Open(Error),
+    /// The window failed at this step.
+    Window(&'static str, Error),
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(e) => write!(f, "open window: {e}"),
+            Self::Window(step, e) => write!(f, "{step}: {e}"),
+        }
+    }
+}
+/// The same words, which `main` prints when it returns the error.
+impl fmt::Debug for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+impl std::error::Error for AppError {}
+
+/// How long an idle app sleeps before it looks whether the user changed the font or a test
+/// began to read its tree, neither of which wakes it.
+const IDLE: Duration = Duration::from_secs(1);
+/// How often a frame is tried. A frame before it can fail late, which the next try reports,
+/// and the one after that starts clean.
+const TRIES: u32 = 3;
+
+/// Open a window titled `title` with a `size` in logical units, at the display's scale, and
+/// run `app` in it until the app is closed.
+pub fn run<A: App>(title: &str, size: (i32, i32), app: &mut A) -> Result<(), AppError> {
+    let scale = libbreenix::gpu::current_mode().map_or(1, |m| m.scale).clamp(1, 2);
+    let device = |v: i32| v.max(1) as u32 * scale;
+    let mut win = Window::new(title.as_bytes(), device(size.0), device(size.1)).map_err(AppError::Open)?;
+    let mut runner = Runner::new(app, (win.width(), win.height()), scale, win.id());
+    runner.load_mono(&mut win);
+    runner.layout();
+    let mut polled = Instant::now();
+    loop {
+        runner.settle(&mut win);
+        if runner.quit() {
+            return Ok(());
+        }
+        match runner.next(win.tree_reader_count() != 0) {
+            Next::Frame => frame(&mut runner, &mut win)?,
+            Next::Acknowledge => {
+                if let Err(e) = win.commit_no_change() {
+                    eprintln!("{}: acknowledge: {e}", program());
+                }
+            }
+            Next::Nothing => {}
+        }
+        let poll = runner.ui.poll;
+        let wait = poll.map_or(IDLE, |every| every.saturating_sub(polled.elapsed()).min(IDLE));
+        let mut deliver = |delivered: &Delivered| runner.deliver(delivered);
+        match win.wait_dispatch(wait.as_nanos() as u64, &mut deliver) {
+            // No event came. The font is looked at only on a dispatch that ends well.
+            Err(Error::Os(Errno::ETIMEDOUT)) => win.dispatch(&mut deliver),
+            result => result,
+        }
+        .map_err(|e| AppError::Window("events", e))?;
+        if poll.is_some_and(|every| polled.elapsed() >= every) {
+            polled = Instant::now();
+            runner.poll();
+        }
+    }
+}
+
+fn frame<A: App>(runner: &mut Runner<'_, A>, win: &mut Window) -> Result<(), AppError> {
+    for tried in 1.. {
+        match runner.draw(win) {
+            Ok(()) => break,
+            Err(e) if tried == TRIES || matches!(e, Error::Os(Errno::ENOENT)) => {
+                return Err(AppError::Window("frame", e));
+            }
+            Err(e) => {
+                eprintln!("{}: frame, trying again: {e}", program());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    Ok(())
+}

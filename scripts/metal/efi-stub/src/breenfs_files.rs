@@ -43,6 +43,10 @@ const INCOMPAT_JOURNAL: u64 = 2;
 // (FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL); the reader ignores them.
 const INCOMPAT_INODE_FLAGS: u64 = 4;
 const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40;
+// Format section 2.1: INODE bytes 116..120 mark the POSIX ACLs the inode
+// has (ACCESS 1, DEFAULT 2), kept as attributes; the reader ignores them.
+const INCOMPAT_POSIX_ACL: u64 = 8;
+const INODE_ACL_KNOWN: u32 = 1 | 2;
 // Format section 2.5 step 4 and design 2.1: the region and its SPACE REF.
 const JOURNAL_MAX_BLOCKS: u64 = 65_536;
 const JOURNAL_REF_KIND: u8 = 4;
@@ -149,7 +153,8 @@ struct Attrs {
 impl Attrs {
     /// A stored inode, with format.rs `Inode::decode`'s checks.
     fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != 128 || bytes[116..] != [0; 12] || word(&bytes[112..116]) & !INODE_FLAGS_KNOWN != 0
+        if bytes.len() != 128 || bytes[120..] != [0; 8] || word(&bytes[112..116]) & !INODE_FLAGS_KNOWN != 0
+            || word(&bytes[116..120]) & !INODE_ACL_KNOWN != 0
             || [64, 76, 88, 100].iter().any(|&at| word(&bytes[at + 8..at + 12]) >= 1_000_000_000)
         {
             return None;
@@ -607,7 +612,8 @@ impl<'a, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Reader<'a, Read> {
             }
         }
         let (generation, uuid, space, hash_key, features, fields) = latest.ok_or(Error::Superblock)?;
-        if features & INCOMPAT_BASE == 0 || features & !(INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS) != 0 {
+        let known = INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS | INCOMPAT_POSIX_ACL;
+        if features & INCOMPAT_BASE == 0 || features & !known != 0 {
             return Err(Error::Incompat);
         }
         let mut reader = Self { total, uuid, generation, space, hash_key, scratch, read, journal: None, work: 0 };
