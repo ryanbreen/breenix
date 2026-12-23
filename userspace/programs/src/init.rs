@@ -158,7 +158,7 @@ fn main() {
     // alone. An init started as a child (the console suite runs `init console`) shares the
     // running system's /tmp, /run and /etc, so it leaves them as they are.
     if pid == 1 && !sequence_entry {
-        match libbreenix::etc_reconcile::prepare(std::path::Path::new("/")) {
+        match libbreenix::etc_reconcile::prepare(std::path::Path::new("/"), breenix_suite::layout::TABLE) {
             Ok(report) => {
                 for line in report.lines() {
                     println!("{line}");

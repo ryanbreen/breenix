@@ -468,7 +468,7 @@ pub fn helper_set_id() -> CaseResult {
     if (meta.mode() & 0o7777, meta.uid(), meta.gid()) != (0o4755, 0, 0) {
         return Err(format!("{HELPER} is mode {:o} {}:{}", meta.mode() & 0o7777, meta.uid(), meta.gid()).into());
     }
-    libbreenix::layout::check_setid(Path::new("/"), true)?;
+    breenix_suite::layout::check_setid(Path::new("/"), true)?;
     // Usage and a malformed request are refused before anything is read.
     let (code, line) = helper(Some("ua"), "shell", &[])?;
     if code != 2 || !line.starts_with("bprefs-helper: usage:") {

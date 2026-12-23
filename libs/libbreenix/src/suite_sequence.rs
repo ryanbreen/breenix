@@ -216,7 +216,7 @@ fn boot_work(ids: &[String], root: &Path) -> Result<(), String> {
     let later = ids.get(1..).unwrap_or(&[]);
     if !later.iter().any(|id| AFTER_BOOT_WORK.contains(&id.as_str())) { return Ok(()); }
     if RUNNER_PID.load(Ordering::Relaxed) != 1 { return Ok(()); }
-    crate::etc_reconcile::prepare(root).map(|_| ()).map_err(|why| std::format!("init boot work: {why}"))
+    crate::etc_reconcile::prepare(root, crate::layout::TABLE).map(|_| ()).map_err(|why| std::format!("init boot work: {why}"))
 }
 
 /// Prepare the filesystem as the PID 1 owner, before starting services.
