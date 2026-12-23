@@ -87,7 +87,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("client-exit", "Normal client exit removes its window and repaints the survivor", cases::client_exit),
         case("client-crash", "SIGSEGV removes the crashed window and repaints the survivor", cases::client_crash),
         case("client-exec", "Exec removes the old window and repaints the survivor", cases::client_exec),
-        case("close-unresponsive", "A second close sends SIGTERM to an owner that ignored the first request", cases::close_unresponsive),
+        case("close-unresponsive", "Closing a stuck owner again asks about it, and only Force Quit kills it", cases::close_unresponsive),
         case("compositor-steal", "Another process cannot steal the live bwm compositor claim", cases::compositor_steal),
         case("inject-denied", "A non-compositor cannot inject events while bwm owns the claim", cases::inject_denied),
         case("launch-ack", "Super+Return launches a real GUI client whose first commit reaches device scanout", cases::launch_ack),

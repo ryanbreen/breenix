@@ -2,11 +2,23 @@
 
 ## Closing a window
 
-The first close-button request sends the window a `CloseRequested` event. A second
-request sends SIGTERM to its owner and starts a 2,000 ms UI-clock deadline. If the
-window remains in LIST at that deadline, bwm sends SIGKILL to the owner. Further
-requests do not postpone the deadline. When the window leaves LIST, bwm forgets
-its pending close state.
+The close button, the close hotkey, and the launcher's hotkey when the launcher is open go
+through `Closer::close`, which sends the window a `CloseRequested` event and no signal
+(ruling DEV-658).
+
+An app is stuck when it has left a close request unanswered for at least 5 seconds of UI
+time. bwm reads that from the window protocol: `READ_META` gives each of the app's windows
+its newest commit id and the last event serial the app has handled, and a change in
+either, or a window opened or closed, means the app has answered. An app whose own
+question is open still handles its events, so it is not stuck, however long the question
+stays open.
+
+Closing a stuck app again opens a bwm-owned window in front of it, which asks "NAME is not
+responding" with Wait, the default, and Force Quit. Escape and the window's close button
+also mean Wait. Force Quit alone sends a signal: SIGKILL, to the window's owner.
+While the question is open bwm looks at the app twice a second and withdraws the question if
+the app answers or its window goes; it looks once more when Force Quit is pressed, and
+does not kill an app that has answered.
 
 ## Termination custody
 
