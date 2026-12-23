@@ -412,7 +412,7 @@ impl Ndisc {
         if ip.src == interface.own.addr {
             return;
         }
-        let reachable = State::Reachable { until: now + interface.reachable_ms };
+        let until = now + interface.reachable_ms;
         // An advertisement nobody asked for makes no entry.
         let Some(neighbor) = self.find(&target) else {
             return;
@@ -420,7 +420,10 @@ impl Ndisc {
         if matches!(neighbor.state, State::Incomplete { .. }) {
             if let Some(mac) = options.link_address {
                 neighbor.mac = mac;
-                neighbor.state = if solicited { reachable } else { State::Stale };
+                neighbor.state = State::Stale;
+                if solicited {
+                    neighbor.state = State::Reachable { until };
+                }
             }
             return;
         }
@@ -435,7 +438,7 @@ impl Ndisc {
             neighbor.mac = mac;
         }
         if solicited {
-            neighbor.state = reachable;
+            neighbor.state = State::Reachable { until };
         } else if changed.is_some() {
             neighbor.state = State::Stale;
         }
