@@ -18,10 +18,11 @@ site's identifiers live in the **site file** (`BREENIX_METAL_SITE`, default `/et
 (`BREENIX_METAL_HOST_ENV`, default `~/.config/breenix-metal/host.env` on the boot host).
 `tests/metal_tools_test.py` fails if an address, a MAC address or a home-folder path appears in the tools or here.
 
-**S27:** Persistent sessions and installs are suspended unless the operator requests one. The machine stays off
-between test boots; the persistent disk layout is left intact. Host-driven server and operator cases that require
-persistent sessions are skipped and do not count while this ruling stands. The descriptions below of persistent
-operation are retained for when the operator restores it.
+The R240 is a development machine that stays on and is updated in place (operator, Dec 23 2026; this replaces
+ruling S27). Sync changed programs without a reboot, and send a changed kernel, from an unmerged branch if needed,
+with `metal-run install-persistent --kernel-only`; a paired install or network recovery is only for a disk format
+change, a boot manager change, or a repair. One change has the machine at a time, for minutes, with its kernel and
+changed programs built from the same commit, and it runs only the cases it can affect.
 
 ## Layout
 
@@ -1420,8 +1421,8 @@ Each persistent boot is recorded and scored like a default boot, with boot shape
 manager's milestone, the kernel's storage milestone for the system and home partitions, `fb-console`, `xhci`,
 `usb-keyboard` and the login prompt. These stages are automated; normal operator usage adds no stages or results.
 
-The resting-state policy is off by default (S27). The boot host's `host.env` may set
-`BREENIX_METAL_RESTING=on` when the operator authorizes persistent sessions again; deployment passes this setting
+The resting-state policy is off by default. The boot host's `host.env` may set
+`BREENIX_METAL_RESTING=on` to enable it; deployment passes this setting
 to the machine service. When enabled, the service starts the current persistent entry through the ordinary boot
 loop when the queue is empty.
 
@@ -1431,7 +1432,7 @@ lock at power-off and leave the owning lane's tools deployed. Replacing the poli
 its loaded revision's idle admission until an idle service restart loads the
 replacement; a running boot keeps its driver and lease.
 The [resting-state category](../suites/README.md#persistent-resting-state-s20-amended-by-s25)
-is suspended under S27; its former acceptance remains documented for a future ruling.
+covers this policy; run it when a change can affect that behavior.
 
 ### Measured on the R240
 
@@ -1804,7 +1805,7 @@ boot-disk assembly, power, scoring and evidence after payload delivery use the
 existing driver path. Branch owners take `branch-tools.lock` only when free,
 write their lane, PR and time to its owner file, deploy with `--restart` only
 while idle, and release the lock at each power-off, leaving their tools deployed.
-S27 still forbids sessions and persistent installs for this workflow.
+Persistent sessions and installs follow the in-place update rule at the top of this page.
 
 Uploads expire after seven days without successful verification; abandoned partial
 uploads expire after one day, and a failed transfer removes its partial directory.
