@@ -59,6 +59,10 @@
           "title": "File::sync_all and File::sync_data succeed on a written file"
         },
         {
+          "id": "file-lock",
+          "title": "Two opens of a file share lock_shared, refuse try_lock and try_lock_shared with WouldBlock against a lock, and lock waits for unlock"
+        },
+        {
           "id": "metadata",
           "title": "metadata reports a file's length, a regular file type and nlink 1, and a directory's type"
         },
