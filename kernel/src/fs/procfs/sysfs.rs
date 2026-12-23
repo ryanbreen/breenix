@@ -48,12 +48,15 @@ impl Facts for Live {
     }
 
     fn rtc(&self) -> Option<RtcFacts> {
-        use crate::time::rtc;
-        let device = crate::fs::devfs::lookup("rtc0")?;
+        use crate::{fs::devfs, time::rtc};
+        // By number: fstat asks with the process manager locked, and this
+        // lookup neither allocates nor goes on to the disk table.
+        let (major, minor) = devfs::RTC_NUMBERS;
+        devfs::lookup_by_rdev(devfs::disks::rdev(major, minor))?;
         Some(RtcFacts {
             name: rtc::name(),
-            major: device.major,
-            minor: device.minor,
+            major,
+            minor,
             set_system_clock: rtc::get_boot_wall_time() != 0,
             alarm: rtc::alarm_kind().is_some(),
         })
