@@ -1,0 +1,101 @@
+.TH SETARCH 8 "December 2026" Wonderland "Administration"
+.SH NAME
+setarch, linux32, linux64, uname26, i386, x86_64 \- run a program with another execution domain or personality flags
+.SH SYNOPSIS
+.B setarch
+[\fIarch\fR] [\fIoptions\fR] [\fIprogram\fR [\fIargument\fR...]]
+.br
+.I arch
+[\fIoptions\fR] [\fIprogram\fR [\fIargument\fR...]]
+.SH DESCRIPTION
+Set the persona of personality(2), an execution domain and its flags, then
+run
+.I program
+with its arguments, or /bin/sh when no program is given. The persona is
+kept across the exec. The execution domain decides what uname(2) reports
+as the machine: under linux32 a 64-bit kernel reports its 32-bit machine.
+.PP
+Invoked as setarch, a first word that does not begin with \- names the
+architecture. Invoked as linux32, linux64, uname26, i386, or x86_64, the
+name is the architecture, and \-\-list and \-\-show are not options.
+.PP
+Every host knows linux32, linux64, and uname26. An x86\-64 host also knows
+i386, i486, i586, i686, athlon (all 32-bit), and x86_64; an aarch64 host
+knows armv7l, armv8l, armh, arm (all 32-bit), arm64, and aarch64. uname26
+runs with UNAME26, under which uname(2) reports a 2.6 release.
+.PP
+With no architecture, at least one flag is needed, and the execution domain
+is Linux's. Options are read in order and end at the program, whose own
+options follow it.
+.SH OPTIONS
+.TP
+.BR \-R ", " \-\-addr\-no\-randomize
+Turn on ADDR_NO_RANDOMIZE: no randomization of the address space.
+.TP
+.BR \-L ", " \-\-addr\-compat\-layout
+Turn on ADDR_COMPAT_LAYOUT, the legacy layout of the address space.
+.TP
+.BR \-3 ", " \-\-3gb
+Turn on ADDR_LIMIT_3GB.
+.TP
+.B \-\-4gb
+Accepted and ignored.
+.TP
+.BR \-B ", " \-\-32bit
+Turn on ADDR_LIMIT_32BIT.
+.TP
+.BR \-F ", " \-\-fdpic\-funcptrs
+Turn on FDPIC_FUNCPTRS.
+.TP
+.BR \-I ", " \-\-short\-inode
+Turn on SHORT_INODE.
+.TP
+.BR \-S ", " \-\-whole\-seconds
+Turn on WHOLE_SECONDS.
+.TP
+.BR \-T ", " \-\-sticky\-timeouts
+Turn on STICKY_TIMEOUTS.
+.TP
+.BR \-X ", " \-\-read\-implies\-exec
+Turn on READ_IMPLIES_EXEC.
+.TP
+.BR \-Z ", " \-\-mmap\-page\-zero
+Turn on MMAP_PAGE_ZERO.
+.TP
+.B \-\-uname\-2.6
+Turn on UNAME26.
+.TP
+.BR \-v ", " \-\-verbose
+Report each flag turned on after this option, then the program run.
+.TP
+.B \-\-list
+List the architectures this host knows, and exit. Whether the kernel takes
+each is the kernel's choice.
+.TP
+.BR \-\-show [ =\fIpersona\fR ]
+Show the current persona, or the one given in hexadecimal, and exit: the
+personality's name, or the execution domain's with its flags in
+parentheses.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+The program's status once it runs; 1 when an option, the architecture, or
+the persona is refused; 126 when the program cannot be run, and 127 when it
+is not found.
+.SH NOTES
+Breenix takes the Linux and 32-bit Linux domains (the latter on x86\-64
+only) and the flags UNAME26, ADDR_NO_RANDOMIZE, SHORT_INODE, and
+WHOLE_SECONDS; it refuses the others with EINVAL, which setarch reports.
+Hosts without personality(2) report ENOSYS.
+.SH EXAMPLE
+.EX
+setarch -R ./program
+linux32 uname -m
+setarch --show=0x0040008
+.EE
+.SH SEE ALSO
+personality(2), uname(2), proc_pid_personality(5)

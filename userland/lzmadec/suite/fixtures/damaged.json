@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "cut",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0c"
+    },
+    {
+      "kind": "file",
+      "path": "head",
+      "hex": "5d0000"
+    },
+    {
+      "kind": "file",
+      "path": "bad",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0c583355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "tail",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff993900006a756e6b20616e64206d6f72650a"
+    },
+    {
+      "kind": "file",
+      "path": "a.lzma",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    }
+  ]
+}

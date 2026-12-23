@@ -1,0 +1,118 @@
+{
+  "format": 1,
+  "program": "lzmainfo",
+  "binary": "lzmainfo",
+  "provenance": "bcapture --linux, using the xz-utils package's lzmainfo.",
+  "cases": [
+    {
+      "id": "one",
+      "argv": [
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "known-size",
+      "argv": [
+        "known.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "a.lzma",
+        "known.lzma",
+        "settings.lzma",
+        "large.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "dash",
+      "argv": [
+        "a.lzma",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "end-options",
+      "argv": [
+        "--",
+        "-dash"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "not-lzma",
+      "argv": [
+        "plain",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "xz-file",
+      "argv": [
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "short"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.lzma",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "."
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-x",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "bad-long",
+      "argv": [
+        "--bogus",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    }
+  ]
+}

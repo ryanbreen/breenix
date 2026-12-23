@@ -1,0 +1,56 @@
+.TH FSFREEZE 8 "December 2026" Wonderland "Administration"
+.SH NAME
+fsfreeze \- suspend or resume writes to a mounted filesystem
+.SH SYNOPSIS
+.B fsfreeze
+\fB\-f\fR|\fB\-u\fR
+.I mountpoint
+.SH DESCRIPTION
+With \-f, ask the kernel to freeze the filesystem mounted at
+.IR mountpoint ,
+a directory: writes in progress finish, the filesystem is flushed to its
+device, and new writers wait until it is unfrozen. A frozen filesystem is
+consistent on its device, so a snapshot of the device taken then needs no
+repair. With \-u, unfreeze it.
+.PP
+The kernel decides who may freeze a filesystem (root) and which
+filesystems can be frozen, and fsfreeze reports its refusal. Freezing the
+filesystem that holds fsfreeze, or the shell that would run the thaw, can
+leave nothing able to run it.
+.SH OPTIONS
+.TP
+.BR \-f ", " \-\-freeze
+Freeze the filesystem.
+.I mountpoint
+must be the root of a mount: its parent, the
+.B ..
+of the directory fsfreeze opened, is on another device, or it is
+.BR / .
+A directory left where a volume is not mounted is refused, rather than
+freezing the filesystem that holds it (a Wonderland check; the thaw makes
+none).
+.TP
+.BR \-u ", " \-\-unfreeze
+Unfreeze the filesystem.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, and 1 when an argument is refused, the mount point cannot be
+opened, is not a directory, or for \-f is not the root of a mount, or the
+kernel refuses the request.
+.SH NOTES
+Linux and Breenix answer a freeze of a frozen filesystem with EBUSY and a
+thaw of one that is not frozen with EINVAL. Breenix freezes BreenFS and
+answers EOPNOTSUPP for its other filesystems. Hosts without the requests
+answer ENOTTY.
+.SH EXAMPLE
+.EX
+fsfreeze -f /mnt/data
+fsfreeze -u /mnt/data
+.EE
+.SH SEE ALSO
+mount(8), sync(2)

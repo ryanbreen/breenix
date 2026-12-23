@@ -1,0 +1,45 @@
+.TH XZCMP 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+xzcmp \- compare the bytes of compressed files
+.SH SYNOPSIS
+.B xzcmp [OPTION]... FILE [FILE]
+.SH DESCRIPTION
+With one operand, which needs a compression suffix, compare the file and the
+plain file named without the suffix. A suffix such as .txz or .tgz stands
+for .tar.
+.PP
+With two operands, expand each one that has a compression suffix or holds xz
+or lzma data, and run
+.B cmp
+on the results. Use a dash to read standard input.
+.PP
+The suffix of a name selects its format: .gz, .z, .Z, .tgz, and .taz for gzip,
+\&.bz2, .tbz, and .tbz2 for bzip2, .lzo and .tzo for lzop, .zst and .tzst for
+zstd, and .lz4 for lz4. The rest, .xz, .lzma, .lz, .txz, and .tlz, are read by xz. Only .lz4 files need another command, lz4, to be installed.
+.PP
+The comparison runs on pipes. Messages from cmp can name a pipe
+or standard input instead of the original file. File names are data. No shell
+sees them, and no temporary file is written.
+.SH OPTIONS
+Options go to cmp and may follow operands. Use \-\- to end option processing.
+.TP
+.B \-s
+Print nothing. The exit status gives the result.
+.TP
+.B \-l
+List each byte that differs.
+.TP
+.B \-n N, \-i N
+Compare at most N bytes, or skip the first N bytes of both inputs.
+.TP
+.B \-v, \-\-version, \-\-help
+Show the version or a summary, then exit.
+.SH EXIT STATUS
+Return 0 for equal inputs, 1 for differences, or 2 for trouble.
+A missing file, damaged data, or a wrong number of operands gives status 2.
+.SH EXAMPLE
+.EX
+xzcmp -s old.xz new
+.EE
+.SH SEE ALSO
+cmp(1), xz(1), xzdiff(1), zcmp(1)

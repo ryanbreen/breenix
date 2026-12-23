@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "nameif",
+  "binary": "nameif",
+  "provenance": "nameif(8) and netdevice(7)'s SIOCGIFHWADDR and SIOCSIFNAME, run by an ordinary account, which the kernel refuses a rename; the fixture's files stand in for /etc/mactab.",
+  "cases": [
+    {"id":"rename-refused","argv":["x","00:00:00:00:00:00"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"not-found","argv":["n","02:00:00:00:00:91"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"not-found-two","argv":["a","02:00:00:00:00:91","b","02:00:00:00:00:92"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-spellings","argv":["n","2-0-0-0-0-91"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-short","argv":["n","02:00:00:00:00:9"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"name-long","argv":["aaaaaaaaaaaaaaaa","00:00:00:00:00:00"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-bad","argv":["n","zz:11"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-range","argv":["n","02:00:00:00:a0:199"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-run-on","argv":["n","020000:00:a0:99"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-empty-group","argv":["n",":02"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"mac-later-argument","argv":["a","02:00:00:00:00:91","b","zz"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config","argv":["-c","mactab"],"source":"gnu","fixture":"mactab","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config-missing","argv":["-c","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config-bad-mac","argv":["-c","bad-mac"],"source":"gnu","fixture":"mactab","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config-bad-mac-later","argv":["-c","bad-mac-later"],"source":"gnu","fixture":"mactab","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config-one-word","argv":["-c","one-word"],"source":"gnu","fixture":"mactab","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config-long-name","argv":["-c","long-name"],"source":"gnu","fixture":"mactab","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"config-comments","argv":["-c","comments"],"source":"gnu","fixture":"mactab","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"syslog","argv":["-s","-c","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}
+  ]
+}

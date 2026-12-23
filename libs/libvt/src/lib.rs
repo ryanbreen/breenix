@@ -553,19 +553,6 @@ impl TermEmu {
     pub fn cell(&self, x: usize, y: usize) -> &Cell { &self.cells[y * self.cols + x] }
     /// Rows above the live screen; 0 follows output.
     pub fn view_offset(&self) -> usize { self.view_offset }
-    /// Clear the history and the screen, keeping the cursor's line (the shell's prompt) as
-    /// the top row: the terminal's Command K. A full-screen program's alternate screen is its
-    /// own and stays as it is.
-    pub fn clear_history(&mut self) {
-        if self.alternate { return; }
-        let keep = self.cursor_y * self.cols;
-        self.cells.copy_within(keep..keep + self.cols, 0);
-        self.cells[self.cols..].fill(Cell::blank());
-        self.cursor_y = 0;
-        self.scrollback.lines.clear();
-        self.view_offset = 0;
-        self.screen_generation = self.screen_generation.wrapping_add(1);
-    }
     /// Positive deltas move toward older lines. Alternate screens have no history view.
     pub fn scroll_view(&mut self, delta: isize) {
         if self.alternate { return; }

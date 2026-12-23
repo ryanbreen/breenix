@@ -1,0 +1,113 @@
+{
+  "format": 1,
+  "program": "xzmore",
+  "binary": "xzmore",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "one",
+      "argv": [
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "several",
+      "argv": [
+        "a.xz",
+        "plain",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "space-name",
+      "argv": [
+        "sp ace;x",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "pager",
+      "argv": [
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb",
+        "PAGER": "grep -n a"
+      }
+    },
+    {
+      "id": "pager-status",
+      "argv": [
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb",
+        "PAGER": "grep zulu"
+      }
+    },
+    {
+      "id": "formats",
+      "argv": [
+        "a.gz",
+        "a.lzma",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "formats",
+      "env": {
+        "TERM": "dumb"
+      }
+    }
+  ]
+}

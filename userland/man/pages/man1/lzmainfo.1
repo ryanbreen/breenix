@@ -1,0 +1,22 @@
+.TH LZMAINFO 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+lzmainfo \- show the settings stored in .lzma files
+.SH SYNOPSIS
+.B lzmainfo [\-\-help] [\-\-version] [FILE]...
+.SH DESCRIPTION
+Read the header of each .lzma file and show the uncompressed size, the
+dictionary size, and the numbers of literal context, literal position, and
+position bits. The size is Unknown if the stream ends with an end marker instead.
+A dash or no operands reads standard input.
+.PP
+MB is 1,048,576 bytes here. Sizes are rounded to the nearest one, and the
+exponent of the dictionary size is rounded down. The compressed data after the
+header is not checked.
+.SH EXIT STATUS
+Return 0 if every header was shown, or 1 for an error.
+.SH EXAMPLE
+.EX
+lzmainfo old.lzma
+.EE
+.SH SEE ALSO
+lzma(1), lzmadec(1), xz(1)

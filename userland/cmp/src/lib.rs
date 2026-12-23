@@ -165,7 +165,8 @@ fn run(p: bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     if quiet && matches!(sizes,[Some(x),Some(y)] if x != y) {
         return Ok(1);
     }
-    let width = length.to_string().len();
+    // A file offset, the widest number here, has 19 digits.
+    let width = length.min(i64::MAX as u64).to_string().len();
     let (a, b) = (names[0].as_encoded_bytes(), names[1].as_encoded_bytes());
     let (mut line, mut status) = (1u64, 0);
     let mut last_lf = false;

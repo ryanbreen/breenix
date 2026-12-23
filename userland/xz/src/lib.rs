@@ -14,6 +14,7 @@ use std::{
     process::ExitCode,
 };
 
+pub mod filter;
 mod options;
 mod report;
 use report::Totals;
