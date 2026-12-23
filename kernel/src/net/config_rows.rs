@@ -1,5 +1,5 @@
-//! /proc/net/dev, /proc/net/route, and /proc/net/arp: proc_pid_net(5), with
-//! the column widths, tabs, and padding observed on Linux.
+//! /proc/net/dev, route, arp, igmp, dev_mcast, and if_inet6: proc_pid_net(5),
+//! with the column widths, tabs, and padding observed on Linux.
 use alloc::string::String;
 use core::fmt::{self, Write};
 
@@ -115,16 +115,53 @@ pub fn arp_row(
     })
 }
 
+// The libc crate's IFA_F_* address flags (rtnetlink(7)).
+pub const IFA_F_DADFAILED: u8 = 0x08;
+pub const IFA_F_TENTATIVE: u8 = 0x40;
+pub const IFA_F_PERMANENT: u8 = 0x80;
+// The scope values Linux printed for `::1` and for a link-local address.
+pub const SCOPE_HOST: u8 = 0x10;
+pub const SCOPE_LINK: u8 = 0x20;
+
+/// One line of /proc/net/if_inet6 (proc_pid_net(5)): the address, and in hex
+/// the interface's index, the prefix length, the scope, and the flags.
+pub struct Inet6Row<'a> {
+    pub addr: [u8; 16],
+    pub index: i32,
+    pub prefix: u8,
+    pub scope: u8,
+    pub flags: u8,
+    pub device: &'a str,
+}
+
+pub fn if_inet6_row(out: &mut String, row: &Inet6Row) -> Result<(), i32> {
+    append(out, 72, |out| {
+        for byte in row.addr {
+            write!(out, "{byte:02x}")?;
+        }
+        let Inet6Row { index, prefix, scope, flags, device, .. } = row;
+        writeln!(out, " {index:02x} {prefix:02x} {scope:02x} {flags:02x} {device:>8}")
+    })
+}
+
 /// /proc/net/igmp's heading. No interface here takes part in IGMP (RFC 2236)
 /// or joins an IPv4 group, so the file is this line alone.
 pub const IGMP: &str = "Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n";
 
 /// One line of /proc/net/dev_mcast: the interface's index and name, the
 /// address's users and global users, and the address in hex, in the columns
-/// Linux printed. SIOCADDMULTI's addresses are global ones with one user.
-pub fn dev_mcast_row(out: &mut String, index: i32, device: &str, mac: [u8; 6]) -> Result<(), i32> {
+/// Linux printed. An address SIOCADDMULTI added has one user, a `global` one;
+/// a group `eth0` receives for IPv6 has a user more.
+pub fn dev_mcast_row(
+    out: &mut String,
+    index: i32,
+    device: &str,
+    mac: [u8; 6],
+    (global, inet6): (bool, bool),
+) -> Result<(), i32> {
+    let users = u8::from(global) + u8::from(inet6);
     append(out, 64, |out| {
-        write!(out, "{index:<4} {device:<15} {:<5} {:<5} ", 1, 1)?;
+        write!(out, "{index:<4} {device:<15} {users:<5} {:<5} ", u8::from(global))?;
         for byte in mac {
             write!(out, "{byte:02x}")?;
         }

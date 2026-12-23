@@ -414,6 +414,10 @@ pub fn maintain(mac: [u8; 6], carrier: bool) {
 
 fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
     let changed = CARRIER.swap(carrier, Ordering::AcqRel) != carrier;
+    // The device this worker drives may have come up after IPv6 looked for it.
+    if changed || !super::inet6::on() {
+        super::inet6::refresh();
+    }
     let mut current = {
         let _guard = super::net_lock_guard();
         let saved = *LEASE.lock();

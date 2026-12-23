@@ -16,10 +16,10 @@ use libbreenix::syscall::nr;
 use std::time::{Duration, Instant};
 
 const AF_INET: u64 = 2;
-const AF_PACKET: u64 = 17;
-const SOCK_STREAM: u64 = 1;
-const SOCK_DGRAM: u64 = 2;
-const SOCK_RAW: u64 = 3;
+pub(super) const AF_PACKET: u64 = 17;
+pub(super) const SOCK_STREAM: u64 = 1;
+pub(super) const SOCK_DGRAM: u64 = 2;
+pub(super) const SOCK_RAW: u64 = 3;
 const SOCK_SEQPACKET: u64 = 5;
 const ETH_P_IP: u16 = 0x0800;
 const ETH_P_ARP: u16 = 0x0806;
@@ -75,8 +75,8 @@ const MSG_ERRQUEUE: u64 = 0x2000;
 const ORIGIN_LOCAL: u8 = 1;
 
 /// `eth0`'s and `lo`'s indexes.
-const ETHERNET: i32 = 2;
-const LOOPBACK: i32 = 1;
+pub(super) const ETHERNET: i32 = 2;
+pub(super) const LOOPBACK: i32 = 1;
 /// The name the rename case gives `lo`.
 const RENAMED: &str = "lo-k64";
 /// mDNS's group (RFC 6762) as an Ethernet multicast address.
@@ -86,7 +86,7 @@ const REMOTE: [u8; 4] = [198, 51, 100, 1];
 const DISCARD_PORT: u16 = 9;
 
 /// A descriptor closed when dropped.
-struct Fd(i64);
+pub(super) struct Fd(i64);
 
 impl Drop for Fd {
     fn drop(&mut self) {
@@ -95,11 +95,11 @@ impl Drop for Fd {
 }
 
 impl Fd {
-    fn socket(family: u64, kind: u64, protocol: u64) -> Result<Self, String> {
+    pub(super) fn socket(family: u64, kind: u64, protocol: u64) -> Result<Self, String> {
         ok("socket", sc(nr::SOCKET, &[family, kind, protocol])).map(Self)
     }
 
-    fn raw(&self) -> u64 {
+    pub(super) fn raw(&self) -> u64 {
         self.0 as u64
     }
 
@@ -107,7 +107,7 @@ impl Fd {
         sc(nr::IOCTL, &[self.raw(), request, ifreq.as_mut_ptr() as u64])
     }
 
-    fn set(&self, level: i32, name: i32, value: &[u8]) -> i64 {
+    pub(super) fn set(&self, level: i32, name: i32, value: &[u8]) -> i64 {
         sc(nr::SETSOCKOPT, &[self.raw(), level as u64, name as u64, value.as_ptr() as u64, value.len() as u64])
     }
 
@@ -118,15 +118,15 @@ impl Fd {
         if ret < 0 { Err(ret) } else { Ok(value[..len as usize].to_vec()) }
     }
 
-    fn get_int(&self, level: i32, name: i32) -> Result<i32, i64> {
+    pub(super) fn get_int(&self, level: i32, name: i32) -> Result<i32, i64> {
         self.get(level, name, 4).map(|v| i32::from_ne_bytes([v[0], v[1], v[2], v[3]]))
     }
 
-    fn named(&self, call: u64, addr: &[u8]) -> i64 {
+    pub(super) fn named(&self, call: u64, addr: &[u8]) -> i64 {
         sc(call, &[self.raw(), addr.as_ptr() as u64, addr.len() as u64])
     }
 
-    fn sendto(&self, data: &[u8], to: Option<&[u8]>) -> i64 {
+    pub(super) fn sendto(&self, data: &[u8], to: Option<&[u8]>) -> i64 {
         let (addr, len) = to.map_or((0, 0), |to| (to.as_ptr() as u64, to.len() as u64));
         sc(nr::SENDTO, &[self.raw(), data.as_ptr() as u64, data.len() as u64, 0, addr, len])
     }
@@ -142,7 +142,7 @@ impl Fd {
 
     /// The messages within `wait` that `wanted` takes, up to `count`; the
     /// others are dropped.
-    fn collect(&self, wait: Duration, count: usize, wanted: impl Fn(&[u8], &[u8]) -> bool) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    pub(super) fn collect(&self, wait: Duration, count: usize, wanted: impl Fn(&[u8], &[u8]) -> bool) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
         let end = Instant::now() + wait;
         let mut kept = Vec::new();
         while kept.len() < count && Instant::now() < end {
@@ -200,7 +200,7 @@ fn set_up(control: &Fd, name: &str, up: bool) -> Checked {
     ok("SIOCSIFFLAGS", control.ioctl(SIOCSIFFLAGS, &mut request)).map(drop)
 }
 
-fn read(path: &str) -> Result<String, String> {
+pub(super) fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
@@ -246,10 +246,15 @@ fn multicast(control: &Fd, request: u64, name: &str, family: u16, mac: [u8; 6]) 
     control.ioctl(request, &mut ifr)
 }
 
-/// /proc/net/dev_mcast's rows for `eth0`.
-fn mcast_rows() -> Result<Vec<String>, String> {
+/// /proc/net/dev_mcast's rows for `eth0`'s membership of `group`, in hex; the
+/// groups `eth0` receives for IPv6 are listed there too.
+fn mcast_rows(group: &str) -> Result<Vec<String>, String> {
     let text = read("/proc/net/dev_mcast")?;
-    Ok(text.lines().filter(|line| line.split_whitespace().nth(1) == Some("eth0")).map(String::from).collect())
+    let ours = |line: &&str| {
+        let mut fields = line.split_whitespace();
+        fields.nth(1) == Some("eth0") && fields.last() == Some(group)
+    };
+    Ok(text.lines().filter(ours).map(String::from).collect())
 }
 
 pub(super) fn multicast_list() -> CaseResult {
@@ -258,13 +263,13 @@ pub(super) fn multicast_list() -> CaseResult {
     let listed = (|| {
         ok("SIOCADDMULTI", multicast(&control, SIOCADDMULTI, "eth0", 0, GROUP))?;
         ok("SIOCADDMULTI again", multicast(&control, SIOCADDMULTI, "eth0", 0, GROUP))?;
-        let rows = mcast_rows()?;
-        want(rows.len() == 1, format!("eth0 lists {} groups: {rows:?}", rows.len()))?;
+        let rows = mcast_rows(&hex)?;
+        want(rows.len() == 1, format!("eth0 lists the group {} times: {rows:?}", rows.len()))?;
         let fields: Vec<&str> = rows[0].split_whitespace().collect();
         want(fields == ["2", "eth0", "1", "1", hex.as_str()], format!("row {:?}", rows[0]))?;
         ok("SIOCDELMULTI", multicast(&control, SIOCDELMULTI, "eth0", 0, GROUP))?;
         refused("SIOCDELMULTI again", multicast(&control, SIOCDELMULTI, "eth0", 0, GROUP), ENOENT)?;
-        want(mcast_rows()?.is_empty(), "the group stayed listed")
+        want(mcast_rows(&hex)?.is_empty(), "the group stayed listed")
     })();
     if listed.is_err() {
         multicast(&control, SIOCDELMULTI, "eth0", 0, GROUP);
@@ -289,7 +294,7 @@ pub(super) fn tunnel_stub() -> CaseResult {
 }
 
 /// A `struct sockaddr_ll`.
-fn link_addr(protocol: u16, ifindex: i32, mac: Option<[u8; 6]>) -> [u8; 20] {
+pub(super) fn link_addr(protocol: u16, ifindex: i32, mac: Option<[u8; 6]>) -> [u8; 20] {
     let mut addr = [0u8; 20];
     addr[..2].copy_from_slice(&(AF_PACKET as u16).to_ne_bytes());
     addr[2..4].copy_from_slice(&protocol.to_be_bytes());
@@ -301,7 +306,7 @@ fn link_addr(protocol: u16, ifindex: i32, mac: Option<[u8; 6]>) -> [u8; 20] {
     addr
 }
 
-fn own_mac(control: &Fd) -> Result<[u8; 6], String> {
+pub(super) fn own_mac(control: &Fd) -> Result<[u8; 6], String> {
     let mut request = ifreq("eth0");
     ok("SIOCGIFHWADDR", control.ioctl(SIOCGIFHWADDR, &mut request))?;
     Ok(request[18..24].try_into().unwrap())

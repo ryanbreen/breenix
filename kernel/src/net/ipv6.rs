@@ -1,0 +1,288 @@
+//! IPv6 packets and addresses: the header and its extension headers (RFC 8200),
+//! the addresses this host uses (RFC 4291), and their Ethernet groups
+//! (RFC 2464).
+//!
+//! Pure: a packet is a borrowed slice, and each length in it is checked against
+//! that slice before it is used. `net/inet6.rs` holds the state.
+
+use alloc::vec::Vec;
+
+use super::icmpv6;
+use super::interface::Link;
+use super::TxError;
+
+pub type Addr = [u8; 16];
+
+pub const HEADER_SIZE: usize = 40;
+/// The MTU a link needs to carry IPv6 (RFC 8200 section 5).
+pub const MIN_MTU: usize = 1280;
+/// The most a packet carries after its header without a jumbogram.
+pub const PAYLOAD_MAX: usize = u16::MAX as usize;
+
+/// `::` and `::1` (RFC 4291 sections 2.5.2 and 2.5.3).
+pub const UNSPECIFIED: Addr = [0; 16];
+pub const LOOPBACK: Addr = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// `ff02::1`, the link's nodes, and `ff01::1`, this interface alone (RFC 4291
+/// section 2.7.1).
+pub const ALL_NODES: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+pub const INTERFACE_ALL_NODES: Addr = [0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+// Next Header values (the libc crate's IPPROTO_* numbers).
+const HOP_BY_HOP: u8 = 0;
+const ROUTING: u8 = 43;
+const FRAGMENT: u8 = 44;
+pub const ICMPV6: u8 = 58;
+const NO_NEXT_HEADER: u8 = 59;
+const DESTINATION_OPTIONS: u8 = 60;
+/// Where the fixed header names the first of them.
+const NEXT_HEADER_AT: usize = 6;
+
+// Parameter Problem codes (RFC 4443 section 3.4).
+const ERRONEOUS_FIELD: u8 = 0;
+const UNRECOGNIZED_NEXT_HEADER: u8 = 1;
+const UNRECOGNIZED_OPTION: u8 = 2;
+
+pub fn is_multicast(addr: &Addr) -> bool {
+    addr[0] == 0xff
+}
+
+/// `fe80::/10`.
+pub fn is_link_local(addr: &Addr) -> bool {
+    addr[0] == 0xfe && addr[1] & 0xc0 == 0x80
+}
+
+/// `::ffff:0:0/96`, an IPv4 address written as an IPv6 one.
+pub fn is_v4_mapped(addr: &Addr) -> bool {
+    addr[..10] == [0; 10] && addr[10..12] == [0xff; 2]
+}
+
+/// A group's scope (RFC 4291 section 2.7): 1 is the interface, 2 the link.
+pub fn group_scope(addr: &Addr) -> u8 {
+    addr[1] & 0xf
+}
+
+/// The link-local address of an interface with hardware address `mac`: its
+/// modified EUI-64 identifier (RFC 4291 appendix A) under `fe80::/64`.
+pub fn link_local(mac: [u8; 6]) -> Addr {
+    let [a, b, c, d, e, f] = mac;
+    [0xfe, 0x80, 0, 0, 0, 0, 0, 0, a ^ 2, b, c, 0xff, 0xfe, d, e, f]
+}
+
+/// The solicited-node group of `addr` (RFC 4291 section 2.7.1).
+pub fn solicited_node(addr: &Addr) -> Addr {
+    [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, addr[13], addr[14], addr[15]]
+}
+
+/// The Ethernet group of the IPv6 group `addr` (RFC 2464 section 7).
+pub fn group_mac(addr: &Addr) -> [u8; 6] {
+    [0x33, 0x33, addr[12], addr[13], addr[14], addr[15]]
+}
+
+/// The Internet checksum of `message`, of protocol `next`, with the
+/// pseudo-header of RFC 8200 section 8.1. 0 for a message whose own checksum
+/// is right.
+pub fn checksum(src: &Addr, dst: &Addr, next: u8, message: &[u8]) -> u16 {
+    let mut sum = message.len() as u64 + u64::from(next);
+    for part in [&src[..], &dst[..], message] {
+        for pair in part.chunks(2) {
+            sum += u64::from(u16::from_be_bytes([pair[0], pair.get(1).copied().unwrap_or(0)]));
+        }
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Write the header of a packet with `payload_len` bytes after it.
+pub fn write_header(
+    header: &mut [u8; HEADER_SIZE],
+    src: &Addr,
+    dst: &Addr,
+    next: u8,
+    hop_limit: u8,
+    payload_len: u16,
+) {
+    header.fill(0);
+    header[0] = 0x60;
+    header[4..6].copy_from_slice(&payload_len.to_be_bytes());
+    header[NEXT_HEADER_AT] = next;
+    header[7] = hop_limit;
+    header[8..24].copy_from_slice(src);
+    header[24..].copy_from_slice(dst);
+}
+
+/// A packet of `payload`, of protocol `next`.
+pub fn build(
+    src: &Addr,
+    dst: &Addr,
+    next: u8,
+    hop_limit: u8,
+    payload: &[u8],
+) -> Result<Vec<u8>, TxError> {
+    let len = u16::try_from(payload.len()).map_err(|_| TxError::MsgSize)?;
+    let mut header = [0; HEADER_SIZE];
+    write_header(&mut header, src, dst, next, hop_limit, len);
+    let mut packet = Vec::new();
+    packet.try_reserve_exact(HEADER_SIZE + payload.len()).map_err(|_| TxError::NoBufs)?;
+    packet.extend_from_slice(&header);
+    packet.extend_from_slice(payload);
+    Ok(packet)
+}
+
+/// A received packet.
+#[derive(Clone, Copy, Debug)]
+pub struct Ipv6Packet<'a> {
+    pub src: Addr,
+    pub dst: Addr,
+    pub hop_limit: u8,
+    /// The interface it arrived on.
+    pub link: Link,
+    /// The header and the payload its length gives, without link padding.
+    pub bytes: &'a [u8],
+}
+
+/// What a packet's extension headers lead to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Payload<'a> {
+    Icmp {
+        message: &'a [u8],
+        /// A Fragment header came before it (an atomic fragment, RFC 6946).
+        fragment: bool,
+    },
+    /// Drop the packet without an answer.
+    Discard,
+    /// The sender is told, by a Parameter Problem message with this code and
+    /// pointer; of a multicast packet only where `multicast` says.
+    Problem { code: u8, pointer: u32, multicast: bool },
+}
+
+impl<'a> Ipv6Packet<'a> {
+    /// The packet at the start of `data`, which may have padding after it.
+    /// It refuses another version and a payload `data` does not hold. A payload
+    /// length of 0 is an empty payload: jumbograms (RFC 2675) are not taken.
+    pub fn parse(data: &'a [u8], link: Link) -> Option<Self> {
+        let header = data.first_chunk::<HEADER_SIZE>()?;
+        if header[0] >> 4 != 6 {
+            return None;
+        }
+        let payload = usize::from(u16::from_be_bytes([header[4], header[5]]));
+        let bytes = data.get(..HEADER_SIZE + payload)?;
+        let addr = |at: usize| -> Addr { core::array::from_fn(|n| header[at + n]) };
+        Some(Self { src: addr(8), dst: addr(24), hop_limit: header[7], link, bytes })
+    }
+
+    /// Walk the extension headers, in order, as RFC 8200 section 4 has a
+    /// destination do. Each header is at least 8 bytes of the packet, so the
+    /// walk ends.
+    pub fn payload(&self) -> Payload<'a> {
+        let mut next = self.bytes[NEXT_HEADER_AT];
+        // Where `next` was named, and where the header it names starts.
+        let (mut named_at, mut at) = (NEXT_HEADER_AT, HEADER_SIZE);
+        let mut fragment = false;
+        loop {
+            let rest = &self.bytes[at..];
+            let unrecognized = Payload::Problem {
+                code: UNRECOGNIZED_NEXT_HEADER,
+                pointer: named_at as u32,
+                multicast: false,
+            };
+            match next {
+                ICMPV6 => return Payload::Icmp { message: rest, fragment },
+                NO_NEXT_HEADER => return Payload::Discard,
+                HOP_BY_HOP if at != HEADER_SIZE => return unrecognized,
+                HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT => {}
+                _ => return unrecognized,
+            }
+            let Some(header) = extension(next, rest) else {
+                return Payload::Discard;
+            };
+            match next {
+                ROUTING if header[3] != 0 => {
+                    // No type with segments left is known here (section 4.4);
+                    // type 0 is deprecated (RFC 5095).
+                    return Payload::Problem {
+                        code: ERRONEOUS_FIELD,
+                        pointer: at as u32 + 2,
+                        multicast: false,
+                    };
+                }
+                ROUTING => {}
+                FRAGMENT => {
+                    // The offset and the M flag: a part of a packet is not
+                    // reassembled.
+                    if u16::from_be_bytes([header[2], header[3]]) & 0xfff9 != 0 {
+                        return Payload::Discard;
+                    }
+                    fragment = true;
+                }
+                _ => {
+                    if let Some(end) = refused_option(&header[2..], at + 2) {
+                        return end;
+                    }
+                }
+            }
+            (next, named_at, at) = (header[0], at, at + header.len());
+        }
+    }
+
+    /// Whether this packet may be answered with an error (RFC 4443 section
+    /// 2.4(e)). One that does not show what it carries may not: its headers
+    /// are cut short, or it is a later fragment.
+    pub fn draws_errors(&self) -> bool {
+        let (mut next, mut at) = (self.bytes[NEXT_HEADER_AT], HEADER_SIZE);
+        while matches!(next, HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT) {
+            let Some(header) = extension(next, &self.bytes[at..]) else {
+                return false;
+            };
+            if next == FRAGMENT && u16::from_be_bytes([header[2], header[3]]) & 0xfff8 != 0 {
+                return false;
+            }
+            (next, at) = (header[0], at + header.len());
+        }
+        next != ICMPV6 || self.bytes.get(at).is_some_and(|&kind| icmpv6::draws_errors(kind))
+    }
+}
+
+/// The extension header `kind` at the start of `rest`, unless it is cut short.
+/// It is 8 bytes or more.
+fn extension(kind: u8, rest: &[u8]) -> Option<&[u8]> {
+    // A Fragment header's second byte is reserved: it is 8 bytes long.
+    let len = if kind == FRAGMENT { 8 } else { (usize::from(*rest.get(1)?) + 1) * 8 };
+    rest.get(..len)
+}
+
+/// How the options in `area`, at `at` in the packet, end the packet's
+/// processing, if they do (RFC 8200 section 4.2). No option here has a
+/// meaning beyond being passed over; the top two bits of an unknown one say
+/// what to do.
+fn refused_option(area: &[u8], at: usize) -> Option<Payload<'static>> {
+    const PAD1: u8 = 0;
+    const PADN: u8 = 1;
+    let mut here = 0;
+    while here < area.len() {
+        let kind = area[here];
+        if kind == PAD1 {
+            here += 1;
+            continue;
+        }
+        let end = here + 2 + usize::from(area.get(here + 1).copied().unwrap_or(u8::MAX));
+        if end > area.len() {
+            return Some(Payload::Discard);
+        }
+        let problem = |multicast| Payload::Problem {
+            code: UNRECOGNIZED_OPTION,
+            pointer: (at + here) as u32,
+            multicast,
+        };
+        match kind >> 6 {
+            _ if kind == PADN => {}
+            0 => {}
+            1 => return Some(Payload::Discard),
+            2 => return Some(problem(true)),
+            _ => return Some(problem(false)),
+        }
+        here = end;
+    }
+    None
+}
