@@ -524,6 +524,21 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_RESOLVE);
         if let Some(fd) = resolved.held {
+            if let Some(device) = held_device(&fd) {
+                if want_creat && want_excl {
+                    return SyscallResult::Err(EEXIST as u64);
+                }
+                if flags & O_DIRECTORY != 0 {
+                    return SyscallResult::Err(ENOTDIR as u64);
+                }
+                if flags & O_PATH != 0 {
+                    return match held_open::path_only(fd, flags) {
+                        Ok(entry) => sys_open_install(None, entry),
+                        Err(errno) => SyscallResult::Err(errno),
+                    };
+                }
+                return handle_devfs_open(device, flags, None, None);
+            }
             let slot = match ReservedSlot::take() {
                 Ok(slot) => slot,
                 Err(errno) => return SyscallResult::Err(errno),
@@ -806,6 +821,19 @@ fn install_path(file: PathFile, flags: u32, node: Option<crate::ipc::fd::Mounted
         Ok(entry) => sys_open_install(None, entry.with_inode(node)),
         Err(e) => SyscallResult::Err(e),
     }
+}
+
+/// The name in /dev of the character device an O_PATH descriptor made by
+/// that name holds, for an open through /proc/<pid>/fd (open(2), O_PATH). A
+/// device keeps its name (`virtual_node::SyntheticNode`), so opening the held
+/// device is an open of that name, with its permission check and effects.
+fn held_device(fd: &crate::ipc::fd::FileDescriptor) -> Option<&str> {
+    let FdKind::Ipc(object) = &PathOnly::held(&fd.kind).unwrap_or(fd).kind else { return None };
+    let file = object.as_any().downcast_ref::<PathFile>()?;
+    if file.kind != S_IFCHR || !matches!(file.node, virtual_node::SyntheticNode::Named) {
+        return None;
+    }
+    file.path.strip_prefix("/dev/")
 }
 
 /// A modifying open holds its descriptor slot before entering the filesystem.

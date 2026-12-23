@@ -1,17 +1,20 @@
 # Watchdog status, setting the RTC, and the RTC alarm
 
 Kernel wave 2 lane 4 (ruling DEV-640(3)): needs K63, K79, and K62. K31 (the PC speaker) is not in this wave.
+The clock's sysfs folder, the rest of K62, came with ruling DEV-670.
 
 | Need | State | What a caller gets |
 |------|-------|--------------------|
 | K63 watchdog status | Real | `WDIOC_GETSUPPORT`, `WDIOC_GETSTATUS`, `WDIOC_GETBOOTSTATUS`, and `WDIOC_GETTIMELEFT` on `/dev/watchdog`, and `/sys/class/watchdog/watchdog0/` |
 | K79 root sets the RTC | Real on x86 metal and ARM64 QEMU | `RTC_SET_TIME` on `/dev/rtc0` (in since October); this lane adds its guest case. Parallels and VMware return EIO until their catch-up |
-| K62 RTC alarm | Real for set, read, enable, and disable; suspend is a stub (ENOENT) | `RTC_ALM_SET`, `RTC_ALM_READ`, `RTC_WKALM_SET`, `RTC_WKALM_RD`, `RTC_AIE_ON`, and `RTC_AIE_OFF` on `/dev/rtc0`. There is no `/sys/power/state` (ENOENT), so rtcwake's `mem`, `disk`, `standby`, and `freeze` modes cannot be requested |
+| K62 RTC alarm | Real for set, read, enable, and disable; suspend is a stub (ENOENT) | `RTC_ALM_SET`, `RTC_ALM_READ`, `RTC_WKALM_SET`, `RTC_WKALM_RD`, `RTC_AIE_ON`, and `RTC_AIE_OFF` on `/dev/rtc0`, and `/sys/class/rtc/rtc0/`. There is no `/sys/power/state` (ENOENT), so rtcwake's `mem`, `disk`, `standby`, and `freeze` modes cannot be requested |
 
 ## Sources
 
 - watchdog(4) and the kernel's watchdog API document ("The Linux Watchdog driver API") for the requests and the
   `WDIOF_*` flags' meanings; the kernel's sysfs-class-watchdog ABI document for the sysfs files.
+- The kernel's sysfs-class-rtc, sysfs-dev, and sysfs-devices-power ABI documents for the clock's folder. A
+  read-only look at a Linux 6.8 host's folder settled the file modes and the empty `wakealarm`.
 - rtc(4) for the alarm requests, struct rtc_time, and struct rtc_wkalrm; ctime(3) for struct tm's origins.
 - The request numbers, `struct watchdog_info`'s layout, and the `WDIOF_*` values are interface facts from the
   published ABI headers linux/watchdog.h and linux/rtc.h. The rust-lang libc crate (0.2.192) binds 0 of the
@@ -103,12 +106,37 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
   not change what firmware left there. <!-- claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs init masks each pin; no kernel source names PM1 enable or the PL031 SPI -->
 - On Parallels and VMware the six alarm requests are EINVAL until the firmware clock catch-up.
 
+### /sys/class/rtc/rtc0
+
+The folder describes `/dev/rtc0`, and is there when the device is. Each file is mode 0444.
+
+| File | Contents |
+|------|----------|
+| `name` | What the time is read from, a Breenix choice of names: `pc-cmos`, `pl031`, or `uefi` |
+| `dev` | The device's numbers, `254:0` |
+| `date`, `time`, `since_epoch` | The clock's time now: `YYYY-MM-DD`, `hh:mm:ss`, and seconds since the epoch |
+| `hctosys` | `1` when the system clock was set from this clock at boot, else `0` |
+| `wakealarm` | When the alarm will next match, in seconds since the epoch. Empty when the alarm is off or, on the PL031, when its match has passed. Missing on a clock with no alarm Breenix drives |
+
+- A clock that cannot be read fails the read with EIO. So does `wakealarm` when the alarm is on but a don't-care
+  byte or a day-of-month qualifier leaves it without one date.
+- Reading `wakealarm` does not read register C, so it does not clear a match.
+- `wakealarm` is read-only here, where the ABI document has it writable: opening it for writing is EROFS. The
+  alarm is set through the requests above, as rtcwake does.
+- There is no `device/power/wakeup`. By the sysfs-devices-power document that file is not present for a device that
+  cannot wake the system from a sleep state, and Breenix has no sleep states. rtcwake reads it only for the modes
+  that sleep or power off, and stops there. Its `no`, `show`, and `disable` modes work.
+- rtcwake holds the clock with open(2)'s `O_PATH`, checks its number against `dev`, and opens the held device through
+  `/proc/self/fd`. The kernel used to refuse that open for a device in `/dev` with ENXIO. It is now an open of the held device, with that
+  device's own permission check and effects. Disk nodes held this way are still refused.
+
 ## Tests
 
 - `tools/devtime-host-tests`: the request numbers, struct layouts, support flags, the keepalive flag, time left
   and state, calendar conversion, the next time of day, which alarms each clock can hold, and the PC RTC alarm
   bytes in each data and hour mode.
-- `tools/sysfs-host-tests`: `k63_watchdog_class_files`.
+- `tools/sysfs-host-tests`: `k63_watchdog_class_files`, `k62_rtc_class_files`, and
+  `k62_rtc_class_without_a_time_an_alarm_or_a_clock`.
 - Guest cases in the users suite, selected together as `--case devtime-needs`: `proc-dev/watchdog-status`,
   `proc-dev/rtc-set-time`, and `proc-dev/rtc-alarm`. Each case reads what it will change in the case process,
   runs its checks in a forked child, and then puts that state back from the case process and checks the final
@@ -121,3 +149,6 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
   don't-care byte and a register D qualifier both read as date -1, and a qualifier could not be put back),
   enables one only for an instant and only for a time ahead, and does not ask for suspend. On a persistent ARM64
   VM's firmware clock the cases check the documented EIO and EINVAL answers.
+- `proc-dev/rtcwake`, selected by that name: the clock's folder against `RTC_RD_TIME` and stat(2), the open of a
+  held device, and rtcwake's `show`, `no`, and `disable` modes with an alarm an hour ahead. It leaves the alarm off
+  at the time it found, as `rtc-alarm` does.
