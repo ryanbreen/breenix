@@ -41,10 +41,9 @@ fn scene_matches_guest_literals_and_rejects_wrong_tree_fields() {
     let mut bad = tree.clone();
     bad.children
         .iter_mut()
-        .find(|n| n.key == "list/item-19")
+        .find(|n| n.key == "list/item-04")
         .unwrap()
-        .flags
-        .push(libbui::tree::Flag::Visible);
+        .key = "list/item-19".into();
     assert!(checks::expect_hidden(&bad, 0, 1).is_err());
     let mut bad = tree;
     bad.children

@@ -131,12 +131,12 @@ fn run(which: u8) -> Result<(), String> {
                 delivered(click.press, id)?;
                 delivered(click.release, id)?;
                 require(
-                    value(&p.backend_mut().tree(id)?, "list")? == "item-06",
+                    value(&p.backend_mut().tree(id)?, "list")?["selected"] == "item-06",
                     "clipped item not selected",
                 )?;
                 let error = p.click(&Target::new(id, "list/item-00")).unwrap_err();
                 require(
-                    error.contains("list/item-00") && error.contains("no visible area"),
+                    error.contains("list/item-00") && error.contains("no match"),
                     error,
                 )?;
             }
@@ -154,10 +154,8 @@ fn run(which: u8) -> Result<(), String> {
                     "scroll did not move the fourth row to list top",
                 )?;
                 require(
-                    !crate::tree::node(&tree, "list/item-00")?
-                        .flags
-                        .contains(&Flag::Visible),
-                    "scrolled-out row stayed visible",
+                    crate::tree::node(&tree, "list/item-00").is_err(),
+                    "scrolled-out row still reported",
                 )?;
             }
             4 => {

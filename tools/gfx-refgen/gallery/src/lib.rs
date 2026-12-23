@@ -1,10 +1,40 @@
-//! The Widget Gallery's own page and layout code, and libbui's widgets, drawn on the CPU
+//! The Widget Gallery's own page and layout code, the launcher's, and libbui's widgets, drawn on the CPU
 //! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
 //! drawn here by 8 by 8 supersampling of the same outlines.
 extern crate alloc;
 extern crate self as libbui;
 extern crate self as libgfx;
-pub use libgfx_ref::{bitmap_font, color, font, shapes, ttf_font};
+pub use libgfx_ref::{color, font, shapes};
+
+pub mod bitmap_font {
+    pub use libgfx_ref::bitmap_font::*;
+    /// libgfx's line of text at a raster height.
+    pub fn draw_text_at(fb: &mut crate::surface::Surface, text: &[u8], x: usize, y: usize, fg: crate::color::Color, height: RasterHeight) {
+        for (i, &byte) in text.iter().enumerate() {
+            draw_char_at(fb, byte as char, x + i * metrics_at(height).char_width, y, fg, height);
+        }
+    }
+}
+
+pub mod ttf_font {
+    pub use libgfx_ref::ttf_font::*;
+    /// libgfx's run of text, drawn here one run at a time.
+    pub struct TextRun<'a> {
+        pub bytes: &'a [u8],
+        pub x: i32,
+        pub y: i32,
+        pub size: f32,
+        pub fg: crate::color::Color,
+        pub clip: crate::surface::Rect,
+    }
+    pub fn draw_runs(fb: &mut crate::surface::Surface, font: &mut CachedFont, runs: &[TextRun<'_>]) {
+        for run in runs {
+            fb.push_clip(run.clip);
+            draw_text_bytes(fb, font, run.bytes, run.x, run.y, run.size, run.fg);
+            fb.pop_clip();
+        }
+    }
+}
 
 pub mod surface {
     pub use libgfx_ref::framebuf::Rect;
@@ -165,6 +195,17 @@ pub mod app;
 pub mod page;
 #[path = "../../../../userspace/programs/src/bgallery/pages/mod.rs"]
 pub mod pages;
+
+/// The launcher's panel, as `/usr/bin/blauncher` draws it.
+#[path = "."]
+pub mod launcher {
+    #[path = "../../../../userspace/programs/src/blauncher/catalog.rs"]
+    pub mod catalog;
+    #[path = "../../../../userspace/programs/src/blauncher/layout.rs"]
+    pub mod layout;
+    #[path = "../../../../userspace/programs/src/blauncher/view.rs"]
+    pub mod view;
+}
 
 /// The gallery's window at `scale`, drawn.
 pub fn draw(gallery: &app::Gallery, scale: u32) -> surface::Surface {

@@ -61,8 +61,7 @@ palette!(
 palette!(
     /// The launcher's panel.
     LauncherColors {
-        back, search_back, search_border, hover, selected, text, dim, placeholder, hint, cursor,
-        gui_badge, cli_badge,
+        back, search_back, search_border, text, dim, placeholder, cursor,
     }
 );
 palette!(
@@ -495,15 +494,10 @@ const LAUNCHER: LauncherColors = LauncherColors {
     back: Color::rgb(42, 45, 53),
     search_back: Color::rgb(30, 32, 40),
     search_border: Color::rgb(62, 66, 80),
-    hover: Color::rgb(53, 56, 64),
-    selected: Color::rgb(40, 80, 160),
     text: Color::rgb(220, 220, 230),
     dim: Color::rgb(130, 130, 145),
     placeholder: Color::rgb(100, 100, 115),
-    hint: Color::rgb(80, 78, 90),
     cursor: Color::rgb(220, 220, 230),
-    gui_badge: Color::rgb(60, 200, 80),
-    cli_badge: Color::rgb(60, 120, 220),
 };
 const PAINT: PaintColors = PaintColors {
     back: Color::rgb(45, 45, 45),

@@ -177,20 +177,25 @@ pub fn list(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
         "list",
         "value",
         node(tree, "list")?.value.clone(),
-        if stage == 2 {
-            json!("item-07")
-        } else {
-            Value::Null
-        },
+        json!({
+            "count": 20,
+            "first": if stage == 0 { 0 } else { 4 },
+            "selected": if stage == 2 { Some("item-07") } else { None },
+        }),
     )?;
     flag(tree, "list", Flag::Focused, stage == 2)?;
     let offset = if stage == 0 { 0 } else { 80 };
     for i in 0i64..20 {
         let key = format!("list/item-{i:02}");
-        let n = node(tree, &key)?;
         let y = 150 + i * 20 - offset;
         let top = y.max(150);
         let height = (y + 20).min(250).saturating_sub(top).max(0);
+        if height == 0 {
+            let reported = tree.children.iter().any(|n| n.key == key);
+            equal(&key, "reported", json!(reported), json!(false))?;
+            continue;
+        }
+        let n = node(tree, &key)?;
         equal(&key, "name", json!(n.name), json!(format!("Item {i:02}")))?;
         equal(
             &key,
@@ -205,7 +210,7 @@ pub fn list(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
             json!(n.clip),
             json!([20, top, 200, height].map(|v| v * i64::from(scale))),
         )?;
-        flag(tree, &key, Flag::Visible, height > 0)?;
+        flag(tree, &key, Flag::Visible, true)?;
         flag(tree, &key, Flag::Selected, stage == 2 && i == 7)?;
         flag(tree, &key, Flag::Enabled, true)?;
     }

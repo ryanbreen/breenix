@@ -2,36 +2,37 @@
 mod query;
 
 #[test]
-fn enter_text_keeps_failed_selection_for_retry_and_edits_reset_it() {
-    let (mut bytes, mut len, mut selected) = ([0; 64], 0, 1);
+fn only_text_that_changes_the_query_searches_again() {
+    // A new search selects the first program, so Return's own text must not start one: the
+    // program that failed to start stays selected for another try.
+    let (mut bytes, mut len) = ([0; 64], 0);
     for text in ["\r", "\n", "\t", ""] {
-        query::append(&mut bytes, &mut len, &mut selected, text);
-        assert_eq!((len, selected), (0, 1), "unchanged query: {text:?}");
+        assert!(!query::append(&mut bytes, &mut len, text), "unchanged query: {text:?}");
+        assert_eq!(len, 0);
     }
-    query::append(&mut bytes, &mut len, &mut selected, "Log");
-    assert_eq!((&bytes[..len], selected), (&b"Log"[..], 0));
-    bytes.fill(b'a'); len = 63; selected = 1;
-    query::append(&mut bytes, &mut len, &mut selected, "x");
-    assert_eq!((len, selected), (63, 1));
+    assert!(query::append(&mut bytes, &mut len, "Log"));
+    assert_eq!(&bytes[..len], b"Log");
+    bytes.fill(b'a'); len = 63;
+    assert!(!query::append(&mut bytes, &mut len, "x"));
+    assert_eq!(len, 63);
 }
 
 #[test]
 fn paste_stops_at_line_end_and_drops_controls() {
-    let (mut bytes, mut len, mut selected) = ([0; 64], 0, 3);
-    query::paste(&mut bytes, &mut len, &mut selected, b"Pick\x01er\t!\rignored\n");
-    assert_eq!((&bytes[..len], selected), (&b"Picker!"[..], 0));
-    query::paste(&mut bytes, &mut len, &mut selected, b" next\nignored");
+    let (mut bytes, mut len) = ([0; 64], 0);
+    query::paste(&mut bytes, &mut len, b"Pick\x01er\t!\rignored\n");
+    assert_eq!(&bytes[..len], b"Picker!");
+    query::paste(&mut bytes, &mut len, b" next\nignored");
     assert_eq!(&bytes[..len], b"Picker! next");
 }
 
 #[test]
 fn paste_respects_utf8_and_all_64_bytes() {
-    let (mut bytes, mut len, mut selected) = ([b'a'; 64], 62, 2);
-    query::paste(&mut bytes, &mut len, &mut selected, "éx".as_bytes());
+    let (mut bytes, mut len) = ([b'a'; 64], 62);
+    query::paste(&mut bytes, &mut len, "éx".as_bytes());
     assert_eq!(len, 64);
     assert_eq!(&bytes[62..len], "é".as_bytes());
-    assert_eq!(selected, 0);
     len = 63;
-    query::paste(&mut bytes, &mut len, &mut selected, "é".as_bytes());
+    query::paste(&mut bytes, &mut len, "é".as_bytes());
     assert_eq!(len, 63);
 }
