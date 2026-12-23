@@ -87,8 +87,7 @@ struct Area {
 
 impl Area {
     /// `pages` pages, the header's included. The file is sparse, so it takes
-    /// only the space of the pages that are written to it. /home is BreenFS on
-    /// each target.
+    /// only the space of the pages that are written to it.
     fn new(name: &str, pages: u32) -> Result<Self, String> {
         let dir = Dir::at(&format!("/home/users-{}-{name}", super::pid()), 0o755, 0, 0)?;
         let file = dir.path("area");
