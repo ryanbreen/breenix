@@ -272,7 +272,8 @@ pub(super) fn requests() -> CaseResult {
     refused("swapon of an area that is on", swapon(&path, 0), EBUSY)?;
     refused("open an area for writing", try_open(&path, O_WRONLY), EBUSY)?;
     refused("detach an area", request(area.device.fd, LOOP_CLR_FD, 0), EBUSY)?;
-    let mut moved = Info { offset: PAGE as u64, ..NOTHING };
+    let mut moved = NOTHING;
+    moved.offset = PAGE as u64;
     let moved = request(area.device.fd, LOOP_SET_STATUS64, &mut moved as *mut Info as u64);
     refused("move an area's blocks", moved, EBUSY)?;
     let point = area.dir.path("m");
