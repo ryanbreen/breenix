@@ -74,12 +74,15 @@ pub fn scan(line: &[u8], mut emit: impl FnMut(Vec<u8>)) -> Result<Word, &'static
 /// backquote inside double quotes. Quoting and backslashes follow `scan`.
 /// bsh's own `exit` and `logout` keep a line that is one expression, as at
 /// the prompt and in `bsh -c`: their argument is ECMAScript, so `exit (37)`
-/// exits 37. A command terminator or comment (`exit 0;`, `exit 1 # why`)
-/// still sends the line to the POSIX shell.
+/// exits 37, and an operator inside their parentheses is ECMAScript's:
+/// `exit (0 || 37)` exits 37 too. A separator or comment outside parentheses
+/// (`exit 0;`, `exit 1 # why`) still sends the line to the POSIX shell, as
+/// does `$(`, whose parentheses are the shell's.
 pub fn needs_posix_shell(line: &[u8]) -> bool {
     let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
     let builtin = matches!(line[start..].split(|b| b.is_ascii_whitespace()).next(), Some(b"exit" | b"logout"));
     let mut quote = None;
+    let mut parens = 0usize;
     let mut word_start = true;
     let mut first_word = true;
     let mut name_so_far = true;
@@ -95,13 +98,16 @@ pub fn needs_posix_shell(line: &[u8]) -> bool {
             (Some(_), b'$' | b'`') if !builtin => return true,
             (Some(_), _) => {}
             (None, b'\'' | b'"') => quote = Some(b),
-            (None, b'\n' | b';' | b'&' | b'|') => return true,
+            (None, b'\n' | b';' | b'&' | b'|') if parens == 0 => return true,
+            (None, b'$') if parens == 0 && line.get(at + 1) == Some(&b'(') => return true,
+            (None, b'(') if builtin => parens += 1,
+            (None, b')') if builtin => parens = parens.saturating_sub(1),
             (None, b' ' | b'\t') => {
                 word_start = true;
                 first_word &= start;
             }
             (None, b'<' | b'>' | b'(' | b')' | b'$' | b'`' | b'*' | b'?' | b'[') if !builtin => return true,
-            (None, b'#') if start => return true,
+            (None, b'#') if start && parens == 0 => return true,
             (None, b'~') if start && !builtin => return true,
             (None, b'=') if first_word && name_so_far && !start => return true,
             _ => {}
@@ -153,7 +159,7 @@ mod tests {
         }
         for line in ["/bin/echo arg arg", "sh -c 'echo a; echo b > c'", "/bin/env '-i' 'RUSTFLAGS=one two'",
             "printf '%s' 'it'\\''s'", "echo a\\;b \\$x", "echo a=b c#d", "/bin/a=b", "exit 23", " exit (37)",
-            "logout\t(1 + 2)"] {
+            "logout\t(1 + 2)", "exit (run(\"make\") || run(\"make\", \"test\"))"] {
             assert!(!needs_posix_shell(line.as_bytes()), "{line:?} goes to sh");
         }
     }

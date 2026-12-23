@@ -589,8 +589,9 @@ shell syntax bsh lacks (an unquoted <code>;</code>, <code>&amp;</code>, <code>|<
 <code>NAME=value</code>, or <code>$</code> or a backquote inside double quotes) runs as
 <code>/bin/sh -c</code> with the string unchanged, so <code>bsh -c 'echo a; echo b'</code> prints
 <code>a</code> and <code>b</code>. A line that starts with <code>exit</code> or <code>logout</code> stays with bsh, whose
-argument is JavaScript: <code>bsh -c 'exit (37)'</code> exits 37. A <code>;</code>, <code>&amp;</code>, <code>|</code>, newline,
-or comment still sends it to <code>/bin/sh</code>, so <code>bsh -c 'exit 0;'</code> exits 0.</p>
+argument is JavaScript: <code>bsh -c 'exit (0 || 37)'</code> exits 37. A <code>;</code>, <code>&amp;</code>, <code>|</code>,
+newline, or comment outside parentheses, or a <code>$(</code>, still sends it to <code>/bin/sh</code>,
+so <code>bsh -c 'exit 0;'</code> exits 0.</p>
 
 <hr>
 

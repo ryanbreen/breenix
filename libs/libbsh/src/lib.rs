@@ -2501,7 +2501,8 @@ mod tests {
     #[test]
     fn exit_lines_exit_with_their_status() {
         for (line, status) in [("exit 0;", 0), ("exit 0", 0), ("exit (37)", 37), ("logout\t(1 + 2)", 3),
-            ("exit 5 # why", 5), ("exit 4; exit 9", 4)] {
+            ("exit 5 # why", 5), ("exit 4; exit 9", 4), ("exit (0 || 37)", 37), ("logout (1 && 9)", 9),
+            ("exit 3 && echo x", 3), ("exit $(false; echo 3)", 3)] {
             assert_eq!(bsh_c_exit_status(line), status, "{line:?}");
         }
     }
