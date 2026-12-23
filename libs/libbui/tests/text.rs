@@ -89,7 +89,19 @@ fn open_fields_keep_the_caret_in_view(theme: &Theme) {
         let text = field_of(b, theme).1;
         assert!(text.contains('X') && !text.starts_with('X'), "the field did not scroll: {text}");
     }
+
+    // Back at the first size the text fits again, so its start is in view.
     text::set_font(None, 14.0);
+    dialog.layout(window);
+    assert_eq!(dialog.focused_field_mut().unwrap().scroll_offset(), 0, "the name's start stayed hidden");
+    for b in &mut browsers {
+        b.set_rect(window, theme);
+        let (r, _) = field_of(b, theme);
+        b.pointer(&InputState::from_raw(r.x + 4, r.y + r.h / 2, 1, 0, 0), Held::default());
+        b.key(&KeyInput::text("Y"));
+        let text = field_of(b, theme).1;
+        assert!(text.starts_with('Y'), "the text's start stayed hidden: {text}");
+    }
 }
 
 /// The browser's open field: its box and its text.
