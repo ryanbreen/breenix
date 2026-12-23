@@ -290,6 +290,36 @@ fn a_freeze_waits_for_a_background_pass_under_way() {
     gate.end_pass();
 }
 
+/// Loop devices' workers whose writes overlap do not hold a freeze off: once
+/// the ordinary writers have gone it admits no more workers.
+#[test]
+fn a_freeze_does_not_wait_for_overlapping_workers() {
+    let gate = crate::fs::vfs::freeze::FreezeGate::new();
+    let writer = gate.try_enter().unwrap();
+    let first = gate.enter_worker().unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let freezer = scope.spawn(|| gate.freeze(|| Ok(()), || Ok(())).unwrap());
+        while gate.is_thawed() {
+            std::thread::yield_now();
+        }
+        // The other worker writes again and again as the first one's write lasts.
+        let second = scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                drop(gate.enter_worker().unwrap());
+            }
+        });
+        drop(writer);
+        let held = waited_for_freeze(&gate);
+        stop.store(true, Ordering::SeqCst);
+        drop(first);
+        freezer.join().unwrap();
+        gate.thaw().unwrap();
+        second.join().unwrap();
+        assert!(held, "a starting freeze went on admitting workers");
+    });
+}
+
 /// Review round 1: the set-ID clear before a shared write mapping is
 /// refused with EBUSY while frozen, as the mapping is, and keeps the mode.
 #[test]

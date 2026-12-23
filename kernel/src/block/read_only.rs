@@ -15,6 +15,7 @@ pub(crate) fn try_device(device: Box<dyn BlockDevice>) -> Result<Box<dyn BlockDe
 
 impl BlockDevice for ReadOnly {
     fn is_read_only(&self) -> bool { true }
+    fn stacked(&self) -> bool { self.0.stacked() }
     fn hardware_disk(&self) -> Option<super::HardwareDisk> { self.0.hardware_disk() }
 
     fn identity(&self) -> usize { self.0.identity() }

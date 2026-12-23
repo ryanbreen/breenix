@@ -31,6 +31,7 @@ mod suite_proc_needs;
 mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
+mod suite_loop_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -143,6 +144,9 @@ static SUITE: Suite = suite(
             case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
             case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
             case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
+            case("loop-control", "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do partition scans, encryption, and direct I/O (EINVAL)", suite_loop_needs::control_requests),
+            case("loop-file", "A loop device reads and writes its file's bytes within the offset and limit it was given, keeps them over a detach, grows with LOOP_SET_CAPACITY, refuses writers when read-only (EROFS), and detaches at the last close", suite_loop_needs::file_window),
+            case("loop-mount", "Files written through a BreenFS image mounted from a loop device are intact after an unmount, a detach, a new attach, and a mount; detaching, moving, or writing the mounted device fails (EBUSY)", suite_loop_needs::mounted_image),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

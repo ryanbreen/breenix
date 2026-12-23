@@ -13,6 +13,77 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
         .unwrap()
 }
 
+/// A loop device's identity ends with its attachment (`block::loops`), so the
+/// cache gives back what it kept for it: clean and failed blocks, and the
+/// device's admission queue.
+#[test]
+fn a_forgotten_device_leaves_nothing_in_the_cache() {
+    let device = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::new(HostWait::new(device.clone()));
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    device.fail_write(Some(1));
+    for block in [1, 3] {
+        cache.write(&*device, group.clone(), block, &[9; SIZE]).unwrap();
+    }
+    assert_eq!(cache.submit(&*device, &group).wait(), Err(BlockError::IoError));
+    assert_eq!(cache.status(&*device, 1), Some(BufferStatus::Failed));
+    assert_eq!(cache.admission_queues(), 1);
+
+    cache.discard_clean(&*device);
+    assert_eq!(cache.status(&*device, 3), None);
+    assert_eq!(cache.status(&*device, 1), Some(BufferStatus::Failed), "a device still in use keeps its errors");
+
+    cache.forget_device(device.identity());
+    assert_eq!(cache.status(&*device, 1), None);
+    assert_eq!(cache.admission_queues(), 0);
+}
+
+/// A block that a transaction still holds stays, and its queue with it.
+#[test]
+fn a_forgotten_device_keeps_a_block_in_use() {
+    let device = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::new(HostWait::new(device.clone()));
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    cache.write(&*device, group.clone(), 1, &[9; SIZE]).unwrap();
+    cache.forget_device(device.identity());
+    assert_eq!((cache.status(&*device, 1), cache.admission_queues()), (Some(BufferStatus::Dirty), 1));
+    cache.submit(&*device, &group).wait().unwrap();
+}
+
+/// A commit that fails before it submits its group leaves the group's blocks
+/// with no one to submit them.
+#[test]
+fn a_forgotten_device_gives_back_what_a_failed_commit_staged() {
+    let device = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::new(HostWait::new(device.clone()));
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    for block in [1, 5, 3] {
+        cache.write(&*device, group.clone(), block, &[9; SIZE]).unwrap();
+    }
+    drop(group);
+    cache.forget_device(device.identity());
+    assert_eq!((cache.status(&*device, 1), cache.status(&*device, 5), cache.admission_queues()), (None, None, 0));
+    let next = WriteGroup::hold(&*device, Arc::new(|| {}));
+    cache.write(&*device, next.clone(), 1, &[8; SIZE]).unwrap();
+    cache.submit(&*device, &next).wait().unwrap();
+}
+
+/// The cache asks a commit's holder for room through a callback of the group.
+/// That is not a holder that can submit it.
+#[test]
+fn a_request_for_a_commit_does_not_keep_a_failed_commits_blocks() {
+    let device = Arc::new(RecordingDevice::default());
+    let cache = Arc::new(BufferCache::new(HostWait::new(device.clone())));
+    let (asked, identity) = (Arc::downgrade(&cache), device.identity());
+    let group = WriteGroup::hold(&*device, Arc::new(move || {
+        asked.upgrade().unwrap().forget_device(identity);
+    }));
+    cache.write(&*device, group.clone(), 1, &[9; SIZE]).unwrap();
+    drop(group);
+    cache.release_clean();
+    assert_eq!(cache.status(&*device, 1), None);
+}
+
 #[test]
 fn flush_orders_later_writes() {
     for hold in [false, true] {

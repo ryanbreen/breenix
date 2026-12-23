@@ -803,7 +803,7 @@ fn map_file(
         })
         .map_err(|errno| abandon(errno.into()));
     if result == Err(crate::syscall::errno::ETXTBSY as u64) {
-        log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", handle.ino);
+        log::warn!("ETXTBSY: shared write mapping of a running image or loop device file refused (ino {})", handle.ino);
     }
     published?;
     if source._description.updates_atime() {

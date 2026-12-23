@@ -17,6 +17,13 @@ pub(crate) fn visit(column: usize) {
         ROWS.with(|r| r.borrow_mut().entry(p).or_default().work[column] += 1);
     }});
 }
+std::thread_local! {
+    static AFTER: RefCell<Option<(&'static str, Box<dyn FnOnce()>)>> = const { RefCell::new(None) };
+}
+/// Run `hook` once, when this thread's next phase `name` ends.
+pub(super) fn after(name: &'static str, hook: impl FnOnce() + 'static) {
+    AFTER.with(|slot| *slot.borrow_mut() = Some((name, Box::new(hook))));
+}
 pub(super) struct Phase {
     previous: Option<&'static str>,
     name: &'static str,
@@ -41,6 +48,11 @@ impl Drop for Phase {
             c.work[4] += crate::block::cache::measurement::discard_visits() - self.cache;
         });
         ACTIVE.with(|p| p.replace(self.previous));
+        let due = AFTER.with(|slot| slot.borrow().as_ref().is_some_and(|(name, _)| *name == self.name));
+        if due {
+            let hook = AFTER.with(|slot| slot.borrow_mut().take());
+            hook.unwrap().1();
+        }
     }
 }
 pub(super) struct CacheCleanup(u64);

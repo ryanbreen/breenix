@@ -1,15 +1,18 @@
-//! An open disk or partition node. Each open has a position of its own, shared
+//! An open disk, partition, or loop device node. Each open has a position of its own, shared
 //! by the descriptors that share its open description.
 //!
 //! An open for writing is refused with EBUSY, for root too, while a filesystem
 //! is mounted from any part of the same disk, or while the disk carries the
 //! persistent install. Until it closes, a mount from that disk is refused
 //! (`block::claims`). Root may open for reading at any time.
+//!
+//! An open loop device is of its number: it can have no file yet, and it reads
+//! and writes whatever file it has at the time (`block::loops`).
 
 use super::disks::{self, Node};
 use super::DeviceType;
-use crate::block::claims::{self, Claim, Extent};
-use crate::block::{bytes, BlockDevice};
+use crate::block::claims::{self, Claim, Extent, Refused};
+use crate::block::{bytes, loops, BlockDevice};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
 use crate::syscall::errno::*;
@@ -66,9 +69,42 @@ pub struct DiskFile {
     claim: Option<Claim>,
 }
 
+/// A node's device for one transfer or question. A loop device's size, block
+/// size, and offset can change between two calls, so each use has one view.
+enum Current<'a> {
+    Disk(&'a (dyn BlockDevice + 'static)),
+    Loop(loops::View),
+}
+
+impl Current<'_> {
+    fn writing(&self) -> &'static SleepMutex<()> {
+        match self {
+            Self::Disk(_) => &WRITING,
+            Self::Loop(view) => &FILE_WRITING[(view.file() % 256) as usize],
+        }
+    }
+}
+
+impl core::ops::Deref for Current<'_> {
+    type Target = dyn BlockDevice;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Disk(device) => *device,
+            Self::Loop(view) => view,
+        }
+    }
+}
+
 /// One writer at a time, across the disks: two writes to different parts of one
 /// sector each read it, change it, and write it back.
 static WRITING: SleepMutex<()> = SleepMutex::new(());
+
+/// The same for the loop devices, by their files, since two devices can have
+/// the same one: a write waits as long as the filesystem with the file is
+/// frozen, and the other disks do not wait with it. Two files can share a lock,
+/// which costs time alone.
+static FILE_WRITING: [SleepMutex<()>; 256] = [const { SleepMutex::new(()) }; 256];
 
 impl DiskFile {
     /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
@@ -76,16 +112,18 @@ impl DiskFile {
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
         // Claimed before the install is looked for, so no mount comes between.
-        let (device, claim) = if writes {
-            let (device, claim) = disks::claimed(node, Claim::writer)?;
-            (device, Some(claim))
-        } else {
-            (disks::device(node).ok_or(ENXIO as u64)?, None)
+        let (device, claim) = match (node, writes) {
+            (Node::Loop(number), _) => open_loop(number, writes)?,
+            (_, true) => {
+                let (device, claim) = disks::claimed(node, Claim::writer)?;
+                (device, Some(claim))
+            }
+            (_, false) => (disks::device(node).ok_or(ENXIO as u64)?, None),
         };
         if (writes || exclusive) && in_use(device.extent())? {
             return Err(EBUSY as u64);
         }
-        if writes && device.is_read_only() {
+        if writes && (device.is_read_only() || disks::set_read_only(device.extent())) {
             return Err(EROFS as u64);
         }
         Arc::try_new(Self { node, device, position: SleepMutex::new(0), claim }).map_err(|_| ENOMEM as u64)
@@ -95,9 +133,22 @@ impl DiskFile {
         self.node.device_type()
     }
 
+
+    fn current(&self) -> Current<'_> {
+        match self.node {
+            Node::Loop(number) => Current::Loop(loops::view(number)),
+            Node::Disk { .. } => Current::Disk(self.device.as_ref()),
+        }
+    }
+
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
+        if let Node::Loop(number) = self.node {
+            if let Some(result) = super::loop_ioctl::device(number, request, arg) {
+                return result;
+            }
+        }
         match request {
-            BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(self.device.as_ref()))?,
+            BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(&*self.current()))?,
             BLKSSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
             // As an open would find the node now, not as this one found it.
             BLKROGET => {
@@ -181,10 +232,24 @@ impl DiskFile {
         Ok(read)
     }
 
-    fn write_to(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
-        let _writing = WRITING.enter()?;
-        bytes::write(self.device.as_ref(), offset, data).map(|count| count as u64).map_err(errno)
+    /// Write where `at` says, given the device's size.
+    fn write_to(&self, data: &[u8], at: impl FnOnce(u64) -> u64) -> Result<u64, u64> {
+        let device = self.current();
+        let _writing = device.writing().enter()?;
+        let offset = at(bytes::size(&*device));
+        bytes::write(&*device, offset, data).map(|count| count as u64).map_err(errno)
     }
+}
+
+/// An open of loop device `number`, claimed when it `writes`. Its extent does
+/// not change with its file, so it needs no second look (`find_claimed`).
+fn open_loop(number: u8, writes: bool) -> Result<(Box<dyn BlockDevice>, Option<Claim>), u64> {
+    let device = Box::try_new(loops::open(number).ok_or(ENXIO as u64)?).map_err(|_| ENOMEM as u64)?;
+    let claim = writes.then(|| Claim::writer(device.extent())).transpose().map_err(|refused| match refused {
+        Refused::Busy => EBUSY as u64,
+        Refused::NoMemory => ENOMEM as u64,
+    })?;
+    Ok((device, claim))
 }
 
 /// Whether a filesystem is mounted from the disk these sectors are on, or the
@@ -255,9 +320,10 @@ impl IpcFile for DiskFile {
 
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
+        let device = self.current();
         let mut done = 0;
         while done < count {
-            let read = bytes::read(self.device.as_ref(), *position, count - done, |data| {
+            let read = bytes::read(&*device, *position, count - done, |data| {
                 userptr::write_user_bytes(buf + done as u64, data.as_ptr(), data.len()).map_err(ReadFailure)
             });
             match read {
@@ -274,7 +340,7 @@ impl IpcFile for DiskFile {
     }
 
     fn read_at(&self, count: usize, offset: u64, _nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
-        bytes::read(self.device.as_ref(), offset, count, |data| deliver(data).map_err(ReadFailure))
+        bytes::read(&*self.current(), offset, count, |data| deliver(data).map_err(ReadFailure))
             .map(|read| read as u64)
             .map_err(|ReadFailure(error)| error)
     }
@@ -287,21 +353,23 @@ impl IpcFile for DiskFile {
     /// device has no room.
     fn write(&self, data: &[u8], append: bool) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
-        if append {
-            *position = bytes::size(self.device.as_ref());
-        }
-        let written = self.write_to(*position, data)?;
+        let written = self.write_to(data, |size| {
+            if append {
+                *position = size;
+            }
+            *position
+        })?;
         *position += written;
         Ok(written)
     }
 
     fn write_at(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
-        self.write_to(offset, data)
+        self.write_to(data, |_| offset)
     }
 
     /// lseek(2): EINVAL for an offset "beyond the end of a seekable device".
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
-        let size = bytes::size(self.device.as_ref());
+        let size = bytes::size(&*self.current());
         let mut position = self.position.enter()?;
         let base = match whence {
             0 => 0,         // SEEK_SET

@@ -22,6 +22,11 @@
 //! ETXTBSY, and an exec of a file with writers (`writers`) copies its pages
 //! instead of sharing the cache's.
 //!
+//! A file that backs a loop device that can be written (`DiskFile`,
+//! docs/devices/loop-devices.md) refuses a shared mapping with write authority
+//! with ETXTBSY too. Write-opens stay allowed, and BreenFS refuses the write
+//! or truncation itself.
+//!
 //! A binding's pages: for every binding and every file page index `i` in its range
 //! below the mapped page count, `i` is resident in the cache, or `i` is a
 //! Hole (a page an EOF extension made valid and no write has reached since,
@@ -287,7 +292,7 @@ pub(crate) fn readahead_counts() -> [u64; 4] {
 }
 
 /// The error `bind` returns for a shared mapping with write authority of a
-/// running image; mmap reports it as ETXTBSY.
+/// running image or of a loop device's file; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
 
 /// The pages of fault-around's window (docs/plans/e3-page-cache.md 9.3) and
@@ -404,6 +409,8 @@ struct MapInner {
     /// Open descriptions with write access (`WriteOpen`); with the shared
     /// bindings that have write authority they make `writers`.
     write_opens: usize,
+    /// Loop devices that write this file (`DiskFile`).
+    disks: usize,
     writeback_cursor: u64,
     /// The request generation the traversal at `writeback_cursor` began
     /// under. A traversal that ends under a newer one starts over.
@@ -2164,9 +2171,9 @@ impl MapInner {
     }
 
     /// Refuse a shared binding with write authority of a running image
-    /// (`TEXT_BUSY`, 10.3), counting the refusal.
+    /// (`TEXT_BUSY`, 10.3) or of a loop device's file, counting the refusal.
     fn refuse_text_busy(&self, shared: bool, may_write: bool) -> Result<(), &'static str> {
-        if shared && may_write && self.deny_write() != 0 {
+        if shared && may_write && (self.deny_write() != 0 || self.disks != 0) {
             ETXTBSY_REFUSALS.fetch_add(1, Ordering::Relaxed);
             return Err(TEXT_BUSY);
         }
@@ -2469,6 +2476,7 @@ impl MapState {
                     writable_shared: 0,
                     exec_loads: 0,
                     write_opens: 0,
+                    disks: 0,
                     writeback_cursor: 0,
                     writeback_epoch: 0,
                     stale_view: false,
@@ -2690,6 +2698,42 @@ impl MapState {
     /// only while an exec holds the gate as its writer (`fs/vfs/exec.rs`).
     pub(crate) fn refuse_text_busy(&self, shared: bool, may_write: bool) -> Result<(), &'static str> {
         self.state.inner.lock().refuse_text_busy(shared, may_write)
+    }
+
+    /// The file `node` backs a loop device that writes it, until the returned
+    /// `DiskFile` drops: a change of its bytes by anyone but the device's
+    /// worker is refused from now on (`backs_disk`), and one under way has
+    /// ended. EBUSY while a shared mapping could store into it, and while a
+    /// freeze holds or starts, which sees this or is seen here
+    /// (`gain_writable_shared`).
+    pub(crate) fn back_disk(node: &VNode) -> Result<DiskFile, Errno> {
+        let map = &node.map;
+        let _io = map.io_exclusive();
+        let mut inner = map.state.inner.lock();
+        if inner.bindings.iter().any(|rec| rec.shared && rec.may_write) {
+            return Err(Errno(crate::syscall::errno::EBUSY));
+        }
+        inner.disks += 1;
+        if node.filesystem.refuses_shared_write(node) {
+            inner.disks -= 1;
+            return Err(Errno(crate::syscall::errno::EBUSY));
+        }
+        DISK_FILES.fetch_add(1, Ordering::Relaxed);
+        drop(inner);
+        Ok(DiskFile(map.clone()))
+    }
+
+    /// Whether this file backs a loop device that writes it. A caller that
+    /// holds the I/O lock exclusive sees each `back_disk` that ended before it
+    /// took the lock.
+    pub(crate) fn backs_disk(&self) -> bool {
+        DISK_FILES.load(Ordering::Relaxed) != 0 && self.disks() != 0
+    }
+
+    /// The loop devices that write this file, read under the lock that
+    /// `back_disk` holds as it looks for a freeze.
+    pub(crate) fn disks(&self) -> usize {
+        self.state.inner.lock().disks
     }
 
     /// Room for one more binding, made before an mmap changes anything the
@@ -4243,6 +4287,13 @@ pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) 
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
 fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, stream: &SpinLock<Readahead>) {
+    // A queued window claims its pages until the one readahead worker fills
+    // it. On a loop mount that fill waits for the loop device's worker, which
+    // may wait for a page of a window queued behind it
+    // (docs/devices/loop-devices.md).
+    if node.filesystem.stacked() {
+        return;
+    }
     let max = readahead_max();
     let window = {
         let mut stream = stream.lock();
@@ -4989,7 +5040,8 @@ fn queue_window(
 /// `readahead_max` pages it had before.
 pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usize {
     let max = readahead_max();
-    if !matches!(node.filesystem.cache_policy(), CachePolicy::Native) || !start_readahead_worker() {
+    // As `read_ahead`: a loop mount queues no windows.
+    if node.filesystem.stacked() || !matches!(node.filesystem.cache_policy(), CachePolicy::Native) || !start_readahead_worker() {
         // Readahead is advisory. A cache miss or pressure cannot change the
         // outcome of ordinary reads from the descriptor.
         let _ = populate(node, first, count.min(u64::from(max)));
@@ -5299,6 +5351,19 @@ pub(crate) struct WriteOpen(MapState);
 impl Drop for WriteOpen {
     fn drop(&mut self) {
         self.0.state.inner.lock().write_opens -= 1;
+    }
+}
+
+/// `DiskFile`s there are, so a write takes no map lock to ask when that is 0.
+static DISK_FILES: AtomicUsize = AtomicUsize::new(0);
+
+/// A loop device's hold on the file it writes (`MapState::back_disk`).
+pub(crate) struct DiskFile(MapState);
+
+impl Drop for DiskFile {
+    fn drop(&mut self) {
+        self.0.state.inner.lock().disks -= 1;
+        DISK_FILES.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

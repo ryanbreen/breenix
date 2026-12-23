@@ -1173,6 +1173,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let Ok(changed) = Arc::try_new(changed) else { return Ok(None) };
 
         let _io = node.map.io_exclusive();
+        refuse_disk_file(node)?;
         let mut state = self.admit(BLOCK_SIZE as u64, CostOp::Write)?;
         let space = {
             let mut live = readers.live.lock();

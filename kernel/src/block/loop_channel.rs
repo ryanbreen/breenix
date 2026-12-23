@@ -1,0 +1,234 @@
+//! One loop device's requests, handed to the thread that owns its file.
+//!
+//! The file's I/O takes the outer filesystem's locks and can wait for its
+//! writeback. A caller here can hold the inner filesystem's locks, so it
+//! waits for the worker to finish rather than calling the outer filesystem
+//! under them. One request is in progress at a time. The caller lends the
+//! worker its buffer, so it does not return before the worker is done with
+//! it, not even for a kill.
+
+use super::loops::{now_ns, pause};
+use super::{stacked, BlockError};
+use crate::sync::{Progress, SleepLock, SpinLock};
+
+/// The file behind a loop device. Only the worker calls it, and the worker
+/// drops it. A call that finds no memory (`OutOfMemory`) is made again.
+pub trait Backing: Send {
+    /// Fill `buf` from `offset`; an error if the file ends first.
+    fn read(&self, offset: u64, buf: &mut [u8]) -> Result<(), BlockError>;
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), BlockError>;
+    /// fsync(2).
+    fn sync(&self) -> Result<(), BlockError>;
+    /// The file's length in bytes.
+    fn size(&self) -> Result<u64, BlockError>;
+}
+
+#[derive(Clone, Copy)]
+enum Request {
+    Read { offset: u64, data: *mut u8, len: usize },
+    Write { offset: u64, data: *const u8, len: usize },
+    Sync,
+    Size,
+    Stop,
+}
+
+// SAFETY: the pointers are to a buffer the caller lends until `call` returns,
+// which is after the worker's reply.
+unsafe impl Send for Request {}
+
+struct State {
+    request: Option<Request>,
+    reply: Option<Result<u64, BlockError>>,
+    /// The worker takes no more requests.
+    stopped: bool,
+}
+
+pub struct Channel {
+    turn: SleepLock<()>,
+    state: SpinLock<State>,
+    posted: Progress,
+    replied: Progress,
+}
+
+/// The most bytes written since the last sync. The worker's writes pass the
+/// dirty limit (`stacked`), so past this it syncs the file itself.
+const MOST_UNSYNCED: u64 = 8 << 20;
+
+/// How long a call to the file is made again while it finds no memory. The
+/// filesystem on the device fails for good on a write error, and a shortage
+/// passes. It is not waited for without end, as that filesystem's own dirty
+/// pages can be what holds the memory.
+const PATIENCE_NS: u64 = 30_000_000_000;
+
+fn patiently<T>(mut call: impl FnMut() -> Result<T, BlockError>) -> Result<T, BlockError> {
+    let mut until = None;
+    loop {
+        let result = call();
+        if !matches!(result, Err(BlockError::OutOfMemory)) {
+            return result;
+        }
+        let now = now_ns();
+        if now >= *until.get_or_insert(now.saturating_add(PATIENCE_NS)) {
+            return result;
+        }
+        pause();
+    }
+}
+
+impl Channel {
+    pub fn new() -> Self {
+        Self {
+            turn: SleepLock::new(()),
+            state: SpinLock::new(State { request: None, reply: None, stopped: false }),
+            posted: Progress::new(),
+            replied: Progress::new(),
+        }
+    }
+
+    pub fn read(&self, offset: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len() }).map(|_| ())
+    }
+
+    pub fn write(&self, offset: u64, data: &[u8]) -> Result<(), BlockError> {
+        self.call(Request::Write { offset, data: data.as_ptr(), len: data.len() }).map(|_| ())
+    }
+
+    pub fn sync(&self) -> Result<(), BlockError> {
+        self.call(Request::Sync).map(|_| ())
+    }
+
+    pub fn size(&self) -> Result<u64, BlockError> {
+        self.call(Request::Size)
+    }
+
+    /// End the worker. When this returns the file is closed, and synced unless
+    /// it says otherwise.
+    pub fn stop(&self) -> Result<(), BlockError> {
+        self.call(Request::Stop).map(|_| ())
+    }
+
+    /// Have the worker look at `idle` again. From a close, which can hold
+    /// PROCESS_MANAGER, so the wake does not enter the scheduler.
+    pub fn nudge(&self) {
+        self.posted.advance_deferred();
+    }
+
+    fn call(&self, request: Request) -> Result<u64, BlockError> {
+        let _turn = self.turn.lock();
+        {
+            let mut state = self.state.lock();
+            if state.stopped {
+                return Err(BlockError::DeviceNotReady);
+            }
+            state.request = Some(request);
+        }
+        self.posted.advance();
+        loop {
+            let seen = self.replied.seq();
+            if let Some(reply) = self.state.lock().reply.take() {
+                return reply;
+            }
+            self.replied.wait_moved(seen);
+        }
+    }
+
+    fn reply(&self, reply: Result<u64, BlockError>) {
+        self.state.lock().reply = Some(reply);
+        self.replied.advance();
+    }
+
+    /// The worker: serve requests from `file` until a stop, or until `idle`
+    /// says that the device has had its last user. `token` names this thread.
+    /// The file is closed on the way out, synced if it was written since the
+    /// last sync, before a stop is answered.
+    pub fn serve(&self, file: impl Backing, token: usize, idle: impl Fn() -> bool) {
+        // Without the memory to be known as a worker, a write could deadlock:
+        // answer the first request with that, and end.
+        let worker = stacked::Worker::enter(token);
+        let mut writes = Unsynced::default();
+        let stopping = loop {
+            let seen = self.posted.seq();
+            let request = {
+                let mut state = self.state.lock();
+                let request = state.request.take();
+                if request.is_none() && idle() {
+                    state.stopped = true;
+                    break false;
+                }
+                state.stopped = matches!(request, Some(Request::Stop)) || worker.is_err() && request.is_some();
+                request
+            };
+            let Some(request) = request else {
+                self.posted.wait_moved(seen);
+                continue;
+            };
+            if let Err(error) = &worker {
+                self.reply(Err(*error));
+                return;
+            }
+            let reply = match request {
+                Request::Read { offset, data, len } => {
+                    // SAFETY: the caller lent `len` bytes for writing and waits for the reply.
+                    let buf = unsafe { core::slice::from_raw_parts_mut(data, len) };
+                    patiently(|| file.read(offset, buf)).map(|()| 0)
+                }
+                Request::Write { offset, data, len } => {
+                    // SAFETY: the caller lent `len` bytes and waits for the reply.
+                    let data = unsafe { core::slice::from_raw_parts(data, len) };
+                    writes.write(&file, offset, data).map(|()| 0)
+                }
+                Request::Sync => writes.sync(&file).map(|()| 0),
+                Request::Size => patiently(|| file.size()),
+                Request::Stop => break true,
+            };
+            self.reply(reply);
+        };
+        // After the last close there is no one to tell of an error: a user who
+        // wanted to know has flushed.
+        // One that was not written is not synced, as a sync can wait for a thaw.
+        let synced = if writes.any() { writes.sync(&file) } else { Ok(()) };
+        drop(file);
+        drop(worker);
+        if stopping {
+            self.reply(synced.map(|()| 0));
+        }
+    }
+}
+
+/// What the file has not been synced since.
+#[derive(Default)]
+struct Unsynced {
+    bytes: u64,
+    /// The next sync reports it too: a caller that kept a failed write's
+    /// error to itself still learns that some of its data is missing.
+    failed: Option<BlockError>,
+}
+
+impl Unsynced {
+    fn any(&self) -> bool {
+        self.bytes != 0 || self.failed.is_some()
+    }
+
+    fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8]) -> Result<(), BlockError> {
+        let result = patiently(|| file.write(offset, data));
+        self.bytes += data.len() as u64;
+        if let Err(error) = result {
+            self.failed = Some(error);
+        } else if self.bytes >= MOST_UNSYNCED {
+            self.bytes = 0;
+            if let Err(error) = patiently(|| file.sync()) {
+                self.failed = Some(error);
+                return Err(error);
+            }
+        }
+        result
+    }
+
+    fn sync(&mut self, file: &impl Backing) -> Result<(), BlockError> {
+        let result = patiently(|| file.sync());
+        if result.is_ok() {
+            self.bytes = 0;
+        }
+        self.failed.take().map_or(result, Err)
+    }
+}

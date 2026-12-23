@@ -160,6 +160,10 @@ impl FaultBlockDevice {
 }
 
 impl BlockDevice for FaultBlockDevice {
+    fn stacked(&self) -> bool {
+        self.inner.stacked()
+    }
+
     fn is_read_only(&self) -> bool {
         self.inner.is_read_only()
     }
