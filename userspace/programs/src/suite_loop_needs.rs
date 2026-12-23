@@ -11,7 +11,7 @@
 //! (LO_FLAGS_AUTOCLEAR), so a case the runner kills does not leave one attached.
 use super::suite_mount::{mount, umount, Mounted};
 use super::{
-    as_user, close, cpath, ok, open, refused, sc, stat, statvfs_flags, try_open, want, write_fd, Checked, Dir, A,
+    as_user, close, cpath, ok, open, refused, sc, stat, statvfs_flags, try_open, want, Checked, Dir, A,
     EACCES, EPERM, O_CLOEXEC, O_RDONLY, O_RDWR, O_WRONLY,
 };
 use breenix_suite::suite::CaseResult;
@@ -254,7 +254,7 @@ pub(super) fn control_requests() -> CaseResult {
     })?;
 
     let control = control()?;
-    let checks = (|| {
+    let checks = (|| -> Checked {
         let ask = |ask, number: i64| request(control, ask, number as u64);
         refused("LOOP_CTL_ADD of a device there is", ask(LOOP_CTL_ADD, number), EEXIST)?;
         refused("LOOP_CTL_ADD of number 256", ask(LOOP_CTL_ADD, 256), EINVAL)?;
@@ -399,7 +399,7 @@ pub(super) fn file_window() -> CaseResult {
     close(fd);
     ok("LOOP_SET_FD", set)?;
     let second = ok("open a loop device", open(&node(device.number), O_RDONLY | O_CLOEXEC, 0))?;
-    let lazy = (|| {
+    let lazy = (|| -> Checked {
         ok("LOOP_CLR_FD with a second open", request(device.fd, LOOP_CLR_FD, 0))?;
         let shown = status(device.fd).map_err(|error| format!("the status returned {error}"))?;
         want(shown.flags & AUTOCLEAR != 0, "a device to be detached at the last close does not say so")
@@ -500,7 +500,7 @@ pub(super) fn mounted_image() -> CaseResult {
     let volume = Mounted::disk(&source, at, 0)?;
     let (number, device) = (device.number, std::mem::ManuallyDrop::new(device));
     close(device.fd);
-    let held = (|| {
+    let held = (|| -> Checked {
         std::thread::sleep(Duration::from_millis(50));
         want(has_file(number)?, "the file went while a filesystem was mounted from the device")?;
         want(text("read", std::fs::read(volume.path("d/small")))? == small, "the mount lost its device")
