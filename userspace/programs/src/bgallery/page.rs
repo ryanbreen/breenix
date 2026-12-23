@@ -215,7 +215,7 @@ impl<'t> Layout<'t> {
     /// reported. Returns the live copy's area.
     pub fn try_it(&mut self, h: i32) -> Rect {
         self.section("Try it");
-        let line = self.theme.control_height;
+        let line = self.theme.control_height.max(em(self.theme.text.small) + 12);
         let card = Rect::new(self.x, self.y, self.w, h + 2 * PAD + line);
         self.cards.push(card);
         self.y += card.h;
@@ -230,30 +230,12 @@ impl<'t> Layout<'t> {
     }
 }
 
-/// A logical em rounded up to whole units.
+/// The em `size` at the size the user chose, rounded up to whole units.
 pub fn em(size: f32) -> i32 {
-    size.ceil() as i32
+    libbui::text::em(size).ceil() as i32
 }
 
-/// `text` shortened with an ellipsis, at a character boundary, to fit `width` at `size`.
-pub fn fit(text: &str, width: i32, size: f32, theme: &Theme) -> String {
-    let wide = |s: &str| libbui::text::text_width_at(s.as_bytes(), size, theme);
-    if wide(text) <= width {
-        return text.into();
-    }
-    let mut end = text.len();
-    while end > 0 {
-        end -= 1;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let cut = format!("{}\u{2026}", text[..end].trim_end());
-        if wide(&cut) <= width {
-            return cut;
-        }
-    }
-    String::new()
-}
+pub use libbui::text::fit;
 
 /// Draw a gallery text line, shortened to its width.
 pub fn draw(fb: &mut Surface, t: &Text, theme: &Theme) {

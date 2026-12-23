@@ -28,8 +28,10 @@ window shows, and `Handled::NoChange` when it did not. After the call:
 - if events arrived but the window looks the same, call `win.commit_no_change()` so the
   desktop knows you handled them;
 - on `ResizeRequested`, call `win.apply_resize(w, h)` and lay out again at the new size;
-- on `FontChanged`, lay out again;
-- on `CloseRequested`, exit.
+- on `FontChanged`, lay out again: the user chose another font or size, and the widths you
+  measured are out of date;
+- on `CloseRequested`, exit, or ask first when work is unsaved. Either way, keep handling events: when a
+  request stays unanswered for 5 seconds, the next close offers to force the app to quit.
 
 Draw only after an event changed something, not on a timer.
 
@@ -41,6 +43,20 @@ The drawing surface knows its scale (`ui_scale()`), and libbui's controls and te
 multiply by it for you. Take sizes, colors, and type sizes from `libbui::Theme::active()`
 (for example `theme.control_height`, `theme.space.m`, and `theme.text.body`)
 instead of writing numbers of your own, so your app matches the others.
+
+## Drawing text
+
+`libbui::text` draws in the display font and size the user chose, as the controls do, and
+`breengel` keeps that font current:
+
+- `draw_in(surface, text, &rect, Align::Left, size, color, theme)` draws one line in a box,
+  centered from top to bottom, and shortens it with "…" when it is too long;
+- `fit(text, width, size, theme)` returns the shortened text, for a line you place yourself;
+- `wrap(text, width, size, theme)` returns the lines of a paragraph, each
+  `line_height_at(size, theme)` below the last.
+
+Pass a size from `theme.text`. When a box must hold text, size it with `text::em(size)`, which
+is that size scaled to the user's choice.
 
 ## Using a control
 
@@ -55,6 +71,14 @@ Each control in `libbui::widget` is a value you keep between frames: `Button`, `
 - ask `last_update_redraw()` (or `take_redraw()`) whether it needs drawing again.
 
 Most controls also have `set_enabled(false)`, which stops them from reacting.
+
+A `List` takes its rows as `ListItem`s: a key, a name, and if you like an icon, a second line, or
+a section heading. Change them with `set_items`; the selection stays on the row with the same
+key. It reports `ListEvent::Selected(row)` when the selection moves and `ListEvent::Activated(row)`
+for a double-click or Return, and it scrolls by the wheel (`scroll`), its bar, and the keys. Call
+`set_time` before `key` so typing can jump to a name. Give it `empty_message` for when it has no
+rows, and draw a row's content yourself with `draw_with` if a name and a second line are not
+enough.
 
 ## Menus and shortcuts
 

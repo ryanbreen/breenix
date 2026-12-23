@@ -70,28 +70,40 @@ impl Node {
     }
 }
 impl Tree {
-    fn encode(root: &Node, children: &[Node]) -> Vec<u8> {
-        let mut value = root.json();
-        value["children"] = Value::Array(children.iter().map(Node::json).collect());
-        let mut bytes = value.to_string().into_bytes();
-        bytes.push(0);
-        bytes
-    }
-    /// Write a complete JSON document and terminator, keeping only whole children.
+    /// Write a complete JSON document and terminator, keeping only whole children. Each child is
+    /// encoded once, however many fit.
     pub fn write(&self, page: &mut [u8]) -> Result<usize, String> {
-        let full = Self::encode(&self.root, &self.children);
-        if full.len() <= page.len() { page[..full.len()].copy_from_slice(&full); return Ok(full.len()); }
-        let mut root = self.root.clone();
-        if !root.flags.contains(&Flag::Truncated) { root.flags.push(Flag::Truncated); }
-        let mut bytes = Self::encode(&root, &[]);
-        if bytes.len() > page.len() { return Err("tree root does not fit".into()); }
-        for count in 1..=self.children.len() {
-            let candidate = Self::encode(&root, &self.children[..count]);
-            if candidate.len() > page.len() { break; }
-            bytes = candidate;
+        const TAIL: &[u8] = b"]}\0";
+        // The root's document up to its children, which come last.
+        let open = |root: &Node| {
+            let mut head = root.json().to_string();
+            head.pop();
+            head.push_str(",\"children\":[");
+            head
+        };
+        // The children, and where each one ends.
+        let (mut body, mut ends) = (String::new(), Vec::new());
+        for child in &self.children {
+            if !ends.is_empty() { body.push(','); }
+            body.push_str(&child.json().to_string());
+            if body.len() > page.len() { break; }
+            ends.push(body.len());
         }
-        page[..bytes.len()].copy_from_slice(&bytes);
-        Ok(bytes.len())
+        let mut head = open(&self.root);
+        let mut kept = body.len();
+        if ends.len() < self.children.len() || head.len() + kept + TAIL.len() > page.len() {
+            let mut root = self.root.clone();
+            if !root.flags.contains(&Flag::Truncated) { root.flags.push(Flag::Truncated); }
+            head = open(&root);
+            let room = page.len().checked_sub(head.len() + TAIL.len()).ok_or("tree root does not fit")?;
+            kept = ends.iter().rev().copied().find(|end| *end <= room).unwrap_or(0);
+        }
+        let mut at = 0;
+        for part in [head.as_bytes(), &body.as_bytes()[..kept], TAIL] {
+            page[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+        Ok(at)
     }
     /// Parse the first NUL-terminated JSON document in a tree page.
     pub fn parse(page: &[u8]) -> Result<Self, String> {

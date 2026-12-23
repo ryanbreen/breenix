@@ -1,12 +1,13 @@
 //! Draw the Widget Gallery's pages to PNG at scales 1 and 2:
-//! `gallery-render <directory> [--size WxH] [page name ...]` writes `<page>-x<scale>.png`, the
+//! `gallery-render <directory> [--size WxH] [--font FILE] [--font-size N] [page name ...]` writes `<page>-x<scale>.png`, the
 //! whole page top to bottom in a window as tall as the page; `<page>-window-x<scale>.png`, the
 //! window at its starting size (or `--size`); and `<page>-window-end-x<scale>.png`, that window
-//! scrolled to the page's end, where the Try it card is.
-use gallery_render::{app::{Gallery, HEIGHT, WIDTH}, draw, page, png};
+//! scrolled to the page's end, where the Try it card is. `--font` and `--font-size` draw as
+//! breengel does with that display font and size configured.
+use gallery_render::{app::{Gallery, HEIGHT, WIDTH}, draw, page, png, text, ttf_font::{CachedFont, Font}};
 
 fn usage() -> ! {
-    eprintln!("usage: gallery-render <directory> [--size WxH] [page name ...]");
+    eprintln!("usage: gallery-render <directory> [--size WxH] [--font FILE] [--font-size N] [page name ...]");
     std::process::exit(2);
 }
 
@@ -21,6 +22,18 @@ fn main() {
         let Some((sw, sh)) = parsed.filter(|&(sw, sh): &(i32, i32)| sw > 0 && sh > 0) else { usage() };
         (w, h) = (sw, sh);
     }
+    let mut font = None;
+    if args.peek().map(String::as_str) == Some("--font") {
+        args.next();
+        let bytes = std::fs::read(args.next().unwrap_or_else(|| usage())).expect("font file");
+        font = Some(CachedFont::with_default_cache(Font::parse(&bytes).expect("font")));
+    }
+    let mut size = 14.0;
+    if args.peek().map(String::as_str) == Some("--font-size") {
+        args.next();
+        size = args.next().and_then(|n| n.parse().ok()).unwrap_or_else(|| usage());
+    }
+    text::set_font(font, size);
     let only: Vec<String> = args.collect();
     std::fs::create_dir_all(&dir).expect("output directory");
     let names = Gallery::new(w, h).page_names();

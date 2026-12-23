@@ -119,7 +119,7 @@ fn main() {
         self.check_app('bfontpicker', 'let preview=layout::Layout::new(Some(font),48.0,scale,600*scale as i32,540*scale as i32); let metrics=text::ScaledText::new(Some(font),48.0,scale); assert!(preview.preview_h >= 2*metrics.line_h+metrics.px(32)); let r=l.row_rect(2); assert_eq!(l.hit_row(r[0],r[1],0),Some(2)); assert_eq!(l.hit_row(r[0]-1,r[1],0),None); assert_eq!(l.hit_row(r[0],l.list_bottom,0),None); (l.text.size,vec![l.text.cell_w,l.text.line_h,l.list_top,l.row_h,l.preview_y,r[0],r[1],r[2],r[3]])')
 
     def test_blauncher(self):
-        self.check_app('blauncher', 'let l=l.panel(3); let r=l.row_rect(2); assert_eq!(l.hit_row(r[0],r[1]),Some(2)); assert_eq!(l.hit_row(r[0]-1,r[1]),None); (l.text.size,vec![l.x,l.w,l.h,l.list_y,l.item_h,r[0],r[1],r[2],r[3]])')
+        self.check_app('blauncher', 'let l=l.panel(3,0); let r=l.list_rect(); assert_eq!(r[3],3*l.item_h); (l.text.size,vec![l.x,l.w,l.h,l.list_y,l.item_h,r[0],r[1],r[2],r[3]])')
 
     def test_biconkit(self):
         self.check_app('biconkit', 'let (x,y)=l.grid_center(1); let r=l.icon_rect(1); assert_eq!(l.logical_point(x,y),input::grid_center(1)); (l.text.size,vec![x,y,l.text.cell_w,l.text.line_h,l.radius(),r[0],r[1],r[2],r[3]])')

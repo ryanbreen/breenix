@@ -15,6 +15,7 @@ use crate::rect::Rect;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
+use crate::widget::rows::fill_round as round;
 
 /// `label` as the look's font can draw it: the bitmap font has only ASCII, so the few other
 /// characters the browser writes become their ASCII spellings there.
@@ -36,39 +37,11 @@ fn put(fb: &mut FrameBuf, label: &[u8], x: i32, rect: &Rect, size: f32, color: C
 
 /// `text` cut to `width` logical units at `size`, ending in an ellipsis when cut.
 pub(crate) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8> {
-    if width <= 0 {
-        return Vec::new();
-    }
-    let label = &plain(label, theme)[..];
-    if text::text_width_at(label, size, theme) <= width {
-        return label.to_vec();
-    }
-    let s = String::from_utf8_lossy(label);
-    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).skip(1).chain([s.len()]).collect();
-    let (mut lo, mut hi) = (0usize, ends.len());
-    let dots = plain("\u{2026}".as_bytes(), theme);
-    let with = |n: usize| {
-        let mut v = s.as_bytes()[..if n == 0 { 0 } else { ends[n - 1] }].to_vec();
-        v.extend_from_slice(&dots);
-        v
-    };
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if text::text_width_at(&with(mid), size, theme) <= width { lo = mid } else { hi = mid - 1 }
-    }
-    with(lo)
+    text::fit(&String::from_utf8_lossy(&plain(label, theme)), width, size, theme).into_owned().into_bytes()
 }
 
 fn hline(fb: &mut FrameBuf, x: i32, y: i32, w: i32, c: Color) {
     shapes::fill_rect(fb, x, y, w, 1, c);
-}
-
-fn round(fb: &mut FrameBuf, r: Rect, radius: i32, c: Color) {
-    if radius <= 0 {
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, c);
-    } else {
-        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, c);
-    }
 }
 
 pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
@@ -103,6 +76,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 PlaceIcon::Shared => Icon::Shared,
                 PlaceIcon::Computer => Icon::Computer,
                 PlaceIcon::Folder => Icon::Folder,
+                PlaceIcon::Trash => Icon::Trash,
             };
             let x = r.x + theme.space.m;
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
@@ -122,12 +96,11 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
             round(fb, *r, theme.radius, theme.widget_bg_hover);
         }
         let mut x = r.x + theme.space.m;
-        let icon = if *i == 0 { Some(Icon::Computer) } else if b.is_home(*i) { Some(Icon::Home) } else { None };
+        let (label, icon) = b.part_face(*i);
         if let Some(icon) = icon {
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
             x += l.icon + theme.space.s;
         }
-        let label: &[u8] = if *i == 0 { b"Computer" } else { parts[*i].0 };
         let label = fit(label, r.right() - x - theme.space.s, body, theme);
         let color = if last { theme.text_primary } else { theme.text_secondary };
         put(fb, &label, x, r, body, color, theme);
@@ -173,16 +146,12 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
     // Rows.
     let list = l.list;
     shapes::push_clip(fb, libgfx::surface::Rect::new(list.x, list.y, list.w, list.h));
-    let first_row = (b.scroll / l.row_h.max(1)) as usize;
-    let shown = (list.h / l.row_h.max(1)) as usize + 2;
     let selection_back = if b.focused { theme.selected_focus } else { theme.selected_soft };
-    let scrolls = b.content_h() > list.h;
-    let inset = theme.space.s;
-    for row in first_row..(first_row + shown).min(b.model.rows.len()) {
-        let r = b.row_rect(row);
+    for row in b.rows.visible() {
+        let r = b.rows.row_rect(row);
         let info = b.model.rows[row];
         let tx = |depth: usize| r.x + theme.space.m + depth as i32 * l.indent + l.icon + 2;
-        let band = Rect::new(r.x + inset, r.y, r.w - 2 * inset - if scrolls { 8 } else { 0 }, r.h);
+        let band = b.rows.band(row, theme);
         match info.kind {
             RowKind::Loading => {
                 let label = b"Loading\xe2\x80\xa6";
@@ -212,17 +181,9 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let full = path::join(b.model.folder_path(info.folder), &entry.name);
         let selected = b.selection.contains(&full);
         if selected {
-            // Neighbouring selected rows join into one block: square where they meet.
-            round(fb, band, theme.radius, selection_back);
-            let r2 = theme.radius.max(0);
-            if b.row_selected(row.wrapping_sub(1)) {
-                shapes::fill_rect(fb, band.x, band.y, band.w, r2, selection_back);
-            }
-            if b.row_selected(row + 1) {
-                shapes::fill_rect(fb, band.x, band.bottom() - r2, band.w, r2, selection_back);
-            }
+            b.rows.draw_band(fb, row, selection_back, b.row_selected(row.wrapping_sub(1)), b.row_selected(row + 1), theme);
         } else if b.hover == Hover::Row(row) {
-            round(fb, band, theme.radius, mix(theme.panel_bg, theme.text_primary, 14));
+            b.rows.draw_band(fb, row, mix(theme.panel_bg, theme.text_primary, 14), false, false, theme);
         }
         let allowed = b.allowed(entry);
         let ink = if selected && b.focused { theme.text_active } else { theme.text_primary };
@@ -240,11 +201,11 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let ix = d.right();
         icons::draw(fb, Icon::of(entry.kind(), expanded), ix, r.y + (r.h - l.icon) / 2, l.icon, &dot);
         let nx = ix + l.icon + theme.space.s * 2;
-        if b.rename.as_ref().is_some_and(|rn| rn.path == full) {
-            continue;
+        // A name being edited is drawn by its field; the row's size and date stay.
+        if !b.rename.as_ref().is_some_and(|rn| rn.path == full) {
+            let name = fit(&entry.name, name_col.right() - nx, body, theme);
+            put(fb, &name, nx, &r, body, ink, theme);
         }
-        let name = fit(&entry.name, name_col.right() - nx, body, theme);
-        put(fb, &name, nx, &r, body, ink, theme);
         if size_col.w > 0 {
             let s = if entry.is_dir { "\u{2014}".as_bytes().to_vec() } else { fmt::size(entry.size) };
             let w = text::text_width_at(&s, small, theme);
@@ -255,7 +216,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 Some(t) => fmt::modified(t, b.clock.0, b.clock.1),
                 None => "\u{2014}".as_bytes().to_vec(),
             };
-            let s = fit(&s, date_col.w - if scrolls { 12 } else { 0 }, small, theme);
+            let s = fit(&s, date_col.w - if b.rows.scrolls() { 12 } else { 0 }, small, theme);
             put(fb, &s, date_col.x, &r, small, quiet, theme);
         }
     }
@@ -269,14 +230,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         rn.field.draw(fb, theme);
     }
     // The scroll thumb, over the rows' right edge.
-    if scrolls {
-        let t = b.thumb();
-        let live = b.thumb_drag.is_some() || b.hover == Hover::Thumb;
-        let w = if live { 8 } else { 6 };
-        let color = if live { theme.scroll_thumb_active } else { theme.scroll_thumb };
-        let r = Rect::new(t.right() - w - 3, t.y + 3, w, t.h - 6);
-        round(fb, r, w / 2, color);
-    }
+    b.rows.draw_bar(fb, b.hover == Hover::Thumb, theme);
     fb.pop_clip();
 
     if b.goto.is_some() {
@@ -360,7 +314,7 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
     }
     let parts = path::parts(&b.root);
     for (r, i) in b.part_rects() {
-        let label = if i == 0 { String::from("Computer") } else { name(parts[i].0) };
+        let label = name(b.part_face(i).0);
         let mut n = node(&format!("{key}/path/{i}"), Some(key), Role::Button, &label, r, clip);
         n.value = name(parts[i].1).into();
         out.push(n);
@@ -381,14 +335,12 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
     }
     let rows = format!("{key}/rows");
     let mut list = node(&rows, Some(key), Role::List, "Files", b.layout.list, clip);
-    list.value = serde_json::json!({ "rows": b.model.rows.len(), "scroll": b.scroll, "hidden": b.model.show_hidden });
+    list.value = serde_json::json!({ "rows": b.model.rows.len(), "scroll": b.rows.scroll(), "hidden": b.model.show_hidden });
     out.push(list);
     let view = b.layout.list.intersection(clip);
-    let first = (b.scroll / b.layout.row_h.max(1)) as usize;
-    let shown = (b.layout.list.h / b.layout.row_h.max(1)) as usize + 2;
-    for row in first..(first + shown).min(b.model.rows.len()) {
+    for row in b.rows.visible() {
         let info = b.model.rows[row];
-        let r = b.row_rect(row);
+        let r = b.rows.row_rect(row);
         let k = format!("{rows}/{row}");
         let n = match info.kind {
             RowKind::Entry(_) => {
@@ -414,11 +366,7 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
         };
         out.push(n);
     }
-    if b.content_h() > b.layout.list.h {
-        let mut n = node(&format!("{key}/scroll"), Some(key), Role::ScrollThumb, "", b.thumb(), clip);
-        flag(&mut n, Flag::Pressed, b.thumb_drag.is_some());
-        out.push(n);
-    }
+    out.extend(b.rows.bar_nodes(key, clip, true));
     if let Some(rn) = &b.rename {
         use crate::widget::Widget;
         out.push(rn.field.tree_node(&format!("{key}/rename"), Some(key), clip));

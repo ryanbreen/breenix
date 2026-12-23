@@ -48,7 +48,7 @@ impl page::Page for Page {
     }
     fn lay(&mut self, l: &mut Layout) {
         let t = l.theme;
-        let h = 16;
+        let h = 16.max(libbui::text::line_height_at(t.text.body, t));
         l.states();
         let normal = Label::new(l.cell("Normal", 160, h), b"Sample label");
         let secondary = Label::with_color(l.cell("Secondary color", 160, h), b"Sample label", t.text_secondary);

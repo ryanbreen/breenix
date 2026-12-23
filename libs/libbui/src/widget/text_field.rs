@@ -74,14 +74,14 @@ impl TextField {
         if self.rect != rect {
             self.rect = rect;
             crate::layout::layout_changed();
-            self.reveal();
+            self.remeasure();
         }
     }
     /// Measure with `theme`, the one a scene draws this field with when it is not the
     /// process's look, as a fixture scene's is not.
     pub fn set_theme(&mut self, theme: &Theme) {
         self.theme = *theme;
-        self.reveal();
+        self.remeasure();
     }
     pub fn is_focused(&self) -> bool {
         self.focused
@@ -133,9 +133,22 @@ impl TextField {
     fn width_between(&self, theme: &Theme, first:usize, end:usize)->i32 {
         text::text_width(self.text[self.byte(first)..self.byte(end)].as_bytes(), theme)
     }
+    /// Scroll as little as brings the caret into view.
     fn reveal(&mut self) {
+        self.scroll_from(self.scroll);
+    }
+    /// The text's width or the box's changed: scroll back over the start of the text as far as
+    /// its end stays in view, then to the caret.
+    fn remeasure(&mut self) {
+        let len = self.text.chars().count();
+        let mut from = self.scroll.min(len);
+        while from > 0 && self.width_between(&self.theme, from - 1, len) <= (self.rect.w - 8).max(0) { from -= 1; }
+        self.scroll_from(from);
+    }
+    /// Scroll to `first`, or as little past or before it as brings the caret into view.
+    fn scroll_from(&mut self, first: usize) {
         let before = self.scroll;
-        self.scroll = self.scroll.min(self.cursor);
+        self.scroll = first.min(self.cursor);
         while self.scroll < self.cursor && self.width_between(&self.theme,self.scroll,self.cursor) >= (self.rect.w-8).max(0) {self.scroll+=1;}
         if before != self.scroll { crate::layout::layout_changed(); }
     }

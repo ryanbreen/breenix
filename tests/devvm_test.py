@@ -191,8 +191,18 @@ class DevVmTest(unittest.TestCase):
             devvm.reset_operator_once(self.vm, 'dev', '1000')
             devvm.reset_operator_once(self.vm, 'dev', '1000')
         # passwd -d then -l leaves exactly `!`, which brings the login screen's first-boot form.
-        self.assertEqual(ran, ['sudo -n /usr/bin/passwd -d dev', 'sudo -n /usr/bin/passwd -l dev'])
+        # bdm restarts last, so the form it shows is the reset account's.
+        self.assertEqual(ran, ['sudo -n /usr/bin/passwd -d dev', 'sudo -n /usr/bin/passwd -l dev',
+                               f"sudo -n /bin/sh -c '{devvm.RESTART_LOGIN}'"])
         self.assertTrue((self.vm.base / devvm.OPERATOR_RESET).exists())
+
+    def test_a_failed_restart_does_not_reset_the_password_again(self):
+        ran = []
+        with patch.object(self.vm, 'guest', side_effect=lambda command, **_: ran.append(command)
+                          or subprocess.CompletedProcess([], int('/bin/sh' in command))):
+            devvm.reset_operator_once(self.vm, 'dev', '1000')
+            devvm.reset_operator_once(self.vm, 'dev', '1000')
+        self.assertEqual(len(ran), 3)
 
     def test_a_failed_reset_is_tried_again(self):
         with patch.object(self.vm, 'guest', side_effect=subprocess.CalledProcessError(1, 'passwd')), \

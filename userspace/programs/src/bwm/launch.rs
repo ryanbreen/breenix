@@ -43,7 +43,8 @@ pub(super) fn poll_errors(children: &mut children::Children) {
 
 // ─── Hotkey Action Execution ─────────────────────────────────────────────────
 
-pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], stack: &Stack, children: &mut children::Children) {
+/// Run `action`'s program. The launcher's hotkey closes one already open: its index is returned.
+pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], children: &mut children::Children) -> Option<usize> {
     match action {
         HotkeyAction::Exec(path) => {
             // For blauncher, toggle: if already open, close it; otherwise spawn
@@ -51,14 +52,11 @@ pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], s
                 let launcher_idx = windows.iter().position(|w|
                     w.chromeless && w.title_len > 1 && w.title[0] == 1
                 );
-                if let Some(idx) = launcher_idx {
-                    send_to(windows, idx, Input::Close);
-                    return;
-                }
+                if launcher_idx.is_some() { return launcher_idx; }
             }
             if path.is_empty() || path.contains(&0) {
                 show_error(path, children::LaunchError::Other);
-                return;
+                return None;
             }
             let mut executable = path.to_vec();
             executable.push(0);
@@ -67,15 +65,12 @@ pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], s
                 Err(libbreenix::error::Error::Os(errno)) => show_error(path, children::Children::spawn_error(errno as i32)),
             }
         }
-        HotkeyAction::Close => {
-            send_to(windows, focus_index(windows, stack), Input::Close);
-        }
-        HotkeyAction::FocusNext | HotkeyAction::FocusPrev => {
-            // Focus cycling is handled in the main loop since it needs
-            // mutable access to the stack and redraw state.
-            // The main loop checks for these after calling update().
+        HotkeyAction::Close | HotkeyAction::FocusNext | HotkeyAction::FocusPrev => {
+            // The main loop handles these: a close goes through its `Closer`, and focus
+            // cycling needs mutable access to the stack and redraw state.
         }
     }
+    None
 }
 
 /// Drain exited children without blocking the compositor.

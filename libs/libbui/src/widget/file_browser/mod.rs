@@ -68,6 +68,7 @@ use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
 use crate::shortcut::{self, Shortcut};
 use crate::theme::Theme;
+use crate::widget::rows::{starts_with, Clicks, Rows, Typing};
 use crate::widget::text_field::TextField;
 
 /// One finished folder read: the folder and its entries, or why it could not be read.
@@ -92,6 +93,7 @@ pub enum PlaceIcon {
     Shared,
     Computer,
     Folder,
+    Trash,
 }
 
 /// A place in the sidebar.
@@ -199,7 +201,6 @@ struct Layout {
     bar: Rect,
     header: Rect,
     list: Rect,
-    row_h: i32,
     indent: i32,
     icon: i32,
     size_w: i32,
@@ -219,12 +220,11 @@ pub struct FileBrowser {
     selection: BTreeSet<Vec<u8>>,
     cursor: Option<Vec<u8>>,
     anchor: Option<Vec<u8>>,
-    /// Logical pixels scrolled from the first row.
-    scroll: i32,
+    /// Where the rows are, and how far they are scrolled.
+    rows: Rows,
     hover: Hover,
-    thumb_drag: Option<i32>,
-    last_click: Option<(Vec<u8>, u64, i32, i32)>,
-    typed: (Vec<u8>, u64),
+    clicks: Clicks<Vec<u8>>,
+    typing: Typing,
     now_ms: u64,
     goto: Option<GoTo>,
     rename: Option<Rename>,
@@ -232,6 +232,8 @@ pub struct FileBrowser {
     focused: bool,
     clock: (i64, i64),
     redraw: bool,
+    /// Room the shell keeps at the path bar's left and right for its own controls.
+    bar_room: (i32, i32),
 }
 
 /// What the pointer is over.
@@ -247,8 +249,6 @@ enum Hover {
     Choice(usize),
 }
 
-/// How long typed letters keep adding to one name to jump to.
-const TYPE_PAUSE_MS: u64 = 1000;
 const GO: Shortcut = Shortcut::cmd(b'k');
 const HIDDEN: Shortcut = Shortcut::cmd_shift(b'.');
 
@@ -263,7 +263,6 @@ impl FileBrowser {
                 bar: rect,
                 header: rect,
                 list: rect,
-                row_h: 1,
                 indent: 0,
                 icon: 0,
                 size_w: 0,
@@ -277,11 +276,10 @@ impl FileBrowser {
             selection: BTreeSet::new(),
             cursor: None,
             anchor: None,
-            scroll: 0,
+            rows: Rows::new(rect, 1),
             hover: Hover::Nothing,
-            thumb_drag: None,
-            last_click: None,
-            typed: (Vec::new(), 0),
+            clicks: Clicks::default(),
+            typing: Typing::default(),
             now_ms: 0,
             goto: None,
             rename: None,
@@ -289,6 +287,7 @@ impl FileBrowser {
             focused: true,
             clock: (0, 0),
             redraw: true,
+            bar_room: (0, 0),
         };
         b.lay_out();
         let start = if start.is_empty() { home.to_vec() } else { path::resolve(start, home, home) };
@@ -351,7 +350,9 @@ impl FileBrowser {
         self.rect = rect;
         self.theme = *theme;
         self.lay_out();
-        self.clamp_scroll();
+        if let Some(r) = &mut self.rename {
+            r.field.set_theme(theme);
+        }
         self.relayout();
     }
 
@@ -362,8 +363,8 @@ impl FileBrowser {
         self.selection.clear();
         self.cursor = None;
         self.anchor = None;
-        self.scroll = 0;
-        self.last_click = None;
+        self.rows.set_scroll(0);
+        self.clicks.clear();
         self.rename = None;
         self.rebuild();
     }
@@ -478,7 +479,10 @@ impl FileBrowser {
         let Some(row) = self.model.find(full) else { return };
         self.select_only(full);
         let name = path::split(full).1;
-        let mut field = TextField::new(self.name_cell(row), 1024);
+        // The field fits the name with room to type, not the whole column.
+        let mut cell = self.name_cell(row);
+        cell.w = cell.w.min((crate::text::text_width_at(name, self.theme.text.body, &self.theme) + 64).max(240));
+        let mut field = TextField::new(cell, 1024);
         field.set_theme(&self.theme);
         field.insert_str(&alloc::string::String::from_utf8_lossy(name));
         let stem = match name.iter().rposition(|&b| b == b'.') {
@@ -490,6 +494,84 @@ impl FileBrowser {
         field.set_focused(true);
         self.rename = Some(Rename { path: full.to_vec(), field });
         self.touch();
+    }
+
+    /// Select those of `paths` the tree shows (several only in a many-item browser), the first
+    /// becoming the cursor and kept in view: what a shell does after a paste or a move.
+    pub fn select_paths(&mut self, paths: &[Vec<u8>]) {
+        let shown: Vec<Vec<u8>> = paths.iter().filter(|p| self.model.find(p).is_some()).cloned().collect();
+        let Some(first) = shown.first().cloned() else { return };
+        if self.choose == Choose::One {
+            return self.select_only(&first);
+        }
+        self.selection = shown.into_iter().collect();
+        self.cursor = Some(first.clone());
+        self.anchor = Some(first);
+        self.keep_in_view();
+        self.touch();
+    }
+
+    /// Whether a name is being edited in place.
+    pub fn renaming(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    // ---- For a shell's own controls and drag and drop ----
+
+    /// Keep `lead` units at the path bar's left and `trail` at its right for the shell's own
+    /// controls (a file manager's Back and Forward, and its toolbar buttons). The path's parts
+    /// fit between them.
+    pub fn set_bar_room(&mut self, lead: i32, trail: i32) {
+        if self.bar_room != (lead, trail) {
+            self.bar_room = (lead, trail);
+            self.relayout();
+        }
+    }
+
+    /// The path bar's rectangle, the row the shell's toolbar controls share.
+    pub fn bar_rect(&self) -> Rect {
+        self.layout.bar
+    }
+
+    /// The rows' rectangle (for a drag's edge scrolling).
+    pub fn list_rect(&self) -> Rect {
+        self.layout.list
+    }
+
+    /// Scroll the rows by `dy` logical units (positive shows later rows).
+    pub fn scroll_by(&mut self, dy: i32) {
+        if self.rows.scroll_by(i64::from(dy)) {
+            self.rename = None;
+            self.relayout();
+        }
+    }
+
+    /// The path of the entry whose row is at logical (`x`, `y`).
+    pub fn path_at(&self, x: i32, y: i32) -> Option<Vec<u8>> {
+        match self.hit(x, y) {
+            Hover::Row(r) => self.row_path(r),
+            _ => None,
+        }
+    }
+
+    /// The folder a drop at logical (`x`, `y`) would go into, and the rectangle to mark: a
+    /// folder's row, a place in the sidebar, or the shown folder for the rows' empty space.
+    pub fn drop_target_at(&self, x: i32, y: i32) -> Option<(Vec<u8>, Rect)> {
+        if self.goto.is_some() {
+            return None;
+        }
+        match self.hit(x, y) {
+            Hover::Row(r) => {
+                let entry = self.model.entry(&self.model.rows[r])?;
+                if !entry.is_dir {
+                    return None;
+                }
+                Some((self.row_path(r)?, self.rows.band(r, &self.theme)))
+            }
+            Hover::Place(i) => Some((self.places[i].path.clone(), self.place_rects()[i])),
+            Hover::Nothing if self.layout.list.contains(x, y) => Some((self.root.clone(), self.layout.list)),
+            _ => None,
+        }
     }
 
     // ---- Folder reading ----
@@ -542,10 +624,7 @@ impl FileBrowser {
 
     /// The wheel: `delta_y` steps, positive scrolling up, three rows a step.
     pub fn wheel(&mut self, delta_y: i32) -> Event {
-        let before = self.scroll;
-        self.scroll -= delta_y * 3 * self.layout.row_h;
-        self.clamp_scroll();
-        if self.scroll != before {
+        if self.rows.scroll_by(-i64::from(delta_y) * 3 * i64::from(self.theme.row_height)) {
             self.rename = None;
             self.relayout();
         }
@@ -622,18 +701,24 @@ impl FileBrowser {
     pub fn pointer(&mut self, input: &InputState, held: Held) -> Event {
         self.now_ms = input.time_ms;
         let (x, y) = (input.mouse_x, input.mouse_y);
-        if let Some(anchor) = self.thumb_drag {
-            if input.mouse_down {
-                self.drag_thumb(y - anchor);
+        if self.rows.dragging() {
+            let before = self.rows.scroll();
+            if self.rows.drag_bar(input) {
+                if self.rows.scroll() != before {
+                    self.relayout();
+                }
                 return Event::None;
             }
-            self.thumb_drag = None;
             self.touch();
         }
         let hover = self.hit(x, y);
         if hover != self.hover {
             self.hover = hover;
             self.touch();
+        }
+        if input.mouse_released {
+            let on = self.path_at(x, y);
+            self.clicks.release(on.as_ref());
         }
         if let Some(r) = &mut self.rename {
             if input.mouse_pressed && !r.field.rect.contains(x, y) {
@@ -682,19 +767,9 @@ impl FileBrowser {
                 self.set_sort(Sort { column: c, ascending });
                 Event::None
             }
-            Hover::Thumb => {
-                let thumb = self.thumb();
-                self.thumb_drag = Some(y - thumb.y);
-                self.touch();
-                Event::None
-            }
             Hover::Row(r) => self.click_row(r, input, held),
-            Hover::Nothing if self.layout.list.contains(x, y) => {
-                let track = self.track();
-                if self.content_h() > self.layout.list.h && track.contains(x, y) {
-                    let page = self.layout.list.h - self.layout.row_h;
-                    self.scroll += if y < self.thumb().y { -page } else { page };
-                    self.clamp_scroll();
+            Hover::Thumb | Hover::Nothing if self.layout.list.contains(x, y) => {
+                if self.rows.press_bar(x, y) {
                     self.relayout();
                     return Event::None;
                 }
@@ -778,23 +853,10 @@ impl FileBrowser {
     }
 
     fn step(&mut self, input: &KeyInput<'_>) -> Event {
-        let rows: Vec<usize> = self.entry_rows().collect();
-        if rows.is_empty() {
-            return Event::None;
+        match self.rows.step(input.key, self.cursor_row(), |r| self.choosable(r)) {
+            Some(row) => self.move_to(row, input.shift),
+            None => Event::None,
         }
-        let at = self.cursor_row().and_then(|c| rows.iter().position(|&r| r == c));
-        let page = (self.layout.list.h / self.layout.row_h.max(1)).max(1) as usize - 1;
-        let last = rows.len() - 1;
-        let to = match (input.key, at) {
-            (Key::Down, None) | (Key::Home, _) | (Key::PageUp, None) => 0,
-            (Key::Up, None) | (Key::End, _) | (Key::PageDown, None) => last,
-            (Key::Down, Some(i)) => (i + 1).min(last),
-            (Key::Up, Some(i)) => i.saturating_sub(1),
-            (Key::PageDown, Some(i)) => (i + page.max(1)).min(last),
-            (Key::PageUp, Some(i)) => i.saturating_sub(page.max(1)),
-            _ => return Event::None,
-        };
-        self.move_to(rows[to], input.shift)
     }
 
     fn right(&mut self) -> Event {
@@ -878,16 +940,7 @@ impl FileBrowser {
             self.rebuild();
             return Event::None;
         }
-        let double = self.last_click.as_ref().is_some_and(|(old, t, x, y)| {
-            *old == p
-                && input.time_ms >= *t
-                && input.time_ms - t <= 400
-                && (input.mouse_x - x).abs() <= 4
-                && (input.mouse_y - y).abs() <= 4
-        });
-        self.last_click = Some((p.clone(), input.time_ms, input.mouse_x, input.mouse_y));
-        if double {
-            self.last_click = None;
+        if self.clicks.press(p.clone(), input) {
             self.select_only(&p);
             return self.activate();
         }
@@ -907,26 +960,14 @@ impl FileBrowser {
     }
 
     fn type_to_jump(&mut self, text: &[u8]) -> Event {
-        if self.now_ms.saturating_sub(self.typed.1) > TYPE_PAUSE_MS {
-            self.typed.0.clear();
-        }
-        self.typed.0.extend_from_slice(text);
-        self.typed.1 = self.now_ms;
-        let prefix = self.typed.0.clone();
-        let n = self.model.rows.len();
-        if n == 0 {
-            return Event::None;
-        }
-        let at = self.cursor_row();
-        // A longer prefix keeps the cursor where it is if it still matches.
-        if prefix.len() > 1 {
-            if let Some(c) = at {
-                if self.model.jump(c + n - 1, &prefix, |r| self.choosable(r)) == Some(c) {
-                    return Event::None;
-                }
-            }
-        }
-        match self.model.jump(at.unwrap_or(n - 1), &prefix, |r| self.choosable(r)) {
+        let (at, model) = (self.cursor_row(), &self.model);
+        // `starts` borrows the browser whole, so the typing is taken out of it meanwhile.
+        let mut typing = core::mem::take(&mut self.typing);
+        let to = typing.jump(text, self.now_ms, at, model.rows.len(), |r, prefix| {
+            self.choosable(r) && model.entry(&model.rows[r]).is_some_and(|e| starts_with(&e.name, prefix))
+        });
+        self.typing = typing;
+        match to {
             Some(r) => self.move_to(r, false),
             None => Event::None,
         }
@@ -1214,42 +1255,12 @@ impl FileBrowser {
     fn rebuild(&mut self) {
         self.model.flatten(&self.root.clone());
         self.selection.retain(|p| self.model.find(p).is_some() || self.model.listing(path::split(p).0).is_some_and(|l| matches!(l, Listing::Loading)));
-        self.clamp_scroll();
+        self.rows.set_count(self.model.rows.len());
         self.relayout();
     }
 
-    fn content_h(&self) -> i32 {
-        // A little room after the last row, so it does not sit on the frame.
-        self.model.rows.len() as i32 * self.layout.row_h + self.theme.space.m
-    }
-
-    fn clamp_scroll(&mut self) {
-        self.scroll = self.scroll.clamp(0, (self.content_h() - self.layout.list.h).max(0));
-    }
-
     fn keep_in_view(&mut self) {
-        let Some(row) = self.cursor_row() else { return };
-        let (top, h) = (row as i32 * self.layout.row_h, self.layout.row_h);
-        let before = self.scroll;
-        if top < self.scroll {
-            self.scroll = top;
-        } else if top + h > self.scroll + self.layout.list.h {
-            self.scroll = top + h - self.layout.list.h;
-        }
-        self.clamp_scroll();
-        if self.scroll != before {
-            self.relayout();
-        }
-    }
-
-    fn drag_thumb(&mut self, thumb_top: i32) {
-        let track = self.track();
-        let thumb = self.thumb();
-        let room = (track.h - thumb.h).max(1);
-        let max = (self.content_h() - self.layout.list.h).max(0);
-        let before = self.scroll;
-        self.scroll = ((thumb_top - track.y).clamp(0, room) as i64 * max as i64 / room as i64) as i32;
-        if self.scroll != before {
+        if self.cursor_row().is_some_and(|row| self.rows.reveal(row)) {
             self.relayout();
         }
     }
@@ -1270,16 +1281,18 @@ impl FileBrowser {
             bar,
             header,
             list,
-            row_h: t.row_height,
             indent: icon + t.space.xs,
             icon,
             size_w,
             date_w,
         };
+        // A little room after the last row, so it does not sit on the frame.
+        self.rows.place(list, t.row_height, 0, t.space.m);
         if self.goto.is_some() {
             let field = self.goto_field_rect(&self.goto_panel());
             if let Some(g) = &mut self.goto {
                 g.field.rect = field;
+                g.field.set_theme(&self.theme);
             }
         }
     }
@@ -1304,15 +1317,9 @@ impl FileBrowser {
         (name, size, date)
     }
 
-    /// Row `row`'s rectangle on screen (it may lie outside the list).
-    fn row_rect(&self, row: usize) -> Rect {
-        let l = &self.layout;
-        Rect::new(l.list.x, l.list.y + row as i32 * l.row_h - self.scroll, l.list.w, l.row_h)
-    }
-
     /// The disclosure triangle's square in a row.
     fn disclosure(&self, row: usize) -> Rect {
-        let r = self.row_rect(row);
+        let r = self.rows.row_rect(row);
         let depth = self.model.rows[row].depth as i32;
         let x = r.x + self.theme.space.m + depth * self.layout.indent;
         Rect::new(x - 2, r.y, self.layout.icon + 4, r.h)
@@ -1320,25 +1327,11 @@ impl FileBrowser {
 
     /// Where a row's name is drawn (the rename field's place).
     fn name_cell(&self, row: usize) -> Rect {
-        let r = self.row_rect(row);
+        let r = self.rows.row_rect(row);
         let d = self.disclosure(row);
         let x = d.right() + self.layout.icon + self.theme.space.s * 2;
         let (name, _, _) = self.columns();
         Rect::new(x - 4, r.y + 1, (name.right() - x).max(40), r.h - 2)
-    }
-
-    fn track(&self) -> Rect {
-        let l = &self.layout.list;
-        Rect::new(l.right() - 12, l.y, 12, l.h)
-    }
-
-    fn thumb(&self) -> Rect {
-        let track = self.track();
-        let (content, view) = (self.content_h().max(1), self.layout.list.h);
-        let h = ((view as i64 * track.h as i64 / content as i64) as i32).clamp(24.min(track.h), track.h);
-        let max = (content - view).max(1);
-        let y = track.y + ((track.h - h) as i64 * self.scroll as i64 / max as i64) as i32;
-        Rect::new(track.x, y, track.w, h)
     }
 
     /// The "Go to" panel.
@@ -1381,15 +1374,11 @@ impl FileBrowser {
             return Hover::Nothing;
         }
         if l.list.contains(x, y) {
-            if self.content_h() > l.list.h && self.thumb().contains(x, y) {
+            if self.rows.on_thumb(x, y) {
                 return Hover::Thumb;
             }
-            if self.content_h() > l.list.h && self.track().contains(x, y) {
-                return Hover::Nothing;
-            }
-            let row = (y - l.list.y + self.scroll) / l.row_h.max(1);
-            if row >= 0 && (row as usize) < self.model.rows.len() && matches!(self.model.rows[row as usize].kind, RowKind::Entry(_)) {
-                return Hover::Row(row as usize);
+            if let Some(row) = self.rows.row_at(x, y).filter(|&r| matches!(self.model.rows[r].kind, RowKind::Entry(_))) {
+                return Hover::Row(row);
             }
         }
         Hover::Nothing
@@ -1413,21 +1402,21 @@ impl FileBrowser {
         let h = t.control_height;
         let y = bar.y + (bar.h - h) / 2;
         let gap = 14;
-        let widths: Vec<i32> = parts
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| {
-                let label: &[u8] = if i == 0 { b"Computer" } else { name };
-                let icon = if i == 0 || self.is_home(i) { self.layout.icon + t.space.s } else { 0 };
+        let origin = self.bar_origin();
+        let widths: Vec<i32> = (0..parts.len())
+            .map(|i| {
+                let (label, icon) = self.part_face(i);
+                let icon = if icon.is_some() { self.layout.icon + t.space.s } else { 0 };
                 crate::text::text_width_at(label, t.text.body, t) + icon + 2 * t.space.m
             })
             .collect();
-        let room = bar.w - 2 * t.space.m;
-        let mut first = 0;
+        let (lead, trail) = self.bar_room;
+        let room = bar.w - 2 * t.space.m - lead - trail;
+        let mut first = origin;
         while first + 1 < parts.len() && widths[first..].iter().sum::<i32>() + gap * (parts.len() - first - 1) as i32 > room {
             first += 1;
         }
-        let mut x = bar.x + t.space.m;
+        let mut x = bar.x + t.space.m + lead;
         let mut out = Vec::new();
         for (i, w) in widths.iter().enumerate().skip(first) {
             out.push((Rect::new(x, y, (*w).min(room), h), i));
@@ -1436,9 +1425,35 @@ impl FileBrowser {
         out
     }
 
-    /// Whether path part `i` is the home folder.
-    fn is_home(&self, i: usize) -> bool {
-        path::parts(&self.root).get(i).is_some_and(|(_, p)| *p == self.home.as_slice())
+    /// The path part the path bar starts at: the Trash or a Shared place when the shown folder
+    /// lies inside one, so the bar reads "Trash" rather than the folders that hold it, and
+    /// Computer otherwise.
+    fn bar_origin(&self) -> usize {
+        let parts = path::parts(&self.root);
+        self.places
+            .iter()
+            .filter(|p| matches!(p.icon, PlaceIcon::Trash | PlaceIcon::Shared))
+            .filter_map(|p| parts.iter().position(|(_, q)| path::trim(q) == path::trim(&p.path)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Path part `i`'s label and icon: Computer at the root, the place's name and icon where
+    /// the bar starts at a place, the home icon on the home folder, and the folder's name.
+    fn part_face(&self, i: usize) -> (&[u8], Option<icons::Icon>) {
+        let parts = path::parts(&self.root);
+        let Some(&(name, full)) = parts.get(i) else { return (b"", None) };
+        if i == 0 {
+            return (b"Computer", Some(icons::Icon::Computer));
+        }
+        if i == self.bar_origin() {
+            if let Some(p) = self.places.iter().find(|p| path::trim(&p.path) == path::trim(full)) {
+                let icon = if p.icon == PlaceIcon::Trash { icons::Icon::Trash } else { icons::Icon::Shared };
+                return (&p.name, Some(icon));
+            }
+        }
+        let home = full == self.home.as_slice();
+        (name, home.then_some(icons::Icon::Home))
     }
 
     fn choice_rect(&self, panel: &Rect, i: usize) -> Rect {

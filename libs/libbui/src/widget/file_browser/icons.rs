@@ -35,6 +35,17 @@ pub enum Icon {
     SortDown,
     /// A folder that could not be read.
     Error,
+    /// The Trash place, and the Move to Trash button.
+    Trash,
+    /// The toolbar's Back and Forward buttons.
+    Back,
+    Forward,
+    /// The toolbar's New Folder button: a folder outline with a plus.
+    NewFolder,
+    /// The toolbar's Get Info button: an i in a ring.
+    Info,
+    /// The file manager's own icon, for the launcher: a folder on an accent tile.
+    Files,
 }
 
 impl Icon {
@@ -66,6 +77,8 @@ pub struct Palette {
     pub place: Color,
     pub mark: Color,
     pub error: Color,
+    /// The look's accent, for the app icon's tile.
+    pub accent: Color,
 }
 
 /// `a` moved toward `b` by `t` of 255.
@@ -100,6 +113,7 @@ impl Palette {
             place: mix(accent, white, 90),
             mark: theme.text_secondary,
             error: Color::rgb(226, 88, 80),
+            accent,
         }
     }
 
@@ -120,6 +134,7 @@ impl Palette {
             place: m(self.place),
             mark: m(self.mark),
             error: m(self.error),
+            accent: m(self.accent),
         }
     }
 }
@@ -250,6 +265,44 @@ fn parts(icon: Icon, p: &Palette) -> Vec<Part> {
             ],
             p.error,
         )],
+        Icon::Trash => vec![part(
+            vec![
+                rrect(6.0, 1.2, 4.0, 2.6, 0.9),
+                reversed(rrect(7.2, 2.2, 1.6, 1.0, 0.3)),
+                rrect(2.2, 3.0, 11.6, 1.7, 0.85),
+                vec![[3.4, 5.4], [12.6, 5.4], [11.8, 14.8], [4.2, 14.8]],
+                reversed(rrect(5.7, 7.0, 1.1, 5.9, 0.55)),
+                reversed(rrect(7.45, 7.0, 1.1, 5.9, 0.55)),
+                reversed(rrect(9.2, 7.0, 1.1, 5.9, 0.55)),
+            ],
+            p.place,
+        )],
+        Icon::Back => vec![part(vec![vec![[10.6, 2.8], [8.6, 2.8], [3.9, 8.0], [8.6, 13.2], [10.6, 13.2], [5.9, 8.0]]], p.mark)],
+        Icon::Forward => vec![part(vec![vec![[5.4, 2.8], [7.4, 2.8], [12.1, 8.0], [7.4, 13.2], [5.4, 13.2], [10.1, 8.0]]], p.mark)],
+        Icon::NewFolder => vec![part(
+            vec![
+                rrect(1.0, 2.0, 6.0, 3.0, 1.0),
+                rrect(1.0, 3.5, 14.0, 10.5, 1.8),
+                reversed(rrect(2.4, 5.6, 11.2, 7.0, 0.8)),
+                rrect(7.3, 6.8, 1.4, 4.6, 0.6),
+                rrect(5.7, 8.4, 4.6, 1.4, 0.6),
+            ],
+            p.mark,
+        )],
+        Icon::Info => vec![part(
+            vec![
+                circle(8.0, 8.0, 6.8),
+                reversed(circle(8.0, 8.0, 5.5)),
+                circle(8.0, 5.1, 1.0),
+                rrect(7.3, 7.0, 1.4, 4.9, 0.6),
+            ],
+            p.mark,
+        )],
+        Icon::Files => vec![
+            part(vec![rrect(0.5, 0.5, 15.0, 15.0, 3.6)], p.accent),
+            part(vec![rrect(3.0, 3.6, 4.6, 2.6, 0.8), rrect(3.0, 4.6, 10.0, 7.8, 1.3)], p.folder_front),
+            part(vec![rrect(3.0, 6.4, 10.0, 6.0, 1.3)], p.page),
+        ],
     }
 }
 

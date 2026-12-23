@@ -148,6 +148,20 @@ fn reload_is_paced_independent_atomic_and_tracks_inode_replacements() {
         new_advance,
         "returning an old client font overwrote the reload"
     );
+    // A window's watcher gives libbui the display font, and gives it again when that changes.
+    let width = || {
+        let theme = libbui::Theme { use_bitmap_font: false, ..*libbui::Theme::active() };
+        libbui::text::text_width_at(b"Move 12 items to the Trash", theme.text.body, &theme)
+    };
+    let pinned = width();
+    w.share_with_widgets();
+    let shared = width();
+    assert!(shared > pinned, "24 is larger than the look's own size");
+    let poppins = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/Poppins-Regular.ttf");
+    std::fs::write(&conf, config(24).replace(&display.display().to_string(), poppins)).unwrap();
+    step(2_750_000_000);
+    assert_eq!(w.poll(), Ok(Some(FontChange { mono: false, display: true })));
+    assert_ne!(width(), shared, "libbui still draws in the old display font");
     assert_eq!(clock::real_clock_reads(), 0);
     std::env::remove_var("BREENIX_UI_CLOCK");
     std::env::remove_var("BREENIX_CONFIG_ROOT");

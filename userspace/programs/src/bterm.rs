@@ -41,6 +41,9 @@ mod cells;
 #[path = "bterm/tab_close.rs"]
 mod tab_close;
 
+#[path = "bterm/clear.rs"]
+mod clear;
+
 #[path = "bterm/shortcuts.rs"]
 mod shortcuts;
 
@@ -526,7 +529,7 @@ fn main() {
                             }
                             Some(shortcuts::Action::Clear) => {
                                 if let Some(tab) = tabs.get_mut(sel) {
-                                    tab.emu.vt.clear_history();
+                                    clear::clear_history(&mut tab.emu.vt);
                                     tab.emu.selection.clear();
                                     tab.emu.invalidate();
                                 }

@@ -240,6 +240,50 @@ fn a_path_part_left_after_clipping_opens_its_own_folder() {
     assert_eq!(b.pointer(&click, Held::default()), Event::Navigated(folder));
 }
 
+#[test]
+fn inside_the_trash_the_path_bar_starts_at_the_trash_place() {
+    use libbui::widget::Widget;
+    let trash = "/home/gus/.local/share/Trash/files";
+    let places = vec![
+        Place::new(b"Home", b"/home/gus", PlaceIcon::Home),
+        Place::new(b"Trash", b"/home/gus/.local/share/Trash/files/", PlaceIcon::Trash),
+    ];
+    let rect = Rect::new(0, 0, 900, 560);
+    let start = format!("{trash}/Old");
+    let mut b = FileBrowser::new(rect, places, b"/home/gus", start.as_bytes(), Choose::One, Theme::active());
+    let mut d = disk().with(&start, vec![]);
+    b.exchange(&mut d);
+    let parts = |b: &FileBrowser| -> Vec<(String, String)> {
+        b.tree_nodes("browser", None, rect, Theme::active())
+            .into_iter()
+            .filter(|n| n.key.starts_with("browser/path/"))
+            .map(|n| (n.name, n.value.as_str().unwrap_or("").to_string()))
+            .collect()
+    };
+    assert_eq!(parts(&b), [("Trash".to_string(), trash.to_string()), ("Old".to_string(), start.clone())]);
+    // Outside it, the bar starts at Computer again.
+    b.show(b"/home/gus");
+    b.exchange(&mut d);
+    let names: Vec<String> = parts(&b).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["Computer", "home", "gus"]);
+}
+
+#[test]
+fn a_first_click_released_off_its_row_does_not_open_the_file_with_the_next() {
+    use libbui::widget::Widget;
+    let (mut b, _) = browser(Choose::One);
+    let nodes = b.tree_nodes("browser", None, Rect::new(0, 0, 900, 560), Theme::active());
+    let [x, y, w, h] = nodes.iter().find(|n| n.name == "notes.txt").expect("a row").bounds.map(|v| v as i32);
+    let mut at = |dy: i32, now: u32, before: u32, ms: u64| {
+        b.pointer(&InputState::from_raw(x + w / 2, y + h / 2 + dy, now, before, ms), Held::default())
+    };
+    at(0, 1, 0, 1000);
+    at(-2 * h, 0, 1, 1050);
+    assert_eq!(at(0, 1, 0, 1150), Event::None, "the only whole click opened the file");
+    at(0, 0, 1, 1200);
+    assert_eq!(at(0, 1, 0, 1300), Event::Open(vec![b"/home/gus/notes.txt".to_vec()]));
+}
+
 /// The semantic tree as "role name" lines.
 fn b_nodes(b: &FileBrowser) -> Vec<String> {
     use libbui::widget::Widget;

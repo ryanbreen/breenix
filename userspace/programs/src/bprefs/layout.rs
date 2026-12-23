@@ -408,6 +408,12 @@ pub fn focus_band(t: &Theme, f: Frame, app: &App) -> Option<(i32, i32)> {
     }
 }
 
+/// Where a sheet field's text, `width` wide, starts between `left` and `right`: at `left`, or
+/// when it is too wide, far enough before `left` that its end, where typing goes, is in view.
+pub fn field_text_x(left: i32, right: i32, width: i32) -> i32 {
+    left.min(right - width)
+}
+
 /// `scroll` moved as little as keeps `band` (unscrolled) between `lo` and `hi` of the view,
 /// within 0 to `max`. A band taller than the view keeps its top in sight.
 pub fn reveal(scroll: i32, band: (i32, i32), lo: i32, hi: i32, max: i32) -> i32 {
