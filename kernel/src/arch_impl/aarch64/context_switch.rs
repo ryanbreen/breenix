@@ -7334,8 +7334,8 @@ fn idle_enter_scheduler_if_needed() -> bool {
 //     caused the week-long "CPU0 regression" — see
 //     planning/cpu0-user-guard-autopsy/README.md)
 //
-// The regression alarm in timer_interrupt.rs fires if CPU0 tick_count
-// diverges from peer CPUs at 30s uptime.
+// The regression alarm in timer_interrupt.rs (`check_cpu0`) fires if CPU 0
+// neither ticks nor waits here for most of 30 s in which a peer ticks.
 pub extern "C" fn idle_loop_arm64() -> ! {
     // Get CPU ID once (cheap MRS).
     let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;

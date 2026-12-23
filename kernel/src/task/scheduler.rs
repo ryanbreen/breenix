@@ -3942,8 +3942,17 @@ impl Scheduler {
         // a thread and is retried by the next one (plan 7.4, kernel workers). Its lists are
         // reserved before the thread list changes, and the list is filtered
         // in place, so the room admission reserved in it stays (DEV-68(2)).
+        //
+        // What a pass leaves waits for scheduler entries on every CPU, for a
+        // reader's pin, or for memory, so idle CPUs keep their tick until a
+        // later pass finds nothing left.
+        let keep_ticks = || {
+            #[cfg(target_arch = "aarch64")]
+            tickless::hold();
+        };
         let mut freed = alloc::vec::Vec::new();
         if freed.try_reserve(self.unpinned_free.len()).is_err() {
+            keep_ticks();
             return freed;
         }
         self.collect_unlinked_threads(&mut freed);
@@ -3953,6 +3962,9 @@ impl Scheduler {
             .filter(|thread| thread.state == ThreadState::Terminated)
             .count();
         if self.retirement_grace.is_empty() && terminated == 0 {
+            if !self.unpinned_free.is_empty() {
+                keep_ticks();
+            }
             return freed;
         }
         for queue in self.per_cpu_queues.iter_mut() {
@@ -3969,6 +3981,7 @@ impl Scheduler {
             || self.unpinned_free.try_reserve(terminated).is_err()
             || freed.try_reserve(terminated + self.unpinned_free.len()).is_err()
         {
+            keep_ticks();
             return freed;
         }
         for thread in self.threads.iter().filter(|thread| thread.state == ThreadState::Terminated) {
@@ -4052,6 +4065,9 @@ impl Scheduler {
             .retain(|grace| !reclaimed_ids.contains(&grace.thread_id));
         for queue in self.per_cpu_queues.iter_mut() {
             queue.retain(|thread_id| !reclaimed_ids.contains(thread_id));
+        }
+        if !self.retirement_grace.is_empty() || !self.unpinned_free.is_empty() {
+            keep_ticks();
         }
         freed.append(&mut reclaimed_threads);
         freed

@@ -1,5 +1,5 @@
-//! When an idle CPU may stop its timer tick, for how long, and whether its
-//! last polls paid.
+//! When an idle CPU may stop its timer tick, until when, and whether its last
+//! polls paid.
 //!
 //! The tick is off only while a CPU waits in its idle loop. The rule that
 //! keeps work from being stranded: work is posted by a CPU that is awake, and
@@ -11,19 +11,20 @@
 //! What names one CPU (a thread queued there, a wake inbox entry) is sent as a
 //! reschedule interrupt, which ends the wait whether or not there is a tick.
 //!
+//! A CPU with a deadline sleeps until then, however far away, and one without
+//! until something interrupts it. Neither looks again after a while in case a
+//! wake was lost: work stranded by a bug stays so, where it can be found.
+//!
 //! Core only: the host model `tests/idle_tick_model.rs` compiles this file.
 
-use core::ops::RangeInclusive;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-/// The longest a CPU goes without a timer interrupt, however often something
-/// else wakes it. CPU 0's looks for a soft lockup of 5 s, and each CPU's shows
-/// the others that its timer is alive.
-pub const LONGEST_WAIT_MS: u64 = 1_000;
-
 /// Set in a CPU's word while its tick is stopped. The rest is a tick: while
-/// stopped, the one it will wake by; otherwise the one it last woke at.
+/// stopped, the one it will wake by, or `NO_TICK`; otherwise the one it last
+/// woke at.
 const STOPPED: u64 = 1;
+/// The most a word holds: only an interrupt will wake the CPU.
+const NO_TICK: u64 = u64::MAX >> 1;
 
 /// Written by its CPU twice in each wait, so on a cache line of its own.
 #[repr(align(128))]
@@ -63,9 +64,10 @@ impl<const CPUS: usize> IdleTicks<CPUS> {
         now < self.held_until.load(Ordering::Relaxed)
     }
 
-    /// `cpu`, about to wait with its tick stopped, will wake by tick `until`.
+    /// `cpu`, about to wait with its tick stopped, will wake by tick `until`, or
+    /// for `u64::MAX` when something interrupts it.
     pub fn stop(&self, cpu: usize, until: u64) {
-        self.cpus[cpu].word.store(until << 1 | STOPPED, Ordering::Relaxed);
+        self.cpus[cpu].word.store(until.min(NO_TICK) << 1 | STOPPED, Ordering::Relaxed);
     }
 
     /// How long to arm `cpu`'s timer for, for an interrupt due in `wait`.
@@ -116,28 +118,23 @@ impl<const CPUS: usize> IdleTicks<CPUS> {
     }
 
     /// The latest tick, up to `now`, at which `cpu` was known to be live: it is
-    /// waiting as it said it would, or it woke then. 0 before its first wait.
+    /// waiting as it said it would, for however long, or it woke then. 0 before
+    /// its first wait.
     pub fn live_tick(&self, cpu: usize, now: u64) -> u64 {
         (self.cpus[cpu].word.load(Ordering::Relaxed) >> 1).min(now)
     }
 }
 
-/// How long, in ns, an idle CPU may wait with its tick stopped, or None to
-/// keep the tick, as there is work a tick finds. The wait is for `deadline`, the
-/// earliest one the CPU answers for, within `waits`: one that passed since the
-/// CPU's last scheduler entry is worth an interrupt sooner than the next tick.
-/// The longest wait counts from the CPU's last timer interrupt, `ticked` ago. A
-/// CPU that other interrupts keep waking would otherwise put its timer off each
-/// time. Once that long has passed the tick stays on, and no wake moves it.
-pub fn wait_ns(
-    work: bool,
-    now: u64,
-    deadline: u64,
-    ticked: u64,
-    waits: RangeInclusive<u64>,
-) -> Option<u64> {
-    let left = waits.end().saturating_sub(ticked);
-    (!work && left != 0).then(|| deadline.saturating_sub(now).min(left).max(*waits.start()))
+/// How long, in ns, an idle CPU waits with its tick stopped, or None to keep
+/// the tick, as there is work a tick finds. The wait is for `deadline`, the
+/// earliest one the CPU answers for, and has no end without one (`u64::MAX`, for
+/// both). It is at least `shortest`: a deadline that passed since the CPU's last
+/// scheduler entry is worth an interrupt sooner than the next tick.
+pub fn wait_ns(work: bool, now: u64, deadline: u64, shortest: u64) -> Option<u64> {
+    (!work).then(|| match deadline {
+        u64::MAX => u64::MAX,
+        deadline => deadline.saturating_sub(now).max(shortest),
+    })
 }
 
 /// An eighth of the time armed for, in the steps the estimate falls by.
@@ -153,7 +150,8 @@ const MOST_LATE: u64 = 4;
 /// is followed by a wait for the little that is left.
 fn arm_ahead(wait: u64, tick: u64, late: u8) -> u64 {
     let late = late as u64;
-    wait - (wait * late / (8 * EIGHTH + late)).min(late * tick / EIGHTH)
+    // A wait too long for the product is over the most by far.
+    wait - (wait.saturating_mul(late) / (8 * EIGHTH + late)).min(late * tick / EIGHTH)
 }
 
 /// Misses in a row after which an idle CPU stops polling.

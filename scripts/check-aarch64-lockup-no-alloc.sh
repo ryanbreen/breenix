@@ -3,7 +3,7 @@
 # check-aarch64-lockup-no-alloc.sh - binary and source guard for the AArch64
 # soft-lockup report (failure-capture PR-7).
 #
-# WHAT IT GUARDS. `dump_lockup_state` runs inside CPU0's hardware timer
+# WHAT IT GUARDS. `dump_lockup_state` runs inside a CPU's hardware timer
 # interrupt. An allocation there takes the heap allocator's lock from interrupt
 # context. Before PR-7 the report reached TWO allocating snapshot helpers --
 # `task::scheduler::try_dump_state`, which collects `Vec<ThreadDumpEntry>` and
@@ -643,7 +643,7 @@ if [ $GUARD_STATUS -eq 0 ]; then
     exit 0
 fi
 
-echo -e "${RED}FAIL:${NC} $ROOT_NAME runs inside CPU0's timer interrupt." >&2
+echo -e "${RED}FAIL:${NC} $ROOT_NAME runs inside a timer interrupt." >&2
 echo -e "${YELLOW}An allocation reached from there takes the heap allocator's" >&2
 echo -e "lock from interrupt context, and a report that has to allocate to be" >&2
 echo -e "written cannot be trusted to be written at all. See" >&2

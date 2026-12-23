@@ -1,5 +1,6 @@
-"""An idle CPU's wait still ends by its deadline when the host stops the CPU
-for a while at any point between the deadline's read and the timer's arm.
+"""An idle CPU's wait ends by its deadline, however far away, when the host stops
+the CPU for a while at any point between the deadline's read and the timer's arm,
+and with no deadline its timer is off.
 
 Runs the kernel's `tickless::stop`, `arm_idle_wait`, and `fine_interval` against
 a counter that jumps at one of its reads, each read in turn.
@@ -49,7 +50,7 @@ mod time {
 }
 mod arch {
     pub mod constants { pub const MAX_CPUS: usize = 1; }
-    pub mod irq_mask_account { pub fn armed(_: u64) {} }
+    pub mod irq_mask_account { pub fn armed(_: u64) {} pub fn disarmed() {} }
     pub mod timer {
         pub fn frequency_hz() -> u64 { 1_000_000_000 }
         pub fn rdtsc_serialized() -> u64 { crate::read_counter() }
@@ -61,9 +62,9 @@ mod arch {
     }
     pub mod timer_interrupt {
         use crate::*;
-        static TICKS_PER_INTERRUPT: AtomicU64 = AtomicU64::new(1_000_000);
-        pub fn ticks_since_interrupt(_: usize, _: u64) -> u64 { 0 }
+        pub static TICKS_PER_INTERRUPT: AtomicU64 = AtomicU64::new(1_000_000);
         fn set_virtual_compare(compare: u64) { COMPARE.store(compare, Ordering::Relaxed); }
+        fn turn_virtual_timer_off() { COMPARE.store(u64::MAX, Ordering::Relaxed); }
         pub fn fine_deadline(ns: u64) {
             let fine = unsafe { &mut *FINE_DEADLINES[0].0.get() };
             fine.expire(u64::MAX - 1);
@@ -74,7 +75,7 @@ mod arch {
     }
 }
 use arch::{timer, timer_interrupt};
-use idle_tick::{wait_ns, IdleTicks, LONGEST_WAIT_MS};
+use idle_tick::{wait_ns, IdleTicks};
 const MAX_CPUS: usize = 1;
 static TICKS: IdleTicks<MAX_CPUS> = IdleTicks::new();
 static SIGNAL_TIMERS_NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -87,7 +88,12 @@ fn work_waiting() -> bool { false }
 fn main() {
     const START: u64 = 5_000_000_000;
     const NEVER: u64 = u64::MAX;
-    for (heap, fine) in [(20_000_000, NEVER), (NEVER, 20_000_000), (300_000_000, 100_000_000)] {
+    const YEAR: u64 = 31_536_000_000_000_000;
+    let cases = [
+        (20_000_000, NEVER), (NEVER, 20_000_000), (300_000_000, 100_000_000),
+        (YEAR, NEVER), (YEAR, 2 * YEAR), (NEVER, YEAR),
+    ];
+    for (heap, fine) in cases {
         let at = |ns: u64| if ns == NEVER { NEVER } else { START + ns };
         let deadline = at(heap).min(at(fine));
         // Read 0 is where the wait starts.
@@ -109,7 +115,16 @@ fn main() {
                 break;
             }
         }
+        // Live until the tick after it is due, and no longer.
+        let due = deadline / 1_000_000;
+        let live = TICKS.live_tick(0, u64::MAX);
+        assert!((due..due + 3).contains(&live), "live to {live}, due {due}");
     }
+    HEAP.store(NEVER, Ordering::Relaxed);
+    timer_interrupt::fine_deadline(NEVER);
+    assert!(stop(0));
+    assert_eq!(COMPARE.load(Ordering::Relaxed), NEVER, "the timer is on for nothing");
+    assert_eq!(TICKS.live_tick(0, u64::MAX >> 1), u64::MAX >> 1);
 }
 '''
 for name, text in {

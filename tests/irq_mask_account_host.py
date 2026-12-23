@@ -90,6 +90,16 @@ fn nested_returns_and_late_register_reads_cannot_forge_held_time() {
         a::taken_irq();
         TICKS_PER_INTERRUPT.store(1000, Ordering::Relaxed);
     }
+    // An idle CPU asleep with its timer off is held off from nothing.
+    a::disarmed();
+    CTL.store(3, Ordering::Relaxed);
+    NOW.store(20000, Ordering::Relaxed);
+    a::closing();
+    assert_eq!(a::held_within(0, 20000, 90000), 0);
+    NOW.store(90000, Ordering::Relaxed);
+    LATER.store(90000, Ordering::Relaxed);
+    a::taken_irq();
+    assert_eq!(a::held_within(0, 20000, 90000), 0);
 }
 '''.replace('ACCOUNTING', source)
 with tempfile.TemporaryDirectory(prefix='irq-account-host-') as tmp:

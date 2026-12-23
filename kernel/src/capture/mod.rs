@@ -97,7 +97,7 @@
 //! `dump_lockup_state` in `arch_impl/aarch64/timer_interrupt.rs`. It is the one
 //! wired edge that is NOT terminal: the detector returns to the timer handler,
 //! and a later stall episode (or a later panic) emits again. Its two `EDGE`
-//! words are `a0` = the stalled CPU0-local tick count and `a1` =
+//! words are `a0` = the stalled count of ticks in which a CPU looked and `a1` =
 //! `TARGET_TIMER_HZ`, the ticks-per-second `a0` is denominated in; a reader
 //! divides one by the other rather than assuming the tick rate.
 //!
@@ -156,7 +156,7 @@ pub enum Edge {
     Fault,
     /// The AArch64 soft-lockup detector. Wired by PR-7 from
     /// `arch_impl/aarch64/timer_interrupt.rs`'s `dump_lockup_state`, with
-    /// `a0` = stalled CPU0-local ticks and `a1` = ticks per second. The one
+    /// `a0` = stalled ticks in which a CPU looked and `a1` = ticks per second. The one
     /// non-terminal edge: the detector returns and can fire again.
     Lockup,
 }

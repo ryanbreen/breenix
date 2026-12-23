@@ -1,6 +1,7 @@
 //! aarch64: an idle CPU waits without a timer tick (`task::idle_tick` holds
 //! the rule and its state).
 //!
+//! A CPU with no deadline has its timer off and sleeps until it is interrupted.
 //! What relied on an idle CPU's tick, and what each has now:
 //!
 //! - Sleeps and timed waits: the CPU arms the earliest deadline of its own heap
@@ -15,19 +16,24 @@
 //! - The wake inbox and threads queued here: the masked gate check, and the
 //!   reschedule interrupt sent to a CPU that is asleep.
 //! - Work left to idle passes, and the scheduler entries on every CPU that a
-//!   retired address space or stack waits for: `hold` and `work_waiting`.
+//!   retired address space or stack waits for: `work_waiting`, and `hold`, which
+//!   what still waits renews (`Scheduler::reclaim_terminated_threads`, the
+//!   reclaim daemon).
 //! - Softirqs raised outside an interrupt, and a thread this CPU switched out
 //!   that its next exception puts back on a queue: it keeps its tick.
 //! - Stall checks: a waiting CPU is live until the tick it said it would wake
-//!   by, or was sent an interrupt at (`live_tick`).
+//!   by, if it has one, or was sent an interrupt at (`live_tick`).
 //! - Time: the wake brings the global tick up to the counter before it takes the
-//!   interrupt (`timer_interrupt::restore_tick`).
-//! - The lockup detector, the CPU 0 alarm, and the per-CPU tick counts: a timer
-//!   interrupt at least every `LONGEST_WAIT_MS`, whatever else wakes the CPU.
+//!   interrupt (`timer_interrupt::restore_tick`), and a thread's quantum is
+//!   charged from then.
+//! - The lockup check, the CPU 0 alarm, and the heartbeat: a CPU that has its
+//!   tick makes them, once a tick (`timer_interrupt::look`). A CPU asleep here is
+//!   healthy by its own record, and nothing wakes it to ask.
+//! - The per-CPU tick counts: read from the clock (`cpu_elapsed_ticks`).
 
 use super::{rq, MAX_CPUS, QUEUED_CPUS, SIGNAL_TIMERS_NEXT};
 use crate::arch_impl::aarch64::{context_switch, timer, timer_interrupt};
-use crate::task::idle_tick::{wait_ns, IdleTicks, LONGEST_WAIT_MS};
+use crate::task::idle_tick::{wait_ns, IdleTicks};
 use core::sync::atomic::Ordering;
 
 static TICKS: IdleTicks<MAX_CPUS> = IdleTicks::new();
@@ -37,7 +43,8 @@ static TICKS: IdleTicks<MAX_CPUS> = IdleTicks::new();
 const SHORTEST_WAIT_NS: u64 = 50_000;
 
 /// How long idle CPUs keep ticking after `hold`. Retirement waits for two
-/// scheduler entries on every CPU, which a tick each gives in 2 or 3 ms.
+/// scheduler entries on every CPU, which a tick each gives in 2 or 3 ms. One that
+/// waits longer, for a CPU its host stopped, calls `hold` again.
 const HOLD_MS: u64 = 20;
 
 /// Something now waits for idle passes, or for every CPU to enter the scheduler.
@@ -57,7 +64,8 @@ fn work_waiting() -> bool {
 
 /// The idle loop on `cpu` has passed its gate check, with interrupts masked,
 /// and waits next. Stop its tick if nothing needs it: arm the timer for the
-/// earliest deadline alone. Returns whether `restart` must follow the wait.
+/// earliest deadline alone, or turn it off when there is none. Returns whether
+/// `restart` must follow the wait.
 pub(crate) fn stop(cpu: usize) -> bool {
     // The wait is armed from here. Read before the clock and the deadlines, so
     // that a host that takes the CPU away on the way ends the wait no later.
@@ -73,13 +81,12 @@ pub(crate) fn stop(cpu: usize) -> bool {
         || context_switch::deferred_requeue_waiting(cpu);
     let deadline = rq::next_deadline(cpu).min(SIGNAL_TIMERS_NEXT.load(Ordering::Acquire));
     let now = crate::signal::monotonic_nanos();
-    let waits = SHORTEST_WAIT_NS..=LONGEST_WAIT_MS * 1_000_000;
-    let ticked = timer_interrupt::ticks_since_interrupt(cpu, tick).saturating_mul(1_000_000);
-    let Some(ns) = wait_ns(work, now, deadline, ticked, waits) else {
+    let Some(ns) = wait_ns(work, now, deadline, SHORTEST_WAIT_NS) else {
         return false;
     };
-    TICKS.stop(cpu, tick + ns / 1_000_000 + 1);
-    timer_interrupt::arm_idle_wait(from, ns, |wait, tick| TICKS.arm(cpu, wait, tick));
+    let due = timer_interrupt::arm_idle_wait(from, ns, |wait, tick| TICKS.arm(cpu, wait, tick));
+    let a_tick = timer_interrupt::TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
+    TICKS.stop(cpu, if due == u64::MAX { due } else { tick + due / a_tick + 1 });
     true
 }
 
@@ -96,7 +103,8 @@ pub(super) fn note_kick(cpu: usize) {
     TICKS.kicked(cpu, crate::time::get_ticks());
 }
 
-pub(super) fn live_tick(cpu: usize) -> u64 {
+/// The latest tick at which `cpu` is known to have been live, asleep or awake.
+pub(crate) fn live_tick(cpu: usize) -> u64 {
     TICKS.live_tick(cpu, crate::time::get_ticks())
 }
 

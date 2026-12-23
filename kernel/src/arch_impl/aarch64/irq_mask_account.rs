@@ -204,6 +204,14 @@ mod accounting {
         }
     }
 
+    /// The timer was turned off: no tick is due.
+    #[inline(always)]
+    pub fn disarmed() {
+        if let Some(cpu) = cpu() {
+            TICK_DUE[cpu].store(0, Ordering::Relaxed);
+        }
+    }
+
     /// When CPU `cpu`'s current masked stretch began; 0 while it has
     /// interrupts enabled.
     pub fn masked_since(cpu: usize) -> u64 {
@@ -259,6 +267,9 @@ mod accounting {
 
     #[inline(always)]
     pub fn armed(_ticks: u64) {}
+
+    #[inline(always)]
+    pub fn disarmed() {}
 }
 
 pub use accounting::*;

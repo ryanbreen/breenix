@@ -49,23 +49,25 @@ const TARGET_TIMER_HZ: u64 = 1000;
 /// Set during init() and used by the interrupt handler for consistent timing
 pub static TICKS_PER_INTERRUPT: AtomicU64 = AtomicU64::new(DEFAULT_TICKS_PER_INTERRUPT);
 
-/// `CPU_LAST_TICK` before a CPU's first timer interrupt.
+/// `CPU_LAST_TICK` and `CPU_FIRST_TICK` before a CPU's first timer interrupt.
 const NO_TICK_YET: u64 = u64::MAX;
 
 /// Each CPU's global tick at its previous timer interrupt.
 static CPU_LAST_TICK: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
     [const { AtomicU64::new(NO_TICK_YET) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
-/// Ticks each CPU has been credited with, one share per timer interrupt: the
-/// ticks since its previous one. The per-CPU tick count in /proc/breenix/stat, which
-/// its idle ticks are a part of.
-static CPU_ELAPSED_TICKS: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
-    [const { AtomicU64::new(0) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
+/// Each CPU's global tick at its first timer interrupt, which its count in
+/// /proc/breenix/stat starts at.
+static CPU_FIRST_TICK: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
+    [const { AtomicU64::new(NO_TICK_YET) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
 /// The global tick at which each CPU became idle and from which its idle time
-/// has not yet been credited, or `NO_TICK_YET` while it is not idle.
+/// has not yet been credited, or `NO_TICK_YET` while it is not idle, or
+/// `CREDITING` while the CPU adds the stretch to its count.
 static CPU_IDLE_SINCE: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
     [const { AtomicU64::new(NO_TICK_YET) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
+
+const CREDITING: u64 = u64::MAX - 1;
 
 /// The global tick, first brought up to the counter.
 fn tick_now() -> u64 {
@@ -75,23 +77,17 @@ fn tick_now() -> u64 {
     }
 }
 
-/// Ticks from `cpu`'s last timer interrupt to `tick`, or `u64::MAX` before its
-/// first.
-pub fn ticks_since_interrupt(cpu: usize, tick: u64) -> u64 {
-    match CPU_LAST_TICK[cpu].load(Ordering::Relaxed) {
-        NO_TICK_YET => u64::MAX,
-        last => tick.saturating_sub(last),
-    }
-}
-
 /// Credit `cpu` with the idle time from the start of its uncredited idle
 /// stretch to `tick`, keeping the stretch open from `tick` when `still_idle`.
 fn credit_idle(cpu: usize, tick: u64, still_idle: bool) {
     let next = if still_idle { tick } else { NO_TICK_YET };
-    let since = CPU_IDLE_SINCE[cpu].swap(next, Ordering::Relaxed);
-    if since != NO_TICK_YET && tick > since {
+    let since = CPU_IDLE_SINCE[cpu].swap(CREDITING, Ordering::Relaxed);
+    // `cpu_idle_ticks` sees the mark if it sees the count.
+    core::sync::atomic::fence(Ordering::Release);
+    if since < CREDITING && tick > since {
         crate::tracing::providers::counters::IDLE_TICK_TOTAL.add_cpu(cpu, tick - since);
     }
+    CPU_IDLE_SINCE[cpu].store(next, Ordering::Release);
 }
 
 /// Record that `cpu` has become idle or stopped being idle, so that its idle
@@ -117,39 +113,34 @@ pub fn note_cpu_idle_change(cpu: usize, idle: bool) {
     }
 }
 
-/// Ticks `cpu` has run for: those its timer interrupts credited, and those since
-/// the last one, which an idle CPU can take a second to credit.
+/// Ticks since `cpu`'s first timer interrupt.
 pub fn cpu_elapsed_ticks(cpu: usize) -> u64 {
-    credited_to_now(&CPU_LAST_TICK, cpu, || {
-        CPU_ELAPSED_TICKS
-            .get(cpu)
-            .map_or(0, |ticks| ticks.load(Ordering::Acquire))
-    })
+    match CPU_FIRST_TICK.get(cpu).map(|first| first.load(Ordering::Relaxed)) {
+        None | Some(NO_TICK_YET) => 0,
+        Some(first) => crate::time::get_ticks().saturating_sub(first) + 1,
+    }
 }
 
-/// The ticks of `cpu_elapsed_ticks` that `cpu` was idle for.
+/// The ticks of `cpu_elapsed_ticks` that `cpu` was idle for: those credited, and
+/// those of a stretch still open, which lasts for as long as the CPU sleeps.
+/// Read again if `cpu` credited a stretch meanwhile.
 pub fn cpu_idle_ticks(cpu: usize) -> u64 {
-    credited_to_now(&CPU_IDLE_SINCE, cpu, || {
-        crate::tracing::providers::counters::IDLE_TICK_TOTAL.get_cpu(cpu)
-    })
-}
-
-/// `credited` for `cpu` and the ticks from `since` to now, read again if `cpu`
-/// credited those meanwhile.
-fn credited_to_now(since: &[AtomicU64], cpu: usize, credited: impl Fn() -> u64) -> u64 {
-    let Some(since) = since.get(cpu) else {
+    let credited = || crate::tracing::providers::counters::IDLE_TICK_TOTAL.get_cpu(cpu);
+    let Some(since) = CPU_IDLE_SINCE.get(cpu) else {
         return credited();
     };
     loop {
         let from = since.load(Ordering::Acquire);
         let ticks = credited();
-        if since.load(Ordering::Acquire) == from {
-            let open = match from {
-                NO_TICK_YET => 0,
-                from => crate::time::get_ticks().saturating_sub(from),
-            };
-            return ticks + open;
+        core::sync::atomic::fence(Ordering::Acquire);
+        if from == CREDITING || since.load(Ordering::Relaxed) != from {
+            core::hint::spin_loop();
+            continue;
         }
+        return match from {
+            NO_TICK_YET => ticks,
+            from => ticks + crate::time::get_ticks().saturating_sub(from),
+        };
     }
 }
 
@@ -174,13 +165,6 @@ pub static TIMER_TICK_DAIF: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// Per-CPU tick counter, incremented every timer tick.
 /// If CPU 0 stops receiving interrupts, its count will stall while others advance.
 pub static TIMER_TICK_COUNT: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
-
-/// The ticks each CPU's timer interrupts have accounted for, at most the longest
-/// tickless wait for each. The soft lockup detector and the CPU 0 alarm count
-/// these: an idle CPU's interrupts are up to that far apart, and one interrupt
-/// after the whole machine stood still says little more than that it did.
-static ALIVE_TICKS: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
-    [const { AtomicU64::new(0) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
 /// Per-CPU idle loop iteration counter, incremented before each WFI.
 /// If CPU 0 stops receiving timer interrupts but this counter advances,
@@ -299,29 +283,53 @@ static RESET_QUANTUM_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
 // ─── Soft Lockup Detector ────────────────────────────────────────────────────
 //
+// One CPU looks in each tick that finds a CPU with its tick on, whichever comes
+// first (`look`). An idle CPU that stopped its tick is healthy, does not look,
+// and is not woken to; while all of them sleep there is nothing to look for.
+//
 // Detects when no context switch, syscall, or boot-test coordinator heartbeat
-// has occurred for LOCKUP_THRESHOLD_TICKS timer interrupts. When triggered,
-// it frames one bounded BXCAP capture with lock-free raw_serial_str() banners.
-// Fires once per stall and resets when one of those liveness signals resumes.
+// has occurred for LOCKUP_THRESHOLD_TICKS looks. When triggered, it frames one
+// bounded BXCAP capture with lock-free raw_serial_str() banners. Fires once per
+// stall and resets when one of those liveness signals resumes.
 
-/// Threshold in CPU 0's `ALIVE_TICKS` before declaring a soft lockup.
+/// Threshold in looks, one a tick, before declaring a soft lockup.
 const LOCKUP_THRESHOLD_TICKS: u64 = TARGET_TIMER_HZ * 5;
 
-/// Last observed context switch count (CPU 0 only)
+/// Looks so far: the watchdog's clock. It stands still while every CPU sleeps,
+/// and one look after the whole machine was stopped says no more than that.
+static WATCHDOG_LOOKS: AtomicU64 = AtomicU64::new(0);
+
+/// The global tick of the last look.
+static WATCHDOG_LOOKED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Set while a CPU looks: one at a time.
+static WATCHDOG_LOOKING: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// CPU 0 is judged every this many looks (~30 s).
+const CPU0_WINDOW_LOOKS: u64 = TARGET_TIMER_HZ * 30;
+
+/// Ticks without a sign of CPU 0, asleep or awake, after which it is not live.
+const CPU0_QUIET_TICKS: u64 = 20;
+
+/// Looks in the current window that found CPU 0 live.
+static CPU0_LIVE_LOOKS: AtomicU64 = AtomicU64::new(0);
+
+/// Last observed context switch count
 static WATCHDOG_LAST_CTX_SWITCH: AtomicU64 = AtomicU64::new(0);
 
-/// Last observed syscall count (CPU 0 only, tracks system liveness)
+/// Last observed syscall count (tracks system liveness)
 static WATCHDOG_LAST_SYSCALL: AtomicU64 = AtomicU64::new(0);
 
 /// Boot-test coordinator heartbeat for bounded exit-kick cross-CPU waits.
 #[cfg(feature = "boot_tests")]
 static EXIT_KICK_GATE_WATCHDOG_HEARTBEAT: AtomicU64 = AtomicU64::new(0);
 
-/// Last exit-kick coordinator heartbeat observed by CPU 0's watchdog.
+/// Last exit-kick coordinator heartbeat observed by the watchdog.
 #[cfg(feature = "boot_tests")]
 static WATCHDOG_LAST_EXIT_KICK_GATE_HEARTBEAT: AtomicU64 = AtomicU64::new(0);
 
-/// CPU0-local timer tick when a watchdog liveness signal was last observed.
+/// The look at which a watchdog liveness signal was last observed.
 static WATCHDOG_LAST_PROGRESS_TICK: AtomicU64 = AtomicU64::new(0);
 
 /// Whether we've already reported a lockup (avoid spamming serial)
@@ -560,11 +568,20 @@ fn fine_interval(ticks: u64, delivery: bool) -> u64 {
         }
         let deadline = fine.next();
         if deadline == u64::MAX { return ticks; }
-        let frequency = super::timer::frequency_hz();
-        let fine = (deadline.saturating_sub(now).min(1_000_000_000) * frequency)
-            .div_ceil(1_000_000_000).max(1);
-        ticks.min(fine)
+        ticks.min(counts_in(deadline.saturating_sub(now)).max(1))
     })
+}
+
+/// Counts of the timer in `ns`, rounded up.
+fn counts_in(ns: u64) -> u64 {
+    const SECOND: u64 = 1_000_000_000;
+    let frequency = super::timer::frequency_hz();
+    match ns.checked_mul(frequency) {
+        Some(product) => product.div_ceil(SECOND),
+        // Minutes away or more.
+        None => (u128::from(ns) * u128::from(frequency)).div_ceil(SECOND.into())
+            .min(u64::MAX.into()) as u64,
+    }
 }
 
 /// Whether `cpu` has a fine deadline due now: its timer interrupt delivers it,
@@ -625,16 +642,36 @@ fn arm_timer(ticks: u64) {
 }
 
 /// The idle loop, with interrupts masked, waits next with its tick stopped:
-/// interrupt it for what is due `ns` after the counter read `from`, at most a
-/// second, or for an earlier fine deadline. `ahead` turns that time and a tick,
-/// in counts, into the time to arm for. The compare is set from `from` and not
-/// from the counter now, which a host that stops the CPU on the way here moves
-/// on; one that has passed by then interrupts at once.
-pub fn arm_idle_wait(from: u64, ns: u64, ahead: impl FnOnce(u64, u64) -> u64) {
-    let due = fine_interval((ns * super::timer::frequency_hz()).div_ceil(1_000_000_000), false);
-    let armed = ahead(due, TICKS_PER_INTERRUPT.load(Ordering::Relaxed));
-    set_virtual_compare(from.wrapping_add(armed));
-    super::irq_mask_account::armed(armed);
+/// interrupt it for what is due `ns` after the counter read `from`, or for an
+/// earlier fine deadline, however far away. With neither (`ns` is `u64::MAX`)
+/// the timer is off, and another interrupt ends the wait. Returns the counts
+/// until what is due, `u64::MAX` for nothing.
+///
+/// `ahead` turns that time and a tick, in counts, into the time to arm for. The
+/// compare is set from `from` and not from the counter now, which a host that
+/// stops the CPU on the way here moves on; one that has passed by then
+/// interrupts at once.
+pub fn arm_idle_wait(from: u64, ns: u64, ahead: impl FnOnce(u64, u64) -> u64) -> u64 {
+    let due = fine_interval(if ns == u64::MAX { ns } else { counts_in(ns) }, false);
+    if due == u64::MAX {
+        turn_virtual_timer_off();
+        super::irq_mask_account::disarmed();
+    } else {
+        let armed = ahead(due, TICKS_PER_INTERRUPT.load(Ordering::Relaxed));
+        set_virtual_compare(from.saturating_add(armed));
+        super::irq_mask_account::armed(armed);
+    }
+    due
+}
+
+/// Have this CPU's virtual timer interrupt no more until it is armed again: the
+/// state it is in before its first arm (`init`).
+fn turn_virtual_timer_off() {
+    // SAFETY: writes this CPU's own timer register. ENABLE=1, IMASK=1.
+    unsafe {
+        core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
+        core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
+    }
 }
 
 /// Have this CPU's virtual timer interrupt at `compare`, or now if it has passed.
@@ -652,17 +689,19 @@ fn set_virtual_compare(compare: u64) {
 /// that is already due stays as it is, for the unmask to take. Returns the tick,
 /// and for how many counts the interrupt has been due.
 pub fn restore_tick() -> (u64, u64) {
-    let (compare, now): (u64, u64);
+    let (ctl, compare, now): (u64, u64, u64);
     // SAFETY: reads this CPU's own timer registers.
     unsafe {
+        core::arch::asm!("mrs {}, cntv_ctl_el0", out(reg) ctl, options(nomem, nostack));
         core::arch::asm!("mrs {}, cntv_cval_el0", out(reg) compare, options(nomem, nostack));
         core::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) now, options(nomem, nostack));
     }
     let ticks = TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
-    if compare.wrapping_sub(now) as i64 > ticks as i64 {
+    let off = ctl & 3 != 1;
+    if off || compare.saturating_sub(now) > ticks {
         arm_timer(ticks);
     }
-    (tick_now(), (now.wrapping_sub(compare) as i64).max(0) as u64)
+    (tick_now(), if off { 0 } else { now.saturating_sub(compare) })
 }
 
 #[inline(always)]
@@ -933,82 +972,30 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     // Trace timer tick (lock-free counter + optional event recording)
     trace_timer_tick(tick);
 
-    // Credit this CPU with the ticks since its previous interrupt, for the
-    // per-CPU lines of /proc/breenix/stat. Crediting one per interrupt undercounted a
-    // CPU whose interrupts were late, against a global tick that no longer
-    // does. Idle time is timed from the scheduler's idle transitions
-    // (`note_cpu_idle_change`); this only credits an idle stretch still open,
-    // so /proc/breenix/stat keeps up with a CPU that stays idle.
+    // The ticks this CPU has been awake for since its previous timer interrupt,
+    // which its thread's quantum is charged. Idle time is timed from the
+    // scheduler's idle transitions (`note_cpu_idle_change`); this only credits an
+    // idle stretch still open.
     let elapsed_ticks = if cpu_id < crate::arch_impl::aarch64::constants::MAX_CPUS {
         let last = CPU_LAST_TICK[cpu_id].swap(tick, Ordering::Relaxed);
-        let ticks = if last == NO_TICK_YET { 1 } else { tick.saturating_sub(last) };
-        CPU_ELAPSED_TICKS[cpu_id].fetch_add(ticks, Ordering::Relaxed);
+        if last == NO_TICK_YET {
+            CPU_FIRST_TICK[cpu_id].store(tick, Ordering::Relaxed);
+        }
         if scheduler::is_cpu_idle(cpu_id) {
             credit_idle(cpu_id, tick, true);
         }
-        ticks
+        match last {
+            NO_TICK_YET => 1,
+            last => tick.saturating_sub(last.max(scheduler::tickless::live_tick(cpu_id))),
+        }
     } else {
         1
     };
-    let alive_ticks = elapsed_ticks.min(crate::task::idle_tick::LONGEST_WAIT_MS);
-    if let Some(alive) = ALIVE_TICKS.get(cpu_id) {
-        alive.fetch_add(alive_ticks, Ordering::Relaxed);
-    }
-
-    // CPU0 divergence regression alarm.
-    //
-    // Installed by PR #334 (2026-04-22) after the CPU0 user-guard dispatch
-    // loop cost ~1 week to diagnose. The alarm fires a `panic!` at 30s
-    // uptime if CPU0's tick count is less than 10% of the max non-CPU0 CPU.
-    // This would have caught the guard loop on its first boot instead of
-    // letting users hunt "cursor doesn't work" symptoms for days.
-    //
-    // Trigger conditions:
-    //   - Any non-CPU0 CPU reaches tick 30000 (~30s of uptime)
-    //   - CPU0's tick count is < 10% of the max non-CPU0 tick count
-    // Ticks are `ALIVE_TICKS`: an idle CPU 0 takes at least one timer interrupt
-    // a second, also when device interrupts keep waking it (`idle_tick::wait_ns`).
-    //
-    // A panic is intentionally loud: this regression SHOULD make the
-    // system unbootable because silent degradation was the whole problem.
-    //
-    // Background: planning/cpu0-user-guard-autopsy/README.md.
-    if cpu_id >= 1 && cpu_id < 8 {
-        let this_cpu_ticks = ALIVE_TICKS[cpu_id].load(Ordering::Relaxed);
-        if this_cpu_ticks >= 30000 && this_cpu_ticks - alive_ticks < 30000 {
-            let cpu0 = ALIVE_TICKS[0].load(Ordering::Relaxed);
-            let mut max_peer: u64 = 0;
-            for c in 1..8 {
-                let v = ALIVE_TICKS[c].load(Ordering::Relaxed);
-                if v > max_peer {
-                    max_peer = v;
-                }
-            }
-            // 10% threshold: cpu0 * 10 < max_peer means cpu0 < 10% of max.
-            if cpu0.saturating_mul(10) < max_peer {
-                report_cpu0_regression(cpu0, max_peer);
-            }
-        }
-    }
 
     // Increment timer interrupt counter (used for debugging when needed)
     let _count = TIMER_INTERRUPT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 
-    // CPU 0 only: soft lockup detector
-    if cpu_id == 0 {
-        check_soft_lockup(ALIVE_TICKS[0].load(Ordering::Relaxed));
-    }
-
-    // CPU 0 only: record heartbeat as trace event (lock-free, ~5 instructions)
-    // All xHCI diagnostic atomics remain for GDB inspection; no serial output.
-    if cpu_id == 0 {
-        let cpu0_tick = ALIVE_TICKS[0].load(Ordering::Relaxed);
-        if cpu0_tick / 2000 != (cpu0_tick - alive_ticks) / 2000 {
-            crate::tracing::providers::irq::trace_heartbeat_marker(
-                (cpu0_tick / TARGET_TIMER_HZ) as u32,
-            );
-        }
-    }
+    look(tick);
 
     // Cross-CPU timer rescue: if CPU 0's timer appears dead (tick count frozen
     // while other CPUs are advancing), send an SGI_TIMER_REARM IPI to CPU 0.
@@ -1204,15 +1191,76 @@ fn dump_gic_state() {
     }
 }
 
-/// Check for soft lockup (CPU 0 only, called from timer interrupt).
+/// This CPU's look for a lockup and at CPU 0, from its timer interrupt at
+/// `tick`, unless a CPU has looked in this tick or is looking now.
+fn look(tick: u64) {
+    if WATCHDOG_LOOKED_AT.load(Ordering::Relaxed) >= tick
+        || WATCHDOG_LOOKING.swap(true, Ordering::Acquire)
+    {
+        return;
+    }
+    if WATCHDOG_LOOKED_AT.load(Ordering::Relaxed) < tick {
+        WATCHDOG_LOOKED_AT.store(tick, Ordering::Relaxed);
+        let looks = WATCHDOG_LOOKS.load(Ordering::Relaxed) + 1;
+        WATCHDOG_LOOKS.store(looks, Ordering::Relaxed);
+        check_soft_lockup(looks);
+        check_cpu0(looks, tick);
+        // Heartbeat as a trace event (lock-free, ~5 instructions). All xHCI
+        // diagnostic atomics remain for GDB inspection; no serial output.
+        if looks % 2000 == 0 {
+            crate::tracing::providers::irq::trace_heartbeat_marker(
+                (tick / TARGET_TIMER_HZ) as u32,
+            );
+        }
+    }
+    WATCHDOG_LOOKING.store(false, Ordering::Release);
+}
+
+/// The CPU 0 regression alarm.
+///
+/// Installed by PR #334 (2026-04-22) after the CPU0 user-guard dispatch loop
+/// cost ~1 week to diagnose: CPU 0 took no timer interrupts and ran nothing
+/// while the other CPUs worked, which the lockup check does not see, as their
+/// context switches and syscalls are progress. This would have caught it on its
+/// first boot instead of letting users hunt "cursor doesn't work" symptoms for
+/// days.
+///
+/// CPU 0 is live when it has just taken a timer interrupt or woken, and for as
+/// long as it waits in its idle loop with its tick stopped, by its own record
+/// (`tickless::live_tick`). One that is overdue there, by its deadline or by an
+/// interrupt it was sent, is not. The alarm fires a `panic!` when it was live in
+/// fewer than a tenth of a window's looks.
+///
+/// A panic is intentionally loud: this regression SHOULD make the system
+/// unbootable because silent degradation was the whole problem.
+///
+/// Background: planning/cpu0-user-guard-autopsy/README.md.
+fn check_cpu0(looks: u64, tick: u64) {
+    let ticked = match CPU_LAST_TICK[0].load(Ordering::Relaxed) {
+        NO_TICK_YET => 0,
+        last => last,
+    };
+    let quiet = tick.saturating_sub(ticked.max(scheduler::tickless::live_tick(0)));
+    let live = CPU0_LIVE_LOOKS.load(Ordering::Relaxed) + u64::from(quiet <= CPU0_QUIET_TICKS);
+    if looks % CPU0_WINDOW_LOOKS != 0 {
+        CPU0_LIVE_LOOKS.store(live, Ordering::Relaxed);
+        return;
+    }
+    CPU0_LIVE_LOOKS.store(0, Ordering::Relaxed);
+    if live * 10 < CPU0_WINDOW_LOOKS && !crate::gpu::panic::terminal() {
+        report_cpu0_regression(live, quiet);
+    }
+}
+
+/// Check for soft lockup, at the watchdog's `looks`th look.
 ///
 /// Compares the current liveness counters against their last observed values.
 /// If no context switches, syscalls, or boot-test coordinator heartbeats occur for
-/// LOCKUP_THRESHOLD_TICKS of CPU 0's `ALIVE_TICKS` (~5 seconds), it reports
+/// LOCKUP_THRESHOLD_TICKS looks (~5 seconds in which a CPU had its tick), it reports
 /// the stall once through `dump_lockup_state`, which frames one bounded
 /// `BXCAP` capture. Its `THR` section reads scheduler-published atomics for
 /// the lock owner, current threads, and blocked waits.
-fn check_soft_lockup(cpu0_tick: u64) {
+fn check_soft_lockup(looks: u64) {
     // A fatal GPU takeover parks its users with IRQs masked. Remaining timer
     // ticks do not turn that intentional terminal stop into a scheduler lockup.
     if crate::gpu::panic::terminal() {
@@ -1254,7 +1302,7 @@ fn check_soft_lockup(cpu0_tick: u64) {
 
     if ctx_progressed || syscall_progressed || exit_kick_gate_heartbeat_progressed {
         // System is making progress — update baseline
-        WATCHDOG_LAST_PROGRESS_TICK.store(cpu0_tick, Ordering::Relaxed);
+        WATCHDOG_LAST_PROGRESS_TICK.store(looks, Ordering::Relaxed);
         WATCHDOG_REPORTED.store(false, Ordering::Relaxed);
         return;
     }
@@ -1263,11 +1311,11 @@ fn check_soft_lockup(cpu0_tick: u64) {
     let stall_start = WATCHDOG_LAST_PROGRESS_TICK.load(Ordering::Relaxed);
     if stall_start == 0 {
         // Not yet initialized
-        WATCHDOG_LAST_PROGRESS_TICK.store(cpu0_tick, Ordering::Relaxed);
+        WATCHDOG_LAST_PROGRESS_TICK.store(looks, Ordering::Relaxed);
         return;
     }
 
-    let stall_ticks = cpu0_tick.wrapping_sub(stall_start);
+    let stall_ticks = looks.wrapping_sub(stall_start);
     if stall_ticks >= LOCKUP_THRESHOLD_TICKS && !WATCHDOG_REPORTED.load(Ordering::Relaxed) {
         // Report the stall even when ready_queue is empty: userspace
         // threads might be stuck in BlockedOnTimer/Blocked state without being
@@ -1288,19 +1336,21 @@ fn emit_tick_breadcrumb(count: u64) {
 
 #[cold]
 #[inline(never)]
-fn report_cpu0_regression(cpu0: u64, max_peer: u64) -> ! {
+fn report_cpu0_regression(live: u64, quiet: u64) -> ! {
     let mut line = crate::serial_line::Line::new();
     line.bytes(b"\n!!! CPU0 REGRESSION ALARM !!!\n");
-    line.bytes(b"CPU0 tick_count = ");
-    line.dec(cpu0);
-    line.bytes(b", max peer = ");
-    line.dec(max_peer);
+    line.bytes(b"CPU0 live in ");
+    line.dec(live);
+    line.bytes(b" of ");
+    line.dec(CPU0_WINDOW_LOOKS);
+    line.bytes(b" ticks, quiet for ");
+    line.dec(quiet);
     line.bytes(b"\nSee planning/cpu0-user-guard-autopsy/README.md\n");
     panic!(
-        "CPU0 timer regression: tick_count={} but peer max={}; \
+        "CPU0 timer regression: live in {} of {} ticks, quiet for {}; \
          read planning/cpu0-user-guard-autopsy/README.md \
          before touching anything",
-        cpu0, max_peer
+        live, CPU0_WINDOW_LOOKS, quiet
     );
 }
 
@@ -1313,7 +1363,7 @@ fn report_cpu0_regression(cpu0: u64, max_peer: u64) -> ! {
 /// counter list) now comes from the bounded `BXCAP` emitter instead, so this
 /// function reaches no allocating snapshot API from the timer IRQ.
 ///
-/// `EDGE.a0` is the stalled CPU0-local tick count; `EDGE.a1` is
+/// `EDGE.a0` is the stalled count of ticks in which a CPU looked; `EDGE.a1` is
 /// `TARGET_TIMER_HZ`, the ticks-per-second that a0 is denominated in. A reader
 /// divides one by the other rather than assuming this kernel's tick rate.
 ///
@@ -1349,7 +1399,7 @@ fn emit_lockup_progress(stall_ticks: u64) {
 /// The detector's clock.
 #[cfg(feature = "capture_lockup_oracle")]
 pub fn lockup_clock() -> u64 {
-    ALIVE_TICKS[0].load(Ordering::Relaxed)
+    WATCHDOG_LOOKS.load(Ordering::Relaxed)
 }
 
 /// The detector's real threshold, readable by the `capture_lockup_oracle`

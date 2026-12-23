@@ -3,10 +3,12 @@
 //! Every order of the steps of two or three CPUs is explored, one of which
 //! posts work and then goes idle itself: a wake for one CPU, a thread left on a
 //! run queue that nobody can take until a later step, work that waits for every
-//! CPU to enter the scheduler twice, and a deadline. Time passes only when no
-//! CPU has a step to take, so whatever is still pending when it does was left
-//! to the timers. The rule itself is the kernel's code; the model supplies the
-//! idle loop, the interrupts, and the clock around it.
+//! CPU to enter the scheduler twice, and a deadline. With nothing left every CPU
+//! sleeps with its timer off, until a device interrupts one, whose thread posts
+//! work in turn. Time passes only when no CPU has a step to take, so whatever is
+//! still pending when it does was left to the timers. The rule itself is the
+//! kernel's code; the model supplies the idle loop, the interrupts, and the
+//! clock around it.
 //!
 //! Run: scripts/run-structure-tests.sh idle_tick_model
 
@@ -18,15 +20,14 @@ use idle_tick::{wait_ns, IdleTicks, PollRecord};
 use std::collections::HashSet;
 
 const CPUS: usize = 3;
-/// The longest wait and the hold, in ticks; the model runs for `HORIZON`.
-const LONGEST: u64 = 8;
+/// The hold, in ticks; the model runs for `HORIZON`.
 const HOLD: u64 = 5;
 const HORIZON: u64 = 14;
 const NEVER: u64 = u64::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Act {
-    /// Queue a thread for CPU 0 and send it a reschedule interrupt.
+    /// Queue a thread for another CPU and send it a reschedule interrupt.
     Wake,
     /// Leave a thread on a run queue, its stack still in use, and tell nobody.
     Strand,
@@ -40,6 +41,13 @@ enum Act {
     Run,
     /// Put a deadline this many ticks away in this CPU's heap.
     Sleep(u64),
+    /// Publish one that every CPU answers for, as an interval timer's is.
+    Timer(u64),
+    /// Have the host stop CPU 0 for this many ticks.
+    Stop(u64),
+    /// Go idle. This many ticks later a device interrupts CPU 0, and the thread
+    /// it wakes there does what follows.
+    Device(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -65,8 +73,10 @@ enum Without {
     TheSwitchedOut,
     /// An idle CPU arms no deadline.
     TheDeadline,
-    /// Each wait may be the longest, whenever the last timer interrupt was.
-    TheLimit,
+    /// Deferred work is held for once, and not again while it still waits.
+    TheRenewal,
+    /// A wake's interrupt is lost. Nothing is checked on the way.
+    TheInterrupt,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -80,15 +90,19 @@ struct State {
     timer: [u64; CPUS],
     kick: [bool; CPUS],
     timer_interrupts: [u8; CPUS],
-    /// When each CPU took its last timer interrupt.
-    ticked: [u64; CPUS],
+    /// Until when the host has stopped CPU 0.
+    host_stop: u64,
+    /// When a device will interrupt CPU 0, and what its thread will do.
+    device: Option<(u64, u8)>,
+    arrived: Option<u8>,
     /// Work, with the tick it was posted at or is due at.
-    wake: Option<u64>,
+    wake: [Option<u64>; CPUS],
     stranded: Option<u64>,
     takable: bool,
     switched_out: [Option<u64>; CPUS],
     deferred: Option<(u64, [u8; CPUS])>,
     deadline: [u64; CPUS],
+    shared_deadline: u64,
 }
 
 impl State {
@@ -126,18 +140,43 @@ impl State {
         self.kick[cpu] = true;
     }
 
+    fn hold(&mut self) {
+        let now = self.now;
+        self.with_ticks(|ticks| ticks.hold(now, HOLD));
+    }
+
+    /// Time passes: nobody has a step to take.
+    fn pass_time(&mut self) {
+        self.now += 1;
+        if let Some((due, script)) = self.device.filter(|&(due, _)| due <= self.now) {
+            self.device = None;
+            self.arrived = Some(script);
+            self.wake[0] = Some(due);
+            self.kick[0] = true;
+        }
+    }
+
     /// One step of `cpu`, or None when it waits for an interrupt.
     fn step(&self, cpu: usize, cpus: usize, script: &[Act], without: Without) -> Option<State> {
+        if cpu == 0 && self.now < self.host_stop {
+            return None;
+        }
         let mut next = self.clone();
         let interrupted = self.kick[cpu] || self.timer[cpu] <= self.now;
         next.at[cpu] = match self.at[cpu] {
             At::Script(i) => match script.get(i as usize) {
                 None => At::Pass,
+                Some(&Act::Device(ticks)) => {
+                    next.device = Some((self.now + ticks, i + 1));
+                    At::Pass
+                }
                 Some(act) => {
                     match *act {
                         Act::Wake => {
-                            next.wake = Some(self.now);
-                            next.kick(0);
+                            let to = if cpu == 0 { 1 } else { 0 };
+                            next.wake[to] = Some(self.now);
+                            next.kick(to);
+                            next.kick[to] &= without != Without::TheInterrupt;
                         }
                         Act::Strand => {
                             next.stranded = Some(self.now);
@@ -147,9 +186,14 @@ impl State {
                         Act::Release => next.takable = true,
                         Act::Defer => {
                             next.deferred = Some((self.now, [0; CPUS]));
-                            next.with_ticks(|ticks| ticks.hold(self.now, HOLD));
+                            next.hold();
                         }
                         Act::Sleep(ticks) => next.deadline[cpu] = self.now + ticks,
+                        Act::Timer(ticks) => {
+                            next.shared_deadline = self.shared_deadline.min(self.now + ticks);
+                        }
+                        Act::Stop(ticks) => next.host_stop = self.now + ticks,
+                        Act::Device(_) => unreachable!(),
                         Act::Run => {
                             if !interrupted {
                                 return None;
@@ -160,21 +204,24 @@ impl State {
                     At::Script(i + 1)
                 }
             },
-            At::Gate if cpu == 0 && self.wake.is_some() => At::Pass,
+            At::Gate if self.wake[cpu].is_some() => At::Pass,
             At::Gate => At::Decide,
             At::Decide => {
                 let work = self.work() && without != Without::TheCheck
                     || self.switched_out[cpu].is_some() && without != Without::TheSwitchedOut;
-                let deadline = if without == Without::TheDeadline { NEVER } else { self.deadline[cpu] };
-                let ticked = if without == Without::TheLimit { 0 } else { self.now - self.ticked[cpu] };
-                match wait_ns(work, self.now, deadline, ticked, 1..=LONGEST) {
+                let deadline = match without {
+                    Without::TheDeadline => NEVER,
+                    _ => self.deadline[cpu].min(self.shared_deadline),
+                };
+                match wait_ns(work, self.now, deadline, 1) {
                     Some(ticks) => At::Stop(ticks),
                     None => At::Wait,
                 }
             }
             At::Stop(ticks) => {
-                next.with_ticks(|state| state.stop(cpu, self.now + ticks));
-                next.timer[cpu] = self.now + ticks;
+                let until = self.now.saturating_add(ticks);
+                next.with_ticks(|state| state.stop(cpu, until));
+                next.timer[cpu] = until;
                 At::Wait
             }
             At::Wait => {
@@ -193,7 +240,13 @@ impl State {
             }
             At::Pass => {
                 next.enter_scheduler(cpu, cpus);
-                At::Gate
+                if next.deferred.is_some() && without != Without::TheRenewal {
+                    next.hold();
+                }
+                match next.arrived.take_if(|_| cpu == 0) {
+                    Some(script) => At::Script(script),
+                    None => At::Gate,
+                }
             }
         };
         Some(next)
@@ -207,7 +260,6 @@ impl State {
         }
         self.timer[cpu] = self.now + 1;
         self.timer_interrupts[cpu] += 1;
-        self.ticked[cpu] = self.now;
         if self.work() && without != Without::TheWake {
             for other in (0..cpus).filter(|&other| other != cpu) {
                 if self.stopped[other] {
@@ -218,14 +270,15 @@ impl State {
     }
 
     fn enter_scheduler(&mut self, cpu: usize, cpus: usize) {
-        if cpu == 0 {
-            self.wake = None;
-        }
+        self.wake[cpu] = None;
         if self.takable {
             self.stranded = None;
         }
         if self.deadline[cpu] <= self.now {
             self.deadline[cpu] = NEVER;
+        }
+        if self.shared_deadline <= self.now {
+            self.shared_deadline = NEVER;
         }
         if let Some((_, entries)) = &mut self.deferred {
             entries[cpu] = (entries[cpu] + 1).min(2);
@@ -237,8 +290,12 @@ impl State {
 
     /// What was left waiting too long, as time is about to pass.
     fn overdue(&self, cpus: usize) -> Option<&'static str> {
-        let since = |tick: Option<u64>| tick.map_or(0, |tick| self.now - tick);
-        if self.wake.is_some() {
+        if self.now < self.host_stop {
+            return None;
+        }
+        // What waited for a CPU that the host stopped waits from its end.
+        let since = |tick: Option<u64>| tick.map_or(0, |tick| self.now - tick.max(self.host_stop));
+        if self.wake.iter().any(Option::is_some) {
             return Some("a wake waited for a tick");
         }
         if self.takable && since(self.stranded) > 1 {
@@ -250,11 +307,8 @@ impl State {
         if since(self.deferred.map(|(posted, _)| posted)) > 3 {
             return Some("deferred work waited for more than three ticks");
         }
-        if self.deadline.iter().any(|&deadline| deadline <= self.now) {
+        if self.deadline.iter().any(|&deadline| deadline <= self.now) || self.shared_deadline <= self.now {
             return Some("a deadline passed unnoticed");
-        }
-        if self.ticked[..cpus].iter().any(|&ticked| self.now - ticked > LONGEST) {
-            return Some("a CPU went too long without a timer interrupt");
         }
         let ticks = self.ticks();
         for cpu in (0..cpus).filter(|&cpu| self.at[cpu] == At::Wait) {
@@ -281,13 +335,16 @@ fn explore(cpus: usize, script: &[Act], without: Without) -> (Option<&'static st
         timer: [1; CPUS],
         kick: [false; CPUS],
         timer_interrupts: [0; CPUS],
-        ticked: [0; CPUS],
-        wake: None,
+        host_stop: 0,
+        device: None,
+        arrived: None,
+        wake: [None; CPUS],
         stranded: None,
         takable: false,
         switched_out: [None; CPUS],
         deferred: None,
         deadline: [NEVER; CPUS],
+        shared_deadline: NEVER,
     };
     let mut seen = HashSet::from([start.clone()]);
     let mut open = vec![start];
@@ -296,7 +353,7 @@ fn explore(cpus: usize, script: &[Act], without: Without) -> (Option<&'static st
         let mut nexts: Vec<State> =
             (0..cpus).filter_map(|cpu| state.step(cpu, cpus, script, without)).collect();
         if nexts.is_empty() {
-            if let Some(what) = state.overdue(cpus) {
+            if let Some(what) = state.overdue(cpus).filter(|_| without != Without::TheInterrupt) {
                 return (Some(what), ends);
             }
             if state.now == HORIZON {
@@ -304,7 +361,7 @@ fn explore(cpus: usize, script: &[Act], without: Without) -> (Option<&'static st
                 continue;
             }
             let mut later = state;
-            later.now += 1;
+            later.pass_time();
             nexts.push(later);
         }
         for next in nexts {
@@ -316,7 +373,7 @@ fn explore(cpus: usize, script: &[Act], without: Without) -> (Option<&'static st
     (None, ends)
 }
 
-const SCRIPTS: [&[Act]; 9] = [
+const SCRIPTS: [&[Act]; 17] = [
     &[Act::Wake],
     &[Act::Run, Act::Run, Act::Wake],
     &[Act::Strand, Act::Release],
@@ -326,12 +383,19 @@ const SCRIPTS: [&[Act]; 9] = [
     &[Act::Run, Act::SwitchOut],
     &[Act::Sleep(3)],
     &[Act::Run, Act::Sleep(4), Act::Strand, Act::Release, Act::Defer],
+    // Every CPU sleeps with its timer off or armed for later, and is woken.
+    &[Act::Device(5)],
+    &[Act::Device(5), Act::Wake],
+    &[Act::Device(5), Act::Strand, Act::Run, Act::Release],
+    &[Act::Device(5), Act::Defer],
+    &[Act::Device(5), Act::Sleep(3)],
+    &[Act::Timer(9), Act::Device(4), Act::Timer(3)],
+    &[Act::Sleep(9), Act::Device(4), Act::Timer(2), Act::Wake],
+    // The host stops a CPU for longer than a hold.
+    HOST_STOP,
 ];
 
-/// CPU 1 interrupts CPU 0 in every tick, as a busy device would.
-fn interrupted() -> Vec<Act> {
-    [Act::Run, Act::Wake].repeat(HORIZON as usize)
-}
+const HOST_STOP: &[Act] = &[Act::Run, Act::Stop(HOLD + 3), Act::Defer];
 
 #[test]
 fn nothing_posted_at_any_point_of_idle_entry_is_left_behind() {
@@ -355,7 +419,7 @@ fn each_part_of_the_protocol_is_needed() {
         (hold, Without::TheWake),
         (switch_out, Without::TheSwitchedOut),
         (sleep, Without::TheDeadline),
-        (&interrupted(), Without::TheLimit),
+        (HOST_STOP, Without::TheRenewal),
     ] {
         assert!(explore(2, script, without).0.is_some(), "{script:?} did not need it");
     }
@@ -365,38 +429,44 @@ fn each_part_of_the_protocol_is_needed() {
 }
 
 #[test]
-fn a_cpu_that_is_woken_again_and_again_still_takes_its_timer_interrupt() {
-    for cpus in 2..=CPUS {
-        let (left, ends) = explore(cpus, &interrupted(), Without::Nothing);
-        assert_eq!(left, None, "{cpus} CPUs");
-        assert!(!ends.is_empty(), "{cpus} CPUs never reached the horizon");
-    }
-}
-
-#[test]
-fn an_idle_machine_takes_no_tick_until_its_longest_wait_ends() {
-    let (left, ends) = explore(2, &[], Without::Nothing);
+fn an_idle_machine_takes_no_timer_interrupt() {
+    let (left, ends) = explore(CPUS, &[], Without::Nothing);
     assert_eq!(left, None);
-    // One interrupt at most when the wait began within a tick, then one a wait.
     for end in ends {
-        for cpu in 0..2 {
-            assert!(end.timer_interrupts[cpu] as u64 <= 1 + HORIZON / LONGEST, "{end:?}");
+        for cpu in 0..CPUS {
+            // One at most, when the wait began after its last tick was due.
+            assert!(end.timer_interrupts[cpu] <= 1, "{end:?}");
+            assert_eq!((end.timer[cpu], end.stopped[cpu]), (NEVER, true), "{end:?}");
         }
     }
 }
 
+/// The CPU it was sent to sleeps on, whatever else the machine does, and is seen
+/// to have been silent since. Nothing comes round to hide it.
 #[test]
-fn a_wait_ends_at_the_deadline_or_the_longest_wait() {
-    assert_eq!(wait_ns(false, 100, u64::MAX, 0, 50..=1_000), Some(1_000));
-    assert_eq!(wait_ns(false, 100, 350, 0, 50..=1_000), Some(250));
-    assert_eq!(wait_ns(false, 100, 101, 0, 50..=1_000), Some(50));
-    assert_eq!(wait_ns(false, 100, 0, 0, 50..=1_000), Some(50));
-    assert_eq!(wait_ns(true, 100, 350, 0, 50..=1_000), None);
-    // The longest wait counts from the last timer interrupt.
-    assert_eq!(wait_ns(false, 100, u64::MAX, 400, 50..=1_000), Some(600));
-    assert_eq!(wait_ns(false, 100, 350, 990, 50..=1_000), Some(50));
-    assert_eq!(wait_ns(false, 100, 350, 1_000, 50..=1_000), None);
-    assert_eq!(wait_ns(false, 100, 350, u64::MAX, 50..=1_000), None);
+fn a_lost_wake_is_a_hang() {
+    let (_, ends) = explore(2, &[Act::Device(5), Act::Wake], Without::TheInterrupt);
+    assert!(!ends.is_empty());
+    for end in ends {
+        assert_eq!((end.at[1], end.wake[1], end.timer[1]), (At::Wait, Some(5), NEVER), "{end:?}");
+        assert_eq!(end.ticks().live_tick(1, end.now), 5, "{end:?}");
+    }
+}
+
+#[test]
+fn a_wait_ends_at_the_deadline_or_not_at_all() {
+    const YEAR: u64 = 31_536_000_000_000_000;
+    assert_eq!(wait_ns(false, 100, 350, 50), Some(250));
+    assert_eq!(wait_ns(false, 100, 101, 50), Some(50));
+    assert_eq!(wait_ns(false, 100, 0, 50), Some(50));
+    assert_eq!(wait_ns(false, 100, 100 + YEAR, 50), Some(YEAR));
+    assert_eq!(wait_ns(false, 100, u64::MAX, 50), Some(u64::MAX));
+    assert_eq!(wait_ns(true, 100, 350, 50), None);
+    // Armed ahead by no more than a host is late, however long.
+    let ticks = IdleTicks::<1>::new();
+    for wait in [YEAR, u64::MAX - 1] {
+        assert!((1..=1_000).contains(&(wait - ticks.arm(0, wait, 1_000))), "{wait}");
+    }
 }
 
 #[test]
@@ -453,6 +523,11 @@ fn a_kicked_cpu_that_does_not_wake_goes_stale() {
     ticks.resume(0, 901);
     ticks.kicked(0, 950);
     assert_eq!((ticks.stopped(0), ticks.live_tick(0, 2_000)), (false, 901));
+    // One with no deadline is live for as long as nobody interrupts it.
+    ticks.stop(0, u64::MAX);
+    assert_eq!((ticks.stopped(0), ticks.live_tick(0, 1 << 50)), (true, 1 << 50));
+    ticks.kicked(0, 1 << 50);
+    assert_eq!(ticks.live_tick(0, 1 << 51), 1 << 50);
 }
 
 #[test]

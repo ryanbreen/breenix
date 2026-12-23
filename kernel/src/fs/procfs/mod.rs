@@ -2158,11 +2158,11 @@ fn procfs_online_cpus() -> usize {
     }
 }
 
-/// Ticks `cpu` has run for, the total its idle ticks are part of. Each CPU is
-/// credited with the ticks since its previous credit -- on aarch64 by its timer
-/// interrupt, and to now by the read, on x86_64 on each interrupt return through
-/// the scheduler -- so the count keeps up with the global tick when interrupts
-/// are late.
+/// Ticks `cpu` has run for, the total its idle ticks are part of. On aarch64
+/// they are the global ticks since its first timer interrupt. On x86_64 each CPU
+/// is credited on each interrupt return through the scheduler with the ticks
+/// since its previous credit, so the count keeps up with the global tick when
+/// interrupts are late.
 fn procfs_cpu_ticks(cpu: usize) -> u64 {
     #[cfg(target_arch = "aarch64")]
     {
