@@ -33,7 +33,7 @@ const ETXTBSY: i64 = 26;
 const EROFS: i64 = 30;
 const ENXIO: i64 = 6;
 
-const LOOP_SET_FD: u64 = 0x4c00;
+pub(super) const LOOP_SET_FD: u64 = 0x4c00;
 pub(super) const LOOP_CLR_FD: u64 = 0x4c01;
 const LOOP_SET_STATUS: u64 = 0x4c02;
 const LOOP_GET_STATUS: u64 = 0x4c03;
@@ -133,7 +133,7 @@ fn control() -> Result<i64, String> {
 
 /// Wait up to 3 s for `done`: the device's own thread detaches it after its
 /// last close.
-fn soon(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Checked {
+pub(super) fn soon(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Checked {
     let start = Instant::now();
     while !done()? {
         want(start.elapsed() < Duration::from_secs(3), format!("3 s later {what}"))?;

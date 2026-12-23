@@ -57,7 +57,10 @@ turn, unless the pass has already looked at 16384 pages. ARM64 entries carry no
 such record here, so there the order alone decides. A pass ends after 1048576
 pages and processes, and the next goes on from there.
 `MADV_PAGEOUT` writes the caller's own range out at once, and maps the pages
-again that the device had no memory for. A kill ends it between batches.
+again that the device had no memory for. A kill ends it between batches. With or
+without swap, it also starts the writeback of the dirty pages of shared file
+mappings in the range, as `msync(MS_ASYNC)` does. Those pages stay in memory. When
+part of the range is not mapped, the rest is done and the call gives ENOMEM.
 
 **Off.** `swapoff` closes the area to new pages, brings each address space's
 pages back, and removes the area when no slot is in use. A page that several

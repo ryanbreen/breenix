@@ -1,6 +1,6 @@
 //! Memory residency, locking and advice for the calling thread's address
 //! space, under its mapping lock (E2.8), not PROCESS_MANAGER.
-use super::errno::{EAGAIN, EINVAL, ENOMEM, EPERM};
+use super::errno::{EAGAIN, EINVAL, EIO, ENOMEM, EPERM};
 use super::memory_common::PAGE_SIZE;
 use super::SyscallResult;
 #[cfg(target_arch = "aarch64")]
@@ -480,6 +480,42 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
 /// madvise(2) MADV_PAGEOUT, from the Rust libc crate.
 const MADV_PAGEOUT: u64 = 21;
 
+/// MADV_PAGEOUT for the shared file mappings in the range: ask for the
+/// writeback of their dirty pages, as msync(MS_ASYNC) does. EINVAL when one has
+/// a locked page. One mapping at a time, as the request wakes the filesystem's
+/// worker and is made with no VM lock held.
+fn write_back_files(start: u64, end: u64) -> Result<(), u64> {
+    let space = current_space()?;
+    let mut cursor = start;
+    loop {
+        let found = {
+            let mapping = space.read();
+            let mut next = mapping.vmas.first_overlap(cursor);
+            loop {
+                let Some(id) = next else { break None };
+                let vma = mapping.vmas.get(id);
+                let from = cursor.max(vma.start.as_u64());
+                if from >= end {
+                    break None;
+                }
+                cursor = end.min(vma.end.as_u64());
+                next = mapping.vmas.higher(id);
+                let Some(file) = vma.backing.as_ref().filter(|_| vma.flags.bits() & 3 != MmapFlags::PRIVATE.bits()) else {
+                    continue;
+                };
+                if space.tables().memory_locks.overlaps(from, cursor) {
+                    return Err(EINVAL as u64);
+                }
+                break Some(file.sync_range(from, cursor).map_err(|_| EIO as u64)?);
+            }
+        };
+        let Some((file, first, last)) = found else { return Ok(()) };
+        if file.map.dirty_indexes(first, last).next().is_some() {
+            file.map.request_writeback();
+        }
+    }
+}
+
 pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
     if !matches!(advice, 0..=4 | 8..=11 | MADV_PAGEOUT) {
         return SyscallResult::Err(EINVAL as u64);
@@ -488,20 +524,25 @@ pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
         let (start, end) = range(addr, length, true)?;
         if advice != 4 {
             // Advice that changes no memory only checks the range is mapped.
+            // MADV_PAGEOUT applies to the parts that are, and then says that
+            // some were not (madvise(2), "Linux notes").
+            let mut gap = false;
             let mut cursor = start;
             while cursor < end {
                 let space = current_space()?;
                 let p = &mut space.change_current();
                 let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
                 if !covered(p, cursor, stop) {
-                    return Err(ENOMEM as u64);
+                    gap = true;
+                    break;
                 }
                 cursor = stop;
             }
             if advice == MADV_PAGEOUT {
-                return crate::memory::swap::page_out_current(start..end);
+                write_back_files(start, end)?;
+                crate::memory::swap::page_out_current(start..end)?;
             }
-            return Ok(());
+            return if gap { Err(ENOMEM as u64) } else { Ok(()) };
         }
         // MADV_DONTNEED refuses before it discards anything.
         dontneed_pass(start, end, Pass::Check)?;

@@ -10,7 +10,7 @@
 //! failing. One the runner kills leaves its area on: a device that is swap has a
 //! user, so it does not detach by itself.
 use super::suite_loop_needs::{
-    make_volume, node, request, text, write_at, Info, Loop, LOOP_CLR_FD, LOOP_SET_STATUS64, NOTHING,
+    make_volume, node, request, soon, text, write_at, Info, Loop, LOOP_CLR_FD, LOOP_SET_FD, LOOP_SET_STATUS64, NOTHING,
 };
 use super::suite_mount::{mount, umount, Mounted};
 use super::{
@@ -24,11 +24,13 @@ use libbreenix::syscall::nr::{MADVISE, MMAP, MUNMAP, SWAPOFF, SWAPON};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 const ENOENT: i64 = 2;
+const ENOMEM: i64 = 12;
 const EACCES: i64 = 13;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
@@ -48,8 +50,13 @@ const MLOCK: u64 = 228;
 const MPROTECT: u64 = 226;
 
 const SWAP_FLAG_PREFER: u64 = 0x8000;
+/// SWAP_FLAG_DISCARD, and with it one of its two policies.
+const DISCARD: u64 = 0x1_0000;
+const DISCARD_ONCE: u64 = 0x2_0000;
+const DISCARD_PAGES: u64 = 0x4_0000;
 const MAP_SHARED: u64 = 1;
 const MAP_PRIVATE: u64 = 2;
+const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 const MADV_DONTNEED: u64 = 4;
 const MADV_PAGEOUT: u64 = 21;
@@ -308,6 +315,12 @@ pub(super) fn requests() -> CaseResult {
     area.turn_off()?;
     refused("swapoff of an area that is off", swapoff(&path), EINVAL)?;
 
+    for flags in [DISCARD | DISCARD_ONCE, DISCARD | DISCARD_PAGES | SWAP_FLAG_PREFER | 5] {
+        area.turn_on(flags)?;
+        area.turn_off()?;
+    }
+    written_elsewhere(&area.dir, &second)?;
+
     let image = area.dir.path("image");
     make_volume(&image)?;
     second.attach(&image)?;
@@ -317,6 +330,35 @@ pub(super) fn requests() -> CaseResult {
     refused("swapon of a mounted device", answer, EBUSY)?;
     second.detach()?;
     Ok(())
+}
+
+/// A tmpfs file that some descriptor but the device's can write, whatever its
+/// mode is now, is not for swap.
+fn written_elsewhere(dir: &Dir, device: &Loop) -> Checked {
+    const PAGES: u32 = 16;
+    let point = dir.path("tmp");
+    ok("mkdir a mount point", super::mkdir(&point, 0o755))?;
+    let scratch = Mounted::tmpfs(point, 0, "")?;
+    let file = scratch.path("area");
+    let create = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&file);
+    let mut early = text("create an area on a tmpfs", create)?;
+    text("size the area", early.set_len(u64::from(PAGES) * PAGE as u64))?;
+    write_at(&mut early, 0, &header(PAGES - 1))?;
+    let path = node(device.number);
+
+    device.attach(&file)?;
+    refused("swapon while an earlier descriptor can write the file", swapon(&path, 0), EBUSY)?;
+    device.detach()?;
+    ok("LOOP_SET_FD", request(device.fd, LOOP_SET_FD, early.as_raw_fd() as u64))?;
+    let shared = swapon(&path, 0);
+    drop(early);
+    let alone = swapon(&path, 0);
+    let off = if alone == 0 || shared == 0 { swapoff(&path) } else { 0 };
+    ok("LOOP_CLR_FD", request(device.fd, LOOP_CLR_FD, 0))?;
+    refused("swapon while the caller's descriptor can write the file", shared, EBUSY)?;
+    ok("swapon once it is closed", alone)?;
+    ok("swapoff", off)?;
+    scratch.unmount()
 }
 
 /// sysinfo(2)'s totalswap and freeswap, in KiB.
@@ -381,12 +423,44 @@ pub(super) fn pages_out_and_in() -> CaseResult {
     drop(pages);
     area.want_used(0, "with the pages unmapped")?;
 
+    let pages = Pages::new(3)?;
+    pages.fill(0..3, 4);
+    let middle = pages.at + PAGE as u64;
+    let unmapped = sc(MUNMAP, &[middle, PAGE as u64]);
+    let answer = pages.advise(0..3, MADV_PAGEOUT);
+    // Before another mapping can get the address, as `pages` unmaps all three.
+    let filled = sc(MMAP, &[middle, PAGE as u64, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, u64::MAX, 0]);
+    ok("munmap the middle page", unmapped)?;
+    ok("map the middle page again", filled)?;
+    refused("MADV_PAGEOUT across a gap", answer, ENOMEM)?;
+    area.want_used(2, "with a page out on each side of a gap")?;
+    pages.check(0..1, 4, "before a gap")?;
+    pages.check(2..3, 4, "after a gap")?;
+    drop(pages);
+
     let locked = Pages::new(2)?;
     ok("mlock", sc(MLOCK, &[locked.at, PAGE as u64]))?;
     refused("MADV_PAGEOUT of a locked page", locked.advise(0..2, MADV_PAGEOUT), EINVAL)?;
     area.turn_off()?;
     want(sysinfo()? == (0, 0), "sysinfo has swap with no area on")?;
+    file_pages_out(&area.dir.path("mapped"))?;
     Ok(())
+}
+
+/// MADV_PAGEOUT writes a shared mapping's dirty pages to the file, with no swap
+/// on. The file is a hole, so it has blocks once they are written.
+fn file_pages_out(path: &str) -> Checked {
+    let create = OpenOptions::new().read(true).write(true).create_new(true).open(path);
+    let file = text("create a file to map", create)?;
+    text("size the file", file.set_len(4 * PAGE as u64))?;
+    let access = PROT_READ | PROT_WRITE;
+    let at = ok("mmap the file", sc(MMAP, &[0, 4 * PAGE as u64, access, MAP_SHARED, file.as_raw_fd() as u64, 0]))?;
+    let pages = Pages { at: at as u64, pages: 4 };
+    pages.fill(0..4, 5);
+    let blocks = || text("stat the file", file.metadata()).map(|stat| stat.blocks());
+    want(blocks()? == 0, "the file had blocks before its pages were written")?;
+    pages.page_out()?;
+    soon("no page of the file was written", || Ok(blocks()? != 0))
 }
 
 /// Run `child` in a fork and `parent` here at the same time, and report both.

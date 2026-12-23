@@ -45,7 +45,7 @@ impl Mounted {
         Ok(Self(at))
     }
 
-    fn tmpfs(at: String, flags: u64, data: &str) -> Result<Self, String> {
+    pub(super) fn tmpfs(at: String, flags: u64, data: &str) -> Result<Self, String> {
         ok("mount a tmpfs", mount("scratch", &at, "tmpfs", flags, data))?;
         Ok(Self(at))
     }
