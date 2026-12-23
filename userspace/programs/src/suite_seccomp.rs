@@ -178,7 +178,8 @@ pub(super) fn errno() -> CaseResult {
         if [r, w].iter().any(|fd| sc(nr::CLOSE, &[fd.raw()]) != -80) { return 3; }
         let mut byte = [0u8; 1];
         if io::write(w, b"k").ok() != Some(1) || io::read(r, &mut byte).ok() != Some(1) || byte != *b"k" { 4 } else { 0 }
-    })
+    })?;
+    Ok(())
 }
 
 /// The status of a forked child that runs `f` and then exits 0.
