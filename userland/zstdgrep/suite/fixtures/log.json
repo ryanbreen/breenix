@@ -1,0 +1,6 @@
+{"entries": [
+  {"path": "log.zst", "kind": "file", "hex": "28b52ffd0458b10100616c706861206361740a434154206e61700a636f6e6361740a706c61696e0a0a49443d37373b0a6361742034320a782d6361742d780a7cd9f4fe"},
+  {"path": "b", "kind": "file", "text": "no match\nID=5;\n"},
+  {"path": "bin.zst", "kind": "file", "hex": "28b52ffd0458610000686974006f6e650a6869740ac463a28f"},
+  {"path": "pat", "kind": "file", "text": "nap\n"}
+]}

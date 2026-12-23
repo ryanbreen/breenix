@@ -236,6 +236,17 @@ impl<W: Write> Run<'_, W> {
         } else {
             None
         };
+        // -T aligns numbers on the size of a regular file. The size of a pipe
+        // is unknown, so its numbers take the width of the largest offset.
+        let width = if !o.tab {
+            0
+        } else if size > 0 {
+            size.to_string().len()
+        } else if f.metadata().is_ok_and(|m| !m.is_file()) {
+            i64::MAX.to_string().len()
+        } else {
+            0
+        };
         let mut input = BufReader::with_capacity(128 * 1024, f);
         let mut resume = None;
         let mut printer = Output {
@@ -244,11 +255,7 @@ impl<W: Write> Run<'_, W> {
             palette: &self.palette,
             name,
             show,
-            width: if o.tab && size > 0 {
-                size.to_string().len()
-            } else {
-                0
-            },
+            width,
             previous: 0,
             suppressed: false,
             printed: &mut self.printed,

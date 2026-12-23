@@ -1,0 +1,17 @@
+*** old
+--- new
+*************** int two(void)
+*** 8,13 ****
+  {
+! 	int b = 2;
+! 	int c = 3;
+  
+  	return b;
+  }
+--- 8,13 ----
+  {
+! 	int c = 4;
+  
+  	return b;
++ 	/* end */
+  }

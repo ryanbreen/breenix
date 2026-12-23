@@ -238,27 +238,22 @@ impl Diff<'_> {
         Ok(())
     }
 
-    pub fn columns(&self, width: usize, left: bool, suppress: bool, color: bool) -> Vec<u8> {
-        let mut out = Output {
-            buf: Vec::new(),
-            color,
-        };
-        self.side(&mut out, width, left, suppress, false, 8, false);
-        out.buf
-    }
-    /// Space-aligned columns need no tab-stop rounding at the gutter.
-    pub fn expanded_columns(
+    /// Render diff -y with a tab stop every `tab` columns. Expanded tabs count
+    /// from the start of each side, and the columns then need no tab stops.
+    pub fn columns(
         &self,
         width: usize,
         left: bool,
         suppress: bool,
         color: bool,
+        tab: usize,
+        expand: bool,
     ) -> Vec<u8> {
         let mut out = Output {
             buf: Vec::new(),
             color,
         };
-        self.side(&mut out, width, left, suppress, true, 8, false);
+        self.side(&mut out, width, left, suppress, expand, tab.max(1), false);
         out.buf
     }
     /// Render sdiff columns with independent tab stops on each side.
@@ -283,16 +278,15 @@ impl Diff<'_> {
         width: usize,
         left_only: bool,
         suppress: bool,
-        expanded: bool,
+        expand: bool,
         tab: usize,
         sdiff: bool,
     ) {
-        let right = if expanded {
-            width.saturating_add(if sdiff { 4 } else { 3 }) / 2
+        let right = if expand {
+            width.saturating_add(4) / 2
         } else {
             (width.saturating_add(3).saturating_add(tab) / tab / 2) * tab
         };
-        let expand = sdiff && expanded;
         let half = width.saturating_sub(right).min(right.saturating_sub(3));
         let gutter = if half == 0 { 0 } else { (half + right - 1) / 2 };
         let mut row = |left: Option<&[u8]>, right_line: Option<&[u8]>, mark: u8| {

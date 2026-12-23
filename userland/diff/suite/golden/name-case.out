@@ -1,0 +1,12 @@
+diff -r --ignore-file-name-case -xzlink l/File r/file
+1c1
+< 1
+---
+> 2
+Only in l: gone
+Only in r: more
+diff -r --ignore-file-name-case -xzlink l/skip.o r/skip.o
+1c1
+< 1
+---
+> 2

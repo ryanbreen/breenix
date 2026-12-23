@@ -57,3 +57,16 @@ syntax-ed	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4
 syntax-posix-minimal-basic	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
 syntax-findutils-default	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
 listing	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 find	findutils 4.10.0-3
+physical-last	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+fold	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+owners	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+access	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+one-filesystem	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+follow	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+recent	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+stale	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+files-from	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+output-files	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+ask	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+ask-local	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3
+file-listing	sha256:d55540a6b3f848e36e771d837a141bbb4973feeca4b48036fd4386f16561aa98 find	findutils 4.10.0-3

@@ -1,0 +1,11 @@
+{"entries": [
+  {"path": "a.txt", "kind": "file", "text": "abc", "mtime": 1000000000},
+  {"path": "b.sh", "kind": "file", "text": "#!", "mode": "0755"},
+  {"path": "big", "kind": "file", "text": "x", "repeat": 1536},
+  {"path": "c~", "kind": "file"},
+  {"path": ".hid", "kind": "file"},
+  {"path": "dir", "kind": "directory"},
+  {"path": "dir/in", "kind": "file"},
+  {"path": "link", "kind": "symlink", "target": "a.txt"},
+  {"path": "dlink", "kind": "symlink", "target": "dir"}
+]}
