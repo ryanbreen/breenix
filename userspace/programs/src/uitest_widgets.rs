@@ -428,16 +428,7 @@ impl Widgets {
                 self.list.key(input);
             }
             Some(TABS) => {
-                let i = self.tabs.selected();
-                match input.key {
-                    Key::Left => {
-                        self.tabs.set_selected(i.saturating_sub(1));
-                    }
-                    Key::Right => {
-                        self.tabs.set_selected((i + 1).min(self.tabs.count() - 1));
-                    }
-                    _ => {}
-                }
+                self.tabs.key(input);
             }
             _ => {}
         }

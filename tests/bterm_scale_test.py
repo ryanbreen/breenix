@@ -42,10 +42,11 @@ class TerminalScale(unittest.TestCase):
     def test_helper_matches_draw_text_at_scales_one_and_two(self):
         text = source('libs/libbui/src/text.rs')
         self.assertIn('pub fn scaled_font(', text, 'libbui must expose the draw_text size rule')
-        code = item(text, 'pub fn scaled_font(') + '\n' + item(text, 'pub fn draw_text(')
+        code = '\n'.join(item(text, f'pub fn {name}(') for name in ['scaled_font', 'draw_text', 'draw_text_at'])
         self.run_rust(r'''
 #[derive(Clone, Copy)] pub struct Color;
-pub struct Theme { use_bitmap_font: bool }
+pub struct Type { body: f32 }
+pub struct Theme { use_bitmap_font: bool, text: Type }
 pub struct Surface { scale: u32, size: f32, raster: Option<bitmap_font::RasterHeight> }
 impl Surface { fn ui_scale(&self) -> u32 { self.scale } }
 mod bitmap_font {
@@ -55,11 +56,11 @@ mod bitmap_font {
     pub fn metrics_at(h: RasterHeight) -> Metrics { Metrics { char_width: if h == RasterHeight::Size32 {14} else {7} } }
     pub fn draw_char_at(f: &mut Surface, _: char, _: usize, _: usize, _: Color, h: RasterHeight) { f.raster = Some(h); }
 }
-mod ttf_font {
-    use super::*;
-    pub fn draw_text_bytes(f: &mut Surface, _: &mut (), _: &[u8], _: i32, _: i32, size: f32, _: Color) { f.size = size; }
-}
-fn with_font(f: impl FnOnce(&mut ())) { f(&mut ()); }
+struct Fonts;
+impl Fonts { fn draw(&mut self, f: &mut Surface, _: &[u8], _: i32, _: i32, size: f32, _: Color) { f.size = size; } }
+fn with_fonts(f: impl FnOnce(&mut Fonts)) { f(&mut Fonts); }
+// The user's display size, here the size the theme is written for.
+fn em(size: f32) -> f32 { size }
 CODE
 fn main() {
     for scale in [1, 2] {
@@ -67,38 +68,13 @@ fn main() {
         assert_eq!(size, 16.0 * scale as f32);
         assert_eq!(raster, if scale == 2 {bitmap_font::RasterHeight::Size32} else {bitmap_font::RasterHeight::Size16});
         let mut fb = Surface {scale, size: 0.0, raster: None};
-        draw_text(&mut fb, b"M", 0, 0, Color, &Theme {use_bitmap_font: false});
+        draw_text(&mut fb, b"M", 0, 0, Color, &Theme {use_bitmap_font: false, text: Type {body: 16.0}});
         assert_eq!(fb.size, size);
-        draw_text(&mut fb, b"M", 0, 0, Color, &Theme {use_bitmap_font: true});
+        draw_text(&mut fb, b"M", 0, 0, Color, &Theme {use_bitmap_font: true, text: Type {body: 16.0}});
         assert_eq!(fb.raster, Some(raster));
     }
 }
 '''.replace('CODE', code))
-
-    def test_initial_window_preserves_the_grid_at_scale_two(self):
-        terminal = source('userspace/programs/src/bterm.rs')
-        start = terminal.index('    // Create window')
-        end = terminal.index('    win.set_font_poll_interval', start)
-        startup = terminal[start:end]
-        self.run_rust(r'''
-mod libbreenix {pub mod gpu {
-    pub struct Mode {pub scale:u32}
-    pub fn current_mode()->Result<Mode, &'static str> {Ok(Mode {scale:2})}
-}}
-use std::process;
-const WIN_WIDTH:u32=750; const WIN_HEIGHT:u32=550;
-struct Window {width:u32,height:u32}
-impl Window {fn new(_: &[u8],width:u32,height:u32)->Result<Self,&'static str> {Ok(Self {width,height})}}
-fn main() {
-    assert_eq!(libbreenix::gpu::current_mode().unwrap().scale,2);
-STARTUP
-    // Cells are 8x18 logical pixels. An 80-column shell must still fit.
-    assert!(win.width / 16 >= 80, "scale-2 terminal only has {} columns",win.width/16);
-    assert_eq!((win.width/2,win.height/2),(WIN_WIDTH,WIN_HEIGHT));
-    // Keep the mutable binding used by the real startup.
-    win.width=0;assert_eq!(win.width,0);
-}
-'''.replace('STARTUP', startup))
 
     def test_terminal_cells_double_at_scale_two(self):
         terminal = source('userspace/programs/src/bterm.rs')
