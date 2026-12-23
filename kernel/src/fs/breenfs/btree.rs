@@ -231,11 +231,6 @@ impl ReadCause {
     pub(crate) fn pre_issue(self) -> bool {
         matches!(self, Self::Ahci(error) if error.pre_issue()) || self == Self::KillClaimed
     }
-    /// The calling thread's own state refused the read, not the device: it
-    /// maps to EAGAIN.
-    pub(crate) fn context_refused(self) -> bool {
-        matches!(self, Self::Driver(failure) if failure.context_refused()) || self == Self::KillClaimed
-    }
 
     pub fn name(self) -> &'static str {
         match self {
