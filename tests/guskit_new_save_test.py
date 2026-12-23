@@ -35,7 +35,12 @@ def file_module():
     source = (ROOT / 'userspace/programs/src/guskit/file_io.rs').read_text().replace('//!', '//')
     source = source.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
     # These extracted fixtures exercise different subsets of the production request API.
-    return '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + source + '\n}'
+    return '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + job_module() + source + '\n}'
+
+
+def job_module():
+    # The file worker is breengel's job, which needs only std.
+    return f'#[allow(dead_code)] mod breengel {{ #[path = "{ROOT / "libs/breengel/src/job.rs"}"] pub mod job; }}\n'
 
 
 DRAIN = """

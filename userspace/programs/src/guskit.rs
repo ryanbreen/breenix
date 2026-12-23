@@ -3,7 +3,7 @@ use breengel::{Color, Event, Handled, Surface, Window};
 use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
-use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}};
+use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::{StatusKind, StatusLine}};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -212,6 +212,15 @@ impl App {
     fn undo_depth(&self) -> usize { self.session.as_ref().map_or_else(||self.history.undo_depth(),|s|s.core.model.undo_depth()) }
     fn redo_depth(&self) -> usize { if self.session.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str { if !self.message.is_empty() && (self.message != SAVED || !self.dirty()) { &self.message } else { self.session.as_ref().map_or("",|s|s.core.model.status.as_str()) } }
+    /// What the status line's text is. A session's own news and work under way are notes; what is
+    /// left is the reason something the user asked for did not happen.
+    fn status_kind(&self) -> StatusKind {
+        match self.status() {
+            SAVED => StatusKind::Success,
+            text if self.file_busy() || text != self.message => StatusKind::Note,
+            _ => StatusKind::Error,
+        }
+    }
     // Keep the ended session’s drawing and status available until another starts.
     fn can_start_session(&self) -> bool {
         self.session.as_ref().is_none_or(|session| session.core.model.state == "disconnected")
@@ -310,6 +319,16 @@ impl App {
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
     }
     fn draw_bars(&self, fb: &mut Surface, theme: &Theme) { self.layout.scroll.draw(fb, theme); }
+    /// Say what last happened, from `x` pixels to the window's right edge.
+    fn draw_status(&self, fb: &mut Surface, x: i32, theme: &Theme) {
+        if self.status().is_empty() { return; }
+        let l = &self.layout;
+        let (x, row) = (x / l.scale, l.status);
+        let right = self.logical_window().w - theme.space.l;
+        let mut line = StatusLine::new(Rect::new(x, row.y / l.scale, right - x, row.h / l.scale));
+        line.show(self.status_kind(), self.status(), 0);
+        line.draw(fb, theme);
+    }
     /// Draw the tool and size buttons on the palette's retained surface.
     fn draw_controls(&self, fb: &mut Surface, theme: &Theme) {
         self.panel.draw_controls(fb, self.layout.controls().y / self.layout.scale, self.tool, self.size, theme);
@@ -563,6 +582,11 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
 }
 fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) -> Handled {
     if app.file_busy() {
+        let escape = delivered.event.key_input().is_some_and(|input| input.key == libbui::Key::Escape);
+        if escape && app.file_io.cancel_open() {
+            app.message.clear();
+            return Handled::Redraw;
+        }
         return match delivered.event {
             Event::CloseRequested | Event::KeyPress { .. } | Event::MouseButton { pressed: true, .. } => {
                 app.message = format!("{}: file operation already in progress", app.file_io.status().unwrap_or("File operation")); Handled::Redraw
@@ -895,8 +919,10 @@ fn main() {
         let mut reload_font = false;
         let mut resize = None;
         let collaborating=!app.can_start_session();
-        // A folder being read or made wakes the loop soon to show it.
-        let wait_ns = if app.picker.as_ref().is_some_and(FilePicker::loading) { 16_000_000 } else { 100_000_000 };
+        // A folder being read or made, or a file being read or saved, wakes the loop soon to
+        // show it.
+        let working = app.file_busy() || app.picker.as_ref().is_some_and(FilePicker::loading);
+        let wait_ns = if working { 16_000_000 } else { 100_000_000 };
         let mut dispatch = |delivered: &breengel::Delivered| {
             pointer_motion |= matches!(delivered.event, Event::MouseMove { .. });
             match delivered.event {
@@ -1483,6 +1509,38 @@ mod tests {
         assert_eq!((dialog.address(), dialog.name()), ("bad address", "Peer"));
         assert!(session_node(&app, "session-name").flags.contains(&breengel::tree::Flag::Focused));
         assert!(app.session.is_none());
+    }
+
+    /// Escape gives up an image that is still being read, which then does not arrive. It does not
+    /// stop a save.
+    #[test]
+    fn escape_gives_up_an_open_and_never_a_save() {
+        let dir = std::env::temp_dir().join(format!("guskit-give-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.png");
+        let mut app = unsaved_app(path.clone()).0;
+        let mut menu = menu();
+        let mut escape = |app: &mut App| handle(app, &mut menu, &Delivered { serial: 1, time_ns: 1, clicks: 0,
+            event: Event::KeyPress { keycode: 1, ascii: 27, text: "\u{1b}".into(), modifiers: Modifiers::default(), repeat: false } });
+        app.save();
+        app.start_file_io();
+        escape(&mut app);
+        assert!(app.file_busy(), "the save goes on");
+        while app.file_busy() { app.settle(); std::thread::yield_now(); }
+        assert_eq!(app.status_kind(), StatusKind::Success);
+        app.stroke = Some(vec![(2, 2)]);
+        app.finish_stroke();
+        let digest = app.canvas().digest();
+        app.open_file(path);
+        assert_eq!((app.status(), app.status_kind()), ("Loading", StatusKind::Note));
+        app.start_file_io();
+        assert!(escape(&mut app) == Handled::Redraw && !app.file_busy());
+        assert!(!app.settle() && app.canvas().digest() == digest && app.status().is_empty());
+        app.open_file(dir.join("missing.png"));
+        app.start_file_io();
+        while app.file_busy() { app.settle(); std::thread::yield_now(); }
+        assert_eq!(app.status_kind(), StatusKind::Error);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An app with a drawn-on image saved as `file`, its keys sent as bwm sends them, with the

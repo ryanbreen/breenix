@@ -237,7 +237,7 @@ fn quarter_ring(r: f32, width: f32, n: u64) -> Vec<[f32; 2]> {
 
 /// A check mark filling a `side` device pixel square at device (`x`, `y`): two strokes with
 /// round ends that meet in a round corner.
-pub(crate) fn draw_check(fb: &mut FrameBuf, x: i32, y: i32, side: i32, color: Color) {
+pub fn draw_check(fb: &mut FrameBuf, x: i32, y: i32, side: i32, color: Color) {
     let key = 0xC4EC_0000_0000_0000u64 | side as u64 & 0xffff;
     libgfx::smooth::outline(fb, key, x, y, side, side, || check_outline(side as f32), color);
 }

@@ -1,8 +1,9 @@
 //! Running bprefs-helper for one change without blocking the window: start
-//! it, write its fields once into its standard input straight from the
-//! sheet's buffers, then poll for its exit.
+//! it, wait for its answer in a job, and write its fields once into its
+//! standard input straight from the sheet's buffers.
 use crate::wire::Op;
-use std::io::{self, Read, Write};
+use breengel::job::Job;
+use std::io::{self, Write};
 use std::process::{Child, Command, Stdio};
 
 pub const HELPER: &str = "/usr/libexec/breenix/bprefs-helper";
@@ -20,7 +21,7 @@ pub fn frame(out: &mut impl Write, fields: &[&[u8]]) -> io::Result<()> {
 }
 
 pub struct Pending {
-    child: Child,
+    answer: Job<Result<(), String>>,
 }
 
 impl Pending {
@@ -33,29 +34,29 @@ impl Pending {
             .spawn()
             .map_err(|e| format!("{HELPER}: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("helper has no standard input")?;
+        // The thread comes first: without one to hear the answer, the helper gets no request.
+        let answer = Job::start("helper-answer", move |_| answer(child)).map_err(|e| format!("{HELPER}: {e}"))?;
         // A write fails only when the helper has already exited, and then its
         // status and message are the answer.
         let _ = frame(&mut stdin, fields);
-        drop(stdin);
-        Ok(Pending { child })
+        Ok(Pending { answer })
     }
 
     /// The helper's answer once it has exited: done, or the line it wrote.
     pub fn poll(&mut self) -> Option<Result<(), String>> {
-        let status = match self.child.try_wait() {
-            Ok(Some(status)) => status,
-            Ok(None) => return None,
-            Err(e) => return Some(Err(format!("{HELPER}: {e}"))),
-        };
-        if status.success() {
-            return Some(Ok(()));
-        }
-        let mut text = String::new();
-        if let Some(mut stderr) = self.child.stderr.take() {
-            let _ = stderr.read_to_string(&mut text);
-        }
-        let line = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
-        let line = line.strip_prefix("bprefs-helper: ").unwrap_or(line);
-        Some(Err(if line.is_empty() { format!("{HELPER}: {status}") } else { line.to_string() }))
+        let answer = self.answer.poll()?;
+        Some(answer.unwrap_or_else(|_| Err(format!("{HELPER}: its answer was lost"))))
     }
+}
+
+/// Wait for the helper to exit.
+fn answer(child: Child) -> Result<(), String> {
+    let out = child.wait_with_output().map_err(|e| format!("{HELPER}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
+    let line = line.strip_prefix("bprefs-helper: ").unwrap_or(line);
+    Err(if line.is_empty() { format!("{HELPER}: {}", out.status) } else { line.to_string() })
 }

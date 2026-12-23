@@ -1,6 +1,7 @@
 //! File work starts only after the requesting input's busy frame commits.
 use super::{canvas::Canvas, save_barrier};
-use std::{path::{Path, PathBuf}, thread::JoinHandle};
+use breengel::job::Job;
+use std::path::{Path, PathBuf};
 
 #[path = "files.rs"]
 mod files;
@@ -18,8 +19,9 @@ pub enum Completion {
     /// A new save found a file at its path, which it left alone: ask before replacing it.
     Exists(PathBuf),
 }
+const OPENING: &str = "Loading";
 impl Request {
-    fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { "Loading" } else { "Saving" } }
+    fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { OPENING } else { "Saving" } }
     /// A failed save names its file, so a save to an unreachable share says which save failed.
     pub fn run(self) -> Result<Completion, String> {
         let what = match &self {
@@ -119,7 +121,7 @@ fn write_created(mut file: std::fs::File, path: &Path, bytes: &[u8]) -> Result<b
 pub enum State {
     #[default] Idle,
     Pending(Request),
-    Running(&'static str, JoinHandle<Result<Completion, String>>),
+    Running(&'static str, Job<Result<Completion, String>>),
 }
 impl State {
     pub fn status(&self) -> Option<&'static str> {
@@ -136,15 +138,22 @@ impl State {
         if !matches!(self, Self::Pending(_)) { return Ok(()); }
         let Self::Pending(request) = std::mem::take(self) else { unreachable!() };
         let status = request.status();
-        let worker = std::thread::Builder::new().name("guskit-file".into()).spawn(move || request.run())
-            .map_err(|e| e.to_string())?;
-        *self = Self::Running(status, worker);
+        let job = Job::start("guskit-file", move |_| request.run()).map_err(|e| e.to_string())?;
+        *self = Self::Running(status, job);
         Ok(())
     }
     pub fn poll(&mut self) -> Option<Result<Completion, String>> {
-        if !matches!(self, Self::Running(_, worker) if worker.is_finished()) { return None; }
-        let Self::Running(_, worker) = std::mem::take(self) else { unreachable!() };
-        Some(worker.join().unwrap_or_else(|_| Err("File worker failed".into())))
+        let Self::Running(_, job) = self else { return None };
+        let result = job.poll()?;
+        *self = Self::Idle;
+        Some(result.unwrap_or_else(|_| Err("File worker failed".into())))
+    }
+    /// Give up an image being read, as from a share that does not answer. A save goes on: the
+    /// file may already be half written. Returns whether there was one to give up.
+    pub fn cancel_open(&mut self) -> bool {
+        let opening = matches!(self, Self::Pending(Request::Open(_)) | Self::Running(OPENING, _));
+        if opening { *self = Self::Idle; }
+        opening
     }
 }
 

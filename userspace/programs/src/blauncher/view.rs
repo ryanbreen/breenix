@@ -8,6 +8,7 @@ use libbui::tree::{Flag, Node, Role, Tree};
 use libbui::widget::file_browser::icons::{self, mix, Icon, Palette};
 use libbui::widget::group;
 use libbui::widget::list::{List, ListEvent, ListItem};
+use libbui::widget::status_line::{StatusKind, StatusLine};
 use libbui::widget::text_field::{TextEvent, TextField};
 use libbui::widget::Widget;
 use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme};
@@ -40,8 +41,8 @@ pub struct View {
     pub search: TextField,
     /// The programs the search leaves, in catalog order.
     pub list: List,
-    /// Why the program last chosen did not start.
-    error: Option<String>,
+    /// Why the program last chosen did not start, or else what the keys do.
+    status: StatusLine,
     /// Whether the window has the keyboard.
     pub focused: bool,
     /// The user's display font, as the UI tree gives it.
@@ -58,7 +59,9 @@ impl View {
         // Typing goes to the search field; Up, Down, and Return act on the list the whole time.
         search.set_focused(true);
         list.set_focused(true);
-        let mut view = Self { entries, errors, size: (0, 0), search, list, error: None, focused: false, font: (String::new(), 0.0) };
+        let mut status = StatusLine::new(nowhere);
+        status.set_rest("Return to open, Esc to close");
+        let mut view = Self { entries, errors, size: (0, 0), search, list, status, focused: false, font: (String::new(), 0.0) };
         view.find();
         view
     }
@@ -80,11 +83,12 @@ impl View {
         self.list.set_items(items);
         self.list.set_offset(0);
         self.list.select(Some(0));
-        self.error = None;
+        self.status.clear();
     }
 
     pub fn failed(&mut self, error: String) {
-        self.error = Some(error);
+        // An error has no end, so its time does not matter.
+        self.status.show(StatusKind::Error, error, 0);
     }
 
     pub fn layout(&mut self, size: (i32, i32)) {
@@ -96,12 +100,13 @@ impl View {
         self.list.set_theme(theme);
         self.list.set_row_height(l.row_h);
         self.list.set_rect(l.list);
+        self.status.set_rect(l.hint);
     }
 
     fn listed(&mut self, event: ListEvent) -> Act {
         match event {
             ListEvent::Activated(_) => return Act::Launch,
-            ListEvent::Selected(_) => self.error = None,
+            ListEvent::Selected(_) => self.status.clear(),
             ListEvent::None => {}
         }
         if self.list.last_update_redraw() { Act::Redraw } else { Act::Nothing }
@@ -185,11 +190,7 @@ impl View {
             let line = format!("Line {}: {}", e.line, e.reason);
             text::draw_in(fb, &line, r, Align::Left, t.small, theme.dialog.error_text, theme);
         }
-        let (hint, ink) = match &self.error {
-            Some(error) => (error.as_str(), theme.dialog.error_text),
-            None => ("Return to open, Esc to close", theme.text_secondary),
-        };
-        text::draw_in(fb, hint, &l.hint, Align::Left, t.small, ink, theme);
+        self.status.draw(fb, theme);
     }
 
     /// The search, the programs in view, and what went wrong.
@@ -197,10 +198,11 @@ impl View {
         let bounds = Rect::new(0, 0, self.size.0, self.size.1);
         let mut value = node::value(&self.found(), &self.errors, self.search.text(), self.list.selected(),
             self.list.visible(), self.focused, &self.font.0, self.font.1);
-        value["error"] = serde_json::json!(self.error);
+        value["error"] = serde_json::json!(self.status.message().map(|(_, error)| error));
         let theme = Theme::active();
         let mut children = self.search.tree_nodes("search", Some("apps"), bounds, theme);
         children.extend(self.list.tree_nodes("programs", Some("apps"), bounds, theme));
+        children.push(self.status.tree_node("status", Some("apps"), bounds));
         let area = bounds.as_tree_rect();
         Tree {
             root: Node {

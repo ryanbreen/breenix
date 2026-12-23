@@ -167,7 +167,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     let r = l.status;
     let name = app.file.as_ref().and_then(|p| p.file_name()).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned());
     let x = draw_label(fb, font.as_mut(), body, &name, r.x, clip(r), strong);
-    if !app.status().is_empty() { draw_label(fb, font.as_mut(), body, app.status(), r.x + x + 2 * l.grid.step * s, clip(r), quiet); }
+    app.draw_status(fb, r.x + x + 2 * l.grid.step * s, theme);
     if app.panel.is_open() {
         app.draw_popover(fb, theme);
         libgfx::blit::blit(fb, &app.palette.as_ref().expect("picker rendered above").1, l.palette.x, l.palette.y);
