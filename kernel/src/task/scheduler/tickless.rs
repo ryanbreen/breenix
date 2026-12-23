@@ -84,6 +84,8 @@ pub(crate) fn stop(cpu: usize) -> bool {
     let Some(ns) = wait_ns(work, now, deadline, SHORTEST_WAIT_NS) else {
         return false;
     };
+    #[cfg(feature = "boot_tests")]
+    wait_record::began(cpu);
     let due = timer_interrupt::arm_idle_wait(from, ns, |wait, tick| TICKS.arm(cpu, wait, tick));
     let a_tick = timer_interrupt::TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
     TICKS.stop(cpu, if due == u64::MAX { due } else { tick + due / a_tick + 1 });
@@ -93,6 +95,8 @@ pub(crate) fn stop(cpu: usize) -> bool {
 /// The wait on `cpu` ended, with interrupts still masked: its tick is on again
 /// before the interrupt that ended it is taken.
 pub(crate) fn restart(cpu: usize) {
+    #[cfg(feature = "boot_tests")]
+    wait_record::ended(cpu);
     let (tick, late) = timer_interrupt::restore_tick();
     TICKS.resume(cpu, tick);
     TICKS.ended(cpu, late);
@@ -121,15 +125,42 @@ pub(crate) fn wake_for_work(cpu: usize) {
     }
 }
 
-/// A CPU whose only thread sleeps takes no timer interrupt for 100 ms, and then
-/// takes the one it armed for the end of the sleep. A wait may end a little
-/// early and be followed by shorter ones (`IdleTicks::arm`), so a sleep of 410 ms
-/// may take four interrupts, and with no more than four there were 100 ms
-/// without any. The kernel's own threads sleep too, for up to 100 ms, each on
-/// the CPU it last ran on, so the thread first computes for longer than that
-/// and they wake elsewhere. One may still come back, so there are a few tries;
-/// with a tick none can pass. CPU 0 waits in the boot thread for this stage's
-/// tests and runs no other.
+/// Boot tests: each CPU's longest wait with its tick stopped since `clear`. It
+/// takes no interrupt between the two calls, so none from its timer.
+#[cfg(feature = "boot_tests")]
+mod wait_record {
+    use super::MAX_CPUS;
+    use crate::signal::monotonic_nanos;
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static BEGAN: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+    static LONGEST: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+    pub(super) fn began(cpu: usize) {
+        BEGAN[cpu].store(monotonic_nanos(), Ordering::Relaxed);
+    }
+
+    pub(super) fn ended(cpu: usize) {
+        let waited = monotonic_nanos().saturating_sub(BEGAN[cpu].load(Ordering::Relaxed));
+        LONGEST[cpu].fetch_max(waited, Ordering::Relaxed);
+    }
+
+    pub(super) fn clear(cpu: usize) {
+        LONGEST[cpu].store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn longest(cpu: usize) -> u64 {
+        LONGEST[cpu].load(Ordering::Relaxed)
+    }
+}
+
+/// While its thread sleeps, a CPU waits at least 100 ms with no timer interrupt,
+/// and its timer ends the sleep on time. The kernel's own threads sleep too, for
+/// up to 100 ms, each on the CPU it last ran on, so the thread first computes for
+/// longer than that and they wake elsewhere. One may still come back, and on an
+/// emulated CPU each runs for long enough to wake the others for a tick, so there
+/// are a few tries; with a tick none can pass. CPU 0 waits in the boot thread for
+/// this stage's tests and runs no other.
 #[cfg(feature = "boot_tests")]
 pub(crate) fn idle_cpu_waits_without_a_tick_test() -> crate::test_framework::registry::TestResult {
     use crate::signal::monotonic_nanos;
@@ -141,49 +172,56 @@ pub(crate) fn idle_cpu_waits_without_a_tick_test() -> crate::test_framework::reg
     const MS: u64 = 1_000_000;
     const COMPUTE: u64 = 120 * MS;
     const SLEEP: u64 = 410 * MS;
+    const QUIET: u64 = 100 * MS;
+    const LATEST: u64 = 10 * MS;
     static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
     static LATE: AtomicU64 = AtomicU64::new(0);
+    static LONGEST: AtomicU64 = AtomicU64::new(0);
 
     let taken = |cpu: usize| timer_interrupt::TIMER_TICK_COUNT[cpu].load(Ordering::Relaxed);
-    let mut fewest = (u64::MAX, 0, 0);
     let others = super::online_cpus() - 1;
     if others < 2 {
         return TestResult::Fail("needs two CPUs beside CPU 0");
     }
+    let mut result = TestResult::Fail("no try ran");
     for cpu in (0..12).map(|at| 1 + at % others) {
         let sleep = move || {
             let from = monotonic_nanos();
             while monotonic_nanos() - from < COMPUTE {
                 core::hint::spin_loop();
             }
+            wait_record::clear(cpu);
             let (before, until) = (taken(cpu), monotonic_nanos() + SLEEP);
             reclaim_daemon_sleep(SLEEP);
             LATE.store(monotonic_nanos().saturating_sub(until), Ordering::Relaxed);
             INTERRUPTS.store(taken(cpu) - before, Ordering::Relaxed);
+            LONGEST.store(wait_record::longest(cpu), Ordering::Relaxed);
         };
         let Ok(sleeper) = kthread_run_on_cpu(sleep, "idle_tick_test", cpu) else {
             return TestResult::Fail("could not start a thread on the idle CPU");
         };
         reclaim_daemon_sleep(COMPUTE + SLEEP);
         let _ = kthread_join(&sleeper);
+        let interrupts = INTERRUPTS.load(Ordering::Relaxed);
         let late = LATE.load(Ordering::Relaxed);
-        fewest = fewest.min((INTERRUPTS.load(Ordering::Relaxed), late, cpu));
-        if matches!(fewest.0, 1..=4) && late <= 10 * MS {
-            break;
-        }
+        let longest = LONGEST.load(Ordering::Relaxed);
+        crate::serial_println!(
+            "[IDLE_TICK_TEST:cpu={}:sleep_ms={}:longest_wait_ms={}:timer_interrupts={}:late_us={}]",
+            cpu,
+            SLEEP / MS,
+            longest / MS,
+            interrupts,
+            late / 1_000
+        );
+        result = if interrupts == 0 {
+            TestResult::Fail("a sleep ended without its CPU's timer interrupt")
+        } else if longest < QUIET {
+            TestResult::Fail("no idle CPU went 100 ms without a timer interrupt")
+        } else if late > LATEST {
+            TestResult::Fail("an idle CPU took its timer interrupt late")
+        } else {
+            return TestResult::Pass;
+        };
     }
-    let (interrupts, late, cpu) = fewest;
-    crate::serial_println!(
-        "[IDLE_TICK_TEST:cpu={}:sleep_ms={}:timer_interrupts={}:late_us={}]",
-        cpu,
-        SLEEP / MS,
-        interrupts,
-        late / 1_000
-    );
-    match interrupts {
-        0 => TestResult::Fail("a sleep ended without its CPU's timer interrupt"),
-        1..=4 if late <= 10 * MS => TestResult::Pass,
-        1..=4 => TestResult::Fail("an idle CPU took its timer interrupt late"),
-        _ => TestResult::Fail("no idle CPU went 100 ms without a timer interrupt"),
-    }
+    result
 }
