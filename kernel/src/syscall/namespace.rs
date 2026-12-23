@@ -125,8 +125,9 @@ fn setns(fd: i32, nstype: u32) -> Result<(), u64> {
         Err(errno) => return Err(errno),
     };
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
-    // The checks and the move are one step under PROCESS_MANAGER, so no
-    // thread can begin to share the directories in between.
+    // The thread and CLONE_FS checks and the move are one step under
+    // PROCESS_MANAGER, so no thread can begin to share the directories in
+    // between. The privilege is the one the caller held just above.
     let left = crate::process::with_process_manager(|manager| -> Result<_, u64> {
         let (pid, process) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
         let caller = Caller {

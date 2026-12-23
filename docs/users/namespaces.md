@@ -61,6 +61,10 @@ descriptor or value is EINVAL. The checks run in this order (observed):
 5. A caller that shares its root and working directory with another thread or process (`CLONE_FS`) cannot join a
    mount namespace (EINVAL).
 
+With several flags, checks 2 to 5 run for one kind at a time, in the order user, mnt, uts, ipc, pid, cgroup, net, and
+time, and the first refusal is the result. So a threaded process that is not root gets EPERM for uts and time
+together, but EUSERS for time alone.
+
 A pidfd with several flags joins either each kind or no kind. Joining the mount namespace makes its `/` the
 caller's root and working directory (observed), so a root process inside a chroot leaves it that way. Root in a
 chroot is not confined on Breenix, as on Linux (chroot(2)). The other joins leave the caller as it was, since it is
