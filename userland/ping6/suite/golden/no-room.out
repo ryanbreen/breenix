@@ -1,0 +1,6 @@
+PING ::1 (::1) 15 data bytes
+23 bytes from ::1: icmp_seq=1 ttl=64
+
+--- ::1 ping statistics ---
+1 packets transmitted, 1 received, 0% packet loss, time {time}ms
+

@@ -1,0 +1,38 @@
+{
+ "entries": [
+  {
+   "kind": "directory",
+   "path": "etc"
+  },
+  {
+   "kind": "directory",
+   "path": "proc"
+  },
+  {
+   "kind": "file",
+   "path": "etc/passwd",
+   "text": "root:x:0:0:root:/root:/bin/sh\n"
+  },
+  {
+   "kind": "file",
+   "path": "etc/group",
+   "text": "root:x:0:\n"
+  },
+  {
+   "kind": "file",
+   "path": "etc/shadow",
+   "text": "root:*:20000:0:99999:7:::\n",
+   "mode": "640"
+  },
+  {
+   "kind": "file",
+   "path": "etc/fstab",
+   "text": "# <file system> <mount point> <type> <options> <dump> <pass>\n/dev/root-disk / ext2 defaults 0 1\n/gone-noauto none swap noauto 0 0\n/gone-nofail none swap nofail,pri=5 0 0\nLABEL=gone none swap noauto,discard 0 0\n"
+  },
+  {
+   "kind": "file",
+   "path": "proc/swaps",
+   "text": "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/swap-disk                          partition\t1048572\t\t0\t\t-2\n/var/swap\\040file                       file\t\t2097148\t\t524288\t\t5\n"
+  }
+ ]
+}

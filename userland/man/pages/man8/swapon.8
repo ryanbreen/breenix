@@ -1,0 +1,123 @@
+.TH SWAPON 8 "December 2026" Wonderland "Administration"
+.SH NAME
+swapon \- start swapping to devices and files, or list the areas in use
+.SH SYNOPSIS
+.B swapon
+[\fIoptions\fR]
+.IR area ...
+.br
+.B swapon \-a
+[\fIoptions\fR]
+.br
+.B swapon
+[\fB\-s\fR|\fB\-\-show\fR[=\fIcolumns\fR]]
+.SH DESCRIPTION
+Ask the kernel to use each
+.IR area ,
+a block device or a file that mkswap(8) has prepared, for memory pages
+that it moves out of main memory. With no
+.I area
+and no \-a, list the areas in use.
+.PP
+An
+.I area
+is a path, or a tag:
+.BR LABEL= ,
+.BR UUID= ,
+.BR PARTLABEL= ,
+or
+.BR PARTUUID= .
+.PP
+Only the superuser may start swapping. Before it asks the kernel, swapon
+reads the area's header and checks it. It warns about an area that other
+users can read or write, or that root does not own. It refuses a file with
+holes.
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-all
+Use every entry of type swap in /etc/fstab. An entry with the option
+.B noauto
+is skipped, and so is an area that is in use. An entry with
+.B nofail
+is skipped if its area does not exist.
+.TP
+.BR \-d ", " \-\-discard [=\fIpolicy\fR]
+Tell the device about pages that are not in use.
+.B once
+does so for the whole area at first, and
+.B pages
+for each group of pages as it is freed. Without a policy the kernel does both.
+.TP
+.BR \-e ", " \-\-ifexists
+Skip areas that do not exist.
+.TP
+.BR \-f ", " \-\-fixpgsz
+Run mkswap(8) on an area that was made for another page size, and keep its
+label and UUID.
+.TP
+.BR \-o ", " \-\-options " \fIlist\fR"
+Use these fstab options, separated by commas:
+.BI pri= number\fR,
+.BR discard [=\fIpolicy\fR],
+and
+.BR nofail .
+.TP
+.BR \-p ", " \-\-priority " \fInumber\fR"
+Fill the area before those with a lower number, from 0 to 32767. Areas with
+the same number share the pages.
+.TP
+.BR \-T ", " \-\-fstab " \fIpath\fR"
+Read this file, or the files of this directory whose names end in .fstab,
+and not /etc/fstab.
+.TP
+.BR \-v ", " \-\-verbose
+Say what is done.
+.TP
+.BI \-L " label"
+Use the area with this label.
+.TP
+.BI \-U " uuid"
+Use the area with this UUID.
+.TP
+.BR \-s ", " \-\-summary
+List the areas in the form of /proc/swaps.
+.B \-\-show
+has replaced it.
+.TP
+.BR \-\-show [=\fIcolumns\fR]
+List the areas in a table. The columns are NAME, TYPE, SIZE, USED, PRIO,
+UUID, and LABEL. The first five are shown by default.
+.TP
+.B \-\-output\-all
+Show every column.
+.TP
+.B \-\-noheadings
+Leave out the headings.
+.TP
+.B \-\-raw
+Do not align the columns.
+.TP
+.B \-\-bytes
+Show sizes in bytes.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 for a usage error, and 255 when an area could not be used.
+.SH FILES
+/etc/fstab, /proc/swaps, /dev/disk/by\-label, /dev/disk/by\-uuid
+.SH NOTES
+A kernel without swap support answers
+.RB \(lq "Function not implemented" \(rq,
+which swapon reports for each area.
+.SH EXAMPLE
+.EX
+mkswap /var/swap
+swapon -p 5 /var/swap
+swapon --show
+.EE
+.SH SEE ALSO
+mkswap(8), swaplabel(8), swapoff(8), swapon(2), fstab(5)

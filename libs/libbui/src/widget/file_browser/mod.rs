@@ -255,6 +255,10 @@ pub struct FileBrowser {
     redraw: bool,
     /// Room the shell keeps at the path bar's left and right for its own controls.
     bar_room: (i32, i32),
+    /// Where the pointer was last, for rows that scroll under it.
+    at: Option<(i32, i32)>,
+    /// What a waiting "Go to" did, until `take_event`.
+    arrived: Event,
 }
 
 /// What the pointer is over.
@@ -310,6 +314,8 @@ impl FileBrowser {
             day: 0,
             redraw: true,
             bar_room: (0, 0),
+            at: None,
+            arrived: Event::None,
         };
         b.lay_out();
         let start = if start.is_empty() { home.to_vec() } else { path::resolve(start, home, home) };
@@ -567,8 +573,7 @@ impl FileBrowser {
     /// Scroll the rows by `dy` logical units (positive shows later rows).
     pub fn scroll_by(&mut self, dy: i32) {
         if self.rows.scroll_by(i64::from(dy)) {
-            self.rename = None;
-            self.relayout();
+            self.scrolled();
         }
     }
 
@@ -619,6 +624,12 @@ impl FileBrowser {
         changed
     }
 
+    /// What a "Go to" that waited for a folder did once the folder arrived: the same event `key`
+    /// gives when the folder was already read. Ask after `exchange` or `deliver`.
+    pub fn take_event(&mut self) -> Event {
+        core::mem::replace(&mut self.arrived, Event::None)
+    }
+
     /// Take in one folder's listing (what `exchange` does for each read).
     pub fn deliver(&mut self, folder: &[u8], listing: Result<Vec<Entry>, Vec<u8>>) {
         self.model.deliver(folder, listing);
@@ -636,9 +647,7 @@ impl FileBrowser {
                 }
                 match pending {
                     Pending::Tab => self.complete(),
-                    Pending::Go => {
-                        self.go();
-                    }
+                    Pending::Go => self.arrived = self.go(),
                 }
             }
         }
@@ -654,10 +663,18 @@ impl FileBrowser {
     /// The wheel: `delta_y` steps, positive scrolling up, three rows a step.
     pub fn wheel(&mut self, delta_y: i32) -> Event {
         if self.rows.scroll_by(-i64::from(delta_y) * 3 * i64::from(self.theme.row_height)) {
-            self.rename = None;
-            self.relayout();
+            self.scrolled();
         }
         Event::None
+    }
+
+    /// The rows moved under a still pointer: end a rename, and mark what is under it now.
+    fn scrolled(&mut self) {
+        self.rename = None;
+        if let Some((x, y)) = self.at {
+            self.hover = self.hit(x, y);
+        }
+        self.relayout();
     }
 
     /// The press last given to `pointer` became a drag of the app's, or the desktop took it: it
@@ -736,6 +753,7 @@ impl FileBrowser {
     pub fn pointer(&mut self, input: &InputState, held: Held) -> Event {
         self.now_ms = input.time_ms;
         let (x, y) = (input.mouse_x, input.mouse_y);
+        self.at = Some((x, y));
         if self.rows.dragging() {
             let before = self.rows.scroll();
             if self.rows.drag_bar(input) {
@@ -1346,6 +1364,13 @@ impl FileBrowser {
         (name, size, date)
     }
 
+    /// Where a name in the Name column ends, clear of the line that parts it from the next one.
+    fn name_end(&self) -> i32 {
+        let (name, size, _) = self.columns();
+        let t = &self.theme;
+        if size.w > 0 { size.x - t.space.l / 2 - 1 - t.space.s } else { name.right() }
+    }
+
     /// The disclosure triangle's square in a row.
     fn disclosure(&self, row: usize) -> Rect {
         let r = self.rows.row_rect(row);
@@ -1359,8 +1384,7 @@ impl FileBrowser {
         let r = self.rows.row_rect(row);
         let d = self.disclosure(row);
         let x = d.right() + self.layout.icon + self.theme.space.s * 2;
-        let (name, _, _) = self.columns();
-        Rect::new(x - TextField::pad(&self.theme, r.h - 2), r.y + 1, (name.right() - x).max(40), r.h - 2)
+        Rect::new(x - TextField::pad(&self.theme, r.h - 2), r.y + 1, (self.name_end() - x).max(40), r.h - 2)
     }
 
     /// The "Go to" panel.

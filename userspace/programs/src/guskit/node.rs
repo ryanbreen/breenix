@@ -56,6 +56,18 @@ pub fn hsv_to_rgb(hue: u16, sat: u8, val: u8) -> [u8; 3] {
     [r as u8, g as u8, b as u8]
 }
 
+/// The nearest hue, saturation, and value to a colour; a grey has no hue.
+pub fn rgb_to_hsv(color: [u8; 3]) -> (Option<u16>, u8, u8) {
+    let [r, g, b] = color.map(i32::from);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let span = most - least;
+    if span == 0 { return (None, 0, most as u8); }
+    // Sixtieths of the circle from the primary the colour is nearest to, rounded.
+    let (from, by) = if most == r { (0, g - b) } else if most == g { (120, b - r) } else { (240, r - g) };
+    let hue = (from + (60 * by + 360 * span + span / 2) / span).rem_euclid(360);
+    (Some(hue as u16), ((255 * span + most / 2) / most) as u8, most as u8)
+}
+
 /// Semantic collaboration state supplied by the session model.
 pub trait Collaboration {
     fn collab_value(&self) -> Value;
@@ -65,12 +77,15 @@ pub fn collab(bounds: [i64; 4], model: &impl Collaboration) -> Node {
 }
 
 /// A shared dialog's nodes (`Dialog::tree_nodes` under `key`, in logical units) in device
-/// pixels: its fields take the keys in `fields`, in order, and the dialog node carries `value`.
+/// pixels: its form's rows in `fields`, with what is inside them, are published under the row's
+/// own key, and the dialog node carries `value`.
 pub fn dialog(nodes: Vec<Node>, key: &str, fields: &[&str], value: Value, scale: i32) -> Vec<Node> {
-    let field_key = |k: &str| k.strip_prefix(key)?.strip_prefix(".field")?.parse::<usize>().ok().and_then(|i| fields.get(i));
+    let form = format!("{key}.form/");
+    let named = |k: &str| k.strip_prefix(&form).filter(|row| fields.contains(&row.split('/').next().unwrap_or(row))).map(String::from);
     nodes.into_iter().map(|mut n| {
         if n.key == key { n.value = value.clone(); }
-        if let Some(name) = field_key(&n.key) { n.key = (*name).into(); }
+        if let Some(name) = named(&n.key) { n.key = name; }
+        if let Some(name) = n.parent.as_deref().and_then(named) { n.parent = Some(name); }
         n.bounds = n.bounds.map(|v| v * i64::from(scale));
         n.clip = n.clip.map(|v| v * i64::from(scale));
         n

@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use libgfx::surface::Surface as FrameBuf;
 
 use super::context_menu::ContextMenu;
-use super::menu_panel::{self, MenuEvent, MenuItem};
+use super::menu_panel::{self, MenuEvent, MenuItem, MenuPanel};
 use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
 use crate::shortcut::Shortcut;
@@ -87,10 +87,16 @@ impl Choice {
     pub fn set_theme(&mut self, theme: &Theme) {
         self.theme = *theme;
     }
-    /// The width that shows the longest option whole.
+    /// The width that shows the longest option whole, in the control and in its menu.
     pub fn preferred_width(&self, theme: &Theme) -> i32 {
         let widest = self.options.iter().map(|o| text::text_width(o.as_bytes(), theme)).max().unwrap_or(0);
-        widest + theme.space.l + Self::mark_width(theme)
+        (widest + theme.space.l + Self::mark_width(theme)).max(MenuPanel::new(self.items()).content_width(theme))
+    }
+    /// The menu's items. A menu takes action 0 as no answer (`menu_panel::NO_ACTION`), so option
+    /// 0 is action 1.
+    fn items(&self) -> Vec<MenuItem> {
+        self.options.iter().enumerate()
+            .map(|(i, o)| MenuItem::checkable(o.clone().into_bytes(), i as u16 + 1, Shortcut::NONE, i == self.chosen)).collect()
     }
     /// The room the mark takes at the control's right.
     fn mark_width(theme: &Theme) -> i32 {
@@ -115,12 +121,9 @@ impl Choice {
     }
 
     fn open(&mut self) {
-        // A menu takes action 0 as no answer (`menu_panel::NO_ACTION`), so option 0 is action 1.
-        let items = self.options.iter().enumerate()
-            .map(|(i, o)| MenuItem::checkable(o.clone().into_bytes(), i as u16 + 1, Shortcut::NONE, i == self.chosen)).collect();
         // Its shadow stays clear of the control.
-        let at = (self.rect.x, self.rect.bottom() + self.theme.space.s + self.theme.space.xs);
-        let mut menu = ContextMenu::open(items, at, self.window, &self.theme);
+        let gap = self.theme.space.s + self.theme.space.xs;
+        let mut menu = ContextMenu::open_under(self.items(), self.rect, gap, self.window, &self.theme);
         menu.highlight(self.chosen);
         self.menu = Some(menu);
         self.redraw = true;

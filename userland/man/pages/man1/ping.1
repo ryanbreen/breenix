@@ -1,18 +1,27 @@
 .TH PING 1 "December 2026" "Wonderland"
 .SH NAME
-ping \- measure IPv4 echo delivery and delay
+ping \- measure echo delivery and delay
 .SH SYNOPSIS
 .B ping
 [\-4q] [\-c count] [\-i seconds] [\-W seconds] [\-s bytes] destination
+.br
+.B ping \-6
+[options] destination
 .SH DESCRIPTION
 Send ICMP echo requests until interrupted or the count is reached.
 A matching reply must come from the destination with the original
 identifier, sequence number, and data.
 The most recent 4096 sends are retained for delayed replies.
+.PP
+With \-6, or for a destination with an IPv6 address and no IPv4 address,
+ping sends ICMPv6 echo requests and takes the options of ping6(1).
 .SH OPTIONS
 .TP
 .B \-4
-Use IPv4, the default.
+Use IPv4 only.
+.TP
+.B \-6
+Use IPv6 only, with the options of ping6(1).
 .TP
 .BR \-c ", " \-\-count
 Send this many requests.
@@ -36,3 +45,5 @@ The system must allow an ICMP datagram socket or a privileged raw ICMP socket.
 .SH EXIT STATUS
 A successful run with at least one reply exits with status zero.
 Other runs exit with a nonzero status.
+.SH SEE ALSO
+ping6(1), traceroute(1)

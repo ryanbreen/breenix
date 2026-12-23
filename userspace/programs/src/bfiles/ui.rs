@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use libbui::drag::{self, Drag, DragEvent, DragLabel};
 use libbui::shortcut::Shortcut;
@@ -20,6 +21,7 @@ use libbui::widget::file_browser::{
 use libbui::widget::context_menu::ContextMenu;
 use libbui::widget::menu_bar::{bar_height, Menu, MenuBar, MenuEvent, MenuItem};
 use libbui::widget::progress::{Progress as Bar, ProgressBar, ProgressEvent};
+use libbui::widget::tooltip::{Hint, Tooltip};
 use libbui::widget::Widget;
 use libbui::{drawing as shapes, text, InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
@@ -142,6 +144,10 @@ pub struct App {
     pending_rename: Option<Vec<u8>>,
     hover: Option<Tool>,
     pressed: Option<Tool>,
+    /// A toolbar button's name, once the pointer has rested on it, and when to look again.
+    tooltip: Tooltip,
+    tooltip_due: Option<(Instant, u64)>,
+    now_ms: u64,
     effects: Vec<Effect>,
     redraw: bool,
     /// The local time now, for the Trash's records.
@@ -251,6 +257,9 @@ impl App {
             pending_rename: None,
             hover: None,
             pressed: None,
+            tooltip: Tooltip::new(Rect::new(0, 0, w, h)),
+            tooltip_due: None,
+            now_ms: 0,
             effects: Vec::new(),
             redraw: true,
             local_now: 0,
@@ -280,12 +289,28 @@ impl App {
     }
 
     pub fn set_time(&mut self, time_ms: u64) {
+        self.now_ms = time_ms;
         self.browser.set_time(time_ms);
+    }
+
+    /// How long the loop may sleep: until the tooltip is due, or `most`. It shows a tooltip that
+    /// is due.
+    pub fn rest(&mut self, most: Duration) -> Duration {
+        let now = Instant::now();
+        if let Some((_, target_ms)) = self.tooltip_due.filter(|(at, _)| *at <= now) {
+            self.tooltip_due = None;
+            self.redraw |= self.tooltip.tick(target_ms);
+        }
+        if let Some(delay) = self.tooltip.wake() {
+            self.tooltip_due = Some((now + Duration::from_millis(delay), self.now_ms + delay));
+        }
+        self.tooltip_due.map_or(most, |(at, _)| most.min(at.saturating_duration_since(now)))
     }
 
     pub fn set_focused(&mut self, focused: bool) {
         self.browser.set_focused(focused);
         if !focused {
+            self.tooltip.hide();
             self.held = Held::default();
             self.option = false;
             self.context = None;
@@ -319,6 +344,8 @@ impl App {
         let lead = 2 * TOOL_W + TOOL_GAP + theme.space.s;
         let trail = 3 * TOOL_W + 2 * TOOL_GAP + theme.space.s;
         self.browser.set_bar_room(lead, trail);
+        self.tooltip.set_rect(Rect::new(0, 0, self.w, self.h));
+        self.tooltip_due = None;
         if let Some(r) = &mut self.running {
             let pad = theme.space.l;
             let area = Rect::new(rect.x, rect.bottom(), rect.w, panel);
@@ -353,6 +380,7 @@ impl App {
         self.held = Held { shift: input.shift, primary: input.logo || input.ctrl };
         self.option = input.alt;
         self.redraw = true;
+        self.tooltip.hide();
         if let Some((d, asking)) = &mut self.dialog {
             let asking = *asking;
             if let DialogEvent::Chose(id) = d.key(input) {
@@ -405,6 +433,7 @@ impl App {
     }
 
     pub fn wheel(&mut self, delta_y: i32) {
+        self.redraw |= self.tooltip.hide();
         if let Some(m) = &mut self.context {
             m.scroll_by(delta_y.signum());
             self.redraw = true;
@@ -427,6 +456,7 @@ impl App {
             return;
         }
         self.menu.close();
+        self.tooltip.hide();
         if let BrowserEvent::ContextMenu { paths, x, y } = self.browser.secondary(x, y) {
             self.sync_menus();
             let items = self.context_items(&paths);
@@ -505,6 +535,11 @@ impl App {
     /// at logical coordinates.
     pub fn pointer(&mut self, input: &InputState) {
         let (x, y) = (input.mouse_x, input.mouse_y);
+        let covered = self.context.is_some() || self.dialog.is_some() || self.drag.is_dragging() || self.menu.is_open();
+        let tools = if covered { Vec::new() } else { self.tool_rects() };
+        self.tooltip.update(input, tools.iter().filter(|(t, _)| !matches!(t, Tool::PutBack | Tool::Empty))
+            .map(|&(t, control)| Hint { control, text: tool_name(t), shortcut: tool_shortcut(t) }));
+        self.redraw |= self.tooltip.last_update_redraw();
         if let Some(m) = &mut self.context {
             let event = m.update(input);
             self.context_event(event);
@@ -625,6 +660,7 @@ impl App {
             self.drag.cancel();
         }
         self.browser.forget_click();
+        self.tooltip.hide();
         self.target = None;
         self.hover = None;
         self.pressed = None;
@@ -913,6 +949,11 @@ impl App {
         }
         if self.browser.exchange(source) {
             self.redraw = true;
+        }
+        // A Go to Folder that waited for its folder's listing moves the window now.
+        match self.browser.take_event() {
+            BrowserEvent::None => {}
+            went => self.browser_event(went),
         }
         self.poll_job();
         if !self.pending_select.is_empty() {
@@ -1204,6 +1245,7 @@ impl App {
             text::draw_label_at(fb, label.as_bytes(), r.x + (r.w - lw) / 2, &r, t.text.small, ink, t);
         }
 
+        self.tooltip.draw(fb, t);
         // Menus over everything but a drag and a dialog.
         self.menu.draw(fb, t);
         if let Some(m) = &self.context {
@@ -1237,14 +1279,7 @@ impl App {
         out.extend(self.menu.tree_nodes("menu", Some("root"), whole, theme));
         out.extend(self.browser.tree_nodes("browser", Some("root"), whole, theme));
         for (tool, r) in self.tool_rects() {
-            let name = match tool {
-                Tool::Back => "Back",
-                Tool::Forward => "Forward",
-                Tool::NewFolder => "New Folder",
-                Tool::Info => "Get Info",
-                Tool::Trash => "Move to Trash",
-                Tool::PutBack | Tool::Empty => status_label(tool),
-            };
+            let name = tool_name(tool);
             let mut flags = vec![Flag::Visible];
             if self.tool_enabled(tool) {
                 flags.push(Flag::Enabled);
@@ -1258,6 +1293,7 @@ impl App {
             out.extend(run.bar.tree_nodes("progress", Some("root"), whole, theme));
         }
         out.push(node("status", Role::Status, &self.status_line(), self.status_rect(), vec![Flag::Visible, Flag::Enabled]));
+        out.extend(self.tooltip.tree_nodes("tooltip", Some("root"), whole, theme));
         if let Some(m) = &self.context {
             out.extend(m.tree_nodes("context", Some("root"), whole, theme));
         }
@@ -1265,6 +1301,29 @@ impl App {
             out.extend(d.tree_nodes("dialog", Some("root"), whole));
         }
         out
+    }
+}
+
+/// A button's name, as its tooltip and the UI tree give it.
+fn tool_name(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Back => "Back",
+        Tool::Forward => "Forward",
+        Tool::NewFolder => "New Folder",
+        Tool::Info => "Get Info",
+        Tool::Trash => "Move to Trash",
+        Tool::PutBack | Tool::Empty => status_label(tool),
+    }
+}
+
+/// The shortcut the menus give a toolbar button's action.
+fn tool_shortcut(tool: Tool) -> Shortcut {
+    match tool {
+        Tool::Back => Shortcut::cmd(b'['),
+        Tool::Forward => Shortcut::cmd(b']'),
+        Tool::NewFolder => Shortcut::cmd_shift(b'n'),
+        Tool::Info => Shortcut::cmd(b'i'),
+        Tool::Trash | Tool::PutBack | Tool::Empty => Shortcut::NONE,
     }
 }
 

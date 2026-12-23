@@ -5,5 +5,11 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
+[dependencies]
+bu-mount = { path = "../bu-mount" }
+bu-probe = { path = "../bu-probe" }
+bu-sys = { path = "../bu-sys" }
+bu-uuid = { path = "../bu-uuid" }
+
 [lints]
 workspace = true

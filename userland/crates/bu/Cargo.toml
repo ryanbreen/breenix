@@ -596,6 +596,11 @@ cron = { path = "../../cron" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }
+newgidmap = { path = "../../newgidmap" }
+newuidmap = { path = "../../newuidmap" }
+ping6 = { path = "../../ping6" }
+swapoff = { path = "../../swapoff" }
+swapon = { path = "../../swapon" }
 
 [[test]]
 name = "entry"

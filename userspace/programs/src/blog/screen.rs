@@ -29,11 +29,13 @@ pub struct Tab {
     pub view: View,
     /// Whether the file has been there to read.
     pub open: bool,
+    /// Why the file could not be read the last time, unless it was not there.
+    pub error: Option<String>,
 }
 
 impl Tab {
     pub fn new(path: String) -> Self {
-        Self { path, tail: Tail::new(), view: View::new(), open: false }
+        Self { path, tail: Tail::new(), view: View::new(), open: false, error: None }
     }
 
     fn apply(&mut self, command: Command, visible: usize) {
@@ -173,8 +175,20 @@ impl Screen {
         let tab = &self.tabs[self.bar.selected()];
         let layout = &self.layout;
         if !tab.open || tab.tail.line_count() == 0 {
-            let area = Rect::new(theme.space.xl, self.strip_h(), self.size.0 - 2 * theme.space.xl, self.status().y - self.strip_h());
-            let note = if tab.open { "This log is empty".into() } else { format!("Waiting for {}", tab.path) };
+            let mut area = Rect::new(theme.space.xl, self.strip_h(), self.size.0 - 2 * theme.space.xl, self.status().y - self.strip_h());
+            let note = match &tab.error {
+                Some(_) => format!("Can\u{2019}t read {}", tab.path),
+                None if tab.open => "This log is empty".into(),
+                None => format!("Waiting for {}", tab.path),
+            };
+            if let Some(error) = &tab.error {
+                // The reason stands under the note, the two centred together.
+                let (h, under) = (text::line_height_at(theme.text.heading, theme), text::line_height_at(theme.text.body, theme));
+                let top = area.y + (area.h - h - theme.space.s - under) / 2;
+                let reason = Rect::new(area.x, top + h + theme.space.s, area.w, under);
+                text::draw_in(fb, error, &reason, Align::Center, theme.text.body, theme.text_secondary, theme);
+                (area.y, area.h) = (top, h);
+            }
             text::draw_in(fb, &note, &area, Align::Center, theme.text.heading, theme.text_secondary, theme);
         }
         let all = [0, 0, fb.width() as i32, fb.height() as i32];
@@ -265,8 +279,11 @@ impl Screen {
             flags: vec![Flag::Enabled, Flag::Visible],
         };
         let lines = node::lines_view(&tab.tail, tab.view.offset, self.layout.visible, tab.view.matched);
-        let state = node::status_view(index, &tab.path, tab.view.follow, tab.open, &tab.view.query, tab.view.matched,
+        let mut state = node::status_view(index, &tab.path, tab.view.follow, tab.open, &tab.view.query, tab.view.matched,
             tab.view.matches, &tab.tail, &self.mono.path, self.mono.size);
+        if let Some(error) = &tab.error {
+            (state["state"], state["error"]) = ("unreadable".into(), error.as_str().into());
+        }
         let mut children = vec![node("status", Some("lines"), Role::Status, "Status", state, status)];
         if self.strip_h() != 0 {
             children.extend(self.bar.tree_nodes("tabs", Some("lines"), window, Theme::active()));

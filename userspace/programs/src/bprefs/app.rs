@@ -7,7 +7,7 @@ use crate::datetime::DateTime;
 use crate::netconf::{self, MAX_HOSTNAME, MAX_SERVERS_FIELD};
 use crate::network::{Iface, Network};
 use crate::rules::{self, Account, Change, Refusal};
-use crate::timeconf::{self, MAX_SERVERS_TEXT, MAX_ZONE, TIME_TEXT};
+use crate::timeconf::{self, MAX_SERVERS_TEXT, TIME_TEXT};
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MIN_NEW_SECRET};
 use libbui::widget::dialog::{Dialog, Kind};
 use libbui::widget::form::{Form, Row, Section};
@@ -262,11 +262,17 @@ pub struct Entry {
     /// What it holds when the sheet opens, and the quiet text it shows while it is empty.
     first: String,
     hint: &'static str,
+    /// What it is one of, when it is picked from a list in place of typed.
+    pub options: Vec<String>,
 }
 
 impl Entry {
     fn text(key: &'static str, label: &'static str, max_chars: usize) -> Self {
-        Self { key, label, secret: false, max_chars, first: String::new(), hint: "" }
+        Self { key, label, secret: false, max_chars, first: String::new(), hint: "", options: Vec::new() }
+    }
+    /// One of `options`, starting at `first`.
+    fn choice(key: &'static str, label: &'static str, options: Vec<String>, first: String) -> Self {
+        Self { options, first, ..Self::text(key, label, 0) }
     }
     fn secret(key: &'static str, label: &'static str) -> Self {
         Self { secret: true, ..Self::text(key, label, 0) }
@@ -280,6 +286,9 @@ impl Entry {
         self
     }
     fn row(&self) -> Row {
+        if !self.options.is_empty() {
+            return Row::choice(self.key, self.label, &self.options, self.options.iter().position(|o| *o == self.first).unwrap_or(0));
+        }
         let row = if self.secret { Row::secret(self.key, self.label) } else { Row::field(self.key, self.label, self.max_chars) };
         row.placeholder(self.hint).filled(&self.first)
     }
@@ -332,7 +341,7 @@ impl Sheet {
         (self.login, self.target) = (login, target);
         self
     }
-    /// What is typed in entry `key`, borrowed from its field.
+    /// What is typed or picked in entry `key`, borrowed from its control.
     pub fn entry(&self, key: &str) -> &[u8] {
         self.dialog.form().map_or(&[], |form| form.bytes(key))
     }
@@ -409,6 +418,9 @@ pub struct App {
     pub submit: bool,
     /// The window's place, which a sheet stands in the middle of.
     pub window: Rect,
+    /// Lists the system's compiled time zones, for the sheet that sets one. The main loop
+    /// gives it; until then the list is empty.
+    pub zones: fn() -> Vec<String>,
 }
 
 impl App {
@@ -433,6 +445,7 @@ impl App {
             reload: false,
             submit: false,
             window: Rect::new(0, 0, 0, 0),
+            zones: Vec::new,
         }
     }
 
@@ -668,25 +681,43 @@ impl App {
         self.sheet = Some(Sheet::open(kind, &title, message, confirm, fields, self.window).on(login, target));
     }
 
+    /// The selected interface's address, netmask or prefix length, and gateway: its stanza's
+    /// where that gives an address, or else the ones it has now.
+    fn static_now(&self) -> [String; 3] {
+        let Some(iface) = self.selected_iface() else { return Default::default() };
+        let routed = || self.network().and_then(|n| n.gateway.as_ref()).filter(|(_, dev)| *dev == iface.name).map(|(gw, _)| gw.clone());
+        let configured = iface.configured.as_ref().and_then(|c| Some((c.address.clone()?, c)));
+        let (address, netmask, gateway) = match configured {
+            Some((address, c)) => (address, c.netmask.clone(), c.gateway.clone()),
+            None => (iface.addresses.first().cloned().unwrap_or_default(), None, routed()),
+        };
+        let (address, prefix) = address.split_once('/').map_or((address.as_str(), ""), |parts| parts);
+        [address.to_string(), netmask.unwrap_or_else(|| prefix.to_string()), gateway.unwrap_or_default()]
+    }
+
     /// The network pane's sheets. An interface sheet names the selected
-    /// interface; each asks for the caller's password unless the caller is root.
+    /// interface; each opens with the present values, and asks for the caller's
+    /// password unless the caller is root.
     fn open_network(&mut self, button: Button) {
         let iface = self.selected_iface().map(|i| i.name.clone()).unwrap_or_default();
         let mut fields = Vec::new();
         let (kind, title, message, login) = match button {
             Button::UseDhcp => (SheetKind::Dhcp, "Use DHCP".to_string(), format!("Configure {iface} by DHCP?"), iface),
             Button::SetStatic => {
-                fields.push(Entry::text("address", "Address", 15));
-                fields.push(Entry::text("netmask", "Netmask", 15));
-                fields.push(Entry::text("gateway", "Gateway", 15));
+                let [address, netmask, gateway] = self.static_now();
+                fields.push(Entry::text("address", "Address", 15).filled(address));
+                fields.push(Entry::text("netmask", "Netmask", 15).filled(netmask));
+                fields.push(Entry::text("gateway", "Gateway", 15).filled(gateway));
                 (SheetKind::Static, format!("Static Address for {iface}"), "The netmask may be a prefix length, such as 24.".to_string(), iface)
             }
             Button::SetDns => {
-                fields.push(Entry::text("servers", "Name servers", MAX_SERVERS_FIELD));
+                let now = self.network().map(|n| n.nameservers.join(" ")).unwrap_or_default();
+                fields.push(Entry::text("servers", "Name servers", MAX_SERVERS_FIELD).filled(now));
                 (SheetKind::Dns, "DNS Servers".to_string(), "Up to three addresses, separated by spaces.".to_string(), String::new())
             }
             Button::SetHostname => {
-                fields.push(Entry::text("hostname", "Host name", MAX_HOSTNAME));
+                let now = self.network().map(|n| n.hostname.clone()).unwrap_or_default();
+                fields.push(Entry::text("hostname", "Host name", MAX_HOSTNAME).filled(now));
                 (SheetKind::Hostname, "Host Name".to_string(), "Letters, digits, hyphens, and dots.".to_string(), String::new())
             }
             _ => return,
@@ -698,16 +729,30 @@ impl App {
         self.sheet = Some(Sheet::open(kind, &title, message, "Apply", fields, self.window).on(login, target));
     }
 
+    /// UTC and the system's compiled zones, with the present one among them.
+    fn zone_list(&self, now: &str) -> Vec<String> {
+        let mut zones = (self.zones)();
+        zones.push(now.to_string());
+        zones.retain(|zone| zone != timeconf::UTC);
+        zones.sort();
+        zones.dedup();
+        zones.insert(0, timeconf::UTC.to_string());
+        zones
+    }
+
     /// The date and time pane's sheets, each asking for the caller's password
-    /// unless the caller is root. Turning network time on offers the servers
-    /// the site file lists now, to keep or change.
+    /// unless the caller is root. Each opens with the present values: the zone,
+    /// the clock, or the servers the site file lists, to keep or change.
     fn open_time(&mut self, button: Button) {
         let Some(datetime) = self.datetime() else { return };
         let mut fields = Vec::new();
         let (kind, title, message, confirm) = match button {
             Button::SetZone => {
-                fields.push(Entry::text("zone", "Time zone", MAX_ZONE));
-                (SheetKind::Zone, "Time Zone", "A name under /usr/share/zoneinfo, such as Europe/Paris, or UTC.", "Apply")
+                let now = datetime.zone.name().unwrap_or(timeconf::UTC);
+                let zones = self.zone_list(now);
+                let message = if zones.len() == 1 { "This system has no zones besides UTC. Compile more into /usr/share/zoneinfo with zic." } else { "" };
+                fields.push(Entry::choice("zone", "Time zone", zones, now.to_string()));
+                (SheetKind::Zone, "Time Zone", message, "Apply")
             }
             Button::NetworkTime if datetime.network_time => {
                 (SheetKind::NetworkTime(false), "Turn Off Network Time", "Stop setting the clock from time servers?", "Turn Off")
@@ -717,7 +762,8 @@ impl App {
                 (SheetKind::NetworkTime(true), "Turn On Network Time", "Up to four servers, separated by spaces; none uses the servers DHCP gives.", "Turn On")
             }
             Button::SetTime => {
-                fields.push(Entry::text("time", "Date and time", TIME_TEXT));
+                let now = datetime.clock.get(..TIME_TEXT).unwrap_or_default();
+                fields.push(Entry::text("time", "Date and time", TIME_TEXT).filled(now.to_string()));
                 (SheetKind::Time, "Set Date & Time", "Enter the local time as YYYY-MM-DD HH:MM:SS.", "Set")
             }
             _ => return,
