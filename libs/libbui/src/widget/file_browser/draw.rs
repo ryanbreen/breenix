@@ -251,10 +251,6 @@ fn draw_goto(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme, palette: &Palett
     let title = Rect::new(panel.x + theme.space.l, panel.y + theme.space.l, panel.w, 18);
     put(fb, b"Go to folder", title.x, &title, theme.text.heading, theme.text_primary, theme);
     g.field.draw(fb, theme);
-    if g.field.text().is_empty() {
-        let f = g.field.rect;
-        put(fb, b"~/Pictures, /mnt/shared, or a path from here", f.x + 5, &f, theme.text.body, mix(theme.text_secondary, group.back, 70), theme);
-    }
     let field = g.field.rect;
     let line = Rect::new(panel.x + theme.space.l, field.bottom() + theme.space.m, panel.w - 2 * theme.space.l, 16);
     match &g.error {
@@ -369,14 +365,14 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
     out.extend(b.rows.bar_nodes(key, clip, true));
     if let Some(rn) = &b.rename {
         use crate::widget::Widget;
-        out.push(rn.field.tree_node(&format!("{key}/rename"), Some(key), clip));
+        out.extend(rn.field.tree_nodes(&format!("{key}/rename"), Some(key), clip, &b.theme));
     }
     if let Some(g) = &b.goto {
         use crate::widget::Widget;
         let panel = b.goto_panel();
         let dk = format!("{key}/goto");
         out.push(node(&dk, Some(key), Role::Dialog, "Go to folder", panel, clip));
-        out.push(g.field.tree_node(&format!("{dk}/field"), Some(&dk), clip));
+        out.extend(g.field.tree_nodes(&format!("{dk}/field"), Some(&dk), clip, &b.theme));
         if let Some(e) = &g.error {
             out.push(node(&format!("{dk}/error"), Some(&dk), Role::Status, &name(e), panel, clip));
         }

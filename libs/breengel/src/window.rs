@@ -512,6 +512,7 @@ impl Window {
     /// its handler has returned. Returns how many events were delivered.
     pub fn dispatch(&mut self, mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
         let raw = self.read(false, 0)?;
+        crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
         Ok(count)
@@ -520,6 +521,7 @@ impl Window {
     /// Like `dispatch`, waiting up to `timeout_ns` for the first event.
     pub fn wait_dispatch(&mut self, timeout_ns: u64, mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
         let raw = self.read(true, timeout_ns)?;
+        crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
         Ok(count)

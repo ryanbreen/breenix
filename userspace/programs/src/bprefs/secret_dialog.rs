@@ -3,7 +3,7 @@
 //! writes when it is cleared or dropped. It is kept out of growable strings,
 //! drawn as dots, and the UI tree reports its length in place of its value.
 
-use crate::secret_field::SecretField;
+use libbui::secret_field::SecretField;
 
 /// A plain text field, such as a full or account name.
 #[derive(Default)]

@@ -21,12 +21,6 @@ mod greeter_side;
 mod accounts;
 #[path = "../userspace/programs/src/bgreet/model.rs"]
 mod model;
-#[path = "../userspace/programs/src/secret_field.rs"]
-mod secret_field;
-/// The secret buffer's size, as bgreet gives it to the shared secret field.
-mod wire {
-    pub use crate::protocol::MAX_SECRET;
-}
 
 use test_login::{decide, Facts};
 
