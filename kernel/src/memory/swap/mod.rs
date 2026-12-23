@@ -38,8 +38,8 @@ use x86_64::{structures::paging::PhysFrame, PhysAddr};
 
 const PAGE: u64 = header::PAGE as u64;
 
-/// The device an area is on. The claim keeps every other use of its sectors out
-/// until the area is off.
+/// The device an area is on. The claim keeps mounts, writers, and other areas
+/// off its sectors until the area is off.
 struct Backing {
     name: NodeName,
     extent: Extent,
@@ -176,8 +176,8 @@ pub(crate) fn turn_off(extent: Extent) -> Result<(), u64> {
     emptied
 }
 
-/// How long `empty` goes on when nothing it can reach has a page in the area
-/// and slots stay in use: by a page table that is being built or taken down,
+/// How long `empty` goes on when it finds no page of the area in an address
+/// space and slots stay in use: by a page table that is being built or taken down,
 /// or a write on its way.
 const PATIENCE_NS: u64 = 10_000_000_000;
 const PAUSE_NS: u64 = 20_000_000;
@@ -251,7 +251,7 @@ pub(crate) fn list() -> Result<Vec<(NodeName, Usage)>, u64> {
     Ok(list)
 }
 
-/// In pages: all of swap, what is free, and what is still in memory too.
+/// In pages: the size of swap, what is free, and what is still in memory too.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Totals {
     pub total: u64,

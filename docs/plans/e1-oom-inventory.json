@@ -126,6 +126,62 @@
    "reason": "The resize follows a try_reserve_exact of the same length."
   },
   {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM from the open or read of /proc/swaps",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "generate_swaps"
+   ],
+   "status": "converted",
+   "reason": "The report grows a TryString, and its name buffer has a fixed size."
+  },
+  {
+   "file": "kernel/src/memory/swap/mod.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from the open or read of /proc/swaps",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "list"
+   ],
+   "status": "converted",
+   "reason": "The pushes follow a try_reserve_exact of the most areas there can be."
+  },
+  {
+   "file": "kernel/src/memory/swap/paging.rs",
+   "owner": "E1-12",
+   "error": "the page stays mapped",
+   "rollback": "before the page is unmapped",
+   "functions": [
+    "Batch::fill"
+   ],
+   "status": "converted",
+   "reason": "The insert is Shadow::insert, which is fallible; the other pushes are into arrays."
+  },
+  {
+   "file": "kernel/src/memory/swap/shadow.rs",
+   "owner": "E1-12",
+   "error": "the page stays mapped; ENOMEM or EAGAIN from fork",
+   "rollback": "before the page is unmapped or the child is published",
+   "functions": [
+    "Shadow::copy_from",
+    "Shadow::insert"
+   ],
+   "status": "converted",
+   "reason": "Each insert follows a try_reserve, and a chunk is made with try_new_zeroed."
+  },
+  {
+   "file": "kernel/src/memory/swap/slots.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from swapon(2)",
+   "rollback": "before the area is on",
+   "functions": [
+    "Slots::new"
+   ],
+   "status": "converted",
+   "reason": "The resize follows a try_reserve_exact of the same length."
+  },
+  {
    "file": "kernel/src/block/claims.rs",
    "owner": "E1-18",
    "error": "ENOMEM from mount(2) or open(2)",

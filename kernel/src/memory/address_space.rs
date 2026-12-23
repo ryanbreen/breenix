@@ -352,8 +352,8 @@ impl MemorySnapshot {
 /// The kernel's side of `resolve_fault` (E2.9, docs/plans/e2-sleepable-contexts.md
 /// §5.2): a fault parks through `task::park` on the progress sequence it
 /// read. A fault that finds no frame waits for a pass of `swapd` when there is
-/// room in swap. Otherwise nothing frees memory on demand, and it fails as out
-/// of memory, E1's rule.
+/// room in swap. Otherwise it fails as out of memory, E1's rule, since memory is
+/// not freed on demand.
 pub struct KernelFaultEnv;
 
 static FAULT_RESTARTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);

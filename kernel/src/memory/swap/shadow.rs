@@ -4,8 +4,8 @@
 //! A swapped page has no hardware entry: to the page tables it is an absent
 //! page like any other, and the walkers of both architectures need no rule for
 //! it. This table, part of the page table (`ProcessPageTable::swapped`) and
-//! under the same lock, says where the page is. An address space with nothing
-//! swapped has no chunks, and asking it costs one test.
+//! under the same lock, says where the page is. An address space without
+//! swapped pages has no chunks, and asking it costs one test.
 //!
 //! Each entry owns one reference to its slot. Whoever takes an entry out gives
 //! that reference up.
@@ -155,7 +155,7 @@ impl Shadow {
     }
 
     /// Take out the last region's entries, for a teardown that works in steps.
-    /// False once there are none.
+    /// False when there was no region left.
     pub fn clear_last(&mut self, mut release: impl FnMut(Entry)) -> bool {
         let Some(region) = self.regions.pop() else { return false };
         self.pages -= u64::from(region.held);
@@ -163,7 +163,7 @@ impl Shadow {
         true
     }
 
-    /// Give this space, which has nothing swapped, the entries `other` has
+    /// Give this space, which has no swapped pages, the entries `other` has
     /// outside the ranges `skip` takes. `hold` takes a reference for each. An
     /// error leaves the entries copied so far, which are this space's own.
     pub fn copy_from(

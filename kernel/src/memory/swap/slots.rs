@@ -1,8 +1,8 @@
 //! The slots of one swap area. Compiled unchanged by `tools/swap-host-tests`.
 //!
-//! A slot is one page of the area. It is in use while anything refers to it: a
+//! A slot is one page of the area. It is in use while it is referred to by a
 //! process's swapped page, the write that fills it, or a read that has not
-//! finished. A slot in use never changes what it holds, and it is not given out
+//! finished. What a slot in use holds does not change, and it is not given out
 //! again until the last reference goes, so a slow read or write cannot meet
 //! another page's bytes.
 //!
@@ -21,7 +21,7 @@ const REFS: u64 = (1 << REFS_BITS) - 1;
 const FRAMES: u64 = 1 << (64 - REFS_BITS);
 
 pub struct Slots {
-    /// Word 0 is the header's page, which is never given out.
+    /// Word 0 is the header's page, which is not given out.
     words: Vec<u64>,
     /// The first free slot, or 0.
     free: u32,
@@ -31,7 +31,7 @@ pub struct Slots {
 }
 
 impl Slots {
-    /// Slots 1 to `last`, all free. None when there is no memory for them.
+    /// Slots 1 to `last`, free. `None` when there is no memory for them.
     pub fn new(last: u32) -> Option<Self> {
         let count = last as usize + 1;
         let mut words = Vec::new();

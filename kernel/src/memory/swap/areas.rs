@@ -7,7 +7,7 @@ use super::slots::Slots;
 pub const MOST_AREAS: usize = 32;
 
 /// Where a swapped page is: slot `slot` of area `area`. Slot 0 is the area's
-/// header, so an entry's word is never 0.
+/// header, so an entry's word is not 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     area: u8,
@@ -131,7 +131,7 @@ impl<D> Areas<D> {
         }
     }
 
-    /// Turn an area off, once nothing refers to its slots.
+    /// Turn an area off, once its slots are free.
     pub fn remove(&mut self, index: usize) -> Option<Area<D>> {
         self.list[index].take_if(|area| area.slots.used() == 0)
     }
@@ -141,7 +141,7 @@ impl<D> Areas<D> {
         self.iter().filter(|(_, area)| !area.closed).map(|(_, area)| u64::from(area.slots.total() - area.slots.used())).sum()
     }
 
-    /// The pages of every area, those in use, and those still in a frame.
+    /// The areas' pages, those in use, and those still in a frame.
     pub fn totals(&self) -> [u64; 3] {
         self.iter().fold([0; 3], |[total, used, framed], (_, area)| {
             let slots = &area.slots;

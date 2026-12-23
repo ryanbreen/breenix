@@ -13,8 +13,8 @@
 //! a device), and writers do not exclude writers, as open(2) has no rule
 //! against two.
 //!
-//! A swap area claims its sectors against every other use of them, another
-//! area's too. It does not hold the rest of its disk: a swap partition sits
+//! A swap area claims its sectors against a mount, a writer, and another swap
+//! area. It does not hold the rest of its disk: a swap partition sits
 //! beside the partitions the system mounts.
 
 use crate::block::BlockDevice;

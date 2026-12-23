@@ -104,7 +104,7 @@ impl Batch {
                 break;
             };
             let address = page.start_address().as_u64();
-            // A range none of whose pages can go is passed in one step.
+            // A range whose pages must stay is passed in one step.
             let stays = match mapping.vmas.find(address) {
                 Some(vma) if swappable(vma) => memory_locks.end_of(address),
                 Some(vma) => Some(vma.end.as_u64()),
@@ -254,7 +254,7 @@ pub(crate) enum Found {
 
 /// Look for a fault's page in swap. The caller holds the mapping lock shared.
 /// `slot` takes the page to bring back once no lock is held. A fault that may
-/// not wait passes none, and gets SIGBUS, which a kernel copy turns into
+/// not wait has no `slot`, and gets SIGBUS, which a kernel copy turns into
 /// EFAULT, as for an absent page of a file (`file_map::resolve_page`).
 pub(crate) fn look(
     space: &AddressSpace,
@@ -306,7 +306,7 @@ impl Drop for NewFrame {
 }
 
 impl SwapIn {
-    /// None when the slot has as many references as it can count.
+    /// `None` when the slot has as many references as it can count.
     pub fn hold(page: u64, entry: Entry) -> Option<Self> {
         super::hold(entry).then_some(Self { page, entry })
     }
@@ -333,7 +333,7 @@ impl SwapIn {
         self.map(space, frame)
     }
 
-    /// A frame, after waiting for `swapd` as a fault with none does.
+    /// A frame, after waiting for `swapd` as a fault without one does.
     fn frame() -> Result<NewFrame, Failed> {
         let mut waits = 0;
         loop {

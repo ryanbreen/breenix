@@ -746,7 +746,7 @@ fn read_timespec(ptr: u64) -> Result<crate::syscall::time::Timespec, u64> {
 ///
 /// A word is read under the futex table's lock, where a fault may not wait for
 /// swap and gives EFAULT. The word's page is then brought back and the call
-/// made again: nothing has been changed when a read of the word fails.
+/// made again: a read of the word that fails comes before the call's changes.
 pub(crate) fn sys_futex(
     uaddr: u64,
     op: u32,

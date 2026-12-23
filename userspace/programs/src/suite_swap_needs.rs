@@ -170,7 +170,7 @@ fn map(bytes: usize, sharing: u64) -> Result<u64, String> {
 }
 
 /// Private pages of the case's own. Each word depends on a seed and its place,
-/// so a page that is stale, zero, or another page's is seen.
+/// so a page that is stale, empty, or another page's is seen.
 struct Pages {
     at: u64,
     pages: usize,
@@ -304,7 +304,7 @@ pub(super) fn requests() -> CaseResult {
 /// sysinfo(2)'s totalswap and freeswap, in KiB.
 fn sysinfo() -> Result<(u64, u64), String> {
     // struct sysinfo: uptime, 3 loads, totalram, freeram, sharedram, bufferram,
-    // then totalswap and freeswap, 8 bytes each; 112 bytes in all.
+    // then totalswap and freeswap, 8 bytes each. Its size is 112 bytes.
     let mut info = [0u64; 14];
     ok("sysinfo", sc(SYSINFO, &[info.as_mut_ptr() as u64]))?;
     let unit = info[13] & 0xffff_ffff;
@@ -435,7 +435,7 @@ impl Shared {
 
     fn word(&self, index: usize) -> &AtomicU32 {
         assert!(index < PAGE / 4);
-        // SAFETY: the page stays mapped until this drops, and is zero at first.
+        // SAFETY: the page stays mapped until this drops, and mmap cleared it.
         unsafe { &*(self.0 as *const AtomicU32).add(index) }
     }
 

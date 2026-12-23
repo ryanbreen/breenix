@@ -15,7 +15,8 @@ const SIGNATURE: &[u8; 10] = b"SWAPSPACE2";
 const VERSION: u32 = 1;
 
 /// swapon(2)'s flags. The man page names them; the values are interface facts
-/// from the published ABI header sys/swap.h, as the libc crate has none.
+/// from the published ABI header sys/swap.h, as the libc crate does not
+/// have them.
 pub const SWAP_FLAG_PREFER: u32 = 0x8000;
 pub const SWAP_FLAG_PRIO_MASK: u32 = 0x7fff;
 pub const SWAP_FLAG_DISCARD: u32 = 0x1_0000;
@@ -28,7 +29,7 @@ pub struct Request {
     pub discard: bool,
 }
 
-/// None for a flag this kernel does not know (EINVAL).
+/// `None` for a flag this kernel does not know (EINVAL).
 pub fn request(flags: u32) -> Option<Request> {
     if flags & !(SWAP_FLAG_PREFER | SWAP_FLAG_PRIO_MASK | SWAP_FLAG_DISCARD) != 0 {
         return None;
@@ -40,7 +41,7 @@ pub fn request(flags: u32) -> Option<Request> {
 }
 
 /// The last page of the area the page heads, on a device of `bytes` bytes. The
-/// area's pages are 1 to that page; page 0 is the header. None when the page is
+/// area's pages are 1 to that page; page 0 is the header. `None` when the page is
 /// no swap header this kernel can use (EINVAL): no signature where a 4 KiB
 /// page has it, another version or byte order, no page to swap to, fewer pages
 /// on the device than the header says, or a list of bad pages, which our mkswap

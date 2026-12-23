@@ -38,7 +38,7 @@ pub(super) fn start() -> Result<(), u64> {
 }
 
 /// Ask for `frames` frames, and return the progress to wait on for the pass
-/// that looks for them. None when there is nowhere to write a page.
+/// that looks for them. `None` without a slot to write a page to.
 pub(crate) fn ask(frames: usize) -> Option<(&'static Progress, u64)> {
     if !super::on() || AREAS.lock().room() == 0 {
         return None;
@@ -78,9 +78,9 @@ struct Hand {
 }
 
 impl Hand {
-    /// Write pages out until `want` frames are free, there is no slot, or every
-    /// process was looked at twice: the first look may only clear the record
-    /// of a page's use.
+    /// Write pages out until `want` frames are free, there is no slot, or it
+    /// has been round the processes twice: the first look may only clear the
+    /// record of a page's use.
     fn pass(&mut self, want: usize, batch: &mut Batch) {
         let mut freed = batch.write();
         let mut turns = 0;

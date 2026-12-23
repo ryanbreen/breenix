@@ -73,7 +73,7 @@ fn last_page(device: &dyn BlockDevice) -> Result<u32, u64> {
         return Err(EINVAL as u64);
     }
     let mut page = Box::<[u8; PAGE]>::try_new_zeroed().map_err(|_| ENOMEM as u64)?;
-    // SAFETY: zeros are a valid array of bytes, and nothing else has the box.
+    // SAFETY: zeros are a valid array of bytes, and the box is this call's.
     let page = unsafe { page.assume_init_mut() };
     areas::read_page(device, 0, page).map_err(|_| EIO as u64)?;
     header::last_page(page, bytes).ok_or(EINVAL as u64)

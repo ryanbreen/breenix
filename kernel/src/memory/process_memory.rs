@@ -312,7 +312,7 @@ impl LeafBatch {
         self.len = 0;
     }
 
-    /// Invalidate every held leaf's translation. Each frame keeps the leaf's
+    /// Invalidate the held leaves' translations. Each frame keeps the leaf's
     /// reference, for whoever holds the frame's number to give up with
     /// `ProcessPageTable::release_owned_frame` (`memory::swap`).
     pub(crate) fn flush_keeping_frames(&mut self) {
@@ -2037,7 +2037,7 @@ impl ProcessPageTable {
     }
 
     /// Give up the reference an owned leaf left on `frame`
-    /// (`LeafBatch::flush_keeping_frames`), freeing the frame at zero.
+    /// (`LeafBatch::flush_keeping_frames`). The last one frees the frame.
     pub(crate) fn release_owned_frame(frame: PhysFrame) {
         Self::release_leaf_record(LeafRecord { page: 0, mapping: LeafMapping::Owned }, frame);
     }
@@ -2062,8 +2062,8 @@ impl ProcessPageTable {
         }
     }
 
-    /// The ARM64 tables are built with the access flag set and never cleared,
-    /// so they do not say.
+    /// The ARM64 tables are built with the access flag set, and this kernel does
+    /// not clear it, so they do not say.
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn take_accessed(&mut self, _page: Page<Size4KiB>) -> bool {
         false

@@ -37,7 +37,7 @@ memory for the write, as a loop device on a file can, is asked again 200 ms late
 
 **In.** A fault on a swapped page takes a reference to the slot, drops the
 locks, reads the page into a new frame, and maps it if the entry is still the
-same. A read error is SIGBUS. It never maps zeros or old bytes. The fault counts
+same. A read error is SIGBUS, and maps no page. The fault counts
 as a major fault. A kernel copy that may not sleep gets EFAULT, as it does for an
 absent page of a file; `futex(2)` brings the page back and tries again.
 
