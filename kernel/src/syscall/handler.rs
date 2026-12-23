@@ -669,7 +669,6 @@ fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut SyscallFr
     }
     check_and_deliver_signals_on_syscall_return(frame);
     crate::task::thread::resume_user_time();
-    crate::irq_log::flush_local_try();
     crate::per_cpu::preempt_enable();
     true
 }

@@ -328,7 +328,8 @@ fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64Ex
     let number = frame.syscall_number();
     let args = [frame.arg1(), frame.arg2(), frame.arg3(), frame.arg4(), frame.arg5(), frame.arg6()];
     let value = match crate::syscall::seccomp::refusal(thread, number, frame.elr, args) {
-        Some(Refusal::End(code)) => sys_exit_aarch64(code, Some(custody), true),
+        // As for a death by a signal: no exit record is formatted.
+        Some(Refusal::End(code)) => sys_exit_aarch64(code, Some(custody), false),
         Some(Refusal::Return(value)) => Some(value),
         None => None,
     };
