@@ -1,10 +1,11 @@
 //! The file manager's operations on real folders: a name clash answered with Keep Both, Skip,
-//! and Replace; a copy cancelled part way, whose partial file is removed; two items with one
-//! name trashed and put back where they were; a failed copy that removes only what it made; a
-//! move and a Move to Trash across file systems that remove only what they copied; a move
-//! across file systems that keeps an original whose copy another writer replaced; Put Back
-//! refused for an item inside a trashed folder; no drops inside a trashed folder; and Back and
-//! Forward after a new visit.
+//! and Replace; an item not replaced by one inside it; a copy cancelled part way, which removes
+//! its partial file and keeps the item it would have replaced; two items with one name
+//! trashed and put back where they were; a failed copy that removes only what it made; a move
+//! and a Move to Trash across file systems that remove only what they copied; a move across
+//! file systems while another writer saves at the destination's name, and one whose copy
+//! another writer changes; Put Back refused for an item inside a trashed folder; no drops
+//! inside a trashed folder; and Back and Forward after a new visit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,20 +41,20 @@ impl Drop for Scratch {
 }
 
 /// Gives `answer` to each clash, cancels once `cancel_after` bytes have gone, and runs
-/// `meanwhile` once, when more than `after` bytes have been copied: what another program does
-/// part way.
+/// `meanwhile` once, when a byte has been copied and `once` (if given) exists: what another
+/// program does part way.
 struct Script {
     answer: Answer,
     asked: Vec<String>,
     cancel_after: Option<u64>,
     bytes: u64,
-    after: u64,
+    once: Option<PathBuf>,
     meanwhile: Option<Box<dyn FnOnce()>>,
 }
 
 impl Script {
     fn answering(answer: Answer) -> Self {
-        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0, after: 0, meanwhile: None }
+        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0, once: None, meanwhile: None }
     }
 
     fn meanwhile(f: impl FnOnce() + 'static) -> Self {
@@ -64,7 +65,7 @@ impl Script {
 impl Control for Script {
     fn progress(&mut self, p: &Progress) {
         self.bytes = p.bytes;
-        if p.bytes > self.after {
+        if p.bytes > 0 && self.once.as_ref().map_or(true, |f| f.exists()) {
             if let Some(f) = self.meanwhile.take() {
                 f();
             }
@@ -116,17 +117,40 @@ fn a_name_clash_is_asked_once_and_each_answer_does_what_it_says() {
 
 #[test]
 fn a_copy_cancelled_part_way_leaves_no_partial_file() {
-    let s = Scratch::new("cancel");
-    let (from, into) = (s.0.join("from"), s.0.join("into"));
-    fs::create_dir_all(&from).unwrap();
-    fs::create_dir_all(&into).unwrap();
-    fs::write(from.join("big.bin"), vec![7u8; 2 * 1024 * 1024]).unwrap();
-    let mut c = Script { cancel_after: Some(1), ..Script::answering(Answer::Stop) };
-    let out = ops::run(&Op::Copy { sources: vec![from.join("big.bin")], into: into.clone() }, &mut c);
-    assert!(out.cancelled, "{out:?}");
-    assert!(c.bytes > 0 && c.bytes < 2 * 1024 * 1024, "the copy should stop part way, at {}", c.bytes);
-    assert!(names(&into).is_empty(), "left behind: {:?}", names(&into));
-    assert_eq!(fs::read(from.join("big.bin")).unwrap().len(), 2 * 1024 * 1024);
+    // Into an empty folder, and over an item the user agreed to replace, which stays.
+    for held in [false, true] {
+        let s = Scratch::new(&format!("cancel-{held}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        fs::write(from.join("big.bin"), vec![7u8; 2 * 1024 * 1024]).unwrap();
+        if held {
+            fs::write(into.join("big.bin"), b"old").unwrap();
+        }
+        let mut c = Script { cancel_after: Some(1), ..Script::answering(Answer::Replace) };
+        let out = ops::run(&Op::Copy { sources: vec![from.join("big.bin")], into: into.clone() }, &mut c);
+        assert!(out.cancelled, "{out:?}");
+        assert!(c.bytes > 0 && c.bytes < 2 * 1024 * 1024, "the copy should stop part way, at {}", c.bytes);
+        if held {
+            assert_eq!(names(&into), ["big.bin"]);
+            assert_eq!(fs::read(into.join("big.bin")).unwrap(), b"old");
+        } else {
+            assert!(names(&into).is_empty(), "left behind: {:?}", names(&into));
+        }
+        assert_eq!(fs::read(from.join("big.bin")).unwrap().len(), 2 * 1024 * 1024);
+    }
+}
+
+#[test]
+fn an_item_does_not_replace_the_folder_it_is_in() {
+    // Replacing into/b with into/b/b would delete into/b/b first.
+    let s = Scratch::new("inside");
+    let inner = s.0.join("into/b/b");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("note.txt"), b"note").unwrap();
+    let out = ops::run(&Op::Move { sources: vec![inner.clone()], into: s.0.join("into") }, &mut Script::answering(Answer::Replace));
+    assert_eq!(out.errors.len(), 1, "{out:?}");
+    assert_eq!(fs::read(inner.join("note.txt")).unwrap(), b"note");
 }
 
 #[test]
@@ -158,19 +182,24 @@ fn two_items_with_one_name_go_to_the_trash_and_come_back_where_they_were() {
 
 #[test]
 fn a_failed_copy_removes_only_what_it_made() {
-    // Another program creates pack/b.txt in the destination after the copy has made the
-    // folder and while it copies a.bin: the copy fails there, removes its own a.bin, and
-    // leaves the other program's b.txt.
+    // While the copy is on pack/a.bin, another program saves its own pack/b.txt at the
+    // destination and removes the source's b.txt: the copy fails there and removes what it
+    // made, and the other program's folder stays.
     let s = Scratch::new("race");
     let (from, into) = (s.0.join("from"), s.0.join("into"));
     fs::create_dir_all(from.join("pack")).unwrap();
     fs::create_dir_all(&into).unwrap();
     fs::write(from.join("pack/a.bin"), vec![1u8; 1024 * 1024]).unwrap();
     fs::write(from.join("pack/b.txt"), b"ours").unwrap();
-    let theirs = into.join("pack/b.txt");
-    let mut c = Script::meanwhile(move || fs::write(theirs, b"theirs").unwrap());
+    let (theirs, gone) = (into.join("pack"), from.join("pack/b.txt"));
+    let mut c = Script::meanwhile(move || {
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join("b.txt"), b"theirs").unwrap();
+        fs::remove_file(gone).unwrap();
+    });
     let out = ops::run(&Op::Copy { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
     assert_eq!(out.errors.len(), 1, "{out:?}");
+    assert_eq!(names(&into), ["pack"]);
     assert_eq!(names(&into.join("pack")), ["b.txt"]);
     assert_eq!(fs::read(into.join("pack/b.txt")).unwrap(), b"theirs");
 }
@@ -198,14 +227,44 @@ fn a_move_across_file_systems_leaves_a_file_saved_meanwhile() {
 }
 
 #[test]
-fn a_move_across_file_systems_keeps_the_original_when_another_writer_replaces_its_copy() {
-    // Another writer renames its own file over the copy of a.txt, once while a.txt is still
-    // being copied and once while the large sibling after it copies. Either way a.txt's
-    // original is now the only copy of its bytes, so it stays and is reported; z.bin, whose
-    // copy is whole, moves.
-    for after in [0, 4] {
+fn a_move_across_file_systems_keeps_a_save_made_at_its_name_meanwhile() {
+    // Another writer saves in place at the destination's name while the file copies. The save
+    // stays whole, and the move asks: Keep Both puts the whole file beside it and removes the
+    // original, and Stop and Skip keep the original and remove the copy.
+    let ours = vec![b'x'; 1024 * 1024];
+    for answer in [Answer::KeepBoth, Answer::Stop, Answer::Skip] {
         ops::force_cross_device(true);
-        let s = Scratch::new(&format!("xreplace{after}"));
+        let s = Scratch::new(&format!("xsave-{answer:?}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        fs::write(from.join("film.bin"), &ours).unwrap();
+        let theirs = into.join("film.bin");
+        let mut c = Script { answer, ..Script::meanwhile(move || fs::write(theirs, b"other save").unwrap()) };
+        let out = ops::run(&Op::Move { sources: vec![from.join("film.bin")], into: into.clone() }, &mut c);
+        ops::force_cross_device(false);
+        assert!(fs::read(into.join("film.bin")).unwrap() == b"other save", "{answer:?}: the other save was changed: {out:?}");
+        assert_eq!(c.asked, ["film.bin"], "{answer:?}");
+        assert!(out.errors.is_empty(), "{answer:?}: {out:?}");
+        if answer == Answer::KeepBoth {
+            assert_eq!(names(&into), ["film 2.bin", "film.bin"]);
+            assert!(fs::read(into.join("film 2.bin")).unwrap() == ours);
+            assert!(names(&from).is_empty());
+        } else {
+            assert_eq!(names(&into), ["film.bin"], "{answer:?}");
+            assert!(fs::read(from.join("film.bin")).unwrap() == ours, "{answer:?}");
+        }
+    }
+}
+
+#[test]
+fn a_move_across_file_systems_keeps_the_original_when_another_writer_changes_its_copy() {
+    // Another writer renames its own file over the finished copy of a.txt, or saves into it in
+    // place, before the originals are removed. a.txt's original is now the only copy of its
+    // bytes, so it stays and is reported; z.bin, whose copy is whole, moves.
+    for in_place in [false, true] {
+        ops::force_cross_device(true);
+        let s = Scratch::new(&format!("xreplace-{in_place}"));
         let (from, into) = (s.0.join("from"), s.0.join("into"));
         fs::create_dir_all(from.join("pack")).unwrap();
         fs::create_dir_all(&into).unwrap();
@@ -213,15 +272,18 @@ fn a_move_across_file_systems_keeps_the_original_when_another_writer_replaces_it
         fs::write(from.join("pack/z.bin"), vec![1u8; 1024 * 1024]).unwrap();
         let (theirs, copy) = (s.0.join("theirs.txt"), into.join("pack/a.txt"));
         fs::write(&theirs, b"theirs").unwrap();
-        let mut c = Script { after, ..Script::meanwhile(move || fs::rename(theirs, copy).unwrap()) };
+        let mut c = Script {
+            once: Some(copy.clone()),
+            ..Script::meanwhile(move || if in_place { fs::write(copy, b"theirs").unwrap() } else { fs::rename(theirs, copy).unwrap() })
+        };
         let out = ops::run(&Op::Move { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
         ops::force_cross_device(false);
-        assert_eq!(out.errors.len(), 1, "after {after}: {out:?}");
-        assert!(out.errors[0].contains("stayed") && out.errors[0].contains("replaced"), "after {after}: {out:?}");
-        assert_eq!(fs::read(from.join("pack/a.txt")).unwrap(), b"mine", "after {after}");
-        assert_eq!(names(&from.join("pack")), ["a.txt"], "after {after}");
-        assert_eq!(fs::read(into.join("pack/a.txt")).unwrap(), b"theirs", "after {after}");
-        assert_eq!(fs::read(into.join("pack/z.bin")).unwrap().len(), 1024 * 1024, "after {after}");
+        assert_eq!(out.errors.len(), 1, "in place {in_place}: {out:?}");
+        assert!(out.errors[0].contains("stayed") && out.errors[0].contains("replaced"), "in place {in_place}: {out:?}");
+        assert_eq!(fs::read(from.join("pack/a.txt")).unwrap(), b"mine", "in place {in_place}");
+        assert_eq!(names(&from.join("pack")), ["a.txt"], "in place {in_place}");
+        assert_eq!(fs::read(into.join("pack/a.txt")).unwrap(), b"theirs", "in place {in_place}");
+        assert_eq!(fs::read(into.join("pack/z.bin")).unwrap().len(), 1024 * 1024, "in place {in_place}");
     }
 }
 

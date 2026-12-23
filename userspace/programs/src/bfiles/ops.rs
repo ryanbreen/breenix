@@ -3,18 +3,24 @@
 //! overwrites an item, through a [`Control`]; [`Job`] runs one on a thread of its own, so a
 //! long copy runs beside the window's loop, and can be cancelled.
 //!
-//! A cancelled or failed copy removes only the paths it made for the item it was part way
-//! through, so a file another program created at the same name meanwhile stays
-//! (tests/bfiles_ops.rs checks both); the items already finished stay. Moves within one file
-//! system are renames. A move across file systems (to or from the family share) copies, then,
-//! once the copy is whole, removes from the original only the entries it copied that are still
-//! as they were and whose copies are still the ones it made, and each folder only once it is
-//! empty; what stays is reported, and the copy is kept.
+//! A copy is made at a private name in the destination folder (a hidden `.bfiles-` name no other
+//! program knows) and given its own name once it is whole, by a rename that refuses to replace
+//! anything; if an item took the name meanwhile, the question is asked then. So no other program
+//! sees or saves into a half-made copy, an item the user agreed to replace goes only once its
+//! replacement is whole, and a cancelled or failed copy removes only its private item; the items
+//! already finished stay.
+//!
+//! Moves within one file system are renames, which refuse to replace anything too. A move across
+//! file systems (to or from the family share) copies, flushes the copy to its disk, gives it its
+//! name, and then removes from the original only the entries it copied that are still as they
+//! were and whose copies are still the ones it made, and each folder only once it is empty; what
+//! stays is reported, and the copy is kept.
 
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -106,6 +112,8 @@ pub trait Control {
 
 enum Fail {
     Cancelled,
+    /// The user chose to skip the item.
+    Skipped,
     Io(io::Error),
 }
 
@@ -116,6 +124,9 @@ impl From<io::Error> for Fail {
 }
 
 const CHUNK: usize = 256 * 1024;
+/// A large file is flushed each time this much more of it is written, so that no one flush to
+/// the share has to finish a whole film within the share's time limit for a request.
+const FLUSH_EVERY: u64 = 64 * 1024 * 1024;
 /// EXDEV: a rename across file systems.
 const CROSS_DEVICE: i32 = 18;
 
@@ -131,12 +142,55 @@ pub fn force_cross_device(on: bool) {
     FORCE_CROSS_DEVICE.with(|f| f.set(on));
 }
 
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+/// Rename `from` to `to`, failing with `AlreadyExists` if anything is at `to`.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    // Two names in one folder are on one file system.
     #[cfg(test)]
-    if FORCE_CROSS_DEVICE.with(std::cell::Cell::get) {
+    if FORCE_CROSS_DEVICE.with(std::cell::Cell::get) && from.parent() != to.parent() {
         return Err(io::Error::from_raw_os_error(CROSS_DEVICE));
     }
+    rename_no_replace(from, to)
+}
+
+/// renameat2(2) with RENAME_NOREPLACE: the file system checks and renames in one step.
+#[cfg(target_os = "breenix")]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use libbreenix::syscall::{nr, raw};
+    const AT_FDCWD: u64 = -100i64 as u64;
+    const RENAME_NOREPLACE: u64 = 1;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both strings end in a null and outlive the call, which only reads them.
+    let result = unsafe {
+        raw::syscall5(nr::RENAMEAT2, AT_FDCWD, from.as_ptr() as u64, AT_FDCWD, to.as_ptr() as u64, RENAME_NOREPLACE)
+    } as i64;
+    if result < 0 { Err(io::Error::from_raw_os_error(-result as i32)) } else { Ok(()) }
+}
+
+/// The host tests' stand-in, a check and then a rename; those tests write from one thread.
+#[cfg(not(target_os = "breenix"))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     fs::rename(from, to)
+}
+
+/// A name for a copy being made in `folder`, random so that no other program has it.
+fn private_name(folder: &Path) -> PathBuf {
+    let n = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    folder.join(format!(".bfiles-{n:016x}"))
+}
+
+/// Put `folder`'s names on its disk. A file system that refuses to flush folders
+/// (EINVAL or EOPNOTSUPP) is taken as done.
+fn flush_folder(folder: &Path) -> io::Result<()> {
+    const EINVAL: i32 = 22;
+    const EOPNOTSUPP: i32 = 95;
+    match fs::File::open(folder)?.sync_all() {
+        Err(e) if matches!(e.raw_os_error(), Some(EINVAL | EOPNOTSUPP)) => Ok(()),
+        r => r,
+    }
 }
 
 /// Do `op`, reporting to and asking `control`.
@@ -236,6 +290,8 @@ struct Pair {
 /// What one item's copy made and read.
 #[derive(Default)]
 struct Copied {
+    /// Flush each file and folder made, because the originals are to be removed.
+    flush: bool,
     /// Each path the copy created, in the order it created them.
     made: Vec<PathBuf>,
     /// Each source copied whole, with its copy; a folder after its contents.
@@ -245,12 +301,28 @@ struct Copied {
 impl Copied {
     /// Remove what the copy made, newest first. A folder something else was put in stays.
     fn undo(&self) {
+        // A finished folder has its original's permissions, which may refuse removals in it.
+        for p in &self.made {
+            if p.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o700));
+            }
+        }
         for p in self.made.iter().rev() {
             let _ = match p.symlink_metadata() {
                 Ok(m) if m.is_dir() => fs::remove_dir(p),
                 Ok(_) => fs::remove_file(p),
                 Err(_) => Ok(()),
             };
+        }
+    }
+
+    /// The copy made at `from` is at `to` now.
+    fn renamed(&mut self, from: &Path, to: &Path) {
+        for pair in &mut self.read {
+            if let Ok(rest) = pair.dst.strip_prefix(from) {
+                // Joining an empty path would add a slash.
+                pair.dst = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+            }
         }
     }
 
@@ -279,6 +351,20 @@ impl Copied {
         }
         first.map_or(Ok(()), |why| Err((kept, why)))
     }
+}
+
+/// Where an item is to go.
+struct Place {
+    dst: PathBuf,
+    /// The item at `dst` that the user agreed to replace. Another one there is asked about.
+    replace: Option<Stamp>,
+}
+
+/// Where an item went.
+struct Delivered {
+    at: PathBuf,
+    /// How many items of the original stayed where they were, and why the first did.
+    stayed: Option<(usize, String)>,
 }
 
 /// "1 item" or "N items".
@@ -339,7 +425,6 @@ impl Runner<'_> {
             }
             let Some(name) = src.file_name() else { continue };
             self.progress.current = name.to_string_lossy().into_owned();
-            let is_dir = src.symlink_metadata().is_ok_and(|m| m.is_dir());
             let same_folder = src.parent() == Some(into);
             if mode == Mode::Move && same_folder {
                 self.outcome.done.push(src.clone());
@@ -352,73 +437,124 @@ impl Runner<'_> {
                 self.skip_over(src);
                 continue;
             }
-            let mut dst = into.join(name);
-            if mode == Mode::Duplicate || (mode == Mode::Copy && same_folder) {
-                dst = free_name(into, name.as_bytes(), "copy", is_dir);
-            } else if dst.symlink_metadata().is_ok() {
-                match self.control.ask(&name.to_string_lossy(), into) {
-                    Answer::Replace => {
-                        if let Err(e) = remove_any(&dst) {
-                            self.fail(&dst, &e);
-                            self.skip_over(src);
-                            continue;
-                        }
+            let wanted = if mode == Mode::Duplicate || (mode == Mode::Copy && same_folder) {
+                free_name(into, name.as_bytes(), "copy", src.symlink_metadata().is_ok_and(|m| m.is_dir()))
+            } else {
+                into.join(name)
+            };
+            match self.deliver(src, &wanted, mode == Mode::Move, true) {
+                Ok(Delivered { at, stayed }) => {
+                    if let Some((kept, why)) = stayed {
+                        self.outcome.errors.push(format!(
+                            "\u{201c}{}\u{201d} was copied, but {} stayed where it was ({why}).",
+                            name_of(src),
+                            item_count(kept)
+                        ));
                     }
-                    Answer::KeepBoth => dst = free_name(into, name.as_bytes(), "", is_dir),
-                    Answer::Skip => {
-                        self.outcome.skipped += 1;
-                        self.skip_over(src);
-                        continue;
-                    }
-                    Answer::Stop => {
-                        self.outcome.cancelled = true;
+                    self.outcome.done.push(at);
+                }
+                Err(f) => {
+                    if self.failed(src, f) {
                         break;
-                    }
-                }
-            }
-            if mode == Mode::Move {
-                match rename(src, &dst) {
-                    Ok(()) => {
-                        self.skip_over(src);
-                        self.outcome.done.push(dst);
-                        continue;
-                    }
-                    Err(e) if e.raw_os_error() == Some(CROSS_DEVICE) => {}
-                    Err(e) => {
-                        self.fail(src, &e);
-                        self.skip_over(src);
-                        continue;
-                    }
-                }
-            }
-            let mut copied = Copied::default();
-            match self.copy_tree(src, &dst, &mut copied) {
-                Ok(()) => {
-                    if mode == Mode::Move {
-                        if let Err((kept, why)) = copied.remove_sources() {
-                            self.outcome.errors.push(format!(
-                                "\u{201c}{}\u{201d} was copied, but {} stayed where it was ({why}).",
-                                name_of(src),
-                                item_count(kept)
-                            ));
-                        }
-                    }
-                    self.outcome.done.push(dst);
-                }
-                Err(fail) => {
-                    // What this copy made of the item is partial.
-                    copied.undo();
-                    match fail {
-                        Fail::Cancelled => {
-                            self.outcome.cancelled = true;
-                            break;
-                        }
-                        Fail::Io(e) => self.fail(src, &e),
                     }
                 }
             }
         }
         self.report();
+    }
+
+    /// Note why `src` was not delivered. Whether to stop there.
+    fn failed(&mut self, src: &Path, why: Fail) -> bool {
+        match why {
+            Fail::Cancelled => self.outcome.cancelled = true,
+            Fail::Skipped => self.outcome.skipped += 1,
+            Fail::Io(e) => self.fail(src, &e),
+        }
+        self.outcome.cancelled
+    }
+
+    /// Put `src` at `wanted`: a copy, or the item itself when `moving`. If the name is taken, by
+    /// now or by the time a copy is whole, ask, or fail unless `asks`.
+    fn deliver(&mut self, src: &Path, wanted: &Path, moving: bool, asks: bool) -> Result<Delivered, Fail> {
+        let mut place = Place { dst: wanted.to_path_buf(), replace: None };
+        // Ask about an item that is there already before a long copy rather than after it.
+        if asks && wanted.symlink_metadata().is_ok() {
+            match self.ask_about(src, wanted) {
+                Ok(p) => place = p,
+                Err(f) => {
+                    self.skip_over(src);
+                    return Err(f);
+                }
+            }
+        }
+        if moving {
+            match self.put(src, src, wanted, &mut place, asks) {
+                Ok(()) => {
+                    self.skip_over(&place.dst);
+                    return Ok(Delivered { at: place.dst, stayed: None });
+                }
+                Err(Fail::Io(e)) if e.raw_os_error() == Some(CROSS_DEVICE) => {}
+                Err(f) => {
+                    self.skip_over(src);
+                    return Err(f);
+                }
+            }
+        }
+        let folder = wanted.parent().unwrap_or(Path::new("/"));
+        let private = private_name(folder);
+        let mut copied = Copied { flush: moving, ..Copied::default() };
+        let mut published = self.copy_tree(src, &private, &mut copied);
+        if published.is_ok() {
+            published = if self.control.cancelled() { Err(Fail::Cancelled) } else { self.put(&private, src, wanted, &mut place, asks) };
+        }
+        if let Err(f) = published {
+            copied.undo();
+            return Err(f);
+        }
+        copied.renamed(&private, &place.dst);
+        self.report();
+        let stayed = if !moving {
+            None
+        } else if let Err(e) = flush_folder(folder) {
+            Some((copied.read.len(), format!("the copy could not be flushed: {e}")))
+        } else {
+            copied.remove_sources().err()
+        };
+        Ok(Delivered { at: place.dst, stayed })
+    }
+
+    /// Rename `from`, which is `src` or its finished copy, to its place without replacing
+    /// anything the user has not agreed to replace.
+    fn put(&mut self, from: &Path, src: &Path, wanted: &Path, place: &mut Place, asks: bool) -> Result<(), Fail> {
+        loop {
+            match rename_new(from, &place.dst) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && asks => {}
+                r => return Ok(r?),
+            }
+            let there = place.dst.symlink_metadata();
+            match (place.replace.take(), there) {
+                (Some(agreed), Ok(m)) if agreed.still(&m) => remove_any(&place.dst)
+                    .map_err(|e| io::Error::new(e.kind(), format!("the item already there could not be replaced: {e}")))?,
+                _ => *place = self.ask_about(src, wanted)?,
+            }
+        }
+    }
+
+    /// An item is at `wanted`, where `src` is to go: ask what to do.
+    fn ask_about(&mut self, src: &Path, wanted: &Path) -> Result<Place, Fail> {
+        let there = wanted.symlink_metadata().ok().map(|m| Stamp::of(&m));
+        let folder = wanted.parent().unwrap_or(Path::new("/"));
+        let name = wanted.file_name().unwrap_or_default();
+        match self.control.ask(&name.to_string_lossy(), folder) {
+            Answer::Replace if src.starts_with(wanted) => Err(io::Error::other("it is inside the item it would replace").into()),
+            Answer::Replace => Ok(Place { dst: wanted.to_path_buf(), replace: there }),
+            Answer::KeepBoth => {
+                let is_dir = src.symlink_metadata().is_ok_and(|m| m.is_dir());
+                Ok(Place { dst: free_name(folder, name.as_bytes(), "", is_dir), replace: None })
+            }
+            Answer::Skip => Err(Fail::Skipped),
+            Answer::Stop => Err(Fail::Cancelled),
+        }
     }
 
     /// Count an item as handled without copying it.
@@ -442,13 +578,17 @@ impl Runner<'_> {
             copied.made.push(dst.to_path_buf());
             dst.symlink_metadata()?
         } else if meta.is_dir() {
-            fs::create_dir(dst)?;
+            // Open to its owner alone until it is whole.
+            fs::DirBuilder::new().mode(0o700).create(dst)?;
             copied.made.push(dst.to_path_buf());
             let created = dst.symlink_metadata()?;
             let mut names: Vec<_> = fs::read_dir(src)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
             names.sort();
             for n in names {
                 self.copy_tree(&src.join(&n), &dst.join(&n), copied)?;
+            }
+            if copied.flush {
+                flush_folder(dst)?;
             }
             let _ = fs::set_permissions(dst, fs::Permissions::from_mode(meta.permissions().mode() & 0o7777));
             created
@@ -470,10 +610,11 @@ impl Runner<'_> {
     /// Copy one file; returns what was made at `dst`, read as soon as it was created.
     fn copy_file(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata, copied: &mut Copied) -> Result<fs::Metadata, Fail> {
         let mut from = fs::File::open(src)?;
-        let mut to = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+        let mut to = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dst)?;
         copied.made.push(dst.to_path_buf());
         let created = dst.symlink_metadata()?;
         let mut buf = vec![0u8; CHUNK];
+        let mut unflushed = 0;
         loop {
             if self.control.cancelled() {
                 return Err(Fail::Cancelled);
@@ -485,6 +626,11 @@ impl Runner<'_> {
                 Err(e) => return Err(e.into()),
             };
             to.write_all(&buf[..n])?;
+            unflushed += n as u64;
+            if copied.flush && unflushed >= FLUSH_EVERY {
+                to.sync_data()?;
+                unflushed = 0;
+            }
             self.progress.bytes += n as u64;
             self.report();
         }
@@ -492,6 +638,9 @@ impl Runner<'_> {
         let _ = to.set_permissions(fs::Permissions::from_mode(meta.permissions().mode() & 0o7777));
         if let Ok(t) = meta.modified() {
             let _ = to.set_modified(t);
+        }
+        if copied.flush {
+            to.sync_all()?;
         }
         Ok(created)
     }
@@ -516,45 +665,25 @@ impl Runner<'_> {
                     continue;
                 }
             };
-            match rename(src, &item) {
-                Ok(()) => {
-                    self.skip_over(&item);
-                    self.outcome.done.push(item);
-                    continue;
-                }
-                Err(e) if e.raw_os_error() == Some(CROSS_DEVICE) => {}
-                Err(e) => {
-                    let _ = fs::remove_file(&info);
-                    self.fail(src, &e);
-                    self.skip_over(src);
-                    continue;
-                }
-            }
-            // From another file system (the share): copy into the Trash, then remove what was
-            // copied. If some of the original stays (the share went away part way, or someone
-            // changed or added a file), the whole copy and its record stay in the Trash too,
-            // since the original may already have lost the rest.
-            let mut copied = Copied::default();
-            match self.copy_tree(src, &item, &mut copied) {
-                Ok(()) => {
-                    if let Err((kept, why)) = copied.remove_sources() {
+            // From another file system (the share) this copies into the Trash, then removes what
+            // was copied. If some of the original stays (the share went away part way, or
+            // someone changed or added a file), the whole copy and its record stay in the Trash
+            // too, since the original may already have lost the rest.
+            match self.deliver(src, &item, true, false) {
+                Ok(Delivered { at, stayed }) => {
+                    if let Some((kept, why)) = stayed {
                         self.outcome.errors.push(format!(
                             "\u{201c}{}\u{201d} was copied to the Trash, but {} stayed where it was ({why}).",
                             name_of(src),
                             item_count(kept)
                         ));
                     }
-                    self.outcome.done.push(item);
+                    self.outcome.done.push(at);
                 }
-                Err(fail) => {
-                    copied.undo();
+                Err(f) => {
                     let _ = fs::remove_file(&info);
-                    match fail {
-                        Fail::Cancelled => {
-                            self.outcome.cancelled = true;
-                            break;
-                        }
-                        Fail::Io(e) => self.fail(src, &e),
+                    if self.failed(src, f) {
+                        break;
                     }
                 }
             }
@@ -584,60 +713,20 @@ impl Runner<'_> {
                 self.skip_over(item);
                 continue;
             }
-            let is_dir = item.symlink_metadata().is_ok_and(|m| m.is_dir());
-            let mut dst = original.clone();
-            if dst.symlink_metadata().is_ok() {
-                let name = original.file_name().unwrap_or_default();
-                match self.control.ask(&name.to_string_lossy(), &folder) {
-                    Answer::Replace => {
-                        if let Err(e) = remove_any(&dst) {
-                            self.fail(&dst, &e);
-                            self.skip_over(item);
-                            continue;
-                        }
-                    }
-                    Answer::KeepBoth => dst = free_name(&folder, name.as_bytes(), "", is_dir),
-                    Answer::Skip => {
-                        self.outcome.skipped += 1;
-                        self.skip_over(item);
-                        continue;
-                    }
-                    Answer::Stop => {
-                        self.outcome.cancelled = true;
+            match self.deliver(item, &original, true, true) {
+                // What stays in the Trash keeps its record.
+                Ok(Delivered { stayed: Some((kept, why)), .. }) => {
+                    self.fail(item, &io::Error::other(format!("put back, but {} stayed in the Trash ({why})", item_count(kept))));
+                }
+                Ok(Delivered { at, stayed: None }) => {
+                    let _ = fs::remove_file(trash.info_for(item));
+                    self.outcome.done.push(at);
+                }
+                Err(f) => {
+                    if self.failed(item, f) {
                         break;
                     }
                 }
-            }
-            let moved = match rename(item, &dst) {
-                Ok(()) => {
-                    self.skip_over(&dst);
-                    Ok(())
-                }
-                Err(e) if e.raw_os_error() == Some(CROSS_DEVICE) => {
-                    let mut copied = Copied::default();
-                    match self.copy_tree(item, &dst, &mut copied) {
-                        // What stays in the Trash keeps its record.
-                        Ok(()) => copied.remove_sources().map_err(|(kept, why)| {
-                            Fail::Io(io::Error::other(format!("put back, but {} stayed in the Trash ({why})", item_count(kept))))
-                        }),
-                        Err(f) => {
-                            copied.undo();
-                            Err(f)
-                        }
-                    }
-                }
-                Err(e) => Err(Fail::Io(e)),
-            };
-            match moved {
-                Ok(()) => {
-                    let _ = fs::remove_file(trash.info_for(item));
-                    self.outcome.done.push(dst);
-                }
-                Err(Fail::Cancelled) => {
-                    self.outcome.cancelled = true;
-                    break;
-                }
-                Err(Fail::Io(e)) => self.fail(item, &e),
             }
         }
         self.report();

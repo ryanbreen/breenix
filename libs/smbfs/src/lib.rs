@@ -326,17 +326,25 @@ impl<B: Backend> Namespace<B> {
         self.remove(p, n, true)
     }
     pub fn rename(&mut self, from: u64, name: &str, to: u64, new: &str) -> Result<(), i32> {
+        self.rename_as(from, name, to, new, true)
+    }
+    /// Rename, but EEXIST when `new` is taken: the server checks and renames in one step
+    /// (MS-FSCC 2.4.37, ReplaceIfExists).
+    pub fn rename_new(&mut self, from: u64, name: &str, to: u64, new: &str) -> Result<(), i32> {
+        self.rename_as(from, name, to, new, false)
+    }
+    fn rename_as(&mut self, from: u64, name: &str, to: u64, new: &str, replace: bool) -> Result<(), i32> {
         let old = self.child(from, name)?;
         let dest = self.child(to, new)?;
         if old == dest {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(17) };
         }
         self.invalidate();
         self.with_handle(&old, access::DELETE, CreateDisposition::Open, 0, |b, h| {
             b.set_info(
                 h,
                 SetInfo::Rename {
-                    replace_if_exists: true,
+                    replace_if_exists: replace,
                     name: &dest,
                 },
             )

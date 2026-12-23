@@ -192,13 +192,13 @@ impl Tree {
                 self.detach(req.node, name, id);
                 Ok(Vec::new())
             }
-            Op::Rename => {
+            Op::Rename | Op::RenameNew => {
                 let parent = r.u64().map_err(|_| EINVAL)?;
                 let from = r.name().map_err(|_| EINVAL)?;
                 let to = r.name().map_err(|_| EINVAL)?.to_vec();
                 r.finish().map_err(|_| EINVAL)?;
                 let id = self.lookup(req.node, from)?;
-                self.dir(parent)?;
+                if self.dir(parent)?.children.contains_key(&to) && req.op == Op::RenameNew { return Err(17); }
                 if req.node == parent && from == to { return Ok(Vec::new()); }
                 // Refuse moving a directory below itself.
                 let mut ancestor = parent;
