@@ -1,0 +1,161 @@
+//! The swap areas that are on, and which one the next page goes to. Compiled
+//! unchanged by `tools/swap-host-tests`; `D` is the kernel's device.
+
+use super::slots::Slots;
+
+/// swapon(2), "NOTES": the kernel allows 32 areas at most.
+pub const MOST_AREAS: usize = 32;
+
+/// Where a swapped page is: slot `slot` of area `area`. Slot 0 is the area's
+/// header, so an entry's word is never 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    area: u8,
+    slot: u32,
+}
+
+impl Entry {
+    pub fn word(self) -> u64 {
+        u64::from(self.area) << 32 | u64::from(self.slot)
+    }
+
+    pub fn from_word(word: u64) -> Option<Self> {
+        (word != 0).then_some(Self { area: (word >> 32) as u8, slot: word as u32 })
+    }
+
+    pub fn area(self) -> usize {
+        usize::from(self.area)
+    }
+
+    /// The page of the device that holds the slot.
+    pub fn page(self) -> u64 {
+        u64::from(self.slot)
+    }
+}
+
+pub struct Area<D> {
+    pub device: D,
+    pub priority: i32,
+    slots: Slots,
+    /// No page goes to it: swapoff(2) is emptying it, or a write failed.
+    closed: bool,
+    /// When a page last went to it, to take areas of one priority in turn.
+    turn: u64,
+}
+
+/// One area as `/proc/swaps` lists it, in pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub total: u32,
+    pub used: u32,
+    pub priority: i32,
+}
+
+pub struct Areas<D> {
+    list: [Option<Area<D>>; MOST_AREAS],
+    turn: u64,
+}
+
+impl<D> Areas<D> {
+    pub const fn new() -> Self {
+        Self { list: [const { None }; MOST_AREAS], turn: 0 }
+    }
+
+    /// Turn an area on. Without a `priority` it gets one lower than each area
+    /// has now, and below 0 (swapon(2), "Priority"; the reference system gives
+    /// the first -1). The device and slots come back when there are 32.
+    pub fn add(&mut self, device: D, slots: Slots, priority: Option<i32>) -> Result<usize, (D, Slots)> {
+        let Some(index) = self.list.iter().position(Option::is_none) else {
+            return Err((device, slots));
+        };
+        let priority = priority.unwrap_or_else(|| {
+            self.list.iter().flatten().map(|area| area.priority).min().unwrap_or(0).min(0) - 1
+        });
+        self.list[index] = Some(Area { device, priority, slots, closed: false, turn: 0 });
+        Ok(index)
+    }
+
+    pub fn get(&self, index: usize) -> Option<&Area<D>> {
+        self.list.get(index)?.as_ref()
+    }
+
+    fn slots(&mut self, entry: Entry) -> &mut Slots {
+        &mut self.list[entry.area()].as_mut().expect("a swap entry's area is on").slots
+    }
+
+    /// The areas that are on, in the order of their places.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &Area<D>)> {
+        self.list.iter().enumerate().filter_map(|(index, area)| Some((index, area.as_ref()?)))
+    }
+
+    /// A slot for the page in `frame`, in the open area of the highest priority
+    /// that has one. Areas of the same priority take turns (swapon(2)).
+    pub fn take(&mut self, frame: u64) -> Option<Entry> {
+        let area = (0..MOST_AREAS)
+            .filter(|&index| {
+                self.list[index].as_ref().is_some_and(|area| !area.closed && area.slots.used() < area.slots.total())
+            })
+            .max_by_key(|&index| {
+                let area = self.list[index].as_ref().expect("filtered");
+                (area.priority, core::cmp::Reverse(area.turn))
+            })?;
+        self.turn += 1;
+        let chosen = self.list[area].as_mut().expect("filtered");
+        let slot = chosen.slots.take(frame)?;
+        chosen.turn = self.turn;
+        Some(Entry { area: area as u8, slot })
+    }
+
+    #[must_use]
+    pub fn hold(&mut self, entry: Entry) -> bool {
+        self.slots(entry).hold(entry.slot)
+    }
+
+    pub fn frame(&mut self, entry: Entry) -> Option<u64> {
+        self.slots(entry).frame(entry.slot)
+    }
+
+    pub fn written(&mut self, entry: Entry) -> u64 {
+        self.slots(entry).written(entry.slot)
+    }
+
+    #[must_use = "the frame is the caller's to free"]
+    pub fn release(&mut self, entry: Entry) -> Option<u64> {
+        self.slots(entry).release(entry.slot)
+    }
+
+    /// Whether pages may go to the area.
+    pub fn set_closed(&mut self, index: usize, closed: bool) {
+        if let Some(area) = self.list[index].as_mut() {
+            area.closed = closed;
+        }
+    }
+
+    /// Turn an area off, once nothing refers to its slots.
+    pub fn remove(&mut self, index: usize) -> Option<Area<D>> {
+        self.list[index].take_if(|area| area.slots.used() == 0)
+    }
+
+    /// Pages that could still go out: the free slots of the open areas.
+    pub fn room(&self) -> u64 {
+        self.iter().filter(|(_, area)| !area.closed).map(|(_, area)| u64::from(area.slots.total() - area.slots.used())).sum()
+    }
+
+    /// The pages of every area, those in use, and those still in a frame.
+    pub fn totals(&self) -> [u64; 3] {
+        self.iter().fold([0; 3], |[total, used, framed], (_, area)| {
+            let slots = &area.slots;
+            [total + u64::from(slots.total()), used + u64::from(slots.used()), framed + u64::from(slots.framed())]
+        })
+    }
+}
+
+impl<D> Area<D> {
+    pub fn usage(&self) -> Usage {
+        Usage { total: self.slots.total(), used: self.slots.used(), priority: self.priority }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+}

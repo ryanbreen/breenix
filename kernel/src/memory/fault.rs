@@ -107,6 +107,9 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
 /// again and maps the page. A fault that may not park takes `absent_bound`'s
 /// SIGBUS, which a kernel copy turns into EFAULT through its fixup.
 ///
+/// A page in swap is brought back the same way (`swap::SwapIn`). With no swap
+/// on, that costs the fault one test.
+///
 /// `absent` says the fault was taken on an absent entry (x86's P bit clear,
 /// an ARM64 translation fault), so a page another fault has mapped since is
 /// the access's to run again (`anon_map::handle_fault`).
@@ -122,15 +125,25 @@ pub(crate) fn mapping_fault(
     crate::tracing::providers::counters::MAPPING_FAULT_TOTAL.increment();
     let may_fill = regime.mode == FaultMode::Sleepable;
     let mut fill = None;
+    let mut swapped = None;
     let resolution = resolve(regime, space, from_user, |mapping| {
         super::anon_map::stage::mark(super::anon_map::stage::LOCK);
         // A restarted lookup decides afresh.
         fill = None;
+        swapped = None;
         if super::anon_map::reserved_page_absent(space, mapping.vmas.find(address), address) {
             return Lookup::WaitMapping;
         }
         super::anon_map::stage::mark(super::anon_map::stage::LOOKUP);
-        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent) {
+        let mut limit = u64::MAX;
+        if super::swap::on() {
+            let slot = if may_fill { Some(&mut swapped) } else { None };
+            match super::swap::look(space, mapping, address, access, slot) {
+                super::swap::Found::NotSwapped(next) => limit = next,
+                super::swap::Found::Fault(outcome) => return lookup_of(outcome),
+            }
+        }
+        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent, limit) {
             FaultOutcome::NotFile => {
                 let slot = if may_fill { Some(&mut fill) } else { None };
                 let outcome = super::file_map::handle_fault(space, mapping, address, access, slot);
@@ -149,6 +162,19 @@ pub(crate) fn mapping_fault(
             }
         })
     });
+    if let Some(page) = swapped.filter(|_| resolution == Resolution::Resolved) {
+        // No VM lock is held here either.
+        let result = regime.steps.step(|| match page.run(space) {
+            Ok(()) => Resolution::Resolved,
+            Err(super::swap::Failed::Killed) => Resolution::Killed,
+            Err(super::swap::Failed::NoMemory) => Resolution::OutOfMemory,
+            Err(super::swap::Failed::Io) => Resolution::Signal(crate::signal::constants::SIGBUS),
+        });
+        if result == Resolution::Resolved {
+            crate::task::usage::fault(true);
+        }
+        return result;
+    }
     let filled = fill.is_some();
     let result = match fill {
         // No VM lock is held here (section 15 of the design).

@@ -1242,6 +1242,7 @@ pub(crate) fn unmap_range(
         }
     }
     leaves.finish();
+    page_table.swapped.clear(addr, end_addr, crate::memory::swap::release);
     let mapping = &mut *space.mapping;
     let gaps = &mut mapping.mmap_gaps;
     mapping.vmas.unmap(addr, end_addr, |start, end| {

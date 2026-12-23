@@ -106,6 +106,13 @@ impl ForkClone {
             return Err(super::errno::EPERM as u64);
         }
         let given = |flag: u64, addr: u64| (flags & flag != 0 && addr != 0).then_some(addr);
+        // The fork stores the child's ID where it may not wait for swap
+        // (`ProcessManager::store_child_set_tid`), so the page comes back first.
+        if crate::memory::swap::on() {
+            if let Some(addr) = given(CLONE_CHILD_SETTID, child_tid) {
+                crate::memory::swap::bring_back(addr).map_err(|error| error.errno())?;
+            }
+        }
         Ok(Self {
             share_files: flags & CLONE_FILES != 0,
             share_fs: flags & CLONE_FS != 0,

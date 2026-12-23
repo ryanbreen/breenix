@@ -171,6 +171,7 @@ enum Population {
     Resident,
     Retry,
     Anonymous,
+    Swapped,
 }
 
 // The anonymous leaf frame is prepared outside the locks and revalidated on publication.
@@ -199,6 +200,9 @@ fn populate_page(
             return Err(ENOMEM as u64);
         }
         return Ok(Population::Resident);
+    }
+    if table.swapped.get(address).is_some() {
+        return Ok(Population::Swapped);
     }
     // A page mmap is still installing is left to it.
     if crate::memory::anon_map::reserved_and_absent(table, vma, address) {
@@ -267,6 +271,9 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
                 Population::Resident => break,
                 Population::Anonymous => {
                     prepared = Some(OwnedPopulationFrame::new().ok_or(ENOMEM as u64)?);
+                }
+                Population::Swapped => {
+                    crate::memory::swap::bring_back(address).map_err(|error| error.errno())?;
                 }
                 // Another thread is installing the page. Let it run here: the
                 // back-off releases the syscall's brake for its halt.
@@ -428,8 +435,12 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
             // below skip the copy wait (`leaf_under_mapping_lock`).
             let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
             if anonymous {
-                if pass == Pass::Discard && table.leaf_under_mapping_lock(page).is_some() {
-                    leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
+                if pass == Pass::Discard {
+                    if table.leaf_under_mapping_lock(page).is_some() {
+                        leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
+                    } else if let Some(entry) = table.swapped.remove(page_start) {
+                        crate::memory::swap::release(entry);
+                    }
                 }
                 continue;
             }
@@ -466,8 +477,11 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
     Ok(())
 }
 
+/// madvise(2) MADV_PAGEOUT, from the Rust libc crate.
+const MADV_PAGEOUT: u64 = 21;
+
 pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
-    if !matches!(advice, 0..=4 | 8..=11) {
+    if !matches!(advice, 0..=4 | 8..=11 | MADV_PAGEOUT) {
         return SyscallResult::Err(EINVAL as u64);
     }
     result((|| {
@@ -483,6 +497,9 @@ pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
                     return Err(ENOMEM as u64);
                 }
                 cursor = stop;
+            }
+            if advice == MADV_PAGEOUT {
+                return crate::memory::swap::page_out_current(start..end);
             }
             return Ok(());
         }

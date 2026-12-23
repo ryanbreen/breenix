@@ -1,0 +1,398 @@
+//! Moving pages out to swap and back.
+
+use super::areas::Entry;
+use super::shadow::{self, Chunk};
+use super::{read_page, release, write_page, AREAS, PAGE, PAGES_IN, PAGES_OUT};
+use crate::memory::address_space::{current, AddressSpace, Mapping, Tables, FAULT_MEMORY_WAITS};
+use crate::memory::anon_map;
+#[cfg(target_arch = "aarch64")]
+use crate::memory::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
+use crate::memory::file_map::{Access, FaultOutcome};
+use crate::memory::process_memory::{LeafBatch, ProcessPageTable};
+use crate::memory::vma::{MmapFlags, Protection, Vma};
+use crate::signal::constants::{SIGBUS, SIGSEGV};
+use crate::sync::ProgressEnd;
+use crate::syscall::errno::{EINTR, EINVAL, EIO, ENOMEM};
+use alloc::boxed::Box;
+use core::ops::Range;
+use core::sync::atomic::Ordering;
+#[cfg(target_arch = "x86_64")]
+use x86_64::{
+    structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB},
+    VirtAddr,
+};
+
+/// The pages one batch writes, and the mapped pages it looks at to find them.
+/// Both bound how long the address space's locks are held.
+pub(super) const BATCH: usize = 32;
+const LOOKS: usize = 512;
+
+/// A frame's bytes in the direct map.
+fn bytes(number: u64) -> *mut [u8; PAGE as usize] {
+    (crate::memory::physical_memory_offset() + number * PAGE).as_mut_ptr()
+}
+
+fn number(frame: PhysFrame<Size4KiB>) -> u64 {
+    frame.start_address().as_u64() / PAGE
+}
+
+fn page_at(address: u64) -> Page<Size4KiB> {
+    Page::containing_address(VirtAddr::new(address))
+}
+
+/// Whether a mapping's pages may go to swap: private memory with no file and no
+/// shared object behind it, and no mmap still installing its pages.
+fn swappable(vma: &Vma) -> bool {
+    vma.flags.contains(MmapFlags::ANONYMOUS | MmapFlags::PRIVATE)
+        && vma.backing.is_none()
+        && vma.shm.is_none()
+        && vma.reservation == 0
+}
+
+/// Pages taken out of an address space, on their way to the device.
+pub(super) struct Batch {
+    pages: [Option<(Entry, u64)>; BATCH],
+    held: usize,
+    /// No slot, or no memory to record a page with, was left for the last one.
+    pub refused: bool,
+    pub spare: Option<Box<Chunk>>,
+}
+
+impl Batch {
+    pub fn new() -> Self {
+        Self { pages: [None; BATCH], held: 0, refused: false, spare: None }
+    }
+
+    /// Unmap pages in `range` that may go to swap, until the batch is full or
+    /// enough were looked at, and give each a slot. No CPU can reach them
+    /// afterwards. Returns where to go on from. With `spare_used`, a page used
+    /// since the last look is passed over once.
+    ///
+    /// The caller holds the mapping lock alone, and the page-table lock.
+    pub fn fill(&mut self, mapping: &Mapping, tables: &mut Tables, range: Range<u64>, spare_used: bool) -> u64 {
+        self.refused = false;
+        let Tables { table: Some(table), memory_locks, .. } = tables else { return range.end };
+        let mut leaves = LeafBatch::new();
+        let mut at = range.start;
+        for _ in 0..LOOKS {
+            if self.held == BATCH {
+                break;
+            }
+            let Some(page) = table.next_mapped_page_under_mapping_lock(at, range.end) else {
+                at = range.end;
+                break;
+            };
+            let address = page.start_address().as_u64();
+            at = address + PAGE;
+            if !mapping.vmas.find(address).is_some_and(swappable) || memory_locks.overlaps(address, at) {
+                continue;
+            }
+            let Some((frame, flags)) = table.leaf_under_mapping_lock(page) else { continue };
+            if flags.contains(PageTableFlags::NO_CACHE)
+                || !table.owns_image_page(address)
+                || crate::memory::frame_metadata::frame_is_shared(frame)
+                || (spare_used && table.take_accessed(page))
+            {
+                continue;
+            }
+            let Some(entry) = AREAS.lock().take(number(frame)) else {
+                self.refused = true;
+                break;
+            };
+            if table.swapped.insert(address, entry, &mut self.spare).is_err() {
+                give_back(entry);
+                self.refused = true;
+                break;
+            }
+            let Ok(leaf) = table.unmap_page_deferred(page) else {
+                table.swapped.remove(address);
+                give_back(entry);
+                continue;
+            };
+            leaves.push(leaf);
+            self.pages[self.held] = Some((entry, number(frame)));
+            self.held += 1;
+        }
+        leaves.flush_keeping_frames();
+        at
+    }
+
+    /// Write the batch, with no lock held, and free the frames. Returns how
+    /// many were freed.
+    pub fn write(&mut self) -> usize {
+        let mut freed = 0;
+        for (entry, frame) in self.pages[..core::mem::take(&mut self.held)].iter_mut().filter_map(Option::take) {
+            let device = AREAS.lock().get(entry.area()).expect("a slot in use keeps its area on").device.device.clone();
+            // SAFETY: the slot names the frame until `written` below, so it is
+            // not freed. No page table maps it, and readers only copy from it.
+            let wrote = write_page(device.as_ref().as_ref(), entry.page(), unsafe { &*bytes(frame) });
+            let mut areas = AREAS.lock();
+            let done = wrote.is_ok().then(|| areas.written(entry));
+            if wrote.is_err() {
+                // The slot keeps the frame, so nothing is lost.
+                areas.set_closed(entry.area(), true);
+            }
+            let left = areas.release(entry);
+            drop(areas);
+            match wrote {
+                Ok(()) => {
+                    PAGES_OUT.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error) => log::error!("swap: a write failed ({error}); the area takes no more pages"),
+            }
+            for frame in [done, left].into_iter().flatten() {
+                super::free(frame);
+                freed += 1;
+            }
+        }
+        freed
+    }
+}
+
+/// Undo `Areas::take` for a page that stays mapped, whose frame is not the
+/// slot's to free.
+fn give_back(entry: Entry) {
+    let mut areas = AREAS.lock();
+    let _still_mapped = areas.written(entry);
+    for _ in 0..2 {
+        let none = areas.release(entry);
+        debug_assert!(none.is_none());
+    }
+}
+
+/// madvise(2) MADV_PAGEOUT on the calling process's own pages in `range`: write
+/// them to swap now. A page that cannot go stays, as the man page allows.
+/// EINVAL when one is locked.
+pub(crate) fn page_out_current(range: Range<u64>) -> Result<(), u64> {
+    let space = current().ok_or(ENOMEM as u64)?;
+    let mut batch = Batch::new();
+    let mut from = range.start;
+    while from < range.end {
+        batch.spare = batch.spare.take().or_else(shadow::chunk);
+        {
+            let mut held = space.change_current();
+            if held.tables.memory_locks.overlaps(from, range.end) {
+                return Err(EINVAL as u64);
+            }
+            from = batch.fill(&held.mapping, &mut held.tables, from..range.end, false);
+        }
+        batch.write();
+        if batch.refused {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Why a page could not be brought back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failed {
+    NoMemory,
+    /// The device did not give the page back.
+    Io,
+    Killed,
+}
+
+impl Failed {
+    pub fn errno(self) -> u64 {
+        match self {
+            Self::NoMemory => ENOMEM as u64,
+            Self::Io => EIO as u64,
+            Self::Killed => EINTR as u64,
+        }
+    }
+}
+
+/// What a fault finds at an address when swap is on.
+pub(crate) enum Found {
+    /// The page is not in swap, and neither is any before this address.
+    NotSwapped(u64),
+    Fault(FaultOutcome),
+}
+
+/// Look for a fault's page in swap. The caller holds the mapping lock shared.
+/// `slot` takes the page to bring back once no lock is held. A fault that may
+/// not wait passes none, and gets SIGBUS, which a kernel copy turns into
+/// EFAULT, as for an absent page of a file (`file_map::resolve_page`).
+pub(crate) fn look(
+    space: &AddressSpace,
+    mapping: &Mapping,
+    address: u64,
+    access: Access,
+    slot: Option<&mut Option<SwapIn>>,
+) -> Found {
+    let page = address & !(PAGE - 1);
+    let tables = space.tables();
+    let Some(swapped) = tables.table.as_deref().map(|table| &table.swapped) else {
+        return Found::NotSwapped(u64::MAX);
+    };
+    let Some((first, entry)) = swapped.next(page, u64::MAX) else { return Found::NotSwapped(u64::MAX) };
+    if first != page {
+        return Found::NotSwapped(first);
+    }
+    let prot = mapping.vmas.find(address).map_or(Protection::NONE, |vma| vma.prot);
+    Found::Fault(if !anon_map::permitted(prot, access) {
+        FaultOutcome::Signal(SIGSEGV)
+    } else if let Some(slot) = slot {
+        *slot = SwapIn::hold(page, entry);
+        if slot.is_some() { FaultOutcome::Resolved } else { FaultOutcome::OutOfMemory }
+    } else {
+        FaultOutcome::Signal(SIGBUS)
+    })
+}
+
+/// A swapped page to bring back, with a reference to its slot, so the slot
+/// holds this page for as long as the read takes.
+pub(crate) struct SwapIn {
+    page: u64,
+    entry: Entry,
+}
+
+impl Drop for SwapIn {
+    fn drop(&mut self) {
+        release(self.entry);
+    }
+}
+
+/// A frame no page table has yet.
+struct NewFrame(PhysFrame<Size4KiB>);
+
+impl Drop for NewFrame {
+    fn drop(&mut self) {
+        let _ = crate::memory::frame_allocator::deallocate_leaf_frame(self.0);
+    }
+}
+
+impl SwapIn {
+    /// None when the slot has as many references as it can count.
+    pub fn hold(page: u64, entry: Entry) -> Option<Self> {
+        super::hold(entry).then_some(Self { page, entry })
+    }
+
+    /// The first page of `space` from `from` up that is in area `index`.
+    pub(super) fn next_of(space: &AddressSpace, from: &mut u64, index: usize) -> Result<Option<Self>, u64> {
+        let _mapping = space.read();
+        let tables = space.tables();
+        let Some(table) = tables.table.as_deref() else { return Ok(None) };
+        while let Some((page, entry)) = table.swapped.next(*from, u64::MAX) {
+            *from = page + PAGE;
+            if entry.area() == index {
+                return Self::hold(page, entry).map(Some).ok_or(ENOMEM as u64);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Bring the page back into `space`, unless it has changed there meanwhile.
+    /// The caller holds no VM lock and may sleep.
+    pub fn run(&self, space: &AddressSpace) -> Result<(), Failed> {
+        let frame = Self::frame()?;
+        self.read(&frame)?;
+        self.map(space, frame)
+    }
+
+    /// A frame, after waiting for `swapd` as a fault with none does.
+    fn frame() -> Result<NewFrame, Failed> {
+        let mut waits = 0;
+        loop {
+            if let Some(frame) = anon_map::user_frame() {
+                return Ok(NewFrame(frame));
+            }
+            if waits == FAULT_MEMORY_WAITS {
+                return Err(Failed::NoMemory);
+            }
+            waits += 1;
+            let (passes, seen) = super::ask(BATCH).ok_or(Failed::NoMemory)?;
+            match passes.wait_past(seen) {
+                ProgressEnd::Advanced | ProgressEnd::Woken if crate::task::park::kill_pending() => {
+                    return Err(Failed::Killed);
+                }
+                ProgressEnd::Advanced | ProgressEnd::Woken => {}
+                ProgressEnd::Killed => return Err(Failed::Killed),
+                ProgressEnd::NoMemory | ProgressEnd::NotSleepable => return Err(Failed::NoMemory),
+            }
+        }
+    }
+
+    /// Fill `frame` with the page: from the frame the slot still names, or from
+    /// the device once the write has reached it.
+    fn read(&self, frame: &NewFrame) -> Result<(), Failed> {
+        // SAFETY: the frame is this call's alone until it is mapped.
+        let into = unsafe { &mut *bytes(number(frame.0)) };
+        let device = {
+            let mut areas = AREAS.lock();
+            if let Some(held) = areas.frame(self.entry) {
+                // SAFETY: a slot gives its frame up under this lock.
+                into.copy_from_slice(unsafe { &*bytes(held) });
+                return Ok(());
+            }
+            areas.get(self.entry.area()).expect("a slot in use keeps its area on").device.device.clone()
+        };
+        read_page(device.as_ref().as_ref(), self.entry.page(), into).map_err(|_| Failed::Io)?;
+        PAGES_IN.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Map the page where it was, if the address space still has it in this
+    /// slot. Another fault may have brought it back first, or munmap(2) taken
+    /// the range.
+    fn map(&self, space: &AddressSpace, frame: NewFrame) -> Result<(), Failed> {
+        let mapping = space.read();
+        let mut tables = space.tables();
+        let Some(table) = tables.table.as_deref_mut() else { return Ok(()) };
+        if table.swapped.get(self.page) != Some(self.entry) {
+            return Ok(());
+        }
+        let Some(vma) = mapping.vmas.find(self.page) else { return Ok(()) };
+        let flags = anon_map::page_flags(vma.prot);
+        if !flags.contains(PageTableFlags::NO_EXECUTE) {
+            anon_map::sync_for_execution([frame.0]);
+        }
+        anon_map::order_frame_stores();
+        install(table, self.page, frame, flags)?;
+        table.swapped.remove(self.page);
+        drop(tables);
+        drop(mapping);
+        // The page table's own reference.
+        release(self.entry);
+        Ok(())
+    }
+}
+
+fn install(table: &mut ProcessPageTable, address: u64, frame: NewFrame, flags: PageTableFlags) -> Result<(), Failed> {
+    let page = page_at(address);
+    // A page with no access is recorded as the process's only when it is mapped
+    // with access first, as mprotect(2) leaves one.
+    let user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+    let first = if user { flags } else { anon_map::page_flags(Protection::READ) };
+    table.map_page(page, frame.0, first).map_err(|_| Failed::NoMemory)?;
+    // The page table owns it now.
+    core::mem::forget(frame);
+    if !user {
+        if table.update_page_flags(page, flags).is_err() {
+            if let Ok(leaf) = table.unmap_page_deferred(page) {
+                leaf.flush().release();
+            }
+            return Err(Failed::NoMemory);
+        }
+        crate::memory::tlb::flush_user_page(table.level_4_frame().start_address().as_u64(), page.start_address());
+    }
+    anon_map::publish_new_entries(address, 1);
+    Ok(())
+}
+
+/// Bring the calling process's page at `address` back if it is in swap, for a
+/// system call that is about to use it where it may not wait. Whether it was.
+pub(crate) fn bring_back(address: u64) -> Result<bool, Failed> {
+    let Some(space) = current() else { return Ok(false) };
+    let found = {
+        let _mapping = space.read();
+        let page = address & !(PAGE - 1);
+        let entry = space.tables().table.as_deref().and_then(|table| table.swapped.get(page));
+        entry.map(|entry| SwapIn::hold(page, entry).ok_or(Failed::NoMemory))
+    };
+    match found {
+        Some(page) => page?.run(&space).map(|()| true),
+        None => Ok(false),
+    }
+}

@@ -743,7 +743,43 @@ fn read_timespec(ptr: u64) -> Result<crate::syscall::time::Timespec, u64> {
 }
 
 /// sys_futex - futex system call.
+///
+/// A word is read under the futex table's lock, where a fault may not wait for
+/// swap and gives EFAULT. The word's page is then brought back and the call
+/// made again: nothing has been changed when a read of the word fails.
 pub(crate) fn sys_futex(
+    uaddr: u64,
+    op: u32,
+    val: u32,
+    timeout: u64,
+    uaddr2: u64,
+    val3: u32,
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    attribution: Option<&crate::profile::futex::FutexCall>,
+) -> SyscallResult {
+    const SWAP_TRIES: u32 = 4;
+    let mut tries = 0;
+    loop {
+        let result = futex(
+            uaddr, op, val, timeout, uaddr2, val3,
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            attribution,
+        );
+        let fault = matches!(result, SyscallResult::Err(errno) if errno == super::errno::EFAULT as u64);
+        if !fault || tries == SWAP_TRIES || !crate::memory::swap::on() {
+            return result;
+        }
+        let words = [uaddr, uaddr2].map(crate::memory::swap::bring_back);
+        // Another thread may have brought the page back since: the first
+        // EFAULT is tried again whatever is found.
+        if words.iter().any(Result::is_err) || (tries != 0 && !words.contains(&Ok(true))) {
+            return result;
+        }
+        tries += 1;
+    }
+}
+
+fn futex(
     uaddr: u64,
     op: u32,
     val: u32,

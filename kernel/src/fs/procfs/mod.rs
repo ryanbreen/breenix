@@ -129,6 +129,7 @@ pub enum ProcEntryType {
     SlabInfo,
     Locks,
     Partitions,
+    Swaps,
     DiskStats,
     /// /proc/stat - kernel activity counters
     Stat,
@@ -310,6 +311,7 @@ impl ProcEntryType {
             ProcEntryType::SlabInfo => "slabinfo",
             ProcEntryType::Locks => "locks",
             ProcEntryType::Partitions => "partitions",
+            ProcEntryType::Swaps => "swaps",
             ProcEntryType::DiskStats => "diskstats",
             ProcEntryType::Stat => "stat",
             ProcEntryType::BreenixStat => "stat",
@@ -435,6 +437,7 @@ impl ProcEntryType {
             ProcEntryType::SlabInfo => "/proc/slabinfo",
             ProcEntryType::Locks => "/proc/locks",
             ProcEntryType::Partitions => "/proc/partitions",
+            ProcEntryType::Swaps => "/proc/swaps",
             ProcEntryType::DiskStats => "/proc/diskstats",
             ProcEntryType::Stat => "/proc/stat",
             ProcEntryType::BreenixStat => "/proc/breenix/stat",
@@ -563,6 +566,7 @@ impl ProcEntryType {
             ProcEntryType::SlabInfo => 5,
             ProcEntryType::Locks => 15,
             ProcEntryType::Partitions => 16,
+            ProcEntryType::Swaps => 18,
             ProcEntryType::DiskStats => 17,
             ProcEntryType::Stat => 6,
             ProcEntryType::BreenixStat => 260,
@@ -762,6 +766,7 @@ pub fn init() {
         SlabInfo,
         Locks,
         Partitions,
+        Swaps,
         DiskStats,
         Stat,
         BreenixStat,
@@ -1363,6 +1368,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::SlabInfo => text(generate_slabinfo()),
         ProcEntryType::Locks => text(generate_locks()),
         ProcEntryType::Partitions => text(generate_partitions()),
+        ProcEntryType::Swaps => text(generate_swaps()),
         ProcEntryType::DiskStats => text(generate_diskstats()),
         ProcEntryType::Stat => text(system::stat()),
         ProcEntryType::BreenixStat => text(generate_stat()),
@@ -1749,6 +1755,8 @@ fn generate_meminfo() -> Result<String, i32> {
     // returned. This line read a fixed 32 MiB before.
     let kernel_stack_kb = crate::memory::kernel_stack::kernel_stack_bytes() / 1024;
 
+    let swap = crate::memory::swap::totals();
+
     let mut output = Text::default();
     write!(output,
         "MemTotal:       {:>8} kB\n\
@@ -1773,9 +1781,9 @@ fn generate_meminfo() -> Result<String, i32> {
         available_kb,
         buffers_kb,
         cached_kb,
-        0u64,    // No swap cache
-        0u64,    // No swap
-        0u64,    // No swap
+        swap.cached * 4,
+        swap.total * 4,
+        swap.free * 4,
         slab_kb,
         kernel_stack_kb,
         0u64,     // Page tables not tracked yet
@@ -1963,6 +1971,21 @@ fn generate_partitions() -> Result<String, i32> {
     for disk in crate::fs::devfs::disks::list().map_err(|errno| -(errno as i32))? {
         reports::partition(&mut out, disk.node.major, disk.node.minor, disk.bytes,
             disk.node.device_type.name()).map_err(oom)?;
+    }
+    Ok(out.finish())
+}
+
+/// proc_swaps(5).
+fn generate_swaps() -> Result<String, i32> {
+    use crate::memory::swap;
+    let mut out = Text::default();
+    swap::report::heading(&mut out).map_err(oom)?;
+    for (name, usage) in swap::list().map_err(|errno| -(errno as i32))? {
+        // `/dev/` and the longest name a disk node has.
+        let mut path = Text::default();
+        path.append("/dev/")?;
+        path.append(&name)?;
+        swap::report::line(&mut out, &path.finish(), usage.total, usage.used, usage.priority).map_err(oom)?;
     }
     Ok(out.finish())
 }
@@ -2327,6 +2350,7 @@ fn generate_pid_dir(pid: u64) -> Result<String, i32> {
 /// VmStack:    16 kB
 /// VmRSS:      120 kB
 /// VmPTE:      16 kB
+/// VmSwap:     0 kB
 /// ```
 fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     use crate::process::ProcessId;
@@ -2470,6 +2494,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
          VmLck:\t{} kB\n\
          VmRSS:\t{} kB\n\
          {}\
+         {}\
          HugetlbPages:\t0 kB\n\
          CpuTicks:\t{}\n\
          CpuTimeUs:\t{}\n\
@@ -2501,6 +2526,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
         memory.locked / 1024,
         vm_rss_kb,
         status_memory::vm_pte(vm_pte_frames),
+        status_memory::vm_swap(memory.swapped_pages),
         process.cpu.ticks(),
         cpu_time_us,
         cpu_sample_ticks,

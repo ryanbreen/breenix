@@ -191,7 +191,9 @@ impl DiskFile {
 /// disk carries the persistent install. A disk whose table cannot be read
 /// might, so it is refused with EIO.
 fn in_use(extent: Extent) -> Result<bool, u64> {
-    Ok(claims::mounted(extent) || disks::holds_install(extent).map_err(disks::table_errno)?)
+    Ok(claims::mounted(extent)
+        || claims::swap_on(extent)
+        || disks::holds_install(extent).map_err(disks::table_errno)?)
 }
 
 /// capabilities(7) puts the block-device ioctls that change a disk for everyone

@@ -232,6 +232,15 @@ pub fn setup_cow_pages_with_vmas(
         pages_shared += 1;
         Ok(None)
     })?;
+    // A page in swap gets no frame: the child refers to the same slot, and
+    // each process reads a copy of its own.
+    if !parent_page_table.swapped.is_empty() {
+        let skipped = |addr: u64| skip.iter().any(|&(start, end)| start <= addr && addr < end);
+        child_page_table
+            .swapped
+            .copy_from(&parent_page_table.swapped, skipped, crate::memory::swap::hold)
+            .map_err(|_| "Failed to share a swapped page")?;
+    }
     Ok(pages_shared)
 }
 

@@ -66,6 +66,8 @@ pub enum Operation {
     OomScoreFloor,
     /// Turning process accounting on or off (acct(2)).
     Accounting,
+    /// Turning swap on or off (swapon(2)).
+    Swap,
     /// Setting a login-session tag, or signalling the processes that hold
     /// one (`docs/users/login.md`).
     LoginTag,

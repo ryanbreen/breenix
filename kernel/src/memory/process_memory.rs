@@ -141,6 +141,8 @@ pub struct ProcessPageTable {
     /// Pages copy-on-write faults copied into this space (`cow_copies`).
     cow_copies: u64,
     pub(crate) resident: crate::task::accounting::Resident,
+    /// The pages of this space that are in swap.
+    pub(crate) swapped: super::swap::shadow::Shadow,
     /// Superseded VMAs keep shared writer custody until this root retires.
     retired_vmas: super::vma_index::VmaIndex,
     /// x86_64: another row ran on the space this table served
@@ -303,6 +305,23 @@ impl LeafBatch {
 
     /// Invalidate every held leaf's translation, then release its frame.
     pub fn finish(&mut self) {
+        self.flush();
+        for leaf in self.leaves[..self.len].iter_mut().filter_map(Option::take) {
+            ProcessPageTable::release_leaf_record(leaf.record, leaf.frame);
+        }
+        self.len = 0;
+    }
+
+    /// Invalidate every held leaf's translation. Each frame keeps the leaf's
+    /// reference, for whoever holds the frame's number to give up with
+    /// `ProcessPageTable::release_owned_frame` (`memory::swap`).
+    pub(crate) fn flush_keeping_frames(&mut self) {
+        self.flush();
+        self.leaves[..self.len].fill_with(|| None);
+        self.len = 0;
+    }
+
+    fn flush(&self) {
         let Some(root) = self.leaves[0].as_ref().map(|leaf| leaf.root) else {
             return;
         };
@@ -311,10 +330,6 @@ impl LeafBatch {
             *page = leaf.record.page;
         }
         crate::memory::tlb::flush_user_pages(root, &pages[..self.len]);
-        for leaf in self.leaves[..self.len].iter_mut().filter_map(Option::take) {
-            ProcessPageTable::release_leaf_record(leaf.record, leaf.frame);
-        }
-        self.len = 0;
     }
 }
 
@@ -1008,6 +1023,7 @@ impl ProcessPageTable {
             space: next_address_space(),
             cow_copies: 0,
             resident: Default::default(),
+            swapped: super::swap::shadow::Shadow::new(),
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
@@ -1159,6 +1175,7 @@ impl ProcessPageTable {
             space: next_address_space(),
             cow_copies: 0,
             resident: Default::default(),
+            swapped: super::swap::shadow::Shadow::new(),
             retired_vmas: super::vma_index::VmaIndex::new(),
             #[cfg(target_arch = "x86_64")]
             space_shared: true,
@@ -2019,12 +2036,46 @@ impl ProcessPageTable {
         }
     }
 
+    /// Give up the reference an owned leaf left on `frame`
+    /// (`LeafBatch::flush_keeping_frames`), freeing the frame at zero.
+    pub(crate) fn release_owned_frame(frame: PhysFrame) {
+        Self::release_leaf_record(LeafRecord { page: 0, mapping: LeafMapping::Owned }, frame);
+    }
+
+    /// Whether the CPU has used a mapped page since this was last asked, for
+    /// swap's choice of pages. The caller holds the page-table lock. No flush:
+    /// a use through a translation some CPU still holds is missed, which only
+    /// makes the page look older.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn take_accessed(&mut self, page: Page<Size4KiB>) -> bool {
+        let Some((_, flags)) = self.leaf_under_mapping_lock(page) else { return false };
+        if !flags.contains(PageTableFlags::ACCESSED) {
+            return false;
+        }
+        // SAFETY: the frame and the permissions stay as they are.
+        match unsafe { self.mapper.update_flags(page, flags - PageTableFlags::ACCESSED) } {
+            Ok(flush) => {
+                flush.ignore();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The ARM64 tables are built with the access flag set and never cleared,
+    /// so they do not say.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn take_accessed(&mut self, _page: Page<Size4KiB>) -> bool {
+        false
+    }
+
     /// Release mapped user leaves exactly once while the caller owns a dead or
     /// never-published address space. The record proves custody of the virtual
     /// mapping; its current descriptor supplies the frame identity so a CoW
     /// replacement does not change the record's ownership key.
     pub(crate) fn release_mapped_leaves(&mut self) {
         self.assert_not_copying();
+        while self.swapped.clear_last(super::swap::release) {}
         if self.leaves.released {
             return;
         }
@@ -2059,6 +2110,15 @@ impl ProcessPageTable {
     /// the caller's frame budget, which is also used by table retirement.
     pub(crate) fn release_mapped_leaves_bounded(&mut self, budget: &mut u32) -> RetireProgress {
         self.assert_not_copying();
+        // One step gives up at most 512 slots, and frees no more frames than
+        // the writes that failed kept.
+        while !self.swapped.is_empty() {
+            if *budget == 0 {
+                return RetireProgress::Budgeted;
+            }
+            *budget -= 1;
+            self.swapped.clear_last(super::swap::release);
+        }
         if self.leaves.released {
             return RetireProgress::Complete;
         }
@@ -2286,11 +2346,14 @@ impl ProcessPageTable {
 
     /// `store_user_u32`, telling a refusal from a word the table does not
     /// store to: Err when the word lies in a copy-on-write page whose private
-    /// copy could not be made, Ok(false) when the word is unaligned, outside
+    /// copy could not be made, or in a swapped page, Ok(false) when the word is unaligned, outside
     /// user space, unmapped or read-only.
     pub(crate) fn try_store_user_u32(&mut self, addr: u64, value: u32, pid: u64) -> Result<bool, &'static str> {
         if self.store_user_u32(addr, value, pid) {
             return Ok(true);
+        }
+        if self.swapped.get(addr).is_some() {
+            return Err("the page is in swap");
         }
         let still_cow = addr % 4 == 0
             && addr < USER_STACK_REGION_END
@@ -2812,6 +2875,7 @@ impl ProcessPageTable {
 impl Drop for ProcessPageTable {
     fn drop(&mut self) {
         self.assert_not_copying();
+        while self.swapped.clear_last(super::swap::release) {}
         // A retired root was unregistered before its frame went back, and the
         // address may already be a new space's root. Any other disposition
         // keeps the frame, so the address cannot be reissued and the entry

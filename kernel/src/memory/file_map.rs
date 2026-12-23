@@ -1977,6 +1977,11 @@ fn page_daemon() {
         );
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
+            // What clean pages did not give, `swapd` looks for.
+            let want = pressure_wants().iter().sum();
+            if want != 0 {
+                let _ = super::swap::ask(want);
+            }
         }
         report_refusals(&mut reported);
     }

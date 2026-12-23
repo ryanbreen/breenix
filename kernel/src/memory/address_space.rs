@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 pub use super::address_space_core::{
     install_absent, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, NoTarget, PageInstall, Resolution,
-    FAULT_LOCK_TRIES,
+    FAULT_LOCK_TRIES, FAULT_MEMORY_WAITS,
 };
 use super::process_memory::ProcessPageTable;
 use super::vma::Vma;
@@ -310,6 +310,8 @@ pub struct MemorySnapshot {
     pub locked: u64,
     /// Pages copy-on-write faults copied into the space (`ProcessPageTable::cow_copies`).
     pub cow_copies: u64,
+    /// Pages in swap.
+    pub swapped_pages: u64,
 }
 
 impl MemorySnapshot {
@@ -337,6 +339,7 @@ impl MemorySnapshot {
             table_frames: tables.table.as_ref().map_or(0, |table| table.table_frames()),
             locked: tables.memory_locks.bytes(),
             cow_copies: tables.table.as_ref().map_or(0, |table| table.cow_copies()),
+            swapped_pages: tables.table.as_ref().map_or(0, |table| table.swapped.pages()),
         }
     }
 
@@ -348,8 +351,8 @@ impl MemorySnapshot {
 
 /// The kernel's side of `resolve_fault` (E2.9, docs/plans/e2-sleepable-contexts.md
 /// §5.2): a fault parks through `task::park` on the progress sequence it
-/// read. Reclaim has no progress sequence to wait on (E1 frees no memory on
-/// demand yet), so a fault that finds no frame does not wait: it fails as out
+/// read. A fault that finds no frame waits for a pass of `swapd` when there is
+/// room in swap. Otherwise nothing frees memory on demand, and it fails as out
 /// of memory, E1's rule.
 pub struct KernelFaultEnv;
 
@@ -363,7 +366,7 @@ impl FaultEnv for KernelFaultEnv {
     }
 
     fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {
-        None
+        super::swap::ask(1)
     }
 
     fn restarted(&self, restarts: u32) {
