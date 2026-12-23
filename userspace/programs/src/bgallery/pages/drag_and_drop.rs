@@ -125,7 +125,9 @@ impl page::Page for Page {
         // to the pointer's left, as it does by a window's right edge.
         let longest = drag::LABEL_MAX + 2 * l.theme.space.m + 2;
         if l.inner_width() >= longest {
-            let long = l.cell("A long name, shortened", longest, 26);
+            // Two of the columns above, where they fit, so the target lines up with the third.
+            let span = longest.max(340).min(l.inner_width());
+            let long = l.cell("A long name, shortened", span, 26);
             let name = "Sample quarterly report with a very long name, final version.txt";
             self.labels.push(("A long name, shortened", long, at(long), DragLabel { icon: Some(Kind::Text), name, count: 1, copying: false }));
         }
