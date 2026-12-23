@@ -48,13 +48,15 @@ impl Question {
         answer(self.dialog.key(input))
     }
 
-    pub(super) fn pointer(&mut self, input: &InputState) -> Option<Answer> {
-        answer(self.dialog.update(input))
+    /// The pointer at a logical point of the window: whether the left button is down, and whether
+    /// it was before this event.
+    pub(super) fn pointer(&mut self, x: i32, y: i32, down: bool, was: bool) -> Option<Answer> {
+        answer(self.dialog.update(&InputState::from_raw(x, y, u32::from(down), u32::from(was), 0)))
     }
 
     /// The pointer was taken away: a button held down is let go without answering.
     pub(super) fn cancel(&mut self) {
-        self.dialog.update(&InputState::from_raw(-1, -1, 0, 1, 0));
+        self.pointer(-1, -1, false, true);
     }
 }
 

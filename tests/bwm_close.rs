@@ -6,7 +6,7 @@ mod close;
 mod question;
 
 use close::{Close, Shown};
-use libbui::{input::Key, InputState, KeyInput, Theme};
+use libbui::{input::Key, KeyInput, Theme};
 use question::{Answer, Question};
 
 const S: u64 = 1_000_000_000;
@@ -132,12 +132,12 @@ fn only_force_quit_answers_force_quit() {
         let r = q.dialog().button_rect(id).unwrap();
         assert!(r.x > 0 && r.y > 0 && r.x + r.w < w as i32 && r.y + r.h < h as i32, "{r:?} in {w}x{h}");
         let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
-        assert_eq!(q.pointer(&InputState::from_raw(x, y, 1, 0, 0)), None);
-        assert_eq!(q.pointer(&InputState::from_raw(x, y, 0, 1, 0)), Some(answer));
+        assert_eq!(q.pointer(x, y, true, false), None);
+        assert_eq!(q.pointer(x, y, false, true), Some(answer));
         // A press that was cancelled does not answer on a later release over the button.
         let mut q = open();
-        q.pointer(&InputState::from_raw(x, y, 1, 0, 0));
+        q.pointer(x, y, true, false);
         q.cancel();
-        assert_eq!(q.pointer(&InputState::from_raw(x, y, 0, 1, 0)), None);
+        assert_eq!(q.pointer(x, y, false, true), None);
     }
 }

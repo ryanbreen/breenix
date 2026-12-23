@@ -2,7 +2,7 @@
 //! a stuck app. `close` holds the rule and `question` the dialog.
 use super::*;
 use breengel::{buttons, Event, Handled};
-use libbui::{InputState, Theme};
+use libbui::Theme;
 use question::{Answer, Question};
 
 /// How soon to draw the question again when its window had no free buffer.
@@ -158,12 +158,11 @@ impl Panel {
         let (question, mut answer, mut changed) = (&mut self.question, None, false);
         let count = self.window.dispatch(|delivered| {
             if answer.is_some() { return Handled::NoChange; }
-            let pointer = |x: i32, y: i32, down: bool, was: bool| InputState::from_raw(
-                x.div_euclid(scale), y.div_euclid(scale), u32::from(down), u32::from(was), delivered.time_ns / 1_000_000);
+            let at = |v: i32| v.div_euclid(scale);
             answer = match &delivered.event {
                 Event::CloseRequested => Some(Answer::Wait),
-                Event::MouseButton { button: buttons::LEFT, pressed, x, y } => question.pointer(&pointer(*x, *y, *pressed, !*pressed)),
-                Event::MouseMove { x, y } | Event::PointerLeave { x, y } => question.pointer(&pointer(*x, *y, false, false)),
+                Event::MouseButton { button: buttons::LEFT, pressed, x, y } => question.pointer(at(*x), at(*y), *pressed, !*pressed),
+                Event::MouseMove { x, y } | Event::PointerLeave { x, y } => question.pointer(at(*x), at(*y), false, false),
                 Event::PointerCancel => { question.cancel(); None }
                 event => match event.key_input() {
                     Some(key) => question.key(&key),
