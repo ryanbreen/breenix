@@ -291,7 +291,7 @@ impl MenuPanel {
             let ty = row.y + (row.h - th) / 2;
             if item.checked {
                 let cell = dd.x + m.inset + theme.space.xs;
-                draw_check(fb, cell, row.y, label_x - theme.space.xs - cell, row.h, label_color, theme);
+                draw_check(fb, &Rect::new(cell, row.y, label_x - theme.space.xs - cell, row.h), label_color, theme);
             }
             let mut room = dd.right() - m.pad_x - label_x;
             if item.shortcut.is_some() {
@@ -505,23 +505,12 @@ pub(crate) fn fill_highlight(fb: &mut FrameBuf, r: &Rect, theme: &Theme, color: 
     }
 }
 
-/// A check mark centred in the `w` by `h` cell at (`x`, `y`): two anti-aliased strokes at
-/// right angles, the short one down to the corner and the long one up from it. It is the upper
-/// half of the look's smooth cross, clipped to the corner's row and the short stroke's length,
-/// so its edges are as smooth as the check box's.
-fn draw_check(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, color: Color, theme: &Theme) {
+/// A checked item's mark, a little larger than the check box's, centred in the logical `cell`.
+fn draw_check(fb: &mut FrameBuf, cell: &Rect, color: Color, theme: &Theme) {
     let s = fb.ui_scale() as i32;
-    // In device pixels: the mark's height (the long stroke's reach), the short stroke's, and
-    // the strokes' weight.
-    let tall = (theme.check_size * s * 16 + 12) / 25;
-    let short = (tall * 3 + 3) / 7;
-    let weight = ((theme.check_size * s + 4) / 9).max(2);
-    let left = (x * s) + ((w * s) - (short + tall)) / 2;
-    let top = (y * s) + ((h * s) - tall) / 2;
-    let corner = left + short;
-    fb.push_clip(libgfx::surface::Rect::new(left, top, short + tall, tall));
-    libgfx::smooth::cross(fb, corner - tall, top, 2 * tall, weight, color);
-    fb.pop_clip();
+    let side = (theme.check_size + 2) * s;
+    let (x, y) = (cell.x * s + (cell.w * s - side) / 2, cell.y * s + (cell.h * s - side) / 2);
+    super::group::draw_check(fb, x, y, side, color);
 }
 
 /// A chevron pointing up or down in the middle of `strip`, the scroll arrows: the lower or

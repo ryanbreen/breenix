@@ -4,9 +4,9 @@ use libbui::widget::checkbox::Checkbox;
 use libbui::{InputState, KeyInput, Rect, Theme, WidgetEvent};
 use libgfx::surface::Surface;
 
-use crate::page::{self, press, Layout, Reply};
+use crate::page::{self, hover, press, Layout, Reply};
 
-const LIVE: [&[u8]; 3] = [b"Sample option A", b"Sample option B", b"Sample option C"];
+const LIVE: [&str; 3] = ["Sample option A", "Sample option B", "Sample option C"];
 
 pub struct Page {
     states: Vec<(&'static str, Checkbox)>,
@@ -16,11 +16,12 @@ pub struct Page {
 
 impl Page {
     pub fn new() -> Self {
-        let live = LIVE.iter().map(|l| Checkbox::new(Rect::new(0, 0, 0, 0), l)).collect();
+        let mut live: Vec<Checkbox> = LIVE.iter().map(|l| Checkbox::new(Rect::new(0, 0, 0, 0), l)).collect();
+        live[2].set_mixed(true);
         Self { states: Vec::new(), live, report: String::new() }
     }
     fn toggled(&mut self, i: usize, on: bool) {
-        let label = String::from_utf8_lossy(LIVE[i]);
+        let label = LIVE[i];
         self.report = format!("Toggled \u{201c}{label}\u{201d}: {}", if on { "checked" } else { "not checked" });
     }
 }
@@ -30,47 +31,38 @@ impl page::Page for Page {
         "Check boxes"
     }
     fn about(&self) -> &'static str {
-        "An option that is on or off, with its label to the right."
+        "An option that is on, off, or mixed. A click or Space turns it over."
     }
     fn lay(&mut self, l: &mut Layout) {
-        let (w, h) = (132, 20);
-        let label: &'static [u8] = b"Option";
+        let h = 20;
         l.states();
-        let normal = Checkbox::new(l.cell("Normal", w, h), label);
-        let mut checked = Checkbox::new(l.cell("Checked", w, h), label);
-        checked.checked = true;
-        let mut hovered = Checkbox::new(l.cell("Hover", w, h), label);
-        hovered.update(&InputState::from_raw(hovered.rect.x + 7, hovered.rect.y + 10, 0, 0, 0));
-        // A press toggles at once, so the pressed sample is also checked.
-        let mut pressed = Checkbox::new(l.cell("Pressed", w, h), label);
-        pressed.update(&press(Rect::new(pressed.rect.x, pressed.rect.y, 14, h)));
-        let mut focused = Checkbox::new(l.cell("Focused", w, h), label);
-        focused.set_focused(true);
-        let mut disabled = Checkbox::new(l.cell("Disabled", w, h), label);
-        disabled.set_enabled(false);
-        let mut disabled_on = Checkbox::new(l.cell("Disabled, checked", w, h), label);
-        disabled_on.checked = true;
-        disabled_on.set_enabled(false);
-        l.new_row();
-        let row = l.cell("Long text in 132", l.inner_width(), h);
-        let long = Checkbox::new(Rect::new(row.x, row.y, w, h), b"Ask before replacing a sample file that already exists");
-        l.new_row();
-        let mut small = Checkbox::new(l.cell("Very small", 48, 10), b"Tiny");
-        small.checked = true;
-        let mut large = Checkbox::new(l.cell("Large", 220, 40), b"Large option");
+        self.states.clear();
+        // Off, on, and mixed, each in its five states.
+        for (value, captions) in [
+            ["Normal", "Hover", "Pressed", "Focused", "Disabled"],
+            ["Checked", "Checked, hover", "Checked, pressed", "Checked, focused", "Checked, disabled"],
+            ["Mixed", "Mixed, hover", "Mixed, pressed", "Mixed, focused", "Mixed, disabled"],
+        ].into_iter().enumerate() {
+            for (state, caption) in captions.into_iter().enumerate() {
+                let mut c = Checkbox::new(l.cell(caption, 100, h), "Option");
+                c.checked = value == 1;
+                c.set_mixed(value == 2);
+                match state {
+                    1 => { c.update(&hover(c.rect)); }
+                    2 => { c.update(&press(c.rect)); }
+                    3 => c.set_focused(true),
+                    4 => c.set_enabled(false),
+                    _ => {}
+                }
+                self.states.push((caption, c));
+            }
+            l.new_row();
+        }
+        let long = "Ask before replacing a sample file that already exists";
+        self.states.push(("Long text in 132", Checkbox::new(l.cell("Long text in 132", 132, h), long)));
+        let mut large = Checkbox::new(l.cell("Tall", 160, 40), "Tall option");
         large.checked = true;
-        self.states = vec![
-            ("Normal", normal),
-            ("Checked", checked),
-            ("Hover", hovered),
-            ("Pressed", pressed),
-            ("Focused", focused),
-            ("Disabled", disabled),
-            ("Disabled, checked", disabled_on),
-            ("Long text in 132", long),
-            ("Very small", small),
-            ("Large", large),
-        ];
+        self.states.push(("Tall", large));
         let area = l.try_it(3 * 28 - 8);
         for (i, c) in self.live.iter_mut().enumerate() {
             c.rect = Rect::new(area.x, area.y + i as i32 * 28, 200.min(area.w), h);
@@ -98,11 +90,12 @@ impl page::Page for Page {
         for i in 0..self.live.len() {
             if let WidgetEvent::Toggled(on) = self.live[i].update(input) {
                 self.toggled(i, on);
-                reply.pressed = Some(i);
             }
             reply.redraw |= self.live[i].last_update_redraw();
+            if input.mouse_pressed && self.live[i].rect.contains(input.mouse_x, input.mouse_y) {
+                reply.pressed = Some(i);
+            }
         }
-        reply.redraw |= reply.pressed.is_some();
         reply
     }
     fn key(&mut self, key: &KeyInput<'_>) -> bool {

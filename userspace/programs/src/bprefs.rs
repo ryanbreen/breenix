@@ -44,6 +44,7 @@ use hits::{Hit, Hits, Target};
 use layout::{Area, Frame, VISIBLE_IFACES};
 use libbui::text::{self, Runs, ScaledText};
 use libbui::theme::Hue;
+use libbui::widget::checkbox::Checkbox;
 use libbui::widget::dialog::{self, ButtonState, Kind};
 use libbui::widget::group::{self, BadgeKind};
 use libbui::{Rect, Theme};
@@ -186,19 +187,19 @@ fn fill(fb: &mut Surface, r: [i32; 4], color: Color) {
     shapes::fill_rect(fb, r[0], r[1], r[2], r[3], color);
 }
 
-/// The look's focus ring round a control at `r` that sits on `backdrop`: it stands off the
+/// The look's focus ring round a control at `r`: it stands off the
 /// control by the look's gap, so it reads on any fill (ruling DEV-635(2)(e)).
-fn focus_ring(fb: &mut Surface, p: &Painter, r: [i32; 4], backdrop: Color) {
+fn focus_ring(fb: &mut Surface, p: &Painter, r: [i32; 4]) {
     let theme = Theme::active();
-    group::draw_focus_ring(fb, &Rect { x: r[0], y: r[1], w: r[2], h: r[3] }, p.px(theme.radius), p.px(1), backdrop, theme);
+    group::draw_focus_ring(fb, &Rect { x: r[0], y: r[1], w: r[2], h: r[3] }, p.px(theme.radius), p.px(1), theme);
 }
 
-/// A control's box on `backdrop`: `fill` inside a one-unit hairline of the look's border
+/// A control's box: `fill` inside a one-unit hairline of the look's border
 /// colour, ringed by the look's focus ring while the control has the focus.
-fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, (focused, backdrop): (bool, Color)) {
+fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, focused: bool) {
     let theme = Theme::active();
     if focused {
-        focus_ring(fb, p, r, backdrop);
+        focus_ring(fb, p, r);
     }
     let (radius, line) = (p.px(theme.radius), p.px(theme.border_width));
     smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], radius, theme.border);
@@ -215,12 +216,12 @@ fn selection(fb: &mut Surface, p: &Painter, r: Area, focused: bool) {
     smooth::rounded_rect(fb, inner[0], inner[1], inner[2], inner[3], p.px(theme.radius), fill);
 }
 
-/// A button whose label is `label_w` device pixels wide, centred in `r`.
-fn button(fb: &mut Surface, text: &mut Runs, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: (bool, Color)) {
-    let theme = Theme::active();
-    control(fb, p, r, theme.widget_bg, focused);
-    let color = if enabled { theme.text_primary } else { theme.text_secondary };
-    text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, color, r);
+/// The shared plain button, at device `r`.
+fn button(fb: &mut Surface, p: &Painter, r: [i32; 4], label: &str, enabled: bool, focused: bool) {
+    let k = p.px(1).max(1);
+    let r = Rect { x: r[0] / k, y: r[1] / k, w: r[2] / k, h: r[3] / k };
+    let state = ButtonState { focused, enabled, ..ButtonState::default() };
+    dialog::draw_button(fb, r, label, Kind::Plain, state, Theme::active());
 }
 
 fn button_label(app: &App, b: Button) -> &'static str {
@@ -552,7 +553,7 @@ fn sign_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, b:
     let theme = Theme::active();
     let enabled = app.disabled(b).is_none();
     let d = p.area(a);
-    control(fb, p, d, theme.widget_bg, (app.focus == Focus::Button(b) && app.sheet.is_none(), theme.panel_bg));
+    control(fb, p, d, if enabled { theme.controls.button } else { theme.controls.button_disabled }, app.focus == Focus::Button(b) && app.sheet.is_none());
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
     let (len, w) = (d[2] * 2 / 5, (d[2] / 12).max(p.px(theme.border_width)));
     let (cx, cy) = (d[0] + d[2] / 2, d[1] + d[3] / 2);
@@ -566,15 +567,14 @@ fn sign_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, b:
 }
 
 /// A button sized to its label with its right edge at logical `right`, centred on row `r`.
-fn row_button(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32, backdrop: Color) {
+fn row_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32) {
     let theme = Theme::active();
     let label = button_label(app, b);
-    let label_w = measure(font, label, &p.body);
     let w = measure_logical(font, label, &p.body) + 2 * theme.space.l;
     let h = theme.control_height;
     let d = p.area([right - w, r[1] + (r[3] - h) / 2, w, h]);
     let enabled = app.available(b);
-    button(fb, text, p, d, (label, label_w), enabled, (app.focus == Focus::Button(b) && app.sheet.is_none(), backdrop));
+    button(fb, p, d, label, enabled, app.focus == Focus::Button(b) && app.sheet.is_none());
     if enabled {
         hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: d });
     }
@@ -653,7 +653,7 @@ fn users_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App,
         let a = p.area([card[0] + g.pad, card[1], card[2] - 2 * g.pad - label_w - sp.m, card[3]]);
         let line = fit(font, &format!("Signed in as {who}, {role}"), &p.body, a[2]);
         text.push(line, a[0], a[1] + p.middle(a[3], &p.body), &p.body, theme.text_primary, a);
-        row_button(fb, text, hits, app, p, font, Button::ChangePassword, card, right, g.back);
+        row_button(fb, hits, app, p, font, Button::ChangePassword, card, right);
     }
 
     // The selected account: who it is, then its password and its account type.
@@ -677,7 +677,7 @@ fn users_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App,
         let r = row(i + 1);
         let a = p.area(r);
         text.push(label, p.px(r[0] + g.pad), a[1] + p.middle(a[3], &p.body), &p.body, theme.text_primary, a);
-        row_button(fb, text, hits, app, p, font, b, r, right, g.back);
+        row_button(fb, hits, app, p, font, b, r, right);
     }
 }
 
@@ -725,7 +725,7 @@ fn network_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &Ap
     let mut x = l.actions[0];
     for b in [Button::UseDhcp, Button::SetStatic] {
         let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
-        row_button(fb, text, hits, app, p, font, b, l.actions, x + w, theme.panel_bg);
+        row_button(fb, hits, app, p, font, b, l.actions, x + w);
         x += w + theme.space.m;
     }
     let reason = p.area([x + theme.space.s, l.actions[1], (l.actions[0] + l.actions[2] - x - theme.space.s).max(0), l.actions[3]]);
@@ -755,7 +755,7 @@ fn network_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &Ap
         let value_right = match changer {
             Some(b) => {
                 let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
-                row_button(fb, text, hits, app, p, font, b, r, right, g.back);
+                row_button(fb, hits, app, p, font, b, r, right);
                 p.px(right - w - theme.space.m)
             }
             None => p.px(right),
@@ -798,7 +798,7 @@ fn datetime_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &A
             let value_right = match changer {
                 Some(b) => {
                     let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
-                    row_button(fb, text, hits, app, p, font, b, r, right, g.back);
+                    row_button(fb, hits, app, p, font, b, r, right);
                     p.px(right - w - theme.space.m)
                 }
                 None => p.px(right),
@@ -852,10 +852,9 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
             // What failed, with Retry on the right of the same card row.
             let r = layout::failed(theme, f);
             group::draw_group(fb, &rect(r), theme);
-            let label_w = measure(font, "Retry", &p.body);
             let w = measure_logical(font, "Retry", &p.body) + 2 * sp.l;
             let b = p.area([r[0] + r[2] - theme.group.pad - w, r[1] + (r[3] - ch) / 2, w, ch]);
-            button(fb, &mut text, &p, b, ("Retry", label_w), true, (app.focus == Focus::Retry && app.sheet.is_none(), theme.group.back));
+            button(fb, &p, b, "Retry", true, app.focus == Focus::Retry && app.sheet.is_none());
             hits.push(Hit { target: Target::Control(Focus::Retry), rect: b });
             let a = p.area(r);
             let x = a[0] + p.px(theme.group.pad);
@@ -930,7 +929,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         let y = p.px(l.fields[i]);
         let r = [fx, y, field_w, field_h];
         text.push(field.label, x0, y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
-        control(fb, &p, r, theme.panel_bg, (app.focus == Focus::Field(i), theme.group.back));
+        control(fb, &p, r, theme.panel_bg, app.focus == Focus::Field(i));
         let inside = [r[0] + p.px(sp.s), r[1], r[2] - p.px(2 * sp.s), r[3]];
         let shown = field.shown();
         let x = layout::field_text_x(r[0] + p.px(sp.m), r[0] + r[2] - p.px(sp.m), measure(font, &shown, &p.body));
@@ -942,17 +941,11 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     }
     if let (Some(admin), Some(check_y)) = (sheet.admin, l.check) {
         let y = p.px(check_y);
-        let c = p.px(theme.check_size);
-        let b = [fx, y + (field_h - c) / 2, c, c];
-        control(fb, &p, b, if admin { theme.accent } else { theme.panel_bg }, (app.focus == Focus::Check, theme.group.back));
-        if admin {
-            // The tick, laid out on a 14-unit box as libbui's check box lays out its own.
-            let at = |n: i32| n * c / 14;
-            shapes::draw_line(fb, b[0] + at(3), b[1] + at(7), b[0] + at(5), b[1] + at(10), theme.text_active);
-            shapes::draw_line(fb, b[0] + at(5), b[1] + at(10), b[0] + at(11), b[1] + at(3), theme.text_active);
-        }
         let area = [fx, y, field_w, field_h];
-        text.push("Administrator", b[0] + c + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, area);
+        let mut check = Checkbox::new(logical(area), "Administrator");
+        check.checked = admin;
+        check.set_focused(app.focus == Focus::Check);
+        check.draw(fb, theme);
         hits.push(Hit { target: Target::Control(Focus::Check), rect: area });
     }
     // The dialog's buttons at the right, Cancel left of the confirm button. A change that
@@ -1213,7 +1206,8 @@ fn main() {
                     // The layout follows the client's size; keep the focus in sight in it.
                     let logical = |n: usize| n as i32 / scale.max(1) as i32;
                     layout::settle_scroll(Theme::active(), [logical(fb.width()), logical(fb.height())], &mut app);
-                    hits = Hits::new(render(fb, &app, scale, &mut font), &app);
+                    let client = [fb.width() as i32, fb.height() as i32];
+                    hits.redrawn(render(fb, &app, scale, &mut font), client, &app);
                 }
                 Err(e) => {
                     eprintln!("bprefs: surface: {e}");
@@ -1253,7 +1247,11 @@ fn main() {
                         None => app.scroll = (app.scroll - step).max(0),
                     }
                 }
-                Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => hits.click(&mut app, x, y),
+                Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => hits.button(&mut app, pressed, x, y),
+                Event::PointerCancel | Event::FocusLost => {
+                    hits.cancel();
+                    return Handled::NoChange;
+                }
                 Event::CloseRequested => close = true,
                 // After a resize or a new font, the last frame's areas are out of date.
                 Event::ResizeRequested { width, height } => {

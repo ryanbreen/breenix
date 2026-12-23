@@ -180,13 +180,6 @@ impl<'t> Layout<'t> {
         Rect::new(x, top + caption_h, w, h)
     }
 
-    /// A sample `w` by `h` centred in a cell `room` wide, for a part that draws past its box,
-    /// so what spills shows without covering its neighbours.
-    pub fn roomy(&mut self, caption: &str, room: i32, w: i32, h: i32) -> Rect {
-        let r = self.cell(caption, room, h);
-        Rect::new(r.x + (room - w) / 2, r.y, w, h)
-    }
-
     /// Start the next cell on a new row.
     pub fn new_row(&mut self) {
         if let Some(flow) = self.flow.as_mut() {

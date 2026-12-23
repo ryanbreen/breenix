@@ -76,8 +76,8 @@ is that size scaled to the user's choice.
 ## Using a control
 
 Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
-`Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`, `FilePicker`, and
-`FileBrowser`. Make it with its rectangle, then:
+`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`,
+`FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
 
 - pass pointer input with `update(&InputState)` (or `pointer` for the file browser) and read
   what it reports;
@@ -86,6 +86,11 @@ Each control in `libbui::widget` is a value you keep between frames: `Button`, `
 - ask `last_update_redraw()` (or `take_redraw()`) whether it needs drawing again.
 
 Most controls also have `set_enabled(false)`, which stops them from reacting.
+
+Buttons, check boxes, radio buttons, and switches act when the pointer is released over them, so a
+press can be taken back by moving off. Give the button that Return presses `Kind::Default` and one
+that loses something `Kind::Destructive`, and size a button with `preferred_width(theme)`. Use a
+`Switch` for a setting that takes effect at once, and a `Checkbox` for one that waits for a button.
 
 A `List` takes its rows as `ListItem`s: a key, a name, and if you like an icon, a second line, or
 a section heading. Change them with `set_items`; the selection stays on the row with the same

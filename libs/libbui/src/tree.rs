@@ -19,7 +19,7 @@ names!(Role {
     Tab => "tab", Menubar => "menubar", Menu => "menu", Menuitem => "menuitem",
     List => "list", Listitem => "listitem", Scrollbar => "scrollbar", ScrollThumb => "scrollthumb", Canvas => "canvas",
     Image => "image", Terminal => "terminal", Dialog => "dialog", Status => "status",
-    Progressbar => "progressbar", Splitter => "splitter"
+    Progressbar => "progressbar", Radio => "radio", Splitter => "splitter", Switch => "switch"
 });
 names!(Flag {
     Focused => "focused", Enabled => "enabled", Visible => "visible", Selected => "selected",

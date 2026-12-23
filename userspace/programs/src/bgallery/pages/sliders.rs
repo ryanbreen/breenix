@@ -20,7 +20,7 @@ fn at(r: Rect, value: f32) -> Slider {
 
 impl Page {
     pub fn new() -> Self {
-        let mut live = at(Rect::new(0, 0, 0, 0), 0.4);
+        let mut live = at(Rect::new(0, 0, 0, 0), 0.4).named("Sample level");
         live.set_step(5.0);
         Self { states: Vec::new(), live, report: String::new() }
     }
@@ -31,36 +31,34 @@ impl page::Page for Page {
         "Sliders"
     }
     fn about(&self) -> &'static str {
-        "A value in a range, set by dragging the thumb or with Left and Right."
+        "A value in a range, set by dragging the thumb or from the keyboard."
     }
     fn lay(&mut self, l: &mut Layout) {
         let (w, h) = (140, 20);
         l.states();
-        let zero = at(l.cell("Minimum", w, h), 0.0);
-        let half = at(l.cell("Normal, half", w, h), 0.5);
-        let full = at(l.cell("Maximum", w, h), 1.0);
-        let mut hovered = at(l.cell("Hover", w, h), 0.5);
-        hovered.update(&hover(hovered.rect));
-        let mut pressed = at(l.cell("Pressed", w, h), 0.5);
-        pressed.update(&press(pressed.rect));
-        let mut focused = at(l.cell("Focused", w, h), 0.5);
-        focused.set_focused(true);
-        let mut disabled = at(l.cell("Disabled", w, h), 0.5);
-        disabled.set_enabled(false);
-        let small = at(l.cell("Very small", 24, 10), 0.5);
+        self.states.clear();
+        for (caption, value, state) in [
+            ("Minimum", 0.0, 0),
+            ("Normal, half", 0.5, 0),
+            ("Maximum", 1.0, 0),
+            ("Hover", 0.5, 1),
+            ("Pressed", 0.5, 2),
+            ("Focused", 0.5, 3),
+            ("Disabled", 0.5, 4),
+        ] {
+            let mut s = at(l.cell(caption, w, h), value);
+            match state {
+                1 => { s.update(&hover(s.rect)); }
+                2 => { s.update(&press(s.rect)); }
+                3 => s.set_focused(true),
+                4 => s.set_enabled(false),
+                _ => {}
+            }
+            self.states.push((caption, s));
+        }
+        self.states.push(("Short", at(l.cell("Short", 48, h), 0.5)));
         l.new_row();
-        let large = at(l.cell("Large", 420, 36), 0.3);
-        self.states = vec![
-            ("Minimum", zero),
-            ("Normal, half", half),
-            ("Maximum", full),
-            ("Hover", hovered),
-            ("Pressed", pressed),
-            ("Focused", focused),
-            ("Disabled", disabled),
-            ("Very small", small),
-            ("Large", large),
-        ];
+        self.states.push(("Long", at(l.cell("Long", 420.min(l.inner_width()), 36), 0.3)));
         let area = l.try_it(h);
         self.live.rect = Rect::new(area.x, area.y, 300.min(area.w), h);
     }

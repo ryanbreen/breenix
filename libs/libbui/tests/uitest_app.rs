@@ -78,7 +78,7 @@ fn capture_and_focus_route_to_the_pressed_or_focused_widget() {
     let mut scene = Widgets::new();
     scene.pointer(&InputState::from_raw(340, 102, 1, 0, 0));
     scene.pointer(&InputState::from_raw(600, 55, 1, 1, 0));
-    assert_eq!(checks::node(&scene.tree(), "amount").unwrap().value, 100.0);
+    assert_eq!(checks::node(&scene.tree(), "amount").unwrap().value["value"], 100.0);
     scene.pointer(&InputState::from_raw(330, 55, 0, 1, 0));
     assert_eq!(scene.tree().root.value["submissions"], 0);
     assert!(!checks::node(&scene.tree(), "amount")
