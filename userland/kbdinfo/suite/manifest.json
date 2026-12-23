@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "kbdinfo",
+  "binary": "kbdinfo",
+  "provenance": "kbdinfo(1) and ioctl_console(2) (KDGETMODE, KDGKBMODE, KDGKBMETA, and KDGKBLED).",
+  "cases": [
+    {"id": "no-args", "argv": [], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "display-mode", "argv": ["getmode"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "keyboard-mode", "argv": ["gkbmode", "unicode"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "meta-key", "argv": ["gkbmeta"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "lock-flags", "argv": ["gkbled", "numlock"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "unknown", "argv": ["nosuch"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "getmode"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "missing-console", "argv": ["--console=/dev/nosuch", "getmode"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}}
+  ]
+}

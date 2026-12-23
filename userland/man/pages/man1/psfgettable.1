@@ -1,0 +1,41 @@
+.TH PSFGETTABLE 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+psfgettable \- write out a console font's Unicode table
+.SH SYNOPSIS
+.B psfgettable
+.I infont
+.RI [ outtable ]
+.SH DESCRIPTION
+psfgettable writes the Unicode table of the console font \fIinfont\fR to
+\fIouttable\fR, or to standard output, as text: a line for each glyph, with its
+number and the characters it shows.
+.BR psfaddtable (1)
+reads this text back, and describes it.
+.PP
+\fIinfont\fR may be \-, standard input, and \fIouttable\fR may be \-, standard
+output. A font that has no table gives a line without characters for each
+glyph.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.PP
+These count only as the one argument. Any other name that starts with \- is a file.
+.SH EXIT STATUS
+0 on success, 64 for a usage error, 65 when an input file is not a font,
+66 when an input file cannot be opened, 73 when an output file cannot be
+opened, and 74 when it cannot be written.
+.SH NOTES
+Both forms of PC Screen Font are read, the first (256 or 512 glyphs, 8 pixels
+wide) and the second (any number, any width), and a font is written in the
+form it was read in. A font without either form's header is refused.
+.PP
+Every file is opened before any is read, so an output file is emptied even
+when the font turns out to be bad.
+An output file that is also an input file
+under any name is refused, with status 73, and nothing is changed.
+.SH SEE ALSO
+.BR psfaddtable (1), " " psfstriptable (1), " " psfxtable (1), " " setfont (8)

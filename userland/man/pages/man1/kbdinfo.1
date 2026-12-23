@@ -1,0 +1,69 @@
+.TH KBDINFO 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+kbdinfo \- read or test the state of a virtual console
+.SH SYNOPSIS
+.B kbdinfo
+.RB [ \-C " device" ]
+.B getmode
+.RB [ text | graphics ]
+.br
+.B kbdinfo
+.RB [ \-C " device" ]
+.B gkbmode
+.RB [ raw | xlate | mediumraw | unicode ]
+.br
+.B kbdinfo
+.RB [ \-C " device" ]
+.B gkbmeta
+.RB [ metabit | escprefix ]
+.br
+.B kbdinfo
+.RB [ \-C " device" ]
+.B gkbled
+.RB [ scrolllock | numlock | capslock ]
+.SH DESCRIPTION
+kbdinfo prints one setting of a console and its keyboard. With a value, it
+prints nothing, and its exit status says whether the console has that value,
+for use in scripts. The case of the value does not matter.
+.TP
+.B getmode
+Whether the console shows text or graphics.
+.TP
+.B gkbmode
+What the keyboard sends: scancodes (\fBraw\fR), keycodes (\fBmediumraw\fR),
+single bytes (\fBxlate\fR), or UTF-8 (\fBunicode\fR).
+.TP
+.B gkbmeta
+How the Meta key is sent: as the high bit of the character (\fBmetabit\fR), or
+as an escape before it (\fBescprefix\fR).
+.TP
+.B gkbled
+The lock flags, each \fBon\fR or \fBoff\fR. With a value, whether that lock is
+on.
+.SH OPTIONS
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Use this console device. Otherwise kbdinfo uses standard input, the
+controlling terminal, or the foreground console, whichever is a console
+first.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH EXIT STATUS
+0 when the setting was printed, or has the value given; 1 when it does not
+have that value, is one kbdinfo has no name for (in which case nothing is
+printed), or cannot be read; and 64 for an option kbdinfo does not know.
+.SH NOTES
+kbdinfo uses the KDGETMODE, KDGKBMODE, KDGKBMETA, and KDGKBLED requests of
+ioctl_console(2). Where the kernel lacks one, kbdinfo reports the refusal and
+exits 1.
+.SH EXAMPLES
+.nf
+kbdinfo gkbled
+if kbdinfo gkbmode unicode; then echo UTF-8; fi
+.fi
+.SH SEE ALSO
+.BR kbd_mode (1), " " setleds (1)
