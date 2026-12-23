@@ -1,4 +1,5 @@
-//! The swap area header, as mkswap(8) writes it and swaplabel(8) edits it.
+//! The swap area header, as mkswap(8) writes it and swaplabel(8) edits it, and
+//! in `system` the areas a system has.
 //!
 //! The first page of a swap area keeps its first 1024 bytes for boot code.
 //! The header follows: the version, the number of the last usable page, the
@@ -6,6 +7,7 @@
 //! and a NUL-padded label of up to 16 bytes. The page's last ten bytes hold
 //! the signature, `SWAPSPACE2`. The signature's place tells the page size.
 #![forbid(unsafe_code)]
+pub mod system;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 /// The signature of a version 1 area.
@@ -121,6 +123,44 @@ pub fn scan(f: &mut (impl Read + Seek), start: u64) -> io::Result<Vec<Found>> {
         }
     }
     Ok(found)
+}
+
+/// The signatures that suspending to disk leaves in place of the area's own
+/// (swapon(8), "Suspend").
+const SUSPENDED: [&[u8]; 4] = [b"S1SUSPEND", b"S2SUSPEND", b"ULSUSPEND", b"LINHIB0001"];
+
+/// The page size of the area at the start of `f` whose signature a suspended
+/// system replaced.
+pub fn suspended(f: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
+    for page_size in PAGE_SIZES {
+        let mut magic = [0; 10];
+        if read_at(f, page_size - 10, &mut magic)? < 10 {
+            break;
+        }
+        if SUSPENDED.iter().any(|signature| magic.starts_with(signature)) {
+            return Ok(Some(page_size));
+        }
+    }
+    Ok(None)
+}
+
+/// Put the signature of a version 1 area back.
+pub fn write_magic(f: &mut (impl Write + Seek), page_size: u64) -> io::Result<()> {
+    f.seek(SeekFrom::Start(page_size - MAGIC.len() as u64))?;
+    f.write_all(MAGIC)
+}
+
+/// The number of the area's last page, 0 for a header of another version.
+pub fn read_last_page(f: &mut (impl Read + Seek), big_endian: bool) -> io::Result<u32> {
+    let mut words = [0; 8];
+    if read_at(f, HEADER, &mut words)? < words.len() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let word = |at: usize| {
+        let word = [words[at], words[at + 1], words[at + 2], words[at + 3]];
+        if big_endian { u32::from_be_bytes(word) } else { u32::from_le_bytes(word) }
+    };
+    Ok(if word(0) == 1 { word(4) } else { 0 })
 }
 
 /// The UUID and label of the area at the start of `f`.

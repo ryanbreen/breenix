@@ -58,17 +58,8 @@ pub trait System {
 
 struct Host;
 impl System for Host {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     fn page_size(&self) -> u64 {
-        match bu_sys::configuration::system(30) {
-            Ok(Some(n @ 1..)) => n as u64,
-            _ => 4096,
-        }
-    }
-    // Breenix's user page size on both architectures.
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
-    fn page_size(&self) -> u64 {
-        4096
+        bu_swap::system::page_size()
     }
     fn random(&mut self, buf: &mut [u8]) -> io::Result<()> {
         bu_sys::random_bytes(buf).map(|_| ())

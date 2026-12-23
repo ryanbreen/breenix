@@ -24,6 +24,29 @@ fn late_duplicate_cannot_count_twice_or_replace_a_newer_send() {
 }
 
 #[test]
+fn the_destination_chooses_the_form_before_the_options_are_checked() {
+    let form = |args: &[&str]| {
+        let args: Vec<_> = args.iter().map(OsString::from).collect();
+        match Form::choose(&args) {
+            Ok(Form::Four(..)) => "four".to_owned(),
+            Ok(Form::Six) => "six".to_owned(),
+            Err(e) => e.into_string().unwrap(),
+        }
+    };
+    assert_eq!(form(&["-c1", "127.0.0.1"]), "four");
+    assert_eq!(form(&["-c1", "::1"]), "six");
+    // An option that only the IPv6 form has, and values that only it takes.
+    assert_eq!(form(&["-c1", "-w", "2", "::1"]), "six");
+    assert_eq!(form(&["::1", "-nW.5"]), "six");
+    assert_eq!(form(&["-s65527", "::1"]), "six");
+    // The operand of such an option is not the destination.
+    assert_eq!(form(&["-I", "::1", "127.0.0.1"]), "invalid option -- 'I'");
+    assert_eq!(form(&["-w", "2", "127.0.0.1"]), "invalid option -- 'w'");
+    assert_eq!(form(&["-4", "-w", "2", "::1"]), "invalid option -- 'w'");
+    assert_eq!(form(&["-w", "2"]), "invalid option -- 'w'");
+}
+
+#[test]
 fn usage_option_is_not_help() {
     assert!(help(&["--help".into()]));
     assert!(help(&["-?".into()]));
