@@ -37,6 +37,15 @@ pub mod attrs;
 pub mod fs {
     pub use crate::attrs;
     pub mod vfs {
+        pub mod mount_table {
+            /// These cases enter no directory through a mount.
+            pub enum MountHold {}
+            impl MountHold {
+                pub fn again(&self) -> Self {
+                    match *self {}
+                }
+            }
+        }
         pub mod held_names {
             /// These cases map no file.
             #[derive(Debug)]
@@ -1491,9 +1500,10 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
         "/dev/shm/private-regression",
         0xc2,
         0o644,
+        None,
     ));
     ipc_file(fd).truncate(8192).unwrap();
-    let readonly = fd_number(object::open_path("/dev/shm/private-regression", 0, 0));
+    let readonly = fd_number(object::open_path("/dev/shm/private-regression", 0, 0, None));
     let private = match mmap_fd(
         readonly,
         0,
@@ -1552,16 +1562,16 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     use syscall::SyscallResult::{Err as Failure, Ok as Success};
     let _lock = kernel_fixture();
     let path = "/dev/shm/namespace-regression";
-    let fd = fd_number(object::open_path(path, 0xc2, 0o7644));
+    let fd = fd_number(object::open_path(path, 0xc2, 0o7644, None));
     let file = ipc_file(fd);
     let mut st = syscall::fs::Stat::zeroed();
     file.fill_stat(&mut st);
     assert_eq!(st.st_mode, 0o107644);
     assert_eq!(
-        object::open_path(path, syscall::fs::O_DIRECTORY, 0),
+        object::open_path(path, syscall::fs::O_DIRECTORY, 0, None),
         Some(Failure(20))
     );
-    let ro = fd_number(object::open_path(path, 0, 0));
+    let ro = fd_number(object::open_path(path, 0, 0, None));
     let addr = match mmap_fd(
         ro,
         0,
@@ -1588,7 +1598,7 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
     fs::permissions::CRED.with(|c| c.borrow_mut().euid = 100);
     assert_eq!(object::unlink_path(path), Some(Failure(1)));
     fs::permissions::CRED.with(|c| c.borrow_mut().euid = 0);
-    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0));
+    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
     let dir = ipc_file(directory);
     let mut small = [0u8; 24];
     assert_eq!(dir.getdents(0, small.len()), Err(14)); // copy failure retains cookie
@@ -1743,7 +1753,7 @@ thread_local! {
 #[test]
 fn shm_ftruncate_obeys_file_size_limit_without_changing_the_object() {
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/fsize-regression", 0xc2, 0o600));
+    let fd = fd_number(object::open_path("/dev/shm/fsize-regression", 0xc2, 0o600, None));
     let file = ipc_file(fd);
     file.truncate(8).unwrap();
     FSIZE_LIMIT.with(|f| f.set(16));
@@ -1813,9 +1823,10 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         "/dev/shm/private-ro-upgrade",
         0xc2,
         0o644,
+        None,
     ));
     ipc_file(fd).truncate(4096).unwrap();
-    let ro = fd_number(object::open_path("/dev/shm/private-ro-upgrade", 0, 0));
+    let ro = fd_number(object::open_path("/dev/shm/private-ro-upgrade", 0, 0, None));
     let base = match mmap_fd(ro, 0, 4096, Protection::READ, MmapFlags::PRIVATE, 0).unwrap()
     {
         syscall::SyscallResult::Ok(a) => a,
@@ -1939,6 +1950,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
         "/dev/shm",
         2 | 0x400000 | syscall::fs::O_DIRECTORY,
         0o600,
+        None,
     ));
     let file = ipc_file(tmp);
     let mut stat = syscall::fs::Stat::zeroed();
@@ -1946,7 +1958,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     assert_eq!(stat.st_nlink, 0);
     assert_eq!(file.write(b"initialized", false), Ok(11));
     assert_eq!(
-        object::open_path("/dev/shm/published", 2, 0),
+        object::open_path("/dev/shm/published", 2, 0, None),
         Some(Failure(2))
     );
     assert_eq!(object::link_fd(tmp, "/dev/shm/published"), Some(Success(0)));
@@ -1980,6 +1992,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
         "/dev/shm",
         syscall::fs::O_DIRECTORY,
         0,
+        None,
     )));
     assert_eq!(dir.seek(0, 0), Ok(0));
     assert_eq!(dir.seek(0, 2), Err(22));
@@ -1993,7 +2006,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
 fn shrinking_above_lowered_fsize_limit_and_offset_overflow() {
     use memory::vma::{MmapFlags, Protection};
     let _lock = kernel_fixture();
-    let fd = fd_number(object::open_path("/dev/shm/limit-shrink", 0xc2, 0o600));
+    let fd = fd_number(object::open_path("/dev/shm/limit-shrink", 0xc2, 0o600, None));
     let file = ipc_file(fd);
     file.truncate(8192).unwrap();
     FSIZE_LIMIT.with(|f| f.set(1));
@@ -2212,13 +2225,13 @@ fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
     let mut failures = 0;
     for n in 0..12 {
         let _fixture = kernel_fixture();
-        let (opened, injected) = fail_alloc::fail_nth(n, || object::open_path(path, 0o302, 0o600));
+        let (opened, injected) = fail_alloc::fail_nth(n, || object::open_path(path, 0o302, 0o600, None));
         if !injected {
             assert!(matches!(opened, Some(Ok(1))));
             assert_eq!(object::unlink_path(path), Some(Ok(0)));
             break;
         }
-        assert_eq!(object::open_path(path, 2, 0), Some(Err(2)));
+        assert_eq!(object::open_path(path, 2, 0, None), Some(Err(2)));
         {
             let m = process::manager();
             let process = m.as_ref().unwrap().rows.get(&1).unwrap();
@@ -2226,7 +2239,7 @@ fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
         }
         // A slot held and not installed also leaves fd 1 empty; the next
         // open taking fd 1 shows the failed open released its reservation.
-        assert!(matches!(object::open_path(path, 0o302, 0o600), Some(Ok(1))), "n={n}");
+        assert!(matches!(object::open_path(path, 0o302, 0o600, None), Some(Ok(1))), "n={n}");
         assert_eq!(object::unlink_path(path), Some(Ok(0)));
         if opened != Some(Err(12)) {
             errors.push((n, opened));
