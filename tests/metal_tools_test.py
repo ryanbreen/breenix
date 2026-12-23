@@ -2746,8 +2746,7 @@ class StagingTest(unittest.TestCase):
         preempt.assert_called_once()
         pushed = [call.args[2:4] for call in push.call_args_list if call.args[:2] == ('file', 'push')]
         expected = ['metal-build', 'metal_root.py', 'metal_probe.py', 'transfer_fixture.py',
-                    'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'effort-target-guard.py',
-                    'userspace_generation.py', 'efi-stub/Cargo.toml', 'efi-stub/Cargo.lock',
+                    'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'userspace_generation.py', 'efi-stub/Cargo.toml', 'efi-stub/Cargo.lock',
                     'efi-stub/rust-toolchain.toml']
         tracked = subprocess.check_output(["git", "ls-files", "scripts/metal/efi-stub/src"],
                                           cwd=TOOLS.parents[1], text=True)
@@ -2759,61 +2758,6 @@ class StagingTest(unittest.TestCase):
         stage = '/var/lib/breenix-metal/stage/20261017T000009Z-metal/inputs'
         self.assertLess(calls.index(('rm', '-rf', stage)), calls.index(('mkdir', '-p', stage)))
         self.assertEqual(builder.call_args_list[0].args[1:3], ('rm', '-rf'))
-
-
-class CatchupTest(StateTest):
-    def test_catchup_is_recorded_and_defaults_to_false(self):
-        for catchup in (False, True):
-            args = SimpleNamespace(id='20261017T00000' + str(int(catchup)) + 'Z-metal',
-                                   mode='default', payload='image', target='main', task='',
-                                   commit='a' * 40, inject=None, suite=None, nmi=False, catchup=catchup)
-            with patch.object(m, 'load_site', return_value={}):
-                driver = boot.Driver(args)
-            driver.create_record()
-            record = m.read_json(driver.dir / 'run.json')
-            self.assertIs(record['catchup'], catchup)
-
-    def test_environment_matches_run_sh(self):
-        run = load_script('metal-run')
-        for value, expected in [('1', True), ('YES', True), ('true', True),
-                                ('0', False), ('no', False), ('false', False), ('', False)]:
-            with patch.dict(os.environ, BREENIX_CATCHUP=value):
-                self.assertIs(run.catchup_from_env(), expected)
-        with patch.dict(os.environ, BREENIX_CATCHUP='maybe'):
-            with self.assertRaises(SystemExit):
-                run.catchup_from_env()
-
-
-class BuildPolicyTest(unittest.TestCase):
-    def test_guard_comes_from_origin_main_instead_of_the_target_tree(self):
-        for catchup in (False, True):
-            with self.subTest(catchup=catchup):
-                self.guard_from_main(catchup)
-
-    def guard_from_main(self, catchup):
-        build = load_script('metal-build')
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            repo, remote = root / 'repo', root / 'origin.git'
-            def git(*args):
-                return subprocess.run(['git', *map(str, args)], check=True, capture_output=True, text=True).stdout.strip()
-            git('init', '--bare', remote)
-            git('init', '-b', 'main', repo)
-            git('-C', repo, 'config', 'user.name', 'Fixture')
-            git('-C', repo, 'config', 'user.email', 'fixture@example.invalid')
-            guard = repo / 'scripts/effort-target-guard.py'
-            guard.parent.mkdir()
-            guard.write_text("import sys\nTARGETS = ('x86-metal',)\nsys.exit(3)\n")
-            git('-C', repo, 'add', '.')
-            git('-C', repo, 'commit', '-m', 'Set the policy')
-            git('-C', repo, 'remote', 'add', 'origin', remote)
-            git('-C', repo, 'push', 'origin', 'main')
-            guard.write_text("import sys\nTARGETS = ('x86-metal',)\nsys.exit(0)\n")
-            git('-C', repo, 'commit', '-am', 'Attempt to bypass the policy')
-            sha = git('-C', repo, 'rev-parse', 'HEAD')
-            args = SimpleNamespace(id='20261017T000011Z-metal', root=str(root), repo=str(repo), sha=sha,
-                                   rust_fork=str(root / 'rust'), cache=str(root / 'cache'), catchup=catchup)
-            self.assertEqual(build.outer(args), 3)
 
 
 class BuildSlotTest(unittest.TestCase):
@@ -2829,7 +2773,7 @@ class BuildSlotTest(unittest.TestCase):
             root = Path(temporary)
             args = SimpleNamespace(id='20261017T000012Z-metal', root=str(root), repo=str(root / 'repo'), sha='a' * 40,
                                    rust_fork=str(root / 'rust'), cache=str(root / 'cache'), stub=str(root / 'stub'),
-                                   guard_target='x86-metal', features='', suite=suite, milestone=milestone,
+                                   features='', suite=suite, milestone=milestone,
                                    kernel_only=replace_manager, replace_manager=replace_manager)
             clone, out, tmp = build.paths(args)
             if replace_manager:

@@ -88,7 +88,7 @@ class DiskTest(existing.StateTest):
             with self.subTest(local=local), tempfile.TemporaryDirectory() as temporary:
                 build = existing.load_script('metal-build')
                 args = existing.SimpleNamespace(id='20261117T000000Z-metal', root=temporary,
-                    sha='a' * 40, stub=temporary, suite='', features='', guard_target='x86-metal', local=local)
+                    sha='a' * 40, stub=temporary, suite='', features='', local=local)
                 clone, out, tmp = build.paths(args)
                 out.mkdir(parents=True)
                 for path in (clone / 'tools/breenfs/Cargo.toml', clone / 'testdata/ext2.img',

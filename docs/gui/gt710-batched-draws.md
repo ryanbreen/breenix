@@ -56,28 +56,7 @@ The standalone sampled check needs `CARGO_MANIFEST_DIR` set to `libs/gpu-abi`
 for its asset path; its first compile without that Cargo-provided environment
 failed, then the correctly configured compile and runtime check passed.
 
-Claim checks recorded for this unit:
-
-```
-claim-lint: scripts/claim-lint.py --files tests/gt710_batched_draws_test.rs -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-batched-draws/check-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 1 (one source comment rephrased)
-claim-lint: scripts/claim-lint.py -> exit 0
-claim-lint: scripts/claim-lint.py --files /tmp/gt710-batched-draws/fixture-issue.md -> exit 0
-```
-
-The linter skips extensionless files, including `THIRD_PARTY_NOTICES`; its new
-source mapping was checked directly.
-
 The x86 production `cargo build --release --bin qemu-uefi` completed with exit
 0 and no warnings in 1m30s, with `CARGO_BUILD_JOBS=4` under `taskpolicy -b`.
 Only native GK208 encoder code changed; no shared-core or ARM code changed,
 so no ARM build was run. No boot, persistent session, PR or merge was run.
-
-Final prose checks:
-
-```
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-batched-draws.md -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-batched-draws/change-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-```

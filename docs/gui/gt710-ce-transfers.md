@@ -117,21 +117,5 @@ NEON `target_feature` definitions under `core_arch`, referencing Rust issue
 #134375, outside this diff.
 Both builds use `CARGO_BUILD_JOBS=4` under `taskpolicy -b`.
 
-Claim checks recorded for this unit:
-
-```
-claim-lint: scripts/claim-lint.py --files tests/gt710_ce_transfers_test.py tests/gt710_cost_test.py -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-ce-transfers/check-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-claim-lint: scripts/claim-lint.py --files tests/gt710_ce_compare_test.py tests/gt710_ce_transfers_test.py tests/gt710_cost_test.py -> exit 0
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-ce-transfers.md -> exit 1 (an unquantified phrase; made the completion count explicit)
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-ce-transfers.md -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-ce-transfers/change-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-```
-
-The linter skips extensionless files, including the scorer and notices; their
-changed fields and source mapping were checked directly. No boot, persistent
-session, PR or merge is part of this unit. The full 170-case native gate,
-performance bounds, console deadline and GPU-suite timing remain acceptance
-requirements.
+No boot, persistent session, PR, or merge is part of this unit. The full 170-case native gate,
+performance bounds, console deadline, and GPU-suite timing remain acceptance requirements.

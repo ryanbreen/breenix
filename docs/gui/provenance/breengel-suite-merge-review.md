@@ -39,15 +39,6 @@ Source review confirms the ENOSYS arm and deletion of the mapper. `git diff
 review do not establish final-head GPU suite acceptance. This round changes no
 Tier 1/Tier 2 file and adds no workflow or test expectation change.
 
-Claim-lint invocations (external draft names abbreviated):
-
-- `scripts/claim-lint.py --base HEAD`: exit 0 before the code commit.
-- `scripts/claim-lint.py --commit-msg <code-message>`: exit 0.
-- `scripts/claim-lint.py --files <PR-body>`: exit 1 on three old absolute
-  claims; exit 0 after replacing that stale text.
-- `scripts/claim-lint.py --base HEAD`: exit 0 for this record.
-- `scripts/claim-lint.py --commit-msg <record-message>`: exit 0.
-
 ## Historical baselines and lane ownership
 
 `be15c333` measured the original 380 cases: ARM64 QEMU 63 passed / 317 failed,

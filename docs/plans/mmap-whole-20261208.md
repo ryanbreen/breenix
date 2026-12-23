@@ -270,15 +270,3 @@ profile 2's means:
   `00e8d0eaa`, without the change.
 - `python3 -m unittest scripts/profile/test_calltrace_report.py scripts/profile/test_bprof_report.py`:
   12 passed.
-
-claim-lint lines:
-
-```
-claim-lint: scripts/claim-lint.py                               -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg (2981bef25)      -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg (25bb6133c)      -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg (1cbcf3801)      -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg (4106f511d)      -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg (this document)  -> exit 0
-claim-lint: scripts/claim-lint.py --files (PR body)             -> exit 0
-```

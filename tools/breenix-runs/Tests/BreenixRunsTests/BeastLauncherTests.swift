@@ -256,7 +256,7 @@ final class BeastLauncherTests: XCTestCase {
             XCTFail("unexpected request: \(request)")
             return ProcessResult(exitCode: 1)
         }
-        let launcher = BeastLauncher(store: store, runner: runner, targetGuard: nil)
+        let launcher = BeastLauncher(store: store, runner: runner)
         try launcher.recoverX86(id: id)
         XCTAssertEqual(runner.calls.map(\.executable), ["/usr/bin/ssh", "/usr/bin/ssh", "/usr/bin/tar", "/usr/bin/ssh"])
         XCTAssertEqual(runner.calls.first, stop)
@@ -276,38 +276,10 @@ final class BeastLauncherTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.runDirectory(id: id).appendingPathComponent("gate-tmp.tar.gz").path))
     }
 
-    func testTargetPolicyRefusalStopsBeforeBeast() throws {
-        let runner = ReviewProcessRunner()
-        runner.respond = { _ in ProcessResult(stderr: Data("effort lane refused\n".utf8), exitCode: 1) }
-        let launcher = BeastLauncher(store: RunStore(root: URL(fileURLWithPath: "/unused")), runner: runner,
-            targetGuard: URL(fileURLWithPath: "/repo/scripts/effort-target-guard.py"))
-        XCTAssertThrowsError(try launcher.checkTargetPolicy(options: BeastLaunchOptions(sha: "abc123def"))) {
-            XCTAssertEqual($0 as? BeastLauncherError, .targetPolicyRefused("effort lane refused"))
-        }
-        XCTAssertEqual(runner.calls.map(\.executable), ["/usr/bin/env"])
-        XCTAssertEqual(runner.calls.first?.arguments,
-            ["python3", "/repo/scripts/effort-target-guard.py", "--repo", "/repo", "--commit", "abc123def", "--target", "x86"])
-    }
-
-    func testAcceptedTargetPolicyStampsTheRemoteGate() throws {
-        let runner = ReviewProcessRunner()
-        let sha = String(repeating: "a", count: 40)
-        runner.respond = { _ in ProcessResult(stdout: Data((sha + "\n").utf8), exitCode: 0) }
-        let launcher = BeastLauncher(store: RunStore(root: URL(fileURLWithPath: "/unused")), runner: runner,
-            targetGuard: URL(fileURLWithPath: "/repo/scripts/effort-target-guard.py"))
-        var options = BeastLaunchOptions(sha: "abc123def", catchup: true)
-        options.targetPolicySHA = try launcher.checkTargetPolicy(options: options)
-        XCTAssertEqual(options.targetPolicySHA, sha)
-        XCTAssertEqual(runner.calls.first?.arguments.last, "--catchup")
-        let plan = try launcher.plan(options: options)
-        XCTAssertTrue(try XCTUnwrap(plan.runGate.arguments.last).contains("BREENIX_TARGET_POLICY_CHECKED=x86:" + sha))
-        XCTAssertEqual(runner.calls.count, 1, "planning must not execute the remote gate")
-    }
-
     func testUnsupportedHostIsRejected() throws {
         let runner = ReviewProcessRunner()
         let launcher = BeastLauncher(store: RunStore(root: URL(fileURLWithPath: "/unused")), runner: runner,
-            pathsTemplate: BeastPaths(host: "localhost", clonePath: ""), targetGuard: nil)
+            pathsTemplate: BeastPaths(host: "localhost", clonePath: ""))
         XCTAssertThrowsError(try launcher.plan(options: BeastLaunchOptions(sha: "abc123def"))) {
             XCTAssertEqual($0 as? BeastLauncherError, .unsupportedHost("localhost"))
         }

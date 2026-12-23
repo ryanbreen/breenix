@@ -172,6 +172,44 @@ fn mutation_is_green_red_green_with_default_and_one_job() {
 }
 
 #[test]
+fn a_change_selects_the_suites_that_read_it_and_the_public_tree_suite() {
+    let fixture = Fixture::new();
+    for name in ["exact", "directory", "sibling", "public_tree"] {
+        fixture.suite(name, false);
+    }
+    // Each suite's reads, as a structure suite spells them.
+    for (name, read) in [
+        ("exact", r#"root().join("kernel/src/net/tcp.rs")"#),
+        ("directory", r#"files_under("kernel/src/net")"#),
+        ("sibling", r#"root().join("kernel/src/net/udp.rs")"#),
+    ] {
+        let path = fixture.0.join(format!("tests/{name}_structure.rs"));
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("// {read}\n{text}")).unwrap();
+    }
+    let source = fixture.0.join("kernel/src/net/tcp.rs");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, "old").unwrap();
+    fs::write(fixture.0.join(".gitignore"), "/gate\n/tmp\n/events\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+          "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base"],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ] {
+        assert!(Command::new("git").arg("-C").arg(&fixture.0).args(args).status().unwrap().success());
+    }
+    fs::write(&source, "new").unwrap();
+    let output = fixture.run(Some("1"), false);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(fixture.1.borrow().join("stems")).unwrap(),
+        "directory_structure\nexact_structure\npublic_tree_structure\n"
+    );
+}
+
+#[test]
 fn two_jobs_overlap_and_never_exceed_the_bound() {
     let fixture = Fixture::new();
     for name in ["charlie", "bravo", "alpha"] {

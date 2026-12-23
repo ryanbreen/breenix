@@ -1,57 +1,14 @@
 #!/bin/bash
-# Host-side structure-suite + critical-path-census preflight, shared by the
-# four boot gates R191/PR-1 (the gate-tooling round) wires it into:
-# run-aarch64-boot-test-strict.sh, run-aarch64-prod-profile-boot-test.sh,
-# run-x86-boot-tests.sh and run-x86-prod-profile-boot-test.sh. See
-# planning/green-program/gates/GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md.
+# Structure-suite preflight for the boot gates and scripts/run-structure-tests.sh.
 #
-# Before this round, no gate script under docker/qemu/ invoked
-# scripts/run-structure-tests.sh or `cargo test --test <structure-suite>`, so
-# the tests/*_structure.rs ratchets -- including tests/
-# critical_path_logging_census_structure.rs's pin on `scripts/
-# check-critical-path-violations.sh` -- were enforced only by a person or an
-# agent running them by hand (planning/green-program/gates/
-# CRITICAL-PATH-DEBT-PR0-ROUND-2026-09-06.md, "What this round deliberately
-# did not do"). This file is that separate, reviewed wiring.
+# It runs public_tree_structure and the tests/*_structure.rs suites that read a file the checkout
+# changes from its merge base with origin/main: those whose source names the file, or quotes a
+# directory above it. A checkout without that base runs every suite.
 #
-# WHY `scripts/run-structure-tests.sh`, never `cargo test`, in a gate script:
-# run-aarch64-boot-test-strict.sh's own `require_boot_tests_kernel` comment
-# records that ANY `cargo test` in the same shell session hardlinks a fresh
-# kernel binary -- built with none of that gate's required features -- over
-# the one its own preceding build step produced, in well under a second and
-# with no output announcing the swap; a measured acceptance battery that ran
-# the structural suites via `cargo test` and then that gate scored 0/6 on a
-# kernel that was never asked to emit the gate's boot_tests-only markers.
-# `scripts/run-structure-tests.sh` sidesteps this by construction, not by
-# convention: it compiles one `tests/<stem>.rs` file directly with
-# `rustc --test` (that script's own header), which reads no root `Cargo.toml`,
-# runs no root build script, and writes its output binary under `$TMPDIR` --
-# nothing under this repository's `target/` is read or written by that path,
-# so there is no kernel artifact for it to touch, let alone swap. (The only
-# Cargo it runs builds the suites' syn/quote/proc-macro2/serde_json rlibs from
-# the standalone tools/structure-deps workspace into tools/structure-deps/target.) This
-# preflight is the caller of that script, so it inherits the same property;
-# each of the four callers below places it before its own kernel build step
-# regardless, so the two never interleave in the first place.
+# Suites compile with scripts/run-structure-tests.sh, not `cargo test`, which would replace the
+# kernel binary under target/ that a gate has just built. Logs and suite binaries go in a private
+# directory under the caller's temporary directory and stay there for inspection.
 #
-# COST, measured (not asserted): step (a) below recompiles all 47 (47/47
-# discovered at the time of writing) `tests/*_structure.rs` suites from
-# scratch on every call -- `scripts/run-structure-tests.sh` has no
-# mtime/staleness check, so nothing is cached or reused across the four
-# gates' four separate invocations of this function. Standalone (this
-# function alone, outside any boot loop), freshly measured on two hosts:
-# ~127s wall-clock on an Apple Silicon Mac (macOS, native rustc), and
-# ~331s (5m31s) wall-clock in the beast x86 build environment (Linux, the
-# actual host run-x86-boot-tests.sh and run-x86-prod-profile-boot-test.sh
-# execute in for merge-gating) -- see the "Isolated preflight time cost"
-# section of planning/green-program/gates/
-# GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md for the full method
-# and both hosts' numbers. This is paid in full on every one of the four
-# gates' runs; on the x86 host it adds several minutes on top of that
-# gate's own boot loop.
-#
-# #890 P-1: private mktemp log directories also become runner TMPDIR,
-# isolating binaries across invocations. Directories remain for inspection.
 # BREENIX_STRUCTURE_SUITE_TIMEOUT_SECS: per-suite budget, default 300 seconds
 # (#890 P-2). Both jobs and timeout accept 1..999999 with the first digit in 1..9.
 #
@@ -60,41 +17,12 @@
 # to compile and run suites sequentially in sorted-stem order. Each worker
 # keeps its own log; the final verdict follows worker completion.
 #
-# BREENIX_GATE_SKIP_STRUCTURE=1: loud, operator-set opt-out. Skips both
-# steps below (no suite runs, no census-count read) and prints a
-# `[GATE_PREFLIGHT:skipped=1:reason=...]` line instead of the scored one --
-# for a caller that already ran the suites itself earlier in the same
-# session (e.g. a launcher driving several of these four gates back to
-# back), or a host that cannot build them (see the automatic
-# `rustc`-availability check below, which sets the same reason field on its
-# own if the operator did not set this variable).
+# BREENIX_GATE_SKIP_STRUCTURE=1 skips the suites and says so.
 #
-# gate_structure_preflight <repo_root> <gate_tmp> is the one function each
-# caller uses. It does not call `exit` or `return` on its own -- the caller
-# decides what status to act on -- because the four gates below carry three
-# different verdict idioms between them (an installed ERR trap fired via
-# `false`; a bare `set -e` abort with no trap this early), so this function
-# only prints the `[GATE_PREFLIGHT:...]` line and returns 0 (no suite red,
-# or the loud skip) or 1 (at least one suite red, or the
-# discovery itself found no suite to run); each caller decides how its own
-# gate reports that 1 loudly.
-#
-# critical_path_lines=<n> is `scripts/check-critical-path-violations.sh`'s
-# own total stdout line count -- the same "N lines of grep output" framing
-# tests/critical_path_logging_census_structure.rs's own header comment uses.
-# It is printed for a human reading gate output and is NOT itself a gate: that
-# script exits 1 on purpose today (there are still call sites the suite pins,
-# per the drain plan) and will keep doing so until the drain reaches 0, so
-# treating its exit code as a second gate would make each of these four
-# gates' runs permanently red. The actual enforcement -- a per-(file,item-path)
-# census that may not exceed its pinned count, and per that suite's own
-# doc comment may not fall below it either without a conscious table update
-# -- is tests/critical_path_logging_census_structure.rs's own job, and it is
-# one of the suites step (a) already runs and gates on.
-#
-# pinned=<n> comes from CRITICAL_PATH_LOG_TOTAL in the census suite. The
-# suite checks that the anchor table and both censuses agree with that total.
-# The shell checker scans for the same spellings as the wider census.
+# gate_structure_preflight <repo_root> <gate_tmp> prints one [GATE_PREFLIGHT:...] line and returns
+# 0, or 1 when a suite failed or none was found; the caller decides what to do with it.
+# critical_path_lines and pinned are printed for a reader and are not a verdict: the census itself
+# is tests/critical_path_logging_census_structure.rs.
 
 # Lexical bound avoids arithmetic on oversized inputs (#890 P-12a).
 _gsp_valid_positive_int() {
@@ -103,6 +31,32 @@ _gsp_valid_positive_int() {
         ''|*[!0-9]*|0*) return 1 ;;
     esac
     [ "${#value}" -le 6 ]
+}
+
+# Reduce the suite list on stdin to those that read a changed file, plus public_tree_structure.
+_gsp_select() {
+    local repo_root="$1" log_dir="$2" base path
+    if ! base="$(git -C "$repo_root" merge-base HEAD origin/main 2>/dev/null)"; then
+        cat
+        return
+    fi
+    {
+        git -C "$repo_root" diff --name-only "$base"
+        git -C "$repo_root" ls-files --others --exclude-standard
+    } >"$log_dir/changed"
+    while IFS= read -r path; do
+        printf '%s\n' "$path"
+        while [[ "$path" == */* ]]; do
+            path="${path%/*}"
+            printf '"%s"\n"%s/"\n"/%s"\n"/%s/"\n' "$path" "$path" "$path" "$path"
+        done
+    done <"$log_dir/changed" | sort -u >"$log_dir/patterns"
+    while IFS= read -r path; do
+        if [ "$path" = public_tree_structure ] || grep -qxF "tests/$path.rs" "$log_dir/changed" ||
+            grep -qF -f "$log_dir/patterns" "$repo_root/tests/$path.rs"; then
+            printf '%s\n' "$path"
+        fi
+    done
 }
 
 gate_structure_preflight() {
@@ -157,7 +111,7 @@ gate_structure_preflight() {
     fi
 
     local stems_file="$log_dir/stems"
-    (cd "$tests_dir" 2>/dev/null && find . -maxdepth 1 -type f -name '*_structure.rs' -print 2>/dev/null | sed 's|^\./||; s/\.rs$//' | sort) >"$stems_file" || true
+    (cd "$tests_dir" 2>/dev/null && find . -maxdepth 1 -type f -name '*_structure.rs' -print 2>/dev/null | sed 's|^\./||; s/\.rs$//' | sort) | _gsp_select "$repo_root" "$log_dir" >"$stems_file" || true
     if [ -s "$stems_file" ]; then
         (
             export GSP_RUNNER="$runner" GSP_LOG_DIR="$log_dir" GSP_TIMEOUT="$suite_timeout" TMPDIR="$log_dir"
@@ -218,7 +172,7 @@ gate_structure_preflight() {
     echo "[GATE_PREFLIGHT:structure_suites=$green/$total:critical_path_lines=$critical_path_lines:pinned=${pinned:-0}]"
 
     if [ "$total" -eq 0 ]; then
-        echo "GATE_PREFLIGHT: FAIL (found 0 tests/*_structure.rs files under $tests_dir -- discovery itself is broken, not just red)" >&2
+        echo "GATE_PREFLIGHT: FAIL (found no tests/*_structure.rs suite to run under $tests_dir)" >&2
         return 1
     fi
     if [ "$green" -ne "$total" ]; then

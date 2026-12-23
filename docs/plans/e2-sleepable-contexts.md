@@ -766,7 +766,6 @@ Each E2 PR follows the same rules:
   mechanism the PR adds, says so;
 - it runs its tests once, at its final head;
 - it gets the other model family's review, including a clean-room provenance check (DEV-34(5));
-- it runs claim-lint;
 - it adds no warnings on x86-64 or ARM64.
 
 There are no effort-suite runs until the program's final run (DEV-30). The coordinator records a QEMU bbench

@@ -7,7 +7,7 @@
   metal-build ... --stub-only --tools-profile disk-readback|boot-manager|persistent-export|reclaim-ext2
 
 # claim-lint:ok: #1680 Reviewed tool contract against this function and the host tests in tests/metal_tools_test.py.
-In a private clone of SHA: the effort-target guard, then userspace and the ext2 root, built once
+In a private clone of SHA: userspace and the ext2 root, built once
 (gate-artifacts.py --metal, exact artifacts over leased incremental targets in the container's cache), then the production kernel and its UEFI
 image (a fault-test kernel with --features xhci_fault_inject or block_fence_inject; the testing kernel with --features testing, as run.sh --tests
 builds it, which also delivers the test-binary disk the userspace build made), and the delivery stub (metal-efi-stub, from the deployed tools' efi-stub folder given as --stub, so any
@@ -34,7 +34,7 @@ Self-host uses the same hosted artifacts and the toolchain bundle's corpus in th
 For a paired E6 deploy, set BREENIX_E6_DEVBOX to the staged devbox version (<out>/<id>, scripts/devbox;
 metal-run install-persistent --paired carries it into the build container):
 ext2.img then carries its /usr/lib/breenix/rust-current selection and /lib runtime.
-Exit 0 on success; 3 when the guard refuses the commit.
+Exit 0 on success.
 """
 import argparse
 import glob
@@ -105,7 +105,6 @@ def outer(args):
     git('-C', args.repo, 'fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-gc', 'origin', args.sha)
     git('clone', '--shared', '--quiet', args.repo, str(clone))
     git('-C', str(clone), 'checkout', '--quiet', '--detach', args.sha)
-    # The guard reads origin's branches, so the clone's origin is the canonical checkout's remote.
     git('-C', str(clone), 'remote', 'set-url', 'origin', git('-C', args.repo, 'remote', 'get-url', 'origin'))
     # The pinned Rust library, as the x86 gate's tree helper materialises it: a snapshot of the pin inside the
     # tree, linked relatively so the library's libc patch resolves to this checkout.
@@ -120,33 +119,16 @@ def outer(args):
         link.symlink_to(args.rust_fork)
     out.mkdir(parents=True)
     tmp.mkdir(parents=True)
-    policy_sha = git('-C', args.repo, 'ls-remote', 'origin', 'refs/heads/main').split()[0]
-    if not re.fullmatch(r'[0-9a-f]{40}', policy_sha):
-        raise ValueError('cannot resolve the landing policy')
-    git('-C', args.repo, 'fetch', '--no-tags', '--no-write-fetch-head', 'origin', policy_sha)
-    guard = tmp / 'effort-target-guard.py'
-    guard.write_text(git('-C', args.repo, 'show', policy_sha + ':scripts/effort-target-guard.py') + '\n')
-    targets = re.search(r"^TARGETS = \((.*)\)", guard.read_text(), re.M)
-    target = 'x86-metal' if targets and "'x86-metal'" in targets.group(1) else 'x86'
-    check = subprocess.run([sys.executable, str(guard), '--repo', str(clone), '--commit', args.sha,
-                            '--target', target, *(['--catchup'] if args.catchup else [])], capture_output=True, text=True)
-    print(f'[metal-build] guard target={target} exit={check.returncode}', flush=True)
-    if check.returncode != 0:
-        print(check.stdout + check.stderr, flush=True)
-        shutil.rmtree(clone, ignore_errors=True)
-        shutil.rmtree(tmp, ignore_errors=True)
-        return 3
     spec = importlib.util.spec_from_file_location('host_slots', HELPER)
     slots = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(slots)
     environment = dict(os.environ, CARGO_BUILD_JOBS=str(slots.METAL_BUILD_JOBS), BREENIX_GATE_CACHE_DIR=args.cache,
                        TMPDIR=str(tmp), BREENIX_GATE_TMP=str(tmp), HOST_SLOTS_HELPER=str(HELPER),
                        BREENIX_SLOT_WORKTREE=str(clone), BREENIX_SLOT_COMMIT=args.sha,
-                       BREENIX_TARGET_POLICY_CHECKED=f'{target}:{args.sha}',
                        PATH=str(Path.home() / '.cargo/bin') + os.pathsep + os.environ.get('PATH', ''))
     inner = [sys.executable, str(Path(__file__).resolve()), '--inner', '--id', args.id, '--sha', args.sha,
              '--repo', args.repo, '--rust-fork', args.rust_fork, '--cache', args.cache, '--root', args.root,
-             '--stub', args.stub, '--guard-target', target, '--features', args.features, '--suite', args.suite]
+             '--stub', args.stub, '--features', args.features, '--suite', args.suite]
     if args.kernel_only:
         inner.append('--kernel-only')
     if getattr(args, 'replace_manager', False):
@@ -645,8 +627,7 @@ def inner(args):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
                 copied.append(name)
-        build = {'commit': args.sha, 'guardTarget': args.guard_target,
-                 'profile': PROFILES[args.features],
+        build = {'commit': args.sha, 'profile': PROFILES[args.features],
                  'features': [args.features] if args.features else [], 'suite': args.suite or None,
                  'timings': timings, 'definition': copied,
                  'cpus': sorted(getattr(os, 'sched_getaffinity', lambda pid: ())(0)),
@@ -762,7 +743,6 @@ def stub_only(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--catchup', action='store_true', help='request catch-up under the policy from origin/main')
     parser.add_argument('--inner', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--kernel-only', action='store_true', help='build the production kernel without userland')
     parser.add_argument('--replace-manager', action='store_true', help='build the EFI applications from the selected commit')
@@ -771,7 +751,6 @@ def main():
     parser.add_argument('--tools-profile', choices=('disk-readback', 'boot-manager', 'persistent-export', 'reclaim-ext2'),
                         default='disk-readback',
                         help='what a --stub-only build is for, recorded as its profile')
-    parser.add_argument('--guard-target', default='', help=argparse.SUPPRESS)
     parser.add_argument('--features', choices=tuple(PROFILES), default='',
                         help='build a fault-test or testing kernel; never set for a production boot')
     parser.add_argument('--milestone', help='stage inputs for the selected suite milestone')

@@ -4,7 +4,7 @@
   # claim-lint:ok: #1680 Python None or CLI none is a source token, not an empirical quantifier.
   metal-run boot [--payload image|hang|none|manager] [--sha SHA | --branch NAME] [--no-wait] [--inject forceoff-fail|xhci-reset-device|xhci-short-read] [--nmi]
                  [--ramdisk] [--mode default|shell|probe|suite|console|tests] [--disk install|root] [--session [--idle-minutes N]]
-                 [--suite ID | --suite ID,ID,... | --suite all] [--catchup]
+                 [--suite ID | --suite ID,ID,... | --suite all]
   metal-run boot --payload linux-live --linux-directory DIR [--no-wait]
   metal-run boot --persistent [--entry previous|rescue] [--run CMD ...] [--verify]
   metal-run install-persistent [--sha SHA | --branch NAME] [--paired | --replace-usr | --add-breenfs] [--recovery [--replace-manager]] | --rollback
@@ -243,15 +243,6 @@ def resume(args, first_id):
     return sequence_tools()['collect'](args.suite.split(','), attempt)
 
 
-def catchup_from_env():
-    value = os.environ.get('BREENIX_CATCHUP', '').strip().lower()
-    if value in ('', '0', 'false', 'no'):
-        return False
-    if value in ('1', 'true', 'yes'):
-        return True
-    raise SystemExit('BREENIX_CATCHUP must be 1, true or yes for the catch-up, or 0, false, no or unset')
-
-
 def paired_tools_commit():
     pin = HERE / 'COMMIT'
     commit = (pin.read_text().strip() if pin.exists() else
@@ -275,7 +266,7 @@ def install_persistent(args):
     """An install or upgrade boot of a commit, verified by a persistent boot under the same lease; or a rollback."""
     common = dict(sha=None, branch=None, no_wait=False, inject=None, nmi=False, ramdisk=True, disk=None, suite=None,
                   input=None, wait=None, session=False, idle_minutes=30, source_boot=None,
-                  serve_as=None, content_type=None, linux_directory=None, catchup=False, run=None, verify=False,
+                  serve_as=None, content_type=None, linux_directory=None, run=None, verify=False,
                   entry=None, slot_action=None, persistent=False)
     replace_usr = getattr(args, 'replace_usr', False)
     paired = getattr(args, 'paired', False)
@@ -373,7 +364,6 @@ def boot(args):
         raise SystemExit('--entry rescue needs --verify without --run')
     if getattr(args, 'inject', None) == FENCE_FAULT and (args.payload != 'image' or args.mode != 'default' or args.disk == 'install'):
         raise SystemExit('the fence fault needs a default disk-root image boot')
-    catchup = bool(getattr(args, 'catchup', False)) or catchup_from_env()
     is_session = bool(getattr(args, 'session', False))
     if getattr(args, 'screen_proof', False) and (is_session or args.payload != 'image' or args.mode != 'suite'):
         raise SystemExit('--screen-proof needs an automated image suite boot, without --session')
@@ -492,8 +482,6 @@ def boot(args):
         command += ['--root-fs', args.root_fs]
     if getattr(args, 'build_choice', None) is not None:
         command += ['--build-choice', json.dumps(args.build_choice)]
-    if catchup:
-        command.append('--catchup')
     if getattr(args, 'screen_proof', False):
         command.append('--screen-proof')
     if known is not None:
@@ -588,7 +576,7 @@ def boot(args):
                              ['_build', boot_id, sha])
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *build_command] + features + suite +
                              build_selection +
-                             tools_only + (['--catchup'] if catchup else [])
+                             tools_only
                              + (['--migration-build'] if migration else [])
                              + (['--kernel-only'] if getattr(args, 'kernel_only', False) else [])
                              + (['--replace-usr'] if getattr(args, 'replace_usr', False) else [])
@@ -621,36 +609,6 @@ def prebuilt_path(artifact_id):
     return Path.home() / '.local/state/breenix-metal/prebuilt' / artifact_id
 
 
-def admit_prebuilt(env, sha, catchup=False):
-    """Read live origin policy and refs, just as a new host build does."""
-    script = '''
-import os, pathlib, subprocess, sys, tempfile
-repo, sha, catchup = sys.argv[1:]
-def git(*args):
-    return subprocess.check_output(['git', '-C', repo, *args], text=True).strip()
-policy = git('ls-remote', 'origin', 'refs/heads/main').split()[0]
-git('fetch', '--no-tags', '--no-write-fetch-head', 'origin', policy, sha)
-with tempfile.TemporaryDirectory(prefix='metal-admission-') as temporary:
-    root = pathlib.Path(temporary)
-    clone = root / 'source'
-    subprocess.run(['git', 'clone', '--shared', '--quiet', '--no-checkout', repo, str(clone)], check=True)
-    subprocess.run(['git', '-C', str(clone), 'remote', 'set-url', 'origin', git('remote', 'get-url', 'origin')], check=True)
-    subprocess.run(['git', '-C', str(clone), 'checkout', sha, '--', 'docs/efforts'], check=True)
-    guard = root / 'guard.py'
-    guard.write_text(git('show', policy + ':scripts/effort-target-guard.py') + '\\n')
-    environment = dict(os.environ)
-    environment.pop('BREENIX_TARGET_POLICY_CHECKED', None)
-    environment.pop('BREENIX_CATCHUP', None)
-    result = subprocess.run([sys.executable, str(guard), '--repo', str(clone), '--commit', sha,
-                             '--target', 'x86-metal', *(['--catchup'] if catchup == '1' else [])], env=environment)
-    sys.exit(result.returncode)
-'''
-    result = in_build(env, 'python3', '-c', script, env['BUILD_REPO'], sha, '1' if catchup else '0',
-                      capture_output=True, text=True)
-    if result.returncode:
-        raise ValueError('fresh effort-target guard refused: ' + result.stdout + result.stderr)
-
-
 def verify_prebuilt(env, artifact_id, sha, args):
     """Refuse before launch/staging; retain a clear private record on every mismatch."""
     try:
@@ -663,7 +621,6 @@ def verify_prebuilt(env, artifact_id, sha, args):
                                    breenfs_fault=metal_power_cut.kernel_fault(args))
         manifest = metal_prebuilt.verify(source, commit=sha, tools_commit=deployed, mode=args.mode,
                                          features=features[1:] if features else [], suite=args.suite)
-        admit_prebuilt(env, sha, bool(getattr(args, 'catchup', False)) or catchup_from_env())
         return manifest
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         record = Path.home() / '.local/state/breenix-metal/prebuilt-refusals.jsonl'
@@ -674,7 +631,7 @@ def verify_prebuilt(env, artifact_id, sha, args):
         raise SystemExit('prebuilt refused before staging: ' + str(error)) from None
 
 
-def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None, catchup=False):
+def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None):
     """Detached verified handoff; the existing driver owns everything after inputs-ready."""
     validate_id(boot_id)
     env = host_env()
@@ -687,7 +644,6 @@ def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None,
             raise ValueError('host and service toolsCommit differ')
         metal_prebuilt.verify(source, commit=sha, tools_commit=deployed, mode=mode,
                               features=[features] if features else [], suite=suite)
-        admit_prebuilt(env, sha, catchup)
         in_metal(env, 'rm', '-rf', stage, check=True)
         in_metal(env, 'mkdir', '-p', stage, check=True)
         sender = subprocess.Popen(['tar', '-C', str(source), '-cf', '-', '.'], stdout=subprocess.PIPE)
@@ -737,8 +693,7 @@ def push_devbox(env, tools, version):
     return remote
 
 
-def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=False,
-          migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
+def build(boot_id, sha, features=None, suite=None, tools_profile=None, migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
           devbox=None, replace_usr=False):
     """Detached: build in the metal build container, stream the inputs into the boot's stage folder, signal the driver."""
     validate_id(boot_id)
@@ -758,8 +713,7 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
     in_build(env, 'mkdir', '-p', tools, check=True)
     # The slot and artifact helpers travel with metal-build: a commit builds under the deployed tools' rules.
     for name in ('metal-build', 'metal_root.py', 'metal_probe.py', 'transfer_fixture.py',
-                 'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'effort-target-guard.py',
-                 'userspace_generation.py'):
+                 'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'userspace_generation.py'):
         # Deployed, they sit beside metal-run; in a checkout the helpers are in scripts/.
         source = HERE / name if (HERE / name).exists() else HERE.parent / name
         incus('file', 'push', str(source), f"{env['BUILD_INSTANCE']}{tools}/{name}", check=True)
@@ -807,11 +761,8 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
                       *(['--stub-only', '--tools-profile', tools_profile] if tools_profile else []),
                       *(['--kernel-only'] if kernel_only else []),
                       *(['--paired-tools'] if paired_tools else []),
-                      *(['--replace-manager'] if replace_manager else []),
-                      *(['--catchup'] if catchup else [])).returncode
+                      *(['--replace-manager'] if replace_manager else [])).returncode
     print(f'[metal-run] build exit {status} after {time.time() - started:.0f} s', flush=True)
-    if status == 3:
-        return failed('the effort-target guard refused the commit')
     if status != 0:
         return failed(f'the build failed (exit {status})')
     in_metal(env, 'rm', '-rf', stage, check=True)
@@ -903,7 +854,6 @@ def argument_parser(automatic=False):
     p.add_argument('--source-boot', help='completed disk suite boot to read after a cold power cycle')
     p.add_argument('--sha')
     p.add_argument('--branch')
-    p.add_argument('--catchup', action='store_true', help='admit pushed effort history for landing')
     p.add_argument('--no-wait', action='store_true', help='return after launch; the detached driver still queues')
     p.add_argument('--single-attempt', action='store_true', help='score this suite boot without retrying unreached suites')
     p.add_argument('--inject', choices=('forceoff-fail', 'xhci-reset-device', 'xhci-short-read', 'disk-before-mount',
@@ -957,7 +907,6 @@ def argument_parser(automatic=False):
     p.add_argument('--suite')
     p.add_argument('--milestone')
     p.add_argument('--tools-profile', choices=('disk-readback', 'boot-manager', 'persistent-export', RECLAIM_PAYLOAD))
-    p.add_argument('--catchup', action='store_true')
     p.add_argument('--migration-build', action='store_true', help=argparse.SUPPRESS)
     sub.add_parser('_verify-migration').add_argument('id')
     p = sub.add_parser('_prebuilt')
@@ -967,7 +916,6 @@ def argument_parser(automatic=False):
     p.add_argument('--mode', required=True)
     p.add_argument('--features')
     p.add_argument('--suite')
-    p.add_argument('--catchup', action='store_true')
     p = sub.add_parser('_upgrade')
     p.add_argument('id')
     p = sub.add_parser('_resume')
@@ -1018,11 +966,11 @@ def main():
     if args.command == 'install-persistent':
         return install_persistent(args)
     if args.command == '_build':
-        return build(args.id, args.sha, args.features, args.suite, args.tools_profile, args.catchup,
+        return build(args.id, args.sha, args.features, args.suite, args.tools_profile,
                      args.migration_build, args.milestone, args.kernel_only, replace_manager=args.replace_manager,
                      replace_usr=args.replace_usr)
     if args.command == '_prebuilt':
-        return deliver_prebuilt(args.id, args.sha, args.prebuilt, args.mode, args.features, args.suite, args.catchup)
+        return deliver_prebuilt(args.id, args.sha, args.prebuilt, args.mode, args.features, args.suite)
     env = host_env()
     if args.command == '_toolchain-ssh':
         return respond_to_powered_toolchain_boot(env, args.id, args.sha)

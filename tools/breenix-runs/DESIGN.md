@@ -1185,9 +1185,3 @@ The branch head (`98de2fa2`) was then re-smoked directly:
   cases (known, disclosed exemption gaps in the historical corpus, not
   regressions) are unchanged from its own baseline; the suite itself
   reports success.
-
-```
-claim-lint: scripts/claim-lint.py -> exit 0
-claim-lint: scripts/claim-lint.py --files <this doc> -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg <landing commit message> -> exit 0
-```

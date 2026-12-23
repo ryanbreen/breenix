@@ -107,14 +107,3 @@ No boot, persistent session, management-controller access, PR or merge is
 part of this unit. Full 170/170 hardware acceptance, the console 330 s
 handoff-to-DONE bound and the GPU boot's own elapsed-time report remain for
 the acceptance unit. No native performance result is claimed here.
-
-Claim-lint notes (the extensionless scorer and notices are reviewed directly;
-the linter skips them):
-
-```
-claim-lint: scripts/claim-lint.py --files tests/gt710_modeset_test.rs tests/gt710_raster_report_test.py tests/fixtures/gt710-edid/README.md -> exit 1 (comment reworded), then exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-raster-75hz/check-message -> exit 0
-claim-lint: scripts/claim-lint.py --files kernel/src/gpu/gk208/edid.rs kernel/src/gpu/gk208/modeset.rs kernel/src/gpu/gk208/native.rs tests/gt710_edid_test.rs docs/gui/gt710-raster-75hz.md -> exit 0
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-raster-75hz.md -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-raster-75hz/change-message -> exit 0
-```

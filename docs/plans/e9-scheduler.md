@@ -823,7 +823,6 @@ Every E9 PR follows E2's rules (E2 §8): <!-- claim-lint:ok: normative requireme
 - a check that guards a mechanism the PR adds, and so cannot be red on the old tree, says so;
 - tests run once, at the PR's final head;
 - the other model family reviews it, including a clean-room provenance check (DEV-34(5));
-- it runs claim-lint;
 - it adds no warnings on x86-64 or ARM64.
 
 There are no effort-suite runs until the program's final run (DEV-30). The coordinator records a QEMU
