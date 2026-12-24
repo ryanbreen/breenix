@@ -1,4 +1,0 @@
-all	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ifdown	ifupdown 0.8.44+deb13u1
-one	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ifdown	ifupdown 0.8.44+deb13u1
-unknown	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ifdown	ifupdown 0.8.44+deb13u1
-static	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ifdown -a --no-loopback -i interfaces --state-dir=.	ifupdown 0.8.44+deb13u1; manual: bcapture has no CAP_NET_ADMIN and no test interface, so a replay fixture stands in for the kernel; run in the image as root with NET_ADMIN on a dummy test0 (lladdr 02:00:00:00:00:03, mtu 1400) after ifup applied the same static ADDR/24 stanza; the address was removed; it printed nothing and exited 0, as the golden does

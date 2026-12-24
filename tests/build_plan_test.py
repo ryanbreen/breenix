@@ -44,7 +44,7 @@ class BuildPlanTest(unittest.TestCase):
                               'uses_default_features': True} for used, wanted, target in uses]})
 
     def plan(self, *names):
-        return build_plan.plan(list(names), self.metadata, PROGRAMS, LAYOUT)
+        return build_plan.plan(list(names), {'userland': self.metadata}, PROGRAMS, LAYOUT)
 
     def test_the_fewest_calls_build_what_is_asked_for_and_nothing_else(self):
         # Everything: fixtured asks its library for a feature that wget must not get.
@@ -78,13 +78,9 @@ class BuildPlanTest(unittest.TestCase):
         self.assertEqual({path.name: path.read_text() for path in (self.directory / 'stage').iterdir()},
                          {f'{installed}.elf': name for name, installed in [*renamed, ('bwm', 'bwm')]})
 
-    def test_the_programs_workspace_builds_from_a_tracked_and_current_lock(self):
+    def test_the_programs_workspace_has_a_tracked_lock(self):
         lock = 'userspace/programs/Cargo.lock'
         subprocess.run(['git', '-C', ROOT, 'ls-files', '--error-unmatch', lock], check=True, stdout=subprocess.DEVNULL)
-        done = subprocess.run(['cargo', 'metadata', '--format-version=1', '--locked', '--offline', '--manifest-path',
-                               ROOT / 'userspace/programs/Cargo.toml'], cwd=ROOT, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == '__main__':

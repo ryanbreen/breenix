@@ -1,3 +1,0 @@
-# Preserve terminal bytes and line endings in the captured output.
-golden/input.out binary
-golden/both.out binary

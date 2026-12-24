@@ -10,23 +10,27 @@ from tempfile import TemporaryDirectory
 import unittest
 
 
-LAUNCHER = Path(__file__).resolve().parents[1] / "userland/btest/bootstrap/bcargo"
+LAUNCHER = Path(__file__).resolve().parents[1] / "userspace/commands/btest/bootstrap/bcargo"
 
 
 class BcargoTest(unittest.TestCase):
     def test_relocated_workspace_resolves_shared_libbreenix(self):
-        source = LAUNCHER.parents[2]
-        with TemporaryDirectory() as directory:
-            view = Path(directory)
-            subprocess.run(["/bin/sh", LAUNCHER.with_name("workspace.sh"), source, view],
-                           check=True)
-            result = subprocess.run(
-                ["cargo", "tree", "--manifest-path", view / "Cargo.toml",
-                 "--offline", "--locked", "-p", "bu-sys", "-e", "normal", "--depth", "1"],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("libbreenix v", result.stdout)
+        source = LAUNCHER.parents[4]
+        for workspace, package in (("userland", "bu-sys"), ("userspace/commands", "btest")):
+            with self.subTest(workspace), TemporaryDirectory() as directory:
+                view = Path(directory)
+                # Cargo writes the lock file that the view gets.
+                subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", "--manifest-path",
+                                source / workspace / "Cargo.toml"], check=True, capture_output=True)
+                subprocess.run(["/bin/sh", LAUNCHER.with_name("workspace.sh"), source, workspace, view],
+                               check=True)
+                result = subprocess.run(
+                    ["cargo", "tree", "--manifest-path", view / "Cargo.toml", "--target", "all",
+                     "--offline", "--locked", "-p", package, "-e", "normal"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("libbreenix v", result.stdout)
 
     def test_verify_checks_manifest_version_and_hello(self):
         with TemporaryDirectory() as directory:
@@ -98,7 +102,8 @@ class BcargoTest(unittest.TestCase):
                 encoding="utf-8",
             )
             source = home / "userland"
-            bootstrap = source / "btest/bootstrap"
+            source.mkdir()
+            bootstrap = home / "userspace/commands/btest/bootstrap"
             bootstrap.mkdir(parents=True)
             (bootstrap / "workspace.sh").symlink_to(LAUNCHER.with_name("workspace.sh"))
             (source / "Cargo.toml").write_text('[workspace]\nmembers = ["btest"]\n')

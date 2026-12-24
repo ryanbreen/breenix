@@ -7,6 +7,7 @@
 # Dependencies:
 #   - rust-fork/library (forked Rust std with target_os = "breenix")
 #   - libs/libbreenix-libc (provides libc.a for std's Unix PAL)
+#   - build/wonderland (the commands of userland/; scripts/lanes.py wonderland moves it)
 #
 # Environment:
 #   BREENIX_RUST_FORK_LIBRARY  Override the forked Rust library path
@@ -15,7 +16,7 @@
 #                              (default: <repo>/build/cxx-runtime)
 #   BREENIX_LLVM_PORT_BUILDS    Parent of the per-arch K4 LLVM builds
 #                              (default: <repo>/build/llvm-port)
-#   BREENIX_E6_DEVBOX          With x86_64, take the commands of userland/ from this staged
+#   BREENIX_E6_DEVBOX          With x86_64, take the ordinary commands from this staged
 #                              development toolchain's build (scripts/devbox/README.md)
 #   BREENIX_RUSTC_PORT_BUILDS   K5 twin cache with hosted/{bin,lib} and an
 #                              optional hosted/maps (diagnostic link maps)
@@ -25,8 +26,8 @@
 #   ./userspace/programs/build.sh                  # x86_64 (default)
 #   ./userspace/programs/build.sh --arch aarch64   # aarch64
 #   ./userspace/programs/build.sh --arch aarch64 -p NAME [-p NAME...] [--stage DIR]
-#     Build only the named programs, of userland/ or userspace/programs, and what they
-#     depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
+#     Build only the named programs, of userland/, userspace/commands, or userspace/programs,
+#     and what they depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
 #   ./userspace/programs/build.sh --hosted-bin NAME [--features FEATURES]
 #     Build a single bin into target/hosted for the selected architecture.
 #     For E25 self-host, use --hosted-bin suite-self-host --features self-host.
@@ -53,12 +54,14 @@
 #   ./userspace/programs/build.sh --arch x86_64|aarch64 --bbench
 #     After an ordinary build: bbench (profile bbench), the bare bbench-exit, and bbench
 #     again with profiles bbench-oz and bbench-o3, for the QEMU bench rig
-#     (userland/bbench/RIG.md).
+#     (userspace/commands/bbench/RIG.md).
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# A new checkout has no commands yet.
+[ -e "$PROJECT_ROOT/userland/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" wonderland >&2
 
 # One run of this script per checkout at a time. Each run rebuilds
 # libs/libbreenix-libc, and cargo republishes the uncleaned libc.a (with
@@ -643,21 +646,33 @@ fi
 
 RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}"
 
-# build_userland_packages PROFILE NAME...: build the packages in one Cargo call.
-build_userland_packages() {
-    local profile="$1" name packages=()
-    shift
+# build_packages WORKSPACE PROFILE NAME...: build the packages in one Cargo call. The lock
+# files of these workspaces are Cargo's own output: they hold no outside package.
+build_packages() {
+    local workspace="$1" profile="$2" name packages=()
+    shift 2
     for name in "$@"; do
         packages+=(-p "$name" --bin "$name")
     done
-    cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
+    cargo build --manifest-path "$PROJECT_ROOT/$workspace/Cargo.toml" \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
 }
+
+# The names bu answers to. scripts/install-layout.sh links each to it.
+bu_names() {
+    sed -n 's/^    ("\([^"]*\)", .*/\1/p' "$PROJECT_ROOT/userland/crates/bu/src/table.rs"
+}
+
+# These programs link crates of Wonderland, so what the lock file says of those can change
+# without a change here. Cargo brings a copy up to date. The outside packages stay as locked.
+mkdir -p "$SCRIPT_DIR/target/lock"
+cp "$SCRIPT_DIR/Cargo.lock" "$SCRIPT_DIR/target/lock/Cargo.lock"
+CARGO_LOCK=(-Zunstable-options --lockfile-path "$SCRIPT_DIR/target/lock/Cargo.lock")
 
 # build_programs [ARGUMENT...]: the binaries of userspace/programs. After a change to what
 # they depend on, `cargo update --workspace` there brings Cargo.lock up to date.
 build_programs() {
-    cargo build --locked --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
+    cargo build "${CARGO_LOCK[@]}" --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
 }
 
 # Make each call that build_plan.py printed.
@@ -671,7 +686,7 @@ build_plan() {
         case "$group" in
             programs) build_programs ${bins[@]+"${bins[@]}"} || return 1 ;;
             # shellcheck disable=SC2086 # The names are separated by spaces.
-            userland) build_userland_packages release $names || return 1 ;;
+            userland | userspace/commands) build_packages "$group" release $names || return 1 ;;
             # A separate Cargo invocation, so feature unification cannot enable
             # libuitest's encoder for ordinary applications.
             artifacts) build_programs --features ui-suite-artifacts "${bins[@]}" || return 1 ;;
@@ -706,7 +721,7 @@ build_rust_programs() (
         link_map="$SCRIPT_DIR/target/hosted/$TARGET_DIR-hosted/release/$HOSTED_BIN.map"
         # Keep hosted ELFs out of the ordinary install pool. cargo rustc
         # passes the arguments after -- to this bin's rustc invocation only.
-        CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --locked --release -Z build-std=std,panic_unwind --target "$HOSTED_TARGET_JSON" --target-dir "$SCRIPT_DIR/target/hosted" \
+        CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc "${CARGO_LOCK[@]}" --release -Z build-std=std,panic_unwind --target "$HOSTED_TARGET_JSON" --target-dir "$SCRIPT_DIR/target/hosted" \
             "${LEGACY_GRAPHICS_FEATURES[@]}" "${HOSTED_FEATURES[@]}" --bin "$HOSTED_BIN" -- \
             "-Clink-arg=-T$SCRIPT_DIR/linker-hosted.ld" -Clink-arg=--eh-frame-hdr "-Clink-arg=-Map=$link_map" "${extra_link_flags[@]}" || exit 1
         shasum -a 256 "$HOSTED_LIBC_RELEASE_DIR/libc.a" >> "$link_map"
@@ -722,7 +737,7 @@ build_rust_programs() (
 )
 
 # The QEMU bench rig's binaries, built with the bbench profiles the Linux guest also
-# builds with (userland/Cargo.toml): bbench (opt-level z, libbreenix
+# builds with (userspace/commands/Cargo.toml): bbench (opt-level z, libbreenix
 # at 3), and for the crypto rows bbench again with libbreenix at opt-level z (bbench-oz)
 # and at opt-level 3 throughout (bbench-o3). It reuses the libc.a of an earlier
 # ordinary build.
@@ -739,11 +754,11 @@ if [[ "$BBENCH" == 1 ]]; then
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
-        build_userland_packages bbench bbench || exit 1
-        python3 "$PROJECT_ROOT/userland/bbench/build_exit.py" "$ARCH" \
+        build_packages userspace/commands bbench bbench || exit 1
+        python3 "$PROJECT_ROOT/userspace/commands/bbench/build_exit.py" "$ARCH" \
             "target/$TARGET_DIR/bbench/bbench-exit" || exit 1
-        build_userland_packages bbench-oz bbench || exit 1
-        build_userland_packages bbench-o3 bbench
+        build_packages userspace/commands bbench-oz bbench || exit 1
+        build_packages userspace/commands bbench-o3 bbench
     ) 2>&1 | sed 's/^/  /'
     exit "${PIPESTATUS[0]}"
 fi
@@ -838,6 +853,7 @@ if [[ ${#NAMED[@]} -gt 0 ]]; then
                 # As STD_BINARIES below has it.
                 [[ "$name" != hello_std_real ]] || installed=hello_world
                 cp "$SCRIPT_DIR/target/$TARGET_DIR/release/$name" "$STAGE/$installed.elf"
+                [[ "$name" != bu ]] || bu_names > "$STAGE/bu-names.db"
             done
         done <<< "$BUILD_PLAN"
     fi
@@ -872,22 +888,22 @@ for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
     UTILITY_NAMES+="$name "
 done
 
-# Ordinary seeds install each userland package.
+# Ordinary seeds install each command package.
 BUILD_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py")"
 USERLAND_BINS=()
 while read -r group names; do
-    if [[ "$group" == userland ]]; then
+    if [[ "$group" == userland || "$group" == userspace/commands ]]; then
         # shellcheck disable=SC2206 # The names are separated by spaces.
         USERLAND_BINS+=($names)
     fi
 done <<< "$BUILD_PLAN"
 
-# An image with the development toolchain holds the commands of userland/ as that toolchain
+# An image with the development toolchain holds these commands as that toolchain
 # builds them (scripts/devbox/dev_base.py). Install those, and do not compile them here too.
 DEV_BASE=""
 if [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" && -z "${BREENIX_DEV_BASE:-}" ]]; then
     DEV_BASE="$(python3 "$PROJECT_ROOT/scripts/devbox/toolchain.py" programs --version "$BREENIX_E6_DEVBOX")"
-    BUILD_PLAN="$(grep -v '^userland ' <<< "$BUILD_PLAN")"
+    BUILD_PLAN="$(grep -v '^userland \|^userspace/commands ' <<< "$BUILD_PLAN")"
 fi
 
 # Step 2: Build all userspace binaries
@@ -1209,7 +1225,7 @@ if missing:
     sys.exit("ERROR: install list has no current Cargo binary target: " + ", ".join(missing))
 ' "$SCRIPT_DIR/Cargo.toml" "${STD_BINARIES[@]}"
 
-# Each -p build above checks the userland package against its own workspace.
+# Each -p build above checks the command package against its own workspace.
 STD_BINARIES+=("${USERLAND_BINS[@]}")
 
 # Check producer names before copying outputs into the shared ELF directory.
@@ -1244,6 +1260,7 @@ INSTALLED=0
 FAILED=0
 
 mkdir -p "$TESTS_DIR"
+bu_names > "$TESTS_DIR/bu-names.db"
 
 # Remove stale ELFs absent from the current producer list before image packing.
 INSTALL_NAMES="$UTILITY_NAMES"

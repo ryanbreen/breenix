@@ -25,7 +25,120 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE | --host ALIAS] test [--links DIR] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [--commit REF] [--only COMMAND]... [--dry-run] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE | --host ALIAS] test [--links DIR] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+
+/// The workspaces of the commands: Wonderland's, and Breenix's own.
+const WORKSPACES: [&str; 2] = ["userland", "userspace/commands"];
+/// The Wonderland worktree that userland and libs/libvt lead to (scripts/lanes.py).
+const WONDERLAND: &str = "build/wonderland";
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<MetadataPackage>,
+    resolve: Resolve,
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<ResolveNode>,
+}
+
+#[derive(Deserialize)]
+struct ResolveNode {
+    id: String,
+    deps: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    pkg: String,
+    dep_kinds: Vec<DependencyKind>,
+}
+
+#[derive(Deserialize)]
+struct DependencyKind {
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MetadataPackage {
+    id: String,
+    name: String,
+    version: String,
+    manifest_path: String,
+    source: Option<String>,
+}
+
+impl MetadataPackage {
+    /// Whether an image has this package's program, as scripts/userland_programs.py says it.
+    /// Cargo also finds programs in src/bin that only btest builds.
+    fn installs(&self) -> Result<bool> {
+        let manifest = Path::new(&self.manifest_path);
+        let declared = |line: &str| line.trim_start().starts_with("[[bin]]");
+        Ok(manifest.with_file_name("src").join("main.rs").is_file()
+            || fs::read_to_string(manifest)?.lines().any(declared))
+    }
+}
+
+impl Metadata {
+    /// Not --locked: Cargo adds the libraries of Breenix's libbreenix to Wonderland's lock file.
+    fn load(checkout: &Path, workspace: &str) -> Result<Self> {
+        let output = checked(
+            Command::new("cargo")
+                .current_dir(checkout)
+                .args(["metadata", "--format-version", "1", "--offline"])
+                .args(["--all-features", "--manifest-path"])
+                .arg(checkout.join(workspace).join("Cargo.toml"))
+                .output()?,
+            "cargo metadata",
+        )?;
+        Ok(serde_json::from_slice(&output)?)
+    }
+
+    /// The directory in the checkout of each package that is not a registry's, by its id.
+    fn directories(&self, checkout: &Path) -> Result<BTreeMap<&str, &str>> {
+        let local = self.packages.iter().filter(|pkg| pkg.source.is_none());
+        local
+            .map(|package| {
+                let directory = Path::new(&package.manifest_path)
+                    .parent()
+                    .ok_or("package manifest has no parent directory")?
+                    .strip_prefix(checkout)?
+                    .to_str()
+                    .ok_or("package path is not UTF-8")?;
+                Ok((package.id.as_str(), directory))
+            })
+            .collect()
+    }
+
+    /// The directories that each of `packages` is built from, and with `tests` also tested from.
+    fn inputs(
+        &self,
+        packages: &[&MetadataPackage],
+        directories: &BTreeMap<&str, &str>,
+        tests: bool,
+    ) -> Vec<BTreeSet<String>> {
+        let nodes = self.resolve.nodes.iter();
+        let graph: BTreeMap<_, _> = nodes.map(|node| (node.id.as_str(), &node.deps)).collect();
+        let used = |dependency: &&Dependency| {
+            let mut kinds = dependency.dep_kinds.iter();
+            tests || kinds.any(|kind| kind.kind.as_deref() != Some("dev"))
+        };
+        let closure = |package: &&MetadataPackage| {
+            let mut pending = vec![package.id.as_str()];
+            let mut seen = BTreeSet::new();
+            while let Some(id) = pending.pop() {
+                if seen.insert(id) {
+                    let deps = graph.get(id).into_iter().flat_map(|deps| deps.iter());
+                    pending.extend(deps.filter(used).map(|dep| dep.pkg.as_str()));
+                }
+            }
+            let found = seen.into_iter().filter_map(|id| directories.get(id));
+            found.map(|path| (*path).to_owned()).collect()
+        };
+        packages.iter().map(closure).collect()
+    }
+}
 
 #[derive(Deserialize)]
 struct SyncManifest {
@@ -44,95 +157,39 @@ impl SyncManifest {
     }
 
     fn layout(&self, checkout: &Path) -> Result<SourceLayout> {
-        let userland = checkout.join("userland/Cargo.toml");
+        let present = |workspace: &str| checkout.join(workspace).join("Cargo.toml").is_file();
         let mut roots = self
             .roots
             .iter()
-            .filter(|root| *root != "userland" || userland.is_file())
+            .filter(|root| !WORKSPACES.contains(&root.as_str()) || present(root))
             .cloned()
             .collect::<BTreeSet<_>>();
         let mut suites = BTreeMap::new();
-        if userland.is_file() {
-            #[derive(Deserialize)]
-            struct Metadata {
-                packages: Vec<MetadataPackage>,
-                resolve: Resolve,
-            }
-            #[derive(Deserialize)]
-            struct Resolve {
-                nodes: Vec<ResolveNode>,
-            }
-            #[derive(Deserialize)]
-            struct ResolveNode {
-                id: String,
-                dependencies: Vec<String>,
-            }
-            #[derive(Deserialize)]
-            struct MetadataPackage {
-                id: String,
-                name: String,
-                manifest_path: String,
-                source: Option<String>,
-            }
-            let output = checked(
-                Command::new("cargo")
-                    .current_dir(checkout)
-                    .args(["metadata", "--format-version", "1", "--offline", "--locked"])
-                    .args(["--all-features", "--manifest-path"])
-                    .arg(userland)
-                    .output()?,
-                "cargo metadata",
-            )?;
-            let metadata: Metadata = serde_json::from_slice(&output)?;
-            let graph: BTreeMap<_, _> = metadata
-                .resolve
-                .nodes
-                .iter()
-                .map(|node| (node.id.as_str(), node.dependencies.as_slice()))
-                .collect();
-            let mut directories = BTreeMap::new();
-            let mut runnable = Vec::new();
-            for package in metadata.packages.iter().filter(|pkg| pkg.source.is_none()) {
-                let directory = Path::new(&package.manifest_path)
-                    .parent()
-                    .ok_or("package manifest has no parent directory")?
-                    .strip_prefix(checkout)?
-                    .to_str()
-                    .ok_or("package path is not UTF-8")?;
+        for workspace in WORKSPACES.into_iter().filter(|name| present(name)) {
+            let metadata = Metadata::load(checkout, workspace)?;
+            let directories = metadata.directories(checkout)?;
+            for directory in directories.values() {
                 if directory.starts_with("libs/") {
-                    roots.insert(directory.into());
-                } else if !directory.starts_with("userland/") && directory != "userland" {
+                    roots.insert((*directory).into());
+                } else if !WORKSPACES
+                    .iter()
+                    .any(|root| Path::new(directory).starts_with(root))
+                {
                     return Err(
                         format!("path dependency outside the sync roots: {directory}").into(),
                     );
                 }
-                directories.insert(package.id.as_str(), directory);
-                if Path::new(directory).starts_with("userland")
-                    && checkout
-                        .join(directory)
-                        .join("suite/manifest.json")
-                        .is_file()
-                {
-                    runnable.push(package);
-                }
             }
-            for package in runnable {
-                let mut pending = vec![package.id.as_str()];
-                let mut seen = BTreeSet::new();
-                let mut inputs = BTreeSet::new();
-                while let Some(id) = pending.pop() {
-                    if seen.insert(id) {
-                        inputs.extend(directories.get(id).map(|path| (*path).to_owned()));
-                        pending.extend(
-                            graph
-                                .get(id)
-                                .iter()
-                                .flat_map(|deps| deps.iter().map(String::as_str)),
-                        );
-                    }
-                }
-                suites.insert(package.name.clone(), inputs);
-            }
+            let mut runnable: Vec<_> = metadata.packages.iter().collect();
+            runnable.retain(|package| {
+                directories.get(package.id.as_str()).is_some_and(|path| {
+                    let suite = checkout.join(path).join("suite/manifest.json");
+                    Path::new(path).starts_with(workspace) && suite.is_file()
+                })
+            });
+            let inputs = metadata.inputs(&runnable, &directories, true);
+            let names = runnable.iter().map(|package| package.name.clone());
+            suites.extend(names.zip(inputs));
         }
         let included = roots.clone();
         roots.retain(|root| {
@@ -211,6 +268,23 @@ fn stage(checkout: &Path, snapshot: &Path, roots: &BTreeSet<String>) -> Result<(
     for root in roots {
         fs::create_dir_all(snapshot.join(root))?;
     }
+    let is_link = |root: &&str| checkout.join(root).is_symlink();
+    let (linked, own): (Vec<_>, Vec<_>) = roots.iter().map(String::as_str).partition(is_link);
+    let wonderland = checkout.join(WONDERLAND);
+    for (checkout, roots) in [(checkout, own), (&wonderland, linked)] {
+        if !roots.is_empty() {
+            stage_from(checkout, snapshot, &roots)?;
+        }
+    }
+    // Cargo makes this one, and git ignores it.
+    let lock = "userspace/commands/Cargo.lock";
+    if roots.contains("userspace/commands") && checkout.join(lock).is_file() {
+        fs::copy(checkout.join(lock), snapshot.join(lock))?;
+    }
+    Ok(())
+}
+
+fn stage_from(checkout: &Path, snapshot: &Path, roots: &[&str]) -> Result<()> {
     let mut args = vec![
         "ls-files",
         "--cached",
@@ -219,7 +293,7 @@ fn stage(checkout: &Path, snapshot: &Path, roots: &BTreeSet<String>) -> Result<(
         "-z",
         "--",
     ];
-    args.extend(roots.iter().map(String::as_str));
+    args.extend(roots);
     let files = String::from_utf8(git(checkout, &args)?)?;
     for name in files.split_terminator('\0').collect::<BTreeSet<_>>() {
         let relative = Path::new(name);

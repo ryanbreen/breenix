@@ -1,7 +1,0 @@
-.TH X 1
-.SH A
-.ta 10 20
-.nf
-a	b	c
-.fi
-x

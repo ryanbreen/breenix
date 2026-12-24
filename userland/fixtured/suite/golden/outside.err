@@ -1,1 +1,0 @@
-{prog}: site: fixture.tsv:1: ../outside.txt: not a path inside the fixture

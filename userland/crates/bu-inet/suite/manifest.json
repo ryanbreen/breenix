@@ -1,8 +1,0 @@
-{
-  "format": 1,
-  "program": "bu-inet",
-  "binary": "bu-inet",
-  "cases": [
-    {"id": "masks-and-port", "argv": [], "source": "manual"}
-  ]
-}

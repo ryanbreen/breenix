@@ -1,3 +1,0 @@
-bytes-names	refused-name	macos
-trap-real-time	macos-unsupported	host lacks the facility
-trap-real-time	freebsd-unsupported	host lacks the facility

@@ -1,6 +1,5 @@
 """Exercise both ordinary image recipes with package names as ELF contents."""
 from fnmatch import fnmatchcase
-import json
 import os
 from pathlib import Path
 import re
@@ -12,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / 'userspace/programs'
 TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
 sys.path.insert(0, str(ROOT / 'scripts'))
-from devbox.dev_base import programs
+from devbox.dev_base import WORKSPACES, metadata, programs
 
 # Keep these destinations independent of layout.tsv's /usr/bin fallback.
 DESTINATIONS = dict.fromkeys("""
@@ -33,11 +32,10 @@ BU = Path('usr/libexec/breenix/bu')
 
 
 def expected():
-    metadata = json.loads(subprocess.check_output([
-        'cargo', 'metadata', '--locked', '--no-deps', '--format-version=1',
-        '--manifest-path', ROOT / 'userland/Cargo.toml'], cwd=ROOT))
+    packages = [package for workspace in WORKSPACES
+                for package in metadata(f'{workspace}/Cargo.toml', '--no-deps')['packages']]
     rules = [row.split() for row in TABLE.read_text().splitlines() if row.startswith('bin ')]
-    for package in metadata['packages']:
+    for package in packages:
         # Binary targets in the library crates are test adapters.
         if Path(package['manifest_path']).is_relative_to(ROOT / 'userland/crates'):
             continue
@@ -64,7 +62,7 @@ def recipe(work, arch):
     driver.write_text('set -e\n' +
                       source[source.index('# Ordinary seeds'):source.index('# Step 2: Build all')] +
                       'build_programs() { :; }\n'
-                      'build_userland_packages() { shift; for name; do touch "$TESTS_DIR/$name.built"; done; }\n' +
+                      'build_packages() { shift 2; for name; do touch "$TESTS_DIR/$name.built"; done; }\n' +
                       source[source.index('# Make each call that'):source.index('build_rust_programs() (')] +
                       'build_plan\n' +
                       source[source.index('# Each -p build'):source.index('# Check producer names')] +
@@ -95,6 +93,7 @@ def main():
             root = work / 'image'
             (root / 'etc/breenix').mkdir(parents=True)
             recipe(work, arch)
+            (work / 'bu-names.db').write_text('\n'.join(sorted(bu_names())) + '\n')
             subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, work, TABLE],
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(work / 'owners')), check=True)
             owners = (work / 'owners').read_text(errors='surrogateescape').splitlines()

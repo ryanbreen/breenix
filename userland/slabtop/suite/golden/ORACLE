@@ -1,2 +1,0 @@
-conflict	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 slabtop	procps 2:4.0.4-9
-names	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/slabtop -o -s n	manual: the reference reads the live /proc/slabinfo; the golden keeps its column heading, and the supervisor compares names and objects per slab with the guest's snapshot (suite README)	procps 2:4.0.4-9

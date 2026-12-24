@@ -1,1 +1,0 @@
-{prog}: --[re]gid requires --keep-groups, --clear-groups, --init-groups, or --groups

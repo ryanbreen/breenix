@@ -59,6 +59,7 @@ class DevBaseTest(unittest.TestCase):
 
             with patch.dict(os.environ, twins), patch.object(dev_base, 'ROOT', root), \
                     patch.object(dev_base, 'inputs', return_value='0' * 64), \
+                    patch.object(dev_base, 'WORKSPACES', ('userland',)), \
                     patch.object(dev_base, 'programs', return_value=[('host', '/usr/bin/host', '0755', 0)]), \
                     patch.object(dev_base, 'metadata', return_value={'packages': [{'name': 'host', 'dependencies': []}]}), \
                     patch.object(subprocess, 'run', build):
@@ -400,7 +401,7 @@ class ToolchainStageTest(unittest.TestCase):
         installed = self.root / 'paired-root/usr/bin'
         self.assertEqual((installed / 'btest').read_bytes(), (self.root / 'btest').read_bytes())
         self.assertEqual((installed / 'bcargo').read_bytes(),
-                         (toolchain.ROOT / 'userland/btest/bootstrap/bcargo').read_bytes())
+                         (toolchain.ROOT / 'userspace/commands/btest/bootstrap/bcargo').read_bytes())
 
     def test_release_writes_the_selection_and_runtime_into_the_paired_root(self):
         toolchain_id = self.stage_elf_runtime()

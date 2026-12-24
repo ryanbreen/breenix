@@ -34,15 +34,15 @@ def main(tree, mkfs, disk):
         if git("rev-parse", f"HEAD:toolchain/{name}").decode().strip() != expected:
             raise ValueError(f"toolchain/{name} changed since the D1 Mac twin replay")
     workspace = [f"toolchain/{name}" for name in ("Cargo.toml", "Cargo.lock")]
-    workspace.extend(SHARED)
     for name in replay["workspace"].keys() - {"Cargo.toml", "Cargo.lock"}:
         workspace.extend([f"toolchain/{name}/Cargo.toml", f"toolchain/{name}/src"])
     tree.mkdir()
-    with subprocess.Popen(["git", "-C", ROOT, "archive", "HEAD", *workspace], stdout=subprocess.PIPE) as tar:
-        subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
-        tar.stdout.close()
-        if tar.wait():
-            raise ValueError("cannot archive the D1 workspace")
+    for repo, words in ((ROOT, ["HEAD", *workspace]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
+        with subprocess.Popen(["git", "-C", repo, "archive", *words], stdout=subprocess.PIPE) as tar:
+            subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
+            tar.stdout.close()
+            if tar.wait():
+                raise ValueError("cannot archive the D1 workspace")
     (tree / "breenix-d1").write_bytes(b"e25-d1\n")
     files = {str(path.relative_to(tree)): facts(path) for path in sorted(tree.rglob("*")) if path.is_file()}
     payload = sum(item["size"] for item in files.values())

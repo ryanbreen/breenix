@@ -1,4 +1,0 @@
-wait	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 setsid	util-linux 2.41.5-0+deb13u1
-bytes	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 setsid	util-linux 2.41.5-0+deb13u1
-ctty	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a setsid manual: setsid -cfw tty -s; bcapture has no BTEST_TERMINAL mode; run with stdin and stdout on a fresh pty no session controls and stderr on a file	util-linux 2.41.5-0+deb13u1
-no-command	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a setsid	util-linux 2.41.5-0+deb13u1

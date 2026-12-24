@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "path": ".toprc",
-      "kind": "file",
-      "text": "pipe\tShell\tx='a  b'; echo \"$x %d\"\n"
-    }
-  ]
-}

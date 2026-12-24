@@ -1,0 +1,25 @@
+[package]
+name = "btest"
+version = "0.1.5"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-utmp = { path = "../../../userland/crates/bu-utmp" }
+bu-diag = { path = "../../../userland/crates/bu-diag" }
+bu-keyboard = { path = "../../../userland/crates/bu-keyboard" }
+libbreenix = { workspace = true }
+bu-proc = { path = "../../../userland/crates/bu-proc" }
+bu-case = { path = "../../../userland/crates/bu-case" }
+bu-fixture = { path = "../../../userland/crates/bu-fixture" }
+bu-harness = { path = "../../../userland/crates/bu-harness" }
+bu-machine = { path = "../../../userland/crates/bu-machine" }
+bu-sys = { path = "../../../userland/crates/bu-sys" }
+bu-vt = { path = "../../../userland/crates/bu-vt" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+bu-screen = { path = "../../../userland/crates/bu-screen" }

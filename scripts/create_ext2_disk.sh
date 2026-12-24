@@ -3,7 +3,7 @@
 #
 # This script creates an ext2 filesystem image (payload-sized, at least 256MB) with:
 #   - Test files for filesystem testing
-#   - psh as /bin/sh and /bin/ash, and the commands of userland/
+#   - psh as /bin/sh and /bin/ash, and the commands of userland/ and userspace/commands/
 #   - hello_world binary for exec testing
 #   - Test binaries in /usr/libexec/breenix
 #
@@ -222,7 +222,7 @@ remove_image_temps() {
 }
 trap remove_image_temps EXIT
 MAN_STAGE=$(mktemp -d "$TARGET_DIR/man.XXXXXX")
-python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE"
+python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE" "$PROJECT_ROOT/userspace/commands/man"
 if [[ ! -f "$TEST_SSH_DIR/id_ed25519" ]]; then
     if ! command -v ssh-keygen &> /dev/null; then
         echo "Error: ssh-keygen (OpenSSH) is required to make the image's test-only SSH key"
@@ -266,7 +266,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         "${BREENGEL_MOUNTS[@]}" \
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$MAN_STAGE:/manuals:ro" \
-        -v "$PROJECT_ROOT/userland/demos/scripts:/demos:ro" \
+        -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/sysctl.d:/sysctl.d:ro" \
@@ -873,7 +873,7 @@ INITJS
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
-    cp "$PROJECT_ROOT"/userland/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
+    cp "$PROJECT_ROOT"/userspace/commands/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
     # Image sysctl.d(5) defaults, which init applies at boot.
     install -m 0644 "$PROJECT_ROOT"/libs/libbreenix/src/sysctl.d/*.conf "$MOUNT_DIR/usr/lib/sysctl.d/"
 
@@ -935,7 +935,7 @@ if [[ -f "$OUTPUT_FILE" ]]; then
     echo ""
     echo "Contents:"
     echo "  /bin/{sh,ash} - links to /usr/bin/psh"
-    echo "  /bin/*, /usr/bin/* - commands of userland/ and other programs"
+    echo "  /bin/*, /usr/bin/* - commands of userland/, userspace/commands/, and other programs"
     echo "  /usr/libexec/breenix/* - Test binaries (*_test, test_*)"
     echo "  /usr/sbin/telnetd - telnet daemon (disabled by default)"
     echo "  /etc/breenix/test-ssh/id_ed25519 - this image's test-only SSH key"

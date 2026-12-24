@@ -31,8 +31,8 @@ Build both before the machine's turn. Then send only what changed:
 scripts/lanes.py run --task 'R240 kernel' --commit SHA -- scripts/metal/metal-build-local --host HOST --kernel-only
 # On the boot host, if the kernel changed. It reboots the machine.
 python3 ~/.local/share/breenix-metal/metal-run install-persistent --kernel-only --prebuilt ID
-# On the Mac, the programs that changed. Without --only, it brings the whole userland to the commit.
-bdev --host ALIAS sync-userland --commit SHA --only NAME
+# On the Mac, the commands that changed in Wonderland. With --commit SHA, it brings the whole system to that commit.
+bdev --host ALIAS sync-userland
 ```
 
 A suite boot with a fresh test root (`metal-run boot --suite`) is for a sweep, or for a case that could damage the

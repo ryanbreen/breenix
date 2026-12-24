@@ -1,2 +1,0 @@
-no-record	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee poweroff	sysvinit-core 3.06-4
-invalid	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee poweroff -x	sysvinit-core 3.06-4; manual: bcapture requires usage text to be written by hand; run in the image under bcapture's container flags, the reference printed only its usage on stderr and exited 1; the golden is this poweroff's own help text, written fresh (GNU plan rule 1)

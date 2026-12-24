@@ -32,7 +32,7 @@ def main(tree, mkfs, disk, arch="x86_64"):
     reference = MAC_REFERENCE if arch == "x86_64" else ROOT / f"toolchain/rust-host/selfhost/{arch}-mac.json"
     receipt = json.loads(reference.read_text())
     commit = git("rev-parse", "HEAD")
-    workspace = list(SHARED)
+    workspace = []
     for name, expected in receipt["workspace"].items():
         path = f"toolchain/{name}"
         if git("rev-parse", f"{commit}:{path}") != expected:
@@ -40,12 +40,12 @@ def main(tree, mkfs, disk, arch="x86_64"):
         workspace.append(path)
 
     tree.mkdir()
-    with subprocess.Popen(["git", "-C", ROOT, "archive", commit, *workspace],
-                          stdout=subprocess.PIPE) as tar:
-        subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
-        tar.stdout.close()
-        if tar.wait():
-            raise ValueError("cannot archive the self-host workspace")
+    for repo, words in ((ROOT, [commit, *workspace]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
+        with subprocess.Popen(["git", "-C", repo, "archive", *words], stdout=subprocess.PIPE) as tar:
+            subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
+            tar.stdout.close()
+            if tar.wait():
+                raise ValueError("cannot archive the self-host workspace")
     (tree / "breenix-self-host").write_bytes(b"e25-self-host\n")
     files = {str(path.relative_to(tree)): facts(path) for path in sorted(tree.rglob("*")) if path.is_file()}
     payload = sum(item["size"] for item in files.values())

@@ -1,4 +1,0 @@
-tar (grandchild): absent-filter: Cannot exec: No such file or directory
-tar (grandchild): Error is not recoverable: exiting now
-{prog}: Child returned status 2
-{prog}: Error is not recoverable: exiting now

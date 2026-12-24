@@ -84,7 +84,7 @@ class CommandTest(unittest.TestCase):
 
     def test_owners_are_linked_into_their_commands(self):
         meta = json.loads(subprocess.check_output(
-            ["cargo", "metadata", "--offline", "--locked", "--format-version", "1",
+            ["cargo", "metadata", "--offline", "--format-version", "1",
              "--manifest-path", bench.ROOT / "userland/Cargo.toml"]))
         names = {p["id"]: p["name"] for p in meta["packages"]}
         edges = {names[n["id"]]: {names[d] for d in n["dependencies"]} for n in meta["resolve"]["nodes"]}
@@ -105,7 +105,7 @@ class CommandTest(unittest.TestCase):
                          ["bu-hash", "bu-regex", "grep"])
 
     def test_rows_come_from_the_shared_table(self):
-        # The release page (Wonderland's) reads the same copy (DEV-601(2)(c)); its own
+        # The release page (Wonderland's) reads the same file (DEV-601(2)(c)); its own
         # test checks that the rows it scores are this table's.
         self.assertEqual(bench.ROW_TABLE, bench.ROOT / "scripts/speedbench-rows.tsv")
         rows = bench.ALL_ROWS

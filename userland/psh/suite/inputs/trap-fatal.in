@@ -1,3 +1,0 @@
-trap 'echo bye $?' EXIT
-trap '' HUP; kill -HUP $$; echo alive; (trap)
-false; kill -TERM $$; echo no

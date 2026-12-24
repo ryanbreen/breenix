@@ -1,4 +1,0 @@
-log.zst:alpha cat
-log.zst:concat
-log.zst:cat 42
-log.zst:x-cat-x

@@ -1,5 +1,0 @@
-release	unsupported	console
-unused	unsupported	console
-busy	unsupported	console
-bad-number	unsupported	console
-not-console	run	unprivileged

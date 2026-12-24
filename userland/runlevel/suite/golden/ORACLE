@@ -1,3 +1,0 @@
-transition	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee runlevel	sysvinit-core 3.06-4
-first	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee runlevel	sysvinit-core 3.06-4
-absent	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee runlevel	sysvinit-core 3.06-4; conventions exception (DEV-604(3)(a)): the reference writes no diagnostic when it cannot read the utmp file; it prints 'unknown' on stdout and exits 1, and so does this runlevel

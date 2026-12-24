@@ -1,7 +1,0 @@
-hwclock: RTC uses UTC
-hwclock: test mode, no changes will be made
-hwclock: would set RTC to 2025-01-02 03:04:05
-hwclock: would write adjtime
-0.000000 {time} 0.000000
-{time}
-UTC

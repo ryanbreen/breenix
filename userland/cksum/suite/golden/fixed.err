@@ -1,1 +1,0 @@
-{prog}: --length is only supported with --algorithm=blake2b

@@ -1,2 +1,0 @@
-{prog}: line 9: c: readonly variable
-{prog}: line 10: unset: c: cannot unset: readonly variable

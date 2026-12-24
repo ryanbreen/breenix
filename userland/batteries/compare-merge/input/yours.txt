@@ -1,8 +1,0 @@
-zero
-one
-two
-three
-four
-FIVE
-six
-seven

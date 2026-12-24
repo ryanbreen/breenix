@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "path": "policy",
-      "kind": "file",
-      "text": "@include policy\n"
-    }
-  ]
-}

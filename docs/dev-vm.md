@@ -51,15 +51,18 @@ A successful stop can therefore still lose writes if the host disk fills up.
 
 ## Update the userland
 
-When only userland changed, update the running VM. QEMU and open sessions continue:
+When only programs changed, update the running VM. QEMU and open sessions continue:
 
 ```sh
-bdev --host arm64-dev sync-userland
+bdev --host arm64-dev sync-userland           # what changed in Wonderland since the VM's commands
+bdev --host arm64-dev sync-userland less tar  # these two
 ```
 
-It takes any commit, and `--only NAME` sends just the named programs. When the
-commit changes the kernel or another input of the boot image, it says so and
-goes on.
+`--wonderland` names another checkout or commit of Wonderland, and `--commit REF`
+installs the whole system of a Breenix commit. When that commit changes the kernel
+or another input of the boot image, it says so and goes on.
+`build` and `upgrade` take their commands from Wonderland's main branch, or from
+the one that `--wonderland` names.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
 record it keeps and what it leaves to the next image.
 
@@ -157,7 +160,7 @@ bdev --host arm64-dev test yes
 `bdev test` runs the image's `/usr/bin/btest`, which `bdev sync-userland` and
 `upgrade` keep current. Update the userland when a suite needs a newer btest
 than the VM has. `provision` has already done "Provision the box once" in
-[userland/btest/README.md](../userland/btest/README.md), and "Bootstrap on the
+[userspace/commands/btest/README.md](../userspace/commands/btest/README.md), and "Bootstrap on the
 box" is not needed here. Earlier configurations set `btest_path` to a copy in
 `~/bin`, which syncs and upgrades do not refresh. `upgrade` changes that
 setting; to change it sooner, set `btest_path` to `/usr/bin/btest`.

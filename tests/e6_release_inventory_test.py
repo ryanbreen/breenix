@@ -113,7 +113,7 @@ class ReleaseInventory(unittest.TestCase):
         self.assertEqual(self.tool('check', '--generation-record', str(record)).returncode, 0)
         manifest = json.loads((self.elfs / '.userspace-manifest.json').read_text())
         self.assertEqual(json.loads(record.read_text()),
-                         {'arch': 'x86_64', 'generation': manifest['generation']})
+                         {'arch': 'x86_64', 'generation': manifest['generation'], 'wonderland': None})
         # Both seed builders install it where suite staging reads it.
         source = (ROOT / 'scripts/create_ext2_disk.sh').read_text()
         self.assertIn('--generation-record "$GENERATION_RECORD"', source)

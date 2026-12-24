@@ -1,9 +1,0 @@
-header	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-groups	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-detail	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-hex	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-missing	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-missing-bytes	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-bad-magic	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-short-read	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs	e2fsprogs 1.47.2-3+b12
-denied	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 dumpe2fs locked manual: the fixture's file at mode 0000, run in the image as uid 1000 with every capability dropped; bcapture runs dumpe2fs as root, which reads a mode 0000 file, and copies the fixture into the container, which cannot copy a file its owner cannot read	e2fsprogs 1.47.2-3+b12

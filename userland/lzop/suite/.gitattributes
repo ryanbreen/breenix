@@ -1,3 +1,0 @@
-golden/*.out binary
-golden/*.err -text
-inputs/* binary

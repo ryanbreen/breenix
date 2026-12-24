@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -112,6 +113,41 @@ class LanesTest(unittest.TestCase):
         self.run_in('--branch', 'topic', '--', 'sh', '-c', 'echo work > edited')
         self.assertEqual(self.run_in('--commit', 'main', '--', 'pwd'), [f'{self.lanes}/lane-2'])
         self.assertEqual((self.lanes / 'lane-1/edited').read_text(), 'work\n')
+
+    def test_wonderland_moves_only_what_differs_and_is_read_with_breenix_s_library(self):
+        shared, at = self.repo.parent / 'wonderland', self.repo / 'userland'
+        def commit(**files):
+            for name, text in {'userland/Cargo.lock': 'lock', 'libs/libbreenix/lib': 'placeholder', **files}.items():
+                (shared / name).parent.mkdir(parents=True, exist_ok=True)
+                (shared / name).write_text(text)
+            for words in (['init', '--quiet', '-b', 'main'], ['add', '.'],
+                          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']):
+                subprocess.run(['git', '-C', shared, *words], check=True)
+            return subprocess.check_output(['git', '-C', shared, 'rev-parse', 'HEAD'], text=True).strip()
+        def move(name):
+            subprocess.run([self.repo / 'scripts/lanes.py', 'wonderland', name], check=True, stdout=subprocess.DEVNULL)
+        old, new = commit(**{'userland/cat': 'one', 'userland/tar': 'one'}), commit(**{'userland/cat': 'two'})
+        (self.repo / 'libs/libbreenix').mkdir(parents=True)
+        (self.repo / 'libs/libbreenix/lib').write_text('real')
+        at.symlink_to('build/wonderland/userland')
+        move(old)
+        same = (at / 'tar').stat().st_mtime_ns
+        (at / 'Cargo.lock').write_text('changed by Cargo')
+        move('main')
+        self.assertEqual(((at / 'cat').read_text(), (at / 'Cargo.lock').read_text()), ('two', 'lock'))
+        self.assertEqual((at / 'tar').stat().st_mtime_ns, same)
+        self.assertEqual((at.resolve().parent / 'libs/libbreenix/lib').read_text(), 'real')
+        move(old)
+        self.assertEqual((at / 'cat').read_text(), 'one')
+        self.assertEqual((shared / 'userland/cat').read_text(), 'two')
+        # Another clone than the one that the folder is a worktree of.
+        clone = self.repo.parent / 'clone'
+        subprocess.run(['git', 'clone', '--quiet', shared, clone], check=True)
+        shared = clone
+        commit(**{'userland/cat': 'three'})
+        with unittest.mock.patch.dict(os.environ, WONDERLAND=str(clone)):
+            move('main')
+        self.assertEqual(((at / 'cat').read_text(), (at / 'tar').stat().st_mtime_ns), ('three', same))
 
 
 if __name__ == '__main__':

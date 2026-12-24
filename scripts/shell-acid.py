@@ -168,7 +168,7 @@ def cargo(manifest, *words, target=None):
 
 
 def build(target=None):
-    psh = cargo(ROOT / "userland/Cargo.toml", "--locked", "-p", "psh", target=target)
+    psh = cargo(ROOT / "userland/Cargo.toml", "-p", "psh", target=target)
     return psh, cargo(RUNNER / "Cargo.toml", target=target)
 
 
@@ -274,7 +274,7 @@ def run_breenix(cases, args):
             tar.add(scratch, ".")
     command(*script(f"rm -rf {place}; mkdir -p {place}; tar -C {place} -xf -"), input=archive.getvalue())
     try:
-        bcargo = f"nice -n 15 /bin/sh {source}/userland/btest/bootstrap/bcargo build --release --offline"
+        bcargo = f"nice -n 15 /bin/sh {source}/userspace/commands/btest/bootstrap/bcargo build --release --offline"
         command(*script(f"cd {source}/userland; {bcargo} --frozen -p psh --target-dir {cache}/target"),
                 stdout=sys.stderr)
         command(*script(f"cd {place}/runner; {bcargo} --target-dir {place}/target"), stdout=sys.stderr)

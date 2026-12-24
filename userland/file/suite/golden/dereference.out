@@ -1,4 +1,0 @@
-link:     ASCII text
-dir-link: directory
-dangling: cannot open `dangling' (No such file or directory)
-loop:     cannot open `loop' (Too many levels of symbolic links)

@@ -249,7 +249,7 @@ def release(version, image, target='x86_64', *, dev_base=False):
             commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
             receipt.write_bytes(manifest_bytes({'commit': commit, 'packages': packages}))
             sources = {'usr/lib/breenix/userland.json': receipt,
-                       'usr/bin/bcargo': ROOT / 'userland/btest/bootstrap/bcargo'}
+                       'usr/bin/bcargo': ROOT / 'userspace/commands/btest/bootstrap/bcargo'}
             scripts.append('/usr/bin/bcargo')
             layout = ROOT / 'scripts/devbox/layout.tsv'
             for line in layout.read_text().splitlines():

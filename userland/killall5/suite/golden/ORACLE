@@ -1,1 +1,0 @@
-invalid	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee killall5	sysvinit-utils 3.14-4; conventions exception (DEV-604(3)(a)): the reference writes no diagnostic (7 of 7 probed invocations, parse errors included), so this killall5 reports failure by its status alone

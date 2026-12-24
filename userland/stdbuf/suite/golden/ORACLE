@@ -1,4 +1,0 @@
-streams	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 stdbuf	coreutils 9.7-3
-bytes	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 stdbuf	coreutils 9.7-3
-invalid	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd stdbuf -iL true	coreutils 9.7-3; manual: bcapture reserves statuses above 123 (status 125); run in the image unprivileged; its stderr is the golden's, with its argv[0] path in the Try line written as {prog}, and its status is 125
-bad-mode-bytes	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd stdbuf -o 'a\377b' true	coreutils 9.7-3; manual: bcapture reserves statuses above 123 (status 125); run in the image unprivileged; its stderr bytes and status 125 match the golden

@@ -1,2 +1,0 @@
-{prog}: the --binary and --text options are meaningless when verifying checksums
-Try '{prog} --help' for more information.

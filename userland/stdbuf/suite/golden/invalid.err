@@ -1,2 +1,0 @@
-{prog}: line buffering stdin is meaningless
-Try '{prog} --help' for more information.

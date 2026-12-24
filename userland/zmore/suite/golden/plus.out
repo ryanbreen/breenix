@@ -1,8 +1,0 @@
-::::::::::::::
-+/return
-::::::::::::::
-gzip: +/return.gz: No such file or directory
-::::::::::::::
-a.gz
-::::::::::::::
-hi

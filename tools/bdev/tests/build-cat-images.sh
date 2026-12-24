@@ -8,8 +8,9 @@ ln -s . "$scratch/alias"
 export RAYON_NUM_THREADS=8
 fork=$(scripts/rust-fork.sh e6-library)
 git ls-files -z -- .cargo rust-toolchain.toml rust-fork.toml aarch64-breenix.json \
-    toolchain/targets/e6 scripts libs userland userspace/programs userspace/sdk-suite/hello.c \
+    toolchain/targets/e6 scripts libs userland userspace/programs userspace/commands userspace/sdk-suite/hello.c \
     > "$scratch/sources"
+find build/wonderland -name .git -prune -o ! -type d -print0 >> "$scratch/sources"
 for lane in image sync-cache; do
     root="$scratch/alias/$lane"
     mkdir -p "$root"/stage/{bin,sbin,usr} "$root/out"

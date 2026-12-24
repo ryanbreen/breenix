@@ -1,6 +1,0 @@
-echo ok
-fc -l
-fc -s echo
-PS1='$(! false; echo "$?")!!!> ' PS2='!> '
-echo a \
-b

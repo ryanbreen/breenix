@@ -1,6 +1,0 @@
-# Conflict markers are the expected merge output.
-golden/merge.out binary
-golden/all.out binary
-# The reference copies MINE's CRLF line endings into these merges.
-golden/crlf-merge.out binary
-golden/crlf-merge-lf-theirs.out binary

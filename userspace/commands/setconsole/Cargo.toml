@@ -1,0 +1,14 @@
+[package]
+name = "setconsole"
+version = "0.1.5"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-run = { path = "../../../userland/crates/bu-run" }
+bu-sys = { path = "../../../userland/crates/bu-sys" }
+bu-vt = { path = "../../../userland/crates/bu-vt" }
+
+[lints]
+workspace = true

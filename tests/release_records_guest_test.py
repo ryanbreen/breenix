@@ -1,12 +1,9 @@
-"""Breenix's guest conversion, scripts/release_records_guest.py (DEV-602(2)(c)), and the
-shared release_records.py it imports, which Wonderland keeps a copy of."""
+"""Breenix's guest conversion, scripts/release_records_guest.py (DEV-602(2)(c))."""
 
-import ast
 import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,13 +23,8 @@ def load(name, path):
 
 
 def owned_programs():
-    """The commands Breenix owns: scripts/wonderland.tsv's owned package directories that
-    hold a suite."""
-    rows = [line.split("\t")[:2] for line in (ROOT / "scripts/wonderland.tsv").read_text().splitlines()
-            if not line.startswith("#") and "\t" in line]
-    return {path.removeprefix("userland/").rstrip("/") for kind, path in rows
-            if kind == "owned" and path.endswith("/") and path.count("/") == 2
-            and (ROOT / path / "suite").is_dir()}
+    """The commands Breenix owns that hold a suite."""
+    return {path.parent.name for path in (ROOT / "userspace/commands").glob("*/suite")}
 
 
 def git_checkout(checkout, files):
@@ -52,22 +44,10 @@ class GuestRecordsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
 
-    def script(self, script, *args, data=None, scripts=ROOT / "scripts"):
-        return subprocess.run([sys.executable, scripts / script, *args],
-                              env={**os.environ, "HOME": str(self.base)}, input=data,
+    def script(self, script, *args):
+        return subprocess.run([sys.executable, ROOT / "scripts" / script, *args],
+                              env={**os.environ, "HOME": str(self.base)},
                               capture_output=True, text=True)
-
-    def after_the_cut(self):
-        """Breenix's scripts as the cut leaves them: the shared copy less its marked lines,
-        so no breplay and no shared inventory, beside Breenix's own conversion and overlay."""
-        tool = load("wonderland_import", ROOT / "scripts/wonderland-import.py")
-        scripts = self.base / "cut/scripts"
-        scripts.mkdir(parents=True)
-        (scripts / "release_records.py").write_text(
-            tool.cut_lines((ROOT / "scripts/release_records.py").read_text(encoding="utf-8")))
-        for name in ("release_records_guest.py", "options-breenix.tsv"):
-            shutil.copy(ROOT / "scripts" / name, scripts)
-        return scripts
 
     def test_overlay_holds_the_programs_breenix_owns(self):
         # DEV-605(2)(b): the rows of the commands Breenix owns live in its overlay, not the
@@ -92,7 +72,7 @@ class GuestRecordsTest(unittest.TestCase):
         # DEV-605(2)(b): breplay's inventory lacks Breenix's commands, so the conversion
         # hands the matcher the overlay's rows with --extra-rows.
         commit = git_checkout(self.base / "checkout", {
-            "userland/init/suite/manifest.json": "{}\n", "matcher/Cargo.toml": "[package]\n"})
+            "userspace/commands/init/suite/manifest.json": "{}\n", "matcher/Cargo.toml": "[package]\n"})
         checkout = self.base / "checkout"
         seen = self.base / "matcher.txt"
         matcher = self.base / "matcher.py"
@@ -107,54 +87,10 @@ class GuestRecordsTest(unittest.TestCase):
                 mock.patch.object(records, "ROOT", checkout), \
                 mock.patch.dict(records.BREPLAY, manifest=checkout / "matcher/Cargo.toml"):
             guest.save_guest(commit, {"init": {"reload": ("pass", None)}}, "aarch64", None, checkout)
-        argv = ["--option-map", "--extra-rows", str(checkout / "userland/init/suite")]
+        argv = ["--option-map", "--extra-rows", str(checkout / "userspace/commands/init/suite")]
         self.assertEqual(seen.read_text(), repr(argv) + OVERLAY.read_text())
         saved = json.loads((self.base / f"cache/{commit}/breenix-aarch64-individual/init.json").read_text())
         self.assertEqual((saved["options"]["daily"], saved["options"]["full"]), (["@level"], ["@level"]))
-
-    def test_without_breplay_option_records_are_refused_after_the_checks(self):
-        # DEV-605(2)(c): after the cut Breenix has no breplay. A run whose suites need no
-        # option matcher converts; one that needs it is refused only once the checkout
-        # checks have passed.
-        commit = git_checkout(self.base / "checkout", {"userland/init/suite/manifest.json": "{}\n"})
-        path = self.base / "guest.json"
-        path.write_text(json.dumps(
-            {"kind": "summary", "selection": ["init"], "unknown": [],
-             "tree": {"commit": commit, "dirty": False},
-             "suites": [{"pkg": "init", "build": {"status": "ok"}, "passed": 1, "failed": 0,
-                         "cases": [{"id": "reload", "status": "pass"}]}]}))
-        args = ("--btest", path, "--arch", "aarch64", "--breenix", self.base / "checkout")
-        result = self.script("release_records_guest.py", *args, scripts=self.after_the_cut())
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("need breplay's matcher, which this checkout lacks", result.stderr)
-
-    def test_shared_copy_reads_no_breenix_path(self):
-        # The shared copy is host-neutral: no guest conversion, no --breenix, and no string
-        # that names a path Wonderland's tree lacks (one outside the roots, the moves, and
-        # the copies), whatever argument it is given.
-        spec = importlib.util.spec_from_file_location("wonderland_import", ROOT / "scripts/wonderland-import.py")
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
-        rules = tool.load_rules(ROOT)
-        wonderland = rules.roots + rules.moves + rules.copies
-        source = (ROOT / "scripts/release_records.py").read_text(encoding="utf-8")
-        breenix_only = []
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                for word in node.value.split():
-                    stem = word.strip("'\"`.,:;()").rstrip("/")
-                    if (stem and "/" in stem and (ROOT / stem).exists()
-                            and not tool.under(os.fsencode(stem), wonderland)
-                            and not any(entry.startswith(os.fsencode(stem) + b"/") for entry in wonderland)):
-                        breenix_only.append(stem)
-        self.assertEqual(breenix_only, [])
-        for option in ("--btest", "--breenix"):
-            with self.subTest(option=option):
-                self.assertNotIn(option, source)
-                result = self.script("release_records.py", "--commit", COMMIT, option, "x")
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("unrecognized arguments", result.stderr)
 
     def test_guest_table_keeps_errors_and_rejects_cache_hits(self):
         path = self.base / "guest.json"
@@ -211,16 +147,14 @@ class GuestRecordsTest(unittest.TestCase):
         commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         path = self.base / "guest.json"
 
-        def convert(digest="2" * 64, commit=commit, arch=("--arch", "aarch64"), given=("--breenix", checkout),
-                    scripts=ROOT / "scripts"):
+        def convert(digest="2" * 64, commit=commit, arch=("--arch", "aarch64"), given=("--breenix", checkout)):
             # The dispatcher's own suite is not a core command, so it needs no option matcher.
             suite = {"pkg": "bu", "binary": {"path": "/links/bu", "sha256": digest},
                      "passed": 1, "failed": 0, "cases": [{"id": "ps", "status": "pass"}]}
             path.write_text(json.dumps(
                 {"kind": "summary", "links": "/links", "selection": ["bu"], "unknown": [],
                  "tree": {"commit": commit, "dirty": False}, "suites": [suite]}))
-            return self.script("release_records_guest.py", "--btest", path, "--form", "bu", *arch, *given,
-                               scripts=scripts)
+            return self.script("release_records_guest.py", "--btest", path, "--form", "bu", *arch, *given)
 
         def refused(reason, **change):
             result = convert(**change)
@@ -235,11 +169,6 @@ class GuestRecordsTest(unittest.TestCase):
         result = convert()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"bu\tps\tpass\t-\t{commit}\n", result.stdout)
-        # DEV-605(2)(c): after the cut, with no shared inventory, the links run still
-        # reaches the binary check.
-        cut = self.after_the_cut()
-        refused("is not the bu built", digest="3" * 64, scripts=cut)
-        self.assertEqual(convert(scripts=cut).returncode, 0)
         # Sources edited since the commit, then a build record that no longer matches them.
         (checkout / "edited.rs").write_text("")
         refused("differs from checkout")

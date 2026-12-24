@@ -26,6 +26,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# A new checkout has no commands yet, and some suites read their sources.
+[[ ! -L "$REPO_ROOT/userland" || -e "$REPO_ROOT/userland" ]] || "$REPO_ROOT/scripts/lanes.py" wonderland >&2
 if [[ $# -eq 0 ]]; then
     source "$REPO_ROOT/docker/qemu/lib/gate-structure-preflight.sh"
     gate_structure_preflight "$REPO_ROOT" "${BREENIX_GATE_TMP:-${TMPDIR:-/tmp}}"

@@ -1,3 +1,0 @@
-a $NAME b ${NAME} c
-$NAME$_x1-$EMPTY|$UNSET|
-$DOLLAR

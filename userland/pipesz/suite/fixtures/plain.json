@@ -1,9 +1,0 @@
-{
- "entries": [
-  {
-   "kind": "file",
-   "path": "plain.txt",
-   "text": "not a pipe\n"
-  }
- ]
-}

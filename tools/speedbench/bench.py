@@ -24,7 +24,7 @@ WORKER = Path(__file__).resolve().with_name("row.sh")
 ROOT = WORKER.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import host_safety
-# The rows. Wonderland's release page scores the same copy of this table.
+# The rows, which Wonderland's release page scores too.
 ROW_TABLE = ROOT / "scripts/speedbench-rows.tsv"
 
 # v4: the tar input replaced the BusyBox source tree, so v3 caches no longer match.
@@ -44,7 +44,8 @@ def digest(path):
 
 def source_tar():
     """A ustar stream of the tracked userland Rust sources, with fixed metadata."""
-    files = subprocess.check_output(["git", "ls-files", "-z", "--", "userland/*.rs"], cwd=ROOT)
+    files = subprocess.check_output(["git", "ls-files", "-z", "--", "userland/*.rs"],
+                                    cwd=ROOT / "build/wonderland")
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:
         for name in sorted(files.rstrip(b"\0").split(b"\0")):
@@ -182,7 +183,7 @@ def build(target, tools, native):
     if not native:
         env[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"] = "rust-lld"
     directory = ROOT / "userland/target"
-    subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "-j", "8",
+    subprocess.run(["cargo", "build", "--offline", "--release", "-j", "8",
                     "--target", target, "--target-dir", directory, *selection], env=env, check=True)
     return directory / target / "release"
 

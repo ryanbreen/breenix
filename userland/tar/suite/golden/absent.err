@@ -1,2 +1,0 @@
-{prog}: *.txt: Not found in archive
-{prog}: Exiting with failure status due to previous errors

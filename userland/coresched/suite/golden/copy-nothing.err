@@ -1,2 +1,0 @@
-{prog}: copy requires either a -d/--dest or a command
-Try '{prog} --help' for more information.

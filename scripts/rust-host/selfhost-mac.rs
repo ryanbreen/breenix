@@ -90,35 +90,40 @@ fn main() -> io::Result<()> {
     for name in ["one", "two"] {
         let source = work.join(name);
         fs::create_dir(&source)?;
-        let archive = work.join(format!("{name}.tar"));
-        checked(
-            Command::new("git")
-                .current_dir(&repo)
-                .args(["archive", "--format=tar", "-o"])
-                .arg(&archive)
-                // bar's path dependency bu-ar, its own path dependencies,
-                // and the userland manifest their edition and lints inherit.
-                .args([
-                    "HEAD",
-                    "toolchain",
-                    "userland/Cargo.toml",
-                    "userland/crates/bu-ar/Cargo.toml",
-                    "userland/crates/bu-ar/src",
-                    "userland/crates/bu-bytes/Cargo.toml",
-                    "userland/crates/bu-bytes/src",
-                    "userland/crates/bu-locale/Cargo.toml",
-                    "userland/crates/bu-locale/src",
-                    "userland/crates/bu-quote/Cargo.toml",
-                    "userland/crates/bu-quote/src",
-                ]),
-        )?;
-        checked(
-            Command::new("tar")
-                .args(["-xf"])
-                .arg(&archive)
-                .arg("-C")
-                .arg(&source),
-        )?;
+        // bar's path dependency bu-ar, its own path dependencies, and the userland
+        // manifest their edition and lints inherit are Wonderland's.
+        let shared = [
+            "userland/Cargo.toml",
+            "userland/crates/bu-ar/Cargo.toml",
+            "userland/crates/bu-ar/src",
+            "userland/crates/bu-bytes/Cargo.toml",
+            "userland/crates/bu-bytes/src",
+            "userland/crates/bu-locale/Cargo.toml",
+            "userland/crates/bu-locale/src",
+            "userland/crates/bu-quote/Cargo.toml",
+            "userland/crates/bu-quote/src",
+        ];
+        for (repo, paths) in [
+            (repo.clone(), &["toolchain"][..]),
+            (repo.join("build/wonderland"), &shared),
+        ] {
+            let archive = work.join(format!("{name}.tar"));
+            checked(
+                Command::new("git")
+                    .current_dir(repo)
+                    .args(["archive", "--format=tar", "-o"])
+                    .arg(&archive)
+                    .arg("HEAD")
+                    .args(paths),
+            )?;
+            checked(
+                Command::new("tar")
+                    .args(["-xf"])
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(&source),
+            )?;
+        }
         let staged = source.join("fixture");
         fs::create_dir(&staged)?;
         fs::create_dir(staged.join("bin"))?;

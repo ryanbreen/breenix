@@ -1,2 +1,0 @@
-{prog}: -m -c: incompatible options
-Try '{prog} --help' or 'lexgrog --usage' for more information.

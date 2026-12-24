@@ -1,7 +1,0 @@
-f: dir//file
- drwxr-xr-x dir
- -rw-r-xr-- file
-f: dir/file/more
- drwxr-xr-x dir
- -rw-r-xr-- file
-             more - Not a directory

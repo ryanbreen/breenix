@@ -1,2 +1,0 @@
-{prog}: it is dangerous to operate recursively on '/'
-{prog}: use --no-preserve-root to override this failsafe

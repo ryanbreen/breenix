@@ -1,2 +1,0 @@
-{prog}: the --zero option is not supported when verifying checksums
-Try '{prog} --help' for more information.

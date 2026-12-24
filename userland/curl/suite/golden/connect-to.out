@@ -1,3 +1,0 @@
-GET /echo HTTP/1.1
-Host: example.test
-

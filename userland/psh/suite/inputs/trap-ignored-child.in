@@ -1,5 +1,0 @@
-trap '' CHLD
-(exit 42); echo $?
-(exit 43) & wait $!; echo $?
-trap 'echo cleanup' EXIT
-sleep 0.1; echo done

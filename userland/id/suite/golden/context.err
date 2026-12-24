@@ -1,1 +1,0 @@
-{prog}: --context (-Z) works only on an SELinux-enabled kernel

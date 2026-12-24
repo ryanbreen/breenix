@@ -1,8 +1,0 @@
-one
-two
-echo one
-cd d
-echo two
-cd ..
-cat history
-d/a.c d/b.c d/e d/f

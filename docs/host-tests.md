@@ -13,10 +13,8 @@ Before native execution outside the runner, use
 `nice -n 15 python3 scripts/host_safety.py check --manifest-path userland/Cargo.toml -p PACKAGE`.
 Proceed only on exit 0, with a binary built from the checked package and features.
 
-Use a local Docker daemon and the bcapture Linux recipe, which lives in Wonderland
-since the cut: `tools/bcapture/README.md` in the Wonderland tree that
-`python3 scripts/wonderland-tree.py fetch` caches at the commit `userland/WONDERLAND` pins
-(see [Wonderland-owned checks](#wonderland-owned-checks)).
+Use a local Docker daemon and Wonderland's bcapture Linux recipe
+(`build/wonderland/tools/bcapture/README.md`).
 Rebuild older images to include the SSH client, OpenSSL command, and Rust
 compiler used by test fixtures. Set `BCAPTURE_LINUX_IMAGE` to the full image
 ID to pin the run. Otherwise the guard resolves the local
@@ -27,8 +25,7 @@ For example, from the checkout root on ARM64,
 
 ```sh
 mkdir -p target
-python3 scripts/wonderland-tree.py fetch
-W=$(python3 scripts/wonderland-tree.py path)
+W=build/wonderland
 nice -n 15 docker build --iidfile target/host-image.id -f "$W/tools/bcapture/linux.Dockerfile" "$W/tools/bcapture"
 export BCAPTURE_LINUX_IMAGE=$(cat target/host-image.id)
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=8
@@ -40,33 +37,9 @@ launches test artifacts and doctests through a container runner with no
 network, a read-only checkout, and private scratch space. A missing image,
 a dependency lookup error, or a test failure fails the check.
 
-## Wonderland-owned checks
-
-`userland/` is Wonderland's tree at the commit `userland/WONDERLAND` pins.
-Three of its checks read `tools/breplay` or `tools/bcapture`, which only Wonderland
-has, so they run in a Wonderland worktree at that commit rather than in this
-checkout. Wonderland's `scripts/check.py` does not run them.
-`scripts/wonderland-tree.py` caches the worktree under
-`BREENIX_WONDERLAND_CACHE` (by default `~/.cache/breenix/wonderland`), refuses a
-cache inside the checkout, and refuses a tree that is missing or has changes:
-
-```sh
-python3 scripts/wonderland-tree.py fetch   # clones or fetches Wonderland at the pin
-python3 scripts/wonderland-tree.py list
-```
-
-| Check | Covers | Runs |
-|---|---|---|
-| `battery-coverage` | `userland/battery/tests/batteries.rs` `coverage_table_is_current` | host check `wonderland:battery-coverage` |
-| `disk-oracles` | `userland/disk_oracles.py` | `nice -n 15 python3 scripts/wonderland-tree.py run disk-oracles SCRATCH`, with Docker and `BCAPTURE_LINUX_IMAGE` set |
-| `tzdata` | `userland/zic/check_tzdata.py` | `nice -n 15 python3 scripts/wonderland-tree.py run tzdata`, with Docker and the network |
-
-`scripts/host-checks.py` skips `coverage_table_is_current` by its exact name in
-`rust-userland:battery` and runs it as `wonderland:battery-coverage`, which fails
-when the cached tree is missing or the test did not run. The two oracle scripts
-are not host checks, because they need Docker and `tzdata` downloads IANA's
-release; `run` builds the binaries and bcapture they read in the cached tree,
-then runs them there.
+Wonderland's commands have their own checks, which run in a Wonderland checkout. Here
+`rust-commands:PACKAGE` tests a command of `userspace/commands`, and
+`rust-userland:PACKAGE` one of Wonderland's with Breenix's libbreenix.
 
 ## Prerequisites
 
@@ -101,7 +74,7 @@ nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests
 ```
 
 The second command boots the bench rig's pinned ARM64 Linux guest for
-`toolchain/tests/bcc/linux_dev.py` ([RIG.md](../userland/bbench/RIG.md#linux-host-check)).
+`toolchain/tests/bcc/linux_dev.py` ([RIG.md](../userspace/commands/bbench/RIG.md#linux-host-check)).
 Staging checks the reference Clang, `rust-interop.o` and the linker parity corpus
 against the SHA-256 pins in `toolchain/rust-host/host-fixtures.json`. The input
 store holds one file per input, named by its SHA-256; a directory input is one
