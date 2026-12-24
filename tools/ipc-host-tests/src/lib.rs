@@ -79,6 +79,12 @@ mod path_io {
         assert!(table.get(fd).is_some());
         assert!(fd_state(&table, 0).is_ok());
         assert_eq!(fd_state(&table, fd as u64).err(), Some(EBADF));
+        // One look says what the descriptor is and whether it can read (TIOCSCTTY).
+        for (flags, readable) in [(0, true), (1, false), (2, true)] {
+            let entry = FileDescriptor::try_opened(FdKind::DevfsDirectory { position: 0 }, flags).unwrap();
+            let fd = table.alloc_with_entry(entry).unwrap();
+            assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::DevfsDirectory { .. }, false, read)) if read == readable));
+        }
         // poll translates a missing snapshot into POLLNVAL, even for events=0.
         let batch = table.poll_snapshots([fd, 0].into_iter()).unwrap();
         assert!(batch[0].is_none() && batch[1].is_some());

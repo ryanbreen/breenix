@@ -20,8 +20,11 @@ pub const NCCS: usize = 32;
 pub const CBAUD: u32 = 0x100f;
 pub const CIBAUD: u32 = CBAUD << 16;
 pub const B38400: u32 = 15;
+/// The character size bits. CS5 is their zero value.
+pub const CSIZE: u32 = 0x30;
 pub const CS8: u32 = 0x30;
 pub const CREAD: u32 = 0x80;
+pub const PARENB: u32 = 0x100;
 pub const VEOL: usize = 11;
 pub const VEOL2: usize = 16;
 
@@ -237,21 +240,19 @@ impl From<IoctlTermios> for Termios {
 }
 
 impl Termios {
-    /// termios(3) character format, with the PTY results observed by
-    /// bcapture --linux stty (cs5, cs6, cs7, parenb, no-read, even, and odd).
-    /// Keep independent changes such as PARODD. CS5 (size bits cleared)
-    /// produces a successful set with CS8 on read-back.
-    pub fn for_pty(mut self, old: &Self) -> Result<Self, i32> {
-        const CSIZE: u32 = 0x30;
-        const PARENB: u32 = 0x100;
-        let requested = self.c_cflag;
-        self.c_cflag = (requested & !(CSIZE | PARENB)) | CS8 | CREAD;
-        if (requested & (PARENB | CREAD) != CREAD || !matches!(requested & CSIZE, 0 | CS8))
-            && IoctlTermios::from(self) == IoctlTermios::from(*old)
-        {
-            return Err(22); // EINVAL, before TCSETSF discards input.
+    /// These settings as a pseudo-terminal that has settings `old` takes them:
+    /// its characters are always 8 bits, without parity, and it always
+    /// receives. POSIX tcsetattr succeeds when it can make any of the changes
+    /// asked for, and fails with EINVAL when it can make none. Size bits of zero
+    /// ask for no size.
+    pub fn for_pty(self, old: &Self) -> Result<Self, i32> {
+        let mut asked = self;
+        if asked.c_cflag & CSIZE == 0 {
+            asked.c_cflag |= CS8;
         }
-        Ok(self)
+        let taken = Self { c_cflag: (asked.c_cflag & !PARENB) | CS8 | CREAD, ..asked };
+        let [old, asked, wire] = [*old, asked, taken].map(IoctlTermios::from);
+        if asked != old && wire == old { Err(22) } else { Ok(taken) }
     }
 }
 
