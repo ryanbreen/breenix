@@ -122,7 +122,7 @@ class DevVm:
     def require_stopped(self):
         self.require_built()
         if self.qemu() is not None or self.launchers():
-            raise ValueError('the dev VM is already running or queued')
+            raise ValueError('the dev VM is already running or starting')
         lock = self.run / 'boot.lock'
         if lock.exists():
             if self.launcher_pid.exists():
@@ -461,7 +461,7 @@ def start(vm, display=True, collab_port=None):
         command += ['--collab-port', str(collab_port)]
     with vm.changing():
         vm.require_stopped()
-        # Refuse an occupied port before joining the queue.
+        # Refuse an occupied port before launching.
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', vm.port))
@@ -484,7 +484,7 @@ def start(vm, display=True, collab_port=None):
         if launcher.poll() is not None:
             raise ValueError(f'the launcher exited with {launcher.returncode}; see {vm.log}')
         if time.monotonic() > deadline:
-            waiting = 'the guest has not answered' if vm.qemu() else 'the Mac boot slot is busy; the VM is queued'
+            waiting = 'the guest has not answered' if vm.qemu() else 'QEMU has not started'
             raise ValueError(f'{waiting} after {READY_SECONDS} s; see {vm.log}')
         time.sleep(0.5)
     pid = vm.qemu()
@@ -515,14 +515,14 @@ def stop_locked(vm, force):
         pid = int(vm.launcher_pid.read_text())
         if pid not in vm.launchers():
             raise ValueError('the dev VM is not running')
-        # A missing marker means the slot holder won the unlink race
+        # A missing marker means the launcher won the unlink race
         # and could already have a guest. Leave that supervisor alone.
         try:
             vm.queued.unlink()
         except FileNotFoundError:
-            raise ValueError('the dev VM has already left the queue') from None
+            raise ValueError('the dev VM is starting; stop it once the guest is up') from None
         os.kill(pid, signal.SIGTERM)
-        message = 'cancelled queued start'
+        message = 'cancelled the start'
     else:
         # Quitting QEMU is a power cut to the guest: write its files back first.
         if not force and vm.guest('/usr/bin/sync').returncode != 0:
@@ -699,7 +699,7 @@ def send(vm, host=None, home=None):
         'echo "the target needs Python 3 (python.org or Homebrew)" >&2; exit 3; fi; '
         f'p={TARGET}/aarch64/launcher.pid; '
         'if [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null; then '
-        'echo "the VM there is running or queued; stop it there first" >&2; exit 3; fi; '
+        'echo "the VM there is running or starting; stop it there first" >&2; exit 3; fi; '
         f'mkdir -p {TARGET}; rm -rf {staging}; mkdir -m 700 {staging} {staging}/breenix {staging}/aarch64; '
         f'if [ -e {TARGET}/aarch64/vm/home.img ]; then echo home; '
         f'awk \'$(NF-1) == "/home" && $NF == "rw" {{ print "volume=" $2 }}\' {TARGET}/aarch64/vm/boot-intent; fi; '
