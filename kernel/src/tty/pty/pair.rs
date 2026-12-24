@@ -2,14 +2,13 @@
 
 use crate::task::waitqueue::WaitQueueHead;
 use crate::tty::ctty::TermCtl;
-use crate::tty::termios::{Termios, NOFLSH};
+use crate::tty::termios::Termios;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Global counter: total bytes written through PTY slave_write (diagnostic)
 pub static PTY_SLAVE_BYTES_WRITTEN: AtomicU64 = AtomicU64::new(0);
 use crate::syscall::errno::{EAGAIN, EIO};
 use crate::tty::ioctl::Winsize;
-use crate::tty::ctty::TtyRef;
 use crate::tty::line_discipline::LineDiscipline;
 use alloc::sync::Arc;
 
@@ -72,18 +71,8 @@ impl PtyBuffer {
         self.read_pos = self.write_pos;
     }
 
-    /// Discard everything unread except the last `n` bytes written.
-    pub fn keep_last(&mut self, n: usize) {
-        let n = n.min(self.available());
-        self.read_pos = (self.write_pos + PTY_BUFFER_SIZE - n) % PTY_BUFFER_SIZE;
-    }
-
-    /// Read up to `max` bytes to the user address `ptr`, with Linux's
-    /// handling of a bad address: the bytes taken, and the read's result
-    /// (`tty::read_to_user`).
     pub fn read_user(&mut self, ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        let n = max.min(self.available());
-        crate::tty::read_to_user(ptr, n, |chunk| self.read(chunk))
+        todo!()
     }
 
     /// Bytes that can still be written before the ring is full.
@@ -354,27 +343,8 @@ impl PtyPair {
         if !stopped { self.drain_echo(); self.slave_writers.wake_up(); }
     }
 
-    /// The fixed echo FIFO retains output while stopped and drains as the
-    /// master frees room. No input lock is acquired below the output lock.
     pub fn drain_echo(&self) {
-        if self.output_stopped() { return; }
-        let mut echo = self.pending_echo.lock();
-        let mut out = self.slave_to_master.lock();
-        let mut byte = [0];
-        while out.space() > 0 && echo.read(&mut byte) != 0 { out.write(&byte); }
-        drop(out);
-        drop(echo);
-        self.master_readers.wake_up();
-    }
-
-    fn append_echo(echo: &mut PtyBuffer, c: u8, onlcr: bool) -> usize {
-        let crlf = [b'\r', c];
-        let unit = if onlcr && c == b'\n' { &crlf[..] } else { &crlf[1..] };
-        // Like Linux's bounded echo FIFO, retain the most recent output on
-        // overflow; input must not wait for its own echo to be read.
-        let mut discard = [0];
-        while echo.space() < unit.len() { echo.read(&mut discard); }
-        echo.write(unit)
+        todo!()
     }
 
     /// Suspend or resume master output, the slave's input (TCXONC on the
@@ -391,78 +361,8 @@ impl PtyPair {
         self.master_output_stopped.load(Ordering::SeqCst)
     }
 
-    /// TCIOFF/TCION on the slave: send the STOP or START character `c` to
-    /// the master, ahead of stopped output, as Linux sends it out of band.
-    /// False when the master's buffer is full.
-    pub fn send_flow_char_to_master(&self, c: u8) -> bool {
-        let sent = self.slave_to_master.lock().write(core::slice::from_ref(&c)) == 1;
-        if sent {
-            self.master_readers.wake_up();
-        }
-        sent
-    }
-
-    /// Feed `data` from the master to the slave's line discipline. Stops
-    /// when the input queue has no room (`LineDiscipline::input_room`), or
-    /// just after a signal character, so that each signal character's signal
-    /// is sent before the input after it is processed. Returns how many bytes
-    /// were consumed; the caller waits on `master_writers` for room.
-    ///
-    /// Echo goes straight into the output ring while the line discipline is
-    /// held (ldisc, then slave_to_master, is the lock order), so it keeps its
-    /// place among other writers' echo. A signal character without NOFLSH
-    /// discards the unread output first (POSIX 11.1.9), under the same
-    /// locks, keeping only that character's own echo, as Linux echoes it
-    /// after the flush. Signals and wakes follow after both locks are
-    /// released.
     pub fn master_write(self: &Arc<Self>, data: &[u8]) -> usize {
-        self.feed_slave(data, false)
-    }
-
-    /// TCIOFF/TCION on the master: send the STOP or START character `c` to
-    /// the slave's input, even while master output is stopped. False when
-    /// the slave's input queue has no room.
-    pub fn send_flow_char_to_slave(self: &Arc<Self>, c: u8) -> bool {
-        self.feed_slave(core::slice::from_ref(&c), true) == 1
-    }
-
-    /// `master_write`, ignoring a TCOOFF on the master when `ignore_stop`.
-    fn feed_slave(self: &Arc<Self>, data: &[u8], ignore_stop: bool) -> usize {
-        let mut signal_to_deliver = None;
-        let mut count = 0;
-        let mut flushed = false;
-        let stopped;
-        {
-            let mut ld = self.ldisc.lock();
-            let mut echo = self.pending_echo.lock();
-            let onlcr = ld.termios().is_opost() && ld.termios().is_onlcr();
-            for &byte in data {
-                if !ld.can_receive(byte) || (!ignore_stop && self.master_output_stopped()) { break; }
-                let mut echo_len = 0;
-                let signal = ld.input_char(byte, &mut |c| {
-                    echo_len += Self::append_echo(&mut echo, c, onlcr);
-                });
-                count += 1;
-                if let Some(signal) = signal {
-                    if ld.termios().c_lflag & NOFLSH == 0 {
-                        echo.keep_last(echo_len);
-                        self.slave_to_master.lock().clear();
-                        flushed = true;
-                    }
-                    signal_to_deliver = Some(signal);
-                    break;
-                }
-            }
-            stopped = ld.flow_stopped();
-            self.input_flow_stopped.store(stopped, Ordering::SeqCst);
-        }
-        self.drain_echo();
-        if flushed || !stopped { self.slave_writers.wake_up(); }
-        if let Some(sig) = signal_to_deliver {
-            crate::tty::jobctl::signal_foreground(&TtyRef::Pty(self.clone()), sig);
-        }
-        if count > 0 { self.slave_readers.wake_up(); }
-        count
+        todo!()
     }
 
     /// Read data from master (slave's output)

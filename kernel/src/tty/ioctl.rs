@@ -6,7 +6,6 @@
 //! - TIOCGWINSZ: Get window size (stub for now)
 
 use super::ctty::TtyRef;
-use super::jobctl::JobOp;
 use super::pty::PtyPair;
 use super::termios::{Termios, IoctlTermios};
 use super::TtyDevice;
@@ -294,107 +293,7 @@ pub enum Side {
 
 /// Dispatch an ioctl on terminal `t`, made on `side`.
 pub fn dispatch(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
-    if side == Side::Slave && matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
-        return Err(if request == TIOCSPGRP { ENOTTY } else { crate::syscall::errno::EIO });
-    }
-    match request {
-        TIOCSCTTY | TIOCNOTTY | TIOCGSID => super::ctty::ioctl(t, side, request, arg),
-        TIOCGPGRP | TIOCSPGRP => super::jobctl::ioctl(t, side, request, arg),
-        TIOCGWINSZ | TIOCSWINSZ | TIOCGPTN | TIOCSPTLCK | TIOCGPTLCK => match t {
-            TtyRef::Pty(pair) => super::pty::ioctl::ioctl(pair, side, request, arg),
-            TtyRef::Vt(tty) => tty_ioctl(tty, request, arg),
-        },
-        // The virtual-terminal and KD requests: a pseudo-terminal is no VT.
-        _ if super::vt_ioctl::handles(request) => match t {
-            TtyRef::Vt(tty) => super::vt_ioctl::ioctl(tty.vt(), request, arg),
-            TtyRef::Pty(_) => Err(ENOTTY),
-        },
-        _ => match t {
-            TtyRef::Vt(tty) => {
-                if matches!(request, TCSETS | TCSETSW | TCSETSF | TCFLSH | TCXONC | TCSBRK | TCSBRKP) {
-                    super::jobctl::check(t, JobOp::Change)?;
-                }
-                tty_ioctl(tty, request, arg)
-            }
-            TtyRef::Pty(pair) => pty_termios_ioctl(t, pair, side, request, arg),
-        },
-    }
-}
-
-/// TCGETS and TCSETS* on a pseudo-terminal (either side).
-fn pty_termios_ioctl(
-    t: &TtyRef,
-    pair: &Arc<PtyPair>,
-    side: Side,
-    request: u64,
-    arg: u64,
-) -> Result<i32, i32> {
-    match request {
-        TCGETS => {
-            if arg == 0 {
-                return Err(EFAULT);
-            }
-            let termios = pair.termios_snapshot();
-            copy_to_user(arg as *mut IoctlTermios, &IoctlTermios::from(termios)).map_err(|_| EFAULT)?;
-            Ok(0)
-        }
-        TCSETS | TCSETSW | TCSETSF => {
-            super::jobctl::check(t, JobOp::Change)?;
-            let termios: Termios = copy_from_user(arg as *const IoctlTermios).map_err(|_| EFAULT)?.into();
-            // PTY writes already transferred output to the peer's queue;
-            // there is no hardware transmitter to drain.
-            {
-                let mut ldisc = pair.ldisc.lock();
-                let termios = termios.for_pty(ldisc.termios())?;
-                if request == TCSETSF { ldisc.flush_input(); }
-                ldisc.set_termios(termios);
-            }
-            pair.update_input_flow();
-            pair.slave_readers.wake_up();
-            pair.master_writers.wake_up();
-            Ok(0)
-        }
-        TCFLSH => {
-            if side != Side::Master { super::jobctl::check(t, JobOp::Change)?; }
-            if arg > 2 { return Err(EINVAL); }
-            let input = if side == Side::Master { 1 } else { 0 };
-            let output = if side == Side::Master { 0 } else { 1 };
-            if arg == input || arg == 2 {
-                pair.ldisc.lock().flush_input();
-                pair.master_writers.wake_up();
-            }
-            if arg == output || arg == 2 {
-                pair.flush_output();
-            }
-            Ok(0)
-        }
-        TCXONC => {
-            if side != Side::Master { super::jobctl::check(t, JobOp::Change)?; }
-            if arg > 3 { return Err(EINVAL); }
-            match arg {
-                0 | 1 if side == Side::Master => pair.set_master_output_stopped(arg == 0),
-                0 | 1 => pair.set_output_stopped(arg == 0),
-                2 | 3 => {
-                    let attrs = pair.termios_snapshot();
-                    let c = attrs.c_cc[if arg == 2 { super::termios::VSTOP } else { super::termios::VSTART }];
-                    if c != 0 {
-                        // TCXONC requests STOP or START (ioctl_tty(2), termios(3)).
-                        // The bounded priority queue is best effort on Breenix.
-                        if side == Side::Master { pair.send_flow_char_to_slave(c); }
-                        else { pair.send_flow_char_to_master(c); }
-                    }
-                },
-                _ => unreachable!(),
-            }
-            Ok(0)
-        }
-        TCSBRK | TCSBRKP => {
-            if side != Side::Master { super::jobctl::check(t, JobOp::Change)?; }
-            // A PTY has no serial transmitter or physical break signal.
-            Ok(0)
-        }
-        _ => Err(ENOTTY),
-    }
+    todo!()
 }
 
 /// Dispatch a TTY ioctl request to the appropriate handler

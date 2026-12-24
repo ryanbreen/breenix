@@ -237,21 +237,8 @@ impl From<IoctlTermios> for Termios {
 }
 
 impl Termios {
-    /// termios(3) character format, with the PTY results observed by
-    /// bcapture --linux stty (cs5, cs6, cs7, parenb, no-read, even, and odd).
-    /// Keep independent changes such as PARODD. CS5 (size bits cleared)
-    /// produces a successful set with CS8 on read-back.
-    pub fn for_pty(mut self, old: &Self) -> Result<Self, i32> {
-        const CSIZE: u32 = 0x30;
-        const PARENB: u32 = 0x100;
-        let requested = self.c_cflag;
-        self.c_cflag = (requested & !(CSIZE | PARENB)) | CS8 | CREAD;
-        if (requested & (PARENB | CREAD) != CREAD || !matches!(requested & CSIZE, 0 | CS8))
-            && IoctlTermios::from(self) == IoctlTermios::from(*old)
-        {
-            return Err(22); // EINVAL, before TCSETSF discards input.
-        }
-        Ok(self)
+    pub fn for_pty(self, old: &Self) -> Result<Self, i32> {
+        todo!()
     }
 }
 

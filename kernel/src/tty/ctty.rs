@@ -5,7 +5,7 @@ use super::driver::TtyDevice;
 use super::ioctl::Side;
 use super::pty::PtyPair;
 use crate::process::{Process, ProcessId, ProcessManager};
-use crate::syscall::errno::{EFAULT, EIO, ENOTTY, EPERM, ESRCH};
+use crate::syscall::errno::{ENOTTY, ESRCH};
 use crate::process::privilege::{self, Operation};
 use alloc::sync::Arc;
 
@@ -83,24 +83,6 @@ impl TtyRef {
             Self::Pty(p) => p.termios_snapshot(),
         }
     }
-    fn attach(&self, sid: ProcessId, pgid: ProcessId) {
-        match self {
-            Self::Vt(t) => {
-                t.set_session(Some(sid));
-                t.set_foreground_pgrp(pgid.as_u64());
-            }
-            Self::Pty(p) => p.ctl.lock().attach(sid, pgid),
-        }
-    }
-    fn detach(&self) -> Option<ProcessId> {
-        match self {
-            Self::Vt(t) => {
-                t.set_session(None);
-                t.clear_foreground_pgrp()
-            }
-            Self::Pty(p) => p.ctl.lock().detach(),
-        }
-    }
 }
 
 pub fn inherit(child: &mut Process, parent: &Process) {
@@ -118,45 +100,8 @@ pub fn set_group_ctty(pm: &mut ProcessManager, group: u64, t: Option<TtyId>) {
     }
 }
 
-fn clear_session(pm: &mut ProcessManager, sid: ProcessId, t: TtyId) {
-    for (_, row) in pm.iter_processes_mut() {
-        if row.sid == sid && row.ctty == Some(t) {
-            row.ctty = None;
-        }
-    }
-}
-
 pub fn acquire_on_open(t: TtyId, open_flags: u32) {
-    const O_NOCTTY: u32 = 0x100;
-    if open_flags & O_NOCTTY != 0 || open_flags & 3 == 1 {
-        return;
-    }
-    let Some(tid) = crate::task::scheduler::current_thread_id() else {
-        return;
-    };
-    let mut guard = crate::process::manager();
-    let Some(pm) = guard.as_mut() else {
-        return;
-    };
-    let Some((group, sid, pgid, ctty)) = pm
-        .find_process_by_thread(tid)
-        .and_then(|(pid, row)| Some((pm.thread_group_of(pid)?, row.sid, row.pgid, row.ctty)))
-    else {
-        return;
-    };
-    if sid.as_u64() != group || ctty.is_some() {
-        return;
-    }
-    let Some(tty) = TtyRef::resolve(t) else {
-        return;
-    };
-    // The master may have hung up after the fd was installed and before
-    // this hook acquired PM. Never restore ownership after that hangup.
-    if tty.session().is_some() || matches!(&tty, TtyRef::Pty(pair) if pair.master_closed()) {
-        return;
-    }
-    tty.attach(sid, pgid);
-    set_group_ctty(pm, group, Some(t));
+    todo!()
 }
 
 pub fn ioctl(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
@@ -164,95 +109,7 @@ pub fn ioctl(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32>
 }
 
 pub fn ioctl_with_access(t: &TtyRef, side: Side, request: u64, arg: u64, readable: bool) -> Result<i32, i32> {
-    const TIOCSCTTY: u64 = 0x540e;
-    const TIOCNOTTY: u64 = 0x5422;
-    const TIOCGSID: u64 = 0x5429;
-    // Breenix returns EIO for a hung-up slave before ioctl_tty(2) job-control
-    // dispatch. Healthy terminals detached with TIOCNOTTY still use ENOTTY.
-    if matches!(side, Side::Slave) && matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
-        return Err(EIO);
-    }
-    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
-    let mut guard = crate::process::manager();
-    let pm = guard.as_mut().ok_or(ESRCH)?;
-    let (group, sid, pgid, ctty, privileged) = pm
-        .find_process_by_thread(tid)
-        .and_then(|(pid, row)| {
-            Some((
-                pm.thread_group_of(pid)?,
-                row.sid,
-                row.pgid,
-                row.ctty,
-                row.cred.privileged(),
-            ))
-        })
-        .ok_or(ESRCH)?;
-    let id = t.id();
-    match request {
-        TIOCSCTTY => {
-            if matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
-                return Err(EIO);
-            }
-            if sid.as_u64() == group && t.session() == Some(sid) {
-                return Ok(0);
-            }
-            if sid.as_u64() != group || ctty.is_some() {
-                return Err(EPERM);
-            }
-            // For TIOCSCTTY (ioctl_tty(2)), Breenix lets root use a write-only fd,
-            // but ordinary callers must have read access to the terminal.
-            if !readable && !privileged {
-                return Err(EPERM);
-            }
-            if let Some(old_sid) = t.session() {
-                if arg != 1 || !privileged {
-                    return Err(EPERM);
-                }
-                clear_session(pm, old_sid, id);
-            }
-            t.attach(sid, pgid);
-            set_group_ctty(pm, group, Some(id));
-            Ok(0)
-        }
-        TIOCGSID => {
-            // Breenix allows TIOCGSID (ioctl_tty(2)) on a master regardless of the
-            // caller's ctty, but the slave/console must be its own terminal.
-            if !matches!(side, Side::Master) && ctty != Some(id) {
-                return Err(ENOTTY);
-            }
-            let session = t.session().ok_or(ENOTTY)?;
-            drop(guard);
-            crate::syscall::userptr::copy_to_user(arg as *mut i32, &(session.as_u64() as i32))
-                .map_err(|_| EFAULT)?;
-            Ok(0)
-        }
-        TIOCNOTTY => {
-            if matches!(side, Side::Master) || ctty != Some(id) {
-                return Err(ENOTTY);
-            }
-            let fg = if sid.as_u64() == group {
-                let fg = t.detach();
-                clear_session(pm, sid, id);
-                fg
-            } else {
-                set_group_ctty(pm, group, None);
-                None
-            };
-            drop(guard);
-            if let Some(fg) = fg {
-                crate::syscall::signal::signal_pgrp_from_kernel(
-                    fg,
-                    crate::signal::constants::SIGHUP,
-                );
-                crate::syscall::signal::signal_pgrp_from_kernel(
-                    fg,
-                    crate::signal::constants::SIGCONT,
-                );
-            }
-            Ok(0)
-        }
-        _ => Err(ENOTTY),
-    }
+    todo!()
 }
 
 /// What an exit leaves for after descriptor retirement: the session it
@@ -263,11 +120,7 @@ pub struct LeaderExit {
     group: Option<u64>,
 }
 
-struct SessionExit {
-    tty: TtyRef,
-    sid: ProcessId,
-    fg: Option<ProcessId>,
-}
+struct SessionExit;
 
 /// Called before descriptor retirement in both exit paths, while PM is held.
 /// Snapshot only: descriptors must close before terminal disassociation.
@@ -282,23 +135,8 @@ pub fn on_exit_locked(pm: &mut ProcessManager, pid: ProcessId) -> Option<LeaderE
     Some(LeaderExit { session, group: Some(group) })
 }
 
-/// The controlling process's exit: the session it leads and its terminal.
 fn leader_exit_locked(pm: &mut ProcessManager, group: u64) -> Option<SessionExit> {
-    let leader = pm.get_process(ProcessId::new(group))?;
-    if leader.sid.as_u64() != group {
-        return None;
-    }
-    let sid = leader.sid;
-    let id = leader.ctty?;
-    let tty = TtyRef::resolve(id)?;
-    if tty.session() != Some(sid) {
-        return None;
-    }
-    let fg = tty.fg_pgrp();
-    // Claim the exiting process once without detaching the terminal before
-    // fd close. Retain the object so numeric PTY reuse cannot change it.
-    set_group_ctty(pm, group, None);
-    Some(SessionExit { tty, sid, fg })
+    todo!()
 }
 
 pub fn finish_exit(exit: LeaderExit) {
@@ -311,42 +149,7 @@ pub fn finish_exit(exit: LeaderExit) {
 }
 
 fn finish_session_exit(exit: SessionExit) {
-    // A master hangup delivers both signals itself, including when it was
-    // deferred during descriptor retirement.
-    if matches!(&exit.tty, TtyRef::Pty(pair) if pair.master_closed()) {
-        hangup_ref(&exit.tty);
-        return;
-    }
-    let (detached, fg) = {
-        let mut guard = crate::process::manager();
-        if let Some(pm) = guard.as_mut() {
-            if exit.tty.session() == Some(exit.sid) {
-                let fg = exit.tty.detach();
-                clear_session(pm, exit.sid, exit.tty.id());
-                (true, fg)
-            } else {
-                let saved = match &exit.tty {
-                    TtyRef::Pty(_) => None,
-                    TtyRef::Vt(_) => exit.fg,
-                };
-                (false, saved)
-            }
-        } else {
-            (false, exit.fg)
-        }
-    };
-    if detached && matches!(exit.tty.id(), TtyId::Vt(_)) {
-        // Breenix VT hangup follows detach (ioctl_tty(2), TIOCNOTTY).
-        // Signal the session leader, then SIGHUP the foreground group.
-        crate::syscall::signal::signal_process_from_kernel(exit.sid, crate::signal::constants::SIGHUP);
-        crate::syscall::signal::signal_process_from_kernel(exit.sid, crate::signal::constants::SIGCONT);
-    }
-    if let Some(fg) = fg {
-        crate::syscall::signal::signal_pgrp_from_kernel(fg, crate::signal::constants::SIGHUP);
-        if !detached {
-            crate::syscall::signal::signal_pgrp_from_kernel(fg, crate::signal::constants::SIGCONT);
-        }
-    }
+    todo!()
 }
 
 /// vhangup(2): revoke the caller's controlling terminal from the
@@ -384,27 +187,5 @@ pub fn hangup(t: TtyId) {
 }
 
 fn hangup_ref(tty: &TtyRef) {
-    let mut guard = crate::process::manager();
-    let Some(pm) = guard.as_mut() else {
-        return;
-    };
-    let Some(sid) = tty.session() else {
-        return;
-    };
-    let fg = match tty {
-        TtyRef::Pty(pair) => pair.ctl.lock().detach(),
-        TtyRef::Vt(_) => { tty.detach(); None }
-    };
-    clear_session(pm, sid, tty.id());
-    drop(guard);
-    use crate::signal::constants::{SIGHUP, SIGCONT};
-    use crate::syscall::signal::{signal_pgrp_from_kernel, signal_process_from_kernel};
-    if let Some(fg) = fg {
-        signal_pgrp_from_kernel(fg, SIGHUP);
-        signal_pgrp_from_kernel(fg, SIGCONT);
-    }
-    if fg != Some(sid) {
-        signal_process_from_kernel(sid, SIGHUP);
-        signal_process_from_kernel(sid, SIGCONT);
-    }
+    todo!()
 }

@@ -142,11 +142,8 @@ impl LineDiscipline {
             + self.eof_records
     }
 
-    /// Canonical overflow still accepts editing and a delimiter when no
-    /// completed record can be read. Raw input is backpressured at 4095.
     pub fn input_room(&self) -> bool {
-        self.input_used() < MAX_INPUT
-            || (self.termios.is_canonical() && self.line_records.is_empty())
+        todo!()
     }
 
     /// Flow and editing controls can make progress without storing a byte,
@@ -194,21 +191,7 @@ impl LineDiscipline {
 
     /// Set new termios settings
     pub fn set_termios(&mut self, termios: Termios) {
-        self.input_epoch.fetch_add(1, Ordering::Release);
-        if self.termios.is_canonical() && !termios.is_canonical() {
-            self.raw_queue.append(&mut self.cooked_queue);
-            self.raw_queue.extend(self.line_buffer.drain(..));
-            self.line_records.clear();
-            self.eof_records = 0;
-        } else if !self.termios.is_canonical() && termios.is_canonical() {
-            // Linux makes previously received raw input readable as one record,
-            // without requiring an additional newline or adding an EOF byte.
-            let pending = self.raw_queue.len();
-            self.cooked_queue.append(&mut self.raw_queue);
-            if pending > 0 { self.line_records.push_back(pending); }
-        }
-        if termios.c_iflag & IXON == 0 { self.flow_stopped = false; }
-        self.termios = termios;
+        todo!()
     }
 
     /// Process an input character
@@ -529,19 +512,8 @@ impl LineDiscipline {
         }
     }
 
-    /// Read up to `max` bytes, at most the rest of one canonical record, to
-    /// the user address `buf_ptr` while the input lock is held, with Linux's
-    /// handling of a bad address: the bytes taken, and the read's result
-    /// (`tty::read_to_user`). An end-of-file record takes no bytes.
     pub fn read_user(&mut self, buf_ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        let n = if self.termios.is_canonical() {
-            match self.line_records.front() {
-                Some(&0) => { self.line_records.pop_front(); self.eof_records -= 1; return (0, Err(EOF_MARKER)); }
-                Some(&n) => n.min(max),
-                None => 0,
-            }
-        } else { self.raw_queue.len().min(max) };
-        super::read_to_user(buf_ptr, n, |chunk| self.read(chunk).unwrap_or(0))
+        todo!()
     }
 
     /// Check if there is data available for reading

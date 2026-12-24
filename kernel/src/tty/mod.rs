@@ -35,32 +35,8 @@ pub use input_source::InputSource;
 #[allow(unused_imports)]
 pub use driver::{console, push_char, push_char_nonblock, push_char_from, push_char_nonblock_from, write_output, TtyDevice};
 
-/// Breenix stack budget for a terminal copy (console contract 1.1).
-const READ_CHUNK: usize = 64;
-
-/// termios(3) governs how much input is available. Breenix rejects an invalid
-/// range before dequeueing. A later copy fault consumes the attempted chunk
-/// and returns the copied prefix, or EFAULT if empty (console contract 1.1).
-pub(crate) fn read_to_user(ptr: u64, n: usize, mut take: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
-    use crate::syscall::errno::EFAULT;
-    if n > 0 && (ptr == 0 || !crate::memory::layout::is_valid_user_range(ptr, n)) {
-        return (0, Err(EFAULT));
-    }
-    let mut chunk = [0u8; READ_CHUNK];
-    let mut taken = 0;
-    while taken < n {
-        let got = take(&mut chunk[..(n - taken).min(READ_CHUNK)]);
-        if got == 0 {
-            break;
-        }
-        let copied = crate::syscall::userptr::write_user_prefix(ptr + taken as u64, chunk.as_ptr(), got);
-        if copied < got {
-            let done = taken + copied;
-            return (taken + got, if done > 0 { Ok(done) } else { Err(EFAULT) });
-        }
-        taken += got;
-    }
-    (taken, Ok(taken))
+pub(crate) fn read_to_user(ptr: u64, n: usize, take: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
+    todo!()
 }
 
 /// Initialize the TTY subsystem
