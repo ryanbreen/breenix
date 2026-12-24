@@ -4,37 +4,20 @@
     "name": "Breenix"
   },
   "metadata": {
-    "description": "Breenix OS kernel development skills for debugging, testing and code quality",
+    "description": "Breenix OS kernel development skills for debugging",
     "version": "1.2.0"
   },
   "plugins": [
     {
       "name": "breenix-development",
-      "description": "Core kernel development: fast debug loops, log analysis, systematic debugging, code quality checks, memory debugging, boot analysis, and advanced debugging tools",
+      "description": "Core kernel development: log analysis, memory debugging, GDB sessions, and the rules for interrupt and syscall code",
       "source": "./",
       "strict": false,
       "skills": [
-        "./.agents/skills/breenix-kernel-debug-loop",
         "./.agents/skills/breenix-log-analysis",
-        "./.agents/skills/breenix-systematic-debugging",
-        "./.agents/skills/breenix-code-quality-check",
         "./.agents/skills/breenix-memory-debugging",
-        "./.agents/skills/breenix-boot-analysis",
-        "./.agents/skills/breenix-interrupt-trace",
-        "./.agents/skills/breenix-gdb-attach",
         "./.agents/skills/breenix-gdb-chat",
-        "./.agents/skills/breenix-register-watch",
-        "./.agents/skills/breenix-qemu-debug-session",
         "./.agents/skills/breenix-interrupt-syscall-development"
-      ]
-    },
-    {
-      "name": "breenix-testing",
-      "description": "Integration test authoring and execution for kernel features",
-      "source": "./",
-      "strict": false,
-      "skills": [
-        "./.agents/skills/breenix-integration-test-authoring"
       ]
     }
   ]

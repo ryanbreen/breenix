@@ -382,14 +382,6 @@ Invoke this skill when:
 - Reviewing PRs that touch interrupt.asm, syscall/entry.asm, or timer.rs
 - Investigating "works in debug, fails in release" bugs (timing-related)
 
-## RELATED SKILLS
-
-- `breenix-kernel-debug-loop`: For iterative debugging with external tools
-- `breenix-systematic-debugging`: For documenting root cause analysis
-- `breenix-code-quality-check`: For enforcing zero-warning builds
-- `breenix-interrupt-trace`: For QEMU-based interrupt tracing
-- `breenix-gdb-attach`: For breakpoint-based debugging
-
 ## CLEAN-ROOM REFERENCES
 
 Follow the [OS research rule](../../../.claude/skills/os-research/SKILL.md)
