@@ -52,7 +52,7 @@ fn main() {
             // Breenix syscall numbers: Exit=0, Write=1 (NOT Linux numbering!)
             // After exit, spin in a loop until scheduler removes us.
             // The exit syscall marks us Terminated but returns to userspace
-            // (PREEMPT_ACTIVE prevents immediate context switch during syscall return).
+            // (the switch happens at a later interrupt).
             // The spin loop keeps us from executing garbage instructions while
             // waiting for the next timer interrupt to switch us out.
             #[cfg(target_arch = "x86_64")]
@@ -151,7 +151,7 @@ fn main() {
 
             // Wait for child by polling tid_addr (should be set to 0 on child exit)
             // Spin-wait: the timer interrupt (1ms) will preempt us and schedule the child.
-            // SYS_YIELD (Breenix=3) sets need_resched but PREEMPT_ACTIVE on syscall
+            // SYS_YIELD (Breenix=3) asks for a reschedule, and here the syscall's
             // return means the actual context switch happens on the next timer tick.
             raw_msg(b"THREAD_TEST: waiting for child\n");
             for i in 0..10_000_000u64 {

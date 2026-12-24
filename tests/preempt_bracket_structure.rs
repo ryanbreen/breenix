@@ -1,18 +1,18 @@
 //! Structural ratchet for the kernel's boot-path preempt bracket (#672).
 //!
-//! `preempt_disable()` and `preempt_enable()` are one protocol. On a boot path
+//! `preemption_hold()` and `preemption_release()` are one protocol. On a boot path
 //! they are taken hundreds of lines apart, which is exactly where a `#[cfg]` on
 //! one half and not the other survives review: #672 was
 //! `kernel/src/main.rs` taking the boot brake inside
 //! `#[cfg(all(feature = "testing", not(feature = "interactive")))]` and
 //! releasing it unconditionally, so every shipped (zero-feature) x86 boot
-//! decremented a `preempt_count` that had never been incremented and wrapped it
+//! decremented a `context_count` that had never been incremented and wrapped it
 //! to `0xFFFFFFFF`.
 //!
 //! The law pinned here is *symmetry*, not a line number and not a closed list of
 //! feature names: for each boot-path source, the census of cfg conditions
-//! governing its `preempt_disable()` sites must equal the census governing its
-//! `preempt_enable()` sites. A future bracket that is deliberately cfg-gated as
+//! governing its `preemption_hold()` sites must equal the census governing its
+//! `preemption_release()` sites. A future bracket that is deliberately cfg-gated as
 //! a unit still passes; half a bracket never does. A second, stronger test pins
 //! that every distinct bracket context in a file is a refinement of every other
 //! (#673, B4: a file may hold more than one bracket, at more than one nesting
@@ -28,8 +28,8 @@ use std::path::PathBuf;
 /// boot; these are the files where an asymmetric cfg is invisible to review.
 const BOOT_PATH_SOURCES: [&str; 2] = ["kernel/src/main.rs", "kernel/src/main_aarch64.rs"];
 
-const DISABLE: &str = "preempt_disable()";
-const ENABLE: &str = "preempt_enable()";
+const DISABLE: &str = "preemption_hold()";
+const ENABLE: &str = "preemption_release()";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -293,8 +293,8 @@ fn boot_path_preempt_brackets_are_cfg_symmetric() {
         let enables = census(&cfg_contexts(&source, ENABLE));
         assert_eq!(
             disables, enables,
-            "{path}: preempt_disable() and preempt_enable() sites carry different cfg conditions - \
-             half a bracket compiles out and the other half underflows preempt_count (#672)"
+            "{path}: preemption_hold() and preemption_release() sites carry different cfg conditions - \
+             half a bracket compiles out and the other half underflows context_count (#672)"
         );
     }
 }
@@ -370,11 +370,11 @@ fn boot_path_preempt_bracket_census_is_not_empty() {
         let source = repo_text(path);
         assert!(
             !cfg_contexts(&source, DISABLE).is_empty(),
-            "{path}: no preempt_disable() call site found - the ratchet is measuring nothing"
+            "{path}: no preemption_hold() call site found - the ratchet is measuring nothing"
         );
         assert!(
             !cfg_contexts(&source, ENABLE).is_empty(),
-            "{path}: no preempt_enable() call site found - the ratchet is measuring nothing"
+            "{path}: no preemption_release() call site found - the ratchet is measuring nothing"
         );
     }
 }
@@ -387,9 +387,9 @@ fn asymmetric_cfg_reddens_the_ratchet() {
 fn kernel_main_continue() -> ! {
     #[cfg(all(feature = "testing", not(feature = "interactive")))]
     {
-        kernel::per_cpu::preempt_disable();
+        kernel::per_cpu::preemption_hold();
     }
-    kernel::per_cpu::preempt_enable();
+    kernel::per_cpu::preemption_release();
 }
 "#;
     assert!(
@@ -402,8 +402,8 @@ fn kernel_main_continue() -> ! {
     let planted_statement = r#"
 fn kernel_main_continue() -> ! {
     #[cfg(feature = "testing")]
-    kernel::per_cpu::preempt_disable();
-    kernel::per_cpu::preempt_enable();
+    kernel::per_cpu::preemption_hold();
+    kernel::per_cpu::preemption_release();
 }
 "#;
     assert!(
@@ -415,9 +415,9 @@ fn kernel_main_continue() -> ! {
     // preemption disabled forever instead of underflowing.
     let planted_release = r#"
 fn kernel_main_continue() -> ! {
-    kernel::per_cpu::preempt_disable();
+    kernel::per_cpu::preemption_hold();
     #[cfg(feature = "testing")]
-    kernel::per_cpu::preempt_enable();
+    kernel::per_cpu::preemption_release();
 }
 "#;
     assert!(
@@ -435,9 +435,9 @@ fn symmetric_cfg_and_unconditional_brackets_pass() {
 fn kernel_main_continue() -> ! {
     #[cfg(feature = "testing")]
     {
-        kernel::per_cpu::preempt_disable();
+        kernel::per_cpu::preemption_hold();
         boot();
-        kernel::per_cpu::preempt_enable();
+        kernel::per_cpu::preemption_release();
     }
 }
 "#;
@@ -448,12 +448,12 @@ fn kernel_main_continue() -> ! {
 
     let unconditional = r#"
 fn kernel_main_continue() -> ! {
-    kernel::per_cpu::preempt_disable();
+    kernel::per_cpu::preemption_hold();
     #[cfg(feature = "testing")]
     {
         load_test_binaries();
     }
-    kernel::per_cpu::preempt_enable();
+    kernel::per_cpu::preemption_release();
 }
 "#;
     assert!(
@@ -480,15 +480,15 @@ fn incomparable_cfg_contexts_reddens_the_chain_ratchet() {
 fn kernel_main_continue() -> ! {
     #[cfg(feature = "testing")]
     {
-        kernel::per_cpu::preempt_disable();
+        kernel::per_cpu::preemption_hold();
         boot();
-        kernel::per_cpu::preempt_enable();
+        kernel::per_cpu::preemption_release();
     }
     #[cfg(feature = "external_test_bins")]
     {
-        kernel::per_cpu::preempt_disable();
+        kernel::per_cpu::preemption_hold();
         boot_more();
-        kernel::per_cpu::preempt_enable();
+        kernel::per_cpu::preemption_release();
     }
 }
 "#;
@@ -507,10 +507,10 @@ fn comments_and_strings_do_not_feed_the_census() {
     // them would be unfalsifiable.
     let commented = r#"
 fn kernel_main_continue() -> ! {
-    // preempt_disable() is the brake; the matching preempt_enable() is below.
-    let note = "preempt_disable() / preempt_enable()";
-    kernel::per_cpu::preempt_disable();
-    kernel::per_cpu::preempt_enable();
+    // preemption_hold() is the brake; the matching preemption_release() is below.
+    let note = "preemption_hold() / preemption_release()";
+    kernel::per_cpu::preemption_hold();
+    kernel::per_cpu::preemption_release();
 }
 "#;
     assert_eq!(
@@ -529,26 +529,26 @@ fn the_underflow_guard_stays_fail_closed() {
     // one of those three reddens here.
     let source = repo_text("kernel/src/per_cpu.rs");
     let mask = code_mask(&source);
-    let enable = code_offsets(&source, &mask, "pub fn preempt_enable()")
+    let enable = code_offsets(&source, &mask, "pub fn preemption_release()")
         .first()
         .copied()
-        .expect("per_cpu.rs must define preempt_enable()");
-    let decrement = code_offsets(&source, &mask, "X86PerCpu::preempt_enable()")
+        .expect("per_cpu.rs must define preemption_release()");
+    let decrement = code_offsets(&source, &mask, "X86PerCpu::preemption_release()")
         .into_iter()
         .find(|offset| *offset > enable)
-        .expect("preempt_enable() must still reach the HAL decrement");
+        .expect("preemption_release() must still reach the HAL decrement");
     let body = &source[enable..decrement];
     assert!(
         body.contains("PREEMPT_MASK"),
-        "preempt_enable() must consult the PREEMPT bits before decrementing them (#672)"
+        "preemption_release() must consult the PREEMPT bits before decrementing them (#672)"
     );
     assert!(
         body.contains("PREEMPT_UNDERFLOW_COUNT.fetch_add"),
-        "preempt_enable() must count an unpaired release (#672)"
+        "preemption_release() must count an unpaired release (#672)"
     );
     assert!(
         body.contains("return;"),
-        "preempt_enable() must saturate at zero instead of wrapping the count (#672)"
+        "preemption_release() must saturate at zero instead of wrapping the count (#672)"
     );
     assert!(
         code_offsets(&source, &mask, "pub fn preempt_underflow_count()").len() == 1,

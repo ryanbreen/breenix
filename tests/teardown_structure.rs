@@ -6237,10 +6237,10 @@ fn validate_sleeping_preempt_discipline(
         {
             continue;
         }
-        let enables = call_offsets(body, &mask, "preempt_enable");
-        let disables = call_offsets(body, &mask, "preempt_disable");
+        let enables = call_offsets(body, &mask, "preemption_release");
+        let disables = call_offsets(body, &mask, "preemption_hold");
         // Either preemption is enabled for the whole loop, or (#1230: the
-        // syscall's preempt_disable stays in force until the loop's signal
+        // syscall's preemption_hold stays in force until the loop's signal
         // check has run) the loop enables it around each sleep and disables
         // it again before its next check.
         let around_loop = enables.first().is_some_and(|enable| *enable < first_loop)
@@ -12327,8 +12327,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     // Removing the futex wait loop's preempt enable must be rejected, proving the derived
     // sleeping-function census does not pass merely because a loop and publication call exist.
     let broken_preempt = futex
-        .replace("crate::per_cpu_aarch64::preempt_enable();", "")
-        .replace("crate::per_cpu::preempt_enable();", "");
+        .replace("crate::per_cpu_aarch64::preemption_release();", "")
+        .replace("crate::per_cpu::preemption_release();", "");
     let broken_preempt_sources = with_replaced_source(
         &sources,
         "kernel/src/syscall/futex.rs",
@@ -14656,10 +14656,10 @@ fn validate_reclaim_preempt_bracket(process_task: &str) -> Result<(), ()> {
     }
     let disable = function_body(process_task, "reclaim_preempt_disable");
     let enable = function_body(process_task, "reclaim_preempt_enable");
-    (disable.contains("crate::per_cpu_aarch64::preempt_disable()")
-        && disable.contains("crate::per_cpu::preempt_disable()")
-        && enable.contains("crate::per_cpu_aarch64::preempt_enable()")
-        && enable.contains("crate::per_cpu::preempt_enable()"))
+    (disable.contains("crate::per_cpu_aarch64::preemption_hold()")
+        && disable.contains("crate::per_cpu::preemption_hold()")
+        && enable.contains("crate::per_cpu_aarch64::preemption_release()")
+        && enable.contains("crate::per_cpu::preemption_release()"))
     .then_some(())
     .ok_or(())
 }
@@ -14680,12 +14680,12 @@ fn the_production_reclaim_claim_runs_with_preemption_disabled() {
 /// exactly one thing.
 const RECLAIM_BRACKET_FIXTURE: &str = r#"
 fn reclaim_preempt_disable() {
-    crate::per_cpu_aarch64::preempt_disable();
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
+    crate::per_cpu::preemption_hold();
 }
 fn reclaim_preempt_enable() {
-    crate::per_cpu_aarch64::preempt_enable();
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
+    crate::per_cpu::preemption_release();
 }
 fn reclaim_deferred_process_resources() {
     if reclaim_context_violation() {
@@ -14772,8 +14772,8 @@ fn reclaim_bracket_validator_rejects_a_deleted_release_enable() {
 #[test]
 fn reclaim_bracket_validator_rejects_an_interrupt_mask_in_place_of_a_preempt_bracket() {
     let mutated = RECLAIM_BRACKET_FIXTURE
-        .replace("crate::per_cpu_aarch64::preempt_disable();", "arch_without_interrupts(|| ());")
-        .replace("crate::per_cpu::preempt_disable();", "arch_without_interrupts(|| ());");
+        .replace("crate::per_cpu_aarch64::preemption_hold();", "arch_without_interrupts(|| ());")
+        .replace("crate::per_cpu::preemption_hold();", "arch_without_interrupts(|| ());");
     assert!(validate_reclaim_preempt_bracket(&mutated).is_err());
 }
 

@@ -49,7 +49,7 @@
 //!   8. The gate admits exactly one held level -- not `> 0` or `>= 1` --
 //!      pinning the liveness dependency documented in `mod.rs` (review
 //!      finding M2): a parked `BlockedOnIO` x86 thread can only be scheduled
-//!      away via `can_schedule()`'s `preempt_count == 0` clause, which only
+//!      away via `can_schedule()`'s `context_count == 0` clause, which only
 //!      `schedule_current_wait()`'s single release can reach from exactly 1.
 //!      Since E2.2 that is `sleepable_braked`'s `baseline() == 1` with
 //!      `classify`'s depth-equals-baseline rule.
@@ -83,7 +83,7 @@
 //!
 //! Added with E2.2's park contract:
 //!   12. `holder_fn()` and `contender_fn()` (`lock_race.rs`) hold a
-//!       `park::Braked` guard and take no bare `preempt_disable()` -- the
+//!       `park::Braked` guard and take no bare `preemption_hold()` -- the
 //!       gate now admits only depth == baseline, so a bare brake turns the
 //!       oracle's park path into a poll and a spin.
 
@@ -324,7 +324,7 @@ fn validate_gate_is_park_contract(fn_body: &str) -> Result<(), String> {
         return Err("the gate no longer asks the park contract (task::park::sleepable_braked)".to_string());
     }
     // Substrings, so `arch_interrupts_enabled` and the like count too.
-    for by_hand in ["preempt_count", "interrupts_enabled", "in_interrupt"] {
+    for by_hand in ["context_count", "interrupts_enabled", "in_irq_context"] {
         if !code_offsets(fn_body, &mask, by_hand).is_empty() {
             return Err(format!("the gate decides by hand again ({by_hand})"));
         }
@@ -633,7 +633,7 @@ fn validate_run_one_resets_park_marker(body: &str) -> Result<(), String> {
 /// The #728 oracle's holder and contender must reach the park path. Since
 /// E2.2 the gate admits only a context whose depth equals its recorded
 /// baseline (`park::sleepable_braked`), so a worker that brakes with a bare
-/// `preempt_disable()` sits at depth 1 over baseline 0: the holder polls, the
+/// `preemption_hold()` sits at depth 1 over baseline 0: the holder polls, the
 /// contenders spin, and `run_one` scores `no-park-observed`. The worker must
 /// hold a `park::Braked` guard, which raises depth and baseline together.
 fn validate_worker_holds_braked(body: &str) -> Result<(), String> {
@@ -645,9 +645,9 @@ fn validate_worker_holds_braked(body: &str) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if !identifier_offsets(body, &mask, "preempt_disable").is_empty() {
+    if !identifier_offsets(body, &mask, "preemption_hold").is_empty() {
         return Err(
-            "takes a bare preempt_disable() brake -- the park contract refuses that level, \
+            "takes a bare preemption_hold() brake -- the park contract refuses that level, \
              so the lock gate spins instead of parking"
                 .to_string(),
         );
@@ -821,17 +821,17 @@ fn negative_missing_spin_fallback_is_rejected() {
 
 #[test]
 fn negative_lock_race_worker_with_a_bare_brake_is_rejected() {
-    let bare = "{ preempt_disable(); let guard = root_fs_read(); drop(guard); preempt_enable(); }";
+    let bare = "{ preemption_hold(); let guard = root_fs_read(); drop(guard); preemption_release(); }";
     let err = validate_worker_holds_braked(bare).unwrap_err();
     assert!(err.contains("park::Braked"), "unexpected message: {err}");
-    let both = "{ let _level = crate::task::park::Braked::new(); preempt_disable(); }";
+    let both = "{ let _level = crate::task::park::Braked::new(); preemption_hold(); }";
     let err = validate_worker_holds_braked(both).unwrap_err();
-    assert!(err.contains("bare preempt_disable"), "unexpected message: {err}");
+    assert!(err.contains("bare preemption_hold"), "unexpected message: {err}");
 }
 
 #[test]
 fn negative_gate_deciding_by_hand_is_rejected() {
-    let mutated = "fn ext2_lock_can_sleep() -> bool {\n    crate::per_cpu::preempt_count() == 1\n}";
+    let mutated = "fn ext2_lock_can_sleep() -> bool {\n    crate::per_cpu::context_count() == 1\n}";
     let err = validate_gate_is_park_contract(mutated).unwrap_err();
     assert!(err.contains("no longer asks"), "unexpected message: {err}");
     let mutated = "fn ext2_lock_can_sleep() -> bool {\n    crate::task::park::sleepable_braked() && crate::arch_interrupts_enabled()\n}";

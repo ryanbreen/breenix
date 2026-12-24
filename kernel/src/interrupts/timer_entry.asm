@@ -109,7 +109,7 @@ bits 64
     
     ; Stack is aligned (16 pushes = 128 bytes = 16-byte aligned)
     ; Call the timer handler with from_userspace parameter
-    ; This ONLY updates ticks, quantum, and sets need_resched flag
+    ; This ONLY updates ticks, quantum, and sets resched_wanted flag
     mov esi, %2                        ; 0 = timer, 1 = reschedule IPI
     call timer_interrupt_handler
     

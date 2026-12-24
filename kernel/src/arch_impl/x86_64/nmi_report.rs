@@ -23,7 +23,7 @@ pub(crate) struct InterruptedContext {
     pub rip: u64,
     pub interrupts_enabled: bool,
     pub tid: u64,
-    pub preempt_count: u32,
+    pub context_count: u32,
 }
 
 /// Read the original frame and local scheduler state during a diagnostic NMI.
@@ -33,20 +33,20 @@ pub(crate) fn interrupted_context(cpu: usize, frame: &InterruptStackFrame) -> In
     // SAFETY: the current thread and preempt count are owned by this CPU.
     // Its thread cannot switch out during the NMI. Use the local slot without
     // GS, which may still hold the user base in an entry or return stub.
-    let (tid, preempt_count) = unsafe {
+    let (tid, context_count) = unsafe {
         let current = (&raw const (*data).current_thread).read_volatile();
         let tid = if current.is_null() {
             0
         } else {
             (&raw const (*current).id).read_volatile()
         };
-        (tid, (&raw const (*data).preempt_count).read_volatile())
+        (tid, (&raw const (*data).context_count).read_volatile())
     };
     InterruptedContext {
         rip: frame.instruction_pointer.as_u64(),
         interrupts_enabled: frame.cpu_flags.contains(RFlags::INTERRUPT_FLAG),
         tid,
-        preempt_count,
+        context_count,
     }
 }
 

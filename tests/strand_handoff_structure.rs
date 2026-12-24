@@ -2923,7 +2923,7 @@ fn wakeup_placement_requires_local_dispatchability() {
         "aarch64 dispatchability must derive from the shared guard mask"
     );
     assert_eq!(
-        code_occurrences(context_predicate, "preempt_count").len(),
+        code_occurrences(context_predicate, "context_count").len(),
         1,
         "aarch64 dispatchability must be a pure per-CPU preemption-count read"
     );

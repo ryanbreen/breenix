@@ -29,8 +29,8 @@ mod time {
 mod interrupts { pub const RETRY_VECTOR: u8 = 0x20; }
 mod per_cpu {
     use super::*;
-    pub fn irq_enter() { IRQ_DEPTH.fetch_add(1, Ordering::Relaxed); }
-    pub fn irq_exit() { IRQ_DEPTH.fetch_sub(1, Ordering::Relaxed); }
+    pub fn device_irq_begin() { IRQ_DEPTH.fetch_add(1, Ordering::Relaxed); }
+    pub fn device_irq_end() { IRQ_DEPTH.fetch_sub(1, Ordering::Relaxed); }
     pub fn take_quantum_ticks(now: u64) -> u64 { now - LAST.swap(now, Ordering::Relaxed) }
     pub fn quantum() -> u32 { QUANTUM.load(Ordering::Relaxed) }
     pub fn set_quantum(value: u32) { QUANTUM.store(value, Ordering::Relaxed); }
@@ -46,7 +46,7 @@ mod scheduler {
         crate::SENT.fetch_add(1, Ordering::Relaxed);
     }
     pub fn timer_deadline_due() -> bool { false }
-    pub fn set_need_resched() { panic!("unexpected quantum expiry"); }
+    pub fn set_resched_wanted() { panic!("unexpected quantum expiry"); }
     pub fn resched_requested() -> bool { RESCHED_REQUESTED[0].load(Ordering::Relaxed) }
     @@RETRY@@
 }

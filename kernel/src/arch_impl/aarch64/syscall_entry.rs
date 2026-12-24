@@ -101,7 +101,7 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
 
     // Increment preempt count FIRST (prevents scheduling during syscall)
     // CRITICAL: No logging before this point - timer interrupt + logger lock = deadlock
-    Aarch64PerCpu::preempt_disable();
+    Aarch64PerCpu::preemption_hold();
 
     // Check if this is from EL0 (userspace) by examining SPSR
     let from_el0 = (frame.spsr & 0xF) == 0; // M[3:0] = 0 means EL0
@@ -110,7 +110,7 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
     if !from_el0 {
         // Don't log here - just return error
         frame.set_return_value(u64::MAX); // Error
-        Aarch64PerCpu::preempt_enable();
+        Aarch64PerCpu::preemption_release();
         return;
     }
 
@@ -213,7 +213,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                     crate::task::thread::syscall_return_braked(class);
                     drop(custody);
                     check_and_deliver_signals_aarch64(frame);
-                    Aarch64PerCpu::preempt_enable();
+                    Aarch64PerCpu::preemption_release();
                     return;
                 }
                 crate::syscall::SyscallResult::Err(errno) => (-(errno as i64)) as u64,
@@ -312,7 +312,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     super::trace::trace_exec(b'D');
 
     // Decrement preempt count on syscall exit
-    Aarch64PerCpu::preempt_enable();
+    Aarch64PerCpu::preemption_release();
 }
 
 /// Ask the filters of `thread`, the calling thread, about the call in `frame`.
@@ -342,7 +342,7 @@ fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64Ex
     trace_exit(value as i64);
     frame.set_return_value(value);
     check_and_deliver_signals_aarch64(frame);
-    Aarch64PerCpu::preempt_enable();
+    Aarch64PerCpu::preemption_release();
     true
 }
 
@@ -463,18 +463,18 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
             }
             match signal_result {
                 SignalDeliveryResult::Terminated(notification) => {
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     signal_termination_info = Some(notification);
                 }
                 SignalDeliveryResult::DeferredExit => {
                     // A fatal default action can follow an ignored signal.
                     // Switch away at the assembly reschedule check before ERET.
                     // The exit drain handles the row and its thread group.
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     *abandon = true;
                 }
                 SignalDeliveryResult::FrameFault => {
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     group_death = Some((process.id, -(crate::signal::constants::SIGSEGV as i32)));
                 }
                 SignalDeliveryResult::Handler(plan) => {
@@ -509,10 +509,10 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
             }
             Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
                 let _ = crate::signal::delivery::planned_frame_fault(&plan);
-                crate::task::scheduler::set_need_resched();
+                crate::task::scheduler::set_resched_wanted();
                 group_death = Some((pid, -(crate::signal::constants::SIGSEGV as i32)));
             }
-            _ => crate::task::scheduler::set_need_resched(),
+            _ => crate::task::scheduler::set_resched_wanted(),
         }
     }
 
@@ -699,7 +699,7 @@ fn report_last_userspace_exit(exit_code: i32) {
 /// address space and retires the row once it is reaped, with the status
 /// `signal_death_exit_code` gives, and the rest of its thread group dies with
 /// it. Called with no process-manager lock held and with the syscall's
-/// preempt_disable() still in force; never returns.
+/// preemption_hold() still in force; never returns.
 ///
 /// `custody` is the exit's kill-custody section, opened in the
 /// process-manager hold that took `sig`, and held, as the exit syscall holds

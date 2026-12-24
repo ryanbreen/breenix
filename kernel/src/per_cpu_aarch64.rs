@@ -7,7 +7,7 @@
 //! delegates most operations directly to the HAL layer since the task
 //! and scheduling subsystems are not yet ported to ARM64.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 // Import HAL per-CPU operations
 use crate::arch_impl::current::percpu as hal_percpu;
@@ -27,9 +27,9 @@ pub struct PerCpuData {
     /// Idle thread pointer (offset 24) - unused on ARM64 currently
     pub idle_thread: *mut u8,
     /// Preempt count (offset 32)
-    pub preempt_count: u32,
+    pub context_count: u32,
     /// Need resched flag (offset 36)
-    pub need_resched: u8,
+    pub resched_wanted: u8,
     /// Padding
     _pad: [u8; 3],
     /// User SP scratch space (offset 40)
@@ -38,8 +38,8 @@ pub struct PerCpuData {
     /// The field name remains `tss` for layout compatibility with shared
     /// per-CPU constants, but ARM64 repurposes it as a nested resume-SP slot.
     pub tss: *mut u8,
-    /// Softirq pending bitmap (offset 56)
-    pub softirq_pending: u32,
+    /// Posted work, a bit for each kind (offset 56)
+    pub deferred_pending: u32,
     /// Padding
     _pad2: u32,
     /// Next TTBR0 (offset 64) - equivalent to x86 next_cr3
@@ -93,12 +93,12 @@ impl PerCpuData {
             current_thread: core::ptr::null_mut(),
             kernel_stack_top: 0,
             idle_thread: core::ptr::null_mut(),
-            preempt_count: 0,
-            need_resched: 0,
+            context_count: 0,
+            resched_wanted: 0,
             _pad: [0; 3],
             user_sp_scratch: 0,
             tss: core::ptr::null_mut(),
-            softirq_pending: 0,
+            deferred_pending: 0,
             _pad2: 0,
             next_ttbr0: 0,
             kernel_ttbr0: 0,
@@ -181,7 +181,6 @@ pub fn cpu_data_array() -> (u64, u64, usize) {
 
 /// Flag to indicate whether per-CPU data is initialized
 static PER_CPU_INITIALIZED: AtomicBool = AtomicBool::new(false);
-static EARLY_SOFTIRQ_PENDING: AtomicU32 = AtomicU32::new(0);
 
 /// Read the last assembly ERET-guard redirect record for `cpu_id`.
 /// The source tag is written last by assembly and acts as the validity word.
@@ -340,7 +339,7 @@ pub fn live_stack_snapshot(cpu_id: usize) -> Option<(u64, u64)> {
 
 /// Read another CPU's preempt count out of its published per-CPU block.
 ///
-/// `preempt_count()` below reads this CPU's block through `TPIDR_EL1` and can
+/// `context_count()` below reads this CPU's block through `TPIDR_EL1` and can
 /// therefore only answer for the CPU asking. A preemption bracket is held by
 /// whichever CPU took it, so an observer scoring someone else's bracket has to
 /// read the owner's word — the same volatile read of `ALL_CPU_DATA[cpu]` that
@@ -352,13 +351,13 @@ pub fn live_stack_snapshot(cpu_id: usize) -> Option<(u64, u64)> {
 /// zero, which is the conservative answer for every caller here (it can only
 /// make a bracket look absent, never present).
 #[cfg(feature = "coreproof")]
-pub fn preempt_count_snapshot(cpu_id: usize) -> Option<u32> {
+pub fn context_count_snapshot(cpu_id: usize) -> Option<u32> {
     if cpu_id >= crate::arch_impl::aarch64::constants::MAX_CPUS {
         return None;
     }
 
     let cpu_data = unsafe { &raw const ALL_CPU_DATA[cpu_id] };
-    Some(unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*cpu_data).preempt_count)) })
+    Some(unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*cpu_data).context_count)) })
 }
 
 /// Snapshot the per-CPU TTBR0 shadows that can retain a userspace root.
@@ -409,16 +408,7 @@ pub fn init() {
 
     // Mark per-CPU data as initialized
     PER_CPU_INITIALIZED.store(true, Ordering::Release);
-    let early_pending = EARLY_SOFTIRQ_PENDING.swap(0, Ordering::AcqRel);
-    if early_pending != 0 {
-        for nr in 0..32 {
-            if (early_pending & (1 << nr)) != 0 {
-                unsafe {
-                    hal_percpu::Aarch64PerCpu::raise_softirq(nr);
-                }
-            }
-        }
-    }
+    // TODO: work posted before this point becomes pending on this CPU here.
     log::info!("Per-CPU data marked as initialized");
 }
 
@@ -589,169 +579,83 @@ pub fn set_user_rsp_scratch(sp: u64) {
     }
 }
 
-/// Check if we need to reschedule
-pub fn need_resched() -> bool {
-    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        hal_percpu::Aarch64PerCpu::need_resched()
-    } else {
-        false
-    }
+pub fn resched_wanted() -> bool {
+    todo!()
 }
 
-/// Read another CPU's reschedule flag for scheduler diagnostics.
-pub(crate) fn need_resched_for_cpu(cpu_id: usize) -> bool {
-    if cpu_id >= crate::arch_impl::aarch64::constants::MAX_CPUS
-        || !PER_CPU_INITIALIZED.load(Ordering::Acquire)
-    {
-        return false;
-    }
-
-    let cpu_data = unsafe { &raw const ALL_CPU_DATA[cpu_id] };
-    unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*cpu_data).need_resched)) != 0 }
+pub(crate) fn resched_wanted_for_cpu(cpu_id: usize) -> bool {
+    todo!()
 }
 
-/// Set the reschedule needed flag
-pub fn set_need_resched(need: bool) {
-    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        unsafe {
-            hal_percpu::Aarch64PerCpu::set_need_resched(need);
-        }
-    }
+pub fn set_resched_wanted(need: bool) {
+    todo!()
 }
 
-/// Check if we're executing a hardware IRQ, NMI/FIQ, or softirq.
-pub fn in_interrupt() -> bool {
-    hal_percpu::Aarch64PerCpu::in_interrupt()
+pub fn in_irq_context() -> bool {
+    todo!()
 }
 
-/// Check if we're in hardware interrupt context
-pub fn in_hardirq() -> bool {
-    hal_percpu::Aarch64PerCpu::in_hardirq()
+pub fn in_device_irq() -> bool {
+    todo!()
 }
 
-/// Check if we're in softirq context
-pub fn in_softirq() -> bool {
-    hal_percpu::Aarch64PerCpu::in_softirq()
+pub fn deferred_held() -> bool {
+    todo!()
 }
 
-/// Check if we're executing a softirq rather than merely disabling bottom halves.
-pub fn in_serving_softirq() -> bool {
-    hal_percpu::Aarch64PerCpu::in_serving_softirq()
+pub fn in_deferred() -> bool {
+    todo!()
 }
 
-/// Return the complete softirq field, including bottom-half disable nesting.
-pub fn softirq_count() -> u32 {
-    hal_percpu::Aarch64PerCpu::softirq_count()
+pub fn deferred_depth() -> u32 {
+    todo!()
 }
 
-/// Check if we're in NMI/FIQ context
-pub fn in_nmi() -> bool {
-    hal_percpu::Aarch64PerCpu::in_nmi()
+pub fn in_nmi_context() -> bool {
+    todo!()
 }
 
-/// Enter hardware IRQ context
-pub fn irq_enter() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "irq_enter called before per-CPU initialization"
-    );
-    unsafe {
-        hal_percpu::Aarch64PerCpu::irq_enter();
-    }
+pub fn device_irq_begin() {
+    todo!()
 }
 
-/// Exit hardware IRQ context
-pub fn irq_exit() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "irq_exit called before per-CPU initialization"
-    );
-    unsafe {
-        hal_percpu::Aarch64PerCpu::irq_exit();
-    }
+pub fn device_irq_end() {
+    todo!()
 }
 
-/// Enter NMI context
-pub fn nmi_enter() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "nmi_enter called before per-CPU initialization"
-    );
-    unsafe {
-        hal_percpu::Aarch64PerCpu::nmi_enter();
-    }
+pub fn nmi_begin() {
+    todo!()
 }
 
-/// Exit NMI context
-pub fn nmi_exit() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "nmi_exit called before per-CPU initialization"
-    );
-    unsafe {
-        hal_percpu::Aarch64PerCpu::nmi_exit();
-    }
+pub fn nmi_end() {
+    todo!()
 }
 
-/// Enter softirq context
-pub fn softirq_enter() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "softirq_enter called before per-CPU initialization"
-    );
-    unsafe {
-        hal_percpu::Aarch64PerCpu::softirq_enter();
-    }
+pub fn deferred_begin() {
+    todo!()
 }
 
-/// Disable bottom-half execution without entering softirq execution context.
-pub fn bh_disable() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "bh_disable called before per-CPU initialization"
-    );
-    hal_percpu::Aarch64PerCpu::bh_disable();
+pub fn deferred_hold() {
+    todo!()
 }
 
-/// Re-enable bottom-half execution.
-pub fn bh_enable() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "bh_enable called before per-CPU initialization"
-    );
-    hal_percpu::Aarch64PerCpu::bh_enable();
+pub fn deferred_release() {
+    todo!()
 }
 
-/// Exit softirq context
-pub fn softirq_exit() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "softirq_exit called before per-CPU initialization"
-    );
-    unsafe {
-        hal_percpu::Aarch64PerCpu::softirq_exit();
-    }
+pub fn deferred_end() {
+    todo!()
 }
 
-/// Increment preempt count (disable kernel preemption)
-pub fn preempt_disable() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_disable called before per-CPU initialization"
-    );
-    hal_percpu::Aarch64PerCpu::preempt_disable();
+pub fn preemption_hold() {
+    todo!()
 }
 
-/// Decrement preempt count (enable kernel preemption)
-pub fn preempt_enable() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_enable called before per-CPU initialization"
-    );
-    hal_percpu::Aarch64PerCpu::preempt_enable();
+pub fn preemption_release() {
+    todo!()
 }
 
-/// Unpaired `preempt_enable()` calls since boot.
+/// Unpaired `preemption_release()` calls since boot.
 static PREEMPT_UNDERFLOW_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Count an unpaired release and post its receipt (E24 ledger 703). The HAL
@@ -767,71 +671,29 @@ pub fn preempt_underflow_count() -> u64 {
     PREEMPT_UNDERFLOW_COUNT.load(Ordering::Relaxed)
 }
 
-/// Get current preempt count
-pub fn preempt_count() -> u32 {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_count called before per-CPU initialization"
-    );
-    hal_percpu::Aarch64PerCpu::preempt_count()
+pub fn context_count() -> u32 {
+    todo!()
 }
 
-/// Clear PREEMPT_ACTIVE bit
-pub fn clear_preempt_active() {
-    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        return;
-    }
-    unsafe {
-        hal_percpu::Aarch64PerCpu::clear_preempt_active();
-    }
+/// How many preemption holds this CPU's counter records.
+pub fn preemption_depth() -> u32 {
+    todo!()
 }
 
-/// Get pending softirq bitmap
-pub fn softirq_pending() -> u32 {
-    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        return 0;
-    }
-    hal_percpu::Aarch64PerCpu::softirq_pending()
+pub fn clear_return_guard() {
+    todo!()
 }
 
-/// Set softirq pending bit
-pub fn raise_softirq(nr: u32) {
-    debug_assert!(nr < 32, "Invalid softirq number");
-    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        EARLY_SOFTIRQ_PENDING.fetch_or(1 << nr, Ordering::Release);
-        return;
-    }
-    unsafe {
-        hal_percpu::Aarch64PerCpu::raise_softirq(nr);
-    }
+pub fn deferred_pending() -> u32 {
+    todo!()
 }
 
-/// Clear softirq pending bit
-pub fn clear_softirq(nr: u32) {
-    debug_assert!(nr < 32, "Invalid softirq number");
-    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        return;
-    }
-    unsafe {
-        hal_percpu::Aarch64PerCpu::clear_softirq(nr);
-    }
+pub fn post_deferred(nr: u32) {
+    todo!()
 }
 
-/// Process pending softirqs (minimal implementation)
-pub fn do_softirq() {
-    if in_interrupt() || in_softirq() {
-        return;
-    }
-    softirq_enter();
-    let pending = softirq_pending();
-    if pending != 0 {
-        for nr in 0..32 {
-            if (pending & (1 << nr)) != 0 {
-                clear_softirq(nr);
-            }
-        }
-    }
-    softirq_exit();
+pub fn clear_deferred(nr: u32) {
+    todo!()
 }
 
 /// Get the target TTBR0 for next exception return

@@ -1311,7 +1311,7 @@ impl SerialLogger {
         let may_wait = !LOG_IDLE_DRAIN.load(Ordering::Acquire)
             || (crate::per_cpu::is_initialized()
                 && crate::arch_interrupts_enabled()
-                && crate::per_cpu::preempt_count() == 0);
+                && crate::per_cpu::context_count() == 0);
         if may_wait {
             // Make room first, so a backlog does not drop this line.
             let backlog = crate::arch_without_interrupts(|| {
@@ -1395,7 +1395,7 @@ fn write_notices_from_thread() {
     if crate::log_notice::pending()
         && crate::per_cpu::is_initialized()
         && crate::arch_interrupts_enabled()
-        && !crate::per_cpu::in_interrupt()
+        && !crate::per_cpu::in_irq_context()
     {
         write_notices();
     }

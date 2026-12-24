@@ -376,7 +376,7 @@ impl PosixTimers {
         let mut pass = 0;
         for timer in table.timers.iter_mut() {
             if timer.signal.rebind_job(is_job_control(timer.signo)) {
-                crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::Timer);
+                crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::Timer);
             } else if timer.signal.due_for.load(Ordering::Acquire) == REBIND {
                 let thread = match timer.notify {
                     Notify::Thread(tid) => Some(tid),
@@ -427,7 +427,7 @@ impl PosixTimers {
             if is_job_control(timer.signo) {
                 timer.signal.due_for.store(JOB, Ordering::Release);
                 JOB_DUE.fetch_add(1, Ordering::AcqRel);
-                crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::Timer);
+                crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::Timer);
                 continue;
             }
             match pick(thread, timer.signo) {
@@ -561,8 +561,8 @@ impl DueClaim<'_> {
 fn register_job_control_softirq() {
     static REGISTERED: spin::Once<()> = spin::Once::new();
     REGISTERED.call_once(|| {
-        crate::task::softirqd::register_softirq_handler(
-            crate::task::softirqd::SoftirqType::Timer,
+        crate::task::deferred_work::set_deferred_handler(
+            crate::task::deferred_work::DeferredKind::Timer,
             generate_job_control,
         );
     });
@@ -573,7 +573,7 @@ fn register_job_control_softirq() {
 /// timer pass.
 pub fn retry_job_control() {
     if JOB_DUE.load(Ordering::Acquire) != 0 {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::Timer);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::Timer);
     }
 }
 
@@ -583,7 +583,7 @@ pub fn retry_job_control() {
 /// the default stops the process now and is consumed, else it is queued.
 /// Never waits for the process manager: when it is busy the scheduler's next
 /// pass raises the softirq again.
-fn generate_job_control(_: crate::task::softirqd::SoftirqType) {
+fn generate_job_control(_: crate::task::deferred_work::DeferredKind) {
     if JOB_DUE.load(Ordering::Acquire) == 0 {
         return;
     }

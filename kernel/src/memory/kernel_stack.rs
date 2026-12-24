@@ -867,7 +867,7 @@ pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
     // can still hold a stale exception or scheduler frame from their previous
     // owner (e.g. an idle/schedule_from_kernel frame near the top of a
     // stack). If a later ret-based kernel resume
-    // (aarch64_ret_to_kernel_context / schedule_from_kernel) is ever
+    // (aarch64_resume_kernel_thread / schedule_from_kernel) is ever
     // dispatched onto this stack before that region has been overwritten by
     // the new owner's own execution, it can read that stale data instead of
     // state rebuilt from the fresh Thread.context, landing on idle's leftover

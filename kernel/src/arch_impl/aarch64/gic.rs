@@ -233,10 +233,15 @@ const IRQS_PER_PRIORITY_REG: u32 = 4;
 /// Number of IRQs per target register (4 IRQs, 8 bits each)
 const IRQS_PER_TARGET_REG: u32 = 4;
 
-/// Default priority for all interrupts (lower = higher priority)
-const DEFAULT_PRIORITY: u8 = 0xA0;
-/// Priority mask threshold used by Linux for GIC CPU interface init.
-const LINUX_DEFAULT_PMR: u8 = 0xF0;
+/// The priority given to every interrupt.
+fn default_irq_priority() -> u8 {
+    todo!()
+}
+
+/// The priority mask that a CPU interface starts with.
+fn initial_priority_mask() -> u8 {
+    todo!()
+}
 
 /// Spurious interrupt ID (no pending interrupt)
 const SPURIOUS_IRQ: u32 = 1023;
@@ -486,7 +491,7 @@ impl Gicv2 {
 
         // Set default priority for all interrupts
         let num_priority_regs = (num_irqs + 3) / 4;
-        let priority_val = (DEFAULT_PRIORITY as u32) * 0x0101_0101; // Same priority in all 4 bytes
+        let priority_val = (default_irq_priority() as u32) * 0x0101_0101; // Same priority in all 4 bytes
         for i in 0..num_priority_regs {
             gicd_write(GICD_IPRIORITYR + (i as usize * 4), priority_val);
         }
@@ -517,7 +522,7 @@ impl Gicv2 {
     /// Initialize the GIC CPU interface
     fn init_cpu_interface() {
         // Set priority mask to accept all priorities
-        gicc_write(GICC_PMR, LINUX_DEFAULT_PMR as u32);
+        gicc_write(GICC_PMR, initial_priority_mask() as u32);
 
         // No preemption (binary point = 7 means all priority bits used for priority, none for subpriority)
         gicc_write(GICC_BPR, 7);
@@ -546,7 +551,7 @@ pub fn init_cpu_interface_secondary() {
     let version = ACTIVE_GIC_VERSION.load(Ordering::Acquire);
     match version {
         2 => {
-            gicc_write(GICC_PMR, LINUX_DEFAULT_PMR as u32);
+            gicc_write(GICC_PMR, initial_priority_mask() as u32);
             gicc_write(GICC_BPR, 7);
             gicc_write(GICC_CTLR, 0x7);
         }
@@ -554,9 +559,6 @@ pub fn init_cpu_interface_secondary() {
             // Get CPU ID from MPIDR_EL1 for redistributor offset
             let cpu_id = get_cpu_id_from_mpidr();
 
-            // ICC system registers are per-CPU and independent of the
-            // redistributor MMIO aperture. Bring SRE/PMR/IGRPEN up before any
-            // GICR range guard so every CPU emits the SRE audit line.
             init_gicv3_cpu_interface(false);
 
             if !validate_gicr_range_for_cpu(cpu_id) {
@@ -620,7 +622,7 @@ impl InterruptController for Gicv2 {
                 // idempotent (guarded by GICR_PROBED), so calling it again
                 // inside init_gicv3_redistributor(0) is a no-op.
                 probe_and_validate_gicr();
-                refresh_gicr_rdist_map(GICR_RDIST_SLOTS);
+                init_gicr_rdist_map(GICR_RDIST_SLOTS);
                 init_gicv3_distributor();
                 init_gicv3_redistributor(0); // CPU 0
                 init_gicv3_cpu_interface(true);
@@ -665,7 +667,7 @@ impl InterruptController for Gicv2 {
             // reports GICv2. Parallels exposes GICv3 hardware with GICR
             // but the loader reports version 2.
             let ctlr = gicd_read(GICD_CTLR);
-            let are_enabled = (ctlr & GICD_CTLR_ARE_NS) != 0;
+            let are_enabled = (ctlr & gicd_ctlr_are_ns()) != 0;
 
             if version >= 3 || are_enabled {
                 // GICv3 / ARE mode: Route SPI to current CPU via GICD_IROUTER
@@ -1180,7 +1182,7 @@ pub fn enable_spi_on_cpu(irq: u32, cpu_id: usize) {
     LAST_ENABLE_SPI_OUTCOME.store(0, Ordering::Release);
 
     if version >= 3 {
-        let mapped_affinity = GICR_PER_CPU_AFFINITY[cpu_id].load(Ordering::Acquire);
+        let mapped_affinity = mapped_gicr_affinity(cpu_id);
         let affinity = if mapped_affinity != 0 {
             mapped_affinity
         } else {
@@ -1363,44 +1365,10 @@ pub fn dump_irq_state(irq: u32) {
 /// Each redistributor has two 64KB frames: RD_base and SGI_base.
 const GICR_FRAME_SIZE: usize = 0x2_0000; // 128KB per CPU (2 x 64KB frames)
 const GICR_SGI_OFFSET: usize = 0x1_0000; // SGI_base is second 64KB frame
-const GICR_TYPER_LAST: u64 = 1 << 4;
 const GICR_RDIST_SLOTS: usize = crate::arch_impl::aarch64::smp::MAX_CPUS;
 
 /// GICR RD_base registers
 const GICR_WAKER: usize = 0x014;
-const GICR_TYPER: usize = 0x008;
-
-static GICR_PER_CPU_BASE: [AtomicU64; GICR_RDIST_SLOTS] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-];
-static GICR_PER_CPU_TYPER: [AtomicU64; GICR_RDIST_SLOTS] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-];
-static GICR_PER_CPU_AFFINITY: [AtomicU64; GICR_RDIST_SLOTS] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-];
-
 /// GICR SGI_base registers (at GICR_SGI_OFFSET from RD_base)
 const GICR_IGROUPR0: usize = 0x080;
 const GICR_ISENABLER0: usize = 0x100;
@@ -1415,11 +1383,25 @@ const GICR_ICFGR0: usize = 0xC00;
 /// all SPIs to CPU 0, so the wrong write was harmless. Fixed to match spec.
 const GICD_IROUTER: usize = 0x6000;
 
-/// GICv3 GICD_CTLR bits (Non-Secure register view, matching Linux irq-gic-v3.c)
-const GICD_CTLR_ENABLE_GRP0: u32 = 1 << 0; // Enable Group 0 (RAZ/WI from NS when DS=0)
-const GICD_CTLR_ENABLE_GRP1_NS: u32 = 1 << 1; // Enable Group 1 Non-Secure
-const GICD_CTLR_ARE_NS: u32 = 1 << 4; // Affinity Routing Enable, NS (RAO/WI for GICv3)
-const GICD_CTLR_DS: u32 = 1 << 6; // Disable Security (RAZ/WI from NS, but VMware may allow)
+/// Enable bit for Group 0 in GICD_CTLR.
+fn gicd_ctlr_enable_grp0() -> u32 {
+    todo!()
+}
+
+/// Enable bit for Non-secure Group 1 in GICD_CTLR.
+fn gicd_ctlr_enable_grp1_ns() -> u32 {
+    todo!()
+}
+
+/// Affinity routing bit in GICD_CTLR.
+fn gicd_ctlr_are_ns() -> u32 {
+    todo!()
+}
+
+/// Disable Security bit in GICD_CTLR.
+fn gicd_ctlr_ds() -> u32 {
+    todo!()
+}
 
 /// Get current CPU's linear ID from MPIDR_EL1.
 /// For simple SMP, Aff0 is the CPU number.
@@ -1431,16 +1413,8 @@ fn get_cpu_id_from_mpidr() -> usize {
     (mpidr & 0xFF) as usize
 }
 
-fn mpidr_to_gicr_affinity(mpidr: u64) -> u32 {
-    let aff0 = mpidr & 0xff;
-    let aff1 = (mpidr >> 8) & 0xff;
-    let aff2 = (mpidr >> 16) & 0xff;
-    let aff3 = (mpidr >> 32) & 0xff;
-    ((aff3 << 24) | (aff2 << 16) | (aff1 << 8) | aff0) as u32
-}
-
 fn expected_gicr_affinity_for_cpu(cpu_id: usize) -> u32 {
-    mpidr_to_gicr_affinity(cpu_id as u64)
+    todo!()
 }
 
 #[inline]
@@ -1460,25 +1434,8 @@ fn gicr_write_at_rd_base(rd_base_phys: usize, offset: usize, value: u32) {
 }
 
 #[inline]
-fn gicr_read_u64_at_rd_base(rd_base_phys: usize, offset: usize) -> u64 {
-    unsafe {
-        let addr = (GIC_HHDM + rd_base_phys + offset) as *const u64;
-        super::mmio::read64(addr)
-    }
-}
-
-#[inline]
 fn gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
-    if cpu_id >= GICR_RDIST_SLOTS {
-        return None;
-    }
-
-    let rd_base = GICR_PER_CPU_BASE[cpu_id].load(Ordering::Acquire);
-    if rd_base == 0 {
-        None
-    } else {
-        Some(rd_base as usize)
-    }
+    todo!()
 }
 
 fn fallback_gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
@@ -1493,6 +1450,11 @@ fn fallback_gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
     } else {
         Some(crate::platform_config::gicr_base_phys() as usize + cpu_id * GICR_FRAME_SIZE)
     }
+}
+
+/// The affinity found for `cpu_id`'s redistributor, 0 for none.
+fn mapped_gicr_affinity(cpu_id: usize) -> u64 {
+    todo!()
 }
 
 fn gicr_init_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
@@ -1518,52 +1480,8 @@ fn validate_gicr_range_for_cpu(cpu_id: usize) -> bool {
     true
 }
 
-fn refresh_gicr_rdist_map(max_cpus: usize) {
-    if !GICR_VALID.load(Ordering::Acquire) {
-        return;
-    }
-
-    let target_cpus = max_cpus.min(GICR_RDIST_SLOTS);
-    for cpu_id in 0..target_cpus {
-        GICR_PER_CPU_BASE[cpu_id].store(0, Ordering::Release);
-        GICR_PER_CPU_TYPER[cpu_id].store(0, Ordering::Release);
-        GICR_PER_CPU_AFFINITY[cpu_id].store(0, Ordering::Release);
-    }
-
-    let base = crate::platform_config::gicr_base_phys() as usize;
-    let gicr_size = crate::platform_config::gicr_size() as usize;
-    let max_frames = if gicr_size > 0 {
-        (gicr_size / GICR_FRAME_SIZE).max(1)
-    } else {
-        GICR_RDIST_SLOTS
-    };
-
-    for frame in 0..max_frames {
-        let rd_base = base + frame * GICR_FRAME_SIZE;
-        let typer = gicr_read_u64_at_rd_base(rd_base, GICR_TYPER);
-        let affinity = (typer >> 32) as u32;
-
-        for cpu_id in 0..target_cpus {
-            if expected_gicr_affinity_for_cpu(cpu_id) == affinity {
-                GICR_PER_CPU_BASE[cpu_id].store(rd_base as u64, Ordering::Release);
-                GICR_PER_CPU_TYPER[cpu_id].store(typer, Ordering::Release);
-                GICR_PER_CPU_AFFINITY[cpu_id].store(affinity as u64, Ordering::Release);
-                break;
-            }
-        }
-
-        if (typer & GICR_TYPER_LAST) != 0 {
-            break;
-        }
-    }
-}
-
-/// Build the Linux-style redistributor map.
-///
-/// Linux walks each 128KB redistributor frame and matches `GICR_TYPER[63:32]`
-/// to the CPU affinity value; see irq-gic-v3.c `gic_populate_rdist()`.
 pub fn init_gicr_rdist_map(max_cpus: usize) {
-    refresh_gicr_rdist_map(max_cpus);
+    todo!()
 }
 
 /// Initialize GICv3 Distributor (GICD).
@@ -1595,7 +1513,7 @@ fn init_gicv3_distributor() {
 
     // Set default priority for all SPIs
     let num_priority_regs = (num_irqs + 3) / 4;
-    let priority_val = (DEFAULT_PRIORITY as u32) * 0x0101_0101;
+    let priority_val = (default_irq_priority() as u32) * 0x0101_0101;
     for i in 8..num_priority_regs {
         // Skip first 8 regs (SGI/PPI priorities in GICR)
         gicd_write(GICD_IPRIORITYR + (i as usize * 4), priority_val);
@@ -1605,7 +1523,7 @@ fn init_gicv3_distributor() {
     // even from NS EL1. If it works, IGROUPR0 becomes writable.
     gicd_write(
         GICD_CTLR,
-        GICD_CTLR_DS | GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_GRP0 | GICD_CTLR_ENABLE_GRP1_NS,
+        gicd_ctlr_ds() | gicd_ctlr_are_ns() | gicd_ctlr_enable_grp0() | gicd_ctlr_enable_grp1_ns(),
     );
     unsafe {
         core::arch::asm!("dsb sy", options(nomem, nostack));
@@ -1616,14 +1534,14 @@ fn init_gicv3_distributor() {
     let ctlr_readback = gicd_read(GICD_CTLR);
     crate::serial_println!(
         "[gic] GICD_CTLR wrote {:#x}, readback={:#x}",
-        GICD_CTLR_DS | GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_GRP0 | GICD_CTLR_ENABLE_GRP1_NS,
+        gicd_ctlr_ds() | gicd_ctlr_are_ns() | gicd_ctlr_enable_grp0() | gicd_ctlr_enable_grp1_ns(),
         ctlr_readback
     );
 
     // Track whether DS=1 took effect. When DS=0, Group 0 ICC system registers
     // (ICC_BPR0_EL1, ICC_IGRPEN0_EL1, ICC_IAR0_EL1, ICC_EOIR0_EL1) are
     // UNDEFINED from NS EL1 — accessing them causes a sync exception (EC=0x0).
-    let ds_set = (ctlr_readback & GICD_CTLR_DS) != 0;
+    let ds_set = (ctlr_readback & gicd_ctlr_ds()) != 0;
     DS_ENABLED.store(ds_set, Ordering::Release);
     if !ds_set {
         crate::serial_println!(
@@ -1632,241 +1550,12 @@ fn init_gicv3_distributor() {
     }
 }
 
-/// Initialize GICv3 Redistributor (GICR) for a specific CPU.
 fn init_gicv3_redistributor(cpu_id: usize) {
-    // On the first call (CPU 0), probe the GICR base address before touching
-    // any GICR MMIO.  On M5 Max under Parallels the loader may report the
-    // wrong base (0x02000000 instead of the real hardware address), causing a
-    // Synchronous External Abort (DFSC=0x10) on the very first GICR read.
-    if cpu_id == 0 {
-        probe_and_validate_gicr();
-    }
-
-    // If the probe failed (or no valid GICR was found) skip all GICR MMIO.
-    // GICv3 can deliver timer interrupts via ICC system registers alone on
-    // some platforms; skipping GICR init degrades behaviour but won't crash.
-    if !GICR_VALID.load(Ordering::Acquire) {
-        crate::serial_println!(
-            "[gic] CPU {} skipping GICR init (no valid GICR address found)",
-            cpu_id
-        );
-        return;
-    }
-
-    let Some(rd_base) = gicr_init_rd_base_for_cpu(cpu_id) else {
-        crate::serial_println!(
-            "[gic] CPU {} has no redistributor frame, skipping GICR init",
-            cpu_id
-        );
-        return;
-    };
-
-    // Wake up the redistributor
-    let waker = gicr_read_at_rd_base(rd_base, GICR_WAKER);
-    gicr_write_at_rd_base(rd_base, GICR_WAKER, waker & !(1 << 1)); // Clear ProcessorSleep
-
-    // Wait for ChildrenAsleep to clear.
-    // GICv3 spec: redistributor's ChildrenAsleep bit must clear after we
-    // clear ProcessorSleep. CPU-management handshake (NOT event polling) —
-    // Linux uses cpu_relax() in gic_redist_wait_for_rwp() for the equivalent
-    // loop. Bounded by 10,000 iterations. Allowlisted per
-    // docs/polling-allowlist.md.
-    for _ in 0..10_000 {
-        let w = gicr_read_at_rd_base(rd_base, GICR_WAKER);
-        if (w & (1 << 2)) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
-    }
-
-    // Configure SGIs (0-15) and PPIs (16-31) in the redistributor
-
-    // Set all SGI/PPI to Group 1
-    gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_IGROUPR0, 0xFFFF_FFFF);
-
-    // Barrier to ensure the write completes before readback
-    unsafe {
-        core::arch::asm!("dsb sy", options(nomem, nostack));
-        core::arch::asm!("isb", options(nomem, nostack));
-    }
-
-    // Read back IGROUPR0 to verify the write took effect
-    let igroupr0 = gicr_read_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_IGROUPR0);
-
-    if cpu_id == 0 {
-        crate::serial_println!(
-            "[gic] GICR_IGROUPR0: wrote 0xFFFFFFFF, readback={:#010x}",
-            igroupr0
-        );
-    }
-
-    if igroupr0 == 0 {
-        // IGROUPR0 is RAZ/WI — security extensions prevent NS writes.
-        // All interrupts are stuck in Group 0 (FIQ delivery).
-        if cpu_id == 0 {
-            USE_GROUP0.store(true, Ordering::Release);
-            crate::serial_println!("[gic] IGROUPR0 RAZ/WI — all interrupts are Group 0 (FIQ)");
-            if DS_ENABLED.load(Ordering::Acquire) {
-                crate::serial_println!("[gic] DS=1: using ICC_IAR0/EOIR0 for Group 0 interrupts");
-            } else {
-                crate::serial_println!(
-                    "[gic] DS=0: using ICC_IAR1/EOIR1 (hypervisor maps Group 0 to NS Group 1)"
-                );
-            }
-        }
-    }
-
-    // Disable all SGI/PPI first
-    gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ICENABLER0, 0xFFFF_FFFF);
-
-    // Set default priority for SGIs and PPIs
-    for i in 0..8u32 {
-        let priority_val = (DEFAULT_PRIORITY as u32) * 0x0101_0101;
-        gicr_write_at_rd_base(
-            rd_base,
-            GICR_SGI_OFFSET + GICR_IPRIORITYR0 + (i as usize * 4),
-            priority_val,
-        );
-    }
-
-    // Configure PPIs as level-triggered (default)
-    gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ICFGR0, 0); // SGIs: always edge
-    gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ICFGR0 + 4, 0); // PPIs: level-triggered
-
-    // SGI admission enable — load-bearing.
-    //
-    // Added by F32j (commit 946b2812, PR #328), retained by PR #334.
-    // Without enabling the SGIs Breenix actually uses (SGI_RESCHEDULE,
-    // SGI_TIMER_REARM and SGI_WAKE) in each CPU's GICR_ISENABLER0, the SGIs
-    // can latch
-    // in GICR_ISPENDR0 but never be admitted by the CPU interface —
-    // ICC_HPPIR1_EL1 returns spurious (1023) and the reschedule IPI is
-    // silently dropped. F32i validated this via linux-probe comparison
-    // (20/20 Linux wakes of idle CPU0 in 14-54µs on same Parallels hypervisor).
-    // Linux parity: /tmp/linux-v6.8/drivers/irqchip/irq-gic-v3.c::gic_cpu_config.
-    //
-    // Keep this ISENABLER write: any future SGI Breenix introduces (beyond
-    // SGI 0, 1 and 2) must also be OR'd into this mask. The `dsb sy; isb` after
-    // the write ensures the CPU interface sees the enable before any
-    // subsequent SGI send.
-    //
-    // Background: planning/cpu0-user-guard-autopsy/README.md records the
-    // CPU0 regression this fix was part of addressing.
-    let sgi_enable_mask = (1u32 << super::constants::SGI_RESCHEDULE)
-        | (1u32 << super::constants::SGI_TIMER_REARM)
-        | (1u32 << super::constants::SGI_WAKE)
-        | (1u32 << super::constants::SGI_SLAB_DRAIN);
-    #[cfg(feature = "boot_tests")]
-    let sgi_enable_mask = sgi_enable_mask | (1u32 << super::constants::SGI_TEST_ACTION);
-    gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ISENABLER0, sgi_enable_mask);
-    unsafe {
-        core::arch::asm!("dsb sy", options(nomem, nostack));
-        core::arch::asm!("isb", options(nomem, nostack));
-    }
+    todo!()
 }
 
-/// Initialize GICv3 CPU Interface via ICC system registers.
 fn init_gicv3_cpu_interface(boot_cpu: bool) {
-    unsafe {
-        // Enable system register interface (ICC_SRE_EL1)
-        let sre: u64 = 0x7; // SRE | DFB | DIB
-        core::arch::asm!("msr icc_sre_el1, {}", in(reg) sre, options(nomem, nostack));
-        core::arch::asm!("isb", options(nomem, nostack));
-
-        let request_split = !crate::platform_config::is_vmware();
-
-        // Request ICC_CTLR_EL1.EOImode; the request may be ignored. Split mode
-        // matches Linux's regular gic_handle_irq() path; VMware requests
-        // single-step mode because HVF rejects ICC_DIR_EL1 deactivation.
-        let icc_ctlr: u64;
-        core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) icc_ctlr, options(nomem, nostack));
-        let new_ctlr = if request_split {
-            icc_ctlr | (1u64 << 1)
-        } else {
-            icc_ctlr & !(1u64 << 1)
-        };
-        core::arch::asm!("msr icc_ctlr_el1, {}", in(reg) new_ctlr, options(nomem, nostack));
-        core::arch::asm!("isb", options(nostack, preserves_flags));
-        // Parallels ignores the EOImode write (ICC_CTLR_EL1 reads 0x40300 after
-        // writing 0x40302) even though the architecture defines it as RW;
-        // use the read-back value. In mode 0 early EOIR would deactivate a
-        // level IRQ before its handler has cleared the source.
-        let effective_ctlr: u64;
-        core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) effective_ctlr, options(nomem, nostack));
-        let split_enabled = effective_ctlr & (1u64 << 1) != 0;
-        if boot_cpu {
-            EFFECTIVE_SPLIT_EOI.store(split_enabled, Ordering::Release);
-        } else {
-            let boot_split = EFFECTIVE_SPLIT_EOI.load(Ordering::Relaxed);
-            assert_eq!(
-                split_enabled, boot_split,
-                "GIC secondary EOImode differs from boot CPU"
-            );
-        }
-        if split_enabled {
-            crate::serial_println!("[gic] EOImode=1 effective: split priority-drop/DIR");
-        } else if request_split {
-            crate::serial_println!(
-                "[gic] EOImode=0 effective (requested 1, write ignored): EOI+deactivate after handler"
-            );
-        } else {
-            crate::serial_println!(
-                "[gic] EOImode=0 effective (requested 0): EOI+deactivate after handler"
-            );
-        }
-        crate::serial_println!(
-            "[gic] ICC_CTLR_EL1: {icc_ctlr:#x}, wrote {new_ctlr:#x}, read back {effective_ctlr:#x} (EOImode requested={}, effective={})",
-            u8::from(request_split),
-            u8::from(split_enabled)
-        );
-        if request_split != split_enabled {
-            crate::serial_println!(
-                "[gic] EOImode request differs from readback; using effective mode {}",
-                u8::from(split_enabled)
-            );
-        }
-
-        // Set priority mask to accept all (ICC_PMR_EL1)
-        let pmr: u64 = LINUX_DEFAULT_PMR as u64;
-        core::arch::asm!("msr icc_pmr_el1, {}", in(reg) pmr, options(nomem, nostack));
-
-        // No preemption for Group 1 (ICC_BPR1_EL1)
-        let bpr: u64 = 7;
-        core::arch::asm!("msr icc_bpr1_el1, {}", in(reg) bpr, options(nomem, nostack));
-
-        // Group 0 Binary Point Register (ICC_BPR0_EL1):
-        // Only accessible from NS EL1 when DS=1. When DS=0, this register is
-        // UNDEFINED and accessing it causes a sync exception (EC=0x0).
-        if DS_ENABLED.load(Ordering::Acquire) {
-            core::arch::asm!("msr icc_bpr0_el1, {}", in(reg) bpr, options(nomem, nostack));
-        }
-
-        // Enable Group 1 interrupts (ICC_IGRPEN1_EL1) — always accessible from NS EL1
-        let grpen: u64 = 1;
-        core::arch::asm!("msr icc_igrpen1_el1, {}", in(reg) grpen, options(nomem, nostack));
-
-        // Group 0 Enable (ICC_IGRPEN0_EL1):
-        // Only accessible from NS EL1 when DS=1. When DS=0, this register is
-        // UNDEFINED. The hypervisor manages Group 0 enable on our behalf.
-        if DS_ENABLED.load(Ordering::Acquire) {
-            core::arch::asm!("msr icc_igrpen0_el1, {}", in(reg) grpen, options(nomem, nostack));
-        }
-
-        core::arch::asm!("isb", options(nomem, nostack));
-
-        // Parallels requires these ICC readbacks after enabling Group 1. They
-        // are not diagnostic output; removing them has caused userspace spawn
-        // progress to stall after early compositor frames.
-        let sre_readback: u64;
-        let ctlr_readback: u64;
-        let pmr_readback: u64;
-        let igrpen1_readback: u64;
-        core::arch::asm!("mrs {}, icc_sre_el1", out(reg) sre_readback, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) ctlr_readback, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_pmr_el1", out(reg) pmr_readback, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_igrpen1_el1", out(reg) igrpen1_readback, options(nomem, nostack));
-        core::hint::black_box((sre_readback, ctlr_readback, pmr_readback, igrpen1_readback));
-    }
+    todo!()
 }
 
 /// Read GICR_ISENABLER0 for a specific CPU (SGI/PPI enable register).

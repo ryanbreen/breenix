@@ -194,7 +194,7 @@ fn now_ns() -> u64 {
 }
 
 fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let (r, kick) = {
         let mut core = panic::lock(&CORE);
         let r = core.as_mut().map(f);
@@ -219,7 +219,7 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
         ring_doorbell();
         RUNG.fetch_max(made, Ordering::AcqRel);
     }
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     #[cfg(target_arch = "x86_64")]
     let (r, mut retired_pins) = r;
     // A pin's last Target can re-enter resource retirement. Drop it with neither
@@ -260,11 +260,11 @@ pub(crate) fn write_ownership_census(
     text: &mut dyn core::fmt::Write,
     scratch: &mut crate::fs::procfs::report::Scratch<'_>,
 ) -> core::fmt::Result {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let capacity = panic::lock(&CORE).as_ref().map_or(0, |c| c.resources.len().min(CENSUS_ROWS));
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     let mut rows = scratch.rows(capacity);
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let counts = {
         let core = panic::lock(&CORE);
         core.as_ref().map(|c| {
@@ -289,7 +289,7 @@ pub(crate) fn write_ownership_census(
             (c.resources.len(), c.contexts.len(), c.procs.len(), c.subs.len(), c.syncs.len(), c.canvas.len())
         })
     };
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     let rows = rows.as_slice();
     writeln!(text, "gpu-core counts={counts:?} omitted={}",
         counts.map_or(0, |c| c.0.saturating_sub(rows.len())))?;

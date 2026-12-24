@@ -5,10 +5,10 @@ fn read(path: &str) -> String {
 }
 #[test]
 fn daemon_is_cpu_local_and_checks_pending_after_park_publication() {
-    let core = read("kernel/src/task/softirqd.rs");
+    let core = read("kernel/src/task/deferred_work.rs");
     assert!(core.contains("kthread_run_on_cpu(ksoftirqd_fn"));
     assert!(core.contains("KSOFTIRQD.get(current_cpu())"));
-    assert!(core.contains("kthread_park_if(|| per_cpu::softirq_pending() == 0)"));
+    assert!(core.contains("kthread_park_if(|| per_cpu::deferred_pending() == 0)"));
     let kthread = read("kernel/src/task/kthread.rs");
     let park = kthread.split("pub fn kthread_park_if").nth(1).unwrap();
     assert!(park.find("parked.store(true").unwrap() < park.find("!should_park()").unwrap());
@@ -34,12 +34,12 @@ fn scorers_require_oracle() {
 }
 #[test]
 fn limit_wakes_daemon_and_counter_is_at_callback() {
-    let source = read("kernel/src/task/softirqd.rs");
+    let source = read("kernel/src/task/deferred_work.rs");
     let limit = source.split("if restart_count >= MAX_SOFTIRQ_RESTART").nth(1).unwrap().split("return true;").next().unwrap();
     assert!(limit.contains("wakeup_ksoftirqd();"));
-    let daemon = source.split("fn ksoftirqd_fn()").nth(1).unwrap().split("pub fn init_softirq").next().unwrap();
-    assert!(daemon.contains("KSOFTIRQD_TASKLET_DISPATCHES.increment();"));
-    assert!(daemon.find("KSOFTIRQD_TASKLET_DISPATCHES.increment();").unwrap() < daemon.find("handler(softirq_type);").unwrap());
+    let daemon = source.split("fn ksoftirqd_fn()").nth(1).unwrap().split("pub fn init_deferred_work").next().unwrap();
+    assert!(daemon.contains("WORKER_PROBE_DISPATCHES.increment();"));
+    assert!(daemon.find("WORKER_PROBE_DISPATCHES.increment();").unwrap() < daemon.find("handler(softirq_type);").unwrap());
 }
 #[test]
 fn scorer_rejects_forged_ok_and_reports_starvation_separately() {
@@ -85,12 +85,12 @@ fn park_final_check_and_unpark_flag_share_scheduler_serialization() {
 }
 #[test]
 fn boot_cpu_daemon_is_published_only_after_boot_preemption_pin_is_released() {
-    let core = read("kernel/src/task/softirqd.rs");
-    assert!(core.contains("cpu == 0 && crate::per_cpu_aarch64::preempt_count() != 0"));
+    let core = read("kernel/src/task/deferred_work.rs");
+    assert!(core.contains("cpu == 0 && crate::per_cpu_aarch64::context_count() != 0"));
     let main = read("kernel/src/main_aarch64.rs");
     let release = main.split("fn release_boot_preempt_pin()").nth(1).unwrap()
         .split("\n}\n").next().unwrap();
-    assert!(release.find("preempt_enable();").unwrap() < release.find("init_online_daemons();").unwrap());
+    assert!(release.find("preemption_release();").unwrap() < release.find("start_deferred_workers();").unwrap());
     // Since E2.4 (design §6) the production continuation hands PID 1 to the
     // init-loader kernel thread, then drops the pin once and becomes CPU 0's
     // idle loop, as the testing continuation does.

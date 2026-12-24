@@ -1386,7 +1386,7 @@ static CONTEXT_SWITCH_COUNT: core::sync::atomic::AtomicU64 = core::sync::atomic:
 /// starts running init — it must NOT be marked idle. Secondary CPUs will be
 /// marked idle when they enter their idle loops and the first scheduling
 /// decision runs. This prevents the timer handler from falsely setting
-/// need_resched on every tick for CPUs that are actually running real work.
+/// resched_wanted on every tick for CPUs that are actually running real work.
 #[cfg(target_arch = "aarch64")]
 static CPU_IS_IDLE: [AtomicBool; MAX_CPUS] = [
     AtomicBool::new(false),
@@ -1567,9 +1567,9 @@ fn registered_idle_cpu(scheduler: &Scheduler, tid: u64) -> Option<usize> {
 #[cfg(feature = "percpu_stack_custody_oracle")]
 pub fn zero_tid_idle_probe() -> Option<(u64, bool)> {
     with_scheduler(|scheduler| {
-        let swapper_tid = scheduler.cpu_state[0].idle_thread;
+        let idle_tid = scheduler.cpu_state[0].idle_thread;
         let zero_resolves = registered_idle_cpu(scheduler, 0).is_some();
-        (swapper_tid, zero_resolves)
+        (idle_tid, zero_resolves)
     })
 }
 
@@ -2453,7 +2453,7 @@ static LEAVING_STACK_WAITERS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0)
 
 /// x86_64: a reschedule requested of this CPU by another, consumed when the
 /// reschedule IPI (or any later interrupt) returns through
-/// `check_need_resched_and_switch`. `need_resched` itself is written by its
+/// `check_need_resched_and_switch`. `resched_wanted` itself is written by its
 /// own CPU only.
 #[cfg(target_arch = "x86_64")]
 static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
@@ -2469,9 +2469,7 @@ pub fn note_x86_interrupt_return(cpu: usize) {
         return;
     }
     crate::arch_impl::x86_64::smp::credit_ticks(cpu, crate::per_cpu::running_idle_thread());
-    // Bits 0-28 of the preempt count: the preempt, softirq, hardirq and NMI
-    // counts and PREEMPT_ACTIVE.
-    if crate::per_cpu::preempt_count() & 0x1FFF_FFFF == 0 {
+    if crate::per_cpu::context_count() & 0x1FFF_FFFF == 0 {
         DISPATCHABLE_RETURN_TICK[cpu].store(crate::time::get_ticks(), Ordering::Relaxed);
     }
     let leaving = LEAVING_STACK[cpu].load(Ordering::Relaxed);
@@ -2479,7 +2477,7 @@ pub fn note_x86_interrupt_return(cpu: usize) {
         release_leaving_stack(cpu, leaving);
     }
     if RESCHED_REQUESTED[cpu].swap(false, Ordering::AcqRel) {
-        crate::per_cpu::set_need_resched(true);
+        crate::per_cpu::set_resched_wanted(true);
     }
 }
 
@@ -2504,7 +2502,7 @@ fn release_leaving_stack(cpu: usize, thread_id: u64) {
 /// (`setup_idle_return`, from `kernel_stack_top`), so the CPU is off the
 /// outgoing thread's: checked here against the stack pointer, since a missing
 /// idle stack falls back to another. `stack_top`/`stack_bottom` do not bound
-/// that stack: swapper/0 is built with a zero `stack_top`. Until now the entry was released only at the CPU's next
+/// that stack: idle/0 is built with a zero `stack_top`. Until now the entry was released only at the CPU's next
 /// interrupt, and an idle CPU whose housekeeping masked interrupts, waiting on
 /// shootdown acknowledgements, kept the thread from every other CPU for that
 /// long: up to 35 ms under the x86 gate.
@@ -2542,7 +2540,7 @@ pub fn release_outgoing_stack_from_idle() {
 /// pinned wake is held for this one.
 ///
 /// A device interrupt taken on an idle CPU buffers its waiter's wake here and
-/// sets this CPU's need_resched, and this pass is where that reschedule lands.
+/// sets this CPU's resched_wanted, and this pass is where that reschedule lands.
 /// It used to leave the buffer alone: with every CPU idle and the waiter
 /// already switched off its own CPU, nothing ran a full pass, and a completed
 /// disk request was seen only when the waiter's one-second wait slice expired.
@@ -2639,18 +2637,18 @@ pub(crate) fn expire_signal_timers_arm64() {
 /// away from it; a `Requeue` has already returned it to running, so the
 /// switch requeues it.
 #[cfg(target_arch = "x86_64")]
-pub fn current_thread_exit_switch(need_resched: bool) -> super::park::ExitSwitch {
-    let runnable = super::park::exit_switch(super::park::ExitThread::Runnable, need_resched);
+pub fn current_thread_exit_switch(resched_wanted: bool) -> super::park::ExitSwitch {
+    let runnable = super::park::exit_switch(super::park::ExitThread::Runnable, resched_wanted);
     let local = without_interrupts(|| {
         let mut local = rq::local()?;
         let current = local.state().current_thread?;
-        local.thread(current).map(|thread| super::park::apply_exit_switch(thread, need_resched))
+        local.thread(current).map(|thread| super::park::apply_exit_switch(thread, resched_wanted))
     });
     local.unwrap_or_else(|| {
         with_scheduler(|sched| {
             sched
                 .current_thread_mut()
-                .map_or(runnable, |current| super::park::apply_exit_switch(current, need_resched))
+                .map_or(runnable, |current| super::park::apply_exit_switch(current, resched_wanted))
         })
         .unwrap_or(runnable)
     })
@@ -4897,9 +4895,9 @@ impl Scheduler {
                 // switch back to the deferred thread. Without this, idle would
                 // spin in HLT for an entire quantum (50ms) before rescheduling.
                 #[cfg(target_arch = "x86_64")]
-                crate::per_cpu::set_need_resched(true);
+                crate::per_cpu::set_resched_wanted(true);
                 #[cfg(target_arch = "aarch64")]
-                crate::per_cpu_aarch64::set_need_resched(true);
+                crate::per_cpu_aarch64::set_resched_wanted(true);
             } else {
                 // Idle is the only runnable thread - keep running it.
                 // No context switch needed.
@@ -5007,7 +5005,7 @@ impl Scheduler {
             if !self.retain_cpu_affine_thread(tid, cpu) {
                 self.per_cpu_queues[cpu].push_back(tid);
             }
-            crate::per_cpu_aarch64::set_need_resched(true);
+            crate::per_cpu_aarch64::set_resched_wanted(true);
             self.send_resched_ipi_toward(cpu);
             #[cfg(feature = "boot_tests")]
             crate::task::strand_oracle::note_pending_next_resolved(tid);
@@ -5070,6 +5068,13 @@ impl Scheduler {
         self.cpu_state[cpu].pending_next = Some(tid);
         self.resolve_pending_next_locked(cpu);
         true
+    }
+
+    /// Publish the state of the thread this CPU is about to switch away from.
+    /// True when the caller must requeue it once its context is saved.
+    #[cfg(target_arch = "aarch64")]
+    fn publish_outgoing(&mut self) -> bool {
+        todo!()
     }
 
     /// Schedule the next thread, but do NOT add the old thread to the ready queue.
@@ -5136,72 +5141,7 @@ impl Scheduler {
         }
         self.observe_watched_exit_kicks();
 
-        // If current thread is still runnable, mark it as Ready but DON'T add to queue.
-        //
-        // Linux invariant: a task published as runnable must either already be
-        // queued, still be current, or have an unloseable handoff marker.  The
-        // AArch64 context-switch tail cannot enqueue the old thread until its
-        // context is saved, so publish previous_thread before Ready for the
-        // deferred case.  That keeps other CPUs from observing Ready without a
-        // queue/deferred owner.
-        let mut should_requeue_old = false;
-        if let Some(current_id) = self.cpu_state[Self::current_cpu_id()].current_thread {
-            if current_id != self.cpu_state[Self::current_cpu_id()].idle_thread {
-                let (is_terminated, is_blocked, terminated_owner_pid) =
-                    if let Some(current) = self.get_thread(current_id) {
-                        let was_terminated = current.state == ThreadState::Terminated;
-                        // ThreadState::is_blocked() (#673 review, m4).
-                        let was_blocked = current.state.is_blocked();
-
-                        (
-                            was_terminated,
-                            was_blocked,
-                            was_terminated.then_some(current.owner_pid).flatten(),
-                        )
-                    } else {
-                        (true, false, None)
-                    };
-
-                // This peer scheduling pass is declining to dispatch a thread
-                // already quarantined by terminate_process_threads. Consume the
-                // matching teardown kick without taking any additional lock.
-                if let Some(owner_pid) = terminated_owner_pid {
-                    observe_exit_kick(owner_pid);
-                }
-
-                let published_ready = !is_terminated && !is_blocked;
-                let in_queue = self.per_cpu_queues.iter().any(|q| q.contains(&current_id));
-                // Instead of adding to a queue, just record whether we SHOULD
-                should_requeue_old = published_ready && !in_queue;
-                if published_ready {
-                    if should_requeue_old {
-                        self.cpu_state[Self::current_cpu_id()].previous_thread = Some(current_id);
-                    }
-                    if let Some(current) = self.get_thread_mut(current_id) {
-                        current.charge_cpu(crate::time::get_cpu_ticks());
-                        current.set_ready();
-                    }
-                    WAKE_SITE_SCHEDULE.fetch_add(1, Ordering::Relaxed);
-                    record_ready_site(current_id, READY_SITE_SCHEDULE);
-                    if should_requeue_old {
-                        ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
-                    } else if in_queue {
-                        ENQUEUE_ALREADY_QUEUED_OK.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                trace_sched_diag(
-                    TRACE_SCHED_DIAG_CURRENT_READY,
-                    current_id,
-                    current_id,
-                    0,
-                    ((should_requeue_old as u32) << 31)
-                        | ((in_queue as u32) << 30)
-                        | self.ready_queue_length() as u32,
-                );
-                // NOTE: We intentionally do NOT push to any queue here.
-                // The caller will do so after saving context via requeue_thread_after_save().
-            }
-        }
+        let mut should_requeue_old = self.publish_outgoing();
 
         // Check for expired timer-blocked threads and wake them
         self.wake_expired_timers();
@@ -5352,14 +5292,14 @@ impl Scheduler {
         };
 
         // An idle CPU that passed over the withheld victim here (its interrupt
-        // return) leaves need_resched set, so its idle loop schedules inline
+        // return) leaves resched_wanted set, so its idle loop schedules inline
         // next and takes the victim there.
         #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
         if victim_withheld
             && current_is_idle
             && next_thread_id == self.cpu_state[current_cpu].idle_thread
         {
-            set_need_resched();
+            set_resched_wanted();
         }
 
         // Nothing else is runnable. The outgoing thread is not on any queue --
@@ -5570,7 +5510,7 @@ impl Scheduler {
                 // deferred push, either way we must save context first.
                 should_requeue_old = true;
                 next_thread_id = self.cpu_state[current_cpu].idle_thread;
-                crate::per_cpu_aarch64::set_need_resched(true);
+                crate::per_cpu_aarch64::set_resched_wanted(true);
             } else {
                 trace_sched_diag(
                     TRACE_SCHED_DIAG_RETURN_NONE,
@@ -6361,7 +6301,7 @@ impl Scheduler {
     /// Unblock a thread that was waiting for a signal
     /// Called when a signal is delivered to a blocked thread
     ///
-    /// NOTE: This function sets the need_resched flag when a thread is successfully
+    /// NOTE: This function sets the resched_wanted flag when a thread is successfully
     /// unblocked to ensure it gets scheduled promptly. This is critical for pause()
     /// to wake up in a timely manner when a signal arrives.
     pub fn unblock_for_signal(&mut self, thread_id: u64) {
@@ -6430,7 +6370,7 @@ impl Scheduler {
                 // Without this, the thread is added to ready queue but the scheduler
                 // doesn't know to switch to it, causing pause() to timeout waiting for
                 // the next timer tick instead of waking up immediately.
-                set_need_resched();
+                set_resched_wanted();
             }
         }
         self.expedite_signal_recipient(thread_id);
@@ -6457,7 +6397,7 @@ impl Scheduler {
                 self.cpu_state[cpu].promoted_wake = Some(thread_id);
             }
             if cpu == Self::current_cpu_id() {
-                set_need_resched();
+                set_resched_wanted();
             } else {
                 self.send_resched_ipi_to_cpu(cpu);
             }
@@ -6504,7 +6444,7 @@ impl Scheduler {
     /// Unblock a thread that was waiting for a child to exit
     /// Called when a child process terminates
     ///
-    /// NOTE: This function sets the need_resched flag when a thread is successfully
+    /// NOTE: This function sets the resched_wanted flag when a thread is successfully
     /// unblocked to ensure it gets scheduled promptly. This is critical for waitpid()
     /// to wake up in a timely manner when a child exits.
     pub fn unblock_for_child_exit(&mut self, thread_id: u64) {
@@ -6549,7 +6489,7 @@ impl Scheduler {
                 // CRITICAL: Request reschedule so the unblocked thread can run promptly.
                 // Without this, the thread is added to ready queue but the scheduler
                 // doesn't know to switch to it, causing waitpid() to hang.
-                set_need_resched();
+                set_resched_wanted();
             }
         }
     }
@@ -6598,14 +6538,14 @@ impl Scheduler {
     }
 
     /// Make the CPU running `thread_id` reach a scheduling point soon: this
-    /// CPU through need_resched, another through a reschedule IPI.
+    /// CPU through resched_wanted, another through a reschedule IPI.
     pub fn kick_thread(&self, thread_id: u64) {
         for (cpu, state) in self.cpu_state.iter().enumerate() {
             if state.current_thread != Some(thread_id) {
                 continue;
             }
             if cpu == Self::current_cpu_id() {
-                set_need_resched();
+                set_resched_wanted();
             } else {
                 self.send_resched_ipi_to_cpu(cpu);
             }
@@ -6958,10 +6898,10 @@ impl Scheduler {
                 // may dispatch a thread queued ahead of the waiter. On x86 a
                 // kernel thread that parks on a raw halt while Running (the
                 // console executor) can then only be switched out on
-                // need_resched or quantum expiry, so without this request a
+                // resched_wanted or quantum expiry, so without this request a
                 // completion whose waiter is queued behind it can wait up to
                 // a full quantum.
-                set_need_resched();
+                set_resched_wanted();
             }
         }
         wake
@@ -8318,7 +8258,7 @@ impl Scheduler {
             ready_lengths: [usize; MAX_CPUS],
             ready_first: [[u64; QUEUE_PREVIEW]; MAX_CPUS],
             ready_first_lengths: [usize; MAX_CPUS],
-            need_resched: [bool; MAX_CPUS],
+            resched_wanted: [bool; MAX_CPUS],
         }
 
         let snapshot = with_scheduler(|scheduler| {
@@ -8333,7 +8273,7 @@ impl Scheduler {
                 ready_lengths: [0; MAX_CPUS],
                 ready_first: [[0; QUEUE_PREVIEW]; MAX_CPUS],
                 ready_first_lengths: [0; MAX_CPUS],
-                need_resched: [false; MAX_CPUS],
+                resched_wanted: [false; MAX_CPUS],
             };
 
             #[cfg(target_arch = "aarch64")]
@@ -8347,14 +8287,14 @@ impl Scheduler {
                 snapshot.idle_threads[cpu] = cpu_state.idle_thread;
                 snapshot.current_cpus[cpu] = cpu_state.current_thread == Some(tid);
                 snapshot.ready_lengths[cpu] = scheduler.per_cpu_queues[cpu].len();
-                snapshot.need_resched[cpu] = {
+                snapshot.resched_wanted[cpu] = {
                     #[cfg(target_arch = "aarch64")]
                     {
-                        crate::per_cpu_aarch64::need_resched_for_cpu(cpu)
+                        crate::per_cpu_aarch64::resched_wanted_for_cpu(cpu)
                     }
                     #[cfg(not(target_arch = "aarch64"))]
                     {
-                        cpu == 0 && crate::per_cpu::need_resched()
+                        cpu == 0 && crate::per_cpu::resched_wanted()
                     }
                 };
 
@@ -8407,7 +8347,7 @@ impl Scheduler {
                 snapshot.idle_threads[cpu],
                 snapshot.ready_lengths[cpu],
                 &snapshot.ready_first[cpu][..snapshot.ready_first_lengths[cpu]],
-                snapshot.need_resched[cpu],
+                snapshot.resched_wanted[cpu],
             );
         }
     }
@@ -8473,10 +8413,10 @@ impl Scheduler {
         (0..MAX_CPUS).any(|cpu| self.cpu_state[cpu].previous_thread == Some(thread_id))
     }
 
-    /// Set this CPU's need_resched flag (called from within lock hold, no lock needed).
+    /// Set this CPU's resched_wanted flag (called from within lock hold, no lock needed).
     #[cfg(target_arch = "aarch64")]
     pub fn set_need_resched_inner(&self) {
-        crate::per_cpu_aarch64::set_need_resched(true);
+        crate::per_cpu_aarch64::set_resched_wanted(true);
     }
 
     /// Fix stale cpu_state where it says idle but a real thread is running.
@@ -8569,7 +8509,7 @@ impl Scheduler {
                 self.per_cpu_queues[cpu].push_back(previous);
             }
             ENQUEUE_DEFERRED_DRAINED_OK.fetch_add(1, Ordering::Relaxed);
-            set_need_resched();
+            set_resched_wanted();
         }
     }
 
@@ -8699,7 +8639,7 @@ fn spawn_x86(
         // idle CPU sees it without an interrupt (`resched_elided_x86`).
         if spot.announce {
             if spot.cpu == current_cpu_id_raw() {
-                set_need_resched();
+                set_resched_wanted();
             } else {
                 request_resched_queued_x86(spot.cpu);
             }
@@ -8981,7 +8921,7 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
                     // asking this one to reschedule would only preempt whatever
                     // it is running (#1172).
                     if spot.cpu == Scheduler::current_cpu_id() {
-                        set_need_resched();
+                        set_resched_wanted();
                     }
                     // Wake a CPU to pick up the new thread immediately rather
                     // than at its next timer tick.
@@ -8996,7 +8936,7 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
                 );
                 scheduler.add_thread_inner(thread, room, false);
                 if cpu == Scheduler::current_cpu_id() {
-                    set_need_resched();
+                    set_resched_wanted();
                 }
                 scheduler.send_resched_ipi_to_cpu(cpu);
             }
@@ -9067,7 +9007,7 @@ pub(crate) fn spawn_on_cpu_for_test(thread: Box<Thread>, cpu: usize) {
             .expect("scheduler not initialized for test placement");
         BOOT_TEST_CPU_AFFINITY[cpu].store(thread_id, Ordering::Release);
         scheduler.add_thread_on_cpu_for_test(thread, cpu);
-        crate::per_cpu_aarch64::set_need_resched(true);
+        crate::per_cpu_aarch64::set_resched_wanted(true);
         scheduler.send_resched_ipi_to_cpu(cpu);
     });
 }
@@ -9108,7 +9048,7 @@ pub fn release_cpu_affine_thread_for_test(thread_id: u64) -> bool {
         }
         let current_cpu = Scheduler::current_cpu_id();
         scheduler.per_cpu_queues[current_cpu].push_back(thread_id);
-        set_need_resched();
+        set_resched_wanted();
         true
     })
 }
@@ -9142,7 +9082,7 @@ pub(crate) fn spawn_pinned_where_placed_for_test(thread: Box<Thread>) -> usize {
             .position(|queue| queue.contains(&thread_id))
             .unwrap_or_else(Scheduler::current_cpu_id);
         BOOT_TEST_CPU_AFFINITY[placed_cpu].store(thread_id, Ordering::Release);
-        crate::per_cpu_aarch64::set_need_resched(true);
+        crate::per_cpu_aarch64::set_resched_wanted(true);
         scheduler.send_resched_ipi_toward(placed_cpu);
         placed_cpu
     })
@@ -9218,12 +9158,12 @@ fn reclaim_terminated_threads_from_idle_pass() {
     if cpu < MAX_CPUS && IDLE_RECLAIM_TICK[cpu].swap(tick, Ordering::Relaxed) == tick {
         return;
     }
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let reclaimed_threads = reclaim_x86().unwrap_or_default();
     #[cfg(feature = "testing")]
     idle_release_probe::hold();
     release_reclaimed_threads(reclaimed_threads);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 pub fn reclaim_terminated_threads() {
@@ -9234,7 +9174,7 @@ pub fn reclaim_terminated_threads() {
     // exited, on its way out through `schedule`: a timer interrupt in between
     // switched away from it for good, and the threads it harvested stayed
     // allocated (#1712).
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // Harvest with interrupts masked, then release outside the scheduler lock.
     // ARM64 also masks interrupts during release; x86 keeps them available
@@ -9256,7 +9196,7 @@ pub fn reclaim_terminated_threads() {
     #[cfg(all(target_arch = "x86_64", feature = "testing"))]
     idle_release_probe::hold();
     release_reclaimed_threads(reclaimed_threads);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 /// Forced reproduction of the window the x86 bracket above closes.
@@ -9267,9 +9207,9 @@ pub fn reclaim_terminated_threads() {
 /// halting with interrupts enabled until a timer tick is taken while a
 /// reschedule is pending. With the bracket, the timer cannot dispatch idle,
 /// the pass finishes and prints `IDLE_RELEASE_PROBE: release kept its CPU`.
-/// Without its `preempt_disable()`, that tick dispatches idle, the pass never
+/// Without its `preemption_hold()`, that tick dispatches idle, the pass never
 /// finishes, and the next reclamation by any thread more than `ABANDONED_MS`
-/// later panics. Without its `preempt_enable()`, idle's count grows by one per
+/// later panics. Without its `preemption_release()`, idle's count grows by one per
 /// pass, and idle's next pass panics on that. Either panic fails the testing
 /// boot.
 #[cfg(all(target_arch = "x86_64", feature = "testing"))]
@@ -9315,7 +9255,7 @@ mod idle_release_probe {
             return;
         }
         // Idle runs at a count of zero, so the bracket alone accounts for one.
-        if crate::per_cpu::preempt_count() & 0xFF > 1 {
+        if crate::per_cpu::context_count() & 0xFF > 1 {
             panic!("x86 idle reclamation left preemption disabled");
         }
         let cpu = crate::per_cpu::cpu_id() as u64;
@@ -9353,7 +9293,7 @@ mod idle_release_probe {
                     crate::serial::write_str_bounded("IDLE_RELEASE_PROBE: release kept its CPU\n");
                     break;
                 }
-                None if super::is_need_resched() => requested_at = Some(tick),
+                None if super::is_resched_wanted() => requested_at = Some(tick),
                 _ => {}
             }
             x86_64::instructions::interrupts::enable_and_hlt();
@@ -9464,7 +9404,7 @@ fn release_reclaimed_threads(mut reclaimed_threads: alloc::vec::Vec<Box<Thread>>
 ///
 /// Used when manually starting the first userspace thread (init process).
 /// The thread is added to the scheduler's thread list and marked as current,
-/// but NOT added to the ready queue and need_resched is NOT set.
+/// but NOT added to the ready queue and resched_wanted is NOT set.
 /// This allows the thread to run without the scheduler trying to preempt it.
 #[allow(dead_code)]
 pub fn spawn_as_current(thread: Box<Thread>) {
@@ -9473,7 +9413,7 @@ pub fn spawn_as_current(thread: Box<Thread>) {
         let mut scheduler_lock = lock_scheduler();
         if let Some(scheduler) = scheduler_lock.as_mut() {
             scheduler.add_thread_as_current(thread);
-            // NOTE: Do NOT set need_resched - we want this thread to run
+            // NOTE: Do NOT set resched_wanted - we want this thread to run
         } else {
             panic!("Scheduler not initialized");
         }
@@ -9553,34 +9493,6 @@ pub fn schedule() -> Option<(u64, u64)> {
     };
 
     result
-}
-
-/// Special scheduling point called from IRQ exit path
-/// This is safe to call from IRQ context when returning to user or idle
-#[allow(dead_code)]
-pub fn preempt_schedule_irq() {
-    // IMPORTANT: This function must NOT call schedule()!
-    //
-    // The schedule() function updates scheduler.current_thread, but the actual
-    // context switch only happens on the assembly IRETQ path. Calling schedule()
-    // here would desync scheduler state from reality:
-    //   1. Thread A is running
-    //   2. preempt_schedule_irq calls schedule(), sets current_thread = B
-    //   3. We return through softirq_exit -> irq_exit -> timer ISR -> IRETQ
-    //   4. IRETQ returns to thread A's context (no switch happened)
-    //   5. Scheduler thinks B is running, but A is actually running
-    //   6. Next schedule() saves A's regs to B's context -> corruption
-    //
-    // Instead, we leave need_resched set. The assembly interrupt return path
-    // (check_need_resched_and_switch) will:
-    //   1. Check need_resched
-    //   2. Call schedule() to decide what to switch to
-    //   3. Perform the actual context switch before IRETQ
-    //
-    // See also: yield_current() which similarly just sets need_resched
-    // and the ARCHITECTURAL CONSTRAINT comment near schedule().
-
-    // No-op: Let the assembly IRETQ path handle context switching
 }
 
 /// Check whether the current thread is the idle thread.
@@ -10365,7 +10277,7 @@ pub fn set_user_affinity(tid: u64, pin: Option<super::thread::CpuPin>) -> bool {
         if let Some(cpu) = (0..MAX_CPUS).find(|&cpu| sched.cpu_state[cpu].current_thread == Some(tid)) {
             if cpu != home {
                 if cpu == Scheduler::current_cpu_id() {
-                    set_need_resched();
+                    set_resched_wanted();
                 } else {
                     sched.send_resched_ipi_to_cpu(cpu);
                 }
@@ -10818,7 +10730,7 @@ pub fn update_sched_policy<E>(
         let queued = (0..MAX_CPUS).find(|&cpu| scheduler.per_cpu_queues[cpu].contains(&tid));
         for cpu in [running, queued].into_iter().flatten() {
             if cpu == here {
-                set_need_resched();
+                set_resched_wanted();
             } else {
                 scheduler.send_resched_ipi_to_cpu(cpu);
             }
@@ -10871,7 +10783,7 @@ pub fn update_sched_boost(
             let queued = (0..MAX_CPUS).find(|&cpu| scheduler.per_cpu_queues[cpu].contains(&tid));
             for cpu in [running, queued].into_iter().flatten() {
                 if cpu == here {
-                    set_need_resched();
+                    set_resched_wanted();
                 } else {
                     scheduler.send_resched_ipi_to_cpu(cpu);
                 }
@@ -11090,9 +11002,9 @@ pub fn yield_current() {
     //   4. Timer fires, schedule() returns (B, C), saves thread A's regs to thread B's context
     //   5. Thread B's context is now corrupted with thread A's registers
     //
-    // Instead, just set need_resched flag. The actual scheduling decision and context
+    // Instead, just set resched_wanted flag. The actual scheduling decision and context
     // switch will happen at the next interrupt return via check_need_resched_and_switch.
-    set_need_resched();
+    set_resched_wanted();
 }
 
 // NOTE: get_pending_switch() was removed because it called schedule() which mutates
@@ -11128,7 +11040,7 @@ fn post_resched_arm64(cpu: usize) {
 fn request_resched_arm64(cpu: usize) {
     post_resched_arm64(cpu);
     if cpu == current_cpu_id_raw() {
-        set_need_resched();
+        set_resched_wanted();
     } else if cpu < online_cpus() {
         send_sgi_outside_scheduler_lock(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE, cpu);
     }
@@ -11140,62 +11052,22 @@ fn request_resched_arm64(cpu: usize) {
 pub(super) fn request_resched_queued_arm64(cpu: usize) {
     post_resched_arm64(cpu);
     if cpu == current_cpu_id_raw() {
-        set_need_resched();
+        set_resched_wanted();
     } else if cpu < online_cpus() {
         send_elidable_resched_outside_scheduler_lock(cpu);
     }
 }
 
-/// Ask this CPU to reschedule at its next preemption point.
-///
-/// The request is this CPU's alone. Another CPU is asked with a reschedule
-/// IPI, whose handler sets that CPU's own flag. There used to be a global flag
-/// beside the per-CPU one, set by every request and cleared by whichever CPU
-/// looked first: an idle CPU's tick, a quantum expiring or a spawn on one CPU
-/// then made a busy thread on another CPU give up its CPU at its next syscall
-/// return, once a millisecond on a machine with an idle CPU (#1172).
-pub fn set_need_resched() {
-    #[cfg(target_arch = "x86_64")]
-    crate::per_cpu::set_need_resched(true);
-    #[cfg(target_arch = "aarch64")]
-    crate::per_cpu_aarch64::set_need_resched(true);
+pub fn set_resched_wanted() {
+    todo!()
 }
 
-/// Check and clear this CPU's need_resched flag (called from interrupt return path)
-pub fn check_and_clear_need_resched() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let per_cpu = crate::per_cpu::need_resched();
-        if per_cpu {
-            crate::per_cpu::set_need_resched(false);
-        }
-        per_cpu || wake_inbox_pending_here()
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let per_cpu = crate::per_cpu_aarch64::need_resched();
-        if per_cpu {
-            crate::per_cpu_aarch64::set_need_resched(false);
-        }
-        per_cpu
-            || RESCHED_REQUESTED.get(current_cpu_id_raw()).is_some_and(|flag| flag.load(Ordering::Acquire))
-            || wake_inbox_pending_here()
-    }
+pub fn take_resched_wanted() -> bool {
+    todo!()
 }
 
-/// Check if this CPU's need_resched flag is set (without clearing it)
-/// Used by can_schedule() to determine if kernel threads should be rescheduled
-pub fn is_need_resched() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        crate::per_cpu::need_resched() || wake_inbox_pending_here()
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        crate::per_cpu_aarch64::need_resched()
-            || RESCHED_REQUESTED.get(current_cpu_id_raw()).is_some_and(|flag| flag.load(Ordering::Acquire))
-            || wake_inbox_pending_here()
-    }
+pub fn is_resched_wanted() -> bool {
+    todo!()
 }
 
 /// Count pending wake nodes for one CPU, for diagnosis.
@@ -11254,7 +11126,7 @@ pub enum WakeOutcome {
 
 /// Wake `tid` from any context.
 pub fn wake_thread_any_context(tid: u64) -> WakeOutcome {
-    if crate::per_cpu::is_initialized() && crate::per_cpu::in_interrupt() {
+    if crate::per_cpu::is_initialized() && crate::per_cpu::in_irq_context() {
         if publish_irq_wake(tid, WAKE_GENERIC).is_some() {
             WakeOutcome::Buffered
         } else {
@@ -11263,7 +11135,7 @@ pub fn wake_thread_any_context(tid: u64) -> WakeOutcome {
     } else {
         match unblock_thread(tid) {
             Some(UnblockOutcome::Transitioned) => {
-                set_need_resched();
+                set_resched_wanted();
                 WakeOutcome::Applied
             }
             Some(UnblockOutcome::AlreadyRunnable) => WakeOutcome::AlreadyRunnable,
@@ -11328,7 +11200,7 @@ fn publish_wake(tid: u64, bits: u64, placement_home: Option<usize>) -> Option<u6
 
 fn kick_wake_inbox(cpu: usize) {
     if cpu == current_cpu_id_raw() {
-        set_need_resched();
+        set_resched_wanted();
         return;
     }
     // An awake idle CPU sees the entry at its gate check, or, leaving idle,
@@ -11371,7 +11243,7 @@ fn drain_wake_inbox(cpu: usize, apply: impl FnMut(u64, u64)) {
     // SAFETY: callers serialize the drain with the inbox owner's lock.
     if unsafe { inbox.drain(apply) } {
         WAKE_INBOX_CPUS.fetch_or(bit, Ordering::Release);
-        set_need_resched();
+        set_resched_wanted();
     }
 }
 
@@ -11775,7 +11647,7 @@ pub mod tests {
     /// This caused scheduler state to desync from reality, corrupting child process
     /// register state during fork.
     ///
-    /// The fix changed yield_current() to only set the need_resched flag, deferring
+    /// The fix changed yield_current() to only set the resched_wanted flag, deferring
     /// the actual scheduling decision to the next interrupt return.
     pub fn test_yield_current_does_not_modify_scheduler_state() {
         log::info!("=== TEST: yield_current() scheduler state invariant ===");
@@ -11784,7 +11656,7 @@ pub mod tests {
         let thread_id_before = current_thread_id();
         log::info!("Thread ID before yield_current(): {:?}", thread_id_before);
 
-        // Call yield_current() - this should ONLY set need_resched flag
+        // Call yield_current() - this should ONLY set resched_wanted flag
         yield_current();
 
         // Capture the current thread ID after yield
@@ -11801,15 +11673,15 @@ pub mod tests {
              yield_current() must ONLY set need_resched flag, not call schedule()."
         );
 
-        // Verify that need_resched was set
-        let need_resched = crate::per_cpu::need_resched();
+        // Verify that resched_wanted was set
+        let resched_wanted = crate::per_cpu::resched_wanted();
         assert!(
-            need_resched,
+            resched_wanted,
             "yield_current() should have set the need_resched flag"
         );
 
-        // Clean up: clear the need_resched flag to avoid affecting other tests
-        crate::per_cpu::set_need_resched(false);
+        // Clean up: clear the resched_wanted flag to avoid affecting other tests
+        crate::per_cpu::set_resched_wanted(false);
 
         log::info!("=== TEST PASSED: yield_current() correctly preserves scheduler state ===");
     }
@@ -11846,7 +11718,7 @@ pub fn run_scheduler_tests() {
         }
 
         // Clean up
-        crate::per_cpu::set_need_resched(false);
+        crate::per_cpu::set_resched_wanted(false);
     }
 }
 
@@ -12069,7 +11941,7 @@ pub fn nudge_retirement_grace_for_test() {
             }
         }
     }
-    set_need_resched();
+    set_resched_wanted();
 }
 
 /// proc_stat(5) and proc_loadavg(5) exclude the idle tasks.

@@ -325,6 +325,6 @@ pub fn handle_interrupt(irq: u8) {
     let mut isr = Port::<u8>::new(IO_BASE.load(Ordering::Relaxed) + ISR_STATUS);
     // SAFETY: a read of the device's own ISR register.
     if unsafe { isr.read() } & 1 != 0 {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
 }

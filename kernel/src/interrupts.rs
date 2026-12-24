@@ -294,8 +294,8 @@ pub fn enable_virtio_irq() {
 }
 
 extern "x86-interrupt" fn debug_handler(stack_frame: InterruptStackFrame) {
-    // Enter exception context - use preempt_disable for exceptions (not IRQs)
-    crate::per_cpu::preempt_disable();
+    // Enter exception context - use preemption_hold for exceptions (not IRQs)
+    crate::per_cpu::preemption_hold();
 
     // Check if we came from userspace
     let from_userspace = (stack_frame.code_segment.0 & 3) == 3;
@@ -322,7 +322,7 @@ extern "x86-interrupt" fn debug_handler(stack_frame: InterruptStackFrame) {
     }
 
     // Decrement preempt count on exception exit
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 /// Rust breakpoint handler called from assembly entry point
@@ -336,9 +336,9 @@ pub extern "C" fn rust_breakpoint_handler(frame_ptr: *mut u64) {
     // straight to the port land inside another CPU's line.
     crate::serial_println!("BP_HANDLER_ENTRY!");
 
-    // Enter exception context - use preempt_disable for exceptions (not IRQs)
+    // Enter exception context - use preemption_hold for exceptions (not IRQs)
     crate::serial_println!("About to call preempt_disable from BP handler");
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     crate::serial_println!("Called preempt_disable from BP handler");
 
     // Parse the frame structure
@@ -378,7 +378,7 @@ pub extern "C" fn rust_breakpoint_handler(frame_ptr: *mut u64) {
 
     // Decrement preempt count on exception exit
     crate::serial_println!("BP handler: About to call preempt_enable");
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     crate::serial_println!("BP handler: Called preempt_enable, exiting handler");
 }
 
@@ -467,14 +467,14 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(stack_frame: InterruptStack
     };
 
     // Enter hardware IRQ context
-    crate::per_cpu::irq_enter();
+    crate::per_cpu::device_irq_begin();
 
     // The keyboard driver decodes the byte and reports the key to the input core.
     crate::keyboard::on_scancode(scancode);
 
     crate::arch_impl::x86_64::irq::eoi(InterruptIndex::Keyboard.as_u8());
 
-    crate::per_cpu::irq_exit();
+    crate::per_cpu::device_irq_end();
 }
 
 extern "x86-interrupt" fn serial_interrupt_handler(stack_frame: InterruptStackFrame) {
@@ -483,7 +483,7 @@ extern "x86-interrupt" fn serial_interrupt_handler(stack_frame: InterruptStackFr
     use x86_64::instructions::port::Port;
 
     // Enter hardware IRQ context
-    crate::per_cpu::irq_enter();
+    crate::per_cpu::device_irq_begin();
 
     // Read from COM1 data port while data is available
     let mut lsr_port = Port::<u8>::new(0x3F8 + 5); // Line Status Register
@@ -510,7 +510,7 @@ extern "x86-interrupt" fn serial_interrupt_handler(stack_frame: InterruptStackFr
     crate::arch_impl::x86_64::irq::eoi(InterruptIndex::Serial.as_u8());
 
     // Exit hardware IRQ context
-    crate::per_cpu::irq_exit();
+    crate::per_cpu::device_irq_end();
 }
 
 /// IRQ 10 shared PCI handler (network, storage and sound)
@@ -521,7 +521,7 @@ extern "x86-interrupt" fn irq10_handler(stack_frame: InterruptStackFrame) {
     // A trap from Ring 3 is system time until it returns there.
     let _trap_time = crate::task::thread::TrapTime::enter(stack_frame.code_segment.0 & 3 == 3);
     // Enter hardware IRQ context
-    crate::per_cpu::irq_enter();
+    crate::per_cpu::device_irq_begin();
 
     if crate::drivers::ahci::ahci_irq() == 10 {
         crate::drivers::ahci::handle_interrupt();
@@ -539,7 +539,7 @@ extern "x86-interrupt" fn irq10_handler(stack_frame: InterruptStackFrame) {
     crate::arch_impl::x86_64::irq::eoi(InterruptIndex::Irq10.as_u8());
 
     // Exit hardware IRQ context
-    crate::per_cpu::irq_exit();
+    crate::per_cpu::device_irq_end();
 }
 
 /// IRQ 11 shared PCI handler (network, storage and sound)
@@ -550,7 +550,7 @@ extern "x86-interrupt" fn irq11_handler(stack_frame: InterruptStackFrame) {
     // A trap from Ring 3 is system time until it returns there.
     let _trap_time = crate::task::thread::TrapTime::enter(stack_frame.code_segment.0 & 3 == 3);
     // Enter hardware IRQ context
-    crate::per_cpu::irq_enter();
+    crate::per_cpu::device_irq_begin();
 
     if crate::drivers::ahci::ahci_irq() == 11 {
         crate::drivers::ahci::handle_interrupt();
@@ -568,7 +568,7 @@ extern "x86-interrupt" fn irq11_handler(stack_frame: InterruptStackFrame) {
     crate::arch_impl::x86_64::irq::eoi(InterruptIndex::Irq11.as_u8());
 
     // Exit hardware IRQ context
-    crate::per_cpu::irq_exit();
+    crate::per_cpu::device_irq_end();
 }
 
 #[inline]
@@ -629,7 +629,7 @@ fn user_fault(stack_frame: &mut InterruptStackFrame, sig: u32, info: crate::sign
     });
     match caught {
         Some(Some(false)) => {
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
             end_faulting_user_thread(
                 stack_frame,
                 crate::per_cpu::current_thread_id_lock_free(),
@@ -655,7 +655,7 @@ fn user_fault(stack_frame: &mut InterruptStackFrame, sig: u32, info: crate::sign
 /// block. The thread is made non-runnable now so nothing dispatches it
 /// again, and the frame is rewritten to return to the idle loop.
 ///
-/// Called with the kernel's GS and with the exception's preempt_disable() in
+/// Called with the kernel's GS and with the exception's preemption_hold() in
 /// force, which this releases.
 fn end_faulting_user_thread(
     stack_frame: &mut InterruptStackFrame,
@@ -671,10 +671,10 @@ fn end_faulting_user_thread(
     }
 
     // Re-enable preemption before scheduling
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 
     // Force a reschedule to pick up the next thread
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 
     // Switch CR3 back to kernel page table
     unsafe {
@@ -720,7 +720,7 @@ extern "x86-interrupt" fn divide_by_zero_handler(mut stack_frame: InterruptStack
         return;
     }
     // Increment preempt count on exception entry
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // A held console draws this fatal report (ruling DEV-235).
     crate::console::panic_began();
@@ -734,7 +734,7 @@ extern "x86-interrupt" fn divide_by_zero_handler(mut stack_frame: InterruptStack
     // image carries.
     {
         // Decrement preempt count before panic
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         panic!("Kernel halted due to divide by zero exception");
     }
 }
@@ -753,7 +753,7 @@ extern "x86-interrupt" fn invalid_opcode_handler(mut stack_frame: InterruptStack
         return;
     }
     // Increment preempt count on exception entry
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // A held console draws this fatal report (ruling DEV-235).
     crate::console::panic_began();
@@ -773,7 +773,7 @@ extern "x86-interrupt" fn invalid_opcode_handler(mut stack_frame: InterruptStack
         crate::arch_impl::current::cpu::X86Cpu::halt();
     }
 
-    // Note: preempt_enable() is not called here since the CPU halts in the loop
+    // Note: preemption_release() is not called here since the CPU halts in the loop
 }
 
 /// #MF: an unmasked x87 exception, reported at the next x87 instruction. From
@@ -1228,7 +1228,7 @@ extern "x86-interrupt" fn page_fault_handler(
                 match caught {
                     Some(true) => crate::task::scheduler::retry_after_interrupts_x86(),
                     Some(false) => {
-                        crate::per_cpu::preempt_disable();
+                        crate::per_cpu::preemption_hold();
                         end_faulting_user_thread(
                             &mut stack_frame,
                             crate::per_cpu::current_thread_id_lock_free(),
@@ -1276,7 +1276,7 @@ extern "x86-interrupt" fn page_fault_handler(
         }
     }
 
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // Check if this is a guard page access
     if let Some(stack) = (!from_userspace)
@@ -1314,7 +1314,7 @@ extern "x86-interrupt" fn page_fault_handler(
     // instruction runs again; the default action ends the process below.
     if from_userspace {
         let Some(mut guard) = fault_manager(may_retry).ok() else {
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             return;
         };
         let mut needed = x86_64::structures::paging::PageTableFlags::PRESENT
@@ -1348,7 +1348,7 @@ extern "x86-interrupt" fn page_fault_handler(
             crate::task::scheduler::retry_after_interrupts_x86();
         }
         if raced || caught {
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             return;
         }
         end_faulting_user_thread(
@@ -1475,7 +1475,7 @@ extern "x86-interrupt" fn generic_handler(stack_frame: InterruptStackFrame) {
     // A trap from Ring 3 is system time until it returns there.
     let _trap_time = crate::task::thread::TrapTime::enter(stack_frame.code_segment.0 & 3 == 3);
     // Enter hardware IRQ context for unknown interrupts
-    crate::per_cpu::irq_enter();
+    crate::per_cpu::device_irq_begin();
 
     log::warn!(
         "UNHANDLED INTERRUPT from RIP {:#x}",
@@ -1490,7 +1490,7 @@ extern "x86-interrupt" fn generic_handler(stack_frame: InterruptStackFrame) {
     crate::arch_impl::x86_64::irq::eoi(PIC_2_OFFSET + 7);
 
     // Exit hardware IRQ context
-    crate::per_cpu::irq_exit();
+    crate::per_cpu::device_irq_end();
 }
 
 extern "x86-interrupt" fn stack_segment_fault_handler(
@@ -1511,7 +1511,7 @@ extern "x86-interrupt" fn stack_segment_fault_handler(
     }
 
     // Increment preempt count on exception entry
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // Check if this came from userspace
     let from_userspace = (stack_frame.code_segment.0 & 3) == 3;
@@ -1601,7 +1601,7 @@ extern "x86-interrupt" fn general_protection_fault_handler(
     crate::serial_println!("[DIAG:GPF] ==============================");
 
     // Increment preempt count on exception entry
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // Check if this came from userspace
     let from_userspace = (stack_frame.code_segment.0 & 3) == 3 || fault_on_user_return;
@@ -1729,7 +1729,7 @@ extern "x86-interrupt" fn general_protection_fault_handler(
             crate::process::with_process_manager(find_faulting_thread);
         } else {
             let Some(mut guard) = crate::process::try_manager() else {
-                crate::per_cpu::preempt_enable();
+                crate::per_cpu::preemption_release();
                 return;
             };
             let caught = guard.as_mut().is_some_and(|pm| {
@@ -1742,7 +1742,7 @@ extern "x86-interrupt" fn general_protection_fault_handler(
             if caught {
                 drop(guard);
                 crate::task::scheduler::retry_after_interrupts_x86();
-                crate::per_cpu::preempt_enable();
+                crate::per_cpu::preemption_release();
                 return;
             }
             if let Some(pm) = guard.as_mut() {
@@ -1760,10 +1760,10 @@ extern "x86-interrupt" fn general_protection_fault_handler(
         }
 
         // Re-enable preemption before scheduling
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
 
         // Force a reschedule to pick up the next thread
-        crate::task::scheduler::set_need_resched();
+        crate::task::scheduler::set_resched_wanted();
 
         log::info!("About to schedule next thread after killing faulting process...");
 
@@ -1805,7 +1805,7 @@ extern "x86-interrupt" fn general_protection_fault_handler(
     }
 
     // Kernel GPF - this is a bug, panic
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     panic!("General Protection Fault");
 }
 

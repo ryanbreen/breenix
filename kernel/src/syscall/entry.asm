@@ -66,12 +66,7 @@ syscall_save_registers:
     ; Clear direction flag for string operations
     cld
 
-    ; CRITICAL FIX: Clear PREEMPT_ACTIVE flag at syscall entry
-    ; This flag is set during syscall return to prevent context switches
-    ; from saving kernel register values as userspace context.
-    ; We clear it here to ensure a clean state for this syscall.
-    ; NOTE: This MUST be after swapgs so we access kernel gs, not user gs!
-    and dword [gs:32], 0xEFFFFFFF    ; Clear bit 28 (PREEMPT_ACTIVE = ~0x10000000)
+    ; TODO: a system call begins with no return window open on this CPU.
 
     ; CRITICAL: Save the process CR3 BEFORE switching to kernel CR3
     ; This allows us to restore it on exit if no context switch happens
@@ -113,10 +108,9 @@ syscall_save_registers:
     ; At this point, the interrupt frame has CS=0x33 (userspace) because we're
     ; returning from syscall, but registers still contain kernel data. If timer
     ; fires now, it would see from_userspace=true and save corrupted registers.
-    ; Linux keeps interrupts disabled throughout the entire syscall return path.
     cli
 
-    ; Reschedule before returning to userspace when this CPU's need_resched
+    ; Reschedule before returning to userspace when this CPU's resched_wanted
     ; (gs:36) is set: a quantum that expired during the syscall, sched_yield,
     ; exit. A tick taken inside the syscall cannot switch (preemption is
     ; disabled there), so without this a thread that spends its time in
@@ -126,8 +120,6 @@ syscall_save_registers:
     ; 2. the stack holds this thread's complete user context: the registers
     ;    pushed at entry, with the return value the handler stored in RAX,
     ;    and the user IRET frame
-    ; 3. PREEMPT_ACTIVE is still clear (entry cleared it), so the check sees
-    ;    the preempt count the handler left, zero, and may switch
     cmp byte [gs:36], 0
     je .syscall_return_to_user
     push rax                  ; Save syscall return value
@@ -145,27 +137,7 @@ syscall_save_registers:
     jz .syscall_return_to_kernel
 
 .syscall_return_to_user:
-    ; Keep PREEMPT_ACTIVE set while the user registers are restored.
-    or dword [gs:32], 0x10000000    ; Set bit 28 (PREEMPT_ACTIVE)
-
-    ; CRITICAL FIX Part 2: Decrement preempt_count in assembly BEFORE restoring registers
-    ; The Rust code called preempt_disable() at syscall entry and will call preempt_enable()
-    ; at syscall exit. But preempt_enable() happens BEFORE we restore registers!
-    ; This creates a window where timer interrupts can fire and see preempt_count=0
-    ; with kernel register values. To fix this, we manually decrement preempt_count
-    ; here in assembly, AFTER preempt_enable() and BEFORE restoring registers.
-    ;
-    ; Actually, the Rust code already called preempt_enable(), so preempt_count should
-    ; be 0 now. The issue is that timer interrupts can fire AFTER preempt_enable but
-    ; BEFORE we restore registers. Solution: Keep preempt_count elevated until after
-    ; registers are restored. But we can't modify the Rust code flow easily.
-    ;
-    ; Better solution: Set a flag that timer interrupts can check. Use preempt_count
-    ; bit 28 (PREEMPT_ACTIVE) to indicate "in syscall return path".
-    ; Linux uses PREEMPT_ACTIVE=0x10000000 (bit 28).
-    ;
-    ; PREEMPT_ACTIVE was set above, after the reschedule check, and remains set until
-    ; after registers are restored.
+    ; TODO: the return window opens here.
 
     ; Restore all general purpose registers in reverse push order
     pop r15    ; Last pushed, first popped
@@ -239,12 +211,7 @@ syscall_save_registers:
     ; We're currently in user GS mode, but next_cr3 is in kernel GS
     swapgs
 
-    ; CRITICAL FIX: Clear PREEMPT_ACTIVE now that registers are restored!
-    ; PREEMPT_ACTIVE (bit 28) was set at line 139 to protect register restoration.
-    ; Now that registers are restored and we're about to return to userspace, clear it.
-    ; Without this, PREEMPT_ACTIVE persists into subsequent timer interrupts, blocking
-    ; scheduling from the idle loop when the process later blocks on a syscall.
-    and dword [gs:32], 0xEFFFFFFF    ; Clear bit 28 (PREEMPT_ACTIVE)
+    ; TODO: the return window closes here.
 
     ; Read next_cr3 from per-CPU data (GS:64)
     mov rax, qword [gs:64]
@@ -297,30 +264,7 @@ syscall_save_registers:
     pop rdx
     pop rax
 
-    ; SYSRET is valid only for an unchanged 64-bit SYSCALL frame. Signal
-    ; delivery, exec, sigreturn and INT 0x80 retain the general IRETQ path.
-    cmp qword [rsp + 8], 0x33
-    jne .iret_return
-    cmp qword [rsp + 32], 0x2b
-    jne .iret_return
-    cmp rcx, [rsp]
-    jne .iret_return
-    cmp r11, [rsp + 16]
-    jne .iret_return
-    test r11, 0x10100             ; RF/TF require IRETQ semantics
-    jnz .iret_return
-    ; Intel SYSRET faults in Ring 0 for non-canonical RCX. Test before
-    ; installing the user RSP; a rejected target must use IRETQ instead.
-    push rax
-    mov rax, rcx
-    shl rax, 16
-    sar rax, 16
-    cmp rax, rcx
-    pop rax
-    jne .iret_return
-    mov rsp, [rsp + 24]
-    o64 sysret
-.iret_return:
+    ; TODO: a fast exit for the frames that allow one.
     iretq
     
     ; Should never reach here - add marker for triple fault debugging

@@ -115,20 +115,20 @@ impl lock_core::LockCpu for KernelCpu {
 
     #[inline(always)]
     fn raise() {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
 
     #[inline(always)]
     fn lower() {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 
     #[inline(always)]
     fn lower_masked() {
         #[cfg(target_arch = "x86_64")]
-        crate::per_cpu::preempt_enable_no_softirq();
+        crate::per_cpu::preemption_release_quiet();
         #[cfg(target_arch = "aarch64")]
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 
     #[inline(always)]
@@ -190,9 +190,9 @@ pub(crate) fn note_sleep_released(class: &Class) {
 fn sleep_in_hardirq(class: &Class, site: &'static Location<'static>) -> bool {
     use lock_core::LockCpu;
 
-    let hardirq = KernelCpu::depth_ready() && crate::per_cpu::in_hardirq();
+    let hardirq = KernelCpu::depth_ready() && crate::per_cpu::in_device_irq();
     #[cfg(feature = "testing")]
-    if hardirq && !crate::per_cpu::in_nmi() {
+    if hardirq && !crate::per_cpu::in_nmi_context() {
         check::VALIDATOR.sleep_in_hardirq(class, site);
     }
     #[cfg(not(feature = "testing"))]
@@ -256,11 +256,11 @@ mod check {
         if !<super::KernelCpu as super::lock_core::LockCpu>::depth_ready() {
             return Some((Held { cpu: &EARLY_HELD, thread: None, fallback: None }, false));
         }
-        if crate::per_cpu::in_nmi() {
+        if crate::per_cpu::in_nmi_context() {
             return None;
         }
-        let hardirq = crate::per_cpu::in_hardirq();
-        let interrupt = hardirq || crate::per_cpu::in_softirq();
+        let hardirq = crate::per_cpu::in_device_irq();
+        let interrupt = hardirq || crate::per_cpu::deferred_held();
         let thread = if interrupt { None } else { crate::task::park::current_lock_stack() };
         Some((Held { cpu: &CPU_HELD[cpu()], thread, fallback: Some(&EARLY_HELD) }, hardirq))
     }

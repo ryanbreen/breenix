@@ -491,7 +491,7 @@ pub fn interrupt_by_msi() -> Result<u8, &'static str> {
         owed
     };
     if owed {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
     Ok(vector)
 }
@@ -551,7 +551,7 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
         (sent, waiting)
     };
     if waiting {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
     sent
 }
@@ -587,6 +587,6 @@ pub fn handle_interrupt() {
     };
     let causes = nic::acknowledge_interrupt(&mut window, model());
     if nic::needs_receive_work(causes) {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
 }

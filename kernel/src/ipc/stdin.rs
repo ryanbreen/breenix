@@ -419,7 +419,7 @@ fn wake_blocked_readers_try() {
     }
 
     // Trigger reschedule so the woken thread runs soon
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Wake blocked readers on ARM64 (non-blocking version for interrupt context)
@@ -445,7 +445,7 @@ fn wake_blocked_readers_try() {
     });
 
     // Trigger reschedule so the woken thread runs soon
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Read bytes from stdin buffer
@@ -515,7 +515,7 @@ fn wake_blocked_readers() {
     }
 
     // Trigger reschedule to let woken threads run
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Wake blocked readers on ARM64
@@ -539,7 +539,7 @@ fn wake_blocked_readers() {
     });
 
     // Trigger reschedule to let woken threads run
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Get the number of bytes available in the stdin buffer

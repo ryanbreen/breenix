@@ -70,7 +70,7 @@ use crate::drivers::virtio::net_mmio;
 #[cfg(target_arch = "aarch64")]
 use crate::drivers::virtio::net_pci;
 
-use crate::task::softirqd::{register_softirq_handler, SoftirqType};
+use crate::task::deferred_work::{set_deferred_handler, DeferredKind};
 
 const E1000_CARRIER_WAIT_MS: u32 = 5000;
 const E1000_CARRIER_POLL_MS: u32 = 50;
@@ -84,7 +84,7 @@ const E1000_CARRIER_POLL_MS: u32 = 50;
 /// do not touch these tables, while e1000 hardirq handling only raises NetRx and
 /// the NetRx softirq is the sole interrupt-context table user. Drop performs the
 /// `local_bh_enable` equivalent, dispatching pending softirqs only when the
-/// complete per-CPU preempt count reaches 0, exactly as `irq_exit` already
+/// complete per-CPU preempt count reaches 0, exactly as `device_irq_end` already
 /// does. On aarch64 it preserves the existing DAIF IRQ-mask semantics.
 /// claim-lint:ok: the protected statics are enumerated from source by tests/net_lock_structure.rs
 #[must_use = "bind the guard as `let _guard = net_lock_guard();` so it remains active"]
@@ -102,7 +102,7 @@ pub(crate) fn net_lock_guard() -> NetLockGuard {
     {
         let bh_disabled = crate::per_cpu::is_initialized();
         if bh_disabled {
-            crate::per_cpu::bh_disable();
+            crate::per_cpu::deferred_hold();
         }
         NetLockGuard {
             bh_disabled,
@@ -133,9 +133,9 @@ impl Drop for NetLockGuard {
             if !self.bh_disabled {
                 return;
             }
-            crate::per_cpu::bh_enable();
-            if crate::per_cpu::preempt_count() == 0 && crate::per_cpu::softirq_pending() != 0 {
-                crate::per_cpu::do_softirq();
+            crate::per_cpu::deferred_release();
+            if crate::per_cpu::context_count() == 0 && crate::per_cpu::deferred_pending() != 0 {
+                crate::task::deferred_work::run_deferred();
             }
         }
 
@@ -513,14 +513,14 @@ pub fn loopback_softirq_raises() -> u64 {
 /// Hand the loopback queue to the NetRx softirq, which owns its delivery.
 ///
 /// This is the enqueue's own kick, and the one that does not depend on any
-/// scheduling decision: `irq_exit()` runs pending softirqs on the way out of
+/// scheduling decision: `device_irq_end()` runs pending softirqs on the way out of
 /// the next interrupt whenever the interrupted context was preemptible, so a
 /// queued loopback packet is delivered within a timer tick of being queued
 /// rather than whenever some unrelated thread next happens to drain.
 #[inline]
 pub(crate) fn kick_loopback_delivery() {
     LOOPBACK_SOFTIRQ_RAISES.fetch_add(1, Ordering::Relaxed);
-    crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+    crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
 }
 
 pub fn loopback_slow_deliveries() -> u64 {
@@ -701,10 +701,10 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
     // as it is in the softirq, so its holder is never switched out with the
     // queue left to nobody. Paired with the fence after the release below: a
     // packet queued before a failed acquire is seen by the holder's re-check.
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     core::sync::atomic::fence(Ordering::SeqCst);
     let Some(delivering) = LoopbackDrainGuard::acquire() else {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         // The delivering context owns what is queued: it looks at the queue
         // again once it lets go. Re-raising the softirq here would spin when
         // that context is the one this interrupt came in on top of.
@@ -751,7 +751,7 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
 
     drop(defer);
     drop(delivering);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     core::sync::atomic::fence(Ordering::SeqCst);
 
     // An empty loopback queue does not mean there is no queued work: TCP parks
@@ -866,7 +866,7 @@ pub fn dump_loopback_state() {
 /// device callbacks and raises NetRx; this handler drains a bounded packet
 /// budget and either re-enables callbacks or re-raises NetRx for more work.
 /// On x86 the receive claim itself re-raises NetRx on budget exhaustion.
-fn net_rx_softirq_handler(_softirq: SoftirqType) {
+fn net_rx_softirq_handler(_softirq: DeferredKind) {
     crate::tracing::providers::net_rx::count_softirq_entry();
     #[cfg(target_arch = "aarch64")]
     if net_pci::is_initialized() {
@@ -888,7 +888,7 @@ fn net_rx_softirq_handler(_softirq: SoftirqType) {
                     }
                 }
                 PollOutcome::BudgetExhausted => {
-                    crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+                    crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
                 }
                 PollOutcome::InProgress => {}
             }
@@ -896,14 +896,14 @@ fn net_rx_softirq_handler(_softirq: SoftirqType) {
 
         #[cfg(target_arch = "aarch64")]
         if !net_pci::is_initialized() && outcome == PollOutcome::BudgetExhausted {
-            crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+            crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
         }
 
         break;
     }
 
     // Loopback delivery is receive processing too, and this is the context that
-    // owns it: the enqueue raises NetRx, and irq_exit() runs it on the way out
+    // owns it: the enqueue raises NetRx, and device_irq_end() runs it on the way out
     // of the next interrupt. Draining here is what makes a queued loopback
     // packet's delivery scheduled by its own enqueue rather than by whichever
     // unrelated thread next reaches a syscall drain site.
@@ -922,7 +922,7 @@ fn net_rx_softirq_handler(_softirq: SoftirqType) {
 /// Re-register the network softirq handler.
 /// This is needed after tests that override the handler for testing purposes.
 pub fn register_net_softirq() {
-    register_softirq_handler(SoftirqType::NetRx, net_rx_softirq_handler);
+    set_deferred_handler(DeferredKind::NetRx, net_rx_softirq_handler);
 }
 
 /// Initialize the network stack
@@ -938,7 +938,7 @@ pub fn init() {
     // or its MSI hand-off, before this handler existed. The e1000 acknowledged
     // that cause, so the waiting frame raises no second interrupt; raise NetRx
     // again now that the handler can drain it.
-    crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+    crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
 
     log::info!("NET: Initializing network stack...");
 
@@ -1103,7 +1103,7 @@ fn init_common() {
                 bootstrap_outcome,
                 PollOutcome::BudgetExhausted | PollOutcome::InProgress
             ) {
-                crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+                crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
             }
         } else {
             net_mmio::enable_net_irq();
@@ -1111,7 +1111,7 @@ fn init_common() {
 
         // Substep 4 bootstrap plus Substep 6 hardening: synchronously clear
         // virtio RX callback suppression so the next inbound MSI can fire even
-        // if softirqd has not run its first NetRx dispatch yet. The softirq
+        // if deferred_work has not run its first NetRx dispatch yet. The softirq
         // raise remains as a redundant path for any RX state already present.
         if net_pci::is_initialized() {
             for _ in 0..8 {
@@ -1121,14 +1121,14 @@ fn init_common() {
                 match process_rx_budgeted(64) {
                     PollOutcome::Drained => {}
                     PollOutcome::BudgetExhausted | PollOutcome::InProgress => {
-                        crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+                        crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
                         break;
                     }
                 }
             }
             net_log!("NET: synchronously cleared virtio callback suppression");
         }
-        crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
         net_log!("NET: pre-primed NetRx softirq for bootstrap callback re-enable");
     }
 }
@@ -1297,7 +1297,7 @@ impl Drop for RxDrainHold {
         RX_PROCESSING.store(false, Ordering::Release);
         #[cfg(target_arch = "x86_64")]
         X86_RX_DRAINING.store(false, Ordering::SeqCst);
-        crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
     }
 }
 

@@ -651,7 +651,7 @@ fn create_and_register_idle_thread(cpu_id: usize) {
     let dummy_tls = VirtAddr::zero();
 
     // Secondary CPU bring-up runs before PID 1: a refusal stops the boot (plan 7.4).
-    let name = crate::task::fallible::try_format(format_args!("swapper/{}", cpu_id))
+    let name = crate::task::fallible::try_format(format_args!("idle/{}", cpu_id))
         .expect("boot: idle thread name");
     let idle = Thread::new(name, idle_thread_fn, boot_stack_top, boot_stack_bottom, dummy_tls, ThreadPrivilege::Kernel)
         .expect("boot: idle thread");

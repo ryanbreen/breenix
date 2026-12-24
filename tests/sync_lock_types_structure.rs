@@ -578,7 +578,7 @@ const ISR_FILES: &[IsrFile] = &[
     IsrFile { file: "kernel/src/drivers/xhci/mod.rs", functions: &["handle_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/bcm5720/mod.rs", functions: &["interrupt_slot_0", "interrupt_slot_1"], follow: true },
     IsrFile { file: "kernel/src/task/completion.rs", functions: &["complete"], follow: false },
-    IsrFile { file: "kernel/src/task/softirqd.rs", functions: &["raise_softirq"], follow: true },
+    IsrFile { file: "kernel/src/task/deferred_work.rs", functions: &["post_deferred"], follow: true },
     IsrFile {
         file: "kernel/src/task/scheduler.rs",
         functions: &[
@@ -588,7 +588,7 @@ const ISR_FILES: &[IsrFile] = &[
             "wake_thread_any_context",
             "kick_cpu_x86",
             "timer_deadline_due",
-            "set_need_resched",
+            "set_resched_wanted",
             "retry_after_interrupts_x86",
         ],
         follow: false,
@@ -1062,7 +1062,7 @@ fn an_interrupt_in_a_braked_syscall_does_not_dispatch() {
     let body = bodies.first().expect("check_need_resched_and_switch");
     let gate = body.find("if preempt_count_value > 0 && !from_userspace {").expect("the depth gate");
     let returns = body[gate..].find("return;").map(|n| gate + n).unwrap();
-    let decision = body.find("check_and_clear_need_resched()").expect("the scheduling decision");
+    let decision = body.find("take_resched_wanted()").expect("the scheduling decision");
     assert!(
         returns < decision && body[gate..returns].matches('{').count() == 1,
         "the depth gate must return before the scheduling decision"

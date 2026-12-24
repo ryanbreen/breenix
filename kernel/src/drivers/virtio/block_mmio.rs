@@ -1160,10 +1160,10 @@ fn read_failure_at(
     VirtioReadFailure {
         reason, stage, device: device_index, sector, bytes,
         thread: crate::task::scheduler::current_thread_id(),
-        preempt_count: crate::per_cpu_aarch64::preempt_count(),
+        context_count: crate::per_cpu_aarch64::context_count(),
         kill_custody: crate::per_cpu_aarch64::current_thread().map(|thread|
             thread.kill_custody.load(Ordering::Acquire)),
-        in_interrupt: crate::per_cpu_aarch64::in_interrupt(),
+        in_irq_context: crate::per_cpu_aarch64::in_irq_context(),
         interrupts_enabled: Aarch64Cpu::interrupts_enabled(),
         timer_ready: crate::arch_impl::aarch64::timer_interrupt::is_initialized(),
         gate_locked: gate.is_some_and(|gate| gate.is_busy()),

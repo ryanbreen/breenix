@@ -93,11 +93,11 @@ def cut_statement(text, start):
 
 GATE_START = 'let return_work = super::return_work::pending(cpu_id_early);'
 # The fault-exit drain's gate ends where the lock-free pre-checks begin; the
-# deferred requeue's read follows the PREEMPT_ACTIVE return, which leaves the
+# deferred requeue's read follows the return-window test, which leaves the
 # slot for a later exception.
 GATE_PRECHECKS = '// ── Lock-free pre-checks'
 REQUEUE_START = 'let cpu_id = cpu_id_early;'
-GATE_END = '// Process deferred requeue BEFORE checking preempt_count.'
+GATE_END = '// Process deferred requeue BEFORE checking context_count.'
 
 
 def return_gate(context_switch):

@@ -271,11 +271,11 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             if !crate::fs::vfs::release_path_cache() {
                 return err(EAGAIN);
             }
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
             let magazines = crate::memory::kmem::release_slab_caches();
             let gpu = magazines && crate::gpu::release_table_spare();
             let windows = magazines && crate::window::release_spare();
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             let slab = crate::memory::kmem::release_slab_caches();
             let spans = crate::memory::large::release_kept_spans();
             if block.kept != 0 || !magazines || !gpu || !windows || !slab || !spans {

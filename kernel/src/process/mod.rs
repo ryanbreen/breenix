@@ -197,7 +197,7 @@ impl Drop for ProcessManagerGuard {
         // out of this thread's hands.
         #[cfg(target_arch = "x86_64")]
         if self.preempt_braked {
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
         }
     }
 }
@@ -275,7 +275,7 @@ static PM_MASKED_HOLD: [core::sync::atomic::AtomicU8; crate::task::scheduler::MA
 
 #[cfg(target_arch = "x86_64")]
 fn masked_hold_context() -> u8 {
-    1 + crate::per_cpu::in_interrupt() as u8
+    1 + crate::per_cpu::in_irq_context() as u8
 }
 
 /// x86_64: whether a reschedule IPI asked for now on CPU `cpu` comes from
@@ -460,7 +460,7 @@ pub fn manager() -> ProcessManagerGuard {
     {
         let preempt_braked = crate::per_cpu::is_initialized();
         if preempt_braked {
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         }
         let guard = lock_process_manager();
         note_process_manager_lock_acquired();

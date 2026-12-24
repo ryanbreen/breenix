@@ -10,13 +10,12 @@
 #![allow(dead_code)]
 
 use crate::arch_impl::aarch64::constants::{
-    HARDIRQ_MASK, HARDIRQ_SHIFT, NMI_MASK, NMI_SHIFT, PERCPU_CPU_ID_OFFSET,
+    PERCPU_CPU_ID_OFFSET,
     PERCPU_CURRENT_THREAD_OFFSET, PERCPU_DISPATCH_ELR_OFFSET, PERCPU_DISPATCH_SPSR_OFFSET,
     PERCPU_EXCEPTION_CLEANUP_CONTEXT_OFFSET, PERCPU_IDLE_THREAD_OFFSET, PERCPU_KERNEL_CR3_OFFSET,
-    PERCPU_KERNEL_STACK_TOP_OFFSET, PERCPU_NEED_RESCHED_OFFSET, PERCPU_NEXT_CR3_OFFSET,
-    PERCPU_PREEMPT_COUNT_OFFSET, PERCPU_SAVED_PROCESS_CR3_OFFSET, PERCPU_SOFTIRQ_PENDING_OFFSET,
-    PERCPU_TSS_OFFSET, PERCPU_USER_RSP_SCRATCH_OFFSET, PREEMPT_ACTIVE, SOFTIRQ_DISABLE_OFFSET,
-    PREEMPT_MASK, SOFTIRQ_MASK, SOFTIRQ_OFFSET,
+    PERCPU_KERNEL_STACK_TOP_OFFSET, PERCPU_NEXT_CR3_OFFSET,
+    PERCPU_CONTEXT_COUNT_OFFSET, PERCPU_SAVED_PROCESS_CR3_OFFSET,
+    PERCPU_TSS_OFFSET, PERCPU_USER_RSP_SCRATCH_OFFSET,
 };
 use crate::arch_impl::aarch64::constants::{
     percpu_kernel_stack_top, percpu_sched_stack_top, percpu_stack_published_owner,
@@ -24,7 +23,7 @@ use crate::arch_impl::aarch64::constants::{
 };
 use crate::arch_impl::traits::PerCpuOps;
 use core::panic::Location;
-use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub struct Aarch64PerCpu;
 
@@ -435,7 +434,7 @@ core::arch::global_asm!(
     ".popsection",
 );
 
-const _: () = assert!(PERCPU_PREEMPT_COUNT_OFFSET == 32, "the preempt windows address the count at #32");
+const _: () = assert!(PERCPU_CONTEXT_COUNT_OFFSET == 32, "the preempt windows address the count at #32");
 const _: () = assert!(PERCPU_CURRENT_THREAD_OFFSET == 8, "the current-thread window addresses the pointer at #8");
 
 extern "C" {
@@ -449,8 +448,6 @@ extern "C" {
 
 /// Store `(count & keep) + add` into this CPU's preempt count and return the
 /// old count. No store and a return of 0 before the per-CPU block is set up.
-/// The store is a store-release, which keeps `preempt_enable`'s release
-/// ordering; the other updates were relaxed and now release as well.
 #[inline(always)]
 fn preempt_update(add: u32, keep: u32) -> u32 {
     let old: u32;
@@ -642,83 +639,35 @@ impl PerCpuOps for Aarch64PerCpu {
         crate::task::percpu_stack_oracle::note_stack_top_install(addr);
     }
 
-    /// Get the preempt count (atomically)
     #[inline]
-    fn preempt_count() -> u32 {
-        preempt_read()
+    fn context_count() -> u32 {
+        todo!()
     }
 
-    /// Disable preemption by incrementing preempt count
     #[inline]
-    fn preempt_disable() {
-        #[cfg(feature = "profile")]
-        crate::profile::tally(crate::profile::TALLY_PREEMPT);
-        preempt_add(1);
+    fn preemption_hold() {
+        todo!()
     }
 
-    /// Enable preemption by decrementing preempt count
     #[inline]
-    fn preempt_enable() {
-        // An unpaired release is reported (E24 ledger 703). The arithmetic is
-        // unchanged: the count still wraps and the paired disable restores it.
-        // With no per-CPU block the routine makes no store and returns 0,
-        // which is not an unpaired release.
-        let before = preempt_sub(1);
-        if before & PREEMPT_MASK == 0 && percpu_initialized() {
-            crate::per_cpu_aarch64::record_preempt_underflow(before);
-        }
+    fn preemption_release() {
+        todo!()
     }
 
-    #[inline(always)]
-    fn bh_disable() {
-        compiler_fence(Ordering::Acquire);
-        preempt_add(SOFTIRQ_DISABLE_OFFSET);
-        compiler_fence(Ordering::Release);
-    }
-
-    #[inline(always)]
-    fn bh_enable() {
-        compiler_fence(Ordering::Acquire);
-        preempt_sub(SOFTIRQ_DISABLE_OFFSET);
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Check if we're executing a hardirq, NMI, or softirq.
     #[inline]
-    fn in_interrupt() -> bool {
-        let count = Self::preempt_count();
-        (count & (HARDIRQ_MASK | NMI_MASK)) != 0 || (count & SOFTIRQ_OFFSET) != 0
+    fn deferred_held() -> bool {
+        todo!()
     }
 
-    #[inline(always)]
-    fn in_serving_softirq() -> bool {
-        (Self::preempt_count() & SOFTIRQ_OFFSET) != 0
-    }
-
-    #[inline(always)]
-    fn softirq_count() -> u32 {
-        Self::preempt_count() & SOFTIRQ_MASK
-    }
-
-    #[inline(always)]
-    fn in_softirq() -> bool {
-        Self::softirq_count() != 0
-    }
-
-    /// Check if we're in hardirq context
     #[inline]
-    fn in_hardirq() -> bool {
-        let count = Self::preempt_count();
-        (count & HARDIRQ_MASK) != 0
+    fn in_device_irq() -> bool {
+        todo!()
     }
 
     /// Check if scheduling is allowed
-    ///
-    /// Returns true if preempt_count is 0 (no preemption disabled,
-    /// not in interrupt context).
     #[inline]
     fn can_schedule() -> bool {
-        Self::preempt_count() == 0
+        Self::context_count() == 0
     }
 }
 
@@ -759,26 +708,14 @@ unsafe fn percpu_write_u32(offset: usize, val: u32) {
 impl Aarch64PerCpu {
     /// Get preempt count (forwarding to trait impl)
     #[inline(always)]
-    pub fn preempt_count() -> u32 {
-        <Self as PerCpuOps>::preempt_count()
+    pub fn context_count() -> u32 {
+        <Self as PerCpuOps>::context_count()
     }
 
     /// Get CPU ID (forwarding to trait impl)
     #[inline(always)]
     pub fn cpu_id() -> u64 {
         <Self as PerCpuOps>::cpu_id()
-    }
-
-    /// Get the need_resched flag.
-    #[inline(always)]
-    pub fn need_resched() -> bool {
-        percpu_read_u8(PERCPU_NEED_RESCHED_OFFSET) != 0
-    }
-
-    /// Set the need_resched flag.
-    #[inline(always)]
-    pub unsafe fn set_need_resched(need: bool) {
-        percpu_write_u8(PERCPU_NEED_RESCHED_OFFSET, if need { 1 } else { 0 });
     }
 
     /// Get the next TTBR0 value (for context switching).
@@ -833,32 +770,19 @@ impl Aarch64PerCpu {
         percpu_write_u64(PERCPU_KERNEL_CR3_OFFSET, val);
     }
 
-    /// Enter hard IRQ context (increment HARDIRQ count).
     #[inline(always)]
-    pub unsafe fn irq_enter() {
-        compiler_fence(Ordering::Acquire);
-        preempt_add(1 << HARDIRQ_SHIFT);
-        compiler_fence(Ordering::Release);
+    pub fn resched_wanted() -> bool {
+        todo!()
     }
 
-    /// Exit hard IRQ context (decrement HARDIRQ count).
     #[inline(always)]
-    pub unsafe fn irq_exit() {
-        compiler_fence(Ordering::Acquire);
-        preempt_sub(1 << HARDIRQ_SHIFT);
-        compiler_fence(Ordering::Release);
+    pub unsafe fn set_return_guard() {
+        todo!()
     }
 
-    /// Set the PREEMPT_ACTIVE flag.
     #[inline(always)]
-    pub unsafe fn set_preempt_active() {
-        preempt_update(PREEMPT_ACTIVE, !PREEMPT_ACTIVE);
-    }
-
-    /// Clear the PREEMPT_ACTIVE flag.
-    #[inline(always)]
-    pub unsafe fn clear_preempt_active() {
-        preempt_update(0, !PREEMPT_ACTIVE);
+    pub unsafe fn clear_return_guard() {
+        todo!()
     }
 
     /// Get the idle thread pointer.
@@ -938,30 +862,6 @@ impl Aarch64PerCpu {
         granted
     }
 
-    /// Get the softirq pending bitmap.
-    #[inline(always)]
-    pub fn softirq_pending() -> u32 {
-        percpu_read_u32(PERCPU_SOFTIRQ_PENDING_OFFSET)
-    }
-
-    /// Set a softirq pending bit.
-    #[inline(always)]
-    pub unsafe fn raise_softirq(nr: u32) {
-        debug_assert!(nr < 32, "Invalid softirq number");
-        if let Some(atomic) = percpu_atomic_u32(PERCPU_SOFTIRQ_PENDING_OFFSET) {
-            atomic.fetch_or(1 << nr, Ordering::Relaxed);
-        }
-    }
-
-    /// Clear a softirq pending bit.
-    #[inline(always)]
-    pub unsafe fn clear_softirq(nr: u32) {
-        debug_assert!(nr < 32, "Invalid softirq number");
-        if let Some(atomic) = percpu_atomic_u32(PERCPU_SOFTIRQ_PENDING_OFFSET) {
-            atomic.fetch_and(!(1 << nr), Ordering::Relaxed);
-        }
-    }
-
     /// Get dispatch ELR (per-CPU copy for race-free ERET).
     #[inline(always)]
     pub fn dispatch_elr() -> u64 {
@@ -1000,45 +900,6 @@ impl Aarch64PerCpu {
             if value { 1 } else { 0 },
         );
     }
-
-    /// Enter softirq context.
-    #[inline(always)]
-    pub unsafe fn softirq_enter() {
-        compiler_fence(Ordering::Acquire);
-        preempt_add(SOFTIRQ_OFFSET);
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Exit softirq context.
-    #[inline(always)]
-    pub unsafe fn softirq_exit() {
-        compiler_fence(Ordering::Acquire);
-        preempt_sub(SOFTIRQ_OFFSET);
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Enter NMI context (on ARM64, this is FIQ or equivalent).
-    #[inline(always)]
-    pub unsafe fn nmi_enter() {
-        compiler_fence(Ordering::Acquire);
-        preempt_add(1 << NMI_SHIFT);
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Exit NMI context.
-    #[inline(always)]
-    pub unsafe fn nmi_exit() {
-        compiler_fence(Ordering::Acquire);
-        preempt_sub(1 << NMI_SHIFT);
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Check if in NMI context.
-    #[inline(always)]
-    pub fn in_nmi() -> bool {
-        let count = Self::preempt_count();
-        (count & NMI_MASK) != 0
-    }
 }
 
 // =============================================================================
@@ -1060,9 +921,9 @@ pub unsafe fn init_percpu(base: u64, cpu_id: u64) {
         cpu_id,
     );
 
-    // Initialize preempt_count to 0
+    // Initialize context_count to 0
     core::ptr::write_volatile(
-        (base as *mut u8).add(PERCPU_PREEMPT_COUNT_OFFSET) as *mut u32,
+        (base as *mut u8).add(PERCPU_CONTEXT_COUNT_OFFSET) as *mut u32,
         0,
     );
 }

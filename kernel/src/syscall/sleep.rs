@@ -85,10 +85,10 @@ pub fn clock_nanosleep(clock: u32, flags: u64, req_ptr: u64, rem_ptr: u64) -> Sy
         if super::check_signals_for_wait().is_some() {
             break true;
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     };
     crate::task::scheduler::with_current(|sched| {
         if let Some(thread) = sched.current_thread_mut() {

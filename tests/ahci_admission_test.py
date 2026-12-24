@@ -104,10 +104,10 @@ mod irq_safe_mutex {
     }
 }
 pub mod per_cpu {
-    pub fn preempt_count() -> u32 { super::BRAKES.with(|v| v.get()) }
-    pub fn preempt_disable() { super::BRAKES.with(|v| v.set(v.get() + 1)); }
-    pub fn preempt_enable() { super::BRAKES.with(|v| v.set(v.get() - 1)); }
-    pub fn in_interrupt() -> bool { false }
+    pub fn context_count() -> u32 { super::BRAKES.with(|v| v.get()) }
+    pub fn preemption_hold() { super::BRAKES.with(|v| v.set(v.get() + 1)); }
+    pub fn preemption_release() { super::BRAKES.with(|v| v.set(v.get() - 1)); }
+    pub fn in_irq_context() -> bool { false }
 }
 pub mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) {
@@ -160,7 +160,7 @@ pub mod task {
     pub mod park {
         BLOCK_WAIT_ARRIVAL
         pub fn context_inputs() -> super::park_core::ContextInputs {
-            super::park_core::ContextInputs { depth: crate::per_cpu::preempt_count() + u32::from(crate::REFUSE_CONTEXT.with(Cell::get)), baseline: crate::BASELINE.with(|v| v.get()) }
+            super::park_core::ContextInputs { depth: crate::per_cpu::context_count() + u32::from(crate::REFUSE_CONTEXT.with(Cell::get)), baseline: crate::BASELINE.with(|v| v.get()) }
         }
         // The scheduler dispatches: the early-boot token is revoked.
         pub fn early_boot_io_held() -> bool { false }
@@ -176,7 +176,7 @@ pub mod task {
         pub enum WaitEnd { Condition, Woken, Timeout, Interrupted(i32), Killed, NoMemory }
         pub enum WaitMode { Uninterruptible }
         pub fn require_sleepable() -> Result<(), ParkError> {
-            if preempt_count() == BASELINE.with(|v| v.get()) { Ok(()) } else { Err(ParkError::NotSleepable) }
+            if context_count() == BASELINE.with(|v| v.get()) { Ok(()) } else { Err(ParkError::NotSleepable) }
         }
         pub fn wait(
             _: &super::waitqueue::Queue,
@@ -204,7 +204,7 @@ pub mod task {
         pub fn release_baseline() -> u32 { crate::BRAKES.with(|v| v.replace(0)) }
         pub fn retake_baseline(depth: u32) { crate::BRAKES.with(|v| v.set(depth)); }
         pub fn retry_pause() {
-            assert_eq!(preempt_count(), 0, "the owner needs to run");
+            assert_eq!(context_count(), 0, "the owner needs to run");
             crate::IRQS.with(|v| v.set(true));
             if crate::HIGH_PRIORITY_WRITER.with(Cell::get) {
                 // Both threads are pinned here. A tick picks the runnable
@@ -218,7 +218,7 @@ pub mod task {
         }
 
         pub(super) fn owner_runs() -> WaitEnd {
-            let entry = preempt_count();
+            let entry = context_count();
             let port = PORT_IO_LOCK[0].lock();
             let end = if RELEASE.with(|v| v.get()) {
                 crate::end_port_io(0, port);
@@ -228,7 +228,7 @@ pub mod task {
                 WaitEnd::Timeout
             };
             WAITED.with(|v| v.set(v.get() + 1));
-            assert_eq!(preempt_count(), entry);
+            assert_eq!(context_count(), entry);
             end
         }
     }
@@ -250,7 +250,7 @@ fn preemptible_reader_parks_and_preserves_caller_brake() {
         let (_guard, io) = begin_port_io(0, true).unwrap();
         assert_eq!(io, IoContext::Sleepable);
         assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 26);
-        assert_eq!(per_cpu::preempt_count(), count);
+        assert_eq!(per_cpu::context_count(), count);
         assert_eq!(WAITED.with(|v| v.get()), count + 1);
     }
 }
@@ -261,7 +261,7 @@ fn busy_port_past_deadline_restores_caller_brake() {
     PORT_IO_OWNER[0].store(21, Ordering::Release);
     assert_eq!(begin_port_io(0, true).unwrap_err(), (AhciReadError::AdmissionTimeout, 21));
     assert_eq!(WAITED.with(|v| v.get()), 1);
-    assert_eq!(per_cpu::preempt_count(), 0);
+    assert_eq!(per_cpu::context_count(), 0);
 }
 
 /// E2.4 (design §6): a kernel thread holding a level beyond its baseline may
@@ -278,7 +278,7 @@ fn a_context_holding_a_level_is_refused_with_a_receipt() {
         assert_eq!(WAITED.with(|v| v.get()), 0);
         assert_eq!(RECEIPTS.with(|v| v.get()), 1);
         assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), owner, "the port was not taken");
-        assert_eq!(per_cpu::preempt_count(), 1);
+        assert_eq!(per_cpu::context_count(), 1);
     }
 }
 
@@ -294,7 +294,7 @@ fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     assert_eq!(*DISK.lock().unwrap(), [0xa5; 512]);
     assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
     assert_eq!(WAITED.with(Cell::get), 1);
-    assert_eq!(per_cpu::preempt_count(), 1);
+    assert_eq!(per_cpu::context_count(), 1);
     assert!(!IRQS.with(Cell::get));
 }
 
@@ -310,7 +310,7 @@ fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
     assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
     assert_eq!(WAITED.with(Cell::get), 1);
     assert!(!SAW_INVERSION.with(Cell::get), "the writer stayed runnable");
-    assert_eq!(per_cpu::preempt_count(), 1);
+    assert_eq!(per_cpu::context_count(), 1);
     assert!(!IRQS.with(Cell::get));
 }
 WAKE_HANDOFF_CASE
@@ -468,7 +468,7 @@ mod sync {
             fn word(&self) -> Option<&'static WaitWord> { Some(&WORDS[(self.current_tid()? - 26) as usize]) }
             fn set_irqs(&self, enabled: bool) { crate::IRQS.with(|v| v.set(enabled)); }
             fn sleep(&self) {
-                assert_eq!(crate::per_cpu::preempt_count(), 0);
+                assert_eq!(crate::per_cpu::context_count(), 0);
                 let tid = self.current_tid().unwrap();
                 assert!(blocked(tid), "the writer must leave the run queue");
                 self.set_irqs(true);

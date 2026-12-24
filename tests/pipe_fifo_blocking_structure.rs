@@ -263,7 +263,7 @@ fn prepared_sleep_owns_no_guard_and_cleans_up_eintr() {
     // E2.2: the one level release and retake are task::park's.
     assert_eq!(body.matches("release_for_sleep()").count(), 1);
     assert_eq!(body.matches("retake_after_sleep(released)").count(), 1);
-    assert!(!body.contains("preempt_enable()") && !body.contains("preempt_disable()"));
+    assert!(!body.contains("preemption_release()") && !body.contains("preemption_hold()"));
     let state_check = body
         .find("with_current(")
         .or_else(|| body.find("with_scheduler("))

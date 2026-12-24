@@ -166,7 +166,7 @@ pub mod task {
         }
     }
 
-    pub mod softirqd {
+    pub mod deferred_work {
         pub fn current_cpu() -> usize {
             0
         }
@@ -328,7 +328,7 @@ pub mod sync {
 pub mod socket;
 
 pub mod per_cpu {
-    pub fn in_interrupt() -> bool {
+    pub fn in_irq_context() -> bool {
         false
     }
 }

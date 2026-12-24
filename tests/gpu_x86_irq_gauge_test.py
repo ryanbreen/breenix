@@ -86,7 +86,7 @@ static THREAD:OnceLock<Thread>=OnceLock::new();
 pub mod per_cpu {
  pub fn cpu_id()->usize{0}
  pub fn is_initialized()->bool{crate::INITIALIZED.with(std::cell::Cell::get)}
- pub fn in_interrupt()->bool{crate::IN_INTERRUPT.with(std::cell::Cell::get)}
+ pub fn in_irq_context()->bool{crate::IN_INTERRUPT.with(std::cell::Cell::get)}
  pub fn current_thread()->Option<&'static crate::Thread>{crate::THREAD.get()}
 }
 pub mod tracing {

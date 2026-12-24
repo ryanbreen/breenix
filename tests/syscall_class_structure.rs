@@ -1076,7 +1076,7 @@ fn chain(reached: &BTreeMap<String, String>, key: &str) -> String {
 const NOT_FOLLOWED: &[(&str, &str)] = &[
     (
         "process/mod.rs::manager",
-        "masks DAIF with msr daifset (ARM64) or takes preempt_disable (x86) before its first per-CPU read",
+        "masks DAIF with msr daifset (ARM64) or takes preemption_hold (x86) before its first per-CPU read",
     ),
     (
         "arch_impl/aarch64/user_space_probe.rs::syscall_point",

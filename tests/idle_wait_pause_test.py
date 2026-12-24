@@ -41,7 +41,7 @@ fn read_counter() -> u64 {
 fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T { f() }
 mod signal { pub fn monotonic_nanos() -> u64 { crate::read_counter() } }
 mod platform_config { pub fn is_vmware() -> bool { false } }
-mod per_cpu_aarch64 { pub fn softirq_pending() -> u32 { 0 } }
+mod per_cpu_aarch64 { pub fn deferred_pending() -> u32 { 0 } }
 mod time {
     #[allow(dead_code)]
     #[path = "@ROOT@/kernel/src/time/deadlines.rs"]

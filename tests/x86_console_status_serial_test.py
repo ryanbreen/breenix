@@ -23,7 +23,7 @@ impl<T> Mutex<T> {
 }
 pub fn arch_interrupts_enabled()->bool {true}
 pub fn arch_without_interrupts<T>(work:impl FnOnce()->T)->T {work()}
-pub mod per_cpu {pub fn preempt_disable(){} pub fn preempt_enable(){}}
+pub mod per_cpu {pub fn preemption_hold(){} pub fn preemption_release(){}}
 pub mod task {pub mod scheduler {pub fn current_thread_id()->Option<u64>{Some(7)}}}
 pub mod serial {
  pub fn write_bytes_atomic(_:super::serial_writer::Writer,_:&[u8]){unreachable!()}

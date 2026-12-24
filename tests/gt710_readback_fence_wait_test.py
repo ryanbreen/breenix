@@ -92,13 +92,13 @@ fn wake_reaper(){}
 mod abi {pub mod backend {pub const SVGA3D_DX:u32=5;pub const GK208:u32=6;}}
 mod dev {pub fn backend()->u32{crate::BACKEND.with(std::cell::Cell::get)}}
 mod per_cpu {
- pub fn preempt_count()->u32{crate::PREEMPT.with(std::cell::Cell::get)}
- pub fn preempt_disable(){crate::PREEMPT.with(|c|c.set(c.get()+1));}
- pub fn preempt_enable(){crate::PREEMPT.with(|c|{assert!(c.get()>0);c.set(c.get()-1);});crate::now_ns();}
+ pub fn context_count()->u32{crate::PREEMPT.with(std::cell::Cell::get)}
+ pub fn preemption_hold(){crate::PREEMPT.with(|c|c.set(c.get()+1));}
+ pub fn preemption_release(){crate::PREEMPT.with(|c|{assert!(c.get()>0);c.set(c.get()-1);});crate::now_ns();}
 }
 mod task { pub mod park {
  // This harness models sleepable syscalls at baseline 1.
- fn baseline()->u32{assert_eq!(crate::per_cpu::preempt_count(),1);1}
+ fn baseline()->u32{assert_eq!(crate::per_cpu::context_count(),1);1}
  #[derive(PartialEq)] enum ParkContext{Sleepable}
  fn context()->ParkContext{ParkContext::Sleepable}
  pub(crate) struct BaselineRelease(u32);

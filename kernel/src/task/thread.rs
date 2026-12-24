@@ -1484,7 +1484,7 @@ impl KillCustody {
     /// mode has not started the syscall and has opened no section. It waits,
     /// preemptible, for the termination to switch it away, or for the claim to
     /// be withdrawn (`park_core::enter_syscall`). Called with the syscall's
-    /// preempt_disable() in force; returns at `class`'s depth, which is also
+    /// preemption_hold() in force; returns at `class`'s depth, which is also
     /// the thread's park baseline until the return path
     /// ([`syscall_return_braked`]): the entry's level is kept for a braked
     /// syscall and released for a preemptible one (design §4.4).
@@ -1496,7 +1496,7 @@ impl KillCustody {
         // through it, not through this CPU's data.
         let Some(thread) = current_cpu_thread() else {
             if class == crate::syscall::class::SyscallClass::Preemptible {
-                crate::per_cpu::preempt_enable();
+                crate::per_cpu::preemption_release();
             }
             return KillCustody(None);
         };

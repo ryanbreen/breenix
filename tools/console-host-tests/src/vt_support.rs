@@ -15,7 +15,7 @@ pub mod time {
     }
 }
 pub mod per_cpu {
-    pub fn in_interrupt() -> bool {
+    pub fn in_irq_context() -> bool {
         false
     }
 }

@@ -77,7 +77,7 @@ impl KillCustody { @CUSTODY@ }
 @CUSTODY_DROP@
 mod per_cpu {
     pub fn current_thread() -> Option<&'static crate::Thread> { Some(&crate::THREAD) }
-    pub fn preempt_count() -> u32 { 1 }
+    pub fn context_count() -> u32 { 1 }
 }
 use per_cpu as per_cpu_aarch64;
 mod arch_impl { pub mod aarch64 { pub mod timer_interrupt {
@@ -140,7 +140,7 @@ fn main() {
     assert!(!THREAD.must_not_sleep(), "request ownership lost its nested custody");
     // The read is issued once only after the gate is acquired. The nested
     // guard also spans its completion wait. It changes no preemption count.
-    assert_eq!(per_cpu::preempt_count(), 1);
+    assert_eq!(per_cpu::context_count(), 1);
     drop(guard);
     assert!(THREAD.must_not_sleep(), "SIGKILL was cleared rather than deferred");
     assert_eq!(THREAD.kill_custody.load(Ordering::Acquire), KILL_PENDING | 1);

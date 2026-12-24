@@ -17,25 +17,15 @@ pub(super) const REMOVED: u64 = u64::MAX;
 /// An entry an insert is filling in: lookups probe past it.
 const CLAIMED: u64 = u64::MAX - 1;
 
-/// Slots kept for kernel threads, which are indexed without a reservation:
-/// a fork or clone is refused once only these are left (`reserve`).
-const KERNEL_RESERVE: u32 = 256;
-
 /// Slots indexed, plus those reserved for threads a fork or clone is still
 /// creating (`reserve`).
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
-/// Reserve a slot for a user thread about to be created, as Linux's
-/// `copy_process` refuses a task past `max_threads` with EAGAIN, so creating
-/// threads cannot fill the index. False when only the kernel's reserve is
-/// left. The caller gives the reservation back (`unreserve`) once the thread
-/// is indexed, or once it is not created: the slot counts twice meanwhile.
+/// Reserve a slot for a user thread about to be created. False when it may
+/// not be created. The caller gives the reservation back (`unreserve`) once
+/// the thread is indexed, or once it is not created.
 pub(crate) fn reserve() -> bool {
-    TAKEN
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
-            (taken < SLOTS as u32 - KERNEL_RESERVE).then_some(taken + 1)
-        })
-        .is_ok()
+    todo!()
 }
 
 /// Give back a reservation `reserve` made.

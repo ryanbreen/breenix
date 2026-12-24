@@ -657,11 +657,11 @@ fn protected_driver_span(body: &str) -> (usize, usize) {
         "driver pin must remain continuously owned"
     );
     assert!(
-        !span.contains("preempt_enable("),
+        !span.contains("preemption_release("),
         "no raw unpin inside protected interval"
     );
     assert!(
-        !span.contains("preempt_disable("),
+        !span.contains("preemption_hold("),
         "no replacement raw pin inside interval"
     );
     (enter, drop)
@@ -733,7 +733,7 @@ fn driver_pin_entry_and_cancellation_close_their_own_gaps() {
     let source = executable_source(&registry_source());
     let implementation = block_after(&source, "impl TestOracleDriverPin");
     let enter = compact(block_after(implementation, "fn enter()"));
-    assert_eq!(enter, "{crate::arch_impl::aarch64::cpu::without_interrupts(||{crate::per_cpu::preempt_disable();});Self(core::marker::PhantomData)}",
+    assert_eq!(enter, "{crate::arch_impl::aarch64::cpu::without_interrupts(||{crate::per_cpu::preemption_hold();});Self(core::marker::PhantomData)}",
         "pin pointer lookup/increment must be the only work under the short IRQ mask");
     let body = executable_driver(&source, ORACLE_DRIVER_FN);
     let ok = compact(block_after(&body, "Ok(handle)=>"));
@@ -772,7 +772,7 @@ fn driver_pin_is_balanced_before_cleanup_and_reporting() {
         "fn drop(",
     ));
     assert_eq!(
-        destructor, "{crate::per_cpu::preempt_enable();}",
+        destructor, "{crate::per_cpu::preemption_release();}",
         "one balanced decrement"
     );
     let body = executable_driver(&source, ORACLE_DRIVER_FN);

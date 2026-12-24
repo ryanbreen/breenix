@@ -583,13 +583,13 @@ impl ReadRequest {
         // Pre-issue requests have no hardware token. Give each failed read
         // its own identifier without touching the command counter.
         let token = NEXT_READ_REQUEST.fetch_add(1, Ordering::Relaxed);
-        let (tid, preempt_count, fatal) = crate::arch_without_interrupts(|| {
+        let (tid, context_count, fatal) = crate::arch_without_interrupts(|| {
             let tid = io_cpu::current_thread().map(|thread| thread.id);
             let fatal = crate::task::thread::current_kill_pending() || crate::syscall::fatal_signal_pending();
-            (tid, io_cpu::preempt_count(), fatal || error == AhciReadError::Interrupted)
+            (tid, io_cpu::context_count(), fatal || error == AhciReadError::Interrupted)
         });
         READ_FAILURES[self.port].post_again(format_args!(
-            "AHCI_READ_FAILURE phase={} error={error:?} tid={tid:?} preempt_count={preempt_count} fatal_signal_pending={fatal} port={} port_owner={owner} sector={} token={token} command_token={command_token:?}",
+            "AHCI_READ_FAILURE phase={} error={error:?} tid={tid:?} preempt_count={context_count} fatal_signal_pending={fatal} port={} port_owner={owner} sector={} token={token} command_token={command_token:?}",
             error.phase(), self.port, self.sector,
         ));
         BlockError::AhciRead(error)

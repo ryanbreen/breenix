@@ -165,12 +165,12 @@ pub mod irq_safe_mutex {
 }
 
 pub mod task {
-    pub mod softirqd {
+    pub mod deferred_work {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum SoftirqType {
+        pub enum DeferredKind {
             NetRx,
         }
-        pub fn raise_softirq(kind: SoftirqType) {
+        pub fn post_deferred(kind: DeferredKind) {
             crate::device::note_softirq(kind);
         }
     }

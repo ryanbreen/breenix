@@ -458,10 +458,10 @@ CRASH_MARKERS_PATTERN='KERNEL PANIC|panic!|DOUBLE FAULT|TRIPLE FAULT|soft lockup
 # regresses silently.
 #
 # PRECONDITION 7 (#672, fixed) -- "Preemption disabled". kernel_main_continue()
-# used to call per_cpu::preempt_disable() only inside `#[cfg(all(feature =
+# used to call per_cpu::preemption_hold() only inside `#[cfg(all(feature =
 # "testing", not(feature = "interactive")))]` while calling the matching
-# preempt_enable() unconditionally, so the shipped profile decremented a
-# preempt_count that was already zero and the bare `sub dword ptr gs:[..], 1`
+# preemption_release() unconditionally, so the shipped profile decremented a
+# context_count that was already zero and the bare `sub dword ptr gs:[..], 1`
 # wrapped it to 0xFFFFFFFF. The disable is now unconditional, so the bracket is
 # symmetric in every build profile.
 # ---------------------------------------------------------------------------
@@ -473,8 +473,8 @@ PRECOND_PREEMPT_PASS_LITERAL='PRECONDITION 7: Preemption disabled ✓ PASS'
 # ---------------------------------------------------------------------------
 # The preempt-bracket census (#672), emitted once per boot from
 # kernel/src/main.rs on the way to the executor, outside every test cfg. A
-# nonzero value means some path called preempt_enable() without a matching
-# preempt_disable(); per_cpu::preempt_enable() saturates at zero and counts the
+# nonzero value means some path called preemption_release() without a matching
+# preemption_hold(); per_cpu::preemption_release() saturates at zero and counts the
 # violation instead of wrapping the count. Prefix and all-zero literal are both
 # pinned for the same reason as the teardown censuses above: the prefix alone
 # would pass a drifted value, the literal alone would pass a boot that also
@@ -483,7 +483,7 @@ PRECOND_PREEMPT_PASS_LITERAL='PRECONDITION 7: Preemption disabled ✓ PASS'
 PREEMPT_CENSUS_PREFIX='[PREEMPT_BRACKET_CENSUS:'
 PREEMPT_CENSUS_PROD_LITERAL='[PREEMPT_BRACKET_CENSUS:underflow=0]'
 # #673 review, mi5/R3-B1: the census above is emitted before the production
-# block's OWN preempt_enable() (kernel/src/main.rs, B3's release) runs, so
+# block's OWN preemption_release() (kernel/src/main.rs, B3's release) runs, so
 # it cannot see an underflow caused by that specific release. A second
 # marker closes that gap -- but emitting it from boot's own tail right
 # after the release raced the next timer tick (boot IS the scheduler's

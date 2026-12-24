@@ -115,7 +115,7 @@ impl Work {
     /// This uses plain hlt()/wfi() matching kthread_join():
     /// - Check completion flag with SeqCst ordering
     /// - HLT/WFI waits for timer interrupt (with interrupts enabled)
-    /// - Timer decrements quantum; when it expires, sets need_resched
+    /// - Timer decrements quantum; when it expires, sets resched_wanted
     /// - Context switch to worker thread
     /// - Repeat until complete
     ///
@@ -134,7 +134,7 @@ impl Work {
 
         // Plain HLT/WFI loop, exactly like kthread_join()
         // 1. HLT/WFI waits for timer interrupt (with interrupts enabled)
-        // 2. Timer decrements quantum; when it expires, sets need_resched
+        // 2. Timer decrements quantum; when it expires, sets resched_wanted
         // 3. Context switch to worker thread
         // 4. Worker executes our work and sets completed=true
         // 5. Eventually we get scheduled again and see completed=true

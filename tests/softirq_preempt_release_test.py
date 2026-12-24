@@ -31,7 +31,7 @@ class SoftirqPreemptRelease(unittest.TestCase):
     def test_real_irq_exit_and_release(self):
         source = (ROOT / 'kernel/src/per_cpu.rs').read_text()
         functions = '\n'.join(function(source, name) for name in (
-            'irq_enter', 'irq_exit', 'preempt_disable', 'preempt_enable',
+            'device_irq_begin', 'device_irq_end', 'preemption_hold', 'preemption_release',
             'run_pending_softirqs',
         ))
         harness = r'''
@@ -62,20 +62,20 @@ mod hal_percpu {
     use super::*;
     pub struct X86PerCpu;
     impl X86PerCpu {
-        pub fn preempt_count() -> u32 { COUNT.load(Ordering::Relaxed) }
-        pub fn preempt_disable() { COUNT.fetch_add(1, Ordering::Relaxed); }
-        pub fn preempt_enable() { COUNT.fetch_sub(1, Ordering::Relaxed); }
-        pub unsafe fn irq_enter() { COUNT.fetch_add(1 << 16, Ordering::Relaxed); }
-        pub unsafe fn irq_exit() { COUNT.fetch_sub(1 << 16, Ordering::Relaxed); }
+        pub fn context_count() -> u32 { COUNT.load(Ordering::Relaxed) }
+        pub fn preemption_hold() { COUNT.fetch_add(1, Ordering::Relaxed); }
+        pub fn preemption_release() { COUNT.fetch_sub(1, Ordering::Relaxed); }
+        pub unsafe fn device_irq_begin() { COUNT.fetch_add(1 << 16, Ordering::Relaxed); }
+        pub unsafe fn device_irq_end() { COUNT.fetch_sub(1 << 16, Ordering::Relaxed); }
     }
 }
-fn softirq_pending() -> u32 { PENDING.load(Ordering::Relaxed) }
+fn deferred_pending() -> u32 { PENDING.load(Ordering::Relaxed) }
 fn arch_without_interrupts(f: impl FnOnce()) {
     let old = MASKED.swap(true, Ordering::Relaxed);
     f();
     MASKED.store(old, Ordering::Relaxed);
 }
-fn do_softirq() {
+fn run_deferred() {
     assert_eq!(COUNT.load(Ordering::Relaxed), 0, "unsafe callback context");
     assert!(!LOCK_HELD.load(Ordering::Relaxed), "callback deadlocked on interrupted lock");
     assert!(MASKED.load(Ordering::Relaxed), "local dispatch must exclude IRQ reentry");
@@ -83,8 +83,8 @@ fn do_softirq() {
     PENDING.store(0, Ordering::Relaxed);
     CALLS.fetch_add(1, Ordering::Relaxed);
     // Handler lock release must not recursively dispatch the same softirq.
-    preempt_disable();
-    preempt_enable();
+    preemption_hold();
+    preemption_release();
     COUNT.fetch_sub(SOFTIRQ_OFFSET, Ordering::Relaxed);
 }
 __FUNCTIONS__
@@ -98,21 +98,21 @@ fn reset(count: u32) {
 #[test]
 fn interrupted_lock_defers_until_outermost_release_without_another_irq() {
     reset(0);
-    preempt_disable();
+    preemption_hold();
     LOCK_HELD.store(true, Ordering::Relaxed);
-    preempt_disable();
+    preemption_hold();
     arch_without_interrupts(|| {
-        irq_enter();
-        irq_exit();
+        device_irq_begin();
+        device_irq_end();
     });
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
-    assert_ne!(softirq_pending(), 0);
-    preempt_enable();
+    assert_ne!(deferred_pending(), 0);
+    preemption_release();
     assert_eq!(CALLS.load(Ordering::Relaxed), 0, "nested release ran callback");
     LOCK_HELD.store(false, Ordering::Relaxed);
-    preempt_enable();
-    assert_eq!(CALLS.load(Ordering::Relaxed), 1, "IrqPoll stranded until another irq_exit");
-    assert_eq!(softirq_pending(), 0);
+    preemption_release();
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1, "IrqPoll stranded until another device_irq_end");
+    assert_eq!(deferred_pending(), 0);
     assert_eq!(COUNT.load(Ordering::Relaxed), 0);
 }
 #[test]
@@ -120,19 +120,19 @@ fn release_and_irq_exit_preserve_interrupt_context_exclusion() {
     for context in [SOFTIRQ_OFFSET, 2 * SOFTIRQ_OFFSET, 1 << 16, NMI_MASK] {
         assert_ne!(context & (SOFTIRQ_MASK | HARDIRQ_MASK | NMI_MASK), 0);
         reset(context);
-        preempt_disable();
-        preempt_enable();
+        preemption_hold();
+        preemption_release();
         MASKED.store(true, Ordering::Relaxed);
-        irq_enter();
-        irq_exit();
+        device_irq_begin();
+        device_irq_end();
         assert_eq!(CALLS.load(Ordering::Relaxed), 0, "nested context {context:#x}");
-        assert_ne!(softirq_pending(), 0);
+        assert_ne!(deferred_pending(), 0);
     }
     reset(0);
     MASKED.store(true, Ordering::Relaxed);
-    irq_enter();
-    irq_exit();
-    assert_eq!(CALLS.load(Ordering::Relaxed), 1, "ordinary irq_exit dispatch regressed");
+    device_irq_begin();
+    device_irq_end();
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1, "ordinary device_irq_end dispatch regressed");
 }
 '''.replace('__FUNCTIONS__', functions)
         target = 'x86_64-apple-darwin' if platform.system() == 'Darwin' else 'x86_64-unknown-linux-gnu'

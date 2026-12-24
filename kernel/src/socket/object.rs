@@ -182,7 +182,7 @@ const SOCK_STREAM: u16 = 1;
 const MSG_PEEK: u32 = 0x2;
 
 fn release_may_run_here() -> bool {
-    !(crate::per_cpu::in_interrupt()
+    !(crate::per_cpu::in_irq_context()
         || crate::process::process_manager_held_on_current_cpu()
         || crate::tracing::providers::teardown::scheduler_scope_active()
         || DEFER_RELEASE_DEPTH[defer_slot()].load(Ordering::Relaxed) != 0)
@@ -195,7 +195,7 @@ static DEFER_RELEASE_DEPTH: [AtomicUsize; DEFER_RELEASE_CPUS] =
     [const { AtomicUsize::new(0) }; DEFER_RELEASE_CPUS];
 
 fn defer_slot() -> usize {
-    crate::task::softirqd::current_cpu().min(DEFER_RELEASE_CPUS - 1)
+    crate::task::deferred_work::current_cpu().min(DEFER_RELEASE_CPUS - 1)
 }
 
 /// A region in which a socket's last reference goes to the release queue

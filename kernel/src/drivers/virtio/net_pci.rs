@@ -1170,7 +1170,7 @@ pub fn handle_interrupt() {
         fence(Ordering::SeqCst);
     }
 
-    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+    crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
 }
 

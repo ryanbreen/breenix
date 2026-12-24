@@ -204,7 +204,7 @@ bss_done:
     bl setup_mmu
 
     // Switch to CPU 0's high-half kernel stack: per-CPU slot 0's
-    // idle/exception half (linker.ld), the stack init_idle gives swapper/0.
+    // idle/exception half (linker.ld), the stack init_idle gives idle/0.
     // The low boot stack above serves only the MMU-off code: it sits directly
     // above the boot page tables with no guard, and kernel_main's mount path
     // is deeper than its 64 KiB (#3685).
@@ -538,8 +538,8 @@ fill_l2_loop:
  * Dispatch handler for synchronous exceptions from EL0 (userspace).
  *
  * SVCs (syscalls) are routed to syscall_entry_from_el0 in syscall_entry.S,
- * which has proper interrupt masking, reschedule checks, TTBR0 handling,
- * and PREEMPT_ACTIVE management.
+ * which has proper interrupt masking, reschedule checks, and TTBR0
+ * handling.
  *
  * All other sync exceptions (page faults, etc.) go to the generic
  * sync_exception_handler which passes ESR/FAR to the Rust handler.
@@ -593,15 +593,8 @@ sync_exception_handler:
     // Runtime vectors are installed before per-CPU initialization. An early
     // fault must preserve ESR/ELR/FAR for GDB, never touch storage at address 0.
     cbz x2, unhandled_exception
-    // Preserve the outer return SP across nested exceptions while
-    // PREEMPT_ACTIVE is set. In that window, user_rsp_scratch already holds
-    // the dispatched thread's target SP; overwriting it with this transient
-    // exception-stack SP would bounce the return path back onto the wrong stack.
-    ldr w3, [x2, #32]
-    tbnz w3, #28, 9f
-    add x3, sp, #272
-    str x3, [x2, #40]          // user_rsp_scratch = sp + 272
-9:
+    // TODO: record this exception's return SP, sp + 272, in user_rsp_scratch
+    // (offset 40), unless this exception interrupted an open return window.
 
     // Call Rust handler
     mov x0, sp              // Pass frame pointer
@@ -783,21 +776,9 @@ irq_handler:
     cbz x2, 50f
 
     // --- Normal path: per-CPU data is available ---
-    // If PREEMPT_ACTIVE is set, we're nested inside the outer path's pre-ERET
-    // IRQ window. Keep the outer user_rsp_scratch intact so the final outer
-    // return still lands on the dispatched thread's stack, and stash this
-    // nested EL1 resume SP separately in the unused per-CPU TSS slot (offset
-    // 48). The nested IRQ return path must restore the interrupted outer SP,
-    // not the outer dispatch target SP.
-    ldr w3, [x2, #32]
-    tbnz w3, #28, 51f
-    add x3, sp, #272
-    str x3, [x2, #40]
-    b 52f
-51:
-    add x3, sp, #272
-    str x3, [x2, #48]
-52:
+    // TODO: record this interrupt's return SP, sp + 272: in user_rsp_scratch
+    // (offset 40), or, if it interrupted an open return window, in the slot at
+    // offset 48.
 
     mov x0, sp
     bl check_need_resched_and_switch_arm64
@@ -891,18 +872,8 @@ irq_handler:
     // Re-restore x17 from frame (was used as temp above)
     ldr x17, [sp, #136]      // x17 = frame.x17 (final value)
 
-    // Clear PREEMPT_ACTIVE before restoring the final SP and ERETing into the
-    // dispatched context. A nested IRQ may have fired in Rust's pre-ERET IRQ
-    // window; while PREEMPT_ACTIVE was set, that nested return path skipped any
-    // context switch/save against the transient scheduler stack. Clear it only
-    // now, when we are committed to this return path.
-    mrs x16, tpidr_el1
-    cbz x16, 59f
-    ldr w17, [x16, #32]
-    bic w17, w17, #0x10000000
-    str w17, [x16, #32]
-    ldr x17, [sp, #136]      // restore frame.x17 after scratch use
-59:
+    // TODO: the return window closes here. x16 and x17 hold what the lines
+    // above put there.
 
     // Set SP based on ERET destination:
     // - EL0 return (SPSR.M[3:0] == 0): use kernel_stack_top (offset 16).

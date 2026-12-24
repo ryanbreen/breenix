@@ -48,7 +48,7 @@ impl Regime {
             // fault runs on the faulting thread's own kernel stack.
             unsafe { crate::arch_enable_interrupts() };
         } else if atomic_level {
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         }
         Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, from_user, steps: FaultSteps::new() }
     }
@@ -67,7 +67,7 @@ impl Drop for Regime {
             unsafe { crate::arch_disable_interrupts() };
         }
         if self.atomic_level {
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
         }
         drop(self.level.take());
         if self.from_user && self.steps.killed() {

@@ -3979,7 +3979,7 @@ impl ProcessManager {
         // (re-)establish the child's kernel-resume invariant rather than
         // relying implicitly on Thread::new's defaults. The child must NEVER
         // be eligible for the ret-based inline-schedule resume path
-        // (aarch64_ret_to_kernel_context) on its first dispatch — it has no
+        // (aarch64_resume_kernel_thread) on its first dispatch — it has no
         // suspended schedule_from_kernel() call to resume into, and treating
         // its freshly-reused kernel stack as if it did is exactly the
         // stale-frame hazard this crash traces back to. Thread::new already

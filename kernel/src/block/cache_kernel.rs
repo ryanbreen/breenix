@@ -162,7 +162,7 @@ extern "C" fn assert_io_context_at(caller: usize) {
                     owner_tid,
                     current_cpu,
                     process::current_process_manager_tid(),
-                    crate::per_cpu::preempt_count(),
+                    crate::per_cpu::context_count(),
                 )
             })
         });
