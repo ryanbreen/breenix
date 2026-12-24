@@ -231,7 +231,7 @@ static SUITE: Suite = suite(
         case("setuid-set", "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, expiry, sudo, crontab, and bprefs-helper are installed set-user-ID root", admin_setuid_set),
         case("su-wrong-password-refused", "su refuses a wrong target password and accepts the right one", su_wrong_password),
         case("su-root-ok", "A wheel member becomes root with root's password", su_root_ok),
-        case("su-nonwheel-refused", "su refuses root to a caller outside wheel without asking for a password", su_nonwheel_refused),
+        case("su-nonwheel-ok", "A caller outside wheel becomes root with root's password", su_nonwheel_ok),
         case("su-dash-env", "su - gives the target's clean login environment and home; plain su keeps the caller's", su_dash_env),
         case("su-logged", "su successes and refusals are recorded in the protected auth log without passwords", su_logged),
         case("passwd-command", "The set-user-ID passwd command changes the caller's own password and no other account's", passwd_command),

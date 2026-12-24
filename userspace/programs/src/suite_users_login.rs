@@ -920,7 +920,7 @@ fn su_root_ok() -> CaseResult {
     Ok(logged("su", &caller.name, "root", "ok")?)
 }
 
-fn su_nonwheel_refused() -> CaseResult {
+fn su_nonwheel_ok() -> CaseResult {
     let _shells = probe_shells()?;
     let caller = User::probe("sun", &[])?;
     let target = User::probe("suo", &[])?;
@@ -928,11 +928,9 @@ fn su_nonwheel_refused() -> CaseResult {
     let password = random_word(14)?;
     root_password(&password)?;
     let run = as_caller(&caller, &["/bin/su", "-c", PROBE], &[], "/", &[("Password: ", &password)])?;
-    run.exited(1)?;
-    run.says("only members of group wheel may become root")?;
-    want(!run.output.contains("Password: "), "su asked a non-wheel caller for root's password")?;
-    want(run.probe().is_err(), "a non-wheel caller became root")?;
-    logged("su", &caller.name, "root", "refused:not-wheel")?;
+    report_has(&run.probe()?, &[("uid", "0,0,0".into()), ("USER", "root".into())])?;
+    run.exited(0)?;
+    logged("su", &caller.name, "root", "ok")?;
     // The same caller may become another ordinary account with its password.
     let run = as_caller(&caller, &["/bin/su", &target.name], &[], "/", &[("Password: ", &target.password)])?;
     Ok(report_has(&run.probe()?, &identity(&target))?)

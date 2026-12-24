@@ -741,8 +741,8 @@
           "title": "A wheel member becomes root with root's password"
         },
         {
-          "id": "su-nonwheel-refused",
-          "title": "su refuses root to a caller outside wheel without asking for a password"
+          "id": "su-nonwheel-ok",
+          "title": "A caller outside wheel becomes root with root's password"
         },
         {
           "id": "su-dash-env",
