@@ -915,6 +915,7 @@ fn su_root_ok() -> CaseResult {
     let password = random_word(14)?;
     root_password(&password)?;
     let run = as_caller(&caller, &["/bin/su", "-c", PROBE], &[], "/", &[("Password: ", &password)])?;
+    run.says("Password: ")?;
     report_has(&run.probe()?, &[("uid", "0,0,0".into()), ("gid", "0,0,0".into()), ("USER", "root".into())])?;
     run.exited(0)?;
     Ok(logged("su", &caller.name, "root", "ok")?)

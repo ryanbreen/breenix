@@ -172,12 +172,13 @@ Serialize these runs with other users of the box, as for `sync`.
    `src/userland.rs`), then goes on. The sync does not send those: use
    `scripts/devvm.sh kernel` for the VM or `metal-run install-persistent
    --kernel-only` for the R240.
-3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source`, where
-   only the files that differ get a new time, and builds there with Cargo offline. It
+3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source-<arch>`, where
+   only the files that differ get a new time, and builds there with Cargo offline, in 8 jobs
+   or `CARGO_BUILD_JOBS`. It
    builds and lays out the programs alone. A whole userland takes the image build's own
    recipe, ext2 image included. It stops if the build changed a tracked file, such as a
-   lock file. One build runs at a time on the Mac, and the next one can start while this
-   sync's files go to the box.
+   lock file. Builds for the two processors run side by side. One for the same processor waits,
+   and can start while this sync's files go to the box.
 4. It compares the result with the box, and prints `ADD`, `REPLACE`, or `REMOVE` for
    each difference in `/bin`, `/sbin`, and `/usr`.
 5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
@@ -236,7 +237,8 @@ therefore arrive with the next image.
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.
 
 The two `same_commit_` tests need the pinned Rust fork, the image build tools,
-and e2fsprogs. They cross-build ARM64 commands in two temporary trees and
-compare local ext2 images without connecting to a box. After
+and e2fsprogs. They cross-build ARM64 commands in this checkout and in a second tree,
+`target/bdev-cat-images`, and compare local ext2 images without connecting to a box. Both keep
+what they compiled, so the tests take seconds after the first run. After
 `scripts/rust-fork.sh sync`, run them from the repository root with
 `nice -n 15 python3 scripts/host_safety.py test --offline --manifest-path tools/bdev/Cargo.toml -j 8 --bin bdev -- same_commit_ --test-threads 8`.

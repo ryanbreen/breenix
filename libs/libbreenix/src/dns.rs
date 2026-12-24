@@ -804,6 +804,14 @@ fn resolver_candidates(dhcp_required: bool, lease_servers: [Option<[u8; 4]>; 3])
     ]
 }
 
+/// Say on standard error what the resolver does, if BREENIX_DNS_TRACE is set.
+#[cfg(feature = "std")]
+fn trace(message: core::fmt::Arguments<'_>) {
+    if std::env::var_os("BREENIX_DNS_TRACE").is_some() {
+        eprintln!("[dns] {message}");
+    }
+}
+
 /// Resolve a hostname by trying multiple DNS servers automatically.
 ///
 /// DHCP-managed interfaces use only their lease's nameservers. Other interfaces
@@ -817,7 +825,7 @@ pub fn resolve_auto(hostname: &str) -> Result<DnsResult, DnsError> {
     });
     let configuration = dhcp_configuration();
     #[cfg(feature = "std")]
-    eprintln!("[dns] configuration read ({}ms)", elapsed_ms(&total_start));
+    trace(format_args!("configuration read ({}ms)", elapsed_ms(&total_start)));
     check_resolution_deadline(resolution_deadline)?;
     let (required, lease_servers) = configuration?;
     let servers = resolver_candidates(required, lease_servers);
@@ -840,32 +848,32 @@ pub fn resolve_auto(hostname: &str) -> Result<DnsResult, DnsError> {
                 {
                     let elapsed = elapsed_ms(&attempt_start);
                     let total = elapsed_ms(&total_start);
-                    eprintln!(
-                        "[dns] resolved '{}' via {} -> {}.{}.{}.{} ({}ms, total {}ms)",
+                    trace(format_args!(
+                        "resolved '{}' via {} -> {}.{}.{}.{} ({}ms, total {}ms)",
                         hostname, _name, r.addr[0], r.addr[1], r.addr[2], r.addr[3], elapsed, total
-                    );
+                    ));
                 }
                 return Ok(r);
             }
             Ok(_) => {
                 #[cfg(feature = "std")]
-                eprintln!(
-                    "[dns] '{}' via {}: unusable address ({}ms)",
+                trace(format_args!(
+                    "'{}' via {}: unusable address ({}ms)",
                     hostname,
                     _name,
                     elapsed_ms(&attempt_start)
-                );
+                ));
                 continue;
             }
             Err(e) => {
                 #[cfg(feature = "std")]
-                eprintln!(
-                    "[dns] '{}' via {}: {:?} ({}ms)",
+                trace(format_args!(
+                    "'{}' via {}: {:?} ({}ms)",
                     hostname,
                     _name,
                     e,
                     elapsed_ms(&attempt_start)
-                );
+                ));
                 if e == DnsError::ResolutionDeadline {
                     return Err(e);
                 }
@@ -875,11 +883,11 @@ pub fn resolve_auto(hostname: &str) -> Result<DnsResult, DnsError> {
         }
     }
     #[cfg(feature = "std")]
-    eprintln!(
-        "[dns] '{}' FAILED all servers (total {}ms)",
+    trace(format_args!(
+        "'{}' FAILED all servers (total {}ms)",
         hostname,
         elapsed_ms(&total_start)
-    );
+    ));
     Err(last_err)
 }
 

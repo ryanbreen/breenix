@@ -654,6 +654,10 @@ build_packages() {
     for name in "$@"; do
         packages+=(-p "$name" --bin "$name")
     done
+    # Link-time optimization took five times the processor time after a change to a crate
+    # that every command uses. With one codegen unit for a crate the programs are as fast without it.
+    # scripts/devbox/dev_base.py and userspace/commands/btest/bootstrap/bcargo set the same.
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     cargo build --manifest-path "$PROJECT_ROOT/$workspace/Cargo.toml" \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
 }
@@ -842,17 +846,35 @@ python3 "$PROJECT_ROOT/scripts/libc-duplicate-check.py" \
     --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$LIBC_TOOLS"
 echo ""
 
+# take_dev_base: an image with the development toolchain holds the commands as that toolchain
+# builds them (scripts/devbox/dev_base.py). Build the plan's there, into DEV_BASE, and not here too.
+DEV_BASE=""
+take_dev_base() {
+    local names
+    [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" && -z "${BREENIX_DEV_BASE:-}" ]] || return 0
+    names="$(sed -n 's/^userland //p; s,^userspace/commands ,,p' <<< "$BUILD_PLAN")"
+    [[ -n "$names" ]] || return 0
+    # shellcheck disable=SC2086 # The names are separated by spaces.
+    DEV_BASE="$(python3 "$PROJECT_ROOT/scripts/devbox/toolchain.py" programs --version "$BREENIX_E6_DEVBOX" $names)"
+    BUILD_PLAN="$(sed '/^userland /d; /^userspace\/commands /d' <<< "$BUILD_PLAN")"
+}
+
 if [[ ${#NAMED[@]} -gt 0 ]]; then
     BUILD_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py" "${NAMED[@]}")"
-    build_rust_programs
+    ALL_NAMED="$BUILD_PLAN"
+    take_dev_base
+    [[ -z "$BUILD_PLAN" ]] || build_rust_programs
+    BUILD_PLAN="$ALL_NAMED"
     if [[ -n "$STAGE" ]]; then
         mkdir -p "$STAGE"
-        while read -r _ names; do
+        while read -r group names; do
+            built="$SCRIPT_DIR/target/$TARGET_DIR/release"
+            [[ -z "$DEV_BASE" || "$group" == programs || "$group" == artifacts ]] || built="$DEV_BASE"
             for name in $names; do
                 installed="$name"
                 # As STD_BINARIES below has it.
                 [[ "$name" != hello_std_real ]] || installed=hello_world
-                cp "$SCRIPT_DIR/target/$TARGET_DIR/release/$name" "$STAGE/$installed.elf"
+                cp "$built/$name" "$STAGE/$installed.elf"
                 [[ "$name" != bu ]] || bu_names > "$STAGE/bu-names.db"
             done
         done <<< "$BUILD_PLAN"
@@ -898,13 +920,7 @@ while read -r group names; do
     fi
 done <<< "$BUILD_PLAN"
 
-# An image with the development toolchain holds these commands as that toolchain
-# builds them (scripts/devbox/dev_base.py). Install those, and do not compile them here too.
-DEV_BASE=""
-if [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" && -z "${BREENIX_DEV_BASE:-}" ]]; then
-    DEV_BASE="$(python3 "$PROJECT_ROOT/scripts/devbox/toolchain.py" programs --version "$BREENIX_E6_DEVBOX")"
-    BUILD_PLAN="$(grep -v '^userland \|^userspace/commands ' <<< "$BUILD_PLAN")"
-fi
+take_dev_base
 
 # Step 2: Build all userspace binaries
 echo "[2/3] Building userspace ($ARCH)..."
