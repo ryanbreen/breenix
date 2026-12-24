@@ -313,6 +313,7 @@ def main():
     publish.add_argument('--dev-base', action='store_true', help='include the development commands')
     programs = commands.add_parser('programs', help='build the x86-64 development commands and print their directory')
     programs.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
+    programs.add_argument('names', nargs='*', help='the packages to build, or all')
     args = parser.parse_args()
     try:
         if args.command == 'stage':
@@ -326,7 +327,7 @@ def main():
         elif args.command == 'programs':
             import dev_base as builder
             version = args.version.resolve()
-            result = builder.build(version, e6_manifest(version))
+            result = builder.build(version, e6_manifest(version), args.names)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
