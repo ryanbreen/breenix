@@ -29,6 +29,8 @@ class BasicLinks(unittest.TestCase):
                 (bins / f'{name}.elf').write_text(name)
             (bins / 'bracket.elf').write_text('bracket')
             (bins / 'psh.elf').write_text('psh')
+            (bins / 'bash.elf').write_text('bash')
+            (bins / 'mkfs-ext4.elf').write_text('mkfs-ext4')
             extra = 'gawk tput tset getconf join column hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal'.split()
             extra.extend('sha224sum sha384sum b2sum'.split())
             for name in extra:
@@ -45,6 +47,8 @@ class BasicLinks(unittest.TestCase):
             for name in ('sh', 'ash'):
                 self.assertEqual(os.readlink(root / 'bin' / name), '../usr/bin/psh')
                 self.assertEqual((root / 'bin' / name).read_text(), 'psh')
+            self.assertEqual(os.readlink(root / 'bin/bash'), '../usr/bin/bash')
+            self.assertEqual((root / 'usr/sbin/mkfs.ext4').read_text(), 'mkfs-ext4')
             for name in extra:
                 self.assertEqual((root / 'usr/bin' / name).read_text(), name)
             self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))

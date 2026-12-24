@@ -82,6 +82,10 @@ if [ -f "$binaries/psh.elf" ]; then
         ln -s ../usr/bin/psh "$root/bin/$name"
     done
 fi
+# Scripts name bash by this path.
+if [ -f "$binaries/bash.elf" ]; then
+    ln -s ../usr/bin/bash "$root/bin/bash"
+fi
 # setarch takes the architecture from the name it is run as. Link the names it
 # accepts: i386 and x86_64 only on x86-64, which is machine 62 in the ELF header.
 if [ -f "$binaries/setarch.elf" ]; then
@@ -98,7 +102,7 @@ if [ -f "$binaries/setarch.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
+for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 mkfs-ext3 mkfs-ext4 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
     if [ -f "$root/usr/sbin/$name" ]; then
         ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
