@@ -2,6 +2,7 @@
 name = "virtio-net-host-tests"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 # Host checks of the ARM64 virtio-net MMIO driver (kernel/src/drivers/virtio/
 # net_mmio.rs and the files beside it, compiled unchanged) against a fake

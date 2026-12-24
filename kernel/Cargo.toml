@@ -2,6 +2,7 @@
 name = "kernel"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(target_os, values(\"breenix\"))", "cfg(never)", "cfg(feature, values(\"ec0_fault_inject\", \"receipt_drop_test\"))"] }

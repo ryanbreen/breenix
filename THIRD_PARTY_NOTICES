@@ -1,10 +1,9 @@
 # Third-party notices
 
-Breenix's root LICENSE covers Breenix material offered by its author. It does
-not replace the licenses, copyright notices, or redistribution conditions of
-third-party material listed here. In particular, the noncommercial restriction
-does not apply to third-party components under their own licenses. The portable
-userland core is offered under MIT OR Apache-2.0 instead; see userland/NOTICE.
+Breenix's own material is licensed under the MIT License (LICENSE-MIT) or the
+Apache License, Version 2.0 (LICENSE-APACHE), at your option. That does not
+replace the licenses, copyright notices, or redistribution conditions of
+third-party material, which keeps its own terms.
 
 This inventory records the material present on 2026-10-25. Existing component
 license files remain authoritative. Dependencies fetched by Cargo, the Rust
@@ -86,9 +85,9 @@ programs are covered by the DejaVu entry above.
 
 ## Linux reference artifacts
 
-The following retained Linux source artifacts keep their own terms; the root
-PolyForm license does not cover them. The listed paths are relative to
-`docs/artifacts/turn1-artifacts/`. Their original notices remain in the files.
+Earlier commits hold the following Linux source files, which are no longer in
+the tree. They keep their own terms, and Breenix's license does not cover them.
+The listed paths are relative to `docs/artifacts/turn1-artifacts/`.
 
 | File | Copyright / retained notice | License |
 |---|---|---|
@@ -171,7 +170,7 @@ compiler and MIT envytools decoder. Generated SPHs retain the Mesa MIT grant
 in `tools/kepler/compile.cpp` and `vendor/kepler/NOTICES`; their kernel consumer,
 `kernel/src/gpu/gk208/gr/shaders.rs`, retains its original MIT header. The shared
 pipeline definitions and the two new Breenix probe definitions keep the root
-PolyForm Noncommercial terms, as do their generated instruction bytes. The
+MIT OR Apache-2.0 terms, as do their generated instruction bytes. The
 upstream compiler/decoder sources and notices are unchanged in this unit.
 
 Paths below are relative to `vendor/kepler/`; each row identifies a checked MIT
@@ -573,7 +572,7 @@ they contain no captured context, shader or proprietary firmware bytes.
 The following unmodified nouveau files are pinned to Linux v6.8 commit
 `e8f897f4afef0031fe618a8e94127a0934896aba`. Each retains its MIT grant;
 `vendor/kepler/sources.json` records the upstream path, commit, license line
-and SHA-256. The root PolyForm license does not replace these MIT terms.
+and SHA-256. Breenix's own license does not replace these MIT terms.
 
 Consumers: `tools/kepler/gr_tables.py` reads their arrays and emits
 `kernel/src/gpu/gk208/gr/tables.rs`, retaining each full original notice.
@@ -816,7 +815,7 @@ of the compiler.
 The header is a reference input, with no linked NVIDIA driver code.
 
 The M7.5 position-based gradient definition in
-`tools/kepler/shaders/gradient.frag.tgsi` is Breenix PolyForm Noncommercial code.
+`tools/kepler/shaders/gradient.frag.tgsi` is Breenix code under MIT OR Apache-2.0.
 Its committed `kernel/assets/kepler/gradient-fragment.{bin,sph,json,asm}` outputs
 use the same pinned MIT Mesa compiler, adapted `tools/kepler/compile.cpp` SPH
 logic and MIT envytools decoder listed above. The SPH keeps the Mesa MIT terms;
@@ -845,7 +844,7 @@ checker is Breenix code and does not copy a decoder or compiler implementation.
 The sources and generated outputs under `tests/fixtures/gt710_shader_controls/`
 use the already attributed `tools/kepler/compile.cpp` and vendored Mesa compiler
 and envytools decoder. Generated SPHs retain those MIT attribution terms;
-the shader definitions and code retain Breenix's PolyForm Noncommercial terms.
+the shader definitions and code keep Breenix's MIT OR Apache-2.0 terms.
 
 
 ## GK208B diagnostic shader program binding (M7 PR 7.3)
@@ -1351,7 +1350,7 @@ GT 710 binary32 and shape probes (milestone 8.4-u1)
 Consumers: kernel/assets/kepler/probe-int-{12..17,20..24}.{asm,bin,json,sph},
 kernel/src/gpu/gk208/gr/shaders.rs and the existing native encoder.
 The TGSI inputs are Breenix's unchanged kernel/src/gpu/virgl/profile/r12-r17
-and r20-r24 definitions, under PolyForm Noncommercial 1.0.0. The generated
+and r20-r24 definitions, under MIT OR Apache-2.0. The generated
 code, metadata and disassembly retain those terms; generated SPHs retain MIT.
 The pinned compiler and decoder are the previously inventoried MIT Mesa
 24.3.4 (769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de) and MIT envytools
@@ -1372,7 +1371,7 @@ Consumers: kernel/assets/kepler/pipeline-{coverage_spans,line,circle_fill,
 circle_outline,rounded_rect,gradient_v,triangle}.{asm,bin,json,sph},
 kernel/src/gpu/gk208/gr/shaders.rs and the retained native code upload.
 Inputs: the unchanged shared kernel/src/gpu/virgl/pipelines/{8,10..15}.tgsi,
-under PolyForm Noncommercial 1.0.0, also covering generated code, metadata
+under MIT OR Apache-2.0, also covering generated code, metadata
 and disassembly. Generated SPHs retain the MIT grant recorded above.
 
 The existing pinned MIT Mesa 24.3.4 compiler
@@ -1402,7 +1401,7 @@ f102b82381f3f11cee113d16374c87091db039d9), and Mesa nvc0_tex.c
 (MIT, pinned 769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de). Their full
 copyright and permission notices remain in both consumers' headers.
 The crossing-table packing, constants and snapshot bounds follow Breenix's
-shared VirGL encoder under PolyForm Noncommercial 1.0.0. The upload in
+shared VirGL encoder under MIT OR Apache-2.0. The upload in
 kernel/src/gpu/gk208/resource.rs reuses its existing attributed native Layout
 and VM/PRAMIN access; no additional external source or shader is imported.
 

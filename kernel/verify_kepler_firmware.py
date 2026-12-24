@@ -58,7 +58,7 @@ def verify_assets(root):
         raise ValueError(f'manifest.json: wrong firmware format; {REBUILD}')
     for name in NAMES + PMU + TRIANGLE + CONTROLS + GRADIENT + CATALOGUE + CATALOGUE_83 + CATALOGUE_84:
         entry = manifest['files'][name]
-        license_name = 'MIT' if name in NAMES + PMU or name.endswith('.sph') else 'PolyForm-Noncommercial-1.0.0'
+        license_name = 'MIT' if name in NAMES + PMU or name.endswith('.sph') else 'MIT OR Apache-2.0'
         if entry != dict(bytes=(assets / name).stat().st_size, license=license_name, sha256=expected[name]):
             raise ValueError(f'manifest.json: inconsistent {name}; {REBUILD}')
 

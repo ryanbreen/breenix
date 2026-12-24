@@ -4,17 +4,17 @@
   "files": {
     "catalogue-vertex.asm": {
       "bytes": 649,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "9454f73623bdb3a9831a2ce03908ec8c247b5f387543812f6fc1777ffc07f04f"
     },
     "catalogue-vertex.bin": {
       "bytes": 88,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3fdc90af1fc05de6e1c291ec17c5b3d27d895ec089843e7df5bcd365d9da006b"
     },
     "catalogue-vertex.json": {
       "bytes": 355,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "9d9753b2bc37fd635928533df921af0cef941ee425805121968203fc898a5d67"
     },
     "catalogue-vertex.sph": {
@@ -24,17 +24,17 @@
     },
     "constant-colour-fragment.asm": {
       "bytes": 326,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c74b6408be46fd558099f491898c86f1fed6f9a0ff0af6bd94ff472331bb04fb"
     },
     "constant-colour-fragment.bin": {
       "bytes": 48,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c5ca391c763b9497ce69db35477f85d4b6d18a962bce8180f625406af787be2d"
     },
     "constant-colour-fragment.json": {
       "bytes": 320,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2673a5579701f023e19d3b3bc0389a27091ba413f4cd79ff9297cf20b75bf1b6"
     },
     "constant-colour-fragment.sph": {
@@ -44,17 +44,17 @@
     },
     "diagnostic-triangle-fragment.asm": {
       "bytes": 395,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c951316929b60896ce2ae1f5c47a741a8bcd1d69d6167dd0647deae617fc9048"
     },
     "diagnostic-triangle-fragment.bin": {
       "bytes": 48,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "d79cd20cb6845267016306a648b91787bee957555fdc33b2d260f94fb70b4193"
     },
     "diagnostic-triangle-fragment.json": {
       "bytes": 354,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "d22929b11a3d228fdb181ef44359ac250628e07213514a51ef3f56473a31780d"
     },
     "diagnostic-triangle-fragment.sph": {
@@ -64,17 +64,17 @@
     },
     "diagnostic-triangle-vertex.asm": {
       "bytes": 1194,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "1401aa16bb4a7fa77bf648d605d9791951e8ce06042c8b2fc90798c3a172a9b0"
     },
     "diagnostic-triangle-vertex.bin": {
       "bytes": 160,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "9f73375a2594024669eb022980656ce3a0d4b9fda38f72a7a5ad44862e01a243"
     },
     "diagnostic-triangle-vertex.json": {
       "bytes": 430,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "60abfc5112c66cecf037403d06542e54f0a3f0eb52a0bb4011a1843fe0634863"
     },
     "diagnostic-triangle-vertex.sph": {
@@ -84,17 +84,17 @@
     },
     "drop-colour-vertex.asm": {
       "bytes": 649,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "9454f73623bdb3a9831a2ce03908ec8c247b5f387543812f6fc1777ffc07f04f"
     },
     "drop-colour-vertex.bin": {
       "bytes": 88,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3fdc90af1fc05de6e1c291ec17c5b3d27d895ec089843e7df5bcd365d9da006b"
     },
     "drop-colour-vertex.json": {
       "bytes": 355,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "9d9753b2bc37fd635928533df921af0cef941ee425805121968203fc898a5d67"
     },
     "drop-colour-vertex.sph": {
@@ -124,17 +124,17 @@
     },
     "gradient-fragment.asm": {
       "bytes": 1148,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "5752b292bce61a3f7f32d47e882a89ffd8f365bd90cc9e649432dcc141991e38"
     },
     "gradient-fragment.bin": {
       "bytes": 152,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "7034c838ee98e309e806fd46631281c94084d3e7ad079fbfa9ce9ad6129faf8c"
     },
     "gradient-fragment.json": {
       "bytes": 354,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "8cf198fbc5385e3be7a7932bfffb8bdf25b03d0e17eed8aa0b1ab519d4410dee"
     },
     "gradient-fragment.sph": {
@@ -144,17 +144,17 @@
     },
     "pipeline-bitmap_text.asm": {
       "bytes": 13476,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "b966add4cdfad7f387e4b7784511cb03707608e47a11522ee1d23850928a7d27"
     },
     "pipeline-bitmap_text.bin": {
       "bytes": 1880,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2c3987f85e10ca2bc03ddd86921454f2058eb5e353a3f90d507ac7d382938d7d"
     },
     "pipeline-bitmap_text.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "5421ad11d2326cba68b1821fea4254ee27705b2cbc62e1116523a7a3a6c274d5"
     },
     "pipeline-bitmap_text.sph": {
@@ -164,17 +164,17 @@
     },
     "pipeline-box_filter.asm": {
       "bytes": 25177,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "7225b2ef7f37a0dc82a5c2fd4c70e767059779c17da9bb76463f3a4f74375f23"
     },
     "pipeline-box_filter.bin": {
       "bytes": 3600,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "6330d3548d72542c424801ab8d9e680cc157833aa7db8f90e786ff6ad4576160"
     },
     "pipeline-box_filter.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f76f5141a210d5e2b7f834f6b0b230b44fa2d8c30499d81b6b23771490cb470e"
     },
     "pipeline-box_filter.sph": {
@@ -184,17 +184,17 @@
     },
     "pipeline-circle_fill.asm": {
       "bytes": 9586,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a9c50ccef3c562e811be82b1d83087c0a8d15cf2e51a9c2913c956570053ea4b"
     },
     "pipeline-circle_fill.bin": {
       "bytes": 1328,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "543f39fc61883c64ad01453f5d5961e2344e33153d0aeeb42c301e193f44b2ad"
     },
     "pipeline-circle_fill.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "0490c220bf344223fbc9540507792d58f0971ba7972623f7208266f751dd33bf"
     },
     "pipeline-circle_fill.sph": {
@@ -204,17 +204,17 @@
     },
     "pipeline-circle_outline.asm": {
       "bytes": 14562,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "cc8cb23541b98ebf86b3c61c9c025cdd00790eb001ac8a477df2643a5b0a615f"
     },
     "pipeline-circle_outline.bin": {
       "bytes": 2008,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "ebdd13fbd12c2b1d953d6385c00f6b0000cdb6f91bfec6c63d3c03bea603d2c5"
     },
     "pipeline-circle_outline.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "fdf070c575301d4c32ace5061f3e5bca426c822d13e9e5abf0ed9d38ba070b4a"
     },
     "pipeline-circle_outline.sph": {
@@ -224,17 +224,17 @@
     },
     "pipeline-copy.asm": {
       "bytes": 819,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "e09cdecb06ae6243ad699f6a39291a81d321d77219e52d28428c18504159474f"
     },
     "pipeline-copy.bin": {
       "bytes": 104,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2c22aa74e9aa1405723add9312963a6eca372bca4d33414473b07cb502504eae"
     },
     "pipeline-copy.json": {
       "bytes": 355,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2763c14e42b8b42a2064ba94d0949b28563a5384a74b287f17254df501a22931"
     },
     "pipeline-copy.sph": {
@@ -244,17 +244,17 @@
     },
     "pipeline-copy_scaled.asm": {
       "bytes": 9503,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "8c7dab0ed034e1d9eb63d06e4d606e4a7943fa7548f36b0220261b05c77e1296"
     },
     "pipeline-copy_scaled.bin": {
       "bytes": 1312,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "e44b8553fe86552c416e1b426442917bc055891bce1d1feb16d02c1d12dc4abd"
     },
     "pipeline-copy_scaled.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "5ff4865c034de65ec6800f6804aeff21f665279c97347b56d925e79476cf6240"
     },
     "pipeline-copy_scaled.sph": {
@@ -264,17 +264,17 @@
     },
     "pipeline-coverage.asm": {
       "bytes": 6175,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f23c4f1909158a7057d312f17413fc5065e91fa317055e2118362f3d987d8282"
     },
     "pipeline-coverage.bin": {
       "bytes": 832,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "cab4ac2c41b2314099f97fcf7839ccd2a96d2fc6c37a00dd3b07d8090127c350"
     },
     "pipeline-coverage.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "63790f34fa8298b59b1a96526bf58572fced323036b08c5f00984b4859eb09af"
     },
     "pipeline-coverage.sph": {
@@ -284,17 +284,17 @@
     },
     "pipeline-coverage_spans.asm": {
       "bytes": 111876,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2a7b574e88fcc8ad70c547a0fdd00eac16781d85367bd27ed6cffb53b98e7059"
     },
     "pipeline-coverage_spans.bin": {
       "bytes": 15392,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "aac7886e2a45fe89d78533e0dab85c4422db87891368b249eb0d9c3b43ad482e"
     },
     "pipeline-coverage_spans.json": {
       "bytes": 359,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "89aa29b6f5f3642b1b5d63933b7b3ac809c07afe8770ed77e8a585198c9a5501"
     },
     "pipeline-coverage_spans.sph": {
@@ -304,17 +304,17 @@
     },
     "pipeline-gradient_v.asm": {
       "bytes": 42251,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "dbea9918b2f76c42ac54265c6f6c8b153d1e5bf329b17359fcd59977edeab635"
     },
     "pipeline-gradient_v.bin": {
       "bytes": 5816,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a4ae2e20351653e37b4df80c3f1ed12f0ddf773ae6120b2cab370f36dc64f0ce"
     },
     "pipeline-gradient_v.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "0944833c3646bdcef200b3746e94fc1396b7c6f2537c2b4b0f9b117145307cdb"
     },
     "pipeline-gradient_v.sph": {
@@ -324,17 +324,17 @@
     },
     "pipeline-line.asm": {
       "bytes": 18647,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "4eb6eb467ce19ec328732d38433cd8d02d4dbf2c54ddafd8f9e7a0b1fd8c7491"
     },
     "pipeline-line.bin": {
       "bytes": 2592,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2bee7c9b087eccb24882316bafb641b46a81740f36b3a526dba66921a3f084ba"
     },
     "pipeline-line.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2719710fdc4c1733696a3290106e8ad9377bd40f3a2d73f37c4540859fa95ac0"
     },
     "pipeline-line.sph": {
@@ -344,17 +344,17 @@
     },
     "pipeline-nearest_scaled.asm": {
       "bytes": 7769,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "501a74faba7e89f54318ebbb6824f24358b192b5e686557f2f35c8558cecb39f"
     },
     "pipeline-nearest_scaled.bin": {
       "bytes": 1088,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "1f2a5ef035838f786cbb4097c856d93040dd3d585a12331c2a5e9bec60c85e07"
     },
     "pipeline-nearest_scaled.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "72fae514e2bdf1811c440f01c5a5d45c8cbf352d31baa00eeb5d1b0f74232f86"
     },
     "pipeline-nearest_scaled.sph": {
@@ -364,17 +364,17 @@
     },
     "pipeline-over.asm": {
       "bytes": 6342,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2f0176308e29538851522183ecfc1e75a91ad1a6089f581a3079a8390e6c9bfe"
     },
     "pipeline-over.bin": {
       "bytes": 848,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f21e4e92e23c0ec2c7e207823a0365866a96e876ae391b3eabbe0f86eb8459ac"
     },
     "pipeline-over.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "af1d07598ee5bcb2f04cd1cafb75b2226c48c0101ef8c11f728aff1794b1d8cd"
     },
     "pipeline-over.sph": {
@@ -384,17 +384,17 @@
     },
     "pipeline-over_straight.asm": {
       "bytes": 6847,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "127929b7a0ae9f48ef78cbc9029f6a377f632af1acb4cfa85ea825b68f752a2a"
     },
     "pipeline-over_straight.bin": {
       "bytes": 912,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "ea19c0aa70e1f73bddebc257620ee3bddfc91c0898fe98a6f86dd4797b1f257e"
     },
     "pipeline-over_straight.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "cf719750dd02547a4ee5a44a375a147403c0d7018cb3d0e1ab14240f35e9a357"
     },
     "pipeline-over_straight.sph": {
@@ -404,17 +404,17 @@
     },
     "pipeline-rounded_rect.asm": {
       "bytes": 14032,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f0c7c753a1680f0a1ff7ab4edfcecde68b0ec8f0da2c632c785a465a738eb558"
     },
     "pipeline-rounded_rect.bin": {
       "bytes": 1944,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a15a56266f3f458956e37becee5548e26907a12ffa558b895f1d8ca15bf4a28f"
     },
     "pipeline-rounded_rect.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "5bb5a768bcc4ad797d0725816c7e99d1926f43d6bc2be7e55600e3f6bcc4b2d9"
     },
     "pipeline-rounded_rect.sph": {
@@ -424,17 +424,17 @@
     },
     "pipeline-solid.asm": {
       "bytes": 315,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a5fb7b5b412027299e970de082b0884b5d4c0deef134ff44be78f79f54adec3b"
     },
     "pipeline-solid.bin": {
       "bytes": 48,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "1a332e3ecd732a691da6a4fb2047f3228070a9a350d088e54ee3d14a456c4b38"
     },
     "pipeline-solid.json": {
       "bytes": 321,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "846c0d71e32267ff3aa01bfbeabae7aeea2ce5b697e23866e7c61643d89b49d1"
     },
     "pipeline-solid.sph": {
@@ -444,17 +444,17 @@
     },
     "pipeline-triangle.asm": {
       "bytes": 51289,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "43afc7b0c135d58d70571d29ad8f9a64b17b6a3cd54200b8ae116798409c06db"
     },
     "pipeline-triangle.bin": {
       "bytes": 6992,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "0b27c63adff44a75eaa46cd162602b27d0ff2bede9554b7b492125d17f02208d"
     },
     "pipeline-triangle.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "62928e987665e1c45a8ba3c9d7e3eef887b2dec58e9b45fc492a5703305a7ade"
     },
     "pipeline-triangle.sph": {
@@ -474,17 +474,17 @@
     },
     "probe-int-00.asm": {
       "bytes": 791,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3ad47d91b9992a74e79be18859d4ab4e78f36972800160e488d5510279150daa"
     },
     "probe-int-00.bin": {
       "bytes": 104,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3048ae43e4ef16e20fed11767e2062176cd0d53670a99a2a65e92cfebce8718f"
     },
     "probe-int-00.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3f7ff7eb0af0aec2a2eea8461a44ee9e4fbe873c392e6b1e96a0d56b58046378"
     },
     "probe-int-00.sph": {
@@ -494,17 +494,17 @@
     },
     "probe-int-01.asm": {
       "bytes": 1092,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "6c228dad5f42e5ae9f566722f260e5d7976673b5578d79fd2c6f94f89e01ca7b"
     },
     "probe-int-01.bin": {
       "bytes": 144,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "ed88a58f651692a240202b9756e2ae895acb651c185546c62a618551d8676ef7"
     },
     "probe-int-01.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "22efce4657ae2fca244d7233f9dab71b896139fd7d2397eaa216965b4759a865"
     },
     "probe-int-01.sph": {
@@ -514,17 +514,17 @@
     },
     "probe-int-02.asm": {
       "bytes": 795,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "fe28313775aa9f9f9f8fa39e0b77ee6be90e830bfd28937484fddae9526fd396"
     },
     "probe-int-02.bin": {
       "bytes": 104,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "e2779a8437ebb1e9229025dbb65d7a90a4c5a816cf316a68c6bfb7db2bcede6c"
     },
     "probe-int-02.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3f7ff7eb0af0aec2a2eea8461a44ee9e4fbe873c392e6b1e96a0d56b58046378"
     },
     "probe-int-02.sph": {
@@ -534,17 +534,17 @@
     },
     "probe-int-03.asm": {
       "bytes": 899,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "0a2e767baf53bdf726204e84453dcd7a603e422bcae6d592cf6c589a8ca9f5c0"
     },
     "probe-int-03.bin": {
       "bytes": 120,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "82d3362450ea5c31dabd40a3a0ae04418701e63d06b684e5cc879c31c1d8effe"
     },
     "probe-int-03.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "b6f8843eb1657d3af22327b7f40c26eb8bc4ce3c6fe53b7e30dbad15e597bb3a"
     },
     "probe-int-03.sph": {
@@ -554,17 +554,17 @@
     },
     "probe-int-04.asm": {
       "bytes": 899,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "4dd5328ab956f42daf3ea06e6aa3f4543687408f049f305eb5913bba72901547"
     },
     "probe-int-04.bin": {
       "bytes": 120,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3407a45e4a5fe79289a6052077b101b4264419216eb6248acf655de9d0e9f21f"
     },
     "probe-int-04.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "b6f8843eb1657d3af22327b7f40c26eb8bc4ce3c6fe53b7e30dbad15e597bb3a"
     },
     "probe-int-04.sph": {
@@ -574,17 +574,17 @@
     },
     "probe-int-05.asm": {
       "bytes": 2102,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "6679a50cd6b0340b9f8bdc214bc27b74074d34baac631bf35c0e0812f25b6940"
     },
     "probe-int-05.bin": {
       "bytes": 288,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a3f6857cd09b7ac821cfc054bf3c7295e708a917e3612c0486f2607440dd3933"
     },
     "probe-int-05.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "13ec8e68ee5c1407cc2f2153fc971cb858f67028f44a66151ea8dcee3576b413"
     },
     "probe-int-05.sph": {
@@ -594,17 +594,17 @@
     },
     "probe-int-06.asm": {
       "bytes": 964,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "95a25b1984629d6b0c8925a9c2f2c374259af51e167bf604beee461abafa6eff"
     },
     "probe-int-06.bin": {
       "bytes": 128,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "7e683ee10131799f6320e1b445699dcf1df57764868ab1990487033647df879c"
     },
     "probe-int-06.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "6469a0aa9bc6b1337d3a9d2b68626a39c34901e7c67cc48d496248dbf4b3cc3a"
     },
     "probe-int-06.sph": {
@@ -614,17 +614,17 @@
     },
     "probe-int-07.asm": {
       "bytes": 851,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "ca4980af61a0919599b84424f1483d7597dc6ddd91005359b2b5c0cff635b024"
     },
     "probe-int-07.bin": {
       "bytes": 112,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "daf8aa5d4bf7fc6cac565eb76888d24a1b5af0ae3bda4e029d98a09a4192c938"
     },
     "probe-int-07.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2541ac1dada043eba3cdb337af3bb68bf96a1b983bbda38e5e187ab40ea5e294"
     },
     "probe-int-07.sph": {
@@ -634,17 +634,17 @@
     },
     "probe-int-08.asm": {
       "bytes": 959,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "52b7da4b593832a3ec51a8c3628b447c27a0883ea52b95d0d0a9ce305b2bb7ac"
     },
     "probe-int-08.bin": {
       "bytes": 128,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "b1489625df611712cbbd8e6d9a38568976eec96235fa57829b71c326cf6bdee7"
     },
     "probe-int-08.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "6469a0aa9bc6b1337d3a9d2b68626a39c34901e7c67cc48d496248dbf4b3cc3a"
     },
     "probe-int-08.sph": {
@@ -654,17 +654,17 @@
     },
     "probe-int-09.asm": {
       "bytes": 2572,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "464bb7f46a53e68f8be1b7c195b8eec4597001590cfaa77a02948d5d8f739191"
     },
     "probe-int-09.bin": {
       "bytes": 352,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "6971ddcb02a38e5eefadd562d27403d13cfdf3bf05bb28faf0ec8686cc0ff43a"
     },
     "probe-int-09.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3a4fa28c88f23d8e0b7d02aea40e86fa4ffe3e344e8f3a46720b7305440be05f"
     },
     "probe-int-09.sph": {
@@ -674,17 +674,17 @@
     },
     "probe-int-10.asm": {
       "bytes": 4409,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "7de4cdc39c1a1bfaa4aedbaedf3caffd657fec91bee838fbd47a6c55b5b36c4d"
     },
     "probe-int-10.bin": {
       "bytes": 608,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "731fa97cee83f21df7b747b3667f838122dcebdc2c5728e2f8bf7518351fb843"
     },
     "probe-int-10.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c89bd28416c57dc81bc8231f1984f71c1d8d7a2f84fc2b0e0a1dd8bb76fb90b7"
     },
     "probe-int-10.sph": {
@@ -694,17 +694,17 @@
     },
     "probe-int-11.asm": {
       "bytes": 8162,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "73d5f4fa87f2b20121a73e2da09e7d4a2b9e51066ed3f5a0583522bc5c6276ab"
     },
     "probe-int-11.bin": {
       "bytes": 1136,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "b5559a6c3d0b8d19a225630c3c4ae645aec239eaa876a2515b25fa923bb56c04"
     },
     "probe-int-11.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "8c4dbb7780ae6fcc928d1407e5095a0a388ec8b84ebd9475dad94eeb320bdd88"
     },
     "probe-int-11.sph": {
@@ -714,17 +714,17 @@
     },
     "probe-int-12.asm": {
       "bytes": 37460,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "4c8027a1f2e6e77c92f1609a1cca20be2f09f6a14bc622bbfa4ddb464d41fd7e"
     },
     "probe-int-12.bin": {
       "bytes": 5160,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "b0f61917733e3553566d3498da2dec7da243515258bfbd50005fd4bffdff257e"
     },
     "probe-int-12.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "d64df8155e2075705f73fb2afedc196ffc0c6533e3582501e9ec922c91eb2317"
     },
     "probe-int-12.sph": {
@@ -734,17 +734,17 @@
     },
     "probe-int-13.asm": {
       "bytes": 37512,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2a1af1c7a67fe284624ffb12f077d517e90f55c15ea88cfb14e0ef819a0f6af6"
     },
     "probe-int-13.bin": {
       "bytes": 5168,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "5b50e576fcf304d1b9c92f5129c4c0ee12fe048d346e633adb2ba8fc2e9f63fd"
     },
     "probe-int-13.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "cc87bdf602fdc801a3cbc1f7ac05dd21075c3d52aabece2b4f00ac21de38935d"
     },
     "probe-int-13.sph": {
@@ -754,17 +754,17 @@
     },
     "probe-int-14.asm": {
       "bytes": 45856,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "0171e0337e78110f06432aa21be229aa91c696c00e27d23e921d80581adb859d"
     },
     "probe-int-14.bin": {
       "bytes": 6376,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "85fbb2c447bae1d92ba3c333f1a2bda7581a815bf00e577764cb861df3b07d75"
     },
     "probe-int-14.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "06e067ab739352387c7ec04fa3a5a963bec7103b5a1fd734c7d4a0aba2730f53"
     },
     "probe-int-14.sph": {
@@ -774,17 +774,17 @@
     },
     "probe-int-15.asm": {
       "bytes": 3504,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "bce2f80f808a32a21ac0b5285f9f96ed204899d4ba314a22ea4c0d3615d1de80"
     },
     "probe-int-15.bin": {
       "bytes": 488,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "25b447e7bca60454ea7e00f1b3aecdf4e263e722f3016a35835569e71efbc7b8"
     },
     "probe-int-15.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c8a0a059e9f5602ddeee65f7679737ada664b92d7533329bb60a4c1da674939d"
     },
     "probe-int-15.sph": {
@@ -794,17 +794,17 @@
     },
     "probe-int-16.asm": {
       "bytes": 4722,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f6e779ff022cc7cb69afc078544701683d49c6d84b1a4c6b166b04bc19420b58"
     },
     "probe-int-16.bin": {
       "bytes": 656,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "3da7837ee3d60542d2269a59d606bcb82502c1e763f8814767830a633127b2dc"
     },
     "probe-int-16.json": {
       "bytes": 357,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "308a8939190922ba19eb50f9e3d3fad35ac7474ae4eda6d0adcb269f3fd166aa"
     },
     "probe-int-16.sph": {
@@ -814,17 +814,17 @@
     },
     "probe-int-17.asm": {
       "bytes": 3117,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "4f9aa14238b1e8d5a0a2ba3ffededf985cd3adf4b50f7c4b94bc0f3ab64de764"
     },
     "probe-int-17.bin": {
       "bytes": 432,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f759d1f44aee42ddd833be66cf060b777065a5f88c546208f08f50fa670d6d99"
     },
     "probe-int-17.json": {
       "bytes": 356,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "04ecca580c4fc8ef7f777627712df75287c9e8654a7a45331b0dfe2dde096cfc"
     },
     "probe-int-17.sph": {
@@ -834,17 +834,17 @@
     },
     "probe-int-18.asm": {
       "bytes": 815,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "78dc2df47157cc3fa64de8a73f6e9db08bf53ef75a5e737723fa9435433a85d8"
     },
     "probe-int-18.bin": {
       "bytes": 104,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "95179a95cb34f19789a4c2800b056e83fcf925115219b117adcad20dd68d48a7"
     },
     "probe-int-18.json": {
       "bytes": 355,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "827c0ffb3034683ab2386a7040ef102996ded82ae1c6c6fe656dbda68c34f5cc"
     },
     "probe-int-18.sph": {
@@ -854,17 +854,17 @@
     },
     "probe-int-19.asm": {
       "bytes": 815,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "4c43e4388d48327632c9509bba60b1600602911ae0c8df83f1e1e8a575f9e28e"
     },
     "probe-int-19.bin": {
       "bytes": 104,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "febb125f0140b87ee1d911ed9933d289860a7374539664fcd474385cff5b1b0f"
     },
     "probe-int-19.json": {
       "bytes": 355,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "827c0ffb3034683ab2386a7040ef102996ded82ae1c6c6fe656dbda68c34f5cc"
     },
     "probe-int-19.sph": {
@@ -874,17 +874,17 @@
     },
     "probe-int-20.asm": {
       "bytes": 9235,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "0c7f810f90cebb914114de6bbf84bda16cbe8966ec558c528cfe10f89e73a66c"
     },
     "probe-int-20.bin": {
       "bytes": 1280,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "696d224bd6b97ddc0624bc70d455888a64cb8aad1423a906f7dab6463473ae58"
     },
     "probe-int-20.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "35ca1de728db6abef6e5e71d781208e0bba081ec0fc686689d3b1a42fdee7dd3"
     },
     "probe-int-20.sph": {
@@ -894,17 +894,17 @@
     },
     "probe-int-21.asm": {
       "bytes": 14195,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "2f568bab6eb9b73a2be593798d9778ed390c8958812443ddfc674a54b8d5e74e"
     },
     "probe-int-21.bin": {
       "bytes": 1960,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c3ea87fbed8cc32c824fcc3b3a987d470a69a642a4314ac2e97397ca339e9573"
     },
     "probe-int-21.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "d613dd34ea64181d06106f0bd3ffad697aff749923b2df92f6e9f7b38856bddb"
     },
     "probe-int-21.sph": {
@@ -914,17 +914,17 @@
     },
     "probe-int-22.asm": {
       "bytes": 13709,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "297c522ab0d19e06fe75da9c2d97bae9bed22cbb71e222b8235539784045ffad"
     },
     "probe-int-22.bin": {
       "bytes": 1896,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "d0ae8f109a81ba25945c709f5b20df1bb5163418f7be70c844fe16497ffb73df"
     },
     "probe-int-22.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "bcd902ea5e6f1f17e8dc4191586cf052a383cf26883192ff71c4c3c9cbb3f90c"
     },
     "probe-int-22.sph": {
@@ -934,17 +934,17 @@
     },
     "probe-int-23.asm": {
       "bytes": 95983,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "25a09b4b5d0a6d5c8b8e4a33b60f4cf26d57703b228eac822bcaef6deb41ebbc"
     },
     "probe-int-23.bin": {
       "bytes": 13120,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "96b6cc4458bf298ca291716773a503045b49f1087746afa6ba2d6ec331568c30"
     },
     "probe-int-23.json": {
       "bytes": 359,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "d1882f9a42b79e19dc5d3bf45522cbfb907212e024cb65cc3fefbac3b57d658a"
     },
     "probe-int-23.sph": {
@@ -954,17 +954,17 @@
     },
     "probe-int-24.asm": {
       "bytes": 17658,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "173b416a0ca4baff311caf5595920a7877b8e8aff3bc30935984851426655bac"
     },
     "probe-int-24.bin": {
       "bytes": 2456,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "f2f630f96ba37cc37886671ed27be726c88c8276bf9c35c1bc33f47b026c52e3"
     },
     "probe-int-24.json": {
       "bytes": 358,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "c32a144a14ed2a27c97a4aa5fb18b3c46b9be9129ce19caff582173b617b4828"
     },
     "probe-int-24.sph": {
@@ -974,17 +974,17 @@
     },
     "probe-integer-ops.asm": {
       "bytes": 1591,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "dd3a8f5a26279ca5f5569f951ae1bf01089135fd508d101ebf7cb647dbbf1572"
     },
     "probe-integer-ops.bin": {
       "bytes": 216,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "4467f251bab055f9701fdc1836cdffc7daa96fd7a664dec7d7d6a8074e1605a8"
     },
     "probe-integer-ops.json": {
       "bytes": 322,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a62d43c49f7d4e1d0d858f919c26ea967249594d6790272da938e61b712e993f"
     },
     "probe-integer-ops.sph": {
@@ -994,17 +994,17 @@
     },
     "probe-texel-fetch.asm": {
       "bytes": 647,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "a8e8cf666fc590ede6713bb6d83ef2a49fcfac8a1b698fcf7ce2e54ab31a0ef6"
     },
     "probe-texel-fetch.bin": {
       "bytes": 80,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "203abf61be467f82710b1438c5b84cba3637d17ea04ce77a5f262e51751c0005"
     },
     "probe-texel-fetch.json": {
       "bytes": 353,
-      "license": "PolyForm-Noncommercial-1.0.0",
+      "license": "MIT OR Apache-2.0",
       "sha256": "50a2c5a0ea259ae7a39141a8af9a70e49be5c0d090689b19eafa95bc3b6f2210"
     },
     "probe-texel-fetch.sph": {
@@ -1049,9 +1049,9 @@
     "texture_handle_base_bytes": 0
   },
   "recipe_sha256": {
-    "libs/gpu-abi/src/lib.rs": "949a2e9ca41e3f7661eca30f8b8cd7f17c366dbfdf147d01df8ce0ede1bef51e",
+    "libs/gpu-abi/src/lib.rs": "eb9eb3e969e301a55b18358d4d1bcab2c574335f774d8b01788a271dc9639406",
     "tools/kepler/CMakeLists.txt": "bb493a774b8cf0dde02a2e0bcd1829fa2bfbba2ef89b560b70e53a29734e941c",
-    "tools/kepler/assets.py": "48c8149807d5ac3dad2d7d515486855c050dbe7a2d001824c6ed5b00b553e569",
+    "tools/kepler/assets.py": "7c96c8be2673cf37f33a6d0be6a44da9432a0c13d2d93c09678ac964f968ec2c",
     "tools/kepler/compile.cpp": "2eb24de52ce2891c67285b023915a42b4eb93577fe16b3dfb4470ec9019312e7",
     "tools/kepler/line_division.h": "33dca8937b5cff45bd58832f695c90f0a49bdd6072aee0ab95d5b86731267c35"
   },

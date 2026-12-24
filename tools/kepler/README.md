@@ -191,5 +191,5 @@ non-parser-generator work under its chosen terms. Its generated exception
 notice remains in the build directory. The firmware carries MIT terms; generated
 Breenix shader programs retain the terms of their Breenix definitions, rather
 than inheriting a compiler's license. Retain the MIT notices for the firmware,
-SPH/frontend adaptations and distributed host tools. The root PolyForm license
+SPH/frontend adaptations and distributed host tools. Breenix's own license
 does not replace those notices.
