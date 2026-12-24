@@ -171,9 +171,24 @@ pub struct ShmObject {
     inner: IrqSafeMutex<ShmInner>,
     io_busy: AtomicBool,
     maps: AtomicUsize,
+    /// The shmat calls that have found the segment and not yet returned.
+    attaching: AtomicUsize,
     atime: AtomicI64,
     dtime: AtomicI64,
     lpid: AtomicI32,
+}
+/// A shmat in progress on an object, which holds it.
+pub(crate) struct Attaching(Arc<ShmObject>);
+impl core::ops::Deref for Attaching {
+    type Target = Arc<ShmObject>;
+    fn deref(&self) -> &Arc<ShmObject> {
+        &self.0
+    }
+}
+impl Drop for Attaching {
+    fn drop(&mut self) {
+        self.0.attaching.fetch_sub(1, Ordering::Release);
+    }
 }
 /// Serialize descriptor I/O and truncate without retaining an IRQ-masking
 /// lock across allocation, user copy or PM acquisition.
@@ -217,6 +232,7 @@ impl ShmObject {
             }),
             io_busy: AtomicBool::new(false),
             maps: AtomicUsize::new(0),
+            attaching: AtomicUsize::new(0),
             atime: AtomicI64::new(0),
             dtime: AtomicI64::new(0),
             lpid: AtomicI32::new(0),
@@ -231,6 +247,18 @@ impl ShmObject {
     }
     pub fn attachments(&self) -> usize {
         self.maps.load(Ordering::Acquire)
+    }
+    /// Announce a shmat of `object`, until the result is dropped.
+    pub(crate) fn attaching(object: Arc<Self>) -> Attaching {
+        object.attaching.fetch_add(1, Ordering::Relaxed);
+        Attaching(object)
+    }
+    /// Whether the segment is attached, or a shmat of it is in progress. A
+    /// shmat counts its mapping before it ends, so with the calls read first
+    /// one that ends between the two reads is still seen. The caller holds
+    /// the segment table's lock, which no shmat can begin without.
+    pub(crate) fn is_attached(&self) -> bool {
+        self.attaching.load(Ordering::Acquire) != 0 || self.attachments() != 0
     }
     /// System V attachment activity, including implicit detach at exec/exit.
     pub fn activity(&self) -> (i64, i64, i32) {

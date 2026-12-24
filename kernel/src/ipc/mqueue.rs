@@ -146,10 +146,6 @@ pub struct MqInner {
     pub gid: u32,
     pub msgs: MessageStore,
     pub notify: Option<Registration>,
-    /// The mq_receive calls that found the queue empty and have not
-    /// returned: one of them takes the next message, so its arrival
-    /// notifies no process (mq_notify(3)).
-    pub receiving: usize,
 }
 
 /// A message queue.
@@ -164,12 +160,19 @@ pub struct MessageQueue {
     /// The number of messages queued, stored under `inner` after each
     /// change, for poll.
     depth: AtomicUsize,
+    /// The number of messages handed to waiting receives and not yet taken,
+    /// stored under `inner` after each change.
+    handed: AtomicUsize,
+    /// How many times messages were queued, and how many times they were taken
+    /// from the queue, for edge-triggered epoll.
+    arrivals: AtomicU64,
+    departures: AtomicU64,
     /// The last send or receive, in CLOCK_REALTIME nanoseconds: fstat's
     /// st_atime, st_mtime and st_ctime.
     changed_ns: AtomicI64,
     inner: IrqSafeMutex<MqInner>,
     /// Threads waiting for room, and threads waiting for a message. A wait
-    /// rechecks `depth`, which its waker stores before it wakes.
+    /// rechecks `depth` or `handed`, which its waker stores before it wakes.
     senders: crate::task::waitqueue::WaitQueueHead,
     receivers: crate::task::waitqueue::WaitQueueHead,
 }
@@ -188,6 +191,9 @@ impl MessageQueue {
             charge,
             linked: AtomicBool::new(true),
             depth: AtomicUsize::new(0),
+            handed: AtomicUsize::new(0),
+            arrivals: AtomicU64::new(0),
+            departures: AtomicU64::new(0),
             changed_ns: AtomicI64::new(realtime_ns()),
             inner: IrqSafeMutex::new(MqInner {
                 mode,
@@ -195,7 +201,6 @@ impl MessageQueue {
                 gid,
                 msgs: MessageStore::new(maxmsg),
                 notify: None,
-                receiving: 0,
             }),
             senders: crate::task::waitqueue::WaitQueueHead::new(),
             receivers: crate::task::waitqueue::WaitQueueHead::new(),
@@ -240,7 +245,16 @@ impl MessageQueue {
 
     /// Record that `inner`'s messages changed.
     fn changed(&self, inner: &MqInner) {
-        self.depth.store(inner.msgs.len(), Ordering::Release);
+        let (was, now) = (self.depth.load(Ordering::Relaxed), inner.msgs.len());
+        // Counted before poll can read the new depth: epoll records a count only
+        // with the readiness it read after it, so no change goes unseen.
+        if now > was {
+            self.arrivals.fetch_add(1, Ordering::Release);
+        } else if now < was {
+            self.departures.fetch_add(1, Ordering::Release);
+        }
+        self.depth.store(now, Ordering::Release);
+        self.handed.store(inner.msgs.handed(), Ordering::Release);
         self.changed_ns.store(realtime_ns(), Ordering::Relaxed);
     }
 
@@ -255,13 +269,19 @@ impl MessageQueue {
         deadline: &IpcDeadline,
         sender: (u64, u32),
     ) -> Result<(), u64> {
+        // Why this call may not wait, or no longer. A wait that timed out or was
+        // interrupted still looks for room once before it gives up: a receive
+        // may have made some before the deadline.
+        let mut ended = nonblock.then_some(EAGAIN as u64);
         loop {
             let mut inner = self.inner.lock();
-            let was_empty = inner.msgs.is_empty();
+            // A message that a waiting receive takes notifies no process
+            // (mq_notify(3)).
+            let notifies = inner.msgs.is_empty() && !inner.msgs.is_awaited();
             match inner.msgs.push(prio, msg) {
                 Ok(()) => {
                     self.changed(&inner);
-                    let notify = if was_empty && inner.receiving == 0 { inner.notify.take() } else { None };
+                    let notify = if notifies { inner.notify.take() } else { None };
                     drop(inner);
                     self.receivers.wake_up();
                     if let Some(n) = notify {
@@ -273,52 +293,43 @@ impl MessageQueue {
                 Err(Refused::Full(back)) => msg = back,
             }
             drop(inner);
-            if nonblock {
-                return Err(EAGAIN as u64);
+            if let Some(errno) = ended {
+                return Err(errno);
             }
-            match wait_on(&self.senders, deadline, || self.depth.load(Ordering::Acquire) >= self.maxmsg) {
-                WaitEnd::Woken => {}
-                WaitEnd::TimedOut => return Err(ETIMEDOUT as u64),
-                WaitEnd::Interrupted(errno) => return Err(errno),
-            }
+            let end = wait_on(&self.senders, deadline, || self.depth.load(Ordering::Acquire) >= self.maxmsg);
+            ended = gave_up(end);
         }
     }
 
     /// Take the oldest message of the highest priority, waiting for one
     /// (POSIX mq_receive, mq_timedreceive).
     pub fn receive(&self, nonblock: bool, deadline: &IpcDeadline) -> Result<(Vec<u8>, u32), u64> {
-        let mut waited = false;
-        // How the last wait ended. A message that arrived while this call was
-        // counted in `receiving` notified nobody, so a wait that timed out or
-        // was interrupted still looks for one before it gives up.
-        let mut ended = None;
-        loop {
-            let mut inner = self.inner.lock();
-            let taken = inner.msgs.pop();
-            if taken.is_some() {
-                self.changed(&inner);
-            }
-            let refused = ended.or(nonblock.then_some(EAGAIN as u64));
-            let done = taken.is_some() || refused.is_some();
-            if done && waited {
-                inner.receiving -= 1;
-            } else if !done && !waited {
-                inner.receiving += 1;
-                waited = true;
-            }
+        let mut inner = self.inner.lock();
+        if let Some(message) = inner.msgs.pop() {
+            self.changed(&inner);
             drop(inner);
-            if let Some(message) = taken {
-                self.senders.wake_up();
+            self.senders.wake_up();
+            return Ok(message);
+        }
+        if nonblock {
+            return Err(EAGAIN as u64);
+        }
+        // From here a message that arrives is handed to this call or to another
+        // that waits (`MessageStore`), so this one leaves only with a message
+        // or, when there is none for it, with its wait's error.
+        inner.msgs.start_waiting()?;
+        drop(inner);
+        loop {
+            let end = wait_on(&self.receivers, deadline, || self.handed.load(Ordering::Acquire) == 0);
+            let mut inner = self.inner.lock();
+            if let Some(message) = inner.msgs.take_handed() {
+                self.changed(&inner);
                 return Ok(message);
             }
-            if let Some(errno) = refused {
+            if let Some(errno) = gave_up(end) {
+                inner.msgs.stop_waiting();
                 return Err(errno);
             }
-            ended = match wait_on(&self.receivers, deadline, || self.depth.load(Ordering::Acquire) == 0) {
-                WaitEnd::Woken => None,
-                WaitEnd::TimedOut => Some(ETIMEDOUT as u64),
-                WaitEnd::Interrupted(errno) => Some(errno),
-            };
         }
     }
 
@@ -343,6 +354,15 @@ impl MessageQueue {
         }
         inner.notify = Some(request);
         Ok(())
+    }
+}
+
+/// The errno of a call whose wait ended without a wake.
+fn gave_up(end: WaitEnd) -> Option<u64> {
+    match end {
+        WaitEnd::Woken => None,
+        WaitEnd::TimedOut => Some(ETIMEDOUT as u64),
+        WaitEnd::Interrupted(errno) => Some(errno),
     }
 }
 
@@ -572,6 +592,10 @@ impl IpcFile for MqFile {
             events |= POLLOUT | POLLWRNORM;
         }
         events
+    }
+
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((self.0.arrivals.load(Ordering::Acquire), self.0.departures.load(Ordering::Acquire)))
     }
 
     /// Any close by the registered process removes its registration

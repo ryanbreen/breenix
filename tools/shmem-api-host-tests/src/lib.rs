@@ -291,9 +291,14 @@ pub mod syscall {
         }
     }
     pub mod mmap {
-        /// Remove the current space's VMAs in `[a, a + l)`, or refuse with
-        /// ENOMEM, before removing any, the call `REFUSE_MUNMAP` names.
-        pub fn sys_munmap(a: u64, l: u64) -> super::SyscallResult {
+        /// Remove `space`'s VMAs in `[start, end)`, or refuse with ENOMEM,
+        /// before removing any, the call `REFUSE_MUNMAP` names.
+        pub fn unmap_range(
+            space: &mut crate::memory::address_space::SpaceMut<'_>,
+            start: u64,
+            end: u64,
+            _: EmptyTables,
+        ) -> Result<(), u64> {
             let refused = crate::REFUSE_MUNMAP.with(|r| match r.get() {
                 Some(0) => {
                     r.set(None);
@@ -306,14 +311,10 @@ pub mod syscall {
                 None => false,
             });
             if refused {
-                return super::SyscallResult::Err(12);
+                return Err(12);
             }
-            let space = crate::memory::address_space::current().unwrap();
-            space
-                .write()
-                .vmas
-                .retain(|v| v.end.as_u64() <= a || v.start.as_u64() >= a + l);
-            super::SyscallResult::Ok(0)
+            space.mapping.vmas.retain(|v| v.end.as_u64() <= start || v.start.as_u64() >= end);
+            Ok(())
         }
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum EmptyTables {
@@ -1905,6 +1906,54 @@ fn shmdt_reports_a_refused_unmap_and_a_retry_detaches_the_rest() {
     assert_eq!(obj.attachments(), 1);
     assert_eq!(sysv::shm::sys_shmdt(base), Success(0));
     assert_eq!(obj.attachments(), 0);
+}
+
+/// shmget(2) IPC_EXCL: of two calls that find a key absent, one makes the
+/// segment and the other fails with EEXIST. Without IPC_EXCL the later call
+/// gets the segment the first made, if it may and if that is large enough.
+#[test]
+fn a_shmget_that_lost_the_race_for_its_key_answers_as_the_later_call() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::{shm::sys_shmget, state::{IPC_CREAT, IPC_EXCL, IPC_RMID}};
+    let _fixture = kernel_fixture();
+    // The other call, whole, between this one's allocation and its insertion.
+    let race = |key: i32, size: u64, flags: u32| {
+        let made = std::rc::Rc::new(std::cell::Cell::new(-1));
+        let other = made.clone();
+        sysv::BEFORE_NOW.set(Some(Box::new(move || match sys_shmget(key, 4096, IPC_CREAT | IPC_EXCL | 0o600) {
+            Success(id) => other.set(id as i32),
+            refused => panic!("{refused:?}"),
+        })));
+        (sys_shmget(key, size, flags | 0o600), made.get())
+    };
+    let (excluded, first) = race(77, 4096, IPC_CREAT | IPC_EXCL);
+    assert_eq!(excluded, Failed(17));
+    let (shared, second) = race(78, 4096, IPC_CREAT);
+    assert_eq!(shared, Success(second as u64));
+    let (larger, third) = race(79, 8192, IPC_CREAT);
+    assert_eq!(larger, Failed(22));
+    for id in [first, second, third] {
+        assert_eq!(sysv::shm::sys_shmctl(id, IPC_RMID, 0), Success(0));
+    }
+}
+
+/// shmctl(2) IPC_RMID: a segment goes after its last detach. One marked while
+/// a shmat that found it has yet to map it stays until that attachment ends.
+#[test]
+fn a_segment_removed_during_a_shmat_keeps_its_identifier_until_the_detach() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::{shm::*, state::{IPC_PRIVATE, IPC_RMID, SHM_DEST}};
+    let _fixture = kernel_fixture();
+    let Success(id) = sys_shmget(IPC_PRIVATE, 4096, 0o600) else { panic!("shmget") };
+    let id = id as i32;
+    kernel_support::address_space::BEFORE_CURRENT.set(Some(Box::new(move || {
+        assert_eq!(sys_shmctl(id, IPC_RMID, 0), Success(0));
+    })));
+    let Success(at) = sys_shmat(id, 0, 0) else { panic!("shmat") };
+    let marked = |id| SYSV_SHM.lock().get(id).map(|entry| entry.perm.mode & SHM_DEST != 0);
+    assert_eq!(marked(id), Some(true));
+    assert_eq!(sys_shmdt(at), Success(0));
+    assert_eq!(sys_shmat(id, 0, 0), Failed(22));
 }
 
 /// One semop operation as struct sembuf: sem_num 0, `op`, `flg`.

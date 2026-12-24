@@ -4218,7 +4218,7 @@
    "rollback": "before a message, waiter, charge or name is linked",
    "status": "converted",
    "functions": [
-    "MessageStore::queue",
+    "MessageStore::place",
     "NameTable::insert",
     "Usage::charge"
    ]

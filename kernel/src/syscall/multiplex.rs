@@ -290,7 +290,9 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         }
         let ret = waits.park(deadline, || {
             fds.iter().zip(&entries).any(|(f, entry)| {
-                let Some(entry) = entry else {
+                // An epoll instance waits for the rescan: a look into it can
+                // let go of a file closed meanwhile, whose release may sleep.
+                let Some(entry) = entry.as_ref().filter(|entry| !matches!(entry.kind, FdKind::Epoll(_))) else {
                     return false;
                 };
                 let bits = poll::poll_fd(entry, f.events);

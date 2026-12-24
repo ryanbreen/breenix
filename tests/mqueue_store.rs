@@ -176,6 +176,43 @@ fn a_full_queue_refuses_a_message_and_hands_it_back() {
 }
 
 #[test]
+fn a_message_is_handed_to_a_waiting_receive_and_not_queued() {
+    let mut q = MessageStore::new(1);
+    q.start_waiting().unwrap();
+    q.start_waiting().unwrap();
+    assert!(q.is_awaited());
+    // Two receives wait, so two messages pass a queue of one, and it stays
+    // empty; the third is queued.
+    for (msg, prio) in [("a", 1), ("b", 5), ("c", 9)] {
+        q.push(prio, msg.as_bytes().to_vec()).unwrap();
+    }
+    assert!(!q.is_awaited());
+    assert_eq!((q.handed(), q.len(), q.is_full()), (2, 1, true));
+    assert_eq!(q.pop(), Some((b"c".to_vec(), 9)));
+    assert_eq!(q.pop(), None);
+    // The receive that runs first takes the higher priority.
+    assert_eq!(q.take_handed(), Some((b"b".to_vec(), 5)));
+    assert_eq!(q.take_handed(), Some((b"a".to_vec(), 1)));
+    assert_eq!(q.take_handed(), None);
+    q.push(0, b"d".to_vec()).unwrap();
+    assert_eq!((q.handed(), q.len()), (0, 1));
+}
+
+#[test]
+fn a_receive_that_stops_waiting_is_handed_nothing() {
+    let mut q = MessageStore::new(2);
+    q.start_waiting().unwrap();
+    q.start_waiting().unwrap();
+    q.stop_waiting();
+    q.try_reserve_notification().unwrap();
+    q.push_reserved(0, b"cookie".to_vec());
+    q.push(0, b"sent".to_vec()).unwrap();
+    assert_eq!((q.handed(), q.len(), q.reserved()), (1, 1, 0));
+    assert_eq!(q.take_handed(), Some((b"cookie".to_vec(), 0)));
+    assert_eq!(q.pop(), Some((b"sent".to_vec(), 0)));
+}
+
+#[test]
 fn a_name_already_in_the_table_is_not_inserted_again() {
     let mut table: NameTable<u32> = NameTable::new();
     assert_eq!(table.insert(b"a", 1), Ok(()));

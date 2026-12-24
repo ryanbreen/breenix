@@ -47,6 +47,7 @@ pub mod ipc {
         fn fill_stat(&self, st: &mut crate::syscall::fs::Stat);
         fn poll_events(&self) -> i16;
         fn poll_queue(&self) -> Option<std::sync::Arc<crate::WaitQueueHead>>;
+        fn changes(&self) -> Option<(u64, u64)>;
         fn read(&self, buf: u64, count: usize) -> Result<u64,u64>;
     } }
 }

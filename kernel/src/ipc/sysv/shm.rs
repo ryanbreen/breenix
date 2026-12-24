@@ -12,12 +12,13 @@ use super::state::{
     SHMLBA, SHMMIN, SHMMNI, SHM_DEST, SHM_EXEC, SHM_INFO, SHM_INFO_SIZE, SHMINFO_SIZE, SHM_LOCK, SHM_LOCKED,
     SHM_RDONLY, SHM_REMAP, SHM_RND, SHM_STAT, SHM_STAT_ANY, SHM_UNLOCK, WRITE,
 };
-use super::{caller, access_granted, lock_allowance, now};
+use super::{caller, access_granted, lock_allowance, now, Caller};
 use crate::ipc::shmem::{self, ShmObject};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::memory::vma::Protection;
 use crate::syscall::errno::{EACCES, EEXIST, EFAULT, EINVAL, ENOMEM, EPERM};
 use crate::syscall::memory_common::PAGE_SIZE;
+use crate::syscall::mmap::{unmap_range, EmptyTables};
 use crate::syscall::userptr::{read_user_bytes, write_user_bytes};
 use crate::syscall::SyscallResult;
 use alloc::sync::{Arc, Weak};
@@ -107,28 +108,30 @@ const EXECUTE: u32 = 1;
 /// The rust-lang libc crate's SHM_HUGETLB for Linux.
 const SHM_HUGETLB: u32 = 0o4000;
 
+/// What shmget by `me` finds in `ids`: the segment `key` names, None when it
+/// is to make one, or the errno. Asking for more than an existing segment's
+/// size is EINVAL before the permission check, as on Linux.
+fn find(ids: &Segments, key: i32, size: u64, flags: u32, me: &Caller) -> Result<Option<i32>, i32> {
+    let Some(id) = ids.resolve(key, flags)? else { return Ok(None) };
+    match ids.get(id) {
+        Some(entry) if size > entry.obj.segsz => Err(EINVAL),
+        Some(entry) if !access_granted(&entry.perm, &me.cred, state::requested(flags)) => Err(EACCES),
+        _ => Ok(Some(id)),
+    }
+}
+
 /// shmget: the segment `key` names, made with `size` bytes of zeroed memory
-/// when IPC_CREAT asks for it. For an existing segment, asking for more
-/// than its size is EINVAL before the permission check, as on Linux.
+/// when IPC_CREAT asks for it.
 pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
     let me = match caller() {
         Ok(me) => me,
         Err(e) => return err(e as i32),
     };
-    let existing = {
-        let ids = me.shm().lock();
-        match ids.resolve(key, flags) {
-            Err(e) => return err(e),
-            Ok(Some(id)) => match ids.get(id) {
-                Some(entry) if size > entry.obj.segsz => return err(EINVAL),
-                Some(entry) if !access_granted(&entry.perm, &me.cred, state::requested(flags)) => return err(EACCES),
-                _ => Some(id),
-            },
-            Ok(None) => None,
-        }
-    };
-    if let Some(id) = existing {
-        return SyscallResult::Ok(id as u64);
+    let found = find(&me.shm().lock(), key, size, flags, &me);
+    match found {
+        Ok(Some(id)) => return SyscallResult::Ok(id as u64),
+        Ok(None) => {}
+        Err(e) => return err(e),
     }
     if !(SHMMIN..=SHMMAX).contains(&size) {
         return err(EINVAL);
@@ -148,12 +151,12 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
     };
     let t = now();
     let mut ids = me.shm().lock();
-    // Another process may have made the key meanwhile.
-    if key != state::IPC_PRIVATE {
-        if let Ok(Some(id)) = ids.resolve(key, flags) {
-            drop(ids);
-            return if flags & state::IPC_EXCL != 0 { err(EEXIST) } else { SyscallResult::Ok(id as u64) };
-        }
+    // Another process may have made the key meanwhile: this call then finds
+    // that segment, or fails with IPC_EXCL, as if it had come later.
+    match find(&ids, key, size, flags, &me) {
+        Ok(None) => {}
+        Ok(Some(id)) => return SyscallResult::Ok(id as u64),
+        Err(e) => return err(e),
     }
     // Removed segments whose last mapping has gone give their slots back.
     loop {
@@ -203,7 +206,10 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
         Err(e) => return err(e as i32),
     };
     // `obj` outlives the table's lock: dropping the last reference frees the
-    // segment, and mapping it takes the address space's lock.
+    // segment, and mapping it takes the address space's lock. The attachment
+    // is announced under the table's lock, so an IPC_RMID that comes before
+    // the mapping is counted keeps the identifier, as it does for a segment
+    // already attached.
     let (obj, segsz, granted) = {
         let mut ids = me.shm().lock();
         let obj = match live(&mut ids, id) {
@@ -211,7 +217,7 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
             Err(e) => return err(e),
         };
         let Some(entry) = ids.get(id) else { return err(EINVAL) };
-        (obj, entry.obj.segsz, access_granted(&entry.perm, &me.cred, wanted))
+        (ShmObject::attaching(obj), entry.obj.segsz, access_granted(&entry.perm, &me.cred, wanted))
     };
     if !granted {
         return err(EACCES);
@@ -232,16 +238,18 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
 /// shmdt: unmap what is left of the attachment made at `addr`, which
 /// munmap(2) and mprotect(2) may have cut into pieces. A piece that cannot be
 /// unmapped ends the call with its errno; the rest stays attached at `addr`
-/// for another shmdt.
+/// for another shmdt. The mapping lock is held from finding the first piece
+/// to unmapping the last, so no other mapping can take a piece's place.
 pub fn sys_shmdt(addr: u64) -> SyscallResult {
     if addr % SHMLBA != 0 {
         return err(EINVAL);
     }
     let Some(space) = crate::memory::address_space::current() else { return err(EINVAL) };
+    // Dropped after the lock: the last reference frees the segment.
     let mut detaching: Option<Arc<ShmObject>> = None;
+    let space = &mut space.change_current();
     loop {
-        // The mapping lock is released before each unmap, which takes it.
-        let piece = space.read().vmas.iter().find_map(|vma| {
+        let piece = space.mapping.vmas.iter().find_map(|vma| {
             let mapping = vma.shm.as_ref()?;
             let ours = mapping.matches_attachment(vma.start.as_u64(), vma.shm_offset, addr)
                 && detaching.as_ref().is_none_or(|obj| Arc::ptr_eq(obj, mapping.object()));
@@ -249,9 +257,8 @@ pub fn sys_shmdt(addr: u64) -> SyscallResult {
         });
         let Some((start, end, object)) = piece else { break };
         detaching = Some(object);
-        let unmapped = crate::syscall::mmap::sys_munmap(start, end - start);
-        if let SyscallResult::Err(_) = unmapped {
-            return unmapped;
+        if let Err(e) = unmap_range(space, start, end, EmptyTables::Reclaim) {
+            return SyscallResult::Err(e);
         }
     }
     match detaching {
@@ -414,7 +421,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                         held = Some(obj);
                         err(EPERM)
                     }
-                    Some(_) if obj.attachments() == 0 => {
+                    Some(_) if !obj.is_attached() => {
                         held = Some(obj);
                         ids.remove(id);
                         SyscallResult::Ok(0)

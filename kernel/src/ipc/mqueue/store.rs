@@ -185,17 +185,32 @@ impl Ord for Stored {
 /// for every reserved place, and a reserved message is queued even past
 /// `maxmsg`, so delivering one needs no memory and cannot find the queue
 /// full.
+///
+/// A receive that found no message waits for one (`start_waiting`). While more
+/// receives wait than messages have been handed over, the next message is
+/// handed to them: it is never in the queue, so no other receive can take it,
+/// and the queue stays empty (POSIX mq_receive and mq_notify). `handed` has
+/// room for a message for each waiting receive.
 #[derive(Debug)]
 pub struct MessageStore {
     maxmsg: usize,
     next_seq: u64,
     reserved: usize,
     heap: BinaryHeap<Stored>,
+    waiting: usize,
+    handed: BinaryHeap<Stored>,
 }
 
 impl MessageStore {
     pub const fn new(maxmsg: usize) -> Self {
-        Self { maxmsg, next_seq: 0, reserved: 0, heap: BinaryHeap::new() }
+        Self {
+            maxmsg,
+            next_seq: 0,
+            reserved: 0,
+            heap: BinaryHeap::new(),
+            waiting: 0,
+            handed: BinaryHeap::new(),
+        }
     }
 
     /// Make room in the heap for the queued messages, the reserved places
@@ -218,22 +233,62 @@ impl MessageStore {
         self.heap.len() >= self.maxmsg
     }
 
-    /// Queue `msg` at `prio` behind any of the same priority.
+    /// Whether a waiting receive has no message yet: the next one is its own.
+    pub fn is_awaited(&self) -> bool {
+        self.waiting > self.handed.len()
+    }
+
+    /// Count a receive that found no message and is about to wait: ENOMEM
+    /// with no memory for the place its message is handed over in.
+    pub fn start_waiting(&mut self) -> Result<(), u64> {
+        let places = self.waiting + 1 - self.handed.len();
+        self.handed.try_reserve(places).map_err(|_| ENOMEM as u64)?;
+        self.waiting += 1;
+        Ok(())
+    }
+
+    /// The messages handed to waiting receives and not yet taken.
+    pub fn handed(&self) -> usize {
+        self.handed.len()
+    }
+
+    /// Take a handed message for a waiting receive, which then waits no more.
+    /// None leaves it waiting.
+    pub fn take_handed(&mut self) -> Option<(Vec<u8>, u32)> {
+        let taken = self.handed.pop()?;
+        self.waiting -= 1;
+        Some((taken.msg, taken.prio))
+    }
+
+    /// A waiting receive that `take_handed` had nothing for gives up.
+    pub fn stop_waiting(&mut self) {
+        debug_assert!(self.is_awaited());
+        self.waiting -= 1;
+    }
+
+    /// Hand `msg` to a waiting receive, or queue it at `prio` behind any of the
+    /// same priority.
     pub fn push(&mut self, prio: u32, msg: Vec<u8>) -> Result<(), Refused> {
+        if self.is_awaited() {
+            self.place(prio, msg);
+            return Ok(());
+        }
         if self.is_full() {
             return Err(Refused::Full(msg));
         }
         if !self.room(1) {
             return Err(Refused::NoMemory(msg));
         }
-        self.queue(prio, msg);
+        self.place(prio, msg);
         Ok(())
     }
 
-    fn queue(&mut self, prio: u32, msg: Vec<u8>) {
+    /// Hand over or queue `msg`, for which there is room.
+    fn place(&mut self, prio: u32, msg: Vec<u8>) {
         let seq = self.next_seq;
         self.next_seq += 1;
-        self.heap.push(Stored { prio, seq, msg });
+        let to = if self.is_awaited() { &mut self.handed } else { &mut self.heap };
+        to.push(Stored { prio, seq, msg });
     }
 
     /// Reserve a place for a message `push_reserved` queues later: ENOMEM
@@ -251,11 +306,12 @@ impl MessageStore {
         self.reserved = self.reserved.saturating_sub(1);
     }
 
-    /// Queue `msg` at `prio` in a place `try_reserve_notification` took: no memory is
-    /// allocated, and `maxmsg` does not apply.
+    /// Hand `msg` to a waiting receive, or queue it at `prio` in a place
+    /// `try_reserve_notification` took: no memory is allocated, and `maxmsg`
+    /// does not apply.
     pub fn push_reserved(&mut self, prio: u32, msg: Vec<u8>) {
         self.unreserve();
-        self.queue(prio, msg);
+        self.place(prio, msg);
     }
 
     /// The bytes of the messages queued.

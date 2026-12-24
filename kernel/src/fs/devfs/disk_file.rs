@@ -314,6 +314,10 @@ impl IpcFile for DiskFile {
         crate::ipc::poll::events::POLLIN | crate::ipc::poll::events::POLLOUT
     }
 
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((0, 0))
+    }
+
     fn takes_offset(&self) -> bool {
         true
     }

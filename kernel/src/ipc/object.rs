@@ -27,6 +27,13 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn poll_queue(&self) -> Option<alloc::sync::Arc<crate::task::waitqueue::WaitQueueHead>> {
         None
     }
+    /// Counts that differ from an earlier look's once something has arrived to
+    /// read, and once room has appeared to write, for edge-triggered epoll;
+    /// None makes it report the object whenever it is ready. An object that is
+    /// always ready has counts that never change.
+    fn changes(&self) -> Option<(u64, u64)> {
+        None
+    }
     fn chmod(&self, _mode: u32, _cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
         Err(EINVAL as u64)
     }

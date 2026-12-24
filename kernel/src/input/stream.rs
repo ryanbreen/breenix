@@ -357,6 +357,15 @@ impl IpcFile for InputFile {
     fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> {
         Some(self.wake.clone())
     }
+    fn changes(&self) -> Option<(u64, u64)> {
+        // Each event published takes a serial, and a revoked reader gets no more.
+        let Some(id) = self.reader else {
+            return Some((self.device.lock().map_or(0, u64::from), 0));
+        };
+        let state = STATE.lock();
+        let revoked = state.readers.get(&id).is_some_and(|r| r.revoked);
+        Some((if revoked { 0 } else { state.next_serial }, 0))
+    }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         self.read_with_status(buf, count, false)
     }

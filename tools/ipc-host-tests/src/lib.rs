@@ -250,6 +250,23 @@ pub mod sysv;
 
 pub mod ipc {
     pub use crate::{fd, fd_flags, fifo, object, pipe};
+    pub mod poll {
+        use super::fd::{FdKind, FileDescriptor};
+        include!(concat!(env!("OUT_DIR"), "/poll_files.rs"));
+        std::thread_local! {
+            /// What another thread does once the next look is over.
+            pub static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+            pub static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        pub fn poll_fd(file: &FileDescriptor, events: i16) -> i16 {
+            LOOKS.set(LOOKS.get() + 1);
+            let ready = look(file, events);
+            if let Some(other) = AFTER_LOOK.take() {
+                other();
+            }
+            ready
+        }
+    }
     pub mod sleep_mutex {
         pub type SleepMutex<T> = spin::Mutex<T>;
     }
@@ -353,9 +370,46 @@ pub mod ipc {
         }
     }
 }
+// The paths in this module start here, not in a directory of its name.
+#[path = "."]
 pub mod syscall {
-    pub mod epoll {
-        pub struct EpollInstance;
+    #[path = "../../../kernel/src/syscall/epoll.rs"]
+    pub mod epoll;
+    #[allow(dead_code)]
+    #[path = "../../../kernel/src/syscall/staging.rs"]
+    pub mod staging;
+    /// The host's one thread sleeps by moving the clock, to the rescan of a
+    /// file that wakes nobody.
+    pub mod multiplex {
+        use crate::{fd::FileDescriptor, task::waitqueue::WaitQueueHead, time::MONO};
+        pub fn now() -> u64 {
+            MONO.get()
+        }
+        pub fn with_mask(_: u64, _: u64, call: impl FnOnce() -> Result<u64, u64>) -> Result<u64, u64> {
+            call()
+        }
+        pub struct WaitSet;
+        impl WaitSet {
+            pub fn new(_: u64) -> Self {
+                Self
+            }
+            pub fn watch_queue(&mut self, _: alloc::sync::Arc<WaitQueueHead>) -> Result<(), u64> {
+                Ok(())
+            }
+            pub fn watch(&mut self, _: &FileDescriptor, _: i16) -> Result<(), u64> {
+                Ok(())
+            }
+            pub fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
+                assert_ne!(deadline, u64::MAX, "no other thread wakes this one");
+                if !ready() {
+                    MONO.set(deadline.min(now() + 1_000_000));
+                }
+                Ok(())
+            }
+        }
+    }
+    pub fn check_signals_for_wait() -> Option<i32> {
+        None
     }
     pub use crate::syscall_errno as errno;
     pub use crate::syscall_held_open as held_open;
@@ -593,6 +647,8 @@ pub mod task {
             pub interrupted: Cell<bool>,
             pub error: Cell<i32>,
             pub wake: Cell<Option<u64>>,
+            /// What other threads do while the next one to sleep here does.
+            pub asleep: spin::Mutex<Option<Box<dyn FnOnce() + Send>>>,
             pub realtime_after: Cell<Option<u64>>,
         }
         impl WaitQueueHead {
@@ -614,6 +670,10 @@ pub mod task {
                 PrepareOutcome::Queued
             }
             pub fn resume(&self) {
+                let others = self.asleep.lock().take();
+                if let Some(others) = others {
+                    others();
+                }
                 if let Some(wake) = self.wake.get() {
                     crate::time::MONO.set(wake);
                 }
@@ -1160,6 +1220,11 @@ pub mod fd_slab;
 use memory::{kmem, slab_cache};
 pub mod memory {
     pub use crate::fd_slab as slab;
+    pub mod layout {
+        pub fn is_valid_user_range(address: u64, _: usize) -> bool {
+            address != 0
+        }
+    }
     pub mod file_map {
         pub struct WriteOpen;
     }
@@ -1218,6 +1283,13 @@ pub mod socket {
         pub struct Socket {
             pub family: i32,
             pub kind: i32,
+            pub common: Common,
+        }
+        pub struct Common;
+        impl Common {
+            pub fn edges(&self) -> (u64, u64) {
+                unreachable!("no host socket")
+            }
         }
     }
 }
@@ -1268,3 +1340,7 @@ pub mod tty {
 #[path = "../../../kernel/src/ipc/mqueue/store.rs"]
 pub mod mq_store;
 mod mq_allocation;
+pub mod net {
+    pub fn drain_loopback_queue() {}
+}
+mod epoll;

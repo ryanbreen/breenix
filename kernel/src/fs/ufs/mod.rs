@@ -329,6 +329,20 @@ impl IpcFile for Endpoint {
             0
         } // POLLOUT
     }
+    fn changes(&self) -> Option<(u64, u64)> {
+        // Binding, a request, and the end each change what a read gives.
+        let binding = self.binding.lock();
+        let Some(mount) = binding.as_ref() else {
+            return Some((0, 0));
+        };
+        let state = mount.state.lock();
+        if state.releases.is_some() {
+            // A release can be read once a request has ended, which nothing counts.
+            return None;
+        }
+        let ended = u64::from(state.detached) + u64::from(state.dead);
+        Some((state.requests.submitted().wrapping_add(ended).wrapping_add(1), 1))
+    }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         self.read_with_status(buf, count, false)
     }

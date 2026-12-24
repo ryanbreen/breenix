@@ -283,8 +283,11 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 revents |= events::POLLIN;
             }
         }
-        FdKind::Epoll(_) => {
-            // Epoll fds are not directly pollable
+        FdKind::Epoll(instance) => {
+            // epoll(7): readable while the instance has events waiting.
+            if (events & events::POLLIN) != 0 && instance.has_events() {
+                revents |= events::POLLIN;
+            }
         }
     }
 

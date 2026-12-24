@@ -692,6 +692,8 @@ mod kernel_support;
 pub use kernel_support::process;
 #[path = "../../../kernel/src/ipc/object.rs"]
 pub mod ipc_object;
+// shmat and IPC_RMID, which announce and look for an attachment, are not here.
+#[allow(dead_code)]
 #[path = "../../../kernel/src/ipc/shmem.rs"]
 pub mod shm_kernel;
 pub mod ipc {

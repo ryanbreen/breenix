@@ -103,6 +103,11 @@ impl IpcFile for PidFd {
             .and_then(|guard| guard.as_ref().map(|manager| life(manager, self.pid, self.thread)));
         readiness(exact, self.published())
     }
+
+    /// Exit and the reaping after it each add an event, and none goes away.
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((self.poll_events() as u64, 0))
+    }
 }
 
 /// Row `pid` has ended, under PROCESS_MANAGER: when it was the last live

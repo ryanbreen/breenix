@@ -10,12 +10,13 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::errno;
 use super::multiplex::{now, with_mask, WaitSet};
 use super::SyscallResult;
-use crate::ipc::fd::{flags, FdKind, FileDescriptor, OpenFileDescription};
+use crate::ipc::fd::{flags, FdKind, FileDescriptor, OpenFileDescription, WatchedFile};
 use crate::ipc::poll::poll_fd;
 use crate::task::waitqueue::WaitQueueHead;
 
@@ -46,6 +47,10 @@ const EPOLLET: u32 = 1 << 31;
 /// A change count an interest has never seen.
 const NEVER_SEEN: u64 = u64::MAX;
 
+/// The longest chain of epoll instances that watch one another: epoll_ctl(2)
+/// gives ELOOP past a nesting depth of 5.
+const MAX_NESTING: usize = 5;
+
 // =============================================================================
 // Data structures
 // =============================================================================
@@ -63,11 +68,11 @@ pub struct EpollEvent {
 #[derive(Clone)]
 struct Interest {
     fd: i32,
-    file: Weak<OpenFileDescription>,
+    file: WatchedFile,
     events: u32,
     data: u64,
     /// EPOLLET: the file's receive-side and send-side change counts when this
-    /// interest last looked (sockets, pipes and FIFOs keep them).
+    /// interest was last reported.
     last_rx: u64,
     last_tx: u64,
     /// EPOLLONESHOT: reported, and waiting for EPOLL_CTL_MOD.
@@ -84,19 +89,23 @@ impl Interest {
 
     /// What `file`, the interest's own, has to report: None when nothing is
     /// ready, the interest is spent (EPOLLONESHOT), or by EPOLLET nothing has
-    /// changed since it was last reported.
-    fn look(&self, file: &FileDescriptor) -> Option<Found> {
+    /// changed since it was last reported. `walk` is as in `Walked`.
+    fn look(&self, file: &FileDescriptor, walk: u64) -> Option<Found> {
         if self.disabled {
             return None;
         }
         // Read before the readiness, so that a change between the two is
         // still news to the next look.
-        let changes = change_counts(file);
-        let ready = u32::from(poll_fd(file, self.wanted()) as u16);
+        let changes = if self.events & EPOLLET != 0 { change_counts(file, walk) } else { None };
+        let ready = match &file.kind {
+            FdKind::Epoll(inner) if self.events & EPOLLIN == 0 || !inner.has_events_during(walk) => 0,
+            FdKind::Epoll(_) => EPOLLIN,
+            _ => u32::from(poll_fd(file, self.wanted()) as u16),
+        };
         if ready == 0 {
             return None;
         }
-        if let (true, Some((rx, tx))) = (self.events & EPOLLET != 0, changes) {
+        if let Some((rx, tx)) = changes {
             let ended = ready & (EPOLLERR | EPOLLHUP) != 0;
             let reads = ended || self.events & READ_EVENTS != 0;
             let writes = ended || self.events & EPOLLOUT != 0;
@@ -108,8 +117,8 @@ impl Interest {
     }
 }
 
-/// What a look at an interest found: the ready events, and the change counts
-/// they were read after.
+/// What a look at an interest found: the ready events, and for EPOLLET the
+/// change counts they were read after, if the file keeps any.
 struct Found {
     ready: u32,
     changes: Option<(u64, u64)>,
@@ -117,8 +126,8 @@ struct Found {
 
 /// The receive-side and send-side change counts EPOLLET compares. A file that
 /// keeps none is reported whenever it is ready: more often than it changes,
-/// but no change is missed.
-fn change_counts(file: &FileDescriptor) -> Option<(u64, u64)> {
+/// but no change is missed. `walk` is as in `Walked`.
+fn change_counts(file: &FileDescriptor, walk: u64) -> Option<(u64, u64)> {
     match &file.kind {
         FdKind::PipeRead(pipe)
         | FdKind::PipeWrite(pipe)
@@ -126,13 +135,19 @@ fn change_counts(file: &FileDescriptor) -> Option<(u64, u64)> {
         | FdKind::FifoWrite(_, pipe, _)
         | FdKind::FifoReadWrite(_, pipe, _) => Some(pipe.lock().edges()),
         FdKind::Socket(socket) => Some(socket.common.edges()),
+        FdKind::Ipc(object) => object.changes(),
+        FdKind::Epoll(inner) => inner.changes_during(walk).map(|changes| (changes, 0)),
         _ => None,
     }
 }
 
 struct Interests {
+    /// In the order of their generations, which ADD and MOD give out.
     entries: Vec<Interest>,
     next_gen: u64,
+    /// The generation the last call that left some ready reported last: the
+    /// next one starts after it.
+    reported: u64,
 }
 
 impl Interests {
@@ -143,13 +158,18 @@ impl Interests {
 
     /// Forget interests whose file is closed everywhere.
     fn prune(&mut self) {
-        self.entries.retain(|entry| entry.file.strong_count() != 0);
+        self.entries.retain(|entry| !entry.file.is_closed());
     }
 
-    fn find(&mut self, fd: i32, file: &FileDescriptor) -> Option<&mut Interest> {
+    fn find(&self, fd: i32, file: &FileDescriptor) -> Option<usize> {
         self.entries
-            .iter_mut()
-            .find(|entry| entry.fd == fd && file.refers_to(&entry.file))
+            .iter()
+            .position(|entry| entry.fd == fd && file.refers_to(entry.file.description()))
+    }
+
+    /// Where the first interest newer than generation `gen` is, or would be.
+    fn after(&self, gen: u64) -> usize {
+        self.entries.partition_point(|entry| entry.gen <= gen)
     }
 }
 
@@ -158,6 +178,70 @@ pub struct EpollInstance {
     interests: Mutex<Interests>,
     /// Threads in epoll_wait; EPOLL_CTL_ADD and MOD wake them.
     waiters: Arc<WaitQueueHead>,
+    walked: Mutex<Walked>,
+    /// The instance's place in the chains of `NESTINGS`, under its lock.
+    level: AtomicUsize,
+}
+
+/// What a walk found in an instance: whether it has events, and its number
+/// from `changes_during`; None before the walk has looked. A walk is one pass
+/// over an instance and those nested in it, and it goes through each once,
+/// however many ways lead there. Another thread's walk may take the place
+/// over, which only makes this one look here again.
+#[derive(Clone, Copy)]
+struct Walked {
+    walk: u64,
+    events: Option<bool>,
+    changes: Option<Option<u64>>,
+}
+
+/// A number for a new walk, never 0.
+fn next_walk() -> u64 {
+    static WALKS: AtomicU64 = AtomicU64::new(1);
+    WALKS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// An epoll instance that watches another: `watcher` has an interest in the
+/// description `file`, under `fd`, of `inner`.
+struct Nesting {
+    watcher: Weak<EpollInstance>,
+    fd: i32,
+    file: Weak<OpenFileDescription>,
+    inner: Weak<EpollInstance>,
+}
+
+/// Every nesting there is. An EPOLL_CTL_ADD of an epoll descriptor holds it
+/// from checking the depth to adding the interest, so two such calls cannot
+/// close a loop between them. Taken before an instance's interests.
+static NESTINGS: Mutex<Vec<Nesting>> = Mutex::new(Vec::new());
+
+/// Whether `watcher` watching `inner` as well would make a loop, or a chain of
+/// more than `MAX_NESTING` instances. The instances' levels are pushed down the
+/// chains until none changes; a loop pushes them past the limit.
+fn nests_too_deep(nestings: &[Nesting], watcher: &Arc<EpollInstance>, inner: &Arc<EpollInstance>) -> bool {
+    let pairs = || {
+        let known = nestings.iter().filter_map(|n| Some((n.watcher.upgrade()?, n.inner.upgrade()?)));
+        known.chain(core::iter::once((watcher.clone(), inner.clone())))
+    };
+    for (watcher, inner) in pairs() {
+        watcher.level.store(1, Ordering::Relaxed);
+        inner.level.store(1, Ordering::Relaxed);
+    }
+    loop {
+        let mut settled = true;
+        for (watcher, inner) in pairs() {
+            let below = watcher.level.load(Ordering::Relaxed) + 1;
+            if below > MAX_NESTING {
+                return true;
+            }
+            if inner.level.fetch_max(below, Ordering::Relaxed) < below {
+                settled = false;
+            }
+        }
+        if settled {
+            return false;
+        }
+    }
 }
 
 impl EpollInstance {
@@ -167,8 +251,11 @@ impl EpollInstance {
             interests: Mutex::new(Interests {
                 entries: Vec::new(),
                 next_gen: 0,
+                reported: 0,
             }),
             waiters,
+            walked: Mutex::new(Walked { walk: 0, events: None, changes: None }),
+            level: AtomicUsize::new(0),
         })
         .map_err(|_| errno::ENOMEM)
     }
@@ -181,7 +268,7 @@ impl EpollInstance {
                     return Err(errno::EEXIST);
                 }
                 if interests.entries.len() == interests.entries.capacity()
-                    && !interests.entries.iter().any(|entry| entry.file.strong_count() == 0)
+                    && !interests.entries.iter().any(|entry| entry.file.is_closed())
                 {
                     interests.entries.try_reserve(1).map_err(|_| errno::ENOMEM)?;
                 }
@@ -189,7 +276,7 @@ impl EpollInstance {
                 let gen = interests.next_gen();
                 super::staging::push_reserved(&mut interests.entries, Interest {
                     fd,
-                    file: file.description_ref(),
+                    file: file.watched(),
                     events,
                     data,
                     last_rx: NEVER_SEEN,
@@ -201,38 +288,141 @@ impl EpollInstance {
             EPOLL_CTL_MOD => {
                 interests.prune();
                 let gen = interests.next_gen();
-                let entry = interests.find(fd, file).ok_or(errno::ENOENT)?;
+                let at = interests.find(fd, file).ok_or(errno::ENOENT)?;
+                let entry = interests.entries.remove(at);
                 // Modifying an interest re-arms it, one-shot or edge-triggered.
-                entry.events = events;
-                entry.data = data;
-                entry.last_rx = NEVER_SEEN;
-                entry.last_tx = NEVER_SEEN;
-                entry.disabled = false;
-                entry.gen = gen;
+                super::staging::push_reserved(&mut interests.entries, Interest {
+                    events,
+                    data,
+                    last_rx: NEVER_SEEN,
+                    last_tx: NEVER_SEEN,
+                    disabled: false,
+                    gen,
+                    ..entry
+                });
             }
             EPOLL_CTL_DEL => {
                 interests.prune();
-                let before = interests.entries.len();
-                interests
-                    .entries
-                    .retain(|entry| !(entry.fd == fd && file.refers_to(&entry.file)));
-                if interests.entries.len() == before {
-                    return Err(errno::ENOENT);
-                }
+                let at = interests.find(fd, file).ok_or(errno::ENOENT)?;
+                interests.entries.remove(at);
             }
             _ => return Err(errno::EINVAL),
         }
         Ok(())
     }
 
+    /// `ctl` for an epoll descriptor, `file` of `inner`: EINVAL for the
+    /// instance itself, and ELOOP for an ADD that would make a loop or nest too
+    /// deep (epoll_ctl(2)).
+    fn ctl_nested(
+        self: &Arc<Self>, op: i32, fd: i32, file: &FileDescriptor, inner: &Arc<Self>, events: u32, data: u64,
+    ) -> Result<(), i32> {
+        if Arc::ptr_eq(self, inner) {
+            return Err(errno::EINVAL);
+        }
+        let mut nestings = NESTINGS.lock();
+        nestings.retain(|n| n.watcher.strong_count() != 0 && n.file.strong_count() != 0);
+        if op == EPOLL_CTL_ADD {
+            nestings.try_reserve(1).map_err(|_| errno::ENOMEM)?;
+            if nests_too_deep(&nestings, self, inner) {
+                return Err(errno::ELOOP);
+            }
+        }
+        self.ctl(op, fd, file, events, data)?;
+        match op {
+            EPOLL_CTL_ADD => super::staging::push_reserved(&mut nestings, Nesting {
+                watcher: Arc::downgrade(self),
+                fd,
+                file: file.description_ref(),
+                inner: Arc::downgrade(inner),
+            }),
+            EPOLL_CTL_DEL => nestings.retain(|n| {
+                !(n.fd == fd && file.refers_to(&n.file) && core::ptr::eq(n.watcher.as_ptr(), Arc::as_ptr(self)))
+            }),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Whether epoll_wait would report an event now, which is what makes an
+    /// epoll descriptor readable (epoll(7)). Takes no event, and allocates
+    /// nothing.
+    pub(crate) fn has_events(&self) -> bool {
+        self.has_events_during(next_walk())
+    }
+
+    /// What `walk` has found here so far.
+    fn walked(&self, walk: u64) -> Walked {
+        let mut walked = self.walked.lock();
+        if walked.walk != walk {
+            *walked = Walked { walk, events: None, changes: None };
+        }
+        *walked
+    }
+
+    fn has_events_during(&self, walk: u64) -> bool {
+        if let Some(events) = self.walked(walk).events {
+            return events;
+        }
+        let events = self.any_interest(|interest, file| interest.look(file, walk).is_some());
+        let changes = self.walked(walk).changes;
+        *self.walked.lock() = Walked { walk, events: Some(events), changes };
+        events
+    }
+
+    /// A number that differs from an earlier one once a file watched here has
+    /// changed, or an interest has, for an EPOLLET interest in this instance.
+    /// None when one of the files keeps no count of its changes.
+    fn changes_during(&self, walk: u64) -> Option<u64> {
+        if let Some(changes) = self.walked(walk).changes {
+            return changes;
+        }
+        let mut mixed = 0u64;
+        let uncounted = self.any_interest(|interest, file| {
+            if interest.disabled {
+                return false;
+            }
+            let Some((rx, tx)) = change_counts(file, walk) else { return true };
+            for count in [interest.gen, rx, tx] {
+                // An odd multiplier (2^64 over the golden ratio) spreads each
+                // count over the whole word before the next is mixed in.
+                mixed = (mixed.rotate_left(5) ^ count).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            }
+            false
+        });
+        let changes = (!uncounted).then_some(mixed);
+        let events = self.walked(walk).events;
+        *self.walked.lock() = Walked { walk, events, changes: Some(changes) };
+        changes
+    }
+
+    /// Whether `test` accepts one of the interests whose file is open. The lock
+    /// is held only to copy each, not while its file is looked at or let go.
+    fn any_interest(&self, mut test: impl FnMut(&Interest, &FileDescriptor) -> bool) -> bool {
+        let mut gen = 0;
+        loop {
+            let next = {
+                let interests = self.interests.lock();
+                interests.entries.get(interests.after(gen)).cloned()
+            };
+            let Some(interest) = next else { return false };
+            gen = interest.gen;
+            if interest.file.view().is_some_and(|file| test(&interest, &file)) {
+                return true;
+            }
+        }
+    }
+
     /// A copy of the interests, to look at with no lock held, and the newest
-    /// generation, which an ADD or MOD changes.
+    /// generation, which an ADD or MOD changes. It starts after the interest
+    /// `report` left off at.
     fn copy_interests(&self) -> Result<(Vec<Interest>, u64), i32> {
         let mut interests = self.interests.lock();
         interests.prune();
         let mut copy = Vec::new();
         copy.try_reserve_exact(interests.entries.len()).map_err(|_| errno::ENOMEM)?;
-        for interest in &interests.entries {
+        let (first, last) = interests.entries.split_at(interests.after(interests.reported));
+        for interest in last.iter().chain(first) {
             super::staging::push_reserved(&mut copy, interest.clone());
         }
         Ok((copy, interests.next_gen))
@@ -249,20 +439,20 @@ impl EpollInstance {
         let mut last = None;
         for (copy, found) in found {
             // A generation names one interest: ADD and MOD each take a new one.
-            let Some(at) = interests.entries.iter().position(|entry| entry.gen == copy.gen) else { continue };
+            let Ok(at) = interests.entries.binary_search_by_key(&copy.gen, |entry| entry.gen) else { continue };
             let entry = &mut interests.entries[at];
             if entry.disabled || (entry.last_rx, entry.last_tx) != (copy.last_rx, copy.last_tx) {
                 continue;
             }
-            if let (true, Some((rx, tx))) = (entry.events & EPOLLET != 0, found.changes) {
+            if let Some((rx, tx)) = found.changes {
                 (entry.last_rx, entry.last_tx) = (rx, tx);
             }
             entry.disabled = entry.events & EPOLLONESHOT != 0;
             super::staging::append_bytes(out, &EpollEvent { events: found.ready, data: entry.data }.to_bytes());
-            last = Some(at);
+            last = Some(copy.gen);
         }
-        if let (true, Some(at)) = (more, last) {
-            interests.entries.rotate_left(at + 1);
+        if let (true, Some(gen)) = (more, last) {
+            interests.reported = gen;
         }
     }
 }
@@ -335,11 +525,6 @@ pub fn sys_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u64) -> SyscallResu
     to_result((|| {
         let epoll = instance(epfd)?;
         let file = current_entry(fd)?;
-        if let FdKind::Epoll(target) = &file.kind {
-            if Arc::ptr_eq(target, &epoll) {
-                return Err(errno::EINVAL);
-            }
-        }
         // The event is read with PM released: a fault here may need it.
         let (events, data) = if op != EPOLL_CTL_DEL {
             let event: EpollEvent = super::userptr::copy_from_user(event_ptr as *const EpollEvent)
@@ -348,7 +533,10 @@ pub fn sys_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u64) -> SyscallResu
         } else {
             (0, 0)
         };
-        epoll.ctl(op, fd, &file, events, data)?;
+        match &file.kind {
+            FdKind::Epoll(inner) => epoll.ctl_nested(op, fd, &file, inner, events, data)?,
+            _ => epoll.ctl(op, fd, &file, events, data)?,
+        }
         drop(file);
         if op != EPOLL_CTL_DEL {
             // A waiter re-reads the interests, and reports one already ready.
@@ -377,22 +565,31 @@ pub fn sys_epoll_pwait(
     }
 }
 
-/// The descriptors of the calling process for `interests`' files, in their
-/// order. An interest outlives the descriptor number it was added under while
-/// another descriptor refers to its description (epoll(7)), so any descriptor
-/// for it serves; None when this process has none.
-fn descriptors(interests: &[Interest]) -> Result<Vec<Option<FileDescriptor>>, i32> {
+/// The files of `interests`, in their order. An interest outlives the
+/// descriptor number it was added under while another descriptor refers to its
+/// description (epoll(7)), so any descriptor of the calling process for it
+/// serves, and when this process has none, the file as another process or a
+/// message has it open. None once it is closed.
+fn files(interests: &[Interest]) -> Result<Vec<Option<FileDescriptor>>, i32> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(errno::ESRCH)?;
     let (_, process) = manager.find_process_by_thread(tid).ok_or(errno::ESRCH)?;
     let table = &process.fd_table;
-    FileDescriptor::try_snapshots(interests.iter().map(|interest| {
+    let mut files = FileDescriptor::try_snapshots(interests.iter().map(|interest| {
+        let description = interest.file.description();
         table
             .get(interest.fd)
-            .filter(|file| file.refers_to(&interest.file))
-            .or_else(|| table.find_description(&interest.file).map(|(_, file)| file))
-    }))
+            .filter(|file| file.refers_to(description))
+            .or_else(|| table.find_description(description).map(|(_, file)| file))
+    }))?;
+    drop(guard);
+    for (file, interest) in files.iter_mut().zip(interests) {
+        if file.is_none() {
+            *file = interest.file.view();
+        }
+    }
+    Ok(files)
 }
 
 /// epoll_wait(2): store up to `maxevents` events at `events_ptr`, waiting
@@ -412,14 +609,15 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
     loop {
         crate::net::drain_loopback_queue();
         let (interests, newest) = epoll.copy_interests()?;
-        let files = descriptors(&interests)?;
+        let files = files(&interests)?;
         let watched = || interests.iter().zip(&files).filter_map(|(interest, file)| Some((interest, file.as_ref()?)));
 
         // One more than fits tells `report` that some are left over.
         let limit = max.saturating_add(1).min(interests.len());
         let mut found = Vec::new();
         found.try_reserve_exact(limit).map_err(|_| errno::ENOMEM)?;
-        let looked = watched().filter_map(|(interest, file)| Some((interest, interest.look(file)?)));
+        let walk = next_walk();
+        let looked = watched().filter_map(|(interest, file)| Some((interest, interest.look(file, walk)?)));
         for ready in looked.take(limit) {
             super::staging::push_reserved(&mut found, ready);
         }
@@ -433,6 +631,9 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
                 super::userptr::write_user_bytes(events_ptr, out.as_ptr(), out.len()).map_err(|e| e as i32)?;
                 return Ok((out.len() / size_of::<EpollEvent>()) as u64);
             }
+            // Other calls reported all of these, or changed them, meanwhile.
+            // What they left ready may not have fitted here, so look again.
+            continue;
         }
         if now() >= deadline {
             return Ok(0);
@@ -447,9 +648,13 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
         for (interest, file) in watched().filter(|(interest, _)| !interest.disabled) {
             waits.watch(file, interest.wanted()).map_err(|e| e as i32)?;
         }
+        // A nested instance waits for the rescan: a look into it can let go of
+        // a file closed meanwhile, whose release may sleep.
         let ready = || {
             epoll.interests.lock().next_gen != newest
-                || watched().any(|(interest, file)| interest.look(file).is_some())
+                || watched()
+                    .filter(|(_, file)| !matches!(file.kind, FdKind::Epoll(_)))
+                    .any(|(interest, file)| interest.look(file, 0).is_some())
         };
         waits.park(deadline, ready).map_err(|e| e as i32)?;
     }

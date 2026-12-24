@@ -489,9 +489,18 @@ impl FileDescriptor {
     }
 
     /// The open file description this descriptor refers to, as a reference
-    /// that does not keep it open: epoll watches descriptions this way.
+    /// that does not keep it open.
     pub(crate) fn description_ref(&self) -> Weak<OpenFileDescription> {
         Arc::downgrade(&self.description)
+    }
+
+    /// This descriptor's file, as epoll watches it.
+    pub(crate) fn watched(&self) -> WatchedFile {
+        WatchedFile {
+            description: self.description_ref(),
+            kind: WatchedKind::of(&self.kind),
+            opened: self.opened,
+        }
     }
 
     /// Whether this descriptor refers to the open file description `of`.
@@ -640,6 +649,112 @@ impl FileDescriptor {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
                 Some((word & !SETTABLE_STATUS_FLAGS) | (flags & SETTABLE_STATUS_FLAGS))
             });
+    }
+}
+
+/// An open file and its description, kept without holding either open. It can
+/// be looked at for as long as a descriptor for the description exists
+/// anywhere: in any process, or in a message (epoll(7)).
+#[derive(Clone)]
+pub(crate) struct WatchedFile {
+    description: Weak<OpenFileDescription>,
+    kind: WatchedKind,
+    opened: u64,
+}
+
+/// What a `FdKind` refers to, without holding it open.
+#[derive(Clone)]
+enum WatchedKind {
+    Ipc(Weak<dyn super::object::IpcFile>),
+    PipeRead(Weak<Mutex<super::pipe::PipeBuffer>>),
+    PipeWrite(Weak<Mutex<super::pipe::PipeBuffer>>),
+    FifoRead(Weak<Mutex<super::pipe::PipeBuffer>>, Weak<Mutex<super::fifo::FifoEntry>>),
+    FifoWrite(Weak<Mutex<super::pipe::PipeBuffer>>, Weak<Mutex<super::fifo::FifoEntry>>),
+    FifoReadWrite(Weak<Mutex<super::pipe::PipeBuffer>>, Weak<Mutex<super::fifo::FifoEntry>>),
+    Socket(Weak<crate::socket::object::Socket>),
+    RegularFile(Weak<RegularFile>),
+    Directory(Weak<crate::sync::SpinLock<DirectoryFile>>),
+    PtyMaster(Weak<crate::tty::pty::PtyPair>),
+    PtySlave(Weak<crate::tty::pty::PtyPair>),
+    Epoll(Weak<crate::syscall::epoll::EpollInstance>),
+    StdIo(i32),
+    Device(crate::fs::devfs::DeviceType),
+    /// A directory the kernel makes up, which is always ready.
+    VirtualDirectory,
+    /// A procfs file's position is its descriptor's, not its description's, so
+    /// only a descriptor can say whether it is ready.
+    Procfs,
+}
+
+impl WatchedKind {
+    fn of(kind: &FdKind) -> Self {
+        match kind {
+            FdKind::Ipc(object) => Self::Ipc(Arc::downgrade(object)),
+            FdKind::PipeRead(pipe) => Self::PipeRead(Arc::downgrade(pipe)),
+            FdKind::PipeWrite(pipe) => Self::PipeWrite(Arc::downgrade(pipe)),
+            FdKind::FifoRead(_, pipe, entry) => Self::FifoRead(Arc::downgrade(pipe), Arc::downgrade(entry)),
+            FdKind::FifoWrite(_, pipe, entry) => Self::FifoWrite(Arc::downgrade(pipe), Arc::downgrade(entry)),
+            FdKind::FifoReadWrite(_, pipe, entry) => Self::FifoReadWrite(Arc::downgrade(pipe), Arc::downgrade(entry)),
+            FdKind::Socket(socket) => Self::Socket(Arc::downgrade(socket)),
+            FdKind::RegularFile(file) => Self::RegularFile(Arc::downgrade(file)),
+            FdKind::Directory(directory) => Self::Directory(Arc::downgrade(directory)),
+            FdKind::PtyMaster(pair) => Self::PtyMaster(Arc::downgrade(pair)),
+            FdKind::PtySlave(pair) => Self::PtySlave(Arc::downgrade(pair)),
+            FdKind::Epoll(instance) => Self::Epoll(Arc::downgrade(instance)),
+            FdKind::StdIo(n) => Self::StdIo(*n),
+            FdKind::Device(device) => Self::Device(*device),
+            FdKind::DevfsDirectory { .. } | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. } => {
+                Self::VirtualDirectory
+            }
+            FdKind::ProcfsFile { .. } => Self::Procfs,
+        }
+    }
+
+    /// The kind again, with no path: an epoll look does not read one.
+    fn upgrade(&self) -> Option<FdKind> {
+        Some(match self {
+            Self::Ipc(object) => FdKind::Ipc(object.upgrade()?),
+            Self::PipeRead(pipe) => FdKind::PipeRead(pipe.upgrade()?),
+            Self::PipeWrite(pipe) => FdKind::PipeWrite(pipe.upgrade()?),
+            Self::FifoRead(pipe, entry) => FdKind::FifoRead(String::new(), pipe.upgrade()?, entry.upgrade()?),
+            Self::FifoWrite(pipe, entry) => FdKind::FifoWrite(String::new(), pipe.upgrade()?, entry.upgrade()?),
+            Self::FifoReadWrite(pipe, entry) => {
+                FdKind::FifoReadWrite(String::new(), pipe.upgrade()?, entry.upgrade()?)
+            }
+            Self::Socket(socket) => FdKind::Socket(socket.upgrade()?),
+            Self::RegularFile(file) => FdKind::RegularFile(file.upgrade()?),
+            Self::Directory(directory) => FdKind::Directory(directory.upgrade()?),
+            Self::PtyMaster(pair) => FdKind::PtyMaster(pair.upgrade()?),
+            Self::PtySlave(pair) => FdKind::PtySlave(pair.upgrade()?),
+            Self::Epoll(instance) => FdKind::Epoll(instance.upgrade()?),
+            Self::StdIo(n) => FdKind::StdIo(*n),
+            Self::Device(device) => FdKind::Device(*device),
+            Self::VirtualDirectory => FdKind::DevfsDirectory { position: 0 },
+            Self::Procfs => return None,
+        })
+    }
+}
+
+impl WatchedFile {
+    /// Whether every descriptor for the description is closed.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.description.strong_count() == 0
+    }
+
+    pub(crate) fn description(&self) -> &Weak<OpenFileDescription> {
+        &self.description
+    }
+
+    /// A temporary view of the file, as `FileDescriptor::try_snapshot` gives, or
+    /// None once it is closed. It allocates nothing.
+    pub(crate) fn view(&self) -> Option<FileDescriptor> {
+        Some(FileDescriptor {
+            description: self.description.upgrade()?,
+            kind: self.kind.upgrade()?,
+            flags: 0,
+            namespace_node: None,
+            opened: self.opened,
+        })
     }
 }
 

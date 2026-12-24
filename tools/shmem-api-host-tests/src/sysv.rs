@@ -48,6 +48,9 @@ pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
 }
 
 pub(crate) fn now() -> i64 {
+    if let Some(other) = BEFORE_NOW.take() {
+        other();
+    }
     crate::ACTIVITY_TIME.with(|t| t.get())
 }
 
@@ -58,6 +61,8 @@ pub(crate) fn semop_finished(_: &Caller) {}
 thread_local! {
     pub static EUID: Cell<u32> = const { Cell::new(0) };
     pub static LOCK_LIMIT: Cell<u64> = const { Cell::new(0) };
+    /// What another process does before the next reading of the clock.
+    pub static BEFORE_NOW: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     /// Whether growing a set's queue of sleepers is refused.
     pub static REFUSE_SLEEPER_ROOM: Cell<bool> = const { Cell::new(false) };
     /// How a registered sleep ends.
