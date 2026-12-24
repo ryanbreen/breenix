@@ -1528,7 +1528,9 @@ pub fn init_gicr_rdist_map(max_cpus: usize) {
     let size = crate::platform_config::gicr_size() as usize;
     let mut rd_base = start;
     // A region whose last redistributor does not say so ends with its reported
-    // size, or after as many as Breenix can use.
+    // size, or after as many as Breenix can use. Where it is larger than its
+    // redistributors, the rest may read as 0, which is CPU 0's affinity too, so
+    // the first that matches is the CPU's.
     for _ in 0..GICR_RDIST_SLOTS {
         if size != 0 && rd_base + GICR_FRAME_SIZE > start + size {
             break;
@@ -1536,7 +1538,7 @@ pub fn init_gicr_rdist_map(max_cpus: usize) {
         let kind = gicr_read_at_rd_base(rd_base, GICR_TYPER);
         let affinity = gicr_read_at_rd_base(rd_base, GICR_TYPER_AFFINITY);
         if let Some(cpu) = (0..max_cpus).find(|&cpu| expected_gicr_affinity_for_cpu(cpu) == affinity) {
-            GICR_RD_BASES[cpu].store(rd_base, Ordering::Release);
+            let _ = GICR_RD_BASES[cpu].compare_exchange(0, rd_base, Ordering::AcqRel, Ordering::Acquire);
         }
         if kind & GICR_TYPER_LAST != 0 {
             break;
