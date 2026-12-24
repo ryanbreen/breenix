@@ -91,4 +91,5 @@ fi
     TMPDIR="$cache/tmp" CARGO_TARGET_DIR="$source/target" CARGO_BUILD_JOBS=4 CARGO_TERM_COLOR=never \
     RUSTC="$toolchain/bin/rustc" RUST_TARGET_PATH="$toolchain/targets" \
     CARGO_ENCODED_RUSTFLAGS="${flags}-Dwarnings" \
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     "$toolchain/bin/cargo" -Z unstable-options -C "$source" "$@"

@@ -654,6 +654,10 @@ build_packages() {
     for name in "$@"; do
         packages+=(-p "$name" --bin "$name")
     done
+    # Link-time optimization took five times the processor time after a change to a crate
+    # that every command uses. With one codegen unit for a crate the programs are as fast without it.
+    # scripts/devbox/dev_base.py and userspace/commands/btest/bootstrap/bcargo set the same.
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     cargo build --manifest-path "$PROJECT_ROOT/$workspace/Cargo.toml" \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
 }

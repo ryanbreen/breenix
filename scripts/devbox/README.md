@@ -76,7 +76,8 @@ store as well as in any cache folder. Run
 `bld` from this checkout and builds the userland binaries with the frozen offline release
 recipe and selected sysroot. One Cargo call builds every package that agrees on the
 features of what it shares, so each program is the one that `btest install` builds alone.
-`target/dev-base/guest` keeps Cargo's outputs, so the next build compiles only what changed.
+`target/dev-base/guest` keeps Cargo's outputs, in a directory for each workspace, so the next
+build compiles only what changed.
 Cargo compares file times, so the build first gives a new time to each source whose bytes differ
 from the last build's, which `target/dev-base/sources.json` holds.
 `userspace/programs/build.sh --arch x86_64` installs the commands built here. Without
