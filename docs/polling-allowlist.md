@@ -46,7 +46,7 @@ This document formalizes the **Linux-rigor polling-elimination gate** for cases 
 - **Loop:** Reads `GICR_WAKER` until `ChildrenAsleep` is 0, at most `GICR_WAKE_READS` (100,000) times.
 - **Justification:** Arm IHI 0069, "GICR_WAKER, Redistributor Wake Register": after software clears `ProcessorSleep`, the redistributor forwards no interrupt to the CPU until `ChildrenAsleep` reads as 0. It is a register handshake, and it cannot be interrupt-driven, because it is what makes interrupts arrive.
 - **Precedent:** The architecture specifies this poll and gives no other notification.
-- **Bounded:** By the count of reads. When it is reached, the CPU logs it and goes on.
+- **Bounded:** By the count of reads. When it is reached, a secondary CPU logs it and stays offline, and the boot CPU panics, because no interrupt could reach it.
 - **Frequency:** Once per CPU as it comes up (boot only).
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
 

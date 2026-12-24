@@ -546,10 +546,13 @@ impl Gicv2 {
     }
 }
 
-/// Initialize the GIC CPU interface for a secondary CPU.
+/// Set up the controller for the secondary CPU that this runs on. False when no
+/// interrupt would reach it: it must not be given work then, since neither its
+/// timer nor another CPU's request could make it look for any.
 ///
 /// Dispatches to GICv2 or GICv3 based on the detected version.
-pub fn init_cpu_interface_secondary() {
+#[must_use]
+pub fn init_cpu_interface_secondary() -> bool {
     // LAST_ACK_GROUP is global: a second CPU must not acknowledge through
     // both groups and race the boot CPU's choice of EOIR register.
     assert!(
@@ -562,20 +565,21 @@ pub fn init_cpu_interface_secondary() {
             gicc_write(GICC_PMR, initial_priority_mask() as u32);
             gicc_write(GICC_BPR, 7);
             gicc_write(GICC_CTLR, 0x7);
+            true
         }
         3 | 4 => {
             // Get CPU ID from MPIDR_EL1 for redistributor offset
             let cpu_id = get_cpu_id_from_mpidr();
 
-            init_gicv3_cpu_interface(false);
-
-            if !validate_gicr_range_for_cpu(cpu_id) {
-                return;
+            // The interface comes last. While its redistributor sleeps, the
+            // interface has nothing to talk to (`init_gicv3_redistributor`).
+            if !validate_gicr_range_for_cpu(cpu_id) || !init_gicv3_redistributor(cpu_id) {
+                return false;
             }
-
-            init_gicv3_redistributor(cpu_id);
+            init_gicv3_cpu_interface(false);
+            true
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -632,7 +636,9 @@ impl InterruptController for Gicv2 {
                 probe_and_validate_gicr();
                 init_gicr_rdist_map(GICR_RDIST_SLOTS);
                 init_gicv3_distributor();
-                init_gicv3_redistributor(0); // CPU 0
+                if !init_gicv3_redistributor(0) {
+                    panic!("no interrupt can reach the boot CPU: its GIC redistributor is missing or asleep");
+                }
                 init_gicv3_cpu_interface(true);
             }
             _ => {
@@ -749,19 +755,39 @@ impl InterruptController for Gicv2 {
 // Additional GIC Utilities
 // =============================================================================
 
-/// Acknowledge the current interrupt and get its ID.
+/// An interrupt that this CPU has acknowledged: what the acknowledge register
+/// gave, which is what the controller has to be given back to complete it.
+///
+/// On GICv2 that is more than the interrupt's ID. For a software-generated
+/// interrupt, bits 12 to 10 name the CPU that sent it, and the same interrupt
+/// from two senders is two interrupts, each active until its own value is
+/// written to GICC_EOIR (Arm IHI 0048B, 4.4.4 and 4.4.5).
+#[derive(Clone, Copy)]
+pub struct Acknowledged(u32);
+
+impl Acknowledged {
+    /// The interrupt's ID, without the sender. Breenix takes none above
+    /// `MAX_VALID_IRQ`, so ten bits hold each on every version.
+    #[inline(always)]
+    pub fn irq(self) -> u32 {
+        self.0 & 0x3FF
+    }
+}
+
+/// Acknowledge the current interrupt.
 ///
 /// Dispatches to GICv2 MMIO or GICv3 system registers.
 /// For GICv3 with USE_GROUP0 (VMware), tries ICC_IAR0_EL1 first.
-/// Returns the interrupt ID, or None if spurious (1023).
+/// Returns None if there is none (1023).
 #[inline]
-pub fn acknowledge_irq() -> Option<u32> {
+pub fn acknowledge_irq() -> Option<Acknowledged> {
     #[inline(always)]
-    fn valid_ack(irq_id: u32) -> Option<u32> {
-        if irq_id == 55 {
+    fn valid_ack(value: u32) -> Option<Acknowledged> {
+        let taken = Acknowledged(value);
+        if taken.irq() == 55 {
             crate::tracing::providers::counters::count_gic_spi55_ack();
         }
-        Some(irq_id)
+        Some(taken)
     }
 
     let version = ACTIVE_GIC_VERSION.load(Ordering::Relaxed);
@@ -806,11 +832,10 @@ pub fn acknowledge_irq() -> Option<u32> {
     } else {
         // GICv2: Read GICC_IAR
         let iar = gicc_read(GICC_IAR);
-        let irq_id = iar & 0x3FF;
-        if irq_id > MAX_VALID_IRQ {
+        if iar & 0x3FF > MAX_VALID_IRQ {
             None
         } else {
-            valid_ack(irq_id)
+            valid_ack(iar)
         }
     }
 }
@@ -822,7 +847,7 @@ pub fn effective_split_eoi() -> bool {
     EFFECTIVE_SPLIT_EOI.load(Ordering::Relaxed)
 }
 
-/// Drop active IRQ priority by ID.
+/// Drop the running priority that an acknowledged interrupt raised.
 ///
 /// In effective mode 0 and on GICv2 this is a no-op: EOIR in deactivate_irq
 /// drops priority and deactivates together. With uniform IRQ priorities the
@@ -832,30 +857,30 @@ pub fn effective_split_eoi() -> bool {
 /// CRITICAL: `#[inline(never)]` prevents the compiler from hoisting the
 /// GICC/ICC base into a callee-saved register shared with acknowledge_irq.
 #[inline(never)]
-pub fn priority_drop_irq(irq_id: u32) {
+pub fn priority_drop_irq(taken: Acknowledged) {
     let version = ACTIVE_GIC_VERSION.load(Ordering::Relaxed);
     if version >= 3 {
         if EFFECTIVE_SPLIT_EOI.load(Ordering::Relaxed) {
-            write_gicv3_eoir(irq_id);
+            write_gicv3_eoir(taken.0);
         }
     }
 }
 
 /// Deactivate an IRQ after handler completion.
 #[inline(never)]
-pub fn deactivate_irq(irq_id: u32) {
+pub fn deactivate_irq(taken: Acknowledged) {
     let version = ACTIVE_GIC_VERSION.load(Ordering::Relaxed);
     if version >= 3 {
         if EFFECTIVE_SPLIT_EOI.load(Ordering::Relaxed) {
             unsafe {
-                core::arch::asm!("msr icc_dir_el1, {}", in(reg) irq_id as u64, options(nomem, nostack));
+                core::arch::asm!("msr icc_dir_el1, {}", in(reg) taken.0 as u64, options(nomem, nostack));
             }
         } else {
-            write_gicv3_eoir(irq_id);
+            write_gicv3_eoir(taken.0);
         }
     } else {
         // GICv2: Write GICC_EOIR
-        gicc_write(GICC_EOIR, irq_id);
+        gicc_write(GICC_EOIR, taken.0);
     }
 }
 
@@ -871,19 +896,6 @@ fn write_gicv3_eoir(irq_id: u32) {
             core::arch::asm!("msr icc_eoir1_el1, {}", in(reg) irq_id as u64, options(nomem, nostack));
         }
     }
-}
-
-/// Signal end of interrupt by ID.
-///
-/// Retained as the combined helper for any paths that still want priority drop
-/// and deactivation back-to-back.
-#[inline(never)]
-pub fn end_of_interrupt(irq_id: u32) {
-    priority_drop_irq(irq_id);
-    unsafe {
-        core::arch::asm!("isb", options(nostack, preserves_flags));
-    }
-    deactivate_irq(irq_id);
 }
 
 /// Check if an IRQ is in Active state (GICD_ISACTIVER)
@@ -1614,15 +1626,20 @@ fn init_gicv3_distributor() {
 }
 
 /// Set up CPU `cpu_id`'s redistributor: wake it, and give its private interrupts
-/// a group and a priority. Runs on that CPU, with interrupts masked. The
+/// a group and a priority. Runs on that CPU, with interrupts masked, before
+/// `init_gicv3_cpu_interface`: Arm's GICv3 and GICv4 software overview has the
+/// redistributor awake before any ICC register but ICC_SRE_EL1 is written. The
 /// inter-processor interrupts are enabled here, and a timer's by its own set-up.
-fn init_gicv3_redistributor(cpu_id: usize) {
+///
+/// False when the CPU has no redistributor, or one that stays asleep. Either way
+/// no interrupt reaches the CPU, and nothing more is set up.
+fn init_gicv3_redistributor(cpu_id: usize) -> bool {
     if !GICR_VALID.load(Ordering::Acquire) {
-        return;
+        return false;
     }
     let Some(rd_base) = gicr_init_rd_base_for_cpu(cpu_id) else {
         crate::serial_println!("[gic] CPU {}: no redistributor", cpu_id);
-        return;
+        return false;
     };
 
     // Arm IHI 0069, "GICR_WAKER, Redistributor Wake Register": it forwards
@@ -1636,7 +1653,7 @@ fn init_gicv3_redistributor(cpu_id: usize) {
         reads += 1;
         if reads == GICR_WAKE_READS {
             crate::serial_println!("[gic] CPU {}: its redistributor stays asleep", cpu_id);
-            break;
+            return false;
         }
         core::hint::spin_loop();
     }
@@ -1668,6 +1685,7 @@ fn init_gicv3_redistributor(cpu_id: usize) {
     gicr_write_at_rd_base(sgi_base, GICR_ISENABLER0, own);
     // SAFETY: barriers, so that the interrupts are enabled when this returns.
     unsafe { core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
+    true
 }
 
 /// The reads of GICR_WAKER that a redistributor has to wake in. It takes the

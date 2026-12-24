@@ -565,9 +565,6 @@ pub extern "C" fn secondary_cpu_entry_rust(cpu_id: u64) -> ! {
     // Initialize per-CPU data (sets TPIDR_EL1 for this CPU)
     crate::per_cpu_aarch64::init_cpu(cpu_id as usize);
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_PER_CPU_DATA_INITIALIZED);
-    // This CPU can name itself now: publish its slab magazines before it
-    // joins the scheduler (E1 plan, 5.4a).
-    crate::memory::kmem::register_cpu();
 
     // Store the boot TTBR0 as the kernel page table for this CPU.
     let boot_ttbr0: u64;
@@ -587,13 +584,25 @@ pub extern "C" fn secondary_cpu_entry_rust(cpu_id: u64) -> ! {
     crate::per_cpu_aarch64::set_kernel_stack_top(kernel_stack_top);
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_KERNEL_STACK_RECORDED);
 
-    // Initialize GIC CPU interface (GICC registers are banked per-CPU)
+    // The interrupt controller. A CPU that no interrupt reaches stops here, and
+    // CPU 0 reports it as offline at this stage. Nothing knows of it yet but its
+    // own per-CPU block: a thread queued on it would never run.
     set_bringup_stage(
         cpu_id as usize,
         BRINGUP_STAGE_ENTERING_GIC_CPU_INTERFACE_INIT,
     );
-    super::gic::init_cpu_interface_secondary();
+    if !super::gic::init_cpu_interface_secondary() {
+        crate::serial_println!("[smp] CPU {} stays offline: no interrupt can reach it", cpu_id);
+        loop {
+            // SAFETY: waits, with interrupts masked.
+            unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
+        }
+    }
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_GIC_CPU_INTERFACE_INITIALIZED);
+
+    // It can name itself, and will come online: publish its slab magazines
+    // before it joins the scheduler (E1 plan, 5.4a).
+    crate::memory::kmem::register_cpu();
 
     // Initialize timer for this CPU (arm virtual timer, enable PPI 27)
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_ENTERING_TIMER_INIT);

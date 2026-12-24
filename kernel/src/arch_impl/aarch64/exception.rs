@@ -2733,11 +2733,12 @@ pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
 
     let nests = gic::effective_split_eoi() && interrupted_context_had_irqs_unmasked(frame);
     super::percpu::Aarch64PerCpu::device_irq_begin();
-    while let Some(irq_id) = gic::acknowledge_irq() {
+    while let Some(taken) = gic::acknowledge_irq() {
+        let irq_id = taken.irq();
         IRQ_SOURCES.note(super::percpu::Aarch64PerCpu::cpu_id() as usize, irq_id as usize);
         #[cfg(feature = "profile")]
         crate::profile::calltrace::record(crate::profile::calltrace::IRQ_ID, irq_id, 0);
-        gic::priority_drop_irq(irq_id);
+        gic::priority_drop_irq(taken);
         // The priority drop takes effect before interrupts open, and the
         // handler reads memory after the acknowledge: the sender of an SGI
         // wrote what it is about before it sent it.
@@ -2762,7 +2763,7 @@ pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
         // deactivation, or a level that is still high makes it pending again.
         // SAFETY: barriers.
         unsafe { core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
-        gic::deactivate_irq(irq_id);
+        gic::deactivate_irq(taken);
     }
     let before = super::percpu::Aarch64PerCpu::device_irq_end();
 
