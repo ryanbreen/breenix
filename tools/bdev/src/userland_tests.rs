@@ -713,9 +713,10 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
             &tar(&fixture),
         )
         .unwrap();
+        // /sbin/cat is another name of the new tar.
         assert_eq!(
             changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
-            ["/bin/tar", "/usr/bin/tar"]
+            ["/bin/tar", "/sbin/cat", "/usr/bin/tar"]
         );
         // /usr/bu is not on the box, so its cat link waits for a whole sync.
         let cat = select(
@@ -953,6 +954,8 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     fs::create_dir_all(at("programs")).unwrap();
     fs::write(at("programs/write.elf"), "write").unwrap();
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
+    fs::write(at("programs/psh.elf"), "psh").unwrap();
+    fs::write(at("programs/mkfs-ext4.elf"), "mkfs-ext4").unwrap();
     fs::write(at("programs/bu.elf"), "bu").unwrap();
     fs::write(at("programs/bu-names.db"), "cat\n").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -977,7 +980,14 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
         changes.retain(|(_, node)| !matches!(node, Node::Dir { .. }));
         changes.into_iter().map(|(path, _)| path).collect()
     };
-    assert_eq!(files("["), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    for name in ["[", "bracket"] {
+        assert_eq!(files(name), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    }
+    let mkfs = ["/usr/sbin/mkfs-ext4", "/usr/sbin/mkfs.ext4"];
+    assert_eq!(files("mkfs-ext4"), mkfs);
+    for name in ["psh", "sh"] {
+        assert_eq!(files(name), ["/bin/ash", "/bin/sh", "/usr/bin/psh"]);
+    }
     let bu = "/usr/libexec/breenix/bu";
     assert_eq!(files("bu"), [format!("{bu}/bu"), format!("{bu}/cat")]);
 }

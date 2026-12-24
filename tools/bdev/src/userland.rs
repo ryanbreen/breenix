@@ -362,22 +362,22 @@ pub(super) fn select(
     }
     let mut chosen = candidates(wanted);
     chosen.retain(|path| only.iter().any(|command| is(path, command)));
-    // A new command of bu is a link to it.
-    let named = |path: &&String| {
-        let mut files = behind(wanted, path).into_iter();
-        path.starts_with(PRIVATE)
-            && files.any(|file| {
-                chosen.contains(&file) && matches!(wanted[&file].node, Node::File { .. })
-            })
-    };
-    let names: Vec<_> = wanted.keys().filter(named).cloned().collect();
-    chosen.extend(names);
-    let mut links: Vec<_> = chosen.iter().cloned().collect();
-    while let Some(link) = links.pop() {
-        for path in behind(wanted, &link) {
-            if chosen.insert(path.clone()) {
-                links.push(path);
+    // A chosen link needs what it leads to. A link to a chosen program is one more name of it,
+    // whatever that name is: mkfs.ext4 of mkfs-ext4, sh of psh, and each command of bu.
+    loop {
+        let before = chosen.len();
+        for path in wanted.keys() {
+            let needs = behind(wanted, path);
+            let program = |path: &String| {
+                chosen.contains(path) && !matches!(wanted[path].node, Node::Dir { .. })
+            };
+            if chosen.contains(path) || needs.iter().any(program) {
+                chosen.insert(path.clone());
+                chosen.extend(needs);
             }
+        }
+        if chosen.len() == before {
+            break;
         }
     }
     // One new file then takes those names.

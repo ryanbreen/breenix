@@ -117,9 +117,11 @@ fi
 # links follow an update of that one file. Hard links would not.
 # They are off PATH. The programs above stay the installed commands.
 if [ -f "$binaries/bu.elf" ]; then
-    while read -r name; do
+    # Read the names first: a pipeline does not fail when its first part does.
+    names=$(cat "$binaries/bu-names.db")
+    printf '%s\n' "$names" | while read -r name; do
         printf '%s\0' bu "$root/usr/libexec/breenix/bu/$name"
-    done < "$binaries/bu-names.db" | xargs -0 -r -n 2 -P 6 ln -s
+    done | xargs -0 -r -n 2 -P 6 ln -s
 fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
 if [ -f "$binaries/userland-sync.elf" ] || [ -f "$binaries/sync.elf" ]; then

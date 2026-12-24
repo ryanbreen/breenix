@@ -56,6 +56,30 @@ class BasicLinks(unittest.TestCase):
                 expected = 'bracket' if name == '[' else name
                 self.assertEqual((root / 'bin' / name).read_text(), expected)
 
+    def test_bu_without_its_names_stops_the_installation(self):
+        with tempfile.TemporaryDirectory() as work:
+            bins = Path(work) / 'bins'
+            bins.mkdir()
+            (bins / 'bu.elf').write_text('bu')
+
+            def install(name):
+                root = Path(work) / name
+                (root / 'etc/breenix').mkdir(parents=True)
+                (root / 'etc/passwd').touch()
+                done = subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, bins,
+                                       ROOT / 'libs/libbreenix/src/layout.tsv'], stderr=subprocess.PIPE, text=True,
+                                      env=dict(os.environ, BREENIX_EXT2_OWNERS=str(bins / 'owners')))
+                return root, done
+
+            _, done = install('without')
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('bu-names.db', done.stderr)
+            (bins / 'bu-names.db').write_text('[\ncat\n')
+            root, done = install('with')
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            for name in ('[', 'cat'):
+                self.assertEqual((root / 'usr/libexec/breenix/bu' / name).read_text(), 'bu')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -18,6 +18,7 @@
 #                              (default: <repo>/build/llvm-port)
 #   BREENIX_E6_DEVBOX          With x86_64, take the ordinary commands from this staged
 #                              development toolchain's build (scripts/devbox/README.md)
+#   BREENIX_DEV_BASE           The directory of such a build, to use instead of building them
 #   BREENIX_RUSTC_PORT_BUILDS   K5 twin cache with hosted/{bin,lib} and an
 #                              optional hosted/maps (diagnostic link maps)
 #                              (default: <repo>/build/rustc-port)
@@ -784,7 +785,9 @@ plan_commands() {
     local names
     : > "$PLAN_FILE.dev-base"
     python3 "$SCRIPT_DIR/build_plan.py" "$@" > "$PLAN_FILE" || return 1
-    [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" && -z "${BREENIX_DEV_BASE:-}" ]] || return 0
+    [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" ]] || return 0
+    # An image gets the commands of BREENIX_DEV_BASE later, from toolchain.py release. Staged programs do not.
+    [[ -z "${BREENIX_DEV_BASE:-}" || -n "$STAGE" ]] || return 0
     names="$(sed -n 's/^userland //p; s,^userspace/commands ,,p' "$PLAN_FILE")"
     [[ -n "$names" ]] || return 0
     # shellcheck disable=SC2086 # The names are separated by spaces.
