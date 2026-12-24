@@ -74,6 +74,7 @@ conflict. Both notices are retained without asserting a resolution.
 | `testdata/breengel/inflate/*.deflate`, `*.raw` (original generated data, included here to preserve the separate dedication) | In-tree fixture generation; `testdata/breengel/inflate/PROVENANCE.json` | Authors waive copyright and related rights to the extent possible under law | CC0-1.0: [dedication](testdata/breengel/inflate/LICENSE), [full text](testdata/breengel/inflate/LICENSE-CC0.txt). |
 | `tests/shell-acid/smoosh/` | [Smoosh](https://github.com/mgree/smoosh) `tests/shell`, unmodified; commit in `tests/shell-acid/smoosh/COMMIT` | Copyright (c) 2018 Michael Greenberg | MIT; [license text](tests/shell-acid/smoosh/LICENSE) retained from the same commit. |
 | `tests/shell-acid/oils/` | [Oils](https://github.com/oils-for-unix/oils) `spec/*.test.sh`, selected and converted by `tests/shell-acid/import_oils.py`; commit in `tests/shell-acid/oils/COMMIT` | Copyright (c) 2017-2026 Andy Chu and the other contributors to Oils; basis in [COPYRIGHT](tests/shell-acid/oils/COPYRIGHT) | Apache-2.0; [license text](tests/shell-acid/oils/LICENSE.txt) retained from the same commit, which has no NOTICE file. |
+| `libs/libbreenix/src/x509/ca-certificates.der`, 144 root certificates that `ca_bundle.rs` embeds in programs that use TLS | Mozilla's list of root certificates, [certdata.txt](https://hg.mozilla.org/projects/nss/file/tip/lib/ckfw/builtins/certdata.txt) in NSS, in the form that https://curl.se/ca/cacert.pem gave it in February 2026, converted to DER | The list's contributors; certdata.txt has no copyright line | MPL-2.0, as the header of certdata.txt says: [full text](licenses/MPL-2.0.txt). The [notice](libs/libbreenix/src/x509/ca-certificates.NOTICE) beside the file goes with it into the SDK. |
 
 The synthetic fonts in `testdata/breengel/fonts-corpus/` and
 `testdata/breengel/fonts/compound-transform.ttf` are generated from original
@@ -82,6 +83,28 @@ literal tables, with no published glyphs or tables, as documented in
 records the original procedural icon artwork. They are not additional
 third-party font distributions. Embedded DejaVu TTFs in library and userspace
 programs are covered by the DejaVu entry above.
+
+## Toolchain patches
+
+Each patch below changes a few lines of another project, whose source is not in
+this tree. A patch holds lines of the file it changes, and those keep that
+project's license. The lines that Breenix adds have Breenix's license.
+
+| Patch | Project | Copyright | License |
+|---|---|---|---|
+| `toolchain/rust-host/k3/patches/libcxx-breenix-locale.patch` | libc++, in the [LLVM Project](https://github.com/llvm/llvm-project) | The LLVM Project's contributors | Apache-2.0 WITH LLVM-exception: [text](licenses/Apache-2.0-LLVM-exception.txt) |
+| `toolchain/rust-host/k4/patches/llvm-support-breenix.patch` | LLVM, in the [LLVM Project](https://github.com/llvm/llvm-project) | The LLVM Project's contributors | Apache-2.0 WITH LLVM-exception: [text](licenses/Apache-2.0-LLVM-exception.txt) |
+| `toolchain/rust-host/k5/patches/compiler-rt-breenix-profile.patch` | compiler-rt, in the [LLVM Project](https://github.com/llvm/llvm-project) | The LLVM Project's contributors | Apache-2.0 WITH LLVM-exception: [text](licenses/Apache-2.0-LLVM-exception.txt) |
+| `toolchain/rust-host/k5/patches/errno-0.3.12-breenix.patch` | [errno](https://github.com/lambda-fairy/rust-errno) 0.3.12 | Copyright (c) 2014 Chris Wong | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k5/patches/getrandom-0.2.16-breenix.patch` | [getrandom](https://github.com/rust-random/getrandom) 0.2.16 | Copyright (c) 2018-2024 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k5/patches/libloading-0.8.8-breenix.patch` | [libloading](https://github.com/nagisa/rust_libloading) 0.8.8 | Copyright © 2015, Simonas Kazlauskas | ISC: [text](licenses/libloading-ISC.txt) |
+| `toolchain/rust-host/k5/patches/nix-0.30.1-breenix.patch` | [nix](https://github.com/nix-rust/nix) 0.30.1 | Copyright (c) 2015 Carl Lerche + nix-rust Authors | MIT: [text](licenses/nix-MIT.txt) |
+| `toolchain/rust-host/k5/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k7/patches/openssl-src-300.5.0+3.5.0-aarch64-breenix.patch` | [openssl-src](https://github.com/alexcrichton/openssl-src-rs) 300.5.0+3.5.0, the crate's own `src/lib.rs` and not OpenSSL | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k7/patches/openssl-src-300.5.0+3.5.0-breenix.patch` | [openssl-src](https://github.com/alexcrichton/openssl-src-rs) 300.5.0+3.5.0, the crate's own `src/lib.rs` and not OpenSSL | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k7/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k7/patches/socket2-0.5.10-breenix.patch` | [socket2](https://github.com/rust-lang/socket2) 0.5.10 | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/targets/e6/std-thread-stack-min.patch` | The Rust standard library, in [Rust](https://github.com/rust-lang/rust) 1.90.0 | The Rust Project's contributors | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
 
 ## Linux reference artifacts
 
@@ -120,22 +143,9 @@ build time, not stored as a vendor directory in this tree.
 
 - `fonts/CascadiaCode-Regular.ttf`: conflicting embedded and upstream license
   records, described above; copyright © 2021 Microsoft Corporation.
-- `libs/libbreenix/src/x509/ca-certificates.der`: embedded Mozilla root CA
-  certificates, sourced according to `ca_bundle.rs` from
-  https://curl.se/ca/cacert.pem. The exact input snapshot and its copyright and
-  license notices are absent; applicable notices for this bundled conversion
-  remain unresolved, rather than inferred from today's download.
-- `scripts/qemu-gl/host-renderer-attestation.patch`: its own notice assigns
-  GPL-2.0-or-later to this QEMU modification. The license is identified; the
-  remaining check is to retain the exact pinned upstream file copyright and
-  license notices for its QEMU context before redistribution. The root license
-  does not replace these terms.
 - `libs/libc/ci/android-emulator-package.xml`: contains Google's Android SDK
   License Agreement in package metadata. The agreement is preserved in that
   file; the grant to redistribute this metadata itself is not established here.
-- Toolchain patch excerpts have not been individually license-cleared. They must not be
-  treated as license clearance for archived third-party content under the root
-  license.
 - The exact Noto source-font notices for `noto-sans-mono-bitmap` remain to be
   matched to its rasterized font version, as described above.
 

@@ -268,3 +268,7 @@ commit its commands need, so when work changes both, land Breenix's part first.
 Licensed under either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache
 License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
 Third-party parts keep their own terms, which [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists.
+Wonderland and libvt have the same two licenses, and their notices list the
+third-party data in them: [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE),
+[its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE), and
+[libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE).
