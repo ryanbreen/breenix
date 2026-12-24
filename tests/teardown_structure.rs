@@ -16018,6 +16018,19 @@ fn aarch64_reclamation_stays_outside_the_masked_scheduler_window() {
         reclaim_calls[0] < mask_offsets[0].0,
         "idle reclamation must remain textually before the all-masked window"
     );
+    // A dispatch restarts this loop at the top and does not save it, so a drain
+    // that a switch cut short would lose the fatal exits it had taken.
+    let code: String = loop_body.char_indices()
+        .filter(|(offset, character)| code_mask(loop_body)[*offset] && !character.is_whitespace())
+        .map(|(_, character)| character)
+        .collect();
+    assert!(
+        code.contains(concat!(
+            "crate::per_cpu_aarch64::preemption_hold();run_deferred_reclamation();",
+            "crate::per_cpu_aarch64::preemption_release();",
+        )),
+        "the idle loop must keep its CPU while it reclaims"
+    );
 }
 
 #[test]

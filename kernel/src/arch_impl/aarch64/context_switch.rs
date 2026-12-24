@@ -7400,7 +7400,15 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         }
         // First, because it settles a refused resume, whose thread is still
         // published as this CPU's.
+        //
+        // The hold keeps this CPU here until it is done. A switch does not save
+        // this loop, and it starts at the top again, so what a drain had taken
+        // off its list and not finished would be lost with the stack: a fatal
+        // exit whose parent then waits for good. A thread that becomes ready
+        // meanwhile runs after the look below.
+        crate::per_cpu_aarch64::preemption_hold();
         run_deferred_reclamation();
+        crate::per_cpu_aarch64::preemption_release();
         crate::serial_line::write_notices_from_thread();
         // Posted by a thread, with no interrupt since whose end would run it.
         crate::task::deferred_work::run_deferred();
