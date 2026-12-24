@@ -1,1 +1,1 @@
-char p[] = "x ## y";
+const char *row = "north ## south";

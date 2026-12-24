@@ -1,1 +1,1 @@
-int table[100];
+char *labels[12];

@@ -1,5 +1,4 @@
-fprintf(stderr, "Flag" );
-fprintf(stderr, "X = %d\n", x );
-puts( "The first, second, and third items." );
-((x>y)?puts("x>y"):
-            printf("x is %d but y is %d", x, y));
+record(stdout, "start");
+record(stdout, "%s=%d\n", key, value);
+save("red, green and \"blue\", 3.");
+((n<=max) ? keep("n<=max") : drop("%d is over %d", n, max));

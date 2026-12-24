@@ -1,2 +1,2 @@
-1Ex 1E1 0xe+e1 .5.e+x 0x1p-2 1.2.3
-"0xe+1" WRONG_Ex WRONG_E WRONG_e1 WRONG_x
+3Fz 2E7 0xfe+fe .25.e-z 0x4p+6 7.8.9
+"0xfe+2" WRONG_Fz WRONG_E7 WRONG_fe WRONG_z

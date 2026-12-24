@@ -1,7 +1,7 @@
-#define OBJ_LIKE      (1-1)
-#define OBJ_LIKE      /* white space */ (1-1) /* other */
-#define FUNC_LIKE(a)   ( a )
-#define FUNC_LIKE( a )( /* note the white space */ \
-                        a /* other stuff on this line
-                            */ )
-#define OBJ_LIKE    (0)     // different token sequence
+#define LIMIT (8 * 4)
+#define LIMIT    (8 /* one */ * /* two */ 4)   /* three */
+#define SCALE(v) ( v * 2 )
+#define SCALE( v )( \
+        v /* a comment that
+        goes on */ *	2 )
+#define LIMIT (8 * 5) // another token

@@ -1,2 +1,3 @@
-#define EMPTY
-EMPTY # include <file.h>
+#define NOTHING
+NOTHING # define LATE 1
+LATE

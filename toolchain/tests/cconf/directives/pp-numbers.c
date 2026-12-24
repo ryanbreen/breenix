@@ -1,7 +1,7 @@
-#define Ex WRONG_Ex
-#define E WRONG_E
-#define e1 WRONG_e1
-#define x WRONG_x
+#define Fz WRONG_Fz
+#define E7 WRONG_E7
+#define fe WRONG_fe
+#define z WRONG_z
 #define str(s) #s
-1Ex 1E1 0xe+e1 .5.e+x 0x1p-2 1.2.3
-str(0xe+1) Ex E e1 x
+3Fz 2E7 0xfe+fe .25.e-z 0x4p+6 7.8.9
+str(0xfe+2) Fz E7 fe z

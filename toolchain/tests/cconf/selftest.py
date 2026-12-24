@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 # N1570 clause 6.10 EXAMPLEs, listed from the standard's text independently of
-# cases.json, with the least number of fixtures each needs.  6.10.3.5 EXAMPLE 6
+# cases.json, with the least number of fixtures that check what each one shows.  6.10.3.5 EXAMPLE 6
 # has one valid sequence and four invalid redefinitions.
 REQUIRED_EXAMPLES = {
     "6.10p8 EXAMPLE": 1,
@@ -81,14 +81,14 @@ def check_absent_compiler():
 def check_pp_tokens():
     from run import output_items, pp_tokens
     table = [
-        # N1570 6.4p6 EXAMPLE 2: longest match, x ++ ++ + y.
-        ("x+++++y", ["x", "++", "++", "+", "y"]),
+        # N1570 6.4p4, which 6.4p6 EXAMPLE 2 shows: longest match, p -- -- - q.
+        ("p-----q", ["p", "--", "--", "-", "q"]),
         # 6.4p5 EXAMPLE 1 and 6.4.8: pp-numbers absorb e/E/p/P signs and letters.
-        ("1Ex 1E1 0xe+1 0x1p-2 .5.e+x 1.2.3", ["1Ex", "1E1", "0xe+1", "0x1p-2", ".5.e+x",
-                                             "1.2.3"]),
+        ("3Fz 2E7 0xfe+2 0x4p-6 .25.e+z 7.8.9", ["3Fz", "2E7", "0xfe+2", "0x4p-6", ".25.e+z",
+                                                 "7.8.9"]),
         ("1-1 0x1p", ["1", "-", "1", "0x1p"]),
-        # 6.4.7p4 EXAMPLE, first line: < is not a header name outside #include.
-        ("0x3<1/a.h>1e2", ["0x3", "<", "1", "/", "a", ".", "h", ">", "1e2"]),
+        # 6.4.7p3 and p4 EXAMPLE: < starts no header name outside #include.
+        ("0x5<2/b.h>3e1", ["0x5", "<", "2", "/", "b", ".", "h", ">", "3e1"]),
         # 6.4.6: digraphs and the longest punctuators.
         ("%:%: %:% <::> <%%> ... .. <<= >>= ->", ["%:%:", "%:", "%", "<:", ":>", "<%",
                                                    "%>", "...", ".", ".", "<<=", ">>=",

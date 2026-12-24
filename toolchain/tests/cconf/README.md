@@ -8,6 +8,10 @@ before bcc existed. No C compiler or preprocessor source and no compiler test
 suite was read to write them. Each fixture cites the clause, paragraph,
 EXAMPLE or footnote it checks.
 
+The C in the fixtures is our own. A fixture that cites an EXAMPLE checks the
+rules that EXAMPLE shows, with code written for this corpus, and does not repeat
+the draft's code.
+
 ## Running
 
 ```sh
@@ -115,11 +119,11 @@ A negative fixture's `basis` says why a diagnostic is due:
 
 ## Coverage
 
-- **Phases 1-3 (a1).** Trigraphs, including both 5.2.1.1 EXAMPLEs and a `??/`
+- **Phases 1-3 (a1).** Trigraphs, including what both 5.2.1.1 EXAMPLEs show and a `??/`
   splice. Splices inside tokens, including the last-backslash and
-  backslash-space cases. Comments: the 6.4.9 EXAMPLE, nesting and delimiters
+  backslash-space cases. Comments: what the 6.4.9 EXAMPLE shows, nesting, and delimiters
   inside literals. Two located diagnostics.
-- **Clause 6.10 (a2).** Each of its 13 EXAMPLEs: 6.10p8, 6.10.2 EXAMPLE 1 and
+- **Clause 6.10 (a2).** What each of its 13 EXAMPLEs shows: 6.10p8, 6.10.2 EXAMPLE 1 and
   2, 6.10.3.3, 6.10.3.4, 6.10.3.5 EXAMPLE 1 to 7 and 6.10.9. EXAMPLE 6 has its
   valid sequence and one fixture per invalid redefinition.
   <!-- claim-lint:ok: 13 of 13 6.10 EXAMPLEs, toolchain/tests/cconf/selftest.py REQUIRED_EXAMPLES. -->
@@ -134,19 +138,19 @@ A negative fixture's `basis` says why a diagnostic is due:
   constraint or syntax violations.
 
 Not covered here:
-- the lines of the 6.4.9 EXAMPLE that N1570 makes undefined;
+- the parts of the 6.4.9 EXAMPLE that N1570 makes undefined;
 - `__DATE__` and `__TIME__`, whose values change; 25.8a fixes them;
 - the system include path;
-- 6.4 EXAMPLE 2 (`x+++++y`), checked only in the runner's own pp-token
+- what 6.4 EXAMPLE 2 shows (here `p-----q`), checked only in the runner's own pp-token
   splitter because `-E` output cannot show it.
 
 ## Black-box cross-check
 
-Homebrew clang 22.1.8 was run through the runner once as a black box (`-std=c11
+Homebrew clang 23.1.8 was run through the runner as a black box (`-std=c11
 -nostdinc --target=<arch>-unknown-linux-gnu`). Expectations come from N1570,
 not from clang's output.
 - **E mode.** It matched 52 of 64 fixtures on each target. It matches every
-  6.10 EXAMPLE, the `#if`, `#line` and `_Pragma` fixtures and both char-sign
+  accepted 6.10 EXAMPLE fixture, the `#if`, `#line` and `_Pragma` fixtures and both char-sign
   fixtures.
 - **Splices.** It differs on `backslash-space-is-not-a-splice`: clang splices a
   backslash followed by white space and new-line, and 5.1.1.2p1 phase 2 does

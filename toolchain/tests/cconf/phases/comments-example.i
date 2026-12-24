@@ -1,5 +1,5 @@
-"a//b"
-f = g / h;
-l();
-m = n
-   + p;
+"http://host"
+half = whole /2;
+shown();
+left = right
+   - 1;

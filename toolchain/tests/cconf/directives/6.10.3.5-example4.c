@@ -1,15 +1,15 @@
-#define str(s)      # s
-#define xstr(s)     str(s)
-#define debug(s, t) printf("x" # s "= %d, x" # t "= %s", \
-                        x ## s, x ## t)
-#define INCFILE(n) vers ## n
-#define glue(a, b) a ## b
-#define xglue(a, b) glue(a, b)
-#define HIGHLOW     "hello"
-#define LOW         LOW ", world"
-debug(1, 2);
-fputs(str(strncmp("abc\0d", "abc", '\4') // this goes away
-      == 0) str(: @\n), s);
-#include xstr(INCFILE(2).h)
-glue(HIGH, LOW);
-xglue(HIGH, LOW)
+#define text(v) # v
+#define text_of(v) text(v)
+#define field(name, kind) show(#name ": " kind, rec_ ## name, \
+                               name ## _len)
+#define HEADER(bits) table ## bits
+#define join(l, r) l ## r
+#define join_values(l, r) join(l, r)
+#define TOPSIDE "whole"
+#define SIDE SIDE ", half"
+field(age, "%d");
+puts(text(find("a\tb", '\\', "\"")  // a comment is white space
+     != 0) text( ; @\r ));
+#include text_of(HEADER(64).h)
+join(TOP, SIDE);
+join_values(TOP, SIDE)

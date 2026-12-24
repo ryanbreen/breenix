@@ -1,5 +1,5 @@
-#pragma listing on "..\listing.dir"
-_Pragma ( "listing on \"..\\listing.dir\"" )
-#define LISTING(x) PRAGMA(listing on #x)
-#define PRAGMA(x) _Pragma(#x)
-LISTING ( ..\listing.dir )
+#pragma cconf_feed from "lower\paper"
+_Pragma ( "cconf_feed from \"lower\\paper\"" )
+#define FEED(tray) OPERATE(cconf_feed from #tray)
+#define OPERATE(words) _Pragma(#words)
+FEED( lower\paper )

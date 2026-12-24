@@ -1,9 +1,9 @@
-#define VERSION 2
-#if VERSION == 1
-      #define INCFILE            "vers1.h"
-#elif VERSION == 2
-      #define INCFILE            "vers2.h"        // and so on
+#define WIDTH 32
+#if WIDTH > 32
+# define TABLE "table64.h"
+#elif WIDTH
+# define TABLE "table32.h"
 #else
-       #define INCFILE           "versN.h"
+# define TABLE "tableany.h"
 #endif
-#include INCFILE
+#include TABLE

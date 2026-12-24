@@ -1,3 +1,3 @@
-#define t(x,y,z) x ## y ## z
-int j[] = { t(1,2,3), t(,4,5), t(6,,7), t(8,9,),
-           t(10,,), t(,11,), t(,,12), t(,,) };
+#define run(a, b, c) a ## b ## c
+enum { run(k, 1, 2), run(k, 3, ), run(k, , 4), run(, k, 5),
+       run(k6, , ), run(, k7, ), run(, , k8), run(, , ) };

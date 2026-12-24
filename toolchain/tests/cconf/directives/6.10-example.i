@@ -1,1 +1,2 @@
-# include <file.h>
+# define LATE 1
+LATE
