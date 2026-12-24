@@ -886,7 +886,7 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
         "userspace/commands/btest/src/main.rs",
         r#"const A: &[u8] = include_bytes!("../../../../userland/cat/fonts/a"); fn main() {}"#,
     );
-    let found: Vec<_> = sources(&source)
+    let found: Vec<_> = sources(&source, true)
         .unwrap()
         .into_iter()
         .map(|(name, program)| (name, Vec::from_iter(program.inputs).join(" ")))
