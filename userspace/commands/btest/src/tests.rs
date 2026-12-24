@@ -108,6 +108,20 @@ fn fixture(name: &str) -> Stage {
     root
 }
 
+#[test]
+fn hosts_tsv_names_the_goldens_of_an_architecture() {
+    let hosts = "list\tmacos-unsupported\tno\nlist\tgolden\tx86_64\nreverse\tstdout\tx86_64\n";
+    let path = |arch, id, ext| golden(hosts, arch, id, ext).map(|p| p.display().to_string());
+    for ext in ["out", "err", "status"] {
+        let expected = format!("hosts/x86_64/golden/list.{ext}");
+        assert_eq!(path("x86_64", "list", ext), Some(expected));
+        assert_eq!(path("aarch64", "list", ext), None);
+    }
+    assert_eq!(path("x86_64", "reverse", "out").as_deref(), Some("hosts/x86_64/reverse.out"));
+    assert_eq!(path("x86_64", "reverse", "err"), None);
+    assert_eq!(path("x86_64", "list", "tree"), None);
+}
+
 fn graph(root: &Path) -> Graph {
     let mut packages = vec![];
     let mut nodes = vec![];

@@ -586,6 +586,7 @@ bin addgroup usr/sbin 0755 0
 bin deluser usr/sbin 0755 0
 bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
+bin sudoedit usr/bin 4755 0
 bin crontab usr/bin 4755 0
 bin logrotate usr/sbin 0755 0
 bin anacron usr/sbin 0755 0

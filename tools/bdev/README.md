@@ -1,7 +1,7 @@
 # On-box builds and tests
 
 Install the Mac driver with `cargo install --locked --path tools/bdev`.
-It is written in Rust to reuse the existing source snapshot and bsync engine.
+It is written in Rust and shares its comparison of two source trees with bsync.
 
 For tests, create `~/.config/breenix-devbox/bdev.json` with the alias from
 your OpenSSH config and the absolute path to the dedicated source mirror
@@ -49,8 +49,8 @@ bdev test --changed --base HEAD
 ```
 
 `bdev test --links /usr/libexec/breenix/bu head bu` runs the named suites
-through the multi-call binary in that directory on the box. It syncs the
-suite data without a build, and it cannot be combined with `--changed`.
+through the multi-call binary in that directory on the box. It builds nothing,
+and it cannot be combined with `--changed`.
 See [btest](../../userspace/commands/btest/README.md#run-suites-through-the-multi-call-binary).
 
 `--changed` uses `git diff --name-only origin/main...HEAD` and includes
@@ -83,9 +83,11 @@ When that is the first batch, the run does not save a summary.
 
 Each command for a configured host holds a local lock for its box: commands for one box take turns, and
 other boxes do not wait. The test command uses a single SSH
-ControlMaster for bsync, stamp publication and btest. It mirrors
-deletions inside the listed roots, streams JSON case lines and the final
-summary, and saves the summary to
+ControlMaster for the sync, stamp publication and btest. It sends what the
+named suites need: the listed roots without `toolchain/`, and without the
+`suite/` directory of any package that the named ones do not use, and removes those
+from the box's mirror. Run `bdev sync` before the next `bdev build`. The command
+streams JSON case lines and the final summary, and saves the summary to
 `~/Library/Caches/breenix-devbox/runs/<utc-seconds>-<nanoseconds>.json`.
 The exit status comes from btest, and is the highest of a batched run's. Cargo builds and cases run on the box.
 
@@ -102,16 +104,16 @@ as a detached Mac process with a log. The source directory must be
 dedicated to the sync. Use `sync --delete` when a dedicated mirror needs
 to reflect removed or renamed source files. This authorizes removal of
 unexcluded paths inside the listed roots only. Without that flag,
-preflight refuses plans that require removal. Sync skips bsync's reserved
-`.bsync-*` staging paths, so interrupted uploads can be resumed while
-their temporary files remain untouched.
+preflight refuses plans that require removal.
 
 After preflight, the driver removes the previous tree stamp before
 applying any changes. If an interruption leaves no stamp, builds refuse
 until a sync completes.
 
-The sync stages tracked and unignored files from the allowlisted roots
-and uses the bsync engine once per root. `sync.json` lists the roots and
+The sync stages tracked and unignored files from the allowlisted roots,
+asks the box once for the modes and SHA-256 of what it has, and sends the
+files that differ as one compressed tar stream. The others keep their times, so
+Cargo does not rebuild them. `sync.json` lists the roots and
 exclusions. Cargo metadata adds the library dependencies of the commands' two
 workspaces. After all roots have transferred,
 the driver publishes `.btest-tree.json` atomically via `bput`. That stamp

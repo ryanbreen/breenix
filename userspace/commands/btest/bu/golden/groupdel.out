@@ -1,5 +1,7 @@
 Usage: groupdel [OPTIONS] GROUP
-Remove a group without primary users.
+Remove a group.
+  -f, --force  Remove it even if it is the primary group of a user.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
