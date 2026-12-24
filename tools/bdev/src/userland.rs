@@ -1,10 +1,11 @@
-//! Update a box's userland in place. The target commit's own image recipe builds
-//! the root on the Mac. The files and links that differ from the box's /bin, /sbin
-//! and /usr are renamed into the running root. The kernel keeps running, so a sync warns
-//! when its commit changes the kernel's inputs.
+//! Update a box's userland in place, from a Breenix commit and a Wonderland one. A few
+//! programs are built and laid out by themselves, and a whole userland by the image's own
+//! recipe, on the Mac. The files and links that differ from the box's /bin, /sbin and
+//! /usr are renamed into the running root. The kernel keeps running, so a sync warns when
+//! its Breenix commit changes the kernel's inputs.
 
-use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths};
-use super::{TOOLCHAIN, USAGE};
+use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Metadata};
+use super::{TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
 use crate::testing;
 use bsync::Result;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,10 @@ const TOOLS: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
 const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 /// Records of the image itself: its generation, inventory, and selected toolchain.
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
+/// The one that names the Wonderland commit of the image's programs.
+const GENERATION: &str = "/usr/lib/breenix/userspace-generation.json";
+/// Where the programs that are not on PATH are.
+const PRIVATE: &str = "/usr/libexec/breenix";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 /// Images from before DEV-559 hold BusyBox: its name on PATH, and the libc suite's corpus
@@ -169,7 +174,10 @@ pub(super) struct Sync {
     /// The box's userland commit before this sync, which it is still at if the sync stopped.
     pub previous_commit: String,
     pub time_unix_ms: u64,
-    /// The commands named with --only. Such a sync leaves the box's commit alone.
+    /// The Wonderland commit of this sync's programs.
+    #[serde(default)]
+    pub wonderland: String,
+    /// The programs this sync is limited to. Such a sync leaves the box's commit alone.
     pub only: Vec<String>,
     pub changes: Vec<Change>,
 }
@@ -193,9 +201,27 @@ impl Sync {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Record {
     pub image: Image,
-    /// The commit the whole userland is at.
+    /// The Breenix commit the whole userland is at.
     pub commit: String,
+    /// The Wonderland commit of each program that `programs` does not list.
+    #[serde(default)]
+    pub wonderland: Option<String>,
+    #[serde(default)]
+    pub programs: BTreeMap<String, Program>,
     pub syncs: Vec<Sync>,
+}
+
+/// What a program on the box was built from.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(super) struct Program {
+    pub wonderland: String,
+    pub version: String,
+}
+
+/// A program in the checkout: its version, and the directories it is built from.
+pub(super) struct Source {
+    pub version: String,
+    pub inputs: BTreeSet<String>,
 }
 
 /// The paths that differ between two commits and that a sync does not send.
@@ -292,7 +318,7 @@ fn behind(wanted: &Tree, path: &str) -> Vec<String> {
 }
 
 /// The paths whose image file has several names, when those are separate files on the box.
-/// A sync of one name with --only splits them, and equal bytes alone do not show it.
+/// A sync of one name splits them, and equal bytes alone do not show it.
 fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
     let mut files: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
     for (path, entry) in wanted {
@@ -322,16 +348,27 @@ pub(super) fn select(
     let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
     // The same names also label links in other directories, which may not exist on the box yet.
     let is = |path: &str, command: &str| {
-        path.rsplit_once('/')
-            .is_some_and(|(parent, name)| COMMANDS.contains(&parent) && name == command)
+        path.rsplit_once('/').is_some_and(|(parent, name)| {
+            (COMMANDS.contains(&parent) || parent.starts_with(PRIVATE)) && name == command
+        })
     };
     for command in only {
         if !wanted.keys().any(|path| is(path, command)) {
-            return Err(format!("the target commit installs no {command:?}").into());
+            return Err(format!("Breenix installs no {command:?}").into());
         }
     }
     let mut chosen = candidates(wanted);
     chosen.retain(|path| only.iter().any(|command| is(path, command)));
+    // A new command of bu is a link to it.
+    let named = |path: &&String| {
+        let mut files = behind(wanted, path).into_iter();
+        path.starts_with(PRIVATE)
+            && files.any(|file| {
+                chosen.contains(&file) && matches!(wanted[&file].node, Node::File { .. })
+            })
+    };
+    let names: Vec<_> = wanted.keys().filter(named).cloned().collect();
+    chosen.extend(names);
     let mut links: Vec<_> = chosen.iter().cloned().collect();
     while let Some(link) = links.pop() {
         for path in behind(wanted, &link) {
@@ -713,13 +750,21 @@ impl Live<'_> {
             quote(&pending),
             quote(&done)
         ))?;
-        let fresh = Record {
-            image: image.clone(),
-            commit: image.commit.clone(),
-            syncs: Vec::new(),
+        let fresh = || -> Result<Record> {
+            let path = quote(&self.at(GENERATION));
+            let text = self.script(&format!("if [ -f {path} ]; then cat {path}; fi"))?;
+            // An image from before the commands came from Wonderland's checkout names none.
+            let record: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+            Ok(Record {
+                image: image.clone(),
+                commit: image.commit.clone(),
+                wonderland: record["wonderland"].as_str().map(str::to_owned),
+                programs: BTreeMap::new(),
+                syncs: Vec::new(),
+            })
         };
         if bytes.is_empty() {
-            return Ok((fresh, false));
+            return Ok((fresh()?, false));
         }
         let text = String::from_utf8(bytes)?;
         let (state, json) = text.split_once('\n').ok_or("invalid sync record")?;
@@ -731,7 +776,7 @@ impl Live<'_> {
             record.image == *image
         };
         if !same {
-            return Ok((fresh, false));
+            return Ok((fresh()?, false));
         }
         let pending = state == "pending";
         if let Some(sync) = record.syncs.last().filter(|_| pending) {
@@ -740,9 +785,16 @@ impl Live<'_> {
         Ok((record, pending))
     }
 
-    /// Put each change's `new` node in place. `files` holds the new bytes, by path.
+    /// Put each change's `new` node in place, and record what `programs` then are. `files`
+    /// holds the new bytes, by path.
     /// A sync that stops partway needs no undoing: the next one installs what still differs.
-    pub fn install(&self, record: Record, sync: Sync, files: &Path) -> Result<Record> {
+    pub fn install(
+        &self,
+        record: Record,
+        sync: Sync,
+        files: &Path,
+        programs: BTreeMap<String, Program>,
+    ) -> Result<Record> {
         let directory = quote(&self.at(&sync.directory()));
         // One command at a time uses the box, so any such directory is from a sync that stopped.
         // mkdir refuses a name that is taken, so the directory starts empty and is this sync's.
@@ -752,14 +804,20 @@ impl Live<'_> {
              done\nset -f\nmkdir -m 700 {directory}\n",
             quote(&self.at(STAGE))
         ))?;
-        let installed = self.place(record, sync, files);
+        let installed = self.place(record, sync, files, programs);
         let cleared = self.script(&format!("clear {directory}\n"));
         let record = installed?;
         cleared?;
         Ok(record)
     }
 
-    fn place(&self, mut record: Record, mut sync: Sync, files: &Path) -> Result<Record> {
+    fn place(
+        &self,
+        mut record: Record,
+        mut sync: Sync,
+        files: &Path,
+        programs: BTreeMap<String, Program>,
+    ) -> Result<Record> {
         let created: BTreeSet<_> = sync
             .changes
             .iter()
@@ -839,7 +897,10 @@ impl Live<'_> {
         }
         if sync.only.is_empty() {
             record.commit = sync.commit.clone();
+            record.wonderland = Some(sync.wonderland.clone());
+            record.programs.clear();
         }
+        record.programs.extend(programs);
         self.put_record(RECORD, &record)?;
         self.script(&format!("rm -f {}\nsync\n", quote(&self.state(PENDING))))?;
         Ok(record)
@@ -1080,6 +1141,156 @@ pub(super) fn lay_out(source: &Path, root: &str, programs: &str, owners: &str) -
     layout_tree(Path::new(root), &fs::read_to_string(owners)?)
 }
 
+/// The programs of the commands' workspaces in `source`, by name.
+pub(super) fn sources(source: &Path) -> Result<BTreeMap<String, Source>> {
+    let mut found = BTreeMap::new();
+    for workspace in WORKSPACES {
+        let metadata = Metadata::load(source, workspace)?;
+        let directories = metadata.directories(source)?;
+        let mut programs: Vec<_> = metadata.packages.iter().collect();
+        programs.retain(|package| {
+            let mut kinds = package.targets.iter().flat_map(|target| &target.kind);
+            let directory = directories.get(package.id.as_str());
+            directory.is_some_and(|path| Path::new(path).starts_with(workspace))
+                && kinds.any(|kind| kind == "bin")
+        });
+        let inputs = metadata.inputs(&programs, &directories, false);
+        for (package, inputs) in programs.into_iter().zip(inputs) {
+            let version = package.version.clone();
+            found.insert(package.name.clone(), Source { version, inputs });
+        }
+    }
+    Ok(found)
+}
+
+/// The directories with a file that a program can be built from, and that differs between
+/// two commits of Wonderland. None if every program can differ.
+fn changed_directories(
+    wonderland: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Option<BTreeSet<String>>> {
+    let mut args = vec!["diff", "--name-only", "--no-renames", "-z", from, to, "--"];
+    args.extend(["userland", "libs/libvt"]);
+    let paths = String::from_utf8(git(wonderland, &args)?)?;
+    let shared = "userland/Cargo.toml";
+    let mut found = BTreeSet::new();
+    for path in paths.split_terminator('\0') {
+        if path == shared {
+            // Each new command is one more name in this line.
+            let settings = |commit: &str| -> Result<Vec<String>> {
+                let text =
+                    String::from_utf8(git(wonderland, &["show", &format!("{commit}:{path}")])?)?;
+                let lines = text.lines().filter(|line| !line.starts_with("members = ["));
+                Ok(lines.map(str::to_owned).collect())
+            };
+            if settings(from)? != settings(to)? {
+                return Ok(None);
+            }
+        }
+        let tests = |part: Component<'_>| {
+            ["suite", "tests"]
+                .iter()
+                .any(|name| part.as_os_str() == *name)
+        };
+        if !path.ends_with(".md") && !Path::new(path).components().any(tests) {
+            let parents = Path::new(path).ancestors().skip(1).filter_map(Path::to_str);
+            found.extend(parents.map(str::to_owned));
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The programs whose sources in Wonderland differ between what the box has and `commit`.
+pub(super) fn changed(
+    source: &Path,
+    record: &Record,
+    commit: &str,
+    sources: &BTreeMap<String, Source>,
+) -> Result<Vec<String>> {
+    let wonderland = source.join(WONDERLAND);
+    let mut known = BTreeMap::new();
+    let mut names = Vec::new();
+    for (name, program) in sources {
+        let from = record.programs.get(name).map(|program| &program.wonderland);
+        let from = from.or(record.wonderland.as_ref()).ok_or(
+            "the box does not say which Wonderland commit its programs are from. \
+             Name the commands to sync, or sync everything with --commit origin/main",
+        )?;
+        if !known.contains_key(from) {
+            known.insert(from, changed_directories(&wonderland, from, commit)?);
+        }
+        let differs = |directories: &BTreeSet<String>| !directories.is_disjoint(&program.inputs);
+        if known[from].as_ref().is_none_or(differs) {
+            names.push(name.clone());
+        }
+    }
+    let manifest = fs::read_to_string(source.join("userspace/programs/Cargo.toml"))?;
+    let directories: BTreeSet<_> = known.values().flatten().flatten().collect();
+    let mut shared = manifest
+        .split('"')
+        .filter_map(|text| text.strip_prefix("../../"))
+        .filter(|path| directories.contains(&(*path).to_owned()))
+        .peekable();
+    if shared.peek().is_some() {
+        let shared: Vec<_> = shared.collect();
+        eprintln!(
+            "bdev: programs of userspace/programs that use {} are not in this sync; --commit builds them",
+            shared.join(", ")
+        );
+    }
+    Ok(names)
+}
+
+/// Stop if the box's kernel, or the libbreenix to build with, is older than the Breenix
+/// commit that this Wonderland needs, which its placeholder for libbreenix names.
+pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str) -> Result<()> {
+    let line = |line: &str| {
+        Some(
+            line.strip_prefix("breenix = \"")?
+                .strip_suffix('"')?
+                .to_owned(),
+        )
+    };
+    let Some(needed) = placeholder.lines().find_map(line) else {
+        return Ok(());
+    };
+    let parts = [
+        (
+            "the box runs the kernel of",
+            kernel,
+            "Install a newer kernel first",
+        ),
+        (
+            "this sync builds with the libbreenix of",
+            commit,
+            "Sync with --commit origin/main first",
+        ),
+    ];
+    for (part, has, remedy) in parts {
+        let status = Command::new("git")
+            .current_dir(repo)
+            .args(["merge-base", "--is-ancestor", &needed, has])
+            .output()?
+            .status;
+        match status.code() {
+            Some(0) => {}
+            Some(1) => {
+                return Err(format!(
+                    "this Wonderland needs Breenix {needed} or later, and {part} {has}. {remedy}"
+                )
+                .into())
+            }
+            _ => {
+                return Err(
+                    format!("cannot compare Breenix {needed} with {has}; run git fetch").into(),
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Build the userland as the image does, without the kernel or network. With named commands,
 /// build and lay out only their programs.
 pub(super) fn build(
@@ -1092,8 +1303,7 @@ pub(super) fn build(
     let files = tempfile::tempdir_in(source.join("target"))?;
     let at = |name: &str| files.path().join(name).display().to_string();
     let (programs, root, owners) = (at("programs"), at("root"), at("owners"));
-    // The target commit has its own recipe, and an older one has no named builds.
-    let named = !only.is_empty() && source.join("userspace/programs/build_plan.py").exists();
+    let named = !only.is_empty();
     let mut recipe = vec![
         vec!["scripts/rust-fork.sh", "sync"],
         vec!["userspace/programs/build.sh", "--arch", arch],
@@ -1136,9 +1346,10 @@ pub(super) fn build(
 
 enum Action {
     Sync {
-        commit: String,
+        /// The Breenix commit, if not the one that the box's userland is at.
+        commit: Option<String>,
+        wonderland: String,
         only: Vec<String>,
-        dry_run: bool,
     },
     Status,
 }
@@ -1149,21 +1360,27 @@ fn parse(options: &[String]) -> Result<Action> {
         _ => {}
     }
     let mut commit = None;
+    let mut wonderland = None;
     let mut only = Vec::new();
-    let mut dry_run = false;
     let mut words = options.iter().map(String::as_str);
-    while let Some(flag) = words.next() {
-        match flag {
-            "--dry-run" => dry_run = true,
+    while let Some(word) = words.next() {
+        match word {
             "--commit" if commit.is_none() => commit = Some(words.next().ok_or(USAGE)?.to_owned()),
-            "--only" => only.push(words.next().ok_or(USAGE)?.to_owned()),
-            _ => return Err(USAGE.into()),
+            "--wonderland" if wonderland.is_none() => wonderland = words.next().map(str::to_owned),
+            flag if flag.is_empty() || flag.starts_with('-') => return Err(USAGE.into()),
+            command => only.push(command.to_owned()),
         }
     }
+    let mut wonderland = wonderland.unwrap_or_else(|| "main".into());
+    if Path::new(&wonderland).is_dir() {
+        // The checkout that builds has another working directory.
+        let path = fs::canonicalize(&wonderland)?.into_os_string();
+        wonderland = path.into_string().map_err(|_| "a path that is not UTF-8")?;
+    }
     Ok(Action::Sync {
-        commit: commit.unwrap_or_else(|| "origin/main".into()),
+        commit,
+        wonderland,
         only,
-        dry_run,
     })
 }
 
@@ -1224,7 +1441,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         })
     };
-    let (commit, only, dry_run) = match action {
+    let (commit, wonderland, only) = match action {
         Action::Status => {
             return on_box(&mut |live, image| {
                 let (record, pending) = live.record(&image)?;
@@ -1233,49 +1450,103 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         }
         Action::Sync {
             commit,
+            wonderland,
             only,
-            dry_run,
-        } => (commit, only, dry_run),
+        } => (commit, wonderland, only),
     };
+    let whole = commit.is_some() && only.is_empty();
 
     let top = String::from_utf8(git(Path::new("."), &["rev-parse", "--show-toplevel"])?)?;
     let repo = Path::new(top.trim_end_matches('\n'));
-    let revision = format!("{commit}^{{commit}}");
-    let commit = git(
-        repo,
-        &["rev-parse", "--verify", "--end-of-options", &revision],
-    )?;
-    let commit = String::from_utf8(commit)?.trim_end().to_owned();
+    let output = |directory: &Path, args: &[&str]| -> Result<String> {
+        Ok(String::from_utf8(git(directory, args)?)?
+            .trim_end()
+            .to_owned())
+    };
+    let resolve = |name: &str| {
+        let revision = format!("{name}^{{commit}}");
+        output(
+            repo,
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+        )
+    };
+    let named = commit.as_deref().map(resolve).transpose()?;
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is unset")?);
     let cache = home.join("Library/Caches/breenix-devbox/userland");
 
-    let mut arch = String::new();
+    let mut found = None;
     on_box(&mut |live, image| {
         // A record that cannot be read stops the sync before the build.
-        live.record(&image)?;
+        let (record, _) = live.record(&image)?;
         // An old kernel does not name its commit.
         let kernel = kernel_commit(live.remote)
             .ok()
             .filter(|name| is_commit(name));
         let kernel = kernel.unwrap_or(image.commit);
-        if let Some(warning) = kernel_warning(repo, &kernel, &commit) {
-            eprintln!("bdev: warning: {warning}");
-        }
         let current = live
             .remote
             .run(&["/bin/cat", &format!("{TOOLCHAIN}/CURRENT")])?;
-        arch = toolchain_arch(toolchain_id(&String::from_utf8(current)?)?).to_owned();
+        let arch = toolchain_arch(toolchain_id(&String::from_utf8(current)?)?).to_owned();
+        found = Some((record, kernel, arch));
         Ok(())
     })?;
-    if arch == "x86_64" && only.is_empty() && env::var_os("BREENIX_E6_DEVBOX").is_none() {
+    let (record, kernel, arch) = found.ok_or("the box said nothing")?;
+    if let Some(commit) = &named {
+        if let Some(warning) = kernel_warning(repo, &kernel, commit) {
+            eprintln!("bdev: warning: {warning}");
+        }
+    }
+    let commit = named.unwrap_or_else(|| record.commit.clone());
+    // A link's mode. Before it, Breenix had a copy of the commands there.
+    if !output(repo, &["ls-tree", &commit, "--", "userland"])?.starts_with("120000") {
+        return Err(format!(
+            "Breenix {commit} is from before its commands came from a Wonderland checkout. \
+             Sync the whole userland once with --commit origin/main"
+        )
+        .into());
+    }
+    if arch == "x86_64" && whole && env::var_os("BREENIX_E6_DEVBOX").is_none() {
         return Err("an x86 box needs BREENIX_E6_DEVBOX, as its image build does".into());
     }
     let source = cache.join("source");
     // The built files are this sync's own copies, so the next build can start while they go out.
     let lock = testing::lock(&cache, "workspace.lock")?;
     checkout(repo, &source, &commit)?;
+    let words = ["scripts/lanes.py", "wonderland", &wonderland];
+    step(&source, &search_path(), None, &words)?;
+    let wonderland = output(&source.join(WONDERLAND), &["rev-parse", "HEAD"])?;
+    let placeholder = ["show", "HEAD:libs/libbreenix/Cargo.toml"];
+    let placeholder = output(&source.join(WONDERLAND), &placeholder)?;
+    require(repo, &placeholder, &kernel, &commit)?;
+    let sources = sources(&source)?;
+    let only = if whole || !only.is_empty() {
+        only
+    } else {
+        changed(&source, &record, &wonderland, &sources)?
+    };
+    if only.is_empty() && !whole {
+        eprintln!("bdev: no program differs in Wonderland {wonderland}");
+        report(&record, None)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let (files, wanted) = build(&source, &arch, &only)?;
     drop(lock);
+    // A command can be another name of a program. What was built is the program.
+    let built = |name: &str| whole || files.path().join(format!("programs/{name}.elf")).exists();
+    let programs: BTreeMap<_, _> = sources
+        .into_iter()
+        .filter(|(name, _)| built(name))
+        .map(|(name, Source { version, .. })| {
+            let wonderland = wonderland.clone();
+            (
+                name,
+                Program {
+                    wonderland,
+                    version,
+                },
+            )
+        })
+        .collect();
 
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
@@ -1301,12 +1572,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 eprintln!("KEEP {path}, which no recorded sync installed");
             }
         }
-        if changes.is_empty() && !stopped && (record.commit == commit || !only.is_empty()) {
+        let has = |(name, program)| record.programs.get(name) == Some(program);
+        let recorded = programs.iter().all(has) && (record.commit == commit || !whole);
+        if changes.is_empty() && !stopped && recorded {
             eprintln!("bdev: nothing differs");
-            return report(&record, None);
-        }
-        if dry_run {
-            eprintln!("bdev: {} changes, none made", changes.len());
             return report(&record, None);
         }
         let sync = Sync {
@@ -1316,10 +1585,12 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 .duration_since(UNIX_EPOCH)?
                 .as_millis()
                 .try_into()?,
+            wonderland: wonderland.clone(),
             only: only.clone(),
             changes,
         };
-        let record = live.install(record, sync, files.path()).map_err(|error| {
+        let installed = live.install(record, sync, files.path(), programs.clone());
+        let record = installed.map_err(|error| {
             format!("{error}\nrun sync-userland again; it installs what still differs")
         })?;
         report(&record, record.syncs.last())
@@ -1345,6 +1616,7 @@ fn report(record: &Record, sync: Option<&Sync>) -> Result<()> {
     let summary = serde_json::json!({
         "image": record.image,
         "commit": record.commit,
+        "wonderland": record.wonderland,
         "sync": sync,
     });
     print(&summary)
@@ -1357,6 +1629,8 @@ pub(super) fn status(record: &Record, pending: bool) -> serde_json::Value {
     serde_json::json!({
         "image": record.image,
         "commit": record.commit,
+        "wonderland": record.wonderland,
+        "programs": record.programs,
         "sync": done.next(),
         "interrupted": interrupted,
     })

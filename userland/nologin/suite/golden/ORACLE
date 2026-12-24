@@ -1,7 +1,0 @@
-deny	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1
-no-args	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1
-shell-options	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1
-command-bytes	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1
-unknown-option	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1
-invalid-short	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1
-missing-argument	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c nologin	login 1:4.16.0-2+really2.41.5-0+deb13u1

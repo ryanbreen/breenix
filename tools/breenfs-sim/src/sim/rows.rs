@@ -1,10 +1,10 @@
-//! bbench's disk cases (userland/bbench/src/io_work.rs, main.rs file-map),
+//! bbench's disk cases (userspace/commands/bbench/src/io_work.rs, main.rs file-map),
 //! syscall for syscall, through `World`. Each case runs in its own sample
 //! directory under the rig's data directory and removes it afterwards, as
 //! the rig does.
 use super::{engine, world::*};
 
-/// The rig's Breenix data directory (userland/bbench/rig.py BREENIX_HOME).
+/// The rig's Breenix data directory (userspace/commands/bbench/rig.py BREENIX_HOME).
 pub const DATA: &str = "/etc/breenix/test-ssh/home/bbench/data/sim";
 
 #[derive(Clone, Copy, Debug)]

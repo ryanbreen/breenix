@@ -1,5 +1,0 @@
-send	freebsd-unsupported	host lacks the facility
-regexp	freebsd-unsupported	host lacks the facility
-decline	freebsd-unsupported	host lacks the facility
-ask	freebsd-unsupported	host lacks the facility
-wait	freebsd-unsupported	host lacks the facility

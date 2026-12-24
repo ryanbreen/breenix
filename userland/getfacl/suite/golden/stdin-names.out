@@ -1,8 +1,0 @@
-user::rw-
-group::r--
-other::---
-
-user::rw-
-group::---
-other::r--
-

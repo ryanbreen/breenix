@@ -1,3 +1,0 @@
-pretty	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/uptime -p	manual: the output holds the capture's uptime, which the golden writes as {time}; the reference's output matches that pattern	procps 2:4.0.4-9
-since	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/uptime -s	manual: the output holds the boot time, which the golden writes as {time}; the reference's output matches that pattern	procps 2:4.0.4-9
-operand	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/uptime extra	manual: bcapture refuses usage text; the reference exits 1 with empty stdout and its usage on stderr, which uptime writes in its own words	procps 2:4.0.4-9

@@ -1,7 +1,0 @@
-edit	sha256:87f5c4baad51be6f3ad842195b63b1532970eaae01a27c68363330658ed6b2ec hexedit	hexedit 1.6-2
-device	sha256:87f5c4baad51be6f3ad842195b63b1532970eaae01a27c68363330658ed6b2ec hexedit	hexedit 1.6-2
-missing	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec hexedit	hexedit 1.6-2
-missing-bytes	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec hexedit	hexedit 1.6-2
-bad-option	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec hexedit manual: hexedit --bogus; bcapture refuses usage text on stderr (usage text must be written manually)	hexedit 1.6-2
-extra-operand	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec hexedit manual: hexedit a b; bcapture refuses usage text on stderr (usage text must be written manually)	hexedit 1.6-2
-save	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec hexedit manual: TERM=xterm hexedit with the case's argv and keys on a terminal; bcapture refuses steps with a tree; its streams, recaptured with the tree dropped, match, and the tree is not captured	hexedit 1.6-2

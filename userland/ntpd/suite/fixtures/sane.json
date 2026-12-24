@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "kind": "file",
-      "path": "sane.conf",
-      "text": "tos minsane 2\nserver 127.0.0.1 port 49369\n"
-    }
-  ]
-}

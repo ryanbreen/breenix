@@ -25,6 +25,11 @@ second command can get another lane that has to compile everything again.
 - `run` passes over a lane with uncommitted or untracked files and names its folder. It does
   not clean them. Commit the work there, or remove it, to bring the lane back.
 
+`run` also moves `build/wonderland`, the lane's checkout of Wonderland, to Wonderland's main branch, or
+to the branch, commit, or path that `--wonderland` names. Only the files that differ get new times, so
+Cargo compiles only the commands they reach. `scripts/lanes.py wonderland [NAME]` does it in another
+checkout. Wonderland is the repository beside the main checkout, or the one `WONDERLAND` names.
+
 A new kernel needs no programs: `scripts/devvm.sh kernel` builds the dev VM's
 ([dev-vm.md](dev-vm.md#change-the-kernel)), and `scripts/metal/metal-build-local --kernel-only`
 builds the R240's ([metal/README.md](metal/README.md#kernel-flash-and-usr-replacement)).

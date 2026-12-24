@@ -1,8 +1,0 @@
-
------- Message Queues PIDs --------
-msqid      owner      lspid      lrpid     
-
------- Shared Memory Creator/Last-op PIDs --------
-shmid      owner      cpid       lpid      
-
-

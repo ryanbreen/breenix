@@ -1,2 +1,0 @@
-{prog}: options -i and --output are mutually exclusive
-Try '{prog} --help' for more information.

@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Six permanent folders to build in, whose target folders stay warm (docs/lanes.md).
 
-  lanes.py run --task WORDS (--branch NAME | --commit REF) -- COMMAND...
+  lanes.py run --task WORDS (--branch NAME | --commit REF) [--wonderland W] -- COMMAND...
+  lanes.py wonderland [W]
   lanes.py status
+
+The commands of Breenix are Wonderland's. userland/ and libs/libvt lead to build/wonderland,
+this checkout's own worktree of the Wonderland repository beside the main Breenix checkout (or
+at $WONDERLAND). W is what to put there: a commit or a branch, or the path of a checkout, whose
+commit it takes. It is main by default.
 """
 import argparse
 import datetime
@@ -10,6 +16,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +31,54 @@ def git(directory, *args, held=()):
     """Run git. `held` is the lock of the lane it works in, which git then has too."""
     return subprocess.run(['git', '-C', directory, *args], check=True, stdout=subprocess.PIPE, text=True,
                           pass_fds=held).stdout.strip()
+
+
+def beside(root):
+    """The Wonderland repository beside the main checkout that `root` is a worktree or a clone of."""
+    main = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')).parent
+    repo = main.parent / 'wonderland'
+    origin = subprocess.run(['git', '-C', root, 'config', 'remote.origin.url'], stdout=subprocess.PIPE,
+                            text=True).stdout.strip()
+    return beside(origin) if not repo.exists() and Path(origin).is_absolute() else repo
+
+
+def wonderland(root, name='main', held=()):
+    """Put Wonderland's commit `name` in build/wonderland of the Breenix checkout `root`."""
+    repo = Path(os.environ.get('WONDERLAND') or beside(root))
+    if not repo.exists():
+        sys.exit(f'lanes: no Wonderland at {repo}. Put it there, or set WONDERLAND to its checkout: '
+                 'git clone https://github.com/ryanbreen/wonderland')
+    source = repo
+    if Path(name).is_dir():
+        if git(name, 'status', '--porcelain'):
+            sys.exit(f'lanes: {name} has uncommitted changes. Commit them, so that a machine can say what it runs')
+        # A clone of its own has commits that the repository does not.
+        git(repo, 'fetch', '--quiet', '--no-write-fetch-head', Path(name).resolve(), 'HEAD')
+        source, name = name, 'HEAD'
+    commit = git(source, 'rev-parse', '--verify', f'{name}^{{commit}}')
+    folder = Path(root, 'build/wonderland')
+    placeholder = folder / 'libs/libbreenix'
+    if not folder.exists():
+        git(repo, 'worktree', 'prune')
+        git(repo, 'worktree', 'add', '--quiet', '--detach', folder, commit, held=held)
+    elif git(folder, 'rev-parse', 'HEAD') != commit:
+        # Put back what is changed below, and the file to which Cargo adds libbreenix's libraries.
+        if placeholder.is_symlink():
+            placeholder.unlink()
+        git(folder, 'restore', 'libs/libbreenix', 'userland/Cargo.lock', held=held)
+        # As with a lane, each file that does not differ keeps its time, so Cargo finds it unchanged.
+        git(folder, 'switch', '--quiet', '--detach', commit, held=held)
+    # Cargo finds Breenix's libbreenix beside the link userland, but rustc follows that link.
+    if not placeholder.is_symlink():
+        shutil.rmtree(placeholder)
+        placeholder.symlink_to('../../../libs/libbreenix')
+    link, seen = Path(root, 'userland'), folder / '.git'
+    if link.lstat().st_mtime > seen.stat().st_mtime:
+        # A commit from before the link was here since, and Cargo built other files at these paths.
+        for path in git(folder, 'ls-files', '-z').strip('\0').split('\0'):
+            os.utime(folder / path, follow_symlinks=False)
+        os.utime(seen)
+    return commit
 
 
 def lock(number):
@@ -83,7 +138,7 @@ def take(task):
         time.sleep(5)
 
 
-def run(task, branch, commit, command):
+def run(task, branch, commit, name, command):
     where = [branch] if branch else ['--detach', git(ROOT, 'rev-parse', '--verify', f'{commit}^{{commit}}')]
     # Python would kill the step that Ctrl-C interrupts, but not what that step started.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -104,6 +159,8 @@ def run(task, branch, commit, command):
         os.setpriority(os.PRIO_PROCESS, 0, max(15, os.getpriority(os.PRIO_PROCESS, 0)))
         # git does not hold the pinned Rust library. An unchanged pin leaves its files alone.
         subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr, pass_fds=held)
+        if (folder / 'userland').is_symlink():
+            print(f'lanes: Wonderland {wonderland(folder, name, held)}', file=sys.stderr)
         environment = {name: value for name, value in os.environ.items() if name not in (
             'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENIX_RUST_FORK_LIBRARY')}
         with subprocess.Popen(command, cwd=folder, env={**environment, 'CARGO_BUILD_JOBS': str(jobs)},
@@ -128,13 +185,19 @@ def main():
     where = action.add_mutually_exclusive_group(required=True)
     where.add_argument('--branch')
     where.add_argument('--commit')
+    action.add_argument('--wonderland', default='main', metavar='W')
     action.add_argument('command', nargs='+')
+    action = actions.add_parser('wonderland')
+    action.add_argument('name', nargs='?', default='main', metavar='W')
     options = parser.parse_args()
+    if options.action == 'wonderland':
+        print(wonderland(ROOT, options.name))
+        return 0
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     if options.action == 'status':
         print(json.dumps(update(), indent=1))
         return 0
-    return run(options.task, options.branch, options.commit, options.command)
+    return run(options.task, options.branch, options.commit, options.wonderland, options.command)
 
 
 if __name__ == '__main__':

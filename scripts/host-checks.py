@@ -32,11 +32,6 @@ The one exception is the qemu-images group: checks that run a few instructions o
 as a bare-metal image on QEMU TCG, with no OS, disk or network. A run includes that group
 only when --group or --check names it, and only its checks may start the QEMU binary they
 declare; every other guarded command still refuses them.
-
-The wonderland group runs the userland tests that read Wonderland's own tools/ in the
-Wonderland tree at userland/WONDERLAND's commit, which `python3 scripts/wonderland-tree.py
-fetch` caches outside the checkout beforehand. Breenix's run of the same package skips each
-such test by its exact name. A missing or changed tree fails the check; it is never a skip.
 """
 from __future__ import annotations
 
@@ -72,7 +67,7 @@ GROUPS = {
     "python-tests": f"Python checks in tests/. Prepare their inputs with {PORT_SETUP}",
     "python-scripts": "Python tests of scripts/ (scripts/**/test_*.py, *_test.py)",
     "python-toolchain": "Standalone Python checks in toolchain/tests",
-    "python-userland": "Python tests in userland/",
+    "python-commands": "Python tests in userspace/commands/",
     "python-sdk": "Python tests in sdk/tests",
     "python-tools": "Python fixture harnesses under tools/",
     "qemu-images": "Bare-metal test images run on QEMU TCG (no OS, disk or network); run only when named",
@@ -82,13 +77,11 @@ GROUPS = {
     "rust-host-crates": "Kernel host-test crates (tools/*-host-tests)",
     "rust-crates": "Standalone crates with tests outside the three workspaces",
     "rust-toolchain": "Packages of the toolchain workspace",
-    "rust-userland": "Packages of the userland workspace",
+    "rust-commands": "Packages of the userspace/commands workspace",
     "swift": "Swift packages (swift test)",
     "kernel-x86": "x86-64 kernel build profiles",
     "kernel-arm64": "ARM64 kernel build profiles (LLVM assembler)",
     "kernel-arm64-bas": "ARM64 kernel build with the in-tree BAS assembler",
-    "wonderland": "Userland tests that read Wonderland's tools/, run in the Wonderland tree at "
-                  "userland/WONDERLAND's commit; fetch it first with python3 scripts/wonderland-tree.py fetch",
 }
 
 ARM64_TARGET = ["--target", "aarch64-breenix-kernel.json", "-Z", "build-std=core,alloc",
@@ -161,7 +154,7 @@ KERNEL_PROFILES = {
         ("kthread_stress_test", "kernel/src/main_aarch64.rs stress entry (xtask kthread-stress)"),
         ("server_reboot_fault", "scripts/vm-persistent.sh"),
         ("watchdog_fault_inject", "scripts/vm-persistent.sh"),
-        ("profile", "scripts/bench-qemu-arm64.sh profile (userland/bbench/profile_rig.py)"),
+        ("profile", "scripts/bench-qemu-arm64.sh profile (userspace/commands/bbench/profile_rig.py)"),
     ],
 }
 
@@ -219,23 +212,6 @@ OPT_IN_GROUPS = {"qemu-images"}
 QEMU_IMAGE_CHECKS = {
     "tests/arm64_el2_handoff_test.py": ("qemu-system-aarch64",),
 }
-
-WONDERLAND_TREE = "scripts/wonderland-tree.py"
-
-
-def wonderland_cargo_tests():
-    """{package: [(name, test)]} for the userland tests that read Wonderland's tools/. Breenix's
-    run skips each by its exact name, and the wonderland group runs it in the pinned tree."""
-    spec = importlib.util.spec_from_file_location("wonderland_tree", ROOT / WONDERLAND_TREE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    moved = {}
-    for name, check in module.CHECKS.items():
-        if check.cargo_test:
-            package, _, test = check.cargo_test
-            moved.setdefault(package, []).append((name, test))
-    return moved
-
 
 # The launchers and helpers scripts/build-host-test-tools.sh builds, and the checks that run them.
 HOST_TEST_TOOLS = "inputs:host-test-tools"
@@ -460,7 +436,6 @@ def python_check(root, group, path, timeout=900):
         "tests/libc_crate_layout_test.py": "cargo:libs/libc",
         "tests/libc_gpu_features_test.py": "cargo:libs/libbreenix-libc",
         "tests/rust_link_suite_test.py": "cargo:toolchain",
-        "tests/userland_workspace_test.py": "cargo:userland",
     }.get(rel)
     # Shared helpers select the manifest for all their callers. Some scratch
     # manifests also explicitly reuse the UI crate's target directory.
@@ -610,8 +585,9 @@ def discover(root=ROOT):
         else:
             toolchain_py.append(path)
     checks += _python_group(root, "python-toolchain", toolchain_py, exclusions)
-    userland_py = sorted({*_walk(root, "userland", "test_*.py"), *_walk(root, "userland", "*_test.py")})
-    checks += _python_group(root, "python-userland", userland_py, exclusions)
+    commands_py = sorted({*_walk(root, "userspace/commands", "test_*.py"),
+                          *_walk(root, "userspace/commands", "*_test.py")})
+    checks += _python_group(root, "python-commands", commands_py, exclusions)
     checks += _python_group(root, "python-sdk", sorted((root / "sdk/tests").glob("*.py")), exclusions)
     tools_py = sorted({*_walk(root, "tools", "test-*.py"), *_walk(root, "tools", "test_*.py"), *_walk(root, "tools", "*_test.py")})
     checks += _python_group(root, "python-tools", tools_py, exclusions)
@@ -665,22 +641,13 @@ def discover(root=ROOT):
                             timeout=1800, lock="cargo:root"))
 
     # rust: the other workspaces
-    moved = wonderland_cargo_tests()
-    for workspace, group in (("toolchain", "rust-toolchain"), ("userland", "rust-userland")):
+    for workspace, group in (("toolchain", "rust-toolchain"), ("userspace/commands", "rust-commands")):
         for crate in _members(root, workspace):
             name = _package_name(crate)
             argv = ["cargo", "test", "-p", name]
             cwd = workspace
-            if group == "rust-userland":
-                argv[:1] = ["python3", "../scripts/host_safety.py"]
-                if name in moved:
-                    # These tests read tools/ only Wonderland has; the wonderland group runs them.
-                    argv += ["--", "--exact", *(arg for _, test in moved[name] for arg in ("--skip", test))]
-                    for check, test in moved[name]:
-                        checks.append(Check(id=f"wonderland:{check}", group="wonderland",
-                                            argv=["python3", WONDERLAND_TREE, "run", check], timeout=2400,
-                                            lock="cargo:wonderland",
-                                            note=f"{name}'s {test}, in the Wonderland tree at the pin"))
+            if group == "rust-commands":
+                argv[:1] = ["python3", "../../scripts/host_safety.py"]
             stages = ()
             if group == "rust-toolchain" and (stages := REFERENCE_INPUTS.get(f"cargo:{name}", ())):
                 argv = ["python3", TOOLCHAIN_DRIVER, "port-check", f"cargo:{name}", *stages, "--driver"]
@@ -693,8 +660,8 @@ def discover(root=ROOT):
 
     # rust: standalone crates
     workspace_paths = {root.resolve()} | {c.resolve() for c in root_members}
-    workspace_paths |= {c.resolve() for w in ("toolchain", "userland") for c in _members(root, w)}
-    workspace_paths |= {(root / "toolchain").resolve(), (root / "userland").resolve()}
+    workspace_paths |= {c.resolve() for w in ("toolchain", "userspace/commands") for c in _members(root, w)}
+    workspace_paths |= {(root / "toolchain").resolve(), (root / "userspace/commands").resolve()}
     serial = serial_test_crates(root)
     fixtures = ("toolchain/corpus", "toolchain/rust-host", "toolchain/rt", "sdk/templates", "userspace/",
                 "scripts/fixtures", "tests/fixtures")
@@ -1066,7 +1033,7 @@ def _signal_group(pgid, sig):
 
 # Rough seconds per check, used only to start the longest serial chains first.
 COST = {"kernel-x86": 200, "kernel-arm64": 200, "kernel-arm64-bas": 400, "inputs": 600, "rust-root-tests": 4,
-        "swift": 300, "rust-toolchain": 120, "rust-userland": 120, "rust-crates": 90, "rust-host-crates": 90,
+        "swift": 300, "rust-toolchain": 120, "rust-commands": 120, "rust-crates": 90, "rust-host-crates": 90,
         "rust-root-units": 60}
 _RUNNING = set()
 _RUNNING_LOCK = threading.Lock()
@@ -1378,6 +1345,8 @@ def main(argv=None):
         for name, text in GROUPS.items():
             print(f"{name:18} {text}")
         return 0
+    if not (ROOT / "userland").exists():
+        subprocess.run([ROOT / "scripts/lanes.py", "wonderland"], check=True, stdout=sys.stderr)
     checks, exclusions = discover(ROOT)
     missing = uncovered_features(ROOT)
     if missing:

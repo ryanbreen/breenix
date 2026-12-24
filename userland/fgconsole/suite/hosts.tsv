@@ -1,5 +1,0 @@
-active	unsupported	console
-next	unsupported	console
-bad-option	run	unprivileged
-bad-path	unsupported	console
-not-console	run	unprivileged

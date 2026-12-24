@@ -106,33 +106,23 @@ class HostSafetyTests(unittest.TestCase):
     def test_inventory_keeps_package_selection_and_test_flags(self):
         checks, _ = hc.discover(ROOT)
         by_id = {c.id: c for c in checks}
-        for name in ("clear", "cat", "top"):
-            check = by_id[f"rust-userland:{name}"]
-            self.assertEqual(check.cwd, "userland")
-            self.assertEqual(check.argv, ["python3", "../scripts/host_safety.py", "test", "-p", name])
+        for name in ("init", "bbench", "btest"):
+            check = by_id[f"rust-commands:{name}"]
+            self.assertEqual(check.cwd, "userspace/commands")
+            self.assertEqual(check.argv, ["python3", "../../scripts/host_safety.py", "test", "-p", name])
         library = by_id["rust-crates:libs/libbreenix"]
         self.assertEqual(library.argv, [
             "python3", "scripts/host_safety.py", "test", "--manifest-path",
             "libs/libbreenix/Cargo.toml", "--features", "std", "--", "--show-output"])
         self.assertEqual(library.env["BREENIX_PREMERGE"], "1")
 
-    def test_a_test_that_reads_wonderland_tools_runs_in_the_wonderland_group(self):
-        # DEV-615(3): coverage_table_is_current reads tools/breplay, which only Wonderland has.
-        checks, _ = hc.discover(ROOT)
-        by_id = {c.id: c for c in checks}
-        self.assertEqual(by_id["rust-userland:battery"].argv, [
-            "python3", "../scripts/host_safety.py", "test", "-p", "battery",
-            "--", "--exact", "--skip", "coverage_table_is_current"])
-        moved = by_id["wonderland:battery-coverage"]
-        self.assertEqual(moved.argv, ["python3", "scripts/wonderland-tree.py", "run", "battery-coverage"])
-        self.assertEqual(moved.cwd, ".")
-
     def test_target_closure_and_cargo_failure(self):
         safety = self.safety
         manifest = ["--manifest-path", str(ROOT / "userland/Cargo.toml")]
         for target in ("aarch64-apple-darwin", "x86_64-unknown-freebsd"):
             self.assertFalse(safety.linked(target, [*manifest, "-p", "clear"]))
-            self.assertTrue(safety.linked(target, [*manifest, "-p", "btest"]))
+            self.assertTrue(safety.linked(target, [
+                "--manifest-path", str(ROOT / "userspace/commands/Cargo.toml"), "-p", "btest"]))
         with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "cargo")):
             with self.assertRaises(subprocess.CalledProcessError):
                 safety.linked(target, [*manifest, "-p", "clear"])
@@ -732,7 +722,7 @@ class CoverageTests(unittest.TestCase):
         for expected in ("kernel-arm64:boot_tests,capture_selftest", "kernel-x86:xhci_fault_inject",
                          "kernel-arm64:boot_tests,percpu_stack_custody_oracle", "kernel-x86:disable_x86_prod_init",
                          "kernel-x86:kthread_stress_test", "kernel-x86:vmnet", "kernel-arm64:gpu_fault_acceptance",
-                         "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-userland:sshd",
+                         "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-commands:init",
                          "python-sdk:sdk/tests/image_test.py"):
             self.assertIn(expected, ids)
         # The graphics driver runs these crates one test at a time; their work counters are process-wide.

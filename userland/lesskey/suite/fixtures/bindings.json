@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "path": "bindings",
-      "kind": "file",
-      "text": "#command\nZ goto-end\nY quit\n"
-    }
-  ]
-}

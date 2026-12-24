@@ -1,1 +1,0 @@
-{prog}: open: insecure permissions 0644, fix with: chmod 0600 open

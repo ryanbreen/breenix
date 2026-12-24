@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "path": "lib.awk",
-      "kind": "file",
-      "text": "function twice(n){return n*2}\n"
-    }
-  ]
-}

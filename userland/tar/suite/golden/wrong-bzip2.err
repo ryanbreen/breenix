@@ -1,3 +1,0 @@
-bzip2: (stdin) is not a bzip2 file.
-{prog}: Child returned status 2
-{prog}: Error is not recoverable: exiting now

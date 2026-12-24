@@ -1,1 +1,0 @@
-g: u::rwx,u:4321:rwx,g::r-x,m::r-x,o::r-x,*

@@ -1,6 +1,0 @@
-stream	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda nc	netcat-openbsd 1.229-1
-datagram	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda nc	netcat-openbsd 1.229-1
-zero	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda nc	netcat-openbsd 1.229-1
-keep	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda nc	netcat-openbsd 1.229-1
-listen	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda nc -lnv 127.0.0.1 49388 <inputs/listen.in	netcat-openbsd 1.229-1; manual: bcapture's peer binds before the reference starts and cannot connect to a socket the reference opens; run in the image with a client bound to port 49389 that connected after the announcement and sent hi\377; the reference wrote hi\377 to stdout, exited 0, and wrote "Listening on 127.0.0.1 49388" and "Connection received on 127.0.0.1 49389" to stderr, which btest's client (daemon.rs) reads from the pipe and checks, so the .err golden is empty
-numeric-name	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda nc	netcat-openbsd 1.229-1

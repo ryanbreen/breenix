@@ -114,8 +114,8 @@ process, memory, disk, and network rows, oriented so that above 1, Breenix is
 slower. Headline j, on main
 `027197b56` on December 10, 2026, was 0.898 with a 95% bootstrap interval of
 [0.830, 0.924] over 13 rows.
-[Rig method](userland/bbench/RIG.md) · [Headline j](docs/plans/headline-j-20261210.md) ·
-[Geomean script](userland/bbench/geomean.py)
+[Rig method](userspace/commands/bbench/RIG.md) · [Headline j](docs/plans/headline-j-20261210.md) ·
+[Geomean script](userspace/commands/bbench/geomean.py)
 
 ## Build and boot ARM64
 
@@ -239,8 +239,8 @@ an ext2 image. An application can build outside the Breenix source tree.
 | --- | --- |
 | `kernel/` | ARM64 and x86-64 kernel, drivers, and filesystem code |
 | `libs/` | Syscall wrappers, C library, graphics, and UI libraries |
-| `userspace/` | Shell, utilities, desktop apps, and guest suites |
-| `userland/` | Rust std programs, including the SSH server and the `bbench` benchmarks |
+| `userspace/` | System programs, desktop apps, the `bbench` benchmarks, and guest suites |
+| `userland` | Commands, including the shell and the SSH server: a link to a Wonderland checkout |
 | `toolchain/` | Native C toolchain and its test corpus |
 | `sdk/` | SDK builder, drivers, templates, and tests |
 | `parallels-loader/` | ARM64 UEFI loader |
@@ -255,18 +255,19 @@ a topic branch and include the checks relevant to your change. See the project
 instructions for target rules, debugging, and test evidence.
 [Repository instructions](AGENTS.md) · [Development workflow](CLAUDE.md)
 
-Most of `userland/`, and `libs/libvt/`, come from
-[Wonderland](https://github.com/ryanbreen/wonderland) at the commit
-`userland/WONDERLAND` pins. When work needs a change in both repositories, open
-the two pull requests as a pair and link them. Land Wonderland's first, then pin
-Breenix to the merged commit, build the whole ARM64 userland, and land Breenix's.
-The work is done when both have landed.
+Most commands, and the terminal emulator library libvt, are in
+[Wonderland](https://github.com/ryanbreen/wonderland). Clone it beside this
+repository, or set `WONDERLAND` to its path. A build makes a worktree of its
+main branch in `build/wonderland`, where `userland` and `libs/libvt` lead.
+`scripts/lanes.py wonderland REF` moves that worktree to another commit or to a
+checkout's. Wonderland's `libs/libbreenix/Cargo.toml` names the oldest Breenix
+commit its commands need, so when work changes both, land Breenix's part first.
 
 ## License
 
 Breenix is available under the PolyForm Noncommercial License 1.0.0.
 The portable userland core, Wonderland, is available under MIT OR
-Apache-2.0, as [its notice](userland/NOTICE) describes. So is the terminal
-emulator library libvt, as [its notice](libs/libvt/NOTICE) describes.
+Apache-2.0, as [its notice](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE) describes. So is the terminal
+emulator library libvt, as [its notice](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE) describes.
 Third-party components have their own terms.
 [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES)

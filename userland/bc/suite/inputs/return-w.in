@@ -1,4 +1,0 @@
-define f(x) {
-return x
-}
-f(3)

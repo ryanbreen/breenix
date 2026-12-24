@@ -1,7 +1,0 @@
-missing	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lsof	lsof 4.99.4+dfsg-2
-internet	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lsof	lsof 4.99.4+dfsg-2
-datagram	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lsof	lsof 4.99.4+dfsg-2
-absent	sha256:f3c413266bccfa7cc059e87ecd79428f06bccdfd27df480c524f17f028f51a26 lsof	lsof 4.99.4+dfsg-2
-directory	sha256:f3c413266bccfa7cc059e87ecd79428f06bccdfd27df480c524f17f028f51a26 lsof	lsof 4.99.4+dfsg-2
-bound	sha256:f3c413266bccfa7cc059e87ecd79428f06bccdfd27df480c524f17f028f51a26 lsof	lsof 4.99.4+dfsg-2
-user	sha256:f3c413266bccfa7cc059e87ecd79428f06bccdfd27df480c524f17f028f51a26 lsof -t -a -u 1000 -p PID	lsof 4.99.4+dfsg-2; manual: bcapture cannot start btest's process fixture; run in the image as user 1000 against a stand-in (sleep started in the background by the same account), the reference printed that PID alone and exited 0

@@ -288,17 +288,18 @@ mod tests {
     #[test]
     fn test_mozilla_store_all_certs_parseable() {
         let store = RootStore::mozilla();
-        let mut parsed = 0;
-        for i in 0..store.len() {
-            if store.get(i).is_some() {
-                parsed += 1;
-            }
+        // Each entry is one whole certificate of an authority, and nothing is between them.
+        // Wonderland's bu-tls takes the file apart by those lengths, without the index.
+        let mut end = 0;
+        for (i, &(offset, length)) in store.index.iter().enumerate() {
+            assert_eq!(offset, end, "certificate {i}");
+            assert_eq!(store.der_data[offset..offset + 2], [0x30, 0x82], "certificate {i}");
+            let size = [store.der_data[offset + 2], store.der_data[offset + 3]];
+            assert_eq!(usize::from(u16::from_be_bytes(size)) + 4, length, "certificate {i}");
+            assert!(store.get(i).unwrap().is_ca, "certificate {i}");
+            end += length;
         }
-        // All certificates should be parseable (they are all CA root certs)
-        assert!(
-            parsed > 0,
-            "At least some certificates should be parseable"
-        );
+        assert_eq!(end, store.der_data.len());
     }
 
     #[test]

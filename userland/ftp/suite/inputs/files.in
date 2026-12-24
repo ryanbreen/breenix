@@ -1,8 +1,0 @@
-user sample
-cd files
-binary
-get raw
-put raw copy
-ls
-mget *.dat
-quit

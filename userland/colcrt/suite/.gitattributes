@@ -1,4 +1,0 @@
-# Preserve terminal bytes and line endings in the captured output.
-golden/half.out binary
-golden/motion.out binary
-golden/raw.out binary

@@ -51,18 +51,21 @@ bdev test --changed --base HEAD
 `bdev test --links /usr/libexec/breenix/bu head bu` runs the named suites
 through the multi-call binary in that directory on the box. It syncs the
 suite data without a build, and it cannot be combined with `--changed`.
-See [btest](../../userland/btest/README.md#run-suites-through-the-multi-call-binary).
+See [btest](../../userspace/commands/btest/README.md#run-suites-through-the-multi-call-binary).
 
 `--changed` uses `git diff --name-only origin/main...HEAD` and includes
-uncommitted paths. Use `--base HEAD` to isolate uncommitted edits. The Mac
+uncommitted paths. Use `--base HEAD` to isolate uncommitted edits. The commands are
+Wonderland's, in the commit that `scripts/lanes.py wonderland [PATH|REF]` puts in this
+checkout, and its changes since Wonderland's `origin/main` count too. The Mac
 uses Cargo metadata for preflight and sends changed paths on stdin to
 `btest run --changed - --json` for selection on the synced tree.
-The driver reports CPU use during sync. Workspace manifest, lockfile
+The driver reports CPU use during sync. Workspace manifest, lockfile,
 and bu-sys changes select the full set of available suites. With no selected suites,
 the command exits successfully without connecting. Both forms require a local
 `userland/Cargo.toml`. The explicit form requires a local suite for each requested
 package. It sends up to 25 packages in one btest invocation, because the box's
-shell refuses a command of 64 or more words. A longer list, such as the core
+shell refuses a command of 64 or more words. Wonderland's packages and those of
+`userspace/commands` are separate workspaces, so they get separate invocations. A longer list, such as the core
 suites, runs in batches over the same connection:
 
 ```sh
@@ -71,7 +74,7 @@ BTEST_ALLOW_ROOT=chroot,hostname \
 ```
 
 `chroot` and `hostname` have privileged suites, which fail without that
-[approval](../../userland/btest/README.md).
+[approval](../../userspace/commands/btest/README.md).
 
 The batches give one summary, with the box's own report for each under `paths`.
 If a batch returns no summary, the run stops and fails. The saved summary then
@@ -109,8 +112,8 @@ until a sync completes.
 
 The sync stages tracked and unignored files from the allowlisted roots
 and uses the bsync engine once per root. `sync.json` lists the roots and
-exclusions. When the userland workspace exists, Cargo metadata adds its
-repository-local library dependencies. After all roots have transferred,
+exclusions. Cargo metadata adds the library dependencies of the commands' two
+workspaces. After all roots have transferred,
 the driver publishes `.btest-tree.json` atomically via `bput`. That stamp
 records the commit, local `origin/main` ref, ancestry and dirty state,
 and one SHA-256 per root. Each root digest covers the sorted bsync paths,
@@ -126,43 +129,52 @@ elapsed time when reported by `time`. For packages with E25 output pins,
 it includes and checks the on-box artifact SHA-256. The pinned bobj
 artifact is `libbobj.rlib`.
 
-## Update a running box's userland
+## Update a running box's programs
 
-`sync-userland` brings a box's installed userland to a commit without a restart.
-It does not run suites.
+`sync-userland` puts programs on a running box without a restart. It does not run suites.
+Run it from a Breenix checkout, with the Wonderland repository beside the main one:
 
 ```sh
-bdev --host arm64-dev sync-userland --dry-run
+bdev --host arm64-dev sync-userland ls sort
 bdev --host arm64-dev sync-userland
-bdev --host arm64-dev sync-userland --only id
+bdev --host arm64-dev sync-userland --wonderland ~/code/wonderland.worktrees/my-topic ls
+bdev --host arm64-dev sync-userland --commit origin/main
 bdev --host arm64-dev sync-userland --status
 ```
 
-`--commit REF` picks any other commit, merged or not; the default is the local
-`origin/main`.
+The first is the daily step: the named commands, from Wonderland's `main`. The second
+takes every program that a change in Wonderland since the box's own commits can reach.
+`--wonderland` is another branch or commit, or the path of a checkout, whose commit it
+takes. Commit first, because the box records what it runs. No commit in Breenix is
+involved: these syncs build with the libbreenix of the Breenix commit that the box's
+userland is already at.
+
+`--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
+with Breenix's own programs. With names, it builds only those from that commit.
+
+Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`. The sync
+stops, before it builds, if the box's kernel or the libbreenix to build with is older.
 Serialize these runs with other users of the box, as for `sync`.
 
-1. It reads `vm/source-commit` beside the development VM's `ssh_config`. When
-   that record is absent, it reads the running kernel's `commit=` field from
+1. It reads the box's record, and the commit of its kernel: `vm/source-commit` beside
+   the development VM's `ssh_config`, or else the `commit=` field of the box's
    `/proc/version`. A missing, unknown, or malformed commit stops the sync.
    For a `-dirty` build, the comparison covers the named commit and cannot
    account for local edits. A kernel-only flash can leave an older commit in
    `/usr/lib/breenix/userland.json`, so that file cannot identify the kernel.
-2. It warns, and names the paths, when the running kernel's commit and the target
-   differ in `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
+2. With `--commit`, it warns, and names the paths, when the running kernel's commit and
+   the target differ in `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
    `src/userland.rs`), then goes on. The sync does not send those: use
    `scripts/devvm.sh kernel` for the VM or `metal-run install-persistent
    --kernel-only` for the R240.
-3. It checks the target out in
-   `~/Library/Caches/breenix-devbox/userland/source` and builds the userspace
-   and the ext2 image there with the scripts the image build uses, with Cargo
-   offline. It stops if the build changed a tracked file, such as a lock file.
-   With `--only`, it builds and lays out the named commands alone, without an image.
-   A sync after `--dry-run` of the same commit compiles nothing again. One build runs at a
-   time on the Mac, and the next one can start while this sync's files go to the box.
-   For a commit from before `build.sh -p`, it still builds the whole image.
-4. It compares `/bin`, `/sbin`, and `/usr` in that image with the box, and prints
-   `ADD`, `REPLACE`, or `REMOVE` for each difference. `--dry-run` ends here.
+3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source`, where
+   only the files that differ get a new time, and builds there with Cargo offline. It
+   builds and lays out the programs alone. A whole userland takes the image build's own
+   recipe, ext2 image included. It stops if the build changed a tracked file, such as a
+   lock file. One build runs at a time on the Mac, and the next one can start while this
+   sync's files go to the box.
+4. It compares the result with the box, and prints `ADD`, `REPLACE`, or `REMOVE` for
+   each difference in `/bin`, `/sbin`, and `/usr`.
 5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
    root alone and on the same mount as the programs. To show that each directory it
    changes can take files from there, it links a test file into it and removes the link.
@@ -177,10 +189,9 @@ Serialize these runs with other users of the box, as for `sync`.
 A sync that stops partway needs no repair. Run it again: it installs what still differs,
 and first removes the directory of the one that stopped.
 
-`--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
-`/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
-installed too. The box's recorded commit then stays the same. A command with several names
-keeps the old file under the others. The next whole sync makes them one file again.
+If a named command is a link, the file it runs is installed too. The box's Breenix commit
+then stays the same. A command with several names keeps the old file under the others. The
+next whole sync makes them one file again. Manual pages come with a whole sync.
 
 The image and sync builds use the same userspace recipe. It remaps checkout
 paths and gives rustc stable crate identities. The sync still compares the SHA-256
@@ -191,12 +202,13 @@ A userland sync sends no source. `test` sends its own, and `build` needs a `sync
 
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
-image's commit, the userland's commit, and each sync's changes with the name, path,
-and the old and new file's device, inode, SHA-256, mode, and owner. Only records are in
+image's commit, the userland's Breenix commit, the Wonderland commit and version of each
+program (`programs`, and `wonderland` for those not listed), and each sync's changes with
+the name, path, and the old and new file's device, inode, SHA-256, mode, and owner. Only records are in
 `/var/lib/btest`, which can be on another mount than the programs. Another system image starts
 a new record, and a new kernel alone does not. In a name that is not UTF-8, the record writes each stray byte as the
 character U+E000 plus that byte.
-`--status` prints both commits and the last complete sync. A sync that stopped partway
+`--status` prints the commits, the programs, and the last complete sync. A sync that stopped partway
 is under `interrupted`, until the next one ends.
 
 The replaced files are not kept, and there is no rollback: to go back, sync to the earlier
@@ -204,7 +216,7 @@ commit. Syncs from before December 23, 2026 left theirs in
 `/var/lib/btest/userland-sync-<time>`, which nothing reads now. `btest rollback` refuses a
 package whose file a sync has replaced.
 
-A sync does not remove a command that the target commit no longer has. If the command
+A sync does not remove a command that the target commits no longer have. If the command
 moved to another of those four directories, the old copy goes only when it is still what
 a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as the first
 sync after an image does. An image from before BusyBox left Breenix still has it, as
@@ -212,7 +224,7 @@ sync after an image does. An image from before BusyBox left Breenix still has it
 each applet is a hard link to it. A whole sync removes `/bin/busybox`, whatever file it is,
 and each name, hidden ones included, in that directory or in the four command directories
 that is the same file (device and inode) as BusyBox, so a link such as `/usr/bin/ash` goes
-too. A copy with the same bytes is another file and stays. The directories stay. A sync with `--only` leaves them. A sync does not touch `/etc`, `/lib`,
+too. A copy with the same bytes is another file and stays. The directories stay. A sync of some programs leaves them. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 

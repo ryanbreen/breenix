@@ -1,6 +1,0 @@
-status	run	unprivileged
-expire	run	unprivileged
-lock	unsupported	privileged
-unlock	unsupported	privileged
-delete	unsupported	privileged
-unknown	run	unprivileged

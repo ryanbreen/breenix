@@ -1,4 +1,0 @@
-fc -z; echo $?
-fc -e; echo $?
-fc -l 1 2 3; echo $?
-fc -s a=b 1 2; echo $?

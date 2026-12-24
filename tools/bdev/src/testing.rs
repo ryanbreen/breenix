@@ -1,4 +1,5 @@
 use super::{checked, git, sync, validate_box, validate_path, BoxPaths, SyncManifest, SSH, USAGE};
+use super::{WONDERLAND, WORKSPACES};
 use bsync::tree::Excludes;
 use bsync::Result;
 use serde::Deserialize;
@@ -247,9 +248,12 @@ pub(super) fn select_suites(
         })
         .collect();
     let workspace_change = inputs.iter().any(|path| {
-        **path == *Path::new("userland/Cargo.toml")
-            || **path == *Path::new("userland/Cargo.lock")
-            || path.starts_with("userland/crates/bu-sys")
+        let shared = ["Cargo.toml", "Cargo.lock"];
+        path.starts_with("userland/crates/bu-sys")
+            || WORKSPACES.iter().any(|workspace| {
+                path.strip_prefix(workspace)
+                    .is_ok_and(|file| shared.iter().any(|name| file == Path::new(name)))
+            })
     });
     Ok(suites
         .iter()
@@ -309,7 +313,19 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     let state = super::git_state(checkout)?;
     let manifest = SyncManifest::load()?;
     let layout = manifest.layout(checkout)?;
-    let paths = base.map(|base| changed_paths(checkout, base)).transpose()?;
+    let changed = |base: &str| -> Result<_> {
+        let mut paths = changed_paths(checkout, base)?;
+        let wonderland = checkout.join(WONDERLAND);
+        if wonderland.exists() {
+            let mut theirs = changed_paths(&wonderland, "origin/main")?;
+            // lanes.py replaces its libbreenix, and Cargo then adds to its lock file.
+            theirs.retain(|path| !path.starts_with("libs/libbreenix"));
+            theirs.remove("userland/Cargo.lock");
+            paths.append(&mut theirs);
+        }
+        Ok(paths)
+    };
+    let paths = base.map(changed).transpose()?;
     let programs = if let Some(paths) = &paths {
         if paths.iter().any(|p| p.contains(['\r', '\n'])) {
             return Err("changed path cannot be represented on one line".into());
@@ -372,6 +388,12 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         _ => eprintln!("Box CPU during sync unavailable"),
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    let own = |name: &String| {
+        let inputs = layout.suites.get(name);
+        inputs.is_some_and(|inputs| inputs.contains(&format!("{}/{name}", WORKSPACES[1])))
+    };
+    let (own, wonderland) = programs.into_iter().partition(own);
+    let programs = [(WORKSPACES[0], wonderland), (WORKSPACES[1], own)];
     let receipt = runs.join(format!("{}-{:09}.json", now.as_secs(), now.subsec_nanos()));
     run_btest(
         &remote,
@@ -392,20 +414,22 @@ pub(super) fn run_btest(
     remote: &BoxPaths<'_>,
     runner: &str,
     links: Option<&str>,
-    programs: &[String],
+    programs: &[(&str, Vec<String>)],
     paths: Option<&BTreeSet<String>>,
     receipt: &Path,
     output: &mut impl Write,
 ) -> Result<ExitCode> {
-    let workspace = format!("BTEST_WORKSPACE={}/userland", remote.source);
-    let mut words = vec!["/bin/env", &workspace];
+    let mut words: Vec<&str> = Vec::new();
     // Only pass the operator's explicit package approval for a named run.
     // btest still verifies the manifest and exact package before elevation.
     let approval;
     if let Ok(name) = env::var("BTEST_ALLOW_ROOT") {
         if paths.is_some()
             || !name.split(',').all(|package| {
-                identifier(package) && programs.iter().any(|selected| selected == package)
+                identifier(package)
+                    && programs
+                        .iter()
+                        .any(|(_, names)| names.iter().any(|selected| selected == package))
             })
         {
             return Err("BTEST_ALLOW_ROOT requires an explicitly selected package".into());
@@ -418,46 +442,52 @@ pub(super) fn run_btest(
         words.extend(["--links", dir]);
     }
     let mut code = 0;
-    let mut report = if let Some(paths) = paths {
-        words.extend(["--changed", "-", "--json"]);
-        let mut input = tempfile::tempfile()?;
-        for path in paths {
-            writeln!(input, "{path}")?;
-        }
-        input.rewind()?;
-        run_batch(remote, &words, input.into(), output, &mut code)
-    } else {
-        // btest refuses a repeated name, but it sees only its own batch.
-        let mut seen = BTreeSet::new();
-        if let Some(name) = programs.iter().find(|name| !seen.insert(*name)) {
+    // Each run takes the workspace and the packages of one batch. With paths, btest selects them.
+    let mut runs = Vec::new();
+    // btest refuses a repeated name, but it sees only its own batch.
+    let mut seen = BTreeSet::new();
+    for (workspace, names) in programs {
+        if let Some(name) = names.iter().find(|name| !seen.insert(*name)) {
             return Err(format!("repeated package {name}").into());
         }
-        let mut summaries = Vec::new();
-        let mut result = Ok(());
-        let mut left = programs;
-        while !left.is_empty() {
-            let (names, rest) = left.split_at(left.len().min(BATCH));
-            let mut words = words.clone();
+        let size = if paths.is_some() { usize::MAX } else { BATCH };
+        runs.extend(names.chunks(size).map(|names| (workspace, names)));
+    }
+    let mut summaries = Vec::new();
+    let mut failure = None;
+    for (index, (workspace, names)) in runs.iter().enumerate() {
+        let workspace = format!("BTEST_WORKSPACE={}/{workspace}", remote.source);
+        let mut words = [&["/bin/env", workspace.as_str()], &words[..]].concat();
+        let mut input = Stdio::null();
+        if let Some(paths) = paths {
+            words.extend(["--changed", "-"]);
+            let mut file = tempfile::tempfile()?;
+            for path in paths {
+                writeln!(file, "{path}")?;
+            }
+            file.rewind()?;
+            input = file.into();
+        } else {
             words.extend(names.iter().map(String::as_str));
-            words.push("--json");
-            match run_batch(remote, &words, Stdio::null(), output, &mut code) {
-                Ok(summary) => summaries.push(summary),
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            }
-            left = rest;
         }
-        match result {
-            Err(error) if summaries.is_empty() => Err(error),
-            result => {
-                let error = result.err().map(|error| {
-                    code = code.max(1);
-                    format!("{error}. Not run to the end: {}", left.join(", "))
-                });
-                merge(summaries, error)
+        words.push("--json");
+        match run_batch(remote, &words, input, output, &mut code) {
+            Ok(summary) => summaries.push(summary),
+            Err(error) => {
+                let left: Vec<_> = runs[index..]
+                    .iter()
+                    .map(|(_, names)| names.join(", "))
+                    .collect();
+                failure = Some(format!("{error}. Not run to the end: {}", left.join(", ")));
+                break;
             }
+        }
+    }
+    let mut report = match failure {
+        Some(error) if summaries.is_empty() => Err(error.into()),
+        failure => {
+            code = code.max(failure.is_some().into());
+            merge(summaries, failure)
         }
     };
     if let Ok(bytes) = &report {

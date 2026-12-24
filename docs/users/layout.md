@@ -26,7 +26,7 @@ directory reconstruction use the selected bindings.
 `/home` is a disk of its own, so an image cannot put files there. A `home` row
 names a source directory, a directory under the account's home, and a user ID.
 At boot, before services start, init links the source's executables into that
-directory. The one row links the [demos](../../userland/demos/README.md)
+directory. The one row links the [demos](../../userspace/commands/demos/README.md)
 from `/usr/share/demos` into `~/bin` of user 1000. Init makes the directory when
 it is missing and leaves a name that is already there alone. It skips a home or
 directory that the account does not own, or that is a symbolic link. A name that

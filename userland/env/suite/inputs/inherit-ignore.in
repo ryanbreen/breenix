@@ -1,2 +1,0 @@
-kill -PIPE "$$" || exit 1
-echo survived

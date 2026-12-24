@@ -1,6 +1,0 @@
-# Nine encoder inputs share the exact same byte corpus. The two ZIP
-# payloads end partway through a line, on a space.
-inputs/level*.in binary
-inputs/rsync.in binary
-golden/classic.out binary
-golden/zip.out binary

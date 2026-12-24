@@ -20,7 +20,6 @@ def check(image, table, dev_base=False):
         raise ValueError('layout verification requires e2fsprogs debugfs')
     count = 0
     allowed = {}
-    links, files, symlinks = {}, set(), {}
     rows = table.read_text().splitlines()
     if dev_base:
         rows.extend(Path(__file__).with_name('devbox').joinpath('layout.tsv').read_text().splitlines())
@@ -28,8 +27,6 @@ def check(image, table, dev_base=False):
         row = line.split()
         if len(row) == 5 and row[0] == 'bin' and '*' not in row[1]:
             allowed['/' + row[2] + '/' + row[1]] = (int(row[3], 8), 0, int(row[4]))
-        if row and row[0] == 'links':
-            links.setdefault(('/' + row[1], row[2]), set()).update(row[3:])
         if len(row) != 5 or row[0] not in ('dir', 'file'):
             continue
         kind, path, mode, uid, gid = row
@@ -70,15 +67,6 @@ def check(image, table, dev_base=False):
                 raise ValueError(path + ': unlisted set-ID inode')
             if stat.S_ISDIR(mode):
                 pending.append((child, path))
-            elif stat.S_ISREG(mode):
-                files.add(path)
-            elif stat.S_ISLNK(mode):
-                symlinks.setdefault(parent, set()).add(name)
-    for (directory, target), names in links.items():
-        # Images from before the multi-call binary have neither it nor its links.
-        found = symlinks.get(directory, set())
-        if found != (names if f'{directory}/{target}' in files else set()):
-            raise ValueError(f'{directory}: links differ from layout table: ' + ' '.join(sorted(found ^ names)))
     print(f'layout image metadata: {count} table rows passed')
 
 

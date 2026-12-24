@@ -10,8 +10,8 @@
 #
 # Holds the Mac's boot slot and the host-wide ARM64 QEMU lock for the whole run, so
 # no other lane's VM shares the host while samples are taken, then hands its
-# arguments to userland/bbench/rig.py (profile: userland/bbench/profile_rig.py, the
-# rows on Breenix's profiling kernel). See userland/bbench/RIG.md for the inputs.
+# arguments to userspace/commands/bbench/rig.py (profile: userspace/commands/bbench/profile_rig.py, the
+# rows on Breenix's profiling kernel). See userspace/commands/bbench/RIG.md for the inputs.
 BREENIX_HOST_ENTRY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 BREENIX_HOST_ARGS=("$@")
 set -e
@@ -19,15 +19,15 @@ BREENIX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../docker/qemu/lib/qemu-host-lock.sh
 source "$BREENIX_ROOT/docker/qemu/lib/qemu-host-lock.sh"
 
-RIG=("$BREENIX_ROOT/userland/bbench/rig.py" "$@")
+RIG=("$BREENIX_ROOT/userspace/commands/bbench/rig.py" "$@")
 case "${1:-}" in
-    fetch-linux|ratios|build-breenix|prune) exec python3 "$BREENIX_ROOT/userland/bbench/rig.py" "$@" ;;
+    fetch-linux|ratios|build-breenix|prune) exec python3 "$BREENIX_ROOT/userspace/commands/bbench/rig.py" "$@" ;;
     run|provision-linux|linux-host-check) ;;
     profile)
         shift
         # The profiled kernel is built before the host's QEMU slot is taken.
-        python3 "$BREENIX_ROOT/userland/bbench/profile_rig.py" --build-kernel-only "$@"
-        RIG=("$BREENIX_ROOT/userland/bbench/profile_rig.py" --prebuilt-kernel "$@")
+        python3 "$BREENIX_ROOT/userspace/commands/bbench/profile_rig.py" --build-kernel-only "$@"
+        RIG=("$BREENIX_ROOT/userspace/commands/bbench/profile_rig.py" --prebuilt-kernel "$@")
         ;;
     *) echo "usage: $0 run --run ID [...] | profile --run ID --cases a,b [...] | provision-linux | linux-host-check | fetch-linux | build-breenix | prune | ratios LINUX BREENIX" >&2; exit 2 ;;
 esac

@@ -10,6 +10,7 @@ fn manifest_scopes_sync_and_protects_local_outputs() {
         [
             "toolchain",
             "userland",
+            "userspace/commands",
             "libs/libbreenix",
             "libs/input-abi",
             "libs/breengel-abi",
@@ -481,6 +482,7 @@ fn test_names_the_whole_core_set_in_batches() {
     };
     let run = |names: &[String], receipt: &str| {
         let receipt = files.path().join(receipt);
+        let names = &[("userland", names.to_vec())];
         let mut output = Vec::new();
         let status =
             crate::testing::run_btest(&remote, "btest", None, names, None, &receipt, &mut output)
@@ -516,9 +518,16 @@ fn test_names_the_whole_core_set_in_batches() {
     names[30] = "s0".into();
     let receipt = files.path().join("repeated.json");
     let mut output = Vec::new();
-    let error =
-        crate::testing::run_btest(&remote, "btest", None, &names, None, &receipt, &mut output)
-            .unwrap_err();
+    let error = crate::testing::run_btest(
+        &remote,
+        "btest",
+        None,
+        &[("userland", names)],
+        None,
+        &receipt,
+        &mut output,
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("repeated package s0"));
     assert!(!receipt.exists() && output.is_empty());
 }
@@ -547,7 +556,10 @@ fn test_keeps_the_summary_and_returns_the_runner_status() {
         &remote,
         "/remote/home/bin/btest",
         Some("/opt/bu"),
-        &["yes".into()],
+        &[
+            ("userland", vec!["yes".into()]),
+            ("userspace/commands", vec![]),
+        ],
         None,
         &receipt,
         &mut output,

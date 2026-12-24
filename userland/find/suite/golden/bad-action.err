@@ -1,1 +1,0 @@
-{prog}: In ‘-exec ... {} +’ the ‘{}’ must appear by itself, but you specified ‘x{}’

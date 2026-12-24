@@ -1,8 +1,0 @@
-indent	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c nano	nano 8.4-1+deb13u1
-number	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c nano	nano 8.4-1+deb13u1
-search	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c nano	nano 8.4-1+deb13u1
-view	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c nano	nano 8.4-1+deb13u1
-bad-tabsize	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec nano	nano 8.4-1+deb13u1
-bad-tabsize-bytes	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec nano	nano 8.4-1+deb13u1
-save	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec nano manual: TERM=xterm nano doc with the case's keys on a terminal; bcapture refuses steps with a tree; its streams, recaptured with the tree dropped, match, and the tree is not captured	nano 8.4-1+deb13u1
-locked	none nano manual: Breenix only; no reference golden: the pinned nano (sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec) under bcapture never shows 'Wrote file in place' and reports '[ Wrote 2 lines ]'	none

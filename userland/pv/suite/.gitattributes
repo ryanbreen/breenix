@@ -1,3 +1,0 @@
-# Terminal captures retain the carriage return before the newline.
-golden/meter.err binary
-golden/timer.err binary

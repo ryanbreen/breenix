@@ -224,11 +224,11 @@ def staged_linux_dev():
     from port_inputs import STAGES, head
 
     receipt = STAGES / "linux-dev.json"
-    stage = f"Stage it with the bench rig (userland/bbench/RIG.md, Linux host check): {LINUX_HOST_CHECK}"
+    stage = f"Stage it with the bench rig (userspace/commands/bbench/RIG.md, Linux host check): {LINUX_HOST_CHECK}"
     if not receipt.is_file():
         raise FileNotFoundError(f"missing {receipt}. {stage}")
     record = json.loads(receipt.read_text())
-    pin = json.loads((ROOT / "userland/bbench/linux-arm64.json").read_text())
+    pin = json.loads((ROOT / "userspace/commands/bbench/linux-arm64.json").read_text())
     if (record["head"], record["system"], record["image_sha256"], record["status"]) != (
             head(), "Linux/aarch64", pin["sha256"], 0):
         raise ValueError(f"the Linux host check receipt differs from this commit or the pinned guest. {stage}")

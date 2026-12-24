@@ -2,6 +2,7 @@
   "roots": [
     "toolchain",
     "userland",
+    "userspace/commands",
     "libs/libbreenix",
     "libs/input-abi",
     "libs/breengel-abi",

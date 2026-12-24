@@ -208,36 +208,6 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_records.save_acid(dict(run, shell="dash"))
 
-    def test_breenix_copy_saves_without_breplay(self):
-        # Breenix's copy of release_records.py loses its `# wonderland: cut` lines at the
-        # cut, when tools/breplay leaves (DEV-601(2)(b)). What is left must still import and
-        # save a record in a tree without breplay, and refuse option records.
-        with tempfile.TemporaryDirectory() as directory:
-            tree = Path(directory)
-            (tree / "scripts").mkdir()
-            source = (ROOT / "scripts/release_records.py").read_text()
-            kept = "".join("\n" if line.rstrip().endswith("# wonderland: cut") else line
-                           for line in source.splitlines(keepends=True))
-            (tree / "scripts/release_records.py").write_text(kept)
-            # Breenix's own guest conversion (DEV-602(2)(c)) imports the trimmed copy, with
-            # Breenix's overlay inventory (DEV-605(2)(b)).
-            for name in ("release_records_guest.py", "options-breenix.tsv"):
-                shutil.copy(ROOT / "scripts" / name, tree / "scripts")
-            copy = runpy.run_path(str(tree / "scripts/release_records.py"))
-            self.assertEqual((copy["OPTIONS"], copy["BREPLAY"]), ({}, {}))
-            with mock.patch.dict(copy["save_acid"].__globals__, CACHE=tree / "cache"):
-                self.assertTrue(copy["save_acid"](self.record()).is_file())
-            summary = {"kind": "summary", "selection": ["echo"], "unknown": [],
-                       "tree": {"commit": "1" * 40, "dirty": False},
-                       "suites": [{"pkg": "echo", "build": {"status": "ok"}, "passed": 1, "failed": 0,
-                                   "cases": [{"id": "literal", "status": "pass"}]}]}
-            (tree / "guest.json").write_text(json.dumps(summary))
-            # It still converts a guest run; tests/release_records_guest_test.py shows it
-            # refuses option records there once the checkout checks pass (DEV-605(2)(c)).
-            result = subprocess.run([sys.executable, tree / "scripts/release_records_guest.py", "--btest",
-                                     tree / "guest.json"], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f"echo\tliteral\tpass\t-\t{'1' * 40}\n", result.stdout)
 
 
 if __name__ == "__main__":

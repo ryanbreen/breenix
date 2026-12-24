@@ -1,6 +1,0 @@
-bare	stdout	linux
-bare	stdout	macos
-bare	stdout	freebsd
-bare	stderr	linux
-bare	stderr	macos
-bare	stderr	freebsd

@@ -1,3 +1,0 @@
-:%s/one/ONE/g
-:g/two/d
-:wq

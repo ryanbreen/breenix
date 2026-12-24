@@ -64,6 +64,8 @@ class CargoImageStageTest(unittest.TestCase):
             repo = root / 'repo'
             (repo / 'toolchain/rust-host/selfhost').mkdir(parents=True)
             (repo / 'toolchain/Cargo.toml').write_text('workspace')
+            (repo / 'build').mkdir()
+            (repo / 'build/wonderland').symlink_to(ROOT / 'build/wonderland')
             subprocess.run(['git', 'init', '-q', str(repo)], check=True)
             subprocess.run(['git', '-C', str(repo), 'add', 'toolchain/Cargo.toml'], check=True)
             subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture',

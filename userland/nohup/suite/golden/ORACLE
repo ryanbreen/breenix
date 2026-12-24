@@ -1,7 +1,0 @@
-hangup	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 nohup	coreutils 9.7-3
-bytes	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 nohup	coreutils 9.7-3
-terminal	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a nohup manual: nohup echo saved; bcapture has no BTEST_TERMINAL mode; run with stdin and stdout on a fresh pty no session controls and stderr on a file	coreutils 9.7-3
-append	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a nohup manual: nohup echo saved (fixture nohup.out); bcapture has no BTEST_TERMINAL mode; run with stdin and stdout on a fresh pty no session controls and stderr on a file	coreutils 9.7-3
-missing-command	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a nohup manual: nohup no-such-command; bcapture reserves statuses above 123 (status 127) and reads 'failed to run command' as a sandbox denial	coreutils 9.7-3
-no-operand	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a nohup manual: nohup; bcapture reserves statuses above 123 (status 125)	coreutils 9.7-3
-missing-command-bytes	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a nohup manual: nohup "$(printf 'e\377x')"; bcapture reserves statuses above 123 (status 127) and reads 'failed to run command' as a sandbox denial	coreutils 9.7-3

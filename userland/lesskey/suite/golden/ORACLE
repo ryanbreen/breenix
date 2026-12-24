@@ -1,8 +1,0 @@
-compile	sha256:a1779173a92794f4d64891cff3025a54870844d71a9d063c122627b65b0b4cfe lesskey	less 668-1
-sections	sha256:a1779173a92794f4d64891cff3025a54870844d71a9d063c122627b65b0b4cfe lesskey	less 668-1
-bad-binding	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec lesskey	less 668-1
-missing-output	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec lesskey	less 668-1
-bad-option	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec lesskey manual: lesskey --bogus; bcapture refuses usage text on stderr (usage text must be written manually)	less 668-1
-missing-output-argument	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec lesskey manual: lesskey -o; bcapture refuses usage text on stderr (usage text must be written manually)	less 668-1
-extra-operand	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec lesskey manual: lesskey a b; bcapture refuses usage text on stderr (usage text must be written manually)	less 668-1
-missing-input	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec lesskey	less 668-1

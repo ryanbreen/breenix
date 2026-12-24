@@ -1,7 +1,7 @@
 use super::userland::*;
 use super::{git, BoxPaths};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -149,7 +149,8 @@ fn a_kernel_flash_keeps_the_syncs_of_the_same_root() {
         let only = ["cat".to_owned()];
         let changes = select(&wanted, &found, &BTreeSet::new(), &only, &Tree::new()).unwrap();
         let sync = sync("target", "base", &["cat"], changes);
-        live.install(record, sync, &fixture.path("built")).unwrap();
+        live.install(record, sync, &fixture.path("built"), BTreeMap::new())
+            .unwrap();
         let (record, _) = live.record(&on("kernel", "gen-a")).unwrap();
         assert_eq!((record.commit.as_str(), record.syncs.len()), ("base", 1));
         let (record, _) = live.record(&on("kernel", "gen-b")).unwrap();
@@ -521,6 +522,7 @@ fn sync(commit: &str, previous: &str, only: &[&str], changes: Vec<Change>) -> Sy
         commit: commit.into(),
         previous_commit: previous.into(),
         time_unix_ms: 1,
+        wonderland: "wonder".into(),
         only: only.iter().map(|name| name.to_string()).collect(),
         changes,
     }
@@ -600,8 +602,13 @@ fn a_sync_installs_changed_bytes_and_records_them() {
         let taken = fixture.path("box").join(&next.directory()[1..]);
         fs::create_dir(&taken).unwrap();
         fs::write(taken.join("old-0"), "theirs").unwrap();
-        live.install(record.clone(), next, &fixture.path("built"))
-            .unwrap_err();
+        live.install(
+            record.clone(),
+            next,
+            &fixture.path("built"),
+            BTreeMap::new(),
+        )
+        .unwrap_err();
         assert_eq!(fs::read_to_string(taken.join("old-0")).unwrap(), "theirs");
         assert!(!live.record(&image("base")).unwrap().1);
         fs::remove_dir_all(&taken).unwrap();
@@ -609,6 +616,7 @@ fn a_sync_installs_changed_bytes_and_records_them() {
             record,
             sync("next", "base", &[], changes),
             &fixture.path("built"),
+            BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(
@@ -664,6 +672,15 @@ fn a_sync_installs_changed_bytes_and_records_them() {
         );
         assert_eq!(live.record(&image("base")).unwrap().0.commit, "next");
         assert_eq!(live.record(&image("flashed")).unwrap().0.commit, "flashed");
+        // An image names the Wonderland commit of its own programs.
+        assert_eq!(live.record(&image("flashed")).unwrap().0.wonderland, None);
+        fs::create_dir_all(fixture.path("box/usr/lib/breenix")).unwrap();
+        fixture.installed(
+            "usr/lib/breenix/userspace-generation.json",
+            r#"{"wonderland": "w"}"#,
+        );
+        let flashed = live.record(&image("flashed")).unwrap().0;
+        assert_eq!(flashed.wonderland.as_deref(), Some("w"));
     });
 }
 
@@ -707,17 +724,124 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         )
         .is_err());
         let (record, _) = live.record(&image("base")).unwrap();
+        let program = |version: &str| Program {
+            wonderland: "wonder".into(),
+            version: version.into(),
+        };
         let record = live
             .install(
                 record,
                 sync("next", "base", &["tar"], changes),
                 &fixture.path("built"),
+                BTreeMap::from([("tar".into(), program("0.1.7"))]),
             )
             .unwrap();
         assert_eq!(record.commit, "base");
         assert_eq!(fixture.record()["commit"], "base");
         assert_eq!(fixture.record()["syncs"][0]["commit"], "next");
+        assert!(fixture.record()["wonderland"].is_null());
+        assert_eq!(fixture.record()["programs"]["tar"]["version"], "0.1.7");
+        // A whole sync says it of every program.
+        let all = BTreeMap::from([("cat".into(), program("0.1.2"))]);
+        let next = sync("next", "base", &[], Vec::new());
+        let built = fixture.path("built");
+        let record = live.install(record, next, &built, all.clone()).unwrap();
+        assert_eq!(record.wonderland.as_deref(), Some("wonder"));
+        assert_eq!(record.programs, all);
     });
+}
+
+#[test]
+fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
+    let files = tempfile::tempdir().unwrap();
+    let source = files.path();
+    let wonderland = source.join("build/wonderland");
+    fs::create_dir_all(&wonderland).unwrap();
+    git(&wonderland, &["init", "-q"]).unwrap();
+    let members = |names: &str| format!("[workspace]\nmembers = [{names}]\nresolver = \"2\"\n");
+    let old = commit(
+        &wonderland,
+        &[
+            ("userland/Cargo.toml", &members("\"cat\"")),
+            ("userland/cat/src/lib.rs", "old"),
+            ("userland/tac/src/lib.rs", "old"),
+            ("userland/tac/suite/a", "old"),
+            ("userland/crates/bu-text/src/lib.rs", "old"),
+        ],
+    );
+    let program = |inputs: &[&str]| Source {
+        version: "0.1.0".into(),
+        inputs: inputs.iter().map(|path| path.to_string()).collect(),
+    };
+    let sources = BTreeMap::from([
+        (
+            "cat".to_owned(),
+            program(&["userland/cat", "userland/crates/bu-text"]),
+        ),
+        (
+            "init".to_owned(),
+            program(&["userspace/commands/init", "userland/crates/bu-text"]),
+        ),
+        ("tac".to_owned(), program(&["userland/tac"])),
+    ]);
+    fs::create_dir_all(source.join("userspace/programs")).unwrap();
+    fs::write(source.join("userspace/programs/Cargo.toml"), "").unwrap();
+    let mut record = Record {
+        image: image("base"),
+        commit: "base".into(),
+        wonderland: None,
+        programs: BTreeMap::new(),
+        syncs: Vec::new(),
+    };
+    let names = |record: &Record, to: &str| changed(source, record, to, &sources).unwrap();
+    assert!(changed(source, &record, &old, &sources).is_err());
+    record.wonderland = Some(old.clone());
+    assert!(names(&record, &old).is_empty());
+
+    let suite = commit(
+        &wonderland,
+        &[
+            ("userland/Cargo.toml", &members("\"cat\", \"tac\"")),
+            ("userland/tac/suite/a", "new"),
+        ],
+    );
+    assert!(names(&record, &suite).is_empty());
+    let shared = commit(
+        &wonderland,
+        &[("userland/crates/bu-text/src/lib.rs", "new")],
+    );
+    assert_eq!(names(&record, &shared), ["cat", "init"]);
+    // cat was synced by name since.
+    let wonderland_commit = shared.clone();
+    let version = "0.1.0".into();
+    let synced = Program {
+        wonderland: wonderland_commit,
+        version,
+    };
+    record.programs.insert("cat".into(), synced);
+    assert_eq!(names(&record, &shared), ["init"]);
+    // A setting of the workspace can reach every program.
+    let text = members("\"cat\", \"tac\"") + "[profile.release]\nlto = true\n";
+    let settings = commit(&wonderland, &[("userland/Cargo.toml", &text)]);
+    assert_eq!(names(&record, &settings), ["cat", "init", "tac"]);
+}
+
+#[test]
+fn an_older_box_is_refused() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let [old, needed, new] = ["1", "2", "3"].map(|text| commit(repo, &[("kernel", text)]));
+    let placeholder = format!("[package.metadata]\nbreenix = \"{needed}\"\n");
+    let refused = |kernel: &str, commit: &str| {
+        let error = require(repo, &placeholder, kernel, commit).unwrap_err();
+        error.to_string()
+    };
+    require(repo, &placeholder, &needed, &new).unwrap();
+    require(repo, "[package]\n", &old, &old).unwrap();
+    assert!(refused(&old, &new).contains(&format!("the kernel of {old}")));
+    assert!(refused(&new, &old).contains(&format!("the libbreenix of {old}")));
+    assert!(refused("absent", &new).contains("run git fetch"));
 }
 
 #[test]
@@ -727,6 +851,8 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     fs::create_dir_all(at("programs")).unwrap();
     fs::write(at("programs/write.elf"), "write").unwrap();
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
+    fs::write(at("programs/bu.elf"), "bu").unwrap();
+    fs::write(at("programs/bu-names.db"), "cat\n").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [root, programs, owners] =
         ["root", "programs", "owners"].map(|name| at(name).display().to_string());
@@ -739,14 +865,19 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
         gid,
     };
     assert_eq!(tree["/usr/bin/write"].node, file("write", "2755", 5));
-    let only = ["[".to_owned()];
-    let changes = select(&tree, &Tree::new(), &BTreeSet::new(), &only, &Tree::new()).unwrap();
-    let files: Vec<_> = changes
-        .iter()
-        .filter(|change| !matches!(change.new.as_ref().unwrap().node, Node::Dir { .. }))
-        .map(|change| change.path.as_str())
-        .collect();
-    assert_eq!(files, ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    let files = |name: &str| -> Vec<_> {
+        let only = [name.to_owned()];
+        let changes = select(&tree, &Tree::new(), &BTreeSet::new(), &only, &Tree::new()).unwrap();
+        let mut changes: Vec<_> = changes
+            .into_iter()
+            .map(|change| (change.path, change.new.unwrap().node))
+            .collect();
+        changes.retain(|(_, node)| !matches!(node, Node::Dir { .. }));
+        changes.into_iter().map(|(path, _)| path).collect()
+    };
+    assert_eq!(files("["), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    let bu = "/usr/libexec/breenix/bu";
+    assert_eq!(files("bu"), [format!("{bu}/bu"), format!("{bu}/cat")]);
 }
 
 #[test]
@@ -905,6 +1036,7 @@ fn a_whole_sync_takes_every_command_name_of_busybox_s_file() {
             record,
             sync("next", "base", &[], changes),
             &fixture.path("built"),
+            BTreeMap::new(),
         )
         .unwrap();
     });
@@ -976,7 +1108,7 @@ fn sync_to(
     let changes = select(wanted, &found, &BTreeSet::new(), &[], &placed).unwrap();
     let mut next = sync(commit, &record.commit, &[], changes);
     next.time_unix_ms = time;
-    live.install(record, next, &fixture.path("built"))
+    live.install(record, next, &fixture.path("built"), BTreeMap::new())
 }
 
 #[test]
@@ -1219,7 +1351,7 @@ fn install(fixture: &Fixture, wanted: &Tree) -> bsync::Result<Record> {
         assert!(!changes.is_empty());
         let (record, _) = live.record(&image("base")).unwrap();
         let next = sync("next", "base", &[], changes);
-        live.install(record, next, &fixture.path("built"))
+        live.install(record, next, &fixture.path("built"), BTreeMap::new())
     })
 }
 
@@ -1354,7 +1486,7 @@ fn a_moved_command_s_old_name_is_not_removed_if_it_is_taken_at_the_last_moment()
         let (record, _) = live.record(&image("base")).unwrap();
         fixture.once_before("bin/tool", &other);
         let next = sync("next", "base", &[], changes);
-        live.install(record, next, &fixture.path("built"))
+        live.install(record, next, &fixture.path("built"), BTreeMap::new())
             .unwrap_err();
     });
     other_owners_file_is_intact(&fixture);
@@ -1379,7 +1511,8 @@ fn a_whole_sync_joins_links_that_a_selective_one_split() {
             let mut next = sync("next", "base", only, changes(&names));
             next.time_unix_ms = time;
             let (record, _) = live.record(&image("base")).unwrap();
-            live.install(record, next, &fixture.path("built")).unwrap();
+            live.install(record, next, &fixture.path("built"), BTreeMap::new())
+                .unwrap();
         };
         install(1, &["ash"]);
         let split = inodes();

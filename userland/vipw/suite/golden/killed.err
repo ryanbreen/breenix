@@ -1,2 +1,0 @@
-{prog}: user 'base' is in shadow but not in passwd
-passwd changed. Edit shadow too? [y/N] 

@@ -33,8 +33,8 @@ FreeBSD standard practice and puts quality before speed. `AGENTS.md` is a link t
 ```
 kernel/            # Core kernel (no_std, no_main), ARM64 and x86-64
 libs/              # libbreenix, clean-room C library, graphics/font/GUI and support crates
-userland/          # Commands, from Wonderland at the commit userland/WONDERLAND pins
-userspace/         # System programs and the guest-side suites
+userland           # Wonderland's commands: a link into build/wonderland, a checkout that scripts/lanes.py wonderland moves
+userspace/         # System programs, Breenix's own commands (commands/), and the guest-side suites
 sdk/               # Developer SDK builder, compiler wrappers, templates and tests
 scripts/           # Build, disk-image, VM, and check scripts; scripts/metal/ is the R240's boot loop
 docker/qemu/       # ARM64 QEMU gate scripts and their shell libraries
@@ -59,7 +59,7 @@ docs/              # Everything below, and each subsystem's design
   - `Kernel-sync: no`, or `Kernel-sync: yes, REASON`.
   - `Programs-sync: 3 (cpio, tar, unzip)`, or `Programs-sync: none`, or `Programs-sync: all, REASON`.
 - A program needs syncing when its built bytes change, so count each one that links a changed library, not the files edited. Past about ten names, give the count and the library or toolchain that causes it. `all` needs a reason the diff shows.
-- Do not guess the count. `cargo tree --manifest-path userland/Cargo.toml --workspace --target all --invert CRATE` lists the commands that can link a changed crate, without a build.
+- Do not guess the count. `cargo tree --manifest-path userland/Cargo.toml --workspace --target all --invert CRATE` lists the commands that can link a changed crate, without a build. `userspace/commands/Cargo.toml` is the other workspace.
 - Sync without a dry run. The sync prints what it changes: compare that list with the commit's lines afterwards, and fix forward.
 - The pull request description and the merge commit carry the two lines with the totals for the whole pull request. Build, sync, and test only what they say.
 - Track work in GitHub Issues (`gh issue list`, `gh issue create`), not in Markdown TODO files.

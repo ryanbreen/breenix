@@ -1,3 +1,0 @@
-MAILTO=""
-@reboot echo now
-@daily echo later

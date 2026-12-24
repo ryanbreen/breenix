@@ -1,3 +1,0 @@
-{prog}: /gone-noauto: noauto option -- ignored
-{prog}: /gone-nofail: inaccessible -- ignored
-{prog}: LABEL=gone: noauto option -- ignored

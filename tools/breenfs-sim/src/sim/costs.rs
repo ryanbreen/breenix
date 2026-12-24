@@ -30,7 +30,7 @@ pub const WAKE_RESUME_NS: u64 = 2_300;
 /// waiter and the waiter's resume.
 pub const LOCK_HANDOFF_NS: u64 = WAKE_IPI_NS + WAKE_RESUME_NS;
 
-/// Guest memory in the rig (userland/bbench/rig.py: the toolchain suites'
+/// Guest memory in the rig (userspace/commands/bbench/rig.py: the toolchain suites'
 /// minimum guest memory, 2048 MiB).
 pub const GUEST_MEMORY: u64 = 2048 << 20;
 

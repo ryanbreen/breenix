@@ -1,2 +1,0 @@
-{prog}: option '--s' is ambiguous; possibilities: '--short-inode' '--sticky-timeouts' '--show'
-Try '{prog} --help' for more information.

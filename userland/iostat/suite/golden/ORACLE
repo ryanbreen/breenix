@@ -1,3 +1,0 @@
-extended	sha256:febfc1d96593b3feaecce8b97b9b4bef085222520f58cbe43012139bfda58c19 iostat	sysstat 12.7.5-2+b2
-cpu	sha256:febfc1d96593b3feaecce8b97b9b4bef085222520f58cbe43012139bfda58c19 iostat	sysstat 12.7.5-2+b2
-usage	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 iostat -Z	sysstat 12.7.5-2+b2; manual: the reference prints its usage text, which bcapture leaves to a manual case; run in the image as 65534, its status matches, and the diagnostic is this command's own

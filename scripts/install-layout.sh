@@ -96,15 +96,11 @@ if [ -f "$root/usr/sbin/mklost-found" ]; then
 fi
 # The multi-call binary picks a command from the name it is run as. Relative
 # links follow an update of that one file. Hard links would not.
+# They are off PATH. The programs above stay the installed commands.
 if [ -f "$binaries/bu.elf" ]; then
-    set -f  # "[" is one of the names.
-    while read -r kind directory target names; do
-        [ "$kind" = links ] || continue
-        for name in $names; do
-            ln -s "$target" "$root/$directory/$name"
-        done
-    done < "$table"
-    set +f
+    while read -r name; do
+        ln -s bu "$root/usr/libexec/breenix/bu/$name"
+    done < "$binaries/bu-names.db"
 fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
 if [ -f "$binaries/userland-sync.elf" ] || [ -f "$binaries/sync.elf" ]; then
@@ -148,7 +144,7 @@ for fixture in ua:2001 ub:2002 uw:2003 ud:2004; do
     chmod 0700 "$root/etc/breenix/test-users/$name"
 done
 # What libbreenix writes when it migrates the earlier default policy. A test
-# in userland/crates/bu-sudoers holds the two to the same text.
+# in Wonderland's userland/crates/bu-sudoers holds the two to the same text.
 cat > "$root/etc/sudoers" <<'SUDOERS'
 # The sudo policy, sudoers(5). Edit it with visudo(8), which checks it first.
 Defaults env_reset

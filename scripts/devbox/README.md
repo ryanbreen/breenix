@@ -83,14 +83,14 @@ from the last build's, which `target/dev-base/sources.json` holds.
 `BREENIX_E6_DEVBOX` it builds them with the host's compiler and linker, for images that
 have no development toolchain. An image build without it refuses the commands of a build with it:
 run `build.sh` again. `btest install` and this build use the same temporary
-workspace layout from `userland/btest/bootstrap/workspace.sh` to keep checkout paths
+workspace layout from `userspace/commands/btest/bootstrap/workspace.sh` to keep checkout paths
 out of Cargo's crate hashes. The builder checks each SHA-256 against the Mac receipt and
 reads the bytes back from ext2. The image records the source commit and
 installed paths in `/usr/lib/breenix/userland.json`. The paired publisher
 compares this inventory with the latest entry per package in shared
 `/var/lib/btest/installed.json` before archiving local changes.
 
-The image takes `bcargo` from `userland/btest/bootstrap/bcargo`. Run
+The image takes `bcargo` from `userspace/commands/btest/bootstrap/bcargo`. Run
 `bcargo --verify` on the box to check the selected x86 manifest and its
 payloads (including the runtime), compiler identity and K5 hello object.
 For a new toolchain, update the canonical manifest pin and the E6 Mac

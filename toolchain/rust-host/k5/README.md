@@ -257,7 +257,7 @@ and build the PIC Bunwind archive as above with the ARM64 hosted target.
 ### Capture the ARM64 K5 training profile
 
 Build the instrumented stage-2 compiler against the instrumented LLVM
-archives. Use the [ARM64 rig inputs](../../../userland/bbench/RIG.md#inputs)
+archives. Use the [ARM64 rig inputs](../../../userspace/commands/bbench/RIG.md#inputs)
 to build and boot a training guest. Copy the compiler to `$HOME/rust-pgo/bin`
 and its driver and pinned shared libc to `$HOME/rust-pgo/lib`. Verify the
 copied bytes against the instrumented build. Extract `libs/breenish-js`,

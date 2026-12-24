@@ -1,2 +1,0 @@
-{prog}: invalid string 'fÿ' in environment variable 'LZOP'
-Try '{prog} --help' for more information.

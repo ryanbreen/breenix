@@ -1,1 +1,0 @@
-{prog}: printing only names or real IDs requires -u, -g, or -G

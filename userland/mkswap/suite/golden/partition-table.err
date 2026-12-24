@@ -1,2 +1,0 @@
-{prog}: mbr: warning: don't erase bootbits sectors
-        (dos partition table detected). Use -f to force.

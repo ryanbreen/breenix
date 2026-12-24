@@ -38,16 +38,28 @@ def digest(path):
     return result.hexdigest()
 
 
+def tracked(repo, *paths):
+    """The names of the files at `paths`, with Wonderland's for the links that lead to its worktree."""
+    def listed(folder, paths):
+        return subprocess.check_output(['git', '-C', str(folder), 'ls-files', '-z', '--', *paths]).split(b'\0')
+    links = [name for name in ('userland', 'libs/libvt') if (repo / name).is_symlink()]
+    names = {name for name in listed(repo, paths) if name and os.fsdecode(name) not in links}
+    if links:
+        # Cargo adds the libraries of Breenix's libbreenix to its lock file.
+        names |= set(filter(None, listed(repo / 'build/wonderland', links))) - {b'userland/Cargo.lock'}
+    return sorted(names)
+
+
 def key(repo):
     result = hashlib.sha256(b'breenix-x86-userspace-v1\0')
-    paths = subprocess.check_output(['git', '-C', str(repo), 'ls-files', '-z', '--',
+    paths = tracked(repo,
         'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'xtask',
         'rust-fork.toml', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
         'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
-        'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES]).split(b'\0')
-    for name in sorted(filter(None, paths)):
+        'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES)
+    for name in paths:
         path = repo / os.fsdecode(name)
         result.update(name + b'\0' + path.read_bytes() + b'\0')
     # The external fork is an input, not merely a symlink/commit assertion.
@@ -288,11 +300,10 @@ def metal_source_times(repo, targets):
     """
     record = targets / 'source-times.json'
     previous = json.loads(record.read_text()) if record.exists() else {}
-    names = subprocess.check_output(['git', '-C', str(repo), 'ls-files', '-z', '--',
-                                    'userspace', 'userland', 'libs', 'toolchain/corpus/cases', '.cargo', 'Cargo.toml', 'Cargo.lock',
-                                    'rust-fork.toml', 'rust-toolchain.toml',
-                                    'x86_64-breenix.json', 'x86_64-breenix-c.json', *CONSOLE_PICTURE_SOURCES]).split(b'\0')
-    inputs = {repo / os.fsdecode(name) for name in names if name}
+    names = tracked(repo, 'userspace', 'userland', 'libs', 'toolchain/corpus/cases', '.cargo', 'Cargo.toml', 'Cargo.lock',
+                    'rust-fork.toml', 'rust-toolchain.toml',
+                    'x86_64-breenix.json', 'x86_64-breenix-c.json', *CONSOLE_PICTURE_SOURCES)
+    inputs = {repo / os.fsdecode(name) for name in names}
     inputs.update(repo / name for name in ('userspace/programs/Cargo.lock', 'libs/libbreenix-libc/Cargo.lock'))
     fork = repo / 'rust-fork'
     inputs.update(path for path in fork.rglob('*') if 'target' not in path.relative_to(fork).parts)
@@ -395,6 +406,8 @@ def main():
     arguments = sys.argv[1:]
     metal = arguments[:1] == ['--metal']
     repo, logs = map(Path, arguments[1:] if metal else arguments)
+    if (repo / 'userland').is_symlink() and not (repo / 'userland').exists():
+        subprocess.run([str(repo / 'scripts/lanes.py'), 'wonderland'], check=True)
     if metal and sys.platform == 'darwin':
         # No Linux mount namespaces on macOS. One private, clean build, with
         # the same warning refusal and disk builders, without publishing a

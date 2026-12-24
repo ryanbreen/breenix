@@ -1,3 +1,0 @@
-# Signal exits write a literal carriage return and newline.
-hangup.err binary
-term.err binary

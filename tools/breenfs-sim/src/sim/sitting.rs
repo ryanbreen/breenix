@@ -97,7 +97,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
     out
 }
 
-/// bbench's receipt after each sample (userland/bbench/src/main.rs): write
+/// bbench's receipt after each sample (userspace/commands/bbench/src/main.rs): write
 /// the report, fsync it, then fsync the report directory.
 fn report_fsync(world: &mut World, name: &str) {
     let dir = b"/reports";

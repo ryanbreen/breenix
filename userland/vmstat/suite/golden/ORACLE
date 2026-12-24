@@ -1,6 +1,0 @@
-unit	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 vmstat	procps 2:4.0.4-9
-delay	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 vmstat	procps 2:4.0.4-9
-active	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/vmstat -a	manual: the heading bytes match the reference, which flushes them before it reads the first sample, so its status races with the prefix reader (signal:13 when captured); vmstat writes heading and sample together and exits 0	procps 2:4.0.4-9
-disk	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/vmstat -d	manual: the reference prints the host's /proc/diskstats table; vmstat has no disk report and refuses	procps 2:4.0.4-9
-disk-sum	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/vmstat -D	manual: the reference prints the host's /proc/diskstats summary; vmstat has no disk report and refuses	procps 2:4.0.4-9
-partition	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 vmstat	procps 2:4.0.4-9

@@ -1,4 +1,0 @@
-was:	int b = 2;
-	int c = 3;
-now:	int c = 4;
-new:	/* end */

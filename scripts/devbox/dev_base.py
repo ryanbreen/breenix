@@ -16,23 +16,23 @@ from rust_host_stage import ROOT, sha256
 from userland_programs import program_name
 
 sys.path.insert(0, str(ROOT / 'userspace/programs'))
-from build_plan import metadata, userland_calls
+from build_plan import WORKSPACES, metadata, package_calls
 
 # The durable home of the pinned Mac twins: pinned-inputs holds files named by their
 # SHA-256, and toolchain/ holds the compiler closure extracted from its stored archive.
 STORE = Path.home() / '.local/share/breenix'
 
 
-def members():
-    workspace = ROOT / 'userland'
+def members(group):
+    workspace = ROOT / group
     for member in tomllib.loads((workspace / 'Cargo.toml').read_text())['workspace']['members']:
         yield workspace / member
 
 
-def programs():
+def programs(groups=WORKSPACES):
     rules = [line.split() for line in (ROOT / 'libs/libbreenix/src/layout.tsv').read_text().splitlines()
              if line.startswith('bin ')]
-    for directory in members():
+    for directory in (member for group in groups for member in members(group)):
         name = program_name(directory / 'Cargo.toml')
         if name is None:
             continue
@@ -47,13 +47,14 @@ def programs():
 def inputs():
     # The paired builder receives the Mac executables and their receipts.
     # Bind it to the actual source bytes, including btest's include_str! input.
-    files = ['userland/Cargo.toml', 'userland/Cargo.lock', 'libs/libbreenix/src/layout.tsv',
+    files = [*(f'{group}/Cargo.toml' for group in WORKSPACES), 'libs/libbreenix/src/layout.tsv',
              'scripts/devbox/dev_base.py', 'scripts/userland_programs.py', 'userspace/programs/build_plan.py',
              'toolchain/Cargo.toml', 'toolchain/Cargo.lock', 'rust-fork.toml']
-    files += ['userland/btest/bootstrap/bcargo', 'userland/btest/bootstrap/workspace.sh']
+    files += ['userspace/commands/btest/bootstrap/bcargo', 'userspace/commands/btest/bootstrap/workspace.sh']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
     files.append('toolchain/rust-host/devbox-mac.json')
-    packages = [*members(), ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
+    packages = [member for group in WORKSPACES for member in members(group)]
+    packages += [ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
     packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'input-abi', 'gpu-abi', 'breengel-abi'))
     for package in packages:
         files.append(str((package / 'Cargo.toml').relative_to(ROOT)))
@@ -67,7 +68,7 @@ def inputs():
 def sources():
     """The SHA-256 of each file that the linker or a program can be compiled from."""
     found = {}
-    for top in ('userland', 'libs', 'toolchain/bld', 'toolchain/bobj', 'toolchain/elfcheck'):
+    for top in (*WORKSPACES, 'libs', 'libs/libvt', 'toolchain/bld', 'toolchain/bobj', 'toolchain/elfcheck'):
         for directory, below, names in os.walk(ROOT / top):
             below[:] = [name for name in below if name != 'target']
             for name in names:
@@ -193,17 +194,22 @@ def build(version, manifest):
     guest = out / 'guest' / sha256(linker)
     # btest install builds one package at a time. Packages that agree on the features of
     # what they share build the same programs in one call.
-    # Cargo compiles everything again in a workspace at another path, so each build uses this one.
-    view = out / 'dev-base-workspace'
-    shutil.rmtree(view, ignore_errors=True)
-    view.mkdir()
+    # Cargo compiles everything again in a workspace at another path, so each build uses these.
+    top = out / 'dev-base-workspace'
+    shutil.rmtree(top, ignore_errors=True)
+    calls = []
+    for group in WORKSPACES:
+        packages = metadata(f'{group}/Cargo.toml')['packages']  # Writes its lock file.
+        view = top / Path(group).name
+        view.mkdir(parents=True)
+        subprocess.run(['/bin/sh', ROOT / 'userspace/commands/btest/bootstrap/workspace.sh', ROOT, group, view],
+                       check=True)
+        calls += [(view, names) for _, names in
+                  package_calls(group, packages, [name for name, _, _, _ in programs([group])])]
     try:
-        subprocess.run(['/bin/sh', ROOT / 'userland/btest/bootstrap/workspace.sh',
-                        ROOT / 'userland', view], check=True)
-        # rustc can embed the absolute path of an inlined panic location.
-        env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*flags, f'--remap-path-prefix={view}=/breenix-src'])
-        packages = metadata('userland/Cargo.toml', '--locked')['packages']
-        for _, names in userland_calls(packages, [name for name, _, _, _ in programs()]):
+        for view, names in calls:
+            # rustc can embed the absolute path of an inlined panic location.
+            env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*flags, f'--remap-path-prefix={view}=/breenix-src'])
             subprocess.run([cargo, 'build', '--offline', '--frozen', '--release',
                             *(f'--package={name}' for name in names),
                             '--manifest-path', view / 'Cargo.toml', '--target', spec,
@@ -211,11 +217,11 @@ def build(version, manifest):
             for name in names:
                 binary = out / name
                 shutil.copyfile(guest / target / 'release' / name, binary)
-                if view.name.encode() in binary.read_bytes():
+                if top.name.encode() in binary.read_bytes():
                     raise ValueError(f'{name} embeds the temporary workspace path')
                 (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
     finally:
-        shutil.rmtree(view)
+        shutil.rmtree(top)
         # Cargo may have read either version of a file that changed meanwhile.
         if (after := sources()) != building:
             save(out / 'sources.json', {name: digest for name, digest in after.items()

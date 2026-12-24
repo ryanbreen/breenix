@@ -1,2 +1,0 @@
-echo ${x:?custom msg}
-echo no

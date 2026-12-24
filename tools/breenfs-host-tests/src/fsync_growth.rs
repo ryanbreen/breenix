@@ -101,7 +101,7 @@ fn orphans(fs: &BreenFs<YieldWait>) -> usize {
     state.files.items().unwrap().iter().filter(|(key, _)| key.item_type == format::ORPHAN).count()
 }
 
-/// One sample as bbench and the rig run it (userland/bbench/src/main.rs
+/// One sample as bbench and the rig run it (userspace/commands/bbench/src/main.rs
 /// `run`, io_work.rs `sync_latency`): the sample directory, the 32 timed
 /// appends and fsyncs, the file's close, the directory's removal, then the
 /// receipt's write, fsync, rename and directory fsync, then the commit

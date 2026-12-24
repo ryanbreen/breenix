@@ -1,5 +1,0 @@
-Server:		{loopback}
-Address:	{loopback}#49354
-
-.	mail exchanger = 5 .
-
