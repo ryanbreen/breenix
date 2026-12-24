@@ -11,11 +11,13 @@ view=$3
 ln -s "$tree/libs" "$view/libs"
 for top in userland userspace/commands; do
     mkdir -p "$view/$top"
-    for dir in "$tree/$top"/*; do
-        [ "${dir##*/}" != target ] || continue
-        # The other workspace keeps its manifest, which its packages inherit from.
-        [ -d "$dir" ] || [ "$top" != "$workspace" ] || continue
-        ln -s "$dir" "$view/$top/"
+    # One process makes the hundreds of links.
+    ln -s "$tree/$top"/* "$view/$top/"
+    rm -f "$view/$top/target"
+    # The other workspace keeps its manifest, which its packages inherit from.
+    [ "$top" = "$workspace" ] || continue
+    for link in "$view/$top"/*; do
+        [ -d "$link" ] || rm -f "$link"
     done
 done
 cp "$tree/$workspace/Cargo.lock" "$view/Cargo.lock"

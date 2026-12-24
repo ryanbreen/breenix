@@ -109,6 +109,7 @@ directory on the boot host. Set `BREENIX_DEV_BASE` to that directory
 when invoking the paired deployment. The builder compares the receipt
 with the transferred bytes and its own source inputs before staging.
 It adds the commands and runtime after retrieving the cached seed.
+`build.sh --stage`, which `bdev sync-userland` uses, takes them from that directory after the same comparison.
 The receipt detects stale or incomplete transfers and assumes a trusted sender.
 For `--replace-usr`, also set `BREENIX_E6_DEVBOX` on the boot host to the
 staged version matching the running system. This operation preserves the

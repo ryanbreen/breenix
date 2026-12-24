@@ -311,7 +311,8 @@ def main():
     publish.add_argument('--image', type=Path, required=True)
     publish.add_argument('--arch', choices=ARCHES, default='x86_64', help="the root's architecture")
     publish.add_argument('--dev-base', action='store_true', help='include the development commands')
-    programs = commands.add_parser('programs', help='build the x86-64 development commands and print their directory')
+    programs = commands.add_parser('programs', help='build the x86-64 development commands, or check those in '
+                                                    'BREENIX_DEV_BASE, and print their directory')
     programs.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
     programs.add_argument('names', nargs='*', help='the packages to build, or all')
     args = parser.parse_args()
@@ -327,7 +328,14 @@ def main():
         elif args.command == 'programs':
             import dev_base as builder
             version = args.version.resolve()
-            result = builder.build(version, e6_manifest(version), args.names)
+            manifest = e6_manifest(version)
+            if supplied := os.environ.get('BREENIX_DEV_BASE'):
+                result = Path(supplied).resolve()
+                stamp = builder.inputs()
+                for name in args.names or [name for name, _, _, _ in builder.programs()]:
+                    builder.prebuilt(result, name, stamp)
+            else:
+                result = builder.build(version, manifest, args.names)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
