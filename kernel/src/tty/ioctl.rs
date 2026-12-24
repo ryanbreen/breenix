@@ -5,11 +5,11 @@
 //! - TIOCGPGRP/TIOCSPGRP: Get/set foreground process group
 //! - TIOCGWINSZ: Get window size (stub for now)
 
-use super::ctty::TtyRef;
-use super::jobctl::JobOp;
+use super::ctty::{self, TtyId, TtyRef};
+use super::jobctl::{self, JobOp};
 use super::pty::PtyPair;
 use super::termios::{Termios, IoctlTermios};
-use super::TtyDevice;
+use super::{vt_ioctl, TtyDevice};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use alloc::sync::Arc;
 
@@ -89,6 +89,9 @@ const ENOTTY: i32 = 25;
 
 /// Bad address
 const EFAULT: i32 = 14;
+
+/// Input/output error
+const EIO: i32 = 5;
 
 // =============================================================================
 // Window Size Structure
@@ -207,7 +210,8 @@ pub fn handle_tiocgpgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
 
 /// Handle TIOCSPGRP - set foreground process group
 ///
-/// Sets the foreground process group ID for the terminal.
+/// Sets the foreground process group ID for the terminal. POSIX tcsetpgrp:
+/// ENOTTY unless it is the caller's controlling terminal and its session's.
 pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     if arg == 0 {
         return Err(EFAULT);
@@ -225,13 +229,13 @@ pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     // store, so creation cannot find the group dead in between.
     let tid = crate::task::scheduler::current_thread_id();
     let manager = crate::process::manager();
-    let member_in_session = manager.as_ref().is_some_and(|pm| {
-        let Some((_, me)) = tid.and_then(|tid| pm.find_process_by_thread(tid)) else {
-            return false;
-        };
-        pm.iter_processes().any(|(_, p)| {
-            !p.is_tombstone() && p.pgid.as_u64() == pgrp as u64 && p.sid == me.sid
-        })
+    let pm = manager.as_ref().ok_or(EPERM)?;
+    let (_, me) = tid.and_then(|tid| pm.find_process_by_thread(tid)).ok_or(EPERM)?;
+    if me.ctty != Some(TtyId::Vt(tty.vt() as u8)) || tty.get_session() != Some(me.sid) {
+        return Err(ENOTTY);
+    }
+    let member_in_session = pm.iter_processes().any(|(_, p)| {
+        !p.is_tombstone() && p.pgid.as_u64() == pgrp as u64 && p.sid == me.sid
     });
     if !member_in_session {
         return Err(EPERM);
@@ -292,109 +296,86 @@ pub enum Side {
     Console,
 }
 
-/// Dispatch an ioctl on terminal `t`, made on `side`.
+/// Run `request` on terminal `t`, made on `side`. Each request stands here with
+/// the job control its page asks for (POSIX.1-2024 11.1.4, and tcsetattr,
+/// tcdrain, tcflush, tcflow, tcsendbreak, and tcsetpgrp). TIOCSCTTY, which needs
+/// the descriptor's access mode, goes to `ctty::take` instead. Called with no
+/// locks held.
 pub fn dispatch(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
-    if side == Side::Slave && matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
-        return Err(if request == TIOCSPGRP { ENOTTY } else { crate::syscall::errno::EIO });
-    }
-    match request {
-        TIOCSCTTY | TIOCNOTTY | TIOCGSID => super::ctty::ioctl(t, side, request, arg),
-        TIOCGPGRP | TIOCSPGRP => super::jobctl::ioctl(t, side, request, arg),
-        TIOCGWINSZ | TIOCSWINSZ | TIOCGPTN | TIOCSPTLCK | TIOCGPTLCK => match t {
-            TtyRef::Pty(pair) => super::pty::ioctl::ioctl(pair, side, request, arg),
-            TtyRef::Vt(tty) => tty_ioctl(tty, request, arg),
-        },
-        // The virtual-terminal and KD requests: a pseudo-terminal is no VT.
-        _ if super::vt_ioctl::handles(request) => match t {
-            TtyRef::Vt(tty) => super::vt_ioctl::ioctl(tty.vt(), request, arg),
-            TtyRef::Pty(_) => Err(ENOTTY),
-        },
-        _ => match t {
-            TtyRef::Vt(tty) => {
-                if matches!(request, TCSETS | TCSETSW | TCSETSF | TCFLSH | TCXONC | TCSBRK | TCSBRKP) {
-                    super::jobctl::check(t, JobOp::Change)?;
-                }
-                tty_ioctl(tty, request, arg)
-            }
-            TtyRef::Pty(pair) => pty_termios_ioctl(t, pair, side, request, arg),
-        },
+    let foreground = || jobctl::check(t, JobOp::Change);
+    let device = || match t {
+        TtyRef::Pty(pair) => pty_ioctl(pair, side, request, arg),
+        TtyRef::Vt(tty) if vt_ioctl::handles(request) => vt_ioctl::ioctl(tty.vt(), request, arg),
+        TtyRef::Vt(tty) => tty_ioctl(tty, request, arg),
+    };
+    match (request, side) {
+        // The master has closed: the slave is no session's terminal, and it
+        // answers nothing else.
+        (TIOCSPGRP, Side::Slave) if t.hung_up() => Err(ENOTTY),
+        (_, Side::Slave) if t.hung_up() => Err(EIO),
+        (TIOCNOTTY | TIOCGSID, _) => ctty::ioctl(t, side, request, arg),
+        (TIOCGPGRP, _) | (TIOCSPGRP, Side::Master) => jobctl::ioctl(t, side, request, arg),
+        (TIOCSPGRP, _) => foreground().and_then(|()| jobctl::ioctl(t, side, request, arg)),
+        // A master's queues and flow are its own, and its attributes the slave's.
+        (TCSBRK | TCSBRKP | TCXONC | TCFLSH, Side::Master) => device(),
+        (TCSETS | TCSETSW | TCSETSF | TCSBRK | TCSBRKP | TCXONC | TCFLSH, _) => foreground().and_then(|()| device()),
+        _ => device(),
     }
 }
 
-/// TCGETS and TCSETS* on a pseudo-terminal (either side).
-fn pty_termios_ioctl(
-    t: &TtyRef,
-    pair: &Arc<PtyPair>,
-    side: Side,
-    request: u64,
-    arg: u64,
-) -> Result<i32, i32> {
+/// The attribute, queue, flow, and break requests on a pseudo-terminal
+/// (ioctl_tty(2)); the rest are `pty::ioctl`'s. A pair has no transmitter:
+/// output is sent once it is in the master's ring, so a drain has nothing to
+/// wait for, and a break has no line to go to.
+fn pty_ioctl(pair: &Arc<PtyPair>, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
     match request {
         TCGETS => {
-            if arg == 0 {
-                return Err(EFAULT);
-            }
-            let termios = pair.termios_snapshot();
-            copy_to_user(arg as *mut IoctlTermios, &IoctlTermios::from(termios)).map_err(|_| EFAULT)?;
-            Ok(0)
+            let attrs = IoctlTermios::from(pair.termios_snapshot());
+            copy_to_user(arg as *mut IoctlTermios, &attrs).map_err(|_| EFAULT)?;
         }
         TCSETS | TCSETSW | TCSETSF => {
-            super::jobctl::check(t, JobOp::Change)?;
-            let termios: Termios = copy_from_user(arg as *const IoctlTermios).map_err(|_| EFAULT)?.into();
-            // PTY writes already transferred output to the peer's queue;
-            // there is no hardware transmitter to drain.
+            let wanted: Termios = copy_from_user(arg as *const IoctlTermios).map_err(|_| EFAULT)?.into();
             {
                 let mut ldisc = pair.ldisc.lock();
-                let termios = termios.for_pty(ldisc.termios())?;
-                if request == TCSETSF { ldisc.flush_input(); }
-                ldisc.set_termios(termios);
+                let attrs = wanted.for_pty(ldisc.termios())?;
+                if request == TCSETSF {
+                    ldisc.flush_input();
+                }
+                ldisc.set_termios(attrs);
             }
+            // The new settings can resume output, complete a read, or make room.
             pair.update_input_flow();
             pair.slave_readers.wake_up();
             pair.master_writers.wake_up();
-            Ok(0)
         }
         TCFLSH => {
-            if side != Side::Master { super::jobctl::check(t, JobOp::Change)?; }
-            if arg > 2 { return Err(EINVAL); }
-            let input = if side == Side::Master { 1 } else { 0 };
-            let output = if side == Side::Master { 0 } else { 1 };
-            if arg == input || arg == 2 {
+            let (received, sent) = match arg {
+                0 => (true, false),
+                1 => (false, true),
+                2 => (true, true),
+                _ => return Err(EINVAL),
+            };
+            // What the slave has received is what the master has sent.
+            let (input, output) = if side == Side::Master { (sent, received) } else { (received, sent) };
+            if input {
                 pair.ldisc.lock().flush_input();
                 pair.master_writers.wake_up();
             }
-            if arg == output || arg == 2 {
+            if output {
                 pair.flush_output();
             }
-            Ok(0)
         }
-        TCXONC => {
-            if side != Side::Master { super::jobctl::check(t, JobOp::Change)?; }
-            if arg > 3 { return Err(EINVAL); }
-            match arg {
-                0 | 1 if side == Side::Master => pair.set_master_output_stopped(arg == 0),
-                0 | 1 => pair.set_output_stopped(arg == 0),
-                2 | 3 => {
-                    let attrs = pair.termios_snapshot();
-                    let c = attrs.c_cc[if arg == 2 { super::termios::VSTOP } else { super::termios::VSTART }];
-                    if c != 0 {
-                        // TCXONC requests STOP or START (ioctl_tty(2), termios(3)).
-                        // The bounded priority queue is best effort on Breenix.
-                        if side == Side::Master { pair.send_flow_char_to_slave(c); }
-                        else { pair.send_flow_char_to_master(c); }
-                    }
-                },
-                _ => unreachable!(),
-            }
-            Ok(0)
-        }
-        TCSBRK | TCSBRKP => {
-            if side != Side::Master { super::jobctl::check(t, JobOp::Change)?; }
-            // A PTY has no serial transmitter or physical break signal.
-            Ok(0)
-        }
-        _ => Err(ENOTTY),
+        // TCOOFF, TCOON, TCIOFF, and TCION.
+        TCXONC => match arg {
+            0 | 1 if side == Side::Master => pair.set_master_output_stopped(arg == 0),
+            0 | 1 => pair.set_output_stopped(arg == 0),
+            2 | 3 => pair.send_flow_character(side, arg == 2),
+            _ => return Err(EINVAL),
+        },
+        TCSBRK | TCSBRKP => {}
+        _ => return super::pty::ioctl::ioctl(pair, side, request, arg),
     }
+    Ok(0)
 }
 
 /// Dispatch a TTY ioctl request to the appropriate handler

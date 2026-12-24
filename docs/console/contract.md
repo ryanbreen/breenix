@@ -62,9 +62,10 @@ wait for the first byte. With both set, the timer starts on the first byte and r
 new arrival. TIME is in tenths of a second. `OPOST` enables `ONLCR` newline expansion. With `TOSTOP`,
 background writes to the controlling terminal follow the SIGTTOU job-control rules.
 
-Breenix uses 64-byte chunks for terminal queue copies to user memory. An invalid address range
-leaves the queue intact. A later fault consumes the attempted chunk and returns the copied prefix or
-EFAULT if empty. The pseudo-terminal `TCXONC` priority queue sends START and STOP best effort.
+A read takes its bytes from the queue in one step, then copies them to user memory with no terminal
+lock held. An address range outside user space fails with EFAULT, and on a pseudo-terminal it leaves
+the queue intact. A later fault loses the bytes past it. A pseudo-terminal read then returns the copied
+prefix, or EFAULT if that is empty. The pseudo-terminal `TCXONC` priority queue sends START and STOP best effort.
 
 ### 1.2 tty1 is the console
 

@@ -142,11 +142,12 @@ impl LineDiscipline {
             + self.eof_records
     }
 
-    /// Canonical overflow still accepts editing and a delimiter when no
-    /// completed record can be read. Raw input is backpressured at 4095.
+    /// Whether ordinary input is accepted. Unread input fills the queue at
+    /// MAX_INPUT bytes. A canonical line that fills it alone still accepts input,
+    /// which `process_canonical` discards with a BEL: no reader can make room
+    /// until the line ends (`docs/console/contract.md` 5.6).
     pub fn input_room(&self) -> bool {
-        self.input_used() < MAX_INPUT
-            || (self.termios.is_canonical() && self.line_records.is_empty())
+        self.input_used() < MAX_INPUT || (self.termios.is_canonical() && self.line_records.is_empty())
     }
 
     /// Flow and editing controls can make progress without storing a byte,
@@ -192,23 +193,28 @@ impl LineDiscipline {
         &mut self.termios
     }
 
-    /// Set new termios settings
+    /// Set new termios settings. POSIX leaves open what a change of ICANON does
+    /// to input already received (11.1.6). Here it stays readable: all of it as
+    /// bytes in noncanonical mode, where an end-of-file mark has no meaning, and
+    /// as one completed record in canonical mode. The queues are never fuller
+    /// together than each one's capacity, so nothing here allocates.
     pub fn set_termios(&mut self, termios: Termios) {
         self.input_epoch.fetch_add(1, Ordering::Release);
-        if self.termios.is_canonical() && !termios.is_canonical() {
+        let was_canonical = self.termios.is_canonical();
+        self.termios = termios;
+        if was_canonical && !termios.is_canonical() {
             self.raw_queue.append(&mut self.cooked_queue);
             self.raw_queue.extend(self.line_buffer.drain(..));
             self.line_records.clear();
             self.eof_records = 0;
-        } else if !self.termios.is_canonical() && termios.is_canonical() {
-            // Linux makes previously received raw input readable as one record,
-            // without requiring an additional newline or adding an EOF byte.
-            let pending = self.raw_queue.len();
+        } else if !was_canonical && termios.is_canonical() && !self.raw_queue.is_empty() {
+            self.line_records.push_back(self.raw_queue.len());
             self.cooked_queue.append(&mut self.raw_queue);
-            if pending > 0 { self.line_records.push_back(pending); }
         }
-        if termios.c_iflag & IXON == 0 { self.flow_stopped = false; }
-        self.termios = termios;
+        // Without IXON no START character could resume the output.
+        if termios.c_iflag & IXON == 0 {
+            self.flow_stopped = false;
+        }
     }
 
     /// Process an input character
@@ -529,19 +535,14 @@ impl LineDiscipline {
         }
     }
 
-    /// Read up to `max` bytes, at most the rest of one canonical record, to
-    /// the user address `buf_ptr` while the input lock is held, with Linux's
-    /// handling of a bad address: the bytes taken, and the read's result
-    /// (`tty::read_to_user`). An end-of-file record takes no bytes.
-    pub fn read_user(&mut self, buf_ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        let n = if self.termios.is_canonical() {
-            match self.line_records.front() {
-                Some(&0) => { self.line_records.pop_front(); self.eof_records -= 1; return (0, Err(EOF_MARKER)); }
-                Some(&n) => n.min(max),
-                None => 0,
-            }
-        } else { self.raw_queue.len().min(max) };
-        super::read_to_user(buf_ptr, n, |chunk| self.read(chunk).unwrap_or(0))
+    /// The most bytes `read` can return now: what is left of the first completed
+    /// line, or in noncanonical mode all the input.
+    pub fn next_read(&self) -> usize {
+        if self.termios.is_canonical() {
+            self.record_len().unwrap_or(0)
+        } else {
+            self.raw_queue.len()
+        }
     }
 
     /// Check if there is data available for reading
@@ -1383,21 +1384,4 @@ mod tests {
         assert_eq!(ld.read(&mut buf), Ok(1));
         assert_eq!(buf[0], b'y');
     }
-
-    #[test]
-    fn a_read_to_an_address_outside_user_space_takes_no_input() {
-        let mut ld = LineDiscipline::new();
-        for &c in b"record\n" { ld.input_char(c, &mut null_echo); }
-        let mut scratch = [0; 16];
-        assert_eq!(ld.read_user(0, 16), (0, Err(14)));
-        assert_eq!(ld.bytes_available(), 7);
-        assert_eq!(ld.read(&mut scratch), Ok(7));
-        assert_eq!(&scratch[..7], b"record\n");
-        ld.termios_mut().set_raw();
-        ld.input_char(b'x', &mut null_echo);
-        assert_eq!(ld.read_user(0, 16), (0, Err(14)));
-        assert_eq!(ld.read(&mut scratch), Ok(1));
-        assert_eq!(scratch[0], b'x');
-    }
-
 }
