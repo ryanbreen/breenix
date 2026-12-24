@@ -1,7 +1,7 @@
 //! PTY pair (master/slave) implementation
 
 use crate::task::waitqueue::WaitQueueHead;
-use crate::tty::ctty::{TermCtl, TtyRef};
+use crate::tty::ctty::TermCtl;
 use crate::tty::termios::{Termios, NOFLSH, VSTART, VSTOP};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -89,12 +89,6 @@ impl PtyBuffer {
             to.write(&piece[..count]);
             moved += count;
         }
-    }
-
-    /// Read up to `max` bytes to user address `ptr`: the bytes taken, and the
-    /// result (`tty::read_to_user`).
-    pub fn read_user(&mut self, ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        crate::tty::read_to_user(ptr, max.min(self.available()), |piece| self.read(piece))
     }
 
     /// Bytes that can still be written before the ring is full.
@@ -424,11 +418,14 @@ impl PtyPair {
                     break;
                 }
                 let earlier = echo.available();
-                signal = ldisc.input_char(byte, &mut |c| {
+                let raised = ldisc.input_char(byte, &mut |c| {
                     Self::put_output(&mut echo, &[c], onlcr);
                 });
                 consumed += 1;
-                if signal.is_some() {
+                if let Some(sig) = raised {
+                    // The group in the foreground now. By the time the locks are
+                    // released, a shell can have put its next job there.
+                    signal = self.ctl.lock().fg_pgrp.map(|group| (group, sig));
                     // termios(3) NOFLSH: without it INTR, QUIT, and SUSP flush
                     // both queues. The discipline flushed the input; output and
                     // earlier echo go here, and the character's own echo stays.
@@ -449,8 +446,8 @@ impl PtyPair {
         if room_made {
             self.master_writers.wake_up();
         }
-        if let Some(signal) = signal {
-            crate::tty::jobctl::signal_foreground(&TtyRef::Pty(self.clone()), signal);
+        if let Some((group, sig)) = signal {
+            crate::syscall::signal::signal_pgrp_from_kernel(group, sig);
         }
         consumed
     }

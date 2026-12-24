@@ -60,8 +60,8 @@ pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
 /// TIOCGPGRP and TIOCSPGRP on terminal `t`, reached through `side`.
 pub fn ioctl(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
     match (t, request) {
-        // Each virtual terminal keeps the console's foreground handling in
-        // this effort: any caller may read it or set it to any non-negative group.
+        // Any caller may read a virtual terminal's foreground group. Only a
+        // process of the session it controls may set it.
         (TtyRef::Vt(tty), TIOCGPGRP) => super::ioctl::handle_tiocgpgrp(tty, arg).map(|()| 0),
         (TtyRef::Vt(tty), TIOCSPGRP) => super::ioctl::handle_tiocspgrp(tty, arg).map(|()| 0),
         (TtyRef::Pty(_), TIOCGPGRP) => get_pgrp(t, side, arg),

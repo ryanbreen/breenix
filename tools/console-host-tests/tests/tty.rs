@@ -5,7 +5,7 @@
 //! The kernel's process table, signals, and wait queues are global, so the
 //! checks run one after another (`harness = false`), each from an empty table.
 //! The stand-ins check the lock order: no signal is sent with the process table
-//! or a pair's control lock held.
+//! or a pair's lock held, and no byte goes to user memory with a pair's lock held.
 #![feature(allocator_api)]
 // Without the harness, the kernel files' own test modules are empty.
 #![allow(dead_code, unused_imports)]
@@ -28,6 +28,7 @@ mod tty {
     pub mod ioctl;
     pub mod jobctl;
     pub mod line_discipline;
+    pub mod slave_read;
     pub mod termios;
 
     pub use driver::TtyDevice;
@@ -58,16 +59,20 @@ mod tty {
         }
     }
 
-    /// The kernel's `tty::read_to_user`, over host memory.
-    pub fn read_to_user(ptr: u64, n: usize, mut take: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
-        if n == 0 {
-            return (0, Ok(0));
-        }
-        if ptr == 0 {
-            return (0, Err(14));
-        }
-        let taken = take(unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, n) });
-        (taken, Ok(taken))
+    /// The kernel's `tty::check_read_range` and `tty::copy_read`, over host memory
+    /// that ends at `MAPPED_END`.
+    pub static MAPPED_END: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+    pub fn check_read_range(ptr: u64, n: usize) -> Result<(), i32> {
+        if n > 0 && ptr == 0 { Err(14) } else { Ok(()) }
+    }
+    pub fn copy_read(ptr: u64, bytes: &[u8]) -> Result<usize, i32> {
+        let pair = pty::get(3).unwrap();
+        assert!(pair.ldisc.try_lock().is_some() && pair.slave_to_master.try_lock().is_some(), "a page fault here would sleep with a pair lock held");
+        let mapped = MAPPED_END.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(ptr) as usize;
+        let n = bytes.len().min(mapped);
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, n) };
+        if n == 0 && !bytes.is_empty() { Err(14) } else { Ok(n) }
     }
 
     pub mod driver {
@@ -339,11 +344,17 @@ mod task {
     pub mod waitqueue {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        /// What another CPU does at the next wake.
+        pub static ON_WAKE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
+
         #[derive(PartialEq, Eq)]
         pub enum PrepareOutcome {
             Queued,
             Mismatch,
         }
+        /// What another CPU tries just before the next wait is registered.
+        pub static ON_PREPARE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
+
         #[derive(Default)]
         pub struct WaitQueueHead(AtomicUsize);
         impl WaitQueueHead {
@@ -352,6 +363,9 @@ mod task {
             }
             pub fn wake_up(&self) {
                 self.0.fetch_add(1, Ordering::Relaxed);
+                if let Some(action) = ON_WAKE.lock().unwrap().take() {
+                    action();
+                }
             }
             pub fn wake_up_deferred(&self) {
                 self.wake_up();
@@ -360,6 +374,9 @@ mod task {
                 self.0.load(Ordering::Relaxed)
             }
             pub fn prepare_to_wait_checked(&self, _: super::thread::ThreadState, _: Option<u64>, wait: impl FnOnce() -> bool) -> PrepareOutcome {
+                if let Some(check) = ON_PREPARE.lock().unwrap().take() {
+                    check();
+                }
                 if wait() { PrepareOutcome::Queued } else { PrepareOutcome::Mismatch }
             }
         }
@@ -395,7 +412,34 @@ mod fs {
     }
 }
 
+mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) {
+        (0, 0)
+    }
+}
+
 mod ipc {
+    pub mod wait {
+        use crate::task::waitqueue::WaitQueueHead;
+
+        pub enum IpcDeadline {
+            Never,
+            Monotonic(u64),
+        }
+        pub enum WaitEnd {
+            Woken,
+            TimedOut,
+            Interrupted(u64),
+        }
+        pub fn wait_on(queue: &WaitQueueHead, _: &IpcDeadline, wait: impl FnOnce() -> bool) -> WaitEnd {
+            let outcome = queue.prepare_to_wait_checked(crate::task::thread::ThreadState::BlockedOnIO, None, wait);
+            match crate::syscall::blocking_io::wait_prepared(queue, outcome) {
+                Ok(()) => WaitEnd::Woken,
+                Err(error) => WaitEnd::Interrupted(error as u64),
+            }
+        }
+    }
+
     pub mod fd {
         pub mod status_flags {
             pub const O_ACCMODE: u32 = 3;
@@ -416,6 +460,15 @@ const OTHER: u64 = 20;
 const O_RDWR: u32 = 2;
 const O_WRONLY: u32 = 1;
 const O_NOCTTY: u32 = 0o400;
+
+/// What the next sleep does before it ends.
+fn while_asleep(action: impl FnMut() + Send + 'static) {
+    let mut action = action;
+    *syscall::blocking_io::SLEEP.lock().unwrap() = Some(Box::new(move || {
+        action();
+        Ok(())
+    }));
+}
 
 /// A new pair and process table: no process has a controlling terminal.
 fn start() -> (Arc<PtyPair>, TtyRef) {
@@ -445,9 +498,6 @@ fn start() -> (Arc<PtyPair>, TtyRef) {
 fn start_session() -> (Arc<PtyPair>, TtyRef) {
     let (pair, terminal) = start();
     ctty::acquire_on_open(&terminal, O_RDWR);
-    for pid in [JOB, JOB_PEER] {
-        edit(pid, |row| row.ctty = PTY);
-    }
     (pair, terminal)
 }
 
@@ -511,7 +561,9 @@ fn open_gives_a_free_terminal_to_a_session_leader() {
     assert_eq!(holder(&terminal), (None, None));
     run_as(LEADER);
     ctty::acquire_on_open(&terminal, O_RDWR);
-    assert_eq!((holder(&terminal), terminal_of(LEADER)), ((Some(LEADER), Some(LEADER)), PTY));
+    assert_eq!(holder(&terminal), (Some(LEADER), Some(LEADER)));
+    // The processes the leader forked before it had a terminal get it too.
+    assert_eq!([LEADER, JOB, JOB_PEER, OTHER].map(terminal_of), [PTY, PTY, PTY, None]);
     run_as(OTHER);
     ctty::acquire_on_open(&terminal, O_RDWR);
     assert_eq!((holder(&terminal), terminal_of(OTHER)), ((Some(LEADER), Some(LEADER)), None));
@@ -644,6 +696,77 @@ fn foreground_group_requests() {
     assert_eq!([get(Side::Slave), get(Side::Master), set(OTHER as i32)], [Err(ENOTTY), Ok(JOB as i32), Err(ENOTTY)]);
 }
 
+/// A virtual terminal's foreground group is its own session's to set.
+fn virtual_terminal_foreground_group() {
+    start();
+    let [tty2, tty3] = [2, 3].map(|number| TtyRef::Vt(Arc::new(tty::TtyDevice::new(number))));
+    let set = |t: &TtyRef, group: i32| dispatch(t, Side::Console, TIOCSPGRP, &raw const group as u64);
+    assert_eq!(ctty::take(&tty2, Side::Console, 0, true), Ok(0));
+    run_as(OTHER);
+    assert_eq!(set(&tty3, OTHER as i32), Err(ENOTTY), "no controlling terminal");
+    assert_eq!(ctty::take(&tty3, Side::Console, 0, true), Ok(0));
+    assert_eq!(set(&tty2, OTHER as i32), Err(ENOTTY), "another session's terminal");
+    assert_eq!([JOB as i32, -1, OTHER as i32].map(|group| set(&tty3, group)), [Err(EPERM), Err(EINVAL), Ok(0)]);
+    run_as(LEADER);
+    assert_eq!(set(&tty2, JOB as i32), Ok(0));
+    assert_eq!([holder(&tty2), holder(&tty3)], [(Some(LEADER), Some(JOB)), (Some(OTHER), Some(OTHER))]);
+}
+
+/// Reads copy with no lock held (`copy_read` checks), take one line, leave the
+/// queue as it was for a bad address, and free the room of what they lose.
+fn reads_copy_without_a_lock() {
+    use std::sync::atomic::Ordering::Relaxed;
+    type Read = fn(&Arc<PtyPair>, u64, u64) -> SyscallResult;
+    let slave: Read = |pair, ptr, count| tty::slave_read::read(pair, ptr, count, true, 1);
+    let master: Read = |pair, ptr, count| io::read_master(pair, ptr, count, true);
+    let mut buffer = [0u8; 8192];
+    let at = buffer.as_mut_ptr() as u64;
+    let bytes = |n: usize| unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec();
+    let (pair, _) = start_session();
+    set_attrs(&pair, |attrs| attrs.c_lflag &= !ECHO);
+    assert_eq!([slave(&pair, 0, 9), master(&pair, 0, 9)], [SyscallResult::Err(EAGAIN as u64), SyscallResult::Err(EAGAIN as u64)]);
+
+    pair.master_write(b"first\nsecond\n\x04");
+    pair.slave_to_master.lock().write(b"output");
+    for read in [slave, master] {
+        assert_eq!(read(&pair, 0, 9), SyscallResult::Err(EFAULT as u64));
+    }
+    assert_eq!((slave(&pair, at, 9000), bytes(6)), (SyscallResult::Ok(6), b"first\n".to_vec()));
+    assert_eq!((slave(&pair, at, 3), bytes(3)), (SyscallResult::Ok(3), b"sec".to_vec()));
+    assert_eq!((slave(&pair, at, 9000), bytes(4)), (SyscallResult::Ok(4), b"ond\n".to_vec()));
+    assert_eq!(slave(&pair, at, 9000), SyscallResult::Ok(0), "end of file");
+    assert_eq!((master(&pair, at, 9000), bytes(6)), (SyscallResult::Ok(6), b"output".to_vec()));
+
+    for (read, writers) in [(slave, &pair.master_writers), (master, &pair.slave_writers)] {
+        for (mapped, result) in [(32, SyscallResult::Ok(32)), (0, SyscallResult::Err(EFAULT as u64))] {
+            pair.master_write(&[&[b'i'; 63][..], b"\n"].concat());
+            pair.slave_to_master.lock().clear();
+            pair.slave_to_master.lock().write(&[b'o'; 64]);
+            let woken = writers.wakes();
+            tty::MAPPED_END.store(at + mapped, Relaxed);
+            assert_eq!(read(&pair, at, 64), result);
+            tty::MAPPED_END.store(u64::MAX, Relaxed);
+            assert!(writers.wakes() > woken, "a read that faults leaves room");
+            assert_eq!(read(&pair, at, 64), SyscallResult::Err(EAGAIN as u64));
+            input(&pair);
+        }
+    }
+}
+
+/// A signal character interrupts the job in the foreground when it is typed,
+/// not the one a shell puts there while the echo is sent.
+fn a_signal_goes_to_the_job_it_was_typed_at() {
+    let (pair, _) = start_session();
+    pair.ctl.lock().set_fg(ProcessId::new(JOB));
+    let shell = pair.clone();
+    *task::waitqueue::ON_WAKE.lock().unwrap() = Some(Box::new(move || {
+        shell.ctl.lock().set_fg(ProcessId::new(LEADER));
+    }));
+    assert_eq!(pair.master_write(b"\x03"), 1);
+    assert_eq!(signals(), [(Group(JOB), SIGINT)]);
+    assert_eq!(pair.ctl.lock().fg_pgrp, Some(ProcessId::new(LEADER)));
+}
+
 /// Echo, its output processing, and what a signal character flushes
 /// (`docs/console/contract.md` 5.6).
 fn input_echo_and_signals() {
@@ -718,6 +841,34 @@ fn slave_writes_wait_for_room() {
     assert_eq!(io::write_slave(&pair, b"\nend", false, 1), SyscallResult::Ok(4));
     assert_eq!(output(&pair), b"\r\nend");
 
+    // A writer that becomes a background job while it sleeps stops there.
+    let (pair, _) = start_session();
+    set_attrs(&pair, |attrs| attrs.c_lflag |= TOSTOP);
+    let shell = pair.clone();
+    while_asleep(move || {
+        output(&shell);
+        shell.ctl.lock().set_fg(ProcessId::new(JOB));
+    });
+    assert_eq!(io::write_slave(&pair, &long, false, 1), SyscallResult::Ok(room as u64));
+    assert_eq!((signals(), output(&pair)), (vec![(Group(LEADER), SIGTTOU)], vec![]));
+    assert_eq!(io::write_slave(&pair, b"x", false, 1), SyscallResult::Err(ERESTARTSYS as u64));
+
+    // The settings and the wait are one look: nobody can change ONLCR between a
+    // newline that found one free byte and the sleep for two.
+    let (pair, _) = start_session();
+    io::write_slave(&pair, &long[..room - 1], true, 1);
+    let watcher = pair.clone();
+    *task::waitqueue::ON_PREPARE.lock().unwrap() = Some(Box::new(move || {
+        assert!(watcher.ldisc.try_lock().is_none(), "the settings can change before the writer waits");
+    }));
+    let changer = pair.clone();
+    while_asleep(move || {
+        set_attrs(&changer, |attrs| attrs.c_oflag &= !ONLCR);
+    });
+    assert_eq!(io::write_slave(&pair, b"\n", false, 1), SyscallResult::Ok(1));
+    assert!(task::waitqueue::ON_PREPARE.lock().unwrap().is_none());
+    assert_eq!(output(&pair).len(), room);
+
     // A close during the sleep ends the write with what it wrote.
     let closer = pair.clone();
     *syscall::blocking_io::SLEEP.lock().unwrap() = Some(Box::new(move || {
@@ -781,9 +932,12 @@ fn main() {
     tiocnotty_and_tiocgsid();
     background_access();
     foreground_group_requests();
+    virtual_terminal_foreground_group();
+    reads_copy_without_a_lock();
+    a_signal_goes_to_the_job_it_was_typed_at();
     input_echo_and_signals();
     flow_characters_suspend_output();
     slave_writes_wait_for_room();
     attribute_and_flush_requests();
-    println!("11 terminal checks passed");
+    println!("14 terminal checks passed");
 }

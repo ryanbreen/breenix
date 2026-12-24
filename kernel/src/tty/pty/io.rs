@@ -1,5 +1,6 @@
 //! read(2) and write(2) on pseudo-terminal descriptors.
 
+use super::pair::PTY_BUFFER_SIZE;
 use super::PtyPair;
 use crate::syscall::blocking_io::wait_prepared;
 use crate::syscall::errno::{EAGAIN, EIO};
@@ -7,30 +8,30 @@ use crate::syscall::SyscallResult;
 use crate::task::thread::ThreadState;
 use crate::tty::ctty::TtyRef;
 use crate::tty::jobctl::{self, JobOp};
+use crate::tty::{check_read_range, copy_read};
 use alloc::sync::Arc;
-
-/// The most a master read returns: more than its ring (4095 bytes) ever holds.
-const READ_MAX: u64 = super::pair::PTY_BUFFER_SIZE as u64;
 
 /// read(2) on a master: the slave's output.
 pub fn read_master(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool) -> SyscallResult {
-    let count = count.min(READ_MAX) as usize;
+    // More than the ring (4095 bytes) ever holds.
+    let mut output = [0; PTY_BUFFER_SIZE];
+    let count = count.min(output.len() as u64) as usize;
     loop {
         let outcome = {
             let mut ring = pair.slave_to_master.lock();
-            let (taken, result) = ring.read_user(buf_ptr, count);
-            // Taken bytes made room even when their copy faulted.
+            if let Err(e) = check_read_range(buf_ptr, count.min(ring.available())) {
+                return SyscallResult::Err(e as u64);
+            }
+            let taken = ring.read(&mut output[..count]);
             if taken > 0 {
                 drop(ring);
+                // They made room, also when their copy faults.
                 pair.drain_echo();
                 pair.slave_writers.wake_up();
-                return match result {
+                return match copy_read(buf_ptr, &output[..taken]) {
                     Ok(n) => SyscallResult::Ok(n as u64),
                     Err(e) => SyscallResult::Err(e as u64),
                 };
-            }
-            if let Err(e) = result {
-                return SyscallResult::Err(e as u64);
             }
             // Linux: once the slave has been opened and every slave fd is
             // closed, the master reads the buffered output and then EIO.
@@ -97,27 +98,32 @@ pub fn write_master(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool) -> Sysc
 /// (POSIX.1-2024 11.1.8). A blocking write waits for room in the master's ring,
 /// and while output is suspended, until all of `data` is written. `opened` is
 /// the description's open-clock stamp: once the slave is revoked from it, or
-/// the master has closed, the write fails with EIO.
+/// the master has closed, the write fails with EIO. Job control is asked again
+/// after each wait, which can last until the caller is in the background.
 pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: u64) -> SyscallResult {
-    if let Err(error) = jobctl::check(&TtyRef::Pty(pair.clone()), JobOp::Write) {
-        return SyscallResult::Err(error as u64);
-    }
+    let terminal = TtyRef::Pty(pair.clone());
     let gone = || pair.master_closed() || pair.revoked_since(opened);
     let mut done = 0;
     while done < data.len() {
         if gone() {
             return progress_or(done, EIO);
         }
-        let attrs = pair.termios_snapshot();
-        let onlcr = attrs.is_opost() && attrs.is_onlcr();
+        if let Err(error) = jobctl::check(&terminal, JobOp::Write) {
+            return progress_or(done, error);
+        }
         // Echo of earlier input goes before this output.
         pair.drain_echo();
         let outcome = {
+            // Held until the wait is registered: a change of the settings comes
+            // before this look at them or wakes the writer after it.
+            let ldisc = pair.ldisc.lock();
+            let onlcr = ldisc.termios().is_opost() && ldisc.termios().is_onlcr();
             let mut ring = pair.slave_to_master.lock();
             if !pair.output_stopped() {
                 let written = PtyPair::put_output(&mut ring, &data[done..], onlcr);
                 if written > 0 {
                     drop(ring);
+                    drop(ldisc);
                     done += written;
                     pair.master_readers.wake_up();
                     continue;

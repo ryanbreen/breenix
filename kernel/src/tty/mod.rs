@@ -35,35 +35,25 @@ pub use input_source::InputSource;
 #[allow(unused_imports)]
 pub use driver::{console, push_char, push_char_nonblock, push_char_from, push_char_nonblock_from, write_output, TtyDevice};
 
-/// Move up to `n` queued bytes to user address `ptr`, in the pieces and with
-/// the results of `docs/console/contract.md` 1.1. `take` fills a buffer from the
-/// queue and returns how many bytes it took. Returns the bytes taken and, apart
-/// from them, the bytes delivered or an errno: a range outside user space takes
-/// nothing, and a fault later loses the piece it fell in.
-pub(crate) fn read_to_user(ptr: u64, n: usize, mut take: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
-    use crate::syscall::{errno::EFAULT, userptr};
+/// EFAULT unless the `n` bytes at user address `ptr` are in user space. A read
+/// asks before it takes `n` bytes from a queue, so that a bad address loses no
+/// input (`docs/console/contract.md` 1.1).
+pub(crate) fn check_read_range(ptr: u64, n: usize) -> Result<(), i32> {
     if n == 0 {
-        return (0, Ok(0));
+        return Ok(());
     }
-    if userptr::validate_user_buffer(ptr as *const u8, n).is_err() {
-        return (0, Err(EFAULT));
+    crate::syscall::userptr::validate_user_buffer(ptr as *const u8, n).map_err(|_| crate::syscall::errno::EFAULT)
+}
+
+/// Copy the bytes a read took from a queue to user address `ptr`. Returns how
+/// many went before a fault, or EFAULT when none did. Called with no lock held:
+/// the caller sleeps while a page of the buffer is brought in, and whoever spun
+/// on its lock meanwhile could keep it from running again.
+pub(crate) fn copy_read(ptr: u64, bytes: &[u8]) -> Result<usize, i32> {
+    match crate::syscall::userptr::write_user_prefix(ptr, bytes.as_ptr(), bytes.len()) {
+        0 if !bytes.is_empty() => Err(crate::syscall::errno::EFAULT),
+        copied => Ok(copied),
     }
-    let mut piece = [0; 64];
-    let (mut taken, mut delivered) = (0, 0);
-    while taken < n {
-        let wanted = piece.len().min(n - taken);
-        let got = take(&mut piece[..wanted]);
-        if got == 0 {
-            break;
-        }
-        taken += got;
-        let copied = userptr::write_user_prefix(ptr + delivered as u64, piece.as_ptr(), got);
-        delivered += copied;
-        if copied < got {
-            return (taken, if delivered == 0 { Err(EFAULT) } else { Ok(delivered) });
-        }
-    }
-    (taken, Ok(delivered))
 }
 
 /// Initialize the TTY subsystem

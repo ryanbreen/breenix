@@ -535,18 +535,14 @@ impl LineDiscipline {
         }
     }
 
-    /// `read` to user address `buf_ptr`: the bytes taken, and the result
-    /// (`tty::read_to_user`). An end-of-file record is (0, Err(EOF_MARKER)).
-    pub fn read_user(&mut self, buf_ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        let available = if self.termios.is_canonical() {
-            match self.record_len() {
-                Some(0) if max > 0 => return (0, self.read(&mut [0])),
-                remaining => remaining.unwrap_or(0),
-            }
+    /// The most bytes `read` can return now: what is left of the first completed
+    /// line, or in noncanonical mode all the input.
+    pub fn next_read(&self) -> usize {
+        if self.termios.is_canonical() {
+            self.record_len().unwrap_or(0)
         } else {
             self.raw_queue.len()
-        };
-        super::read_to_user(buf_ptr, max.min(available), |piece| self.read(piece).unwrap_or(0))
+        }
     }
 
     /// Check if there is data available for reading
@@ -1388,21 +1384,4 @@ mod tests {
         assert_eq!(ld.read(&mut buf), Ok(1));
         assert_eq!(buf[0], b'y');
     }
-
-    #[test]
-    fn a_read_to_an_address_outside_user_space_takes_no_input() {
-        let mut ld = LineDiscipline::new();
-        for &c in b"record\n" { ld.input_char(c, &mut null_echo); }
-        let mut scratch = [0; 16];
-        assert_eq!(ld.read_user(0, 16), (0, Err(14)));
-        assert_eq!(ld.bytes_available(), 7);
-        assert_eq!(ld.read(&mut scratch), Ok(7));
-        assert_eq!(&scratch[..7], b"record\n");
-        ld.termios_mut().set_raw();
-        ld.input_char(b'x', &mut null_echo);
-        assert_eq!(ld.read_user(0, 16), (0, Err(14)));
-        assert_eq!(ld.read(&mut scratch), Ok(1));
-        assert_eq!(scratch[0], b'x');
-    }
-
 }

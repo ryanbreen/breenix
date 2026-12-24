@@ -5,7 +5,7 @@
 //! - TIOCGPGRP/TIOCSPGRP: Get/set foreground process group
 //! - TIOCGWINSZ: Get window size (stub for now)
 
-use super::ctty::{self, TtyRef};
+use super::ctty::{self, TtyId, TtyRef};
 use super::jobctl::{self, JobOp};
 use super::pty::PtyPair;
 use super::termios::{Termios, IoctlTermios};
@@ -210,7 +210,8 @@ pub fn handle_tiocgpgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
 
 /// Handle TIOCSPGRP - set foreground process group
 ///
-/// Sets the foreground process group ID for the terminal.
+/// Sets the foreground process group ID for the terminal. POSIX tcsetpgrp:
+/// ENOTTY unless it is the caller's controlling terminal and its session's.
 pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     if arg == 0 {
         return Err(EFAULT);
@@ -228,13 +229,13 @@ pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
     // store, so creation cannot find the group dead in between.
     let tid = crate::task::scheduler::current_thread_id();
     let manager = crate::process::manager();
-    let member_in_session = manager.as_ref().is_some_and(|pm| {
-        let Some((_, me)) = tid.and_then(|tid| pm.find_process_by_thread(tid)) else {
-            return false;
-        };
-        pm.iter_processes().any(|(_, p)| {
-            !p.is_tombstone() && p.pgid.as_u64() == pgrp as u64 && p.sid == me.sid
-        })
+    let pm = manager.as_ref().ok_or(EPERM)?;
+    let (_, me) = tid.and_then(|tid| pm.find_process_by_thread(tid)).ok_or(EPERM)?;
+    if me.ctty != Some(TtyId::Vt(tty.vt() as u8)) || tty.get_session() != Some(me.sid) {
+        return Err(ENOTTY);
+    }
+    let member_in_session = pm.iter_processes().any(|(_, p)| {
+        !p.is_tombstone() && p.pgid.as_u64() == pgrp as u64 && p.sid == me.sid
     });
     if !member_in_session {
         return Err(EPERM);
@@ -295,28 +296,30 @@ pub enum Side {
     Console,
 }
 
-/// Dispatch an ioctl on terminal `t`, made on `side`. TIOCSCTTY, which needs
+/// Run `request` on terminal `t`, made on `side`. Each request stands here with
+/// the job control its page asks for (POSIX.1-2024 11.1.4, and tcsetattr,
+/// tcdrain, tcflush, tcflow, tcsendbreak, and tcsetpgrp). TIOCSCTTY, which needs
 /// the descriptor's access mode, goes to `ctty::take` instead. Called with no
 /// locks held.
 pub fn dispatch(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
-    if side == Side::Slave && t.hung_up() {
-        return Err(if request == TIOCSPGRP { ENOTTY } else { EIO });
-    }
-    // POSIX.1-2024 11.1.4 and the pages of tcsetattr, tcdrain, tcflush, tcflow,
-    // tcsendbreak, and tcsetpgrp: a background process may not change its
-    // controlling terminal. On a master that holds for the attributes, which
-    // are the slave's.
-    let attributes = matches!(request, TCSETS | TCSETSW | TCSETSF);
-    let changes = matches!(request, TCSBRK | TCSBRKP | TCXONC | TCFLSH | TIOCSPGRP);
-    if attributes || (changes && side != Side::Master) {
-        jobctl::check(t, JobOp::Change)?;
-    }
-    match (t, request) {
-        (_, TIOCNOTTY | TIOCGSID) => ctty::ioctl(t, side, request, arg),
-        (_, TIOCGPGRP | TIOCSPGRP) => jobctl::ioctl(t, side, request, arg),
-        (TtyRef::Vt(tty), _) if vt_ioctl::handles(request) => vt_ioctl::ioctl(tty.vt(), request, arg),
-        (TtyRef::Vt(tty), _) => tty_ioctl(tty, request, arg),
-        (TtyRef::Pty(pair), _) => pty_ioctl(pair, side, request, arg),
+    let foreground = || jobctl::check(t, JobOp::Change);
+    let device = || match t {
+        TtyRef::Pty(pair) => pty_ioctl(pair, side, request, arg),
+        TtyRef::Vt(tty) if vt_ioctl::handles(request) => vt_ioctl::ioctl(tty.vt(), request, arg),
+        TtyRef::Vt(tty) => tty_ioctl(tty, request, arg),
+    };
+    match (request, side) {
+        // The master has closed: the slave is no session's terminal, and it
+        // answers nothing else.
+        (TIOCSPGRP, Side::Slave) if t.hung_up() => Err(ENOTTY),
+        (_, Side::Slave) if t.hung_up() => Err(EIO),
+        (TIOCNOTTY | TIOCGSID, _) => ctty::ioctl(t, side, request, arg),
+        (TIOCGPGRP, _) | (TIOCSPGRP, Side::Master) => jobctl::ioctl(t, side, request, arg),
+        (TIOCSPGRP, _) => foreground().and_then(|()| jobctl::ioctl(t, side, request, arg)),
+        // A master's queues and flow are its own, and its attributes the slave's.
+        (TCSBRK | TCSBRKP | TCXONC | TCFLSH, Side::Master) => device(),
+        (TCSETS | TCSETSW | TCSETSF | TCSBRK | TCSBRKP | TCXONC | TCFLSH, _) => foreground().and_then(|()| device()),
+        _ => device(),
     }
 }
 
