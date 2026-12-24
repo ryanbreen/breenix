@@ -2,12 +2,34 @@
 
 const SECONDS: u8 = 0x00;
 const MINUTES: u8 = 0x02;
+const HOURS: u8 = 0x04;
+const DAY: u8 = 0x07;
+const MONTH: u8 = 0x08;
+const YEAR: u8 = 0x09;
 const STATUS_A: u8 = 0x0a;
 const STATUS_B: u8 = 0x0b;
 const UIP: u8 = 0x80;
 
+/// One whole calendar as [seconds, minutes, hours, day, month, year, status B],
+/// or no calendar when an update could have touched it. The caller serializes the
+/// index/data pair and masks interrupts.
+///
+/// UIP clear means that no update starts for at least 244 us (MC146818A, register
+/// A). A stalled reader can still meet a whole update inside its reads, with UIP
+/// clear on both sides. Each update advances the seconds, so the seconds are read
+/// again last: if they did not change, no update came between.
 pub(crate) fn snapshot(mut read: impl FnMut(u8) -> u8) -> Option<[u8; 7]> {
-    todo!()
+    if read(STATUS_A) & UIP != 0 {
+        return None;
+    }
+    let raw = [SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR, STATUS_B].map(&mut read);
+    let updating = read(STATUS_A) & UIP != 0;
+    let updated = read(SECONDS) != raw[0];
+    if updating || updated {
+        None
+    } else {
+        Some(raw)
+    }
 }
 
 /// Live seconds and minutes after a status A read with UIP clear. UIP clear means no
@@ -94,7 +116,11 @@ pub(crate) struct Timing {
     /// A reading whose accesses span this long is refused, and a cached calendar
     /// older than this is read again whole.
     pub(crate) budget: u64,
+    /// The pause between two attempts, in which the caller holds neither the
+    /// port pair nor masked interrupts.
     pub(crate) gap: u64,
+    /// The limit of `read`. An update keeps UIP set for up to 2228 us (244 us and
+    /// then 1984 us; MC146818A, table 5), so a quarter of this must exceed that.
     pub(crate) timeout: u64,
 }
 
@@ -144,13 +170,31 @@ pub(crate) fn attempt(
     }
 }
 
+/// Attempt a reading until there is one, or until `timing.timeout` has passed.
+///
+/// One round, an attempt and its pause, uses up at most a quarter of the timeout.
+/// A machine that is descheduled inside an attempt loses that attempt, and still has
+/// time to wait out an update.
 pub(crate) fn read(
     timing: &Timing,
     mut now: impl FnMut() -> u64,
     mut attempt: impl FnMut() -> Option<[u8; 7]>,
     mut pause: impl FnMut(),
 ) -> Option<[u8; 7]> {
-    todo!()
+    let mut spent = 0u64;
+    let mut began = now();
+    loop {
+        if let Some(raw) = attempt() {
+            return Some(raw);
+        }
+        if spent >= timing.timeout {
+            return None;
+        }
+        pause();
+        let ended = now();
+        spent += ended.wrapping_sub(began).min(timing.timeout / 4);
+        began = ended;
+    }
 }
 
 #[cfg(test)]

@@ -39,6 +39,10 @@ const STATUS_DRIVER: u8 = 2;
 const STATUS_DRIVER_OK: u8 = 4;
 const STATUS_FEATURES_OK: u8 = 8;
 
+/// VIRTQ_AVAIL_F_NO_INTERRUPT in the available ring's flags: the driver asks for no
+/// interrupt when a buffer is used (Virtio 1.1, 2.6.7). The device may still send one.
+const AVAIL_F_NO_INTERRUPT: u16 = 1;
+
 /// VirtIO network features
 const FEATURE_MAC: u32 = 1 << 5;
 const FEATURE_STATUS: u32 = 1 << 16;
@@ -1135,8 +1139,33 @@ pub fn msi_interrupt_count() -> u32 {
     NET_PCI_MSI_COUNT.load(Ordering::Relaxed)
 }
 
+/// Ask the device for receive interrupts, or for none. The write reaches memory
+/// before any later access: turning them on is a store that a load of the used index
+/// must follow (Virtio 1.1, 2.6.7.1).
+fn set_rx_interrupts(wanted: bool) {
+    let flags = if wanted { 0 } else { AVAIL_F_NO_INTERRUPT };
+    // SAFETY: the driver alone writes the available ring's flags, one aligned u16.
+    unsafe {
+        let q = &raw mut PCI_RX_QUEUE;
+        write_volatile(&mut (*q).avail.flags, flags);
+    }
+    fence(Ordering::SeqCst);
+}
+
+/// The device's interrupt: hold off more for receive, and leave the frames to NetRx.
+/// `reenable_and_check_race` asks for them again once the ring is drained.
 pub fn handle_interrupt() {
-    todo!()
+    // SAFETY: init sets the state before it enables the interrupt, and `bar0_virt` stays.
+    let Some(bar0_virt) = (unsafe { (*(&raw const NET_PCI_STATE)).as_ref().map(|s| s.bar0_virt) }) else {
+        return;
+    };
+    NET_PCI_MSI_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::tracing::providers::net_rx::count_msi();
+    // Reading the ISR status clears it and ends the interrupt (Virtio 1.1, 4.1.4.5).
+    let _ = reg_read_u8(bar0_virt, REG_ISR_STATUS);
+    set_rx_interrupts(false);
+    crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
+    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
 }
 
 fn rx_queue_sample(raced: bool) -> u64 {
@@ -1179,8 +1208,27 @@ pub fn rx_used_pending() -> bool {
     }
 }
 
+/// Ask for receive interrupts again after the ring was drained. A frame that came
+/// before the device saw the request raises none, so the used index is read again
+/// (Virtio 1.1, 2.6.7.1). True means that one did come: interrupts are held off once
+/// more, and the caller must drain again.
 pub fn reenable_and_check_race() -> bool {
-    todo!()
+    use crate::tracing::providers::net_rx;
+
+    if NET_PCI_IRQ.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    net_rx::count_rearm_check();
+    set_rx_interrupts(true);
+    let raced = rx_used_pending();
+    if raced {
+        set_rx_interrupts(false);
+        net_rx::count_rearm_race();
+    } else {
+        net_rx::count_rearm_armed();
+    }
+    record_rearm_sample(raced);
+    raced
 }
 
 /// Diagnostic: dump RX queue state for debugging MSI-X issues.

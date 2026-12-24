@@ -30,12 +30,22 @@ pub mod desc_flags {
 mod layout;
 pub use layout::{VirtqAvail, VirtqDesc, VirtqUsed, VirtqUsedElem};
 
+/// The free descriptors are a list through their own `next` fields, which the
+/// device does not read until a chain is offered. A chain is taken from the front
+/// with its links in place, and goes back to the front whole.
 pub struct Virtqueue {
     desc: *mut VirtqDesc,
     avail: *mut VirtqAvail,
     used: *mut VirtqUsed,
     phys_addr: u64,
     queue_size: u16,
+    /// The first free descriptor, if `free_count` is not 0.
+    free_head: u16,
+    free_count: u16,
+    /// The available index: how many chains were offered, modulo 2^16.
+    offered: u16,
+    /// How many used entries were taken, modulo 2^16.
+    taken: u16,
     frames: [Option<PhysFrame>; 4],
     num_frames: usize,
 }
@@ -129,6 +139,9 @@ impl Virtqueue {
             core::ptr::write_bytes(desc, 0, queue_size as usize);
             core::ptr::write_bytes(avail as *mut u8, 0, avail_size_full);
             core::ptr::write_bytes(used as *mut u8, 0, used_size_full);
+            for index in 1..queue_size {
+                (*desc.add(index as usize - 1)).next = index;
+            }
         }
 
         log::debug!(
@@ -149,6 +162,10 @@ impl Virtqueue {
             used,
             phys_addr,
             queue_size,
+            free_head: 0,
+            free_count: queue_size,
+            offered: 0,
+            taken: 0,
             frames,
             num_frames: num_pages,
         })
@@ -187,20 +204,91 @@ impl Virtqueue {
         self.queue_size
     }
 
+    /// Make the descriptors of a chain that `take_completed` returned free again.
     pub fn release_chain(&mut self, head: u16) {
-        todo!()
+        if head >= self.queue_size {
+            return;
+        }
+        // SAFETY: `head` and each link name a descriptor of this queue, and the
+        // device is done with the chain, so only this driver uses them.
+        unsafe {
+            let mut last = self.desc.add(head as usize);
+            let mut length = 1;
+            while (*last).flags & desc_flags::NEXT != 0 {
+                last = self.desc.add((*last).next as usize);
+                length += 1;
+            }
+            (*last).next = self.free_head;
+            self.free_count += length;
+        }
+        self.free_head = head;
     }
 
+    /// Offer one buffer to the device: `post_chain` of one. The caller notifies
+    /// the device.
     pub fn post_buffer(&mut self, phys_addr: u64, len: u32, device_writable: bool) -> Option<u16> {
-        todo!()
+        self.post_chain(&[(phys_addr, len, device_writable)])
     }
 
+    /// Offer a chain of buffers, each an address, a length, and whether the device
+    /// writes it. Returns the index of its first descriptor, or no index, with
+    /// nothing taken, when `buffers` is empty or does not fit. The caller notifies
+    /// the device.
+    ///
+    /// Virtio 1.0, 2.4.13: fill the descriptors, put the head in the ring, and then
+    /// publish the new index.
     pub fn post_chain(&mut self, buffers: &[(u64, u32, bool)]) -> Option<u16> {
-        todo!()
+        if buffers.is_empty() || buffers.len() > self.free_count as usize {
+            return None;
+        }
+        let head = self.free_head;
+        let mut index = head;
+        for (position, &(addr, len, device_writable)) in buffers.iter().enumerate() {
+            let more = if position + 1 < buffers.len() { desc_flags::NEXT } else { 0 };
+            let write = if device_writable { desc_flags::WRITE } else { 0 };
+            // SAFETY: the free list has `free_count` descriptors of this queue, and
+            // the device does not use a free one.
+            unsafe {
+                let desc = &mut *self.desc.add(index as usize);
+                desc.addr = addr;
+                desc.len = len;
+                desc.flags = more | write;
+                index = desc.next;
+            }
+        }
+        self.free_head = index;
+        self.free_count -= buffers.len() as u16;
+
+        let slot = (self.offered % self.queue_size) as usize;
+        self.offered = self.offered.wrapping_add(1);
+        // SAFETY: `slot` is below the queue size, and only the driver writes the
+        // available ring.
+        unsafe {
+            core::ptr::write_volatile(&raw mut (*self.avail).ring[slot], head);
+            // The device can use the entry as soon as it sees the index.
+            fence(Ordering::Release);
+            core::ptr::write_volatile(&raw mut (*self.avail).idx, self.offered);
+        }
+        Some(head)
     }
 
+    /// The next chain the device finished, as its first descriptor and the bytes
+    /// the device wrote. An entry that names no descriptor of this queue is dropped.
     pub fn take_completed(&mut self) -> Option<(u16, u32)> {
-        todo!()
+        // SAFETY: the used ring stays mapped, and `slot` is below the queue size.
+        unsafe {
+            while self.taken != core::ptr::read_volatile(&raw const (*self.used).idx) {
+                // The entries below the index are read after it (virtio 1.0, 2.4.14).
+                fence(Ordering::Acquire);
+                let slot = (self.taken % self.queue_size) as usize;
+                let entry = core::ptr::read_volatile(&raw const (*self.used).ring[slot]);
+                self.taken = self.taken.wrapping_add(1);
+                if entry.id < u32::from(self.queue_size) {
+                    return Some((entry.id as u16, entry.len));
+                }
+            }
+        }
+        None
     }
 
     /// Debug: get current used ring idx from device

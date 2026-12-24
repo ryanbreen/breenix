@@ -89,6 +89,10 @@ mod regs {
     pub const DEVICE_CONFIG: u16 = 0x14;
 }
 
+/// Status reads that `init` allows a reset to take.
+#[cfg(target_arch = "x86_64")]
+const RESET_POLLS: u32 = 1_000_000;
+
 /// VirtIO device abstraction (x86_64 legacy I/O port interface)
 ///
 /// Provides access to the VirtIO legacy I/O port interface.
@@ -253,8 +257,13 @@ impl VirtioDevice {
             self.write_u32(regs::QUEUE_ADDRESS, 0);
         }
 
-        // Step 1: Reset the device
-        todo!();
+        // Step 1: Reset the device. It is done when the status reads 0 (virtio 1.0,
+        // 4.1.4.3.2). One status read is a port access of about a microsecond, so
+        // the bound is on the order of a second.
+        self.reset();
+        if !(0..RESET_POLLS).any(|_| self.read_status() == 0) {
+            log::warn!("VirtIO: device did not finish its reset, status={:#x}", self.read_status());
+        }
 
         // Step 2: Set ACKNOWLEDGE status bit
         self.write_status(status::ACKNOWLEDGE);

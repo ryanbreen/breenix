@@ -49,13 +49,18 @@ const PCI_PROG_IF_NVME: u8 = 0x02;
 
 /// Queue depths. Both queues fit in one page:
 /// SQ entries are 64 bytes, CQ entries 16 bytes.
-const ADMIN_QUEUE_DEPTH: u16 = todo!();
+///
+/// `init` sends one admin command at a time, so any depth from 2 on would do
+/// (NVMe 1.4, 3.1.8). It is not above the I/O depth, so it excludes no controller.
+const ADMIN_QUEUE_DEPTH: u16 = 16;
 const IO_QUEUE_DEPTH: u16 = 32;
 const IO_QUEUE_ID: u16 = 1;
 
 const IO_COMPLETION_TIMEOUT_NS: u64 = 5_000_000_000;
 const EARLY_IO_COMPLETION_TIMEOUT_NS: u64 = 100_000_000_000;
-const ADMIN_COMMAND_TIMEOUT_NS: u64 = todo!();
+/// `init` sends only Identify, Set Features, and queue creation. None of them
+/// waits for the medium, so they get the bound of one I/O command.
+const ADMIN_COMMAND_TIMEOUT_NS: u64 = IO_COMPLETION_TIMEOUT_NS;
 /// CAP.TO is in units of 500 milliseconds.
 const READY_TIMEOUT_UNIT_NS: u64 = 500_000_000;
 /// A polled command is busy-polled this long before a scheduler thread

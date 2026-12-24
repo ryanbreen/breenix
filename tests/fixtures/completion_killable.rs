@@ -135,7 +135,7 @@ mod task {
     }
     #[path = "@ROOT@/kernel/src/task/completion.rs"] pub mod completion;
     pub mod thread {
-        #[derive(Clone,Copy,Debug,PartialEq)] pub enum ThreadState { Running, BlockedOnIO }
+        #[derive(Clone,Copy,Debug,PartialEq)] pub enum ThreadState { Running, Ready, BlockedOnIO }
         pub struct Thread {
             pub state:ThreadState,
             pub blocked_in_syscall:bool,

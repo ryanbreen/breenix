@@ -43,25 +43,25 @@ const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 // Common Configuration Register Offsets (VirtIO 1.0 spec, section 4.1.4.3)
 // =============================================================================
 
-const CFG_DEVICE_FEATURE_SELECT: usize = todo!();
-const CFG_DEVICE_FEATURE: usize = todo!();
-const CFG_DRIVER_FEATURE_SELECT: usize = todo!();
-const CFG_DRIVER_FEATURE: usize = todo!();
-const CFG_CONFIG_MSIX_VECTOR: usize = todo!();
-const CFG_NUM_QUEUES: usize = todo!();
-const CFG_DEVICE_STATUS: usize = todo!();
-const CFG_CONFIG_GENERATION: usize = todo!();
-const CFG_QUEUE_SELECT: usize = todo!();
-const CFG_QUEUE_SIZE: usize = todo!();
-const CFG_QUEUE_MSIX_VECTOR: usize = todo!();
-const CFG_QUEUE_ENABLE: usize = todo!();
-const CFG_QUEUE_NOTIFY_OFF: usize = todo!();
-const CFG_QUEUE_DESC_LOW: usize = todo!();
-const CFG_QUEUE_DESC_HIGH: usize = todo!();
-const CFG_QUEUE_DRIVER_LOW: usize = todo!();
-const CFG_QUEUE_DRIVER_HIGH: usize = todo!();
-const CFG_QUEUE_DEVICE_LOW: usize = todo!();
-const CFG_QUEUE_DEVICE_HIGH: usize = todo!();
+const CFG_DEVICE_FEATURE_SELECT: usize = 0x00;
+const CFG_DEVICE_FEATURE: usize = 0x04;
+const CFG_DRIVER_FEATURE_SELECT: usize = 0x08;
+const CFG_DRIVER_FEATURE: usize = 0x0c;
+const CFG_CONFIG_MSIX_VECTOR: usize = 0x10;
+const CFG_NUM_QUEUES: usize = 0x12;
+const CFG_DEVICE_STATUS: usize = 0x14;
+const CFG_CONFIG_GENERATION: usize = 0x15;
+const CFG_QUEUE_SELECT: usize = 0x16;
+const CFG_QUEUE_SIZE: usize = 0x18;
+const CFG_QUEUE_MSIX_VECTOR: usize = 0x1a;
+const CFG_QUEUE_ENABLE: usize = 0x1c;
+const CFG_QUEUE_NOTIFY_OFF: usize = 0x1e;
+const CFG_QUEUE_DESC_LOW: usize = 0x20;
+const CFG_QUEUE_DESC_HIGH: usize = 0x24;
+const CFG_QUEUE_DRIVER_LOW: usize = 0x28;
+const CFG_QUEUE_DRIVER_HIGH: usize = 0x2c;
+const CFG_QUEUE_DEVICE_LOW: usize = 0x30;
+const CFG_QUEUE_DEVICE_HIGH: usize = 0x34;
 
 // =============================================================================
 // VirtIO Status Bits

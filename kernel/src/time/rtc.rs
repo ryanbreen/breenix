@@ -69,7 +69,30 @@ fn read_rtc_raw() -> Result<RTCTime, &'static str> {
 
 #[cfg(target_arch = "x86_64")]
 fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static str> {
-    todo!()
+    let now = super::tsc::read_tsc_serialized;
+    let hz = super::tsc::frequency_hz();
+    let timing = cmos::Timing {
+        // 244 us, rounded down: 1/4096 s is 244.1 us.
+        quiet: hz / 4096,
+        budget: hz / 2,
+        gap: hz / 10_000,
+        timeout: hz / 100,
+    };
+    cmos::read(
+        &timing,
+        now,
+        || crate::arch_without_interrupts(|| {
+            cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut { now }, &mut read)
+        }),
+        || {
+            let began = now();
+            while now().wrapping_sub(began) < timing.gap {
+                core::hint::spin_loop();
+            }
+        },
+    )
+    .map(decode_rtc)
+    .ok_or("the RTC gave no calendar")
 }
 
 #[cfg(target_arch = "x86_64")]

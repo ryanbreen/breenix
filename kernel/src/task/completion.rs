@@ -55,6 +55,7 @@
 //! MY_COMP.complete(TOKEN);
 //! ```
 
+use super::thread::ThreadState;
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 
 /// POSIX EINTR errno value.
@@ -114,9 +115,21 @@ fn trace_wait_timeout_stage(stage: u16) {
     );
 }
 
-#[inline]
+/// Return the current thread to running after a wait, however the wait ended.
+/// A wake leaves it Ready, or it can still be published blocked: the device was
+/// done before the switch, or a signal or the deadline ended the wait. No wake
+/// would undo that publication, so the waiter does.
 fn end_current_wait() {
-    todo!()
+    crate::task::scheduler::with_current(|sched| {
+        if let Some(thread) = sched.current_thread_mut() {
+            thread.blocked_in_syscall = false;
+            thread.uninterruptible_io = false;
+            thread.wake_time_ns = None;
+            if matches!(thread.state, ThreadState::BlockedOnIO | ThreadState::Ready) {
+                thread.set_running();
+            }
+        }
+    });
 }
 
 /// The error a wait from a context that may neither park nor poll returns,
@@ -124,14 +137,24 @@ fn end_current_wait() {
 /// success.
 pub const NOT_SLEEPABLE: i32 = 5;
 
+/// Which pending signals end a wait early.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WaitMode {
+    /// Any signal that interrupts a system call (POSIX.1-2017, XSH 2.4.4).
+    Interruptible,
+    /// SIGKILL only.
+    Killable,
+    /// None: the hardware owns the caller's buffers until it is done.
     Uninterruptible,
 }
 
 impl WaitMode {
     fn signal_pending(self) -> bool {
-        todo!()
+        match self {
+            WaitMode::Interruptible => crate::syscall::check_signals_for_eintr().is_some(),
+            WaitMode::Killable => crate::syscall::fatal_signal_pending(),
+            WaitMode::Uninterruptible => false,
+        }
     }
 }
 
@@ -189,33 +212,43 @@ impl Completion {
         self.waiter.load(Ordering::Acquire)
     }
 
+    /// Wait until `complete(expected_token)`, for at most `timeout_ns`.
+    ///
+    /// `Ok(true)` when it completed, `Ok(false)` when the time ran out,
+    /// `Err(EINTR)` when a signal that interrupts a system call is pending, and
+    /// `Err(NOT_SLEEPABLE)` in a context that may neither park nor poll.
     pub fn wait_timeout(&self, expected_token: u32, timeout_ns: u64) -> Result<bool, i32> {
-        todo!()
+        self.wait_timeout_inner(expected_token, timeout_ns, WaitMode::Interruptible)
     }
 
+    /// `wait_timeout` that no signal ends, for a command whose buffers the
+    /// hardware may still write.
     pub fn wait_timeout_uninterruptible(
         &self,
         expected_token: u32,
         timeout_ns: u64,
     ) -> Result<bool, i32> {
-        todo!()
+        self.wait_timeout_inner(expected_token, timeout_ns, WaitMode::Uninterruptible)
     }
 
+    /// `wait_timeout_uninterruptible` that reports each stage to `observe`. The
+    /// observer runs under the scheduler lock at `Park`, and decides nothing.
     pub(crate) fn wait_timeout_uninterruptible_observed(
         &self,
         expected_token: u32,
         timeout_ns: u64,
         observe: impl Fn(WaitStage),
     ) -> Result<bool, i32> {
-        todo!()
+        self.wait_timeout_inner_observed(expected_token, timeout_ns, WaitMode::Uninterruptible, observe)
     }
 
+    /// `wait_timeout` that only a pending SIGKILL ends early.
     pub fn wait_timeout_killable(
         &self,
         expected_token: u32,
         timeout_ns: u64,
     ) -> Result<bool, i32> {
-        todo!()
+        self.wait_timeout_inner(expected_token, timeout_ns, WaitMode::Killable)
     }
 
     fn wait_timeout_inner(
