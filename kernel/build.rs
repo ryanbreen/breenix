@@ -126,7 +126,6 @@ fn host_tool(pin: &str, tool: &str, out_dir: &Path) -> Command {
 fn build_host_bas(toolchain: &Path, out_dir: &Path) -> (PathBuf, String) {
     for path in [
         "Cargo.toml",
-        "Cargo.lock",
         "rust-toolchain.toml",
         "bas/Cargo.toml",
         "bas/src",
@@ -170,7 +169,7 @@ fn build_host_bas(toolchain: &Path, out_dir: &Path) -> (PathBuf, String) {
         .args([
             "build",
             "--offline",
-            "--locked",
+            "-Zunstable-options",
             "--release",
             "--jobs",
             "4",
@@ -179,6 +178,8 @@ fn build_host_bas(toolchain: &Path, out_dir: &Path) -> (PathBuf, String) {
         ])
         .arg("--target-dir")
         .arg(&target_dir)
+        .arg("--lockfile-path") // See toolchain/Cargo.toml.
+        .arg(target_dir.join("Cargo.lock"))
         .arg("--manifest-path")
         .arg(toolchain.join("Cargo.toml"))
         .args(["-p", "bas", "--bin", "bas"])

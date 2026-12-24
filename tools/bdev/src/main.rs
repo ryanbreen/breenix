@@ -557,7 +557,8 @@ fn cargo_words(source: &str, cache: &str, id: &str, package: &str) -> Vec<String
         format!("{source}/toolchain"),
         "build".into(),
         "--offline".into(),
-        "--frozen".into(),
+        // See toolchain/Cargo.toml.
+        format!("--lockfile-path={cache}/target/Cargo.lock"),
         "--profile".into(),
         "selfhost".into(),
         "--target".into(),

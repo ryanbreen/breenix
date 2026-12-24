@@ -21,6 +21,7 @@ loader.exec_module(reference)
 ROOT = reference.ROOT
 FIXTURES = ROOT / "toolchain/corpus/assembler"
 WORKSPACE = ROOT / "toolchain"
+LOCKFILE = ("-Zunstable-options", "--lockfile-path=target/Cargo.lock")  # See toolchain/Cargo.toml.
 TOOLS = ("bas", "bld", "bar", "bnm")
 LINKER_SOURCES = ("got-main.c", "got-entry.s", "archive-value-with-long-name.s", "tls-template.c")
 PROGRAMS = ("sse-exit", "x87-exit")
@@ -53,7 +54,7 @@ def remap_flags(env):
 
 def cargo_tools(cargo, env, target, target_dir, packages, extra=()):
     subprocess.run([
-        *cargo, "--locked", "--manifest-path", str(WORKSPACE / "Cargo.toml"),
+        *cargo, *LOCKFILE, "--manifest-path", str(WORKSPACE / "Cargo.toml"),
         "--target", str(target), "--target-dir", str(target_dir),
         *(flag for package in packages for flag in ("-p", package, "--bin", package)),
         *extra,
@@ -134,7 +135,7 @@ def build_guest_tools(arch, work, dev, clang, cargo, env, rustc_record):
     brt_features = ("--features", "exports") if arch == "aarch64" else ()
     archives = (
         ("interop", interop_target, WORKSPACE / "corpus/interop/rust/Cargo.toml", ()),
-        ("brt", target_json, WORKSPACE / "Cargo.toml", ("--locked", "-p", "brt", "--lib", *brt_features)),
+        ("brt", target_json, WORKSPACE / "Cargo.toml", (*LOCKFILE, "-p", "brt", "--lib", *brt_features)),
     )
     archive_flags = [*remap, "-C", f"metadata=breenix_std_{fork}"]
     archive_env = dict(env, __CARGO_TESTS_ONLY_SRC_ROOT=str(library),

@@ -51,6 +51,10 @@ name = "bobj"
 version = "0.1.0"
 
 [[package]]
+name = "breengel-abi"
+version = "0.1.0"
+
+[[package]]
 name = "brt"
 version = "0.1.0"
 
@@ -60,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -79,5 +84,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-sys"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "libbreenix",
+]
+
+[[package]]
 name = "elfcheck"
 version = "0.1.0"
+
+[[package]]
+name = "gpu-abi"
+version = "0.1.0"
+
+[[package]]
+name = "input-abi"
+version = "0.1.0"
+
+[[package]]
+name = "libbreenix"
+version = "0.1.0"
+dependencies = [
+ "breengel-abi",
+ "gpu-abi",
+ "input-abi",
+]

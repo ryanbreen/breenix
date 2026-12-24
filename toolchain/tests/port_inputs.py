@@ -390,7 +390,8 @@ def stage_k7_twins():
         for name, sha256 in std_pins.items():
             retain(pinned(deps / name, sha256), rustlib / name)
         env[std_key] = rustlib
-    run("cargo", "build", "--locked", "--release", "-p", "bld", cwd=ROOT / "toolchain")
+    run("cargo", "build", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+        "--release", "-p", "bld", cwd=ROOT / "toolchain")
     return env
 
 

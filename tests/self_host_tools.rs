@@ -86,7 +86,8 @@ fn aarch64_text_bytes_match_arm_encoding_fixture() {
     let object = fixture.0.join("encodings.o");
     let corpus = PathBuf::from("toolchain/corpus/assembler-aarch64");
     let status = Command::new("cargo")
-        .args(["run", "--locked", "--manifest-path", "toolchain/Cargo.toml", "-p", "bas", "--"])
+        .args(["run", "-Zunstable-options", "--lockfile-path=toolchain/target/Cargo.lock"])
+        .args(["--manifest-path", "toolchain/Cargo.toml", "-p", "bas", "--"])
         .args(["--target", "aarch64", "-o"])
         .arg(&object)
         .arg(corpus.join("encodings.s"))

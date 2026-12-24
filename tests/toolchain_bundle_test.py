@@ -684,8 +684,9 @@ int main(void) {
         self.assertEqual(len(names), 30)
         with tempfile.TemporaryDirectory(prefix="toolchain-arm-host-link-") as temp:
             env = dict(os.environ, RUSTC=str(self.rustc))
-            subprocess.run(["cargo", f"+{CHANNEL}", "build", "--release", "--locked",
-                            "--manifest-path", WORKSPACE / "Cargo.toml", "--target-dir", temp,
+            subprocess.run(["cargo", f"+{CHANNEL}", "build", "--release", "-Zunstable-options",
+                            f"--lockfile-path={temp}/Cargo.lock", "--manifest-path",
+                            WORKSPACE / "Cargo.toml", "--target-dir", temp,
                             "-p", "bld", "-p", "elfcheck"], env=env, check=True)
             bld, elfcheck = (Path(temp) / "release" / name for name in ("bld", "elfcheck"))
             obj = corpus / "objs"
@@ -724,7 +725,8 @@ int main(void) {
                 flags = [f"--remap-path-prefix={ROOT}=/breenix", f"--remap-path-prefix={cargo_home}=/cargo"]
             env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
             subprocess.run([
-                "cargo", f"+{CHANNEL}", "build", "--release", "--locked", "-p", "bas",
+                "cargo", f"+{CHANNEL}", "build", "--release", "-p", "bas",
+                "-Zunstable-options", f"--lockfile-path={temp}/Cargo.lock",
                 "--target", host, "--target-dir", temp, "--manifest-path", WORKSPACE / "Cargo.toml",
             ], cwd=WORKSPACE, env=env, check=True, timeout=60)
             bas = Path(temp) / host / "release/bas"

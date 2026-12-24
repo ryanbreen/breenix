@@ -4,6 +4,8 @@
 # bar's in-repo GNU ar front end userland/crates/bu-ar and its std-only path
 # dependencies (DEV-571), so Cargo.lock holds only path packages
 # (toolchain_workspace::lock_has_only_path_packages);
+# a build gives --lockfile-path in its target folder in place of --locked, since what
+# the lock file says of Wonderland's crates can change without a change here;
 # no proc macros or build.rs; forbid unsafe in tools except bmake's signal
 # FFI under E25 ruling 31;
 # overflow checks on in every profile, the shipped one included.
