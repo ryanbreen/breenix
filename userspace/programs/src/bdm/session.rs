@@ -108,7 +108,7 @@ fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
     let mut envp: Vec<*const u8> = environment.iter().map(|v| v.as_ptr().cast()).collect();
     envp.push(core::ptr::null());
     let argv: [*const u8; 2] = [c"bsession".as_ptr().cast(), core::ptr::null()];
-    let umask = LoginDefs::read(Path::new("/")).umask;
+    let umask = LoginDefs::read(Path::new("/")).new_umask();
     let log = format!("{runtime}/{LOG}");
     let seat_fd = seat.fd().raw();
     match process::fork().map_err(|e| format!("fork: {e:?}"))? {
