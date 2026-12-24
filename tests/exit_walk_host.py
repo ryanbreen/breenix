@@ -54,14 +54,14 @@ child_list = ROOT / "kernel/src/process/child_list.rs"
 
 MANAGER_FNS = [
     "get_process", "get_process_mut", "thread_group_peer_ids", "reparent_children_to_init",
-    "pgrp_is_orphaned", "pgrp_has_stopped_member", "take_row_unconditionally",
+    "process_group_is_orphaned", "take_row_unconditionally",
     "reap_row", "remove_row_joined", "iter_processes_mut",
 ]
 # The exit path's own functions, which E1-13b replaced: the parent tree has the
 # list-building forms, this tree the walks (GLUE below calls whichever exists).
 for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_children",
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
-             "mark_orphaned_group", "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
+             "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
              "hand_on_orphan_hangup", "set_process_group"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
@@ -179,7 +179,7 @@ pub struct Row {
     pub terminated: bool,
     pub tombstone: bool,
     pub killed_by_exec: bool,
-    pub group_exit_code: Option<i32>,
+    pub group_end_status: Option<i32>,
     pub group_exit_reported: bool,
     pub exit_code: Option<i32>,
     pub main_thread: Option<Thread>,
@@ -271,7 +271,7 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: ChildList::default(),
         thread_group_id: Some(group), pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
-        killed_by_exec: false, group_exit_code: None, group_exit_reported: false, exit_code: None,
+        killed_by_exec: false, group_end_status: None, group_exit_reported: false, exit_code: None,
         main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount,
     }
 }

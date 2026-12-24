@@ -35,10 +35,7 @@ impl Default for StackT {
     }
 }
 
-/// Per-process alternate signal stack state: the configured stack. Whether a
-/// thread is running on it is a property of its stack pointer (`on_stack`),
-/// as on Linux, so a handler left by longjmp or a stack switch is not taken
-/// for one still running there.
+/// Per-process alternate signal stack state: the configured stack.
 #[derive(Debug, Clone, Copy)]
 pub struct AltStack {
     /// Base address of the alternate stack
@@ -56,10 +53,8 @@ impl Default for AltStack {
 }
 
 impl AltStack {
-    /// Whether user stack pointer `sp` is on this alternate stack. The stack
-    /// grows down, so its top, `base + size`, is on it and `base` is not.
-    pub fn on_stack(&self, sp: u64) -> bool {
-        self.flags & SS_DISABLE == 0 && sp > self.base && sp - self.base <= self.size as u64
+    pub fn contains_sp(&self, sp: u64) -> bool {
+        todo!()
     }
 
     /// The `stack_t` sigaltstack and a handler's `uc_stack` report for a
@@ -67,7 +62,7 @@ impl AltStack {
     pub fn stack_t(&self, sp: u64) -> StackT {
         StackT {
             ss_sp: self.base,
-            ss_flags: if self.on_stack(sp) {
+            ss_flags: if self.contains_sp(sp) {
                 SS_ONSTACK as i32
             } else if self.flags & SS_DISABLE != 0 {
                 SS_DISABLE as i32
@@ -637,17 +632,8 @@ impl SignalMirror {
         (self.pending() | (expired & !ignored)) & !thread.blocked.load(Ordering::Relaxed) & !ignored
     }
 
-    /// The signal delivery would take next, a fault's first and then the
-    /// lowest number: `SignalState::next_deliverable_signal`.
     pub fn next_deliverable(&self, thread: &ThreadSignals) -> Option<u32> {
-        let mut deliverable = self.deliverable(thread);
-        if deliverable == 0 {
-            return None;
-        }
-        if deliverable & SYNCHRONOUS_SIGNALS != 0 {
-            deliverable &= SYNCHRONOUS_SIGNALS;
-        }
-        Some(deliverable.trailing_zeros() + 1)
+        todo!()
     }
 
     /// Whether a restartable wait this thread's next deliverable signal
@@ -1198,35 +1184,12 @@ impl SignalState {
         }
     }
 
-    /// Get the next deliverable signal: a fault's signal first, then the
-    /// lowest number.
-    ///
-    /// Returns None if no signals are pending and unblocked
     pub fn next_deliverable_signal(&self) -> Option<u32> {
-        let mut deliverable = self.pending_set() & !self.blocked() & !self.ignored;
-        if deliverable == 0 {
-            return None;
-        }
-        if deliverable & SYNCHRONOUS_SIGNALS != 0 {
-            deliverable &= SYNCHRONOUS_SIGNALS;
-        }
-        // Find lowest set bit (trailing zeros gives the bit position)
-        let bit = deliverable.trailing_zeros();
-        Some(bit + 1) // Signal numbers are 1-based
+        todo!()
     }
 
-    /// Queue a synchronous fault, with its siginfo, even when its
-    /// disposition blocks or ignores it: then it is unblocked and its action
-    /// reset to SIG_DFL, as Linux's force_sig_info does. The fault's
-    /// information replaces whatever an earlier instance left pending.
-    pub fn force_signal(&mut self, sig: u32, info: SigInfo) {
-        if self.is_blocked(sig) || self.get_handler(sig).is_ignore() {
-            self.unblock_signals(super::constants::sig_mask(sig));
-            self.set_handler(sig, SignalAction::default());
-            self.mark_group_reset(sig);
-        }
-        self.clear_pending(sig);
-        self.set_pending_info(sig, info);
+    pub fn raise_unavoidable(&mut self, sig: u32, info: SigInfo) {
+        todo!()
     }
 
     /// Mark a signal the kernel generated as pending (si_code SI_KERNEL).
@@ -1319,30 +1282,8 @@ impl SignalState {
         true
     }
 
-    /// Generate `sig` as `try_generate` does, except that a realtime signal
-    /// with no memory for its instance is made pending as `generate_unqueued`
-    /// makes it.
     pub fn generate(&mut self, sig: u32, info: SigInfo, process: bool) {
-        if !self.try_generate(sig, info, process) {
-            self.generate_unqueued(sig, info, process);
-        }
-    }
-
-    /// Make `sig` pending without queuing an instance of it, when none of it
-    /// is pending, its siginfo kept as a standard signal's is: what Linux's
-    /// kill does with a realtime signal it cannot queue.
-    pub fn generate_unqueued(&mut self, sig: u32, info: SigInfo, process: bool) {
-        let bit = sig_mask(sig);
-        if self.discards(sig) || self.pending & bit != 0 {
-            return;
-        }
-        self.handlers.info[(sig - 1) as usize] = info;
-        self.pending |= bit;
-        self.thread.return_work.store(true, Ordering::Release);
-        if process {
-            self.process_pending |= bit;
-        }
-        self.sync_mirror();
+        todo!()
     }
 
     /// The siginfo delivery hands the handler of `sig`: a pending standard
@@ -1712,17 +1653,11 @@ pub struct UContext {
     pub uc_sigmask: u64,
 }
 
-/// The x86-64 signal frame: Linux's `rt_sigframe`. The handler is entered
-/// with RSP pointing at `pretcode`, as if called, so its `ret` goes to the
-/// restorer, which calls rt_sigreturn with RSP just above `pretcode`. The
-/// FP/vector image `uc_mcontext.fpstate` points to lies above the frame.
 #[cfg(target_arch = "x86_64")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct SignalFrame {
-    pub pretcode: u64,
     pub uc: UContext,
-    pub info: LinuxSigInfo,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2001,37 +1936,12 @@ impl IntervalTimer {
         old
     }
 
-    /// Expire ITIMER_REAL when `now` (monotonic) has reached it. A periodic
-    /// one keeps its phase and coalesces expirations it missed into this one,
-    /// as Linux restarts it with hrtimer_forward.
     pub fn expire(&self, now: u64) -> bool {
-        self.expire_with(now, |deadline, interval| {
-            // Preserve the periodic phase, coalescing missed expirations.
-            now.saturating_add(interval - (now - deadline) % interval)
-        })
+        todo!()
     }
 
-    /// Expire ITIMER_VIRTUAL or ITIMER_PROF when `now`, the CPU time it
-    /// counts, has reached it. A periodic one reloads by one interval, as
-    /// Linux's check_cpu_itimer does, so CPU time charged in one step -- a
-    /// vCPU the host stopped while the thread ran on it is charged as the
-    /// thread's time -- fires the periods it covered at the next checks
-    /// instead of losing all but one.
     pub fn expire_cpu(&self, now: u64) -> bool {
-        self.expire_with(now, |deadline, interval| deadline.saturating_add(interval))
-    }
-
-    fn expire_with(&self, now: u64, reload: impl FnOnce(u64, u64) -> u64) -> bool {
-        if !self.active.load(Ordering::Acquire) { return false; }
-        let Some(mut value) = self.value.try_lock() else {
-            return false;
-        };
-        if value.0 == 0 || now < value.0 {
-            return false;
-        }
-        value.0 = if value.1 == 0 { 0 } else { reload(value.0, value.1) };
-        self.set_active(value.0 != 0);
-        true
+        todo!()
     }
 }
 

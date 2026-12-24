@@ -113,14 +113,14 @@ struct Thread;
 @SPAWN_INHERIT@
 struct Process {
     signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
-    oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_exit_code: Option<i32>,
+    oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_end_status: Option<i32>,
     limits: Arc<process::limits::Limits>, children: ChildList, environment: Vec<Vec<u8>>,
 }
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
         Ok(Self {
             signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir("/"), cred: (), nice: 0, ioprio: 0,
-            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_exit_code: None,
+            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_end_status: None,
             limits: Arc::new(process::limits::Limits), children: ChildList::new(), environment: Vec::new(),
         })
     }

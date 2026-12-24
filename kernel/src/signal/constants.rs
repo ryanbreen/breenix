@@ -164,14 +164,7 @@ pub const fn sig_mask(sig: u32) -> u64 {
 /// Signals that cannot be caught, blocked, or ignored
 pub const UNCATCHABLE_SIGNALS: u64 = sig_mask(SIGKILL) | sig_mask(SIGSTOP);
 
-/// Signals a fault raises, which are taken before any other pending signal
-/// so that the handler sees the fault's context (as Linux's next_signal).
-pub const SYNCHRONOUS_SIGNALS: u64 = sig_mask(SIGSEGV)
-    | sig_mask(SIGBUS)
-    | sig_mask(SIGILL)
-    | sig_mask(SIGTRAP)
-    | sig_mask(SIGFPE)
-    | sig_mask(SIGSYS);
+pub const FAULT_SIGNALS: u64 = todo!();
 
 /// Check if a signal number is valid
 #[inline]

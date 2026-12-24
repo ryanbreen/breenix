@@ -196,7 +196,7 @@ mod process {
         // LIMITS_RESERVE
     }
     use crate::memory::address_space::AddressSpace;
-    pub struct Process{pub space:Arc<AddressSpace>,pub thread_group_id:Option<u64>,pub exit_started:bool,pub group_exit_code:Option<i32>,pub terminated:bool}
+    pub struct Process{pub space:Arc<AddressSpace>,pub thread_group_id:Option<u64>,pub exit_started:bool,pub group_end_status:Option<i32>,pub terminated:bool}
     impl Process {
         pub fn is_terminated(&self)->bool{self.terminated}
     }
@@ -206,7 +206,7 @@ mod process {
             let owner=Arc::new(AddressSpace::new(7));
             let holder=Arc::new(AddressSpace::new(8));
             let rows=[(7,7,owner.clone()),(8,8,holder),(9,7,owner)].into_iter().map(|(id,group,space)|
-                (id,Process{space,thread_group_id:Some(group),exit_started:false,group_exit_code:None,terminated:false})).collect();
+                (id,Process{space,thread_group_id:Some(group),exit_started:false,group_end_status:None,terminated:false})).collect();
             Self{rows}
         }
         pub fn get_process(&self,id:ProcessId)->Option<&Process>{self.rows.get(&id.0)}

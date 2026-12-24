@@ -142,8 +142,6 @@ pub struct JobControl {
     /// syscall is not parked: that wait goes on, and the thread is held at the
     /// syscall's return.
     pub parked: bool,
-    /// The row's exit has looked for process groups it left orphaned.
-    pub orphan_check_done: bool,
     /// An exit left this row's process group, the one named, orphaned with a
     /// stopped member, and the group has not yet been sent SIGHUP and
     /// SIGCONT. Each member of the group carries the mark, so a member that
@@ -455,11 +453,7 @@ pub struct Process {
     /// open. See `PendingFifoOpen`.
     pub pending_fifo_opens: Vec<crate::ipc::fifo::PendingFifoOpen>,
 
-    /// The status this row reports when a SIGKILL `kill_process_now` left
-    /// pending ends it: that of the thread-group death that sent it (a member
-    /// dying of SIGTERM takes its peers with -SIGTERM), or -SIGKILL for a
-    /// plain kill. The first kill sets it.
-    pub group_exit_code: Option<i32>,
+    pub group_end_status: Option<i32>,
 
     /// Another thread of this row's process is exec'ing and killed this row
     /// so that it can run its new image (`terminate_peers_for_exec`). The
@@ -649,7 +643,7 @@ impl Process {
             signals: SignalState::try_new()?,
             fd_table,
             pending_fifo_opens: Vec::new(),
-            group_exit_code: None,
+            group_end_status: None,
             itimers: alloc::sync::Arc::try_new(crate::signal::IntervalTimers::default())?,
             thread_group_id: None,
             exec_id: 0,

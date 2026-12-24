@@ -1416,7 +1416,7 @@ impl ProcessManager {
             // found it inside this call) starts no process, as a fork refuses
             // (`end_fork_copy`): a group or login-session kill that already
             // passed it would miss the child.
-            if parent.group_exit_code.is_some() {
+            if parent.group_end_status.is_some() {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
@@ -1987,7 +1987,7 @@ impl ProcessManager {
             // found it inside this call) starts no process, as a fork refuses
             // (`end_fork_copy`): a group or login-session kill that already
             // passed it would miss the child.
-            if parent.group_exit_code.is_some() {
+            if parent.group_end_status.is_some() {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
@@ -2719,96 +2719,16 @@ impl ProcessManager {
             .map(|(pid, p)| (*pid, p))
     }
 
-    /// Whether process group `pgid` is orphaned (POSIX): no member has a parent
-    /// in a different process group of the same session. As in Linux, members
-    /// that have exited, `ignore`, and members whose parent is the designated
-    /// init or has exited do not count; a group with no counted member is
-    /// orphaned.
-    pub fn pgrp_is_orphaned(&self, pgid: ProcessId, ignore: Option<ProcessId>) -> bool {
-        let init = self.designated_init;
-        !self.processes.values().any(|member| {
-            !member.is_terminated()
-                && member.pgid == pgid
-                && Some(member.id) != ignore
-                && member
-                    .parent
-                    .filter(|&parent| Some(parent) != init)
-                    .and_then(|parent| self.processes.live_row(&parent))
-                    .is_some_and(|parent| {
-                        !parent.is_terminated() && parent.pgid != pgid && parent.sid == member.sid
-                    })
-        })
+    pub fn process_group_is_orphaned(&self, pgid: ProcessId, ignore: Option<ProcessId>) -> bool {
+        todo!()
     }
 
-    /// Whether process group `pgid` has a member stopped by a stop signal.
-    pub fn pgrp_has_stopped_member(&self, pgid: ProcessId) -> bool {
-        self.processes.values().any(|member| {
-            !member.is_terminated() && member.pgid == pgid && member.job.stopped.is_some()
-        })
-    }
-
-    /// Mark the process groups the exit of `exiting` leaves orphaned while
-    /// they have a stopped member; POSIX has each sent SIGHUP and then
-    /// SIGCONT. Called once `exiting` has terminated and `children`, its
-    /// former children, have been reparented. A group counts when `exiting`
-    /// was what kept it connected to its session: its own group, when its
-    /// parent is in another group of the same session, and the group of each
-    /// child in another group of the same session.
-    ///
-    /// The exit cannot be refused memory, so no list of groups is built
-    /// (E1-13b): each member of a group found is marked with the group
-    /// (`JobControl::orphan_hangup`), and the exit's caller takes the marked
-    /// groups one at a time after PROCESS_MANAGER is released
-    /// (`take_orphaned_group`). A group already marked, by this exit's walk or
-    /// by another exit whose signals are not yet sent, is not marked again.
-    /// Returns whether a group was marked.
-    ///
-    /// Answered once per row: an exit can pass through more than one exit path
-    /// (a signal death terminates the row before its thread's exit hook runs),
-    /// and the first to ask is the one that reports.
     pub fn mark_groups_orphaned_by_exit(
         &mut self,
         exiting: ProcessId,
         children: &ChildList,
     ) -> bool {
-        match self.processes.live_row_mut(&exiting) {
-            Some(row) if !row.job.orphan_check_done => row.job.orphan_check_done = true,
-            _ => return false,
-        }
-        let Some(me) = self.processes.live_row(&exiting) else {
-            return false;
-        };
-        let (my_pgid, my_sid) = (me.pgid, me.sid);
-        let own = me
-            .parent
-            .and_then(|parent| self.processes.live_row(&parent))
-            .is_some_and(|parent| parent.pgid != my_pgid && parent.sid == my_sid);
-        let mut marked = false;
-        if own {
-            marked |= self.mark_orphaned_group(my_pgid, exiting);
-        }
-        for child in children.iter() {
-            let pgid = match self.processes.live_row(child) {
-                Some(row) if row.pgid != my_pgid && row.sid == my_sid => row.pgid,
-                _ => continue,
-            };
-            marked |= self.mark_orphaned_group(pgid, exiting);
-        }
-        marked
-    }
-
-    /// Mark each member of `pgid` with it, when the group is not marked yet,
-    /// is orphaned once `exiting` is gone and has a stopped member. Returns
-    /// whether it marked the group.
-    fn mark_orphaned_group(&mut self, pgid: ProcessId, exiting: ProcessId) -> bool {
-        let marked = self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid));
-        if marked || !self.pgrp_is_orphaned(pgid, Some(exiting)) || !self.pgrp_has_stopped_member(pgid) {
-            return false;
-        }
-        for row in self.processes.values_mut().filter(|row| !row.is_terminated() && row.pgid == pgid) {
-            row.job.orphan_hangup = Some(pgid);
-        }
-        true
+        todo!()
     }
 
     /// Keep group `pgid`'s pending SIGHUP and SIGCONT when a row carrying its
@@ -3672,7 +3592,7 @@ impl ProcessManager {
         let refusal = match (copied, self.processes.live_row(&parent_pid)) {
             (Err(error), _) => Some(error),
             (Ok(()), None) => Some("Parent process not found"),
-            (Ok(()), Some(parent)) if parent.group_exit_code.is_some() => {
+            (Ok(()), Some(parent)) if parent.group_end_status.is_some() => {
                 Some("Parent process is exiting")
             }
             (Ok(()), Some(_)) => None,

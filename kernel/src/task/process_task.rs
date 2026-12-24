@@ -1633,10 +1633,7 @@ impl ProcessScheduler {
                     // The children go to their reaper (init's stay with it),
                     // and the groups this exit leaves orphaned with a stopped
                     // member are marked, to be sent SIGHUP and SIGCONT outside
-                    // PM. Asked once per row: a signal death has already
-                    // terminated the row (`already_terminated`), and this is
-                    // still its first ask. These steps make no allocation
-                    // (E1-13b).
+                    // PM. These steps make no allocation (E1-13b).
                     let orphaned = manager.settle_exit_children(pid, designated_init != Some(pid));
                     // acct(2): the process's record, if this was its last row,
                     // and the process's exit for its pidfds.
@@ -1705,13 +1702,7 @@ impl ProcessScheduler {
                 }
             }
 
-            // Linux closes descriptors before disassociating the terminal.
-            close_extracted_fds(fd_entries);
-            crate::process::acct::kick();
-            if let Some(exit) = terminal_exit {
-                crate::tty::ctty::finish_exit(exit);
-            }
-
+            todo!();
 
             if orphaned {
                 crate::syscall::signal::signal_orphaned_groups();

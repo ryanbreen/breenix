@@ -457,7 +457,7 @@ pub fn thread_exit(thread_id: u64) {
         let tgid = process.thread_group_id.unwrap_or(pid.as_u64());
         let others_running = manager.thread_group_peer_ids(pid).any(|peer| {
             manager.get_process(peer).is_some_and(|row| {
-                !row.is_terminated() && !row.exit_started && row.group_exit_code.is_none()
+                !row.is_terminated() && !row.exit_started && row.group_end_status.is_none()
             })
         });
         Some((tgid, !others_running))
@@ -477,7 +477,7 @@ pub fn row_exit(pid: crate::process::ProcessId) {
         let tgid = process.thread_group_id.unwrap_or(pid.as_u64());
         let others_running = manager.thread_group_peer_ids(pid).any(|peer| {
             manager.get_process(peer).is_some_and(|row| {
-                !row.is_terminated() && !row.exit_started && row.group_exit_code.is_none()
+                !row.is_terminated() && !row.exit_started && row.group_end_status.is_none()
             })
         });
         Some((tgid, !others_running))

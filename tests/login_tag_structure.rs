@@ -5,7 +5,7 @@
 //! * FORK: `Process::try_fork_child`, which each fork and clone builds its
 //!   child with, copies `persona` and `login_tag` from the parent.
 //! * SPAWN: each `spawn_process` (one per architecture) captures both into
-//!   its `SpawnInherit`, after refusing a parent whose `group_exit_code` is
+//!   its `SpawnInherit`, after refusing a parent whose `group_end_status` is
 //!   set, and `finish_build` stores both on the new row.
 //!
 //! A creation path that dropped the tag would let a session's process leave
@@ -51,7 +51,7 @@ fn every_spawn_inherits_tag_and_persona_and_refuses_a_dying_parent() {
     let mut spawns = 0;
     while let Some((spawn, end)) = body(&text, "pub fn spawn_process<'a>(", from) {
         spawns += 1;
-        let refuse = spawn.find("parent.group_exit_code.is_some()");
+        let refuse = spawn.find("parent.group_end_status.is_some()");
         let persona = spawn.find("persona: parent.persona,");
         let tag = spawn.find("login_tag: parent.login_tag,");
         assert!(persona.is_some() && tag.is_some(), "spawn_process #{spawns} does not capture both fields");

@@ -1,16 +1,7 @@
-//! wait4 and waitid: report a child's exit, stop or continue to its parent.
-//!
-//! One implementation for both architectures. A child is selected by PID, by
-//! process group or as any child; its state changes are reported in the order
-//! Linux's `wait_consider_task` takes them: an exit (the child is reaped unless
-//! WNOWAIT), then a stop (WUNTRACED / WSTOPPED), then a continue (WCONTINUED).
-//! A stop or continue is reported once, unless WNOWAIT leaves it in place.
-
 use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
 use super::pidfd_rules;
 use super::userptr;
 use super::SyscallResult;
-use crate::process::process::JobReport;
 use crate::process::ProcessId;
 use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED};
 use core::sync::atomic::Ordering;
@@ -54,10 +45,6 @@ pub const WEXITED: u32 = 4;
 pub const WCONTINUED: u32 = 8;
 /// waitid: leave the reported child waitable.
 pub const WNOWAIT: u32 = 0x0100_0000;
-/// Linux's thread and clone selection flags. Each row waits for its own
-/// children here, so __WNOTHREAD changes nothing. __WCLONE selects only
-/// children created by clone (CLONE_VM rows), unless __WALL, which selects
-/// every child as a plain wait does.
 const WNOTHREAD: u32 = 0x2000_0000;
 const WALL: u32 = 0x4000_0000;
 const WCLONE: u32 = 0x8000_0000;
@@ -81,7 +68,7 @@ enum Selector {
     /// Children in this process group.
     Group(ProcessId),
     /// Children in the caller's process group, as it was when the wait
-    /// began: the first scan makes it a `Group` under its own hold.
+    /// began.
     CallerGroup,
     /// Any child.
     Any,
@@ -108,91 +95,13 @@ struct Found {
     event: Event,
 }
 
-/// Look once through the calling process's thread group's children for a state
-/// change `options` asks for. A stop or continue it reports is consumed here,
-/// unless WNOWAIT; an exit is left for `reap` to claim. ECHILD when no child
-/// matches the selector. A `CallerGroup` selector is bound here to the
-/// caller's group, so a later setpgid by the caller does not change which
-/// children the wait selects, and the group read and the scan share one hold.
-/// `mutations` is set to `process::process_manager_mutations()` as that hold ends; an empty scan exposes no mutable access.
 fn scan(
     thread_id: u64,
     selector: &mut Selector,
     options: u32,
     mutations: &mut u64,
 ) -> Result<Option<Found>, u64> {
-    let mut guard = crate::process::manager();
-    let manager = guard.as_ref().ok_or(ECHILD as u64)?;
-    *mutations = crate::process::process_manager_mutations();
-    let result = (|| {
-        let (reaper, caller_pgid) = match manager.find_process_by_thread(thread_id) {
-            Some((pid, caller)) => (pid, caller.pgid),
-            None => return Err(EINVAL as u64),
-        };
-        let children = manager.wait_children(reaper, options & WNOTHREAD != 0)?;
-        if let Selector::CallerGroup = *selector {
-            *selector = Selector::Group(caller_pgid);
-        }
-        let selector = *selector;
-        let clone_only = options & WCLONE != 0 && options & WALL == 0;
-        let mut any = false;
-        for child_pid in children {
-            // A leader whose other threads still run is a running process.
-            let group_running = manager.leader_waits_for_group(child_pid);
-            let Some(child) = manager.get_process(child_pid) else {
-                continue;
-            };
-            let selected = match selector {
-                Selector::Pid(pid) => child_pid == pid,
-                Selector::Group(pgid) => child.pgid == pgid,
-                Selector::CallerGroup => child.pgid == caller_pgid,
-                Selector::Any => true,
-            } && (!clone_only || child.thread_group_id.is_some());
-            if !selected {
-                continue;
-            }
-            any = true;
-            let uid = child.cred.uid;
-            if let crate::process::ProcessState::Terminated(code) = child.state {
-                if options & WEXITED != 0 && !group_running {
-                    return Ok(Some(Found {
-                        reaper,
-                        pid: child_pid,
-                        uid,
-                        event: Event::Exited(code),
-                    }));
-                }
-                continue;
-            }
-            let event = match child.job.report {
-                Some(JobReport::Stopped(sig))
-                    if options & WUNTRACED != 0 && child.job.stopped.is_some() =>
-                {
-                    Event::Stopped(sig)
-                }
-                Some(JobReport::Continued) if options & WCONTINUED != 0 => Event::Continued,
-                _ => continue,
-            };
-            return Ok(Some(Found {
-                reaper,
-                pid: child_pid,
-                uid,
-                event,
-            }));
-        }
-        if any {
-            Ok(None)
-        } else {
-            Err(ECHILD as u64)
-        }
-    })();
-    if let Ok(Some(found)) = &result {
-        if options & WNOWAIT == 0 && !matches!(found.event, Event::Exited(_)) {
-            guard.as_mut().unwrap().get_process_mut(found.pid).unwrap().job.report = None;
-            *mutations = mutations.wrapping_add(1);
-        }
-    }
-    result
+    todo!()
 }
 
 /// Let the calling thread run on after `block_current_for_child_exit`.
