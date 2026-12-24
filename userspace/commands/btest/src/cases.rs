@@ -92,6 +92,14 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
         fs::set_permissions(&root, fs::Permissions::from_mode(0o711))
             .map_err(|e| format!("{}: {e}", root.display()))?;
     }
+    let binary = stage.join("bin").join(&suite.binary);
+    // No case has this name: an ID has no dot.
+    let programs = root.join(".programs");
+    let mut programs_size = 0;
+    if callers.contains(&Caller::Accounts) {
+        programs_size = accounts::copy_programs(&programs, &binary, Path::new("/bin/sh"))
+            .map_err(|e| format!("account programs: {e}"))?;
+    }
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut failed = 0;
     let mut cases = Vec::new();
@@ -100,15 +108,21 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
     for (case, caller) in suite.cases.iter().zip(&callers) {
         let start = Instant::now();
         let scratch = root.join(&case.id);
+        // The linked programs are not the case's own data.
+        let linked = match caller {
+            Caller::Accounts => programs_size,
+            _ => 0,
+        };
         let budget = Scratch {
             dir: &scratch,
-            allowance: remaining,
+            allowance: remaining + linked,
             remaining: remaining.into(),
         };
         let run = || {
             run_case(
                 &suite_dir,
-                &stage.join("bin").join(&suite.binary),
+                &binary,
+                &programs,
                 &budget,
                 deadline,
                 (case, caller),
@@ -178,6 +192,7 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
 fn run_case(
     suite: &Path,
     binary: &Path,
+    programs: &Path,
     budget: &Scratch<'_>,
     deadline: Instant,
     (case, caller): (&Case, &Caller),
@@ -353,7 +368,7 @@ fn run_case(
             if command.get_program() != binary.as_os_str() {
                 return Err("BTEST_ACCOUNTS cannot run a job-control script".into());
             }
-            accounts::prepare_root(scratch, binary, Path::new("/bin/sh"))
+            accounts::prepare_root(scratch, binary, programs)
                 .map_err(|e| format!("account fixture: {e}"))?;
             command.env("HOME", "/");
             bu_sys::launch::root_at_working_dir(&mut command);
@@ -389,9 +404,17 @@ fn run_case(
     let mount = if (binary.ends_with("mountpoint") || binary.ends_with("umount"))
         && case.env.contains_key("BTEST_ROOT")
     {
+        // A case that names the mount and succeeds has detached it.
+        let detached = goldens.status == "0" && case.argv.last().is_some_and(|arg| arg == "mnt");
         Some(
-            mount_fixture::ScratchMount::start(scratch, binary, &case.id, &mut goldens.out)
-                .map_err(|e| format!("mount fixture: {e}"))?,
+            mount_fixture::ScratchMount::start(
+                scratch,
+                binary,
+                &case.id,
+                detached,
+                &mut goldens.out,
+            )
+            .map_err(|e| format!("mount fixture: {e}"))?,
         )
     } else {
         None
