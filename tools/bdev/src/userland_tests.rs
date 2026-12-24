@@ -22,10 +22,9 @@ static CAT_IMAGES: std::sync::LazyLock<[CatImage; 2]> = std::sync::LazyLock::new
     assert!(status.success());
     ["image", "sync-cache"].map(|lane| {
         let root = scratch.path().join(lane);
-        let out = root.join("out");
         CatImage {
-            tree: image_tree(&root.join("disk.img"), &out, &search_path()).unwrap(),
-            cat: fs::read(out.join("bin/cat")).unwrap(),
+            tree: layout_tree(&root, b"").unwrap(),
+            cat: fs::read(root.join("bin/cat")).unwrap(),
         }
     })
 });
@@ -345,7 +344,7 @@ impl Fixture {
             [ \"$(shasum -a 256 < \"$part\" | cut -d' ' -f1)\" = \"$3\" ]\n\
             chmod \"$4\" \"$part\"\nmv -f \"$part\" \"$1\"",
         );
-        tool("tools/sha256sum", "exec shasum -a 256");
+        tool("tools/sha256sum", "exec shasum -a 256 \"$@\"");
         tool("tools/sync", ":");
         // Breenix's -T takes the last name as it is. macOS has only -h, which still enters
         // a directory that is not behind a link.
@@ -369,8 +368,9 @@ impl Fixture {
         tool(
             "tools/stat",
             "follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
-            format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
-            /usr/bin/stat $follow -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
+            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%s/%z/; s/%n/%N/')\n\
+            shift 2\n\
+            /usr/bin/stat $follow -f \"$format\" \"$@\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
         // bsync's scripts name the box's programs by absolute path. The stand-in box keeps
         // its servers under box/ and Breenix's own tools in tools/.
@@ -713,9 +713,10 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
             &tar(&fixture),
         )
         .unwrap();
+        // /sbin/cat is another name of the new tar.
         assert_eq!(
             changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
-            ["/bin/tar", "/usr/bin/tar"]
+            ["/bin/tar", "/sbin/cat", "/usr/bin/tar"]
         );
         // /usr/bu is not on the box, so its cat link waits for a whole sync.
         let cat = select(
@@ -886,7 +887,7 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
         "userspace/commands/btest/src/main.rs",
         r#"const A: &[u8] = include_bytes!("../../../../userland/cat/fonts/a"); fn main() {}"#,
     );
-    let found: Vec<_> = sources(&source)
+    let found: Vec<_> = sources(&source, true)
         .unwrap()
         .into_iter()
         .map(|(name, program)| (name, Vec::from_iter(program.inputs).join(" ")))
@@ -953,12 +954,14 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     fs::create_dir_all(at("programs")).unwrap();
     fs::write(at("programs/write.elf"), "write").unwrap();
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
+    fs::write(at("programs/psh.elf"), "psh").unwrap();
+    fs::write(at("programs/mkfs-ext4.elf"), "mkfs-ext4").unwrap();
     fs::write(at("programs/bu.elf"), "bu").unwrap();
     fs::write(at("programs/bu-names.db"), "cat\n").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [root, programs, owners] =
         ["root", "programs", "owners"].map(|name| at(name).display().to_string());
-    let tree = lay_out(&repo, &root, &programs, &owners).unwrap();
+    let tree = lay_out(&repo, &root, &programs, &owners, None).unwrap();
     let file = |text: &str, mode: &str, gid| Node::File {
         sha256: format!("{:x}", Sha256::digest(text)),
         size: text.len() as u64,
@@ -977,7 +980,14 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
         changes.retain(|(_, node)| !matches!(node, Node::Dir { .. }));
         changes.into_iter().map(|(path, _)| path).collect()
     };
-    assert_eq!(files("["), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    for name in ["[", "bracket"] {
+        assert_eq!(files(name), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    }
+    let mkfs = ["/usr/sbin/mkfs-ext4", "/usr/sbin/mkfs.ext4"];
+    assert_eq!(files("mkfs-ext4"), mkfs);
+    for name in ["psh", "sh"] {
+        assert_eq!(files(name), ["/bin/ash", "/bin/sh", "/usr/bin/psh"]);
+    }
     let bu = "/usr/libexec/breenix/bu";
     assert_eq!(files("bu"), [format!("{bu}/bu"), format!("{bu}/cat")]);
 }
@@ -1077,7 +1087,8 @@ fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
     symlink("../usr/bin/psh", fixture.path("box/bin/busybox")).unwrap();
     assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
-    assert_eq!(paths(&["sh".into()]), shell[1..]);
+    // The sync records psh as current, so its other name comes too.
+    assert_eq!(paths(&["sh".into()]), shell);
 }
 
 #[test]
@@ -1378,34 +1389,17 @@ fn a_file_created_during_the_upload_is_not_replaced() {
 }
 
 #[test]
-fn a_name_that_is_not_utf8_is_read_from_the_image() {
+fn a_name_that_is_not_utf8_is_a_second_name_of_its_file() {
     let files = tempfile::tempdir().unwrap();
     let path = |name: &str| files.path().join(name);
-    for directory in ["root/bin", "root/sbin", "root/usr", "out"] {
+    for directory in ["bin", "sbin", "usr"] {
         fs::create_dir_all(path(directory)).unwrap();
     }
-    fs::write(path("root/usr/child_test"), "child").unwrap();
+    fs::write(path("usr/child_test"), "child").unwrap();
     // As scripts/install-layout.sh does: a hard link that APFS cannot hold.
-    fs::write(
-        path("link"),
-        b"link /usr/child_test \"/usr/child_test\xff\"\n",
-    )
-    .unwrap();
-    let run = |program: &str, words: &[&str]| {
-        let output = std::process::Command::new(program)
-            .env("PATH", search_path())
-            .args(words)
-            .current_dir(files.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    run(
-        "mke2fs",
-        &["-q", "-t", "ext2", "-d", "root", "image", "1024k"],
-    );
-    run("debugfs", &["-w", "-f", "link", "image"]);
-    let tree = image_tree(&path("image"), &path("out"), &search_path()).unwrap();
+    let file = path("usr/child_test").display().to_string();
+    let owners = [format!("link\t{file}\t{file}").as_bytes(), b"\xff\n"].concat();
+    let tree = layout_tree(files.path(), &owners).unwrap();
     let found: Vec<_> = tree
         .iter()
         .filter(|(path, _)| path.starts_with("/usr/child_test"))
@@ -1419,10 +1413,7 @@ fn a_name_that_is_not_utf8_is_read_from_the_image() {
     assert_eq!(name_text("caf\u{e9}".as_bytes()), "caf\u{e9}");
     let private = "\u{e0ff}".as_bytes();
     assert_eq!(name_bytes(&name_text(private)), private);
-    assert_eq!(
-        fs::read_to_string(path("out").join(&other[1..])).unwrap(),
-        "child"
-    );
+    assert_eq!(fs::read_to_string(path(&other[1..])).unwrap(), "child");
 }
 
 #[test]

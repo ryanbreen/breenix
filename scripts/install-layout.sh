@@ -32,29 +32,44 @@ if [ -d "$root/usr/local/test" ]; then
 fi
 while read -r kind path mode uid gid; do
     case "$kind" in
-        dir) mkdir -p "$root/$path" ;;
+        dir) printf '%s\0' "$root/$path" ;;
     esac
-done < "$table"
-for elf in "$binaries"/*.elf; do
-    [ -f "$elf" ] || continue
-    name=${elf##*/}; name=${name%.elf}
-    case "$name" in
-        suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
-        userland-*) name=${name#userland-} ;;
+done < "$table" | xargs -0 mkdir -p
+# The first row whose pattern matches a program places it. The rows are one case statement,
+# because reading them again for each program took half a minute.
+eval "place() {
+    case \"\$1\" in
+$(awk '$1 == "bin" { printf "%s) destination=%s mode=%s gid=%s ;;\n", $2, $3, $4, $5 }' "$table")
+        *) return 1 ;;
     esac
-    while read -r kind pattern destination mode gid; do
-        [ "$kind" = bin ] || continue
+}"
+programs() {
+    for elf in "$binaries"/*.elf; do
+        [ -f "$elf" ] || continue
+        name=${elf##*/}; name=${name%.elf}
         case "$name" in
-            $pattern)
-                # The old population step is retired below; copy straight from the ELF.
-                rm -f "$root/bin/$name" "$root/sbin/$name" "$root/usr/local/test/bin/$name"
-                cp "$elf" "$root/$destination/$name"
-                set_owner "0:$gid" "$root/$destination/$name"
-                chmod "$mode" "$root/$destination/$name"
-                break ;;
+            suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
+            userland-*) name=${name#userland-} ;;
         esac
-    done < "$table"
-done
+        place "$name" || continue
+        # The old population step is retired below; copy straight from the ELF.
+        for old in "$root/bin/$name" "$root/sbin/$name"; do
+            if [ -e "$old" ] || [ -L "$old" ]; then rm -f "$old"; fi
+        done
+        if [ -n "${BREENIX_EXT2_OWNERS:-}" ]; then
+            set_owner "0:$gid" "$root/$destination/$name"
+            printf '%s\0' -m "$mode" "$elf" "$root/$destination/$name"
+        else
+            printf '%s\0' "0:$gid" "$mode" "$elf" "$root/$destination/$name"
+        fi
+    done
+}
+if [ -n "${BREENIX_EXT2_OWNERS:-}" ]; then
+    programs | xargs -0 -r -n 4 -P 6 install
+else
+    # The mode comes last, because chown clears a setuid bit.
+    programs | xargs -0 -r -n 4 -P 6 sh -c 'cp "$3" "$4" && chown "$1" "$4" && chmod "$2" "$4"' sh
+fi
 # Cargo package names cannot spell "[". Point the public name at the
 # thin binary so a subsequent btest install updates it atomically.
 if [ -f "$binaries/bracket.elf" ]; then
@@ -66,6 +81,10 @@ if [ -f "$binaries/psh.elf" ]; then
     for name in sh ash; do
         ln -s ../usr/bin/psh "$root/bin/$name"
     done
+fi
+# Scripts name bash by this path.
+if [ -f "$binaries/bash.elf" ]; then
+    ln -s ../usr/bin/bash "$root/bin/bash"
 fi
 # setarch takes the architecture from the name it is run as. Link the names it
 # accepts: i386 and x86_64 only on x86-64, which is machine 62 in the ELF header.
@@ -83,7 +102,7 @@ if [ -f "$binaries/setarch.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
+for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 mkfs-ext3 mkfs-ext4 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
     if [ -f "$root/usr/sbin/$name" ]; then
         ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
@@ -98,9 +117,11 @@ fi
 # links follow an update of that one file. Hard links would not.
 # They are off PATH. The programs above stay the installed commands.
 if [ -f "$binaries/bu.elf" ]; then
-    while read -r name; do
-        ln -s bu "$root/usr/libexec/breenix/bu/$name"
-    done < "$binaries/bu-names.db"
+    # Read the names first: a pipeline does not fail when its first part does.
+    names=$(cat "$binaries/bu-names.db")
+    printf '%s\n' "$names" | while read -r name; do
+        printf '%s\0' bu "$root/usr/libexec/breenix/bu/$name"
+    done | xargs -0 -r -n 2 -P 6 ln -s
 fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
 if [ -f "$binaries/userland-sync.elf" ] || [ -f "$binaries/sync.elf" ]; then
@@ -179,11 +200,17 @@ chmod 0644 "$root/etc/breenix/test-fixtures"
 while read -r kind path mode uid gid; do
     case "$kind" in
         # Fixture migration replaces directories; apply metadata to the final inodes.
-        dir) set_owner "$uid:$gid" "$root/$path"; chmod "$mode" "$root/$path" ;;
-        file) [ -e "$root/$path" ] || : > "$root/$path"
-              set_owner "$uid:$gid" "$root/$path"; chmod "$mode" "$root/$path" ;;
+        dir) ;;
+        file) [ -e "$root/$path" ] || : > "$root/$path" ;;
+        *) continue ;;
     esac
+    set_owner "$uid:$gid" "$root/$path"
 done < "$table"
+while read -r kind path mode uid gid; do
+    case "$kind" in
+        dir|file) printf '%s\0' "$mode" "$root/$path" ;;
+    esac
+done < "$table" | xargs -0 -n 2 -P 6 chmod
 # Defaults contain no generated test credentials or per-boot intent.
 cp -a "$root/etc/." "$root/usr/share/factory/etc/"
 rm -rf "$root/usr/share/factory/etc/breenix" "$root/usr/share/factory/etc/ssh"

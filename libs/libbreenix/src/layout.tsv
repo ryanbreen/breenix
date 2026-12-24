@@ -193,6 +193,7 @@ bin uptime usr/bin 0755 0
 bin vmstat usr/bin 0755 0
 bin ps bin 0755 0
 bin psh usr/bin 0755 0
+bin bash usr/bin 0755 0
 bin pstree usr/bin 0755 0
 bin pwd bin 0755 0
 bin sleep bin 0755 0
@@ -462,6 +463,8 @@ bin fdisk usr/sbin 0755 0
 bin mkdosfs usr/sbin 0755 0
 bin mke2fs usr/sbin 0755 0
 bin mkfs-ext2 usr/sbin 0755 0
+bin mkfs-ext3 usr/sbin 0755 0
+bin mkfs-ext4 usr/sbin 0755 0
 bin mkfs-fat usr/sbin 0755 0
 bin mkfs-vfat usr/sbin 0755 0
 bin sfdisk usr/sbin 0755 0

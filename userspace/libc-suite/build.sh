@@ -1,12 +1,12 @@
 #!/bin/bash
 # Build the libc suite's C programs against Breenix's own C library.
 #
-#   userspace/libc-suite/build.sh --arch aarch64|x86_64
+#   userspace/libc-suite/build.sh --arch aarch64|x86_64 [--out DIR]
 #
 # For each category listed in userspace/libc-suite/categories, compiles harness.c and
 # <category>.c (with '-' in the id as '_') with scripts/breenix-cc and links
-# userspace/programs/{,aarch64/}libc-<category>_test.elf, which the disk installs in
-# /usr/libexec/breenix. abi_check.c is compiled for the arch during this build.
+# userspace/programs/{,aarch64/}libc-<category>_test.elf, or the same names in DIR, which the
+# disk installs in /usr/libexec/breenix. abi_check.c is compiled for the arch during this build.
 #
 # A function the category's code calls that libc.a does not define yet gets a stand-in
 # in build/<arch>/missing-<category>.c that calls libc_case_missing("<name>"), so each
@@ -22,22 +22,24 @@ SUITE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SUITE/../.." && pwd)"
 
 ARCH=""
+OUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --arch) ARCH="$2"; shift 2 ;;
-        *) echo "usage: $0 --arch aarch64|x86_64" >&2; exit 2 ;;
+        --out) OUT="$2"; shift 2 ;;
+        *) echo "usage: $0 --arch aarch64|x86_64 [--out DIR]" >&2; exit 2 ;;
     esac
 done
 case "$ARCH" in
     aarch64)
-        OUT="$ROOT/userspace/programs/aarch64"
+        OUT="${OUT:-$ROOT/userspace/programs/aarch64}"
         LIBC="$ROOT/libs/libbreenix-libc/target/aarch64-breenix/release/libc.a"
         ;;
     x86_64)
-        OUT="$ROOT/userspace/programs"
+        OUT="${OUT:-$ROOT/userspace/programs}"
         LIBC="$ROOT/libs/libbreenix-libc/target/x86_64-breenix-c/release/libc.a"
         ;;
-    *) echo "usage: $0 --arch aarch64|x86_64" >&2; exit 2 ;;
+    *) echo "usage: $0 --arch aarch64|x86_64 [--out DIR]" >&2; exit 2 ;;
 esac
 
 CC=("$ROOT/scripts/breenix-cc" --arch "$ARCH")
@@ -61,16 +63,8 @@ mkdir -p "$BUILD" "$OUT"
 # Every symbol libc.a defines, strongly or weakly.
 "$NM" --defined-only --format=just-symbols "$LIBC" 2>/dev/null | sort -u > "$BUILD/libc-defined.txt"
 
-listed=" "
-while read -r category mode extra; do
-    case "$category" in ''|'#'*) continue ;; esac
-    if [ -n "$extra" ] || { [ -n "$mode" ] && [ "$mode" != complete ]; }; then
-        echo "libc-suite: bad line in categories: $category $mode $extra" >&2
-        exit 1
-    fi
-    source_file="$SUITE/${category//-/_}.c"
-    [ -f "$source_file" ] || { echo "libc-suite: no $source_file for category $category" >&2; exit 1; }
-    listed+="$category "
+build_category() {
+    local category="$1" mode="$2" source_file="$3" object missing_data missing_functions objects shims symbol
     object="$BUILD/$category.o"
     "${CC[@]}" "${CFLAGS[@]}" -c "$source_file" -o "$object"
 
@@ -114,7 +108,28 @@ while read -r category mode extra; do
         echo "  libc-$category: every function it uses is in libc"
     fi
     "${CC[@]}" "${objects[@]}" -o "$OUT/libc-${category}_test.elf"
+}
+
+# Each category is on its own, so they build side by side.
+listed=" "
+builds=()
+while read -r category mode extra; do
+    case "$category" in ''|'#'*) continue ;; esac
+    if [ -n "$extra" ] || { [ -n "$mode" ] && [ "$mode" != complete ]; }; then
+        echo "libc-suite: bad line in categories: $category $mode $extra" >&2
+        exit 1
+    fi
+    source_file="$SUITE/${category//-/_}.c"
+    [ -f "$source_file" ] || { echo "libc-suite: no $source_file for category $category" >&2; exit 1; }
+    listed+="$category "
+    build_category "$category" "$mode" "$source_file" &
+    builds+=($!)
 done < "$SUITE/categories"
+failed=0
+for build in ${builds[@]+"${builds[@]}"}; do
+    wait "$build" || failed=1
+done
+[ "$failed" = 0 ] || exit 1
 
 # A category taken out of the list must not leave its old program installed.
 for elf in "$OUT"/libc-*_test.elf; do
