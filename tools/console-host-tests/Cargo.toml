@@ -36,3 +36,8 @@ path = "../../tests/native_boot_grid_resize.rs"
 [[test]]
 name = "console_panel"
 path = "../../tests/console_panel_test.rs"
+
+# Its checks share the stand-ins' process table, so it runs them itself, in turn.
+[[test]]
+name = "tty"
+harness = false

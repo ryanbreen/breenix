@@ -27,6 +27,7 @@ pub fn read(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool, op
     let count = count.min(MAX_CANON as u64) as usize;
     let input_epoch = pair.ldisc.lock().input_epoch();
     let mut read = super::line_discipline::ReadState::default();
+    let mut line = [0; MAX_CANON];
     loop {
         if let Err(e) = jobctl::check(&terminal, JobOp::Read) {
             return SyscallResult::Err(e as u64);
@@ -37,11 +38,15 @@ pub fn read(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool, op
         if read.ready(ldisc.termios(), count, available, ldisc.has_data(), now_ns())
             || (nonblocking && available > 0)
         {
-            let (taken, result) = ldisc.read_user(buf_ptr, count);
+            if let Err(e) = super::check_read_range(buf_ptr, count.min(ldisc.next_read())) {
+                return SyscallResult::Err(e as u64);
+            }
+            // One hold takes the whole read, so it never joins two lines.
+            let taken = ldisc.read(&mut line[..count]);
             drop(ldisc);
-            // Taken bytes made room even when their copy faulted.
-            if taken > 0 || matches!(result, Err(EOF_MARKER)) { pair.master_writers.wake_up(); }
-            return match result {
+            // They made room, also when their copy faults.
+            if taken != Ok(0) { pair.master_writers.wake_up(); }
+            return match taken.and_then(|n| super::copy_read(buf_ptr, &line[..n])) {
                 Ok(n) => SyscallResult::Ok(n as u64),
                 Err(EOF_MARKER) => SyscallResult::Ok(0),
                 Err(e) => SyscallResult::Err(e as u64),

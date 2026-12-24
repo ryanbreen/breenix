@@ -1047,19 +1047,6 @@ mod line_discipline;
 #[path = "../../../kernel/src/tty/termios.rs"]
 mod termios;
 
-/// The kernel's `tty::read_to_user` refuses address 0 before taking any byte;
-/// copying to a real user address is outside the host discipline tests.
-pub fn read_to_user(
-    ptr: u64,
-    n: usize,
-    _: impl FnMut(&mut [u8]) -> usize,
-) -> (usize, Result<usize, i32>) {
-    if n > 0 && ptr == 0 {
-        return (0, Err(14));
-    }
-    panic!("user address copying is outside the host discipline tests")
-}
-
 #[test]
 fn canonical_overflow_rings_and_keeps_editing_and_delimiter() {
     let mut d = line_discipline::LineDiscipline::new();
