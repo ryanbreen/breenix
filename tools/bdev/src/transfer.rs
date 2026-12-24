@@ -9,14 +9,27 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Every entry below `roots`, which the listing creates if they are missing. Paths start
-/// with their root.
-pub(super) fn inventory(remote: &BoxPaths<'_>, roots: &[&str]) -> Result<Tree> {
+/// with their root. What `excludes` names is listed as `Other`, and is not opened.
+pub(super) fn inventory(
+    remote: &BoxPaths<'_>,
+    roots: &[&str],
+    excludes: &[String],
+) -> Result<Tree> {
     // A mirror's roots come from sync.json and Cargo: no root starts with a dash or has a space.
     let roots = roots.join(" ");
+    let excluded = excludes
+        .iter()
+        .map(|glob| match glob.strip_prefix("**/") {
+            Some(path) => format!("-path '*/{path}'"),
+            None => format!("-name '{glob}'"),
+        })
+        .collect::<Vec<_>>()
+        .join(" -o ");
     let script = format!(
         "cd \"$1\" && /bin/mkdir -p {roots} && \
-         /bin/find {roots} -printf '%y\\t%m\\t%s\\t%p\\0' && printf '\\0' && \
-         /bin/find {roots} -type f -print0 | /bin/xargs -0 -r /bin/sha256sum -z"
+         /bin/find {roots} \\( {excluded} \\) -printf 'o\\t0\\t0\\t%p\\0' -prune \
+         -o -printf '%y\\t%m\\t%s\\t%p\\0' && printf '\\0' && \
+         /bin/find {roots} \\( {excluded} \\) -prune -o -type f -print0 | /bin/xargs -0 -r /bin/sha256sum -z"
     );
     parse_inventory(&remote.run(&["/bin/sh", "-c", &script, "sh", remote.source])?)
 }
@@ -70,14 +83,7 @@ pub(super) fn remove(remote: &BoxPaths<'_>, paths: &[String]) -> Result<()> {
 /// what is newer than its last build, so each gets the box's current time.
 pub(super) fn send(remote: &BoxPaths<'_>, snapshot: &Path, paths: &[String]) -> Result<()> {
     let mut archive = Command::new("/usr/bin/tar")
-        .args([
-            "-czf",
-            "-",
-            "--format",
-            "ustar",
-            "--no-xattrs",
-            "--no-mac-metadata",
-        ])
+        .args(["-czf", "-", "--no-xattrs", "--no-mac-metadata"])
         .args(["--no-recursion", "--null", "-T", "-", "-C"])
         .arg(snapshot)
         .stdin(list(paths)?)

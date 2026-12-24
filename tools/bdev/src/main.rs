@@ -473,7 +473,7 @@ fn sync(
     };
     remote.run(&["/bin/mkdir", "-p", remote.source])?;
     let names = roots.iter().map(String::as_str).collect::<Vec<_>>();
-    let listing = transfer::inventory(remote, &names)?;
+    let listing = transfer::inventory(remote, &names, &manifest.excludes)?;
     let (mut removed, mut sent) = (Vec::new(), Vec::new());
     for root in roots {
         let below = |path: &str| {
