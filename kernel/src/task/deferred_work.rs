@@ -6,7 +6,8 @@
 //!
 //! * at the end of the interrupt, when the interrupted code allows it,
 //! * at the release of the hold that did not allow it (`per_cpu`), or
-//! * in the CPU's worker thread, once `MOST_PASSES` did not empty the word.
+//! * in the CPU's worker thread, once a kind has had its `TURNS` and is posted
+//!   again.
 //!
 //! The word belongs to one CPU, so posting takes no lock and allocates
 //! nothing, and a kind never runs twice at once on one CPU. It can run on two
@@ -49,13 +50,19 @@ pub type DeferredHandler = fn(DeferredKind);
 /// The bits of the per-CPU word that stand for a kind.
 const EVERY_KIND: u32 = (1 << DeferredKind::ALL.len()) - 1;
 
-/// How often one call goes over the posted work before it leaves the rest to
-/// the worker thread. The interrupted thread waits for the whole call, so there
-/// is a limit; work that arrives while a pass runs is usually gone after one or
-/// two more, and a packet flood gets ten passes of the receive budget (64
-/// frames each, `net`) before it has to share the CPU with threads.
-/// `softirq_tests`' probe, which posts itself again each time, checks the value.
-const MOST_PASSES: u32 = 10;
+/// How often one call runs the same kind. A kind that is posted once more after
+/// that comes in as fast as it is handled, so it goes on in the worker thread,
+/// which shares the CPU with the threads that the call keeps waiting.
+///
+/// The number is a full receive queue's worth, for the kind that has the most to
+/// do. A run of `NetRx` takes at most 64 frames (`net`), and the PCI network
+/// device's queue holds 256 (`net_pci`), so a burst that fits the queue needs no
+/// thread switch. A run of another kind does all that is posted, and a second
+/// one what came meanwhile.
+///
+/// Each kind has its own turns: a flood of packets that has used its up does not
+/// send the timers to the worker with it.
+pub(crate) const TURNS: u8 = 4;
 
 #[cfg(any(feature = "testing", feature = "boot_tests"))]
 pub(crate) static WORKER_PROBE_DISPATCHES: crate::tracing::counter::TraceCounter =
@@ -114,47 +121,63 @@ fn posted() -> u32 {
     per_cpu::deferred_pending() & EVERY_KIND
 }
 
-/// Go over the posted work once, in the kinds' order. The caller has marked
-/// this CPU as running deferred work.
-///
-/// A kind's bit is cleared before its handler runs, so what is posted while the
-/// handler runs is not lost: it sets the bit again, for the next pass.
-fn pass(in_worker: bool) {
-    #[cfg(not(any(feature = "testing", feature = "boot_tests")))]
-    let _ = in_worker;
-    let posted = posted();
-    for kind in DeferredKind::ALL {
-        if posted & (1 << kind.as_nr()) == 0 {
-            continue;
-        }
-        per_cpu::clear_deferred(kind.as_nr());
-        #[cfg(any(feature = "testing", feature = "boot_tests"))]
-        if in_worker && kind == DeferredKind::Probe {
-            WORKER_PROBE_DISPATCHES.increment();
-        }
-        if let Some(handler) = handler(kind) {
-            handler(kind);
+/// One call's work: the turns that each kind still has in it.
+struct Round {
+    turns_left: [u8; DeferredKind::ALL.len()],
+    in_worker: bool,
+}
+
+impl Round {
+    const fn new(in_worker: bool) -> Self {
+        Self { turns_left: [TURNS; DeferredKind::ALL.len()], in_worker }
+    }
+
+    /// The first posted kind, in the kinds' order, that has a turn left.
+    #[inline]
+    fn next(&self) -> Option<DeferredKind> {
+        let posted = posted();
+        DeferredKind::ALL
+            .into_iter()
+            .find(|&kind| posted & (1 << kind.as_nr()) != 0 && self.turns_left[kind as usize] != 0)
+    }
+
+    /// Run one kind after another until `next` finds none. The caller has marked
+    /// this CPU as running deferred work.
+    ///
+    /// The word is read before each run, so a timer that expires while packets
+    /// are handled waits for one run and not for the rest of the round. A kind's
+    /// bit is cleared before its handler runs, so what is posted while the
+    /// handler runs is not lost: it sets the bit again, for the kind's next turn.
+    fn run(&mut self) {
+        while let Some(kind) = self.next() {
+            self.turns_left[kind as usize] -= 1;
+            per_cpu::clear_deferred(kind.as_nr());
+            #[cfg(any(feature = "testing", feature = "boot_tests"))]
+            if self.in_worker && kind == DeferredKind::Probe {
+                WORKER_PROBE_DISPATCHES.increment();
+            }
+            if let Some(handler) = handler(kind) {
+                handler(kind);
+            }
         }
     }
 }
 
-/// Run passes until nothing is posted or `MOST_PASSES` are done. Returns how
-/// many ran.
+/// Run a round, with interrupts as the caller has them. False when no kind ran.
 ///
 /// The word is read again after this CPU has stopped running deferred work: an
 /// interrupt that came before that posted its work and left it to this loop,
 /// and one that comes after it runs its own.
-fn run_passes(in_worker: bool) -> u32 {
-    let mut passes = 0;
-    while passes < MOST_PASSES && posted() != 0 {
+fn run_round(in_worker: bool) -> bool {
+    let mut round = Round::new(in_worker);
+    let mut ran = false;
+    while round.next().is_some() {
         per_cpu::deferred_begin();
-        while passes < MOST_PASSES && posted() != 0 {
-            pass(in_worker);
-            passes += 1;
-        }
+        round.run();
         per_cpu::deferred_end();
+        ran = true;
     }
-    passes
+    ran
 }
 
 /// Whether deferred work may start in this CPU's present context.
@@ -170,11 +193,11 @@ pub fn run_deferred() -> bool {
     if posted() == 0 || !may_run() {
         return false;
     }
-    let passes = run_passes(false);
-    if passes == MOST_PASSES && posted() != 0 {
+    let ran = run_round(false);
+    if posted() != 0 {
         wake_worker();
     }
-    passes != 0
+    ran
 }
 
 /// `run_deferred` for the end of an interrupt, with interrupts open while the
@@ -186,19 +209,16 @@ pub(crate) fn run_deferred_after_interrupt() {
     if posted() == 0 || !may_run() {
         return;
     }
-    // Marked here as well as in `run_passes`, whose marks would leave moments
+    // Marked here and not by `run_round`, whose marks would leave moments
     // with interrupts open and the count at the interrupted thread's: an
     // interrupt could then switch it out in the middle of this one's exit.
-    let mut passes = 0;
-    while passes < MOST_PASSES && posted() != 0 {
+    let mut round = Round::new(false);
+    while round.next().is_some() {
         per_cpu::deferred_begin();
         irq_mask_account::closing();
         // SAFETY: opens IRQ and FIQ, which the interrupted code had open.
         unsafe { core::arch::asm!("msr daifclr, #3", options(nostack, preserves_flags)) };
-        while passes < MOST_PASSES && posted() != 0 {
-            pass(false);
-            passes += 1;
-        }
+        round.run();
         // SAFETY: masks them again for the rest of the interrupt's exit.
         unsafe { core::arch::asm!("msr daifset, #3", options(nostack, preserves_flags)) };
         irq_mask_account::opened();
@@ -224,9 +244,10 @@ fn wake_worker() {
 fn worker() {
     loop {
         kthread_park_if(|| posted() == 0);
-        if run_passes(true) == MOST_PASSES {
-            // More may be left than one round takes: a thread that waits for
-            // this CPU gets it at the next interrupt.
+        run_round(true);
+        if posted() != 0 {
+            // More came than one round takes: a thread that waits for this CPU
+            // gets it at the next interrupt.
             scheduler::set_resched_wanted();
         }
     }
@@ -262,7 +283,7 @@ pub fn start_deferred_workers() {
             Ok(handle) => {
                 slot.call_once(|| handle);
             }
-            // Its work still runs at the end of interrupts, ten passes at a time.
+            // Its work still runs at the end of interrupts, a round at a time.
             Err(error) => log::error!("deferred work: no worker for CPU {cpu}: {error:?}"),
         }
     }

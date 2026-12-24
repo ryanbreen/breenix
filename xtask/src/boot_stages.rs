@@ -2010,7 +2010,7 @@ fn x86_64_extra_stages() -> Vec<BootStage> {
         BootStage {
             name: "Softirq iteration limit test passed",
             marker: "SOFTIRQ_TEST: iteration limit passed",
-            failure_meaning: "Iteration limit test failed - run_deferred() did not stop at its restart limit, or the worker did not run the rest",
+            failure_meaning: "Iteration limit test failed - run_deferred() did not stop after the kind's turns, or the worker did not run the rest",
             check_hint: "The [SOFTIRQ_DEFERRAL_ORACLE:...] line gives the verdict; check test_deferral() in kernel/src/task/softirq_tests.rs and run_deferred() in kernel/src/task/deferred_work.rs",
         },
         BootStage {

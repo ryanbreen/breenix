@@ -6,7 +6,7 @@
 //! 3. run_deferred() invokes registered handlers
 //! 4. Priority ordering (Timer before NetRx)
 //! 5. Nested interrupt rejection
-//! 6. Iteration limit and ksoftirqd deferral
+//! 6. A kind's turns in one call, and the worker's share after them
 //! 7. ksoftirqd initialization verification
 
 use crate::task::deferred_work::{run_deferred, post_deferred, set_deferred_handler, DeferredKind};
@@ -141,11 +141,11 @@ pub fn test_softirq() {
     );
     log::info!("SOFTIRQ_TEST: nested interrupt rejection passed");
 
-    // The deferral probe checks that run_deferred() stops at its restart limit
-    // and that ksoftirqd then runs the remaining work.
+    // The deferral probe checks that run_deferred() stops after the kind's turns
+    // and that the CPU's worker then runs the remaining work.
     let deferral_ok = test_deferral();
     if deferral_ok {
-        log::info!("SOFTIRQ_TEST: iteration limit passed (restart limit held, ksoftirqd ran the deferred work)");
+        log::info!("SOFTIRQ_TEST: iteration limit passed (one call kept to its turns, the worker ran the rest)");
     }
 
     // Test 8: Verify ksoftirqd is initialized (keep original test)
@@ -201,57 +201,105 @@ fn deferral_handler(_softirq: DeferredKind) {
     }
 }
 
-fn deferral_probe() {
-    use crate::task::deferred_work::{current_cpu, WORKER_PROBE_DISPATCHES};
-    use crate::tracing::providers::counters::TIMER_TICK_TOTAL;
-    if !ACTIVE.load(Ordering::Acquire) {
-        return;
-    }
-    let cpu = current_cpu();
-    PROBE_CPU.store(cpu as u64, Ordering::Relaxed);
-    let base = WORKER_PROBE_DISPATCHES.get_cpu(cpu);
-    DISPATCH_BASE.store(base, Ordering::Relaxed);
-    let ticks = TIMER_TICK_TOTAL.get_cpu(cpu);
-    let wall = counter_ns();
-    // Keep the initial limit observation together: IRQ-exit service must not
-    // race the count read immediately following the explicit run_deferred call.
-    let initial = crate::arch_without_interrupts(|| {
+/// The probe's three outcomes, as `VERDICT` holds them. 0 is none yet.
+const HANDED_OVER: u32 = 1;
+const LOST: u32 = 2;
+const STARVED: u32 = 3;
+
+/// Post the probe's work, which posts itself again each time it runs, and run
+/// deferred work once. True when that call gave it exactly its turns and left it
+/// posted. Interrupts are masked, or the end of one could run it as well, before
+/// the count is read.
+fn one_call_keeps_to_its_turns() -> bool {
+    use crate::task::deferred_work::{deferred_pending, TURNS};
+    crate::arch_without_interrupts(|| {
         post_deferred(DeferredKind::Probe);
         run_deferred();
-        ITERATIONS.load(Ordering::Relaxed)
-    });
-    unsafe {
-        arch_enable_interrupts();
+        ITERATIONS.load(Ordering::Relaxed) == u32::from(TURNS) && deferred_pending(DeferredKind::Probe)
+    })
+}
+
+/// Where the probe's CPU stood when it began. Everything is measured from here.
+struct Start {
+    cpu: usize,
+    ticks: u64,
+    ns: u64,
+    dispatches: u64,
+}
+
+impl Start {
+    fn here() -> Self {
+        use crate::task::deferred_work::{current_cpu, WORKER_PROBE_DISPATCHES};
+        let cpu = current_cpu();
+        let start = Self {
+            cpu,
+            ticks: crate::tracing::providers::counters::TIMER_TICK_TOTAL.get_cpu(cpu),
+            ns: counter_ns(),
+            dispatches: WORKER_PROBE_DISPATCHES.get_cpu(cpu),
+        };
+        PROBE_CPU.store(cpu as u64, Ordering::Relaxed);
+        DISPATCH_BASE.store(start.dispatches, Ordering::Relaxed);
+        start
     }
-    loop {
-        let elapsed_ticks = TIMER_TICK_TOTAL.get_cpu(cpu).wrapping_sub(ticks);
-        let elapsed_ns = counter_ns().saturating_sub(wall);
-        let dispatches = WORKER_PROBE_DISPATCHES.get_cpu(cpu).wrapping_sub(base);
+
+    /// Look at the evidence once, and leave it for `test_deferral`'s record.
+    ///
+    /// The budget is in this CPU's timer interrupts, which show that the guest
+    /// ran: a host that stops it for a while moves the clock and not those. The
+    /// clock only ends a wait in which too few of them come, and that says
+    /// nothing about the kernel.
+    fn verdict(&self) -> Option<u32> {
+        let elapsed_ticks = crate::tracing::providers::counters::TIMER_TICK_TOTAL
+            .get_cpu(self.cpu)
+            .wrapping_sub(self.ticks);
+        let elapsed_ns = counter_ns().saturating_sub(self.ns);
+        let dispatches = crate::task::deferred_work::WORKER_PROBE_DISPATCHES
+            .get_cpu(self.cpu)
+            .wrapping_sub(self.dispatches);
         let iterations = ITERATIONS.load(Ordering::Acquire);
         WAITED_TICKS.store(elapsed_ticks, Ordering::Relaxed);
         WAITED_NS.store(elapsed_ns, Ordering::Relaxed);
         DISPATCHES.store(dispatches, Ordering::Relaxed);
-        if initial != 10 {
-            VERDICT.store(2, Ordering::Relaxed);
-            break;
-        }
         if dispatches > 0 && iterations >= TARGET_ITERATIONS {
-            VERDICT.store(1, Ordering::Relaxed);
-            break;
+            Some(HANDED_OVER)
+        } else if elapsed_ticks >= WAIT_TICKS {
+            Some(LOST)
+        } else if elapsed_ns >= WALL_LIMIT_NS || !ACTIVE.load(Ordering::Acquire) {
+            Some(STARVED)
+        } else {
+            None
         }
-        // Delivered local timer interrupts are guest execution evidence. A
-        // host pause cannot spend this budget merely by advancing the TSC/CNTVCT.
-        if elapsed_ticks >= WAIT_TICKS {
-            VERDICT.store(2, Ordering::Relaxed);
-            break;
+    }
+}
+
+/// Show on this CPU that work which never ends does not keep the thread that
+/// runs it: one call stops after the kind's turns, and the CPU's worker thread
+/// goes on. `test_deferral` has set the probe up and reads what it leaves.
+fn deferral_probe() {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let start = Start::here();
+    let kept = one_call_keeps_to_its_turns();
+    // SAFETY: this thread holds nothing. The worker gets the CPU from it below,
+    // and the timer's interrupts are the budget.
+    unsafe {
+        arch_enable_interrupts();
+    }
+    let verdict = loop {
+        // Looked at even when the call did not stop, for the record.
+        let seen = start.verdict();
+        if !kept {
+            break LOST;
         }
-        if elapsed_ns >= WALL_LIMIT_NS || !ACTIVE.load(Ordering::Acquire) {
-            VERDICT.store(3, Ordering::Relaxed);
-            break;
+        if let Some(verdict) = seen {
+            break verdict;
         }
+        // The worker is ready, or runs at the next interrupt's end.
         crate::task::scheduler::yield_current();
         arch_halt();
-    }
+    };
+    VERDICT.store(verdict, Ordering::Relaxed);
     ACTIVE.store(false, Ordering::Release);
     crate::per_cpu::clear_deferred(DeferredKind::Probe.as_nr());
     GUEST_DONE.store(true, Ordering::Release);
@@ -277,7 +325,7 @@ pub fn test_deferral() -> bool {
         if crate::arch_impl::aarch64::smp::cpus_online() > 1 {
             if crate::task::kthread::kthread_run_on_cpu(deferral_probe, "softirq-probe", 1).is_err()
             {
-                VERDICT.store(2, Ordering::Relaxed);
+                VERDICT.store(LOST, Ordering::Relaxed);
                 GUEST_DONE.store(true, Ordering::Release);
             }
         }
@@ -291,11 +339,11 @@ pub fn test_deferral() -> bool {
     deferral_probe();
     if !GUEST_DONE.load(Ordering::Acquire) {
         ACTIVE.store(false, Ordering::Release);
-        VERDICT.store(3, Ordering::Relaxed);
+        VERDICT.store(STARVED, Ordering::Relaxed);
     }
     let verdict = match VERDICT.load(Ordering::Acquire) {
-        1 => "ok",
-        2 => "lost",
+        HANDED_OVER => "ok",
+        LOST => "lost",
         _ => "starved",
     };
     crate::serial_println!(

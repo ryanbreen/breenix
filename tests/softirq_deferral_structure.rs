@@ -35,13 +35,17 @@ fn scorers_require_oracle() {
 #[test]
 fn limit_wakes_daemon_and_counter_is_at_callback() {
     let source = read("kernel/src/task/deferred_work.rs");
-    assert!(source.contains("while passes < MOST_PASSES && posted() != 0"));
-    let limit = source.split("if passes == MOST_PASSES && posted() != 0 {").nth(1).unwrap().split('}').next().unwrap();
-    assert!(limit.contains("wake_worker();"));
+    // What the limit does is run in tests/deferred_work_turns.rs. The end of an
+    // interrupt unmasks, so a host cannot run it: it has the same shape.
+    assert!(source.contains("self.turns_left[kind as usize] != 0"));
+    let ends: Vec<_> = source.split("if posted() != 0 {").skip(1).map(|end| end.split('}').next().unwrap()).collect();
+    assert_eq!(ends.iter().filter(|end| end.contains("wake_worker();")).count(), 2);
+    let interrupt = source.split("fn run_deferred_after_interrupt()").nth(1).unwrap().split("fn wake_worker").next().unwrap();
+    assert!(interrupt.contains("while round.next().is_some() {"));
     let daemon = source.split("fn worker()").nth(1).unwrap().split("pub fn init_deferred_work").next().unwrap();
-    assert!(daemon.contains("run_passes(true)"));
-    let pass = source.split("fn pass(in_worker: bool)").nth(1).unwrap().split("fn run_passes").next().unwrap();
-    assert!(pass.contains("if in_worker && kind == DeferredKind::Probe {"));
+    assert!(daemon.contains("run_round(true)"));
+    let pass = source.split("fn run(&mut self)").nth(1).unwrap().split("fn run_round").next().unwrap();
+    assert!(pass.contains("if self.in_worker && kind == DeferredKind::Probe {"));
     assert!(pass.find("WORKER_PROBE_DISPATCHES.increment();").unwrap() < pass.find("handler(kind);").unwrap());
 }
 #[test]
