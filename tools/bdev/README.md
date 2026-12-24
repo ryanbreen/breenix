@@ -153,7 +153,8 @@ involved: these syncs build with the libbreenix of the Breenix commit that the b
 userland is already at.
 
 `--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
-with Breenix's own programs. With names, it builds only those from that commit.
+with Breenix's own programs. With names, it builds only those from that commit. A whole
+userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
 Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`. The sync
 stops, before it builds, if the box's kernel or the libbreenix to build with is older.
@@ -175,12 +176,14 @@ Serialize these runs with other users of the box, as for `sync`.
 3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source-<arch>`, where
    only the files that differ get a new time, and builds there with Cargo offline, in 8 jobs
    or `CARGO_BUILD_JOBS`. It
-   builds and lays out the programs alone. A whole userland takes the image build's own
-   recipe, ext2 image included. It stops if the build changed a tracked file, such as a
-   lock file. Builds for the two processors run side by side. One for the same processor waits,
+   builds and lays out the programs in a directory of its own, and lists the owners that the
+   Mac cannot set. No sync makes an ext2 image. For a whole userland the image's own scripts
+   lay the directory out (`scripts/create_ext2_disk.sh --root`), so it has the links, manual
+   pages, and other files of an image too. It stops if the build changed a tracked file, such
+   as a lock file. Builds for the two processors run side by side. One for the same processor waits,
    and can start while this sync's files go to the box.
-4. It compares the result with the box, and prints `ADD`, `REPLACE`, or `REMOVE` for
-   each difference in `/bin`, `/sbin`, and `/usr`.
+4. It compares the metadata and SHA-256 of each file with what the box has at its path, and
+   prints `ADD`, `REPLACE`, or `REMOVE` for each difference in `/bin`, `/sbin`, and `/usr`.
 5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
    root alone and on the same mount as the programs. To show that each directory it
    changes can take files from there, it links a test file into it and removes the link.
@@ -236,9 +239,9 @@ therefore arrive with the next image.
 
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.
 
-The two `same_commit_` tests need the pinned Rust fork, the image build tools,
-and e2fsprogs. They cross-build ARM64 commands in this checkout and in a second tree,
-`target/bdev-cat-images`, and compare local ext2 images without connecting to a box. Both keep
+The two `same_commit_` tests need the pinned Rust fork and the image build tools.
+They cross-build ARM64 commands in this checkout and in a second tree,
+`target/bdev-cat-images`, and compare what each lays out without connecting to a box. Both keep
 what they compiled, so the tests take seconds after the first run. After
 `scripts/rust-fork.sh sync`, run them from the repository root with
 `nice -n 15 python3 scripts/host_safety.py test --offline --manifest-path tools/bdev/Cargo.toml -j 8 --bin bdev -- same_commit_ --test-threads 8`.

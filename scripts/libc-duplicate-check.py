@@ -27,15 +27,17 @@ STRONG = set('TDBRC')
 LINE = re.compile(r'^(?P<archive>.*?)\[(?P<member>[^\]]*)\]: (?P<name>\S+) (?P<type>\S)')
 
 
-def strong_definitions(nm, archive):
-    """{symbol: {member, ...}} for every strong global definition in `archive`."""
-    output = subprocess.run([str(nm), '-A', '--format=posix', '--defined-only', str(archive)],
+def strong_definitions(nm, *archives):
+    """{(archive, symbol): {member, ...}} for every strong global definition in `archives`."""
+    if not archives:
+        return {}
+    output = subprocess.run([str(nm), '-A', '--format=posix', '--defined-only', *map(str, archives)],
                             capture_output=True, text=True, check=True).stdout
     found = {}
     for line in output.splitlines():
         match = LINE.match(line)
         if match and match['type'] in STRONG:
-            found.setdefault(match['name'], set()).add(match['member'])
+            found.setdefault((match['archive'], match['name']), set()).add(match['member'])
     return found
 
 
@@ -45,14 +47,14 @@ def mangled(name):
 
 def duplicates(nm, archive, link_inputs):
     """Every duplicate, as (symbol, [where it is defined])."""
-    libc = strong_definitions(nm, archive)
+    libc = {name: members for (_, name), members in strong_definitions(nm, archive).items()}
     found = [(name, sorted(f'{archive.name}[{m}]' for m in members))
              for name, members in libc.items() if len(members) > 1]
-    for other in link_inputs:
-        for name, members in strong_definitions(nm, other).items():
-            if name in libc and not mangled(name):
-                found.append((name, sorted(f'{archive.name}[{m}]' for m in libc[name])
-                              + sorted(f'{other.name}[{m}]' for m in members)))
+    # One process reads them all: a build has some nine hundred.
+    for (other, name), members in strong_definitions(nm, *link_inputs).items():
+        if name in libc and not mangled(name):
+            found.append((name, sorted(f'{archive.name}[{m}]' for m in libc[name])
+                          + sorted(f'{Path(other).name}[{m}]' for m in members)))
     return sorted(found)
 
 

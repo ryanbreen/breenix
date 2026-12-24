@@ -1,6 +1,6 @@
-//! Update a box's userland in place, from a Breenix commit and a Wonderland one. A few
-//! programs are built and laid out by themselves, and a whole userland by the image's own
-//! recipe, on the Mac. The files and links that differ from the box's /bin, /sbin and
+//! Update a box's userland in place, from a Breenix commit and a Wonderland one. The programs
+//! are built and laid out in a directory on the Mac, a whole userland by the image's own recipe
+//! up to where that makes the image. The files and links that differ from the box's /bin, /sbin and
 //! /usr are renamed into the running root. The kernel keeps running, so a sync warns when
 //! its Breenix commit changes the kernel's inputs.
 
@@ -18,6 +18,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const STATE: &str = "/var/lib/btest";
@@ -142,7 +143,7 @@ pub(super) fn name_bytes(text: &str) -> Vec<u8> {
 }
 
 /// What is at a path, and the inode that holds it: hard links to one file share it.
-/// On the box it is the device and inode, in the image debugfs's inode number.
+/// On the box it is the device and inode, in a build the Mac's inode number.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Entry {
     pub inode: String,
@@ -631,12 +632,93 @@ impl Live<'_> {
         checked(output, &format!("upload {path}")).map(drop)
     }
 
+    /// What is at each of `paths`. One process reads many files, because a process for each
+    /// took longer than the reading.
     pub fn inventory<'p>(&self, paths: impl IntoIterator<Item = &'p String>) -> Result<Tree> {
-        let body: String = paths
-            .into_iter()
-            .map(|path| format!("look {}\n", quote(&self.at(path))))
+        let paths: Vec<_> = paths.into_iter().map(|path| self.at(path)).collect();
+        let on_each = |command: &str, paths: &[&str]| -> String {
+            let lines = paths.chunks(200).map(|paths| {
+                let names: String = paths
+                    .iter()
+                    .map(|path| format!(" {}", quote(path)))
+                    .collect();
+                command.replace("{}", &names)
+            });
+            lines.collect()
+        };
+        // stat says nothing on stdout about a path with nothing there.
+        let all: Vec<_> = paths.iter().map(String::as_str).collect();
+        let listing = self.script(&on_each(
+            "stat -c '%f %d:%i %a %u %g %s %n'{} 2> /dev/null || :\n",
+            &all,
+        ))?;
+        let mut tree = Tree::new();
+        let mut files = Vec::new();
+        let mut links = Vec::new();
+        for line in lines(&listing) {
+            let fields: Vec<_> = line.splitn(7, ' ').collect();
+            let [kind, inode, mode, uid, gid, size, path] = fields[..] else {
+                return Err(format!("unexpected stat line {line:?}").into());
+            };
+            let (uid, gid, mode) = (uid.parse()?, gid.parse()?, mode.to_owned());
+            let node = match u32::from_str_radix(kind, 16)? >> 12 {
+                0o04 => Node::Dir { mode, uid, gid },
+                0o10 => {
+                    files.push(path.to_owned());
+                    Node::File {
+                        sha256: String::new(),
+                        size: size.parse()?,
+                        mode,
+                        uid,
+                        gid,
+                    }
+                }
+                0o12 => {
+                    links.push(path.to_owned());
+                    Node::Link {
+                        target: String::new(),
+                    }
+                }
+                _ => Node::Other,
+            };
+            let path = path
+                .strip_prefix(self.root)
+                .ok_or("listing left the root")?;
+            let inode = inode.into();
+            tree.insert(path.into(), Entry { inode, node });
+        }
+        // Each sha256sum has few enough names that a pipe keeps its lines whole.
+        let names: Vec<_> = files.iter().map(String::as_str).collect();
+        let hashes = self.script(&format!(
+            "{{ :\n{}}} | xargs -0 -r -n 16 -P 4 sha256sum\n",
+            on_each("printf '%s\\0'{}\n", &names)
+        ))?;
+        let digests: Vec<_> = lines(&hashes)
+            .filter_map(|line| {
+                line.split_once("  ")
+                    .map(|(digest, path)| (path.to_owned(), digest.to_owned()))
+            })
             .collect();
-        self.listing(&body)
+        let names: Vec<_> = links.iter().map(String::as_str).collect();
+        let targets = self.script(&on_each("readlink{}\n", &names))?;
+        let targets: Vec<_> = lines(&targets).collect();
+        if digests.len() != files.len() {
+            return Err("the box did not hash each file".into());
+        }
+        if targets.len() != links.len() {
+            return Err("the box did not name the target of each link".into());
+        }
+        for (path, found) in digests.into_iter().chain(links.into_iter().zip(targets)) {
+            match tree
+                .get_mut(&path[self.root.len()..])
+                .map(|entry| &mut entry.node)
+            {
+                Some(Node::File { sha256, .. }) => *sha256 = found,
+                Some(Node::Link { target }) => *target = found,
+                _ => return Err(format!("unexpected path {path:?}").into()),
+            }
+        }
+        Ok(tree)
     }
 
     /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
@@ -682,11 +764,6 @@ impl Live<'_> {
         ))?;
         tree.extend(found);
         Ok((tree, boxes))
-    }
-
-    /// The entries that `look` lines from a script describe.
-    fn listing(&self, body: &str) -> Result<Tree> {
-        Ok(self.lines(body)?.0)
     }
 
     /// The entries that `look` lines describe, and the paths that `busybox` lines name.
@@ -957,95 +1034,29 @@ pub(super) fn search_path() -> OsString {
     path
 }
 
-/// Read /bin, /sbin and /usr out of a packed image. The files land under `files`.
-pub(super) fn image_tree(image: &Path, files: &Path, path: &OsString) -> Result<Tree> {
-    let debugfs = |request: &[OsString]| -> Result<Vec<u8>> {
-        let mut command = Command::new("debugfs");
-        command.env("PATH", path).args(request).arg(image);
-        checked(command.output()?, "debugfs")
-    };
-    let mut dump = OsString::from(format!("rdump {} ", ROOTS.join(" ")));
-    dump.push(files);
-    debugfs(&["-R".into(), dump])?;
+/// The lines of a listing as text.
+fn lines(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
+    let lines = listing.split(|&byte| byte == b'\n');
+    lines.filter(|line| !line.is_empty()).map(name_text)
+}
 
-    let mut tree = Tree::new();
-    let mut level: Vec<String> = ROOTS.map(String::from).into();
-    while !level.is_empty() {
-        let mut requests = tempfile::NamedTempFile::new()?;
-        for directory in &level {
-            writeln!(requests, "ls -p \"{directory}\"")?;
+/// The SHA-256 of each of `files` under `root`, which a few threads read.
+fn digests(root: &Path, files: &[String]) -> Result<Vec<(String, String)>> {
+    let next = AtomicUsize::new(0);
+    let read = || -> io::Result<Vec<_>> {
+        let mut found = Vec::new();
+        while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let digest = Sha256::digest(fs::read(root.join(&path[1..]))?);
+            found.push((path.clone(), format!("{digest:x}")));
         }
-        let listing = debugfs(&["-f".into(), requests.path().into()])?;
-        let mut pending: BTreeSet<_> = level.drain(..).collect();
-        let mut directory = String::new();
-        for line in listing
-            .split(|&byte| byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            let line = name_text(line);
-            if let Some(request) = line.strip_prefix("debugfs: ls -p \"") {
-                directory = request.trim_end_matches('"').into();
-                continue;
-            }
-            let fields: Vec<_> = line.split('/').collect();
-            let ["", inode, mode, uid, gid, name, _, ""] = fields[..] else {
-                return Err(format!("unexpected debugfs line {line:?}").into());
-            };
-            let mode = u32::from_str_radix(mode, 8)?;
-            let (uid, gid) = (uid.parse()?, gid.parse()?);
-            let bits = format!("{:o}", mode & 0o7777);
-            if name == "." {
-                pending.remove(&directory);
-                let node = Node::Dir {
-                    mode: bits,
-                    uid,
-                    gid,
-                };
-                let inode = inode.into();
-                tree.insert(directory.clone(), Entry { inode, node });
-                continue;
-            }
-            let path = format!("{directory}/{name}");
-            if name == ".." || path == IMAGE_RECORDS {
-                continue;
-            }
-            let file = files.join(&path[1..]);
-            let node = match mode >> 12 {
-                0o04 => {
-                    level.push(path);
-                    continue;
-                }
-                0o10 => {
-                    // One suite fixture is a hard link whose name APFS cannot hold.
-                    if name_bytes(name) != name.as_bytes() {
-                        let dump = format!("dump <{inode}> {}", file.display());
-                        debugfs(&["-R".into(), dump.into()])?;
-                    }
-                    let bytes = fs::read(&file)?;
-                    Node::File {
-                        sha256: format!("{:x}", Sha256::digest(&bytes)),
-                        size: bytes.len() as u64,
-                        mode: bits,
-                        uid,
-                        gid,
-                    }
-                }
-                0o12 => Node::Link {
-                    target: fs::read_link(&file)?
-                        .into_os_string()
-                        .into_string()
-                        .map_err(|_| format!("{path}: link target is not UTF-8"))?,
-                },
-                _ => return Err(format!("unsupported file type in the image: {path}").into()),
-            };
-            let inode = inode.into();
-            tree.insert(path, Entry { inode, node });
-        }
-        if let Some(missing) = pending.first() {
-            return Err(format!("the image has no directory {missing}").into());
-        }
-    }
-    Ok(tree)
+        Ok(found)
+    };
+    let found: io::Result<Vec<_>> = std::thread::scope(|scope| {
+        let threads = [(); 4].map(|()| scope.spawn(read));
+        let found = threads.map(|thread| thread.join().expect("a hashing thread"));
+        found.into_iter().collect()
+    });
+    Ok(found?.concat())
 }
 
 /// Reuse the sync checkout and its Cargo artifacts across builds.
@@ -1065,14 +1076,20 @@ fn checkout(repo: &Path, source: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read what scripts/install-layout.sh put under `root`. `owners` is its list of the owners
-/// that an unprivileged build cannot set.
-fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
-    let owners: BTreeMap<&Path, &str> = owners
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .map(|(owner, path)| (Path::new(path), owner))
-        .collect();
+/// Read what a layout put under `root`. `owners` is scripts/install-layout.sh's list of what an
+/// unprivileged build cannot do: `UID:GID PATH`, and `link PATH NAME` for a hard link whose name
+/// APFS cannot hold. That one gets the name that `name_text` gives it.
+pub(super) fn layout_tree(root: &Path, owners: &[u8]) -> Result<Tree> {
+    let rows: Vec<_> = lines(owners).collect();
+    let mut owners = BTreeMap::new();
+    for row in &rows {
+        match row.split('\t').collect::<Vec<_>>()[..] {
+            ["link", path, name] => fs::hard_link(path, name)?,
+            [owner, path] => drop(owners.insert(Path::new(path), owner)),
+            _ => return Err(format!("unexpected owner line {row:?}").into()),
+        }
+    }
+    let mut files = Vec::new();
     let mut tree = Tree::new();
     let mut pending: Vec<_> = ROOTS.map(|path| root.join(&path[1..])).into();
     while let Some(file) = pending.pop() {
@@ -1102,10 +1119,10 @@ fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
             }
             Node::Dir { mode, uid, gid }
         } else {
-            let bytes = fs::read(&file)?;
+            files.push(path.clone());
             Node::File {
-                sha256: format!("{:x}", Sha256::digest(&bytes)),
-                size: bytes.len() as u64,
+                sha256: String::new(),
+                size: metadata.len(),
                 mode,
                 uid,
                 gid,
@@ -1113,6 +1130,11 @@ fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
         };
         let inode = metadata.ino().to_string();
         tree.insert(path, Entry { inode, node });
+    }
+    for (path, digest) in digests(root, &files)? {
+        if let Some(Node::File { sha256, .. }) = tree.get_mut(&path).map(|entry| &mut entry.node) {
+            *sha256 = digest;
+        }
     }
     Ok(tree)
 }
@@ -1131,7 +1153,6 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
             "CARGO_BUILD_JOBS",
             env::var_os("CARGO_BUILD_JOBS").unwrap_or("8".into()),
         )
-        .env("BREENIX_REPRODUCIBLE_EXT2", "1")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("BREENIX_RUST_FORK_LIBRARY")
@@ -1145,15 +1166,27 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
     Ok(())
 }
 
-/// Lay out the programs in `programs` under `root`, and list their owners in `owners`.
-pub(super) fn lay_out(source: &Path, root: &str, programs: &str, owners: &str) -> Result<Tree> {
-    fs::create_dir_all(Path::new(root).join("etc/breenix"))?;
-    // The script is not executable.
-    let script = ["/bin/sh", "scripts/install-layout.sh"];
-    let table = "libs/libbreenix/src/layout.tsv";
-    let words = [&script[..], &[root, programs, table]].concat();
+/// Lay out the programs in `programs` under `root`, and list their owners in `owners`. With
+/// `whole`, the architecture, the other files of an image go there too.
+pub(super) fn lay_out(
+    source: &Path,
+    root: &str,
+    programs: &str,
+    owners: &str,
+    whole: Option<&str>,
+) -> Result<Tree> {
+    let words = if let Some(arch) = whole {
+        let image = ["scripts/create_ext2_disk.sh", "--arch", arch];
+        [&image[..], &["--root", root, "--programs", programs]].concat()
+    } else {
+        fs::create_dir_all(Path::new(root).join("etc/breenix"))?;
+        // The script is not executable.
+        let script = ["/bin/sh", "scripts/install-layout.sh"];
+        let table = "libs/libbreenix/src/layout.tsv";
+        [&script[..], &[root, programs, table]].concat()
+    };
     step(source, &search_path(), Some(owners), &words)?;
-    layout_tree(Path::new(root), &fs::read_to_string(owners)?)
+    layout_tree(Path::new(root), &fs::read(owners)?)
 }
 
 /// The files outside `directory` that its Rust sources name by a path from their own place, as
@@ -1200,8 +1233,9 @@ fn embedded(source: &Path, directory: &str) -> Result<BTreeSet<String>> {
     Ok(found)
 }
 
-/// The programs of the commands' workspaces in `source` that an image has, by name.
-pub(super) fn sources(source: &Path) -> Result<BTreeMap<String, Source>> {
+/// The programs of the commands' workspaces in `source` that an image has, by name. Without
+/// `embeds`, their inputs lack the files that their sources embed, which take a while to find.
+pub(super) fn sources(source: &Path, embeds: bool) -> Result<BTreeMap<String, Source>> {
     let mut found = BTreeMap::new();
     let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for workspace in WORKSPACES {
@@ -1218,7 +1252,7 @@ pub(super) fn sources(source: &Path) -> Result<BTreeMap<String, Source>> {
         }
         let inputs = metadata.inputs(&programs, &directories, false);
         for (package, mut inputs) in programs.into_iter().zip(inputs) {
-            for directory in inputs.clone() {
+            for directory in inputs.clone().into_iter().filter(|_| embeds) {
                 if !files.contains_key(&directory) {
                     files.insert(directory.clone(), embedded(source, &directory)?);
                 }
@@ -1382,44 +1416,25 @@ pub(super) fn build(
     let files = tempfile::tempdir_in(source.join("target"))?;
     let at = |name: &str| files.path().join(name).display().to_string();
     let (programs, root, owners) = (at("programs"), at("root"), at("owners"));
-    let named = !only.is_empty();
-    let mut recipe = vec![
-        vec!["scripts/rust-fork.sh", "sync"],
-        vec!["userspace/programs/build.sh", "--arch", arch],
-    ];
-    if named {
-        recipe[1].extend(only.iter().flat_map(|name| ["-p", name.as_str()]));
-        recipe[1].extend(["--stage", &programs]);
-    } else {
-        recipe.push(vec!["scripts/create_ext2_disk.sh", "--arch", arch]);
-    }
+    let mut recipe = vec!["userspace/programs/build.sh", "--arch", arch];
+    recipe.extend(only.iter().flat_map(|name| ["-p", name.as_str()]));
+    recipe.extend(["--stage", &programs]);
     let state = git_state(source)?;
-    for words in recipe {
-        step(source, &path, None, &words)?;
-    }
-    let laid_out = named
-        .then(|| lay_out(source, &root, &programs, &owners))
-        .transpose()?;
+    step(source, &path, None, &["scripts/rust-fork.sh", "sync"])?;
+    step(source, &path, None, &recipe)?;
+    let whole = only.is_empty().then_some(arch);
+    let tree = lay_out(source, &root, &programs, &owners, whole)?;
     // Cargo rewrites a stale lock file, so a clean tree also shows that the locks held.
     if !git_state(source)?.same_checkout(&state) {
         return Err("the build changed its sources".into());
     }
-    if let Some(tree) = laid_out {
-        // The changes name files under this directory.
-        for directory in ROOTS {
-            fs::rename(
-                format!("{root}{directory}"),
-                files.path().join(&directory[1..]),
-            )?;
-        }
-        return Ok((files, tree));
+    // The changes name files under this directory.
+    for directory in ROOTS {
+        fs::rename(
+            format!("{root}{directory}"),
+            files.path().join(&directory[1..]),
+        )?;
     }
-    let image = source.join(if arch == "aarch64" {
-        "target/ext2-aarch64.img"
-    } else {
-        "target/ext2.img"
-    });
-    let tree = image_tree(&image, files.path(), &path)?;
     Ok((files, tree))
 }
 
@@ -1593,6 +1608,13 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         )
         .into());
     }
+    let recipe = format!("{commit}:scripts/create_ext2_disk.sh");
+    if whole && !output(repo, &["show", &recipe])?.contains("--root)") {
+        return Err(format!(
+            "Breenix {commit} can lay out a whole userland only in an image. Merge main into it"
+        )
+        .into());
+    }
     if arch == "x86_64" && whole && env::var_os("BREENIX_E6_DEVBOX").is_none() {
         return Err("an x86 box needs BREENIX_E6_DEVBOX, as its image build does".into());
     }
@@ -1607,18 +1629,26 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let placeholder = ["show", "HEAD:libs/libbreenix/Cargo.toml"];
     let placeholder = output(&source.join(WONDERLAND), &placeholder)?;
     require(repo, &placeholder, &kernel, &commit)?;
-    let sources = sources(&source)?;
-    let only = if whole || !only.is_empty() {
-        only
+    let (sources, only, built) = if whole || !only.is_empty() {
+        // The build does not wait for what only the record needs.
+        let (found, built) = std::thread::scope(|scope| {
+            let found = scope.spawn(|| sources(&source, false).map_err(|error| error.to_string()));
+            let built = build(&source, &arch, &only);
+            (found.join(), built)
+        });
+        (found.map_err(|_| "a thread panicked")??, only, built?)
     } else {
-        changed(&source, &record, &wonderland, &sources)?
+        let sources = sources(&source, true)?;
+        let only = changed(&source, &record, &wonderland, &sources)?;
+        if only.is_empty() {
+            eprintln!("bdev: no program differs in Wonderland {wonderland}");
+            report(&record, None)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let built = build(&source, &arch, &only)?;
+        (sources, only, built)
     };
-    if only.is_empty() && !whole {
-        eprintln!("bdev: no program differs in Wonderland {wonderland}");
-        report(&record, None)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let (files, wanted) = build(&source, &arch, &only)?;
+    let (files, wanted) = built;
     drop(lock);
     // A command can be another name of a program. What was built is the program.
     let built = |name: &str| whole || files.path().join(format!("programs/{name}.elf")).exists();

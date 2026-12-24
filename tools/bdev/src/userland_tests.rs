@@ -22,10 +22,9 @@ static CAT_IMAGES: std::sync::LazyLock<[CatImage; 2]> = std::sync::LazyLock::new
     assert!(status.success());
     ["image", "sync-cache"].map(|lane| {
         let root = scratch.path().join(lane);
-        let out = root.join("out");
         CatImage {
-            tree: image_tree(&root.join("disk.img"), &out, &search_path()).unwrap(),
-            cat: fs::read(out.join("bin/cat")).unwrap(),
+            tree: layout_tree(&root, b"").unwrap(),
+            cat: fs::read(root.join("bin/cat")).unwrap(),
         }
     })
 });
@@ -345,7 +344,7 @@ impl Fixture {
             [ \"$(shasum -a 256 < \"$part\" | cut -d' ' -f1)\" = \"$3\" ]\n\
             chmod \"$4\" \"$part\"\nmv -f \"$part\" \"$1\"",
         );
-        tool("tools/sha256sum", "exec shasum -a 256");
+        tool("tools/sha256sum", "exec shasum -a 256 \"$@\"");
         tool("tools/sync", ":");
         // Breenix's -T takes the last name as it is. macOS has only -h, which still enters
         // a directory that is not behind a link.
@@ -369,8 +368,9 @@ impl Fixture {
         tool(
             "tools/stat",
             "follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
-            format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
-            /usr/bin/stat $follow -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
+            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%s/%z/; s/%n/%N/')\n\
+            shift 2\n\
+            /usr/bin/stat $follow -f \"$format\" \"$@\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
         // bsync's scripts name the box's programs by absolute path. The stand-in box keeps
         // its servers under box/ and Breenix's own tools in tools/.
@@ -958,7 +958,7 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [root, programs, owners] =
         ["root", "programs", "owners"].map(|name| at(name).display().to_string());
-    let tree = lay_out(&repo, &root, &programs, &owners).unwrap();
+    let tree = lay_out(&repo, &root, &programs, &owners, None).unwrap();
     let file = |text: &str, mode: &str, gid| Node::File {
         sha256: format!("{:x}", Sha256::digest(text)),
         size: text.len() as u64,
@@ -1378,34 +1378,17 @@ fn a_file_created_during_the_upload_is_not_replaced() {
 }
 
 #[test]
-fn a_name_that_is_not_utf8_is_read_from_the_image() {
+fn a_name_that_is_not_utf8_is_a_second_name_of_its_file() {
     let files = tempfile::tempdir().unwrap();
     let path = |name: &str| files.path().join(name);
-    for directory in ["root/bin", "root/sbin", "root/usr", "out"] {
+    for directory in ["bin", "sbin", "usr"] {
         fs::create_dir_all(path(directory)).unwrap();
     }
-    fs::write(path("root/usr/child_test"), "child").unwrap();
+    fs::write(path("usr/child_test"), "child").unwrap();
     // As scripts/install-layout.sh does: a hard link that APFS cannot hold.
-    fs::write(
-        path("link"),
-        b"link /usr/child_test \"/usr/child_test\xff\"\n",
-    )
-    .unwrap();
-    let run = |program: &str, words: &[&str]| {
-        let output = std::process::Command::new(program)
-            .env("PATH", search_path())
-            .args(words)
-            .current_dir(files.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    run(
-        "mke2fs",
-        &["-q", "-t", "ext2", "-d", "root", "image", "1024k"],
-    );
-    run("debugfs", &["-w", "-f", "link", "image"]);
-    let tree = image_tree(&path("image"), &path("out"), &search_path()).unwrap();
+    let file = path("usr/child_test").display().to_string();
+    let owners = [format!("link\t{file}\t{file}").as_bytes(), b"\xff\n"].concat();
+    let tree = layout_tree(files.path(), &owners).unwrap();
     let found: Vec<_> = tree
         .iter()
         .filter(|(path, _)| path.starts_with("/usr/child_test"))
@@ -1419,10 +1402,7 @@ fn a_name_that_is_not_utf8_is_read_from_the_image() {
     assert_eq!(name_text("caf\u{e9}".as_bytes()), "caf\u{e9}");
     let private = "\u{e0ff}".as_bytes();
     assert_eq!(name_bytes(&name_text(private)), private);
-    assert_eq!(
-        fs::read_to_string(path("out").join(&other[1..])).unwrap(),
-        "child"
-    );
+    assert_eq!(fs::read_to_string(path(&other[1..])).unwrap(), "child");
 }
 
 #[test]
