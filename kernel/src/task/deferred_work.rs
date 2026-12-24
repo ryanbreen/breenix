@@ -124,12 +124,20 @@ fn posted() -> u32 {
 /// One call's work: the turns that each kind still has in it.
 struct Round {
     turns_left: [u8; DeferredKind::ALL.len()],
+    /// For the probe's count of what the worker ran.
+    #[cfg(any(feature = "testing", feature = "boot_tests"))]
     in_worker: bool,
 }
 
 impl Round {
     const fn new(in_worker: bool) -> Self {
-        Self { turns_left: [TURNS; DeferredKind::ALL.len()], in_worker }
+        #[cfg(not(any(feature = "testing", feature = "boot_tests")))]
+        let _ = in_worker;
+        Self {
+            turns_left: [TURNS; DeferredKind::ALL.len()],
+            #[cfg(any(feature = "testing", feature = "boot_tests"))]
+            in_worker,
+        }
     }
 
     /// The first posted kind, in the kinds' order, that has a turn left.
