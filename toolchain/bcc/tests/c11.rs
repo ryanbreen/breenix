@@ -141,7 +141,8 @@ fn aarch64_aggregate_atomic_cas_under_contention() {
     checked(
         Command::new(env!("CARGO"))
             .current_dir(root.join("toolchain"))
-            .args(["build", "--offline", "--locked", "--release", "-p", "brt"])
+            .args(["build", "--offline", "--release", "-p", "brt"])
+            .args(["-Zunstable-options", "--lockfile-path=target/Cargo.lock"])
             .args(["--features", "exports", "--target"])
             .arg(root.join("aarch64-breenix.json"))
             .arg("--target-dir")

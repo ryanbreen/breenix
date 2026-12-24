@@ -4,9 +4,9 @@
 //! same sources build offline on any host, the box included (25.8). This
 //! reads toolchain/Cargo.lock and the member manifests and requires:
 //! - each locked package has no `source` and no `checksum` (a path package);
-//! - the locked packages are exactly the workspace members plus the in-repo
-//!   userland crates bar shares with the PATH ar (`SHARED`, DEV-571), so no
-//!   other path dependency reaches outside the workspace;
+//! - the locked packages are exactly the workspace members plus the userland
+//!   crates bar shares with the PATH ar and the libraries those link on Breenix
+//!   (`SHARED`, DEV-571), so no other path dependency reaches outside the workspace;
 //! - no member or shared crate has a build script or is a proc macro.
 //!
 //! It lives in the elfcheck crate because a virtual workspace manifest cannot
@@ -16,8 +16,18 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// bar's GNU ar front end (bu-ar) and its three path dependencies.
-const SHARED: [&str; 4] = ["bu-ar", "bu-bytes", "bu-locale", "bu-quote"];
+/// bar's GNU ar front end (bu-ar) and its path dependencies.
+const SHARED: [&str; 9] = [
+    "userland/crates/bu-ar",
+    "userland/crates/bu-bytes",
+    "userland/crates/bu-locale",
+    "userland/crates/bu-quote",
+    "userland/crates/bu-sys",
+    "libs/breengel-abi",
+    "libs/gpu-abi",
+    "libs/input-abi",
+    "libs/libbreenix",
+];
 
 fn toolchain() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -78,7 +88,7 @@ fn lock_has_only_path_packages() {
 
     let shared = SHARED
         .iter()
-        .map(|name| (format!("../userland/crates/{name}"), Some(*name)));
+        .map(|path| (format!("../{path}"), path.rsplit('/').next()));
     let mut member_names = BTreeSet::new();
     for (member, expected) in members(&manifest)
         .into_iter()

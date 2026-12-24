@@ -177,7 +177,8 @@ def build(version, manifest):
     # Keep the native linker build outside the guest command namespace.
     linker_target = out / '.host'
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='-Dwarnings')
-    subprocess.run(['cargo', 'build', '--offline', '--locked', '--release', '-p', 'bld',
+    subprocess.run(['cargo', 'build', '--offline', '--release', '-p', 'bld', '-Zunstable-options',
+                    f'--lockfile-path={linker_target}/Cargo.lock',  # See toolchain/Cargo.toml.
                     '--bin', 'bld', '--manifest-path', ROOT / 'toolchain/Cargo.toml',
                     '--target-dir', linker_target], cwd=ROOT, env=env, check=True)
     linker = linker_target / 'release/bld'

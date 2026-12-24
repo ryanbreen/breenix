@@ -23,8 +23,8 @@ BUDGET = (100_000, 1_000, 600)
 def build_probe(tmp):
     target = tmp / "target"
     subprocess.run(
-        ["cargo", "build", "--offline", "--locked", "--release", "-p", "bld",
-         "--lib", "--target-dir", str(target)],
+        ["cargo", "build", "--offline", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+         "--release", "-p", "bld", "--lib", "--target-dir", str(target)],
         cwd=ROOT / "toolchain", check=True,
     )
     stdlib = tmp / "stdlib"

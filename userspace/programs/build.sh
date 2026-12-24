@@ -434,7 +434,7 @@ if [[ "$RUST_LINK" == 1 ]]; then
     fi
     encoded="$(IFS=$'\x1f'; printf '%s' "${flags[*]}")"
     RUSTC="$stage0" __CARGO_TESTS_ONLY_SRC_ROOT="$library" CARGO_ENCODED_RUSTFLAGS="$encoded" \
-        cargo build --locked --release -p bld --bin bld --target "$PROJECT_ROOT/$TARGET_DIR.json" \
+        cargo build -Zunstable-options --lockfile-path target/Cargo.lock --release -p bld --bin bld --target "$PROJECT_ROOT/$TARGET_DIR.json" \
         --target-dir "$out/cargo" -Z build-std=std,panic_abort -Z build-std-features=compiler-builtins-mem
 
     python3 - "$out" "$TARGET_DIR" "$fork" "$stage0" "$LIBC_RELEASE_DIR/libc.a" \
@@ -565,7 +565,7 @@ PY
             unset CARGO_ENCODED_RUSTFLAGS
             export __CARGO_TESTS_ONLY_SRC_ROOT="$bld_std"
             export RUSTFLAGS="$REMAP_FLAGS -D warnings -L native=$bld_libc_dir -C link-arg=-T$SCRIPT_DIR/linker.ld -C link-arg=--allow-multiple-definition -C default-linker-libraries=no -C metadata=breenix_std_$bld_fork"
-            cargo build --locked --release -p bld --bin bld \
+            cargo build -Zunstable-options --lockfile-path target/Cargo.lock --release -p bld --bin bld \
                 -Z build-std=std,panic_abort -Z build-std-features=compiler-builtins-mem \
                 --target "$PROJECT_ROOT/$TARGET_DIR.json" --target-dir "$out_dir/.tools"
         )

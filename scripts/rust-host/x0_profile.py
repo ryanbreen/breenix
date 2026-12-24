@@ -226,7 +226,8 @@ def capture(scratch, workspace_commit, prediction, started):
     flags = [*remap, "-L", f"native={libc}", "-C", f"link-arg=-T{ROOT}/userspace/programs/linker.ld",
              "-C", "link-arg=--allow-multiple-definition", "-C", "default-linker-libraries=no",
              "-C", f"metadata=breenix_std_{fork}"]
-    command = [*build, "--profile", "selfhost", "--target", str(target_json),
+    command = [*cargo, "build", "--offline", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+               "--profile", "selfhost", "--target", str(target_json),
                "--target-dir", str(scratch / "target"), "-Z", "build-std=std,panic_abort",
                "-Z", "build-std-features=compiler-builtins-mem",
                *(arg for name in PACKAGES for arg in ("-p", name))]

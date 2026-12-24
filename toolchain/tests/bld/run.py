@@ -502,7 +502,8 @@ def main():
             target = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}.get(arch)
             flags = ["--target", target] if target else []
             target_dir = TOOLCHAIN / "target"
-            cargo = ["cargo", "build", "--locked", "--release", "--target-dir", target_dir, *flags]
+            cargo = ["cargo", "build", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+                     "--release", "--target-dir", target_dir, *flags]
             binaries = (target_dir / target if target else target_dir) / "release"
             bld, elfcheck = binaries / "bld", binaries / "elfcheck"
             subprocess.run([*cargo, "-p", "bld", "--bin", "bld"], cwd=TOOLCHAIN,

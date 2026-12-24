@@ -16,6 +16,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 TOOLCHAIN = ROOT / "toolchain"
 BIN = TOOLCHAIN / "target/debug"
+LOCKFILE = ("-Zunstable-options", "--lockfile-path=target/Cargo.lock")  # See toolchain/Cargo.toml.
 LIBC = ROOT / "libs/libbreenix-libc"
 # userspace/programs/build.sh's per-checkout lock (scripts/build-lock.py).
 USERSPACE_BUILD_LOCK = ROOT / "target/userspace-build.lock"
@@ -96,7 +97,7 @@ def llvm_tools():
 
 
 def cargo_bins():
-    subprocess.run(["cargo", "build", "--locked", "--workspace", "--bins"], cwd=TOOLCHAIN,
+    subprocess.run(["cargo", "build", *LOCKFILE, "--workspace", "--bins"], cwd=TOOLCHAIN,
                    check=True)
 
 
@@ -198,7 +199,7 @@ def e6_runtime_env():
 def build_brt(target, env):
     # Match the bundle producer. Only ARM64 uses brt's compiler-runtime exports.
     exports = ["--features", "exports"] if target == "aarch64-breenix" else []
-    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "brt", "--lib", *exports,
+    subprocess.run(["cargo", "build", *LOCKFILE, "--release", "-p", "brt", "--lib", *exports,
                     "--target", ROOT / f"{target}.json", "-Z", "build-std=core",
                     "--target-dir", TOOLCHAIN / "target"], cwd=TOOLCHAIN, env=env, check=True)
     return TOOLCHAIN / "target" / target / "release/libbrt.a"
@@ -269,7 +270,7 @@ def run(script):
             build_libc("aarch64-breenix", env)
             build_brt("x86_64-breenix", env)
             build_brt("aarch64-breenix", env)
-        return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", *test_args], cwd=TOOLCHAIN)
+        return subprocess.call(["cargo", "test", *LOCKFILE, "-p", name, "--", *test_args], cwd=TOOLCHAIN)
 
     match script:
         case "tests/cargo_port_test.py":

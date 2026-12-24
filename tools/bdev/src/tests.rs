@@ -172,7 +172,7 @@ fn build_uses_current_and_the_selfhost_recipe() {
             "/work/src/breenix/toolchain",
             "build",
             "--offline",
-            "--frozen",
+            "--lockfile-path=/work/.cache/btest/target/Cargo.lock",
             "--profile",
             "selfhost",
             "--target",

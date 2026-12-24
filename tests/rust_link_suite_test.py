@@ -57,7 +57,8 @@ class RustLinkSuite(unittest.TestCase):
         bld = Path(os.environ.get('BREENIX_K6_BLD', ROOT / 'toolchain/target/release/bld')).resolve()
         require_paths(self, FIXTURE / "lib/tools/libc.a")
         if not bld.is_file() and "BREENIX_K6_BLD" not in os.environ:
-            subprocess.run(["cargo", "build", "--release", "--locked", "-p", "bld"], cwd=ROOT / "toolchain", check=True)
+            subprocess.run(["cargo", "build", "--release", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+                            "-p", "bld"], cwd=ROOT / "toolchain", check=True)
         require_paths(self, bld)
         with tempfile.TemporaryDirectory() as directory:
             for name in ('panic-abort', 'catch-unwind'):
@@ -78,7 +79,8 @@ class RustLinkSuite(unittest.TestCase):
         control = expect['control']
         require_paths(self, FIXTURE / "lib/tools/libc.a")
         if not bld.is_file() and "BREENIX_K6_BLD" not in os.environ:
-            subprocess.run(["cargo", "build", "--release", "--locked", "-p", "bld"], cwd=ROOT / "toolchain", check=True)
+            subprocess.run(["cargo", "build", "--release", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+                            "-p", "bld"], cwd=ROOT / "toolchain", check=True)
         require_paths(self, bld)
         with tempfile.TemporaryDirectory() as directory:
             args = record['links']['panic-abort']['argv'].copy()
@@ -110,7 +112,8 @@ class RustLinkSuite(unittest.TestCase):
         bld = Path(os.environ.get('BREENIX_K6_BLD', ROOT / 'toolchain/target/release/bld')).resolve()
         require_paths(self, AARCH64_FIXTURE / "lib/tools/libc.a")
         if not bld.is_file() and "BREENIX_K6_BLD" not in os.environ:
-            subprocess.run(["cargo", "build", "--release", "--locked", "-p", "bld"], cwd=ROOT / "toolchain", check=True)
+            subprocess.run(["cargo", "build", "--release", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+                            "-p", "bld"], cwd=ROOT / "toolchain", check=True)
         require_paths(self, bld)
         with tempfile.TemporaryDirectory() as directory:
             for name in ('panic-abort', 'catch-unwind'):
@@ -131,7 +134,8 @@ class RustLinkSuite(unittest.TestCase):
         control = expect['control']
         require_paths(self, AARCH64_FIXTURE / "lib/tools/libc.a")
         if not bld.is_file() and "BREENIX_K6_BLD" not in os.environ:
-            subprocess.run(["cargo", "build", "--release", "--locked", "-p", "bld"], cwd=ROOT / "toolchain", check=True)
+            subprocess.run(["cargo", "build", "--release", "-Zunstable-options", "--lockfile-path=target/Cargo.lock",
+                            "-p", "bld"], cwd=ROOT / "toolchain", check=True)
         require_paths(self, bld)
         with tempfile.TemporaryDirectory() as directory:
             args = record['links']['panic-abort']['argv'].copy()
