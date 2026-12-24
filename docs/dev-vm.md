@@ -34,13 +34,10 @@ imported, so its boots do not count as suite evidence. It carries its own
 marker, so `vm-persistent.sh qemu stop`, which deletes a suite run, refuses it.
 QEMU runs at nice 15.
 
-While it runs, the VM holds the Mac's one boot slot, so other Breenix boots on
-the Mac queue until `stop`. If the slot is busy, `start` waits 300 seconds,
-then reports that the VM is queued and leaves it in the queue. Use `stop`
-to cancel a queued start. Once the launcher claims the slot, wait for the
-guest to come up before stopping it. After a host crash, `start` reclaims an
+The VM does not take the Mac's boot slot, so suite boots run beside it.
+After a host crash, `start` reclaims an
 empty boot lock only after checking for a live launcher and QEMU.
-It checks port availability before queuing and requires a login with the
+It checks port availability before launching and requires a login with the
 pinned host key before reporting readiness. Relative cache paths resolve
 against the directory where the command runs.
 

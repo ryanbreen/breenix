@@ -193,17 +193,6 @@ grep -E "took|elapsed|ms|seconds" logs/latest.log
 grep "Context switch\|schedule\|preempt" logs/latest.log
 ```
 
-## Integration with Other Skills
-
-### With kernel-debug-loop
-```bash
-# Run quick test
-./.agents/skills/breenix-kernel-debug-loop/scripts/quick_debug.py --signal "TARGET_CHECKPOINT"
-
-# Then analyze its output
-grep "TARGET_CHECKPOINT" logs/latest.log
-```
-
 ## Best Practices
 
 1. **Use specific patterns**: Narrow searches to relevant subsystems

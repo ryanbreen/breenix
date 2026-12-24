@@ -102,12 +102,20 @@ def x86_vms():
             for pid in command_output(['pgrep', '-f', '^([^ ]*/)?qemu-system-x86_64( |$)']).splitlines()]
 
 
+def development_vm(pid):
+    """The development VM runs beside suite boots; its run directory holds this marker."""
+    command = command_output(['ps', '-ww', '-o', 'command=', '-p', pid])
+    run = re.search(r' -qmp unix:(\S+)/qmp\.sock,', command)
+    return run is not None and (Path(run[1]) / '.breenix-vm-keep').exists()
+
+
 def mac_vms():
     """Include older/manual launches that do not yet participate in the queue."""
     running = []
     for binary in ('qemu-system-aarch64', 'qemu-system-x86_64'):
         for pid in command_output(['pgrep', '-x', binary]).splitlines():
-            running.append({'vm': binary, 'pid': pid})
+            if not development_vm(pid):
+                running.append({'vm': binary, 'pid': pid})
     if shutil.which('prlctl'):
         for row in command_output(['prlctl', 'list', '--all']).splitlines():
             if 'breenix' in row.lower() and any(state in row.lower().split() for state in ('running', 'paused', 'suspended', 'stopping')):

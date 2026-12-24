@@ -20,8 +20,9 @@
 #
 # stop deletes the run. The development VM (scripts/devvm.sh) is marked
 # .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
-# --keep, and only its boots may name their memory and ports. --collab-port forwards
-# that host port, bound on 0.0.0.0, to Gus Kit's collaboration port, 7890 (docs/gui/guskit-sharing.md).
+# --keep, only its boots may name their memory and ports, and they take no mac-boot
+# lease. --collab-port forwards that host port, bound on 0.0.0.0, to Gus Kit's
+# collaboration port, 7890 (docs/gui/guskit-sharing.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077
@@ -362,9 +363,9 @@ if [ "$op" = fault-boot ]; then
 fi
 if [ "$op" = fault-boot ]; then printf "fault-test\n" > "$run/boot-kind"; else rm -f "$run/boot-kind"; fi
 kernel="$run/boot-kernel"
-host_slot_acquire mac-boot
+[ -n "$kept" ] || host_slot_acquire mac-boot
 if [ -n "$kept" ] && [ "${BREENIX_DEVVM_QUEUE:-}" = 1 ]; then
-    # stop may have claimed the queue marker while we waited.
+    # stop may have cancelled this start by claiming the marker.
     rm "$run/queued" || exit 1
 fi
 printf '%s\n' "$mode" > "$run/mode"

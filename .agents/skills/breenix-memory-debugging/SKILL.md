@@ -385,34 +385,6 @@ pub fn dump_page_table_entry(page_table: &PageTable, addr: VirtAddr) {
 }
 ```
 
-### Technique 4: Use kernel-debug-loop
-
-Fast iteration for memory issues:
-
-```bash
-# Test fix quickly
-./.agents/skills/breenix-kernel-debug-loop/scripts/quick_debug.py \
-  --signal "MEMORY OPERATION COMPLETE" \
-  --timeout 10
-```
-
-### Technique 5: Compare Working vs Broken State
-
-If something used to work:
-
-```bash
-# Run working version
-git checkout working_commit
-./.agents/skills/breenix-kernel-debug-loop/scripts/quick_debug.py ... > working.log
-
-# Run broken version
-git checkout broken_commit
-./.agents/skills/breenix-kernel-debug-loop/scripts/quick_debug.py ... > broken.log
-
-# Compare
-diff -u working.log broken.log
-```
-
 ## Memory Issue Patterns
 
 ### Pattern: Syscall Page Fault
@@ -463,31 +435,6 @@ diff -u working.log broken.log
 **Fix**: Increase heap size, defer allocation, or fix corruption
 
 ## Integration with Other Skills
-
-### With kernel-debug-loop
-```bash
-# Fast iteration on memory fixes
-./.agents/skills/breenix-kernel-debug-loop/scripts/quick_debug.py \
-  --signal "MEMORY TEST COMPLETE" \
-  --timeout 15
-```
-
-### With systematic-debugging
-Document complex memory bugs:
-```markdown
-# Problem
-Page fault at 0x10001082 during sys_write
-
-# Root Cause
-User buffer not mapped in process page table
-
-# Solution
-Verify user addresses before access
-
-# Evidence
-Before: PAGE FAULT
-After: Successful syscall
-```
 
 ### With log-analysis
 ```bash

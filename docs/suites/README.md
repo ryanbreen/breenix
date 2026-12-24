@@ -1802,8 +1802,8 @@ current install. A missing transition or failed check fails acceptance.
 Operator ruling S25 removes S3's 24-hour session and periodic probes. The entire
 category runs once under the candidate's tools lock and scores its six cases and
 their underlying receipts. The baseline's private boot store retains
-`server-resting-state.json`. Restore main's tools and persistent install before
-releasing the owned lock.
+`server-resting-state.json`. Release the lock at the end, and
+leave the tools and the install as they are.
 
 ### Watchdog recovery
 
