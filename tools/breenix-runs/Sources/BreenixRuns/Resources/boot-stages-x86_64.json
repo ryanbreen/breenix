@@ -1613,7 +1613,7 @@
     {
       "name": "Softirq system initialized",
       "marker": "SOFTIRQ_INIT: Softirq subsystem initialized",
-      "failureMeaning": "Softirq initialization failed - ksoftirqd not spawned",
+      "failureMeaning": "Softirq initialization failed - no worker thread started",
       "checkHint": "Check init_deferred_work() in kernel/src/task/deferred_work.rs"
     },
     {
@@ -1661,7 +1661,7 @@
     {
       "name": "Softirq ksoftirqd verification passed",
       "marker": "SOFTIRQ_TEST: ksoftirqd verification passed",
-      "failureMeaning": "ksoftirqd verification failed - thread not initialized",
+      "failureMeaning": "Worker verification failed - no worker thread",
       "checkHint": "Check is_initialized() in kernel/src/task/deferred_work.rs"
     },
     {

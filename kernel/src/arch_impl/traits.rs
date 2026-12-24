@@ -153,14 +153,20 @@ pub trait PerCpuOps {
     #[track_caller]
     unsafe fn set_kernel_stack_top(addr: u64);
 
+    /// This CPU's context count (`arch_impl::context_count`): 0 when it may
+    /// switch threads.
     fn context_count() -> u32;
 
+    /// Take one preemption hold.
     fn preemption_hold();
 
+    /// Give one preemption hold back.
     fn preemption_release();
 
+    /// Whether this CPU runs deferred work or holds it off.
     fn deferred_held() -> bool;
 
+    /// Whether this CPU is handling a device interrupt.
     fn in_device_irq() -> bool;
 
     /// Check if scheduling is allowed.

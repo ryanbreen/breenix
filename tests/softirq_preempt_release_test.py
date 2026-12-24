@@ -32,19 +32,15 @@ class SoftirqPreemptRelease(unittest.TestCase):
         source = (ROOT / 'kernel/src/per_cpu.rs').read_text()
         functions = '\n'.join(function(source, name) for name in (
             'device_irq_begin', 'device_irq_end', 'preemption_hold', 'preemption_release',
-            'run_pending_softirqs',
+            'run_posted_work',
         ))
         harness = r'''
-use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
-const PREEMPT_MASK: u32 = 0xff;
-const SOFTIRQ_MASK: u32 = 0xff00;
-const SOFTIRQ_OFFSET: u32 = 0x100;
-const HARDIRQ_MASK: u32 = 0x3ff0000;
-const NMI_MASK: u32 = 0x4000000;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+#[allow(dead_code)]
+#[path = "__LAYOUT__"]
+mod context_count_layout;
+use context_count_layout::*;
 static PER_CPU_INITIALIZED: AtomicBool = AtomicBool::new(true);
-static IRQ_ENTER_COUNT: AtomicU64 = AtomicU64::new(0);
-static IRQ_EXIT_COUNT: AtomicU64 = AtomicU64::new(0);
-static MAX_PREEMPT_IMBALANCE: AtomicU64 = AtomicU64::new(0);
 static PREEMPT_UNDERFLOW_COUNT: AtomicU64 = AtomicU64::new(0);
 static COUNT: AtomicU32 = AtomicU32::new(0);
 static PENDING: AtomicU32 = AtomicU32::new(0);
@@ -52,6 +48,9 @@ static LOCK_HELD: AtomicBool = AtomicBool::new(false);
 static MASKED: AtomicBool = AtomicBool::new(false);
 static CALLS: AtomicU32 = AtomicU32::new(0);
 mod task {
+    pub mod deferred_work {
+        pub fn run_deferred() { crate::run_deferred() }
+    }
     pub mod preempt_fault {
         pub fn underflow(count: u32) {
             panic!("unexpected preempt underflow: count={count:#x}");
@@ -63,10 +62,10 @@ mod hal_percpu {
     pub struct X86PerCpu;
     impl X86PerCpu {
         pub fn context_count() -> u32 { COUNT.load(Ordering::Relaxed) }
-        pub fn preemption_hold() { COUNT.fetch_add(1, Ordering::Relaxed); }
-        pub fn preemption_release() { COUNT.fetch_sub(1, Ordering::Relaxed); }
-        pub unsafe fn device_irq_begin() { COUNT.fetch_add(1 << 16, Ordering::Relaxed); }
-        pub unsafe fn device_irq_end() { COUNT.fetch_sub(1 << 16, Ordering::Relaxed); }
+        pub fn preemption_hold() { Self::raise(PREEMPTION_ONE); }
+        pub fn preemption_release() { Self::lower(PREEMPTION_ONE); }
+        pub fn raise(amount: u32) { COUNT.fetch_add(amount, Ordering::Relaxed); }
+        pub fn lower(amount: u32) { COUNT.fetch_sub(amount, Ordering::Relaxed); }
     }
 }
 fn deferred_pending() -> u32 { PENDING.load(Ordering::Relaxed) }
@@ -79,13 +78,13 @@ fn run_deferred() {
     assert_eq!(COUNT.load(Ordering::Relaxed), 0, "unsafe callback context");
     assert!(!LOCK_HELD.load(Ordering::Relaxed), "callback deadlocked on interrupted lock");
     assert!(MASKED.load(Ordering::Relaxed), "local dispatch must exclude IRQ reentry");
-    COUNT.fetch_add(SOFTIRQ_OFFSET, Ordering::Relaxed);
+    COUNT.fetch_add(DEFERRED_RUNNING, Ordering::Relaxed);
     PENDING.store(0, Ordering::Relaxed);
     CALLS.fetch_add(1, Ordering::Relaxed);
     // Handler lock release must not recursively dispatch the same softirq.
     preemption_hold();
     preemption_release();
-    COUNT.fetch_sub(SOFTIRQ_OFFSET, Ordering::Relaxed);
+    COUNT.fetch_sub(DEFERRED_RUNNING, Ordering::Relaxed);
 }
 __FUNCTIONS__
 fn reset(count: u32) {
@@ -117,8 +116,8 @@ fn interrupted_lock_defers_until_outermost_release_without_another_irq() {
 }
 #[test]
 fn release_and_irq_exit_preserve_interrupt_context_exclusion() {
-    for context in [SOFTIRQ_OFFSET, 2 * SOFTIRQ_OFFSET, 1 << 16, NMI_MASK] {
-        assert_ne!(context & (SOFTIRQ_MASK | HARDIRQ_MASK | NMI_MASK), 0);
+    for context in [DEFERRED_RUNNING, DEFERRED_HOLD_ONE, INTERRUPT_ONE, NMI] {
+        assert_ne!(context & (DEFERRED_HOLD_MASK | INTERRUPT_CONTEXT), 0);
         reset(context);
         preemption_hold();
         preemption_release();
@@ -134,7 +133,8 @@ fn release_and_irq_exit_preserve_interrupt_context_exclusion() {
     device_irq_end();
     assert_eq!(CALLS.load(Ordering::Relaxed), 1, "ordinary device_irq_end dispatch regressed");
 }
-'''.replace('__FUNCTIONS__', functions)
+'''.replace('__FUNCTIONS__', functions).replace(
+            '__LAYOUT__', str(ROOT / 'kernel/src/arch_impl/context_count.rs'))
         target = 'x86_64-apple-darwin' if platform.system() == 'Darwin' else 'x86_64-unknown-linux-gnu'
         with tempfile.TemporaryDirectory(prefix='softirq-release-') as directory:
             path = Path(directory)

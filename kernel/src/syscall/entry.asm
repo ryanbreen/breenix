@@ -66,7 +66,10 @@ syscall_save_registers:
     ; Clear direction flag for string operations
     cld
 
-    ; TODO: a system call begins with no return window open on this CPU.
+    ; A system call begins with no return window open on this CPU. The window
+    ; is the top bit of the per-CPU context count (arch_impl/context_count.rs).
+    ; Interrupts are masked, and only this CPU writes its count.
+    and dword [gs:32], 0x7fffffff
 
     ; CRITICAL: Save the process CR3 BEFORE switching to kernel CR3
     ; This allows us to restore it on exit if no context switch happens
@@ -137,7 +140,10 @@ syscall_save_registers:
     jz .syscall_return_to_kernel
 
 .syscall_return_to_user:
-    ; TODO: the return window opens here.
+    ; The return window opens: from here the registers are the user's one by
+    ; one, and a switch would save them half loaded. Interrupts are masked, but
+    ; an NMI or a fault can still come, and its exit must not switch threads.
+    or dword [gs:32], 0x80000000
 
     ; Restore all general purpose registers in reverse push order
     pop r15    ; Last pushed, first popped
@@ -211,7 +217,8 @@ syscall_save_registers:
     ; We're currently in user GS mode, but next_cr3 is in kernel GS
     swapgs
 
-    ; TODO: the return window closes here.
+    ; The return window closes: no Rust runs on this CPU before the return.
+    and dword [gs:32], 0x7fffffff
 
     ; Read next_cr3 from per-CPU data (GS:64)
     mov rax, qword [gs:64]
@@ -264,7 +271,39 @@ syscall_save_registers:
     pop rdx
     pop rax
 
-    ; TODO: a fast exit for the frames that allow one.
+    ; SYSRET is several times faster than IRETQ and loads less. It is used when
+    ; it gives exactly the state that this frame describes (Intel SDM volume 2
+    ; and AMD APM volume 3, SYSRET). The user's registers are all loaded, so the
+    ; checks compare in place, and both returns load the flags they change.
+    ;
+    ; - It takes RIP from RCX and RFLAGS from R11. SYSCALL put them there, so a
+    ;   system call made with SYSCALL passes, and a frame from INT 0x80, exec, a
+    ;   signal, or sigreturn passes only when its registers happen to agree.
+    cmp rcx, [rsp]
+    jne .return_with_iretq
+    cmp r11, [rsp + 16]
+    jne .return_with_iretq
+    ; - It can load only CS 0x33 and SS 0x2b, which IA32_STAR gives (gdt.rs).
+    ;   AMD's leaves the attributes of SS as they are. 64-bit code does not
+    ;   use them, and Breenix runs no other.
+    cmp qword [rsp + 8], 0x33
+    jne .return_with_iretq
+    cmp qword [rsp + 32], 0x2b
+    jne .return_with_iretq
+    ; - It clears RF (bit 16), and a single step (TF, bit 8) after it traps at
+    ;   another moment than after IRETQ.
+    test dword [rsp + 16], 0x10100
+    jnz .return_with_iretq
+    ; - With a non-canonical RCX, Intel's faults in ring 0, on the user's stack.
+    ;   A user address is canonical when bits 63 to 47 are 0.
+    cmp dword [rsp + 4], 0x7fff
+    ja .return_with_iretq
+    ; It does not load RSP. An NMI and a double fault after this load have
+    ; stacks of their own (IST), and nothing else comes: interrupts are masked.
+    mov rsp, [rsp + 24]
+    o64 sysret
+
+.return_with_iretq:
     iretq
     
     ; Should never reach here - add marker for triple fault debugging

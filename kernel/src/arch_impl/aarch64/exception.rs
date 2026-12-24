@@ -2708,9 +2708,70 @@ impl Drop for KernelTime {
     }
 }
 
+/// An interrupt was taken. `boot.S` calls this with IRQ and FIQ masked and with
+/// the frame it saved, and in early boot before this CPU has its per-CPU block.
+///
+/// The CPU enters here once and serves every interrupt that is pending, until
+/// the controller has none, which saves an exception entry and return for each
+/// of the others. Arm IHI 0069, "Interrupt lifecycle", gives the steps for one:
+/// acknowledge it, drop the running priority, handle it, and deactivate it.
+///
+/// Where the controller splits the last two (`EOImode` 1), the handler runs
+/// with interrupts open: its own interrupt is active, so it is not signaled
+/// again, and any other may come. `SGI_SLAB_DRAIN`'s handler edits what a
+/// nested one could enter, so it stays masked.
 #[no_mangle]
 pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
-    todo!()
+    super::percpu::rewind_preempt_window(frame);
+
+    use super::{gic, irq_mask_account};
+    irq_mask_account::taken_irq();
+    #[cfg(feature = "profile")]
+    let _irq_time = crate::profile::IrqScope::enter(frame);
+    let _kernel_time = KernelTime::enter(frame);
+    crate::tracing::providers::counters::count_irq();
+
+    let nests = gic::effective_split_eoi() && interrupted_context_had_irqs_unmasked(frame);
+    super::percpu::Aarch64PerCpu::device_irq_begin();
+    while let Some(irq_id) = gic::acknowledge_irq() {
+        IRQ_SOURCES.note(super::percpu::Aarch64PerCpu::cpu_id() as usize, irq_id as usize);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::IRQ_ID, irq_id, 0);
+        gic::priority_drop_irq(irq_id);
+        // The priority drop takes effect before interrupts open, and the
+        // handler reads memory after the acknowledge: the sender of an SGI
+        // wrote what it is about before it sent it.
+        // SAFETY: a barrier.
+        unsafe { core::arch::asm!("isb", options(nostack, preserves_flags)) };
+
+        if nests && irq_id != super::constants::SGI_SLAB_DRAIN {
+            irq_mask_account::closing_nested();
+            // SAFETY: opens IRQ and FIQ, which the interrupted code had open.
+            // This CPU's count holds the interrupt, so none that nests switches
+            // threads.
+            unsafe { core::arch::asm!("msr daifclr, #3", options(nostack, preserves_flags)) };
+            dispatch_irq_action(irq_id, frame);
+            // SAFETY: masks them again to complete the interrupt.
+            unsafe { core::arch::asm!("msr daifset, #3", options(nostack, preserves_flags)) };
+            irq_mask_account::opened();
+        } else {
+            dispatch_irq_action(irq_id, frame);
+        }
+
+        // The handler's writes that quiet a device or a timer come before the
+        // deactivation, or a level that is still high makes it pending again.
+        // SAFETY: barriers.
+        unsafe { core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
+        gic::deactivate_irq(irq_id);
+    }
+    let before = super::percpu::Aarch64PerCpu::device_irq_end();
+
+    // Deferred work runs now unless the interrupted code serves an interrupt
+    // itself, holds that work off, or is a return that loads its registers.
+    use crate::arch_impl::context_count::{BARS_DEFERRED, INTERRUPT_ONE};
+    if before & BARS_DEFERRED == INTERRUPT_ONE && interrupted_context_had_irqs_unmasked(frame) {
+        crate::task::deferred_work::run_deferred_after_interrupt();
+    }
 }
 
 /// Handle UART receive interrupt

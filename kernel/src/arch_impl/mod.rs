@@ -21,5 +21,7 @@ pub mod aarch64;
 #[cfg(target_arch = "aarch64")]
 pub use aarch64 as current;
 
+/// The layout of the per-CPU context count.
+pub mod context_count;
 pub mod traits;
 pub use traits::*;

@@ -1060,11 +1060,14 @@ fn an_interrupt_in_a_braked_syscall_does_not_dispatch() {
     let code = read_repo("kernel/src/interrupts/context_switch.rs");
     let bodies = fn_bodies(&code, "check_need_resched_and_switch");
     let body = bodies.first().expect("check_need_resched_and_switch");
-    let gate = body.find("if preempt_count_value > 0 && !from_userspace {").expect("the depth gate");
+    let gate = body.find("if switch_barred(from_userspace) {").expect("the depth gate");
     let returns = body[gate..].find("return;").map(|n| gate + n).unwrap();
     let decision = body.find("take_resched_wanted()").expect("the scheduling decision");
     assert!(
         returns < decision && body[gate..returns].matches('{').count() == 1,
         "the depth gate must return before the scheduling decision"
     );
+    let bodies = fn_bodies(&code, "switch_barred");
+    let barred = bodies.first().expect("switch_barred");
+    assert!(barred.contains("!from_userspace && count != 0"), "a kernel return with a hold must be barred");
 }

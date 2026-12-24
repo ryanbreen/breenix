@@ -12,6 +12,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use x86_64::VirtAddr;
 
 // Import HAL per-CPU operations and traits
+use crate::arch_impl::context_count::{
+    DEFERRED_HOLD_MASK, DEFERRED_HOLD_ONE, DEFERRED_RUNNING, INTERRUPT_CONTEXT, INTERRUPT_ONE, NMI,
+    PREEMPTION_MASK,
+};
 use crate::arch_impl::current::percpu as hal_percpu;
 use crate::arch_impl::PerCpuOps;
 
@@ -574,68 +578,137 @@ pub fn set_kernel_stack_top(stack_top: u64) {
     }
 }
 
+/// Whether this CPU has been asked to reschedule.
+#[inline(always)]
 pub fn resched_wanted() -> bool {
-    todo!()
+    PER_CPU_INITIALIZED.load(Ordering::Acquire) && hal_percpu::X86PerCpu::resched_wanted()
 }
 
+/// Ask this CPU to reschedule, or withdraw the request. Nothing switches here:
+/// the next interrupt exit or system-call exit reads it.
+#[inline(always)]
 pub fn set_resched_wanted(need: bool) {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::set_resched_wanted(need);
+    }
 }
 
+/// Whether this CPU serves a device interrupt, an NMI, or deferred work: its
+/// code runs on top of a thread and may not sleep. A thread that only holds
+/// deferred work off is not in interrupt context.
+#[inline(always)]
 pub fn in_irq_context() -> bool {
-    todo!()
+    context_count() & INTERRUPT_CONTEXT != 0
 }
 
+/// Whether this CPU is handling a device interrupt.
+#[inline(always)]
 pub fn in_device_irq() -> bool {
-    todo!()
+    PER_CPU_INITIALIZED.load(Ordering::Acquire) && hal_percpu::X86PerCpu::in_device_irq()
 }
 
+/// Whether deferred work cannot start here: it runs, or a thread holds it off.
+#[inline(always)]
 pub fn deferred_held() -> bool {
-    todo!()
+    PER_CPU_INITIALIZED.load(Ordering::Acquire) && hal_percpu::X86PerCpu::deferred_held()
 }
 
+/// Whether this CPU is running deferred work.
+#[inline(always)]
 pub fn in_deferred() -> bool {
-    todo!()
+    context_count() & DEFERRED_RUNNING != 0
 }
 
+/// How many holds keep deferred work off this CPU.
 pub fn deferred_depth() -> u32 {
-    todo!()
+    (context_count() & DEFERRED_HOLD_MASK) / DEFERRED_HOLD_ONE
 }
 
+/// Whether this CPU is handling an NMI.
+#[inline(always)]
 pub fn in_nmi_context() -> bool {
-    todo!()
+    context_count() & NMI != 0
 }
 
+/// A device interrupt's handling begins. Interrupts are masked.
+#[inline(always)]
 pub fn device_irq_begin() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(INTERRUPT_ONE);
+    }
 }
 
+/// A device interrupt's handling ends, with interrupts still masked. When the
+/// interrupted code held nothing, the deferred work posted on this CPU runs
+/// now. When it held a lock, which that work might want, the release of the
+/// last hold runs it.
+#[inline(always)]
 pub fn device_irq_end() {
-    todo!()
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    hal_percpu::X86PerCpu::lower(INTERRUPT_ONE);
+    if hal_percpu::X86PerCpu::context_count() == 0 && deferred_pending() != 0 {
+        run_posted_work();
+    }
 }
 
+/// Run the deferred work posted on this CPU, whose count is 0. Interrupts stay
+/// masked meanwhile: the holds that x86-64 handlers take do not mask them, and
+/// an interrupt handler may want the same lock.
+#[cold]
+fn run_posted_work() {
+    crate::arch_without_interrupts(|| {
+        crate::task::deferred_work::run_deferred();
+    });
+}
+
+/// An NMI's handling begins.
 pub fn nmi_begin() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(NMI);
+    }
 }
 
+/// An NMI's handling ends. It runs no deferred work: an NMI can interrupt code
+/// that masked interrupts to keep that work out.
 pub fn nmi_end() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::lower(NMI);
+    }
 }
 
+/// This CPU starts to run deferred work.
+#[inline(always)]
 pub fn deferred_begin() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(DEFERRED_RUNNING);
+    }
 }
 
+/// Keep deferred work from starting on this CPU. Holds nest.
+#[inline(always)]
 pub fn deferred_hold() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(DEFERRED_HOLD_ONE);
+    }
 }
 
+/// Give one hold on deferred work back. The caller runs what was posted
+/// meanwhile, once it has released what the hold protected (`NetLockGuard`).
+#[inline(always)]
 pub fn deferred_release() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::lower(DEFERRED_HOLD_ONE);
+    }
 }
 
+/// This CPU stops running deferred work.
+#[inline(always)]
 pub fn deferred_end() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::lower(DEFERRED_RUNNING);
+    }
 }
 
 /// Get the idle thread from per-CPU data
@@ -747,42 +820,104 @@ pub fn set_user_rsp_scratch(rsp: u64) {
     }
 }
 
+/// Keep this CPU from switching threads. Holds nest, and the thread that takes
+/// one gives it back on the same CPU, which the hold itself ensures.
+#[inline(always)]
 pub fn preemption_hold() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::preemption_hold();
+    }
 }
 
+/// Give one preemption hold back. The release that leaves this CPU holding
+/// nothing runs the deferred work that waited for it. A wanted reschedule
+/// waits for the next interrupt or system-call exit.
+///
+/// A release without a hold leaves the count alone, and is counted and
+/// reported: a borrow would reach the fields above.
+#[inline(always)]
 pub fn preemption_release() {
-    todo!()
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    let count = hal_percpu::X86PerCpu::context_count();
+    if count & PREEMPTION_MASK == 0 {
+        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+        crate::task::preempt_fault::underflow(count);
+        return;
+    }
+    hal_percpu::X86PerCpu::preemption_release();
+    if count == 1 && deferred_pending() != 0 {
+        run_posted_work();
+    }
 }
 
+/// `preemption_release` for a lock that still has interrupts masked: it runs
+/// no deferred work. An interrupt could not have posted any since the lock
+/// masked them, and what the holder posted runs at the next interrupt's exit.
+#[inline(always)]
 pub fn preemption_release_quiet() {
-    todo!()
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    let count = hal_percpu::X86PerCpu::context_count();
+    if count & PREEMPTION_MASK == 0 {
+        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+        crate::task::preempt_fault::underflow(count);
+        return;
+    }
+    hal_percpu::X86PerCpu::preemption_release();
 }
 
+/// This CPU's context count (`arch_impl::context_count`). It is 0 when the CPU
+/// may switch threads.
+#[inline(always)]
 pub fn context_count() -> u32 {
-    todo!()
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return 0;
+    }
+    hal_percpu::X86PerCpu::context_count()
 }
 
 /// How many preemption holds this CPU's counter records.
+#[inline(always)]
 pub fn preemption_depth() -> u32 {
-    todo!()
+    context_count() & PREEMPTION_MASK
 }
 
+/// Close this CPU's return window. The caller goes on from an exit whose
+/// register restore has been given up for another return.
+#[inline(always)]
 pub fn clear_return_guard() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        // SAFETY: the caller has abandoned the return, as above.
+        unsafe { hal_percpu::X86PerCpu::clear_return_guard() };
+    }
 }
 
+/// The deferred work posted on this CPU, a bit for each kind.
+#[inline(always)]
 pub fn deferred_pending() -> u32 {
-    todo!()
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return 0;
+    }
+    hal_percpu::X86PerCpu::deferred_pending()
 }
 
-#[allow(dead_code)]
+/// Post the deferred work of kind `nr` on this CPU.
+#[inline(always)]
 pub fn post_deferred(nr: u32) {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::post_deferred(1 << nr);
+    }
 }
 
+/// Withdraw the deferred work of kind `nr` posted on this CPU.
+#[inline(always)]
 pub fn clear_deferred(nr: u32) {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::clear_deferred(1 << nr);
+    }
 }
 
 /// Get the target CR3 for next IRETQ

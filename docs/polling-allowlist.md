@@ -40,6 +40,16 @@ This document formalizes the **Linux-rigor polling-elimination gate** for cases 
 - **Frequency:** Limited to early boot (before scheduler is up). Once Breenix's scheduler initializes, `current_thread_id()` returns `Some(tid)` and the IRQ-driven path is taken.
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion. Architecturally necessary fallback for pre-scheduler boot.
 
+## P16: GICv3 redistributor wake handshake
+
+- **File:** `kernel/src/arch_impl/aarch64/gic.rs` (in `init_gicv3_redistributor()`)
+- **Loop:** Reads `GICR_WAKER` until `ChildrenAsleep` is 0, at most `GICR_WAKE_READS` (100,000) times.
+- **Justification:** Arm IHI 0069, "GICR_WAKER, Redistributor Wake Register": after software clears `ProcessorSleep`, the redistributor forwards no interrupt to the CPU until `ChildrenAsleep` reads as 0. It is a register handshake, and it cannot be interrupt-driven, because it is what makes interrupts arrive.
+- **Precedent:** The architecture specifies this poll and gives no other notification.
+- **Bounded:** By the count of reads. When it is reached, the CPU logs it and goes on.
+- **Frequency:** Once per CPU as it comes up (boot only).
+- **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
+
 ## P17: SMP secondary CPU online wait
 
 - **File:** `kernel/src/main_aarch64.rs` (boot-time SMP bring-up wait after PSCI CPU_ON)

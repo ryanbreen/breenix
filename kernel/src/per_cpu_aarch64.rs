@@ -7,9 +7,13 @@
 //! delegates most operations directly to the HAL layer since the task
 //! and scheduling subsystems are not yet ported to ARM64.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 // Import HAL per-CPU operations
+use crate::arch_impl::context_count::{
+    BARS_DEFERRED, DEFERRED_HOLD_MASK, DEFERRED_HOLD_ONE, DEFERRED_RUNNING, INTERRUPT_CONTEXT, INTERRUPT_ONE,
+    NMI, PREEMPTION_MASK, PREEMPTION_ONE,
+};
 use crate::arch_impl::current::percpu as hal_percpu;
 use crate::arch_impl::PerCpuOps;
 
@@ -408,7 +412,12 @@ pub fn init() {
 
     // Mark per-CPU data as initialized
     PER_CPU_INITIALIZED.store(true, Ordering::Release);
-    // TODO: work posted before this point becomes pending on this CPU here.
+    // This is the only CPU that runs, so what was posted before it had a
+    // per-CPU block was posted here. An interrupt from now on posts to the
+    // block, so nothing is added to the early word after this takes it.
+    if let Some(word) = hal_percpu::Aarch64PerCpu::deferred_word() {
+        word.fetch_or(EARLY_POSTS.swap(0, Ordering::AcqRel), Ordering::Release);
+    }
     log::info!("Per-CPU data marked as initialized");
 }
 
@@ -579,87 +588,170 @@ pub fn set_user_rsp_scratch(sp: u64) {
     }
 }
 
+/// Whether this CPU has been asked to reschedule.
+#[inline(always)]
 pub fn resched_wanted() -> bool {
-    todo!()
+    hal_percpu::Aarch64PerCpu::resched_wanted()
 }
 
+/// Whether CPU `cpu_id` has been asked to reschedule, read from its published
+/// block for a dump: it can change while the caller looks.
 pub(crate) fn resched_wanted_for_cpu(cpu_id: usize) -> bool {
-    todo!()
+    if cpu_id >= crate::arch_impl::aarch64::constants::MAX_CPUS {
+        return false;
+    }
+    // SAFETY: a volatile read of one byte in the static array.
+    unsafe {
+        let cpu_data = &raw const ALL_CPU_DATA[cpu_id];
+        core::ptr::read_volatile(&raw const (*cpu_data).resched_wanted) != 0
+    }
 }
 
+/// Ask this CPU to reschedule, or withdraw the request. Nothing switches here:
+/// the next interrupt or system-call exit reads it.
+#[inline(always)]
 pub fn set_resched_wanted(need: bool) {
-    todo!()
+    hal_percpu::Aarch64PerCpu::set_resched_wanted(need);
 }
 
+/// Whether this CPU serves a device interrupt, an NMI, or deferred work: its
+/// code runs on top of a thread and may not sleep. A thread that only holds
+/// deferred work off is not in interrupt context.
+#[inline(always)]
 pub fn in_irq_context() -> bool {
-    todo!()
+    context_count() & INTERRUPT_CONTEXT != 0
 }
 
+/// Whether this CPU is handling a device interrupt.
+#[inline(always)]
 pub fn in_device_irq() -> bool {
-    todo!()
+    hal_percpu::Aarch64PerCpu::in_device_irq()
 }
 
+/// Whether deferred work cannot start here: it runs, or a thread holds it off.
+#[inline(always)]
 pub fn deferred_held() -> bool {
-    todo!()
+    hal_percpu::Aarch64PerCpu::deferred_held()
 }
 
+/// Whether this CPU is running deferred work.
+#[inline(always)]
 pub fn in_deferred() -> bool {
-    todo!()
+    context_count() & DEFERRED_RUNNING != 0
 }
 
+/// How many holds keep deferred work off this CPU.
 pub fn deferred_depth() -> u32 {
-    todo!()
+    (context_count() & DEFERRED_HOLD_MASK) / DEFERRED_HOLD_ONE
 }
 
+/// Whether this CPU is handling an NMI.
+#[inline(always)]
 pub fn in_nmi_context() -> bool {
-    todo!()
+    context_count() & NMI != 0
 }
 
+/// A device interrupt's handling begins.
+#[inline(always)]
 pub fn device_irq_begin() {
-    todo!()
+    hal_percpu::Aarch64PerCpu::device_irq_begin();
 }
 
+/// A device interrupt's handling ends, with interrupts masked. Unless the
+/// interrupted code was itself serving an interrupt or holding deferred work
+/// off, the work posted on this CPU runs now.
+///
+/// It runs over the interrupted thread's preemption holds, as it does not on
+/// x86-64. A system call holds preemption for most of its length, with
+/// interrupts enabled, and received packets must not wait for its end. The
+/// locks that deferred work shares with threads mask interrupts on ARM64
+/// (`net::NetLockGuard`, `process::manager`), so their holders are never the
+/// interrupted code.
+#[inline(always)]
 pub fn device_irq_end() {
-    todo!()
+    let old = hal_percpu::Aarch64PerCpu::device_irq_end();
+    if old & BARS_DEFERRED == INTERRUPT_ONE && deferred_pending() != 0 {
+        crate::task::deferred_work::run_deferred();
+    }
 }
 
+/// An NMI's handling begins.
 pub fn nmi_begin() {
-    todo!()
+    hal_percpu::Aarch64PerCpu::nmi_begin();
 }
 
+/// An NMI's handling ends. It runs no deferred work: an NMI can interrupt code
+/// that masked interrupts to keep that work out.
 pub fn nmi_end() {
-    todo!()
+    hal_percpu::Aarch64PerCpu::nmi_end();
 }
 
+/// This CPU starts to run deferred work.
+#[inline(always)]
 pub fn deferred_begin() {
-    todo!()
+    hal_percpu::Aarch64PerCpu::deferred_begin();
 }
 
+/// Keep deferred work from starting on this CPU. Holds nest.
+#[inline(always)]
 pub fn deferred_hold() {
-    todo!()
+    hal_percpu::Aarch64PerCpu::deferred_hold();
 }
 
+/// Give one hold on deferred work back. The release that leaves this CPU
+/// holding nothing runs what was posted meanwhile.
+#[inline(always)]
 pub fn deferred_release() {
-    todo!()
+    let old = hal_percpu::Aarch64PerCpu::deferred_release();
+    if old == DEFERRED_HOLD_ONE && deferred_pending() != 0 {
+        run_posted_work();
+    }
 }
 
+/// This CPU stops running deferred work.
+#[inline(always)]
 pub fn deferred_end() {
-    todo!()
+    hal_percpu::Aarch64PerCpu::deferred_end();
 }
 
+/// Keep this CPU from switching threads. Holds nest, and the thread that takes
+/// one gives it back on the same CPU, which the hold itself ensures.
+#[inline(always)]
 pub fn preemption_hold() {
-    todo!()
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::Aarch64PerCpu::preemption_hold();
+    }
 }
 
+/// Give one preemption hold back. The release that leaves this CPU holding
+/// nothing runs the deferred work that waited for it. A wanted reschedule
+/// waits for the next interrupt or system-call exit.
+#[inline(always)]
 pub fn preemption_release() {
-    todo!()
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    let old = hal_percpu::Aarch64PerCpu::lower_preemption();
+    if old == PREEMPTION_ONE && deferred_pending() != 0 {
+        run_posted_work();
+    }
+}
+
+/// Run the deferred work posted on this CPU, which holds nothing any more. With
+/// interrupts masked it waits for the next interrupt's exit: the caller may
+/// hold a lock that masks them, which that work might want.
+#[cold]
+fn run_posted_work() {
+    if crate::arch_interrupts_enabled() {
+        crate::task::deferred_work::run_deferred();
+    }
 }
 
 /// Unpaired `preemption_release()` calls since boot.
 static PREEMPT_UNDERFLOW_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// Count an unpaired release and post its receipt (E24 ledger 703). The HAL
-/// keeps its wrapping arithmetic; this only makes the release visible.
+/// Count an unpaired release, which the HAL has undone, and post its receipt
+/// (E24 ledger 703).
 #[cold]
 pub(crate) fn record_preempt_underflow(count: u32) {
     PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -671,29 +763,62 @@ pub fn preempt_underflow_count() -> u64 {
     PREEMPT_UNDERFLOW_COUNT.load(Ordering::Relaxed)
 }
 
+/// This CPU's context count (`arch_impl::context_count`). It is 0 when the CPU
+/// may switch threads.
+#[inline(always)]
 pub fn context_count() -> u32 {
-    todo!()
+    hal_percpu::Aarch64PerCpu::context_count()
 }
 
 /// How many preemption holds this CPU's counter records.
+#[inline(always)]
 pub fn preemption_depth() -> u32 {
-    todo!()
+    context_count() & PREEMPTION_MASK
 }
 
+/// Close this CPU's return window. The caller goes on from an exit whose
+/// register restore has been given up for another return.
+#[inline(always)]
 pub fn clear_return_guard() {
-    todo!()
+    // SAFETY: the caller has abandoned the return, as above.
+    unsafe { hal_percpu::Aarch64PerCpu::clear_return_guard() };
 }
 
+/// The deferred work posted on this CPU, a bit for each kind.
+#[inline(always)]
 pub fn deferred_pending() -> u32 {
-    todo!()
+    hal_percpu::Aarch64PerCpu::deferred_pending()
 }
 
+/// Deferred work posted before the boot CPU had a per-CPU block: a device's
+/// interrupt can come before `init`. `init` takes it.
+static EARLY_POSTS: AtomicU32 = AtomicU32::new(0);
+
+/// Post the deferred work of kind `nr` on this CPU.
+///
+/// Interrupts are masked around it, so a thread cannot be switched out between
+/// finding the word and changing it, and leave the work with the CPU it left,
+/// which may be idle with its tick stopped.
+#[inline]
 pub fn post_deferred(nr: u32) {
-    todo!()
+    crate::arch_without_interrupts(|| {
+        let word = if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+            hal_percpu::Aarch64PerCpu::deferred_word()
+        } else {
+            None
+        };
+        word.unwrap_or(&EARLY_POSTS).fetch_or(1 << nr, Ordering::Release);
+    });
 }
 
+/// Withdraw the deferred work of kind `nr` posted on this CPU.
+#[inline]
 pub fn clear_deferred(nr: u32) {
-    todo!()
+    crate::arch_without_interrupts(|| {
+        if let Some(word) = hal_percpu::Aarch64PerCpu::deferred_word() {
+            word.fetch_and(!(1 << nr), Ordering::Acquire);
+        }
+    });
 }
 
 /// Get the target TTBR0 for next exception return

@@ -6,6 +6,7 @@
 
 #![cfg(target_arch = "x86_64")]
 
+use crate::arch_impl::context_count::RETURN_WINDOW;
 use crate::task::process_context::{
     is_kernel_code_selector, restore_userspace_context, RestoreError,
     SavedRegisters,
@@ -14,7 +15,7 @@ use crate::task::dispatch_strand_census::{note_fact, DispatchLogFact};
 use crate::task::scheduler;
 use crate::task::thread::ThreadPrivilege;
 use crate::tracing::providers::counters::{
-    DISPATCH_KERNEL_RESTORE_TOTAL, DISPATCH_NO_PROGRESS,
+    DISPATCH_GATE_PREEMPT_ACTIVE, DISPATCH_KERNEL_RESTORE_TOTAL, DISPATCH_NO_PROGRESS,
 };
 use crate::tracing::providers::sched::{
     trace_ctx_switch, trace_dispatch_abandon, trace_dispatch_save, DispatchAbandonSite,
@@ -157,14 +158,29 @@ impl Drop for ReturnUserTime {
     }
 }
 
-/// Whether this interrupt return must not switch threads.
+/// Whether this interrupt return must not switch threads. A wanted reschedule
+/// stays wanted, for the exit after the one that is barred.
+///
+/// It is stricter than `can_schedule`, which lets a blocked or terminated
+/// thread go whatever the count says:
+///
+/// * In an open return window, the interrupted code is the entry stub, half way
+///   through loading a user's registers. A switch would save that mixture as
+///   the thread's state.
+/// * A return into the kernel with anything held goes back to the holder. It
+///   may have marked its thread blocked under a lock that the next thread
+///   would spin on, on this same CPU.
+///
+/// A return to user mode is past every hold, so there the count has nothing to
+/// add to what `can_schedule` read from it.
+#[inline]
 fn switch_barred(from_userspace: bool) -> bool {
-    todo!()
-}
-
-/// This CPU's part in a switch that has just completed.
-fn finish_switch() {
-    todo!()
+    let count = crate::per_cpu::context_count();
+    if count & RETURN_WINDOW != 0 {
+        crate::trace_count!(DISPATCH_GATE_PREEMPT_ACTIVE);
+        return true;
+    }
+    !from_userspace && count != 0
 }
 
 /// Check if rescheduling is needed and perform context switch if necessary
@@ -513,8 +529,6 @@ pub extern "C" fn check_need_resched_and_switch(
         }
 
         // NOTE: Don't log here - this is on the hot path and can affect timing
-
-        finish_switch();
 
         // Reset the timer quantum for the new thread: its own, which its
         // nice value sets (`Thread::quantum_ticks`).

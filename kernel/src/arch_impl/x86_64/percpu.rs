@@ -13,6 +13,7 @@
 
 #![allow(dead_code)] // HAL module - complete API for x86_64 per-CPU operations
 
+use crate::arch_impl::context_count as layout;
 use crate::arch_impl::traits::PerCpuOps;
 use crate::arch_impl::x86_64::constants::*;
 use core::arch::asm;
@@ -88,27 +89,37 @@ impl PerCpuOps for X86PerCpu {
 
     #[inline(always)]
     fn context_count() -> u32 {
-        todo!()
+        let count: u32;
+        // SAFETY: reads this CPU's own word.
+        unsafe {
+            asm!(
+                "mov {:e}, gs:[{offset}]",
+                out(reg) count,
+                offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+                options(nostack, preserves_flags, readonly)
+            );
+        }
+        count
     }
 
     #[inline(always)]
     fn preemption_hold() {
-        todo!()
+        Self::raise(layout::PREEMPTION_ONE);
     }
 
     #[inline(always)]
     fn preemption_release() {
-        todo!()
+        Self::lower(layout::PREEMPTION_ONE);
     }
 
     #[inline(always)]
     fn deferred_held() -> bool {
-        todo!()
+        Self::context_count() & (layout::DEFERRED_RUNNING | layout::DEFERRED_HOLD_MASK) != 0
     }
 
     #[inline(always)]
     fn in_device_irq() -> bool {
-        todo!()
+        Self::context_count() & layout::INTERRUPT_MASK != 0
     }
 
     #[inline(always)]
@@ -117,16 +128,133 @@ impl PerCpuOps for X86PerCpu {
     }
 }
 
-impl X86PerCpu {
-    #[inline(always)]
-    pub fn resched_wanted() -> bool {
-        todo!()
-    }
-}
-
 // Additional x86-specific per-CPU helpers
 
 impl X86PerCpu {
+    /// Add `amount` to this CPU's context count.
+    ///
+    /// One instruction addressed through GS: an interrupt comes before it or
+    /// after it, and a thread switched out around it changes the count of the
+    /// CPU it runs on (Intel SDM volume 3, "Interrupt and Exception
+    /// Handling": events are taken on instruction boundaries). No other CPU
+    /// writes the word, so it needs no LOCK. It is a compiler barrier too, so
+    /// the section a hold protects stays inside it.
+    #[inline(always)]
+    pub fn raise(amount: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "add dword ptr gs:[{offset}], {:e}",
+                in(reg) amount,
+                offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+                options(nostack)
+            );
+        }
+    }
+
+    /// Take `amount` off this CPU's context count, as `raise` adds it.
+    #[inline(always)]
+    pub fn lower(amount: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "sub dword ptr gs:[{offset}], {:e}",
+                in(reg) amount,
+                offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+                options(nostack)
+            );
+        }
+    }
+
+    /// Close the return window: this CPU abandons the return that opened it.
+    ///
+    /// # Safety
+    ///
+    /// The return that opened the window must not go on.
+    #[inline(always)]
+    pub unsafe fn clear_return_guard() {
+        asm!(
+            "and dword ptr gs:[{offset}], {keep:e}",
+            keep = in(reg) !layout::RETURN_WINDOW,
+            offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+            options(nostack)
+        );
+    }
+
+    /// Whether this CPU has been asked to reschedule.
+    #[inline(always)]
+    pub fn resched_wanted() -> bool {
+        let wanted: u8;
+        // SAFETY: reads this CPU's own byte.
+        unsafe {
+            asm!(
+                "mov {}, gs:[{offset}]",
+                out(reg_byte) wanted,
+                offset = const PERCPU_RESCHED_WANTED_OFFSET,
+                options(nostack, preserves_flags, readonly)
+            );
+        }
+        wanted != 0
+    }
+
+    /// Ask this CPU to reschedule, or withdraw the request.
+    #[inline(always)]
+    pub fn set_resched_wanted(wanted: bool) {
+        // SAFETY: writes this CPU's own byte.
+        unsafe {
+            asm!(
+                "mov gs:[{offset}], {}",
+                in(reg_byte) wanted as u8,
+                offset = const PERCPU_RESCHED_WANTED_OFFSET,
+                options(nostack, preserves_flags)
+            );
+        }
+    }
+
+    /// The deferred work posted on this CPU, a bit for each kind.
+    #[inline(always)]
+    pub fn deferred_pending() -> u32 {
+        let pending: u32;
+        // SAFETY: reads this CPU's own word.
+        unsafe {
+            asm!(
+                "mov {:e}, gs:[{offset}]",
+                out(reg) pending,
+                offset = const PERCPU_DEFERRED_PENDING_OFFSET,
+                options(nostack, preserves_flags, readonly)
+            );
+        }
+        pending
+    }
+
+    /// Add `bits` to the deferred work posted on this CPU, in one instruction
+    /// as `raise` does.
+    #[inline(always)]
+    pub fn post_deferred(bits: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "or dword ptr gs:[{offset}], {:e}",
+                in(reg) bits,
+                offset = const PERCPU_DEFERRED_PENDING_OFFSET,
+                options(nostack)
+            );
+        }
+    }
+
+    /// Remove `bits` from the deferred work posted on this CPU.
+    #[inline(always)]
+    pub fn clear_deferred(bits: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "and dword ptr gs:[{offset}], {:e}",
+                in(reg) !bits,
+                offset = const PERCPU_DEFERRED_PENDING_OFFSET,
+                options(nostack)
+            );
+        }
+    }
 
     /// Get the next_cr3 value (for context switching).
     #[inline(always)]

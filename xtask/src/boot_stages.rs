@@ -1968,7 +1968,7 @@ fn x86_64_extra_stages() -> Vec<BootStage> {
         BootStage {
             name: "Softirq system initialized",
             marker: "SOFTIRQ_INIT: Softirq subsystem initialized",
-            failure_meaning: "Softirq initialization failed - ksoftirqd not spawned",
+            failure_meaning: "Softirq initialization failed - no worker thread started",
             check_hint: "Check init_deferred_work() in kernel/src/task/deferred_work.rs",
         },
         BootStage {
@@ -2016,7 +2016,7 @@ fn x86_64_extra_stages() -> Vec<BootStage> {
         BootStage {
             name: "Softirq ksoftirqd verification passed",
             marker: "SOFTIRQ_TEST: ksoftirqd verification passed",
-            failure_meaning: "ksoftirqd verification failed - thread not initialized",
+            failure_meaning: "Worker verification failed - no worker thread",
             check_hint: "Check is_initialized() in kernel/src/task/deferred_work.rs",
         },
         BootStage {

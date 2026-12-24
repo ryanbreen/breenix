@@ -6,9 +6,9 @@ fn read(path: &str) -> String {
 #[test]
 fn daemon_is_cpu_local_and_checks_pending_after_park_publication() {
     let core = read("kernel/src/task/deferred_work.rs");
-    assert!(core.contains("kthread_run_on_cpu(ksoftirqd_fn"));
-    assert!(core.contains("KSOFTIRQD.get(current_cpu())"));
-    assert!(core.contains("kthread_park_if(|| per_cpu::deferred_pending() == 0)"));
+    assert!(core.contains("kthread_run_on_cpu(worker,"));
+    assert!(core.contains("WORKERS[current_cpu()].get()"));
+    assert!(core.contains("kthread_park_if(|| posted() == 0)"));
     let kthread = read("kernel/src/task/kthread.rs");
     let park = kthread.split("pub fn kthread_park_if").nth(1).unwrap();
     assert!(park.find("parked.store(true").unwrap() < park.find("!should_park()").unwrap());
@@ -35,11 +35,14 @@ fn scorers_require_oracle() {
 #[test]
 fn limit_wakes_daemon_and_counter_is_at_callback() {
     let source = read("kernel/src/task/deferred_work.rs");
-    let limit = source.split("if restart_count >= MAX_SOFTIRQ_RESTART").nth(1).unwrap().split("return true;").next().unwrap();
-    assert!(limit.contains("wakeup_ksoftirqd();"));
-    let daemon = source.split("fn ksoftirqd_fn()").nth(1).unwrap().split("pub fn init_deferred_work").next().unwrap();
-    assert!(daemon.contains("WORKER_PROBE_DISPATCHES.increment();"));
-    assert!(daemon.find("WORKER_PROBE_DISPATCHES.increment();").unwrap() < daemon.find("handler(softirq_type);").unwrap());
+    assert!(source.contains("while passes < MOST_PASSES && posted() != 0"));
+    let limit = source.split("if passes == MOST_PASSES && posted() != 0 {").nth(1).unwrap().split('}').next().unwrap();
+    assert!(limit.contains("wake_worker();"));
+    let daemon = source.split("fn worker()").nth(1).unwrap().split("pub fn init_deferred_work").next().unwrap();
+    assert!(daemon.contains("run_passes(true)"));
+    let pass = source.split("fn pass(in_worker: bool)").nth(1).unwrap().split("fn run_passes").next().unwrap();
+    assert!(pass.contains("if in_worker && kind == DeferredKind::Probe {"));
+    assert!(pass.find("WORKER_PROBE_DISPATCHES.increment();").unwrap() < pass.find("handler(kind);").unwrap());
 }
 #[test]
 fn scorer_rejects_forged_ok_and_reports_starvation_separately() {

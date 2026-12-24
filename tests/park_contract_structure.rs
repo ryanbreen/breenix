@@ -9,7 +9,7 @@
 //! kernel source, not lists of known names:
 //!
 //! * DEPTH: the comparisons of the preemption depth with 0 or 1, and the
-//!   test of it against `PREEMPT_MASK`, and the calls of
+//!   test of it against `PREEMPTION_MASK`, and the calls of
 //!   `preemption_depth()`, outside the park module and the
 //!   per-CPU count's own implementation. Each one must be classified below as
 //!   not deciding whether to sleep, or as owned by a named later E2 PR. An
@@ -128,11 +128,11 @@ fn enclosing(fns: &[(String, usize, usize)], pos: usize) -> String {
 }
 
 /// Whether the text right after a `context_count()` call compares it with 0
-/// or 1, or tests it against `PREEMPT_MASK`.
+/// or 1, or tests it against `PREEMPTION_MASK`.
 fn compares_depth(after: &str) -> bool {
     let tail: String = after.chars().take(90).collect();
     let tail = tail.split([';', '{', '\n']).next().unwrap_or("").replace(' ', "");
-    if tail.contains("PREEMPT_MASK") {
+    if tail.contains("PREEMPTION_MASK") {
         return true;
     }
     let ops = ["==0", "==1", "!=0", "!=1", "<=1", ">0", ">=1", "<1"];
@@ -222,6 +222,10 @@ const CLASSIFIED: &[(&str, &str, &str, &str)] = &[
     ("DEPTH", "kernel/src/task/scheduler.rs", "note_x86_interrupt_return", "diagnostic: records a dispatchable return tick"),
     ("DEPTH", "kernel/src/task/kthread.rs", "release_held_preemption", "thread exit: counts the leaked levels to release"),
     ("DEPTH", "kernel/src/task/deferred_work.rs", "start_deferred_workers", "boot order: CPU 0 is still pinned by kernel_main"),
+    ("DEPTH", "kernel/src/task/deferred_work.rs", "may_run", "whether deferred work may start in this context, as per_cpu decides at a release"),
+    ("DEPTH", "kernel/src/task/scheduler.rs", "hold", "idle reclamation oracle: checks that its own bracket is the only hold"),
+    ("DEPTH", "kernel/src/arch_impl/aarch64/context_switch.rs", "switch_barred_at_entry", "exception exit: an open return window keeps this CPU's thread"),
+    ("DEPTH", "kernel/src/arch_impl/aarch64/context_switch.rs", "switch_barred_after_requeue", "exception exit: a held count keeps this CPU's thread"),
     ("DEPTH", "kernel/src/arch_impl/aarch64/context_switch.rs", "can_dispatch_here", "the scheduler's own dispatch gate on depth; the exit's decision about the thread is park_core::exit_switch (E2.3)"),
     // Syscall waits that release the syscall's level by hand. Each syscall
     // class moves onto park::wait when E2.10 makes it preemptible (design
@@ -573,7 +577,7 @@ fn the_halt_census_sees_each_shape() {
 
 #[test]
 fn the_census_sees_each_shape() {
-    let code = "fn a() { if context_count() <= 1 { } }\nfn b() { let x = cpu::context_count() & PREEMPT_MASK != 0; }\n\
+    let code = "fn a() { if context_count() <= 1 { } }\nfn b() { let x = cpu::context_count() & PREEMPTION_MASK != 0; }\n\
                 fn c() { preemption_hold(); q.prepare_to_wait_checked(s, d, || true); }\n\
                 fn d() { if context_count() == 0x10 {} let y = context_count() == 10; }\n";
     let fns = functions(code);
@@ -586,7 +590,7 @@ fn the_census_sees_each_shape() {
             hits.push(enclosing(&fns, pos));
         }
     }
-    assert_eq!(hits, ["a", "b"], "a depth comparison with 0/1 or PREEMPT_MASK is found, other values are not");
+    assert_eq!(hits, ["a", "b"], "a depth comparison with 0/1 or PREEMPTION_MASK is found, other values are not");
     let (_, open, end) = fns.iter().find(|(n, _, _)| n == "c").unwrap();
     let body = &code[*open..=*end];
     assert!(body.contains("preemption_hold()") && body.contains(".prepare_to_wait_checked("));

@@ -577,24 +577,68 @@ fn fine_deadline_due(cpu: usize) -> bool {
     next <= crate::signal::monotonic_nanos()
 }
 
-/// Arm the timer to interrupt `ticks` counts from now.
+/// Arm the timer to interrupt `ticks` counts from now, or sooner for a fine
+/// deadline.
 fn arm_timer(ticks: u64) {
-    todo!()
+    start_timer(fine_interval(ticks, false));
 }
 
-/// Ready this CPU's timer for its first arm.
+/// Set the timer that this platform uses to interrupt in `ticks` counts. Its
+/// output is a level that stays high while the counter has reached the compare
+/// value (Arm DDI 0487, "Operation of the CompareValue views of the timers"), so
+/// this also ends an interrupt that it raised.
+fn start_timer(ticks: u64) {
+    if crate::platform_config::use_physical_timer() {
+        start_physical_timer(ticks);
+        super::irq_mask_account::armed(ticks);
+    } else {
+        // The countdown it writes is a signed 32-bit value: a longer time
+        // would be read as one that has passed.
+        super::timer::arm_timer(ticks.min(i32::MAX as u64));
+    }
+}
+
+/// The physical timer's part of `start_timer`, by its compare value.
+fn start_physical_timer(ticks: u64) {
+    // SAFETY: this CPU's own timer registers. ENABLE=1, IMASK=0.
+    unsafe {
+        let now: u64;
+        core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack));
+        core::arch::asm!("msr cntp_cval_el0, {}", in(reg) now.saturating_add(ticks), options(nomem, nostack));
+        core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
+    }
+}
+
+/// Ready this CPU's timer for its first arm: turn it off. Its registers' reset
+/// values are unknown, and a stale compare value would interrupt at once.
 fn prepare_first_arm() {
-    todo!()
+    // SAFETY: this CPU's own timer registers. ENABLE=0.
+    unsafe {
+        if crate::platform_config::use_physical_timer() {
+            core::arch::asm!("msr cntp_ctl_el0, xzr", options(nomem, nostack));
+        }
+        core::arch::asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack));
+    }
 }
 
-/// The timer interrupt's own acknowledge and next arm.
+/// The timer interrupt's own acknowledge and next arm. Moving the compare value
+/// past the counter lowers the timer's output, and that is the acknowledge. It
+/// counts from now and not from the last deadline: ticks that a late interrupt
+/// missed are made up by the global tick, which follows the counter.
 fn acknowledge_and_rearm() {
-    todo!()
+    let ticks = fine_interval(TICKS_PER_INTERRUPT.load(Ordering::Relaxed), true);
+    if crate::platform_config::is_vmware() {
+        arm_both_timers(ticks);
+    } else {
+        start_timer(ticks);
+    }
 }
 
-/// Arm the virtual and the physical timer.
+/// Arm the virtual and the physical timer. VMware delivers one of the two, and
+/// both are enabled there.
 fn arm_both_timers(ticks: u64) {
-    todo!()
+    super::timer::arm_timer(ticks.min(i32::MAX as u64));
+    start_physical_timer(ticks);
 }
 
 /// The idle loop, with interrupts masked, waits next with its tick stopped:
@@ -622,7 +666,8 @@ pub fn arm_idle_wait(from: u64, ns: u64, ahead: impl FnOnce(u64, u64) -> u64) ->
 
 /// Have this CPU's virtual timer raise no interrupt.
 fn turn_virtual_timer_off() {
-    todo!()
+    // SAFETY: this CPU's own timer register. ENABLE=0.
+    unsafe { core::arch::asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack)) };
 }
 
 /// Have this CPU's virtual timer interrupt at `compare`, or now if it has passed.
@@ -1383,8 +1428,23 @@ pub fn reset_quantum_call_count_reset() {
     RESET_QUANTUM_CALL_COUNT.store(0, Ordering::SeqCst);
 }
 
+/// Start the timer of a CPU other than the boot CPU, on that CPU, with
+/// interrupts masked. The boot CPU has set the interval.
 pub fn init_secondary() {
-    todo!()
+    use crate::arch_impl::aarch64::gic::Gicv2;
+    use crate::arch_impl::traits::InterruptController;
+
+    super::timer::grant_el0_virtual_counter();
+    prepare_first_arm();
+    let ticks = TICKS_PER_INTERRUPT.load(Ordering::Acquire);
+    if crate::platform_config::is_vmware() {
+        arm_both_timers(fine_interval(ticks, false));
+        Gicv2::enable_irq(VIRT_TIMER_IRQ as u8);
+        Gicv2::enable_irq(PHYS_TIMER_IRQ as u8);
+    } else {
+        arm_timer(ticks);
+        Gicv2::enable_irq(timer_irq() as u8);
+    }
 }
 
 /// Check if the timer is initialized

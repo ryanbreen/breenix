@@ -40,6 +40,12 @@
 .extern trace_eret_to_el0
 
 .equ KERNEL_VIRT_BASE, 0xFFFF000000000000
+/* The per-CPU context count (arch_impl/context_count.rs). Bit 31 is the return
+ * window: while it is set, no exception taken on this CPU switches threads or
+ * replaces the return's saved stack pointer. Only this CPU writes its count,
+ * so a plain load and store change it while interrupts are masked. */
+.equ PERCPU_CONTEXT_COUNT, 32
+.equ RETURN_WINDOW, 0x80000000
 .equ PERCPU_ERET_GUARD_ELR, 120
 .equ PERCPU_ERET_GUARD_SPSR, 128
 .equ PERCPU_ERET_GUARD_SOURCE, 136
@@ -170,9 +176,12 @@ syscall_entry_from_el0:
     cbz x9, .Lskip_ttbr_save
     mrs x10, ttbr0_el1
     str x10, [x9, #80]          /* saved_process_cr3 offset = 80 */
-.Lskip_ttbr_save:
 
-    /* TODO: a system call begins with no return window open on this CPU. */
+    /* A system call begins with no return window open on this CPU. */
+    ldr w10, [x9, #PERCPU_CONTEXT_COUNT]
+    bic w10, w10, #RETURN_WINDOW
+    str w10, [x9, #PERCPU_CONTEXT_COUNT]
+.Lskip_ttbr_save:
 
     /*
      * Re-enable interrupts now that the exception frame is fully saved
@@ -231,7 +240,14 @@ syscall_entry_from_el0:
     bl aarch64_complete_exception_switch
 .Lsvc_frame_ready:
 
-    /* TODO: the return window opens here. */
+    /* The return window opens: the switch check above has seen it closed, and
+     * from here a fault must not switch threads or move this return's SP. */
+    mrs x9, tpidr_el1
+    cbz x9, .Lsvc_window_open
+    ldr w10, [x9, #PERCPU_CONTEXT_COUNT]
+    orr w10, w10, #RETURN_WINDOW
+    str w10, [x9, #PERCPU_CONTEXT_COUNT]
+.Lsvc_window_open:
 
     /*
      * Restore registers from exception frame.
@@ -385,8 +401,13 @@ syscall_entry_from_el0:
     /* Restore x2, x3 - skip x0/x1 for now */
     ldp x2, x3, [sp, #16]
 
-    /* TODO: the return window closes here. x0 and x1 are free. */
+    /* The return window closes. Interrupts are masked in PSTATE, and the few
+     * accesses left before ERET are to this frame and the per-CPU block, which
+     * do not fault. x0 and x1 are free. */
     mrs x0, tpidr_el1
+    ldr w1, [x0, #PERCPU_CONTEXT_COUNT]
+    bic w1, w1, #RETURN_WINDOW
+    str w1, [x0, #PERCPU_CONTEXT_COUNT]
 
     /*
      * Restore x0/x1 and switch SP for ERET.

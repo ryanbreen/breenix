@@ -2,6 +2,9 @@
 //!
 //! Tests all context_count functions to validate the implementation
 
+use crate::arch_impl::context_count::{
+    DEFERRED_HOLD_ONE, DEFERRED_RUNNING, INTERRUPT_ONE, NMI, PREEMPTION_ONE,
+};
 use crate::per_cpu;
 
 /// Comprehensive test of all context_count functions
@@ -53,7 +56,7 @@ pub fn test_preempt_count_comprehensive() {
     per_cpu::device_irq_begin();
     let in_irq = per_cpu::context_count();
     log::info!("  After irq_enter: {:#x}", in_irq);
-    assert!(in_irq == 0x10000, "Should have HARDIRQ bit set");
+    assert!(in_irq == INTERRUPT_ONE, "Should count one interrupt");
     assert!(per_cpu::in_device_irq(), "Should be in hardirq");
 
     // Test nested preemption disable in IRQ
@@ -61,8 +64,8 @@ pub fn test_preempt_count_comprehensive() {
     let irq_with_preempt = per_cpu::context_count();
     log::info!("  After preempt_disable in IRQ: {:#x}", irq_with_preempt);
     assert!(
-        irq_with_preempt == 0x10001,
-        "Should have both HARDIRQ and PREEMPT"
+        irq_with_preempt == INTERRUPT_ONE | PREEMPTION_ONE,
+        "Should count the interrupt and the hold"
     );
 
     per_cpu::preemption_release();
@@ -77,7 +80,7 @@ pub fn test_preempt_count_comprehensive() {
     per_cpu::deferred_begin();
     let in_deferred = per_cpu::context_count();
     log::info!("  After softirq_enter: {:#x}", in_deferred);
-    assert!(in_deferred == 0x100, "Should have SOFTIRQ bit set");
+    assert!(in_deferred == DEFERRED_RUNNING, "Should have the deferred-work flag set");
     assert!(per_cpu::deferred_held(), "Should be in softirq");
     assert!(per_cpu::in_deferred(), "Should be serving a softirq");
     assert!(
@@ -96,8 +99,8 @@ pub fn test_preempt_count_comprehensive() {
     per_cpu::deferred_hold();
     let bh_disabled = per_cpu::context_count();
     log::info!("  After bh_disable: {:#x}", bh_disabled);
-    assert!(bh_disabled == 0x200, "Should have BH-disable count set");
-    assert!(per_cpu::deferred_depth() == 0x200, "Softirq field mismatch");
+    assert!(bh_disabled == DEFERRED_HOLD_ONE, "Should count one deferred hold");
+    assert!(per_cpu::deferred_depth() == 1, "Should be one deferred hold deep");
     assert!(per_cpu::deferred_held(), "BH disable belongs to softirq count");
     assert!(
         !per_cpu::in_deferred(),
@@ -126,7 +129,7 @@ pub fn test_preempt_count_comprehensive() {
     per_cpu::nmi_begin();
     let in_nmi = per_cpu::context_count();
     log::info!("  After nmi_enter: {:#x}", in_nmi);
-    assert!(in_nmi == 0x4000000, "Should have NMI bit set");
+    assert!(in_nmi == NMI, "Should have the NMI flag set");
     assert!(per_cpu::in_nmi_context(), "Should be in NMI");
 
     per_cpu::nmi_end();
@@ -142,7 +145,10 @@ pub fn test_preempt_count_comprehensive() {
     per_cpu::deferred_begin();
     let mixed = per_cpu::context_count();
     log::info!("  Mixed (preempt+irq+softirq): {:#x}", mixed);
-    assert!(mixed == 0x10101, "Should have all three bits");
+    assert!(
+        mixed == INTERRUPT_ONE | DEFERRED_RUNNING | PREEMPTION_ONE,
+        "Should have all three"
+    );
     assert!(per_cpu::in_device_irq(), "Should be in hardirq");
     assert!(per_cpu::deferred_held(), "Should be in softirq");
     assert!(per_cpu::in_irq_context(), "Should be in interrupt");
@@ -163,12 +169,12 @@ pub fn test_preempt_count_comprehensive() {
     per_cpu::device_irq_begin();
     let irq2 = per_cpu::context_count();
     log::info!("  Second irq_enter: {:#x}", irq2);
-    assert!(irq2 == 0x20000, "Should have count=2 in HARDIRQ field");
+    assert!(irq2 == 2 * INTERRUPT_ONE, "Should count two interrupts");
 
     per_cpu::device_irq_end();
     let irq1_again = per_cpu::context_count();
     log::info!("  After first irq_exit: {:#x}", irq1_again);
-    assert!(irq1_again == 0x10000, "Should be back to count=1");
+    assert!(irq1_again == INTERRUPT_ONE, "Should be back to one interrupt");
 
     per_cpu::device_irq_end();
     let irq_done = per_cpu::context_count();

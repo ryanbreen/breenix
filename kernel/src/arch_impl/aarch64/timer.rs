@@ -146,8 +146,18 @@ pub fn rdtsc_serialized() -> u64 {
     read_cntvct()
 }
 
+/// Let user mode read this CPU's virtual counter, and nothing else of the timer.
+///
+/// CNTKCTL_EL1 (Arm DDI 0487, "Counter-timer Kernel Control register") has a bit
+/// for each thing EL0 may touch, and its reset value is unknown, so it is
+/// written whole: EL0VCTEN alone. The physical counter, both timers, and the
+/// event stream stay off. With EL0VCTEN set, CNTFRQ_EL0 is readable too.
 pub fn grant_el0_virtual_counter() {
-    todo!()
+    const EL0VCTEN: u64 = 1 << 1;
+    // SAFETY: affects only what EL0 may read, from the next return to it.
+    unsafe {
+        core::arch::asm!("msr cntkctl_el1, {}", "isb", in(reg) EL0VCTEN, options(nomem, nostack));
+    }
 }
 
 /// Initialize/calibrate the timer

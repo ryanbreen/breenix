@@ -21,9 +21,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use super::exception_frame::Aarch64ExceptionFrame;
 use super::percpu::{Aarch64PerCpu, CpuId, PivotHalf};
+use crate::arch_impl::context_count::RETURN_WINDOW;
 use crate::arch_impl::traits::PerCpuOps;
 use crate::task::scheduler::{Dispatch, PivotToken};
 use crate::task::thread::{CpuContext, Thread, ThreadPrivilege, ThreadState};
+use crate::tracing::providers::counters::DISPATCH_GATE_PREEMPT_ACTIVE;
 use crate::tracing::providers::sched::trace_ctx_switch;
 
 const SPSR_MODE_MASK: u64 = 0xF;
@@ -980,9 +982,12 @@ fn dispatch_spsr(spsr: u64) -> u64 {
     spsr & !SPSR_DAIF_IRQ_BIT
 }
 
+/// Whether this CPU, which asks, can switch threads as soon as it returns: it
+/// holds nothing. One read of its own count, with no lock, so the scheduler
+/// asks while it holds its own.
 #[inline(always)]
 pub fn can_dispatch_here() -> bool {
-    todo!()
+    Aarch64PerCpu::context_count() == 0
 }
 
 #[inline]
@@ -1720,6 +1725,52 @@ aarch64_enter_exception_frame:
     ldr x17, [x16, #144]     // x17 = saved frame.x17
     ldr x16, [x16, #96]      // x16 = saved frame.x16
     eret                     // RESUME_PC_ERET_ADMITTED: frame.elr was admitted by this routine's RESUME_PC_EL1_OK / RESUME_PC_EL0_OK arms
+
+.global aarch64_resume_kernel_thread
+.type aarch64_resume_kernel_thread, @function
+aarch64_resume_kernel_thread:
+    // aarch64_resume_kernel_thread(ctx, resume_pc) -> !
+    //   x0 = *const CpuContext, this CPU's staging copy
+    //   x1 = the address to continue at
+    //
+    // The thread called aarch64_inline_schedule_switch, and this is that call's
+    // return. AAPCS64 ("General-purpose Registers") has a call preserve x19 to
+    // x29 and SP, so with the return address they are the whole context.
+    mov x19, x0
+    mov x20, x1
+
+    // Leave the outgoing thread's stack, then release that thread: until SP has
+    // moved, another CPU that ran it would write over the stack in use here.
+    ldr x2, [x0, #248]
+    mov sp, x2
+    bl aarch64_complete_exception_switch
+
+    RESUME_PC_EL1_OK x20, x9, x10, x11, .Lresume_pc_ok
+    mrs x9, tpidr_el1
+    cbz x9, .Lresume_refusal_recorded
+    RESUME_PC_RECORD_NOFRAME x9, x20, 5, x10, x11
+.Lresume_refusal_recorded:
+    adrp x20, idle_loop_arm64
+    add x20, x20, :lo12:idle_loop_arm64
+    msr daifclr, #3
+    br x20
+
+.Lresume_pc_ok:
+    mov x0, x19
+    mov x30, x20
+    ldp x19, x20, [x0, #152]
+    ldp x21, x22, [x0, #168]
+    ldp x23, x24, [x0, #184]
+    ldp x25, x26, [x0, #200]
+    ldp x27, x28, [x0, #216]
+    ldr x29, [x0, #232]
+    // The thread gave the CPU up in schedule_from_kernel, which hands it back
+    // with interrupts enabled whatever they were before, so there is no saved
+    // state to load. The thread is this CPU's current one and stands on its own
+    // stack, and nothing is read from the staging copy after this: an
+    // interrupt from here on finds an ordinary thread.
+    msr daifclr, #3
+    ret
 "#
 ));
 
@@ -1732,11 +1783,10 @@ extern "C" {
     );
 
     fn aarch64_enter_exception_frame(frame: *const Aarch64ExceptionFrame) -> !;
-}
 
-/// Leave this stack for the kernel thread `ctx` describes, at `resume_pc`.
-unsafe extern "C" fn aarch64_resume_kernel_thread(ctx: *const CpuContext, resume_pc: u64) -> ! {
-    todo!()
+    /// Leave this stack for the kernel thread `ctx` describes, at `resume_pc`.
+    /// Called with interrupts masked; the thread goes on with them enabled.
+    fn aarch64_resume_kernel_thread(ctx: *const CpuContext, resume_pc: u64) -> !;
 }
 
 const _: () = assert!(core::mem::offset_of!(CpuContext, x19) == 152);
@@ -5212,19 +5262,42 @@ pub extern "C" fn aarch64_resume_user_time(frame: &Aarch64ExceptionFrame) {
 // Main entry point — single lock hold architecture
 // =============================================================================
 
-/// The interrupt state with which `schedule_from_kernel` hands the CPU back.
+/// Enable interrupts for a thread that comes back out of
+/// `schedule_from_kernel`. Both ways back, `aarch64_resume_kernel_thread` and an
+/// ERET, have done so as they resumed it, so this normally reads the state and
+/// writes nothing: `msr daifclr` is not free under a hypervisor.
+#[inline(always)]
 fn finish_kernel_resume() {
-    todo!()
+    const IRQ_AND_FIQ: u64 = 0b11 << 6;
+    if read_daif() & IRQ_AND_FIQ != 0 {
+        super::irq_mask_account::closing();
+        // SAFETY: the thread is resumed and holds no lock.
+        unsafe {
+            core::arch::asm!("msr daifclr, #3; isb", options(nomem, nostack));
+        }
+    }
 }
 
-/// Whether this exception return must not switch, asked first.
-fn switch_barred_at_entry(frame: &mut Aarch64ExceptionFrame) -> bool {
-    todo!()
+/// Whether this exception was taken in an open return window. Then its exit
+/// does nothing for the scheduler. The requeue that this CPU may owe is for
+/// the thread whose switch opened the window, and this CPU can still stand on
+/// that thread's stack: it is left for the next exception.
+#[inline(always)]
+fn switch_barred_at_entry() -> bool {
+    let barred = Aarch64PerCpu::context_count() & RETURN_WINDOW != 0;
+    if barred {
+        crate::trace_count!(DISPATCH_GATE_PREEMPT_ACTIVE);
+    }
+    barred
 }
 
-/// Whether this exception return must not switch, asked once an owed requeue is done.
-fn switch_barred_after_requeue(frame: &mut Aarch64ExceptionFrame) -> bool {
-    todo!()
+/// Whether the code this exception returns to holds anything. It then keeps the
+/// CPU, and a wanted reschedule stays wanted. Asked after an owed requeue has
+/// been done, which needs no switch, so that a thread does not wait to be
+/// queued for as long as this one holds the CPU.
+#[inline(always)]
+fn switch_barred_after_requeue() -> bool {
+    Aarch64PerCpu::context_count() != 0
 }
 
 /// Check if rescheduling is needed and perform context switch if necessary.
@@ -5264,7 +5337,22 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
     }
     cpu0_breadcrumb(cpu_id_early, 10); // entry
 
-    if switch_barred_at_entry(frame) {
+    if switch_barred_at_entry() {
+        #[cfg(all(
+            target_arch = "aarch64",
+            any(
+                feature = "resume_pc_el1_oracle",
+                feature = "eret_zero_pc_oracle",
+                all(
+                    feature = "resume_pc_el0_frame_oracle",
+                    any(
+                        feature = "resume_pc_el0_kernel_oracle",
+                        feature = "resume_pc_el0_tid_oracle"
+                    )
+                )
+            )
+        ))]
+        crate::task::ret_zero_pc_oracle::inject_el1_frame_resume_pc_if_armed(frame);
         return 0;
     }
 
@@ -5324,7 +5412,22 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
         false
     };
 
-    if switch_barred_after_requeue(frame) {
+    if switch_barred_after_requeue() {
+        #[cfg(all(
+            target_arch = "aarch64",
+            any(
+                feature = "resume_pc_el1_oracle",
+                feature = "eret_zero_pc_oracle",
+                all(
+                    feature = "resume_pc_el0_frame_oracle",
+                    any(
+                        feature = "resume_pc_el0_kernel_oracle",
+                        feature = "resume_pc_el0_tid_oracle"
+                    )
+                )
+            )
+        ))]
+        crate::task::ret_zero_pc_oracle::inject_el1_frame_resume_pc_if_armed(frame);
         return 0;
     }
 
@@ -7195,9 +7298,154 @@ pub static CPU0_IDLE_CNTV_CVAL: AtomicU64 = AtomicU64::new(0);
 pub static CPU0_IDLE_CNTVCT: AtomicU64 = AtomicU64::new(0);
 pub static CPU0_IDLE_ITERATIONS: AtomicU64 = AtomicU64::new(0);
 
+/// How each CPU's polls for work have fared (`PollRecord`). The idle thread
+/// starts at the top of its loop each time it is dispatched, so the record is
+/// kept here and not on its stack.
+struct IdlePolls(core::cell::UnsafeCell<crate::task::idle_tick::PollRecord>);
+
+// SAFETY: a CPU's record is used by its idle thread alone.
+unsafe impl Sync for IdlePolls {}
+
+impl IdlePolls {
+    /// Use `cpu`'s record, or `otherwise` when there is none. Called by `cpu`'s
+    /// idle thread.
+    fn with<R>(cpu: usize, otherwise: R, f: impl FnOnce(&mut crate::task::idle_tick::PollRecord) -> R) -> R {
+        match IDLE_POLL_RECORDS.get(cpu) {
+            // SAFETY: no interrupt handler uses the record, and an idle thread
+            // that is restarted at its loop's top never goes on from here.
+            Some(record) => f(unsafe { &mut *record.0.get() }),
+            None => otherwise,
+        }
+    }
+}
+
+static IDLE_POLL_RECORDS: [IdlePolls; crate::arch_impl::aarch64::constants::MAX_CPUS] =
+    [const { IdlePolls(core::cell::UnsafeCell::new(crate::task::idle_tick::PollRecord::new())) };
+        crate::arch_impl::aarch64::constants::MAX_CPUS];
+
+/// Whether there is something for this CPU to run: a request to go through the
+/// scheduler, a wake in its inbox, or a thread on its queue. The queue is asked
+/// as well as the request, which an earlier pass may have taken while another
+/// CPU was still leaving the queued thread's stack.
+#[inline]
+fn idle_gate_state() -> bool {
+    crate::task::scheduler::is_resched_wanted()
+        || crate::task::scheduler::isr_wakeups_pending()
+        || Dispatch::has_ready_work()
+}
+
+/// The idle loop's last look before it waits, with interrupts masked. True when
+/// there was work: the CPU has been through the scheduler, interrupts are
+/// enabled again, and the loop goes round.
+#[inline]
+fn idle_enter_scheduler_if_needed() -> bool {
+    if !idle_gate_state() {
+        return false;
+    }
+    // Awake again: the loop asks once more before it waits, so a request about
+    // a thread queued here meanwhile needs no interrupt.
+    crate::task::scheduler::idle_mark_awake(Aarch64PerCpu::cpu_id() as usize);
+    // Taken here, or this look would find it again when no thread could run.
+    crate::task::scheduler::take_resched_wanted();
+    schedule_from_kernel();
+    true
+}
+
+/// What CPU 0's timer and interrupt interface look like as it goes to wait, for
+/// a dump that another CPU makes when CPU 0 has stopped taking interrupts.
+#[inline(always)]
+fn note_cpu0_idle_registers() {
+    let passes = CPU0_IDLE_ITERATIONS.fetch_add(1, Ordering::Relaxed);
+    let (daif, ctl, cval, count): (u64, u64, u64, u64);
+    // SAFETY: reads of this CPU's own registers, without side effects.
+    unsafe {
+        core::arch::asm!(
+            "mrs {}, daif", "mrs {}, cntv_ctl_el0", "mrs {}, cntv_cval_el0", "mrs {}, cntvct_el0",
+            out(reg) daif, out(reg) ctl, out(reg) cval, out(reg) count,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    CPU0_IDLE_DAIF.store(daif, Ordering::Relaxed);
+    CPU0_IDLE_CNTV_CTL.store(ctl, Ordering::Relaxed);
+    CPU0_IDLE_CNTV_CVAL.store(cval, Ordering::Relaxed);
+    CPU0_IDLE_CNTVCT.store(count, Ordering::Relaxed);
+    // Under a hypervisor each of these two reads can be an exit to it, and
+    // they change only if something has gone wrong.
+    if passes % 256 == 0 {
+        if let Some(interface) = super::gic::system_register_cpu_interface() {
+            CPU0_IDLE_PMR.store(interface.priority_mask(), Ordering::Relaxed);
+            CPU0_IDLE_IGRPEN1.store(interface.group1_enable(), Ordering::Relaxed);
+        }
+    }
+}
+
+/// What a CPU does when it has no thread to run. Its idle thread is started at
+/// the top each time it is dispatched, and so is a CPU that refuses to resume a
+/// thread, so nothing is carried over from an earlier run.
 #[no_mangle]
 pub extern "C" fn idle_loop_arm64() -> ! {
-    todo!()
+    // A return given up for this loop may have had its window open.
+    // SAFETY: that return does not go on.
+    unsafe { Aarch64PerCpu::clear_return_guard() };
+    let cpu = Aarch64PerCpu::cpu_id() as usize;
+    // The CPU has just run a thread, which may have asked another CPU for
+    // something and blocked for the answer.
+    let mut after_thread = true;
+    loop {
+        // Awake, from here to `idle_mark_asleep`: a CPU that queues a thread
+        // here leaves its request in memory and sends no interrupt.
+        crate::task::scheduler::idle_mark_awake(cpu);
+        if let Some(passes) = super::timer_interrupt::IDLE_LOOP_COUNT.get(cpu) {
+            passes.fetch_add(1, Ordering::Relaxed);
+        }
+        // First, because it settles a refused resume, whose thread is still
+        // published as this CPU's.
+        run_deferred_reclamation();
+        crate::serial_line::write_notices_from_thread();
+        // Posted by a thread, with no interrupt since whose end would run it.
+        crate::task::deferred_work::run_deferred();
+        // Look out for the answer for a while, unless that has not paid lately.
+        if after_thread && IdlePolls::with(cpu, false, |record| record.poll_now()) {
+            let checks = core::cell::Cell::new(0u32);
+            let found = crate::task::scheduler::idle_poll_for_work(cpu, || {
+                checks.set(checks.get().saturating_add(1));
+                idle_gate_state()
+            });
+            IdlePolls::with(cpu, (), |record| record.note(found, checks.get()));
+        }
+        after_thread = false;
+
+        // SAFETY: masked until this pass has waited or found work.
+        unsafe { core::arch::asm!("msr daifset, #0xf", options(nomem, nostack)) };
+        super::irq_mask_account::opened();
+        // From here a request is sent as an interrupt. What was posted before
+        // is seen by the look that follows, and what comes after it makes an
+        // interrupt pending, which ends the wait although it is masked (Arm
+        // DDI 0487, "Wait for Interrupt mechanism"). No wake falls between.
+        crate::task::scheduler::idle_mark_asleep(cpu);
+        if idle_enter_scheduler_if_needed() {
+            // It enabled IRQ and FIQ; debug exceptions and SError follow.
+            // SAFETY: the loop holds nothing.
+            unsafe { core::arch::asm!("msr daifclr, #0xf", options(nomem, nostack)) };
+            continue;
+        }
+        if cpu == 0 {
+            note_cpu0_idle_registers();
+        }
+        let ticks_stopped = crate::task::scheduler::tickless::stop(cpu);
+        super::irq_mask_account::closing();
+        // SAFETY: waits. The barrier has every store this CPU has made seen by
+        // the others before it stops.
+        unsafe { core::arch::asm!("dsb sy", "wfi", options(nostack)) };
+        if ticks_stopped {
+            crate::task::scheduler::tickless::restart(cpu);
+        }
+        crate::task::scheduler::idle_mark_awake(cpu);
+        // The interrupt that ended the wait is taken here, and its exit
+        // switches to a thread it woke.
+        // SAFETY: the loop holds nothing.
+        unsafe { core::arch::asm!("msr daifclr, #0xf", "isb", options(nomem, nostack)) };
+    }
 }
 
 // =============================================================================

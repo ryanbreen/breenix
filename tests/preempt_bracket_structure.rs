@@ -539,8 +539,8 @@ fn the_underflow_guard_stays_fail_closed() {
         .expect("preemption_release() must still reach the HAL decrement");
     let body = &source[enable..decrement];
     assert!(
-        body.contains("PREEMPT_MASK"),
-        "preemption_release() must consult the PREEMPT bits before decrementing them (#672)"
+        body.contains("PREEMPTION_MASK"),
+        "preemption_release() must consult the preemption bits before decrementing them (#672)"
     );
     assert!(
         body.contains("PREEMPT_UNDERFLOW_COUNT.fetch_add"),

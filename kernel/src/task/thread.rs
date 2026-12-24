@@ -1044,7 +1044,7 @@ pub struct Thread {
 /// accepting wakeups.
 ///
 /// * `per_cpu_worker` -- the thread services state that lives in that CPU's
-///   per-CPU block (`ksoftirqd/N` and its pending-softirq bitmap). Running it
+///   per-CPU block (`deferred/N` and its word of posted work). Running it
 ///   anywhere else reads the wrong bitmap, so migrating it is not a legal
 ///   disposition; if its home CPU is offline or stalled it stays parked until
 ///   the home CPU comes back. Linux parks per-CPU kthreads on CPU-down for the

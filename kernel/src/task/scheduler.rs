@@ -1043,7 +1043,7 @@ fn try_lock_scheduler() -> Option<SchedulerGuard> {
 /// It reads zero on every boot this round measured for a second reason too, and
 /// the honest one: no thread carries a `per_cpu_worker` pin yet, so the hold
 /// arm is unreachable in the shipped profiles. Slice 3f is where a
-/// `ksoftirqd/N` first holds one.
+/// `deferred/N` first holds one.
 /// claim-lint:ok: 1 of 1 call site of `spawn_on_cpu` is `kthread_run_on_cpu`,
 /// which has 0 callers of its own -- both counted by grep over kernel/src this
 /// round
@@ -2455,7 +2455,6 @@ static LEAVING_STACK_WAITERS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0)
 /// reschedule IPI (or any later interrupt) returns through
 /// `check_need_resched_and_switch`. `resched_wanted` itself is written by its
 /// own CPU only.
-#[cfg(target_arch = "x86_64")]
 static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
 /// x86_64: called first on every entry to `check_need_resched_and_switch`,
@@ -2469,7 +2468,7 @@ pub fn note_x86_interrupt_return(cpu: usize) {
         return;
     }
     crate::arch_impl::x86_64::smp::credit_ticks(cpu, crate::per_cpu::running_idle_thread());
-    if crate::per_cpu::context_count() & 0x1FFF_FFFF == 0 {
+    if crate::per_cpu::context_count() & !crate::arch_impl::context_count::RETURN_WINDOW == 0 {
         DISPATCHABLE_RETURN_TICK[cpu].store(crate::time::get_ticks(), Ordering::Relaxed);
     }
     let leaving = LEAVING_STACK[cpu].load(Ordering::Relaxed);
@@ -2999,10 +2998,9 @@ pub fn queued_here_published() -> bool {
     cpu < MAX_CPUS && QUEUED_CPUS.load(Ordering::Acquire) & (1 << cpu) != 0
 }
 
-/// x86_64: whether a reschedule has been requested of this CPU and not yet
-/// taken by an interrupt return: the idle loop's gate reads it, so a request
+/// Whether another CPU has requested a reschedule of this one that no
+/// interrupt return has taken yet: the idle loop's gate reads it, so a request
 /// whose interrupt was elided is taken before the CPU halts.
-#[cfg(target_arch = "x86_64")]
 pub fn resched_requested_here() -> bool {
     RESCHED_REQUESTED
         .get(current_cpu_id_raw())
@@ -5074,7 +5072,45 @@ impl Scheduler {
     /// True when the caller must requeue it once its context is saved.
     #[cfg(target_arch = "aarch64")]
     fn publish_outgoing(&mut self) -> bool {
-        todo!()
+        let cpu = Self::current_cpu_id();
+        let Some(id) = self.cpu_state[cpu].current_thread else {
+            return false;
+        };
+        if id == self.cpu_state[cpu].idle_thread {
+            return false;
+        }
+        let queued = self.per_cpu_queues.iter().any(|queue| queue.contains(&id));
+        let Some(thread) = self.get_thread(id) else {
+            return false;
+        };
+        if thread.state == ThreadState::Terminated {
+            // This CPU leaves it for good: tell the exit that waits for that.
+            if let Some(owner) = thread.owner_pid {
+                observe_exit_kick(owner);
+            }
+            return false;
+        }
+        if thread.state.is_blocked() {
+            return false;
+        }
+        // Name it as pending before it is ready: from here until its requeue
+        // it is in no queue, and soon not this CPU's current thread either.
+        if !queued {
+            self.cpu_state[cpu].previous_thread = Some(id);
+        }
+        if let Some(thread) = self.get_thread_mut(id) {
+            thread.charge_cpu(crate::time::get_cpu_ticks());
+            thread.set_ready();
+        }
+        WAKE_SITE_SCHEDULE.fetch_add(1, Ordering::Relaxed);
+        record_ready_site(id, READY_SITE_SCHEDULE);
+        if queued {
+            ENQUEUE_ALREADY_QUEUED_OK.fetch_add(1, Ordering::Relaxed);
+        } else {
+            ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
+        }
+        trace_sched_diag(TRACE_SCHED_DIAG_CURRENT_READY, id, id, 0, queued as u32);
+        !queued
     }
 
     /// Schedule the next thread, but do NOT add the old thread to the ready queue.
@@ -9255,7 +9291,7 @@ mod idle_release_probe {
             return;
         }
         // Idle runs at a count of zero, so the bracket alone accounts for one.
-        if crate::per_cpu::context_count() & 0xFF > 1 {
+        if crate::per_cpu::preemption_depth() > 1 {
             panic!("x86 idle reclamation left preemption disabled");
         }
         let cpu = crate::per_cpu::cpu_id() as u64;
@@ -11029,9 +11065,6 @@ pub fn allocate_thread_id() -> Option<u64> {
 }
 
 #[cfg(target_arch = "aarch64")]
-static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
-
-#[cfg(target_arch = "aarch64")]
 fn post_resched_arm64(cpu: usize) {
     RESCHED_REQUESTED[cpu].store(true, Ordering::Release);
 }
@@ -11058,16 +11091,39 @@ pub(super) fn request_resched_queued_arm64(cpu: usize) {
     }
 }
 
+/// Ask this CPU to go through the scheduler. It does at its next exit from an
+/// interrupt or a system call that finds nothing held. Takes no lock.
 pub fn set_resched_wanted() {
-    todo!()
+    crate::per_cpu::set_resched_wanted(true);
 }
 
+/// Whether this CPU has been asked to go through the scheduler, and take the
+/// request. Another CPU's request and this CPU's own both count, and so do
+/// wakes in its inbox, which only the scheduler takes out.
 pub fn take_resched_wanted() -> bool {
-    todo!()
+    #[cfg(target_arch = "x86_64")]
+    if !crate::per_cpu::is_initialized() {
+        return false;
+    }
+    let mut wanted = wake_inbox_pending_here();
+    if crate::per_cpu::resched_wanted() {
+        crate::per_cpu::set_resched_wanted(false);
+        wanted = true;
+    }
+    // Read first: a swap writes the cache line, on every system call's exit.
+    if resched_requested_here() {
+        wanted |= RESCHED_REQUESTED[current_cpu_id_raw()].swap(false, Ordering::AcqRel);
+    }
+    wanted
 }
 
+/// What `take_resched_wanted` would return, with the request left in place.
 pub fn is_resched_wanted() -> bool {
-    todo!()
+    #[cfg(target_arch = "x86_64")]
+    if !crate::per_cpu::is_initialized() {
+        return false;
+    }
+    crate::per_cpu::resched_wanted() || resched_requested_here() || wake_inbox_pending_here()
 }
 
 /// Count pending wake nodes for one CPU, for diagnosis.

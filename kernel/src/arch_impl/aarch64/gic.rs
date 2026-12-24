@@ -18,7 +18,7 @@
 #![allow(dead_code)]
 
 use crate::arch_impl::traits::InterruptController;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 // =============================================================================
 // Fault-tolerant MMIO probe support
@@ -234,13 +234,21 @@ const IRQS_PER_PRIORITY_REG: u32 = 4;
 const IRQS_PER_TARGET_REG: u32 = 4;
 
 /// The priority given to every interrupt.
+///
+/// They all have the same one, because no handler of Breenix may interrupt
+/// another by priority. The middle of the range is a value that each number of
+/// implemented priority bits can hold (Arm IHI 0069, "Interrupt
+/// prioritization": at least the top 4 bits of the 8 are implemented, 5 with
+/// two Security states), and it leaves room on both sides.
 fn default_irq_priority() -> u8 {
-    todo!()
+    0x80
 }
 
-/// The priority mask that a CPU interface starts with.
+/// The priority mask that a CPU interface starts with: the lowest priority, so
+/// that it signals every interrupt that is more urgent than idle. Bits that are
+/// not implemented ignore the write.
 fn initial_priority_mask() -> u8 {
-    todo!()
+    0xff
 }
 
 /// Spurious interrupt ID (no pending interrupt)
@@ -995,23 +1003,6 @@ pub fn configure_spi_level_triggered(irq: u32) {
     gicd_write(GICD_ICFGR + (reg_index as usize * 4), current & !(0b10 << field));
 }
 
-/// Return true when an SPI is configured as level-triggered.
-///
-/// GICD_ICFGR has 2 bits per IRQ: 0b00 = level, 0b10 = edge.
-/// This helper intentionally returns false for SGIs/PPIs; callers use it to
-/// gate behavior that is specific to external level-triggered SPIs.
-pub fn is_spi_level_triggered(irq: u32) -> bool {
-    if irq < 32 {
-        return false;
-    }
-
-    let reg_index = irq / 16;
-    let field = (irq % 16) * 2;
-    let current = gicd_read(GICD_ICFGR + (reg_index as usize * 4));
-
-    (current & (0b10 << field)) == 0
-}
-
 /// Snapshot GICD state for an SPI after boot-time programming.
 pub fn spi_diag_registers(irq: u32) -> Option<(u32, u32, u32, u32, u64)> {
     if irq < 32 {
@@ -1369,6 +1360,18 @@ const GICR_RDIST_SLOTS: usize = crate::arch_impl::aarch64::smp::MAX_CPUS;
 
 /// GICR RD_base registers
 const GICR_WAKER: usize = 0x014;
+/// GICR_WAKER.ProcessorSleep: software says that the CPU is asleep.
+const GICR_WAKER_PROCESSOR_SLEEP: u32 = 1 << 1;
+/// GICR_WAKER.ChildrenAsleep: the interface to the CPU is quiet.
+const GICR_WAKER_CHILDREN_ASLEEP: u32 = 1 << 2;
+/// GICR_TYPER, a 64-bit register: its lower word, and its upper word, which is
+/// the affinity of the CPU served.
+const GICR_TYPER: usize = 0x008;
+const GICR_TYPER_AFFINITY: usize = 0x00c;
+/// GICR_TYPER.VLPIS: the redistributor handles virtual LPIs.
+const GICR_TYPER_VLPIS: u32 = 1 << 1;
+/// GICR_TYPER.Last: no redistributor follows in this region.
+const GICR_TYPER_LAST: u32 = 1 << 4;
 /// GICR SGI_base registers (at GICR_SGI_OFFSET from RD_base)
 const GICR_IGROUPR0: usize = 0x080;
 const GICR_ISENABLER0: usize = 0x100;
@@ -1383,24 +1386,33 @@ const GICR_ICFGR0: usize = 0xC00;
 /// all SPIs to CPU 0, so the wrong write was harmless. Fixed to match spec.
 const GICD_IROUTER: usize = 0x6000;
 
-/// Enable bit for Group 0 in GICD_CTLR.
+// GICD_CTLR has one layout for a controller with a single Security state and
+// another for each side of one with two (Arm IHI 0069, "GICD_CTLR, Distributor
+// Control Register"). Breenix runs in Non-secure state or with a single one, and
+// in both of those the bits below are where these functions put them.
+
+/// Enable bit for Group 0 in GICD_CTLR: EnableGrp0, bit 0. The Non-secure view
+/// has EnableGrp1 there, which does nothing once affinity routing is on.
 fn gicd_ctlr_enable_grp0() -> u32 {
-    todo!()
+    1 << 0
 }
 
-/// Enable bit for Non-secure Group 1 in GICD_CTLR.
+/// Enable bit for Non-secure Group 1 in GICD_CTLR: EnableGrp1, bit 1, which the
+/// Non-secure view calls EnableGrp1A.
 fn gicd_ctlr_enable_grp1_ns() -> u32 {
-    todo!()
+    1 << 1
 }
 
-/// Affinity routing bit in GICD_CTLR.
+/// Affinity routing bit in GICD_CTLR: ARE, bit 4, which the Non-secure view
+/// calls ARE_NS.
 fn gicd_ctlr_are_ns() -> u32 {
-    todo!()
+    1 << 4
 }
 
-/// Disable Security bit in GICD_CTLR.
+/// Disable Security bit in GICD_CTLR: DS, bit 6, reserved and 0 in the
+/// Non-secure view.
 fn gicd_ctlr_ds() -> u32 {
-    todo!()
+    1 << 6
 }
 
 /// Get current CPU's linear ID from MPIDR_EL1.
@@ -1413,8 +1425,11 @@ fn get_cpu_id_from_mpidr() -> usize {
     (mpidr & 0xFF) as usize
 }
 
+/// The affinity of CPU `cpu_id`, as GICR_TYPER holds it: Aff3 to Aff0 from the
+/// top byte down. Breenix numbers its CPUs by Aff0 with the others 0
+/// (`get_cpu_id_from_mpidr`, `send_sgi`).
 fn expected_gicr_affinity_for_cpu(cpu_id: usize) -> u32 {
-    todo!()
+    cpu_id as u32
 }
 
 #[inline]
@@ -1433,9 +1448,19 @@ fn gicr_write_at_rd_base(rd_base_phys: usize, offset: usize, value: u32) {
     }
 }
 
+/// Each CPU's redistributor, by its RD_base frame's physical address; 0 for one
+/// that was not found. Written by `init_gicr_rdist_map` before the other CPUs
+/// start.
+static GICR_RD_BASES: [AtomicUsize; GICR_RDIST_SLOTS] =
+    [const { AtomicUsize::new(0) }; GICR_RDIST_SLOTS];
+
+/// The redistributor that serves CPU `cpu_id`, if it was found.
 #[inline]
 fn gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
-    todo!()
+    match GICR_RD_BASES.get(cpu_id)?.load(Ordering::Acquire) {
+        0 => None,
+        rd_base => Some(rd_base),
+    }
 }
 
 fn fallback_gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
@@ -1452,9 +1477,15 @@ fn fallback_gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
     }
 }
 
-/// The affinity found for `cpu_id`'s redistributor, 0 for none.
+/// The affinity found for `cpu_id`'s redistributor, 0 for none. CPU 0's is 0
+/// too, which the caller's fallback gives as well.
 fn mapped_gicr_affinity(cpu_id: usize) -> u64 {
-    todo!()
+    match gicr_rd_base_for_cpu(cpu_id) {
+        // GICR_TYPER's upper word is the affinity. All but Aff3 are where
+        // GICD_IROUTER has them, and Aff3 is 0 on every CPU Breenix numbers.
+        Some(rd_base) => gicr_read_at_rd_base(rd_base, GICR_TYPER_AFFINITY) as u64,
+        None => 0,
+    }
 }
 
 fn gicr_init_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
@@ -1480,8 +1511,38 @@ fn validate_gicr_range_for_cpu(cpu_id: usize) -> bool {
     true
 }
 
+/// Find the redistributors of CPUs 0 to `max_cpus` - 1. Runs on the boot CPU,
+/// before another one starts, and may run again.
+///
+/// Redistributors follow each other in memory, in an order that need not be
+/// that of the CPUs, so each is known by the affinity in its GICR_TYPER. One
+/// has two 64 KB frames, and two more if it handles virtual LPIs, and the last
+/// of a region says that it is (Arm IHI 0069, "GICR_TYPER, Redistributor Type
+/// Register").
 pub fn init_gicr_rdist_map(max_cpus: usize) {
-    todo!()
+    if !GICR_VALID.load(Ordering::Acquire) {
+        return;
+    }
+    let max_cpus = max_cpus.min(GICR_RDIST_SLOTS);
+    let start = crate::platform_config::gicr_base_phys() as usize;
+    let size = crate::platform_config::gicr_size() as usize;
+    let mut rd_base = start;
+    // A region whose last redistributor does not say so ends with its reported
+    // size, or after as many as Breenix can use.
+    for _ in 0..GICR_RDIST_SLOTS {
+        if size != 0 && rd_base + GICR_FRAME_SIZE > start + size {
+            break;
+        }
+        let kind = gicr_read_at_rd_base(rd_base, GICR_TYPER);
+        let affinity = gicr_read_at_rd_base(rd_base, GICR_TYPER_AFFINITY);
+        if let Some(cpu) = (0..max_cpus).find(|&cpu| expected_gicr_affinity_for_cpu(cpu) == affinity) {
+            GICR_RD_BASES[cpu].store(rd_base, Ordering::Release);
+        }
+        if kind & GICR_TYPER_LAST != 0 {
+            break;
+        }
+        rd_base += if kind & GICR_TYPER_VLPIS != 0 { 2 * GICR_FRAME_SIZE } else { GICR_FRAME_SIZE };
+    }
 }
 
 /// Initialize GICv3 Distributor (GICD).
@@ -1550,12 +1611,123 @@ fn init_gicv3_distributor() {
     }
 }
 
+/// Set up CPU `cpu_id`'s redistributor: wake it, and give its private interrupts
+/// a group and a priority. Runs on that CPU, with interrupts masked. The
+/// inter-processor interrupts are enabled here, and a timer's by its own set-up.
 fn init_gicv3_redistributor(cpu_id: usize) {
-    todo!()
+    if !GICR_VALID.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(rd_base) = gicr_init_rd_base_for_cpu(cpu_id) else {
+        crate::serial_println!("[gic] CPU {}: no redistributor", cpu_id);
+        return;
+    };
+
+    // Arm IHI 0069, "GICR_WAKER, Redistributor Wake Register": it forwards
+    // interrupts once ProcessorSleep is written as 0 and ChildrenAsleep reads
+    // as 0. Where the register is not for this Security state, it reads as 0.
+    let waker = gicr_read_at_rd_base(rd_base, GICR_WAKER);
+    gicr_write_at_rd_base(rd_base, GICR_WAKER, waker & !GICR_WAKER_PROCESSOR_SLEEP);
+    // docs/polling-allowlist.md, P16.
+    let mut reads = 0;
+    while gicr_read_at_rd_base(rd_base, GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP != 0 {
+        reads += 1;
+        if reads == GICR_WAKE_READS {
+            crate::serial_println!("[gic] CPU {}: its redistributor stays asleep", cpu_id);
+            break;
+        }
+        core::hint::spin_loop();
+    }
+
+    // Interrupts 0 to 31 belong to the CPU. Off first, then the group and the
+    // priority, which may change only while they are off.
+    let sgi_base = rd_base + GICR_SGI_OFFSET;
+    gicr_write_at_rd_base(sgi_base, GICR_ICENABLER0, u32::MAX);
+    gicr_write_at_rd_base(sgi_base, GICR_IGROUPR0, u32::MAX);
+    for register in 0..8 {
+        gicr_write_at_rd_base(
+            sgi_base,
+            GICR_IPRIORITYR0 + register * 4,
+            u32::from_ne_bytes([default_irq_priority(); 4]),
+        );
+    }
+    // An emulation that ignores the group leaves them in Group 0, whose own
+    // registers acknowledge them.
+    if cpu_id == 0 {
+        USE_GROUP0.store(gicr_read_at_rd_base(sgi_base, GICR_IGROUPR0) == 0, Ordering::Release);
+    }
+
+    let own = (1u32 << super::constants::SGI_RESCHEDULE)
+        | (1u32 << super::constants::SGI_TIMER_REARM)
+        | (1u32 << super::constants::SGI_WAKE)
+        | (1u32 << super::constants::SGI_SLAB_DRAIN);
+    #[cfg(feature = "boot_tests")]
+    let own = own | (1u32 << super::constants::SGI_TEST_ACTION);
+    gicr_write_at_rd_base(sgi_base, GICR_ISENABLER0, own);
+    // SAFETY: barriers, so that the interrupts are enabled when this returns.
+    unsafe { core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
 }
 
+/// The reads of GICR_WAKER that a redistributor has to wake in. It takes the
+/// controller a few cycles of its own clock, and each read is an access to it.
+const GICR_WAKE_READS: u32 = 100_000;
+
+/// ICC_SRE_EL1.SRE: this CPU uses the system registers.
+const ICC_SRE_SRE: u64 = 1 << 0;
+/// ICC_CTLR_EL1.EOImode: ICC_EOIR drops the priority, and ICC_DIR deactivates.
+const ICC_CTLR_EOIMODE: u64 = 1 << 1;
+
+/// Set up this CPU's interface to the controller. Runs with interrupts masked.
+///
+/// Arm IHI 0069 describes the registers: ICC_SRE_EL1 selects the system
+/// registers over the memory-mapped ones, ICC_PMR_EL1 is the priority mask,
+/// ICC_BPR1_EL1 says which priority bits may preempt, ICC_CTLR_EL1 chooses
+/// between one and two steps to end an interrupt, and ICC_IGRPEN1_EL1 enables
+/// Group 1. Group 0's registers exist here only with a single Security state.
 fn init_gicv3_cpu_interface(boot_cpu: bool) {
-    todo!()
+    // SAFETY: this CPU's own interface, and interrupts are masked. The system
+    // registers are selected, with a barrier, before another is used.
+    let control = unsafe {
+        let mut enable: u64;
+        core::arch::asm!("mrs {}, icc_sre_el1", out(reg) enable, options(nomem, nostack));
+        enable |= ICC_SRE_SRE;
+        core::arch::asm!("msr icc_sre_el1, {}", "isb", in(reg) enable, options(nostack));
+
+        core::arch::asm!("msr icc_pmr_el1, {}", in(reg) initial_priority_mask() as u64, options(nostack));
+        // Each priority is equal, so where the split between the preempting
+        // bits and the others lies does not matter. 0 is its least value.
+        core::arch::asm!("msr icc_bpr1_el1, xzr", options(nostack));
+
+        // Two steps let a handler run with interrupts open. VMware's emulation
+        // has no ICC_DIR_EL1, so there it is one.
+        let mut control: u64;
+        core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) control, options(nomem, nostack));
+        if crate::platform_config::is_vmware() {
+            control &= !ICC_CTLR_EOIMODE;
+        } else {
+            control |= ICC_CTLR_EOIMODE;
+        }
+        core::arch::asm!("msr icc_ctlr_el1, {}", "isb", in(reg) control, options(nostack));
+        core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) control, options(nomem, nostack));
+
+        if DS_ENABLED.load(Ordering::Acquire) {
+            core::arch::asm!(
+                "msr icc_bpr0_el1, xzr",
+                "msr icc_igrpen0_el1, {}",
+                in(reg) 1u64,
+                options(nostack),
+            );
+        }
+        core::arch::asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64, options(nostack));
+        control
+    };
+
+    // What the register holds and not what was asked of it: an emulation may
+    // ignore the write. It is the same for each CPU, so the boot CPU's reading
+    // serves them all, and it comes before the first interrupt.
+    if boot_cpu {
+        EFFECTIVE_SPLIT_EOI.store(control & ICC_CTLR_EOIMODE != 0, Ordering::Release);
+    }
 }
 
 /// Read GICR_ISENABLER0 for a specific CPU (SGI/PPI enable register).

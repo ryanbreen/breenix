@@ -14,13 +14,15 @@ use crate::arch_impl::aarch64::constants::{
     PERCPU_CURRENT_THREAD_OFFSET, PERCPU_DISPATCH_ELR_OFFSET, PERCPU_DISPATCH_SPSR_OFFSET,
     PERCPU_EXCEPTION_CLEANUP_CONTEXT_OFFSET, PERCPU_IDLE_THREAD_OFFSET, PERCPU_KERNEL_CR3_OFFSET,
     PERCPU_KERNEL_STACK_TOP_OFFSET, PERCPU_NEXT_CR3_OFFSET,
-    PERCPU_CONTEXT_COUNT_OFFSET, PERCPU_SAVED_PROCESS_CR3_OFFSET,
+    PERCPU_CONTEXT_COUNT_OFFSET, PERCPU_DEFERRED_PENDING_OFFSET, PERCPU_RESCHED_WANTED_OFFSET,
+    PERCPU_SAVED_PROCESS_CR3_OFFSET,
     PERCPU_TSS_OFFSET, PERCPU_USER_RSP_SCRATCH_OFFSET,
 };
 use crate::arch_impl::aarch64::constants::{
     percpu_kernel_stack_top, percpu_sched_stack_top, percpu_stack_published_owner,
     percpu_stack_slot_of, percpu_stack_top_owned_by,
 };
+use crate::arch_impl::context_count as layout;
 use crate::arch_impl::traits::PerCpuOps;
 use core::panic::Location;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -641,27 +643,27 @@ impl PerCpuOps for Aarch64PerCpu {
 
     #[inline]
     fn context_count() -> u32 {
-        todo!()
+        preempt_read()
     }
 
     #[inline]
     fn preemption_hold() {
-        todo!()
+        preempt_add(layout::PREEMPTION_ONE);
     }
 
     #[inline]
     fn preemption_release() {
-        todo!()
+        Self::lower_preemption();
     }
 
     #[inline]
     fn deferred_held() -> bool {
-        todo!()
+        preempt_read() & (layout::DEFERRED_RUNNING | layout::DEFERRED_HOLD_MASK) != 0
     }
 
     #[inline]
     fn in_device_irq() -> bool {
-        todo!()
+        preempt_read() & layout::INTERRUPT_MASK != 0
     }
 
     /// Check if scheduling is allowed
@@ -770,19 +772,128 @@ impl Aarch64PerCpu {
         percpu_write_u64(PERCPU_KERNEL_CR3_OFFSET, val);
     }
 
+    /// Give one preemption hold back; returns the count from before.
+    ///
+    /// A release without a hold must not borrow from the fields above. The
+    /// update window has no branch, so this puts the count right afterwards,
+    /// on the path that reports the fault.
+    #[inline(always)]
+    pub fn lower_preemption() -> u32 {
+        let old = preempt_sub(layout::PREEMPTION_ONE);
+        if old & layout::PREEMPTION_MASK == 0 {
+            Self::undo_unpaired_release(old);
+        }
+        old
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn undo_unpaired_release(old: u32) {
+        // No per-CPU block yet: nothing was stored, and nothing is wrong.
+        if !percpu_initialized() {
+            return;
+        }
+        preempt_add(layout::PREEMPTION_ONE);
+        crate::per_cpu_aarch64::record_preempt_underflow(old);
+    }
+
+    /// Keep deferred work from starting on this CPU.
+    #[inline(always)]
+    pub fn deferred_hold() {
+        preempt_add(layout::DEFERRED_HOLD_ONE);
+    }
+
+    /// Give one hold on deferred work back; returns the count from before.
+    #[inline(always)]
+    pub fn deferred_release() -> u32 {
+        preempt_sub(layout::DEFERRED_HOLD_ONE)
+    }
+
+    /// A device interrupt's handling begins.
+    #[inline(always)]
+    pub fn device_irq_begin() {
+        preempt_add(layout::INTERRUPT_ONE);
+    }
+
+    /// A device interrupt's handling ends; returns the count from before.
+    #[inline(always)]
+    pub fn device_irq_end() -> u32 {
+        preempt_sub(layout::INTERRUPT_ONE)
+    }
+
+    /// This CPU starts to run deferred work.
+    #[inline(always)]
+    pub fn deferred_begin() {
+        preempt_add(layout::DEFERRED_RUNNING);
+    }
+
+    /// This CPU stops running deferred work.
+    #[inline(always)]
+    pub fn deferred_end() {
+        preempt_sub(layout::DEFERRED_RUNNING);
+    }
+
+    /// An NMI's handling begins.
+    #[inline(always)]
+    pub fn nmi_begin() {
+        preempt_add(layout::NMI);
+    }
+
+    /// An NMI's handling ends.
+    #[inline(always)]
+    pub fn nmi_end() {
+        preempt_sub(layout::NMI);
+    }
+
+    /// Whether this CPU has been asked to reschedule.
     #[inline(always)]
     pub fn resched_wanted() -> bool {
-        todo!()
+        percpu_read_u8(PERCPU_RESCHED_WANTED_OFFSET) != 0
     }
 
+    /// Ask this CPU to reschedule, or withdraw the request.
+    ///
+    /// A thread switched out between the base's read and the store asks the
+    /// CPU it left, once too often. Its own request was for a switch, which it
+    /// has just had.
+    #[inline(always)]
+    pub fn set_resched_wanted(wanted: bool) {
+        // SAFETY: the request byte of a per-CPU block.
+        unsafe { percpu_write_u8(PERCPU_RESCHED_WANTED_OFFSET, wanted as u8) };
+    }
+
+    /// The deferred work posted on this CPU, a bit for each kind.
+    #[inline(always)]
+    pub fn deferred_pending() -> u32 {
+        percpu_read_u32(PERCPU_DEFERRED_PENDING_OFFSET)
+    }
+
+    /// This CPU's word of posted deferred work, absent before its per-CPU
+    /// block is set up. The caller stays on this CPU while it uses the word.
+    #[inline(always)]
+    pub fn deferred_word() -> Option<&'static AtomicU32> {
+        percpu_atomic_u32(PERCPU_DEFERRED_PENDING_OFFSET)
+    }
+
+    /// Open the return window: a return starts to load its target's registers.
+    ///
+    /// # Safety
+    ///
+    /// Interrupts are masked and stay so until the return is taken or given
+    /// up, which closes the window.
     #[inline(always)]
     pub unsafe fn set_return_guard() {
-        todo!()
+        preempt_update(layout::RETURN_WINDOW, !layout::RETURN_WINDOW);
     }
 
+    /// Close the return window: this CPU abandons the return that opened it.
+    ///
+    /// # Safety
+    ///
+    /// The return that opened the window must not go on.
     #[inline(always)]
     pub unsafe fn clear_return_guard() {
-        todo!()
+        preempt_update(0, !layout::RETURN_WINDOW);
     }
 
     /// Get the idle thread pointer.
