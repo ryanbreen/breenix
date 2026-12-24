@@ -20,8 +20,11 @@ pub const NCCS: usize = 32;
 pub const CBAUD: u32 = 0x100f;
 pub const CIBAUD: u32 = CBAUD << 16;
 pub const B38400: u32 = 15;
+/// The character size bits. CS5 is their zero value.
+pub const CSIZE: u32 = 0x30;
 pub const CS8: u32 = 0x30;
 pub const CREAD: u32 = 0x80;
+pub const PARENB: u32 = 0x100;
 pub const VEOL: usize = 11;
 pub const VEOL2: usize = 16;
 
@@ -237,8 +240,19 @@ impl From<IoctlTermios> for Termios {
 }
 
 impl Termios {
+    /// These settings as a pseudo-terminal that has settings `old` takes them:
+    /// its characters are always 8 bits, without parity, and it always
+    /// receives. POSIX tcsetattr succeeds when it can make any of the changes
+    /// asked for, and fails with EINVAL when it can make none. Size bits of zero
+    /// ask for no size.
     pub fn for_pty(self, old: &Self) -> Result<Self, i32> {
-        todo!()
+        let mut asked = self;
+        if asked.c_cflag & CSIZE == 0 {
+            asked.c_cflag |= CS8;
+        }
+        let taken = Self { c_cflag: (asked.c_cflag & !PARENB) | CS8 | CREAD, ..asked };
+        let [old, asked, wire] = [*old, asked, taken].map(IoctlTermios::from);
+        if asked != old && wire == old { Err(22) } else { Ok(taken) }
     }
 }
 

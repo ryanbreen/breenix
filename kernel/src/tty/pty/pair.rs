@@ -1,14 +1,14 @@
 //! PTY pair (master/slave) implementation
 
 use crate::task::waitqueue::WaitQueueHead;
-use crate::tty::ctty::TermCtl;
-use crate::tty::termios::Termios;
+use crate::tty::ctty::{TermCtl, TtyRef};
+use crate::tty::termios::{Termios, NOFLSH, VSTART, VSTOP};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Global counter: total bytes written through PTY slave_write (diagnostic)
 pub static PTY_SLAVE_BYTES_WRITTEN: AtomicU64 = AtomicU64::new(0);
 use crate::syscall::errno::{EAGAIN, EIO};
-use crate::tty::ioctl::Winsize;
+use crate::tty::ioctl::{Side, Winsize};
 use crate::tty::line_discipline::LineDiscipline;
 use alloc::sync::Arc;
 
@@ -71,8 +71,30 @@ impl PtyBuffer {
         self.read_pos = self.write_pos;
     }
 
+    /// Discard the oldest `count` unread bytes, or as many as there are.
+    fn discard(&mut self, count: usize) {
+        self.read_pos = (self.read_pos + count.min(self.available())) % PTY_BUFFER_SIZE;
+    }
+
+    /// Move what `to` has room for to its end. Returns how many bytes moved.
+    fn move_to(&mut self, to: &mut PtyBuffer) -> usize {
+        let mut piece = [0; 64];
+        let mut moved = 0;
+        loop {
+            let room = to.space().min(piece.len());
+            let count = self.read(&mut piece[..room]);
+            if count == 0 {
+                return moved;
+            }
+            to.write(&piece[..count]);
+            moved += count;
+        }
+    }
+
+    /// Read up to `max` bytes to user address `ptr`: the bytes taken, and the
+    /// result (`tty::read_to_user`).
     pub fn read_user(&mut self, ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        todo!()
+        crate::tty::read_to_user(ptr, max.min(self.available()), |piece| self.read(piece))
     }
 
     /// Bytes that can still be written before the ring is full.
@@ -130,7 +152,9 @@ pub struct PtyPair {
 
     /// Slave output suspended by TCXONC(TCOOFF).
     output_stopped: AtomicBool,
+    /// Slave output suspended by a STOP character received with IXON set.
     input_flow_stopped: AtomicBool,
+    /// Echo the master cannot have yet: output is suspended, or its ring full.
     pending_echo: spin::Mutex<alloc::boxed::Box<PtyBuffer>>,
 
     /// Master output (input to the slave) suspended by TCXONC(TCOOFF) on
@@ -343,8 +367,20 @@ impl PtyPair {
         if !stopped { self.drain_echo(); self.slave_writers.wake_up(); }
     }
 
+    /// Move waiting echo to the master, as far as there is room, unless output
+    /// is suspended. Called with no pair lock held.
     pub fn drain_echo(&self) {
-        todo!()
+        let moved = {
+            let mut echo = self.pending_echo.lock();
+            if echo.is_empty() || self.output_stopped() {
+                return;
+            }
+            let mut out = self.slave_to_master.lock();
+            echo.move_to(&mut out)
+        };
+        if moved > 0 {
+            self.master_readers.wake_up();
+        }
     }
 
     /// Suspend or resume master output, the slave's input (TCXONC on the
@@ -361,8 +397,80 @@ impl PtyPair {
         self.master_output_stopped.load(Ordering::SeqCst)
     }
 
+    /// Pass bytes the master wrote to the slave's line discipline, one ring's
+    /// worth at most. Returns how many it consumed: 0 while master output is
+    /// suspended or the slave's input has no room. Called with no locks held.
     pub fn master_write(self: &Arc<Self>, data: &[u8]) -> usize {
-        todo!()
+        if self.master_output_stopped() {
+            return 0;
+        }
+        self.receive(&data[..data.len().min(PTY_BUFFER_SIZE)])
+    }
+
+    /// Input for the slave, up to the first character that sends a signal.
+    /// Echo gets the slave's output processing, and is lost when there is no
+    /// room to keep it: a master that writes before it reads must not wait here.
+    fn receive(self: &Arc<Self>, data: &[u8]) -> usize {
+        let mut consumed = 0;
+        let mut signal = None;
+        let (readable, room_made) = {
+            let mut ldisc = self.ldisc.lock();
+            let mut echo = self.pending_echo.lock();
+            let attrs = *ldisc.termios();
+            let onlcr = attrs.is_opost() && attrs.is_onlcr();
+            let had_room = ldisc.input_room();
+            for &byte in data {
+                if !ldisc.can_receive(byte) {
+                    break;
+                }
+                let earlier = echo.available();
+                signal = ldisc.input_char(byte, &mut |c| {
+                    Self::put_output(&mut echo, &[c], onlcr);
+                });
+                consumed += 1;
+                if signal.is_some() {
+                    // termios(3) NOFLSH: without it INTR, QUIT, and SUSP flush
+                    // both queues. The discipline flushed the input; output and
+                    // earlier echo go here, and the character's own echo stays.
+                    if attrs.c_lflag & NOFLSH == 0 {
+                        echo.discard(earlier);
+                        self.slave_to_master.lock().clear();
+                    }
+                    break;
+                }
+            }
+            (ldisc.has_data(), !had_room && ldisc.input_room())
+        };
+        // Publishes a START or STOP, sends the echo, and wakes slave writers.
+        self.update_input_flow();
+        if readable {
+            self.slave_readers.wake_up();
+        }
+        if room_made {
+            self.master_writers.wake_up();
+        }
+        if let Some(signal) = signal {
+            crate::tty::jobctl::signal_foreground(&TtyRef::Pty(self.clone()), signal);
+        }
+        consumed
+    }
+
+    /// tcflow(TCIOFF) and tcflow(TCION) made on `side`: send the other side a
+    /// STOP or a START character, also while ordinary output is suspended. A
+    /// disabled character (0) is not sent, and one that finds no room is lost.
+    pub fn send_flow_character(self: &Arc<Self>, side: Side, stop: bool) {
+        let c = self.termios_snapshot().c_cc[if stop { VSTOP } else { VSTART }];
+        if c == 0 {
+            return;
+        }
+        if side == Side::Master {
+            self.receive(&[c]);
+            return;
+        }
+        let sent = self.slave_to_master.lock().write(&[c]);
+        if sent > 0 {
+            self.master_readers.wake_up();
+        }
     }
 
     /// Read data from master (slave's output)

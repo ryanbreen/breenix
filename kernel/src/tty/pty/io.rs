@@ -5,6 +5,8 @@ use crate::syscall::blocking_io::wait_prepared;
 use crate::syscall::errno::{EAGAIN, EIO};
 use crate::syscall::SyscallResult;
 use crate::task::thread::ThreadState;
+use crate::tty::ctty::TtyRef;
+use crate::tty::jobctl::{self, JobOp};
 use alloc::sync::Arc;
 
 /// The most a master read returns: more than its ring (4095 bytes) ever holds.
@@ -91,6 +93,49 @@ pub fn write_master(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool) -> Sysc
     SyscallResult::Ok(done as u64)
 }
 
+/// write(2) on a slave: output to the master, processed as the attributes say
+/// (POSIX.1-2024 11.1.8). A blocking write waits for room in the master's ring,
+/// and while output is suspended, until all of `data` is written. `opened` is
+/// the description's open-clock stamp: once the slave is revoked from it, or
+/// the master has closed, the write fails with EIO.
 pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: u64) -> SyscallResult {
-    todo!()
+    if let Err(error) = jobctl::check(&TtyRef::Pty(pair.clone()), JobOp::Write) {
+        return SyscallResult::Err(error as u64);
+    }
+    let gone = || pair.master_closed() || pair.revoked_since(opened);
+    let mut done = 0;
+    while done < data.len() {
+        if gone() {
+            return progress_or(done, EIO);
+        }
+        let attrs = pair.termios_snapshot();
+        let onlcr = attrs.is_opost() && attrs.is_onlcr();
+        // Echo of earlier input goes before this output.
+        pair.drain_echo();
+        let outcome = {
+            let mut ring = pair.slave_to_master.lock();
+            if !pair.output_stopped() {
+                let written = PtyPair::put_output(&mut ring, &data[done..], onlcr);
+                if written > 0 {
+                    drop(ring);
+                    done += written;
+                    pair.master_readers.wake_up();
+                    continue;
+                }
+            }
+            if nonblocking {
+                return progress_or(done, EAGAIN);
+            }
+            // A translated newline goes in whole.
+            let needed = if onlcr && data[done] == b'\n' { 2 } else { 1 };
+            pair.slave_writers
+                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+                    (pair.output_stopped() || ring.space() < needed) && !gone()
+                })
+        };
+        if let Err(error) = wait_prepared(&pair.slave_writers, outcome) {
+            return progress_or(done, error);
+        }
+    }
+    SyscallResult::Ok(done as u64)
 }

@@ -183,7 +183,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
 
     let result = if request == crate::tty::ioctl::TIOCSCTTY {
         let readable = descriptor_readable(fd as i32);
-        crate::tty::ctty::ioctl_with_access(&tty, side, request, arg, readable)
+        crate::tty::ctty::take(&tty, side, arg, readable)
     } else { crate::tty::ioctl::dispatch(&tty, side, request, arg) };
     match result {
         Ok(ret) => SyscallResult::Ok(ret as u64),

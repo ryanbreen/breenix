@@ -142,8 +142,12 @@ impl LineDiscipline {
             + self.eof_records
     }
 
+    /// Whether ordinary input is accepted. Unread input fills the queue at
+    /// MAX_INPUT bytes. A canonical line that fills it alone still accepts input,
+    /// which `process_canonical` discards with a BEL: no reader can make room
+    /// until the line ends (`docs/console/contract.md` 5.6).
     pub fn input_room(&self) -> bool {
-        todo!()
+        self.input_used() < MAX_INPUT || (self.termios.is_canonical() && self.line_records.is_empty())
     }
 
     /// Flow and editing controls can make progress without storing a byte,
@@ -189,9 +193,28 @@ impl LineDiscipline {
         &mut self.termios
     }
 
-    /// Set new termios settings
+    /// Set new termios settings. POSIX leaves open what a change of ICANON does
+    /// to input already received (11.1.6). Here it stays readable: all of it as
+    /// bytes in noncanonical mode, where an end-of-file mark has no meaning, and
+    /// as one completed record in canonical mode. The queues are never fuller
+    /// together than each one's capacity, so nothing here allocates.
     pub fn set_termios(&mut self, termios: Termios) {
-        todo!()
+        self.input_epoch.fetch_add(1, Ordering::Release);
+        let was_canonical = self.termios.is_canonical();
+        self.termios = termios;
+        if was_canonical && !termios.is_canonical() {
+            self.raw_queue.append(&mut self.cooked_queue);
+            self.raw_queue.extend(self.line_buffer.drain(..));
+            self.line_records.clear();
+            self.eof_records = 0;
+        } else if !was_canonical && termios.is_canonical() && !self.raw_queue.is_empty() {
+            self.line_records.push_back(self.raw_queue.len());
+            self.cooked_queue.append(&mut self.raw_queue);
+        }
+        // Without IXON no START character could resume the output.
+        if termios.c_iflag & IXON == 0 {
+            self.flow_stopped = false;
+        }
     }
 
     /// Process an input character
@@ -512,8 +535,18 @@ impl LineDiscipline {
         }
     }
 
+    /// `read` to user address `buf_ptr`: the bytes taken, and the result
+    /// (`tty::read_to_user`). An end-of-file record is (0, Err(EOF_MARKER)).
     pub fn read_user(&mut self, buf_ptr: u64, max: usize) -> (usize, Result<usize, i32>) {
-        todo!()
+        let available = if self.termios.is_canonical() {
+            match self.record_len() {
+                Some(0) if max > 0 => return (0, self.read(&mut [0])),
+                remaining => remaining.unwrap_or(0),
+            }
+        } else {
+            self.raw_queue.len()
+        };
+        super::read_to_user(buf_ptr, max.min(available), |piece| self.read(piece).unwrap_or(0))
     }
 
     /// Check if there is data available for reading

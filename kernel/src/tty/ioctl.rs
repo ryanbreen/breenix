@@ -5,10 +5,11 @@
 //! - TIOCGPGRP/TIOCSPGRP: Get/set foreground process group
 //! - TIOCGWINSZ: Get window size (stub for now)
 
-use super::ctty::TtyRef;
+use super::ctty::{self, TtyRef};
+use super::jobctl::{self, JobOp};
 use super::pty::PtyPair;
 use super::termios::{Termios, IoctlTermios};
-use super::TtyDevice;
+use super::{vt_ioctl, TtyDevice};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use alloc::sync::Arc;
 
@@ -88,6 +89,9 @@ const ENOTTY: i32 = 25;
 
 /// Bad address
 const EFAULT: i32 = 14;
+
+/// Input/output error
+const EIO: i32 = 5;
 
 // =============================================================================
 // Window Size Structure
@@ -291,9 +295,84 @@ pub enum Side {
     Console,
 }
 
-/// Dispatch an ioctl on terminal `t`, made on `side`.
+/// Dispatch an ioctl on terminal `t`, made on `side`. TIOCSCTTY, which needs
+/// the descriptor's access mode, goes to `ctty::take` instead. Called with no
+/// locks held.
 pub fn dispatch(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
-    todo!()
+    if side == Side::Slave && t.hung_up() {
+        return Err(if request == TIOCSPGRP { ENOTTY } else { EIO });
+    }
+    // POSIX.1-2024 11.1.4 and the pages of tcsetattr, tcdrain, tcflush, tcflow,
+    // tcsendbreak, and tcsetpgrp: a background process may not change its
+    // controlling terminal. On a master that holds for the attributes, which
+    // are the slave's.
+    let attributes = matches!(request, TCSETS | TCSETSW | TCSETSF);
+    let changes = matches!(request, TCSBRK | TCSBRKP | TCXONC | TCFLSH | TIOCSPGRP);
+    if attributes || (changes && side != Side::Master) {
+        jobctl::check(t, JobOp::Change)?;
+    }
+    match (t, request) {
+        (_, TIOCNOTTY | TIOCGSID) => ctty::ioctl(t, side, request, arg),
+        (_, TIOCGPGRP | TIOCSPGRP) => jobctl::ioctl(t, side, request, arg),
+        (TtyRef::Vt(tty), _) if vt_ioctl::handles(request) => vt_ioctl::ioctl(tty.vt(), request, arg),
+        (TtyRef::Vt(tty), _) => tty_ioctl(tty, request, arg),
+        (TtyRef::Pty(pair), _) => pty_ioctl(pair, side, request, arg),
+    }
+}
+
+/// The attribute, queue, flow, and break requests on a pseudo-terminal
+/// (ioctl_tty(2)); the rest are `pty::ioctl`'s. A pair has no transmitter:
+/// output is sent once it is in the master's ring, so a drain has nothing to
+/// wait for, and a break has no line to go to.
+fn pty_ioctl(pair: &Arc<PtyPair>, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
+    match request {
+        TCGETS => {
+            let attrs = IoctlTermios::from(pair.termios_snapshot());
+            copy_to_user(arg as *mut IoctlTermios, &attrs).map_err(|_| EFAULT)?;
+        }
+        TCSETS | TCSETSW | TCSETSF => {
+            let wanted: Termios = copy_from_user(arg as *const IoctlTermios).map_err(|_| EFAULT)?.into();
+            {
+                let mut ldisc = pair.ldisc.lock();
+                let attrs = wanted.for_pty(ldisc.termios())?;
+                if request == TCSETSF {
+                    ldisc.flush_input();
+                }
+                ldisc.set_termios(attrs);
+            }
+            // The new settings can resume output, complete a read, or make room.
+            pair.update_input_flow();
+            pair.slave_readers.wake_up();
+            pair.master_writers.wake_up();
+        }
+        TCFLSH => {
+            let (received, sent) = match arg {
+                0 => (true, false),
+                1 => (false, true),
+                2 => (true, true),
+                _ => return Err(EINVAL),
+            };
+            // What the slave has received is what the master has sent.
+            let (input, output) = if side == Side::Master { (sent, received) } else { (received, sent) };
+            if input {
+                pair.ldisc.lock().flush_input();
+                pair.master_writers.wake_up();
+            }
+            if output {
+                pair.flush_output();
+            }
+        }
+        // TCOOFF, TCOON, TCIOFF, and TCION.
+        TCXONC => match arg {
+            0 | 1 if side == Side::Master => pair.set_master_output_stopped(arg == 0),
+            0 | 1 => pair.set_output_stopped(arg == 0),
+            2 | 3 => pair.send_flow_character(side, arg == 2),
+            _ => return Err(EINVAL),
+        },
+        TCSBRK | TCSBRKP => {}
+        _ => return super::pty::ioctl::ioctl(pair, side, request, arg),
+    }
+    Ok(0)
 }
 
 /// Dispatch a TTY ioctl request to the appropriate handler
