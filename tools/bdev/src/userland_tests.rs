@@ -1087,7 +1087,8 @@ fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
     symlink("../usr/bin/psh", fixture.path("box/bin/busybox")).unwrap();
     assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
-    assert_eq!(paths(&["sh".into()]), shell[1..]);
+    // The sync records psh as current, so its other name comes too.
+    assert_eq!(paths(&["sh".into()]), shell);
 }
 
 #[test]

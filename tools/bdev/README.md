@@ -200,7 +200,8 @@ and first removes the directory of the one that stopped.
 
 If a named command is a link, the file it runs is installed too, and so is each symbolic link
 to that file. The box's Breenix commit then stays the same. A command with several hard links
-keeps the old file under the others. The next whole sync makes them one file again. Manual pages come with a whole sync.
+keeps the old file under the others. The next whole sync makes them one file again. Manual
+pages come with a whole sync.
 
 The image and sync builds use the same userspace recipe. It remaps checkout
 paths and gives rustc stable crate identities. The sync still compares the SHA-256
