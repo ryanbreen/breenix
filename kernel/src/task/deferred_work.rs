@@ -52,8 +52,9 @@ const EVERY_KIND: u32 = (1 << DeferredKind::ALL.len()) - 1;
 /// How often one call goes over the posted work before it leaves the rest to
 /// the worker thread. The interrupted thread waits for the whole call, so there
 /// is a limit; work that arrives while a pass runs is usually gone after one or
-/// two more, and a packet flood gets ten passes of the receive budget before it
-/// has to share the CPU with threads.
+/// two more, and a packet flood gets ten passes of the receive budget (64
+/// frames each, `net`) before it has to share the CPU with threads.
+/// `softirq_tests`' probe, which posts itself again each time, checks the value.
 const MOST_PASSES: u32 = 10;
 
 #[cfg(any(feature = "testing", feature = "boot_tests"))]
