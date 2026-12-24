@@ -143,7 +143,8 @@ bdev --host arm64-dev sync-userland --status
 ```
 
 The first is the daily step: the named commands, from Wonderland's `main`. The second
-takes every program that a change in Wonderland since the box's own commits can reach.
+takes every program that a change in Wonderland since the box's own commits can reach,
+through a crate it uses or a file it embeds.
 `--wonderland` is another branch or commit, or the path of a checkout, whose commit it
 takes. Commit first, because the box records what it runs. No commit in Breenix is
 involved: these syncs build with the libbreenix of the Breenix commit that the box's
@@ -161,7 +162,9 @@ Serialize these runs with other users of the box, as for `sync`.
    `/proc/version`. A missing, unknown, or malformed commit stops the sync.
    For a `-dirty` build, the comparison covers the named commit and cannot
    account for local edits. A kernel-only flash can leave an older commit in
-   `/usr/lib/breenix/userland.json`, so that file cannot identify the kernel.
+   `/usr/lib/breenix/userland.json`, so that file cannot identify the kernel. It does
+   name the Breenix commit of the programs, on a box without a record. If neither says it,
+   a sync needs `--commit`.
 2. With `--commit`, it warns, and names the paths, when the running kernel's commit and
    the target differ in `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
    `src/userland.rs`), then goes on. The sync does not send those: use

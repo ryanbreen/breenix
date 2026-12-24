@@ -77,7 +77,8 @@ class DevVmTest(unittest.TestCase):
 
     def test_build_signal_removes_private_staging(self):
         def write_account(command, **options):
-            Path(command[-1]).write_text('private')
+            if 'operator-account' in command:
+                Path(command[-1]).write_text('private')
 
         for number in (signal.SIGTERM, signal.SIGHUP):
             self.addCleanup(signal.signal, number, signal.getsignal(number))
@@ -397,6 +398,12 @@ class DevVmTest(unittest.TestCase):
             devvm.build(self.vm, Path('unused'))
         run.assert_not_called()
         self.assertEqual((self.vm.run / 'home.img').read_bytes(), b'work')
+
+    def test_build_takes_the_wonderland_it_is_given(self):
+        words = ['devvm.py', 'build', '--toolchain', '/unused', '--wonderland', 'topic']
+        with patch.object(devvm, 'build') as build, patch.object(devvm.sys, 'argv', words):
+            devvm.main()
+        self.assertEqual(build.call_args.args[1:], (Path('/unused'), 'topic'))
 
 
 if __name__ == '__main__':

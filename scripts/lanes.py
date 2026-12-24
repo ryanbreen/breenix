@@ -44,19 +44,24 @@ def beside(root):
 
 def wonderland(root, name='main', held=()):
     """Put Wonderland's commit `name` in build/wonderland of the Breenix checkout `root`."""
-    repo = Path(os.environ.get('WONDERLAND') or beside(root))
+    repo = Path(os.environ.get('WONDERLAND') or beside(root)).resolve()
     if not repo.exists():
         sys.exit(f'lanes: no Wonderland at {repo}. Put it there, or set WONDERLAND to its checkout: '
                  'git clone https://github.com/ryanbreen/wonderland')
+    if not name:
+        sys.exit('lanes: an empty name is no commit, branch, or path of Wonderland')
     source = repo
     if Path(name).is_dir():
         if git(name, 'status', '--porcelain'):
             sys.exit(f'lanes: {name} has uncommitted changes. Commit them, so that a machine can say what it runs')
-        # A clone of its own has commits that the repository does not.
-        git(repo, 'fetch', '--quiet', '--no-write-fetch-head', Path(name).resolve(), 'HEAD')
-        source, name = name, 'HEAD'
+        source, name = Path(name).resolve(), 'HEAD'
     commit = git(source, 'rev-parse', '--verify', f'{name}^{{commit}}')
     folder = Path(root, 'build/wonderland')
+    # Another clone, the one named or the one at $WONDERLAND now, has commits that the folder's own does not.
+    store = folder if folder.exists() else repo
+    if subprocess.run(['git', '-C', store, 'cat-file', '-e', f'{commit}^{{commit}}'],
+                      stderr=subprocess.DEVNULL).returncode:
+        git(store, 'fetch', '--quiet', '--no-write-fetch-head', source, commit)
     placeholder = folder / 'libs/libbreenix'
     if not folder.exists():
         git(repo, 'worktree', 'prune')

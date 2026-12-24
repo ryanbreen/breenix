@@ -67,12 +67,17 @@ struct MetadataPackage {
     version: String,
     manifest_path: String,
     source: Option<String>,
-    targets: Vec<Target>,
 }
 
-#[derive(Deserialize)]
-struct Target {
-    kind: Vec<String>,
+impl MetadataPackage {
+    /// Whether an image has this package's program, as scripts/userland_programs.py says it.
+    /// Cargo also finds programs in src/bin that only btest builds.
+    fn installs(&self) -> Result<bool> {
+        let manifest = Path::new(&self.manifest_path);
+        let declared = |line: &str| line.trim_start().starts_with("[[bin]]");
+        Ok(manifest.with_file_name("src").join("main.rs").is_file()
+            || fs::read_to_string(manifest)?.lines().any(declared))
+    }
 }
 
 impl Metadata {

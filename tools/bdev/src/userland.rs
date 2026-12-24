@@ -33,6 +33,8 @@ const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 /// The one that names the Wonderland commit of the image's programs.
 const GENERATION: &str = "/usr/lib/breenix/userspace-generation.json";
+/// The one that names the Breenix commit of a paired image's programs.
+const INVENTORY: &str = "/usr/lib/breenix/userland.json";
 /// Where the programs that are not on PATH are.
 const PRIVATE: &str = "/usr/libexec/breenix";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
@@ -172,7 +174,7 @@ pub(super) struct Image {
 pub(super) struct Sync {
     pub commit: String,
     /// The box's userland commit before this sync, which it is still at if the sync stopped.
-    pub previous_commit: String,
+    pub previous_commit: Option<String>,
     pub time_unix_ms: u64,
     /// The Wonderland commit of this sync's programs.
     #[serde(default)]
@@ -201,8 +203,8 @@ impl Sync {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Record {
     pub image: Image,
-    /// The Breenix commit the whole userland is at.
-    pub commit: String,
+    /// The Breenix commit the whole userland is at, if the box says it.
+    pub commit: Option<String>,
     /// The Wonderland commit of each program that `programs` does not list.
     #[serde(default)]
     pub wonderland: Option<String>,
@@ -218,7 +220,7 @@ pub(super) struct Program {
     pub version: String,
 }
 
-/// A program in the checkout: its version, and the directories it is built from.
+/// A program in the checkout: its version, and the directories and other files it is built from.
 pub(super) struct Source {
     pub version: String,
     pub inputs: BTreeSet<String>,
@@ -523,6 +525,9 @@ pub(super) struct Live<'a> {
     pub remote: &'a BoxPaths<'a>,
     pub root: &'a str,
     pub tools: &'a str,
+    /// Whether the image's commit is its disk's, as the development VM's record has it. On
+    /// another box it is the running kernel's, which can be newer than the programs.
+    pub vm: bool,
 }
 
 impl Live<'_> {
@@ -751,14 +756,21 @@ impl Live<'_> {
             quote(&done)
         ))?;
         let fresh = || -> Result<Record> {
-            let path = quote(&self.at(GENERATION));
-            let text = self.script(&format!("if [ -f {path} ]; then cat {path}; fi"))?;
-            // An image from before the commands came from Wonderland's checkout names none.
-            let record: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+            let named = |path: &str, field: &str| -> Result<Option<String>> {
+                let path = quote(&self.at(path));
+                let text = self.script(&format!("if [ -f {path} ]; then cat {path}; fi"))?;
+                let record: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+                Ok(record[field].as_str().map(str::to_owned))
+            };
             Ok(Record {
                 image: image.clone(),
-                commit: image.commit.clone(),
-                wonderland: record["wonderland"].as_str().map(str::to_owned),
+                commit: if self.vm {
+                    Some(image.commit.clone())
+                } else {
+                    named(INVENTORY, "commit")?
+                },
+                // An image from before the commands came from Wonderland's checkout names none.
+                wonderland: named(GENERATION, "wonderland")?,
                 programs: BTreeMap::new(),
                 syncs: Vec::new(),
             })
@@ -896,7 +908,7 @@ impl Live<'_> {
             return Err(format!("{} differs from what was installed", change.path).into());
         }
         if sync.only.is_empty() {
-            record.commit = sync.commit.clone();
+            record.commit = Some(sync.commit.clone());
             record.wonderland = Some(sync.wonderland.clone());
             record.programs.clear();
         }
@@ -1141,21 +1153,74 @@ pub(super) fn lay_out(source: &Path, root: &str, programs: &str, owners: &str) -
     layout_tree(Path::new(root), &fs::read_to_string(owners)?)
 }
 
-/// The programs of the commands' workspaces in `source`, by name.
+/// The files outside `directory` that its Rust sources name by a path from their own place, as
+/// include_bytes!, include_str!, and #[path] do. Cargo's graph has no edge for them.
+fn embedded(source: &Path, directory: &str) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![PathBuf::from(directory)];
+    while let Some(path) = pending.pop() {
+        let file = source.join(&path);
+        if file.is_dir() {
+            for entry in fs::read_dir(file)? {
+                let name = entry?.file_name();
+                if !["suite", "target", "tests"]
+                    .iter()
+                    .any(|skip| name == *skip)
+                {
+                    pending.push(path.join(name));
+                }
+            }
+            continue;
+        }
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&fs::read(file)?).into_owned();
+        for quoted in text.split('"').filter(|text| text.starts_with("../")) {
+            let mut named = path.clone();
+            named.pop();
+            let inside = Path::new(quoted).components().all(|part| match part {
+                Component::ParentDir => named.pop(),
+                part => {
+                    named.push(part);
+                    true
+                }
+            });
+            if inside && !named.starts_with(directory) && source.join(&named).is_file() {
+                let name = named.to_str().ok_or("source path is not UTF-8")?;
+                if found.insert(name.to_owned()) {
+                    pending.push(named);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The programs of the commands' workspaces in `source` that an image has, by name.
 pub(super) fn sources(source: &Path) -> Result<BTreeMap<String, Source>> {
     let mut found = BTreeMap::new();
+    let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for workspace in WORKSPACES {
         let metadata = Metadata::load(source, workspace)?;
         let directories = metadata.directories(source)?;
-        let mut programs: Vec<_> = metadata.packages.iter().collect();
-        programs.retain(|package| {
-            let mut kinds = package.targets.iter().flat_map(|target| &target.kind);
+        let mut programs = Vec::new();
+        for package in &metadata.packages {
             let directory = directories.get(package.id.as_str());
-            directory.is_some_and(|path| Path::new(path).starts_with(workspace))
-                && kinds.any(|kind| kind == "bin")
-        });
+            if directory.is_some_and(|path| Path::new(path).starts_with(workspace))
+                && package.installs()?
+            {
+                programs.push(package);
+            }
+        }
         let inputs = metadata.inputs(&programs, &directories, false);
-        for (package, inputs) in programs.into_iter().zip(inputs) {
+        for (package, mut inputs) in programs.into_iter().zip(inputs) {
+            for directory in inputs.clone() {
+                if !files.contains_key(&directory) {
+                    files.insert(directory.clone(), embedded(source, &directory)?);
+                }
+                inputs.extend(files[&directory].iter().cloned());
+            }
             let version = package.version.clone();
             found.insert(package.name.clone(), Source { version, inputs });
         }
@@ -1163,13 +1228,9 @@ pub(super) fn sources(source: &Path) -> Result<BTreeMap<String, Source>> {
     Ok(found)
 }
 
-/// The directories with a file that a program can be built from, and that differs between
-/// two commits of Wonderland. None if every program can differ.
-fn changed_directories(
-    wonderland: &Path,
-    from: &str,
-    to: &str,
-) -> Result<Option<BTreeSet<String>>> {
+/// The files that differ between two commits of Wonderland, and the directories with one that
+/// a program can be built from. None if every program can differ.
+fn changed_inputs(wonderland: &Path, from: &str, to: &str) -> Result<Option<BTreeSet<String>>> {
     let mut args = vec!["diff", "--name-only", "--no-renames", "-z", from, to, "--"];
     args.extend(["userland", "libs/libvt"]);
     let paths = String::from_utf8(git(wonderland, &args)?)?;
@@ -1197,6 +1258,8 @@ fn changed_directories(
             let parents = Path::new(path).ancestors().skip(1).filter_map(Path::to_str);
             found.extend(parents.map(str::to_owned));
         }
+        // A program can embed any file.
+        found.insert(path.to_owned());
     }
     Ok(Some(found))
 }
@@ -1218,9 +1281,9 @@ pub(super) fn changed(
              Name the commands to sync, or sync everything with --commit origin/main",
         )?;
         if !known.contains_key(from) {
-            known.insert(from, changed_directories(&wonderland, from, commit)?);
+            known.insert(from, changed_inputs(&wonderland, from, commit)?);
         }
-        let differs = |directories: &BTreeSet<String>| !directories.is_disjoint(&program.inputs);
+        let differs = |changed: &BTreeSet<String>| !changed.is_disjoint(&program.inputs);
         if known[from].as_ref().is_none_or(differs) {
             names.push(name.clone());
         }
@@ -1242,17 +1305,30 @@ pub(super) fn changed(
     Ok(names)
 }
 
+/// The Breenix commit that the manifest of Wonderland's placeholder for libbreenix names in
+/// package.metadata. Cargo reads the manifest, so any TOML spelling counts.
+fn needed(repo: &Path, placeholder: &str) -> Result<Option<String>> {
+    let package = tempfile::tempdir()?;
+    let manifest = package.path().join("Cargo.toml");
+    fs::write(&manifest, placeholder)?;
+    fs::create_dir(package.path().join("src"))?;
+    fs::write(package.path().join("src/lib.rs"), "")?;
+    let mut command = Command::new("cargo");
+    command.current_dir(repo).args(["metadata", "--no-deps"]);
+    command.args(["--format-version", "1", "--offline", "--manifest-path"]);
+    let output = checked(command.arg(manifest).output()?, "cargo metadata")?;
+    let metadata: serde_json::Value = serde_json::from_slice(&output)?;
+    match &metadata["packages"][0]["metadata"]["breenix"] {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(commit) => Ok(Some(commit.clone())),
+        other => Err(format!("Wonderland needs Breenix {other}, which is not a commit").into()),
+    }
+}
+
 /// Stop if the box's kernel, or the libbreenix to build with, is older than the Breenix
 /// commit that this Wonderland needs, which its placeholder for libbreenix names.
 pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str) -> Result<()> {
-    let line = |line: &str| {
-        Some(
-            line.strip_prefix("breenix = \"")?
-                .strip_suffix('"')?
-                .to_owned(),
-        )
-    };
-    let Some(needed) = placeholder.lines().find_map(line) else {
+    let Some(needed) = needed(repo, placeholder)? else {
         return Ok(());
     };
     let parts = [
@@ -1344,7 +1420,8 @@ pub(super) fn build(
     Ok((files, tree))
 }
 
-enum Action {
+#[derive(Debug)]
+pub(super) enum Action {
     Sync {
         /// The Breenix commit, if not the one that the box's userland is at.
         commit: Option<String>,
@@ -1354,7 +1431,7 @@ enum Action {
     Status,
 }
 
-fn parse(options: &[String]) -> Result<Action> {
+pub(super) fn parse(options: &[String]) -> Result<Action> {
     match options {
         [flag] if flag == "--status" => return Ok(Action::Status),
         _ => {}
@@ -1364,9 +1441,13 @@ fn parse(options: &[String]) -> Result<Action> {
     let mut only = Vec::new();
     let mut words = options.iter().map(String::as_str);
     while let Some(word) = words.next() {
+        let mut value = || {
+            let value = words.next().filter(|word| !word.is_empty());
+            value.map(str::to_owned).ok_or(USAGE)
+        };
         match word {
-            "--commit" if commit.is_none() => commit = Some(words.next().ok_or(USAGE)?.to_owned()),
-            "--wonderland" if wonderland.is_none() => wonderland = words.next().map(str::to_owned),
+            "--commit" if commit.is_none() => commit = Some(value()?),
+            "--wonderland" if wonderland.is_none() => wonderland = Some(value()?),
             flag if flag.is_empty() || flag.starts_with('-') => return Err(USAGE.into()),
             command => only.push(command.to_owned()),
         }
@@ -1435,6 +1516,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                     remote,
                     root: "",
                     tools: TOOLS,
+                    vm: vm.is_some(),
                 },
                 image,
             )?;
@@ -1496,7 +1578,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             eprintln!("bdev: warning: {warning}");
         }
     }
-    let commit = named.unwrap_or_else(|| record.commit.clone());
+    let commit = named.or_else(|| record.commit.clone()).ok_or(
+        "the box does not say which Breenix commit its programs are from. \
+         Sync the whole userland once with --commit origin/main",
+    )?;
     // A link's mode. Before it, Breenix had a copy of the commands there.
     if !output(repo, &["ls-tree", &commit, "--", "userland"])?.starts_with("120000") {
         return Err(format!(
@@ -1573,7 +1658,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             }
         }
         let has = |(name, program)| record.programs.get(name) == Some(program);
-        let recorded = programs.iter().all(has) && (record.commit == commit || !whole);
+        let recorded =
+            programs.iter().all(has) && (record.commit.as_ref() == Some(&commit) || !whole);
         if changes.is_empty() && !stopped && recorded {
             eprintln!("bdev: nothing differs");
             return report(&record, None);

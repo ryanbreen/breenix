@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -139,6 +140,14 @@ class LanesTest(unittest.TestCase):
         move(old)
         self.assertEqual((at / 'cat').read_text(), 'one')
         self.assertEqual((shared / 'userland/cat').read_text(), 'two')
+        # Another clone than the one that the folder is a worktree of.
+        clone = self.repo.parent / 'clone'
+        subprocess.run(['git', 'clone', '--quiet', shared, clone], check=True)
+        shared = clone
+        commit(**{'userland/cat': 'three'})
+        with unittest.mock.patch.dict(os.environ, WONDERLAND=str(clone)):
+            move('main')
+        self.assertEqual(((at / 'cat').read_text(), (at / 'tar').stat().st_mtime_ns), ('three', same))
 
 
 if __name__ == '__main__':

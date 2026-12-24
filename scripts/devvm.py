@@ -804,8 +804,10 @@ def main():
     args = parser.parse_args()
     vm = DevVm(os.environ.get('BREENIX_DEVVM_DIR') or default_base())
     try:
-        if args.command in ('build', 'provision'):
-            globals()[args.command](vm, args.toolchain.resolve())
+        if args.command == 'build':
+            build(vm, args.toolchain.resolve(), args.wonderland)
+        elif args.command == 'provision':
+            provision(vm, args.toolchain.resolve())
         elif args.command == 'kernel':
             kernel(vm)
         elif args.command == 'upgrade':

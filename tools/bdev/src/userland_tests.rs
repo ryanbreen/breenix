@@ -152,9 +152,22 @@ fn a_kernel_flash_keeps_the_syncs_of_the_same_root() {
         live.install(record, sync, &fixture.path("built"), BTreeMap::new())
             .unwrap();
         let (record, _) = live.record(&on("kernel", "gen-a")).unwrap();
-        assert_eq!((record.commit.as_str(), record.syncs.len()), ("base", 1));
+        assert_eq!(
+            (record.commit.as_deref(), record.syncs.len()),
+            (Some("base"), 1)
+        );
         let (record, _) = live.record(&on("kernel", "gen-b")).unwrap();
-        assert_eq!((record.commit.as_str(), record.syncs.len()), ("kernel", 0));
+        assert_eq!(
+            (record.commit.as_deref(), record.syncs.len()),
+            (Some("kernel"), 0)
+        );
+        // Without a VM's record, the commit is the kernel's, and the image names the programs'.
+        let flashed = Live { vm: false, ..*live };
+        let commit = || flashed.record(&on("kernel", "gen-b")).unwrap().0.commit;
+        assert_eq!(commit(), None);
+        fs::create_dir_all(fixture.path("box/usr/lib/breenix")).unwrap();
+        fixture.installed("usr/lib/breenix/userland.json", r#"{"commit": "programs"}"#);
+        assert_eq!(commit().as_deref(), Some("programs"));
     });
 }
 
@@ -401,6 +414,7 @@ impl Fixture {
             remote: &remote,
             root: self.path("box").to_str().unwrap(),
             tools: &tools,
+            vm: true,
         })
     }
 
@@ -520,7 +534,7 @@ fn image(commit: &str) -> Image {
 fn sync(commit: &str, previous: &str, only: &[&str], changes: Vec<Change>) -> Sync {
     Sync {
         commit: commit.into(),
-        previous_commit: previous.into(),
+        previous_commit: Some(previous.into()),
         time_unix_ms: 1,
         wonderland: "wonder".into(),
         only: only.iter().map(|name| name.to_string()).collect(),
@@ -596,7 +610,7 @@ fn a_sync_installs_changed_bytes_and_records_them() {
         );
 
         let (record, pending) = live.record(&image("base")).unwrap();
-        assert!(!pending && record.commit == "base");
+        assert!(!pending && record.commit.as_deref() == Some("base"));
         // A directory that is already there is someone else's.
         let next = sync("next", "base", &[], changes.clone());
         let taken = fixture.path("box").join(&next.directory()[1..]);
@@ -670,8 +684,9 @@ fn a_sync_installs_changed_bytes_and_records_them() {
             select(&wanted, &look(), &BTreeSet::new(), &[], &earlier).unwrap(),
             []
         );
-        assert_eq!(live.record(&image("base")).unwrap().0.commit, "next");
-        assert_eq!(live.record(&image("flashed")).unwrap().0.commit, "flashed");
+        let commit = |name: &str| live.record(&image(name)).unwrap().0.commit;
+        assert_eq!(commit("base").as_deref(), Some("next"));
+        assert_eq!(commit("flashed").as_deref(), Some("flashed"));
         // An image names the Wonderland commit of its own programs.
         assert_eq!(live.record(&image("flashed")).unwrap().0.wonderland, None);
         fs::create_dir_all(fixture.path("box/usr/lib/breenix")).unwrap();
@@ -736,7 +751,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
                 BTreeMap::from([("tar".into(), program("0.1.7"))]),
             )
             .unwrap();
-        assert_eq!(record.commit, "base");
+        assert_eq!(record.commit.as_deref(), Some("base"));
         assert_eq!(fixture.record()["commit"], "base");
         assert_eq!(fixture.record()["syncs"][0]["commit"], "next");
         assert!(fixture.record()["wonderland"].is_null());
@@ -766,6 +781,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
             ("userland/cat/src/lib.rs", "old"),
             ("userland/tac/src/lib.rs", "old"),
             ("userland/tac/suite/a", "old"),
+            ("userland/tac/fonts/a", "old"),
             ("userland/crates/bu-text/src/lib.rs", "old"),
         ],
     );
@@ -782,13 +798,17 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
             "init".to_owned(),
             program(&["userspace/commands/init", "userland/crates/bu-text"]),
         ),
+        (
+            "btest".to_owned(),
+            program(&["userspace/commands/btest", "userland/tac/fonts/a"]),
+        ),
         ("tac".to_owned(), program(&["userland/tac"])),
     ]);
     fs::create_dir_all(source.join("userspace/programs")).unwrap();
     fs::write(source.join("userspace/programs/Cargo.toml"), "").unwrap();
     let mut record = Record {
         image: image("base"),
-        commit: "base".into(),
+        commit: Some("base".into()),
         wonderland: None,
         programs: BTreeMap::new(),
         syncs: Vec::new(),
@@ -823,7 +843,80 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
     // A setting of the workspace can reach every program.
     let text = members("\"cat\", \"tac\"") + "[profile.release]\nlto = true\n";
     let settings = commit(&wonderland, &[("userland/Cargo.toml", &text)]);
-    assert_eq!(names(&record, &settings), ["cat", "init", "tac"]);
+    assert_eq!(names(&record, &settings), ["btest", "cat", "init", "tac"]);
+    record.wonderland = Some(settings);
+    record.programs.clear();
+    let font = commit(&wonderland, &[("userland/tac/fonts/a", "new")]);
+    assert_eq!(names(&record, &font), ["btest", "tac"]);
+}
+
+#[test]
+fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() {
+    let files = tempfile::tempdir().unwrap();
+    let source = files.path().canonicalize().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = source.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
+    };
+    let members = |names: &str| format!("[workspace]\nresolver = \"2\"\nmembers = [{names}]\n");
+    write("userland/Cargo.toml", &members(r#""bu", "sys", "cat""#));
+    write(
+        "userland/bu/Cargo.toml",
+        &package("bu", "[[bin]]\nname = \"bu\"\npath = \"src/bin/bu.rs\"\n"),
+    );
+    write("userland/bu/src/bin/bu.rs", "fn main() {}");
+    write("userland/sys/Cargo.toml", &package("sys", ""));
+    write(
+        "userland/sys/src/lib.rs",
+        r#"const A: &str = include_str!("../../RELEASE");"#,
+    );
+    write("userland/sys/src/bin/sys.rs", "fn main() {}");
+    write("userland/RELEASE", "1");
+    let sys = "[dependencies]\nsys = { path = \"../sys\" }\n";
+    write("userland/cat/Cargo.toml", &package("cat", sys));
+    write("userland/cat/src/main.rs", "fn main() {}");
+    write("userland/cat/fonts/a", "font");
+    write("userspace/commands/Cargo.toml", &members(r#""btest""#));
+    write("userspace/commands/btest/Cargo.toml", &package("btest", ""));
+    write(
+        "userspace/commands/btest/src/main.rs",
+        r#"const A: &[u8] = include_bytes!("../../../../userland/cat/fonts/a"); fn main() {}"#,
+    );
+    let found: Vec<_> = sources(&source)
+        .unwrap()
+        .into_iter()
+        .map(|(name, program)| (name, Vec::from_iter(program.inputs).join(" ")))
+        .collect();
+    let expected = [
+        ("btest", "userland/cat/fonts/a userspace/commands/btest"),
+        ("bu", "userland/bu"),
+        ("cat", "userland/RELEASE userland/cat userland/sys"),
+    ];
+    assert_eq!(
+        found,
+        expected.map(|(name, inputs)| (name.into(), inputs.into()))
+    );
+}
+
+#[test]
+fn an_option_without_its_value_is_refused() {
+    let parse = |words: &str| {
+        let words: Vec<_> = words.split(' ').map(str::to_owned).collect();
+        parse(&words)
+    };
+    for words in [
+        "--commit main --wonderland",
+        "--commit main --wonderland ",
+        "cat --commit",
+    ] {
+        assert!(parse(words).unwrap_err().to_string().starts_with("usage"));
+    }
+    let action = parse("cat --wonderland topic").unwrap();
+    assert!(matches!(action, Action::Sync { wonderland, .. } if wonderland == "topic"));
 }
 
 #[test]
@@ -832,13 +925,22 @@ fn an_older_box_is_refused() {
     let repo = files.path();
     git(repo, &["init", "-q"]).unwrap();
     let [old, needed, new] = ["1", "2", "3"].map(|text| commit(repo, &[("kernel", text)]));
-    let placeholder = format!("[package.metadata]\nbreenix = \"{needed}\"\n");
+    let package = "[package]\nname = \"libbreenix\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let placeholder =
+        format!("{package}[package.metadata]\nbreenix = '{needed}' # the oldest\n[workspace]\n");
     let refused = |kernel: &str, commit: &str| {
         let error = require(repo, &placeholder, kernel, commit).unwrap_err();
         error.to_string()
     };
     require(repo, &placeholder, &needed, &new).unwrap();
-    require(repo, "[package]\n", &old, &old).unwrap();
+    require(repo, package, &old, &old).unwrap();
+    require(
+        repo,
+        &placeholder.replace(&format!("'{needed}'"), "1"),
+        &new,
+        &new,
+    )
+    .unwrap_err();
     assert!(refused(&old, &new).contains(&format!("the kernel of {old}")));
     assert!(refused(&new, &old).contains(&format!("the libbreenix of {old}")));
     assert!(refused("absent", &new).contains("run git fetch"));
@@ -1106,7 +1208,8 @@ fn sync_to(
     let found = live.inventory(&candidates(wanted)).unwrap();
     let placed = placed(&record, &found);
     let changes = select(wanted, &found, &BTreeSet::new(), &[], &placed).unwrap();
-    let mut next = sync(commit, &record.commit, &[], changes);
+    let mut next = sync(commit, "", &[], changes);
+    next.previous_commit = record.commit.clone();
     next.time_unix_ms = time;
     live.install(record, next, &fixture.path("built"), BTreeMap::new())
 }
@@ -1255,7 +1358,8 @@ fn a_record_of_an_older_sync_is_read() {
         let path = format!("box/var/lib/btest/userland-sync.{name}");
         fs::write(fixture.path(&path), text).unwrap();
         let (record, stopped) = fixture.with(|live| live.record(&image("base")).unwrap());
-        assert_eq!((record.commit.as_str(), stopped), (commit, name == "next"));
+        let found = (record.commit.as_deref(), stopped);
+        assert_eq!(found, (Some(commit), name == "next"));
         assert_eq!(
             record.syncs[0].changes[0].new.as_ref().unwrap().inode,
             "2:35"
