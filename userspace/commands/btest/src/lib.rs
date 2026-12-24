@@ -98,6 +98,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 && identifier(id)
                 && (options.is_empty() || options == ["--json"]) =>
         {
+            // The goldens were captured under umask 022, and sudo can give an account 002.
+            bu_sys::replace_umask(0o022);
             match cases::supervisor(Path::new(stage), id, !options.is_empty(), &command) {
                 Ok(result) => {
                     println!("{result}");
