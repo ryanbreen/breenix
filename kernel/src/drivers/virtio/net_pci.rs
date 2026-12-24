@@ -81,7 +81,8 @@ const VIRTQ_SIZE: usize = 256;
 /// Available ring
 #[repr(C)]
 struct VirtqAvail {
-    flags: u16,
+    /// The interrupt handler and the receive drain write it from different processors.
+    flags: AtomicU16,
     idx: u16,
     ring: [u16; VIRTQ_SIZE],
 }
@@ -153,7 +154,7 @@ static mut PCI_RX_QUEUE: QueueMemory = QueueMemory {
         next: 0,
     }; VIRTQ_SIZE],
     avail: VirtqAvail {
-        flags: 0,
+        flags: AtomicU16::new(0),
         idx: 0,
         ring: [0; VIRTQ_SIZE],
     },
@@ -173,7 +174,7 @@ static mut PCI_TX_QUEUE: QueueMemory = QueueMemory {
         next: 0,
     }; VIRTQ_SIZE],
     avail: VirtqAvail {
-        flags: 0,
+        flags: AtomicU16::new(0),
         idx: 0,
         ring: [0; VIRTQ_SIZE],
     },
@@ -388,7 +389,7 @@ fn log_rx_queue_activation_readback(stage: &str, bar0_virt: u64) {
     let (avail_flags, avail_idx, used_idx) = unsafe {
         let q = &raw const PCI_RX_QUEUE;
         (
-            read_volatile(&(*q).avail.flags),
+            (*q).avail.flags.load(Ordering::Relaxed),
             read_volatile(&(*q).avail.idx),
             read_volatile(&(*q).used.idx),
         )
@@ -416,7 +417,7 @@ fn log_rx_init_window(stage: &str, bar0_virt: u64) {
     let (avail_flags, avail_idx, used_flags, used_idx) = unsafe {
         let q = &raw const PCI_RX_QUEUE;
         (
-            read_volatile(&(*q).avail.flags),
+            (*q).avail.flags.load(Ordering::Relaxed),
             read_volatile(&(*q).avail.idx),
             read_volatile(&(*q).used.flags),
             read_volatile(&(*q).used.idx),
@@ -806,7 +807,7 @@ fn setup_legacy_queue(
             (*q).desc[i].next = (i + 1) as u16;
         }
         (*q).desc[VIRTQ_SIZE - 1].next = 0;
-        (*q).avail.flags = 0;
+        (*q).avail.flags.store(0, Ordering::Relaxed);
         (*q).avail.idx = 0;
         (*q).used.flags = 0;
         (*q).used.idx = 0;
@@ -913,7 +914,7 @@ fn post_rx_buffers() -> Result<(), &'static str> {
             }
         }
 
-        write_volatile(&mut (*q).avail.flags, 0);
+        (*q).avail.flags.store(0, Ordering::Relaxed);
         fence(Ordering::SeqCst);
         log_rx_init_window("before_rx_avail_idx", state.bar0_virt);
         (*q).avail.idx = 4;
@@ -1142,13 +1143,14 @@ pub fn msi_interrupt_count() -> u32 {
 /// Ask the device for receive interrupts, or for none. The write reaches memory
 /// before any later access: turning them on is a store that a load of the used index
 /// must follow (Virtio 1.1, 2.6.7.1).
+///
+/// The interrupt handler can call this while another processor ends a drain. Either
+/// write may be the last: interrupts are off only between a request for none and the
+/// drain that its caller starts next, which asks for them again.
 fn set_rx_interrupts(wanted: bool) {
     let flags = if wanted { 0 } else { AVAIL_F_NO_INTERRUPT };
-    // SAFETY: the driver alone writes the available ring's flags, one aligned u16.
-    unsafe {
-        let q = &raw mut PCI_RX_QUEUE;
-        write_volatile(&mut (*q).avail.flags, flags);
-    }
+    // SAFETY: the queue is static, and this refers to its atomic flags alone.
+    unsafe { (*(&raw const PCI_RX_QUEUE)).avail.flags.store(flags, Ordering::Relaxed) };
     fence(Ordering::SeqCst);
 }
 
@@ -1173,7 +1175,7 @@ fn rx_queue_sample(raced: bool) -> u64 {
         let q = &raw const PCI_RX_QUEUE;
         let state_ptr = &raw const NET_PCI_STATE;
         let used_idx = read_volatile(&(*q).used.idx) as u64;
-        let avail_flags = read_volatile(&(*q).avail.flags) as u64;
+        let avail_flags = (*q).avail.flags.load(Ordering::Relaxed) as u64;
         let last_used = (*state_ptr)
             .as_ref()
             .map(|s| s.rx_last_used_idx)
@@ -1280,7 +1282,7 @@ pub fn diag_snapshot() -> Option<NetPciDiagSnapshot> {
 
     unsafe {
         let q = &raw const PCI_RX_QUEUE;
-        let rx_avail_flags = read_volatile(&(*q).avail.flags);
+        let rx_avail_flags = (*q).avail.flags.load(Ordering::Relaxed);
         let rx_avail_idx = read_volatile(&(*q).avail.idx);
         let rx_used_flags = read_volatile(&(*q).used.flags);
         let rx_used_idx = read_volatile(&(*q).used.idx);

@@ -151,6 +151,7 @@ static PORT_ACTIVE_MASK: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; 
 static PORT_ACTIVE_CMD_NUM: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
 static PORT_ACKED_ERRORS: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
 static PORT_ACKED_TFD: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
+static PORT_LINK_CHANGED: [AtomicBool; MAX_PORTS] = [const { AtomicBool::new(false) }; MAX_PORTS];
 static PORT_POLL: [Lock; MAX_PORTS] = [const { Lock(Mutex::new(())) }; MAX_PORTS];
 static AHCI_COMPLETIONS: [[Completion; 1]; MAX_PORTS] = [[Completion(0)], [Completion(1)], [Completion(2)]];
 
@@ -194,6 +195,7 @@ fn reset(by_message: bool) {
             word.store(0, Ordering::Release);
         }
     }
+    PORT_LINK_CHANGED[0].store(false, Ordering::Release);
     AHCI_IRQ.store(34, Ordering::Release);
     AHCI_IRQ_EDGE.store(by_message, Ordering::Release);
     HBA.with_borrow_mut(|hba| {
@@ -324,6 +326,24 @@ fn a_lost_link_ends_the_command_and_is_cleared_through_its_source() {
             HBA.with_borrow(|hba| assert_eq!(hba.completed, [(0, TOKEN)]));
             assert_eq!(PORT_ACKED_ERRORS[0].load(Ordering::Relaxed), status);
             assert_quiet(0);
+        }
+    }
+}
+
+#[test]
+fn a_link_change_on_an_idle_port_holds_back_commands_until_an_identify() {
+    for serr in [1 << 16, 1 << 26] {
+        for by_message in [true, false] {
+            reset(by_message);
+            assert_eq!(admit_command(0, false), Ok(()));
+            HBA.with_borrow_mut(|hba| hba.steps = vec![Step { set_serr: serr, ..step(0, 0) }]);
+            deliver(by_message, false);
+            HBA.with_borrow(|hba| assert!(hba.completed.is_empty()));
+            assert_quiet(0);
+            // The status is gone, but the disk may be another one.
+            assert!(admit_command(0, false).is_err());
+            assert_eq!(admit_command(0, true), Ok(()));
+            assert_eq!(admit_command(0, false), Ok(()));
         }
     }
 }

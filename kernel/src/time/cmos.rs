@@ -10,26 +10,30 @@ const STATUS_A: u8 = 0x0a;
 const STATUS_B: u8 = 0x0b;
 const UIP: u8 = 0x80;
 
-/// One whole calendar as [seconds, minutes, hours, day, month, year, status B],
-/// or no calendar when an update could have touched it. The caller serializes the
+/// One whole calendar as [seconds, minutes, hours, day, month, year, status B], or
+/// no calendar when an update could have touched it. The caller serializes the
 /// index/data pair and masks interrupts.
 ///
 /// UIP clear means that no update starts for at least 244 us (MC146818A, register
-/// A). A stalled reader can still meet a whole update inside its reads, with UIP
-/// clear on both sides. Each update advances the seconds, so the seconds are read
-/// again last: if they did not change, no update came between.
-pub(crate) fn snapshot(mut read: impl FnMut(u8) -> u8) -> Option<[u8; 7]> {
+/// A), which is `quiet`. So the whole calendar belongs to one second if the reads,
+/// timed from before the look at UIP, end inside that window. Nothing is read twice.
+/// Status B holds the format bits, which an update leaves alone, so its read comes
+/// after the window.
+pub(crate) fn snapshot(
+    now: &mut impl FnMut() -> u64,
+    quiet: u64,
+    mut read: impl FnMut(u8) -> u8,
+) -> Option<[u8; 7]> {
+    let began = now();
     if read(STATUS_A) & UIP != 0 {
         return None;
     }
-    let raw = [SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR, STATUS_B].map(&mut read);
-    let updating = read(STATUS_A) & UIP != 0;
-    let updated = read(SECONDS) != raw[0];
-    if updating || updated {
-        None
-    } else {
-        Some(raw)
+    let [second, minute, hour, day, month, year] =
+        [SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR].map(&mut read);
+    if now().wrapping_sub(began) >= quiet {
+        return None;
     }
+    Some([second, minute, hour, day, month, year, read(STATUS_B)])
 }
 
 /// Live seconds and minutes after a status A read with UIP clear. UIP clear means no
@@ -111,17 +115,11 @@ pub(crate) struct Cached {
 pub(crate) struct Timing {
     /// 244 us: after a status A read with UIP clear, no update cycle starts for at
     /// least this long (MC146818A, register A), so the RTC still shows the calendar
-    /// read then. A value of 0 turns the reuse and the live seconds/minutes pair off.
+    /// read then. A value of 0 refuses each reading.
     pub(crate) quiet: u64,
     /// A reading whose accesses span this long is refused, and a cached calendar
     /// older than this is read again whole.
     pub(crate) budget: u64,
-    /// The pause between two attempts, in which the caller holds neither the
-    /// port pair nor masked interrupts.
-    pub(crate) gap: u64,
-    /// The limit of `read`. An update keeps UIP set for up to 2228 us (244 us and
-    /// then 1984 us; MC146818A, table 5), so a quarter of this must exceed that.
-    pub(crate) timeout: u64,
 }
 
 /// One reading, with the CMOS index/data pair serialized and interrupts masked by the
@@ -149,14 +147,14 @@ pub(crate) fn attempt(
                 // A stall that ends the pair outside the quiet window may have put it
                 // inside the update, when the calendar bytes are undefined.
                 if read_at.wrapping_sub(before) >= timing.quiet {
-                    return snapshot(&mut read);
+                    return snapshot(now, timing.quiet, &mut read);
                 }
                 let age = read_at.wrapping_sub(cached.sampled);
                 advance_cached(cached.raw, second, minute, age, timing.budget)
-                    .or_else(|| snapshot(&mut read))
+                    .or_else(|| snapshot(now, timing.quiet, &mut read))
             })
         }
-        _ => snapshot(&mut read),
+        _ => snapshot(now, timing.quiet, &mut read),
     };
     let elapsed = now().wrapping_sub(before);
     if timing.budget != 0 && elapsed < timing.budget {
@@ -170,31 +168,26 @@ pub(crate) fn attempt(
     }
 }
 
-/// Attempt a reading until there is one, or until `timing.timeout` has passed.
+/// The attempts of one `read`. An update keeps UIP set for up to 2228 us (244 us and
+/// then 1984 us; MC146818A, table 5). With the pauses of 100 us or more between them,
+/// the attempts span more than four times that.
+const ATTEMPTS: u32 = 100;
+
+/// Attempt a reading until there is one. The caller holds neither the port pair nor
+/// masked interrupts during `pause`, which lasts at least 100 us.
 ///
-/// One round, an attempt and its pause, uses up at most a quarter of the timeout.
-/// A machine that is descheduled inside an attempt loses that attempt, and still has
-/// time to wait out an update.
+/// The limit counts attempts and not time, so a machine that is descheduled inside an
+/// attempt loses that attempt and no other.
 pub(crate) fn read(
-    timing: &Timing,
-    mut now: impl FnMut() -> u64,
     mut attempt: impl FnMut() -> Option<[u8; 7]>,
     mut pause: impl FnMut(),
 ) -> Option<[u8; 7]> {
-    let mut spent = 0u64;
-    let mut began = now();
-    loop {
-        if let Some(raw) = attempt() {
-            return Some(raw);
+    (0..ATTEMPTS).find_map(|n| {
+        if n != 0 {
+            pause();
         }
-        if spent >= timing.timeout {
-            return None;
-        }
-        pause();
-        let ended = now();
-        spent += ended.wrapping_sub(began).min(timing.timeout / 4);
-        began = ended;
-    }
+        attempt()
+    })
 }
 
 #[cfg(test)]
@@ -308,19 +301,19 @@ mod tests {
     fn reads_one_stable_calendar() {
         let mut accesses = 0;
         assert_eq!(
-            snapshot(|reg| {
+            snapshot(&mut || 0, UIP_LEAD, |reg| {
                 accesses += 1;
                 register(OLD, reg)
             }),
             Some(OLD)
         );
-        assert_eq!(accesses, 10);
+        assert_eq!(accesses, 8);
     }
 
     #[test]
     fn rejects_an_update_already_in_progress() {
         assert_eq!(
-            snapshot(|reg| if reg == STATUS_A {
+            snapshot(&mut || 0, UIP_LEAD, |reg| if reg == STATUS_A {
                 UIP
             } else {
                 register(OLD, reg)
@@ -330,23 +323,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_update_still_in_progress_after_calendar_reads() {
-        let mut statuses = 0;
-        assert_eq!(
-            snapshot(|reg| {
-                if reg == STATUS_A {
-                    statuses += 1;
-                    if statuses == 2 {
-                        UIP
-                    } else {
-                        0
+    fn a_calendar_counts_only_if_its_reads_end_inside_the_quiet_window() {
+        // The seven reads from status A to the year share the time; status B is free.
+        for (spent, expected) in [(UIP_LEAD - 1, Some(OLD)), (UIP_LEAD, None), (SECOND, None)] {
+            for slow in [STATUS_A, SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR] {
+                // A counter about to wrap.
+                let now = core::cell::Cell::new(u64::MAX - 5);
+                let read = |reg| {
+                    if reg == slow {
+                        now.set(now.get().wrapping_add(spent));
                     }
-                } else {
                     register(OLD, reg)
-                }
-            }),
-            None
-        );
+                };
+                assert_eq!(snapshot(&mut || now.get(), UIP_LEAD, read), expected, "{spent} ns in {slow:#x}");
+            }
+        }
+        assert_eq!(snapshot(&mut || 0, 0, |reg| register(OLD, reg)), None);
+    }
+
+    #[test]
+    fn a_read_outlasts_an_update_and_gives_up_on_a_clock_that_never_answers() {
+        // One attempt with a pause of 100 us takes at least that long.
+        let now = core::cell::Cell::new(0u64);
+        let pause = || now.set(now.get() + 100_000);
+        let update = UIP_LEAD + UPDATE;
+        assert_eq!(read(|| (now.get() >= update).then_some(OLD), pause), Some(OLD));
+        assert!(now.get() < 2 * update);
+        now.set(0);
+        assert_eq!(read(|| None, pause), None);
+        assert!((4 * update..SECOND / 50).contains(&now.get()));
     }
 
     /// A CMOS RTC beside a counter of one count a nanosecond. Each second's update
@@ -397,7 +402,7 @@ mod tests {
 
     /// The driver's bounds on a 1 GHz counter, as `rtc.rs` sets them.
     fn timing() -> Timing {
-        Timing { quiet: UIP_LEAD, budget: SECOND / 2, gap: 100_000, timeout: SECOND / 100 }
+        Timing { quiet: UIP_LEAD, budget: SECOND / 2 }
     }
 
     /// Call `read` back to back for four seconds against an RTC whose register reads
@@ -413,9 +418,9 @@ mod tests {
         while rtc.now.get() - started < 4 * SECOND {
             let entered = rtc.now.get();
             let mut clock = || { let t = rtc.now.get(); rtc.now.set(t + 20); t };
-            let raw = read(&timing, || rtc.now.get(),
+            let raw = read(
                 || attempt(&mut cache, &timing, &mut clock, |reg| rtc.read(reg)),
-                || rtc.now.set(rtc.now.get() + timing.gap)).expect("the RTC reads");
+                || rtc.now.set(rtc.now.get() + 100_000)).expect("the RTC reads");
             let left = rtc.now.get();
             let seconds = u64::from(raw[2]) * 3600 + u64::from(raw[1]) * 60 + u64::from(raw[0]);
             assert!(seconds == rtc.shown(entered) || seconds == rtc.shown(left),
@@ -434,7 +439,7 @@ mod tests {
 
     #[test]
     fn a_back_to_back_reader_gets_exact_seconds_and_leaves_the_cmos_idle_half_the_time() {
-        // 28 us a register read: the R240's ~259 us for a full snapshot (#3705).
+        // 28 us a register read is slower than the R240's (#3705).
         for cost in [1_000, 28_000] {
             for phase in [0, 123_456_789, 999_000_000 - UPDATE] {
                 poll_back_to_back(cost, phase);
@@ -448,7 +453,7 @@ mod tests {
         // seconds and minutes reads into the update, when the calendar RAM is
         // disconnected (MC146818A register A; Intel C240 28.5.1) and its bytes are
         // undefined: here they look valid and one second ahead of the cache.
-        let timing = Timing { quiet: UIP_LEAD, budget: SECOND / 2, gap: 100_000, timeout: SECOND / 100 };
+        let timing = timing();
         let mut cache = Some(Cached { raw: [10, 7, 8, 10, 12, 26, 6], sampled: 0 });
         let now = core::cell::Cell::new(300_000);
         let raw = attempt(&mut cache, &timing, &mut || now.get(), |reg| {
@@ -471,19 +476,21 @@ mod tests {
 
     #[test]
     fn completed_rollover_at_every_read_boundary_never_returns_a_torn_date() {
-        // Exercise 11 read boundaries around a completed year rollover,
-        // including updates whose UIP indication is missed.
-        for boundary in 0..=10 {
+        // A year rollover completes just before each of the eight reads. It starts no
+        // sooner than UIP_LEAD after a clear UIP, so the counter has moved that far.
+        for boundary in 0..=8 {
+            let now = core::cell::Cell::new(0);
             let mut accesses = 0;
-            let result = snapshot(|reg| {
+            let result = snapshot(&mut || now.get(), UIP_LEAD, |reg| {
+                if accesses == boundary {
+                    now.set(UIP_LEAD);
+                }
                 let time = if accesses < boundary { OLD } else { NEW };
                 accesses += 1;
                 register(time, reg)
             });
-            assert!(
-                result.is_none() || result == Some(OLD) || result == Some(NEW),
-                "boundary {boundary}: {result:?}"
-            );
+            // From the read of status B on, the calendar is already complete.
+            assert_eq!(result, (boundary >= 7).then_some(OLD), "boundary {boundary}");
         }
     }
 }

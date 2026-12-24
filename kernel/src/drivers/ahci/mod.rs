@@ -306,6 +306,11 @@ static PORT_ACKED_ERRORS: [AlignedAtomicU32; MAX_PORTS] =
 static PORT_ACKED_TFD: [AlignedAtomicU32; MAX_PORTS] =
     [const { AlignedAtomicU32::new(0) }; MAX_PORTS];
 
+/// The port's link was lost or remade since the last IDENTIFY was issued, so another
+/// disk may be attached. Until an IDENTIFY answers, no other command is issued.
+/// Written under `PORT_POLL`.
+static PORT_LINK_CHANGED: [AtomicBool; MAX_PORTS] = [const { AtomicBool::new(false) }; MAX_PORTS];
+
 const PORT_READY: u8 = 0;
 const PORT_STOPPING: u8 = 1;
 const PORT_RESET_REQUIRED: u8 = 2;
@@ -473,7 +478,9 @@ fn begin_port_io(
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         PORT_OWNED_SINCE_NS[port].store(secs * 1_000_000_000 + nanos, Ordering::Release);
         PORT_IO_OWNER[port].store(io_tid().unwrap_or(OWNER_WITHOUT_TID), Ordering::Release);
-        if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY {
+        if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY
+            && !PORT_LINK_CHANGED[port].load(Ordering::Acquire)
+        {
             return Ok((guard, io));
         }
         // Keep logical ownership without holding a lock during recovery.
@@ -917,7 +924,8 @@ fn port_write(abar: u64, port: usize, offset: usize, value: u32) {
     hba_write(port_base(abar, port), offset, value)
 }
 
-/// Acknowledge a port interrupt with the ordering AHCI expects.
+/// Acknowledge a port interrupt with the ordering AHCI expects. A link change is
+/// noted first, whether or not a command is running: its status is gone afterwards.
 ///
 /// `PORT_IS` must be cleared before the matching `HBA_IS` bit. On ARM64 we
 /// also need those MMIO writes to drain before returning, otherwise a
@@ -925,6 +933,9 @@ fn port_write(abar: u64, port: usize, offset: usize, value: u32) {
 /// issue or EOI window and collapse a later completion interrupt.
 #[inline]
 fn ack_port_interrupt(abar: u64, port: usize, port_is: u32) {
+    if port_is & (PXIS_PCS | PXIS_PRCS) != 0 {
+        PORT_LINK_CHANGED[port].store(true, Ordering::Release);
+    }
     if port_is != 0 {
         // PxIS.PCS, PRCS and UFS are cleared through their PxSERR sources.
         let serr = ((port_is & PXIS_PCS != 0) as u32) << 26
@@ -1011,9 +1022,14 @@ fn wait_for_recovery(ticks: u64, ready: impl Fn() -> bool) -> bool {
     }
 }
 
-/// Called before DMA setup while the caller owns the port.
+/// Called before DMA setup while the caller owns the port. An idle port whose link
+/// changed is stopped and reset, and its disk identified, as after a failed command.
 #[cold]
 fn ensure_port_ready(abar: u64, port: usize) -> Result<(), &'static str> {
+    if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY && PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
+        crate::serial_println!("[ahci] Port {}: the link changed; identifying its disk again", port);
+        recover_failed_command(abar, port, true);
+    }
     match PORT_RECOVERY[port].load(Ordering::Acquire) {
         PORT_READY => Ok(()),
         PORT_OFFLINE => Err("AHCI: port offline after failed recovery"),
@@ -1028,7 +1044,7 @@ fn ensure_port_ready(abar: u64, port: usize) -> Result<(), &'static str> {
 fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'static str> {
     let ready = || port_quiescent(abar, port) && link_ready(abar, port);
     let mut reset = false;
-    let needs_reset = state == PORT_RESET_REQUIRED;
+    let needs_reset = state == PORT_RESET_REQUIRED || PORT_LINK_CHANGED[port].load(Ordering::Acquire);
     if !crate::arch_interrupts_enabled() {
         if needs_reset || !ready() {
             return Err("AHCI: port recovery pending");
@@ -1064,9 +1080,16 @@ fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'stati
         PORT_RECOVERY[port].store(PORT_OFFLINE, Ordering::Release);
         return Err("AHCI: port lost quiescence before restart");
     }
+    // PxSERR holds the sources of PCS and PRCS (3.3.5), so read them before it is cleared.
+    let port_is = port_read(abar, port, PORT_IS);
     let serr = port_read(abar, port, PORT_SERR);
     port_write(abar, port, PORT_SERR, serr);
-    ack_port_interrupt(abar, port, port_read(abar, port, PORT_IS));
+    ack_port_interrupt(abar, port, port_is);
+    if !reset && PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
+        // Only the reset path identifies the disk. The port's next owner takes it.
+        PORT_RECOVERY[port].store(PORT_RESET_REQUIRED, Ordering::Release);
+        return Err("AHCI: link changed during recovery");
+    }
     let cmd = port_read(abar, port, PORT_CMD);
     port_write(abar, port, PORT_CMD, cmd | PORT_CMD_ST);
     drop(_status_guard);
@@ -1160,6 +1183,19 @@ fn defer_port_recovery(abar: u64, port: usize, state: u8) {
     if !schedule_work(work) {
         PORT_RECOVERY[port].store(state, Ordering::Release);
     }
+}
+
+/// Whether `port` may be given a command. The caller holds `PORT_POLL` and has
+/// acknowledged the port's status. An IDENTIFY asks which disk is attached, so it
+/// settles an earlier link change; any other command is meant for the disk identified
+/// before.
+fn admit_command(port: usize, identifies: bool) -> Result<(), &'static str> {
+    if identifies {
+        PORT_LINK_CHANGED[port].store(false, Ordering::Release);
+    } else if PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
+        return Err("AHCI: link changed before the command");
+    }
+    Ok(())
 }
 
 // =============================================================================
@@ -2000,11 +2036,9 @@ impl AhciController {
             #[cfg(target_arch = "x86_64")]
             {
                 // Quiesce even empty and unsupported ports before exposing RAM to DMA.
-                controller.stop_cmd(port_num);
+                let stopped = controller.stop_cmd(port_num);
                 port_write(abar_virt, port_num, PORT_IE, 0);
-                if port_read(abar_virt, port_num, PORT_CMD) & (PORT_CMD_CR | PORT_CMD_FR) != 0 {
-                    return Err("AHCI: firmware port engine did not stop");
-                }
+                stopped?;
             }
             if dma_index >= MAX_DMA_PORTS {
                 crate::serial_println!(
@@ -2043,6 +2077,15 @@ impl AhciController {
             completion.reset();
         }
 
+        // Stop both engines before giving them new addresses. The HBA may use the old
+        // ones while either runs (AHCI 1.3.1, 3.3.1 and 3.3.3), so a port that does not
+        // stop keeps them and is not attached.
+        if let Err(error) = self.stop_cmd(port_num) {
+            port_write(abar, port_num, PORT_IE, 0);
+            crate::serial_println!("[ahci] Port {} not attached: {}", port_num, error);
+            return None;
+        }
+
         #[cfg(target_arch = "x86_64")]
         {
             // Allocate RAM through the direct map rather than translating the PIE
@@ -2079,9 +2122,6 @@ impl AhciController {
             let virt = virt as u64;
             PORT_DMA.lock()[dma_index] = Some(unsafe { &mut *(virt as *mut PortDmaMem) });
         }
-
-        // Stop command engine before reconfiguring
-        self.stop_cmd(port_num);
 
         // Keep the link out of its low-power states: entering or leaving one
         // sets PxIS.PRCS, which here means a lost link (AHCI 1.3.1, 7.3.1.1).
@@ -2172,17 +2212,21 @@ impl AhciController {
     /// Stop the command engine, then FIS reception, each with the 500 ms the
     /// specification allows it (AHCI 1.3.1, 10.1.2 step 3). FRE may not be
     /// cleared while the command engine runs (10.3.2), so an engine that does
-    /// not stop keeps it, and PxCMD.CR shows the failure.
-    fn stop_cmd(&self, port: usize) {
+    /// not stop keeps it. After an error the HBA may still use the port's memory.
+    fn stop_cmd(&self, port: usize) -> Result<(), &'static str> {
         let abar = self.abar_virt;
         let (_, freq) = read_cntpct_and_freq();
-        for (enable, running) in [(PORT_CMD_ST, PORT_CMD_CR), (PORT_CMD_FRE, PORT_CMD_FR)] {
+        for (enable, running, error) in [
+            (PORT_CMD_ST, PORT_CMD_CR, "AHCI: command engine did not stop"),
+            (PORT_CMD_FRE, PORT_CMD_FR, "AHCI: FIS reception did not stop"),
+        ] {
             let cmd = port_read(abar, port, PORT_CMD);
             port_write(abar, port, PORT_CMD, cmd & !enable);
             if !wait_for_recovery(freq.div_ceil(2), || port_read(abar, port, PORT_CMD) & running == 0) {
-                return;
+                return Err(error);
             }
         }
+        Ok(())
     }
 
     /// Start the command engine for a port.
@@ -2226,8 +2270,9 @@ impl AhciController {
     ///
     /// # Preconditions
     /// DMA structures must be fully set up and cache-cleaned before calling.
+    /// `identifies` is for IDENTIFY DEVICE alone (`admit_command`).
     fn setup_cmd_slot0(
-        &self, port: usize, dma_index: usize, expected_bytes: u32, io: IoContext,
+        &self, port: usize, dma_index: usize, expected_bytes: u32, io: IoContext, identifies: bool,
     ) -> Result<CmdToken, &'static str> {
         let abar = self.abar_virt;
         if port_read(abar, port, PORT_CMD) & PORT_CMD_ST == 0 {
@@ -2253,6 +2298,13 @@ impl AhciController {
         let status_guard = PORT_POLL[port].lock();
         let stale_is = port_read(abar, port, PORT_IS);
         ack_port_interrupt(abar, port, stale_is);
+        if let Err(error) = admit_command(port, identifies) {
+            drop(status_guard);
+            if has_irq {
+                port_write(abar, port, PORT_IE, PXIE_ENABLED);
+            }
+            return Err(error);
+        }
         AHCI_COMPLETIONS[port][0].reset();
         PORT_ACKED_ERRORS[port].store(0, Ordering::Relaxed);
         PORT_ACKED_TFD[port].store(0, Ordering::Relaxed);
@@ -2836,7 +2888,7 @@ impl AhciController {
 
         drop(dma_lock);
 
-        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, io)
+        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, io, true)
     }
 
     /// Set up a multi-sector read DMA command and issue PORT_CI.
@@ -2908,7 +2960,7 @@ impl AhciController {
             dma_cache_clean(dma_ptr, core::mem::size_of::<PortDmaMem>());
         } // DMA lock released
 
-        let token = self.setup_cmd_slot0(port, dma_index, byte_count as u32, io)
+        let token = self.setup_cmd_slot0(port, dma_index, byte_count as u32, io, false)
             .map_err(AhciReadError::Issue)?;
         Ok((token, byte_count))
     }
@@ -2973,7 +3025,7 @@ impl AhciController {
             dma_cache_clean(dma_ptr, core::mem::size_of::<PortDmaMem>());
         } // DMA lock released
 
-        self.setup_cmd_slot0(port, dma_index, buffer.len() as u32, io)
+        self.setup_cmd_slot0(port, dma_index, buffer.len() as u32, io, false)
     }
 
     /// Set up a FLUSH CACHE EXT command and issue PORT_CI.
@@ -3006,7 +3058,7 @@ impl AhciController {
             dma_cache_clean(dma_ptr, core::mem::size_of::<PortDmaMem>());
         } // DMA lock released
 
-        self.setup_cmd_slot0(port, dma_index, 0, io)
+        self.setup_cmd_slot0(port, dma_index, 0, io, false)
     }
 }
 
@@ -3202,7 +3254,7 @@ fn probe_platform_irq(ctrl: &AhciController) {
     }
 
     // Ensure the port is clean before probing.
-    ack_port_interrupt(abar, port_num, 0xFFFF_FFFF);
+    ack_port_interrupt(abar, port_num, port_read(abar, port_num, PORT_IS));
 
     // A device still busy fails the IDENTIFY below, which has its own limit.
     let _ = ctrl.wait_ready(port_num);

@@ -259,10 +259,11 @@ impl VirtioDevice {
 
         // Step 1: Reset the device. It is done when the status reads 0 (virtio 1.0,
         // 4.1.4.3.2). One status read is a port access of about a microsecond, so
-        // the bound is on the order of a second.
+        // the bound is on the order of a second. A reset that ends later would undo
+        // the features and queues set below, so the device is not used.
         self.reset();
         if !(0..RESET_POLLS).any(|_| self.read_status() == 0) {
-            log::warn!("VirtIO: device did not finish its reset, status={:#x}", self.read_status());
+            return Err("VirtIO reset timed out");
         }
 
         // Step 2: Set ACKNOWLEDGE status bit

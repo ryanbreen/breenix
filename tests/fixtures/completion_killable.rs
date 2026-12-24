@@ -84,10 +84,11 @@ thread_local! {
     static SIGNALS:RefCell<signal::types::SignalState>=RefCell::new(signal::types::SignalState::new());
     static CURRENT:RefCell<task::scheduler::Scheduler>=RefCell::new(task::scheduler::Scheduler::new());
 }
-fn send_kill() {
+fn send_kill() { send(signal::constants::SIGKILL); }
+fn send(signal:u32) {
     SIGNALS.with(|state| {
         let state=state.borrow();
-        assert!(state.thread.post_sent(signal::constants::SIGKILL,42,0,true));
+        assert!(state.thread.post_sent(signal,42,0,true));
         assert_eq!(state.thread.mirror.pending(),0,"kill must use the uncollected sender path");
     });
 }
@@ -168,6 +169,14 @@ mod task {
         }
         pub fn current_thread_id()->Option<u64> { Some(1) }
         pub fn with_current<R>(f:impl FnOnce(&mut Scheduler)->R)->Option<R> {
+            // Stages 5 and 6: another processor records the signal, finds this thread
+            // running, and lets the lock go to it.
+            match crate::STAGE.load(crate::Ordering::Relaxed) {
+                5 => crate::send_kill(),
+                6 => crate::send(crate::signal::constants::SIGTERM),
+                _ => {}
+            }
+            if crate::STAGE.load(crate::Ordering::Relaxed)>=5 { crate::STAGE.store(0,crate::Ordering::Relaxed); }
             crate::CURRENT.with(|s|Some(f(&mut s.borrow_mut())))
         }
         pub fn isr_unblock_for_io(tid:u64) { assert_eq!(tid,1); }
@@ -195,7 +204,10 @@ mod syscall {
 }
 static COMPLETION:task::completion::Completion=task::completion::Completion::new();
 fn check_exit(expected:Result<bool,i32>,blocks:u32) {
-    assert_eq!(COMPLETION.wait_timeout_killable(1,1_000_000_000),expected);
+    check_wait(COMPLETION.wait_timeout_killable(1,1_000_000_000),expected,blocks);
+}
+fn check_wait(ended:Result<bool,i32>,expected:Result<bool,i32>,blocks:u32) {
+    assert_eq!(ended,expected);
     assert_eq!(COMPLETION.waiter_tid(),0,"wait left its registration behind");
     assert_eq!(PREEMPT.load(Ordering::Relaxed),1,"syscall preemption was not restored");
     assert_eq!(BLOCKS.load(Ordering::Relaxed),blocks);
@@ -226,6 +238,16 @@ fn uncollected_sigkill_interrupts_before_sleep() {
 fn sigkill_between_preemption_release_and_block_interrupts() {
     STAGE.store(2,Ordering::Relaxed);
     check_exit(Err(4),0);
+}
+#[test]
+fn sigkill_recorded_as_the_wait_takes_the_lock_interrupts() {
+    STAGE.store(5,Ordering::Relaxed);
+    check_exit(Err(4),0);
+}
+#[test]
+fn a_signal_recorded_as_an_interruptible_wait_takes_the_lock_interrupts() {
+    STAGE.store(6,Ordering::Relaxed);
+    check_wait(COMPLETION.wait_timeout(1,1_000_000_000),Err(4),0);
 }
 #[test]
 fn sigkill_after_block_interrupts_and_retires_waiter() {

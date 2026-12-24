@@ -12,7 +12,7 @@ ROOT = Path(os.environ.get("AHCI_ROOT") or Path(__file__).resolve().parents[1])
 
 HARNESS = r'''
 use std::cell::Cell;
-use std::sync::{Mutex, MutexGuard, atomic::{AtomicU8, AtomicU64, Ordering}};
+use std::sync::{Mutex, MutexGuard, atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering}};
 #[allow(unused_imports)]
 use per_cpu as io_cpu;
 use read_failure::AhciReadError;
@@ -33,6 +33,7 @@ COMPLETION_READY
 const OWNER_WITHOUT_TID: u64 = u64::MAX;
 const PORT_READY: u8 = 0;
 static PORT_RECOVERY: [AtomicU8; 1] = [AtomicU8::new(PORT_READY)];
+static PORT_LINK_CHANGED: [AtomicBool; 1] = [AtomicBool::new(false)];
 static AHCI_ABAR: AtomicU64 = AtomicU64::new(0);
 fn ensure_port_ready(_: u64, _: usize) -> Result<(), &'static str> { panic!("unexpected recovery") }
 // The driver's guard type for the port section (`sync::SpinLockGuard` there).
@@ -64,7 +65,14 @@ fn wait_cmd_slot0(token: CmdToken) -> Result<(), &'static str> {
     *DISK.lock().unwrap() = token.0;
     Ok(())
 }
-struct Device { port_num: usize, dma_index: usize }
+struct Device { port_num: usize, dma_index: usize, stats: () }
+// The disk statistics, which admission does not read (block/stats.rs).
+enum Kind { Write }
+struct Request;
+impl Request {
+    fn begin(_: (), Kind::Write: Kind) -> Self { Self }
+    fn completed(self, bytes: usize) { assert_eq!(bytes, 512); }
+}
 impl Device {
     fn is_read_only(&self) -> bool { false }
     fn num_blocks(&self) -> u64 { 1 }
@@ -123,6 +131,7 @@ pub mod block {
     }
 }
 pub mod task {
+    pub mod usage { pub fn io(_: bool, _: usize) {} }
     pub mod thread {
         BLOCK_WAIT_THREAD
         pub enum ThreadState { BlockedOnIO }
@@ -288,7 +297,7 @@ fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     BRAKES.with(|v| v.set(1));
     BASELINE.with(|v| v.set(1));
     REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(true));
-    let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0xa5; 512]);
+    let written = Device { port_num: 0, dma_index: 0, stats: () }.write_blocks(0, 1, &[0xa5; 512]);
     REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(false));
     assert_eq!(written, Ok(()));
     assert_eq!(*DISK.lock().unwrap(), [0xa5; 512]);
@@ -304,7 +313,7 @@ fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
     BRAKES.with(|v| v.set(1));
     BASELINE.with(|v| v.set(1));
     HIGH_PRIORITY_WRITER.with(|v| v.set(true));
-    let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0x5a; 512]);
+    let written = Device { port_num: 0, dma_index: 0, stats: () }.write_blocks(0, 1, &[0x5a; 512]);
     assert_eq!(written, Ok(()), "the pinned slot owner must get CPU time before the deadline");
     assert_eq!(*DISK.lock().unwrap(), [0x5a; 512]);
     assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);

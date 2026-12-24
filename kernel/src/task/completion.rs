@@ -339,19 +339,19 @@ impl Completion {
         let released = crate::task::park::release_baseline();
 
         loop {
-            if wait_mode.signal_pending() {
-                self.waiter.store(0, Ordering::Release);
-                end_current_wait();
-                crate::task::park::retake_baseline(released);
-                return Err(EINTR);
-            }
-
             // Atomic check-and-block: under the scheduler lock, either the
-            // ISR already set done=expected_token (don't block) or we call
-            // block_current_for_io() (sets state=BlockedOnIO).
+            // ISR already set done=expected_token, or a signal the mode admits
+            // is pending (don't block for either), or we call
+            // block_current_for_io() (sets state=BlockedOnIO). A signal's
+            // sender records it before it takes this lock to wake us, so it is
+            // seen here or its wake finds us blocked.
+            let mut interrupted = false;
             let already_done = crate::task::scheduler::with_current(|sched| {
                 if self.done.load(Ordering::Acquire) == expected_token {
                     true
+                } else if wait_mode.signal_pending() {
+                    interrupted = true;
+                    false
                 } else {
                     if let Some(thread) = sched.current_thread_mut() {
                         thread.uninterruptible_io = wait_mode == WaitMode::Uninterruptible;
@@ -369,6 +369,12 @@ impl Completion {
                 end_current_wait();
                 crate::task::park::retake_baseline(released);
                 return Ok(true);
+            }
+            if interrupted {
+                self.waiter.store(0, Ordering::Release);
+                end_current_wait();
+                crate::task::park::retake_baseline(released);
+                return Err(EINTR);
             }
 
             // Switch away until the ISR's complete() -> unblock_for_io()

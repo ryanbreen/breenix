@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "kernel/src/drivers/ahci/mod.rs"
 FIXTURE = ROOT / "tests/fixtures/ahci_interrupt_model.rs"
 
-FUNCTIONS = ("handle_interrupt", "slot0_can_retire", "save_command_errors", "ack_port_interrupt")
+FUNCTIONS = ("handle_interrupt", "slot0_can_retire", "save_command_errors", "ack_port_interrupt", "admit_command")
 
 
 class Interrupt(unittest.TestCase):

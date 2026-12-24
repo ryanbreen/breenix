@@ -64,35 +64,24 @@ fn bcd_to_binary(value: u8) -> u8 {
 
 #[cfg(target_arch = "x86_64")]
 fn read_rtc_raw() -> Result<RTCTime, &'static str> {
-    read_rtc_raw_with(read_rtc_register)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static str> {
-    let now = super::tsc::read_tsc_serialized;
+    use super::tsc::read_tsc_serialized as now;
     let hz = super::tsc::frequency_hz();
-    let timing = cmos::Timing {
-        // 244 us, rounded down: 1/4096 s is 244.1 us.
-        quiet: hz / 4096,
-        budget: hz / 2,
-        gap: hz / 10_000,
-        timeout: hz / 100,
+    // 244 us, rounded down: 1/4096 s is 244.1 us.
+    let timing = cmos::Timing { quiet: hz / 4096, budget: hz / 2 };
+    // The lock and the interrupt mask last for one attempt.
+    let attempt = || {
+        crate::arch_without_interrupts(|| {
+            cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut { now }, read_rtc_register)
+        })
     };
-    cmos::read(
-        &timing,
-        now,
-        || crate::arch_without_interrupts(|| {
-            cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut { now }, &mut read)
-        }),
-        || {
-            let began = now();
-            while now().wrapping_sub(began) < timing.gap {
-                core::hint::spin_loop();
-            }
-        },
-    )
-    .map(decode_rtc)
-    .ok_or("the RTC gave no calendar")
+    let pause = || {
+        let began = now();
+        // 100 us, rounded up.
+        while now().wrapping_sub(began) <= hz / 10_000 {
+            core::hint::spin_loop();
+        }
+    };
+    cmos::read(attempt, pause).map(decode_rtc).ok_or("the RTC gave no calendar")
 }
 
 #[cfg(target_arch = "x86_64")]
