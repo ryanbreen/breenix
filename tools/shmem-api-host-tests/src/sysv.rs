@@ -14,7 +14,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::cell::{Cell, RefCell};
 
-pub(crate) fn ipcperms(perm: &state::IpcPerm, cred: &Credentials, wanted: u32) -> bool {
+pub(crate) fn access_granted(perm: &state::IpcPerm, cred: &Credentials, wanted: u32) -> bool {
     perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
 }
 

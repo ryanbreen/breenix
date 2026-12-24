@@ -38,9 +38,9 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     let calls = std::fs::read_to_string(source).unwrap();
     let globals = item_range(&queue, "pub static MQ_NAMES", "/// What fstat reports");
-    let types = item_range(&queue, "pub struct MqInner", "/// Which of a queue");
+    let types = item_range(&queue, "pub struct MqInner", "fn realtime_ns");
     let constructor = item_range(&queue, "impl MessageQueue {", "    pub fn msgsize(");
-    let drop_impl = item_range(&queue, "impl Drop for MessageQueue", "/// Tell a registered process");
+    let drop_impl = item_range(&queue, "impl Drop for MessageQueue", "/// The permission bits mq_open's");
     let open = item_range(&queue, "fn wanted_access", "/// A queue's status text");
     let open_descriptor = item_range(&calls, "pub(super) fn open_descriptor", "/// mq_unlink(name)");
     std::fs::write(output.join("mq_admission.rs"),

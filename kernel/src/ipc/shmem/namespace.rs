@@ -1,5 +1,5 @@
 //! /dev/shm hooks and descriptor methods shared by both syscall dispatchers.
-use super::{map_range, MappingOrigin, ShmObject};
+use super::ShmObject;
 use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{DirentBatch, IpcFile};
@@ -509,56 +509,7 @@ pub(crate) fn mmap_shm(
     flags: MmapFlags,
     offset: u64,
 ) -> SyscallResult {
-    result((|| {
-        let kind = flags.bits() & 3;
-        if kind == 0 {
-            return Err(errno::EINVAL as u64);
-        }
-        // MAP_SHARED_VALIDATE has the shared type bits plus strict flag checks.
-        const KNOWN: u32 = 3
-            | 0x10
-            | 0x100
-            | 0x800
-            | 0x1000
-            | 0x2000
-            | 0x4000
-            | 0x8000
-            | 0x10000
-            | 0x20000
-            | 0x10_0000
-            | if cfg!(target_arch = "x86_64") {
-                0x40
-            } else {
-                0
-            };
-        if kind == 3 && flags.bits() & !KNOWN != 0 {
-            return Err(errno::EOPNOTSUPP as u64);
-        }
-        // Linux recognizes MAP_GROWSDOWN as a legacy flag but refuses it
-        // for file mappings, including tmpfs: EINVAL, not EOPNOTSUPP.
-        if flags.bits() & 0x100 != 0 {
-            return Err(errno::EINVAL as u64);
-        }
-        let flags = if kind == 3 {
-            MmapFlags::from_bits_truncate((flags.bits() & !3) | 1)
-        } else {
-            flags
-        };
-        let file = file
-            .as_any()
-            .downcast_ref::<ShmFile>()
-            .ok_or(errno::ENODEV as u64)?;
-        map_range(
-            &file.object,
-            addr,
-            len,
-            prot,
-            flags,
-            offset,
-            MappingOrigin::Mmap,
-            flags.contains(MmapFlags::PRIVATE) || file.writable,
-        )
-    })())
+    todo!()
 }
 
 pub fn access_path(

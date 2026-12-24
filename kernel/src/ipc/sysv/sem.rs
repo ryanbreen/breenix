@@ -2,11 +2,11 @@
 //! SEM_UNDO adjustments applied when a task leaves its undo list.
 
 use super::state::{
-    self, try_vec, Attempt, IpcIds, IpcPerm, SemLayout, SemOp, SemSet, SemWaiter, UndoLists, GETALL, GETNCNT, GETPID,
+    self, try_vec, Attempt, ObjectTable, IpcPerm, SemLayout, SemOp, SemSet, SemWaiter, UndoLists, GETALL, GETNCNT, GETPID,
     GETVAL, GETZCNT, IPC_64, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, READ, SEMMNI, SEMMSL, SEMOPM, SEM_INFO, SEM_STAT,
     SEM_STAT_ANY, SEM_UNDO, SETALL, SETVAL, WRITE,
 };
-use super::{caller, ipcperms, now, Caller, Waiters};
+use super::{caller, access_granted, now, Caller, Waiters};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
 use crate::syscall::errno::{E2BIG, EACCES, EAGAIN, EFAULT, EFBIG, EIDRM, EINTR, EINVAL, ENOMEM, EPERM, ERANGE};
@@ -23,12 +23,12 @@ pub(crate) struct Sems {
 /// The semaphore sets of one IPC namespace, and the SEM_UNDO adjustments of
 /// its tasks.
 pub(crate) struct SemTable {
-    pub(crate) ids: IpcIds<Sems>,
+    pub(crate) ids: ObjectTable<Sems>,
     pub(crate) undo: UndoLists,
 }
 
 impl SemTable {
-    pub(crate) const EMPTY: Self = Self { ids: IpcIds::new(SEMMNI), undo: UndoLists::new() };
+    pub(crate) const EMPTY: Self = Self { ids: ObjectTable::new(SEMMNI), undo: UndoLists::new() };
 }
 
 /// The initial namespace's.
@@ -56,7 +56,7 @@ pub fn sys_semget(key: i32, nsems: i32, flags: u32) -> SyscallResult {
         Err(e) => err(e),
         Ok(Some(id)) => match table.ids.get(id) {
             Some(entry) if nsems as usize > entry.obj.set.nsems() => err(EINVAL),
-            Some(entry) if !ipcperms(&entry.perm, &me.cred, state::requested(flags)) => err(EACCES),
+            Some(entry) if !access_granted(&entry.perm, &me.cred, state::requested(flags)) => err(EACCES),
             _ => SyscallResult::Ok(id as u64),
         },
         Ok(None) if nsems == 0 => err(EINVAL),
@@ -168,7 +168,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
         if max >= nsems {
             return err(EFBIG);
         }
-        if !ipcperms(&entry.perm, &me.cred, wanted) {
+        if !access_granted(&entry.perm, &me.cred, wanted) {
             return err(EACCES);
         }
         let attempt = if undoes {
@@ -318,7 +318,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             if !in_set(&entry.obj.set) {
                 return err(EINVAL);
             }
-            if !ipcperms(&entry.perm, &me.cred, WRITE) {
+            if !access_granted(&entry.perm, &me.cred, WRITE) {
                 return err(EACCES);
             }
             entry.obj.set.set_val(num as usize, val, me.pid, t);
@@ -333,7 +333,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             let (nsems, w) = {
                 let table = me.sem().lock();
                 let Some(entry) = table.ids.get(id) else { return err(EINVAL) };
-                if !ipcperms(&entry.perm, &me.cred, WRITE) {
+                if !access_granted(&entry.perm, &me.cred, WRITE) {
                     return err(EACCES);
                 }
                 (entry.obj.set.nsems(), entry.obj.waiters.clone())
@@ -386,7 +386,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
                     _ => table.ids.get(id).map(|entry| (id, entry)),
                 };
                 let Some((sid, entry)) = found else { return err(EINVAL) };
-                if cmd != SEM_STAT_ANY && !ipcperms(&entry.perm, &me.cred, READ) {
+                if cmd != SEM_STAT_ANY && !access_granted(&entry.perm, &me.cred, READ) {
                     return err(EACCES);
                 }
                 let set = &entry.obj.set;

@@ -3942,7 +3942,7 @@ fn handle_fifo_open(
             drop(custody);
             result
         }
-        FifoOpenResult::Block(partner_opens_seen) => {
+        FifoOpenResult::Block(seen) => {
             // Need to block waiting for the other end
             // Following the TCP blocking pattern with proper HLT loop
             let mut open = Some(PendingFifoOpen {
@@ -4003,9 +4003,8 @@ fn handle_fifo_open(
                 // The other end might have opened between:
                 //   - when the open (or the last recheck) returned Block
                 //   - when we set thread state to Blocked
-                // If other end opened during that window, add_reader/add_writer
-                // would have tried to wake us but unblock() would have done nothing.
-                let checked = recheck_fifo_open(&entry, for_write, partner_opens_seen);
+                // A wake in that window finds nothing to unblock.
+                let checked = recheck_fifo_open(&entry, for_write, seen);
                 if let FifoOpenResult::Error(e) = checked {
                     return fail_pending_fifo_open(thread_id, &entry, e as u64);
                 }
@@ -4028,7 +4027,7 @@ fn handle_fifo_open(
                 // see `blocking_io::wait_prepared`.
 
                 // HLT loop - wait for timer interrupt which will switch to another thread
-                // When other end opens, add_reader/add_writer will call unblock(tid)
+                // The other end's open unblocks this thread.
                 loop {
                     // Check for pending signals that should interrupt this syscall
                     if let Some(e) = crate::syscall::check_signals_for_restartable_wait() {
@@ -4093,7 +4092,7 @@ fn handle_fifo_open(
                 #[cfg(target_arch = "aarch64")]
                 {}
 
-                let checked = recheck_fifo_open(&entry, for_write, partner_opens_seen);
+                let checked = recheck_fifo_open(&entry, for_write, seen);
                 if let FifoOpenResult::Error(e) = checked {
                     return fail_pending_fifo_open(thread_id, &entry, e as u64);
                 }

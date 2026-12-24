@@ -26,6 +26,11 @@ pub(crate) fn sys_mknodat(dirfd: i32, pathname: u64, mode: u32, dev: u64) -> Sys
     };
     mknodat_path(dirfd, &raw, mode, dev)
 }
+/// Whether `cred` may make a node of type `kind` with device number `dev`.
+fn may_make_device(kind: u16, dev: u64, cred: &Credentials) -> Result<(), u64> {
+    todo!()
+}
+
 pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u64) -> SyscallResult {
     let raw = raw.as_ref();
     let kind = match super::fifo_policy::node_type(mode) {
@@ -69,13 +74,8 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         Err(crate::fs::errno::Errno(ENOENT)) => {}
         Err(e) => return SyscallResult::Err(e.into()),
     }
-    // Linux's zero-device character whiteout is exempt from CAP_MKNOD.
-    let device_node = crate::process::privilege::Operation::DeviceNode;
-    if (kind == 0o020000 || kind == 0o060000)
-        && !(kind == 0o020000 && dev as u32 == 0)
-        && !crate::process::privilege::allowed(&cred, device_node)
-    {
-        return SyscallResult::Err(device_node.errno());
+    if let Err(errno) = may_make_device(kind, dev, &cred) {
+        return SyscallResult::Err(errno);
     }
     let (mode, inherit) = super::fifo_policy::creation_mode_in(attrs.attrs, mode, &cred, gid, false);
     let attrs = InodeAttrs::new(mode.into(), cred.euid, gid);

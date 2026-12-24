@@ -898,10 +898,19 @@ fn fifo_nonblocking_writer_enxio_takes_no_reference() {
         fifo::open_fifo_write(&entry, true),
         fifo::FifoOpenResult::Error(6)
     ));
-    let entry = entry.lock();
-    assert_eq!((entry.readers, entry.writers), (0, 0));
-    assert_eq!(entry.writer_opens, 0);
-    assert!(entry.buffer.is_none());
+    {
+        let entry = entry.lock();
+        assert_eq!((entry.readers, entry.writers), (0, 0));
+        assert!(entry.buffer.is_none());
+    }
+    // The refused open is no partner for a reader that opens later.
+    let fifo::FifoOpenResult::Block(seen) = fifo::open_fifo_read(&entry, false) else {
+        panic!("blocking reader");
+    };
+    assert!(matches!(
+        fifo::recheck_fifo_open(&entry, false, seen),
+        fifo::FifoOpenResult::Block(_)
+    ));
 }
 
 fn handle(ino: u64, incarnation: u64) -> alloc::sync::Arc<fs::vfs::VNode> {

@@ -5,10 +5,9 @@ use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::mq_store::{self as store, Channel, MqAttr, NameTable, Usage};
+use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Usage};
 use crate::process::{self, Dirs, Ids, Manager, Process};
 use crate::syscall::errno::{EACCES, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH};
-use crate::task::waitqueue::WaitQueueHead;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     Arc,
@@ -28,7 +27,7 @@ pub fn initial() -> Ipc {
 }
 
 #[derive(Debug)]
-pub struct MqNotify;
+pub struct Registration;
 
 fn realtime_ns() -> i64 {
     0

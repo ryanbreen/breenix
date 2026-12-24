@@ -503,81 +503,44 @@ pub enum MappingOrigin {
     /// its protection changed only by the window interface.
     Window,
 }
-/// Linux VM-open accounting is per VMA, including splits and fork.
+/// A VMA's hold on a shared object.
 #[derive(Debug)]
 pub struct ShmMapping {
-    object: Arc<ShmObject>,
-    origin: MappingOrigin,
-    may_write: bool,
-    pid: i32,
-    counted: bool,
     pub(crate) tree_reader: Option<Arc<crate::window::readers::Reader>>,
 }
 impl ShmMapping {
     pub fn new(object: &Arc<ShmObject>) -> Self {
-        Self::with_origin(object, MappingOrigin::SysV, true)
+        todo!()
     }
     pub fn with_origin(object: &Arc<ShmObject>, origin: MappingOrigin, may_write: bool) -> Self {
-        Self::for_pid(object, origin, may_write, current_pid())
-    }
-    fn for_pid(object: &Arc<ShmObject>, origin: MappingOrigin, may_write: bool, pid: i32) -> Self {
-        object.maps.fetch_add(1, Ordering::AcqRel);
-        if origin == MappingOrigin::SysV {
-            object.record_activity(true, pid);
-        }
-        Self {
-            object: object.clone(),
-            origin,
-            may_write,
-            pid,
-            counted: true,
-            tree_reader: None,
-        }
+        todo!()
     }
     pub fn fork(&self, pid: i32) -> Self {
-        Self::for_pid(&self.object, self.origin, self.may_write, pid)
+        todo!()
     }
-    /// Transfer the original VMA's lifetime to its replacement. Extra split
-    /// pieces use ordinary clone/open accounting; this row is still open.
     pub fn replacement(&mut self) -> Self {
-        debug_assert!(self.counted);
-        self.counted = false;
-        Self {
-            object: self.object.clone(),
-            origin: self.origin,
-            may_write: self.may_write,
-            pid: self.pid,
-            counted: true,
-            tree_reader: self.tree_reader.take(),
-        }
+        todo!()
     }
     pub fn object(&self) -> &Arc<ShmObject> {
-        &self.object
+        todo!()
     }
     pub fn may_write(&self) -> bool {
-        self.may_write
+        todo!()
     }
     pub fn origin(&self) -> MappingOrigin {
-        self.origin
+        todo!()
     }
     pub fn matches_attachment(&self, start: u64, offset: u64, addr: u64) -> bool {
-        self.origin == MappingOrigin::SysV && start.checked_sub(offset) == Some(addr)
+        todo!()
     }
 }
 impl Clone for ShmMapping {
     fn clone(&self) -> Self {
-        let mut piece = Self::for_pid(&self.object, self.origin, self.may_write, self.pid);
-        piece.tree_reader = self.tree_reader.clone();
-        piece
+        todo!()
     }
 }
 impl Drop for ShmMapping {
     fn drop(&mut self) {
-        if self.counted {
-            self.object.maps.fetch_sub(1, Ordering::AcqRel);
-            if self.origin == MappingOrigin::SysV {
-                self.object.record_activity(false, self.pid);
-            }
-        }
+        todo!()
     }
 }

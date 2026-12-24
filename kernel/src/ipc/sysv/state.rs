@@ -6,7 +6,7 @@
 //! does so fallibly and reports ENOMEM, since a user's calls drive it. The
 //! host tests in tests/sysv_ipc_state.rs build this file on its own.
 
-use crate::syscall::errno::{E2BIG, EEXIST, EINVAL, ENOENT, ENOMEM, ENOSPC, ERANGE};
+use crate::syscall::errno::{EEXIST, EINVAL, ENOENT, ENOMEM, ERANGE};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -89,9 +89,6 @@ pub const SHMALL: u64 = u64::MAX - (1 << 24);
 /// Permission bits, as in a mode's low three.
 pub const READ: u32 = 4;
 pub const WRITE: u32 = 2;
-
-/// An identifier is `seq * SEQ_MULTIPLIER + index`, as on Linux.
-const SEQ_MULTIPLIER: i32 = 32768;
 
 /// A vector of `len` copies of `value`, or ENOMEM.
 pub fn try_vec<T: Copy>(len: usize, value: T) -> Result<Vec<T>, i32> {
@@ -200,23 +197,8 @@ impl IpcPerm {
         IpcPerm { key, uid: euid, gid: egid, cuid: euid, cgid: egid, mode: flags & 0o777, seq: 0 }
     }
 
-    /// Whether a process with effective user `euid`, and group membership
-    /// `in_group`, is granted every bit of `wanted` (READ, WRITE). The owner
-    /// class applies to the owner and the creator, the group class to the
-    /// owner's and the creator's groups; an effective user of 0 is always
-    /// granted, as Linux grants CAP_IPC_OWNER.
     pub fn permits(&self, euid: u32, in_group: impl Fn(u32) -> bool, wanted: u32) -> bool {
-        if euid == 0 {
-            return true;
-        }
-        let granted = if euid == self.uid || euid == self.cuid {
-            self.mode >> 6
-        } else if in_group(self.gid) || in_group(self.cgid) {
-            self.mode >> 3
-        } else {
-            self.mode
-        } & 7;
-        granted & wanted == wanted
+        todo!()
     }
 
     /// Whether `euid` may change or remove the object: the owner, the
@@ -239,10 +221,8 @@ impl IpcPerm {
     }
 }
 
-/// The access an xxxget of an existing key asks for: every class's bits of
-/// `flags` folded together, as Linux checks them.
 pub fn requested(flags: u32) -> u32 {
-    ((flags >> 6) | (flags >> 3) | flags) & 7
+    todo!()
 }
 
 /// One object of a class and its permission record.
@@ -252,16 +232,15 @@ pub struct Entry<T> {
 }
 
 /// One class's objects by identifier, and the keys that name them.
-pub struct IpcIds<T> {
+pub struct ObjectTable<T> {
     slots: Vec<Option<Entry<T>>>,
     keys: VecMap<i32, usize>,
-    seq: u16,
     limit: usize,
 }
 
-impl<T> IpcIds<T> {
+impl<T> ObjectTable<T> {
     pub const fn new(limit: usize) -> Self {
-        IpcIds { slots: Vec::new(), keys: VecMap::new(), seq: 0, limit }
+        ObjectTable { slots: Vec::new(), keys: VecMap::new(), limit }
     }
 
     /// What an xxxget of `key` with `flags` finds: Some(id) of an existing
@@ -278,24 +257,8 @@ impl<T> IpcIds<T> {
         }
     }
 
-    /// Add an object: its new identifier, ENOSPC when the class is full or
-    /// ENOMEM. A key other than IPC_PRIVATE then names it.
-    pub fn insert(&mut self, mut perm: IpcPerm, obj: T) -> Result<i32, i32> {
-        let index = match self.slots.iter().position(Option::is_none) {
-            Some(index) => index,
-            None if self.slots.len() < self.limit => {
-                try_push(&mut self.slots, None)?;
-                self.slots.len() - 1
-            }
-            None => return Err(ENOSPC),
-        };
-        if perm.key != IPC_PRIVATE {
-            self.keys.insert(perm.key, index)?;
-        }
-        perm.seq = self.seq;
-        self.seq = self.seq.wrapping_add(1);
-        self.slots[index] = Some(Entry { perm, obj });
-        Ok(self.id_of(index))
+    pub fn insert(&mut self, perm: IpcPerm, obj: T) -> Result<i32, i32> {
+        todo!()
     }
 
     pub fn get(&self, id: i32) -> Option<&Entry<T>> {
@@ -329,20 +292,12 @@ impl<T> IpcIds<T> {
         entry.perm.key = IPC_PRIVATE;
     }
 
-    /// Every object, with its identifier.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (i32, &mut Entry<T>)> {
-        self.slots.iter_mut().enumerate().filter_map(|(index, slot)| {
-            let entry = slot.as_mut()?;
-            Some((i32::from(entry.perm.seq) * SEQ_MULTIPLIER + index as i32, entry))
-        })
+        core::iter::from_fn(|| todo!())
     }
 
-    /// Every object, with its identifier.
     pub fn iter(&self) -> impl Iterator<Item = (i32, &Entry<T>)> {
-        self.slots.iter().enumerate().filter_map(|(index, slot)| {
-            let entry = slot.as_ref()?;
-            Some((i32::from(entry.perm.seq) * SEQ_MULTIPLIER + index as i32, entry))
-        })
+        core::iter::from_fn(|| todo!())
     }
 
     /// How many objects the class holds.
@@ -361,30 +316,16 @@ impl<T> IpcIds<T> {
         self.slots.iter().rposition(|slot| slot.as_ref().is_some_and(&keep)).unwrap_or(0)
     }
 
-    /// The object at index `index`, as Linux's xxx_STAT commands take it
-    /// (the index bits of an identifier), with its identifier.
     pub fn at_index(&self, index: i32) -> Option<(i32, &Entry<T>)> {
-        if index < 0 {
-            return None;
-        }
-        let index = (index % SEQ_MULTIPLIER) as usize;
-        let entry = self.slots.get(index)?.as_ref()?;
-        Some((self.id_of(index), entry))
+        todo!()
     }
 
     fn id_of(&self, index: usize) -> i32 {
-        let seq = self.slots[index].as_ref().map_or(0, |entry| entry.perm.seq);
-        i32::from(seq) * SEQ_MULTIPLIER + index as i32
+        todo!()
     }
 
     fn index(&self, id: i32) -> Option<usize> {
-        if id < 0 {
-            return None;
-        }
-        let index = (id % SEQ_MULTIPLIER) as usize;
-        let seq = id / SEQ_MULTIPLIER;
-        let entry = self.slots.get(index)?.as_ref()?;
-        (i32::from(entry.perm.seq) == seq).then_some(index)
+        todo!()
     }
 }
 
@@ -454,32 +395,8 @@ impl MsgQueue {
         }
     }
 
-    /// msgrcv into `size` bytes: the message `select` picks, cut to `size`
-    /// when `noerror`; None when no message matches; E2BIG, leaving it
-    /// queued, when it is longer than `size` without `noerror`. Select::Copy
-    /// leaves the message queued and the queue's times and pids unchanged,
-    /// can fail with ENOMEM, and never truncates: a message longer than
-    /// `size` is EINVAL even with `noerror`, as Linux's copy_msg gives it.
     pub fn receive(&mut self, select: Select, size: usize, noerror: bool, pid: i32, now: i64) -> Result<Option<Message>, i32> {
-        let Some(index) = self.find(select) else { return Ok(None) };
-        let len = self.msgs[index].text.len();
-        if len > size && !noerror {
-            return Err(E2BIG);
-        }
-        if let Select::Copy(_) = select {
-            if len > size {
-                return Err(EINVAL);
-            }
-            let m = &self.msgs[index];
-            let text = try_copy(&m.text)?;
-            return Ok(Some(Message { mtype: m.mtype, text }));
-        }
-        let Some(mut msg) = self.msgs.remove(index) else { return Ok(None) };
-        self.cbytes -= msg.text.len();
-        msg.text.truncate(size);
-        self.lrpid = pid;
-        self.rtime = now;
-        Ok(Some(msg))
+        todo!()
     }
 }
 

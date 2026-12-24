@@ -98,6 +98,13 @@ pub fn map_window_reader(obj: &Arc<ShmObject>, len: u64,
         MappingOrigin::Window, false, Some(reader))
 }
 
+/// Where a mapping of `len` bytes starts. The mapping lock held exclusive.
+fn place(
+    process: &mut crate::memory::address_space::SpaceMut<'_>, addr: u64, len: u64, flags: MmapFlags,
+) -> Result<u64, u64> {
+    todo!()
+}
+
 fn map_range_with_reader(
     obj: &Arc<ShmObject>, addr: u64, len: u64, prot: Protection, flags: MmapFlags,
     offset: u64, origin: MappingOrigin, may_write: bool,
@@ -118,63 +125,8 @@ fn map_range_with_reader(
     let address_space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
     let (start, populate) = {
         let process = &mut address_space.change_current();
-        let fixed = flags.contains(MmapFlags::FIXED) || flags.contains(MmapFlags::FIXED_NOREPLACE);
-        #[cfg(target_arch = "x86_64")]
-        let low = flags.bits() & 0x40 != 0 && !fixed;
-        #[cfg(target_arch = "aarch64")]
-        let low = false;
-        let floor = if low {
-            0x4000_0000
-        } else {
-            crate::memory::vma::MMAP_REGION_START
-        };
-        let ceiling = if low {
-            0x8000_0000
-        } else {
-            crate::memory::vma::MMAP_REGION_END
-        };
-        let in_range = |start: u64| {
-            memory_common::is_page_aligned(start)
-                && start >= floor
-                && start
-                    .checked_add(len)
-                    .is_some_and(|end| end <= crate::memory::vma::MMAP_REGION_END)
-        };
-        if process.tables.table.is_none() {
-            return Err(ENOMEM as u64);
-        }
         let hint = process.mapping.mmap_hint;
-        let start = if fixed {
-            if !in_range(addr) {
-                return Err(EINVAL as u64);
-            }
-            addr
-        } else {
-            let requested = memory_common::round_down_to_page(addr);
-            if in_range(requested)
-                && process.mapping.overlapping_vma(requested, requested + len).is_none()
-            {
-                requested
-            } else {
-                if low {
-                    let mut end = ceiling;
-                    loop {
-                        let start = end
-                            .checked_sub(len)
-                            .filter(|a| *a >= floor)
-                            .ok_or(ENOMEM as u64)?;
-                        if let Some(vma) = process.mapping.overlapping_vma(start, end)
-                        {
-                            end = vma.start.as_u64();
-                        } else {
-                            break start;
-                        }
-                    }
-                } else {
-                    memory_common::place_below_hint(process, len).ok_or(ENOMEM as u64)?
-                }
-            }
-        };
+        let start = place(process, addr, len, flags)?;
         // MAP_LOCKED locks the mapping as mlock would: past RLIMIT_MEMLOCK is
         // EAGAIN (mmap(2)), and room for the lock is reserved, before the
         // range is cleared, so a refusal leaves the mapping a MAP_FIXED

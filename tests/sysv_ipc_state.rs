@@ -110,7 +110,7 @@ fn perm(key: i32, mode: u32) -> IpcPerm {
 
 #[test]
 fn keys_resolve_to_create_existing_or_errors() {
-    let mut ids: IpcIds<u32> = IpcIds::new(8);
+    let mut ids: ObjectTable<u32> = ObjectTable::new(8);
     assert_eq!(ids.resolve(77, 0), Err(syscall::errno::ENOENT));
     assert_eq!(ids.resolve(77, IPC_CREAT), Ok(None));
     let id = ids.insert(perm(77, 0o600), 1).unwrap();
@@ -126,7 +126,7 @@ fn keys_resolve_to_create_existing_or_errors() {
 
 #[test]
 fn private_objects_are_distinct_and_never_found_by_key() {
-    let mut ids: IpcIds<u32> = IpcIds::new(8);
+    let mut ids: ObjectTable<u32> = ObjectTable::new(8);
     let a = ids.insert(perm(IPC_PRIVATE, 0o600), 1).unwrap();
     let b = ids.insert(perm(IPC_PRIVATE, 0o600), 2).unwrap();
     assert_ne!(a, b);
@@ -135,7 +135,7 @@ fn private_objects_are_distinct_and_never_found_by_key() {
 
 #[test]
 fn a_removed_id_stays_dead_when_its_slot_is_reused() {
-    let mut ids: IpcIds<u32> = IpcIds::new(8);
+    let mut ids: ObjectTable<u32> = ObjectTable::new(8);
     let old = ids.insert(perm(5, 0o600), 1).unwrap();
     assert_eq!(ids.remove(old).map(|e| e.obj), Some(1));
     assert!(ids.get(old).is_none());
@@ -149,7 +149,7 @@ fn a_removed_id_stays_dead_when_its_slot_is_reused() {
 
 #[test]
 fn a_full_class_refuses_with_enospc() {
-    let mut ids: IpcIds<u32> = IpcIds::new(2);
+    let mut ids: ObjectTable<u32> = ObjectTable::new(2);
     ids.insert(perm(1, 0o600), 1).unwrap();
     ids.insert(perm(2, 0o600), 2).unwrap();
     assert_eq!(ids.insert(perm(3, 0o600), 3), Err(syscall::errno::ENOSPC));
@@ -157,7 +157,7 @@ fn a_full_class_refuses_with_enospc() {
 
 #[test]
 fn forget_key_keeps_the_id_and_frees_the_key() {
-    let mut ids: IpcIds<u32> = IpcIds::new(8);
+    let mut ids: ObjectTable<u32> = ObjectTable::new(8);
     let id = ids.insert(perm(9, 0o600), 1).unwrap();
     ids.forget_key(id);
     assert_eq!(ids.resolve(9, 0), Err(syscall::errno::ENOENT));
@@ -468,7 +468,7 @@ fn exec_takeover_moves_a_tasks_list_to_its_new_id() {
 
 #[test]
 fn identifier_tables_count_and_find_by_index() {
-    let mut ids: IpcIds<u32> = IpcIds::new(8);
+    let mut ids: ObjectTable<u32> = ObjectTable::new(8);
     assert_eq!((ids.in_use(), ids.highest_index()), (0, 0));
     let a = ids.insert(perm(1, 0o600), 1).unwrap();
     let b = ids.insert(perm(2, 0o600), 2).unwrap();
@@ -515,7 +515,7 @@ fn shm_info_structures_report_limits_or_use() {
 
 #[test]
 fn the_highest_index_can_skip_objects_that_no_longer_exist() {
-    let mut ids: IpcIds<bool> = IpcIds::new(8);
+    let mut ids: ObjectTable<bool> = ObjectTable::new(8);
     ids.insert(perm(1, 0o600), true).unwrap();
     ids.insert(perm(2, 0o600), true).unwrap();
     ids.insert(perm(3, 0o600), false).unwrap();

@@ -37,13 +37,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use state::IpcPerm;
 
-/// Whether `cred` is granted every bit of `wanted` (state::READ, state::WRITE)
-/// on an object with `perm`: POSIX's owner, group and other classes, where
-/// the creator counts as an owner and the creator's group as the group, and
-/// an effective user of 0 is always granted. Supplementary groups count for
-/// the group class, as on Linux, where POSIX names only the effective group.
-pub(crate) fn ipcperms(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
-    perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
+pub(crate) fn access_granted(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
+    todo!()
 }
 
 /// The calling process, read before any table is locked: credentials and
@@ -280,15 +275,8 @@ fn task_of(row: ProcessId, process: &Process) -> (Ipc, u64, i32) {
     (process.namespaces.ipc(), task, process.thread_group_id.unwrap_or(task) as i32)
 }
 
-/// Row `pid` is about to end: its task leaves its SEM_UNDO list, before the
-/// commit that makes the row a zombie its parent can reap, as on Linux,
-/// where exit_sem runs before exit_notify. Called with no lock held.
 pub fn row_exit(pid: ProcessId) {
-    wake_deferred();
-    let task = crate::process::with_process_manager(|manager| manager.get_process(pid).map(|p| task_of(pid, p)));
-    if let Some((ipc, row, tgid)) = task.flatten() {
-        task_exit(&ipc, row, tgid, false);
-    }
+    todo!()
 }
 
 /// The calling task moves to another IPC namespace (unshare(2), setns(2)), or
