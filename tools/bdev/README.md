@@ -146,7 +146,10 @@ bdev --host arm64-dev sync-userland --status
 
 The first is the daily step: the named commands, from Wonderland's `main`. The second
 takes every program that a change in Wonderland since the box's own commits can reach,
-through a crate it uses or a file it embeds.
+through a crate it uses or a file it embeds. In the manifest of Wonderland's workspace, a
+profile section for one package counts as a change of that package. The list of members and
+a new or removed entry of `[workspace.dependencies]` count for nothing, because the packages
+that they concern change too. Any other change there takes every program.
 `--wonderland` is another branch or commit, or the path of a checkout, whose commit it
 takes. Commit first, because the box records what it runs. No commit in Breenix is
 involved: these syncs build with the libbreenix of the Breenix commit that the box's
