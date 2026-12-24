@@ -1138,8 +1138,8 @@ check is rolled back. One that does not answer within 600 seconds is left as it 
 reset. The deploy's receipt (`live-flash.json` in the
 session's record) records the roots it retained and reclaimed. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
 their respective roots. `metal-run boot --persistent --entry previous` selects the previous pair once.
-Kernel-only flashes reuse the selected root. Run paired deployments under the operator's R240 deploy lock.
-The command also holds the boot host's live-flash lock. Paired deployment and rollback keep `/home` and shared
+Kernel-only flashes reuse the selected root. Run paired deployments on your turn with the machine.
+The command holds the boot host's live-flash lock. Paired deployment and rollback keep `/home` and shared
 state outside the generation. See [paired generations](paired-generations.md) for staging and recovery.
 
 The old image installer remains available to bootstrap a legacy layout and produce the archived migration

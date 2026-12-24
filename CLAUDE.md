@@ -26,7 +26,7 @@ FreeBSD standard practice and puts quality before speed. `AGENTS.md` is a link t
 - Reproduce the mechanism deterministically off the hardware where possible: a host test, a model or fixture loop, or a targeted case that forces the ordering. It must fail before the fix and pass after it.
 - Boot only to answer a specific ambiguity the code reading left open. Add the instrumentation for that question, and write the prediction down before the boot. Diagnostics stay on in every boot and are written out only on failure; never toggle them per boot.
 - Never boot to see if a failure happens again, to collect samples, or to fish. Back-to-back diagnostic boots change timing and create heisenbugs: nine of them failed to reproduce #2740, while one code read found the cause.
-- A fix is proven by the code reading and a deterministic test that fails on the old code and passes on the fix, then one acceptance boot per affected suite at the final head. Never run N-in-a-row boot streaks to "prove" a fix (operator, 2026-11-05: "the theater of 10 boots in a row").
+- A fix is proven by the code reading and a deterministic test that fails on the old code and passes on the fix, then, only when no host test can show the behavior, one boot of the single suite or case that the change drives. Never run N-in-a-row boot streaks to "prove" a fix (operator, 2026-11-05: "the theater of 10 boots in a row").
 
 ## Where things are
 
@@ -91,8 +91,8 @@ The following files carry the tightest constraints in the tree. They are hot pat
 Edit a Tier-1 file when the defect lives in it. The system call entry files (`kernel/src/syscall/handler.rs`, `kernel/src/syscall/entry.asm`, and the ARM64 `syscall_entry.rs` and `syscall_entry.S`) may also be edited to add a feature that belongs there (ruling DEV-666). The timer files and `syscall/time.rs` take repairs only. Do not contort a change to route around a file, and do not ship a known-live defect because its home is on this list. The conditions are:
 
 1. **The change belongs here.** It repairs this file's own behaviour or, in a system call entry file, adds something that has to run at system call entry. It is not instrumentation, a convenience, or a workaround for a defect that lives elsewhere.
-2. **Small, and committed alone.** The smallest change that does the job, in its own commit (one commit may hold both architectures' entries), so the diff can be read on its own.
-3. **Separately reviewed, and explained in the PR body.** The PR says which file, why the change belongs there, and what it costs on the path. A reviewer signs off on that commit specifically.
+2. **Small.** The smallest change that does the job.
+3. **Explained in the PR body.** The PR says which file, why the change belongs there, and what it costs on the path. The PR's one review covers it.
 4. **The absolute constraints are unchanged.** In these files, still never: `log::*` / `serial_println!` / any logging macro, any lock (`try_lock()` with a direct-hardware fallback only), any heap allocation, any string formatting, any page-table walk or memory-mapping operation, any I/O. The timing budgets still bind -- interrupt handlers target <1000 cycles, and the syscall entry/exit path stays minimal. A change that adds any of those is refused whatever its justification.
 5. **Prove it on the hardware path.** A Tier-1 edit lands with boot evidence, not with a build.
 

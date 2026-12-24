@@ -180,15 +180,13 @@ local A answers and NXDOMAIN responses without external DNS or Google access.
 
 ## Shared host slots
 
-ARM64 boots use the Mac boot slot; builds use four Cargo jobs and background priority, and boots run at normal
-priority with their windows open. Do not wait for a quiet host.
+ARM64 boots use the Mac boot slot, and run at normal priority with their windows open. Builds run in a [lane](lanes.md). Do not wait for a quiet host.
 
 Every launcher calls `host_slot_quiet`, with the manifests of the suites it runs, just
 before it starts its VM. No boot
 waits for a quiet host by default: the wait held the boot lease behind other work, for up to
 45 minutes on the Mac, while every other lane queued, and
-on the Mac it measured no smaller guest stalls (#1376, #1383). Boots record their load so a timing failure can be compared with main
-under the same load. Nothing limits other work on the host. For one invocation,
+on the Mac it measured no smaller guest stalls (#1376, #1383). Boots record their load. Nothing limits other work on the host. For one invocation,
 `BREENIX_QUIET=1` or `0` forces or skips the wait, and `BREENIX_QUIET_MAX_LOAD`,
 `BREENIX_QUIET_MAX_GAP_MS` and `BREENIX_QUIET_MAX_WAIT` (seconds) replace the thresholds
 and the cap.
@@ -203,8 +201,8 @@ physical host's contention as the gate VM saw it.
 Use `scripts/boot-interactive.sh` or `run.sh` for a Mac boot. The shared helper
 queues VMs behind one Mac lease. VM deployment and the
 suite panel are part of that lifetime. Stop the run to stop its VM and free the
-lease. An unqueued running, paused or suspended Breenix VM must be stopped by its
-owner before a queued deployment can proceed; launchers must not stop or delete
+lease. An unqueued running, paused or suspended Breenix VM, other than the
+[development VM](dev-vm.md), must be stopped by its owner before a queued deployment can proceed; launchers must not stop or delete
 other lanes' VMs by name pattern.
 
 Keep the permanent lease files under `/tmp/breenix-host-slots`; do not remove
@@ -229,65 +227,8 @@ own registered VM.
 
 Run the helper tests without a VM with `python3 tests/host_slots_test.py`.
 
-The x86 Run Inspector launcher leases a persistent checkout keyed by the requesting
-worktree, fetches and checks out the exact requested commit, and retains Cargo targets
-between runs. Evidence remains private to each run and is removed remotely after harvest.
-It keeps fresh private Cargo homes for nested builds. Artifact reuse requires Linux
-private mount namespaces, which give each source tree and Cargo home stable compiler
-paths without sharing their locks. Uncached direct gates retain the host's normal build.
-The userspace cache hashes sources,
-local libraries, build/packing scripts, fonts, Cargo and mke2fs configuration,
-profile/compiler-wrapper environment, a private external Rust library snapshot and each workspace toolchain identity. A key is published only after a
-clean rebuild produces byte-identical ELFs and disk images. Gate ext2 images populate through libext2fs for deterministic block placement, with explicit geometry, UUID, hash seed and creation time, then normalize
-inode timestamps/generations and backup superblock bookkeeping before that comparison.
-Each hit checks artifact checksums and copies images rather than sharing writable disks.
-
-`breenix-runs run x86 --fresh` uses a disposable clean checkout and bypasses artifact
-reuse for timing comparisons on the same commit, and requires a previously verified
-entry for the explicit byte comparison. `[gate-phase]` output records checkout,
-userspace build, repacking, clean verification, kernel build, lease waits and boot times;
-cache hits report their key and restore time. The shared cache targets 12 GiB total
-for lane trees, disposable fresh trees and artifacts; this is a soft budget while entries
-are leased. A hard 15 GiB filesystem free-space floor is checked before checkout,
-cache misses and kernel builds, including cache hits. This filesystem measurement also
-covers canonical sources, legacy clones and run evidence outside the cache. `BREENIX_GATE_CACHE_DIR`, `BREENIX_GATE_CACHE_GB` and `BREENIX_GATE_FREE_GB` on
-the execution host override these settings. LRU eviction skips leased entries; an unmet
-free-space floor prints GATE: FAIL before building. Post-run eviction is best effort
-and cannot change a completed gate verdict. Owner records under owners/ contain the
-run id, PID/process birth, host boot id, start time, heartbeat and state; permanent
-flocks under locks/ remain the authoritative eviction protection. Normal runs create
-no per-run source clone. Fresh trees are removed when their gate ends, including
-catchable signals; idle eviction reclaims abandoned fresh trees. Abandoned legacy
-clones are reclaimed only after their timestamped run identity is at least an hour
-old and a /proc scan of command lines, current directories and open files finds no
-owning process, including gates killed before DONE.
-Evidence is harvested after the lane lease ends and retained remotely after a disconnect.
-
 Lists of suites run on ARM64 QEMU and x86-metal ("Several suites in one boot" in
 `docs/suites/README.md`).
-
-<!-- claim-lint:ok: running owners are kept by testTerminalTombstonesArePrunedButRunningAndRecentClaimsRemain in
-tools/breenix-runs/Tests/BreenixRunsTests/DetachedGateTests.swift -->
-Run Inspector streams both beast serial logs into its local run directory over a separate
-owned SSH connection. It registers the gate with Vigil at launch, before building or receiving
-serial bytes, with the launcher's PID and links to the local files. The gate runs in a detached remote session with an exclusive per-run launch claim,
-so losing either SSH connection cannot cancel it or start a second gate. The Mac
-reconnects with bounded consecutive retries, resumes build/boot output and serials at
-their byte offsets, and deduplicates serial replay; `reconnects.jsonl` records each attempt. The single `beast` SSH alias follows the Mac's SSH configuration.
-Local signals, owner death and exhausted gate retries request cancellation with a durable
-owner marker, then harvest evidence after quiescence. Serial failures only degrade the live
-view. If cancellation cannot reach beast, the launcher names the remote evidence and owner,
-warns about the lane lock and provides `breenix-runs recover x86 <run-id>` to stop, harvest
-and clean up later. Completed launch tombstones are retained for seven days and pruned on
-subsequent launches; running owners are never pruned.
-After the remote owner records its final result it stops the stream and pulls the remote evidence before finishing Vigil. Interrupted gates,
-failed builds and failed evidence pulls finish with nonzero status; captured remote evidence
-is harvested after the supervisor has stopped. Runs with no boot directories still receive a
-finished record. Registration subprocesses are
-bounded and run outside the serial frame lock. The stream reader uses nonblocking writes so
-EOF and its heartbeat deadline remain effective when output stalls.
-Duplicate suite IDs are rejected. Single-suite boots keep their
-final panel as before. Run cache helper tests with `python3 tests/gate_cache_test.py`.
 
 
 ## Watching a boot
