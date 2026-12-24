@@ -4331,8 +4331,8 @@ const BLOCKING_PRIMITIVES: &[(&str, &str, usize)] = &[
     ("kernel/src/task/scheduler.rs", "impl Scheduler::fn block_current_for_signal_with_context", 1),
     ("kernel/src/task/scheduler.rs", "impl Scheduler::fn block_current_for_timer", 1),
     ("kernel/src/task/scheduler.rs", "impl Scheduler::fn block_ready_user_thread", 1),
-    ("kernel/src/task/waitqueue.rs", "impl WaitQueueHead::fn prepare_to_wait", 1),
-    ("kernel/src/task/waitqueue.rs", "impl WaitQueueHead::fn prepare_to_wait_checked", 1),
+    ("kernel/src/task/waitqueue.rs", "impl WaitQueue::fn begin_wait", 1),
+    ("kernel/src/task/waitqueue.rs", "impl WaitQueue::fn begin_wait_if", 1),
     // #1649: x86_64 blocks the current thread under its own CPU's run-queue
     // lock. `rq::block_current` is the one body that publishes every blocked
     // kind there and departs the thread from the one queue a thread this CPU
@@ -4686,7 +4686,7 @@ const ROW_REMOVAL_EPOCH_BUMPS: &[(&str, &str, usize)] = &[
 /// `BLOCKING_PRIMITIVES`. `block_ready` is the job-control member: it blocks a
 /// stopped process's ready, off-CPU thread rather than the current one, and
 /// owns that thread's ready-queue departure as the others own theirs.
-const BLOCKING_NAME_PREFIXES: &[&str] = &["block_current", "block_ready", "prepare_to_wait"];
+const BLOCKING_NAME_PREFIXES: &[&str] = &["block_current", "block_ready", "begin_wait"];
 
 /// #663 M2: every call site of `remove_from_ready_queue` under `kernel/src`,
 /// by enclosing item, whatever the receiver — `Scheduler`'s tid-keyed queue
@@ -6189,7 +6189,7 @@ fn validate_futex_queue_value_type(sources: &[(String, String)]) -> Result<(), V
 
 /// The publication primitives whose callers owe preempt discipline. The former
 /// `publish_current_io_wait_state` entry is gone with the wrapper it named: its
-/// only call site, `WaitQueueHead::prepare_to_wait`, now reaches the same
+/// only call site, `WaitQueue::begin_wait`, now reaches the same
 /// publication through `block_current_for_io_with_timeout`, which is already
 /// listed here — so the census this drives is unchanged, not diminished. The
 /// renamed private publisher `block_current_for_io_publish` is deliberately not
@@ -6200,8 +6200,8 @@ fn sleeping_publication_names() -> [&'static str; 5] {
         "block_current_for_timer",
         "block_current_for_io",
         "block_current_for_io_with_timeout",
-        "prepare_to_wait",
-        "prepare_to_wait_checked",
+        "begin_wait",
+        "begin_wait_if",
     ]
 }
 
@@ -6332,12 +6332,12 @@ fn validate_futex_wait_wake_logging(sources: &[(String, String)]) -> Result<(), 
     let waitqueue = source(sources, "kernel/src/task/waitqueue.rs");
     let waitqueue_mask = code_mask(waitqueue);
     for (open, close, item) in rendered_item_spans(&item_spans(waitqueue, &waitqueue_mask)) {
-        if !item.starts_with("impl WaitQueueHead::fn ") {
+        if !item.starts_with("impl WaitQueue::fn ") {
             continue;
         }
-        let name = item.strip_prefix("impl WaitQueueHead::fn ").unwrap_or_default();
-        if !(name.starts_with("prepare_to_wait")
-            || name.starts_with("wake_up")
+        let name = item.strip_prefix("impl WaitQueue::fn ").unwrap_or_default();
+        if !(name.starts_with("begin_wait")
+            || name.contains("notify")
             || name.starts_with("take_waiter"))
         {
             continue;
@@ -10806,7 +10806,7 @@ fn blocking_primitive_census_sees_pub_crate_members() {
     assert!(
         BLOCKING_PRIMITIVES.iter().any(|(path, item, _)| {
             *path == "kernel/src/task/waitqueue.rs"
-                && *item == "impl WaitQueueHead::fn prepare_to_wait_checked"
+                && *item == "impl WaitQueue::fn begin_wait_if"
         }),
         "the pub(crate) member the visibility filter hid must be in the inventory"
     );
@@ -12550,7 +12550,7 @@ fn deliberately_broken_variants_fail_the_ratchet() {
 
     // A `pub(crate)` family member must be visible to the census. Until the
     // visibility filter was dropped this probe was invisible, which is how
-    // `WaitQueueHead::prepare_to_wait_checked` stayed out of the inventory.
+    // `WaitQueue::begin_wait_if` stayed out of the inventory.
     let broken_pub_crate_blocking = with_synthetic_source(
         &sources,
         "kernel/src/task/synthetic_pub_crate_blocking.rs",

@@ -36,7 +36,7 @@ impl Ring {
     fn has_event(&self) -> bool { !self.0.is_empty() }
 }
 #[derive(Default)] struct Queue(AtomicUsize);
-impl Queue { fn wake_up(&self) { self.0.fetch_add(1, Ordering::SeqCst); } }
+impl Queue { fn notify_all(&self) { self.0.fetch_add(1, Ordering::SeqCst); } }
 #[derive(Default)] struct Waits { events: Queue }
 struct Window { ring: Ring, waits: Arc<Waits> }
 #[derive(Clone, Copy)] struct Held { epoch: u64 }

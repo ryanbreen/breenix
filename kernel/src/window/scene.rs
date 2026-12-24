@@ -8,7 +8,7 @@ use super::{
     Caller, REGISTRY,
 };
 use crate::gpu::window_targets::{self, MetadataCharge, SceneEpoch};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::{sync::Arc, vec::Vec};
 use breengel_abi::errno::{EAGAIN, EBUSY, EINVAL, EIO, ENOENT, ENOMEM, EPERM};
 use breengel_abi::{Composite, CompositeEntry, Cursor, Plain, Rect, SceneSnapshot, SceneWindow};
@@ -49,7 +49,7 @@ static HISTORY: super::status_pages::CompositeHistory = super::status_pages::Com
 pub fn try_history_text() -> Result<alloc::string::String, i32> { HISTORY.try_format() }
 
 /// The queue the compositor's scene descriptor sleeps on.
-static CHANGES: spin::Once<Arc<WaitQueueHead>> = spin::Once::new();
+static CHANGES: spin::Once<Arc<WaitQueue>> = spin::Once::new();
 
 /// Note that the scene may have changed (a window op, a publication or an owner's exit) and
 /// wake the compositor's scene descriptor. Called without the registry lock.
@@ -59,20 +59,20 @@ pub fn changed() {
         reg.present.changes = reg.present.changes.wrapping_add(1);
     }
     if let Some(queue) = CHANGES.get() {
-        queue.wake_up();
+        queue.notify_all();
     }
 }
 
 /// The scene descriptor's queue, for `EVENT_FD` of window 0 by the compositor claimant;
 /// ENOENT for anyone else, as for any id that names no window.
-pub fn changes_queue(caller: &Caller) -> Result<Arc<WaitQueueHead>, i32> {
+pub fn changes_queue(caller: &Caller) -> Result<Arc<WaitQueue>, i32> {
     if !REGISTRY.lock().is_compositor(caller) {
         return Err(ENOENT);
     }
     if let Some(queue) = CHANGES.get() {
         return Ok(queue.clone());
     }
-    let queue = Arc::try_new(WaitQueueHead::new()).map_err(|_| ENOMEM)?;
+    let queue = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM)?;
     Ok(CHANGES.call_once(|| queue).clone())
 }
 

@@ -99,7 +99,7 @@ impl Drop for DataFile {
     fn drop(&mut self) {
         self.handle.object.data_io.store(false, Ordering::Release);
         if let Ok(slot) = super::slot_for(self.handle.object.mount) {
-            slot.waiters.wake_up_deferred();
+            slot.waiters.notify_all_deferred();
         }
     }
 }

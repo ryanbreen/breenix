@@ -254,38 +254,7 @@ impl VirtioDevice {
         }
 
         // Step 1: Reset the device
-        // This is CRITICAL for QEMU when taking over from UEFI bootloader.
-        self.reset();
-
-        // Wait for reset to complete - poll status until it reads 0.
-        // VirtIO spec §3.1.1 requires device must set status to 0 to indicate
-        // reset complete. Hardware handshake (NOT event polling) — Linux uses
-        // cpu_relax() in vp_modern_reset() for the equivalent loop. Bounded by
-        // reset_attempts >= 100. Allowlisted per docs/polling-allowlist.md.
-        let mut reset_attempts = 0;
-        loop {
-            // Small delay between polls
-            for _ in 0..10000 {
-                core::hint::spin_loop();
-            }
-
-            let status = self.read_status();
-            if status == 0 {
-                break;
-            }
-
-            reset_attempts += 1;
-            if reset_attempts >= 100 {
-                log::warn!(
-                    "VirtIO: Device status still {:#x} after {} reset attempts",
-                    status,
-                    reset_attempts
-                );
-                break;
-            }
-        }
-
-        log::debug!("VirtIO: Reset complete after {} attempts", reset_attempts);
+        todo!();
 
         // Step 2: Set ACKNOWLEDGE status bit
         self.write_status(status::ACKNOWLEDGE);

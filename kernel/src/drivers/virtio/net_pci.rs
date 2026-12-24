@@ -70,12 +70,6 @@ struct VirtqDesc {
 
 const DESC_F_WRITE: u16 = 2;
 
-/// When set in avail.flags, tells the device NOT to send interrupts (MSIs)
-/// when it adds entries to the used ring. Used for NAPI-style interrupt
-/// coalescing: handler sets this to suppress MSI storm, softirq clears it
-/// after draining the used ring.
-const VRING_AVAIL_F_NO_INTERRUPT: u16 = 1;
-
 /// Legacy VirtIO queue size — must match what the device reports.
 /// Parallels reports 256; the driver can't change it on legacy transport.
 const VIRTQ_SIZE: usize = 256;
@@ -1141,45 +1135,8 @@ pub fn msi_interrupt_count() -> u32 {
     NET_PCI_MSI_COUNT.load(Ordering::Relaxed)
 }
 
-/// Interrupt handler for VirtIO network PCI device (MSI-X).
-///
-/// Uses NAPI-style device callback suppression to prevent MSI storms:
-/// sets VRING_AVAIL_F_NO_INTERRUPT so the device stops writing MSIs to
-/// GICv2m while NetRx is scheduled.
-///
-/// Does NOT process packets directly (locks in the packet processing path
-/// could deadlock with the interrupted thread). NetRx softirq handles packet
-/// processing and completion.
 pub fn handle_interrupt() {
-    crate::tracing::providers::net_rx::count_msi();
-    NET_PCI_MSI_COUNT.fetch_add(1, Ordering::Relaxed);
-
-    // Read ISR to clear the VirtIO device's internal interrupt condition.
-    let state = &raw const NET_PCI_STATE;
-    unsafe {
-        if let Some(ref s) = *state {
-            let _isr = reg_read_u8(s.bar0_virt, REG_ISR_STATUS);
-        }
-    }
-
-    // Suppress device callbacks while NetRx is scheduled. The GIC SPI remains
-    // enabled; completion re-enables callbacks after the budgeted poll drains.
-    unsafe {
-        let q = &raw mut PCI_RX_QUEUE;
-        write_volatile(&mut (*q).avail.flags, VRING_AVAIL_F_NO_INTERRUPT);
-        fence(Ordering::SeqCst);
-    }
-
-    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
-    crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
-}
-
-fn publish_rx_callback_flag() {
-    fence(Ordering::SeqCst);
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-    }
+    todo!()
 }
 
 fn rx_queue_sample(raced: bool) -> u64 {
@@ -1222,49 +1179,8 @@ pub fn rx_used_pending() -> bool {
     }
 }
 
-/// Re-enable RX callbacks and report whether work arrived during completion.
-///
-/// Called by the NetRx softirq after a budgeted poll returns Drained.
-/// Follows Linux's virtqueue_enable_cb_prepare/virtqueue_poll shape:
-/// 1. Clear VRING_AVAIL_F_NO_INTERRUPT to re-enable callbacks.
-/// 2. Publish that clear before reading used.idx.
-/// 3. If used.idx advanced beyond rx_last_used_idx, suppress callbacks again
-///    before the caller immediately drains the raced entries.
 pub fn reenable_and_check_race() -> bool {
-    if NET_PCI_IRQ.load(Ordering::Relaxed) == 0 {
-        return false;
-    }
-    crate::tracing::providers::net_rx::count_rearm_check();
-
-    unsafe {
-        let q = &raw mut PCI_RX_QUEUE;
-        write_volatile(&mut (*q).avail.flags, 0);
-        publish_rx_callback_flag();
-    }
-
-    let raced = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
-        let state_ptr = &raw const NET_PCI_STATE;
-        let used_idx = read_volatile(&(*q).used.idx);
-        match (*state_ptr).as_ref() {
-            Some(s) => used_idx != s.rx_last_used_idx,
-            None => false,
-        }
-    };
-
-    if raced {
-        crate::tracing::providers::net_rx::count_rearm_race();
-        unsafe {
-            let q = &raw mut PCI_RX_QUEUE;
-            write_volatile(&mut (*q).avail.flags, VRING_AVAIL_F_NO_INTERRUPT);
-            publish_rx_callback_flag();
-        }
-    } else {
-        crate::tracing::providers::net_rx::count_rearm_armed();
-    }
-    record_rearm_sample(raced);
-
-    raced
+    todo!()
 }
 
 /// Diagnostic: dump RX queue state for debugging MSI-X issues.

@@ -862,9 +862,7 @@ pub fn dump_loopback_state() {
 /// Softirq handler for network RX processing.
 /// Called from softirq context when NetRx softirq is raised by the network IRQ path.
 ///
-/// PCI VirtIO uses a NAPI-shaped completion path: the IRQ handler suppresses
-/// device callbacks and raises NetRx; this handler drains a bounded packet
-/// budget and either re-enables callbacks or re-raises NetRx for more work.
+/// This handler drains a bounded packet budget and re-raises NetRx for more work.
 /// On x86 the receive claim itself re-raises NetRx on budget exhaustion.
 fn net_rx_softirq_handler(_softirq: SoftirqType) {
     crate::tracing::providers::net_rx::count_softirq_entry();

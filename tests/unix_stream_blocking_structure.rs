@@ -122,8 +122,8 @@ fn guarded_state_defines_transmit_space_and_publication() {
     assert!(!send.contains("PIPE_BUF"));
     let wait = compact(&function(&read("kernel/src/socket/wait.rs"), "wait_until"));
     assert!(wait.contains("letseq=sk.common.seq()"));
-    assert!(wait.contains("queue.prepare_to_wait_checked(ThreadState::BlockedOnIO,deadline_ns,||{sk.common.seq()==seq})"));
-    assert!(wait.contains("queue.finish_wait_for(tid)"));
+    assert!(wait.contains("queue.begin_wait_if(ThreadState::BlockedOnIO,deadline_ns,||{sk.common.seq()==seq})"));
+    assert!(wait.contains("queue.leave_for(tid)"));
     assert!(wait.contains("check_signals_for_restartable_wait()"));
 }
 #[test]

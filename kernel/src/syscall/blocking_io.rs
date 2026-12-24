@@ -6,21 +6,21 @@
 use super::{errno, SyscallResult};
 use crate::ipc::pipe::{PipeBuffer, WriteAttempt, PIPE_BUF};
 use crate::task::thread::ThreadState;
-use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use alloc::sync::Arc;
 use spin::Mutex;
 
 /// Complete a checked publication after the caller has released object/PM locks.
 /// Mismatch retries, publication failure is an internal thread error, and the
 /// queued exit normalizes the scheduler's blocked-in-syscall flag.
-pub(crate) fn wait_prepared(queue: &WaitQueueHead, outcome: PrepareOutcome) -> Result<(), i32> {
+pub(crate) fn wait_prepared(queue: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
     match outcome {
         PrepareOutcome::Mismatch => {
-            queue.finish_wait();
+            queue.leave();
             return Ok(());
         }
         PrepareOutcome::PublishFailed => {
-            queue.finish_wait();
+            queue.leave();
             return Err(errno::ESRCH);
         }
         PrepareOutcome::OutOfMemory => return Err(errno::ENOMEM),
@@ -65,7 +65,7 @@ pub(crate) fn wait_prepared(queue: &WaitQueueHead, outcome: PrepareOutcome) -> R
     };
 
     queue.take_waiter(tid);
-    queue.finish_wait_for(tid);
+    queue.leave_for(tid);
     match interrupted {
         Some(error) => Err(error),
         None => Ok(()),
@@ -106,7 +106,7 @@ pub(crate) fn write_pipe(
             }
             let required = if atomic_request { data.len() } else { 1 };
             let queue = pipe.write_waiters.clone();
-            let outcome = queue.prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+            let outcome = queue.begin_wait_if(ThreadState::BlockedOnIO, None, || {
                 pipe.has_readers() && !pipe.has_write_space(required)
             });
             (queue, outcome)
@@ -177,14 +177,14 @@ pub(crate) fn read_terminal(
 /// signal returns `Ok`, and the caller retries before sleeping again. A
 /// caller without a braked baseline (`task::park::sleepable_braked`) only
 /// retries.
-pub(crate) fn wait_prepared_killable(queue: &WaitQueueHead, outcome: PrepareOutcome) -> Result<(), i32> {
+pub(crate) fn wait_prepared_killable(queue: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
     match outcome {
         PrepareOutcome::Mismatch => {
-            queue.finish_wait();
+            queue.leave();
             return Ok(());
         }
         PrepareOutcome::PublishFailed => {
-            queue.finish_wait();
+            queue.leave();
             return Err(if crate::syscall::fatal_signal_pending() { errno::EINTR } else { errno::ESRCH });
         }
         PrepareOutcome::OutOfMemory => return Err(errno::ENOMEM),
@@ -195,7 +195,7 @@ pub(crate) fn wait_prepared_killable(queue: &WaitQueueHead, outcome: PrepareOutc
     if crate::task::park::sleepable_braked() && !crate::syscall::fatal_signal_pending() {
         crate::task::waitqueue::schedule_current_wait();
     }
-    queue.finish_wait();
+    queue.leave();
     if crate::syscall::fatal_signal_pending() {
         return Err(errno::EINTR);
     }

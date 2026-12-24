@@ -30,27 +30,13 @@ pub mod desc_flags {
 mod layout;
 pub use layout::{VirtqAvail, VirtqDesc, VirtqUsed, VirtqUsedElem};
 
-/// A virtqueue for device I/O
 pub struct Virtqueue {
-    /// Pointer to descriptor table
     desc: *mut VirtqDesc,
-    /// Pointer to available ring
     avail: *mut VirtqAvail,
-    /// Pointer to used ring
     used: *mut VirtqUsed,
-    /// Physical address of the queue (for device configuration)
     phys_addr: u64,
-    /// Head of free descriptor chain
-    free_head: u16,
-    /// Number of free descriptors
-    num_free: u16,
-    /// Last seen used index
-    last_used_idx: u16,
-    /// Queue size (power of 2)
     queue_size: u16,
-    /// Allocated physical frames, freed by `release`
     frames: [Option<PhysFrame>; 4],
-    /// Number of allocated frames
     num_frames: usize,
 }
 
@@ -145,14 +131,6 @@ impl Virtqueue {
             core::ptr::write_bytes(used as *mut u8, 0, used_size_full);
         }
 
-        // Initialize descriptor free list
-        unsafe {
-            for i in 0..(queue_size - 1) {
-                (*desc.add(i as usize)).next = i + 1;
-            }
-            (*desc.add((queue_size - 1) as usize)).next = 0;
-        }
-
         log::debug!(
             "VirtIO queue: Layout - desc_offset=0, avail_offset={}, used_offset={}",
             avail_offset,
@@ -170,9 +148,6 @@ impl Virtqueue {
             avail,
             used,
             phys_addr,
-            free_head: 0,
-            num_free: queue_size,
-            last_used_idx: 0,
             queue_size,
             frames,
             num_frames: num_pages,
@@ -202,7 +177,7 @@ impl Virtqueue {
     }
 
     /// The ring parts, for a driver that keeps its own chain bookkeeping
-    /// (virtio-blk's request queue) instead of `add_chain`/`get_used`.
+    /// (virtio-blk's request queue).
     pub fn raw_rings(&self) -> (*mut VirtqDesc, *mut VirtqAvail, *mut VirtqUsed) {
         (self.desc, self.avail, self.used)
     }
@@ -212,220 +187,26 @@ impl Virtqueue {
         self.queue_size
     }
 
-    /// Allocate a descriptor from the free list
-    fn alloc_desc(&mut self) -> Option<u16> {
-        if self.num_free == 0 {
-            return None;
-        }
-
-        let idx = self.free_head;
-        unsafe {
-            self.free_head = (*self.desc.add(idx as usize)).next;
-        }
-        self.num_free -= 1;
-        Some(idx)
+    pub fn release_chain(&mut self, head: u16) {
+        todo!()
     }
 
-    /// Free a descriptor back to the free list
-    fn free_desc(&mut self, idx: u16) {
-        unsafe {
-            (*self.desc.add(idx as usize)).next = self.free_head;
-        }
-        self.free_head = idx;
-        self.num_free += 1;
+    pub fn post_buffer(&mut self, phys_addr: u64, len: u32, device_writable: bool) -> Option<u16> {
+        todo!()
     }
 
-    /// Free a descriptor chain starting at the given index
-    pub fn free_chain(&mut self, mut head: u16) {
-        loop {
-            let desc = unsafe { &*self.desc.add(head as usize) };
-            let flags = desc.flags;
-            let next = desc.next;
-
-            self.free_desc(head);
-
-            if flags & desc_flags::NEXT == 0 {
-                break;
-            }
-            head = next;
-        }
+    pub fn post_chain(&mut self, buffers: &[(u64, u32, bool)]) -> Option<u16> {
+        todo!()
     }
 
-    /// Add a buffer to the queue
-    ///
-    /// # Arguments
-    /// * `phys_addr` - Physical address of the buffer
-    /// * `len` - Length of the buffer
-    /// * `device_writable` - If true, buffer is for device to write (read request)
-    ///
-    /// # Returns
-    /// The descriptor index (for tracking), or None if queue is full
-    #[allow(dead_code)] // Part of public virtqueue API
-    pub fn add_buf(&mut self, phys_addr: u64, len: u32, device_writable: bool) -> Option<u16> {
-        let idx = self.alloc_desc()?;
-
-        // Set up descriptor using volatile writes for device-shared memory
-        unsafe {
-            let desc = self.desc.add(idx as usize);
-            let flags = if device_writable {
-                desc_flags::WRITE
-            } else {
-                0
-            };
-            core::ptr::write_volatile(&mut (*desc).addr, phys_addr);
-            core::ptr::write_volatile(&mut (*desc).len, len);
-            core::ptr::write_volatile(&mut (*desc).flags, flags);
-            core::ptr::write_volatile(&mut (*desc).next, 0);
-        }
-
-        // Memory fence before updating avail ring
-        fence(Ordering::SeqCst);
-
-        // Add to available ring using volatile writes
-        unsafe {
-            let avail_idx = core::ptr::read_volatile(&(*self.avail).idx);
-            let ring_idx = avail_idx as usize % self.queue_size as usize;
-            core::ptr::write_volatile(&mut (*self.avail).ring[ring_idx], idx);
-            fence(Ordering::SeqCst);
-            core::ptr::write_volatile(&mut (*self.avail).idx, avail_idx.wrapping_add(1));
-        }
-
-        Some(idx)
-    }
-
-    /// Add a chained buffer (multiple descriptors)
-    ///
-    /// Used for requests that need header + data + status buffers.
-    ///
-    /// # Arguments
-    /// * `buffers` - Slice of (phys_addr, len, device_writable) tuples
-    ///
-    /// # Returns
-    /// The head descriptor index, or None if not enough descriptors
-    pub fn add_chain(&mut self, buffers: &[(u64, u32, bool)]) -> Option<u16> {
-        if buffers.is_empty() || buffers.len() > self.num_free as usize {
-            return None;
-        }
-
-        let mut head: Option<u16> = None;
-        let mut prev_idx: Option<u16> = None;
-
-        for (i, &(phys_addr, len, device_writable)) in buffers.iter().enumerate() {
-            let idx = self.alloc_desc()?;
-
-            if head.is_none() {
-                head = Some(idx);
-            }
-
-            // Link previous descriptor to this one
-            if let Some(prev) = prev_idx {
-                unsafe {
-                    let prev_desc = self.desc.add(prev as usize);
-                    // Use volatile writes for device-shared memory
-                    core::ptr::write_volatile(&mut (*prev_desc).next, idx);
-                    let old_flags = core::ptr::read_volatile(&(*prev_desc).flags);
-                    core::ptr::write_volatile(
-                        &mut (*prev_desc).flags,
-                        old_flags | desc_flags::NEXT,
-                    );
-                }
-            }
-
-            // Set up this descriptor using volatile writes
-            unsafe {
-                let desc = self.desc.add(idx as usize);
-                let flags = if device_writable {
-                    desc_flags::WRITE
-                } else {
-                    0
-                } | if i < buffers.len() - 1 {
-                    desc_flags::NEXT
-                } else {
-                    0
-                };
-
-                // Write all descriptor fields using volatile
-                core::ptr::write_volatile(&mut (*desc).addr, phys_addr);
-                core::ptr::write_volatile(&mut (*desc).len, len);
-                core::ptr::write_volatile(&mut (*desc).flags, flags);
-                core::ptr::write_volatile(&mut (*desc).next, 0);
-            }
-
-            prev_idx = Some(idx);
-        }
-
-        // Memory fence: ensure all descriptor writes are visible before updating avail ring
-        fence(Ordering::SeqCst);
-
-        // Add head to available ring
-        if let Some(head_idx) = head {
-            unsafe {
-                // Must use volatile for all shared memory with device
-                let avail_idx = core::ptr::read_volatile(&(*self.avail).idx);
-                let ring_idx = avail_idx as usize % self.queue_size as usize;
-
-                // Write the descriptor index to the ring
-                core::ptr::write_volatile(&mut (*self.avail).ring[ring_idx], head_idx);
-                fence(Ordering::SeqCst);
-
-                // Update the avail.idx to make it visible to the device
-                core::ptr::write_volatile(&mut (*self.avail).idx, avail_idx.wrapping_add(1));
-                fence(Ordering::SeqCst);
-            }
-        }
-
-        head
-    }
-
-    /// Check if there are completed buffers in the used ring
-    pub fn has_used(&self) -> bool {
-        // Memory fence to ensure we see device writes
-        fence(Ordering::SeqCst);
-        // Must use volatile read - device writes to this memory
-        let used_idx = unsafe { core::ptr::read_volatile(&(*self.used).idx) };
-        used_idx != self.last_used_idx
-    }
-
-    /// Get the next completed buffer from the used ring
-    ///
-    /// # Returns
-    /// Some((descriptor_head, bytes_written)) if a buffer is available, None otherwise
-    pub fn get_used(&mut self) -> Option<(u16, u32)> {
-        fence(Ordering::SeqCst);
-
-        unsafe {
-            // Must use volatile reads - device writes to this memory
-            let used_idx = core::ptr::read_volatile(&(*self.used).idx);
-            if used_idx == self.last_used_idx {
-                return None;
-            }
-
-            let ring_idx = self.last_used_idx as usize % self.queue_size as usize;
-            let elem_ptr = &(*self.used).ring[ring_idx];
-            let id = core::ptr::read_volatile(&elem_ptr.id) as u16;
-            let len = core::ptr::read_volatile(&elem_ptr.len);
-
-            self.last_used_idx = self.last_used_idx.wrapping_add(1);
-
-            Some((id, len))
-        }
-    }
-
-    /// Get number of free descriptors
-    #[allow(dead_code)] // Part of public virtqueue API
-    pub fn num_free(&self) -> u16 {
-        self.num_free
+    pub fn take_completed(&mut self) -> Option<(u16, u32)> {
+        todo!()
     }
 
     /// Debug: get current used ring idx from device
     pub fn debug_used_idx(&self) -> u16 {
         fence(Ordering::SeqCst);
         unsafe { core::ptr::read_volatile(&(*self.used).idx) }
-    }
-
-    /// Debug: get our last_used_idx
-    pub fn debug_last_used_idx(&self) -> u16 {
-        self.last_used_idx
     }
 
     /// Debug: dump descriptor chain starting at head
@@ -471,10 +252,9 @@ impl Virtqueue {
             let used_flags = core::ptr::read_volatile(&(*self.used).flags);
             let used_idx = core::ptr::read_volatile(&(*self.used).idx);
             log::debug!(
-                "  used: flags={:#x} idx={} last_used_idx={}",
+                "  used: flags={:#x} idx={}",
                 used_flags,
-                used_idx,
-                self.last_used_idx
+                used_idx
             );
         }
     }

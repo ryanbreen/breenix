@@ -6,29 +6,8 @@ const STATUS_A: u8 = 0x0a;
 const STATUS_B: u8 = 0x0b;
 const UIP: u8 = 0x80;
 
-/// Read seconds before UIP so an update completed during a pause is visible.
-/// Check UIP and seconds again after the calendar: UIP catches an ongoing
-/// update, and a changed second catches an update that has already finished.
-/// The caller serializes the CMOS index/data pair and rejects long pauses.
-/// Returns [seconds, minutes, hours, day, month, year, status B].
 pub(crate) fn snapshot(mut read: impl FnMut(u8) -> u8) -> Option<[u8; 7]> {
-    let second = read(SECONDS);
-    if read(STATUS_A) & UIP != 0 {
-        return None;
-    }
-    let time = [
-        second,
-        read(MINUTES),
-        read(0x04),
-        read(0x07),
-        read(0x08),
-        read(0x09),
-        read(STATUS_B),
-    ];
-    if read(STATUS_A) & UIP != 0 || read(SECONDS) != second {
-        return None;
-    }
-    Some(time)
+    todo!()
 }
 
 /// Live seconds and minutes after a status A read with UIP clear. UIP clear means no
@@ -97,11 +76,6 @@ pub(crate) fn utc_status(status: u8) -> u8 {
     status & !0x81
 }
 
-/// A deschedule after one rejected sample should leave room to retry.
-pub(crate) fn retry_exhausted(elapsed: u64, timeout: u64, attempts: u32) -> bool {
-    elapsed >= timeout && attempts >= 8
-}
-
 /// The calendar the driver read last, and the counter just before that reading's
 /// first CMOS access. `attempt` accepts a reading only when a status A read after
 /// `sampled` found UIP clear.
@@ -120,9 +94,7 @@ pub(crate) struct Timing {
     /// A reading whose accesses span this long is refused, and a cached calendar
     /// older than this is read again whole.
     pub(crate) budget: u64,
-    /// The wait between attempts while an update is in progress.
     pub(crate) gap: u64,
-    /// How long `read` keeps retrying a reading refused during an update.
     pub(crate) timeout: u64,
 }
 
@@ -172,26 +144,13 @@ pub(crate) fn attempt(
     }
 }
 
-/// Retry `attempt` until it reads a calendar or `timing.timeout` has passed,
-/// calling `pause` between attempts.
 pub(crate) fn read(
     timing: &Timing,
     mut now: impl FnMut() -> u64,
     mut attempt: impl FnMut() -> Option<[u8; 7]>,
     mut pause: impl FnMut(),
 ) -> Option<[u8; 7]> {
-    let started = now();
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        if let Some(raw) = attempt() {
-            return Some(raw);
-        }
-        if retry_exhausted(now().wrapping_sub(started), timing.timeout, attempts) {
-            return None;
-        }
-        pause();
-    }
+    todo!()
 }
 
 #[cfg(test)]
@@ -251,13 +210,6 @@ mod tests {
         let raw = [0x10, 0x20, 0x12, 0x10, 0x10, 0x26, 0x02];
         assert_eq!(advance_cached(raw, 0x10, 0x21, 0, 10), None);
         assert_eq!(advance_cached(raw, 0x11, 0x22, 1, 10), None);
-    }
-
-    #[test]
-    fn retries_need_both_elapsed_deadline_and_minimum_attempts() {
-        assert!(!retry_exhausted(100, 10, 1));
-        assert!(!retry_exhausted(9, 10, 8));
-        assert!(retry_exhausted(10, 10, 8));
     }
 
     #[test]

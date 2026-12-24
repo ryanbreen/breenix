@@ -5,9 +5,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::inet6;
 use crate::task::park::{self, WaitMode};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 
-static WORK: WaitQueueHead = WaitQueueHead::new();
+static WORK: WaitQueue = WaitQueue::new();
 /// When the thread wakes by itself, in monotonic milliseconds: `u64::MAX` when
 /// no timer is set, and while it is awake.
 static SLEEPS_UNTIL_MS: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -34,7 +34,7 @@ pub fn running() -> bool {
 pub fn note(due: Option<u64>) {
     if due.is_some_and(|due| due < SLEEPS_UNTIL_MS.load(Ordering::Acquire)) {
         KICK.store(true, Ordering::Release);
-        WORK.wake_up();
+        WORK.notify_all();
     }
 }
 

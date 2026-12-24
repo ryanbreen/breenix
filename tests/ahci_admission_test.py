@@ -235,7 +235,7 @@ pub mod task {
     pub mod waitqueue {
         BLOCK_WAIT_HOOKS
         pub struct Queue;
-        impl Queue { pub fn wake_up_one(&self) {} }
+        impl Queue { pub fn notify_one(&self) {} }
     }
 }
 

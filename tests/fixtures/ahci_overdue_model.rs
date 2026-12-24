@@ -128,7 +128,7 @@ fn arm_lost_completion() {
     PORT_ACTIVE_CMD_NUM[0].store(TOKEN, Ordering::Release);
     PORT_ARMED_AT_NS[0].store(ARMED_AT, Ordering::Release);
     MODEL.with_borrow_mut(|device| {
-        device.port_is[0] = PORT_IRQ_D2H_REG_FIS;
+        device.port_is[0] = PXIS_DHRS;
         device.ci[0] = 0;
         device.tfd[0] = 0x50;
         device.hba_is = 1;
@@ -193,13 +193,13 @@ fn an_error_is_retired_with_its_status_kept_for_the_receipt() {
     arm_lost_completion();
     MODEL.with_borrow_mut(|device| {
         device.ci[0] = 1;
-        device.port_is[0] = PORT_IRQ_TF_ERR | PORT_IRQ_D2H_REG_FIS;
+        device.port_is[0] = PXIS_TFES | PXIS_DHRS;
         device.tfd[0] = 0x51;
     });
     assert_eq!(retire_overdue_commands(due()), 1);
     // The waiter's CommandReceipt reads these, so the error is not lost
     // with the acknowledged PxIS.
-    assert_ne!(PORT_ACKED_ERRORS[0].load(Ordering::Relaxed) & PORT_IRQ_TF_ERR, 0);
+    assert_ne!(PORT_ACKED_ERRORS[0].load(Ordering::Relaxed) & PXIS_TFES, 0);
     assert_eq!(PORT_ACKED_TFD[0].load(Ordering::Relaxed), 0x51);
 }
 

@@ -121,7 +121,7 @@ use gpu_abi::{self as abi, readback_reason, capability, fence_status, format, ki
 
 use crate::syscall::SyscallResult;
 use crate::tracing::providers::gpu::{gauge, GpuPath, GPU_CONTEXTS, GPU_RESOURCES};
-use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use dma::{Pages, WordBuf, PAGE};
 use dev::{Device, Done, Reap, Request, Tag};
 use virgl::{encode, wire};
@@ -164,7 +164,7 @@ static NATIVE_STARTING: AtomicBool = AtomicBool::new(false);
 /// Counts interrupts and the state changes waiters wait for; a waiter sleeps only while it
 /// is unchanged.
 static EVENTS: AtomicU64 = AtomicU64::new(0);
-static WAITERS: WaitQueueHead = WaitQueueHead::new();
+static WAITERS: WaitQueue = WaitQueue::new();
 /// Counts sends, queued progress transfers and native worker handoffs. `kgpu`
 /// blocks only while it is unchanged since kgpu chose its deadline: a send made after that
 /// would otherwise wait for that deadline, because an SVGA3 device raises no interrupt and
@@ -2460,13 +2460,13 @@ fn publish_event_wait(seen: u64, wake: Option<u64>, fine: bool) -> Result<bool, 
     }
     let published = crate::task::scheduler::with_scheduler(|sched| sched.block_current_for_io_with_timeout(wake)).unwrap_or(false);
     if !published {
-        WAITERS.finish_wait_for(tid);
+        WAITERS.leave_for(tid);
         return Err(crate::syscall::errno::ESRCH);
     }
     // A refused fine arm leaves the published coarse scheduler timeout intact.
     if fine { if let Some(at) = wake { crate::time::wakeup::arm(at); } }
     if EVENTS.load(Ordering::Acquire) != seen {
-        WAITERS.finish_wait_for(tid);
+        WAITERS.leave_for(tid);
         return Ok(false);
     }
     Ok(true)
@@ -2770,7 +2770,7 @@ fn signal(status: u8) {
         CONFIG_CHANGED.store(true, Ordering::Release);
     }
     EVENTS.fetch_add(1, Ordering::AcqRel);
-    WAITERS.try_wake_up_n_from_irq(limits::IN_FLIGHT as u32);
+    WAITERS.try_notify_from_irq(limits::IN_FLIGHT as u32);
     let tid = REAPER.load(Ordering::Acquire);
     if tid != 0 {
         crate::task::scheduler::wake_thread_any_context(tid);

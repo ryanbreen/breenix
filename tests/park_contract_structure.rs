@@ -144,8 +144,8 @@ fn compares_depth(after: &str) -> bool {
 }
 
 const SLEEP_CALLS: [&str; 9] = [
-    "prepare_to_wait(",
-    "prepare_to_wait_checked(",
+    "begin_wait(",
+    "begin_wait_if(",
     "schedule_current_wait(",
     "block_current_for_io(",
     "block_current_for_io_with_timeout(",
@@ -275,8 +275,8 @@ const PUBLISH_CALLS: [&str; 9] = [
     "block_current_for_signal(",
     "block_current_for_signal_with_context(",
     "block_current_for_child_exit(",
-    "prepare_to_wait(",
-    "prepare_to_wait_checked(",
+    "begin_wait(",
+    "begin_wait_if(",
 ];
 
 /// The ways a thread halts or WFIs as the current thread: it keeps its CPU
@@ -548,7 +548,7 @@ fn each_halt_as_current_records_a_non_preemptible_caller() {
 fn the_halt_census_sees_each_shape() {
     let code = "fn a() { s.block_current_for_timer(t); loop { crate::arch_halt_with_interrupts(); } }\n\
                 fn b() { s.block_current(); x86_64::instructions::interrupts::enable_and_hlt(); }\n\
-                fn c() { q.prepare_to_wait_checked(s, d, || true); asm!(\"wfi\"); }\n\
+                fn c() { q.begin_wait_if(s, d, || true); asm!(\"wfi\"); }\n\
                 fn d() { s.block_current_for_timer(t); crate::arch_halt_while_blocked(); }\n\
                 fn e() { crate::arch_halt_with_interrupts(); }\n\
                 fn f() { s.block_current(); fn g() { crate::arch_halt_with_interrupts(); } }\n\
@@ -569,7 +569,7 @@ fn the_halt_census_sees_each_shape() {
 #[test]
 fn the_census_sees_each_shape() {
     let code = "fn a() { if preempt_count() <= 1 { } }\nfn b() { let x = cpu::preempt_count() & PREEMPT_MASK != 0; }\n\
-                fn c() { preempt_disable(); q.prepare_to_wait_checked(s, d, || true); }\n\
+                fn c() { preempt_disable(); q.begin_wait_if(s, d, || true); }\n\
                 fn d() { if preempt_count() == 0x10 {} let y = preempt_count() == 10; }\n";
     let fns = functions(code);
     let mut hits = Vec::new();
@@ -584,5 +584,5 @@ fn the_census_sees_each_shape() {
     assert_eq!(hits, ["a", "b"], "a depth comparison with 0/1 or PREEMPT_MASK is found, other values are not");
     let (_, open, end) = fns.iter().find(|(n, _, _)| n == "c").unwrap();
     let body = &code[*open..=*end];
-    assert!(body.contains("preempt_disable()") && body.contains(".prepare_to_wait_checked("));
+    assert!(body.contains("preempt_disable()") && body.contains(".begin_wait_if("));
 }
