@@ -87,11 +87,6 @@ fn read_name(ptr: u64) -> Result<Name, u64> {
     Err(ENAMETOOLONG as u64)
 }
 
-/// The calling thread's ID.
-fn caller() -> Result<u64, u64> {
-    crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)
-}
-
 /// mq_open(name, oflag, mode, attr): a descriptor for the queue `name`
 /// (without the leading slash the C library strips). The descriptor is
 /// close-on-exec whatever `oflag` says, as on Linux; `mode` and `attr` are used only when
@@ -241,7 +236,7 @@ fn mq_timedsend(mqd: i32, msg: u64, len: u64, prio: u32, ts: u64) -> Result<u64,
     data.try_reserve_exact(len).map_err(|_| ENOMEM as u64)?;
     data.resize(len, 0);
     read_user_bytes(data.as_mut_ptr(), msg, len)?;
-    t.queue.send(data, prio, nonblocking(&t.fd), &deadline, (t.tgid, t.uid), caller()?)?;
+    t.queue.send(data, prio, nonblocking(&t.fd), &deadline, (t.tgid, t.uid))?;
     Ok(0)
 }
 
@@ -258,7 +253,7 @@ fn mq_timedreceive(mqd: i32, msg: u64, len: u64, prio: u64, ts: u64) -> Result<u
         return Err(EBADF as u64);
     }
     store::check_receive(len as usize, t.queue.msgsize())?;
-    let (data, msg_prio) = t.queue.receive(nonblocking(&t.fd), &deadline, caller()?)?;
+    let (data, msg_prio) = t.queue.receive(nonblocking(&t.fd), &deadline)?;
     write_user_bytes(msg, data.as_ptr(), data.len())?;
     if prio != 0 {
         copy_to_user(prio as *mut u32, &msg_prio)?;

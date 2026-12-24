@@ -6,6 +6,7 @@ use crate::fs::{
     permissions::Credentials,
     vfs::{names, NewNode},
 };
+use crate::process::privilege::{allowed, Operation};
 
 pub fn sys_mkfifo(pathname: u64, mode: u32) -> SyscallResult {
     sys_mkfifo_at(super::at_path::AT_FDCWD, pathname, mode)
@@ -26,9 +27,13 @@ pub(crate) fn sys_mknodat(dirfd: i32, pathname: u64, mode: u32, dev: u64) -> Sys
     };
     mknodat_path(dirfd, &raw, mode, dev)
 }
-/// Whether `cred` may make a node of type `kind` with device number `dev`.
-fn may_make_device(kind: u16, dev: u64, cred: &Credentials) -> Result<(), u64> {
-    todo!()
+/// Whether `cred` may make a node of type `kind`. By mknod(2) a character or
+/// block device takes privilege, and a regular file, FIFO, or socket none.
+fn may_make(kind: u16, cred: &Credentials) -> Result<(), u64> {
+    match kind {
+        0o020000 | 0o060000 if !allowed(cred, Operation::DeviceNode) => Err(Operation::DeviceNode.errno()),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u64) -> SyscallResult {
@@ -74,7 +79,7 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         Err(crate::fs::errno::Errno(ENOENT)) => {}
         Err(e) => return SyscallResult::Err(e.into()),
     }
-    if let Err(errno) = may_make_device(kind, dev, &cred) {
+    if let Err(errno) = may_make(kind, &cred) {
         return SyscallResult::Err(errno);
     }
     let (mode, inherit) = super::fifo_policy::creation_mode_in(attrs.attrs, mode, &cred, gid, false);

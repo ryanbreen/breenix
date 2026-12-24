@@ -319,6 +319,20 @@ pub mod syscall {
         pub enum EmptyTables {
             Reclaim,
         }
+        /// The kernel's rule for a hint, over the fixture's VMAs.
+        pub fn free_hint(
+            space: &crate::memory::address_space::SpaceMut<'_>,
+            addr: u64,
+            len: u64,
+        ) -> Option<u64> {
+            use crate::memory::layout::{MMAP_REGION_END, MMAP_REGION_START};
+            let start = addr & !4095;
+            let end = start.checked_add(len)?;
+            (start >= MMAP_REGION_START
+                && end <= MMAP_REGION_END
+                && space.mapping.overlapping_vma(start, end).is_none())
+            .then_some(start)
+        }
         pub fn clear_for_mapping(
             p: &mut crate::memory::address_space::SpaceMut<'_>,
             start: u64,
@@ -1827,6 +1841,43 @@ fn shared_object_creation_reports_enomem_before_acquiring_backing() {
     assert!(injected);
     assert_eq!(obj.err(), Some(12));
     assert_eq!(object::ShmObject::new(4096, 0o600, 0, 0).unwrap().size(), 4096);
+}
+
+/// shmctl(2) SHM_LOCK: a user locks its own segments, up to RLIMIT_MEMLOCK
+/// over all of them; IPC_STAT's mode shows the lock.
+#[test]
+fn shm_lock_is_the_owners_and_counts_against_memlock() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::state::{IPC_PRIVATE, IPC_RMID, SHM_LOCK, SHM_LOCKED, SHM_UNLOCK};
+    let _fixture = kernel_fixture();
+    let made = |uid: u32| {
+        sysv::EUID.set(uid);
+        match sysv::shm::sys_shmget(IPC_PRIVATE, 8192, 0o600) {
+            Success(id) => id as i32,
+            refused => panic!("{refused:?}"),
+        }
+    };
+    let locked = |id: i32| sysv::shm::SYSV_SHM.lock().get(id).unwrap().perm.mode & SHM_LOCKED != 0;
+    let other = made(7);
+    let (a, b) = (made(1000), made(1000));
+
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_LOCK, 0), Failed(1), "a limit of 0");
+    sysv::LOCK_LIMIT.set(12288);
+    assert_eq!(sysv::shm::sys_shmctl(other, SHM_LOCK, 0), Failed(1), "another user's segment");
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_LOCK, 0), Success(0));
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_LOCK, 0), Success(0), "locked already");
+    assert_eq!(sysv::shm::sys_shmctl(b, SHM_LOCK, 0), Failed(12), "four pages past a limit of three");
+    assert!(locked(a) && !locked(b));
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_UNLOCK, 0), Success(0));
+    assert_eq!(sysv::shm::sys_shmctl(b, SHM_LOCK, 0), Success(0));
+    assert!(!locked(a) && locked(b));
+
+    sysv::EUID.set(0);
+    sysv::LOCK_LIMIT.set(0);
+    assert_eq!(sysv::shm::sys_shmctl(other, SHM_LOCK, 0), Success(0), "root has no limit");
+    for id in [other, a, b] {
+        assert_eq!(sysv::shm::sys_shmctl(id, IPC_RMID, 0), Success(0));
+    }
 }
 
 /// shmdt(2) detaches the whole segment or reports the failure: when one of

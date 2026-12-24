@@ -22,14 +22,14 @@ pub use self::calls::{
     sys_mq_getsetattr, sys_mq_notify, sys_mq_open, sys_mq_timedreceive, sys_mq_timedsend, sys_mq_unlink,
 };
 
-use self::store::{MessageStore, MqAttr, NameTable, Usage};
+use self::store::{MessageStore, MqAttr, NameTable, Refused, Usage};
 use super::fd::{status_flags, FdKind, FileDescriptor};
 use super::object::IpcFile;
-use super::wait::IpcDeadline;
+use super::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::fs::permissions::Credentials;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
-use crate::syscall::errno::{EACCES, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM};
+use crate::syscall::errno::{EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ETIMEDOUT};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -71,13 +71,59 @@ pub enum Method {
     Thread(Delivery),
 }
 
-/// What a SIGEV_THREAD registration sends.
-#[derive(Debug)]
-pub struct Delivery;
+/// What a SIGEV_THREAD registration sends: one message to the C library's
+/// notification queue, whose thread runs the caller's function. The message
+/// and its place in that queue are allocated at registration, so sending it
+/// cannot fail.
+pub struct Delivery {
+    queue: Arc<MessageQueue>,
+    /// The cookie; `send` takes it.
+    message: Option<Vec<u8>>,
+}
+
+/// The last byte of a SIGEV_THREAD message: a message arrived.
+const NOTIFIED: u8 = 1;
+/// The last byte of a SIGEV_THREAD message: the registration was removed.
+const REMOVED: u8 = 2;
 
 impl Delivery {
     fn new(queue: Arc<MessageQueue>, cookie: &[u8; COOKIE_LEN]) -> Result<Self, u64> {
-        todo!()
+        let mut message = Vec::new();
+        message.try_reserve_exact(COOKIE_LEN).map_err(|_| ENOMEM as u64)?;
+        message.extend_from_slice(cookie);
+        queue.inner.lock().msgs.try_reserve_notification()?;
+        Ok(Self { queue, message: Some(message) })
+    }
+
+    /// Send the cookie with `event` as its last byte. The caller holds no
+    /// queue's `inner`; `deferred` says it holds PROCESS_MANAGER.
+    fn send(mut self, event: u8, deferred: bool) {
+        let Some(mut message) = self.message.take() else { return };
+        message[COOKIE_LEN - 1] = event;
+        let mut inner = self.queue.inner.lock();
+        inner.msgs.push_reserved(0, message);
+        self.queue.changed(&inner);
+        drop(inner);
+        if deferred {
+            self.queue.receivers.wake_up_deferred();
+        } else {
+            self.queue.receivers.wake_up();
+        }
+    }
+}
+
+impl Drop for Delivery {
+    /// A registration that was refused sends nothing: its place goes back.
+    fn drop(&mut self) {
+        if self.message.is_some() {
+            self.queue.inner.lock().msgs.unreserve();
+        }
+    }
+}
+
+impl core::fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Delivery(ino={})", self.queue.ino)
     }
 }
 
@@ -100,6 +146,10 @@ pub struct MqInner {
     pub gid: u32,
     pub msgs: MessageStore,
     pub notify: Option<Registration>,
+    /// The mq_receive calls that found the queue empty and have not
+    /// returned: one of them takes the next message, so its arrival
+    /// notifies no process (mq_notify(3)).
+    pub receiving: usize,
 }
 
 /// A message queue.
@@ -118,6 +168,10 @@ pub struct MessageQueue {
     /// st_atime, st_mtime and st_ctime.
     changed_ns: AtomicI64,
     inner: IrqSafeMutex<MqInner>,
+    /// Threads waiting for room, and threads waiting for a message. A wait
+    /// rechecks `depth`, which its waker stores before it wakes.
+    senders: crate::task::waitqueue::WaitQueueHead,
+    receivers: crate::task::waitqueue::WaitQueueHead,
 }
 
 fn realtime_ns() -> i64 {
@@ -141,7 +195,10 @@ impl MessageQueue {
                 gid,
                 msgs: MessageStore::new(maxmsg),
                 notify: None,
+                receiving: 0,
             }),
+            senders: crate::task::waitqueue::WaitQueueHead::new(),
+            receivers: crate::task::waitqueue::WaitQueueHead::new(),
         }
     }
 
@@ -181,33 +238,136 @@ impl MessageQueue {
         self.attr(&inner, flags & status_flags::O_NONBLOCK != 0)
     }
 
-    /// `sender` is the calling process's thread group ID and real user ID, and
-    /// `me` the calling thread.
+    /// Record that `inner`'s messages changed.
+    fn changed(&self, inner: &MqInner) {
+        self.depth.store(inner.msgs.len(), Ordering::Release);
+        self.changed_ns.store(realtime_ns(), Ordering::Relaxed);
+    }
+
+    /// Queue `msg`, waiting for room (POSIX mq_send, mq_timedsend). The
+    /// deadline counts only when the call would wait. `sender` is the calling
+    /// process's thread group ID and real user ID.
     pub fn send(
         &self,
-        msg: Vec<u8>,
+        mut msg: Vec<u8>,
         prio: u32,
         nonblock: bool,
         deadline: &IpcDeadline,
         sender: (u64, u32),
-        me: u64,
     ) -> Result<(), u64> {
-        todo!()
+        loop {
+            let mut inner = self.inner.lock();
+            let was_empty = inner.msgs.is_empty();
+            match inner.msgs.push(prio, msg) {
+                Ok(()) => {
+                    self.changed(&inner);
+                    let notify = if was_empty && inner.receiving == 0 { inner.notify.take() } else { None };
+                    drop(inner);
+                    self.receivers.wake_up();
+                    if let Some(n) = notify {
+                        notify_arrival(n, sender);
+                    }
+                    return Ok(());
+                }
+                Err(Refused::NoMemory(_)) => return Err(ENOMEM as u64),
+                Err(Refused::Full(back)) => msg = back,
+            }
+            drop(inner);
+            if nonblock {
+                return Err(EAGAIN as u64);
+            }
+            match wait_on(&self.senders, deadline, || self.depth.load(Ordering::Acquire) >= self.maxmsg) {
+                WaitEnd::Woken => {}
+                WaitEnd::TimedOut => return Err(ETIMEDOUT as u64),
+                WaitEnd::Interrupted(errno) => return Err(errno),
+            }
+        }
     }
 
-    pub fn receive(&self, nonblock: bool, deadline: &IpcDeadline, me: u64) -> Result<(Vec<u8>, u32), u64> {
-        todo!()
+    /// Take the oldest message of the highest priority, waiting for one
+    /// (POSIX mq_receive, mq_timedreceive).
+    pub fn receive(&self, nonblock: bool, deadline: &IpcDeadline) -> Result<(Vec<u8>, u32), u64> {
+        let mut waited = false;
+        // How the last wait ended. A message that arrived while this call was
+        // counted in `receiving` notified nobody, so a wait that timed out or
+        // was interrupted still looks for one before it gives up.
+        let mut ended = None;
+        loop {
+            let mut inner = self.inner.lock();
+            let taken = inner.msgs.pop();
+            if taken.is_some() {
+                self.changed(&inner);
+            }
+            let refused = ended.or(nonblock.then_some(EAGAIN as u64));
+            let done = taken.is_some() || refused.is_some();
+            if done && waited {
+                inner.receiving -= 1;
+            } else if !done && !waited {
+                inner.receiving += 1;
+                waited = true;
+            }
+            drop(inner);
+            if let Some(message) = taken {
+                self.senders.wake_up();
+                return Ok(message);
+            }
+            if let Some(errno) = refused {
+                return Err(errno);
+            }
+            ended = match wait_on(&self.receivers, deadline, || self.depth.load(Ordering::Acquire) == 0) {
+                WaitEnd::Woken => None,
+                WaitEnd::TimedOut => Some(ETIMEDOUT as u64),
+                WaitEnd::Interrupted(errno) => Some(errno),
+            };
+        }
     }
 
-    /// mq_notify from process `pid`.
+    /// mq_notify from process `pid`: register it, EBUSY when a process is
+    /// already registered, or with no `request` remove its registration, if
+    /// it has one.
     pub fn set_notify(&self, pid: u64, request: Option<Registration>) -> Result<(), u64> {
-        todo!()
+        let mut inner = self.inner.lock();
+        let Some(request) = request else {
+            let removed = inner.notify.take_if(|n| n.pid == pid);
+            drop(inner);
+            if let Some(n) = removed {
+                removed_without_notifying(n, false);
+            }
+            return Ok(());
+        };
+        if inner.notify.is_some() {
+            // Dropping the refused request locks its notification queue.
+            drop(inner);
+            drop(request);
+            return Err(EBUSY as u64);
+        }
+        inner.notify = Some(request);
+        Ok(())
     }
 }
 
-/// `deferred` says the caller holds PROCESS_MANAGER.
+/// Tell the registered process that a message arrived on the empty queue.
+/// `sender` is the process that sent it, which the signal's siginfo names
+/// (mq_notify(3)). The registration is spent, whatever became of the process.
+fn notify_arrival(n: Registration, sender: (u64, u32)) {
+    match n.method {
+        Method::Nothing => {}
+        Method::Signal(signo) => {
+            let info = crate::signal::types::SigInfo::mesgq(sender.0 as u32, sender.1, n.value);
+            // An error means the process has exited or run another program.
+            let _ = crate::syscall::signal::send_kernel_signal(ProcessId::new(n.pid), signo, info, n.exec_id);
+        }
+        Method::Thread(delivery) => delivery.send(NOTIFIED, false),
+    }
+}
+
+/// End a registration that notified nobody. The C library's thread is told,
+/// so that it can forget the caller's function; the other methods have
+/// nothing to undo. `deferred` says the caller holds PROCESS_MANAGER.
 fn removed_without_notifying(n: Registration, deferred: bool) {
-    todo!()
+    if let Method::Thread(delivery) = n.method {
+        delivery.send(REMOVED, deferred);
+    }
 }
 
 impl Drop for MessageQueue {

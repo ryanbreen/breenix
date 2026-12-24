@@ -16,6 +16,7 @@ use spin::Mutex;
 
 use super::pipe::PipeBuffer;
 use crate::arch_impl::traits::CpuOps;
+use crate::syscall::errno::{EINTR, ENOMEM, ENXIO, ESRCH};
 
 // Architecture-specific CPU type for interrupt control
 #[cfg(target_arch = "x86_64")]
@@ -34,6 +35,11 @@ pub struct FifoEntry {
     pub writers: usize,
     pub read_waiters: Vec<u64>,
     pub write_waiters: Vec<u64>,
+    /// How many opens there have been for reading and for writing. A blocked
+    /// open compares the other end's count, so that a partner that has already
+    /// closed again still completes it.
+    read_opens: u64,
+    write_opens: u64,
 }
 
 impl FifoEntry {
@@ -46,6 +52,56 @@ impl FifoEntry {
             writers: 0,
             read_waiters: Vec::new(),
             write_waiters: Vec::new(),
+            read_opens: 0,
+            write_opens: 0,
+        }
+    }
+
+    /// The openers now at the end `for_write` names, and its opens so far.
+    fn end(&self, for_write: bool) -> (usize, u64) {
+        if for_write {
+            (self.writers, self.write_opens)
+        } else {
+            (self.readers, self.read_opens)
+        }
+    }
+
+    /// Count an open of one end, in the entry and in its pipe buffer; the
+    /// threads that waited for that end are returned for the caller to wake
+    /// once the entry is unlocked. Both counts change under the entry's lock,
+    /// so a partner that sees the end open can use the pipe at once.
+    fn open_end(&mut self, for_write: bool, buffer: &Mutex<PipeBuffer>) -> Vec<u64> {
+        if for_write {
+            self.writers += 1;
+            self.write_opens += 1;
+            buffer.lock().add_writer();
+            core::mem::take(&mut self.read_waiters)
+        } else {
+            self.readers += 1;
+            self.read_opens += 1;
+            buffer.lock().add_reader();
+            core::mem::take(&mut self.write_waiters)
+        }
+    }
+
+    /// Register `tid`, which opens the end `for_write` names, to be woken
+    /// when the other end opens: ENOMEM with no memory for it.
+    fn wait_for_partner(&mut self, for_write: bool, tid: u64) -> Result<(), i32> {
+        let waiters = if for_write { &mut self.write_waiters } else { &mut self.read_waiters };
+        waiters.try_reserve(1).map_err(|_| ENOMEM)?;
+        if for_write {
+            self.add_write_waiter(tid);
+        } else {
+            self.add_read_waiter(tid);
+        }
+        Ok(())
+    }
+
+    fn stop_waiting(&mut self, for_write: bool, tid: u64) {
+        if for_write {
+            self.remove_write_waiter(tid);
+        } else {
+            self.remove_read_waiter(tid);
         }
     }
 
@@ -156,24 +212,110 @@ pub enum FifoOpenResult {
     Error(i32),
 }
 
+/// Open the read end (POSIX open of a FIFO): at once with O_NONBLOCK or with
+/// a writer, and otherwise `Block` until one opens.
 pub fn open_fifo_read(entry_arc: &Arc<Mutex<FifoEntry>>, nonblock: bool) -> FifoOpenResult {
-    todo!()
+    open_one_end(entry_arc, false, nonblock)
 }
 
+/// Open the write end: at once with a reader, and otherwise ENXIO with
+/// O_NONBLOCK or `Block` until one opens.
 pub fn open_fifo_write(entry_arc: &Arc<Mutex<FifoEntry>>, nonblock: bool) -> FifoOpenResult {
-    todo!()
+    open_one_end(entry_arc, true, nonblock)
 }
 
+/// `Ready` and `Block` have counted the open; `Error` has changed nothing.
+fn open_one_end(entry_arc: &Arc<Mutex<FifoEntry>>, for_write: bool, nonblock: bool) -> FifoOpenResult {
+    let me = crate::task::scheduler::current_thread_id();
+    let opened = Cpu::without_interrupts(|| {
+        let mut entry = entry_arc.lock();
+        let (partners, partner_opens) = entry.end(!for_write);
+        if for_write && nonblock && partners == 0 {
+            return Err(ENXIO);
+        }
+        // The value to wait on. Registering and making the buffer can each
+        // fail, so both come before anything is counted.
+        let waiting = (!nonblock && partners == 0).then_some(partner_opens);
+        if waiting.is_some() {
+            entry.wait_for_partner(for_write, me.ok_or(ESRCH)?)?;
+        }
+        let buffer = match entry.get_or_create_buffer() {
+            Ok(buffer) => buffer,
+            Err(errno) => {
+                if let Some(tid) = me {
+                    entry.stop_waiting(for_write, tid);
+                }
+                return Err(errno);
+            }
+        };
+        let partners = entry.open_end(for_write, &buffer);
+        Ok((buffer, waiting, partners))
+    });
+    match opened {
+        Err(errno) => FifoOpenResult::Error(errno),
+        Ok((buffer, waiting, partners)) => {
+            wake(partners);
+            waiting.map_or(FifoOpenResult::Ready(buffer), FifoOpenResult::Block)
+        }
+    }
+}
+
+/// Open both ends, which never waits (fifo(7); POSIX leaves it undefined).
 pub fn open_fifo_readwrite(entry_arc: &Arc<Mutex<FifoEntry>>) -> FifoOpenResult {
-    todo!()
+    let opened = Cpu::without_interrupts(|| {
+        let mut entry = entry_arc.lock();
+        let buffer = entry.get_or_create_buffer()?;
+        let writers = entry.open_end(false, &buffer);
+        let readers = entry.open_end(true, &buffer);
+        Ok((buffer, writers, readers))
+    });
+    match opened {
+        Err(errno) => FifoOpenResult::Error(errno),
+        Ok((buffer, writers, readers)) => {
+            wake(writers);
+            wake(readers);
+            FifoOpenResult::Ready(buffer)
+        }
+    }
 }
 
+/// Look again at an open that returned `Block(seen)`: `Ready` once the other
+/// end is open, or has been opened since, whether or not it still is.
+/// Otherwise the calling thread is registered again and `Block` returned.
+/// The open stays counted whatever this returns.
 pub fn recheck_fifo_open(
     entry_arc: &Arc<Mutex<FifoEntry>>,
     for_write: bool,
     seen: u64,
 ) -> FifoOpenResult {
-    todo!()
+    let Some(me) = crate::task::scheduler::current_thread_id() else {
+        return FifoOpenResult::Error(ESRCH);
+    };
+    Cpu::without_interrupts(|| {
+        let mut entry = entry_arc.lock();
+        // The buffer lasts as long as this open is counted, so without one the
+        // process's exit has already given the open back (`PendingFifoOpen`).
+        let Some(buffer) = entry.buffer.clone() else {
+            return FifoOpenResult::Error(EINTR);
+        };
+        let (partners, partner_opens) = entry.end(!for_write);
+        if partners > 0 || partner_opens != seen {
+            entry.stop_waiting(for_write, me);
+            return FifoOpenResult::Ready(buffer);
+        }
+        match entry.wait_for_partner(for_write, me) {
+            Ok(()) => FifoOpenResult::Block(seen),
+            Err(errno) => FifoOpenResult::Error(errno),
+        }
+    })
+}
+
+/// Wake the opens that waited for an end that has now opened. Called with the
+/// entry unlocked, since a wake takes the scheduler's lock.
+fn wake(waiters: Vec<u64>) {
+    for tid in waiters {
+        crate::task::scheduler::unblock_thread(tid);
+    }
 }
 
 /// A FIFO open that holds the reader or writer reference it took in

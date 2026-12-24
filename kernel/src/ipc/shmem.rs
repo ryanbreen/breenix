@@ -9,7 +9,7 @@ mod object;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
 use crate::memory::vma::{MmapFlags, Protection, Vma};
-use crate::syscall::errno::{EAGAIN, EINVAL, ENOMEM, EOVERFLOW, ESRCH};
+use crate::syscall::errno::{EAGAIN, EEXIST, EINVAL, ENOMEM, EOVERFLOW, ESRCH};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::sync::Arc;
 pub use namespace::{
@@ -98,11 +98,28 @@ pub fn map_window_reader(obj: &Arc<ShmObject>, len: u64,
         MappingOrigin::Window, false, Some(reader))
 }
 
-/// Where a mapping of `len` bytes starts. The mapping lock held exclusive.
+/// Where a mapping of `len` bytes, a whole number of pages, starts, as mmap(2)
+/// has it: at `addr` with MAP_FIXED, or with MAP_FIXED_NOREPLACE when nothing
+/// is mapped there (else EEXIST); otherwise at the hint `addr` if it is free,
+/// or below the mapping hint. The mapping lock held exclusive.
 fn place(
     process: &mut crate::memory::address_space::SpaceMut<'_>, addr: u64, len: u64, flags: MmapFlags,
 ) -> Result<u64, u64> {
-    todo!()
+    use crate::memory::vma::{MMAP_REGION_END, MMAP_REGION_START};
+    let noreplace = flags.contains(MmapFlags::FIXED_NOREPLACE);
+    if !noreplace && !flags.contains(MmapFlags::FIXED) {
+        return crate::syscall::mmap::free_hint(process, addr, len)
+            .or_else(|| memory_common::place_below_hint(process, len))
+            .ok_or(ENOMEM as u64);
+    }
+    let end = addr
+        .checked_add(len)
+        .filter(|&end| memory_common::is_page_aligned(addr) && addr >= MMAP_REGION_START && end <= MMAP_REGION_END)
+        .ok_or(EINVAL as u64)?;
+    if noreplace && process.mapping.overlapping_vma(addr, end).is_some() {
+        return Err(EEXIST as u64);
+    }
+    Ok(addr)
 }
 
 fn map_range_with_reader(

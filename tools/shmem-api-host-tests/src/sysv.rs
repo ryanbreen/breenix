@@ -34,11 +34,17 @@ impl Caller {
     }
 }
 
-/// The fixture's current row, as root.
+/// The fixture's current row, as effective user `EUID`: root unless a test
+/// sets it.
 pub(crate) fn caller() -> Result<Caller, u64> {
     let row = crate::CURRENT.with(|c| c.get());
-    let cred = Credentials { euid: 0, egid: 0, groups: vec![], umask: 0 };
+    let cred = Credentials { euid: EUID.with(Cell::get), egid: 0, groups: vec![], umask: 0 };
     Ok(Caller { cred, pid: row as i32, row })
+}
+
+/// The fixture's real user and its RLIMIT_MEMLOCK.
+pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
+    Ok((0, LOCK_LIMIT.with(Cell::get)))
 }
 
 pub(crate) fn now() -> i64 {
@@ -50,6 +56,8 @@ pub(crate) fn wake_deferred() {}
 pub(crate) fn semop_finished(_: &Caller) {}
 
 thread_local! {
+    pub static EUID: Cell<u32> = const { Cell::new(0) };
+    pub static LOCK_LIMIT: Cell<u64> = const { Cell::new(0) };
     /// Whether growing a set's queue of sleepers is refused.
     pub static REFUSE_SLEEPER_ROOM: Cell<bool> = const { Cell::new(false) };
     /// How a registered sleep ends.

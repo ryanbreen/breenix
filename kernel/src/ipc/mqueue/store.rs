@@ -84,9 +84,19 @@ pub fn check_attr(attr: Option<&MqAttr>, privileged: bool) -> Result<(usize, usi
     Ok((attr.mq_maxmsg as usize, attr.mq_msgsize as usize))
 }
 
-/// What a queue is charged against its creator's RLIMIT_MSGQUEUE.
+/// The size getrlimit(2) counts for each of a queue's messages, and for each
+/// priority its messages can have, beside the message bytes.
+const OVERHEAD: u64 = 48;
+
+/// What a queue is charged against its creator's RLIMIT_MSGQUEUE, by the
+/// formula getrlimit(2) gives: its messages at their longest, an overhead
+/// for each message, and an overhead for each priority in use, of which
+/// there are at most MQ_PRIO_MAX. `check_attr` bounds both arguments, so
+/// the sum fits.
 pub fn queue_bytes(maxmsg: usize, msgsize: usize) -> u64 {
-    todo!()
+    let messages = maxmsg as u64;
+    let priorities = messages.min(u64::from(MQ_PRIO_MAX));
+    messages * msgsize as u64 + (messages + priorities) * OVERHEAD
 }
 
 /// Check a send before its message is copied in: a priority of MQ_PRIO_MAX

@@ -1,13 +1,13 @@
 //! System V message queues: msgget, msgsnd, msgrcv and msgctl.
 
 use super::state::{
-    self, try_vec, ObjectTable, IpcPerm, Message, MsgQueue, IPC_64, IPC_INFO, IPC_NOWAIT, IPC_RMID, IPC_SET, IPC_STAT,
-    MSGMAX, MSGMNB, MSGMNI, MSG_INFO, MSG_STAT, MSG_STAT_ANY, MSQID_DS_SIZE, READ, WRITE,
+    self, try_vec, ObjectTable, IpcPerm, Message, MsgQueue, Select, IPC_64, IPC_INFO, IPC_NOWAIT, IPC_RMID, IPC_SET, IPC_STAT,
+    MSGMAX, MSGMNB, MSGMNI, MSG_INFO, MSG_NOERROR, MSG_STAT, MSG_STAT_ANY, MSQID_DS_SIZE, READ, WRITE,
 };
 use super::{caller, interrupted_unless_handled, access_granted, now, Waiters};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
-use crate::syscall::errno::{EACCES, EAGAIN, EFAULT, EIDRM, EINVAL, ENOMEM, EPERM};
+use crate::syscall::errno::{EACCES, EAGAIN, EFAULT, EIDRM, EINVAL, ENOMEM, ENOMSG, EPERM};
 use crate::syscall::userptr::{read_user_bytes, write_user_bytes};
 use crate::syscall::SyscallResult;
 use alloc::sync::Arc;
@@ -118,8 +118,62 @@ pub fn sys_msgsnd(id: i32, msgp: u64, msgsz: u64, flags: u32) -> SyscallResult {
     }
 }
 
+/// msgrcv: take the message `msgtyp` and `flags` select (`state::select`)
+/// and store it at `msgp`, a long type and at most `msgsz` bytes of text,
+/// waiting for one unless IPC_NOWAIT; returns the length of the text stored.
 pub fn sys_msgrcv(id: i32, msgp: u64, msgsz: u64, msgtyp: i64, flags: u32) -> SyscallResult {
-    todo!()
+    // A size that is negative as a ssize_t is EINVAL (msgop(2)).
+    if id < 0 || (msgsz as i64) < 0 {
+        return err(EINVAL);
+    }
+    let select = match state::select(msgtyp, flags) {
+        Ok(select) => select,
+        Err(e) => return err(e),
+    };
+    let me = match caller() {
+        Ok(me) => me,
+        Err(e) => return err(e as i32),
+    };
+    let mut slept: Option<Arc<Waiters>> = None;
+    let msg = loop {
+        let t = now();
+        let mut ids = me.msg().lock();
+        if Waiters::gone(&slept, ids.get(id).map(|e| &e.obj.waiters)) {
+            return err(EIDRM);
+        }
+        let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
+        if !access_granted(&entry.perm, &me.cred, READ) {
+            return err(EACCES);
+        }
+        let w = entry.obj.waiters.clone();
+        match entry.obj.q.receive(select, msgsz as usize, flags & MSG_NOERROR != 0, me.pid, t) {
+            Err(e) => return err(e),
+            Ok(Some(msg)) => {
+                // A copy leaves the queue as it was, with no new room.
+                if !matches!(select, Select::Copy(_)) {
+                    w.note_change();
+                    drop(ids);
+                    w.wake();
+                }
+                break msg;
+            }
+            Ok(None) if flags & IPC_NOWAIT != 0 => return err(ENOMSG),
+            Ok(None) => {}
+        }
+        let seen = w.seen();
+        drop(ids);
+        if let WaitEnd::Interrupted(e) = w.wait(seen, &IpcDeadline::Never) {
+            return err(interrupted_unless_handled(e));
+        }
+        slept = Some(w);
+    };
+    let mtype = msg.mtype.to_ne_bytes();
+    let stored = write_user_bytes(msgp, mtype.as_ptr(), mtype.len())
+        .and_then(|()| write_user_bytes(msgp.wrapping_add(8), msg.text.as_ptr(), msg.text.len()));
+    match stored {
+        Ok(()) => SyscallResult::Ok(msg.text.len() as u64),
+        Err(_) => err(EFAULT),
+    }
 }
 
 /// msgctl: IPC_STAT, IPC_SET and IPC_RMID, and Linux's IPC_INFO, MSG_INFO,

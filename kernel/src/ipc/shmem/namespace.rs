@@ -501,6 +501,8 @@ pub(crate) fn mmap_source(
     Some(Ok(file.clone()))
 }
 
+/// Map `file` (`mmap_source` checked the access `prot` needs) as mmap(2)
+/// does; called with no lock held.
 pub(crate) fn mmap_shm(
     file: Arc<dyn IpcFile>,
     addr: u64,
@@ -509,7 +511,45 @@ pub(crate) fn mmap_shm(
     flags: MmapFlags,
     offset: u64,
 ) -> SyscallResult {
-    todo!()
+    let Some(shm) = file.as_any().downcast_ref::<ShmFile>() else {
+        return SyscallResult::Err(errno::ENODEV as u64);
+    };
+    let flags = match shared_memory_flags(flags.bits()) {
+        Ok(flags) => flags,
+        Err(e) => return SyscallResult::Err(e as u64),
+    };
+    // What mprotect(2) may later allow: a shared mapping writes the object, so
+    // it needs a descriptor open for writing; a private one writes copies.
+    let may_write = !flags.contains(MmapFlags::SHARED) || shm.writable;
+    match super::map_range(&shm.object, addr, len, prot, flags, offset, super::MappingOrigin::Mmap, may_write) {
+        Ok(start) => SyscallResult::Ok(start),
+        Err(e) => SyscallResult::Err(e),
+    }
+}
+
+/// `flags` for a mapping of shared memory, with MAP_SHARED_VALIDATE turned
+/// into the MAP_SHARED it means once its flags are checked. By mmap(2), one of
+/// the mapping types is required (EINVAL), MAP_SHARED ignores flags it does
+/// not know, and MAP_SHARED_VALIDATE refuses them with EOPNOTSUPP.
+/// MAP_GROWSDOWN is for stacks, which shared memory cannot be (EINVAL).
+fn shared_memory_flags(flags: u32) -> Result<MmapFlags, i32> {
+    const TYPE: u32 = 0x3;
+    const SHARED_VALIDATE: u32 = 0x3;
+    const GROWSDOWN: u32 = 0x100;
+    // MAP_FIXED, MAP_DENYWRITE, MAP_EXECUTABLE, MAP_LOCKED, MAP_NORESERVE,
+    // MAP_POPULATE, MAP_NONBLOCK, MAP_STACK, and MAP_FIXED_NOREPLACE.
+    const KNOWN: u32 = 0x10 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | 0x10_0000;
+    let kind = flags & TYPE;
+    if kind == 0 || (kind != MmapFlags::PRIVATE.bits() && flags & GROWSDOWN != 0) {
+        return Err(errno::EINVAL);
+    }
+    if kind != SHARED_VALIDATE {
+        return Ok(MmapFlags::from_bits_truncate(flags));
+    }
+    if flags & !(TYPE | KNOWN) != 0 {
+        return Err(errno::EOPNOTSUPP);
+    }
+    Ok(MmapFlags::from_bits_truncate(flags & !MmapFlags::PRIVATE.bits()))
 }
 
 pub fn access_path(

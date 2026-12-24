@@ -267,6 +267,20 @@ pub mod syscall {
         pub enum EmptyTables {
             Reclaim,
         }
+        /// The kernel's rule for a hint, over the fixture's VMAs.
+        pub fn free_hint(
+            space: &crate::memory::address_space::SpaceMut<'_>,
+            addr: u64,
+            len: u64,
+        ) -> Option<u64> {
+            use crate::memory::layout::{MMAP_REGION_END, MMAP_REGION_START};
+            let start = addr & !4095;
+            let end = start.checked_add(len)?;
+            (start >= MMAP_REGION_START
+                && end <= MMAP_REGION_END
+                && space.mapping.overlapping_vma(start, end).is_none())
+            .then_some(start)
+        }
         pub fn clear_for_mapping(
             p: &mut crate::memory::address_space::SpaceMut<'_>,
             start: u64,

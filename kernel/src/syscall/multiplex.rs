@@ -17,7 +17,8 @@ fn result(r: Result<u64, u64>) -> SyscallResult {
         Err(e) => SyscallResult::Err(e),
     }
 }
-fn now() -> u64 {
+/// CLOCK_MONOTONIC in nanoseconds, which deadlines are measured in.
+pub(super) fn now() -> u64 {
     let (s, n) = crate::time::get_monotonic_time_ns();
     (s as u64)
         .saturating_mul(1_000_000_000)
