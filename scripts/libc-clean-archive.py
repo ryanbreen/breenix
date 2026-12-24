@@ -8,6 +8,7 @@ remaining symbols (including undefined references). Never read or translate thei
 implementation; this tool uses object metadata only.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -41,22 +42,22 @@ def clean(archive, tool_dir, shared_libc=None):
     # rustc's llvm-tools ship llvm-readobj without the llvm-readelf name; its GNU style is readelf.
     readelf = [str(tool_dir / 'llvm-readelf')] if (tool_dir / 'llvm-readelf').exists() else \
         [str(tool_dir / 'llvm-readobj'), '--elf-output-style=GNU']
-    members = subprocess.check_output([str(ar), 't', str(archive)], text=True).splitlines()
-    removed = 0
-    localized = 0
+    members = [member for member in subprocess.check_output([str(ar), 't', str(archive)], text=True).splitlines()
+               if member.startswith('compiler_builtins')]
     with tempfile.TemporaryDirectory(prefix='breenix-libc-clean-') as tmp:
         directory = Path(tmp)
-        for member in members:
-            if not member.startswith('compiler_builtins'):
-                continue
-            subprocess.run([str(ar), 'x', '--output', tmp, str(archive), member], check=True)
+        if members:
+            subprocess.run([str(ar), 'x', '--output', tmp, str(archive), *members], check=True)
+
+        def strip(member):
+            """Clean one member, and return how many symbols it lost and how many are now local."""
             obj = directory / member
             syms = symbols(nm, obj)
             names = {name for name, kind in syms if foreign(name) or (kind in 'Ww' and (
                 (not name.startswith('_') and name not in MEMORY)
                 or (shared_libc and name in shared_memory_exports)))}
             if not names:
-                continue
+                return 0, 0
             # Embedded bitcode (.llvmbc, .llvmcmd) is the member's whole module, math included.
             command = [str(objcopy), '--strip-debug', '--wildcard',
                        '--remove-section=*libm_math*', '--remove-section=*compiler_builtins4math*',
@@ -71,7 +72,6 @@ def clean(archive, tool_dir, shared_libc=None):
             keep = names & shared_memory_exports if shared_libc and '.eh_frame' in sections.values() else set()
             names -= keep
             command.extend('--localize-symbol=' + name for name in sorted(keep))
-            localized += len(keep)
             for line in metadata.splitlines():
                 fields = line.split()
                 if len(fields) == 8 and fields[-1] in names and fields[-2] in sections:
@@ -88,9 +88,15 @@ def clean(archive, tool_dir, shared_libc=None):
             remaining = {name for name, kind in symbols(nm, obj) if kind != 'U' and (foreign(name) or name in names)}
             if remaining:
                 raise SystemExit('libc-clean-archive: unresolved foreign math symbols: ' + ', '.join(sorted(remaining)))
-            subprocess.run([str(ar), 'r', str(archive), str(obj)], check=True)
-            removed += len(names)
+            return len(names), len(keep)
+
+        with ThreadPoolExecutor(4) as pool:
+            counts = list(pool.map(strip, members))
+        stripped = [str(directory / member) for member, count in zip(members, counts) if any(count)]
+        if stripped:
+            subprocess.run([str(ar), 'r', str(archive), *stripped], check=True)
         subprocess.run([str(ar), 's', str(archive)], check=True)
+    removed, localized = (sum(column) for column in zip((0, 0), *counts))
     # Cargo can republish its original staticlib even on a fresh build. Remember
     # the *cleaned* bytes across invocations, not just the bytes before this call,
     # so republishing then cleaning identical libc preserves dependent link freshness.

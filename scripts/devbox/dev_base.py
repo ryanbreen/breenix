@@ -223,11 +223,11 @@ def build(version, manifest, only=()):
                             '--manifest-path', view / 'Cargo.toml', '--target', spec,
                             '--target-dir', outputs], cwd=out, env=env, check=True)
             for name in names:
-                binary = out / name
-                shutil.copyfile(outputs / target / 'release' / name, binary)
-                if top.name.encode() in binary.read_bytes():
+                program = (outputs / target / 'release' / name).read_bytes()
+                if top.name.encode() in program:
                     raise ValueError(f'{name} embeds the temporary workspace path')
-                (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
+                (out / name).write_bytes(program)
+                (out / f'{name}.sha256').write_text(f'{stamp} {hashlib.sha256(program).hexdigest()}\n')
     finally:
         shutil.rmtree(top)
         # Cargo may have read either version of a file that changed meanwhile.
