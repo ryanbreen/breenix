@@ -80,7 +80,8 @@ features of what it shares, so each program is the one that `btest install` buil
 build compiles only what changed.
 Cargo compares file times, so the build first gives a new time to each source whose bytes differ
 from the last build's, which `target/dev-base/sources.json` holds.
-`userspace/programs/build.sh --arch x86_64` installs the commands built here. Without
+`userspace/programs/build.sh --arch x86_64` installs the commands built here, and with `-p`
+builds only the named ones here. Without
 `BREENIX_E6_DEVBOX` it builds them with the host's compiler and linker, for images that
 have no development toolchain. An image build without it refuses the commands of a build with it:
 run `build.sh` again. `btest install` and this build use the same temporary

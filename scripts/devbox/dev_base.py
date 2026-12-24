@@ -70,7 +70,8 @@ def sources():
     found = {}
     for top in (*WORKSPACES, 'libs', 'libs/libvt', 'toolchain/bld', 'toolchain/bobj', 'toolchain/elfcheck'):
         for directory, below, names in os.walk(ROOT / top):
-            below[:] = [name for name in below if name != 'target']
+            # Only tests read a suite, which has nine of ten files here.
+            below[:] = [name for name in below if name not in ('target', 'suite')]
             for name in names:
                 path = Path(directory, name)
                 if path.is_file():
@@ -149,7 +150,8 @@ def require_pinned_std():
                          '"Move the x86-64 Rust library" in scripts/devbox/README.md shows')
 
 
-def build(version, manifest):
+def build(version, manifest, only=()):
+    """Build the commands, or the ones that `only` names, and return the directory with them."""
     require_pinned_std()
     target = 'x86_64-breenix'
     out = ROOT / 'target/dev-base'
@@ -207,7 +209,8 @@ def build(version, manifest):
         subprocess.run(['/bin/sh', ROOT / 'userspace/commands/btest/bootstrap/workspace.sh', ROOT, group, view],
                        check=True)
         calls += [(view, names) for _, names in
-                  package_calls(group, packages, [name for name, _, _, _ in programs([group])])]
+                  package_calls(group, packages, [name for name, _, _, _ in programs([group])
+                                                  if not only or name in only])]
     try:
         for view, names in calls:
             # The two workspaces give a crate they share the same output name and other flags. In one
