@@ -1702,7 +1702,18 @@ impl ProcessScheduler {
                 }
             }
 
-            todo!();
+            // POSIX.1-2024 _exit, "Consequences of Process Termination": the
+            // descriptors close first. Then a process that led its session
+            // gives up the terminal, and its foreground group is sent SIGHUP
+            // (General Terminal Interface 11.1.3). acct(2)'s record was queued
+            // as the process ended; its writer starts before the parent is
+            // told. The orphaned groups' signals and the parent's wakeup
+            // follow.
+            close_extracted_fds(fd_entries);
+            if let Some(exit) = terminal_exit {
+                crate::tty::ctty::finish_exit(exit);
+            }
+            crate::process::acct::kick();
 
             if orphaned {
                 crate::syscall::signal::signal_orphaned_groups();

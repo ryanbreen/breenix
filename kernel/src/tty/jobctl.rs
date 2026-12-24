@@ -47,7 +47,7 @@ pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
         if row.signals.is_blocked(sig) || row.signals.get_handler(sig).is_ignore() {
             return if op == JobOp::Read { Err(EIO) } else { Ok(()) };
         }
-        if pm.process_group_is_orphaned(row.pgid, None) {
+        if pm.process_group_is_orphaned(row.pgid) {
             return Err(EIO);
         }
         row.pgid

@@ -1,8 +1,15 @@
+//! wait4 and waitid: wait for a child to exit, stop, or continue (POSIX.1-2024
+//! wait, waitpid, and waitid; wait(2)).
+//!
+//! `scan` looks for a child with a change to report, `wait_for_child` blocks
+//! until there is one, and `complete_wait` reaps a child that has exited.
+
 use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
 use super::pidfd_rules;
 use super::userptr;
 use super::SyscallResult;
-use crate::process::ProcessId;
+use crate::process::process::{JobReport, Process};
+use crate::process::{ProcessId, ProcessManager};
 use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED};
 use core::sync::atomic::Ordering;
 
@@ -95,13 +102,78 @@ struct Found {
     event: Event,
 }
 
+/// Look once for a child of thread `thread_id`'s process that `selector`
+/// names and that has a change `options` asks for. Ok(None) when such children
+/// exist and none has one, and ECHILD when there is no such child. A stop or
+/// a continue is reported once, so it is taken here unless WNOWAIT leaves it;
+/// an exit is left for `complete_wait` to claim.
+///
+/// `Selector::CallerGroup` becomes the group the caller is in now, which the
+/// first scan of a wait thereby fixes for the rest of it. `mutations` is set
+/// to the count (`process::process_manager_mutations`) that says, while it
+/// stands, that the children are as this scan saw them.
 fn scan(
     thread_id: u64,
     selector: &mut Selector,
     options: u32,
     mutations: &mut u64,
 ) -> Result<Option<Found>, u64> {
-    todo!()
+    const NO_CHILD: u64 = ECHILD as u64;
+    // wait(2): __WCLONE without __WALL waits only for children whose exit
+    // sends a signal other than SIGCHLD, and clone makes none.
+    if options & (WCLONE | WALL) == WCLONE {
+        return Err(NO_CHILD);
+    }
+    let mut guard = crate::process::manager();
+    let manager = guard.as_ref().ok_or(NO_CHILD)?;
+    let (reaper, caller) = manager.find_process_by_thread(thread_id).ok_or(NO_CHILD)?;
+    if let Selector::CallerGroup = selector {
+        *selector = Selector::Group(caller.pgid);
+    }
+    let mut no_child = true;
+    let mut found = None;
+    for pid in manager.wait_children(reaper, options & WNOTHREAD != 0)? {
+        let Some(child) = manager.get_process(pid) else {
+            continue;
+        };
+        let selected = match *selector {
+            Selector::Pid(wanted) => pid == wanted,
+            Selector::Group(pgid) => child.pgid == pgid,
+            Selector::CallerGroup | Selector::Any => true,
+        };
+        if !selected {
+            continue;
+        }
+        no_child = false;
+        if let Some(event) = reportable(manager, child, options) {
+            found = Some(Found { reaper, pid, uid: child.cred.uid, event });
+            break;
+        }
+    }
+    // Read with the lock held: whoever changes a child next counts up after.
+    *mutations = crate::process::process_manager_mutations();
+    let Some(found) = found else {
+        return if no_child { Err(NO_CHILD) } else { Ok(None) };
+    };
+    if options & WNOWAIT == 0 && !matches!(found.event, Event::Exited(_)) {
+        if let Some(child) = guard.as_mut().and_then(|manager| manager.get_process_mut(found.pid)) {
+            child.job.report = None;
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The change of `child` that a wait with `options` reports. A child that has
+/// exited has only its exit, whatever it did before. A process whose first
+/// thread has ended while others run has not exited.
+fn reportable(manager: &ProcessManager, child: &Process, options: u32) -> Option<Event> {
+    if child.is_terminated() && !manager.leader_waits_for_group(child.id) {
+        return (options & WEXITED != 0).then(|| Event::Exited(child.exit_code.unwrap_or(0)));
+    }
+    match child.job.report? {
+        JobReport::Stopped(sig) => (options & WUNTRACED != 0).then_some(Event::Stopped(sig)),
+        JobReport::Continued => (options & WCONTINUED != 0).then_some(Event::Continued),
+    }
 }
 
 /// Let the calling thread run on after `block_current_for_child_exit`.

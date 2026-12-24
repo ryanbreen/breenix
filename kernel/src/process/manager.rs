@@ -2719,16 +2719,94 @@ impl ProcessManager {
             .map(|(pid, p)| (*pid, p))
     }
 
-    pub fn process_group_is_orphaned(&self, pgid: ProcessId, ignore: Option<ProcessId>) -> bool {
-        todo!()
+    /// Whether process group `pgid` is orphaned (POSIX.1-2024, "Orphaned
+    /// Process Group"): no member has a parent in another group of its session,
+    /// which could continue the group once it stopped. Only a process still
+    /// running counts, as the member or as its parent.
+    pub fn process_group_is_orphaned(&self, pgid: ProcessId) -> bool {
+        !self
+            .processes
+            .values()
+            .any(|row| row.pgid == pgid && !row.is_terminated() && self.has_job_parent(row))
     }
 
+    /// Whether the parent of `row`'s process keeps `row`'s group from being
+    /// orphaned: it runs, in the same session and in another group. The parent
+    /// is the one of the row that leads the thread group. Designated init only
+    /// adopts processes and continues no job, so it is not such a parent, in
+    /// whatever session it runs.
+    fn has_job_parent(&self, row: &Process) -> bool {
+        let leader = row.thread_group_id.map_or(row.id, ProcessId::new);
+        self.processes
+            .live_row(&leader)
+            .and_then(|leader| self.processes.live_row(&leader.parent?))
+            .is_some_and(|parent| {
+                !parent.is_terminated()
+                    && self.designated_init != Some(parent.thread_group_id.map_or(parent.id, ProcessId::new))
+                    && parent.sid == row.sid
+                    && parent.pgid != row.pgid
+            })
+    }
+
+    /// Mark each process group the exit of `exiting` has orphaned and that has
+    /// a stopped member, which POSIX _exit then sends SIGHUP and SIGCONT
+    /// (`take_orphaned_group`), and return whether there is one. `exiting` has
+    /// terminated, and `children`, which were its children, have their new
+    /// parent. More than one exit path can come here for one row, and only
+    /// the first looks. The rows are walked in place, and most exits find no
+    /// stopped process and walk them once. Nothing is allocated (E1-13b).
     pub fn mark_groups_orphaned_by_exit(
         &mut self,
         exiting: ProcessId,
         children: &ChildList,
     ) -> bool {
-        todo!()
+        match self.processes.live_row_mut(&exiting) {
+            Some(row) if !row.job.orphans_sought => row.job.orphans_sought = true,
+            _ => return false,
+        }
+        let mut marked = false;
+        loop {
+            let orphaned = self
+                .processes
+                .values()
+                .filter(|row| {
+                    row.job.stopped.is_some() && row.job.orphan_hangup.is_none() && !row.is_terminated()
+                })
+                .map(|row| row.pgid)
+                .find(|&pgid| {
+                    self.exit_cut_job_parent(exiting, children, pgid) && self.process_group_is_orphaned(pgid)
+                });
+            let Some(pgid) = orphaned else {
+                return marked;
+            };
+            // The stopped member found above is marked here, so the loop ends.
+            self.mark_orphan_hangup(pgid);
+            marked = true;
+        }
+    }
+
+    /// Whether group `pgid` had, until `exiting` ended, a member and a parent
+    /// that kept it from being orphaned (`has_job_parent`), of which `exiting`
+    /// was one: the member, or the parent of one of `children`. A group that
+    /// had none was orphaned before this exit.
+    fn exit_cut_job_parent(&self, exiting: ProcessId, children: &ChildList, pgid: ProcessId) -> bool {
+        let Some(gone) = self.processes.live_row(&exiting) else {
+            return false;
+        };
+        if gone.pgid == pgid {
+            return self.has_job_parent(gone);
+        }
+        children.iter().filter_map(|child| self.processes.live_row(child)).any(|child| {
+            child.pgid == pgid && child.sid == gone.sid && self.group_rows(child.id.as_u64()).next().is_some()
+        })
+    }
+
+    /// Mark the members of group `pgid` as owed SIGHUP and SIGCONT. A
+    /// tombstone is no member.
+    fn mark_orphan_hangup(&mut self, pgid: ProcessId) {
+        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
+            row.job.orphan_hangup = Some(pgid);
+        }
     }
 
     /// Keep group `pgid`'s pending SIGHUP and SIGCONT when a row carrying its
@@ -2746,9 +2824,7 @@ impl ProcessManager {
         if self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid)) {
             return;
         }
-        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
-            row.job.orphan_hangup = Some(pgid);
-        }
+        self.mark_orphan_hangup(pgid);
     }
 
     /// Move the rows of process `group` (its thread group) into process group

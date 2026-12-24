@@ -350,9 +350,10 @@ fn is_default_stop(process: &Process, sig: u32) -> bool {
 
 /// Whether a thread of `process` has a stop to act on before it returns to
 /// user mode: the process is stopped, or its next deliverable signal stops
-/// it. A pending SIGKILL overrides both.
+/// it. A pending SIGKILL overrides both, and an exited process is not held.
 pub fn stop_pending_or_in_force(process: &Process) -> bool {
-    !sigkill_pending(process)
+    !process.is_terminated()
+        && !sigkill_pending(process)
         && (process.job.stopped.is_some()
             || process
                 .signals
@@ -360,8 +361,13 @@ pub fn stop_pending_or_in_force(process: &Process) -> bool {
                 .is_some_and(|sig| is_default_stop(process, sig)))
 }
 
+/// Raise `sig` with `info` for the thread of `process`'s row, whose
+/// instruction faulted, with PROCESS_MANAGER held. Returns whether a handler
+/// will run for it. When none will, the caller ends the process: the
+/// instruction would only fault again.
 pub fn raise_fault_signal(process: &mut Process, sig: u32, info: SigInfo) -> bool {
-    todo!()
+    process.signals.raise_unavoidable(sig, info);
+    process.signals.get_handler(sig).is_handler()
 }
 
 /// Deliver a signal's default action
@@ -908,6 +914,19 @@ pub(crate) fn install_planned_frame(
     )
 }
 
+/// Write the frame of a handler for `sig` on the user stack, and point
+/// `user_return` and `saved_regs` at the handler, called as
+/// `handler(sig, &frame.info, &frame.uc)` (sigaction(2), SA_SIGINFO). The
+/// frame goes below the interrupted code's red zone, or at the top of the
+/// alternate stack when SA_ONSTACK asks for it and the thread is not already
+/// there (sigaltstack(2)). Above it are the return trampoline, for an action
+/// without a restorer, and the x87 and vector state
+/// (`xstate_layout::signal_placement`).
+///
+/// No PROCESS_MANAGER is held, and nothing is allocated. On an error the
+/// return context is as it was: `Fault` when no stack can hold the frame,
+/// and `Retry` when the signal is to stay pending. The caller resets the FP
+/// state for the handler (`fpu::reset_current`).
 #[cfg(target_arch = "x86_64")]
 fn install_user_handler_x86_64(
     target: &mut impl HandlerTarget,
@@ -917,7 +936,114 @@ fn install_user_handler_x86_64(
     handler_addr: u64,
     action: &SignalAction,
 ) -> Result<(), PrepareWriteError> {
-    todo!()
+    use crate::arch_impl::x86_64::{fpu, xstate_layout};
+
+    // IRETQ to a non-canonical address faults in the kernel, not in the
+    // handler (Intel SDM vol. 2, IRET).
+    if x86_64::VirtAddr::try_new(handler_addr).is_err() {
+        return Err(PrepareWriteError::Fault);
+    }
+    let Some(thread_id) = target.thread_id() else {
+        return Err(PrepareWriteError::Retry);
+    };
+
+    let sp = user_return.rsp;
+    let alt = target.alt_stack();
+    let alt_top = alt.base.saturating_add(alt.size as u64);
+    let use_alt_stack = action.flags & SA_ONSTACK != 0
+        && alt.flags & SS_DISABLE == 0
+        && alt.size > 0
+        && !alt.contains_sp(sp);
+    let use_restorer = action.flags & SA_RESTORER != 0 && action.restorer != 0;
+    let image_size = fpu::frame_size();
+    let place = xstate_layout::signal_placement(
+        sp,
+        alt.base,
+        alt_top,
+        use_alt_stack,
+        image_size as u64,
+        SignalFrame::SIZE as u64,
+        (!use_restorer).then_some(super::trampoline::SIGNAL_TRAMPOLINE_SIZE as u64),
+    )
+    .ok_or(PrepareWriteError::Fault)?;
+    let fp_addr = place.image;
+    let length = (fp_addr - place.rsp) as usize + image_size;
+    if !crate::memory::layout::is_valid_user_range(place.rsp, length) {
+        return Err(PrepareWriteError::Fault);
+    }
+
+    let info = target.info(sig);
+    let frame_mask = target.frame_mask();
+    let frame = SignalFrame {
+        return_address: place.trampoline.unwrap_or(action.restorer),
+        uc: UContext {
+            uc_flags: if image_size == xstate_layout::LEGACY_SIZE { 0 } else { UC_BREENIX_XSTATE_V1 },
+            uc_link: 0,
+            uc_stack: alt.stack_t(sp),
+            uc_mcontext: SigContext {
+                r8: saved_regs.r8,
+                r9: saved_regs.r9,
+                r10: saved_regs.r10,
+                r11: saved_regs.r11,
+                r12: saved_regs.r12,
+                r13: saved_regs.r13,
+                r14: saved_regs.r14,
+                r15: saved_regs.r15,
+                rdi: saved_regs.rdi,
+                rsi: saved_regs.rsi,
+                rbp: saved_regs.rbp,
+                rbx: saved_regs.rbx,
+                rdx: saved_regs.rdx,
+                rax: saved_regs.rax,
+                rcx: saved_regs.rcx,
+                rsp: sp,
+                rip: user_return.rip,
+                eflags: user_return.rflags,
+                cs: crate::gdt::user_code_selector().0,
+                gs: 0,
+                fs: 0,
+                ss: crate::gdt::user_data_selector().0,
+                err: info.trap.error,
+                trapno: info.trap.number,
+                oldmask: frame_mask,
+                cr2: fault_address(sig, &info),
+                fpstate: fp_addr,
+                reserved: [0; 8],
+            },
+            uc_sigmask: frame_mask,
+        },
+        info: info.to_linux(sig),
+    };
+
+    // From the top down, the way the stack grows.
+    fpu::export_signal(thread_id, |image| target.write(fp_addr, image))
+        .unwrap_or(Err(PrepareWriteError::Retry))?;
+    if let Some(addr) = place.trampoline {
+        target.write(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
+    }
+    // SAFETY: SignalFrame is repr(C) plain data with no padding (types.rs
+    // checks each size against its fields), and each field is initialized.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(core::ptr::addr_of!(frame) as *const u8, SignalFrame::SIZE)
+    };
+    target.write(place.rsp, bytes)?;
+    target.frame_installed(sig, action);
+
+    // System V x86-64 psABI 3.2: the first three arguments are in RDI, RSI,
+    // and RDX, AL counts the vector registers a call with a variable argument
+    // list uses, and DF is clear on entry to a function. TF and RF belong to
+    // the interrupted instruction (Intel SDM vol. 3, 18.3), not the handler's.
+    const DF: u64 = 1 << 10;
+    const TF: u64 = 1 << 8;
+    const RF: u64 = 1 << 16;
+    user_return.rip = handler_addr;
+    user_return.rsp = place.rsp;
+    user_return.rflags &= !(DF | TF | RF);
+    saved_regs.rdi = u64::from(sig);
+    saved_regs.rsi = place.rsp + core::mem::offset_of!(SignalFrame, info) as u64;
+    saved_regs.rdx = place.rsp + core::mem::offset_of!(SignalFrame, uc) as u64;
+    saved_regs.rax = 0;
+    Ok(())
 }
 
 // =============================================================================
@@ -1350,7 +1476,7 @@ pub fn generate_stop_locked(
     if process.job.stopped.is_some() {
         return true;
     }
-    if sig != SIGSTOP && manager.process_group_is_orphaned(process.pgid, None) {
+    if sig != SIGSTOP && manager.process_group_is_orphaned(process.pgid) {
         return true;
     }
     stop_thread_group(manager, pid, sig, caller_tid);
@@ -1416,8 +1542,40 @@ pub fn continue_thread_group_locked(manager: &mut ProcessManager, pid: ProcessId
     }
 }
 
+/// Take the stop thread `thread_id` has to act on before it returns to user
+/// mode, with PM held, and return whether its process is stopped, so that the
+/// caller holds the thread. The next signal to deliver is taken when its
+/// default action stops the process: SIGSTOP always does, and SIGTSTP,
+/// SIGTTIN, and SIGTTOU are discarded in an orphaned process group (POSIX
+/// 2.4.3), where nothing would continue it. A caught signal that comes first
+/// is delivered first, and a pending SIGKILL ends the process instead. A
+/// timer's signal not yet queued on the row (`collect_timer_signals`) is left
+/// for the check that queues it.
 pub fn take_stop_locked(manager: &mut ProcessManager, thread_id: u64) -> bool {
-    todo!()
+    loop {
+        let Some((pid, row)) = manager.find_process_by_thread_mut(thread_id) else {
+            return false;
+        };
+        if row.is_terminated() || sigkill_pending(row) {
+            return false;
+        }
+        if row.job.stopped.is_some() {
+            return true;
+        }
+        let stop = row
+            .signals
+            .next_deliverable_signal()
+            .filter(|&sig| is_default_stop(row, sig) && row.signals.is_pending(sig));
+        let Some(sig) = stop else {
+            return false;
+        };
+        row.signals.take(sig);
+        let pgid = row.pgid;
+        if sig == SIGSTOP || !manager.process_group_is_orphaned(pgid) {
+            stop_thread_group(manager, pid, sig, Some(thread_id));
+            return true;
+        }
+    }
 }
 
 /// Hold the current thread, `thread_id`, on an interrupt's return to user
@@ -1573,8 +1731,15 @@ pub fn fault_death_exit_code(sig: u32) -> i32 {
     fatal_exit_code(sig).unwrap_or(-(sig as i32))
 }
 
+/// The exit status `process` reports when `sig` ends it. A process that was
+/// already ending ends its other threads with SIGKILL, and one status is
+/// reported for all of them (POSIX _exit, wait(2)): the one it was ending
+/// with, not that SIGKILL's.
 pub fn signal_death_exit_code(process: &Process, sig: u32) -> i32 {
-    todo!()
+    process
+        .group_end_status
+        .filter(|_| sig == SIGKILL)
+        .unwrap_or_else(|| fault_death_exit_code(sig))
 }
 
 /// A signal's default action ends the whole process, not one thread: kill the

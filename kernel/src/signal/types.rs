@@ -36,7 +36,7 @@ impl Default for StackT {
 }
 
 /// Per-process alternate signal stack state: the configured stack.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AltStack {
     /// Base address of the alternate stack
     pub base: u64,
@@ -53,8 +53,12 @@ impl Default for AltStack {
 }
 
 impl AltStack {
+    /// Whether a thread whose stack pointer is `sp` runs on this stack
+    /// (sigaltstack(2), SS_ONSTACK). The stack grows down from `base + size`,
+    /// which is therefore the empty stack's pointer, while `base` is also the
+    /// top of whatever lies below. No thread runs on a disabled stack.
     pub fn contains_sp(&self, sp: u64) -> bool {
-        todo!()
+        self.flags & SS_DISABLE == 0 && sp > self.base && sp - self.base <= self.size as u64
     }
 
     /// The `stack_t` sigaltstack and a handler's `uc_stack` report for a
@@ -119,6 +123,20 @@ pub fn default_action(sig: u32) -> SignalDefaultAction {
 // Its default disposition has no remaining delivery work after that effect.
 const DEFAULT_IGNORED_SIGNALS: u64 =
     sig_mask(SIGCHLD) | sig_mask(SIGURG) | sig_mask(SIGWINCH) | sig_mask(SIGCONT);
+
+/// The signal of `deliverable` to deliver first. POSIX (2.4.1) and signal(7)
+/// fix only that the lowest-numbered realtime signal goes first; standard
+/// signals go before realtime ones here, as signal(7) says Linux has it. Two
+/// kinds go before the rest: SIGKILL, after which nothing else matters, and
+/// then a fault's signal, because the context saved for its handler has to be
+/// that of the faulting instruction and not the start of another handler.
+fn first_to_deliver(deliverable: u64) -> Option<u32> {
+    [sig_mask(SIGKILL), FAULT_SIGNALS, u64::MAX]
+        .into_iter()
+        .map(|kind| deliverable & kind)
+        .find(|&set| set != 0)
+        .map(|set| set.trailing_zeros() + 1)
+}
 
 /// Signal handler configuration: the Linux ABI's `struct sigaction` for
 /// rt_sigaction, on x86-64 and ARM64 alike (handler, flags, restorer, mask).
@@ -632,8 +650,10 @@ impl SignalMirror {
         (self.pending() | (expired & !ignored)) & !thread.blocked.load(Ordering::Relaxed) & !ignored
     }
 
+    /// The signal delivery takes next, from the copies:
+    /// `SignalState::next_deliverable_signal`.
     pub fn next_deliverable(&self, thread: &ThreadSignals) -> Option<u32> {
-        todo!()
+        first_to_deliver(self.deliverable(thread))
     }
 
     /// Whether a restartable wait this thread's next deliverable signal
@@ -1184,12 +1204,26 @@ impl SignalState {
         }
     }
 
+    /// The signal delivery takes next: pending, neither blocked nor ignored,
+    /// and first in `first_to_deliver`'s order.
     pub fn next_deliverable_signal(&self) -> Option<u32> {
-        todo!()
+        first_to_deliver(self.pending_set() & !self.blocked() & !self.ignored)
     }
 
+    /// Raise `sig` for a thread that cannot go on without acting on it: its
+    /// instruction faulted, or its signal frame is unusable. POSIX (2.4.1,
+    /// sigprocmask) leaves such a signal undefined while it is blocked or
+    /// ignored. Here it then takes its default action, since the handler, if
+    /// there is one, asked not to be entered now. An instance already pending
+    /// gives way, so the handler is given this fault's `info`.
     pub fn raise_unavoidable(&mut self, sig: u32, info: SigInfo) {
-        todo!()
+        if self.is_blocked(sig) || self.get_handler(sig).is_ignore() {
+            self.set_handler(sig, SignalAction::default());
+            self.mark_group_reset(sig);
+            self.unblock_signals(sig_mask(sig));
+        }
+        self.clear_pending(sig);
+        self.set_pending_info(sig, info);
     }
 
     /// Mark a signal the kernel generated as pending (si_code SI_KERNEL).
@@ -1282,8 +1316,30 @@ impl SignalState {
         true
     }
 
+    /// `try_generate`, for a sender that cannot be told of a failure: with no
+    /// memory for a realtime instance, the signal becomes pending without one.
     pub fn generate(&mut self, sig: u32, info: SigInfo, process: bool) {
-        todo!()
+        if !self.try_generate(sig, info, process) {
+            self.pend_unqueued(sig, info, process);
+        }
+    }
+
+    /// Make realtime signal `sig`, which `discards` does not discard, pending
+    /// without queuing an instance. As with a standard signal, one already
+    /// pending stands for this one too, and otherwise `take` finds `info` in
+    /// the signal's slot.
+    pub fn pend_unqueued(&mut self, sig: u32, info: SigInfo, process: bool) {
+        let bit = sig_mask(sig);
+        if self.pending & bit != 0 {
+            return;
+        }
+        self.handlers.info[(sig - 1) as usize] = info;
+        self.pending |= bit;
+        if process {
+            self.process_pending |= bit;
+        }
+        self.thread.return_work.store(true, Ordering::Release);
+        self.sync_mirror();
     }
 
     /// The siginfo delivery hands the handler of `sig`: a pending standard
@@ -1653,11 +1709,18 @@ pub struct UContext {
     pub uc_sigmask: u64,
 }
 
+/// The x86-64 signal frame, laid out as Linux's `rt_sigframe`. The handler is
+/// entered with RSP at `return_address`, as after a call (System V x86-64
+/// psABI 3.2.2), and its `ret` goes to the restorer or the trampoline, whose
+/// rt_sigreturn finds the frame 8 bytes below RSP. The x87 and vector state
+/// `uc_mcontext.fpstate` points to lies above the frame.
 #[cfg(target_arch = "x86_64")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct SignalFrame {
+    pub return_address: u64,
     pub uc: UContext,
+    pub info: LinuxSigInfo,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1936,12 +1999,29 @@ impl IntervalTimer {
         old
     }
 
+    /// Whether the deadline has passed at `now`, on this timer's clock: the
+    /// caller then sends one signal. setitimer(2) reloads the timer with its
+    /// interval, so the next deadline is the first one after `now` in step
+    /// with the last; the periods passed over share the one signal, since a
+    /// standard signal is pending once. Without an interval the timer is
+    /// disarmed. A timer a syscall holds waits for the next pass.
     pub fn expire(&self, now: u64) -> bool {
-        todo!()
-    }
-
-    pub fn expire_cpu(&self, now: u64) -> bool {
-        todo!()
+        if !self.is_active() {
+            return false;
+        }
+        let Some(mut value) = self.value.try_lock() else {
+            return false;
+        };
+        let (deadline, interval) = *value;
+        if deadline == 0 || now < deadline {
+            return false;
+        }
+        value.0 = match (now - deadline).checked_div(interval) {
+            Some(passed) => deadline.saturating_add((passed + 1).saturating_mul(interval)),
+            None => 0,
+        };
+        self.set_active(value.0 != 0);
+        true
     }
 }
 

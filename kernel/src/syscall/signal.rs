@@ -7,7 +7,7 @@
 //! - sigreturn() - Return from signal handler
 //! - sigaltstack(ss, old_ss) - Set/get alternate signal stack
 
-use super::errno::{EINVAL, EPERM, ESRCH};
+use super::errno::{EAGAIN, EINVAL, EPERM, ESRCH};
 use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::process::{manager, ProcessId};
@@ -692,7 +692,15 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
         if let Some(process) = manager.get_process_mut(recipient) {
             let process_directed = to == Recipient::Process;
             if at_limit || !process.signals.try_generate(sig, info, process_directed) {
-                todo!();
+                // sigqueue(3), rt_sigqueueinfo(2), and tgkill(2) fail with
+                // EAGAIN. kill has no such error, and getrlimit(2) says it can
+                // queue one instance of a signal whatever the limit is. The
+                // kernel has nobody to tell. The signal of either becomes
+                // pending without an instance of its own.
+                if sender.row().is_some() && info.code != SI_USER {
+                    return SyscallResult::Err(EAGAIN as u64);
+                }
+                process.signals.pend_unqueued(sig, info, process_directed);
             }
 
             // A stopped process runs nothing until SIGCONT; what is pending
@@ -1634,8 +1642,21 @@ fn alt_stack_from(new_stack: &StackT) -> Result<crate::signal::types::AltStack, 
     })
 }
 
+/// rt_sigreturn, with the stack pointer at `sp`, puts back the alternate stack
+/// the frame saved in `uc_stack` (sigreturn(2)), as sigaltstack would set it:
+/// not while the thread runs on the current one, and not to a stack
+/// sigaltstack refuses. A handler may have changed either, and sigreturn has
+/// no error for it, so the current stack then stays. PROCESS_MANAGER held.
 fn apply_frame_alt_stack(process: &mut crate::process::Process, uc_stack: &StackT, sp: u64) {
-    todo!()
+    let current = *process.signals.alt_stack();
+    if current.contains_sp(sp) {
+        return;
+    }
+    if let Ok(saved) = alt_stack_from(uc_stack) {
+        if saved != current {
+            process.signals.set_alt_stack(saved);
+        }
+    }
 }
 
 /// rt_sigsuspend(mask, sigsetsize) - Atomically set signal mask and wait for signal (x86_64)

@@ -214,8 +214,8 @@ pub(super) fn expire() {
             let system = system_ns / 1000;
             let pending = [
                 (timers.real.expire(wall), crate::signal::constants::SIGALRM),
-                (timers.virtual_timer.expire_cpu(user), crate::signal::constants::SIGVTALRM),
-                (timers.prof.expire_cpu(user.saturating_add(system)), crate::signal::constants::SIGPROF),
+                (timers.virtual_timer.expire(user), crate::signal::constants::SIGVTALRM),
+                (timers.prof.expire(user.saturating_add(system)), crate::signal::constants::SIGPROF),
             ];
             for (expired, sig) in pending {
                 if expired {

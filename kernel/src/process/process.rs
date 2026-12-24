@@ -152,6 +152,9 @@ pub struct JobControl {
     /// members then in the group are marked
     /// (`ProcessManager::hand_on_orphan_hangup`).
     pub orphan_hangup: Option<ProcessId>,
+    /// This row's exit has looked for the groups it orphans
+    /// (`ProcessManager::mark_groups_orphaned_by_exit`), which it does once.
+    pub orphans_sought: bool,
 }
 
 /// Where the row sits in the reap/tombstone lifetime.
@@ -453,6 +456,12 @@ pub struct Process {
     /// open. See `PendingFifoOpen`.
     pub pending_fifo_opens: Vec<crate::ipc::fifo::PendingFifoOpen>,
 
+    /// The status the whole process is ending with, once something has ended
+    /// it: exit_group, a signal that is fatal to it, or an exec by another of
+    /// its threads. The first to end it sets it (`claim_kill_locked`,
+    /// `mark_group_peer`). A row's death by the SIGKILL that follows reports
+    /// this status (`signal_death_exit_code`), and until then the row makes
+    /// no thread or child and changes no credentials.
     pub group_end_status: Option<i32>,
 
     /// Another thread of this row's process is exec'ing and killed this row
