@@ -1127,7 +1127,10 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
         .current_dir(source)
         .env("PATH", path)
         .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_BUILD_JOBS", "8")
+        .env(
+            "CARGO_BUILD_JOBS",
+            env::var_os("CARGO_BUILD_JOBS").unwrap_or("8".into()),
+        )
         .env("BREENIX_REPRODUCIBLE_EXT2", "1")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
@@ -1593,9 +1596,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     if arch == "x86_64" && whole && env::var_os("BREENIX_E6_DEVBOX").is_none() {
         return Err("an x86 box needs BREENIX_E6_DEVBOX, as its image build does".into());
     }
-    let source = cache.join("source");
+    // Each processor's builds have a checkout, so two machines do not wait for each other.
+    let source = cache.join(format!("source-{arch}"));
     // The built files are this sync's own copies, so the next build can start while they go out.
-    let lock = testing::lock(&cache, "workspace.lock")?;
+    let lock = testing::lock(&cache, &format!("source-{arch}.lock"))?;
     checkout(repo, &source, &commit)?;
     let words = ["scripts/lanes.py", "wonderland", &wonderland];
     step(&source, &search_path(), None, &words)?;
