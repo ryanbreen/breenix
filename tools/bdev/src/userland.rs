@@ -1265,9 +1265,62 @@ pub(super) fn sources(source: &Path, embeds: bool) -> Result<BTreeMap<String, So
     Ok(found)
 }
 
+/// The packages that a profile section of their own reaches, and that differ between two texts
+/// of a workspace's manifest. None if any other difference can reach every program.
+fn resettled<'a>(old: &'a str, new: &'a str) -> Option<BTreeSet<&'a str>> {
+    let sections = |text: &'a str| {
+        let mut found: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut header = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                header = line;
+            // Each new command is one more name in the line of members.
+            } else if !line.is_empty() && !line.starts_with('#') && !line.starts_with("members = [")
+            {
+                found.entry(header).or_default().push(line);
+            }
+        }
+        found
+    };
+    let (old, new) = (sections(old), sections(new));
+    let mut packages = BTreeSet::new();
+    for header in old.keys().chain(new.keys()) {
+        let [old, new] = [&old, &new].map(|text| text.get(header).map_or(&[][..], Vec::as_slice));
+        if old == new {
+            continue;
+        }
+        if *header == "[workspace.dependencies]" {
+            // A package that starts or stops using an entry changes its own manifest too.
+            let keys = |lines: &[&'a str], others: &[&str]| -> Option<BTreeSet<&'a str>> {
+                let only = lines.iter().filter(|line| !others.contains(line));
+                only.map(|line| Some(line.split_once('=')?.0.trim()))
+                    .collect()
+            };
+            if !keys(old, new)?.is_disjoint(&keys(new, old)?) {
+                return None;
+            }
+            continue;
+        }
+        let section = header.strip_prefix("[profile.")?.strip_suffix(']')?;
+        let (_, name) = section.split_once(".package.")?;
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
+        if !name.bytes().all(plain) {
+            return None;
+        }
+        packages.insert(name);
+    }
+    Some(packages)
+}
+
 /// The files that differ between two commits of Wonderland, and the directories with one that
-/// a program can be built from. None if every program can differ.
-fn changed_inputs(wonderland: &Path, from: &str, to: &str) -> Result<Option<BTreeSet<String>>> {
+/// a program can be built from. A package of `sources` whose settings differ is one of them.
+/// None if every program can differ.
+pub(super) fn changed_inputs(
+    wonderland: &Path,
+    from: &str,
+    to: &str,
+    sources: &BTreeMap<String, Source>,
+) -> Result<Option<BTreeSet<String>>> {
     let mut args = vec!["diff", "--name-only", "--no-renames", "-z", from, to, "--"];
     args.extend(["userland", "libs/libvt"]);
     let paths = String::from_utf8(git(wonderland, &args)?)?;
@@ -1275,16 +1328,21 @@ fn changed_inputs(wonderland: &Path, from: &str, to: &str) -> Result<Option<BTre
     let mut found = BTreeSet::new();
     for path in paths.split_terminator('\0') {
         if path == shared {
-            // Each new command is one more name in this line.
-            let settings = |commit: &str| -> Result<Vec<String>> {
-                let text =
-                    String::from_utf8(git(wonderland, &["show", &format!("{commit}:{path}")])?)?;
-                let lines = text.lines().filter(|line| !line.starts_with("members = ["));
-                Ok(lines.map(str::to_owned).collect())
+            let text = |commit: &str| -> Result<String> {
+                let text = git(wonderland, &["show", &format!("{commit}:{path}")])?;
+                Ok(String::from_utf8(text)?)
             };
-            if settings(from)? != settings(to)? {
+            let (old, new) = (text(from)?, text(to)?);
+            let Some(packages) = resettled(&old, &new) else {
                 return Ok(None);
-            }
+            };
+            // Each package has the name of its directory.
+            let named = |input: &&String| {
+                let name = input.rsplit('/').next();
+                name.is_some_and(|name| packages.contains(name))
+            };
+            let inputs = sources.values().flat_map(|program| &program.inputs);
+            found.extend(inputs.filter(named).cloned());
         }
         let tests = |part: Component<'_>| {
             ["suite", "tests"]
@@ -1318,7 +1376,7 @@ pub(super) fn changed(
              Name the commands to sync, or sync everything with --commit origin/main",
         )?;
         if !known.contains_key(from) {
-            known.insert(from, changed_inputs(&wonderland, from, commit)?);
+            known.insert(from, changed_inputs(&wonderland, from, commit, sources)?);
         }
         let differs = |changed: &BTreeSet<String>| !changed.is_disjoint(&program.inputs);
         if known[from].as_ref().is_none_or(differs) {
