@@ -73,6 +73,7 @@ class SshSession(unittest.TestCase):
         check(
             "hangup",
             HANGUP=function(ctty, "hangup_ref"),
+            HANG_UP_GROUP=function(ctty, "hang_up_group"),
             LEADER_EXIT=function(ctty, "finish_session_exit"),
         )
         daemon = source("userland/sshd/src/server.rs")

@@ -3006,7 +3006,7 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
     let fd = slot.install(&mut process.fd_table, entry);
     pair.mark_slave_opened();
     drop(manager_guard);
-    crate::tty::ctty::acquire_on_open(crate::tty::ctty::TtyId::Pty(pty_num), flags);
+    crate::tty::ctty::acquire_on_open(&crate::tty::ctty::TtyRef::Pty(pair), flags);
     SyscallResult::Ok(fd as u64)
 }
 
