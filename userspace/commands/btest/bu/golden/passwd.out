@@ -11,6 +11,7 @@ Change a password or inspect its status.
   -i, --inactive DAYS  Set the grace period.
   -w, --warndays DAYS  Set the warning interval.
   -q, --quiet  Omit the message after a change of the other fields.
+  -s, --stdin  Take the new password from standard input, for root only.
   -P, --prefix DIR  Read and update account files below DIR.
       --version  Print the program version.
   -h, --help  Show usage.

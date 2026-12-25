@@ -1,7 +1,8 @@
 Usage: chpasswd [OPTIONS]
 Read login:password pairs from standard input and commit them together.
   -e, --encrypted  Import stored password fields.
-  -c, --crypt-method METHOD  Choose SHA512, the default and the only one.
+  -c, --crypt-method METHOD  Choose SHA512, the default, SHA256, MD5, or DES.
+  -m, --md5  Choose MD5.
   -s, --sha-rounds N  Set the SHA iteration count (default 500000).
   -P, --prefix DIR  Read and update account files below DIR.
       --version  Print the program version.
