@@ -8,7 +8,9 @@ they are, over recorded register accesses:
   software-generated interrupt in it (Arm IHI 0048B, 4.4.5).
 * A secondary CPU's redistributor is awake before the CPU's interface is set up,
   and one that stays asleep, or is missing, is reported and not passed over.
-* A CPU uses the redistributor that names it, wherever that is, and no other.
+* A CPU uses the redistributor that names it, wherever that is, and no other, by all
+  four fields of its affinity.
+* A software-generated interrupt names its target by all four fields too.
 * The CPUs that are online are 0 to `cpus_online()` - 1 at every moment, in
   whatever order they start, and also when one of them fails (smp.rs).
 
@@ -44,10 +46,12 @@ ITEMS = "\n".join([
     block(GIC, "impl Acknowledged {"),
     *(block(GIC, head) for head in (
         "pub fn acknowledge_irq(", "pub fn priority_drop_irq(", "pub fn deactivate_irq(", "fn write_gicv3_eoir(",
-        "pub fn init_cpu_interface_secondary(", "fn init_gicv3_redistributor(", "fn expected_gicr_affinity_for_cpu(",
-        "fn gicr_rd_base_for_cpu(", "fn find_own_redistributor(")),
+        "pub fn init_cpu_interface_secondary(", "fn init_gicv3_redistributor(", "fn typer_affinity(",
+        "fn cpu_affinity(", "fn get_cpu_id_from_mpidr(", "fn sgi1r(", "fn gicr_rd_base_for_cpu(",
+        "fn find_own_redistributor(")),
+    *re.findall(r"^static CPU_GROUP:[^;]*;", GIC, re.M),
     re.search(r"^static GICR_RD_BASES:.*?\];$", GIC, re.M | re.S).group(),
-    *re.findall(r"^(?:pub )?const (?:GICC_IAR|GICC_EOIR|GICC_PMR|GICC_BPR|GICC_CTLR|MAX_VALID_IRQ|GICR_WAKER\w*|GICR_WAKE_READS|"
+    *re.findall(r"^(?:pub )?const (?:GICC_IAR|GICC_EOIR|GICC_PMR|GICC_BPR|GICC_CTLR|MAX_VALID_IRQ|MPIDR_AFF0|GICR_WAKER\w*|GICR_WAKE_READS|"
                 r"GICR_TYPER\w*|GICR_FRAME_SIZE|GICR_SGI_OFFSET|GICR_IGROUPR0|GICR_ISENABLER0|GICR_ICENABLER0|GICR_IPRIORITYR0):[^;]*;", GIC, re.M),
 ])
 JOIN = "\n".join([
@@ -135,7 +139,8 @@ mod gic {
         static WAKER: Cell<u32> = const { Cell::new(0) };
         /// Reads until the redistributor wakes.
         static SLEEPS: Cell<u32> = const { Cell::new(0) };
-        static CPU: Cell<usize> = const { Cell::new(1) };
+        /// The affinity of the CPU under test, as MPIDR_EL1 has it.
+        static CPU: Cell<u64> = const { Cell::new(1) };
         /// The affinity in each redistributor, in the order that they have in
         /// memory, and the place of the one that the CPU under test may touch.
         static ORDER: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
@@ -159,7 +164,7 @@ mod gic {
     fn gicc_write(offset: usize, value: u32) { log(Did::Gicc(offset, value)); }
     fn initial_priority_mask() -> u8 { 0xF8 }
     fn default_irq_priority() -> u8 { 0xA0 }
-    fn get_cpu_id_from_mpidr() -> usize { CPU.get() }
+    fn own_affinity() -> u64 { CPU.get() }
     fn init_gicv3_cpu_interface(boot_cpu: bool) { assert!(!boot_cpu); log(Did::Interface); }
     fn gicr_typer(base: usize) -> u64 {
         let place = (base - RD_BASE) / GICR_FRAME_SIZE;
@@ -170,6 +175,9 @@ mod gic {
         })
     }
     fn gicr_read_at_rd_base(base: usize, offset: usize) -> u32 {
+        if (base, offset) == (own_base() + GICR_SGI_OFFSET, GICR_IGROUPR0) {
+            return u32::MAX;
+        }
         assert_eq!((base, offset), (own_base(), GICR_WAKER), "another CPU's redistributor");
         if WAKER.get() & GICR_WAKER_PROCESSOR_SLEEP == 0 {
             if SLEEPS.get() == 0 {
@@ -249,6 +257,30 @@ __ITEMS__
         asleep(3);
         assert!(init_cpu_interface_secondary());
         assert_eq!(logged(), whole);
+
+        // CPUs whose Aff3 to Aff1 are not 0, among others with the same Aff0. The
+        // boot CPU is one of them: its number is 0 and its affinity is not.
+        redistributors(&[0, 1, 0x0403_0200, 0x0403_0201], 4 * GICR_FRAME_SIZE);
+        CPU.set(0x04_0003_0200);
+        OWN.set(2);
+        asleep(3);
+        assert!(init_gicv3_redistributor(0));
+        assert_eq!(logged(), whole[..3]);
+        CPU.set(0x04_0003_0201);
+        OWN.set(3);
+        asleep(3);
+        assert!(init_cpu_interface_secondary());
+        assert_eq!(logged(), whole);
+        assert_eq!(gicr_rd_base_for_cpu(1), Some(own_base()));
+    }
+
+    #[test]
+    fn a_cpu_is_named_by_its_whole_affinity() {
+        assert_eq!(cpu_affinity(3), 3);
+        assert_eq!(sgi1r(2, cpu_affinity(3)), 2 << 24 | 1 << 3);
+        CPU_GROUP.store(0x04_0003_0200, Ordering::Relaxed);
+        assert_eq!(cpu_affinity(3), 0x04_0003_0203);
+        assert_eq!(sgi1r(2, cpu_affinity(3)), 4 << 48 | 3 << 32 | 2 << 24 | 2 << 16 | 1 << 3);
     }
 }
 """
@@ -267,8 +299,17 @@ def check_secondary_start():
     assert SMP.count("CPUS_ONLINE.fetch_add(") == 1 and "CPUS_ONLINE.store(" not in SMP, "join() alone counts a CPU"
 
 
+def check_boot_group():
+    init = block(GIC, "    fn init() {")
+    assert init.index("CPU_GROUP.store(own_affinity() & !MPIDR_AFF0") < init.index("match version {"), \
+        "the group is set after its first use"
+    assert "let target_mpidr = super::gic::cpu_affinity(cpu_id);" in block(SMP, "pub fn release_cpu("), \
+        "a CPU is started by another name than its affinity"
+
+
 def main():
     check_secondary_start()
+    check_boot_group()
     host = "apple-darwin" if platform.system() == "Darwin" else "unknown-linux-gnu"
     with tempfile.TemporaryDirectory(prefix="gic-completion-") as directory:
         source, binary = Path(directory) / "check.rs", Path(directory) / "check"

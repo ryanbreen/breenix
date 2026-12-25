@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const MAX_PORTS: usize = 1;
-/// PxSERR.DIAG.N and DIAG.X, the sources of PxIS.PRCS and PCS (3.3.5).
+/// PxSERR.DIAG.N and DIAG.X, the sources of PxIS.PRCS and PCS (3.3.5). The model has
+/// its own, so that a wrong bit in the driver shows.
 const SERR_N: u32 = 1 << 16;
 const SERR_X: u32 = 1 << 26;
 
@@ -26,6 +27,8 @@ struct Hba {
     stuck: u32,
     /// The link changes as the driver clears ST.
     change_at_stop: bool,
+    /// This disk replaces the one on the port right after the driver reads PxIS.
+    next_disk: Option<u32>,
     now: u64,
 }
 
@@ -49,8 +52,15 @@ fn hba_write(_: u64, register: usize, _: u32) {
     assert_eq!(register, HBA_IS);
 }
 fn port_read(_: u64, _: usize, register: usize) -> u32 {
-    HBA.with_borrow(|hba| match register {
-        PORT_IS => hba.port_is(),
+    HBA.with_borrow_mut(|hba| match register {
+        PORT_IS => {
+            let status = hba.port_is();
+            if let Some(disk) = hba.next_disk.take() {
+                hba.disk = disk;
+                hba.serr |= SERR_N | SERR_X;
+            }
+            status
+        }
         PORT_CMD => hba.command(),
         PORT_TFD => 0x50,
         PORT_SSTS => SSTS_DET_PRESENT,
@@ -188,6 +198,19 @@ fn a_link_change_during_a_recovery_without_a_reset_is_not_lost() {
         });
         // A command failed with the link up, which needs no reset.
         recover_failed_command(1, 0, false);
+        assert_eq!(PORT_RECOVERY[0].load(Ordering::Acquire), PORT_RESET_REQUIRED);
+        assert_eq!(ensure_port_ready(1, 0).is_ok(), disk == 1);
+        HBA.with_borrow(|hba| assert_eq!(hba.resets, 1));
+    }
+}
+
+#[test]
+fn a_disk_replaced_as_the_status_is_cleared_is_noticed() {
+    for disk in [1, 2] {
+        idle_port();
+        HBA.with_borrow_mut(|hba| hba.next_disk = Some(disk));
+        recover_failed_command(1, 0, false);
+        assert!(admit_command(0, false).is_err());
         assert_eq!(PORT_RECOVERY[0].load(Ordering::Acquire), PORT_RESET_REQUIRED);
         assert_eq!(ensure_port_ready(1, 0).is_ok(), disk == 1);
         HBA.with_borrow(|hba| assert_eq!(hba.resets, 1));

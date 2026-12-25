@@ -620,6 +620,7 @@ impl InterruptController for Gicv2 {
         };
 
         ACTIVE_GIC_VERSION.store(version, Ordering::Release);
+        CPU_GROUP.store(own_affinity() & !MPIDR_AFF0, Ordering::Release);
 
         match version {
             2 => {
@@ -677,11 +678,7 @@ impl InterruptController for Gicv2 {
 
             if version >= 3 || are_enabled {
                 // GICv3 / ARE mode: Route SPI to current CPU via GICD_IROUTER
-                let mpidr: u64;
-                unsafe {
-                    core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
-                }
-                let affinity = mpidr & 0xFF_00FF_FFFF;
+                let affinity = own_affinity();
                 gicd_write(GICD_IROUTER + (irq_num as usize * 8), affinity as u32);
                 gicd_write(
                     GICD_IROUTER + (irq_num as usize * 8) + 4,
@@ -927,6 +924,14 @@ pub fn snapshot_pending_spis() -> [u32; 3] {
     ]
 }
 
+/// What ICC_SGI1R_EL1 takes to send `sgi_id` to the CPU with this affinity: Aff3 in
+/// bits 55 to 48, Aff2 in 39 to 32, the interrupt in 27 to 24, Aff1 in 23 to 16, and
+/// a bit for each Aff0 from 0 to 15 below (Arm IHI 0069, "ICC_SGI1R_EL1").
+#[inline(always)]
+fn sgi1r(sgi_id: u8, affinity: u64) -> u64 {
+    (affinity & 0xFF_00FF_0000) << 16 | (affinity & 0xFF00) << 8 | (sgi_id as u64) << 24 | 1 << (affinity & 0xF)
+}
+
 /// Send a Software Generated Interrupt (SGI) to a target CPU.
 ///
 /// SGIs are interrupts 0-15 and are used for IPIs.
@@ -944,13 +949,7 @@ pub fn send_sgi(sgi_id: u8, target_cpu: u8) {
             core::arch::asm!("dsb ishst", options(nomem, nostack));
         }
 
-        // GICv3: Write ICC_SGI1R_EL1
-        // Bits 55:48 = Aff3, 39:32 = Aff2, 23:16 = Aff1
-        // Bits 15:0 = TargetList (bitmask within Aff1 group)
-        // Bits 27:24 = INTID (SGI number)
-        // For simple SMP (CPUs 0-7 in same affinity group):
-        let target_list = 1u64 << (target_cpu as u64);
-        let sgir = ((sgi_id as u64) << 24) | target_list;
+        let sgir = sgi1r(sgi_id, cpu_affinity(target_cpu as usize));
         unsafe {
             core::arch::asm!("msr icc_sgi1r_el1, {}", in(reg) sgir, options(nomem, nostack));
         }
@@ -1105,12 +1104,8 @@ pub fn enable_spi(irq: u32) {
         // GICv3: Route SPI to CPU 0 via GICD_IROUTER.
         // Use CPU 0's MPIDR affinity for explicit routing. 1-of-N mode
         // (IRM=1) is not reliably supported by all hypervisors.
-        let mpidr: u64;
-        unsafe {
-            // Read boot CPU's MPIDR (we're always called from CPU 0 during init)
-            core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
-        }
-        let affinity = mpidr & 0xFF_00FF_FFFF;
+        // (We're always called from CPU 0 during init.)
+        let affinity = own_affinity();
         gicd_write(GICD_IROUTER + (irq as usize * 8), affinity as u32);
         gicd_write(
             GICD_IROUTER + (irq as usize * 8) + 4,
@@ -1171,11 +1166,7 @@ pub fn enable_spi_on_cpu(irq: u32, cpu_id: usize) {
 
     if version >= 3 {
         let mapped_affinity = mapped_gicr_affinity(cpu_id);
-        let affinity = if mapped_affinity != 0 {
-            mapped_affinity
-        } else {
-            expected_gicr_affinity_for_cpu(cpu_id) as u64
-        };
+        let affinity = cpu_affinity(cpu_id);
         let enable_offset = GICD_ISENABLER + (reg_index as usize * 4);
         let router_offset = GICD_IROUTER + (irq as usize * 8);
         let bit_mask = 1 << bit;
@@ -1411,21 +1402,40 @@ fn gicd_ctlr_ds() -> u32 {
     1 << 6
 }
 
-/// Get current CPU's linear ID from MPIDR_EL1.
-/// For simple SMP, Aff0 is the CPU number.
-fn get_cpu_id_from_mpidr() -> usize {
+/// The affinity fields of MPIDR_EL1: Aff3 in bits 39 to 32, and Aff2 to Aff0 in bits
+/// 23 to 0. GICD_IROUTER<n> and PSCI's CPU_ON take them in the same places.
+const MPIDR_AFFINITY: u64 = 0xFF_00FF_FFFF;
+const MPIDR_AFF0: u64 = 0xFF;
+
+/// Aff3 to Aff1 of the boot CPU, set before the first use of the controller. Breenix
+/// uses the CPUs that share them, and numbers those by Aff0. They need not be 0.
+static CPU_GROUP: AtomicU64 = AtomicU64::new(0);
+
+/// The affinity of the CPU that this runs on.
+fn own_affinity() -> u64 {
     let mpidr: u64;
     unsafe {
         core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
     }
-    (mpidr & 0xFF) as usize
+    mpidr & MPIDR_AFFINITY
 }
 
-/// The affinity of CPU `cpu_id`, as GICR_TYPER holds it: Aff3 to Aff0 from the
-/// top byte down. Breenix numbers its CPUs by Aff0 with the others 0
-/// (`get_cpu_id_from_mpidr`, `send_sgi`).
-fn expected_gicr_affinity_for_cpu(cpu_id: usize) -> u32 {
-    cpu_id as u32
+/// The affinity of CPU `cpu_id`, which is what names it to the hardware: its number
+/// alone does not.
+#[inline]
+pub(super) fn cpu_affinity(cpu_id: usize) -> u64 {
+    CPU_GROUP.load(Ordering::Relaxed) | cpu_id as u64
+}
+
+/// The number of the CPU that this runs on.
+fn get_cpu_id_from_mpidr() -> usize {
+    (own_affinity() & MPIDR_AFF0) as usize
+}
+
+/// The affinity in a GICR_TYPER, which has Aff3 to Aff0 from its top byte down, with
+/// each field where MPIDR_EL1 has it.
+fn typer_affinity(typer: u64) -> u64 {
+    (typer >> 56) << 32 | (typer >> 32) & 0xFF_FFFF
 }
 
 #[inline]
@@ -1468,15 +1478,9 @@ fn gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
     }
 }
 
-/// The affinity found for `cpu_id`'s redistributor, 0 for none. CPU 0's is 0
-/// too, and what the caller puts in place of 0 is the same for it.
+/// The affinity by which `cpu_id`'s redistributor was found, 0 for none.
 fn mapped_gicr_affinity(cpu_id: usize) -> u64 {
-    match gicr_rd_base_for_cpu(cpu_id) {
-        // It was found by this affinity. All but Aff3 are where GICD_IROUTER has
-        // them, and Aff3 is 0 on every CPU Breenix numbers.
-        Some(_) => expected_gicr_affinity_for_cpu(cpu_id) as u64,
-        None => 0,
-    }
+    gicr_rd_base_for_cpu(cpu_id).map_or(0, |_| cpu_affinity(cpu_id))
 }
 
 /// Find and record the redistributor of the CPU that this runs on, `cpu_id`.
@@ -1490,12 +1494,13 @@ fn find_own_redistributor(cpu_id: usize) -> Option<usize> {
     if !GICR_VALID.load(Ordering::Acquire) {
         return None;
     }
+    let affinity = own_affinity();
     let start = crate::platform_config::gicr_base_phys() as usize;
     let size = crate::platform_config::gicr_size() as usize;
     // A region whose last redistributor does not say so ends with its reported
     // size, or without one after as many as Breenix can use. Where it is larger
-    // than its redistributors, the rest may read as 0, which is CPU 0's affinity
-    // too, so the first that matches is the CPU's.
+    // than its redistributors, the rest may read as 0, which can be the boot CPU's
+    // affinity too, so the first that matches is the CPU's.
     let most = if size != 0 { size / GICR_FRAME_SIZE } else { GICR_RDIST_SLOTS };
     let mut seen = [0; GICR_RDIST_SLOTS];
     let mut rd_base = start;
@@ -1504,7 +1509,7 @@ fn find_own_redistributor(cpu_id: usize) -> Option<usize> {
             break;
         }
         let typer = gicr_typer(rd_base);
-        if (typer >> 32) as u32 == expected_gicr_affinity_for_cpu(cpu_id) {
+        if typer_affinity(typer) == affinity {
             GICR_RD_BASES.get(cpu_id)?.store(rd_base, Ordering::Release);
             crate::serial_println!("[gic] CPU {}: redistributor {} at {:#x}", cpu_id, place, rd_base);
             return Some(rd_base);
@@ -1518,8 +1523,9 @@ fn find_own_redistributor(cpu_id: usize) -> Option<usize> {
         rd_base += if typer & GICR_TYPER_VLPIS != 0 { 2 * GICR_FRAME_SIZE } else { GICR_FRAME_SIZE };
     }
     crate::serial_println!(
-        "[gic] CPU {}: no redistributor has its affinity. GICR_TYPER of the first ones: {:x?}",
+        "[gic] CPU {}: no redistributor has its affinity, {:#x}. GICR_TYPER of the first ones: {:x?}",
         cpu_id,
+        affinity,
         seen
     );
     None

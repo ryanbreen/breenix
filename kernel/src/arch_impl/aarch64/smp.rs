@@ -239,7 +239,7 @@ pub fn bringup_progress() -> u64 {
 /// Issue a PSCI CPU_ON call via HVC to start a secondary CPU.
 ///
 /// Arguments:
-/// - `target_cpu`: MPIDR of the target CPU (Aff0 = cpu_id for QEMU virt)
+/// - `target_cpu`: the target CPU's affinity, as MPIDR_EL1 has it (`gic::cpu_affinity`)
 /// - `entry_point`: Physical address where the CPU starts executing
 /// - `context_id`: Value passed in x0 to the new CPU (we use cpu_id)
 ///
@@ -412,9 +412,7 @@ pub fn release_cpu(cpu_id: usize) -> i64 {
     let entry_phys = unsafe { core::ptr::read_volatile(&SECONDARY_CPU_ENTRY_PHYS) }
         + crate::platform_config::ram_base_offset();
 
-    // MPIDR: Aff0 = cpu_id, all other affinity fields = 0
-    // This is the standard layout for ARM virt machines (QEMU, Parallels, VMware)
-    let target_mpidr = cpu_id as u64;
+    let target_mpidr = super::gic::cpu_affinity(cpu_id);
 
     // Context ID: pass cpu_id so the new CPU knows who it is
     let context_id = cpu_id as u64;
