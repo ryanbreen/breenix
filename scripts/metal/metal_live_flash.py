@@ -24,7 +24,9 @@ DIGEST = re.compile(r'[0-9a-f]{64}')
 BOOT_ID = re.compile(r'[0-9a-f]+-[0-9a-f]+-[0-9a-f]+')
 BUILD_ID = re.compile(r'[0-9]{8}T[0-9]{6}Z-metal')
 ROOT_NAME = re.compile(r'gen-[A-Za-z0-9-]{1,64}')
-HEALTH = 'test "$(sudo -n /bin/readlink /proc/1/exe)" = /sbin/init && cat /run/breenix/boot-id'
+# A sync since the boot replaced the file init runs, and the link says so.
+HEALTH = ('exe=$(sudo -n /bin/readlink /proc/1/exe) && test "${exe% (deleted)}" = /sbin/init'
+          ' && cat /run/breenix/boot-id')
 DEADLINE = 600
 MAX_IMAGE = 512 * 1024 * 1024
 MANIFEST_MAX = {1: 255, 2: 512}

@@ -1830,10 +1830,10 @@ pub fn sys_fork() -> SyscallResult {
 /// It's called on every exec syscall, and serial I/O causes CI timing issues.
 #[cfg(all(target_arch = "x86_64", feature = "testing"))]
 /// The program image at `path`, the identity its set-ID bits confer, and its
-/// physical absolute pathname.
+/// file.
 fn load_elf_from_ext2(
     path: impl AsRef<[u8]>,
-) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, Vec<u8>), i32> {
+) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, alloc::sync::Arc<crate::fs::vfs::exec::Executable>), i32> {
     let cred = crate::fs::permissions::Credentials::current(false).map_err(|errno| errno as i32)?;
     crate::fs::vfs::exec::load_image(path, &cred, crate::syscall::exec::caller_killed,
         crate::exec_elf::Purpose::Exec)
@@ -1966,10 +1966,10 @@ pub fn sys_execv_with_frame(
     {
         // Load ELF binary WITH interrupts enabled - ext2 I/O needs timer interrupts
         // for proper VirtIO operation
-        let (elf_vec, (image_identity, exe_path)) =
+        let (elf_vec, (image_identity, exe)) =
             match super::exec::read_image(program_name, &mut arguments, |path| {
                 match load_elf_from_ext2(path) {
-                    Ok((data, identity, path)) => Ok((data, (identity, Some(path)))),
+                    Ok((data, identity, exe)) => Ok((data, (identity, Some(exe)))),
                     // A test image has no pathname in the filesystem.
                     Err(errno) if errno == super::errno::ENOENT && !program_name.contains(&b'/') => {
                         core::str::from_utf8(program_name).ok()
@@ -2027,7 +2027,7 @@ pub fn sys_execv_with_frame(
             current_pid,
             elf_vec,
             Some(&process_name),
-            exe_path,
+            exe,
             &argv_slices,
             &envp_slices,
             image_identity,
@@ -2170,7 +2170,7 @@ pub fn sys_execv_with_frame(
         // section 2.1, #713 anti-vacuity / precheck section 4.6). This read happens with
         // interrupts enabled, before any lock is taken — see this function's own
         // top-of-file comment; do not move it inside the masked section below (X2).
-        let (elf_vec, (image_identity, exe_path)) =
+        let (elf_vec, (image_identity, exe)) =
             match super::exec::read_image(program_name, &mut arguments, |path| {
                 crate::boot::init_image::read_program_image(path)
                     .map(|(data, identity, path)| (data, (identity, path)))
@@ -2229,7 +2229,7 @@ pub fn sys_execv_with_frame(
             current_pid,
             elf_vec,
             Some(&process_name),
-            Some(exe_path),
+            Some(exe),
             &argv_slices,
             &envp_slices,
             image_identity,
@@ -2423,7 +2423,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
         super::staging::append_bytes(resolved_path.as_mut_vec(), program_path.as_bytes());
     }
 
-    let (elf_vec, exe_path) = match crate::boot::init_image::read_program(&resolved_path) {
+    let (elf_vec, exe) = match crate::boot::init_image::read_program(&resolved_path) {
         Ok(image) => image,
         Err(errno) => return SyscallResult::Err(errno as u64),
     };
@@ -2492,7 +2492,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
         let mut manager_guard = crate::process::manager();
         match *manager_guard {
             Some(ref mut manager) => {
-                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe_path), reclaim_room)
+                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe), reclaim_room)
             }
             None => Err("Process manager not available"),
         }

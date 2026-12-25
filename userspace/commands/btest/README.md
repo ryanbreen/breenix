@@ -349,11 +349,11 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   restores foreground and log routing outside the case process group.
   The font is fixed at boot. The fixture protects the keyboard mode
   and the two key positions it exercises.
-* Run the privileged `adjtimex` suite only on the ARM64 development VM
-  with the current btest. The supervisor snapshots the clock, supplies
+* Run the privileged `adjtimex` suite on a Breenix machine that nothing
+  is timing, with the current btest. The supervisor snapshots the clock, supplies
   distinct `{frequency}`, `{tick}` and `{offset}` arguments, checks the
-  kernel settings and shared clock page, then restores the original rate
-  and elapsed wall time before the final readback.
+  kernel settings and shared clock page, then restores the original rate,
+  elapsed wall time, and error bounds before the final readback.
 
 ### Text console
 

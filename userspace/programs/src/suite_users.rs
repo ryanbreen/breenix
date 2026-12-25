@@ -148,10 +148,12 @@ static SUITE: Suite = suite(
             case("login-tag-chain", "One SIGKILL by login-session tag ends a fork chain racing to outrun it", suite_sched_needs::login_tag_chain),
             case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
             case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
+            case("sysfs-block", "Each disk and partition of /proc/partitions has its folder in /sys, reached through /sys/class/block and /sys/dev/block, and BLKRAGET and BLKBSZGET answer", suite_report_needs::sysfs_block),
             case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
             case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
             case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
             case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
+            case("rtc-seconds", "RTC_UIE_ON makes /dev/rtc0 readable at each new second, which a read counts, until RTC_UIE_OFF (EINVAL), and a PC's clock starts its second when it is set: the next one comes half a second later", suite_devtime_needs::rtc_seconds),
             case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
             case("rtcwake", "/sys/class/rtc/rtc0 agrees with /dev/rtc0's requests, a device held with O_PATH opens through /proc/self/fd with its own permission check (EACCES), and rtcwake shows, sets, and disables the alarm, which is off at the end", suite_devtime_needs::rtcwake_class),
             case("ns-links", "/proc/<pid>/ns has ten links whose text, st_dev, and st_ino agree between processes; each names a read-only nsfs file no one may open for writing (EPERM), and another user's are private (EACCES)", suite_namespace_needs::links),
@@ -1529,6 +1531,7 @@ fn proc_fd_other() -> CaseResult {
     proc_fd_case::second_user()?;
     proc_fd_case::device_access()?;
     proc_fd_case::names()?;
+    proc_fd_case::program()?;
     let (reader, writer) = io::pipe()?;
     let inherited = format!("/proc/self/fd/{}", reader.raw());
     let result = as_user(B, || {

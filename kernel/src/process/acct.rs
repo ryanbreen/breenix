@@ -127,7 +127,7 @@ pub(crate) fn note_exit(manager: &ProcessManager, pid: ProcessId, ctty: Option<T
     let (user_ns, system_ns) = leader.cpu.split_ns();
     let usage = leader.cpu.finished.read();
     let ns_per_tick = 1_000_000_000 / AHZ;
-    let now_ms = crate::time::get_monotonic_time();
+    let now_ms = crate::time::uptime_ms();
     let elapsed_ms = now_ms.saturating_sub(leader.start_ms);
     // The Epoch second of boot, as /proc/stat's btime.
     let (real, nanos) = crate::time::get_real_time_ns();

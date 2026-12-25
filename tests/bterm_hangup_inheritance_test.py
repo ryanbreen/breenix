@@ -36,10 +36,11 @@ pub mod libbreenix {
  pub mod termios { pub fn set_controlling_terminal(_: crate::Fd) -> Result<(), String> { Ok(()) } }
  pub mod signal {
   pub const SIGHUP: i32 = 1;
+  pub const SIGPIPE: i32 = 13;
   pub struct Sigaction { handler: usize }
   impl Sigaction { pub fn default_action() -> Self { Self { handler: 0 } } }
   pub fn sigaction(sig: i32, action: Option<&Sigaction>, _: Option<&mut Sigaction>) -> Result<(), String> {
-   assert_eq!(sig, SIGHUP);
+   assert!(sig == SIGHUP || sig == SIGPIPE);
    unsafe { crate::signal(sig, action.unwrap().handler); }
    Ok(())
   }
@@ -47,6 +48,8 @@ pub mod libbreenix {
 }
 fn setsid() -> Result<(), String> { Ok(()) }
 fn execv(_: &[u8], _: *const *const u8) -> Result<(), String> {
+ // A write to a pipe without a reader ends the shell's own children too.
+ unsafe { assert_eq!(signal(13, 0), 0, "SIGPIPE was ignored"); }
  // A second tab retains the first master, so EOF cannot rescue an ignored HUP.
  // Send the real host signal at the production exec boundary instead.
  unsafe { assert_eq!(kill(getpid(), 1), 0); }
@@ -54,7 +57,7 @@ fn execv(_: &[u8], _: *const *const u8) -> Result<(), String> {
 }
 fn main() {
  // PID-1 init's detach_console intentionally leaves this inherited disposition.
- unsafe { signal(1, 1); }
+ unsafe { signal(1, 1); signal(13, 1); }
  let master_fd = Fd(7);
  let slave_path_str = "/dev/pts/0\0";
  let path = b"/bin/bsh\0";

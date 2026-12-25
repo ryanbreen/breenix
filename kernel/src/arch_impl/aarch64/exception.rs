@@ -2685,16 +2685,21 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
     }
 }
 
+/// Charge the current thread's CPU time to system mode, for an exception taken from EL0.
+fn enter_kernel_time(frame: *const Aarch64ExceptionFrame) {
+    // SAFETY: the assembly entry passes the frame it just saved.
+    if crate::per_cpu_aarch64::is_initialized() && unsafe { (*frame).spsr } & 0xF == 0 {
+        crate::task::thread::enter_kernel_time();
+    }
+}
+
 /// Charges the current thread's CPU time to system mode while an exception
 /// taken from EL0 is handled, and to user mode again when it returns there.
 struct KernelTime(*const Aarch64ExceptionFrame);
 
 impl KernelTime {
     fn enter(frame: *const Aarch64ExceptionFrame) -> Self {
-        // SAFETY: the assembly entry passes the frame it just saved.
-        if crate::per_cpu_aarch64::is_initialized() && unsafe { (*frame).spsr } & 0xF == 0 {
-            crate::task::thread::enter_kernel_time();
-        }
+        enter_kernel_time(frame);
         KernelTime(frame)
     }
 }
@@ -2728,7 +2733,8 @@ pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
     irq_mask_account::taken_irq();
     #[cfg(feature = "profile")]
     let _irq_time = crate::profile::IrqScope::enter(frame);
-    let _kernel_time = KernelTime::enter(frame);
+    // boot.S starts user time again last, once signals and the scheduler are done.
+    enter_kernel_time(frame);
     crate::tracing::providers::counters::count_irq();
 
     let nests = gic::effective_split_eoi() && interrupted_context_had_irqs_unmasked(frame);

@@ -256,11 +256,14 @@ fn spawn_child(program: &[u8], args: &[&[u8]], size: &termios::Winsize) -> (Fd, 
         Ok(ForkResult::Child) => {
             let _ = io::close(master_fd);
             let _ = setsid();
-            // Init ignores HUP while detaching its console. A new tab session
-            // must receive HUP even when another tab still holds its master FD.
-            if libbreenix::signal::sigaction(libbreenix::signal::SIGHUP,
-                Some(&libbreenix::signal::Sigaction::default_action()), None).is_err() {
-                libbreenix::process::exit(126);
+            // exec keeps an ignored signal ignored. A new tab session must receive HUP
+            // even when another tab still holds its master FD, and PIPE, which Rust's
+            // runtime ignores here, ends a command whose reader went away.
+            for number in [libbreenix::signal::SIGHUP, libbreenix::signal::SIGPIPE] {
+                if libbreenix::signal::sigaction(number,
+                    Some(&libbreenix::signal::Sigaction::default_action()), None).is_err() {
+                    libbreenix::process::exit(126);
+                }
             }
             let slave_fd = match fs::open(slave_path_str, fs::O_RDWR) {
                 Ok(fd) => fd,

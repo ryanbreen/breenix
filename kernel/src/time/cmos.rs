@@ -120,6 +120,39 @@ pub(crate) fn utc_status(status: u8) -> u8 {
     status & !0x81
 }
 
+/// Set the calendar: [second, minute, hour, day, month, year in its century].
+/// `port` writes a register, or reads it where there is no value.
+///
+/// Register B's SET bit holds the updates off meanwhile. The divider chain,
+/// bits 6 to 4 of register A, is held in reset over the write and then set going
+/// again at 32.768 kHz, so the clock starts a second of its own here: its first
+/// update comes half a second later, and the next ones follow each second
+/// (MC146818A, "Divider Stages" and register A). So a caller sets a second when
+/// half of it is over. The data format, the hour mode, the periodic rate, and
+/// the interrupt enables stay as they are.
+pub(crate) fn set(calendar: [u8; 6], mut port: impl FnMut(u8, Option<u8>) -> u8) {
+    const DIVIDER: u8 = 0x70;
+    const RESET: u8 = 0x70;
+    const RUN: u8 = 0x20;
+    let status = port(STATUS_B, None);
+    port(STATUS_B, Some(status | 0x80));
+    let rate = port(STATUS_A, None) & !(UIP | DIVIDER);
+    port(STATUS_A, Some(rate | RESET));
+    let encode = |n: u8| if status & 0x04 != 0 { n } else { (n / 10) << 4 | (n % 10) };
+    let [second, minute, hour, day, month, year] = calendar;
+    let hour = if status & 0x02 != 0 {
+        encode(hour)
+    } else {
+        encode(if hour % 12 == 0 { 12 } else { hour % 12 }) | if hour >= 12 { 0x80 } else { 0 }
+    };
+    let bytes = [encode(second), encode(minute), hour, encode(day), encode(month), encode(year)];
+    for (register, byte) in [SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR].into_iter().zip(bytes) {
+        port(register, Some(byte));
+    }
+    port(STATUS_A, Some(rate | RUN));
+    port(STATUS_B, Some(utc_status(status)));
+}
+
 /// The calendar the driver read last, and the counter just before that reading's
 /// first CMOS access. `attempt` accepts a reading only when a status A read after
 /// `sampled` found UIP clear.
@@ -191,15 +224,15 @@ pub(crate) fn attempt(
 /// the attempts span more than four times that.
 const ATTEMPTS: u32 = 100;
 
-/// Attempt a reading until there is one. The caller holds neither the port pair nor
+/// Attempt something until it is done. The caller holds neither the port pair nor
 /// masked interrupts during `pause`, which lasts at least 100 us.
 ///
 /// The limit counts attempts and not time, so a machine that is descheduled inside an
 /// attempt loses that attempt and no other.
-pub(crate) fn read(
-    mut attempt: impl FnMut() -> Option<[u8; 7]>,
+pub(crate) fn read<T>(
+    mut attempt: impl FnMut() -> Option<T>,
     mut pause: impl FnMut(),
-) -> Option<[u8; 7]> {
+) -> Option<T> {
     (0..ATTEMPTS).find_map(|n| {
         if n != 0 {
             pause();
@@ -371,7 +404,7 @@ mod tests {
         assert_eq!(read(|| (now.get() >= update).then_some(OLD), pause), Some(OLD));
         assert!(now.get() < 2 * update);
         now.set(0);
-        assert_eq!(read(|| None, pause), None);
+        assert_eq!(read(|| None::<[u8; 7]>, pause), None);
         assert!((4 * update..SECOND / 50).contains(&now.get()));
     }
 

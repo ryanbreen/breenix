@@ -241,8 +241,8 @@ administrator's change goes through bprefs-helper:
   inside the zone directory and begin with `TZif`. Two zones need no compiled file: `UTC`, and `America/New_York`,
   the US Eastern time an image's `/etc/desktop-zone` holds. For `UTC`, and for `America/New_York` where the
   directory lacks it, the helper writes the zone's `TZ` value to `/etc/desktop-zone` and removes `/etc/localtime`.
-  The sheet lists those two and the compiled zones, starting at the present one. Images ship no compiled zones
-  yet, so those two are what a stock system offers.
+  The sheet lists those two and the compiled zones, starting at the present one. An image and
+  `bdev sync-userland` install the zones of the IANA database (`scripts/time-zones.sh`).
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
@@ -263,12 +263,12 @@ administrator's change goes through bprefs-helper:
 | `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
-| `/usr/share` | root 0755 | fonts, `factory/etc`, doc, and Wonderland's text orders |
+| `/usr/share` | root 0755 | fonts, `factory/etc`, doc, `zoneinfo`, and Wonderland's text orders |
 | `/etc` | root 0755 | `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |
-| `/var/log` | root 0755 | `auth.log` and `kernel.log` 0640 root:adm |
+| `/var/log` | root 0755 | `auth.log`, `kernel.log`, and `syslog` 0640 root:adm |
 | `/var/lib`, `/var/spool`, `/var/cache` | root 0755 | Service state |
 | `/var/spool/cron/crontabs` | root 0700 | Personal tables are root-owned, mode 0600, and published by rename. |
 | `/run` | root 0755 | Emptied by init before services start |

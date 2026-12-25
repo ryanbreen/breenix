@@ -90,7 +90,6 @@ pub mod procfs {
     pub static HELD_DIR: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
     pub fn follow_dir(
         path: &str,
-        _own: usize,
     ) -> Option<Result<(crate::fs::native_namei::WorkingDir, usize), u64>> {
         use crate::fs::native_namei::{Mount, WorkingDir};
         let held = *HELD_DIR.lock().unwrap();

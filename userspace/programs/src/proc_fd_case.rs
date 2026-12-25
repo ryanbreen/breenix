@@ -121,6 +121,47 @@ pub fn names() -> CaseResult {
     Ok(())
 }
 
+/// proc_pid_exe(5): the link names the running file through a rename, a
+/// replacement at its old name, and its removal, and opens that file.
+/// proc_pid_stat(5): the process started between the two uptimes around it.
+pub fn program() -> CaseResult {
+    let uptime = || -> Result<f64, String> {
+        let text = fs::read_to_string("/proc/uptime").map_err(|e| format!("/proc/uptime: {e}"))?;
+        text.split(' ').next().and_then(|up| up.parse().ok()).ok_or_else(|| format!("/proc/uptime reads {text:?}"))
+    };
+    let dir = Dir::new("proc-exe", 0o700, 0, 0)?;
+    let image = fs::read("/bin/sleep").map_err(|e| format!("reading /bin/sleep: {e}"))?;
+    let path = dir.file("sleep", 0, 0, 0o700, &image)?;
+    let before = uptime()?;
+    let mut child = std::process::Command::new(&path).arg("60").spawn().map_err(|e| format!("start {path}: {e}"))?;
+    let after = uptime()?;
+    let link = format!("/proc/{}/exe", child.id());
+    let shows = |what: &str, want: &str| -> Checked {
+        let name = readlink(&link).map_err(|e| format!("{what}: readlink failed with {}", shown(e)))?;
+        want_name(what, "exe", &name, want)?;
+        let opened = fs::read(&link).map_err(|e| format!("{what}: open {link}: {e}"))?;
+        super::want(opened == image, format!("{what}: {link} opened {} other bytes", opened.len()))
+    };
+    let checks = (|| -> Checked {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).map_err(|e| format!("stat: {e}"))?;
+        // starttime is field 22, in hundredths; the command's name ends at the last ')'.
+        let start: f64 = stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().nth(19))
+            .and_then(|ticks| ticks.parse().ok()).ok_or_else(|| format!("no starttime in {stat:?}"))?;
+        let start = start / 100.0;
+        super::want((before - 0.011..=after + 0.011).contains(&start), format!("started at {start}, between {before} and {after}"))?;
+        shows("started", &path)?;
+        let moved = dir.path("moved");
+        ok("rename the program", rename(&path, &moved))?;
+        make_file(&path, b"replacement")?;
+        shows("renamed, with another file at its old name", &moved)?;
+        ok("rename the replacement over it", rename(&path, &moved))?;
+        shows("replaced", &format!("{moved} (deleted)"))
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(checks?)
+}
+
 fn want_name(what: &str, source: &str, got: &str, wanted: &str) -> Checked {
     want(got == wanted, format!("{what}: {source} shows {got:?}, expected {wanted:?}"))
 }

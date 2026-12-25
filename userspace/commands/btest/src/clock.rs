@@ -1,22 +1,24 @@
-//! Privileged adjtimex fixture for the ARM64 development VM. The supervisor
+//! Privileged adjtimex fixture for a Breenix machine. The supervisor
 //! owns the snapshot so a failed, timed-out or killed command cannot skip cleanup.
 use bu_case::{Case, Suite};
 use bu_machine::timex::{adjust, published_rate, Request, State};
+use bu_sys::klog::{adjtimex, Timex};
 use std::{
     ffi::OsString,
     io,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-// Breenix ARM64 MS_PER_TICK in userspace/programs/src/suite_time.rs, in us.
-// adjtimex(2) frequencies and the shared page rate use 2^-16 ppm.
-const NOMINAL: i64 = 1000;
+// adjtimex(2): the usual tick in microseconds, for a USER_HZ of 100.
+// Its frequencies and the shared page rate use 2^-16 ppm.
+const NOMINAL: i64 = 10_000;
 const PPM: i64 = 65536;
 // At 500 ppm (libbreenix/src/clock_slew.rs) this outlasts the 5 s case budget.
 const SLEW_US: i64 = -10000;
 
 pub struct Clock {
     saved: State,
+    record: Timex,
     rate: i64,
     trial: State,
 }
@@ -26,12 +28,12 @@ impl Clock {
         if suite.program != "adjtimex" {
             return Ok(None);
         }
-        if !privileged || !cfg!(target_arch = "aarch64") {
-            return Err(io::Error::other(
-                "requires the privileged ARM64 development VM",
-            ));
+        if !privileged || !cfg!(target_os = "breenix") {
+            return Err(io::Error::other("requires root on a Breenix machine"));
         }
         let saved = adjust(Request::Read)?;
+        let mut record = Timex::default();
+        adjtimex(&mut record)?;
         if saved.offset != 0 {
             return Err(io::Error::other(
                 "refusing to interrupt an active clock slew",
@@ -47,7 +49,12 @@ impl Clock {
             },
             ..saved
         };
-        Ok(Some(Self { saved, rate, trial }))
+        Ok(Some(Self {
+            saved,
+            record,
+            rate,
+            trial,
+        }))
     }
 
     pub fn expand(&self, args: &mut [OsString], out: &mut Vec<u8>) {
@@ -117,6 +124,11 @@ impl Clock {
             let restored = bu_sys::set_clock_time(0, &stamp);
             reset?;
             restored.map_err(|e| io::Error::other(format!("restore wall clock: {e:?}")))?;
+            // Setting the clock also ended what the kernel was told of its error.
+            adjtimex(&mut Timex {
+                modes: Timex::STATUS | Timex::MAX_ERROR | Timex::ESTIMATED_ERROR,
+                ..self.record
+            })?;
             self.verify("restore")?;
         }
         check?;

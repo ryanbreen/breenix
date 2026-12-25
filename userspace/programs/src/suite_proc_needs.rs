@@ -117,7 +117,7 @@ fn read_fd(fd: i64, buf: &mut [u8]) -> i64 {
 
 /// poll(2) for POLLIN on one descriptor for up to `ms` milliseconds: the
 /// returned events, or the error.
-fn poll_in(fd: i64, ms: u64) -> Result<i16, String> {
+pub(super) fn poll_in(fd: i64, ms: u64) -> Result<i16, String> {
     #[repr(C)]
     struct PollFd {
         fd: i32,

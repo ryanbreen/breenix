@@ -2134,7 +2134,7 @@ fn nonblock_eagain_test_main() -> ! {
 ))]
 fn launch_x86_production_init(
     name: &str,
-    exe_path: &[u8],
+    exe: alloc::sync::Arc<kernel::fs::vfs::exec::Executable>,
     elf_data: kernel::exec_elf::MappedElf,
     only: Option<&str>,
     console_mode: Option<X86ConsoleMode>,
@@ -2157,6 +2157,7 @@ fn launch_x86_production_init(
     // published and outside PROCESS_MANAGER (E1-13c).
     let reclaim_room = kernel::task::process_task::reserve_process_reclaim()
         .map_err(|_| "init reclaim room refused")?;
+    let exe_path = exe.path().map_err(|_| "init pathname refused")?;
     let (thread, designated_pid_raw, reserved_collisions) = {
         let mut manager_guard = process::manager();
         let manager = manager_guard
@@ -2186,12 +2187,12 @@ fn launch_x86_production_init(
             argv.extend_from_slice(&[b"--hostkeys", value.as_bytes()]);
         }
         let ticket = manager.create_init_process_with_argv(
-            String::from(name), exe_path, elf_data, &argv, reclaim_room,
+            String::from(name), Some(exe), elf_data, &argv, reclaim_room,
         )?;
         let publication = manager.designate_init(ticket)?;
         // Decide suite controls after designation and before the init thread is published.
         let suite_path = if argv.get(1) == Some(&b"suite".as_slice()) { argv.get(2).copied() } else { None };
-        kernel::test_control::latch_init_program(suite_path.unwrap_or(exe_path));
+        kernel::test_control::latch_init_program(suite_path.unwrap_or(&exe_path));
         let designated_pid_raw = manager
             .designated_init()
             .ok_or("init designation missing after publication")?
@@ -2391,7 +2392,7 @@ fn x86_console_mode() -> Option<X86ConsoleMode> {
 /// Read the program the production kernel runs as PID 1 from the ext2 root:
 /// `/sbin/suite-<id>` or `/sbin/probe` when `x86_boot_target` names one whose
 /// binary reads and is a loadable ELF, otherwise `/sbin/init`. Returns its
-/// process name, physical pathname and ELF. A binary that cannot be used is
+/// process name, file, and ELF. A binary that cannot be used is
 /// noted and the default init runs.
 #[cfg(all(
     target_arch = "x86_64",
@@ -2402,17 +2403,17 @@ fn x86_console_mode() -> Option<X86ConsoleMode> {
     ))
 ))]
 fn read_x86_production_init(
-) -> Result<(alloc::string::String, alloc::vec::Vec<u8>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
+) -> Result<(alloc::string::String, alloc::sync::Arc<kernel::fs::vfs::exec::Executable>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
     use kernel::boot::{init_image::read_init_from_ext2, target};
 
     let suite = match x86_boot_target() {
         Some(X86BootTarget::Suite(suite)) => Some(suite),
         Some(X86BootTarget::Probe) => {
             match read_init_from_ext2("/sbin/probe") {
-                Ok((elf_data, exe_path)) => {
+                Ok((elf_data, exe)) => {
                     log::info!("[boot] Boot mode: probe");
                     kernel::console::splash::set_mode(format_args!("probe"));
-                    return Ok((alloc::string::String::from("probe"), exe_path, elf_data, None, None));
+                    return Ok((alloc::string::String::from("probe"), exe, elf_data, None, None));
                 }
                 Err(e) => log::warn!("[boot] Ignoring boot mode \"probe\": /sbin/probe could not be loaded ({})", e),
             }
@@ -2420,10 +2421,10 @@ fn read_x86_production_init(
         }
         Some(X86BootTarget::PersistentInstall) => {
             match read_init_from_ext2("/sbin/persistent-install") {
-                Ok((elf_data, exe_path)) => {
+                Ok((elf_data, exe)) => {
                     log::info!("[boot] Boot mode: persistent-install");
                     kernel::console::splash::set_mode(format_args!("persistent-install"));
-                    return Ok((alloc::string::String::from("persistent-install"), exe_path, elf_data, None, None));
+                    return Ok((alloc::string::String::from("persistent-install"), exe, elf_data, None, None));
                 }
                 Err(e) => log::warn!(
                     "[boot] Ignoring boot mode \"persistent-install\": /sbin/persistent-install could not be loaded ({})",
@@ -2433,10 +2434,10 @@ fn read_x86_production_init(
             None
         }
         Some(X86BootTarget::PersistentMigrate) => {
-            let (elf_data, exe_path) = read_init_from_ext2("/sbin/persistent-migrate")?;
+            let (elf_data, exe) = read_init_from_ext2("/sbin/persistent-migrate")?;
             log::info!("[boot] Boot mode: persistent-migrate");
             kernel::console::splash::set_mode(format_args!("persistent-migrate"));
-            return Ok((alloc::string::String::from("persistent-migrate"), exe_path, elf_data, None, None));
+            return Ok((alloc::string::String::from("persistent-migrate"), exe, elf_data, None, None));
         }
         None => None,
     };
@@ -2444,7 +2445,7 @@ fn read_x86_production_init(
         let id = suite.id;
         let path = target::suite_path(&id);
         match read_init_from_ext2(if id == "users" || id == "gui-apps" { "/sbin/init" } else { &path }) {
-            Ok((elf_data, exe_path)) => {
+            Ok((elf_data, exe)) => {
                 if let Some(case) = &suite.case {
                     log::info!("[boot] Boot mode: suite {} case {}", id, case);
                     kernel::console::splash::set_mode(format_args!("suite {} case {}", id, case));
@@ -2452,7 +2453,7 @@ fn read_x86_production_init(
                     log::info!("[boot] Boot mode: suite {}", id);
                     kernel::console::splash::set_mode(format_args!("suite {}", id));
                 }
-                return Ok((alloc::format!("suite-{}", id), exe_path, elf_data, suite.case, None));
+                return Ok((alloc::format!("suite-{}", id), exe, elf_data, suite.case, None));
             }
             Err(e) => log::warn!(
                 "[boot] Ignoring boot mode \"suite\": {} could not be loaded ({})",
@@ -2474,14 +2475,14 @@ fn read_x86_production_init(
     ))
 ))]
 fn read_default_x86_init(
-) -> Result<(alloc::string::String, alloc::vec::Vec<u8>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
+) -> Result<(alloc::string::String, alloc::sync::Arc<kernel::fs::vfs::exec::Executable>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
     // Prepare terminal input and the keyboard when falling back to init.
     let mode = Some(x86_console_mode().unwrap_or(X86ConsoleMode::Desktop));
     let mode_name = mode.map_or("default", X86ConsoleMode::arg);
     log::info!("[boot] Boot mode: {}", mode_name);
     kernel::console::splash::set_mode(format_args!("{}", mode_name));
     kernel::boot::init_image::read_init_from_ext2("/sbin/init")
-        .map(|(elf_data, exe_path)| (alloc::string::String::from("init"), exe_path, elf_data, None, mode))
+        .map(|(elf_data, exe)| (alloc::string::String::from("init"), exe, elf_data, None, mode))
 }
 
 /// Load and publish PID 1 from a schedulable thread. A BreenFS commit worker
@@ -2500,10 +2501,10 @@ fn run_x86_production_init() {
     let mut image = read_x86_production_init();
     loop {
         match image {
-            Ok((name, exe_path, elf_data, only, mode)) => {
+            Ok((name, exe, elf_data, only, mode)) => {
                 kernel::console::splash::set_status(format_args!("Starting {}", name));
                 let launched =
-                    launch_x86_production_init(&name, &exe_path, elf_data, only.as_deref(), mode);
+                    launch_x86_production_init(&name, exe, elf_data, only.as_deref(), mode);
                 match launched {
                     Ok(()) => {
                         kernel::console::splash::stage(kernel::console::splash::Stage::StartingPid1);

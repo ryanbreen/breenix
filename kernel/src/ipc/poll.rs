@@ -169,7 +169,11 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                     }
                 }
                 DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => { revents |= events & events::POLLOUT; }
-                DeviceType::Rtc => {} // Its requests are ioctls; no alarm event is read from it.
+                DeviceType::Rtc => {
+                    if fd_entry.readable() && crate::time::rtc_tick::ready(&fd_entry.open_description().stream_cursor) {
+                        revents |= events & events::POLLIN;
+                    }
+                }
                 DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => {}
                 DeviceType::Seat | DeviceType::LoopControl => {} // Only its ioctl.
                 DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => {} // Open as a `DiskFile`.

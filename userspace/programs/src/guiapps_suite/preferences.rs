@@ -20,6 +20,8 @@ const TAB: u16 = 15;
 const ENTER: u16 = 28;
 const SPACE: u16 = 57;
 const DOWN: u16 = 108;
+const HOME: u16 = 102;
+const END: u16 = 107;
 const UP: u16 = 103;
 const ESCAPE: u16 = 1;
 const A: u16 = 30;
@@ -1113,6 +1115,14 @@ fn pick_zone(t: &mut App, zone: &str) -> Result<(), String> {
     let place = |name: &Value| options.iter().position(|o| o == name).ok_or_else(|| format!("{name} is not listed: {field}"));
     let (from, to) = (place(&field["text"])?, place(&Value::from(zone))?);
     t.key(SPACE, &[])?;
+    // A system lists some 600 zones: start from the end that is nearest.
+    let last = options.len() - 1;
+    let mut from = from;
+    if to.min(last - to) < from.abs_diff(to) {
+        let (key, place) = if to < last - to { (HOME, 0) } else { (END, last) };
+        t.key(key, &[])?;
+        from = place;
+    }
     for _ in 0..from.abs_diff(to) {
         t.key(if to > from { DOWN } else { UP }, &[])?;
     }
@@ -1122,7 +1132,7 @@ fn pick_zone(t: &mut App, zone: &str) -> Result<(), String> {
 
 pub fn datetime_zone() -> CaseResult {
     let mut back = TimeBack::save()?;
-    // No image ships compiled zones: the case compiles one with zic.
+    // The case compiles a zone that no image has with zic.
     let test_dir = format!("{ZONEINFO}/Test");
     if Path::new(&test_dir).exists() {
         return Err(format!("{test_dir} already exists").into());

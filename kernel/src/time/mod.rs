@@ -5,6 +5,7 @@
 //! - PIT: Millisecond precision (1000 Hz interrupt-driven)
 //! - RTC: Second precision (CMOS real-time clock)
 
+use crate::task::kthread::{self, KthreadHandle};
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 #[cfg(target_arch = "aarch64")]
@@ -13,8 +14,10 @@ pub mod rtc;
 pub mod rtc_alarm;
 #[path = "../../../libs/libbreenix/src/clock_slew.rs"]
 mod slew;
+pub(crate) mod rtc_tick;
 mod discipline;
 use discipline::Discipline;
+pub(crate) use discipline::READ as ADJ_READ;
 pub(crate) use discipline::WallSample;
 pub mod time;
 pub mod timer;
@@ -49,6 +52,7 @@ pub fn init() {
     // Initialize PIT for periodic interrupts (channel 0)
     timer::init();
     user_clock::init();
+    start_wall();
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -60,6 +64,27 @@ pub fn init() {
 #[cfg(target_arch = "aarch64")]
 pub fn init_user_clock() {
     user_clock::init();
+    start_wall();
+}
+
+/// Start the wall clock from the RTC's second. The monotonic clock ran for some
+/// time before that second was read, and that time is not to count twice.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn start_wall() {
+    let second = rtc::get_boot_wall_time();
+    if second != 0 {
+        let _ = update_wall(|clock, now| {
+            clock.start_at(second, rtc::boot_read_at(), now);
+            Ok(())
+        });
+    }
+}
+
+/// Milliseconds since boot on the clock behind /proc/uptime. The tick clock
+/// (`get_monotonic_time`) starts later, so the two do not compare.
+pub fn uptime_ms() -> u64 {
+    let (seconds, nanos) = get_monotonic_time_ns();
+    seconds * 1000 + nanos / 1_000_000
 }
 
 /// Get the current real (wall clock) time
@@ -147,12 +172,16 @@ static WALL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static WALL_OFFSET_SECS: AtomicI64 = AtomicI64::new(0);
 static WALL_OFFSET_NANOS: AtomicU64 = AtomicU64::new(0);
 
-const NOMINAL: i64 = timer::MS_PER_TICK as i64 * 1000;
-static FREQ: AtomicI64 = AtomicI64::new(0);
-static TICK: AtomicI64 = AtomicI64::new(NOMINAL);
 static RATE: AtomicI64 = AtomicI64::new(0);
 
-fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Result<bool, u64> {
+/// What the readers' snapshot leaves out. Only the odd half of the sequence
+/// takes it, so nothing ever waits for it. Its base counts from the boot RTC
+/// time, as the snapshot's does.
+static DISCIPLINE: crate::sync::IrqSpinLock<Discipline> = crate::sync::IrqSpinLock::new(Discipline::new());
+
+/// Run `f` on the clock at the given monotonic time, and publish what it did.
+/// After an error nothing has changed.
+fn update_wall<T>(f: impl FnOnce(&mut Discipline, u64) -> Result<T, u64>) -> Result<T, u64> {
     crate::arch_without_interrupts(|| {
         let seq = loop {
             let seq = WALL_SEQUENCE.load(Ordering::Acquire);
@@ -163,26 +192,24 @@ fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Res
         core::sync::atomic::fence(Ordering::Release);
         let (seconds, nanos) = get_monotonic_time_ns();
         let mono = seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
-        let mut clock = Discipline::new(NOMINAL);
-        clock.base_ns = i128::from(WALL_OFFSET_SECS.load(Ordering::Relaxed)) * 1_000_000_000
-            + i128::from(WALL_OFFSET_NANOS.load(Ordering::Relaxed));
-        clock.start = SLEW_START.load(Ordering::Relaxed);
-        clock.delta = SLEW_DELTA.load(Ordering::Relaxed);
-        clock.freq = FREQ.load(Ordering::Relaxed);
-        clock.tick = TICK.load(Ordering::Relaxed);
+        let mut held = DISCIPLINE.lock();
+        let mut clock = *held;
+        let boot = i128::from(rtc::get_boot_wall_time()) * 1_000_000_000;
+        clock.base_ns += boot;
         let result = f(&mut clock, mono);
-        if result == Ok(true) {
+        clock.base_ns -= boot;
+        if result.is_ok() && clock != *held {
+            *held = clock;
             let secs = clock.base_ns.div_euclid(1_000_000_000) as i64;
             let nanos = clock.base_ns.rem_euclid(1_000_000_000) as u64;
             WALL_OFFSET_SECS.store(secs, Ordering::Relaxed);
             WALL_OFFSET_NANOS.store(nanos, Ordering::Relaxed);
             SLEW_START.store(clock.start, Ordering::Relaxed);
             SLEW_DELTA.store(clock.delta, Ordering::Relaxed);
-            FREQ.store(clock.freq, Ordering::Relaxed);
-            TICK.store(clock.tick, Ordering::Relaxed);
             RATE.store(clock.rate(), Ordering::Relaxed);
             user_clock::publish_wall(secs, nanos, clock.start, clock.delta, clock.rate());
         }
+        drop(held);
         WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
         result
     })
@@ -190,17 +217,51 @@ fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Res
 
 pub fn set_real_time_ns(secs: i64, nanos: i64) {
     let _ = update_wall(|clock, mono| {
-        clock.base_ns = (i128::from(secs) - i128::from(rtc::get_boot_wall_time()))
-            * 1_000_000_000 + i128::from(nanos) - i128::from(mono);
-        clock.start = mono;
-        clock.delta = 0;
-        Ok(true)
+        clock.set(i128::from(secs) * 1_000_000_000 + i128::from(nanos), mono);
+        Ok(())
     });
 }
 
-pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<bool, u64> {
-    update_wall(|clock, now| {
-        clock.adjust(tx, root, now)?;
-        Ok(!matches!(tx[0] as u32, 0 | 0xa001))
-    })
+/// adjtimex(2) for `sys_adjtimex`: the clock's state, TIME_OK to TIME_ERROR.
+/// After an error nothing has changed, so the thread that a leap second needs is
+/// there before the clock changes.
+pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<i64, u64> {
+    let service = if root && discipline::asks_leap(tx) { Some(leap_thread()?) } else { None };
+    let state = update_wall(|clock, now| clock.adjust(tx, root, now))?;
+    if let Some(service) = service {
+        kthread::kthread_unpark(&service);
+    }
+    Ok(state)
+}
+
+/// The thread of `leap_service`, which the first call that asks for a leap second starts.
+fn leap_thread() -> Result<KthreadHandle, u64> {
+    static THREAD: spin::Once<crate::sync::SleepLock<Option<KthreadHandle>>> = spin::Once::new();
+    let mut thread = THREAD.call_once(|| crate::sync::SleepLock::new(None)).lock();
+    if let Some(running) = &*thread {
+        return Ok(running.clone());
+    }
+    let started = kthread::kthread_run(leap_service, "leap-second")
+        .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
+    *thread = Some(started.clone());
+    Ok(started)
+}
+
+/// Inserts and deletes leap seconds, at the end of each UTC day for as long as
+/// STA_INS or STA_DEL is set, and is parked while neither is. It looks every second,
+/// because the clock can be set or change its rate meanwhile.
+fn leap_service() {
+    loop {
+        let (stepped, left) = update_wall(|clock, now| Ok(clock.leap(now))).unwrap_or((false, None));
+        if stepped {
+            crate::syscall::sleep::realtime_changed();
+        }
+        match left {
+            Some(left) => {
+                // It fails only without a thread context, which this thread has.
+                let _ = crate::drivers::watchdog_round::wait((left / 1_000_000 + 1).min(1000));
+            }
+            None => kthread::kthread_park_if(|| !update_wall(|clock, _| Ok(clock.leaps())).unwrap_or(false)),
+        }
+    }
 }

@@ -1591,8 +1591,8 @@ fn sys_exec_aarch64(
     };
     lap.lap(stage::EXEC_ARGS);
 
-    let (process_image, (image_identity, exe_path)) = match crate::syscall::exec::read_image(&program_name, &mut arguments, |path| {
-        load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec).map(|(data, identity, path)| (data, (identity, path)))
+    let (process_image, (image_identity, exe)) = match crate::syscall::exec::read_image(&program_name, &mut arguments, |path| {
+        load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec).map(|(data, identity, exe)| (data, (identity, exe)))
     }) {
         Ok(data) => data,
         Err(errno) => return (-(errno as i64)) as u64,
@@ -1644,7 +1644,7 @@ fn sys_exec_aarch64(
         current_pid,
         process_image,
         Some(&process_name),
-        Some(exe_path),
+        Some(exe),
         &argv_slices,
         &envp_slices,
         image_identity,
@@ -1862,11 +1862,11 @@ fn sys_exec_aarch64(
 ///
 /// NOTE: This function intentionally has NO logging to avoid timing overhead.
 /// The program image at `path`, the identity its set-ID bits confer, and its
-/// physical absolute pathname.
+/// file.
 fn load_elf_from_ext2(
     path: impl AsRef<[u8]>,
     purpose: crate::exec_elf::Purpose,
-) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, alloc::vec::Vec<u8>), i32> {
+) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, alloc::sync::Arc<crate::fs::vfs::exec::Executable>), i32> {
     let cred = crate::fs::permissions::Credentials::current(false).map_err(|errno| errno as i32)?;
     crate::fs::vfs::exec::load_image(path, &cred, crate::syscall::exec::caller_killed, purpose)
         .map_err(|errno| match errno.0 {
@@ -1970,8 +1970,8 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
             crate::serial_println!("[spawn] Failed to load /bin/{}: {}", program_path, errno);
         })
     };
-    let (elf_vec, exe_path) = match loaded
-        .and_then(|(image, _, path)| image.into_elf().map(|elf| (elf, path)).map_err(|errno| errno.0))
+    let (elf_vec, exe) = match loaded
+        .and_then(|(image, _, exe)| image.into_elf().map(|elf| (elf, exe)).map_err(|errno| errno.0))
     {
         Ok(image) => image,
         Err(errno) => return (-(errno as i64)) as u64,
@@ -2034,7 +2034,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
     let child = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
-            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe_path), reclaim_room)
+            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe), reclaim_room)
         } else {
             Err("Process manager not available")
         }

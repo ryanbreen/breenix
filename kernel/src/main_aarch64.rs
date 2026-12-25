@@ -371,15 +371,16 @@ impl InitLaunch {
             shown.push(' ');
             shown.push_str(core::str::from_utf8(arg).unwrap_or("?"));
         }
-        // /proc/1/exe reports the physical pathname, resolved before the
-        // launch masks interrupts and takes the process manager.
-        let exe_path = kernel::fs::namei::resolve_file(&self.path)
-            .map(|(_, _, _, path)| path)
+        // /proc/1/exe names this file, resolved before the launch masks
+        // interrupts and takes the process manager.
+        let (mount, _, node, path) = kernel::fs::namei::resolve_file(&self.path)
             .map_err(|_| "init pathname does not resolve")?;
+        let exe = kernel::fs::vfs::exec::Executable::new(mount.0, node, &path)
+            .map_err(|_| "init file refused")?;
         splash::stage(Stage::StartingPid1);
         splash::set_status(format_args!("Starting {}", shown));
         splash::first_process_started();
-        start_init_from_elf(elf_data, &self.path, &exe_path, &argv)
+        start_init_from_elf(elf_data, &self.path, exe, &path, &argv)
     }
 }
 
@@ -1963,6 +1964,7 @@ fn run_init_loader() {
 fn start_init_from_elf(
     elf_data: kernel::exec_elf::MappedElf,
     path: &str,
+    exe: alloc::sync::Arc<kernel::fs::vfs::exec::Executable>,
     exe_path: &[u8],
     argv: &[&[u8]],
 ) -> Result<(), &'static str> {
@@ -1978,7 +1980,7 @@ fn start_init_from_elf(
     let (pid, init_thread, designated_pid_raw, reserved_collisions) = {
         let mut manager_guard = kernel::process::manager();
         let manager = manager_guard.as_mut().ok_or("process manager not initialized")?;
-        let ticket = manager.create_init_process_with_argv(String::from(proc_name), exe_path, elf_data, argv, reclaim_room)?;
+        let ticket = manager.create_init_process_with_argv(String::from(proc_name), Some(exe), elf_data, argv, reclaim_room)?;
         let publication = manager.designate_init(ticket)?;
         // Decide suite controls after designation and before the init thread is published.
         let suite_path = if argv.get(1) == Some(&b"suite".as_slice()) { argv.get(2).copied() } else { None };
