@@ -1165,6 +1165,8 @@ pub struct TcpConnection {
 /// An urgent byte in the receive stream, which `take_payload` appends alone.
 #[derive(Clone, Copy)]
 struct Urgent {
+    /// Its sequence number, which names it.
+    seq: u32,
     /// How many queued bytes come before it.
     at: usize,
     /// recv(MSG_OOB) has read it, so no other read returns it.
@@ -1282,13 +1284,28 @@ impl TcpConnection {
         }
     }
 
+    /// A read that began at the mark while SO_OOBINLINE was on is copying the
+    /// urgent byte, which is that read's whatever the option says now.
+    fn promised(&self) -> bool {
+        self.rx_reader != 0
+            && self.rx_skip == 0
+            && self.urgent.is_some_and(|urgent| urgent.at == 0)
+    }
+
+    /// The urgent byte, while recv(MSG_OOB) may have it.
+    fn urgent_for_oob(&mut self) -> Option<&mut Urgent> {
+        let promised = self.promised();
+        self.urgent.as_mut().filter(|urgent| !urgent.taken && !promised)
+    }
+
     /// The peer named an urgent byte it has not sent before, at `up`. The one
     /// before it is ordinary data from now on, in its place in the stream, so
     /// that no byte is lost: unless recv(MSG_OOB) has read it, or an ordinary
-    /// read has asked for what comes after it.
+    /// read has asked for what comes after it. A read that is copying what comes
+    /// after it goes past it, as it would have if it had ended just before.
     fn announce_urgent(&mut self, up: u32) {
-        if let Some(Urgent { at, taken, passed }) = self.urgent {
-            if taken || (passed && !self.oobinline) {
+        if let Some(Urgent { at, taken, passed, .. }) = self.urgent {
+            if taken || (passed && !self.oobinline && !self.promised()) {
                 self.rx_buffer.remove_single(at);
                 if at == 0 {
                     self.rx_skip = 0;
@@ -2447,7 +2464,7 @@ impl TcpConnection {
                 let (piece, range) = payload.ranges(offset + at, 1).next().unwrap();
                 let byte = piece.bytes()[range.start];
                 self.rcv_up = None;
-                self.urgent = Some(Urgent { at: self.rx_buffer.len(), taken: false, passed: false });
+                self.urgent = Some(Urgent { seq: up, at: self.rx_buffer.len(), taken: false, passed: false });
                 self.rx_buffer.push_reserved(Fragment::of_byte(byte));
                 if self.oobinline {
                     self.stamp_publication();
@@ -4894,16 +4911,6 @@ pub fn tcp_at_mark(conn_id: &ConnectionId) -> bool {
     })
 }
 
-/// The urgent byte that recv(MSG_OOB) took could not be given to its caller:
-/// the next one may have it, if no read has gone past it since.
-pub fn tcp_return_urgent(conn_id: &ConnectionId) {
-    with_tcp_connections(|connections| {
-        if let Some(urgent) = connections.get_mut(conn_id).and_then(|conn| conn.urgent.as_mut()) {
-            urgent.taken = false;
-        }
-    });
-}
-
 /// Send the SIGURGs that connections owe, one for each time a peer announced a
 /// new urgent byte (RFC 9293 3.8.5). Thread context, with no TCP lock and no
 /// PROCESS_MANAGER held: a softirq that receives an urgent byte leaves the
@@ -4925,11 +4932,49 @@ pub(crate) fn send_owed_signals() {
     }
 }
 
-/// The urgent byte for recv(MSG_OOB), left in place by a peek. None at the
+/// recv(MSG_OOB): `deliver` copies the urgent byte to the caller, with no TCP
+/// lock held. Only then is the byte taken, and a peek never takes it, so one that
+/// could not be copied is still where it was, whatever came meanwhile. If the
+/// copied byte is no longer the urgent one, because a newer one was announced or
+/// another read has it, then it is not this call's, which looks again. False at
+/// the end of the stream.
+pub fn tcp_recv_urgent(
+    conn_id: &ConnectionId,
+    peek: bool,
+    mut deliver: impl FnMut(u8) -> Result<(), i32>,
+) -> Result<bool, i32> {
+    while let Some((seq, byte)) = find_urgent(conn_id)? {
+        deliver(byte)?;
+        if peek || take_urgent(conn_id, seq) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// recv(MSG_OOB) has given its caller the urgent byte `seq`: no other read
+/// returns it. False if it was not there to take.
+fn take_urgent(conn_id: &ConnectionId, seq: u32) -> bool {
+    with_tcp_connections(|connections| {
+        // Nobody else can have it from a connection that is gone.
+        let Some(conn) = connections.get_mut(conn_id) else {
+            return true;
+        };
+        match conn.urgent_for_oob() {
+            Some(urgent) if urgent.seq == seq => {
+                urgent.taken = true;
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The urgent byte for recv(MSG_OOB), and its sequence number. None at the
 /// end of the stream. EAGAIN while a byte the peer announced (RFC 9293 3.8.5)
 /// is on its way, and EINVAL when there is none to wait for, or SO_OOBINLINE has
 /// it read in its place in the stream (POSIX recv).
-pub fn tcp_take_urgent(conn_id: &ConnectionId, peek: bool) -> Result<Option<u8>, i32> {
+fn find_urgent(conn_id: &ConnectionId) -> Result<Option<(u32, u8)>, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
             return Ok(None);
@@ -4937,15 +4982,10 @@ pub fn tcp_take_urgent(conn_id: &ConnectionId, peek: bool) -> Result<Option<u8>,
         if conn.oobinline {
             return Err(EINVAL);
         }
-        // A read that began at the mark while SO_OOBINLINE was on returns it.
-        let promised = conn.rx_reader != 0 && conn.rx_skip == 0;
-        if let Some(urgent) = &mut conn.urgent {
-            if !urgent.taken && !(promised && urgent.at == 0) {
-                let mut byte = [0];
-                conn.rx_buffer.copy_to(urgent.at, &mut byte);
-                urgent.taken = !peek;
-                return Ok(Some(byte[0]));
-            }
+        if let Some(&mut Urgent { seq, at, .. }) = conn.urgent_for_oob() {
+            let mut byte = [0];
+            conn.rx_buffer.copy_to(at, &mut byte);
+            return Ok(Some((seq, byte[0])));
         }
         match conn.state {
             _ if conn.peer_fin || conn.recv_shutdown => Ok(None),

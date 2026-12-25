@@ -461,6 +461,99 @@ fn an_urgent_byte_that_cannot_be_copied_stays_urgent() {
     assert_eq!(recvfrom(&sk, 9, 0), Ok(b"stash".to_vec()));
 }
 
+/// recv(MSG_OOB) copies with the connection unlocked too. Whether its copy
+/// succeeds or fails, each byte is then read once, in its place.
+#[test]
+fn what_happens_while_msg_oob_copies_keeps_every_byte_once() {
+    let _serial = harness::lock(5_493_000);
+    type During = fn(&Flow, &Arc<Socket>);
+    let newer: During = |flow, _| flow.send_urgent_at(flow.peer_next() + 3, b"cdY", 3);
+    let newer_taken: During = |flow, sk| {
+        flow.send_urgent_at(flow.peer_next() + 3, b"cdY", 3);
+        assert_eq!(recvmsg(sk, 1, MSG_OOB), Ok(b"Y".to_vec()));
+    };
+    let taken: During = |_, sk| assert_eq!(recvmsg(sk, 1, MSG_OOB), Ok(b"X".to_vec()));
+    let read_in_line: During = |_, sk| {
+        set_inline(sk, true);
+        assert_eq!(recvfrom(sk, 9, 0), Ok(b"ab".to_vec()));
+        assert_eq!(recvfrom(sk, 9, 0), Ok(b"X".to_vec()));
+    };
+    let announced: During = |flow, _| flow.send_urgent_at(flow.peer_next() + 3, b"cd", 3);
+    // What happens, what a copy that succeeds gives, and what is left after a
+    // copy that succeeds and after one that fails: ordinary bytes, and urgent.
+    type Left = (&'static [u8], Read);
+    let y = || Ok(b"Y".to_vec());
+    let plans: [(&str, During, Read, Left, Left); 5] = [
+        ("a newer one", newer, y(), (b"abXcd", Err(EINVAL)), (b"abXcd", y())),
+        ("a newer one, taken", newer_taken, Err(EINVAL), (b"abXcd", Err(EINVAL)), (b"abXcd", Err(EINVAL))),
+        ("taken", taken, Err(EINVAL), (b"ab", Err(EINVAL)), (b"ab", Err(EINVAL))),
+        ("read in line", read_in_line, Err(EINVAL), (b"", Err(EINVAL)), (b"", Err(EINVAL))),
+        ("a newer one announced", announced, Err(EAGAIN), (b"abXcd", Err(EAGAIN)), (b"abXcd", Err(EAGAIN))),
+    ];
+    for (at, (name, during, success, after_success, after_failure)) in plans.into_iter().enumerate() {
+        for fails in [true, false] {
+            let place = format!("{name}, fails {fails}");
+            let (flow, sk) = connected(40830 + at as u16 * 2 + u16::from(fails));
+            flow.send_urgent_at(flow.peer_next(), b"abX", 3);
+            let mut msg = RecvMsg {
+                cap: 1,
+                data: Vec::new(),
+                flags: MSG_OOB,
+                nonblock: false,
+                out_flags: 0,
+                from: None,
+                rights: Vec::new(),
+                control: Default::default(),
+            };
+            let mut copies = 0;
+            let result = sk.ops().recvmsg_with(&sk, &mut msg, &mut |_| {
+                copies += 1;
+                if copies == 1 {
+                    during(&flow, &sk);
+                }
+                if fails { Err(EFAULT) } else { Ok(()) }
+            });
+            let got = result.map(|_| msg.data);
+            let ((rest, urgent), expected) =
+                if fails { (after_failure.clone(), Err(EFAULT)) } else { (after_success.clone(), success.clone()) };
+            assert_eq!(got, expected, "{place}");
+            assert_eq!(recvfrom(&sk, 9, MSG_DONTWAIT).unwrap_or_default(), rest, "{place}");
+            assert_eq!(recvfrom(&sk, 9, MSG_OOB), urgent, "{place}");
+            assert_eq!(recvfrom(&sk, 9, MSG_DONTWAIT), Err(EAGAIN), "{place}");
+            tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+        }
+    }
+}
+
+/// A read has gone past X in vain, SO_OOBINLINE then gives X to another read,
+/// and a newer byte comes while that one copies X with the option off again.
+#[test]
+fn a_newer_byte_leaves_the_one_a_read_is_copying() {
+    let _serial = harness::lock(5_494_000);
+    let (flow, sk) = connected(40850);
+    let next = flow.peer_next();
+    flow.send_urgent_at(next, b"X", 1);
+    assert_eq!(recvfrom(&sk, 9, MSG_DONTWAIT), Err(EAGAIN));
+    set_inline(&sk, true);
+    let tcp::ReceiveReady::Read(lease) =
+        tcp::tcp_reserve_receive(&flow.id, 1, false, 0, false).unwrap()
+    else {
+        panic!("nothing to read");
+    };
+    let mut got = Vec::new();
+    lease
+        .deliver(|_, piece| {
+            set_inline(&sk, false);
+            flow.send_urgent_at(next + 1, b"cdY", 3);
+            got.extend_from_slice(piece);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(got, b"X");
+    assert_eq!(recvfrom(&sk, 9, MSG_DONTWAIT), Ok(b"cd".to_vec()));
+    assert_eq!(recvfrom(&sk, 9, MSG_OOB), Ok(b"Y".to_vec()));
+}
+
 /// A peer that sends urgent bytes alone, and a reader that never asks for them:
 /// what follows still arrives, and the bytes hold no packet memory.
 #[test]

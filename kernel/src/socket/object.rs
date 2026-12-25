@@ -180,7 +180,6 @@ impl Socket {
 const POLLIN: u16 = 0x001;
 const POLLERR: u16 = 0x008;
 const SOCK_STREAM: u16 = 1;
-const MSG_OOB: u32 = 0x1;
 const MSG_PEEK: u32 = 0x2;
 
 fn release_may_run_here() -> bool {
@@ -344,22 +343,7 @@ pub trait ProtoOps: Send + Sync {
         deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
     ) -> Result<usize, i32> {
         let received = self.recvmsg(sk, msg)?;
-        if let Err(errno) = deliver(msg) {
-            if msg.flags & MSG_PEEK != 0 {
-                return Err(errno);
-            }
-            if msg.out_flags & MSG_OOB != 0 {
-                self.return_urgent();
-            } else if sk.kind == SOCK_STREAM {
-                let data = core::mem::take(&mut msg.data);
-                let rights = core::mem::take(&mut msg.rights);
-                if let Err((data, rights)) = sk.common.put_back(data, rights) {
-                    msg.data = data;
-                    msg.rights = rights;
-                }
-            }
-            return Err(errno);
-        }
+        deliver_or_stash(sk, msg, deliver)?;
         Ok(received)
     }
     fn shutdown(&self, sk: &Arc<Socket>, how: u8) -> Result<(), i32>;
@@ -406,10 +390,27 @@ pub trait ProtoOps: Send + Sync {
     fn at_mark(&self, _sk: &Socket) -> Result<bool, i32> {
         Err(ENOTTY)
     }
-    /// The urgent byte `recvmsg` took did not reach its caller.
-    fn return_urgent(&self) {}
     /// Thread context, PROCESS_MANAGER not held. Runs once per socket.
     fn release(&self, sk: &Socket);
+}
+
+/// Hand a message that has left its queue to `deliver`. What a stream could not
+/// copy goes back in the socket's stash, unless it was only peeked at.
+pub(super) fn deliver_or_stash(
+    sk: &Socket,
+    msg: &mut RecvMsg,
+    deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
+) -> Result<(), i32> {
+    let result = deliver(msg);
+    if result.is_err() && sk.kind == SOCK_STREAM && msg.flags & MSG_PEEK == 0 {
+        let data = core::mem::take(&mut msg.data);
+        let rights = core::mem::take(&mut msg.rights);
+        if let Err((data, rights)) = sk.common.put_back(data, rights) {
+            msg.data = data;
+            msg.rights = rights;
+        }
+    }
+    result
 }
 
 /// One send: the bytes, the destination when the caller named one, MSG_*
