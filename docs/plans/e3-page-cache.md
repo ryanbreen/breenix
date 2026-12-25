@@ -1144,7 +1144,7 @@ while holding the LRU lock:
 3. **Free.** Drop the isolation references. A page whose last reference goes is returned to E1 after its
    flush (for a mapped page in E3-13, after `LeafBatch` has flushed).
 
-Every step is bounded: a batch of 32, and `try_lock` only. That meets E1's two shrinker rules (E1
+Every step is bounded: a batch of `PAGES_PER_HOLD` (16), and `try_lock` only. That meets E1's two shrinker rules (E1
 section 7.3). <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
 
 ### 12.4 The page daemon and direct reclaim
@@ -1314,7 +1314,7 @@ Ceilings that go:
 | The mapping cache's sorted vector (contiguous heap reservations of megabytes, `file_map.rs:1600`) | The radix tree, slab nodes |
 
 What remains is constant by design and is not a RAM limit: the readahead cap of 2 MiB, the fault-around
-window of 16 pages, the isolation batch of 32, and the dirty and block-cache ratios. Each is a tuning value
+window of 16 pages, the isolation batch of 16, and the dirty and block-cache ratios. Each is a tuning value
 that a measured series can change.
 
 ## 17. Sources
@@ -3080,7 +3080,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   pass that frees 0 has walked each eligible list in full without progress, and the request is
   refused; otherwise the passes go on, asking twice the last, until the frees reach what those lists
   held at the first refusal (`WaitingReclaim::listed`; DEV-281 adds the frames pending unmap), which bounds the work. The page cache's walk takes
-  the lists' lock once per batch of `RECLAIM_BATCH` pages and the block cache's walk takes the state
+  the lists' lock once for each `PAGES_PER_HOLD` pages and the block cache's walk takes the state
   lock once per `WALK_BATCH` entries, so interrupts are masked for a bounded stretch; neither runs
   inside E1's masked registry walk. Checks: `tools/block-host-tests/src/cache.rs`
   `a_waiting_walk_frees_the_node_behind_more_pinned_nodes_than_a_shrink_visits` and

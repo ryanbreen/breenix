@@ -1487,9 +1487,14 @@ impl Drop for PageMap {
     }
 }
 
-/// The most pages reclaim isolates at a time, and so the most it looks at in
-/// one hold of a zone's list lock, which masks interrupts.
-pub(crate) const RECLAIM_BATCH: usize = 32;
+/// The most pages reclaim takes from a zone's lists in one hold of their lock,
+/// which masks interrupts, and how many a call looks at past its target before it
+/// gives up. Passes that freed 512 clean pages on the R240, with 8, 16, 32, 64,
+/// and 128 pages to a hold, took 337, 308, 299, 286, and 281 ns a page, and their
+/// longest hold took 0.9, 1.5, 2.5, 4.4, and 8.3 us (medians of about 30 passes
+/// each): 16 is the fewest within a tenth of the fastest, for a short hold and
+/// half a kilobyte of arrays on the stack.
+pub(crate) const PAGES_PER_HOLD: usize = 16;
 
 /// What one reclaim call did (12.3, 12.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1575,7 +1580,7 @@ fn frame_refs(frame: PhysFrame) -> u32 {
 
 /// Reclaim up to `target` clean, unmapped cache pages (12.2-12.4), and
 /// return what it did. The call looks at no more than `target` pages plus
-/// one batch. With `wait` false (direct reclaim, from an allocation's slow
+/// `PAGES_PER_HOLD`. With `wait` false (direct reclaim, from an allocation's slow
 /// path) a busy zone lock stops the call with `busy` set. Nothing here
 /// sleeps, does I/O or wakes a thread.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs the_shrinker_is_bounded_by_its_target_and_one_batch and reclaim_keeps_an_eager_mapping_before_its_first_touch.
@@ -1587,13 +1592,13 @@ pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
 /// that may use any zone takes them (`zone::order`).
 pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait: bool) -> ReclaimReport {
     let mut report = ReclaimReport::default();
-    let most = target.saturating_add(RECLAIM_BATCH);
+    let most = target.saturating_add(PAGES_PER_HOLD);
     for zone in zones.rev() {
         while report.freed < target && report.scanned < most {
-            let looks = RECLAIM_BATCH.min(most - report.scanned);
-            let room = RECLAIM_BATCH.min(target - report.freed);
-            let mut batch = [0u64; RECLAIM_BATCH];
-            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            let looks = PAGES_PER_HOLD.min(most - report.scanned);
+            let room = PAGES_PER_HOLD.min(target - report.freed);
+            let mut batch = [0u64; PAGES_PER_HOLD];
+            let mut held: [Option<Isolated>; PAGES_PER_HOLD] = [const { None }; PAGES_PER_HOLD];
             let scan = with_lru(zone, wait, |lists| {
                 // Aging one page at a time counts what it looks at.
                 let mut looked = 0;
@@ -1640,7 +1645,7 @@ fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolate
 /// Judge the pages `hold_isolated` took and end their isolation, with no list
 /// lock held. Returns the pages freed and the pages put back. A page its
 /// cache let go meanwhile, by a truncation say, is neither.
-fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; RECLAIM_BATCH]) -> (usize, usize) {
+fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; PAGES_PER_HOLD]) -> (usize, usize) {
     if batch.is_empty() {
         return (0, 0);
     }
@@ -1648,7 +1653,7 @@ fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; RECLAIM_
     #[cfg(test)]
     fill_window::isolated(batch.len() as u64);
     let mut freed = 0;
-    let mut needed = [false; RECLAIM_BATCH];
+    let mut needed = [false; PAGES_PER_HOLD];
     for (isolated, needed) in held.iter().zip(&mut needed) {
         match isolated.as_ref().map(Isolated::free) {
             Some(Verdict::Freed) => freed += 1,
@@ -1687,7 +1692,7 @@ fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; RECLAIM_
 }
 
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
-/// zones' list locks, in calls of at most one batch past what is left,
+/// zones' list locks, in calls that look at `PAGES_PER_HOLD` pages past what is left,
 /// until `want` are free or a call frees nothing.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page.
 #[cfg(test)]
@@ -1714,12 +1719,12 @@ pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -
 /// The page cache's part of one pass of the frame allocator's waiting step
 /// (`frame_allocator::with_waiting_reclaim`, E3 plan 12.4, E1 7.2 step 4b),
 /// run once an allocation that may wait for the lists' locks came up short
-/// after its direct reclaim: a walk for `frames` frames and one batch more
+/// after its direct reclaim: a walk for `frames` frames and `PAGES_PER_HOLD` more
 /// over the zones `limit` lets the request use (`walk_for_allocation`).
 /// Returns the frames freed, each in one of those zones, and 0 only once the walk
 /// has looked at each page those zones' lists held when it began.
 pub(crate) fn reclaim_for_allocation(frames: usize, limit: super::zone::Want) -> usize {
-    let want = frames.saturating_add(RECLAIM_BATCH);
+    let want = frames.saturating_add(PAGES_PER_HOLD);
     let report = walk_for_allocation(allowed_zones(limit), want);
     for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.kept]) {
         slot.store(value as u64, Ordering::Relaxed);
@@ -1783,9 +1788,9 @@ fn walk_zone(zone: usize, want: usize) -> ReclaimReport {
         let mut left =
             with_lru(zone, true, |lists| if active { lists.active_len() } else { lists.inactive_len() }).unwrap_or(0);
         while report.freed < want && left > 0 {
-            let budget = RECLAIM_BATCH.min(left);
-            let mut batch = [0u64; RECLAIM_BATCH];
-            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            let budget = PAGES_PER_HOLD.min(left);
+            let mut batch = [0u64; PAGES_PER_HOLD];
+            let mut held: [Option<Isolated>; PAGES_PER_HOLD] = [const { None }; PAGES_PER_HOLD];
             let (looked, isolated) = with_lru(zone, true, |lists| {
                 let (looked, count) = if active {
                     let count = lists.isolate_active(&mut DescLinks, &mut batch[..budget]);
@@ -1872,7 +1877,7 @@ pub(crate) fn start_page_daemon() {
 fn pressure_wants() -> [usize; super::zone::ZONES] {
     super::frame_allocator::zone_stats().map(|zone| {
         if zone.pressure {
-            zone.high.saturating_sub(zone.free + zone.cached).max(RECLAIM_BATCH as u64) as usize
+            zone.high.saturating_sub(zone.free + zone.cached).max(PAGES_PER_HOLD as u64) as usize
         } else {
             0
         }

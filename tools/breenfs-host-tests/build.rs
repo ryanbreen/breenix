@@ -201,7 +201,7 @@ fn main() {
         "const PAGE_STAGED_GEN", "const PAGE_IN_GENERATION:", "static RESIDENT_PAGES", "static RECLAIM_SCANNED",
         "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
-        "pub(crate) const RECLAIM_BATCH",
+        "pub(crate) const PAGES_PER_HOLD",
         "pub(crate) const CLUSTER_PAGES",
         "pub(crate) const AROUND_PAGES",
         "pub(crate) struct WriteOpen(", "pub(crate) struct DiskFile(", "static DISK_FILES", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
