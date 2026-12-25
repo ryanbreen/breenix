@@ -640,6 +640,9 @@ fn send_command(
         };
         if used_idx != state.last_used_idx {
             state.last_used_idx = used_idx;
+            // The caller reads the response after the index that returned it
+            // (Virtio 1.2, 2.7.14).
+            super::barrier::read();
             break;
         }
         timeout -= 1;
