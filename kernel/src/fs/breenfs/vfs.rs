@@ -4703,11 +4703,6 @@ impl<W: Wait> MountState<W> {
             return Ok(DataGrant { grant, metadata: metadata + 4, first_write_space, funded_debt,
                 replay_space: replay.map(|(_, space)| space), drain_growth: 1 });
         }
-        // A run inserts at most 256 data EXTENTs. ops::remove_range now keeps
-        // at most two bookend items at its old boundaries, where it once kept
-        // up to 510 one-page slices; this bound still allows the slices. Their
-        // 45-byte items fit in three nodes' payload space; allow four split
-        // paths, their COW siblings, a new root level and the inode edit.
         let fs_levels = runs.checked_add(1)
             .and_then(|n| n.checked_mul(4 * (paths.fs_height + 2)))
             .ok_or(Errno(ENOSPC))?;
@@ -4909,7 +4904,6 @@ impl<W: Wait> MountState<W> {
     fn front_data_grant(&mut self, new_pages: u64, pages: u64, extra: u64, operation: Operation)
         -> Result<DataGrant, AdmissionError>
     {
-        // At most one EXTENT per new page, and the two bookends a run keeps.
         let keys = new_pages.saturating_add(2);
         let space = new_pages.saturating_add(1).saturating_mul(3);
         let nodes = self.files.front_nodes.len() as u64;
@@ -13928,12 +13922,6 @@ fn metadata_estimate(paths: &super::txn::ReservationPaths, edits: u64) -> Option
         space_nodes: paths.space_nodes,
     })
 }
-/// One trim batch's blocks (DEV-97(3)), and a data reference change for each
-/// item and the crossing item's bookend. The batch edits three item paths: its
-/// EXTENT items, one contiguous run of the file's keys (16 items of 45 bytes,
-/// within two adjacent leaves), the inode, and the TRIM item in the orphan
-/// object. Each is priced as a full edit path, as reserve_data prices a run's
-/// up to 256 contiguous inserts, rather than one path per item (review M7).
 /// DEV-227(1a): a cleanup-service step the gross estimate refuses on a
 /// volume holding one ROOT is settled on a private copy of the preparation
 /// and admitted when that post-image still covers the service floor R0 at

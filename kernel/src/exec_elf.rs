@@ -26,8 +26,6 @@ const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
 // OS-specific auxv entry supplies the bias even without a PT_PHDR segment.
 const AT_BREENIX_LOAD_BIAS: u64 = 0x6000_0000;
-// The pathname resolver accepts fewer than 4096 bytes, excluding the NUL.
-const INTERP_PATH_MAX: u64 = 4096;
 
 #[derive(Clone, Copy)]
 struct ProgramHeader {
@@ -665,20 +663,7 @@ fn read_interpreter_path(
     file_len: u64,
     read: &mut ReadAt<'_>,
 ) -> Result<Vec<u8>, Errno> {
-    if !(2..=INTERP_PATH_MAX).contains(&ph.filesz)
-        || ph.offset.checked_add(ph.filesz).is_none_or(|end| end > file_len)
-    {
-        return Err(Errno(ENOEXEC));
-    }
-    let len = ph.filesz as usize;
-    let mut path = Vec::new();
-    path.try_reserve_exact(len).map_err(|_| Errno(ENOMEM))?;
-    path.resize(len, 0);
-    read(ph.offset, &mut path)?;
-    if path.pop() != Some(0) || path.contains(&0) {
-        return Err(Errno(ENOEXEC));
-    }
-    Ok(path)
+    todo!()
 }
 
 /// The program metadata on the initial stack and the PC it starts at. The

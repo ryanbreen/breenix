@@ -109,8 +109,6 @@ impl<W: Wait + 'static> BreenFs<W> {
                 };
                 let last = end.min(first + ops::TRIM_BATCH as u64 * BLOCK);
                 state.root_change(ino, &self.inner.root_frozen)?;
-                // At most one trim batch and two retained bookends. Plan the
-                // extent, REF, and inode changes before touching cached frames.
                 let prepared = state.files.files.prepare(|files| {
                     let removed = files.remove_range(ino, first, last)?;
                     inode.nblocks = inode.nblocks.checked_sub(removed).ok_or(ops::Error::EIO)?;

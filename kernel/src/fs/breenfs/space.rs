@@ -1,10 +1,5 @@
 //! Space-tree item operations from breenfs design sections 2.4 and 2.5.
 //!
-//! The caller supplies a private transaction store/root. As with `btree`, a
-//! fallible store must roll back a failed edit; this layer does not publish roots
-//! or perform I/O. The transaction layer owns allocation policy, the delayed
-//! reference heads and space-tree node allocation; this layer edits items.
-//!
 //! Free space is chosen from `FreeIndex`, an in-memory mirror of the FREE items
 //! ordered by start and by length (the pair of by-block and by-size trees of
 //! XFS's free-space design), so allocation does not walk FREE on disk. The
@@ -130,22 +125,6 @@ pub fn put_reference<S: NodeStore>(
     }
     btree::insert(store, root, key(start, format::REF, length), &r.encode()?)?;
     Ok(())
-}
-
-/// The key of the REF for `[start, start + length)`.
-pub(super) fn ref_key(start: u64, length: u64) -> Key {
-    key(start, format::REF, length)
-}
-/// The key of the DEAD record for the FS node at `addr`.
-pub(super) fn dead_key(addr: u64) -> Key {
-    key(addr, format::DEAD, 4)
-}
-/// `r` encoded as `put_reference` stores it, for a batch of space edits.
-pub(super) fn encoded_reference(length: u64, r: &Ref) -> Result<Vec<u8>, Error> {
-    if !valid_ref(length, r) {
-        return Err(Error::Invalid);
-    }
-    Ok(r.encode()?)
 }
 
 /// Remove a REF whose count reached 0. `dead` keeps an FS node's outgoing

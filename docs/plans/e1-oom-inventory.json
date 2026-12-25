@@ -1521,17 +1521,6 @@
    "reason": "release_counted reserves an undo slot before adding a dead address. State's undo journal drops the list on commit or consumes it to remove tentative addresses on rollback."
   },
   {
-   "file": "kernel/src/fs/breenfs/txn.rs",
-   "owner": "E1-15",
-   "error": "Fall back to one head when the batch buffers cannot be reserved.",
-   "rollback": "No batched head is popped before its scratch is ready.",
-   "functions": [
-    "Transaction::settle_heads"
-   ],
-   "status": "converted",
-   "reason": "settle_heads reserves HEAD_BATCH slots before gathering heads, claims, references and quarantined ranges. The pass owns these scratch vectors; they drop on completion or error."
-  },
-  {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",

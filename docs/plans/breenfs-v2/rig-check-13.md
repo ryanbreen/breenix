@@ -78,16 +78,6 @@ are made in the same commit preparation as before, so crash consistency is uncha
 before that generation's superblock keeps the previous generation with its ORPHAN records, and a
 crash after it finds the orphans' items deleted.
 
-**Allocation settle.** `settle_heads` takes up to 512 heads in address order and settles them as
-`apply_head` settles each. Their FREE claims go first: a run of adjacent new allocations inside one
-FREE item is one edit of that item (`space::claim_all`), and each allocation must still lie inside
-one FREE item. Their REF and DEAD edits then go as one space-tree batch, one walk per leaf. Each
-head's count and REF are read before the batch, as `apply_head` reads them before its own edits.
-An edit that changes a count opens a new head, which a later pass settles, as after `apply_head`.
-Recovery, which bounds its space edits per walk, and a refused list take one head at a time. The
-B-tree reports each batched change to the store (`item_changed`) as the leaf makes it, so the
-transaction's FREE total stays exact.
-
 Test: `claim_all_takes_adjacent_claims_from_their_free_item` (breenfs-host-tests,
 `free_space.rs`) claims adjacent allocations, a gap and a whole item, and checks the FREE items
 left. It also checks that a claim that leaves its FREE item, or overlaps the claim before it, is
