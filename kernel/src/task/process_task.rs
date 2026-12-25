@@ -1516,14 +1516,18 @@ impl ProcessScheduler {
         // must not find a pipe the child held the last writer of still open.
         // A row that shares its table lets go of it, and the last row to do so
         // closes it before its own exit, which is then the process's.
-        let released = crate::process::manager()
-            .as_mut()
-            .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
-            .map(|(_, process)| {
-                let held = (process.cwd.release(), process.namespaces.release(), process.exe.take());
-                (held, process.take_fd_entries())
-            });
-        if let Some((held, fd_entries)) = released {
+        let released = crate::process::manager().as_mut().and_then(|manager| {
+            // acct(5) ac_tty: the terminal before the exit gives it up, which
+            // closing its master below does too.
+            let (pid, _) = manager.find_process_by_thread(thread_id)?;
+            let ctty = crate::process::acct::exit_ctty(manager, pid);
+            let (_, process) = manager.find_process_by_thread_mut(thread_id)?;
+            let held = (process.cwd.release(), process.namespaces.release(), process.exe.take());
+            Some((ctty, held, process.take_fd_entries()))
+        });
+        let mut acct_ctty = None;
+        if let Some((ctty, held, fd_entries)) = released {
+            acct_ctty = ctty;
             drop(held);
             close_extracted_fds(fd_entries);
         }
@@ -1570,9 +1574,6 @@ impl ProcessScheduler {
                     || manager
                         .find_process_by_thread(thread_id)
                         .is_some_and(|(pid, _)| manager.leader_waits_for_group(pid));
-                // acct(5) ac_tty: the terminal before a session leader's exit gives it up.
-                let acct_ctty = manager.find_process_by_thread(thread_id)
-                    .and_then(|(pid, _)| crate::process::acct::exit_ctty(manager, pid));
                 let terminal_exit = manager.find_process_by_thread(thread_id)
                     .map(|(pid, _)| pid)
                     .and_then(|pid| crate::tty::ctty::on_exit_locked(manager, pid));
