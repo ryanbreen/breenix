@@ -293,17 +293,11 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     trace_exit(result as i64);
     #[cfg(feature = "profile")]
     drop(profile_syscall);
-    frame.set_return_value(result);
-
-    // Make the call again: put its first argument back over the result, and
-    // return to the SVC, just before the preferred return address (Arm ARM,
-    // SVC and ELR_EL1). The frame still holds x8 and x1 to x5. This comes
-    // before signal delivery, whose frame resumes the call too, or ends it with
-    // EINTR (`signal::types::context_under_handler`).
     if result == (-i64::from(crate::syscall::errno::RESTART_CALL)) as u64 {
-        frame.set_return_value(arg1);
-        frame.elr = frame.elr.wrapping_sub(crate::signal::types::CALL_BYTES);
-        crate::syscall::restart_call_at(frame.elr);
+        // No result: X0 keeps the first argument for the call made once more.
+        frame.elr = crate::syscall::send_back(frame.elr);
+    } else {
+        frame.set_return_value(result);
     }
 
     // Check for pending signals before returning to userspace. User CPU time

@@ -4387,10 +4387,9 @@ const OPAQUE_THREAD_STATE_STORES: &[(&str, &str, usize)] = &[
     // local, which the self-rooted field resolver cannot type.
     ("kernel/src/fs/breenfs/recovery_service.rs", "fn install", 1),
     ("kernel/src/fs/breenfs/txn.rs", "impl<'a, S: NodeStore> Transaction<'a, S>::fn continue_with", 1),
-    // A TCP socket's own state machine (`TcpSockState`), returned to Bound or
-    // Unbound by `connect(AF_UNSPEC)`; no thread is involved. The socket's guard
-    // receiver is opaque to the local struct-field resolver.
-    ("kernel/src/socket/tcp.rs", "impl TcpSock::fn disconnect", 1),
+    // A TCP socket's own state machine (`TcpSockState`), whose every change is
+    // this one store; no thread's state is involved. The value is a parameter.
+    ("kernel/src/socket/tcp.rs", "impl Inner::fn enter", 1),
     // The #647 departure probe restores the state it snapshotted rather than
     // naming a variant, so its restore is an opaque store by construction. It is
     // the census's first non-fixture row: the probe is boot-test wiring, which

@@ -75,13 +75,15 @@ pub mod wait {
             if REFUSE_REGISTRATION.with(|refuse| refuse.replace(false)) {
                 return Err(crate::errno::ENOMEM);
             }
-            if let Some(error) = SIGNAL.with(|signal| signal.take()) {
-                return Err(error);
-            }
             let hook = ON_WAIT.with(|slot| slot.borrow_mut().take());
             if let Some(hook) = hook {
                 hook();
-                return check().unwrap_or(Err(EAGAIN));
+                if let Some(result) = check() {
+                    return result;
+                }
+            }
+            if let Some(error) = SIGNAL.with(|signal| signal.take()) {
+                return Err(error);
             }
         }
         Err(EAGAIN)

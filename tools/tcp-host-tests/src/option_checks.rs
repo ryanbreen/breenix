@@ -239,6 +239,72 @@ fn a_stream_socket_refuses_the_datagram_options() {
     assert_eq!(set(&sk, SOL_SOCKET, opts::SO_TIMESTAMP, 1), Err(ENOPROTOOPT));
 }
 
+/// The outcome owed to an interrupted connect is for that call alone: not for
+/// one to another peer or port (POSIX.1-2024 connect: EALREADY, then EISCONN),
+/// and not for a connection made after the socket was disconnected, whose
+/// addresses and ports are the same.
+#[test]
+fn an_interrupted_connect_owes_its_outcome_to_the_same_call_only() {
+    use crate::errno::{EALREADY, EINPROGRESS, EINTR, EISCONN, RESTART_CALL};
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let [a, b, c, d] = PEER_IP;
+    let others = [
+        SockAddr::Inet { addr: [a, b, c, d ^ 1], port: PEER_PORT },
+        SockAddr::Inet { addr: PEER_IP, port: PEER_PORT + 1 },
+    ];
+    let mut port = 55830;
+    for ended in [RESTART_CALL, EINTR] {
+        port += 1;
+        let sk = socket();
+        let accept = || {
+            let syn = harness::take_sent(port).pop().expect("a SYN");
+            deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        };
+        sk.ops().bind(&sk, &local(port)).unwrap();
+        wait::signal_next_wait(ended);
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(ended));
+        for other in &others {
+            assert_eq!(sk.ops().connect(&sk, other, false), Err(EALREADY), "while it opens");
+        }
+        accept();
+        for other in &others {
+            assert_eq!(sk.ops().connect(&sk, other, false), Err(EISCONN), "once it is open");
+        }
+
+        // The outcome is still due when the socket is disconnected.
+        sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+        harness::take_sent(port);
+        assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EINPROGRESS));
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY), "a new connection owes nothing");
+        accept();
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN), "a new connection owes nothing");
+        sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+    }
+}
+
+/// Another thread disconnects the socket, and connects it to the same peer
+/// again, while a connect waits: the signal that then ends that wait leaves
+/// nothing owed on the new connection.
+#[test]
+fn a_connect_that_lost_its_connection_is_owed_nothing() {
+    use crate::errno::{EALREADY, EINPROGRESS, EINTR};
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let sk = socket();
+    sk.ops().bind(&sk, &local(55840)).unwrap();
+    let other = sk.clone();
+    wait::on_wait(move || {
+        other.ops().connect(&other, &SockAddr::Unspec, false).unwrap();
+        let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+        assert_eq!(other.ops().connect(&other, &peer, true), Err(EINPROGRESS));
+        wait::signal_next_wait(EINTR);
+    });
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EINTR));
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY));
+    sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+}
+
 /// A signal ends a blocking connect whose handshake goes on. The call made
 /// again gets the outcome, whether that comes before or after, and only once.
 /// Another thread's connect, and a nonblocking one, find a connection on its way.

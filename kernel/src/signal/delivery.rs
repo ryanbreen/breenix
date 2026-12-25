@@ -71,8 +71,8 @@ pub struct FramePlan {
     alt: AltStack,
     frame_mask: u64,
     thread_id: u64,
-    /// `ThreadSignals::restart_at`.
-    restart_at: u64,
+    /// The interrupted system call, when `action` makes it fail.
+    failed: Option<FailedCall>,
 }
 
 impl FramePlan {
@@ -96,7 +96,7 @@ fn plan_frame(process: &Process, sig: u32, action: &SignalAction) -> Option<Fram
             .wait_mask()
             .unwrap_or_else(|| process.signals.blocked()),
         thread_id: process.main_thread.as_ref()?.id,
-        restart_at: process.signals.thread.restart_at(),
+        failed: process.signals.thread.call_failed_by(action),
     })
 }
 
@@ -478,8 +478,8 @@ pub fn plan_caught_signal_on_syscall_return(process: &mut Process) -> SignalDeli
 /// the process manager is released (`mark_group_reset`).
 fn enter_handler(process: &mut Process, sig: u32, action: &SignalAction) {
     process.signals.take(sig);
+    process.signals.thread.leave_call();
     process.signals.thread.take_wait_mask();
-    process.signals.thread.restart_settled();
     if action.flags & SA_RESETHAND != 0 {
         process.signals.set_handler(sig, SignalAction::default());
         process.signals.mark_group_reset(sig);
@@ -514,8 +514,8 @@ trait HandlerTarget {
     fn frame_mask(&self) -> u64;
     /// The thread the handler runs on, whose x87/SSE state the frame saves.
     fn thread_id(&self) -> Option<u64>;
-    /// `ThreadSignals::restart_at` of that thread.
-    fn restart_at(&self) -> u64;
+    /// The interrupted system call, when `action` makes it fail.
+    fn failed_call(&self, action: &SignalAction) -> Option<FailedCall>;
     /// Write `bytes` to the user stack at `addr`.
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError>;
     /// The frame is written: take the signal and set the handler's mask. A
@@ -550,8 +550,8 @@ impl HandlerTarget for PlanTarget<'_> {
         Some(self.plan.thread_id)
     }
 
-    fn restart_at(&self) -> u64 {
-        self.plan.restart_at
+    fn failed_call(&self, _action: &SignalAction) -> Option<FailedCall> {
+        self.plan.failed
     }
 
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
@@ -659,8 +659,8 @@ impl HandlerTarget for LocklessTarget<'_> {
         Some(self.thread_id)
     }
 
-    fn restart_at(&self) -> u64 {
-        self.signals.restart_at()
+    fn failed_call(&self, action: &SignalAction) -> Option<FailedCall> {
+        self.signals.call_failed_by(action)
     }
 
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
@@ -670,8 +670,8 @@ impl HandlerTarget for LocklessTarget<'_> {
 
     fn frame_installed(&mut self, sig: u32, action: &SignalAction) {
         use core::sync::atomic::Ordering;
+        self.signals.leave_call();
         self.signals.take_wait_mask();
-        self.signals.restart_settled();
         let mut mask = action.mask;
         if (action.flags & SA_NODEFER) == 0 {
             mask |= sig_mask(sig);
@@ -983,8 +983,7 @@ fn install_user_handler_x86_64(
 
     let info = target.info(sig);
     let frame_mask = target.frame_mask();
-    let (rip, rax) =
-        context_under_handler(target.restart_at(), action.flags, user_return.rip, saved_regs.rax);
+    let (rip, rax) = FailedCall::resume(target.failed_call(action), user_return.rip, saved_regs.rax);
     let frame = SignalFrame {
         return_address: place.trampoline.unwrap_or(action.restorer),
         uc: UContext {
@@ -1138,7 +1137,7 @@ pub(crate) fn install_planned_frame(
 
     let info = plan.info;
     let blocked = plan.frame_mask;
-    let (pc, x0) = context_under_handler(plan.restart_at, action.flags, saved_regs.elr, saved_regs.x0);
+    let (pc, x0) = FailedCall::resume(plan.failed, saved_regs.elr, saved_regs.x0);
     let regs = [
         x0,
         saved_regs.x1,

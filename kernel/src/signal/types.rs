@@ -444,10 +444,6 @@ pub struct ThreadSignals {
     /// it (`Process::publish_fd_table`): what read and write look a
     /// descriptor up in without PROCESS_MANAGER (#1650).
     pub fd_table: spin::Mutex<Option<crate::ipc::fd::FdTableRef>>,
-    /// The address of the system call instruction this thread's return context
-    /// was moved back to, to make an interrupted call again, or 0
-    /// (`restart_call`). Only the thread itself reads or writes it.
-    restart_at: AtomicU64,
     /// This thread's row has ended (`Process::terminate`), and has been
     /// reaped (`Process::claim_reap`): what a PIDFD_THREAD pidfd reads
     /// without PROCESS_MANAGER.
@@ -456,24 +452,39 @@ pub struct ThreadSignals {
     /// What system call entry does for this thread before the call runs: its
     /// seccomp filters. They are the thread's own, and only it adds one.
     pub entry: crate::process::seccomp::EntryHook,
+    /// Where the system call ends that this thread was sent back to make once
+    /// more (`send_back`), or 0. It stands until a handler is entered or a
+    /// return check finds nothing to deliver, so until user mode runs. Only
+    /// the thread itself uses it.
+    sent_back: AtomicU64,
 }
 
 /// The bytes of a system call instruction: SYSCALL (0F 05) and INT n (CD ib)
 /// on x86-64 (Intel SDM vol. 2), and SVC on ARM64 (Arm ARM).
 pub const CALL_BYTES: u64 = if cfg!(target_arch = "x86_64") { 2 } else { 4 };
 
-/// Where the code under a handler installed with `flags` goes on, and what its
-/// result register holds, given its return context's `pc` and `value`. At
-/// `restart_at` (`ThreadSignals::restart_call`) that code is about to make an
-/// interrupted call again. SA_RESTART lets it; without the flag the call has
-/// failed with EINTR (POSIX.1-2024 sigaction, SA_RESTART). The action that
-/// runs decides, not the one the wait saw: another thread can have
-/// changed it since, and another signal can have come first.
-pub fn context_under_handler(restart_at: u64, flags: u64, pc: u64, value: u64) -> (u64, u64) {
-    if restart_at == 0 || restart_at != pc || flags & SA_RESTART != 0 {
-        return (pc, value);
+/// A system call that fails with EINTR, because the handler chosen for the
+/// signal that interrupted it was installed without SA_RESTART
+/// (POSIX.1-2024 sigaction).
+#[derive(Clone, Copy)]
+pub struct FailedCall {
+    /// The address after its instruction.
+    end: u64,
+}
+
+impl FailedCall {
+    /// The program counter and the result register for a handler's frame, over
+    /// code interrupted at `pc` with `result` there. sigreturn, a jump out of
+    /// the handler, and a handler that reads or moves the saved program
+    /// counter then all see a call that has returned, or one not yet made.
+    pub fn resume(failed: Option<Self>, pc: u64, result: u64) -> (u64, u64) {
+        match failed {
+            Some(call) if call.end == pc.wrapping_add(CALL_BYTES) => {
+                (call.end, (-i64::from(crate::syscall::errno::EINTR)) as u64)
+            }
+            _ => (pc, result),
+        }
     }
-    (pc.wrapping_add(CALL_BYTES), (-i64::from(crate::syscall::errno::EINTR)) as u64)
 }
 
 /// Lock-free copies, which the row's `SignalState` keeps current under
@@ -752,25 +763,25 @@ impl ThreadSignals {
         let _ = self.post_sent(sig, word as u32, (word >> 32) as u32, !process);
     }
 
-    /// The thread's return context is at `pc`, the instruction of the call it
-    /// is to make again. The hint keeps the next return to user mode from
-    /// passing the check that enters a handler or finds nothing to deliver
-    /// (`clear_quiet_return_hint`); each forgets the address.
-    #[cold]
-    pub fn restart_call(&self, pc: u64) {
-        self.restart_at.store(pc, Ordering::Relaxed);
+    /// Have the thread make the system call that ends at `end` once more: the
+    /// address it resumes at. A return check follows, whatever ended the wait,
+    /// and settles it.
+    pub fn send_back(&self, end: u64) -> u64 {
+        self.sent_back.store(end, Ordering::Relaxed);
         self.return_work.store(true, Ordering::Release);
+        end.wrapping_sub(CALL_BYTES)
     }
 
-    /// The address `restart_call` kept, for the frame of a handler that runs
-    /// before the call is made again (`context_under_handler`).
-    pub fn restart_at(&self) -> u64 {
-        self.restart_at.load(Ordering::Relaxed)
+    /// The call that fails if the thread enters a handler installed with
+    /// `action` now.
+    pub fn call_failed_by(&self, action: &SignalAction) -> Option<FailedCall> {
+        let end = self.sent_back.load(Ordering::Relaxed);
+        (end != 0 && action.flags & SA_RESTART == 0).then_some(FailedCall { end })
     }
 
-    /// A handler's frame holds the outcome, or the call is about to be made.
-    pub fn restart_settled(&self) {
-        self.restart_at.store(0, Ordering::Relaxed);
+    /// User mode runs next, in a handler or where it was.
+    pub fn leave_call(&self) {
+        self.sent_back.store(0, Ordering::Relaxed);
     }
 
     pub fn needs_return_check(&self) -> bool {
@@ -1308,8 +1319,8 @@ impl SignalState {
     /// on this hint.
     pub fn clear_quiet_return_hint(&self) {
         if self.pending & !self.blocked() == 0 {
+            self.thread.leave_call();
             self.thread.return_work.store(false, Ordering::Release);
-            self.thread.restart_settled();
         }
     }
 

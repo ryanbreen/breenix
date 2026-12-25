@@ -5,7 +5,7 @@
 
 use crate::errno::{EINTR, RESTART_CALL};
 use crate::signal::constants::*;
-use crate::signal::types::{context_under_handler, SignalAction, SignalState, ThreadSignals, CALL_BYTES};
+use crate::signal::types::{FailedCall, SignalAction, SignalState, ThreadSignals, CALL_BYTES};
 use crate::syscall::check_signals_for_restartable_wait as check;
 use std::cell::{Cell, RefCell, RefMut};
 use std::sync::{atomic::Ordering, Arc};
@@ -94,12 +94,18 @@ fn stop(process: &mut Process) {
 /// The code under the handler that delivery enters next, for a thread whose
 /// wait ended with RESTART_CALL.
 fn under_handler(process: &mut Process) -> (u64, u64) {
-    process.signals.thread.restart_call(CALL.0);
+    assert_eq!(process.signals.thread.send_back(FAILED.0), CALL.0);
     process.signals.collect_sent_signals();
     let sig = process.signals.next_deliverable_signal().expect("a signal to deliver");
     let action = *process.signals.get_handler(sig);
     assert!(action.is_handler());
-    context_under_handler(process.signals.thread.restart_at(), action.flags, CALL.0, CALL.1)
+    seen_by(&process.signals, action.flags, CALL)
+}
+
+/// What a handler with `flags` finds saved over code interrupted at `code`.
+fn seen_by(signals: &SignalState, flags: u64, code: (u64, u64)) -> (u64, u64) {
+    let action = SignalAction { handler: 0x1000, mask: 0, flags, restorer: 0 };
+    FailedCall::resume(signals.thread.call_failed_by(&action), code.0, code.1)
 }
 
 fn catch(process: &mut Process, sig: u32, flags: u64) {
@@ -141,7 +147,9 @@ fn a_caught_signal_ends_the_wait_and_restarts_the_call_only_with_sa_restart() {
             });
             assert_eq!((result, pending), (RESTARTS, sig_mask(SIGUSR1)), "flags {flags:#x}");
         }
-        assert_eq!(context_under_handler(CALL.0, flags, CALL.0, CALL.1), expected, "flags {flags:#x}");
+        let state = SignalState::default();
+        state.thread.send_back(FAILED.0);
+        assert_eq!(seen_by(&state, flags, CALL), expected, "flags {flags:#x}");
     }
 }
 
@@ -167,19 +175,38 @@ fn the_handler_that_runs_decides_not_the_one_the_wait_saw() {
     }
 }
 
-/// Only the call that is to be made again becomes EINTR: not code anywhere else,
-/// and not the call once the thread has passed a check with nothing to deliver.
+/// Only the interrupted call fails: not code anywhere else, and not the same
+/// instruction once user mode has run, in a handler or after a return check
+/// with nothing to deliver.
 #[test]
 fn a_handler_leaves_other_code_as_it_was() {
     let state = SignalState::default();
-    assert_eq!(context_under_handler(state.thread.restart_at(), 0, CALL.0, CALL.1), CALL);
-    state.thread.restart_call(CALL.0);
-    assert!(state.thread.needs_return_check(), "the return to user mode checks before it forgets the call");
-    let elsewhere = (CALL.0 + CALL_BYTES, 7);
-    assert_eq!(context_under_handler(state.thread.restart_at(), 0, elsewhere.0, elsewhere.1), elsewhere);
+    assert_eq!(seen_by(&state, 0, CALL), CALL, "no call was interrupted");
+
+    state.thread.send_back(FAILED.0);
+    assert!(state.thread.needs_return_check(), "a return check settles the call");
+    for elsewhere in [(FAILED.0, 7), (CALL.0 - CALL_BYTES, 7), (0, 0), (u64::MAX, 0)] {
+        assert_eq!(seen_by(&state, 0, elsewhere), elsewhere);
+    }
     state.clear_quiet_return_hint();
     assert!(!state.thread.needs_return_check());
-    assert_eq!(context_under_handler(state.thread.restart_at(), 0, CALL.0, CALL.1), CALL);
+    assert_eq!(seen_by(&state, 0, CALL), CALL, "after a quiet return check");
+
+    state.thread.send_back(FAILED.0);
+    state.thread.leave_call();
+    assert_eq!(seen_by(&state, 0, CALL), CALL, "in a handler that runs the same instruction");
+}
+
+/// A return check that leaves a signal to deliver keeps the call for it.
+#[test]
+fn a_check_that_is_not_quiet_keeps_the_call() {
+    let mut state = SignalState::default();
+    state.set_handler(SIGUSR1, SignalAction { handler: 0x1000, mask: 0, flags: 0, restorer: 0 });
+    state.set_pending(SIGUSR1);
+    state.thread.send_back(FAILED.0);
+    state.clear_quiet_return_hint();
+    assert!(state.thread.needs_return_check());
+    assert_eq!(seen_by(&state, 0, CALL), FAILED);
 }
 
 /// A stop is left to the return path, which reports it to the parent and holds

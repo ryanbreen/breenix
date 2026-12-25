@@ -741,7 +741,7 @@ pub fn check_signals_for_wait() -> Option<i32> {
 /// return path then runs the handler, holds the stopped thread until SIGCONT,
 /// or ends the process, and a thread that is left makes the call again. User
 /// mode sees EINTR instead when the first handler that runs was installed
-/// without SA_RESTART (`signal::types::context_under_handler`). Its action can
+/// without SA_RESTART (`signal::types::FailedCall`). Its action can
 /// change until then, so it is not looked at here (POSIX.1-2024 sigaction,
 /// SA_RESTART; signal(7), "Interruption of system calls and library functions
 /// by signal handlers").
@@ -764,13 +764,13 @@ pub fn check_signals_for_restartable_wait() -> Option<i32> {
     Some(errno::RESTART_CALL)
 }
 
-/// The return path of the current thread's interrupted call moved its return
-/// context back to `pc`, the call's own instruction.
-#[cold]
-pub fn restart_call_at(pc: u64) {
-    if let Some(signals) = crate::task::thread::current_thread_signals() {
-        signals.restart_call(pc);
-    }
+/// Have the current thread make the system call that ends at `end` once more:
+/// the address it resumes at. The call's registers still hold its number and
+/// arguments, because its result is not stored. Called on the return path,
+/// before the signal check that settles it (`ThreadSignals::send_back`).
+pub fn send_back(end: u64) -> u64 {
+    crate::task::thread::current_thread_signals()
+        .map_or(end - crate::signal::types::CALL_BYTES, |thread| thread.send_back(end))
 }
 
 /// Match the IDT entry alias used when the kernel is linked in low memory.
