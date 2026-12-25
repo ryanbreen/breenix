@@ -7,6 +7,10 @@
 //! its next writable use.
 //!
 //! This adapter joins the system cache as a WriteThrough group.
+//!
+//! A write or a flush runs in a kill-custody section, as a BreenFS mount's does
+//! (`block::held`): a kill of the calling thread takes effect after the
+//! request, and is not mistaken for a failure of the disk.
 
 use crate::block::{
     cache::WriteGroup,
@@ -14,6 +18,7 @@ use crate::block::{
     claims::Claim,
     BlockDevice, BlockError,
 };
+use crate::task::thread::KillCustody;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -154,6 +159,7 @@ impl BlockDevice for MountDevice {
 
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
         self.writable()?;
+        let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
         self.span(block, 1, buf.len())?;
         match self.cache {
@@ -164,6 +170,7 @@ impl BlockDevice for MountDevice {
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
         self.writable()?;
+        let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
         let bytes = self.span(start, count, buf.len())?;
         match self.cache {
@@ -184,6 +191,7 @@ impl BlockDevice for MountDevice {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
+        let _custody = KillCustody::try_enter().ok_or(BlockError::KillClaimed)?;
         cache_kernel::assert_io_context();
         match self.cache {
             Some(cache) => cache.flush(self.inner.as_ref()),

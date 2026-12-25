@@ -118,8 +118,7 @@ mod task {
         pub use crate::block_wait_host::ParkHooks;
     }
     pub mod thread {
-        pub use crate::block_wait_host::{current_kill_pending, KillCustody};
-        pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
+        pub use crate::block_wait_host::KillCustody;
     }
     pub mod waitqueue {
         pub use crate::{block_wait_host::KernelHooks, WaitQueue};
@@ -176,7 +175,11 @@ mod task {
         pub fn retry_pause() { crate::run_park_hook(); }
     }
 }
+#[path = "../../kernel/src/block/read_failure.rs"]
+pub mod read_failure;
+
 mod block {
+    pub use crate::read_failure;
     pub enum HardwareDisk {
         Virtio(usize),
     }

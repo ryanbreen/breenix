@@ -20,8 +20,7 @@ mod task {
     pub mod event_queue { pub use crate::block_wait_host::Hooks; }
     pub mod park_core { pub use crate::block_wait_host::ParkHooks; }
     pub mod thread {
-        pub use crate::block_wait_host::{current_kill_pending, KillCustody};
-        pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
+        pub use crate::block_wait_host::KillCustody;
     }
     pub mod park {
         pub use crate::block_wait_host::Arrival;
@@ -80,6 +79,8 @@ mod task {
 }
 
 mod block {
+    #[allow(dead_code)] // The gate's reasons only.
+    pub mod read_failure;
     pub enum HardwareDisk {
         Nvme(usize),
     }
@@ -123,7 +124,7 @@ static OWNER: Mutex<Option<RequestGuard<'static>>> = Mutex::new(None);
 fn run_park_hook() {
     let owner = OWNER.lock().unwrap().take().expect("one busy admission");
     match std::env::args().nth(1).as_deref() {
-        Some("release") => drop(owner),
+        Some("release" | "killed-commit") => drop(owner),
         Some("wedge") => owner.wedge(),
         _ => unreachable!("unknown NVMe wake case"),
     }
@@ -200,7 +201,23 @@ fn main() {
         release_on_drop: true,
         io: task::park::IoContext::Sleepable,
     });
-    let result = controller.write_sectors(u64::from(SECTOR), &PAYLOAD);
+    // A commit's section around the write, with the kill before its first
+    // wait and one more wake for it in its sleep.
+    let killed = std::env::args().nth(1).is_some_and(|case| case.starts_with("killed"));
+    let commit = std::env::args().nth(1).as_deref() == Some("killed-commit");
+    let section = commit.then(|| task::thread::KillCustody::try_enter().unwrap());
+    let write = || controller.write_sectors(u64::from(SECTOR), &PAYLOAD);
+    let result = if killed {
+        block_wait_host::during_sleep(block_wait_host::cancel_current, write)
+    } else {
+        write()
+    };
+    drop(section);
+    if killed && !commit {
+        assert_eq!(result, Err(block::read_failure::KILLED_ERROR));
+        assert_eq!(controller.read32(controller.sq_doorbell(IO_QUEUE_ID)), 0);
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("wedge") {
         assert_eq!(result, Err("NVMe controller wedged after an abandoned command"));
         assert_eq!(controller.read32(controller.sq_doorbell(IO_QUEUE_ID)), 0);

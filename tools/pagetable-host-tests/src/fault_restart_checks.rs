@@ -377,6 +377,40 @@ fn a_kill_in_one_step_ends_the_handler_before_the_next_step() {
     }
 }
 
+/// A step that fills a page waits for a disk, with a mount's lock held. A
+/// fault in user mode is in no syscall's section, so its step is in one of its
+/// own there, and a kill waits for the end of the step.
+#[test]
+fn a_step_that_fills_a_page_holds_off_a_kill_until_it_ends() {
+    struct Section<'a>(&'a Cell<bool>);
+    impl Drop for Section<'_> {
+        fn drop(&mut self) { self.0.set(false); }
+    }
+    let open = Cell::new(false);
+    let section = || {
+        open.set(true);
+        Some(Section(&open))
+    };
+    // The kill comes while the fill sleeps, and the fill's own end is lost.
+    for end in [Resolution::Resolved, Resolution::Signal(7), Resolution::OutOfMemory] {
+        let steps = FaultSteps::new();
+        let asleep = Cell::new(false);
+        let filled = steps.held_step(section, || !open.get(), || {
+            asleep.set(open.get());
+            end
+        });
+        assert!(asleep.get(), "the fill slept outside a section, where a kill takes the thread");
+        assert_eq!(filled, Resolution::Killed);
+        assert_eq!(steps.step(|| Resolution::Resolved), Resolution::Killed, "the handler goes on after a kill");
+        // No kill: the fill's end stands.
+        assert_eq!(FaultSteps::new().held_step(section, || false, || end), end);
+        assert!(!open.get());
+    }
+    // A thread that a kill has already claimed starts no fill.
+    let claimed = FaultSteps::new().held_step(|| None::<()>, || false, || panic!("a claimed thread took a lock"));
+    assert_eq!(claimed, Resolution::Killed);
+}
+
 #[test]
 fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
     // The mapping lock held by a munmap; the park finds no memory for its

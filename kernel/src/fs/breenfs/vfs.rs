@@ -864,6 +864,9 @@ mod orphan_cleanup_bound;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/write_space_pool.rs"]
 mod write_space_pool;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/killed_commit.rs"]
+mod killed_commit;
 
 use crate::fs::{attrs::posix_acl, permissions::Credentials, vfs::xattr::ENODATA};
 
@@ -3994,6 +3997,7 @@ impl<W: Wait> MountState<W> {
                     if let Some(next) = self.next_files.take() {
                         self.memory_wait = None;
                         self.publication_trim = None;
+                        self.forget_front_inodes();
                         if let (Some(generation), Some(namespace)) = (self.files.front_installed.take(), self.files.front.as_mut()) {
                             namespace.installed(generation);
                         }
@@ -4414,11 +4418,24 @@ impl<W: Wait> MountState<W> {
             applied?;
         }
         let before = self.files.files.is_scratch().then(|| self.metadata_debt(self.replay_space, true));
+        self.forget_front_inodes();
         let applied = self.files.front_materialize();
         if let Some(before) = before {
             self.fork_owes(before);
         }
         applied
+    }
+    /// The overlay is about to drop inodes, whose cached copies go with them.
+    /// An overlay inode set while a generation was frozen has the nblocks from
+    /// before that generation's drain: the tree has the right count, and an
+    /// edit of an overlay inode leaves it alone (`merge_inode`). An edit made
+    /// after the drop stores the cached inode whole, so a copy left behind
+    /// would put the old count into the tree, and the file's next drain would
+    /// fail the mount when it subtracts the blocks it replaces.
+    fn forget_front_inodes(&mut self) {
+        for ino in self.files.front.iter().flat_map(|front| front.inodes()) {
+            self.inodes.invalidate(ino);
+        }
     }
     /// Count the rise of the fork's debt since `before` as reserved and as
     /// the fork's share (`fork_reserved`).
@@ -6279,6 +6296,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         if writable && device.is_read_only() {
             return Err(Errno(EROFS));
         }
+        // Each write below runs to its end, also for a killed caller.
+        let device = crate::block::held::hold(device).map_err(|_| Errno(ENOMEM))?;
         let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
         // A failed constructor drops this guard, including failures after
         // recovery. Successful mounts retain it through shutdown/restart until
@@ -9457,6 +9476,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 } else {
                     // N+1 made no change while N was frozen: N's next view is
                     // N+1's view as it stands.
+                    state.forget_front_inodes();
                     if let Some(namespace) = state.files.front.as_mut() {
                         namespace.installed(frozen.commit.generation());
                     }

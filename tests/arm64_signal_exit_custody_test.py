@@ -103,7 +103,7 @@ pub mod task {
             }
         }
 
-        pub struct KillCustody(Option<&'static AtomicU64>);
+        @CUSTODY@
 
         impl KillCustody {
             @TRY_ENTER@
@@ -335,7 +335,8 @@ class Arm64SignalExitCustody(unittest.TestCase):
         code = (
             MODEL.replace('@CONSTANTS@', constants)
             .replace('@CLAIM_FOR_KILL@', item(thread, '    pub(crate) fn claim_for_kill(&self) -> bool {'))
-            .replace('@TRY_ENTER@', item(thread, '    pub fn try_enter() -> Option<Self> {'))
+            .replace('@TRY_ENTER@', item(thread, '    pub fn try_enter() -> Option<Self> {') + item(thread, '    const fn empty() -> Self {'))
+            .replace('@CUSTODY@', item(thread, 'pub struct KillCustody {'))
             .replace('@DROP@', item(thread, 'impl Drop for KillCustody {'))
             .replace('@EXIT_BY_SIGNAL@', exit_by_signal)
             .replace('@BRANCH@', branch)

@@ -16,6 +16,8 @@ memory, then drives three interleavings in a fixed order:
 - write_under_refusal: a queued flush that gives up, an overlapping range
   and a full chain ring clear in order while write admission cannot
   allocate a waiter; each clearance must wake the sleeping writer.
+- killed_commit: a kill of a thread in a commit's section does not end its
+  waits for a range and for a chain, and ends those of a write outside one.
 - stop_wakes_writers, broken_ring_wakes_writers: a queue stop, from an
   abandoned wait or a broken used ring, wakes a writer waiting for a range
   and one waiting for a chain.
@@ -103,6 +105,7 @@ use mmio::VirtioMmioDevice;
 #[path = "@ADMISSION_HOST@"] mod block_wait_host;
 #[path = "@ADMISSION_SOURCE@"] mod block_wait;
 use block_wait::AdmissionWait;
+use task::thread::KillCustody;
 mod sync {
     pub use crate::spin::Mutex as IrqSpinLock;
 }
@@ -195,8 +198,7 @@ mod task {
     pub mod park_core { pub use crate::block_wait_host::ParkHooks; }
     pub mod waitqueue { pub use crate::block_wait_host::KernelHooks; }
     pub mod thread {
-        pub use crate::block_wait_host::{current_kill_pending, KillCustody};
-        pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
+        pub use crate::block_wait_host::KillCustody;
         #[derive(PartialEq, Eq, Clone, Copy)] pub enum ThreadState { BlockedOnIO }
     }
     pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(73) } }
@@ -340,6 +342,7 @@ impl WaitQueue {
 }
 
 mod block {
+    #[path = "@READ_FAILURE@"] pub mod read_failure;
     pub struct WriteTicket { pub slot: usize, pub token: u64, pub record: usize, pub bytes: usize }
 }
 
@@ -617,6 +620,45 @@ fn write_park() {
     }
 }
 
+/// A commit's write (thread 2, in a section) is killed while it sleeps for its
+/// range, and again finds the kill at its wait for a chain. It keeps its place
+/// in both queues, sleeps there, and reaches the disk. Then the same thread
+/// writes outside the section: the kill ends that wait.
+fn release_killed_commit() {
+    match PARKS.fetch_add(1, Ordering::SeqCst) {
+        0 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
+        1 => {
+            with_engine(0, |engine| engine.unreserve(1)).unwrap();
+            REQUEST_GATES[0].write_chains.wake_one();
+        }
+        _ => panic!("the killed write did not sleep for its turn"),
+    }
+}
+
+fn killed_commit() {
+    setup(features::FLUSH);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    HELD.store(REQUEST_GATES[0].try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    with_engine(0, |engine| {
+        assert_eq!(engine.reserve(0x51), Some(0));
+        assert_eq!(engine.reserve(0x52), Some(1));
+    }).unwrap();
+    *PARK_HOOK.lock().unwrap() = Some(release_killed_commit);
+    block_wait_host::as_thread(2, || {
+        let section = KillCustody::try_enter();
+        let written = block_wait_host::during_sleep(block_wait_host::cancel_current, || write_sectors(0, 0, &[0xa5; 512]));
+        assert_eq!(written, Ok(()));
+        assert_eq!(PARKS.load(Ordering::SeqCst), 2);
+        assert_eq!(device_log(), [(request_type::OUT, 0)]);
+        drop(section);
+        let held = REQUEST_GATES[0].try_admit(0, 8, true).unwrap();
+        assert_eq!(write_sectors(0, 0, &[0x5a; 512]), Err(block::read_failure::KILLED_ERROR));
+        assert_eq!(flush(0), Err(block::read_failure::KILLED_ERROR));
+        REQUEST_GATES[0].release(held);
+    });
+    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
+}
+
 /// The stop the case drives: the abandoned-wait stop, or a used ring whose
 /// index runs past the chains published.
 static STOP_BY_INTERRUPT: AtomicBool = AtomicBool::new(false);
@@ -635,7 +677,7 @@ fn stop_queue() {
             gate: &REQUEST_GATES[0],
             entry: HELD.load(Ordering::SeqCst),
             release_on_drop: true,
-            _custody: task::thread::KillCustody::try_enter().unwrap(),
+            custody: KillCustody::try_enter().unwrap(),
             io: IoContext::Sleepable,
         });
     }
@@ -845,6 +887,7 @@ fn main() {
         Some("flush_turn") => flush_turn(),
         Some("late_clear") => late_clear(),
         Some("write_under_refusal") => write_under_refusal(),
+        Some("killed_commit") => killed_commit(),
         Some("stop_wakes_writers") => stop_wakes_writers(false),
         Some("broken_ring_wakes_writers") => stop_wakes_writers(true),
         Some("stop_during_pool_copy") => stop_during_pool_copy(),
@@ -883,6 +926,7 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         wait_module = f'#[path = "{wait}"] mod blk_wait;' if 'blk_wait::' in source else ''
         harness = (HARNESS.replace('@BLK_QUEUE@', str(driver / 'blk_queue.rs'))
                    .replace('@MMIO@', str(driver / 'mmio.rs'))
+                   .replace('@READ_FAILURE@', str(ROOT / 'kernel/src/block/read_failure.rs'))
                    .replace('@BLK_WAIT@', wait_module)
                    .replace('@ADMISSION_HOST@', str(Path(__file__).resolve().parent / 'fixtures/block_wait_host.rs'))
                    .replace('@ADMISSION_SOURCE@', str(driver.parent / 'block_wait.rs'))
@@ -915,6 +959,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_contended_write_completes_when_heap_refuses_a_waiter(self):
         self.run_case('write_under_refusal')
+
+    def test_a_killed_commit_keeps_its_place_and_a_plain_write_leaves(self):
+        self.run_case('killed_commit')
 
     def test_a_stopped_queue_wakes_range_and_chain_writers(self):
         self.run_case('stop_wakes_writers')

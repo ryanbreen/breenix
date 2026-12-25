@@ -26,6 +26,7 @@ use super::blk_queue::{
 use super::pci_transport::VirtioPciDevice;
 use super::queue::{VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
 use super::VirtioDevice;
+use crate::block::read_failure::KILLED_ERROR;
 use crate::drivers::block_wait::AdmissionWait;
 use crate::drivers::pci::Device as PciDevice;
 use crate::sync::IrqSpinLock;
@@ -168,8 +169,8 @@ impl BlockRequestGate {
                 admitted.is_some()
             };
             let ended = if write {
-                if !self.write_ranges.wait(ready) {
-                    return Err("Block request waiter publication refused");
+                if !self.write_ranges.wait(None, ready) {
+                    return Err(KILLED_ERROR);
                 }
                 Ok(WaitEnd::Woken)
             } else {
@@ -180,7 +181,7 @@ impl BlockRequestGate {
             }
             match ended {
                 Ok(WaitEnd::NoMemory) => return Err("Block request waiter publication refused"),
-                Ok(WaitEnd::Killed) => return Err("Block request waiter publication refused"),
+                Ok(WaitEnd::Killed) => return Err(KILLED_ERROR),
                 Ok(_) => {}
                 Err(_) => return Err(NOT_SLEEPABLE_ERROR),
             }
@@ -965,8 +966,8 @@ impl VirtioBlockDevice {
             return Err("Block request already in progress during early boot");
         }
         if write {
-            if !self.request_gate.write_chains.wait(free) {
-                return Err("Block request waiter publication refused");
+            if !self.request_gate.write_chains.wait(None, free) {
+                return Err(KILLED_ERROR);
             }
             return Ok(());
         }
@@ -975,7 +976,8 @@ impl VirtioBlockDevice {
                 // Once a prefix completed, retry the remaining reads if
                 // their waiter could not be allocated.
                 Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
-                Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err("Block request waiter publication refused"),
+                Ok(WaitEnd::NoMemory) => return Err("Block request waiter publication refused"),
+                Ok(WaitEnd::Killed) => return Err(KILLED_ERROR),
                 Ok(_) => return Ok(()),
                 Err(_) => return Err(NOT_SLEEPABLE_ERROR),
             }

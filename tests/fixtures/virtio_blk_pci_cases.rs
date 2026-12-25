@@ -319,6 +319,46 @@ fn write_under_refusal() {
     assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
 }
 
+/// A commit's write (thread 2, in a section) is killed while it sleeps for its
+/// range, and again finds the kill at its wait for a chain. It keeps its place
+/// in both queues, sleeps there, and reaches the disk. Then the same thread
+/// writes outside the section: the kill ends that wait.
+fn release_killed_commit() {
+    let device = dev();
+    match PARKS.fetch_add(1, Ordering::SeqCst) {
+        0 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
+        1 => {
+            device.with_engine(|engine| engine.unreserve(1));
+            device.request_gate.write_chains.wake_one();
+        }
+        _ => panic!("the killed write did not sleep for its turn"),
+    }
+}
+
+fn killed_commit() {
+    setup();
+    let device = dev();
+    HELD.store(device.request_gate.try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    device.with_engine(|engine| {
+        assert_eq!(engine.reserve(0x51), Some(0));
+        assert_eq!(engine.reserve(0x52), Some(1));
+    });
+    *PARK_HOOK.lock().unwrap() = Some(release_killed_commit);
+    block_wait_host::as_thread(2, || {
+        let section = block_wait_host::KillCustody::try_enter();
+        let written = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.write_sectors(0, &[0xa5; 512]));
+        assert_eq!(written, Ok(()));
+        assert_eq!(PARKS.load(Ordering::SeqCst), 2);
+        assert_eq!(device_log(), [(request_type::OUT, 0)]);
+        drop(section);
+        let held = device.request_gate.try_admit(0, 8, true).unwrap();
+        assert_eq!(device.write_sectors(0, &[0x5a; 512]), Err(crate::block::read_failure::KILLED_ERROR));
+        assert_eq!(device.flush(), Err(crate::block::read_failure::KILLED_ERROR));
+        device.request_gate.release(held);
+    });
+    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
+}
+
 /// The stop the case drives: the abandoned-wait stop, or a used ring whose
 /// index runs past the chains published.
 static STOP_BY_INTERRUPT: AtomicBool = AtomicBool::new(false);
@@ -381,6 +421,7 @@ fn pci_interleaving() {
         "shared_publish" => shared_publish(),
         "flush_turn" => flush_turn(),
         "write_under_refusal" => write_under_refusal(),
+        "killed_commit" => killed_commit(),
         "stop_wakes_writers" => stop_wakes_writers(false),
         "broken_ring_wakes_writers" => stop_wakes_writers(true),
         case => panic!("unknown case {case}"),

@@ -31,6 +31,10 @@ thread_local! {
     static MIGRATE_TO: Cell<Option<u64>> = const { Cell::new(None) };
     static KILL_DURING_PREPARE: Cell<bool> = const { Cell::new(false) };
     static KILL_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The kill-custody sections the thread is in: one, its syscall's.
+    static SECTIONS: Cell<u32> = const { Cell::new(1) };
+    /// The lock's holder lets it go while the thread sleeps.
+    static RELEASE_IN_SLEEP: Cell<bool> = const { Cell::new(false) };
     static HALTS: Cell<u32> = const { Cell::new(0) };
     static PREPARES: Cell<u32> = const { Cell::new(0) };
     static HOLDER: RefCell<Option<fs::mount_lock::MountGuard<'static, u32>>> =
@@ -195,11 +199,17 @@ pub mod task {
         pub struct KillCustody;
         impl KillCustody {
             pub fn try_enter() -> Option<Self> {
-                (!current_wait_must_unwind()).then_some(Self)
+                crate::SECTIONS.set(crate::SECTIONS.get() + 1);
+                Some(Self)
+            }
+        }
+        impl Drop for KillCustody {
+            fn drop(&mut self) {
+                crate::SECTIONS.set(crate::SECTIONS.get() - 1);
             }
         }
         pub fn current_wait_must_unwind() -> bool {
-            super::super::KILL_PENDING.get()
+            crate::KILL_PENDING.get() && crate::SECTIONS.get() <= 1
         }
         pub enum ThreadState {
             BlockedOnIO,
@@ -254,8 +264,15 @@ pub mod task {
             if ready() {
                 return Ok(WaitEnd::Condition);
             }
+            // The scheduler does not block a killed thread that is in no section.
+            if super::thread::current_wait_must_unwind() {
+                return Ok(WaitEnd::Killed);
+            }
             if KILL_DURING_PREPARE.get() {
                 KILL_PENDING.set(true);
+            }
+            if crate::RELEASE_IN_SLEEP.get() {
+                crate::HOLDER.with(|holder| drop(holder.borrow_mut().take()));
             }
             Ok(REFUSAL.get())
         }
@@ -279,6 +296,8 @@ pub mod task {
 pub mod block {
     pub mod cache {
         use std::sync::atomic::AtomicUsize;
+
+        pub(crate) static HELD: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
         #[derive(Default)]
         pub struct Release;
@@ -403,6 +422,22 @@ fn main() {
         "cache" => {
             let cache = &block::cache_kernel::system_cache().0;
             cache.wait(cache.generation());
+        }
+        // A wait that no kill ends sleeps with one pending. Refused a sleep, it
+        // would only pause and ask again: the CPU never gets free.
+        "killed-cache" => {
+            KILL_PENDING.set(true);
+            REFUSAL.set(WaitEnd::Woken);
+            let cache = &block::cache_kernel::system_cache().0;
+            cache.wait(cache.generation());
+        }
+        "killed-mount" => {
+            let mount = MOUNT.get_or_init(|| MountLock::new(4));
+            HOLDER.with(|holder| holder.replace(Some(mount.lock())));
+            KILL_PENDING.set(true);
+            REFUSAL.set(WaitEnd::Woken);
+            RELEASE_IN_SLEEP.set(true);
+            assert_eq!(*mount.lock(), 4);
         }
         "publish-refused" => {
             REFUSAL.set(WaitEnd::Killed);

@@ -38,6 +38,9 @@ class VirtioBlkPciDriver(unittest.TestCase):
     def test_contended_write_survives_refused_waiter_allocation(self):
         self.run_case("write_under_refusal")
 
+    def test_a_killed_commit_keeps_its_place_and_a_plain_write_leaves(self):
+        self.run_case("killed_commit")
+
     def test_a_stopped_queue_wakes_range_and_chain_writers(self):
         self.run_case("stop_wakes_writers")
 

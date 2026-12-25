@@ -29,7 +29,7 @@ class VirtioReadContext(unittest.TestCase):
             "impl Drop for BlockMmioRequestGuard<'_>"))
         constants = '\n'.join(re.findall(r'const (?:KILL_CLAIMED|KILL_PENDING|CUSTODY_COUNT):[^;]+;', thread))
         predicate = function(thread, 'must_not_sleep')
-        custody = function(thread, 'try_enter')
+        custody = function(thread, 'try_enter') + function(thread, 'empty')
         custody_drop = block(thread, thread.index('impl Drop for KillCustody'))
         errors = '\n'.join(re.findall(
             r'const (?:NOT_SLEEPABLE_ERROR|EARLY_BOOT_BUSY_ERROR|PUBLICATION_REFUSED_ERROR): &str = [^;]+;', source))
@@ -40,6 +40,9 @@ class VirtioReadContext(unittest.TestCase):
         waiter = re.search(r'pub const WAITER_NO_MEMORY: &str = [^;]+;', failure)
         self.assertIsNotNone(waiter, 'WAITER_NO_MEMORY moved')
         errors += '\n' + waiter.group(0)
+        killed = re.search(r'pub const KILLED_ERROR: &str = [^;]+;', failure)
+        self.assertIsNotNone(killed, 'KILLED_ERROR moved')
+        errors += '\nmod block { pub mod read_failure { ' + killed.group(0) + ' } }'
         # The model's refusal is the production scheduler's actual predicate,
         # reached from park's publication: `refuses_block`, which applies
         # `must_not_sleep` to a thread that is not terminated (DEV-141(2)(4)).
@@ -66,13 +69,13 @@ fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
 struct AdmissionWait;
 impl AdmissionWait {
     const fn new() -> Self { Self }
-    fn wait(&self, _: impl FnOnce() -> bool) -> bool { panic!("the read used write admission") }
+    fn wait(&self, _: Option<&KillCustody>, _: impl FnOnce() -> bool) -> bool { panic!("the read used write admission") }
     fn wake_all(&self) {}
 }
 static THREAD: Thread = Thread { kill_custody: AtomicU64::new(1) };
 struct Thread { kill_custody: AtomicU64 }
 impl Thread { @PREDICATE@ }
-pub struct KillCustody(Option<&'static AtomicU64>);
+@CUSTODY_STRUCT@
 impl KillCustody { @CUSTODY@ }
 @CUSTODY_DROP@
 mod per_cpu {
@@ -147,6 +150,7 @@ fn main() {
     assert!(!GATE.is_busy(), "the read's range was not released");
 }
 '''.replace('@PREDICATE@', predicate).replace('@CUSTODY_DROP@', custody_drop).replace('@CUSTODY@', custody)
+        harness = harness.replace('@CUSTODY_STRUCT@', block(thread, thread.index('pub struct KillCustody')))
         harness = harness.replace('@BLK_QUEUE@', str(ROOT / 'kernel/src/drivers/virtio/blk_queue.rs'))
         # Unused production helpers and doubles are expected in this one-path model.
         with tempfile.TemporaryDirectory() as tmp:

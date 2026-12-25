@@ -148,7 +148,7 @@ pub enum BlockError {
     OutOfMemory,
     /// I/O error occurred during operation
     IoError,
-    /// A kill has claimed the calling thread, and no request was issued.
+    /// A kill of the calling thread ended the request before it was issued.
     KillClaimed,
     VirtioRead(VirtioReadFailure),
     AhciRead(read_failure::AhciReadError),
@@ -170,7 +170,7 @@ impl fmt::Display for BlockError {
             BlockError::NoSpace => write!(f, "no space left"),
             BlockError::OutOfMemory => write!(f, "out of memory"),
             BlockError::IoError => write!(f, "I/O error"),
-            BlockError::KillClaimed => write!(f, "no request issued for a killed thread"),
+            BlockError::KillClaimed => write!(f, "request ended by a kill of its thread"),
             BlockError::VirtioRead(failure) => failure.fmt(f),
             BlockError::AhciRead(error) => error.fmt(f),
             BlockError::OutOfBounds => write!(f, "block number out of bounds"),
@@ -199,6 +199,10 @@ pub mod ramdisk;
 
 #[path = "../../../kernel/src/block/read_only.rs"]
 pub mod read_only;
+
+#[allow(dead_code)] // A BreenFS mount's disk: this crate mounts ext2 only.
+#[path = "../../../kernel/src/block/held.rs"]
+pub(crate) mod held;
 
 #[path = "../../../kernel/src/block/claims.rs"]
 pub mod claims;

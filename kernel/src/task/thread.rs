@@ -1450,7 +1450,17 @@ impl Thread {
 /// terminating the thread, and the thread dies at its return to user mode
 /// with the lock released. A thread already claimed by a kill enters no
 /// section, and must not take the lock either: see `try_enter`.
-pub struct KillCustody(Option<&'static AtomicU64>);
+///
+/// A wait follows one rule. A wait that a kill may not end holds a section
+/// while it sleeps, so a kill left pending does not keep it awake
+/// (`Thread::must_not_sleep`). A wait that a kill may end asks whether the
+/// kill reaches past the sections that enclose its own (`kill_ends_wait`).
+pub struct KillCustody {
+    /// The thread's `kill_custody`; none when there is nothing to close.
+    word: Option<&'static AtomicU64>,
+    /// The sections open when this one opened.
+    outer: u64,
+}
 
 impl KillCustody {
     /// Open a section for the running thread. `None` means a kill has claimed
@@ -1464,7 +1474,7 @@ impl KillCustody {
         #[cfg(target_arch = "aarch64")]
         let thread = crate::per_cpu_aarch64::current_thread();
         let Some(thread) = thread else {
-            return Some(KillCustody(None));
+            return Some(Self::empty());
         };
         let thread: &'static Thread = thread;
         let word = &thread.kill_custody;
@@ -1472,7 +1482,32 @@ impl KillCustody {
             (count & KILL_CLAIMED == 0).then_some(count + 1)
         })
         .ok()
-        .map(|_| KillCustody(Some(word)))
+        .map(|before| KillCustody { word: Some(word), outer: before & CUSTODY_COUNT })
+    }
+
+    /// A section with nothing to close.
+    const fn empty() -> Self {
+        KillCustody { word: None, outer: 0 }
+    }
+
+    /// `try_enter`, for work that must run inside some section: with one open
+    /// already, that one serves and this is empty. A page fault taken in user
+    /// mode has none, unlike a syscall, so it opens one before it takes a lock
+    /// of a file system or a device; one taken by a syscall's copy must not
+    /// nest, since the syscall's waits still end for a kill.
+    pub fn ensure() -> Option<Self> {
+        if current_cpu_thread().is_some_and(Thread::in_kill_custody) {
+            return Some(Self::empty());
+        }
+        Self::try_enter()
+    }
+
+    /// Whether a pending kill ends a wait made for this section: one is
+    /// pending, and the section is inside none but the syscall's own, as in
+    /// `Thread::must_not_sleep`. A section that encloses it is one the kill
+    /// lets finish, with each wait inside it.
+    pub fn kill_ends_wait(&self) -> bool {
+        self.word.is_some_and(|word| word.load(Ordering::Acquire) & KILL_PENDING != 0) && self.outer <= 1
     }
 
     /// Open the section a syscall runs in, from syscall entry to the start of
@@ -1498,12 +1533,12 @@ impl KillCustody {
             if class == crate::syscall::class::SyscallClass::Preemptible {
                 crate::per_cpu::preemption_release();
             }
-            return KillCustody(None);
+            return Self::empty();
         };
         thread.switch_timer_mode(false);
         let site = core::panic::Location::caller() as *const core::panic::Location<'static> as u64;
         super::park::enter_syscall_custody(&EntryCustody { thread, site }, class.baseline());
-        KillCustody(Some(&thread.kill_custody))
+        KillCustody { word: Some(&thread.kill_custody), outer: 0 }
     }
 
     /// Open a section for the running thread on its return to user mode,
@@ -1520,11 +1555,11 @@ impl KillCustody {
     #[track_caller]
     pub fn enter_after_claim() -> Self {
         let Some(thread) = current_cpu_thread() else {
-            return KillCustody(None);
+            return Self::empty();
         };
         let site = core::panic::Location::caller() as *const core::panic::Location<'static> as u64;
         super::park::enter_syscall_custody(&EntryCustody { thread, site }, 1);
-        KillCustody(Some(&thread.kill_custody))
+        KillCustody { word: Some(&thread.kill_custody), outer: 0 }
     }
 }
 
@@ -1683,7 +1718,7 @@ pub fn current_thread_cpu_split_ns() -> Option<(u64, u64)> {
 
 impl Drop for KillCustody {
     fn drop(&mut self) {
-        if let Some(word) = self.0 {
+        if let Some(word) = self.word {
             word.fetch_sub(1, Ordering::Release);
         }
     }

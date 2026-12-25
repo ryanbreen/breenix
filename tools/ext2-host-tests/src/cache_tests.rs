@@ -90,6 +90,42 @@ fn ext2_fsync_flush_follows_the_files_last_write() {
     assert_eq!(flush, requests.len() - 1);
 }
 
+/// Ends a write or a flush of a killed thread that is in no section but its
+/// syscall's, as a driver does while the request waits for its turn.
+struct QueuedDisk(Box<dyn BlockDevice>);
+impl QueuedDisk {
+    fn turn(&self) -> Result<(), BlockError> {
+        if crate::task::thread::kill_ends_wait() { Err(BlockError::KillClaimed) } else { Ok(()) }
+    }
+}
+impl BlockDevice for QueuedDisk {
+    fn read_block(&self, block: u64, out: &mut [u8]) -> Result<(), BlockError> { self.0.read_block(block, out) }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        self.turn()?;
+        self.0.write_block(block, bytes)
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        self.turn()?;
+        self.0.flush()
+    }
+    fn block_size(&self) -> usize { self.0.block_size() }
+    fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+}
+
+#[test]
+fn a_kill_ends_no_write_or_flush_of_the_mount() {
+    let (mut fs, _, _) = reclaim_checks::directory_fixture();
+    fs.device = HostDevice::Mount(Box::new(claimed_mount(
+        Box::new(QueuedDisk(fs.device.into_inner())), Arc::new(core::sync::atomic::AtomicBool::new(false)), true)));
+    crate::task::thread::KILLED.set(true);
+    let ino = fs.create_node(2, "killed", 0o100600, 0, 0, 0);
+    let written = ino.and_then(|ino| fs.write_file_range(ino, 0, b"whole"));
+    let blocks = fs.device.as_ref().write_blocks(100, 2, &[0x5a; 2 * 512]);
+    let synced = fs.sync();
+    crate::task::thread::KILLED.set(false);
+    assert_eq!((written, blocks, synced), (Ok(5), Ok(()), Ok(())));
+}
+
 #[test]
 fn remount_read_only_preserves_cached_bytes_and_refuses_backend_writes() {
     let (fs, _, _) = reclaim_checks::directory_fixture();

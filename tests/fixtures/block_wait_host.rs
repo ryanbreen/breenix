@@ -3,7 +3,7 @@
 //! returning to the driver. Each simulated thread has its own park word.
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 thread_local! {
     static TID: Cell<u64> = const { Cell::new(1) };
@@ -29,11 +29,15 @@ pub fn as_thread<R>(tid: u64, f: impl FnOnce() -> R) -> R {
 static WORDS: [WaitWord; 3] = [const { WaitWord::new() }; 3];
 static BLOCKED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 static KILLED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+/// The kill-custody sections each thread is in. Each is in a syscall's.
+static SECTIONS: [AtomicU64; 3] = [const { AtomicU64::new(1) }; 3];
 
 fn index(tid: u64) -> usize {
     (tid - 1) as usize
 }
 
+/// A SIGKILL for the running thread, left pending since it is in a syscall.
+/// It wakes a thread that is asleep.
 pub fn cancel_current() {
     let slot = index(TID.with(Cell::get));
     KILLED[slot].store(true, Ordering::Relaxed);
@@ -41,18 +45,34 @@ pub fn cancel_current() {
     assert!(BLOCKED[slot].swap(false, Ordering::Relaxed));
 }
 
-pub fn current_kill_pending() -> bool {
-    KILLED[index(TID.with(Cell::get))].load(Ordering::Relaxed)
+/// The same, for a thread that is running.
+pub fn kill_current() {
+    KILLED[index(TID.with(Cell::get))].store(true, Ordering::Relaxed);
 }
 
-pub struct KillCustody;
+/// The scheduler refuses to block a killed thread that is in no section but
+/// its syscall's (`Thread::must_not_sleep`).
+fn must_not_sleep(slot: usize) -> bool {
+    KILLED[slot].load(Ordering::Relaxed) && SECTIONS[slot].load(Ordering::Relaxed) <= 1
+}
+
+pub struct KillCustody {
+    slot: usize,
+    outer: u64,
+}
 impl KillCustody {
     pub fn try_enter() -> Option<Self> {
-        Some(Self)
+        let slot = index(TID.with(Cell::get));
+        Some(Self { slot, outer: SECTIONS[slot].fetch_add(1, Ordering::Relaxed) })
+    }
+    pub fn kill_ends_wait(&self) -> bool {
+        KILLED[self.slot].load(Ordering::Relaxed) && self.outer <= 1
     }
 }
 impl Drop for KillCustody {
-    fn drop(&mut self) {}
+    fn drop(&mut self) {
+        SECTIONS[self.slot].fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub enum Arrival {
@@ -110,6 +130,9 @@ impl Hooks for KernelHooks {
     }
     fn publish_blocked(&self, tid: u64, deadline: Option<u64>, _: usize) -> bool {
         assert!(deadline.is_none(), "admission must stay off the timer heap");
+        if must_not_sleep(index(tid)) {
+            return false;
+        }
         assert!(!BLOCKED[index(tid)].swap(true, Ordering::Relaxed));
         true
     }

@@ -81,7 +81,7 @@ impl Device {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError }
+pub enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError, KillClaimed }
 
 struct PortLock(Mutex<()>);
 impl PortLock {
@@ -307,6 +307,24 @@ fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     assert!(!IRQS.with(Cell::get));
 }
 
+/// A kill ends a writer's wait for the port, which is no answer from the disk,
+/// but not in a commit's section: that writer sleeps until the port is free.
+#[test]
+fn a_kill_ends_a_writers_wait_outside_a_commits_section() {
+    BRAKES.with(|v| v.set(1));
+    BASELINE.with(|v| v.set(1));
+    task::thread::KILLED.set(true);
+    let device = Device { port_num: 0, dma_index: 0, stats: () };
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    assert_eq!(device.write_blocks(0, 1, &[0x11; 512]), Err(BlockError::KillClaimed));
+    assert_eq!(WAITED.with(Cell::get), 0);
+    let section = task::thread::KillCustody::try_enter();
+    assert_eq!(device.write_blocks(0, 1, &[0xc3; 512]), Ok(()));
+    assert_eq!(WAITED.with(Cell::get), 1);
+    assert_eq!(*DISK.lock().unwrap(), [0xc3; 512]);
+    drop(section);
+}
+
 #[test]
 fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
     PORT_IO_OWNER[0].store(21, Ordering::Release);
@@ -400,10 +418,17 @@ mod sync {
 }
 ''',
     'THREAD': r'''
-        pub struct KillCustody;
-        impl KillCustody { pub fn try_enter() -> Option<Self> { Some(Self) } }
-        impl Drop for KillCustody { fn drop(&mut self) {} }
-        pub fn current_kill_pending() -> bool { false }
+        // The writer is in its syscall's section, and in as many more as it opens.
+        thread_local! {
+            static SECTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+            pub static KILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        pub struct KillCustody(u64);
+        impl KillCustody {
+            pub fn try_enter() -> Option<Self> { Some(Self(SECTIONS.replace(SECTIONS.get() + 1))) }
+            pub fn kill_ends_wait(&self) -> bool { KILLED.get() && self.0 <= 1 }
+        }
+        impl Drop for KillCustody { fn drop(&mut self) { SECTIONS.set(SECTIONS.get() - 1) } }
 ''',
     'ARRIVAL': r'''
         #[derive(Clone, Copy)]

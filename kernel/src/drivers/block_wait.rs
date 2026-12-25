@@ -11,7 +11,7 @@ use crate::sync::IrqSpinLock;
 use crate::task::event_queue::Hooks;
 use crate::task::park::{self, Arrival};
 use crate::task::park_core::ParkHooks;
-use crate::task::thread::{self, KillCustody};
+use crate::task::thread::KillCustody;
 use crate::task::waitqueue::KernelHooks;
 
 struct Waiter {
@@ -112,20 +112,27 @@ impl AdmissionWait {
         }
     }
 
-    /// Recheck admission after one event. False means the caller must
-    /// unwind. This uses the ordinary untimed scheduler sleep and the
-    /// thread's park word, with no heap waiter or timer entry.
-    pub(crate) fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
+    /// Recheck admission after one event. False means that a kill ended the
+    /// wait and the caller must unwind. This uses the ordinary untimed
+    /// scheduler sleep and the thread's park word, with no heap waiter or
+    /// timer entry.
+    ///
+    /// `request` is the section the caller opened for its request, if it
+    /// did. A kill ends the wait only when no section but the syscall's own
+    /// encloses the request (`KillCustody::kill_ends_wait`): a write that a
+    /// commit has begun keeps its place in the queue, and sleeps there.
+    pub(crate) fn wait(&self, request: Option<&KillCustody>, ready: impl FnOnce() -> bool) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
-        if thread::current_wait_must_unwind() {
+        let Some(custody) = KillCustody::try_enter() else {
+            return false;
+        };
+        let request = request.unwrap_or(&custody);
+        if request.kill_ends_wait() {
             return false;
         }
         if ready() {
             return true;
         }
-        let Some(custody) = KillCustody::try_enter() else {
-            return false;
-        };
 
         let hooks = KernelHooks;
         let (Some(tid), Some(word)) = (hooks.current_tid(), hooks.word()) else {
@@ -158,7 +165,7 @@ impl AdmissionWait {
             Some((seq, blocked)) => {
                 // Check after publishing, so a deferred kill after this
                 // check finds a blocked thread and wakes it.
-                if !blocked || thread::current_kill_pending() {
+                if !blocked || request.kill_ends_wait() {
                     word.arrive(seq, Arrival::Killed);
                 }
                 if word.commit(seq).is_ok() {
@@ -171,7 +178,7 @@ impl AdmissionWait {
                 self.pay_irq_wakes();
                 hooks.end_wait(tid);
                 word.finish(seq);
-                let resume = blocked && !thread::current_kill_pending();
+                let resume = blocked && !request.kill_ends_wait();
                 if selected && !resume {
                     // The release chose this waiter before cancellation.
                     // Give its turn to the next waiter.
