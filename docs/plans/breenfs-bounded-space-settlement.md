@@ -258,7 +258,7 @@ edges at up to two primitives each and charge eight more primitives
 for the node's own claims, lookup, REF, aggregate and release
 records. Allow up to 441 more lookups per node when recomputing an
 internal aggregate after structural edits. This counts 1,770,400 primitives; the remainder covers
-data bookends, a singleton allocation, touched ROOT records and
+the kept ends of a cut extent, a singleton allocation, touched ROOT records and
 service markers. Operations that remove arbitrary ranges use
 subtree detach or the bounded TRIM endpoint packet below.
 Directory ancestry reads during rename have their own foreground

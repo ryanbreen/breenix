@@ -639,25 +639,25 @@ const CONSOLE_SYNC_NAP_NS: u64 = 1_000_000;
 /// A thread in a syscall sleeps instead, while the transmit thread drains the
 /// queue; any other caller spins as before.
 fn wait_for_console_room() {
-    use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
-    static WAITERS: WaitQueueHead = WaitQueueHead::new();
+    use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
+    static WAITERS: WaitQueue = WaitQueue::new();
 
     if !console_sync_can_sleep() {
         core::hint::spin_loop();
         return;
     }
     let deadline = crate::signal::monotonic_nanos().saturating_add(CONSOLE_SYNC_NAP_NS);
-    match WAITERS.prepare_to_wait_checked(
+    match WAITERS.begin_wait_if(
         crate::task::thread::ThreadState::BlockedOnIO,
         Some(deadline),
         || true,
     ) {
         PrepareOutcome::Queued => {
             crate::task::waitqueue::schedule_current_wait();
-            WAITERS.finish_wait();
+            WAITERS.leave();
         }
         PrepareOutcome::Mismatch | PrepareOutcome::PublishFailed => {
-            WAITERS.finish_wait();
+            WAITERS.leave();
             core::hint::spin_loop();
         }
         PrepareOutcome::OutOfMemory => core::hint::spin_loop(),
@@ -1311,7 +1311,7 @@ impl SerialLogger {
         let may_wait = !LOG_IDLE_DRAIN.load(Ordering::Acquire)
             || (crate::per_cpu::is_initialized()
                 && crate::arch_interrupts_enabled()
-                && crate::per_cpu::preempt_count() == 0);
+                && crate::per_cpu::context_count() == 0);
         if may_wait {
             // Make room first, so a backlog does not drop this line.
             let backlog = crate::arch_without_interrupts(|| {
@@ -1395,7 +1395,7 @@ fn write_notices_from_thread() {
     if crate::log_notice::pending()
         && crate::per_cpu::is_initialized()
         && crate::arch_interrupts_enabled()
-        && !crate::per_cpu::in_interrupt()
+        && !crate::per_cpu::in_irq_context()
     {
         write_notices();
     }

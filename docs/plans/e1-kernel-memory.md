@@ -2877,7 +2877,7 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
   - C2's shrinking resize (DEV-93(4)) now plans its extent trim and inode edit before the page
     edit, the same two passes as write and grow (details below).
 - C2's shrink path (DEV-93(4), DEV-39(2) details):
-  - `remove_range` stages its bookend increments and its explicit release (`StagedCount`) with
+  - `remove_range` stages the increments for the ends it keeps and its explicit release (`StagedCount`) with
     the position among the staged edits where each was made, and `apply_prepared` applies each
     one at that position. An EXTENT edit then sees the counts it saw when the operation ran.
   - Planning reads each staged count (`Transaction::plan_count_change`) and counts it, with each
@@ -2964,7 +2964,7 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
     finishes the trim first.
   - A batch (`Files::trim_batch`) changes at most `TRIM_BATCH` = 16 EXTENT items at or past the
     size rounded up, in key order, plus the TRIM item and the inode. The item that crosses that
-    offset keeps its head as a bookend, the same reference changes `remove_range` makes; it
+    offset keeps the blocks before it as an item, the same reference changes `remove_range` makes; it
     starts less than 256 blocks before the offset, since a data REF covers at most 256 blocks,
     so the batch visits from there without collecting the file's extents. The TRIM item is
     written when extents remain past the batch and removed once a batch reaches the last one. `nblocks` is the

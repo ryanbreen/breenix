@@ -72,6 +72,35 @@ impl Facts for Live {
         let (now, alarm, time) = crate::syscall::ioctl::rtc_alarm_state(false).map_err(|_| EIO)?;
         crate::time::rtc_alarm::wake_time(alarm.enabled, &time, now).map_err(|e| -e)
     }
+
+    fn block_devices(&self, each: &mut dyn FnMut(&layout::BlockDevice<'_>)) -> Result<(), i32> {
+        use crate::fs::devfs::disks;
+        const UNIT: u64 = 512;
+        let mut disk = layout::BlockNumber { major: 0, minor: 0 };
+        for listed in disks::list().map_err(|errno| -(errno as i32))? {
+            let number = layout::BlockNumber { major: listed.node.major, minor: listed.node.minor };
+            let partition = match disks::Node::of(listed.node.device_type) {
+                Some(disks::Node::Disk { part, .. }) if part != 0 => Some(part),
+                _ => None,
+            };
+            if partition.is_none() {
+                disk = number;
+            }
+            each(&layout::BlockDevice {
+                name: &listed.node.device_type.name(),
+                number,
+                disk,
+                partition,
+                start: listed.first * listed.sector / UNIT,
+                size: listed.bytes / UNIT,
+                read_only: listed.read_only,
+                sector: listed.sector,
+                read_ahead_kb: disks::READ_AHEAD / 1024,
+                stat: listed.stats.map(|stats| stats.fields()),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The node `path` names.
@@ -82,6 +111,18 @@ pub fn lookup(path: &str) -> Option<Node> {
 /// The entry `name` in the directory `dir`.
 pub fn child(dir: &str, name: &str) -> Option<Node> {
     lookup(dir)?.child(name, &Live)
+}
+
+/// Whether `path` is in sysfs, for a caller that holds a lock a lookup may
+/// take.
+pub fn contains(path: &str) -> bool {
+    path.strip_prefix("/sys").is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The target of the link `path` names, when it is one.
+pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
+    let node = lookup(path).filter(|node| node.link())?;
+    Some(node.target(&Live).map(String::into_bytes).map_err(|errno| u64::from(errno.unsigned_abs())))
 }
 
 /// The names in the directory `path`, when `path` is in sysfs.

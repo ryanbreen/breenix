@@ -206,6 +206,8 @@ impl crate::ipc::object::IpcFile for File {
 
     fn poll_events(&self) -> i16 { crate::ipc::poll::events::POLLOUT }
 
+    fn changes(&self) -> Option<(u64, u64)> { Some((0, 0)) }
+
     fn write(&self, bytes: &[u8], _: bool) -> Result<u64, u64> {
         let mut state = STATE.lock();
         let now = now_ms();

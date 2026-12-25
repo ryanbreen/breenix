@@ -70,7 +70,8 @@ def sources():
     found = {}
     for top in (*WORKSPACES, 'libs', 'libs/libvt', 'toolchain/bld', 'toolchain/bobj', 'toolchain/elfcheck'):
         for directory, below, names in os.walk(ROOT / top):
-            below[:] = [name for name in below if name != 'target']
+            # Only tests read a suite, which has nine of ten files here.
+            below[:] = [name for name in below if name not in ('target', 'suite')]
             for name in names:
                 path = Path(directory, name)
                 if path.is_file():
@@ -149,7 +150,8 @@ def require_pinned_std():
                          '"Move the x86-64 Rust library" in scripts/devbox/README.md shows')
 
 
-def build(version, manifest):
+def build(version, manifest, only=()):
+    """Build the commands, or the ones that `only` names, and return the directory with them."""
     require_pinned_std()
     target = 'x86_64-breenix'
     out = ROOT / 'target/dev-base'
@@ -188,7 +190,8 @@ def build(version, manifest):
              f'--remap-path-prefix={ROOT}=/breenix-src', '-Dwarnings']
     # Match bcargo's clean environment and offline release profile.
     env = dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], CARGO_HOME=str(out / 'cargo'),
-               RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_TERM_COLOR='never')
+               RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_TERM_COLOR='never',
+               CARGO_PROFILE_RELEASE_LTO='off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS='1')
     if jobs := os.environ.get('CARGO_BUILD_JOBS'):
         env['CARGO_BUILD_JOBS'] = jobs
     # Cargo finds what a changed source reaches (show_changes), but does not see a changed linker.
@@ -206,21 +209,25 @@ def build(version, manifest):
         subprocess.run(['/bin/sh', ROOT / 'userspace/commands/btest/bootstrap/workspace.sh', ROOT, group, view],
                        check=True)
         calls += [(view, names) for _, names in
-                  package_calls(group, packages, [name for name, _, _, _ in programs([group])])]
+                  package_calls(group, packages, [name for name, _, _, _ in programs([group])
+                                                  if not only or name in only])]
     try:
         for view, names in calls:
+            # The two workspaces give a crate they share the same output name and other flags. In one
+            # directory each would replace the other's, and every build would compile everything.
+            outputs = guest / view.name
             # rustc can embed the absolute path of an inlined panic location.
             env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*flags, f'--remap-path-prefix={view}=/breenix-src'])
             subprocess.run([cargo, 'build', '--offline', '--frozen', '--release',
                             *(f'--package={name}' for name in names),
                             '--manifest-path', view / 'Cargo.toml', '--target', spec,
-                            '--target-dir', guest], cwd=out, env=env, check=True)
+                            '--target-dir', outputs], cwd=out, env=env, check=True)
             for name in names:
-                binary = out / name
-                shutil.copyfile(guest / target / 'release' / name, binary)
-                if top.name.encode() in binary.read_bytes():
+                program = (outputs / target / 'release' / name).read_bytes()
+                if top.name.encode() in program:
                     raise ValueError(f'{name} embeds the temporary workspace path')
-                (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
+                (out / name).write_bytes(program)
+                (out / f'{name}.sha256').write_text(f'{stamp} {hashlib.sha256(program).hexdigest()}\n')
     finally:
         shutil.rmtree(top)
         # Cargo may have read either version of a file that changed meanwhile.

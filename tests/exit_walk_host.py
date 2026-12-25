@@ -54,15 +54,16 @@ child_list = ROOT / "kernel/src/process/child_list.rs"
 
 MANAGER_FNS = [
     "get_process", "get_process_mut", "thread_group_peer_ids", "reparent_children_to_init",
-    "pgrp_is_orphaned", "pgrp_has_stopped_member", "take_row_unconditionally",
+    "process_group_is_orphaned", "take_row_unconditionally",
     "reap_row", "remove_row_joined", "iter_processes_mut",
 ]
 # The exit path's own functions, which E1-13b replaced: the parent tree has the
 # list-building forms, this tree the walks (GLUE below calls whichever exists).
 for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_children",
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
-             "mark_orphaned_group", "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
-             "hand_on_orphan_hangup", "set_process_group"]:
+             "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
+             "hand_on_orphan_hangup", "set_process_group", "has_job_parent", "exit_cut_job_parent",
+             "mark_orphan_hangup"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
 DELIVERY_FNS = ["terminate_thread_group_peers"]
@@ -179,7 +180,7 @@ pub struct Row {
     pub terminated: bool,
     pub tombstone: bool,
     pub killed_by_exec: bool,
-    pub group_exit_code: Option<i32>,
+    pub group_end_status: Option<i32>,
     pub group_exit_reported: bool,
     pub exit_code: Option<i32>,
     pub main_thread: Option<Thread>,
@@ -187,8 +188,19 @@ pub struct Row {
     pub cpu: CpuAccount,
 }
 /// A CPU account with nothing on it (the reap's credit is not what is tested).
-pub struct CpuAccount;
+#[derive(Default)]
+pub struct CpuAccount { pub finished: Totals, pub waited: Totals }
+/// Resource usage with nothing on it, and its totals.
+pub struct Usage;
+impl Usage { pub fn merge(&mut self, _: Usage) {} }
+#[derive(Default)]
+pub struct Totals;
+impl Totals {
+    pub fn read(&self) -> Usage { Usage }
+    pub fn add(&self, _: Usage) {}
+}
 impl CpuAccount {
+    pub fn mark_reaped(&self) {}
     pub fn ticks(&self) -> u64 { 0 }
     pub fn children_ticks(&self) -> u64 { 0 }
     pub fn split_ns(&self) -> (u64, u64) { (0, 0) }
@@ -271,8 +283,8 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         id: ProcessId(id), parent: Some(ProcessId(parent)), children: ChildList::default(),
         thread_group_id: Some(group), pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
-        killed_by_exec: false, group_exit_code: None, group_exit_reported: false, exit_code: None,
-        main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount,
+        killed_by_exec: false, group_end_status: None, group_exit_reported: false, exit_code: None,
+        main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(),
     }
 }
 
@@ -362,6 +374,39 @@ fn an_exit_with_every_allocation_refused_completes() {
     let mut killed = kills();
     killed.sort();
     assert_eq!(killed, [31, 32], "the group kill's kills");
+}
+
+/// Which exits orphan a stopped group (POSIX, "Orphaned Process Group" and
+/// _exit). In session 5, shell 5 is the parent of 20, which leads group 20 and
+/// is the parent of 21; init is the parent of the stopped rows 22 and 23.
+#[test]
+fn an_exit_signals_only_the_stopped_groups_it_orphans() {
+    // The parent of 21, 21's group, 22's group, 23's group, and the row that
+    // exits; then the groups the exit orphans.
+    let found = |parent, group, group_22, group_23, exiting: u64| {
+        let mut rows = vec![row(1, 1, 0, 1, 1), row(5, 5, 1, 5, 5), row(20, 20, 5, 20, 5)];
+        rows.push(row(21, 21, parent, group, 5));
+        rows.push(row(22, 22, 1, group_22, 5));
+        rows.push(row(23, 23, 1, group_23, 5));
+        for stopped in &mut rows[3..] { stopped.job.stopped = Some(19); }
+        install(rows, 1);
+        with_rows(|rows| {
+            add_children(rows, parent, &[21]);
+            rows.get_mut(&ProcessId(exiting)).unwrap().terminated = true;
+        });
+        let mut groups = Vec::with_capacity(4);
+        exit_children(ProcessId(exiting), &mut groups);
+        assert!(!exit_finds_orphaned_groups(ProcessId(exiting)), "a second exit pass found a group");
+        groups.iter().map(|group| group.0).collect::<Vec<_>>()
+    };
+    // 20 was the last member of group 20 with the shell as its parent.
+    assert_eq!(found(20, 20, 22, 23, 20), [20]);
+    // Its child 21 was what kept group 21, which 22 is in too.
+    assert_eq!(found(20, 21, 21, 23, 20), [21]);
+    // Both at once; group 23 was orphaned before, and is left alone.
+    assert_eq!(found(20, 21, 20, 23, 20), [20, 21]);
+    // 21 is still the shell's child, so group 20 has a job parent.
+    assert_eq!(found(5, 20, 22, 23, 20), [0u64; 0]);
 }
 
 /// An orphaned group's SIGHUP and SIGCONT are still owed when every member

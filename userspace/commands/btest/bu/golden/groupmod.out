@@ -1,7 +1,12 @@
 Usage: groupmod [OPTIONS] GROUP
 Rename a group or change its numeric id.
   -n, --new-name NAME  Set the new group name.
-  -g, --gid ID  Select an unused group ID.
+  -g, --gid ID  Select the group ID.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+  -o, --non-unique  Accept a group ID that is in use, with -g.
+  -p, --password HASH  Set the password field.
+  -U, --users LIST  Set the comma-separated members.
+  -a, --append  Add the members of -U and keep the others.
+      --version  Print the program version.
   -h, --help  Show usage.

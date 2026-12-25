@@ -3,13 +3,7 @@
 //! Clean-room implementation (E2.1; rulings DEV-36(2), DEV-37(1a)), written
 //! from brief B1 in `docs/cleanroom/derivation-assessment.md` and the E2
 //! design. `event_queue` holds the queue and its protocol; this module supplies
-//! its hooks from the scheduler, keeps the caller-facing names, and holds the
-//! sleep itself.
-//!
-//! A wait has four steps: register and publish (`prepare_to_wait_checked`,
-//! or `add_waiter` plus the caller's own publication for a multi-queue wait),
-//! check, sleep (`schedule_current_wait`), and finish (`finish_wait`). A wake
-//! is a hint: whoever returns from the sleep rechecks its condition.
+//! its hooks from the scheduler and holds the sleep itself.
 
 use super::event_queue::{EventQueue, Hooks};
 use super::thread::ThreadState;
@@ -82,43 +76,38 @@ impl Hooks for KernelHooks {
     }
 }
 
-/// A queue of threads waiting for one event.
-pub struct WaitQueueHead {
+/// A queue of threads that wait for one event: an `EventQueue` on the kernel's
+/// scheduler. A wake is a hint, so a waiter rechecks its condition.
+///
+/// No method logs. Each may be called with interrupts on or off.
+pub struct WaitQueue {
     queue: EventQueue,
 }
 
-impl Default for WaitQueueHead {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl WaitQueueHead {
-    /// An empty queue, usable in a `static`.
+impl WaitQueue {
     pub const fn new() -> Self {
         Self { queue: EventQueue::new() }
     }
 
-    /// The event queue itself, for `task::park`'s waits.
+    /// The queue itself, for `task::park`.
     pub(crate) fn event_queue(&self) -> &EventQueue {
         &self.queue
     }
 
-    /// Register the current thread and publish it in `state`, which must be
-    /// `BlockedOnIO`. Returns its TID; if it could not be registered and
-    /// published, it returns no TID and is not registered.
-    pub fn prepare_to_wait(&self, state: ThreadState) -> Option<u64> {
+    /// Register the current thread and publish it blocked. Returns its TID, or
+    /// no TID with nothing registered: `state` is not `BlockedOnIO`, the thread
+    /// may not sleep, or there was no memory for the entry.
+    pub fn begin_wait(&self, state: ThreadState) -> Option<u64> {
         if state != ThreadState::BlockedOnIO {
             return None;
         }
         self.queue.prepare(&KernelHooks, None)
     }
 
-    /// Evaluate `cond`, register the current thread and publish it in
-    /// `state` (`BlockedOnIO`) with the optional absolute deadline
-    /// `wake_time_ns`, in one critical section with respect to this queue's
-    /// wakers. Registers and publishes only if `cond` holds.
-    pub(crate) fn prepare_to_wait_checked<F: FnOnce() -> bool>(
+    /// `begin_wait` if `cond` holds, with an optional absolute deadline.
+    /// `cond` runs under the queue lock, so a notifier that made it false first
+    /// is seen here, and a later one finds this thread published.
+    pub(crate) fn begin_wait_if<F: FnOnce() -> bool>(
         &self,
         state: ThreadState,
         wake_time_ns: Option<u64>,
@@ -130,63 +119,53 @@ impl WaitQueueHead {
         self.queue.prepare_checked(&KernelHooks, wake_time_ns, cond)
     }
 
-    /// Grow the list of registered threads to hold `additional` more
-    /// than it holds now, so registrations into that room do not allocate.
-    /// False when it cannot grow.
+    /// Make room for `additional` registrations, which then do not allocate.
     pub(crate) fn try_reserve_waiters(&self, additional: usize) -> bool {
         self.queue.try_reserve(&KernelHooks, additional)
     }
 
-    /// End the current thread's wait on this queue, however it ended.
-    pub fn finish_wait(&self) {
+    /// End the current thread's wait, however it ended.
+    pub fn leave(&self) {
         self.queue.finish(&KernelHooks);
     }
 
-    /// End thread `tid`'s wait on this queue, however it ended. `tid` is the
-    /// calling thread, named by the caller so its identity is the one it
-    /// registered with.
-    pub(crate) fn finish_wait_for(&self, tid: u64) {
+    /// `leave` for the calling thread, by the TID it registered with.
+    pub(crate) fn leave_for(&self, tid: u64) {
         self.queue.finish_for(&KernelHooks, tid);
     }
 
-    /// Wake the registered threads.
-    pub fn wake_up(&self) {
+    /// Wake each registered thread, oldest first. Task context, with no lock
+    /// that the scheduler path takes.
+    pub fn notify_all(&self) {
         self.queue.wake_all(&KernelHooks);
     }
 
-    /// Wake the registered threads without entering the scheduler lock, for
-    /// callers that hold the process manager or another lock the scheduler
-    /// path takes. The owner CPU's inbox drain makes each one runnable.
-    pub fn wake_up_deferred(&self) {
+    /// `notify_all` without the scheduler lock, for a caller that holds the
+    /// process manager or another lock that the scheduler path takes.
+    pub fn notify_all_deferred(&self) {
         self.queue.wake_all_deferred(&KernelHooks);
     }
 
-    /// Wake the oldest registered thread.
-    pub fn wake_up_one(&self) {
+    /// Wake the oldest registered thread. The context of `notify_all`.
+    pub fn notify_one(&self) {
         self.queue.wake_n(&KernelHooks, 1);
     }
 
-    /// Wake up to `max` registered threads, oldest first. Returns the count.
-    pub fn wake_up_n(&self, max: u32) -> u32 {
-        self.queue.wake_n(&KernelHooks, max)
-    }
-
-    /// From hard interrupt context: wake up to `max` registered threads
-    /// without spinning on the queue lock. Returns 0 when the lock is busy;
-    /// the queue is then unchanged, and its holder pays the wakes when it
-    /// releases the lock.
-    pub(crate) fn try_wake_up_n_from_irq(&self, max: u32) -> u32 {
+    /// Wake up to `max` registered threads from a hard interrupt, without
+    /// spinning. Returns 0 when the queue is busy; its holder then pays the
+    /// wakes when it unlocks.
+    pub(crate) fn try_notify_from_irq(&self, max: u32) -> u32 {
         self.queue.wake_n_from_irq(&KernelHooks, max)
     }
 
     /// Register `tid` without publishing it, for a wait on several queues.
-    /// False when there was no memory for the entry.
+    /// False when out of memory.
     pub(crate) fn add_waiter(&self, tid: u64) -> bool {
         self.queue.add(&KernelHooks, tid)
     }
 
-    /// Unlink up to `out.len()` registered threads, oldest first, without
-    /// waking them. Returns the count.
+    /// Unlink the oldest threads into `out` without waking them. Returns how
+    /// many.
     pub(crate) fn take_waiters(&self, out: &mut [u64]) -> usize {
         self.queue.take_oldest(&KernelHooks, out)
     }
@@ -196,13 +175,11 @@ impl WaitQueueHead {
         self.queue.take(&KernelHooks, tid)
     }
 
-    /// Whether any thread is registered.
     pub fn has_waiters(&self) -> bool {
         self.queue.has_waiters(&KernelHooks)
     }
 
-    /// Whether `tid` is registered.
-    #[cfg(feature = "boot_tests")]
+    /// Whether `tid` is registered: a wake takes it off the queue.
     pub(crate) fn contains_waiter(&self, tid: u64) -> bool {
         self.queue.contains(&KernelHooks, tid)
     }

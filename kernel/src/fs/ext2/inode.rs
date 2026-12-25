@@ -37,36 +37,54 @@ pub const EXT2_S_IXOTH: u16 = 0x0001; // Other execute
 /// Permission mask
 const EXT2_S_PERM_MASK: u16 = 0x0FFF;
 
-/// ext2 inode structure (128 bytes for rev 0, variable for rev 1+)
-///
-/// This is the on-disk representation of an inode. The structure is packed
-/// to match the exact layout on disk.
+/// The first 128 bytes of an inode as they lie on the disk, little-endian
+/// (Dave Poirier, The Second Extended File System, "Inode Table"). A larger
+/// inode has more behind them (`read_with_time_extra`).
 #[repr(C, packed)]
 #[derive(Debug, Clone, Copy)]
 pub struct Ext2Inode {
-    pub i_mode: u16,        // File mode (type + permissions)
-    pub i_uid: u16,         // Owner UID
-    pub i_size: u32,        // Size in bytes (lower 32 bits)
-    pub i_atime: u32,       // Access time
-    pub i_ctime: u32,       // Creation time
-    pub i_mtime: u32,       // Modification time
-    pub i_dtime: u32,       // Deletion time
-    pub i_gid: u16,         // Group ID
-    pub i_links_count: u16, // Links count
-    pub i_blocks: u32,      // Blocks count (in 512-byte units)
-    pub i_flags: u32,       // File flags
-    pub i_osd1: u32,        // OS dependent value 1
-    pub i_block: [u32; 15], // Block pointers:
-    //   [0-11]: Direct blocks
-    //   [12]: Single indirect
-    //   [13]: Double indirect
-    //   [14]: Triple indirect
-    pub i_generation: u32, // File version (for NFS)
-    pub i_file_acl: u32,   // File ACL block
-    pub i_dir_acl: u32,    // Directory ACL / high 32 bits of size
-    pub i_faddr: u32,      // Fragment address
-    pub i_osd2: [u8; 12],  // OS dependent value 2
+    /// The file's type (`EXT2_S_IFMT`) and its permission bits.
+    pub i_mode: u16,
+    /// The low half of the owner's number; the high half is in `i_osd2`.
+    pub i_uid: u16,
+    /// The low half of the length in bytes; a regular file's high half is
+    /// `i_dir_acl`.
+    pub i_size: u32,
+    /// Last read, in seconds since 1970, as the three after it.
+    pub i_atime: u32,
+    /// Last change of the inode.
+    pub i_ctime: u32,
+    /// Last change of the contents.
+    pub i_mtime: u32,
+    /// When the inode was freed, 0 while it is in use.
+    pub i_dtime: u32,
+    /// The low half of the group's number; the high half is in `i_osd2`.
+    pub i_gid: u16,
+    /// Names and directory entries that lead here.
+    pub i_links_count: u16,
+    /// Space the file takes, its pointer blocks included, in units of 512
+    /// bytes whatever the block size.
+    pub i_blocks: u32,
+    pub i_flags: u32,
+    /// Meaning left to the operating system that made the filesystem.
+    pub i_osd1: u32,
+    /// Where the contents are: 12 data blocks, then a block of pointers, a
+    /// block of pointers to those, and one more level. 0 is a hole. A short
+    /// symbolic link keeps its target here, a device its number.
+    pub i_block: [u32; 15],
+    /// Tells apart the files that had this inode one after the other.
+    pub i_generation: u32,
+    /// The block with the extended attributes, or 0.
+    pub i_file_acl: u32,
+    /// The high half of a regular file's length.
+    pub i_dir_acl: u32,
+    /// Where a fragment would be. Fragments were never used.
+    pub i_faddr: u32,
+    /// As `i_osd1`; bytes 4 to 7 are the high halves of the owner and group.
+    pub i_osd2: [u8; 12],
 }
+
+const _: () = assert!(core::mem::size_of::<Ext2Inode>() == 128);
 
 /// File type enumeration
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

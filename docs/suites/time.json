@@ -39,6 +39,10 @@
           "title": "adjtimex validates tick duration and scales realtime"
         },
         {
+          "id": "adj-status",
+          "title": "adjtimex keeps the clock's errors and status, and moves it by an offset"
+        },
+        {
           "id": "rate-realtime",
           "title": "CLOCK_REALTIME and CLOCK_MONOTONIC advance at the same rate over 2 seconds"
         },

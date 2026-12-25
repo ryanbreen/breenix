@@ -380,7 +380,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
     // re-own, each pane page it drew next, under PROCESS_MANAGER.
     let vma = Vma::new(
         VirtAddr::new(start_addr),
-        VirtAddr::new(end_addr),
+        crate::memory::vma::RangeEnd::new(end_addr),
         prot,
         MmapFlags::from_bits_truncate(0x21),
     );

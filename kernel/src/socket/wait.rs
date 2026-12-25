@@ -1,17 +1,26 @@
 //! Blocking socket operations: one wait for every protocol.
 //!
 //! A protocol hands `wait_until` a `check` that takes its own locks and says
-//! whether the operation can finish. Until it can, the thread sleeps on the
-//! socket's wait queue until `SocketCommon::notify` moves the sequence number.
+//! whether the operation can finish.
 //! Every state change that can satisfy a check (data in, space freed, a peer's
 //! FIN or RST, an error, a queued connection) calls `notify` after releasing
 //! its protocol lock, so the queue lock is never held while a protocol lock is
 //! taken.
+//!
+//! No wake is lost between a check that says "not yet" and the sleep. Each
+//! notification moves the socket's change count before it takes the queue
+//! lock, and the waiter reads the count before it checks. It then registers
+//! only if the count, read again under the queue lock, has not moved. A change
+//! the check missed has either moved the count by then, and the waiter checks
+//! again, or its notification finds the waiter on the queue.
 
 use super::object::Socket;
-use crate::syscall::errno::{EAGAIN, ENOMEM, ESRCH};
+use crate::syscall::{check_signals_for_restartable_wait, errno};
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::PrepareOutcome;
+use crate::tracing::providers::counters::{
+    RECV_WAIT_STILL_BLOCKED_FALSE, RECV_WAIT_STILL_BLOCKED_TRUE,
+};
 
 /// Monotonic time in nanoseconds, the clock the scheduler's timed waits use.
 pub fn now_ns() -> u64 {
@@ -21,105 +30,94 @@ pub fn now_ns() -> u64 {
         .saturating_add(nanos as u64)
 }
 
-/// Run `check` (it takes protocol locks itself and returns Some when
-/// finished). Otherwise sleep on sk.common.wq until seq moves. nonblock, or a
-/// passed deadline -> EAGAIN. A signal -> EINTR when a deadline is set, else
-/// the restartable error from check_signals_for_restartable_wait().
+/// Run `check` until it finishes the operation, sleeping on the socket's
+/// queue between two runs, and return what it returned.
 ///
-/// `check` runs once more after the blocked state is published. TCP and Unix
-/// streams still wake their readers by thread id rather than through
-/// `notify`; that wake can land between the first check and the publication,
-/// and the second check catches it.
+/// The other ends, each after a check that could not finish:
+/// - EAGAIN: the operation does not block, or `deadline_ns` has passed (POSIX
+///   recv and send; setsockopt, SO_RCVTIMEO and SO_SNDTIMEO).
+/// - EINTR: a signal or a job-control stop, and the wait has a deadline.
+///   signal(7) names a socket operation with a timeout among the calls that
+///   SA_RESTART never restarts, and among those that a stop can end. Without a
+///   deadline the signal's disposition decides between EINTR and a restart of
+///   the call, and a stopped process makes the call again once it continues.
+/// - ENOMEM: no memory to register on the queue.
+/// - ESRCH: the thread may not sleep.
+///
+/// Task context, in a system call or a kernel thread, with no protocol lock
+/// and no PROCESS_MANAGER held. `check` runs while the thread is running, not
+/// published blocked, so it may take locks and drop references.
 pub fn wait_until<R>(
     sk: &Socket,
     nonblock: bool,
     deadline_ns: Option<u64>,
     mut check: impl FnMut() -> Option<Result<R, i32>>,
 ) -> Result<R, i32> {
-    let queue = &sk.common.wq;
     loop {
-        let seq = sk.common.seq();
-        if let Some(result) = check() {
-            return result;
+        let seen = sk.common.seq();
+        if let Some(finished) = check() {
+            return finished;
         }
-        if nonblock {
-            return Err(EAGAIN);
+        if nonblock || deadline_ns.is_some_and(|deadline| now_ns() >= deadline) {
+            return Err(errno::EAGAIN);
         }
-        if deadline_ns.is_some_and(|deadline| now_ns() >= deadline) {
-            return Err(EAGAIN);
-        }
-
-        let outcome = queue.prepare_to_wait_checked(ThreadState::BlockedOnIO, deadline_ns, || {
-            sk.common.seq() == seq
-        });
-        match outcome {
-            PrepareOutcome::Mismatch => {
-                queue.finish_wait();
-                continue;
-            }
+        match sk
+            .common
+            .wq
+            .begin_wait_if(ThreadState::BlockedOnIO, deadline_ns, || sk.common.seq() == seen)
+        {
+            PrepareOutcome::Mismatch => continue,
+            PrepareOutcome::OutOfMemory => return Err(errno::ENOMEM),
             PrepareOutcome::PublishFailed => {
-                queue.finish_wait();
-                return Err(ESRCH);
+                sk.common.wq.leave();
+                return Err(errno::ESRCH);
             }
-            PrepareOutcome::OutOfMemory => return Err(ENOMEM),
             PrepareOutcome::Queued => {}
         }
-
-        let tid = crate::task::scheduler::current_thread_id()
-            .expect("queued wait requires a current thread");
-        // A socket whose last reference this check drops is released later,
-        // not here, with the blocked state published.
-        let second = {
-            let _defer = super::object::DeferRelease::enter();
-            check()
-        };
-        if let Some(result) = second {
-            queue.take_waiter(tid);
-            queue.finish_wait_for(tid);
-            return result;
-        }
-
-        // Preemption stays disabled from the publication through the signal
-        // check and is enabled for the halt only (#1230): see
-        // `syscall::blocking_io::wait_prepared`.
-        let interrupted = loop {
-            let signal = if deadline_ns.is_some() {
-                crate::syscall::check_signals_for_eintr()
-            } else {
-                crate::syscall::check_signals_for_restartable_wait()
-            };
-            if let Some(error) = signal {
-                break Some(error);
-            }
-            let waiting = crate::task::scheduler::with_current(|sched| {
-                sched
-                    .current_thread_mut()
-                    .map(|thread| thread.state == ThreadState::BlockedOnIO)
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-            // #772: a wasted turn (still blocked, sleep again) against one
-            // that consumed a wake.
-            if waiting {
-                crate::trace_count!(
-                    crate::tracing::providers::counters::RECV_WAIT_STILL_BLOCKED_TRUE
-                );
-            } else {
-                crate::trace_count!(
-                    crate::tracing::providers::counters::RECV_WAIT_STILL_BLOCKED_FALSE
-                );
-                break None;
-            }
-            crate::per_cpu::preempt_enable();
-            crate::task::scheduler::yield_current();
-            crate::arch_halt_while_blocked();
-            crate::per_cpu::preempt_disable();
-        };
-
-        queue.take_waiter(tid);
-        queue.finish_wait_for(tid);
+        let interrupted = sleep_until_woken(deadline_ns.is_some());
+        sk.common.wq.leave();
         if let Some(error) = interrupted {
             return Err(error);
         }
+    }
+}
+
+/// Sleep while the current thread is published blocked: until a notification
+/// or its deadline makes it runnable (None), or until a signal ends the wait
+/// (the error the call returns).
+///
+/// The signal check comes before each sleep, because a signal that was
+/// already pending when the thread published itself wakes nothing. One that
+/// arrives after the check finds the thread blocked, and wakes it. The same
+/// holds for a stop: one taken before the thread was blocked is reported to the
+/// parent when the thread is held on its way to user mode, so it has to go there.
+fn sleep_until_woken(timed: bool) -> Option<i32> {
+    let mut slept = false;
+    loop {
+        if let Some(error) = check_signals_for_restartable_wait() {
+            return Some(if timed { errno::EINTR } else { error });
+        }
+        let blocked = crate::task::scheduler::with_current(|sched| {
+            sched
+                .current_thread_mut()
+                .is_some_and(|thread| thread.state == ThreadState::BlockedOnIO)
+        })
+        .unwrap_or(false);
+        if slept {
+            // Whether the turn on the CPU that just began had a wake behind it.
+            if blocked {
+                RECV_WAIT_STILL_BLOCKED_TRUE.increment();
+            } else {
+                RECV_WAIT_STILL_BLOCKED_FALSE.increment();
+            }
+        }
+        if !blocked {
+            return None;
+        }
+        let released = crate::task::park::release_for_sleep();
+        crate::task::scheduler::yield_current();
+        crate::arch_halt_while_blocked();
+        crate::task::park::retake_after_sleep(released);
+        slept = true;
     }
 }

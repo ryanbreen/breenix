@@ -4,7 +4,7 @@ mod wait_evidence;
 use std::sync::atomic::{AtomicU64, Ordering};
 static CLOCK: AtomicU64 = AtomicU64::new(100);
 fn now() -> u64 { CLOCK.load(Ordering::Relaxed) }
-mod per_cpu { pub fn preempt_count() -> u32 { 0x10001 } }
+mod per_cpu { pub fn context_count() -> u32 { 0x10001 } }
 mod task { pub mod scheduler { pub fn current_cpu() -> usize { 2 } } }
 mod log_notice {
     pub static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

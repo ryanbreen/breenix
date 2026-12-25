@@ -26,6 +26,15 @@ pub enum Reply {
     Denied,
 }
 
+/// The bounds on an accepted reply's error, in nanoseconds: the root distance, and the
+/// server's own dispersion (RFC 5905, section 11.1, and RFC 1589, 5.1).
+pub fn errors(packet: &[u8; 48], elapsed_ns: u64) -> (i128, i128) {
+    let word = |at: usize| packet[at..at + 4].try_into().unwrap();
+    let root_delay = i128::from(i32::from_be_bytes(word(4))) * NS / 65536;
+    let dispersion = i128::from(u32::from_be_bytes(word(8))) * NS / 65536;
+    ((root_delay.max(0) + i128::from(elapsed_ns)) / 2 + dispersion, dispersion)
+}
+
 pub fn response(
     packet: &[u8],
     origin: [u8; 8],

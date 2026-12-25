@@ -126,6 +126,46 @@ fn interp_handoff_auxv() {
     assert!(matches!(read(&program, 62), Err(Errno(ENOEXEC))));
 }
 
+/// PT_INTERP holds one NUL-terminated pathname and nothing else (gABI ch. 5),
+/// inside the file and at most PATH_MAX bytes long. An error from the file
+/// itself is not a format error.
+#[test]
+fn malformed_interpreter_paths_are_enoexec() {
+    let with_segment = |offset: u64, length: u64, bytes: &[u8]| {
+        let mut program = elf(2, PROGRAM_BASE, PROGRAM_ENTRY, Some(PATH));
+        program.resize(3 * PAGE as usize, 0);
+        put(&mut program, PAGE as usize, bytes);
+        put(&mut program, 64 + 8, &offset.to_le_bytes());
+        put(&mut program, 64 + 32, &length.to_le_bytes());
+        program
+    };
+    let mut longest = vec![b'a'; PAGE as usize];
+    longest[PAGE as usize - 1] = 0;
+    let headers = read(&with_segment(PAGE, PAGE, &longest), 62).unwrap();
+    assert_eq!(headers.interpreter_path(), Some(&longest[..PAGE as usize - 1]));
+    for (offset, length, bytes, what) in [
+        (PAGE, 0, &b""[..], "an empty segment"),
+        (PAGE, 1, b"\0", "an empty pathname"),
+        (PAGE, 5, b"/a\0b\0", "a NUL inside"),
+        (PAGE, 4, b"/a\0\0", "two NULs at the end"),
+        (3 * PAGE - 2, 4, b"", "a segment that ends past the file"),
+        (u64::MAX - 1, 4, b"", "an end that overflows"),
+        (PAGE, u64::MAX, b"", "a length that overflows"),
+    ] {
+        assert!(matches!(read(&with_segment(offset, length, bytes), 62), Err(Errno(ENOEXEC))), "{what}");
+    }
+    let program = with_segment(PAGE, 3, b"/a\0");
+    let refused = Headers::read(&program[..64], program.len() as u64, 62, 1 << 47, &mut |offset, dst| {
+        if offset == PAGE {
+            return Err(Errno(5));
+        }
+        let offset = offset as usize;
+        dst.copy_from_slice(&program[offset..offset + dst.len()]);
+        Ok(())
+    });
+    assert!(matches!(refused, Err(Errno(5))), "a read error passes through");
+}
+
 fn arm_elf(kind: u16, base: u64, entry: u64, path: Option<&[u8]>) -> Vec<u8> {
     let mut bytes = elf(kind, base, entry, path);
     put(&mut bytes, 18, &EM_AARCH64.to_le_bytes());
@@ -337,6 +377,98 @@ fn pie_handoff_supplies_bias_without_pt_phdr() {
     assert_eq!(auxv[&3], bias + INTERP_BASE + 64);
     assert_eq!(auxv[&9], bias + INTERP_ENTRY);
     assert_eq!(plan.auxv_size(), auxv.len() * 16);
+}
+
+/// `program` with a PT_PHDR first that names the header table at `address`
+/// (gABI ch. 5: it precedes each PT_LOAD).
+fn with_pt_phdr(mut program: Vec<u8>, address: u64) -> Vec<u8> {
+    let count = u16::from_le_bytes(program[56..58].try_into().unwrap());
+    let end = 64 + usize::from(count) * 56;
+    program.copy_within(64..end, 64 + 56);
+    program[64..64 + 56].fill(0);
+    put(&mut program, 64, &6u32.to_le_bytes()); // PT_PHDR
+    put(&mut program, 64 + 8, &64u64.to_le_bytes());
+    put(&mut program, 64 + 16, &address.to_le_bytes());
+    put(&mut program, 56, &(count + 1).to_le_bytes());
+    program
+}
+
+/// Add a PT_LOAD of `filesz` bytes from file offset `offset` at `address`.
+fn add_load(program: &mut [u8], offset: u64, address: u64, filesz: u64) {
+    let count = u16::from_le_bytes(program[56..58].try_into().unwrap());
+    let at = 64 + usize::from(count) * 56;
+    put(program, at, &1u32.to_le_bytes());
+    put(program, at + 4, &4u32.to_le_bytes()); // PF_R
+    for (field, value) in [(8, offset), (16, address), (32, filesz), (40, filesz), (48, PAGE)] {
+        put(program, at + field, &value.to_le_bytes());
+    }
+    put(program, 56, &(count + 1).to_le_bytes());
+}
+
+/// Change the file offset, address, and file size of program header `index`.
+fn move_load(program: &mut [u8], index: usize, offset: u64, address: u64, filesz: u64) {
+    let at = 64 + index * 56;
+    for (field, value) in [(8, offset), (16, address), (32, filesz)] {
+        put(program, at + field, &value.to_le_bytes());
+    }
+}
+
+/// AT_PHDR is where a PT_LOAD puts the header table, which PT_PHDR may confirm.
+/// A program whose headers are not in memory, or are not where PT_PHDR says,
+/// has none (0), and cannot be run by an interpreter (ENOEXEC).
+#[test]
+fn at_phdr_is_the_mapped_header_table() {
+    let mapped = PROGRAM_BASE + 64;
+    let elsewhere = PROGRAM_BASE + 0x10_0000;
+    for path in [None, Some(PATH)] {
+        let program = || elf(2, PROGRAM_BASE, PROGRAM_ENTRY, path);
+        let load = usize::from(path.is_some());
+        let expect = |bytes: &[u8], address: Option<u64>, what: &str| {
+            match (read(bytes, 62), path.is_some(), address) {
+                (Err(Errno(errno)), true, None) => assert_eq!(errno, ENOEXEC, "{what}"),
+                (Ok(headers), _, Some(address)) => assert_eq!(headers.summary()[1], address, "{what}"),
+                (Ok(headers), false, None) => assert_eq!(headers.summary()[1], 0, "{what}"),
+                _ => panic!("{what}: wrongly refused or accepted"),
+            }
+        };
+        expect(&program(), Some(mapped), "one PT_LOAD");
+        expect(&with_pt_phdr(program(), mapped), Some(mapped), "PT_PHDR agrees");
+        expect(&with_pt_phdr(program(), mapped + 8), None, "PT_PHDR names another place");
+        expect(&with_pt_phdr(program(), 0), None, "PT_PHDR names address 0");
+
+        // The table is in the second PT_LOAD, away from the lowest address.
+        let mut second = program();
+        move_load(&mut second, load, 0x300, PROGRAM_ENTRY, 0x100);
+        add_load(&mut second, 0, elsewhere, 0x200);
+        expect(&second, Some(elsewhere + 64), "the second PT_LOAD holds the table");
+        // Twice in memory: the first, unless PT_PHDR names the other.
+        let mut twice = program();
+        add_load(&mut twice, 0, elsewhere, 0x200);
+        expect(&twice, Some(mapped), "two PT_LOADs hold the table");
+        expect(&with_pt_phdr(twice, elsewhere + 64), Some(elsewhere + 64), "PT_PHDR names the second");
+
+        // Only part of the table is in the file bytes of a PT_LOAD.
+        let end = 64 + 56 * (load as u64 + 1);
+        for (offset, filesz, whole) in [(0, end, true), (0, end - 1, false), (64, PAGE - 64, true), (65, PAGE - 65, false)] {
+            let mut part = program();
+            move_load(&mut part, load, offset, PROGRAM_BASE + offset, filesz);
+            expect(&part, whole.then_some(mapped), "the table's ends");
+        }
+        let mut unmapped = program();
+        move_load(&mut unmapped, load, 0x300, PROGRAM_ENTRY, 0x100);
+        expect(&unmapped, None, "no PT_LOAD holds the table");
+        expect(&with_pt_phdr(unmapped, mapped), None, "PT_PHDR for a table that is not in memory");
+    }
+    // The largest file values neither wrap nor panic.
+    assert!(exec_elf::HeaderTable::new(u64::MAX - 55, 1).is_none());
+    let mut high = exec_elf::HeaderTable::new(64, 1).unwrap();
+    high.note(1, 0, u64::MAX - 63, PAGE);
+    assert_eq!(high.address(u64::MAX), None);
+    high.note(1, 1, u64::MAX, u64::MAX);
+    assert_eq!(high.address(u64::MAX), None);
+    high.note(1, 0, (1 << 47) - 120, PAGE);
+    assert_eq!(high.address(1 << 47), Some((1 << 47) - 56), "the table ends where user space does");
+    assert_eq!(high.address((1 << 47) - 1), None);
 }
 
 #[test]

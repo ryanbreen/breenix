@@ -19,8 +19,9 @@ mod time {
     pub fn get_ticks() -> u64 {
         0
     }
+    pub static SECONDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
     pub fn get_monotonic_time_ns() -> (u64, u64) {
-        (2, 0)
+        (SECONDS.load(std::sync::atomic::Ordering::Relaxed), 0)
     }
 }
 mod serial {
@@ -254,8 +255,13 @@ fn login_prompt_survives_usb_records_and_periodic_and_immediate_census() {
     assert!(immediate.contains(":waiting=1]"));
     *scheduler::SAMPLE.lock().unwrap() = Some((thread::ThreadState::BlockedOnTimer, Some(1)));
     serial::OUTPUT.lock().unwrap().clear();
-    census::report_heartbeat_if_due();
+    // One line for one lasting strand, however many readings find it.
+    for _ in 0..40 {
+        census::report_heartbeat_if_due();
+        time::SECONDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     let periodic = serial::OUTPUT.lock().unwrap().clone();
+    assert_eq!(periodic.matches("DISPATCH_STRAND_CENSUS:").count(), 1);
     assert!(periodic.contains("DISPATCH_STRAND_CENSUS:seq=2:"));
     assert!(periodic.contains(":saved=1:stranded=1:tids=7:"));
     assert!(periodic.contains(":waiting=0]"));

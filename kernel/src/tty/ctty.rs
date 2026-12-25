@@ -2,11 +2,14 @@
 //! rows; terminal control locks are leaves below PM. Signals are sent only
 //! after releasing PM and all terminal locks.
 use super::driver::TtyDevice;
-use super::ioctl::Side;
+use super::ioctl::{Side, TIOCGSID, TIOCNOTTY};
 use super::pty::PtyPair;
 use crate::process::{Process, ProcessId, ProcessManager};
-use crate::syscall::errno::{EFAULT, EIO, ENOTTY, EPERM, ESRCH};
 use crate::process::privilege::{self, Operation};
+use crate::signal::constants::{SIGCONT, SIGHUP};
+use crate::syscall::errno::{EFAULT, EIO, ENOTTY, EPERM, ESRCH};
+use crate::syscall::signal::{signal_pgrp_from_kernel, signal_process_from_kernel};
+use crate::syscall::userptr::copy_to_user;
 use alloc::sync::Arc;
 
 /// A terminal a session can control: a virtual terminal (1-based; tty1 is
@@ -83,6 +86,13 @@ impl TtyRef {
             Self::Pty(p) => p.termios_snapshot(),
         }
     }
+    /// Whether this is a pseudo-terminal whose master has closed. It never
+    /// opens again, and no session may take it.
+    pub fn hung_up(&self) -> bool {
+        matches!(self, Self::Pty(p) if p.master_closed())
+    }
+    /// Give the terminal to session `sid`, group `pgid` in the foreground.
+    /// The caller holds PM, as for `detach`.
     fn attach(&self, sid: ProcessId, pgid: ProcessId) {
         match self {
             Self::Vt(t) => {
@@ -92,6 +102,7 @@ impl TtyRef {
             Self::Pty(p) => p.ctl.lock().attach(sid, pgid),
         }
     }
+    /// Leave the terminal without a session. Returns its foreground group.
     fn detach(&self) -> Option<ProcessId> {
         match self {
             Self::Vt(t) => {
@@ -101,6 +112,61 @@ impl TtyRef {
             Self::Pty(p) => p.ctl.lock().detach(),
         }
     }
+}
+
+/// The calling process, as the terminal requests see it.
+pub(super) struct Caller {
+    /// Its thread group's ID, which is its process ID.
+    group: u64,
+    pub sid: ProcessId,
+    pub pgid: ProcessId,
+    pub ctty: Option<TtyId>,
+}
+
+impl Caller {
+    pub fn find(pm: &ProcessManager) -> Result<Self, i32> {
+        let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
+        let (pid, row) = pm.find_process_by_thread(tid).ok_or(ESRCH)?;
+        Ok(Self {
+            group: row.thread_group_id.unwrap_or(pid.as_u64()),
+            sid: row.sid,
+            pgid: row.pgid,
+            ctty: row.ctty,
+        })
+    }
+
+    fn leads_session(&self) -> bool {
+        self.sid.as_u64() == self.group
+    }
+
+    /// Whether the caller leads the session that `t` controls. `Ok(false)` says
+    /// that it may take `t`: it leads a session that has no controlling terminal
+    /// (POSIX.1-2024 11.1.3).
+    fn controls(&self, t: &TtyRef) -> Result<bool, i32> {
+        match self.ctty {
+            // Asked under PM: a master that closes later finds the new session,
+            // because its hangup takes PM after marking the pair.
+            _ if t.hung_up() => Err(EIO),
+            _ if !self.leads_session() => Err(EPERM),
+            None => Ok(false),
+            Some(id) if id == t.id() => Ok(true),
+            Some(_) => Err(EPERM),
+        }
+    }
+}
+
+/// Run `change` on the process table for the calling process. It returns the
+/// foreground group of a terminal it took from a session, and that group is hung
+/// up once the table is released.
+fn as_caller(change: impl FnOnce(&mut ProcessManager, &Caller) -> Result<Option<ProcessId>, i32>) -> Result<(), i32> {
+    let left = {
+        let mut guard = crate::process::manager();
+        let pm = guard.as_mut().ok_or(ESRCH)?;
+        let caller = Caller::find(pm)?;
+        change(pm, &caller)?
+    };
+    hang_up_group(left);
+    Ok(())
 }
 
 pub fn inherit(child: &mut Process, parent: &Process) {
@@ -118,141 +184,129 @@ pub fn set_group_ctty(pm: &mut ProcessManager, group: u64, t: Option<TtyId>) {
     }
 }
 
-fn clear_session(pm: &mut ProcessManager, sid: ProcessId, t: TtyId) {
+/// Make `t` the controlling terminal of the session `caller` leads, for every
+/// process in it (credentials(7)), the caller's group in the foreground. EPERM
+/// while another session has `t`, unless `steal` takes it from that one.
+///
+/// Returns the foreground group of a session whose leader has exited but has not
+/// reached `finish_exit` yet. That exit's parent can already have seen it, so the
+/// terminal is free (POSIX _exit), and the group is due its signals.
+fn acquire(pm: &mut ProcessManager, t: &TtyRef, caller: &Caller, steal: bool) -> Result<Option<ProcessId>, i32> {
+    let left = match t.session() {
+        None => None,
+        Some(sid) if pm.group_rows(sid.as_u64()).next().is_none() => disassociate(pm, t),
+        Some(_) if steal => {
+            disassociate(pm, t);
+            None
+        }
+        Some(_) => return Err(EPERM),
+    };
+    t.attach(caller.sid, caller.pgid);
     for (_, row) in pm.iter_processes_mut() {
-        if row.sid == sid && row.ctty == Some(t) {
+        if row.sid == caller.sid {
+            row.ctty = Some(t.id());
+        }
+    }
+    Ok(left)
+}
+
+/// Take `t` from its session: no process has it as its controlling terminal
+/// afterwards. Returns the group that was in the foreground.
+fn disassociate(pm: &mut ProcessManager, t: &TtyRef) -> Option<ProcessId> {
+    let id = t.id();
+    for (_, row) in pm.iter_processes_mut() {
+        if row.ctty == Some(id) {
             row.ctty = None;
         }
     }
+    t.detach()
 }
 
-pub fn acquire_on_open(t: TtyId, open_flags: u32) {
-    const O_NOCTTY: u32 = 0x100;
-    if open_flags & O_NOCTTY != 0 || open_flags & 3 == 1 {
-        return;
+/// SIGHUP, and SIGCONT so that a stopped process acts on it, to the group a
+/// lost terminal had in the foreground.
+fn hang_up_group(foreground: Option<ProcessId>) {
+    if let Some(pgid) = foreground {
+        signal_pgrp_from_kernel(pgid, SIGHUP);
+        signal_pgrp_from_kernel(pgid, SIGCONT);
     }
-    let Some(tid) = crate::task::scheduler::current_thread_id() else {
-        return;
-    };
-    let mut guard = crate::process::manager();
-    let Some(pm) = guard.as_mut() else {
-        return;
-    };
-    let Some((group, sid, pgid, ctty)) = pm
-        .find_process_by_thread(tid)
-        .and_then(|(pid, row)| Some((pm.thread_group_of(pid)?, row.sid, row.pgid, row.ctty)))
-    else {
-        return;
-    };
-    if sid.as_u64() != group || ctty.is_some() {
-        return;
-    }
-    let Some(tty) = TtyRef::resolve(t) else {
-        return;
-    };
-    // The master may have hung up after the fd was installed and before
-    // this hook acquired PM. Never restore ownership after that hangup.
-    if tty.session().is_some() || matches!(&tty, TtyRef::Pty(pair) if pair.master_closed()) {
-        return;
-    }
-    tty.attach(sid, pgid);
-    set_group_ctty(pm, group, Some(t));
 }
 
+/// An open of `t` with `open_flags` succeeded. POSIX leaves open to say when it
+/// allocates a controlling terminal: here, when a session leader without one
+/// opens a terminal no session has, for reading and without O_NOCTTY. A
+/// descriptor that cannot read gives no terminal, as in `take`.
+pub fn acquire_on_open(t: &TtyRef, open_flags: u32) {
+    use crate::ipc::fd::status_flags::{O_ACCMODE, O_WRONLY};
+    const O_NOCTTY: u32 = 0o400;
+    if open_flags & O_NOCTTY != 0 || open_flags & O_ACCMODE == O_WRONLY {
+        return;
+    }
+    // A refusal leaves the open as it is, without a controlling terminal.
+    let _ = as_caller(|pm, caller| if caller.controls(t)? { Ok(None) } else { acquire(pm, t, caller, false) });
+}
+
+/// TIOCSCTTY (ioctl_tty(2)), which succeeds again for the leader that has `t`
+/// from its open. `readable` says whether the descriptor is open for reading.
+/// Two things need root: an argument of 1, which takes `t` from another session,
+/// and a descriptor that cannot read, because /dev/tty would open the
+/// controlling terminal again for reading.
+pub fn take(t: &TtyRef, side: Side, arg: u64, readable: bool) -> Result<i32, i32> {
+    if side == Side::Master {
+        return Err(ENOTTY);
+    }
+    let steal = arg == 1;
+    // Asked before `as_caller`, because the answer takes PM.
+    let root = (steal || !readable) && privilege::require(Operation::TakeTerminal).is_ok();
+    as_caller(|pm, caller| {
+        if caller.controls(t)? {
+            Ok(None)
+        } else if readable || root {
+            acquire(pm, t, caller, steal && root)
+        } else {
+            Err(EPERM)
+        }
+    })?;
+    Ok(0)
+}
+
+/// TIOCNOTTY and TIOCGSID (ioctl_tty(2)).
 pub fn ioctl(t: &TtyRef, side: Side, request: u64, arg: u64) -> Result<i32, i32> {
-    ioctl_with_access(t, side, request, arg, true)
-}
-
-pub fn ioctl_with_access(t: &TtyRef, side: Side, request: u64, arg: u64, readable: bool) -> Result<i32, i32> {
-    const TIOCSCTTY: u64 = 0x540e;
-    const TIOCNOTTY: u64 = 0x5422;
-    const TIOCGSID: u64 = 0x5429;
-    // Breenix returns EIO for a hung-up slave before ioctl_tty(2) job-control
-    // dispatch. Healthy terminals detached with TIOCNOTTY still use ENOTTY.
-    if matches!(side, Side::Slave) && matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
-        return Err(EIO);
-    }
-    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
-    let mut guard = crate::process::manager();
-    let pm = guard.as_mut().ok_or(ESRCH)?;
-    let (group, sid, pgid, ctty, privileged) = pm
-        .find_process_by_thread(tid)
-        .and_then(|(pid, row)| {
-            Some((
-                pm.thread_group_of(pid)?,
-                row.sid,
-                row.pgid,
-                row.ctty,
-                row.cred.privileged(),
-            ))
-        })
-        .ok_or(ESRCH)?;
-    let id = t.id();
     match request {
-        TIOCSCTTY => {
-            if matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
-                return Err(EIO);
-            }
-            if sid.as_u64() == group && t.session() == Some(sid) {
-                return Ok(0);
-            }
-            if sid.as_u64() != group || ctty.is_some() {
-                return Err(EPERM);
-            }
-            // For TIOCSCTTY (ioctl_tty(2)), Breenix lets root use a write-only fd,
-            // but ordinary callers must have read access to the terminal.
-            if !readable && !privileged {
-                return Err(EPERM);
-            }
-            if let Some(old_sid) = t.session() {
-                if arg != 1 || !privileged {
-                    return Err(EPERM);
-                }
-                clear_session(pm, old_sid, id);
-            }
-            t.attach(sid, pgid);
-            set_group_ctty(pm, group, Some(id));
-            Ok(0)
-        }
+        TIOCNOTTY => give_up(t, side),
         TIOCGSID => {
-            // Breenix allows TIOCGSID (ioctl_tty(2)) on a master regardless of the
-            // caller's ctty, but the slave/console must be its own terminal.
-            if !matches!(side, Side::Master) && ctty != Some(id) {
-                return Err(ENOTTY);
-            }
-            let session = t.session().ok_or(ENOTTY)?;
-            drop(guard);
-            crate::syscall::userptr::copy_to_user(arg as *mut i32, &(session.as_u64() as i32))
-                .map_err(|_| EFAULT)?;
-            Ok(0)
-        }
-        TIOCNOTTY => {
-            if matches!(side, Side::Master) || ctty != Some(id) {
-                return Err(ENOTTY);
-            }
-            let fg = if sid.as_u64() == group {
-                let fg = t.detach();
-                clear_session(pm, sid, id);
-                fg
-            } else {
-                set_group_ctty(pm, group, None);
-                None
-            };
-            drop(guard);
-            if let Some(fg) = fg {
-                crate::syscall::signal::signal_pgrp_from_kernel(
-                    fg,
-                    crate::signal::constants::SIGHUP,
-                );
-                crate::syscall::signal::signal_pgrp_from_kernel(
-                    fg,
-                    crate::signal::constants::SIGCONT,
-                );
-            }
+            let sid = session_of(t, side)?;
+            copy_to_user(arg as *mut i32, &(sid.as_u64() as i32)).map_err(|_| EFAULT)?;
             Ok(0)
         }
         _ => Err(ENOTTY),
     }
+}
+
+/// The caller gives up its controlling terminal. When it leads the session, the
+/// whole session does, and the foreground group is hung up.
+fn give_up(t: &TtyRef, side: Side) -> Result<i32, i32> {
+    as_caller(|pm, caller| {
+        if side == Side::Master || caller.ctty != Some(t.id()) {
+            return Err(ENOTTY);
+        }
+        if caller.leads_session() && t.session() == Some(caller.sid) {
+            return Ok(disassociate(pm, t));
+        }
+        set_group_ctty(pm, caller.group, None);
+        Ok(None)
+    })?;
+    Ok(0)
+}
+
+/// tcgetsid: the session of the caller's controlling terminal. A master
+/// answers for its slave, whoever asks.
+fn session_of(t: &TtyRef, side: Side) -> Result<ProcessId, i32> {
+    let guard = crate::process::manager();
+    let pm = guard.as_ref().ok_or(ESRCH)?;
+    if side != Side::Master && Caller::find(pm)?.ctty != Some(t.id()) {
+        return Err(ENOTTY);
+    }
+    t.session().ok_or(ENOTTY)
 }
 
 /// What an exit leaves for after descriptor retirement: the session it
@@ -263,10 +317,12 @@ pub struct LeaderExit {
     group: Option<u64>,
 }
 
+/// A session leader's exit: its controlling terminal, held by reference
+/// because a pseudo-terminal's number can go to another pair before the exit
+/// finishes, and its session.
 struct SessionExit {
     tty: TtyRef,
     sid: ProcessId,
-    fg: Option<ProcessId>,
 }
 
 /// Called before descriptor retirement in both exit paths, while PM is held.
@@ -282,23 +338,11 @@ pub fn on_exit_locked(pm: &mut ProcessManager, pid: ProcessId) -> Option<LeaderE
     Some(LeaderExit { session, group: Some(group) })
 }
 
-/// The controlling process's exit: the session it leads and its terminal.
-fn leader_exit_locked(pm: &mut ProcessManager, group: u64) -> Option<SessionExit> {
-    let leader = pm.get_process(ProcessId::new(group))?;
-    if leader.sid.as_u64() != group {
-        return None;
-    }
-    let sid = leader.sid;
-    let id = leader.ctty?;
-    let tty = TtyRef::resolve(id)?;
-    if tty.session() != Some(sid) {
-        return None;
-    }
-    let fg = tty.fg_pgrp();
-    // Claim the exiting process once without detaching the terminal before
-    // fd close. Retain the object so numeric PTY reuse cannot change it.
-    set_group_ctty(pm, group, None);
-    Some(SessionExit { tty, sid, fg })
+/// The session thread group `group` leads and its terminal, if it has one.
+fn leader_exit_locked(pm: &ProcessManager, group: u64) -> Option<SessionExit> {
+    let sid = ProcessId::new(group);
+    let tty = TtyRef::resolve(pm.get_process(sid)?.ctty?)?;
+    (tty.session() == Some(sid)).then_some(SessionExit { tty, sid })
 }
 
 pub fn finish_exit(exit: LeaderExit) {
@@ -310,43 +354,19 @@ pub fn finish_exit(exit: LeaderExit) {
     }
 }
 
+/// POSIX.1-2024 _exit: a controlling process that ends frees its terminal, and
+/// the terminal's foreground group gets SIGHUP. A session that has lost the
+/// terminal meanwhile, to a hangup or to `acquire`, has been told already.
 fn finish_session_exit(exit: SessionExit) {
-    // A master hangup delivers both signals itself, including when it was
-    // deferred during descriptor retirement.
-    if matches!(&exit.tty, TtyRef::Pty(pair) if pair.master_closed()) {
-        hangup_ref(&exit.tty);
-        return;
-    }
-    let (detached, fg) = {
+    let foreground = {
         let mut guard = crate::process::manager();
-        if let Some(pm) = guard.as_mut() {
-            if exit.tty.session() == Some(exit.sid) {
-                let fg = exit.tty.detach();
-                clear_session(pm, exit.sid, exit.tty.id());
-                (true, fg)
-            } else {
-                let saved = match &exit.tty {
-                    TtyRef::Pty(_) => None,
-                    TtyRef::Vt(_) => exit.fg,
-                };
-                (false, saved)
-            }
-        } else {
-            (false, exit.fg)
+        let Some(pm) = guard.as_mut() else { return };
+        if exit.tty.session() != Some(exit.sid) {
+            return;
         }
+        disassociate(pm, &exit.tty)
     };
-    if detached && matches!(exit.tty.id(), TtyId::Vt(_)) {
-        // Breenix VT hangup follows detach (ioctl_tty(2), TIOCNOTTY).
-        // Signal the session leader, then SIGHUP the foreground group.
-        crate::syscall::signal::signal_process_from_kernel(exit.sid, crate::signal::constants::SIGHUP);
-        crate::syscall::signal::signal_process_from_kernel(exit.sid, crate::signal::constants::SIGCONT);
-    }
-    if let Some(fg) = fg {
-        crate::syscall::signal::signal_pgrp_from_kernel(fg, crate::signal::constants::SIGHUP);
-        if !detached {
-            crate::syscall::signal::signal_pgrp_from_kernel(fg, crate::signal::constants::SIGCONT);
-        }
-    }
+    hang_up_group(foreground);
 }
 
 /// vhangup(2): revoke the caller's controlling terminal from the
@@ -383,28 +403,21 @@ pub fn hangup(t: TtyId) {
     hangup_ref(&tty);
 }
 
+/// POSIX.1-2024 11.1.10 (Modem Disconnect), for which a pseudo-terminal's last
+/// master close stands (pty(7)): the controlling process gets SIGHUP. The
+/// foreground group gets it too, and both get SIGCONT, as when the session
+/// gives the terminal up. The leader's group is numbered as its session, so a
+/// leader in the foreground group is told with it.
 fn hangup_ref(tty: &TtyRef) {
-    let mut guard = crate::process::manager();
-    let Some(pm) = guard.as_mut() else {
-        return;
+    let (leader, foreground) = {
+        let mut guard = crate::process::manager();
+        let Some(pm) = guard.as_mut() else { return };
+        let Some(leader) = tty.session() else { return };
+        (leader, disassociate(pm, tty))
     };
-    let Some(sid) = tty.session() else {
-        return;
-    };
-    let fg = match tty {
-        TtyRef::Pty(pair) => pair.ctl.lock().detach(),
-        TtyRef::Vt(_) => { tty.detach(); None }
-    };
-    clear_session(pm, sid, tty.id());
-    drop(guard);
-    use crate::signal::constants::{SIGHUP, SIGCONT};
-    use crate::syscall::signal::{signal_pgrp_from_kernel, signal_process_from_kernel};
-    if let Some(fg) = fg {
-        signal_pgrp_from_kernel(fg, SIGHUP);
-        signal_pgrp_from_kernel(fg, SIGCONT);
+    if foreground != Some(leader) {
+        signal_process_from_kernel(leader, SIGHUP);
+        signal_process_from_kernel(leader, SIGCONT);
     }
-    if fg != Some(sid) {
-        signal_process_from_kernel(sid, SIGHUP);
-        signal_process_from_kernel(sid, SIGCONT);
-    }
+    hang_up_group(foreground);
 }

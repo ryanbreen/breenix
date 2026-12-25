@@ -222,8 +222,8 @@ fn virtio_read_receipt_reaches_metadata_serial_and_report() {
     let (fs, disk, sb, ptr) = fixture();
     let receipt = VirtioReadFailure {
         reason: "Block MMIO read failed", stage: "finish-status", device: 0,
-        sector: ptr.addr * 8, bytes: NODE_SIZE, thread: Some(73), preempt_count: 1, kill_custody: Some(1),
-        in_interrupt: false, interrupts_enabled: true, timer_ready: true,
+        sector: ptr.addr * 8, bytes: NODE_SIZE, thread: Some(73), context_count: 1, kill_custody: Some(1),
+        in_irq_context: false, interrupts_enabled: true, timer_ready: true,
         gate_locked: true, gate_wedged: false, pending_token: 17, completed_token: 0, waiter_thread: 0,
         completed_desc: 0, completed_status: 1, used_idx: 9, last_used_idx: 9,
         device_status: 15,
@@ -253,8 +253,8 @@ fn virtio_context_refusal_returns_eagain_without_latching() {
         let (fs, disk, sb, ptr) = fixture();
         let receipt = VirtioReadFailure {
             reason: "request gate refused before issue", stage, device: 0,
-            sector: ptr.addr * 8, bytes: NODE_SIZE, thread: Some(73), preempt_count: 1, kill_custody: Some(1),
-            in_interrupt: false, interrupts_enabled: true, timer_ready: true,
+            sector: ptr.addr * 8, bytes: NODE_SIZE, thread: Some(73), context_count: 1, kill_custody: Some(1),
+            in_irq_context: false, interrupts_enabled: true, timer_ready: true,
             gate_locked: true, gate_wedged: false, pending_token: 17, completed_token: 0, waiter_thread: 0,
             completed_desc: u32::MAX, completed_status: u32::MAX,
             used_idx: 9, last_used_idx: 9, device_status: 15,
@@ -317,8 +317,8 @@ fn virtio_caller_rule_refusal_returns_eio_without_latching() {
         let (fs, disk, sb, ptr) = fixture();
         let receipt = VirtioReadFailure {
             reason: "request gate refused before issue", stage, device: 0,
-            sector: ptr.addr * 8, bytes: NODE_SIZE, thread: Some(73), preempt_count: 2, kill_custody: Some(1),
-            in_interrupt: false, interrupts_enabled: true, timer_ready: true,
+            sector: ptr.addr * 8, bytes: NODE_SIZE, thread: Some(73), context_count: 2, kill_custody: Some(1),
+            in_irq_context: false, interrupts_enabled: true, timer_ready: true,
             gate_locked: true, gate_wedged: false, pending_token: 17, completed_token: 0, waiter_thread: 0,
             completed_desc: u32::MAX, completed_status: u32::MAX,
             used_idx: 9, last_used_idx: 9, device_status: 15,

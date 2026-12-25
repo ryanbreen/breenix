@@ -79,7 +79,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
             Err(e) => SyscallResult::Err(e as u64),
         };
     }
-    let (kind, revoked) = match get_fd_state(fd as i32) {
+    let (kind, revoked, readable) = match get_fd_state(fd as i32) {
         Ok(state) => state, Err(error) => return SyscallResult::Err(error),
     };
     if matches!(request, 0x5450 | 0x5451 | 0x5421 | 0x5452) {
@@ -112,6 +112,9 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         };
     }
     if matches!(kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) {
+        if matches!(request, 0x7003 | 0x7004) { // RTC_UIE_ON and RTC_UIE_OFF
+            return rtc_ticks(fd as i32, request == 0x7003);
+        }
         return rtc_ioctl(request, arg);
     }
     if matches!(kind, FdKind::Device(crate::fs::devfs::DeviceType::Seat)) {
@@ -182,8 +185,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
     };
 
     let result = if request == crate::tty::ioctl::TIOCSCTTY {
-        let readable = descriptor_readable(fd as i32);
-        crate::tty::ctty::ioctl_with_access(&tty, side, request, arg, readable)
+        crate::tty::ctty::take(&tty, side, arg, readable)
     } else { crate::tty::ioctl::dispatch(&tty, side, request, arg) };
     match result {
         Ok(ret) => SyscallResult::Ok(ret as u64),
@@ -236,28 +238,13 @@ fn descriptor_ioctl(table: &mut FdTable, fd: i32, request: u64, arg: u64) -> Sys
     }
 }
 
-/// Whether the caller's descriptor `fd` is open for reading. x86_64: from the
-/// table the caller's row publishes to it, without PROCESS_MANAGER (#1650),
-/// unless a hold of that lock is changing it.
-fn descriptor_readable(fd: i32) -> bool {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(readable) = super::handlers::current_fd_table().and_then(|table| {
-        table.try_read_lockless(|inner| inner.get(fd).is_some_and(|entry| entry.readable()))
-    }) {
-        return readable;
-    }
-    let Some(tid) = crate::task::scheduler::current_thread_id() else { return false; };
-    let manager = crate::process::manager();
-    manager.as_ref().and_then(|pm| pm.find_process_by_thread(tid))
-        .and_then(|(_, p)| p.fd_table.get(fd)).is_some_and(|entry| entry.readable())
-}
-
-/// The descriptor's kind, and whether it is a terminal revoked from it.
-fn fd_state(table: &crate::ipc::fd::FdTableInner, fd: u64) -> Result<(FdKind, bool), u64> {
+/// The descriptor's kind, whether it is a terminal revoked from it, and whether
+/// it is open for reading: all of one descriptor, whatever dup2 puts there next.
+fn fd_state(table: &crate::ipc::fd::FdTableInner, fd: u64) -> Result<(FdKind, bool, bool), u64> {
     if fd > i32::MAX as u64 { return Err(EBADF); }
     let entry = table.get_io(fd as i32).ok_or(EBADF)?;
     let kind = entry.kind.try_snapshot().map_err(|error| error as u64)?;
-    Ok((kind, entry.terminal_revoked()))
+    Ok((kind, entry.terminal_revoked(), entry.readable()))
 }
 
 /// The console terminal.
@@ -374,6 +361,34 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
     }
 }
 
+/// Count the clock's seconds for this open of it, or stop (`time::rtc_tick`).
+/// EINVAL for a clock that is read through the firmware, which has no such interrupt.
+fn rtc_ticks(fd: i32, on: bool) -> SyscallResult {
+    use crate::time::{rtc, rtc_tick};
+    if rtc::alarm_kind().is_none() {
+        return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
+    // Hold the open clock itself. Its number can lead to another file by the time
+    // that an update has been waited out, which is done without the manager's lock.
+    let clock = {
+        let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(EBADF); };
+        let guard = crate::process::manager();
+        let entry = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid))
+            .and_then(|(_, process)| process.fd_table.get_io(fd));
+        match entry {
+            Some(entry) if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) => entry.open_description(),
+            Some(_) => return SyscallResult::Err(ENOTTY),
+            None => return SyscallResult::Err(EBADF),
+        }
+    };
+    if !on {
+        rtc_tick::stop(&clock.stream_cursor);
+    } else if rtc::between_updates(|| rtc_tick::start(&clock.stream_cursor)).is_none() {
+        return SyscallResult::Err(EIO);
+    }
+    SyscallResult::Ok(0)
+}
+
 /// rtc(4) on /dev/rtc0: RTC_RD_TIME, root's RTC_SET_TIME, and the alarm requests.
 fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
     use crate::time::rtc_alarm as alarm;
@@ -421,11 +436,10 @@ fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
     }
 }
 
-/// The kind of the caller's descriptor `fd` and whether its terminal was
-/// revoked from it; EBADF for a descriptor that is not open.
+/// `fd_state` of the caller's descriptor `fd`; EBADF if it is not open.
 /// x86_64: from the table the caller's row publishes to it, without
 /// PROCESS_MANAGER (#1650), unless a hold of that lock is changing it.
-fn get_fd_state(fd: i32) -> Result<(FdKind, bool), u64> {
+fn get_fd_state(fd: i32) -> Result<(FdKind, bool, bool), u64> {
     #[cfg(target_arch = "x86_64")]
     if let Some(state) = super::handlers::current_fd_table()
         .and_then(|table| table.try_read_lockless(|inner| fd_state(inner, fd as u64)))
@@ -459,7 +473,7 @@ mod tests {
     fn fd_lookup_distinguishes_open_nonterminal_from_closed_and_out_of_range() {
         let mut table = FdTable::empty();
         let fd = table.alloc(FdKind::Device(crate::fs::devfs::DeviceType::Null)).unwrap();
-        assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::Device(crate::fs::devfs::DeviceType::Null), false))));
+        assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::Device(crate::fs::devfs::DeviceType::Null), false, _))));
         assert!(matches!(resolve_terminal(fd_state(&table, fd as u64).unwrap().0),
             Err(SyscallResult::Err(ENOTTY))));
         assert!(matches!(fd_state(&table, i32::MAX as u64 + 1), Err(EBADF)));

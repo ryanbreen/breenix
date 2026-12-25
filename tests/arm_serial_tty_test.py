@@ -51,7 +51,6 @@ static STDIN_BUFFER: SerialRing = SerialRing::new();
 static SERIAL_BUFFER: SerialRing = SerialRing::new();
 fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
 mod tty {
-    pub fn read_to_user(_: u64, _: usize, _: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) { unreachable!() }
     #[path = "TERMIOS"] pub mod termios;
     #[path = "DISCIPLINE"] pub mod line_discipline;
     pub enum InputSource { Serial }

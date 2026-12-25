@@ -412,8 +412,8 @@ fn inspect(
                     "with_current",
                     "yield_current",
                     "arch_halt_while_blocked",
-                    "preempt_enable",
-                    "preempt_disable",
+                    "preemption_release",
+                    "preemption_hold",
                     // E2.2: the sleep's level release and retake, owned by
                     // task::park (they return a token and unit, not a result).
                     "release_for_sleep",
@@ -568,20 +568,20 @@ fn console_route_restricts_preempt_count_to_the_wait_predicate() {
     assert!(helper.contains(failure));
     let direct = helper.replacen(
         failure,
-        "return Err(crate::per_cpu::preempt_count() as i32 + 10);",
+        "return Err(crate::per_cpu::context_count() as i32 + 10);",
         1,
     );
     // E2.2: the level the sleep releases is task::park's; preemption read at
     // that site still must not reach an errno.
     let bound = helper.replacen(
         "let released = crate::task::park::release_for_sleep();",
-        "let released = crate::task::park::release_for_sleep();\n        return Err(crate::per_cpu::preempt_count() as i32 + 10);",
+        "let released = crate::task::park::release_for_sleep();\n        return Err(crate::per_cpu::context_count() as i32 + 10);",
         1,
     );
     assert_ne!(bound, helper);
     for mutated in [direct, bound] {
         let error = audit_console_route(&handlers, &mutated).expect_err("preemption reaches errno");
-        assert!(error.contains("preempt_count") || error.contains("release_preempt"), "{error}");
+        assert!(error.contains("context_count") || error.contains("release_preempt"), "{error}");
     }
 }
 
@@ -799,8 +799,10 @@ fn unix_wait_contract(unix: &str, wait: &str) -> bool {
             if nodes[i].token() == "if" {
                 if let Some(open) = (i + 1..nodes.len()).find(|j| nodes[*j].group('{').is_some()) {
                     let condition = compact(&nodes[i + 1..open]);
-                    let permit = condition == "nonblock"
-                        || condition == "deadline_ns.is_some_and(|deadline|now_ns()>=deadline)";
+                    let permit = condition.split("||").all(|cause| {
+                        cause == "nonblock"
+                            || cause == "deadline_ns.is_some_and(|deadline|now_ns()>=deadline)"
+                    });
                     if !guarded(nodes[open].group('{').unwrap(), allowed || permit) {
                         return false;
                     }
@@ -875,7 +877,7 @@ fn socket_mode_route_rejects_a_dropped_mode() {
     }
     let wait = read("kernel/src/socket/wait.rs");
     assert!(unix_wait_contract(&unix, &wait));
-    let blocking = wait.replace("if nonblock {", "if !nonblock {");
+    let blocking = wait.replace("if nonblock ||", "if !nonblock ||");
     assert_ne!(blocking, wait, "wait mutation did not apply");
     assert!(!unix_wait_contract(&unix, &blocking));
 }

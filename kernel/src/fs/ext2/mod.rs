@@ -260,17 +260,16 @@ impl Ext2Fs {
         self.failed.store(true, Ordering::Release);
     }
 
-    /// Capacity and free counts for statfs. The free counts are the sums of
-    /// the group descriptors' counts, which each allocation and release posts
-    /// with its bitmap bit, as Linux ext2 reports them.
+    /// The filesystem's size and what is free in it (statfs(2)). The free
+    /// counts are the groups' own, which every allocation and every release
+    /// changes as it happens; the superblock's total follows some of them
+    /// only at the end of the operation.
     pub fn statfs(&self) -> FsStats {
-        let (free_blocks, free_inodes) =
-            self.block_groups.iter().fold((0u64, 0u64), |(b, i), g| {
-                (
-                    b + u64::from(g.bg_free_blocks_count),
-                    i + u64::from(g.bg_free_inodes_count),
-                )
-            });
+        let (mut free_blocks, mut free_inodes) = (0, 0);
+        for group in &self.block_groups {
+            free_blocks += u64::from(group.bg_free_blocks_count);
+            free_inodes += u64::from(group.bg_free_inodes_count);
+        }
         FsStats {
             block_size: self.superblock.block_size() as u64,
             blocks: u64::from(self.superblock.s_blocks_count),
@@ -1151,15 +1150,15 @@ impl Ext2Fs {
 // that makes a contended spin un-interruptible differs by arch, and both
 // halves matter:
 //   - On aarch64, every syscall dispatch that can contend these locks runs
-//     with `preempt_count() > 0`, which is the same counter the timer
+//     with `context_count() > 0`, which is the same counter the timer
 //     interrupt's own preemption decision gates on
-//     (`can_schedule() == (preempt_count() == 0)`) — IRQs are normally
+//     (`can_schedule() == (context_count() == 0)`) — IRQs are normally
 //     *unmasked* in an aarch64 syscall, so the timer still fires, it just
 //     declines to switch away from the spinner.
 //   - On x86, the syscall entry path (`syscall/entry.asm:29`, `cli`, no
 //     `sti` before `rust_syscall_handler`) runs the entire syscall with
 //     RFLAGS.IF = 0, so the timer interrupt cannot fire *at all* — a
-//     stronger, more direct cause than the preempt_count mechanism (which
+//     stronger, more direct cause than the context_count mechanism (which
 //     is also true on x86, but not the reason the spin cannot be preempted).
 // Either way: the moment a contended acquisition's own holder is genuinely
 // parked for block-device I/O completion (see
@@ -1287,7 +1286,7 @@ fn ext2_spin_wait<T>(
 /// Same behavioral contract as `ext2_spin_wait`: unchanged spin, now observed.
 fn ext2_spin_wait_write(
     lock: &'static RwLock<Option<Ext2Fs>>,
-    waiters: &'static crate::task::waitqueue::WaitQueueHead,
+    waiters: &'static crate::task::waitqueue::WaitQueue,
     lock_name: &str,
 ) -> Result<spin::RwLockWriteGuard<'static, Option<Ext2Fs>>, &'static str> {
     let upgradeable = ext2_spin_wait(true, lock_name, || lock.try_upgradeable_read())?;
@@ -1303,7 +1302,7 @@ fn ext2_spin_wait_write(
 fn ext2_spin_wait_upgrade(
     interruptible: bool,
     mut upgradeable: spin::RwLockUpgradableGuard<'static, Option<Ext2Fs>>,
-    waiters: &'static crate::task::waitqueue::WaitQueueHead,
+    waiters: &'static crate::task::waitqueue::WaitQueue,
     lock_name: &str,
 ) -> Result<spin::RwLockWriteGuard<'static, Option<Ext2Fs>>, &'static str> {
     let mut tracker = Ext2SpinStallTracker::new();
@@ -1314,7 +1313,7 @@ fn ext2_spin_wait_upgrade(
         }
         if interruptible && crate::task::thread::current_kill_pending() {
             drop(upgradeable);
-            waiters.wake_up();
+            waiters.notify_all();
             return Err(EXT2_ACQUIRE_KILLED);
         }
         tracker.tick(lock_name);
@@ -1326,12 +1325,12 @@ fn ext2_spin_wait_upgrade(
 // #728 — park instead of spin when it is safe to
 // =============================================================================
 //
-// A contended acquisition parks on a per-lock WaitQueueHead instead of
+// A contended acquisition parks on a per-lock WaitQueue instead of
 // spinning whenever `ext2_lock_can_sleep()` is true — mirroring the
 // established parking-on-contention precedent in this kernel
 // (`drivers/virtio/block.rs`'s `BlockRequestGate`) and the syscall sleep
 // path's own can-sleep check (`task/completion.rs`'s
-// `syscall_sleep_path_available`), tightened to an exact `preempt_count()` of
+// `syscall_sleep_path_available`), tightened to an exact `context_count()` of
 // 1 so `schedule_current_wait()`'s unconditional enable-then-disable pairing
 // (`task/waitqueue.rs`) can neither underflow nor leave preemption wedged on
 // return. When it is not safe — no current thread, interrupt context,
@@ -1344,8 +1343,8 @@ fn ext2_spin_wait_upgrade(
 // this fix's fallback edges (spin, sometimes).
 //
 // Each park is a timed wait of `EXT2_LOCK_PARK_TIMEOUT_NS`, using
-// `prepare_to_wait_checked`'s enqueue-under-the-waitqueue-lock recheck (never
-// the untimed `prepare_to_wait`), so a missed wake degrades to a bounded
+// `begin_wait_if`'s enqueue-under-the-waitqueue-lock recheck (never
+// the untimed `begin_wait`), so a missed wake degrades to a bounded
 // retry rather than a permanent hang, matching this kernel's own lost-wake
 // history (#584, #586, #589). A contender that may park keeps parking until
 // it acquires the lock, rather than falling back to the spin after a fixed
@@ -1362,9 +1361,9 @@ fn ext2_spin_wait_upgrade(
 // `Option<Ext2Fs>` (every call site already only ever calls `.as_ref()`/
 // `.as_mut()` on the guard, so no call site changes). Their `Drop` releases
 // the inner `spin::RwLock` guard *first* and only then calls
-// `wake_up()` — never holding ext2 state across the wake — so the lock order
+// `notify_all()` — never holding ext2 state across the wake — so the lock order
 // this file participates in is exactly `EXT2_STATE -> WAITQUEUE ->
-// SCHEDULER`, matching `WaitQueueHead::wake_up_one`'s own
+// SCHEDULER`, matching `WaitQueue::notify_one`'s own
 // `WAITQUEUE -> SCHEDULER` order (`task/waitqueue.rs`,
 // `task/scheduler.rs`'s `with_scheduler`).
 //
@@ -1387,7 +1386,7 @@ fn ext2_spin_wait_upgrade(
 const EXT2_LOCK_PARK_TIMEOUT_NS: u64 = 200_000_000;
 
 /// Running count of acquisition attempts that actually parked (queued on a
-/// `WaitQueueHead` and called `schedule_current_wait()`), as opposed to
+/// `WaitQueue` and called `schedule_current_wait()`), as opposed to
 /// resolving on the fast `try_*` path or falling back to the spin. Read via
 /// `ext2_lock_parks()`.
 ///
@@ -1498,8 +1497,8 @@ fn ext2_record_park(lock_name: &str) {
 /// expected entry state; the primitive itself is what turns interrupts back
 /// on, at the halt, so the timer ISR can wake the thread. Every block-device
 /// read already parks this same way, from this same IF=0 syscall state, via
-/// `block_request_gate_can_sleep()` (x86: `preempt_count() > 0`, no IF
-/// check) and `syscall_sleep_path_available()` (x86: `preempt_count() > 0`,
+/// `block_request_gate_can_sleep()` (x86: `context_count() > 0`, no IF
+/// check) and `syscall_sleep_path_available()` (x86: `context_count() > 0`,
 /// no IF check) — this predicate now matches both.
 ///
 /// aarch64 syscalls are the opposite: `syscall_entry.S` unmasks DAIF before
@@ -1523,14 +1522,14 @@ fn ext2_record_park(lock_name: &str) {
 /// thread off the CPU through `can_schedule()`'s
 /// `(current_preempt == 0 && need_resched_set)` clause — the
 /// exception-cleanup and returning-to-userspace/idle clauses do not apply
-/// to a thread halted mid-syscall. That clause needs `preempt_count() == 0`
+/// to a thread halted mid-syscall. That clause needs `context_count() == 0`
 /// exactly, and the only reason it ever reaches 0 here is that
-/// `schedule_current_wait()` calls `preempt_enable()` before its halt loop,
+/// `schedule_current_wait()` calls `preemption_release()` before its halt loop,
 /// unwinding the *one* level of nesting this predicate insists on via its
 /// own `== 1` (not `>= 1` or `> 0`) check below. Weakening this check to
-/// `> 0` (admitting a caller with, say, two nested `preempt_disable()`
-/// guards) would still enter the park loop, but `preempt_enable()`'s single
-/// decrement would leave `preempt_count() == 1` on return — a park that can
+/// `> 0` (admitting a caller with, say, two nested `preemption_hold()`
+/// guards) would still enter the park loop, but `preemption_release()`'s single
+/// decrement would leave `context_count() == 1` on return — a park that can
 /// never be scheduled away by the only clause that can reach it, silently
 /// turning every round into a full `EXT2_LOCK_PARK_TIMEOUT_NS` timeout.
 /// Pinned in the structural ratchet (`tests/ext2_lock_structure.rs`).
@@ -1560,7 +1559,7 @@ fn ext2_schedule_current_wait() {
 /// fallback).
 fn ext2_acquire<T>(
     interruptible: bool,
-    waiters: &'static crate::task::waitqueue::WaitQueueHead,
+    waiters: &'static crate::task::waitqueue::WaitQueue,
     lock_name: &str,
     mut try_acquire: impl FnMut() -> Option<T>,
     spin_fallback: impl FnOnce() -> Result<T, &'static str>,
@@ -1587,10 +1586,10 @@ fn ext2_acquire<T>(
             // which case we are safely enqueued before the holder can
             // possibly release again. The closure's own successful
             // `try_acquire()` result (if any) is deliberately dropped here —
-            // `prepare_to_wait_checked`'s `cond` can only report a bool, not
+            // `begin_wait_if`'s `cond` can only report a bool, not
             // hand a value back — and reacquired uncontended by the very
             // next loop iteration's `try_acquire()` above.
-            let outcome = waiters.prepare_to_wait_checked(
+            let outcome = waiters.begin_wait_if(
                 crate::task::thread::ThreadState::BlockedOnIO,
                 Some(deadline),
                 || try_acquire().is_none(),
@@ -1603,7 +1602,7 @@ fn ext2_acquire<T>(
                 crate::task::waitqueue::PrepareOutcome::Queued => {
                     ext2_record_park(lock_name);
                     ext2_schedule_current_wait();
-                    waiters.finish_wait();
+                    waiters.leave();
                 }
             }
         }
@@ -1625,7 +1624,7 @@ const EXT2_KILL_CLAIM_RECHECK_NS: u64 = 1_000_000;
 /// queue, until either the termination takes it off the CPU for good or the
 /// claim is withdrawn because the kill was deferred.
 fn ext2_kill_custody(
-    waiters: &'static crate::task::waitqueue::WaitQueueHead,
+    waiters: &'static crate::task::waitqueue::WaitQueue,
 ) -> crate::task::thread::KillCustody {
     loop {
         if let Some(custody) = crate::task::thread::KillCustody::try_enter() {
@@ -1635,14 +1634,14 @@ fn ext2_kill_custody(
             core::hint::spin_loop();
             continue;
         }
-        let outcome = waiters.prepare_to_wait_checked(
+        let outcome = waiters.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             Some(ext2_now_ns() + EXT2_KILL_CLAIM_RECHECK_NS),
             || true,
         );
         if let crate::task::waitqueue::PrepareOutcome::Queued = outcome {
             ext2_schedule_current_wait();
-            waiters.finish_wait();
+            waiters.leave();
         }
     }
 }
@@ -1658,7 +1657,7 @@ fn ext2_kill_custody(
 fn ext2_acquire_write(
     interruptible: bool,
     lock: &'static RwLock<Option<Ext2Fs>>,
-    waiters: &'static crate::task::waitqueue::WaitQueueHead,
+    waiters: &'static crate::task::waitqueue::WaitQueue,
     lock_name: &str,
 ) -> Result<spin::RwLockWriteGuard<'static, Option<Ext2Fs>>, &'static str> {
     let mut upgradeable = ext2_acquire(
@@ -1682,7 +1681,7 @@ fn ext2_acquire_write(
     loop {
         if interruptible && crate::task::thread::current_kill_pending() {
             drop(upgradeable);
-            waiters.wake_up();
+            waiters.notify_all();
             return Err(EXT2_ACQUIRE_KILLED);
         }
         // `slot` lets the `FnOnce` recheck closure below hand the
@@ -1692,7 +1691,7 @@ fn ext2_acquire_write(
         let mut slot = Some(upgradeable);
         let mut upgraded: Option<spin::RwLockWriteGuard<'static, Option<Ext2Fs>>> = None;
         let deadline = ext2_now_ns() + EXT2_LOCK_PARK_TIMEOUT_NS;
-        let outcome = waiters.prepare_to_wait_checked(
+        let outcome = waiters.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             Some(deadline),
             || {
@@ -1726,7 +1725,7 @@ fn ext2_acquire_write(
             crate::task::waitqueue::PrepareOutcome::Queued => {
                 ext2_record_park(lock_name);
                 ext2_schedule_current_wait();
-                waiters.finish_wait();
+                waiters.leave();
             }
         }
     }
@@ -1738,7 +1737,7 @@ fn ext2_acquire_write(
 /// the inner guard before waking parked contenders (see module docs above).
 pub struct Ext2ReadGuard {
     inner: Option<spin::RwLockReadGuard<'static, Option<Ext2Fs>>>,
-    waiters: &'static crate::task::waitqueue::WaitQueueHead,
+    waiters: &'static crate::task::waitqueue::WaitQueue,
     /// Opened before the acquisition and closed after `Drop` releases the
     /// lock, so a SIGKILL never abandons a holder or a queued waiter (#1025).
     _custody: crate::task::thread::KillCustody,
@@ -1759,7 +1758,7 @@ impl Drop for Ext2ReadGuard {
         // strands the eligible upgrader until the 200 ms retry deadline.
         // Recheck the shared queue after releasing the guard, including the
         // writer even when an ineligible reader was queued ahead of it.
-        self.waiters.wake_up();
+        self.waiters.notify_all();
     }
 }
 
@@ -1874,21 +1873,21 @@ impl Drop for Ext2WriteGuard {
         // Unlike a read-guard drop, releasing the write/upgradeable slot
         // can unblock several distinct waiter kinds at once (every queued
         // try_read(), plus the next try_upgradeable_read()), so this side
-        // keeps the full broadcast wake_up().
+        // keeps the full broadcast notify_all().
         //
         // A `has_waiters()`-gated fast path was tried here and removed
         // (see `Ext2ReadGuard::drop`'s comment for the full correction):
-        // `has_waiters()` takes the same `WaitQueueHead` lock `wake_up()`
+        // `has_waiters()` takes the same `WaitQueue` lock `notify_all()`
         // does, so gating on it does not skip a lock acquisition on the
         // uncontended path and adds a second one on the contended path.
-        self.slot.waiters.wake_up();
+        self.slot.waiters.notify_all();
     }
 }
 
 /// Each mounted volume has its own namespace lock and wait queue.
 struct MountSlot {
     fs: RwLock<Option<Ext2Fs>>,
-    waiters: crate::task::waitqueue::WaitQueueHead,
+    waiters: crate::task::waitqueue::WaitQueue,
     id: AtomicUsize,
     read_name: &'static str,
     write_name: &'static str,
@@ -1899,7 +1898,7 @@ impl MountSlot {
     const fn new(read_name: &'static str, write_name: &'static str, commit_name: &'static str) -> Self {
         Self {
             fs: RwLock::new(None),
-            waiters: crate::task::waitqueue::WaitQueueHead::new(),
+            waiters: crate::task::waitqueue::WaitQueue::new(),
             id: AtomicUsize::new(usize::MAX),
             read_name,
             write_name,
@@ -2095,16 +2094,16 @@ fn data_commit_guard(pin: live_inode::MountPin) -> Ext2WriteGuard {
     Ext2WriteGuard { inner: Some(inner), slot, _custody: custody }
 }
 
-fn wait_for_data_io(waiters: &crate::task::waitqueue::WaitQueueHead, object: &live_inode::LiveInode) {
+fn wait_for_data_io(waiters: &crate::task::waitqueue::WaitQueue, object: &live_inode::LiveInode) {
     use crate::task::waitqueue::PrepareOutcome;
-    let outcome = waiters.prepare_to_wait_checked(
+    let outcome = waiters.begin_wait_if(
         crate::task::thread::ThreadState::BlockedOnIO,
         Some(ext2_now_ns().saturating_add(EXT2_LOCK_PARK_TIMEOUT_NS)),
         || object.data_io.load(Ordering::Acquire),
     );
     if let PrepareOutcome::Queued = outcome {
         ext2_schedule_current_wait();
-        waiters.finish_wait();
+        waiters.leave();
     }
 }
 

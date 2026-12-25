@@ -18,7 +18,7 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "accounts/interrupted-write-intact", "accounts/passwd-own", "accounts/password-budget",
             "accounts/passwd-other-refused", "accounts/id-output", "accounts/malformed-isolated",
             "accounts/audit-log", "su/setuid-set", "su/su-wrong-password-refused", "su/su-root-ok",
-            "su/su-nonwheel-refused", "su/su-dash-env", "su/su-logged", "su/passwd-command",
+            "su/su-nonwheel-ok", "su/su-dash-env", "su/su-logged", "su/passwd-command",
             "sudo/sudo-wheel-ok", "sudo/sudo-nonwheel-refused", "sudo/sudo-wrong-password",
             "sudo/sudo-env-reset", "sudo/sudo-bad-policy-mode-refused", "sudo/sudo-cache-session",
             "sudo/sudo-policy-rules", "sudo/sudo-last-match", "sudo/sudo-argv-no-shell",
@@ -80,10 +80,10 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         ]);
     }
     if suite == "users" && only == Some("report-needs") {
-        return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
+        return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/sysfs-block", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
     }
     if suite == "users" && only == Some("devtime-needs") {
-        return Some(&["proc-dev/watchdog-status", "proc-dev/rtc-set-time", "proc-dev/rtc-alarm"]);
+        return Some(&["proc-dev/watchdog-status", "proc-dev/rtc-set-time", "proc-dev/rtc-seconds", "proc-dev/rtc-alarm"]);
     }
     if suite == "users" && only == Some("namespace-needs") {
         return Some(&[

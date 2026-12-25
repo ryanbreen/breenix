@@ -7,7 +7,7 @@
 //! model is that one CPU: the coordinator current and the spinner queued
 //! behind it, a periodic tick, and the round-robin quantum both run-queue
 //! paths apply (`schedule` requeues a still-runnable outgoing thread at the
-//! tail; a switch happens at a tick once the quantum ends or `need_resched`
+//! tail; a switch happens at a tick once the quantum ends or `resched_wanted`
 //! is set). It drives the kernel's own `wait_window` through the
 //! `arch_halt_with_interrupts`, `yield_current` and clock entry points.
 

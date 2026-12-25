@@ -1,8 +1,10 @@
 Usage: sudo [OPTION]... [VAR=VALUE]... COMMAND [ARGUMENT]...
   or:  sudo [OPTION]... [VAR=VALUE]... -i|-s [COMMAND [ARGUMENT]...]
   or:  sudo -l [-U USER] [-u USER] [-g GROUP] [COMMAND [ARGUMENT]...]
+  or:  sudo -e [OPTION]... FILE...
   or:  sudo -v | -k | -K | -V | -h
-Run COMMAND as another user, root by default, if /etc/sudoers allows it.
+Run COMMAND as another user, root by default, if /etc/sudoers allows it. With
+-e, edit copies of each FILE as yourself, and write back what changed.
 
   -u, --user=USER              run as USER, a name or #UID
   -g, --group=GROUP            run with the primary group GROUP, a name or #GID
@@ -14,6 +16,15 @@ Run COMMAND as another user, root by default, if /etc/sudoers allows it.
   -H, --set-home               set HOME to the target's home directory
   -P, --preserve-groups        keep the caller's supplementary groups
   -b, --background             run COMMAND in the background
+  -C, --close-from=NUM         close the descriptors from NUM up, if allowed, and
+                                 not those from the policy's limit up
+  -D, --chdir=DIRECTORY        run COMMAND in DIRECTORY, if allowed
+  -R, --chroot=DIRECTORY       run COMMAND with the root directory DIRECTORY, if
+                                 allowed
+  -T, --command-timeout=TIME   end COMMAND after TIME, if allowed: a number of
+                                 seconds, or numbers with the units d, h, m,
+                                 and s, as in 1h30m
+  -e, --edit                   edit each FILE instead of running a command
   -l, --list                   list the caller's rules, or check COMMAND
                                  against them; -ll shows more
   -U, --other-user=USER        with -l, list the rules of USER
@@ -27,7 +38,7 @@ Run COMMAND as another user, root by default, if /etc/sudoers allows it.
                                  replaced
   -S, --stdin                  read the password from standard input
   -B, --bell                   ring the bell with the prompt
-  -h, --host=HOST              with -l, name HOST in the listing
+  -h, --host=HOST              with -l, list the rules for HOST
       --help                   show this help and exit; so does -h alone
   -V, --version                show version information and exit
       --                       end the options

@@ -9,22 +9,29 @@ use crate::fs::ext2::Ext2Superblock;
 use alloc::vec::Vec;
 use core::mem;
 
-/// Block group descriptor (32 bytes)
-///
-/// Each block group has a descriptor that points to its bitmaps, inode table,
-/// and tracks free space statistics.
+/// One group's entry in the descriptor table, 32 bytes, little-endian (Dave
+/// Poirier, The Second Extended File System, "Block Group Descriptor Table").
+/// The three block numbers count from the start of the filesystem.
 #[repr(C, packed)]
 #[derive(Debug, Clone, Copy)]
 pub struct Ext2BlockGroupDesc {
-    pub bg_block_bitmap: u32,      // Block bitmap block
-    pub bg_inode_bitmap: u32,      // Inode bitmap block
-    pub bg_inode_table: u32,       // Inode table start block
-    pub bg_free_blocks_count: u16, // Free blocks in group
-    pub bg_free_inodes_count: u16, // Free inodes in group
-    pub bg_used_dirs_count: u16,   // Directories in group
+    /// The block with one bit for each block of the group, set when in use.
+    pub bg_block_bitmap: u32,
+    /// The block with one bit for each inode of the group, set when in use.
+    pub bg_inode_bitmap: u32,
+    /// The first block of the group's inodes.
+    pub bg_inode_table: u32,
+    pub bg_free_blocks_count: u16,
+    pub bg_free_inodes_count: u16,
+    /// Inodes of the group that are directories.
+    pub bg_used_dirs_count: u16,
+    /// Fills up a 32-bit word.
     pub bg_pad: u16,
-    _reserved: [u8; 12],
+    /// Kept for later formats, and written back as read.
+    pub _reserved: [u8; 12],
 }
+
+const _: () = assert!(mem::size_of::<Ext2BlockGroupDesc>() == 32);
 
 /// The mount's error for a failed descriptor-table read: a refused buffer is
 /// ENOMEM, not the I/O error a failed read is (E1-15 review M5).

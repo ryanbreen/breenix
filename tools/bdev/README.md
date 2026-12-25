@@ -1,7 +1,7 @@
 # On-box builds and tests
 
 Install the Mac driver with `cargo install --locked --path tools/bdev`.
-It is written in Rust to reuse the existing source snapshot and bsync engine.
+It is written in Rust and shares its comparison of two source trees with bsync.
 
 For tests, create `~/.config/breenix-devbox/bdev.json` with the alias from
 your OpenSSH config and the absolute path to the dedicated source mirror
@@ -49,8 +49,8 @@ bdev test --changed --base HEAD
 ```
 
 `bdev test --links /usr/libexec/breenix/bu head bu` runs the named suites
-through the multi-call binary in that directory on the box. It syncs the
-suite data without a build, and it cannot be combined with `--changed`.
+through the multi-call binary in that directory on the box. It builds nothing,
+and it cannot be combined with `--changed`.
 See [btest](../../userspace/commands/btest/README.md#run-suites-through-the-multi-call-binary).
 
 `--changed` uses `git diff --name-only origin/main...HEAD` and includes
@@ -83,9 +83,11 @@ When that is the first batch, the run does not save a summary.
 
 Each command for a configured host holds a local lock for its box: commands for one box take turns, and
 other boxes do not wait. The test command uses a single SSH
-ControlMaster for bsync, stamp publication and btest. It mirrors
-deletions inside the listed roots, streams JSON case lines and the final
-summary, and saves the summary to
+ControlMaster for the sync, stamp publication and btest. It sends what the
+named suites need: the listed roots without `toolchain/`, and without the
+`suite/` directory of any package that the named ones do not use, and removes those
+from the box's mirror. Run `bdev sync` before the next `bdev build`. The command
+streams JSON case lines and the final summary, and saves the summary to
 `~/Library/Caches/breenix-devbox/runs/<utc-seconds>-<nanoseconds>.json`.
 The exit status comes from btest, and is the highest of a batched run's. Cargo builds and cases run on the box.
 
@@ -102,16 +104,16 @@ as a detached Mac process with a log. The source directory must be
 dedicated to the sync. Use `sync --delete` when a dedicated mirror needs
 to reflect removed or renamed source files. This authorizes removal of
 unexcluded paths inside the listed roots only. Without that flag,
-preflight refuses plans that require removal. Sync skips bsync's reserved
-`.bsync-*` staging paths, so interrupted uploads can be resumed while
-their temporary files remain untouched.
+preflight refuses plans that require removal.
 
 After preflight, the driver removes the previous tree stamp before
 applying any changes. If an interruption leaves no stamp, builds refuse
 until a sync completes.
 
-The sync stages tracked and unignored files from the allowlisted roots
-and uses the bsync engine once per root. `sync.json` lists the roots and
+The sync stages tracked and unignored files from the allowlisted roots,
+asks the box once for the modes and SHA-256 of what it has, and sends the
+files that differ as one compressed tar stream. The others keep their times, so
+Cargo does not rebuild them. `sync.json` lists the roots and
 exclusions. Cargo metadata adds the library dependencies of the commands' two
 workspaces. After all roots have transferred,
 the driver publishes `.btest-tree.json` atomically via `bput`. That stamp
@@ -144,14 +146,23 @@ bdev --host arm64-dev sync-userland --status
 
 The first is the daily step: the named commands, from Wonderland's `main`. The second
 takes every program that a change in Wonderland since the box's own commits can reach,
-through a crate it uses or a file it embeds.
+through a crate it uses or a file it embeds. In the manifest of Wonderland's workspace, a
+profile section for one package counts as a change of that package. The list of members and
+a new or removed entry of `[workspace.dependencies]` count for nothing, because the packages
+that they concern change too. Any other change there takes every program.
 `--wonderland` is another branch or commit, or the path of a checkout, whose commit it
 takes. Commit first, because the box records what it runs. No commit in Breenix is
 involved: these syncs build with the libbreenix of the Breenix commit that the box's
 userland is already at.
 
 `--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
-with Breenix's own programs. With names, it builds only those from that commit.
+with Breenix's own programs, and the shared C library and its loader, `/lib/libc.so` and
+`/lib/ld-breenix.so`, built from that commit. With names, it builds only those from that
+commit; the path of either library names both. A whole
+userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
+
+At its end a sync names each process that still runs a replaced file, a program or a
+library, and `--status` lists them under `outdated`. Restart those to use the new files.
 
 Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`. The sync
 stops, before it builds, if the box's kernel or the libbreenix to build with is older.
@@ -170,14 +181,18 @@ Serialize these runs with other users of the box, as for `sync`.
    `src/userland.rs`), then goes on. The sync does not send those: use
    `scripts/devvm.sh kernel` for the VM or `metal-run install-persistent
    --kernel-only` for the R240.
-3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source`, where
-   only the files that differ get a new time, and builds there with Cargo offline. It
-   builds and lays out the programs alone. A whole userland takes the image build's own
-   recipe, ext2 image included. It stops if the build changed a tracked file, such as a
-   lock file. One build runs at a time on the Mac, and the next one can start while this
-   sync's files go to the box.
-4. It compares the result with the box, and prints `ADD`, `REPLACE`, or `REMOVE` for
-   each difference in `/bin`, `/sbin`, and `/usr`.
+3. It checks both commits out in `~/Library/Caches/breenix-devbox/userland/source-<arch>`, where
+   only the files that differ get a new time, and builds there with Cargo offline, in 8 jobs
+   or `CARGO_BUILD_JOBS`. It
+   builds and lays out the programs in a directory of its own, and lists the owners that the
+   Mac cannot set. No sync makes an ext2 image. For a whole userland the image's own scripts
+   lay the directory out (`scripts/create_ext2_disk.sh --root`), so it has the links, manual
+   pages, and other files of an image too. It stops if the build changed a tracked file, such
+   as a lock file. Builds for the two processors run side by side. One for the same processor waits,
+   and can start while this sync's files go to the box.
+4. It compares the metadata and SHA-256 of each file with what the box has at its path, and
+   prints `ADD`, `REPLACE`, or `REMOVE` for each difference in `/bin`, `/sbin`, `/usr`, and
+   `/lib`.
 5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
    root alone and on the same mount as the programs. To show that each directory it
    changes can take files from there, it links a test file into it and removes the link.
@@ -192,9 +207,15 @@ Serialize these runs with other users of the box, as for `sync`.
 A sync that stops partway needs no repair. Run it again: it installs what still differs,
 and first removes the directory of the one that stopped.
 
-If a named command is a link, the file it runs is installed too. The box's Breenix commit
-then stays the same. A command with several names keeps the old file under the others. The
-next whole sync makes them one file again. Manual pages come with a whole sync.
+The order of text in each language, `/usr/share/wonderland/orders`, is data that commands read
+when they run. Any sync brings it when the box's differs from the file in that Wonderland commit,
+and names it in the sync's `only` beside the commands. If nothing else differs, it goes without a
+build. A Wonderland commit without the file leaves the box's alone.
+
+If a named command is a link, the file it runs is installed too, and so is each symbolic link
+to that file. The box's Breenix commit then stays the same. A command with several hard links
+keeps the old file under the others. The next whole sync makes them one file again. Manual
+pages come with a whole sync.
 
 The image and sync builds use the same userspace recipe. It remaps checkout
 paths and gives rustc stable crate identities. The sync still compares the SHA-256
@@ -233,8 +254,9 @@ therefore arrive with the next image.
 
 Run the Mac checks with `cargo test --locked --manifest-path tools/bdev/Cargo.toml`.
 
-The two `same_commit_` tests need the pinned Rust fork, the image build tools,
-and e2fsprogs. They cross-build ARM64 commands in two temporary trees and
-compare local ext2 images without connecting to a box. After
+The two `same_commit_` tests need the pinned Rust fork and the image build tools.
+They cross-build ARM64 commands in this checkout and in a second tree,
+`target/bdev-cat-images`, and compare what each lays out without connecting to a box. Both keep
+what they compiled, so the tests take seconds after the first run. After
 `scripts/rust-fork.sh sync`, run them from the repository root with
 `nice -n 15 python3 scripts/host_safety.py test --offline --manifest-path tools/bdev/Cargo.toml -j 8 --bin bdev -- same_commit_ --test-threads 8`.

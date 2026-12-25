@@ -146,23 +146,17 @@ pub fn rdtsc_serialized() -> u64 {
     read_cntvct()
 }
 
-/// CNTKCTL_EL1 bits that give EL0 access to the timer registers.
-const CNTKCTL_EL0PCTEN: u64 = 1 << 0;
-const CNTKCTL_EL0VCTEN: u64 = 1 << 1;
-const CNTKCTL_EL0VTEN: u64 = 1 << 8;
-const CNTKCTL_EL0PTEN: u64 = 1 << 9;
-
-/// Let EL0 read the virtual counter (CNTVCT_EL0, and with it CNTFRQ_EL0) on the
-/// calling CPU, as Linux does, and nothing else: EL0 may not read the physical
-/// counter or touch either timer. CNTKCTL_EL1 is per CPU and its reset value is
-/// unknown, so every CPU runs this as it brings up its timer.
+/// Let user mode read this CPU's virtual counter, and nothing else of the timer.
+///
+/// CNTKCTL_EL1 (Arm DDI 0487, "Counter-timer Kernel Control register") has a bit
+/// for each thing EL0 may touch, and its reset value is unknown, so it is
+/// written whole: EL0VCTEN alone. The physical counter, both timers, and the
+/// event stream stay off. With EL0VCTEN set, CNTFRQ_EL0 is readable too.
 pub fn grant_el0_virtual_counter() {
+    const EL0VCTEN: u64 = 1 << 1;
+    // SAFETY: affects only what EL0 may read, from the next return to it.
     unsafe {
-        let mut cntkctl: u64;
-        core::arch::asm!("mrs {}, cntkctl_el1", out(reg) cntkctl, options(nomem, nostack));
-        cntkctl &= !(CNTKCTL_EL0PCTEN | CNTKCTL_EL0VTEN | CNTKCTL_EL0PTEN);
-        cntkctl |= CNTKCTL_EL0VCTEN;
-        core::arch::asm!("msr cntkctl_el1, {}", "isb", in(reg) cntkctl, options(nomem, nostack));
+        core::arch::asm!("msr cntkctl_el1, {}", "isb", in(reg) EL0VCTEN, options(nomem, nostack));
     }
 }
 

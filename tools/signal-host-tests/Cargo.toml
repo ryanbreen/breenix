@@ -7,7 +7,8 @@ license = "MIT OR Apache-2.0"
 # Host model of a row's signal state. It compiles kernel/src/signal/constants.rs
 # and types.rs unchanged, with stand-ins for the kernel items types.rs names
 # (the handler-table slab, the POSIX timers, the clock), and drives
-# SignalState's generation, mask and return-hint rules.
+# SignalState's generation, mask and return-hint rules. build.rs takes the
+# restartable wait's signal check from syscall/mod.rs.
 # Run: cargo test --manifest-path tools/signal-host-tests/Cargo.toml
 
 [workspace]

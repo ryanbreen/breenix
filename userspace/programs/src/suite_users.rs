@@ -127,7 +127,7 @@ static SUITE: Suite = suite(
             case("inet6-stubs", "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)", suite_net_ipv6::stubs),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
             case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
-            case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
+            case("mount-bind", "A bind mount shows a directory at a second place, a move takes the mount and its open files along, and a program that runs through it keeps it busy (EBUSY) and has its flags at /proc/<pid>/exe", suite_mount::bind_and_move),
             case("mount-info", "/proc/<pid>/mountinfo has a line for a tmpfs and its bind that follows a remount and a move", suite_mount::mountinfo),
             case("mount-tmpfs", "A tmpfs keeps to its size=, nr_inodes=, and mode= options", suite_mount::tmpfs_options),
             case("disk-nodes", "Disk and partition nodes are root's alone (EACCES), and their names, numbers, sizes, sector sizes, and ends agree with /proc/partitions", suite_disks::nodes),
@@ -148,10 +148,12 @@ static SUITE: Suite = suite(
             case("login-tag-chain", "One SIGKILL by login-session tag ends a fork chain racing to outrun it", suite_sched_needs::login_tag_chain),
             case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
             case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
+            case("sysfs-block", "Each disk and partition of /proc/partitions has its folder in /sys, reached through /sys/class/block and /sys/dev/block, and BLKRAGET and BLKBSZGET answer", suite_report_needs::sysfs_block),
             case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
             case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
             case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
             case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
+            case("rtc-seconds", "RTC_UIE_ON makes /dev/rtc0 readable at each new second, which a read counts, until RTC_UIE_OFF (EINVAL), and a PC's clock starts its second when it is set: the next one comes half a second later", suite_devtime_needs::rtc_seconds),
             case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
             case("rtcwake", "/sys/class/rtc/rtc0 agrees with /dev/rtc0's requests, a device held with O_PATH opens through /proc/self/fd with its own permission check (EACCES), and rtcwake shows, sets, and disables the alarm, which is off at the end", suite_devtime_needs::rtcwake_class),
             case("ns-links", "/proc/<pid>/ns has ten links whose text, st_dev, and st_ino agree between processes; each names a read-only nsfs file no one may open for writing (EPERM), and another user's are private (EACCES)", suite_namespace_needs::links),
@@ -231,7 +233,7 @@ static SUITE: Suite = suite(
         case("setuid-set", "Exactly su, passwd, chsh, chfn, newgrp, gpasswd, expiry, sudo, crontab, and bprefs-helper are installed set-user-ID root", admin_setuid_set),
         case("su-wrong-password-refused", "su refuses a wrong target password and accepts the right one", su_wrong_password),
         case("su-root-ok", "A wheel member becomes root with root's password", su_root_ok),
-        case("su-nonwheel-refused", "su refuses root to a caller outside wheel without asking for a password", su_nonwheel_refused),
+        case("su-nonwheel-ok", "A caller outside wheel becomes root with root's password", su_nonwheel_ok),
         case("su-dash-env", "su - gives the target's clean login environment and home; plain su keeps the caller's", su_dash_env),
         case("su-logged", "su successes and refusals are recorded in the protected auth log without passwords", su_logged),
         case("passwd-command", "The set-user-ID passwd command changes the caller's own password and no other account's", passwd_command),
@@ -1529,6 +1531,7 @@ fn proc_fd_other() -> CaseResult {
     proc_fd_case::second_user()?;
     proc_fd_case::device_access()?;
     proc_fd_case::names()?;
+    proc_fd_case::program()?;
     let (reader, writer) = io::pipe()?;
     let inherited = format!("/proc/self/fd/{}", reader.raw());
     let result = as_user(B, || {

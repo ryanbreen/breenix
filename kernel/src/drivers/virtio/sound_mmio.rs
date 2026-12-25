@@ -10,7 +10,7 @@ use crate::arch_impl::aarch64::cpu::{dsb_sy, Aarch64Cpu};
 use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::traits::{CpuOps, InterruptController};
 use crate::task::completion::Completion;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use core::ptr::read_volatile;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 
@@ -21,7 +21,7 @@ const NO_COMPLETED_DESC: u32 = u32::MAX;
 struct SoundMmioRequestGate {
     locked: AtomicBool,
     wedged: AtomicBool,
-    waiters: WaitQueueHead,
+    waiters: WaitQueue,
 }
 
 struct SoundMmioRequestGuard<'a> {
@@ -34,7 +34,7 @@ impl SoundMmioRequestGate {
         Self {
             locked: AtomicBool::new(false),
             wedged: AtomicBool::new(false),
-            waiters: WaitQueueHead::new(),
+            waiters: WaitQueue::new(),
         }
     }
 
@@ -82,7 +82,7 @@ impl SoundMmioRequestGate {
 
     fn unlock(&self) {
         self.locked.store(false, Ordering::Release);
-        self.waiters.wake_up_one();
+        self.waiters.notify_one();
     }
 }
 
@@ -90,7 +90,7 @@ impl SoundMmioRequestGuard<'_> {
     fn wedge(&mut self) {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
-        self.gate.waiters.wake_up();
+        self.gate.waiters.notify_all();
     }
 }
 
@@ -903,6 +903,8 @@ fn drain_queue_completion(completion: &SoundMmioQueueCompletion, queue: *const Q
     if used_idx == previous_used_idx {
         return;
     }
+    // The entry below the index is read after it (Virtio 1.2, 2.7.14).
+    super::barrier::read();
 
     let ring_index = (previous_used_idx % 16) as usize;
     let used_elem = unsafe { read_volatile(&(*queue).used.ring[ring_index]) };

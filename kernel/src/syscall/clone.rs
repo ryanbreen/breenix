@@ -219,7 +219,10 @@ pub fn sys_clone_thread(
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
-    if child_stack == 0 || fn_ptr == 0 {
+    // The registers the thread starts with name user addresses, as those that
+    // sigreturn restores do.
+    let user = |address: u64| address != 0 && address < crate::memory::layout::USER_STACK_REGION_END;
+    if !user(child_stack) || !user(fn_ptr) {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     // An FS base must be a user address, as ARCH_SET_FS requires.
@@ -279,10 +282,10 @@ pub fn sys_clone_thread(
         None => return SyscallResult::Err(super::errno::ESRCH as u64),
     };
     // A thread whose group is dying (a group exit or a fatal signal set
-    // `group_exit_code` on every row) creates no thread the kills would miss.
+    // `group_end_status` on every row) creates no thread the kills would miss.
     let group_dying = manager
         .get_process(parent_pid)
-        .is_some_and(|process| process.group_exit_code.is_some());
+        .is_some_and(|process| process.group_end_status.is_some());
     if group_dying
         || !manager.admit_clone_into(parent_pid)
         || !crate::process::limits::fork_allowed(manager, parent_pid)
@@ -597,7 +600,7 @@ pub fn sys_clone_thread(
         child_process.itimers = parent.itimers.clone();
     }
     // Every task runs the image its creator runs.
-    child_process.exe_path = parent.exe_path.clone();
+    child_process.exe = parent.exe.clone();
     child_process.cmdline = parent.cmdline.clone();
     child_process.cmdline_area = parent.cmdline_area;
     // A thread is in its process's process group and session.
@@ -620,6 +623,10 @@ pub fn sys_clone_thread(
     // Threads of a process share its signal dispositions (sys_sigaction keeps
     // the group's copies in step) and start with the creator's signal mask.
     child_process.signals = parent_signals;
+    // A thread of a stopped process starts stopped. A new process does not.
+    if flags & CLONE_THREAD != 0 {
+        crate::signal::delivery::inherit_stop(&mut child_process, parent);
+    }
 
     // Set clear_child_tid for thread exit notification
     if flags & CLONE_CHILD_CLEARTID != 0 && child_tidptr != 0 {
@@ -734,13 +741,13 @@ pub fn sys_clone_thread(
     //
     // Once spawned, the thread may also have run and exited by itself on
     // another CPU, which ends its row too. That row carries no
-    // `group_exit_code`, which only a kill sets. Killing it again marked it
+    // `group_end_status`, which only a kill sets. Killing it again marked it
     // with SIGKILL and status 0, and the signal took the whole group with
     // status 0 while its creator was still running (#1349).
     let child_ended = crate::process::with_process_manager(|manager| {
         manager
             .get_process(child_pid)
-            .map_or(Some(0), |child| match (child.state, child.group_exit_code) {
+            .map_or(Some(0), |child| match (child.state, child.group_end_status) {
                 (crate::process::ProcessState::Terminated(code), Some(_)) => Some(code),
                 _ => None,
             })

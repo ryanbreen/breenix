@@ -372,7 +372,7 @@ impl Pool for NoReserve {
 struct OnCpu(usize);
 
 impl Cpu for OnCpu {
-    fn in_interrupt(&self) -> bool {
+    fn in_irq_context(&self) -> bool {
         false
     }
 

@@ -40,6 +40,12 @@
 .extern trace_eret_to_el0
 
 .equ KERNEL_VIRT_BASE, 0xFFFF000000000000
+/* The per-CPU context count (arch_impl/context_count.rs). Bit 31 is the return
+ * window: while it is set, no exception taken on this CPU switches threads or
+ * replaces the return's saved stack pointer. Only this CPU writes its count,
+ * so a plain load and store change it while interrupts are masked. */
+.equ PERCPU_CONTEXT_COUNT, 32
+.equ RETURN_WINDOW, 0x80000000
 .equ PERCPU_ERET_GUARD_ELR, 120
 .equ PERCPU_ERET_GUARD_SPSR, 128
 .equ PERCPU_ERET_GUARD_SOURCE, 136
@@ -170,36 +176,16 @@ syscall_entry_from_el0:
     cbz x9, .Lskip_ttbr_save
     mrs x10, ttbr0_el1
     str x10, [x9, #80]          /* saved_process_cr3 offset = 80 */
+
+    /* A system call begins with no return window open on this CPU. */
+    ldr w10, [x9, #PERCPU_CONTEXT_COUNT]
+    bic w10, w10, #RETURN_WINDOW
+    str w10, [x9, #PERCPU_CONTEXT_COUNT]
 .Lskip_ttbr_save:
 
     /*
-     * Clear PREEMPT_ACTIVE flag at syscall entry.
-     * This flag is set during syscall return to prevent context switches
-     * from saving kernel register values as userspace context.
-     *
-     * preempt_count is at offset 32, PREEMPT_ACTIVE = 0x10000000 (bit 28)
-     */
-    mrs x9, tpidr_el1
-    cbz x9, .Lskip_preempt_clear
-    ldr w10, [x9, #32]
-    bic w10, w10, #0x10000000   /* Clear bit 28 */
-    str w10, [x9, #32]
-.Lskip_preempt_clear:
-
-    /*
      * Re-enable interrupts now that the exception frame is fully saved
-     * and per-CPU state is consistent. The Rust syscall handler runs
-     * with IRQs enabled, matching Linux's design where syscalls use
-     * preempt_count (not DAIF) for preemption control. This allows
-     * device ISRs (e.g., AHCI SPI 34) to fire during disk I/O syscalls.
-     *
-     * Safety: the deferred-requeue mechanism handles timer interrupts
-     * that fire during the syscall (from_el0=false). When preempt_count>0
-     * (lock held), check_need_resched_and_switch_arm64 processes any
-     * pending deferred requeue but skips the full context switch, leaving
-     * new threads in the ready queue for the next scheduling point.
-     * PREEMPT_ACTIVE is set AFTER check_need_resched_and_switch_arm64
-     * returns (not before), so the deferred requeue is never skipped.
+     * and per-CPU state is consistent.
      */
     msr daifclr, #0x3       /* Unmask IRQ + FIQ */
 
@@ -237,14 +223,6 @@ syscall_entry_from_el0:
      * CRITICAL: Set from_el0=true (x1=1) explicitly. Without this, x1 contains
      * whatever value rust_syscall_handler_aarch64 left (undefined by ABI), causing
      * the context switch code to incorrectly treat this as a kernel-mode return.
-     *
-     * NOTE: PREEMPT_ACTIVE is NOT set before this call. The Rust function
-     * must run with full scheduling capability — including deferred requeue
-     * processing — to prevent threads from being permanently lost. Setting
-     * PREEMPT_ACTIVE before this call caused the function to return early
-     * at the PREEMPT_ACTIVE check, skipping deferred requeue processing.
-     * This left threads orphaned in the DEFERRED_REQUEUE slot, causing a
-     * system hang where forked child processes were never dispatched.
      */
     mov x0, sp
     mov x1, #1
@@ -262,17 +240,14 @@ syscall_entry_from_el0:
     bl aarch64_complete_exception_switch
 .Lsvc_frame_ready:
 
-    /*
-     * Set PREEMPT_ACTIVE to protect register restoration sequence.
-     * This prevents timer interrupts from attempting context switch
-     * while we have mixed kernel/user state during register restore + ERET.
-     */
+    /* The return window opens: the switch check above has seen it closed, and
+     * from here a fault must not switch threads or move this return's SP. */
     mrs x9, tpidr_el1
-    cbz x9, .Lskip_preempt_set
-    ldr w10, [x9, #32]
-    orr w10, w10, #0x10000000   /* Set bit 28 */
-    str w10, [x9, #32]
-.Lskip_preempt_set:
+    cbz x9, .Lsvc_window_open
+    ldr w10, [x9, #PERCPU_CONTEXT_COUNT]
+    orr w10, w10, #RETURN_WINDOW
+    str w10, [x9, #PERCPU_CONTEXT_COUNT]
+.Lsvc_window_open:
 
     /*
      * Restore registers from exception frame.
@@ -426,17 +401,13 @@ syscall_entry_from_el0:
     /* Restore x2, x3 - skip x0/x1 for now */
     ldp x2, x3, [sp, #16]
 
-    /*
-     * Clear PREEMPT_ACTIVE before restoring x0/x1.
-     * Use x0/x1 as scratch (they haven't been restored yet).
-     * Must clear BEFORE ERET so next IRQ can do context switches.
-     */
+    /* The return window closes. Interrupts are masked in PSTATE, and the few
+     * accesses left before ERET are to this frame and the per-CPU block, which
+     * do not fault. x0 and x1 are free. */
     mrs x0, tpidr_el1
-    cbz x0, .Lskip_preempt_final_clear
-    ldr w1, [x0, #32]
-    bic w1, w1, #0x10000000   /* Clear bit 28 */
-    str w1, [x0, #32]
-.Lskip_preempt_final_clear:
+    ldr w1, [x0, #PERCPU_CONTEXT_COUNT]
+    bic w1, w1, #RETURN_WINDOW
+    str w1, [x0, #PERCPU_CONTEXT_COUNT]
 
     /*
      * Restore x0/x1 and switch SP for ERET.
@@ -448,7 +419,7 @@ syscall_entry_from_el0:
      * Solution: save frame.x0 to per-CPU scratch (offset 96), restore x1
      * from the frame, switch SP, then restore x0 from per-CPU scratch.
      *
-     * x0 = tpidr_el1 from PREEMPT_ACTIVE clear above.
+     * x0 = tpidr_el1.
      */
 
     /* Save frame.x0 to per-CPU ERET scratch */

@@ -113,14 +113,16 @@ struct Thread;
 @SPAWN_INHERIT@
 struct Process {
     signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
-    oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_exit_code: Option<i32>,
+    oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_end_status: Option<i32>,
+    namespaces: process::namespaces::Namespaces,
     limits: Arc<process::limits::Limits>, children: ChildList, environment: Vec<Vec<u8>>,
 }
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
         Ok(Self {
             signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir("/"), cred: (), nice: 0, ioprio: 0,
-            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_exit_code: None,
+            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_end_status: None,
+            namespaces: process::namespaces::Namespaces(0),
             limits: Arc::new(process::limits::Limits), children: ChildList::new(), environment: Vec::new(),
         })
     }
@@ -137,6 +139,10 @@ mod syscall {
 }
 mod process {
     #[path = "@ROOT@/kernel/src/process/seccomp.rs"] pub mod seccomp;
+    pub mod namespaces {
+        /// Told apart by a number, to see that a child has its parent's.
+        #[derive(Clone, Debug, PartialEq, Eq)] pub struct Namespaces(pub u32);
+    }
     pub mod limits {
         pub struct Limits;
         impl Limits {
@@ -184,6 +190,7 @@ impl Manager {
         assert_eq!(process.ioprio, 16391);
         assert_eq!(process.oom_score_adj, fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 });
         assert_eq!((process.persona, process.login_tag), (0x20000, 77));
+        assert_eq!(process.namespaces, crate::process::namespaces::Namespaces(7));
         child.limits = inherit.limits;
         child.environment = environment.iter().map(|v| v.to_vec()).collect();
         self.processes.0.insert(pid, child);
@@ -251,6 +258,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
         parent.oom_score_adj = fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 };
         parent.persona = 0x20000;
         parent.login_tag = 77;
+        parent.namespaces = process::namespaces::Namespaces(7);
         // BPF_RET of SECCOMP_RET_ALLOW.
         let mut filter = process::seccomp::Compiler::new(1).unwrap();
         filter.push(process::seccomp::Insn { code: 6, jt: 0, jf: 0, k: 0x7fff_0000 }).unwrap();
@@ -295,6 +303,7 @@ fn an_app_starts_with_the_sessions_environment_in_the_users_home() {
             parent.oom_score_adj = fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 };
             parent.persona = 0x20000;
             parent.login_tag = 77;
+            parent.namespaces = process::namespaces::Namespaces(7);
             parent.cwd = SharedWorkingDir("/home/ud");
             parent.signals.block_signals(sig_mask(SIGTERM));
             parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });

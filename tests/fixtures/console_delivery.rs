@@ -10,7 +10,7 @@ impl<T> Lock<T> {
     fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
 }
 struct Wake;
-impl Wake { fn wake_up_deferred(&self) {} }
+impl Wake { fn notify_all_deferred(&self) {} }
 struct Input { readers: Wake }
 fn vt_input(_: usize) -> Option<Input> { None }
 fn wake_blocked_readers_try() {}
@@ -32,9 +32,6 @@ mod tty {
     #[path = "@kernel/tty/input_source.rs"] pub mod input_source;
     pub use input_source::InputSource;
     pub use line_discipline::LineDiscipline;
-    pub fn read_to_user(_: u64, _: usize, _: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
-        unreachable!()
-    }
     mod driver {
         use super::*;
         pub(super) struct Device {

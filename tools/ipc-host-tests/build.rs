@@ -38,14 +38,39 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     let calls = std::fs::read_to_string(source).unwrap();
     let globals = item_range(&queue, "pub static MQ_NAMES", "/// What fstat reports");
-    let types = item_range(&queue, "pub struct MqInner", "/// Which of a queue");
-    let constructor = item_range(&queue, "impl MessageQueue {", "    pub fn msgsize(");
-    let drop_impl = item_range(&queue, "impl Drop for MessageQueue", "/// Tell a registered process");
+    let types = item_range(&queue, "pub struct MqInner", "fn realtime_ns");
+    let delivery = item_range(&queue, "/// The length of a SIGEV_THREAD cookie.", "/// How a registration asks").to_owned()
+        + &item_range(&queue, "/// What a SIGEV_THREAD registration sends", "impl core::fmt::Debug for Delivery");
+    let transfer = item_range(&queue, "impl MessageQueue {", "    /// mq_notify from process");
+    let gave_up = item_range(&queue, "/// The errno of a call whose wait ended", "/// Tell the registered process");
+    let drop_impl = item_range(&queue, "impl Drop for MessageQueue", "/// The permission bits mq_open's");
     let open = item_range(&queue, "fn wanted_access", "/// A queue's status text");
     let open_descriptor = item_range(&calls, "pub(super) fn open_descriptor", "/// mq_unlink(name)");
     std::fs::write(output.join("mq_admission.rs"),
-        format!("{globals}{types}{constructor}}}\n{drop_impl}{open}mod calls {{\nuse super::*;\n{open_descriptor}}}"))
+        format!("{globals}{delivery}{types}{transfer}}}\n{gave_up}{drop_impl}{open}mod calls {{\nuse super::*;\n{open_descriptor}}}"))
         .unwrap();
+
+    // The readiness of the files the epoll tests watch.
+    let source = "../../kernel/src/ipc/poll.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let poll = std::fs::read_to_string(source).unwrap();
+    let events = item_range(&poll, "/// Poll event flags", "/// pollfd structure");
+    let ipc = item_range(&poll, "        FdKind::Ipc(object)", "        FdKind::StdIo(n)");
+    let pipes = item_range(&poll, "        FdKind::PipeRead(buffer)", "        FdKind::Socket(socket)");
+    let sockets = item_range(&poll, "        FdKind::Socket(socket)", "        FdKind::RegularFile(");
+    let procfs = item_range(&poll, "        FdKind::ProcfsFile(file)", "        FdKind::ProcfsDirectory");
+    let epoll = item_range(&poll, "        FdKind::Epoll(instance)", "    }\n\n    revents\n}");
+    std::fs::write(output.join("poll_files.rs"), format!(
+        "{events}fn look(fd_entry: &FileDescriptor, events: i16) -> i16 {{\n    let mut revents: i16 = 0;\n    \
+         match &fd_entry.kind {{\n{ipc}{pipes}{sockets}{procfs}{epoll}        _ => unreachable!(),\n    }}\n    revents\n}}\n"))
+        .unwrap();
+
+    // What poll and epoll wait on, all but the sleep itself.
+    let source = "../../kernel/src/syscall/multiplex.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let multiplex = std::fs::read_to_string(source).unwrap();
+    let wait_set = item_range(&multiplex, "/// A source a poll-style wait sleeps on.", "    /// Sleep until a source wakes the thread");
+    std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n")).unwrap();
 
     // The /dev/mqueue listing, from its record kinds to the end of the file.
     let source = "../../kernel/src/ipc/mqueue/dev.rs";

@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use super::errno::{
     EAFNOSUPPORT, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, EMSGSIZE, ENOBUFS, ENOMEM,
-    EOPNOTSUPP, EPIPE, EPROTONOSUPPORT, ESOCKTNOSUPPORT, ESRCH,
+    EOPNOTSUPP, EPIPE, EPROTONOSUPPORT, ESOCKTNOSUPPORT, ESRCH, RESTART_CALL,
 };
 use super::{userptr, SyscallResult};
 use crate::ipc::fd::{flags, status_flags, FdKind, FdTableInner, FileDescriptor};
@@ -476,13 +476,21 @@ pub fn sys_accept4(fd: u64, addr_ptr: u64, addrlen_ptr: u64, accept_flags: u64) 
 
 /// connect(fd, addr, addrlen)
 pub fn sys_connect(fd: u64, addr_ptr: u64, addrlen: u64) -> SyscallResult {
-    to_result((|| {
+    let result = (|| {
         let (sk, status) = socket_from_fd(fd as i32)?;
         let addr = read_sockaddr(addr_ptr, addr_len(addrlen)?, sk.family)?;
         let nonblock = status & status_flags::O_NONBLOCK != 0;
         sk.ops().connect(&sk, &addr, nonblock)?;
         Ok(0)
-    })())
+    })();
+    // A TCP socket can owe its outcome to a connect that is made once more
+    // (`socket::tcp`). That call ends here even if it did not get to the socket.
+    if result != Err(RESTART_CALL) {
+        if let Some(thread) = crate::task::thread::current_thread_signals() {
+            thread.end_call();
+        }
+    }
+    to_result(result)
 }
 
 /// shutdown(fd, how)

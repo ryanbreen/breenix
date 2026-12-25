@@ -7,9 +7,11 @@
 use crate::fs::attrs::InodeAttrs;
 use crate::fs::devfs::DeviceType;
 use crate::fs::permissions::Credentials;
-use crate::ipc::fd::{add_reference, FdKind, FileDescriptor};
+use crate::ipc::fd::{add_reference, FdKind, FileDescriptor, ProcfsFile};
 use crate::ipc::fd_flags::O_PATH;
 use crate::syscall::errno::{EACCES, EIO, ENOMEM, ENXIO, EROFS};
+use alloc::sync::Arc;
+use core::sync::atomic::AtomicUsize;
 
 const O_RDONLY: u32 = 0;
 const O_WRONLY: u32 = 1;
@@ -109,7 +111,7 @@ pub(crate) fn open(
         | FdKind::Device(_)
         | FdKind::StdIo(_)
         | FdKind::PtySlave(_)
-        | FdKind::ProcfsFile { .. } => {}
+        | FdKind::ProcfsFile(_) => {}
         FdKind::PtyMaster(_) => return refused,
         _ => return Err(ENXIO as u64), // Sockets and other objects without an owner.
     }
@@ -147,11 +149,11 @@ pub(crate) fn open(
             let (uid, gid, mode) = pair.slave_owner();
             check(InodeAttrs::new(mode, uid, gid), flags, cred)?;
         }
-        FdKind::ProcfsFile { mode, owner, .. } => {
-            if flags & (3 | O_TRUNC) != O_RDONLY && mode & 0o200 == 0 {
+        FdKind::ProcfsFile(file) => {
+            if flags & (3 | O_TRUNC) != O_RDONLY && file.mode & 0o200 == 0 {
                 return Err(EROFS as u64);
             }
-            check(InodeAttrs::new(*mode, owner.0, owner.1), flags, cred)?;
+            check(InodeAttrs::new(file.mode, file.owner.0, file.owner.1), flags, cred)?;
         }
         _ => return refused,
     }
@@ -183,14 +185,18 @@ pub(crate) fn open(
         },
         // Rendered again for the opener, whose view may hold less than the
         // holder's.
-        (FdKind::ProcfsFile { source, inode, mode, owner, .. }, _) => FdKind::ProcfsFile {
-            source,
-            inode,
-            mode,
-            owner,
-            content: crate::fs::procfs::open_entry(source).map_err(|e| e.unsigned_abs() as u64)?,
-            position: 0,
-        },
+        (FdKind::ProcfsFile(file), _) => {
+            let opened = ProcfsFile {
+                source: file.source,
+                inode: file.inode,
+                mode: file.mode,
+                owner: file.owner,
+                content: crate::fs::procfs::open_entry(file.source).map_err(|e| e.unsigned_abs() as u64)?,
+                position: AtomicUsize::new(0),
+                reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
+            };
+            FdKind::ProcfsFile(Arc::try_new(opened).map_err(|_| ENOMEM as u64)?)
+        }
         (kind, _) => kind,
     };
     let mut entry = FileDescriptor::try_opened(kind, flags)?.on_mount(mount);

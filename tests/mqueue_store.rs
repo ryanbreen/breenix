@@ -14,7 +14,38 @@ mod syscall {
 }
 #[path = "../kernel/src/ipc/mqueue/store.rs"]
 mod store;
-use store::*;
+use std::{cell::Cell, rc::Rc};
+use store::{MessageStore as Store, *};
+
+type MessageStore = Store<Call>;
+
+/// A waiting call, whose rank and time the test changes.
+#[derive(Clone, Debug)]
+struct Call {
+    rank: Rc<Cell<i8>>,
+    over: Rc<Cell<bool>>,
+}
+
+impl Call {
+    fn new(rank: i8) -> Self {
+        Self { rank: Rc::new(Cell::new(rank)), over: Rc::default() }
+    }
+}
+
+impl Waiter for Call {
+    fn rank(&self) -> i8 {
+        self.rank.get()
+    }
+    /// The test sets `over` in place of the clock.
+    type Moment = ();
+    fn now() {}
+    fn timed_out(&self, (): &()) -> bool {
+        self.over.get()
+    }
+    fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {
+        look()
+    }
+}
 
 const ENOENT: u64 = 2;
 const EACCES: u64 = 13;
@@ -175,6 +206,111 @@ fn a_full_queue_refuses_a_message_and_hands_it_back() {
     assert_eq!(q.pop(), None);
 }
 
+/// POSIX mq_receive: when a message arrives and several receives wait, the one
+/// that has waited longest gets it, whichever of them runs first.
+#[test]
+fn a_message_is_handed_to_the_receive_that_waited_longest() {
+    let mut q = MessageStore::new(1);
+    let first = q.start_waiting(Call::new(0)).unwrap();
+    let second = q.start_waiting(Call::new(0)).unwrap();
+    q.push(1, b"a".to_vec()).unwrap();
+    assert_eq!(q.take_handed(second), None);
+    // The second receive still waits, so another message passes a queue of
+    // one, and it stays empty; the third is queued.
+    assert!(q.is_awaited());
+    q.push(5, b"b".to_vec()).unwrap();
+    assert!(!q.is_awaited());
+    q.push(9, b"c".to_vec()).unwrap();
+    assert_eq!((q.handovers(), q.len(), q.is_full()), (2, 1, true));
+    assert_eq!(q.take_handed(second), Some((b"b".to_vec(), 5)));
+    assert_eq!(q.take_handed(first), Some((b"a".to_vec(), 1)));
+    assert_eq!(q.take_handed(first), None);
+    assert_eq!(q.pop(), Some((b"c".to_vec(), 9)));
+    assert_eq!(q.pop(), None);
+}
+
+#[test]
+fn a_receive_that_stops_waiting_is_handed_nothing() {
+    let mut q = MessageStore::new(2);
+    let gave_up = q.start_waiting(Call::new(0)).unwrap();
+    let waits = q.start_waiting(Call::new(0)).unwrap();
+    q.stop_waiting(gave_up);
+    q.try_reserve_notification().unwrap();
+    q.push_reserved(0, b"cookie".to_vec());
+    q.push(0, b"sent".to_vec()).unwrap();
+    assert_eq!((q.handovers(), q.len(), q.reserved()), (1, 1, 0));
+    assert_eq!(q.take_handed(gave_up), None);
+    assert_eq!(q.take_handed(waits), Some((b"cookie".to_vec(), 0)));
+    assert_eq!(q.pop(), Some((b"sent".to_vec(), 0)));
+}
+
+/// POSIX mq_send, and `MessageStore`'s reserved places: a notification can
+/// fill the queue past `maxmsg`, and then a message taken makes no place.
+#[test]
+fn a_waiting_send_gets_a_place_only_when_one_is_free() {
+    let mut q = MessageStore::new(1);
+    q.try_reserve_notification().unwrap();
+    q.push(5, b"sent".to_vec()).unwrap();
+    q.push_reserved(0, b"cookie".to_vec());
+    let first = q.start_sending(Call::new(0), 0, b"a".to_vec(), (10, 0)).unwrap();
+    let gave_up = q.start_sending(Call::new(0), 0, b"b".to_vec(), (20, 0)).unwrap();
+    let last = q.start_sending(Call::new(0), 0, b"c".to_vec(), (30, 0)).unwrap();
+    assert_eq!(q.stop_sending(gave_up), Some(b"b".to_vec()));
+    q.pop().unwrap();
+    assert_eq!(q.admit(), None);
+    q.pop().unwrap();
+    assert_eq!(q.admit(), Some(Admitted { from: (10, 0), was_empty: true }));
+    assert_eq!((q.is_sending(first), q.is_sending(last), q.len()), (false, true, 1));
+    assert_eq!(q.stop_sending(first), None);
+    // Room for one of them only, however often it is asked.
+    assert_eq!(q.admit(), None);
+    assert_eq!(q.pop(), Some((b"a".to_vec(), 0)));
+    assert_eq!(q.admit(), Some(Admitted { from: (30, 0), was_empty: true }));
+    assert_eq!((q.admissions(), q.passed()), (2, (4, 3)));
+}
+
+/// POSIX mq_receive with the Priority Scheduling option: the highest priority
+/// goes first, by what it is when the message comes, and a call that left the
+/// line is out of it.
+#[test]
+fn the_highest_priority_in_line_goes_first() {
+    let mut q = MessageStore::new(1);
+    let calls = [Call::new(0), Call::new(3), Call::new(0), Call::new(5)];
+    let [first, second, third, left] = calls.clone().map(|call| q.start_waiting(call).unwrap());
+    calls[2].rank.set(3);
+    q.stop_waiting(left);
+    for (prio, to) in [(1, second), (2, third), (3, first)] {
+        assert_eq!(q.push(prio, vec![prio as u8]), Ok(false));
+        assert_eq!(q.take_handed(to), Some((vec![prio as u8], prio)));
+    }
+}
+
+/// POSIX mq_timedreceive and mq_timedsend: a call whose time ran out before a
+/// message or a place came gets neither, whatever its priority, and also when
+/// the clock was set back before its thread ran.
+#[test]
+fn a_call_whose_time_ran_out_is_passed_over() {
+    let mut q = MessageStore::new(1);
+    let late = Call::new(9);
+    let receive = q.start_waiting(late.clone()).unwrap();
+    assert!(q.is_awaited() && !q.was_too_late(receive));
+    late.over.set(true);
+    assert_eq!(q.push(0, b"1".to_vec()), Ok(true));
+    late.over.set(false);
+    assert_eq!((q.is_awaited(), q.was_too_late(receive), q.len()), (false, true, 1));
+    q.stop_waiting(receive);
+
+    let sends = [(late.clone(), b"2"), (Call::new(0), b"3")]
+        .map(|(call, msg)| q.start_sending(call, 0, msg.to_vec(), (10, 0)).unwrap());
+    late.over.set(true);
+    q.pop().unwrap();
+    assert_eq!(q.admit(), Some(Admitted { from: (10, 0), was_empty: true }));
+    assert_eq!(sends.map(|send| (q.is_sending(send), q.was_too_late(send))), [(true, true), (false, false)]);
+    assert_eq!(q.pop(), Some((b"3".to_vec(), 0)));
+    assert_eq!(q.admit(), None);
+    assert_eq!(q.stop_sending(sends[0]), Some(b"2".to_vec()));
+}
+
 #[test]
 fn a_name_already_in_the_table_is_not_inserted_again() {
     let mut table: NameTable<u32> = NameTable::new();
@@ -190,43 +326,6 @@ fn empty_messages_are_messages() {
     assert_eq!(q.len(), 1);
     assert_eq!(q.pop(), Some((Vec::new(), 3)));
     assert!(q.is_empty());
-}
-
-/// Ranks by thread ID, as the scheduler would report them.
-fn ranks(table: &'static [(u64, u8)]) -> impl Fn(u64) -> u8 {
-    move |id| table.iter().find(|e| e.0 == id).map_or(0, |e| e.1)
-}
-
-const UNRANKED: &[(u64, u8)] = &[];
-
-#[test]
-fn the_highest_ranked_waiter_that_waited_longest_is_served_first() {
-    let mut w = WaitList::new();
-    for id in [10, 11, 12, 13] {
-        w.add(id, None).unwrap();
-    }
-    let rank = ranks(&[(10, 1), (11, 50), (12, 50), (13, 1)]);
-    let mut order = Vec::new();
-    while let Some(next) = w.next_waiting(&rank) {
-        next.done = true;
-        order.push(next.id);
-    }
-    assert_eq!(order, [11, 12, 10, 13]);
-    assert!(!w.any_waiting());
-    assert!(w.get(12).is_some_and(|e| e.done));
-    assert_eq!(w.remove(12).map(|e| e.id), Some(12));
-    assert!(w.get(12).is_none());
-}
-
-#[test]
-fn a_rank_changed_while_waiting_decides_who_is_served() {
-    // Thread 30 began waiting first at the higher rank; thread 31 has been
-    // raised above it since.
-    let mut w = WaitList::new();
-    w.add(30, None).unwrap();
-    w.add(31, None).unwrap();
-    assert_eq!(w.next_waiting(&ranks(&[(30, 50), (31, 1)])).map(|e| e.id), Some(30));
-    assert_eq!(w.next_waiting(&ranks(&[(30, 50), (31, 60)])).map(|e| e.id), Some(31));
 }
 
 #[test]
@@ -259,33 +358,6 @@ fn a_place_given_back_is_not_kept() {
 }
 
 #[test]
-fn a_delivery_left_queued_goes_to_the_best_waiting_receiver() {
-    let mut c: Channel<()> = Channel::new(1);
-    c.receivers.add(40, None).unwrap();
-    c.receivers.add(41, None).unwrap();
-    c.msgs.try_reserve_notification().unwrap();
-    c.msgs.push_reserved(0, b"cookie".to_vec());
-    assert_eq!(c.serve(&ranks(&[(41, 9)])), (true, false));
-    assert_eq!(c.msgs.len(), 0);
-    assert_eq!(c.receivers.get(41).and_then(|w| w.msg.clone()), Some((b"cookie".to_vec(), 0)));
-    assert!(c.receivers.get(40).is_some_and(|w| !w.done));
-    assert_eq!(c.serve(&ranks(UNRANKED)), (false, false));
-}
-
-#[test]
-fn a_send_behind_a_queued_delivery_keeps_the_order() {
-    // A delivery sits queued while a receiver waits; a send then queues
-    // behind it, and the receiver is served the older message.
-    let mut c: Channel<()> = Channel::new(4);
-    c.receivers.add(50, None).unwrap();
-    c.msgs.try_reserve_notification().unwrap();
-    c.msgs.push_reserved(0, b"older".to_vec());
-    assert_eq!(c.send(0, b"newer".to_vec(), &ranks(UNRANKED)), Sent::Queued { notify: None, served: true });
-    assert_eq!(c.receivers.get(50).and_then(|w| w.msg.clone()), Some((b"older".to_vec(), 0)));
-    assert_eq!(c.receive(&ranks(UNRANKED)), Some(((b"newer".to_vec(), 0), false)));
-}
-
-#[test]
 fn the_name_table_lists_in_name_order() {
     let mut table: NameTable<u32> = NameTable::new();
     for (name, v) in [(&b"b"[..], 2), (b"a", 1), (b"c", 3)] {
@@ -295,61 +367,23 @@ fn the_name_table_lists_in_name_order() {
     assert_eq!(listed, [(b"a".to_vec(), 1), (b"b".to_vec(), 2), (b"c".to_vec(), 3)]);
 }
 
+/// getrlimit(2), RLIMIT_MSGQUEUE: a queue counts for its messages at their
+/// longest and for what the kernel keeps with each, so a queue of zero-length
+/// or one-byte messages is not free either.
 #[test]
-fn a_send_with_a_receiver_waiting_hands_the_message_over() {
-    // Capacity 1 and one blocked receiver: the first send goes to the
-    // receiver, so a second, nonblocking send still finds room.
-    let mut c: Channel<&str> = Channel::new(1);
-    c.notify = Some("registration");
-    c.receivers.add(7, None).unwrap();
-    assert_eq!(c.send(3, b"first".to_vec(), &ranks(UNRANKED)), Sent::HandedOff);
-    assert_eq!(c.msgs.len(), 0);
-    assert_eq!(c.receivers.get(7).and_then(|w| w.msg.clone()), Some((b"first".to_vec(), 3)));
-    // The handed-off message used no registration; the second arrives at an
-    // empty queue no receiver waits on, and uses it.
-    assert_eq!(
-        c.send(0, b"second".to_vec(), &ranks(UNRANKED)),
-        Sent::Queued { notify: Some("registration"), served: false }
-    );
-    assert_eq!(c.msgs.len(), 1);
-    assert_eq!(c.send(0, b"third".to_vec(), &ranks(UNRANKED)), Sent::Full(b"third".to_vec()));
-}
-
-#[test]
-fn a_message_into_a_nonempty_queue_uses_no_registration() {
-    let mut c: Channel<u8> = Channel::new(4);
-    assert_eq!(c.send(0, b"a".to_vec(), &ranks(UNRANKED)), Sent::Queued { notify: None, served: false });
-    c.notify = Some(1);
-    assert_eq!(c.send(0, b"b".to_vec(), &ranks(UNRANKED)), Sent::Queued { notify: None, served: false });
-    assert_eq!(c.notify, Some(1));
-}
-
-#[test]
-fn a_receive_from_a_full_queue_queues_the_next_senders_message() {
-    let mut c: Channel<()> = Channel::new(1);
-    assert_eq!(c.send(0, b"full".to_vec(), &ranks(UNRANKED)), Sent::Queued { notify: None, served: false });
-    c.senders.add(20, Some((b"low".to_vec(), 9))).unwrap();
-    c.senders.add(21, Some((b"high".to_vec(), 1))).unwrap();
-    let rank = ranks(&[(20, 1), (21, 60)]);
-    let (taken, served) = c.receive(&rank).unwrap();
-    assert_eq!(taken, (b"full".to_vec(), 0));
-    assert!(served);
-    // The higher-ranked sender got the room, though its message's priority
-    // is lower.
-    assert!(c.senders.get(21).is_some_and(|w| w.done));
-    assert!(c.senders.get(20).is_some_and(|w| !w.done));
-    assert_eq!(c.receive(&rank), Some(((b"high".to_vec(), 1), true)));
-    assert_eq!(c.receive(&rank), Some(((b"low".to_vec(), 9), false)));
-    assert_eq!(c.receive(&rank), None);
-}
-
-#[test]
-fn a_queue_is_charged_its_messages_and_their_bookkeeping() {
-    assert_eq!(queue_bytes(10, 8192), 10 * 8192 + 10 * 48 + 10 * 48);
-    assert_eq!(queue_bytes(65536, 1), 65536 + 65536 * 48 + 32768 * 48);
-    // The default limit holds nine queues of the default size.
-    let default = queue_bytes(10, 8192);
-    assert_eq!(DEFAULT_MSGQUEUE_BYTES / default, 9);
+fn a_queue_counts_for_all_that_it_can_hold() {
+    let kept = |maxmsg: usize, msgsize: usize| {
+        MessageStore::footprint(maxmsg, msgsize) - maxmsg as u64 * msgsize as u64
+    };
+    // A message's priority, its place in line, and where its bytes are.
+    assert!(kept(1, 1) >= 4 + 8 + 24, "{}", kept(1, 1));
+    // The same for each message, whatever its length.
+    for (maxmsg, msgsize) in [(10, 8192), (65536, 1), (65536, 16 << 20)] {
+        assert_eq!(kept(maxmsg, msgsize), maxmsg as u64 * kept(1, 1));
+    }
+    // The default limit is room for several queues of the default size.
+    let (maxmsg, msgsize) = check_attr(None, false).unwrap();
+    assert!(DEFAULT_MSGQUEUE_BYTES / MessageStore::footprint(maxmsg, msgsize) >= 8);
 }
 
 #[test]

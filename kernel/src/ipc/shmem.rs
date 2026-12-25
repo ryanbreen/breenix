@@ -9,7 +9,7 @@ mod object;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
 use crate::memory::vma::{MmapFlags, Protection, Vma};
-use crate::syscall::errno::{EAGAIN, EINVAL, ENOMEM, EOVERFLOW, ESRCH};
+use crate::syscall::errno::{EAGAIN, EEXIST, EINVAL, ENOMEM, EOVERFLOW, ESRCH};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::sync::Arc;
 pub use namespace::{
@@ -19,7 +19,7 @@ pub use namespace::{
 pub(crate) use namespace::{mmap_source, mmap_shm, ShmFile};
 pub(crate) use object::release_frame;
 pub(crate) use object::Frame;
-pub use object::{page_count, MappingOrigin, ShmMapping, ShmObject};
+pub use object::{page_count, Attachment, MappingOrigin, ShmMapping, ShmObject};
 #[cfg(target_arch = "x86_64")]
 use x86_64::{structures::paging::{Page, Size4KiB}, VirtAddr};
 
@@ -40,7 +40,7 @@ pub fn map_object(
         prot,
         flags,
         0,
-        MappingOrigin::SysV,
+        MappingOrigin::attached,
         prot.contains(Protection::WRITE),
     )
 }
@@ -53,7 +53,7 @@ pub fn map_window(obj: &Arc<ShmObject>, len: u64, writable: bool) -> Result<u64,
     } else {
         Protection::READ
     };
-    map_range(obj, 0, len, prot, MmapFlags::SHARED, 0, MappingOrigin::Window, writable)
+    map_range(obj, 0, len, prot, MmapFlags::SHARED, 0, |_| MappingOrigin::Window, writable)
 }
 
 /// Atomically refuse an occupied fixed address, for shmat without SHM_REMAP.
@@ -73,11 +73,12 @@ pub fn map_object_noreplace(
         prot,
         flags,
         0,
-        MappingOrigin::SysV,
+        MappingOrigin::attached,
         prot.contains(Protection::WRITE),
     )
 }
 
+/// Map `obj` from byte `offset`; `origin` gives the mapping's from its address.
 fn map_range(
     obj: &Arc<ShmObject>,
     addr: u64,
@@ -85,7 +86,7 @@ fn map_range(
     prot: Protection,
     flags: MmapFlags,
     offset: u64,
-    origin: MappingOrigin,
+    origin: fn(u64) -> MappingOrigin,
     may_write: bool,
 ) -> Result<u64, u64> {
     map_range_with_reader(obj, addr, len, prot, flags, offset, origin, may_write, None)
@@ -95,12 +96,40 @@ fn map_range(
 pub fn map_window_reader(obj: &Arc<ShmObject>, len: u64,
     reader: Arc<crate::window::readers::Reader>) -> Result<u64, u64> {
     map_range_with_reader(obj, 0, len, Protection::READ, MmapFlags::SHARED, 0,
-        MappingOrigin::Window, false, Some(reader))
+        |_| MappingOrigin::Window, false, Some(reader))
+}
+
+/// Where a mapping of `len` bytes, a whole number of pages, starts, as mmap(2)
+/// has it: at `addr` with MAP_FIXED, or with MAP_FIXED_NOREPLACE when nothing
+/// is mapped there (else EEXIST); otherwise at the hint `addr` if it is free,
+/// or below the mapping hint, neither of which MAP_32BIT allows (ENOMEM). The
+/// mapping lock held exclusive.
+fn place(
+    process: &mut crate::memory::address_space::SpaceMut<'_>, addr: u64, len: u64, flags: MmapFlags,
+) -> Result<u64, u64> {
+    use crate::memory::vma::{MMAP_REGION_END, MMAP_REGION_START};
+    let noreplace = flags.contains(MmapFlags::FIXED_NOREPLACE);
+    if flags.wants_first_2_gb() {
+        return Err(ENOMEM as u64);
+    }
+    if !noreplace && !flags.contains(MmapFlags::FIXED) {
+        return crate::syscall::mmap::free_hint(process, addr, len)
+            .or_else(|| memory_common::place_below_hint(process, len))
+            .ok_or(ENOMEM as u64);
+    }
+    let end = addr
+        .checked_add(len)
+        .filter(|&end| memory_common::is_page_aligned(addr) && addr >= MMAP_REGION_START && end <= MMAP_REGION_END)
+        .ok_or(EINVAL as u64)?;
+    if noreplace && process.mapping.overlapping_vma(addr, end).is_some() {
+        return Err(EEXIST as u64);
+    }
+    Ok(addr)
 }
 
 fn map_range_with_reader(
     obj: &Arc<ShmObject>, addr: u64, len: u64, prot: Protection, flags: MmapFlags,
-    offset: u64, origin: MappingOrigin, may_write: bool,
+    offset: u64, origin: fn(u64) -> MappingOrigin, may_write: bool,
     reader: Option<Arc<crate::window::readers::Reader>>,
 ) -> Result<u64, u64> {
     if len == 0 || !memory_common::is_page_aligned(offset) {
@@ -118,63 +147,8 @@ fn map_range_with_reader(
     let address_space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
     let (start, populate) = {
         let process = &mut address_space.change_current();
-        let fixed = flags.contains(MmapFlags::FIXED) || flags.contains(MmapFlags::FIXED_NOREPLACE);
-        #[cfg(target_arch = "x86_64")]
-        let low = flags.bits() & 0x40 != 0 && !fixed;
-        #[cfg(target_arch = "aarch64")]
-        let low = false;
-        let floor = if low {
-            0x4000_0000
-        } else {
-            crate::memory::vma::MMAP_REGION_START
-        };
-        let ceiling = if low {
-            0x8000_0000
-        } else {
-            crate::memory::vma::MMAP_REGION_END
-        };
-        let in_range = |start: u64| {
-            memory_common::is_page_aligned(start)
-                && start >= floor
-                && start
-                    .checked_add(len)
-                    .is_some_and(|end| end <= crate::memory::vma::MMAP_REGION_END)
-        };
-        if process.tables.table.is_none() {
-            return Err(ENOMEM as u64);
-        }
         let hint = process.mapping.mmap_hint;
-        let start = if fixed {
-            if !in_range(addr) {
-                return Err(EINVAL as u64);
-            }
-            addr
-        } else {
-            let requested = memory_common::round_down_to_page(addr);
-            if in_range(requested)
-                && process.mapping.overlapping_vma(requested, requested + len).is_none()
-            {
-                requested
-            } else {
-                if low {
-                    let mut end = ceiling;
-                    loop {
-                        let start = end
-                            .checked_sub(len)
-                            .filter(|a| *a >= floor)
-                            .ok_or(ENOMEM as u64)?;
-                        if let Some(vma) = process.mapping.overlapping_vma(start, end)
-                        {
-                            end = vma.start.as_u64();
-                        } else {
-                            break start;
-                        }
-                    }
-                } else {
-                    memory_common::place_below_hint(process, len).ok_or(ENOMEM as u64)?
-                }
-            }
-        };
+        let start = place(process, addr, len, flags)?;
         // MAP_LOCKED locks the mapping as mlock would: past RLIMIT_MEMLOCK is
         // EAGAIN (mmap(2)), and room for the lock is reserved, before the
         // range is cleared, so a refusal leaves the mapping a MAP_FIXED
@@ -208,11 +182,11 @@ fn map_range_with_reader(
         }
         let mut vma = Vma::new(
             VirtAddr::new(start),
-            VirtAddr::new(start + len),
+            crate::memory::vma::RangeEnd::new(start + len),
             prot,
             flags,
         );
-        let mut mapping = ShmMapping::with_origin(obj, origin, may_write);
+        let mut mapping = ShmMapping::with_origin(obj, origin(start), may_write);
         mapping.tree_reader = reader;
         vma.shm = Some(mapping);
         vma.shm_offset = offset;
@@ -237,17 +211,6 @@ fn map_range_with_reader(
         let _ = crate::syscall::memory_advice::populate(start, start + len);
     }
     Ok(start)
-}
-
-pub fn object_at(addr: u64) -> Option<Arc<ShmObject>> {
-    let space = crate::memory::address_space::current()?;
-    let mapping = space.read();
-    let object = mapping.vmas.iter().find_map(|v| {
-        let m = v.shm.as_ref()?;
-        m.matches_attachment(v.start.as_u64(), v.shm_offset, addr)
-            .then(|| m.object().clone())
-    });
-    object
 }
 
 /// Allocate backing outside the mapping lock, then callers revalidate their

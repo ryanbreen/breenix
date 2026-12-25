@@ -712,11 +712,14 @@ pub fn numbers() -> Result<Vec<u8>, i32> {
     Ok(found)
 }
 
-/// The size in bytes and the counters of device `number` while it has a file.
-pub fn listing(number: u8) -> Option<(u64, Option<&'static Stats>)> {
+/// The size in bytes, the sector size, whether it refuses writes, and the
+/// counters of device `number` while it has a file.
+pub fn listing(number: u8) -> Option<(u64, u64, bool, Option<&'static Stats>)> {
     let attachment = slot(number).lock().attached.clone()?;
     let geometry = *attachment.geometry.lock();
-    Some((geometry.sectors * u64::from(geometry.block), attachment.stats))
+    let block = u64::from(geometry.block);
+    let read_only = geometry.read_only || attachment.marked_read_only.load(Ordering::Acquire);
+    Some((geometry.sectors * block, block, read_only, attachment.stats))
 }
 
 // -------------------------------------------------------- threads and caches

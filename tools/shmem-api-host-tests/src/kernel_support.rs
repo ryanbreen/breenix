@@ -51,7 +51,7 @@ pub mod process {
     }
     pub struct Signals;
     impl Signals {
-        pub fn force_signal(&mut self, _s: u32, _i: crate::signal::types::SigInfo) {}
+        pub fn raise_unavoidable(&mut self, _s: u32, _i: crate::signal::types::SigInfo) {}
     }
     pub struct Process {
         pub id: ProcessId,
@@ -127,6 +127,11 @@ pub mod process {
 pub mod address_space {
     use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+    thread_local! {
+        /// What another process does before the next call for this row's space.
+        pub static BEFORE_CURRENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
+
     pub struct Mapping {
         pub vmas: Vec<crate::memory::vma::Vma>,
         pub mmap_hint: u64,
@@ -199,6 +204,9 @@ pub mod address_space {
     /// The space of the current thread's row, read with PROCESS_MANAGER
     /// released again before the caller locks the space.
     pub fn current() -> Option<Arc<AddressSpace>> {
+        if let Some(other) = BEFORE_CURRENT.take() {
+            other();
+        }
         let row = crate::CURRENT.with(|c| c.get());
         crate::process::manager().as_ref()?.rows.get(&row)?.address_space.clone()
     }

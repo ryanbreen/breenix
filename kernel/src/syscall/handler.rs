@@ -184,13 +184,13 @@ fn emit_ring3_syscall_marker() {
 pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     // Increment preempt count FIRST (prevents scheduling during syscall)
     // CRITICAL: No logging before this point - timer interrupt + logger lock = deadlock
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     // Verify this came from userspace (security check)
     if !frame.is_from_userspace() {
         // Don't log here - just return error
         frame.set_return_value(u64::MAX); // Error
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         return;
     }
 
@@ -322,7 +322,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             check_and_deliver_signals_on_syscall_return(frame);
             crate::task::thread::resume_user_time();
             crate::irq_log::flush_local_try();
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             return;
         }
         Some(SyscallNumber::Ioctl) => super::ioctl::sys_ioctl(args.0, args.1, args.2),
@@ -598,20 +598,17 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             trace_exit(val as i64);
             frame.set_return_value(val);
         }
+        SyscallResult::Err(errno) if errno == super::errno::RESTART_CALL as u64 => {
+            trace_exit(-(errno as i64));
+            // No result: RAX keeps the number for the call made once more.
+            frame.rip = super::send_back(frame.rip);
+        }
         SyscallResult::Err(errno) => {
             // Trace syscall exit with error (negative errno)
             trace_exit(-(errno as i64));
             // Return -errno in RAX for errors (Linux convention)
             frame.set_return_value((-(errno as i64)) as u64);
         }
-    }
-
-    // A wait a signal interrupted, to be resumed (SA_RESTART): return to the
-    // 2-byte `int 0x80` with the syscall number back in RAX, so the syscall
-    // runs again after any handler. The arguments are untouched.
-    if matches!(result, SyscallResult::Err(e) if e == super::errno::ERESTARTSYS as u64) {
-        frame.rax = syscall_num;
-        frame.rip -= 2;
     }
 
     // CRITICAL: Check for pending signals before returning to userspace
@@ -631,7 +628,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     crate::irq_log::flush_local_try();
 
     // Decrement preempt count on syscall exit
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 /// Ask the filters of `thread`, the calling thread, about the call in `frame`.
@@ -669,7 +666,7 @@ fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut SyscallFr
     }
     check_and_deliver_signals_on_syscall_return(frame);
     crate::task::thread::resume_user_time();
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     true
 }
 
@@ -749,7 +746,7 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
             // waits out a holder on another CPU. A deferred SIGKILL cannot
             // wait for that.
             crate::signal::delivery::exit_if_killed_on_syscall_return();
-            crate::per_cpu::set_need_resched(true);
+            crate::per_cpu::set_resched_wanted(true);
             return false;
         }
     };
@@ -841,7 +838,7 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
                 // Not written, or not committed: the signal stays pending
                 // for this return's reschedule check.
                 _ => {
-                    crate::per_cpu::set_need_resched(true);
+                    crate::per_cpu::set_resched_wanted(true);
                     return false;
                 }
             }

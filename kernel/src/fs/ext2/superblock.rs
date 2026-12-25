@@ -15,53 +15,63 @@ const SUPERBLOCK_OFFSET: usize = 1024;
 /// `s_state` bit: errors were detected, so the filesystem needs checking.
 pub const EXT2_ERROR_FS: u16 = 2;
 
-/// The most links an inode may have (Linux `EXT2_LINK_MAX`).
-pub const EXT2_LINK_MAX: u16 = 32000;
+/// Most names one inode may have, which pathconf(3) reports as `_PC_LINK_MAX`
+/// (`libbreenix-libc`, `conf.rs`). The count on disk has 16 bits, so this
+/// leaves it room.
+pub const MAX_LINKS: u16 = 32_000;
 
-/// ext2 superblock - always at byte offset 1024 from start of device
+/// The superblock as it lies on the disk, 1024 bytes, little-endian (Dave
+/// Poirier, The Second Extended File System, "Superblock Structure").
 ///
-/// The superblock contains all the information about the filesystem layout,
-/// including block size, number of inodes, block groups, and feature flags.
+/// The fields the kernel uses have the document's names. It writes the other
+/// bytes back as it read them, so they are kept together under a name that
+/// says what they hold.
 #[repr(C, packed)]
 #[derive(Debug, Clone, Copy)]
 pub struct Ext2Superblock {
-    pub s_inodes_count: u32,      // Total inodes
-    pub s_blocks_count: u32,      // Total blocks
-    pub s_r_blocks_count: u32,    // Reserved blocks
-    pub s_free_blocks_count: u32, // Free blocks
-    pub s_free_inodes_count: u32, // Free inodes
-    pub s_first_data_block: u32,  // First data block (0 for 1024+ block sizes, 1 for 1024)
-    pub s_log_block_size: u32,    // Block size = 1024 << s_log_block_size
-    pub s_log_frag_size: u32,     // Fragment size
-    pub s_blocks_per_group: u32,  // Blocks per group
-    pub s_frags_per_group: u32,   // Fragments per group
-    pub s_inodes_per_group: u32,  // Inodes per group
-    pub s_mtime: u32,             // Mount time
-    pub s_wtime: u32,             // Write time
-    pub s_mnt_count: u16,         // Mount count
-    pub s_max_mnt_count: u16,     // Max mount count
-    pub s_magic: u16,             // Magic number (0xEF53)
-    pub s_state: u16,             // State (clean/errors)
-    pub s_errors: u16,            // Error handling
-    pub s_minor_rev_level: u16,   // Minor revision
-    pub s_lastcheck: u32,         // Last check time
-    pub s_checkinterval: u32,     // Check interval
-    pub s_creator_os: u32,        // Creator OS
-    pub s_rev_level: u32,         // Revision level
-    pub s_def_resuid: u16,        // Default UID for reserved blocks
-    pub s_def_resgid: u16,        // Default GID for reserved blocks
-    // Extended superblock fields (rev 1+)
-    pub s_first_ino: u32,         // First non-reserved inode
-    pub s_inode_size: u16,        // Inode size
-    pub s_block_group_nr: u16,    // Block group number of this superblock
-    pub s_feature_compat: u32,    // Compatible features
-    pub s_feature_incompat: u32,  // Incompatible features
-    pub s_feature_ro_compat: u32, // Read-only compatible features
-    pub s_uuid: [u8; 16],         // UUID
-    pub s_volume_name: [u8; 16],  // Volume name
-    // Padding to 1024 bytes total
-    _reserved: [u8; 788],
+    /// Inodes in the filesystem, used and free, over all groups.
+    pub s_inodes_count: u32,
+    /// Blocks in the filesystem, used, free, and reserved.
+    pub s_blocks_count: u32,
+    /// Blocks set aside for the superuser.
+    pub s_r_blocks_count: u32,
+    /// Blocks no file and no table uses, the reserved ones included.
+    pub s_free_blocks_count: u32,
+    pub s_free_inodes_count: u32,
+    /// The block that holds the superblock: 1 with 1024-byte blocks, else 0.
+    pub s_first_data_block: u32,
+    /// The block size is 1024 shifted left by this.
+    pub s_log_block_size: u32,
+    /// The size of a fragment, in the same form. Fragments were never used.
+    pub fragment_size: u32,
+    pub s_blocks_per_group: u32,
+    pub fragments_per_group: u32,
+    pub s_inodes_per_group: u32,
+    /// Bytes 44 to 55: when it was last mounted and written, how often it was
+    /// mounted since its last check, and after how many mounts to check it.
+    pub mount_history: [u8; 12],
+    /// `EXT2_SUPER_MAGIC`.
+    pub s_magic: u16,
+    /// Bit 0 set after a clean unmount, bit 1 (`EXT2_ERROR_FS`) after errors.
+    pub s_state: u16,
+    /// Bytes 60 to 75: what to do about an error, the minor revision, when it
+    /// was last checked and how often to, and the system that made it.
+    pub check_policy: [u8; 16],
+    /// 0 for the first format, whose inode size and first free inode are
+    /// fixed, and 1 for the one with the two fields below.
+    pub s_rev_level: u32,
+    /// Bytes 80 to 83: the user and the group the reserved blocks are for.
+    pub reserved_blocks_owner: [u16; 2],
+    /// The first inode a file may have. Those before it are for the system.
+    pub s_first_ino: u32,
+    /// Bytes from one inode to the next in the tables.
+    pub s_inode_size: u16,
+    /// Bytes 90 to 1023: which group this copy is in, the feature bits, the
+    /// identifier and the label, and what later features put here.
+    pub other_features: [u8; 934],
 }
+
+const _: () = assert!(mem::size_of::<Ext2Superblock>() == 1024);
 
 impl Ext2Superblock {
     /// Read superblock from block device (always at offset 1024)

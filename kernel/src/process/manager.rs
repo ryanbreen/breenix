@@ -107,8 +107,38 @@ impl ProcessRowMap for BTreeMap<ProcessId, Process> {
 /// Done by `process_task::wake_group_parent`.
 pub(crate) struct GroupExited {
     pub(crate) signal_wake: Option<u64>,
-    pub(crate) parent_tid: Option<u64>,
+    pub(crate) waiters: Option<ChildWaiters>,
     pub(crate) reaped: Option<Process>,
+}
+
+/// The threads of a process to wake for a change of one of its children: its
+/// exit, stop, or continue, or that another thread has reaped it. A child
+/// belongs to the whole process (POSIX wait), so any thread may be waiting for
+/// it. Whoever makes the change names them in the same PROCESS_MANAGER hold,
+/// without allocating, and wakes them once it is released
+/// (`process_task::wake_child_waiters`); a thread that starts to wait later
+/// sees the change itself. So when a child is reaped before its exit has named
+/// the waiters, the reap wakes them. A process with more threads than fit is
+/// named in turns, each after the last row of the one before.
+#[derive(Clone, Copy)]
+pub(crate) struct ChildWaiters {
+    group: u64,
+    threads: [u64; Self::ROOM],
+    count: usize,
+    last: ProcessId,
+}
+
+impl ChildWaiters {
+    const ROOM: usize = 8;
+
+    pub(crate) fn threads(&self) -> &[u64] {
+        &self.threads[..self.count]
+    }
+
+    /// Whether there may be more threads than these.
+    pub(crate) fn full(&self) -> bool {
+        self.count == Self::ROOM
+    }
 }
 
 /// Outcome of the two-event join's reap arm.
@@ -127,7 +157,7 @@ pub(crate) struct PreparedExecImage {
     loaded_elf: crate::elf::LoadedElf,
     exec_vmas: crate::memory::vma_index::VmaIndex,
     program_name: Option<String>,
-    exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
+    exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
     cmdline: alloc::sync::Arc<Vec<u8>>,
     /// Where the argument strings lie on the new stack (`argv_area`).
     cmdline_area: (u64, u64, u64),
@@ -156,7 +186,7 @@ const FIRST_ENVIRONMENT: [&[u8]; 5] = [
 /// What a spawned child takes from its parent, prepared before the child is
 /// built so the row has it when it is inserted (E1-13).
 pub(crate) struct SpawnInherit {
-    exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
+    exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
     parent: ProcessId,
     pgid: ProcessId,
     cwd: crate::fs::namei::SharedWorkingDir,
@@ -374,6 +404,9 @@ pub(crate) struct ExecRoom {
     /// drops or by the caller after `take_closes`.
     closes: crate::ipc::fd::DeferredFdCloses,
     held: Option<HeldExecRoom>,
+    /// The program the commit replaced: its last holder lets go of the file,
+    /// which must not happen under PROCESS_MANAGER.
+    retired_exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
 }
 
 impl ExecRoom {
@@ -418,7 +451,7 @@ impl ProcessManager {
         let held = crate::process::with_process_manager(|manager| manager.hold_exec_room(pid, &prepared, &mut closes))
             .unwrap_or(Err("exec allocation failed"))
             .map_err(crate::syscall::exec::manager_errno)?;
-        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held) })
+        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held), retired_exe: None })
     }
 
     /// `prepare_exec_room` for a caller that holds PROCESS_MANAGER (the
@@ -431,7 +464,7 @@ impl ProcessManager {
     ) -> Result<ExecRoom, &'static str> {
         let mut closes = crate::ipc::fd::DeferredFdCloses::default();
         let held = self.hold_exec_room(pid, &prepared, &mut closes)?;
-        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held) })
+        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held), retired_exe: None })
     }
 
     /// The room an exec commit takes that can be refused (E1-13, #3371 review
@@ -904,19 +937,6 @@ impl ProcessManager {
         )?;
         crate::serial_println!("manager.create_process: ProcessPageTable created");
 
-        // WORKAROUND: We'd like to clear existing userspace mappings before loading ELF
-        // but since L3 tables are shared between processes, unmapping pages affects
-        // all processes sharing that table. This causes double faults.
-        // For now, we'll skip this and let the ELF loader fail on "page already mapped"
-        // errors for the second process.
-        /*
-        page_table.clear_userspace_for_exec()
-            .map_err(|e| {
-                log::error!("Failed to clear userspace mappings: {}", e);
-                "Failed to clear userspace mappings"
-            })?;
-        */
-
         // Load the ELF binary into the process's page table
         // Use the standard userspace base address for all processes
         crate::serial_println!("manager.create_process: Loading ELF into page table");
@@ -1052,7 +1072,7 @@ impl ProcessManager {
         );
         if let Some(ref mut page_table) = space.tables.table {
             let stack_bottom = stack_top - USER_STACK_SIZE as u64;
-            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom, stack_top)
+            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom.as_u64()..stack_top.as_u64())
                 .map_err(|e| {
                     log::error!("Failed to map user stack to process page table: {}", e);
                     "Failed to map user stack in process page table"
@@ -1289,7 +1309,7 @@ impl ProcessManager {
         space.tables.stack_bottom = stack_bottom.as_u64();
 
         if let Some(ref mut page_table) = space.tables.table {
-            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom, stack_top)
+            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom.as_u64()..stack_top.as_u64())
                 .map_err(|e| {
                     log::error!(
                         "create_process_with_argv: Failed to map user stack to process page table: {}",
@@ -1354,7 +1374,7 @@ impl ProcessManager {
         let copy = match inherit {
             None => None,
             Some(inherit) => {
-                process.exe_path = inherit.exe_path;
+                process.exe = inherit.exe;
                 process.parent = Some(inherit.parent);
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
@@ -1396,17 +1416,13 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating the child.
         if !crate::process::limits::fork_allowed(self, parent_pid) {
             return Err("Process limit exceeded");
         }
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "spawn allocation failed")?;
         let (inherit, cred) = {
             let parent = self
                 .processes
@@ -1416,11 +1432,11 @@ impl ProcessManager {
             // found it inside this call) starts no process, as a fork refuses
             // (`end_fork_copy`): a group or login-session kill that already
             // passed it would miss the child.
-            if parent.group_exit_code.is_some() {
+            if parent.group_end_status.is_some() {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
-                exe_path,
+                exe,
                 parent: parent_pid,
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
@@ -1575,8 +1591,7 @@ impl ProcessManager {
         let initial_tpidr_el0 = if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(
                 page_table,
-                VirtAddr::new(user_stack_bottom),
-                VirtAddr::new(user_stack_top),
+                user_stack_bottom..user_stack_top,
             )
             .map_err(|e| {
                 crate::serial_println!(
@@ -1656,8 +1671,7 @@ impl ProcessManager {
 
     /// Create a new process from an ELF binary with argc/argv support (ARM64 version)
     ///
-    /// This is like `create_process` but also sets up argc/argv on the stack
-    /// following the Linux ABI convention:
+    /// This is like `create_process` but also sets up argc/argv on the stack.
     ///
     /// Stack layout at _start (from high to low addresses):
     /// - argv strings (null-terminated)
@@ -1830,8 +1844,7 @@ impl ProcessManager {
         let initial_tpidr_el0 = if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(
                 page_table,
-                VirtAddr::new(user_stack_bottom),
-                VirtAddr::new(user_stack_top),
+                user_stack_bottom..user_stack_top,
             )
             .map_err(|e| {
                 log::error!(
@@ -1846,7 +1859,7 @@ impl ProcessManager {
             return Err("Process page table not available for stack mapping");
         };
 
-        // Set up argc/argv/envp/auxv on the stack following Linux ABI
+        // Set up argc/argv/envp/auxv on the stack.
         // The stack is now mapped, so we can write to it via physical addresses
         process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, envp));
         let initial_sp = if let Some(ref page_table) = space.tables.table {
@@ -1900,24 +1913,17 @@ impl ProcessManager {
         Ok(copy)
     }
 
-    /// `exe_path` is the physical absolute pathname init was read from, which
-    /// `/proc/1/exe` reports; argv[0] is passed to init as given.
+    /// `exe` is the file init was read from, which `/proc/1/exe` names; None
+    /// for an image that is in no file. argv[0] is passed to init as given.
     pub fn create_init_process_with_argv_at<'a>(
         &mut self,
         provisional_pid: ProcessId,
         name: String,
-        exe_path: &[u8],
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<InitDesignationTicket, &'static str> {
-        if !exe_path.starts_with(b"/") {
-            return Err("init executable path must be absolute");
-        }
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(exe_path.len()).map_err(|_| "init allocation failed")?;
-        owned.extend_from_slice(exe_path);
-        let exe_path = alloc::sync::Arc::try_new(owned).map_err(|_| "init allocation failed")?;
         self.build_process_with_argv_at(
             provisional_pid,
             name,
@@ -1930,14 +1936,14 @@ impl ProcessManager {
             room,
         )?;
         self.processes.live_row_mut(&provisional_pid)
-            .ok_or("init process missing")?.exe_path = Some(exe_path);
+            .ok_or("init process missing")?.exe = exe;
         self.hold_init_publication(provisional_pid)
     }
 
     pub fn create_init_process_with_argv<'a>(
         &mut self,
         name: String,
-        exe_path: &[u8],
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         room: crate::task::process_task::ReclaimRoom,
@@ -1945,7 +1951,7 @@ impl ProcessManager {
         self.create_init_process_with_argv_at(
             ProcessId::new(RESERVED_INIT_PID),
             name,
-            exe_path,
+            exe,
             image,
             argv,
             room,
@@ -1967,17 +1973,13 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating child
         if !crate::process::limits::fork_allowed(self, parent_pid) {
             return Err("Process limit exceeded");
         }
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "spawn allocation failed")?;
         let (inherit, cred) = {
             let parent = self
                 .processes
@@ -1987,11 +1989,11 @@ impl ProcessManager {
             // found it inside this call) starts no process, as a fork refuses
             // (`end_fork_copy`): a group or login-session kill that already
             // passed it would miss the child.
-            if parent.group_exit_code.is_some() {
+            if parent.group_end_status.is_some() {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
-                exe_path,
+                exe,
                 parent: parent_pid,
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
@@ -2364,25 +2366,26 @@ impl ProcessManager {
         ReapOutcome::Claimed(evicted)
     }
 
-    /// The credentials `pid` runs `image` with if its exec commits
-    /// (`ProcessCredentials::after_exec`). The working directory counts as
-    /// shared when a live row of another process holds it through `CLONE_FS`;
-    /// the other threads of the caller's own process end before the image
-    /// runs (`syscall::exec::kill_other_threads`).
+    /// The credentials process `pid` has after it executes an image that
+    /// confers `image` (`ProcessCredentials::after_exec`), or None without a
+    /// live row. The other threads of its own process end before the image
+    /// runs, so only another process counts as sharing its file-system context
+    /// (CLONE_FS). That is looked for only when there is an identity to
+    /// withhold.
     pub(crate) fn credentials_after_exec(
         &self,
         pid: ProcessId,
         image: super::credentials::ExecIdentity,
     ) -> Option<super::credentials::ProcessCredentials> {
-        let process = self.processes.live_row(&pid)?;
-        let group = process.thread_group_id.unwrap_or(pid.as_u64());
-        let shared_fs = self.iter_processes().any(|(other, row)| {
-            other != pid
-                && !row.is_terminated()
-                && row.thread_group_id.unwrap_or(other.as_u64()) != group
-                && row.cwd.same_as(&process.cwd)
-        });
-        Some(process.cred.after_exec(image, shared_fs))
+        let caller = self.processes.live_row(&pid)?;
+        let group = caller.thread_group_id.unwrap_or(pid.as_u64());
+        let shared_fs = image.any()
+            && self.iter_processes().any(|(other, row)| {
+                !row.is_terminated()
+                    && row.thread_group_id.unwrap_or(other.as_u64()) != group
+                    && row.cwd.same_as(&caller.cwd)
+            });
+        Some(caller.cred.after_exec(image, shared_fs))
     }
 
     /// Whether another live row, a thread or a process, shares `pid`'s root
@@ -2719,96 +2722,94 @@ impl ProcessManager {
             .map(|(pid, p)| (*pid, p))
     }
 
-    /// Whether process group `pgid` is orphaned (POSIX): no member has a parent
-    /// in a different process group of the same session. As in Linux, members
-    /// that have exited, `ignore`, and members whose parent is the designated
-    /// init or has exited do not count; a group with no counted member is
-    /// orphaned.
-    pub fn pgrp_is_orphaned(&self, pgid: ProcessId, ignore: Option<ProcessId>) -> bool {
-        let init = self.designated_init;
-        !self.processes.values().any(|member| {
-            !member.is_terminated()
-                && member.pgid == pgid
-                && Some(member.id) != ignore
-                && member
-                    .parent
-                    .filter(|&parent| Some(parent) != init)
-                    .and_then(|parent| self.processes.live_row(&parent))
-                    .is_some_and(|parent| {
-                        !parent.is_terminated() && parent.pgid != pgid && parent.sid == member.sid
-                    })
-        })
+    /// Whether process group `pgid` is orphaned (POSIX.1-2024, "Orphaned
+    /// Process Group"): no member has a parent in another group of its session,
+    /// which could continue the group once it stopped. Only a process still
+    /// running counts, as the member or as its parent.
+    pub fn process_group_is_orphaned(&self, pgid: ProcessId) -> bool {
+        !self
+            .processes
+            .values()
+            .any(|row| row.pgid == pgid && !row.is_terminated() && self.has_job_parent(row))
     }
 
-    /// Whether process group `pgid` has a member stopped by a stop signal.
-    pub fn pgrp_has_stopped_member(&self, pgid: ProcessId) -> bool {
-        self.processes.values().any(|member| {
-            !member.is_terminated() && member.pgid == pgid && member.job.stopped.is_some()
-        })
+    /// Whether the parent of `row`'s process keeps `row`'s group from being
+    /// orphaned: it runs, in the same session and in another group. The parent
+    /// is the one of the row that leads the thread group. Designated init only
+    /// adopts processes and continues no job, so it is not such a parent, in
+    /// whatever session it runs.
+    fn has_job_parent(&self, row: &Process) -> bool {
+        let leader = row.thread_group_id.map_or(row.id, ProcessId::new);
+        self.processes
+            .live_row(&leader)
+            .and_then(|leader| self.processes.live_row(&leader.parent?))
+            .is_some_and(|parent| {
+                !parent.is_terminated()
+                    && self.designated_init != Some(parent.thread_group_id.map_or(parent.id, ProcessId::new))
+                    && parent.sid == row.sid
+                    && parent.pgid != row.pgid
+            })
     }
 
-    /// Mark the process groups the exit of `exiting` leaves orphaned while
-    /// they have a stopped member; POSIX has each sent SIGHUP and then
-    /// SIGCONT. Called once `exiting` has terminated and `children`, its
-    /// former children, have been reparented. A group counts when `exiting`
-    /// was what kept it connected to its session: its own group, when its
-    /// parent is in another group of the same session, and the group of each
-    /// child in another group of the same session.
-    ///
-    /// The exit cannot be refused memory, so no list of groups is built
-    /// (E1-13b): each member of a group found is marked with the group
-    /// (`JobControl::orphan_hangup`), and the exit's caller takes the marked
-    /// groups one at a time after PROCESS_MANAGER is released
-    /// (`take_orphaned_group`). A group already marked, by this exit's walk or
-    /// by another exit whose signals are not yet sent, is not marked again.
-    /// Returns whether a group was marked.
-    ///
-    /// Answered once per row: an exit can pass through more than one exit path
-    /// (a signal death terminates the row before its thread's exit hook runs),
-    /// and the first to ask is the one that reports.
+    /// Mark each process group the exit of `exiting` has orphaned and that has
+    /// a stopped member, which POSIX _exit then sends SIGHUP and SIGCONT
+    /// (`take_orphaned_group`), and return whether there is one. `exiting` has
+    /// terminated, and `children`, which were its children, have their new
+    /// parent. More than one exit path can come here for one row, and only
+    /// the first looks. The rows are walked in place, and most exits find no
+    /// stopped process and walk them once. Nothing is allocated (E1-13b).
     pub fn mark_groups_orphaned_by_exit(
         &mut self,
         exiting: ProcessId,
         children: &ChildList,
     ) -> bool {
         match self.processes.live_row_mut(&exiting) {
-            Some(row) if !row.job.orphan_check_done => row.job.orphan_check_done = true,
+            Some(row) if !row.job.orphans_sought => row.job.orphans_sought = true,
             _ => return false,
         }
-        let Some(me) = self.processes.live_row(&exiting) else {
-            return false;
-        };
-        let (my_pgid, my_sid) = (me.pgid, me.sid);
-        let own = me
-            .parent
-            .and_then(|parent| self.processes.live_row(&parent))
-            .is_some_and(|parent| parent.pgid != my_pgid && parent.sid == my_sid);
         let mut marked = false;
-        if own {
-            marked |= self.mark_orphaned_group(my_pgid, exiting);
-        }
-        for child in children.iter() {
-            let pgid = match self.processes.live_row(child) {
-                Some(row) if row.pgid != my_pgid && row.sid == my_sid => row.pgid,
-                _ => continue,
+        loop {
+            let orphaned = self
+                .processes
+                .values()
+                .filter(|row| {
+                    row.job.stopped.is_some() && row.job.orphan_hangup.is_none() && !row.is_terminated()
+                })
+                .map(|row| row.pgid)
+                .find(|&pgid| {
+                    self.exit_cut_job_parent(exiting, children, pgid) && self.process_group_is_orphaned(pgid)
+                });
+            let Some(pgid) = orphaned else {
+                return marked;
             };
-            marked |= self.mark_orphaned_group(pgid, exiting);
+            // The stopped member found above is marked here, so the loop ends.
+            self.mark_orphan_hangup(pgid);
+            marked = true;
         }
-        marked
     }
 
-    /// Mark each member of `pgid` with it, when the group is not marked yet,
-    /// is orphaned once `exiting` is gone and has a stopped member. Returns
-    /// whether it marked the group.
-    fn mark_orphaned_group(&mut self, pgid: ProcessId, exiting: ProcessId) -> bool {
-        let marked = self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid));
-        if marked || !self.pgrp_is_orphaned(pgid, Some(exiting)) || !self.pgrp_has_stopped_member(pgid) {
+    /// Whether group `pgid` had, until `exiting` ended, a member and a parent
+    /// that kept it from being orphaned (`has_job_parent`), of which `exiting`
+    /// was one: the member, or the parent of one of `children`. A group that
+    /// had none was orphaned before this exit.
+    fn exit_cut_job_parent(&self, exiting: ProcessId, children: &ChildList, pgid: ProcessId) -> bool {
+        let Some(gone) = self.processes.live_row(&exiting) else {
             return false;
+        };
+        if gone.pgid == pgid {
+            return self.has_job_parent(gone);
         }
-        for row in self.processes.values_mut().filter(|row| !row.is_terminated() && row.pgid == pgid) {
+        children.iter().filter_map(|child| self.processes.live_row(child)).any(|child| {
+            child.pgid == pgid && child.sid == gone.sid && self.group_rows(child.id.as_u64()).next().is_some()
+        })
+    }
+
+    /// Mark the members of group `pgid` as owed SIGHUP and SIGCONT. A
+    /// tombstone is no member.
+    fn mark_orphan_hangup(&mut self, pgid: ProcessId) {
+        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
             row.job.orphan_hangup = Some(pgid);
         }
-        true
     }
 
     /// Keep group `pgid`'s pending SIGHUP and SIGCONT when a row carrying its
@@ -2826,9 +2827,7 @@ impl ProcessManager {
         if self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid)) {
             return;
         }
-        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
-            row.job.orphan_hangup = Some(pgid);
-        }
+        self.mark_orphan_hangup(pgid);
     }
 
     /// Move the rows of process `group` (its thread group) into process group
@@ -3035,6 +3034,42 @@ impl ProcessManager {
         }
     }
 
+    /// The threads of `parent`'s process to wake for a change of its child.
+    pub(crate) fn child_waiters(&self, parent: ProcessId) -> Option<ChildWaiters> {
+        self.child_waiters_after(self.thread_group_of(parent)?, None, None)
+    }
+
+    /// The other threads of `reaper`'s process, to wake when `reaper` has
+    /// reaped a child: what each waits for may no longer exist (ECHILD).
+    pub(crate) fn child_waiters_beside(&self, reaper: ProcessId) -> Option<ChildWaiters> {
+        self.child_waiters_after(self.thread_group_of(reaper)?, None, Some(reaper))
+    }
+
+    /// The threads that follow `waiters`, which was full. The reaper that
+    /// `child_waiters_beside` left out may be among them: it is not waiting,
+    /// so waking it does nothing.
+    pub(crate) fn more_child_waiters(&self, waiters: &ChildWaiters) -> Option<ChildWaiters> {
+        self.child_waiters_after(waiters.group, Some(waiters.last), None)
+    }
+
+    fn child_waiters_after(
+        &self,
+        group: u64,
+        after: Option<ProcessId>,
+        except: Option<ProcessId>,
+    ) -> Option<ChildWaiters> {
+        let mut waiters = ChildWaiters { group, threads: [0; ChildWaiters::ROOM], count: 0, last: ProcessId::new(group) };
+        let rows = self
+            .group_rows(group)
+            .filter(|row| after.map_or(true, |after| row.id > after) && except != Some(row.id));
+        for (row, thread) in rows.filter_map(|row| Some((row, row.main_thread.as_ref()?))).take(ChildWaiters::ROOM) {
+            waiters.threads[waiters.count] = thread.id;
+            waiters.count += 1;
+            waiters.last = row.id;
+        }
+        (waiters.count != 0).then_some(waiters)
+    }
+
     /// Children wait may collect across all rows in its POSIX thread group,
     /// including an exited leader whose children still belong to the group.
     pub(crate) fn wait_children(&self, pid: ProcessId, own_only: bool) -> Result<Vec<ProcessId>, u64> {
@@ -3201,7 +3236,7 @@ impl ProcessManager {
             _ => {
                 return GroupExited {
                     signal_wake: None,
-                    parent_tid: None,
+                    waiters: None,
                     reaped: None,
                 }
             }
@@ -3217,14 +3252,11 @@ impl ProcessManager {
             }
             _ => None,
         };
-        let parent_tid = parent
-            .and_then(|parent| self.processes.live_row(&parent))
-            .and_then(|row| row.main_thread.as_ref())
-            .map(|thread| thread.id);
+        let waiters = parent.and_then(|parent| self.child_waiters(parent));
         let reaped = self.reap_if_unwaited(leader);
         GroupExited {
             signal_wake,
-            parent_tid,
+            waiters,
             reaped,
         }
     }
@@ -3492,7 +3524,7 @@ impl ProcessManager {
         let mut child_process = Process::try_fork_child(
             child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent_entry_point, parent_row, child_fds,
         ).map_err(|_| "fork allocation failed")?;
-        child_process.exe_path = parent_row.exe_path.clone();
+        child_process.exe = parent_row.exe.clone();
         child_process.cmdline = parent_row.cmdline.clone();
         child_process.cmdline_area = parent_row.cmdline_area;
         child_process.parent = Some(parent_pid);
@@ -3590,7 +3622,7 @@ impl ProcessManager {
         // (E1-13c). The boot fixtures that fork under PROCESS_MANAGER give it no
         // room, because the queue's lock is not taken under that hold.
         child_process.exit_reclaim_room = room;
-        child_process.exe_path = parent.exe_path.clone();
+        child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         child_process.parent = Some(parent_pid);
@@ -3638,10 +3670,6 @@ impl ProcessManager {
     /// fork's child table, bindings and row go to `abandoned`. The claim, whose
     /// copy has ended (`ForkCopy::copy`), goes back to the caller to drop once
     /// the child is published or abandoned.
-    ///
-    /// A parent whose group is exiting, by a group exit or a fatal signal
-    /// that arrived during the copy, gets no child, as a clone in a dying
-    /// group gets no thread (Linux's copy_process makes the same check).
     fn end_fork_copy(
         &mut self,
         fork: ForkCopy,
@@ -3672,7 +3700,7 @@ impl ProcessManager {
         let refusal = match (copied, self.processes.live_row(&parent_pid)) {
             (Err(error), _) => Some(error),
             (Ok(()), None) => Some("Parent process not found"),
-            (Ok(()), Some(parent)) if parent.group_exit_code.is_some() => {
+            (Ok(()), Some(parent)) if parent.group_end_status.is_some() => {
                 Some("Parent process is exiting")
             }
             (Ok(()), Some(_)) => None,
@@ -3979,7 +4007,7 @@ impl ProcessManager {
         // (re-)establish the child's kernel-resume invariant rather than
         // relying implicitly on Thread::new's defaults. The child must NEVER
         // be eligible for the ret-based inline-schedule resume path
-        // (aarch64_ret_to_kernel_context) on its first dispatch — it has no
+        // (aarch64_resume_kernel_thread) on its first dispatch — it has no
         // suspended schedule_from_kernel() call to resume into, and treating
         // its freshly-reused kernel stack as if it did is exactly the
         // stale-frame hazard this crash traces back to. Thread::new already
@@ -4203,7 +4231,7 @@ impl ProcessManager {
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
 
-        child_process.exe_path = parent.exe_path.clone();
+        child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
@@ -4336,7 +4364,7 @@ impl ProcessManager {
         let mut child_process = Process::try_fork_child(
             child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent.entry_point, parent, child_fds,
         ).map_err(|_| "fork allocation failed")?;
-        child_process.exe_path = parent.exe_path.clone();
+        child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         child_process.parent = Some(parent_pid);
@@ -4483,7 +4511,7 @@ impl ProcessManager {
                     .processes
                     .live_row(&parent_pid)
                     .ok_or("Parent process not found during state copy")?;
-                child_process.exe_path = parent.exe_path.clone();
+                child_process.exe = parent.exe.clone();
                 child_process.cmdline = parent.cmdline.clone();
                 child_process.cmdline_area = parent.cmdline_area;
                 super::fork::copy_process_state(parent, &mut child_process)?;
@@ -4623,15 +4651,14 @@ impl ProcessManager {
         // This is necessary because entry 0 contains both kernel and user mappings
         // Typical userspace code location: USERSPACE_BASE + 1MB range
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("Failed to unmap old user code pages: {}", e);
         }
 
         // Also unmap any pages in the BSS/data area (just after code)
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("Failed to unmap old user data pages: {}", e);
         }
@@ -4642,9 +4669,7 @@ impl ProcessManager {
         {
             const STACK_SIZE: usize = 64 * 1024; // 64KB stack
             const STACK_TOP: u64 = 0x7FFF_FF01_0000;
-            let unmap_bottom = VirtAddr::new(STACK_TOP - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(STACK_TOP);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(STACK_TOP - STACK_SIZE as u64..STACK_TOP) {
                 log::warn!("Failed to unmap old stack pages: {}", e);
             }
         }
@@ -4680,8 +4705,7 @@ impl ProcessManager {
         );
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
 
         // The no-argument exec path needs the same startup ABI as argv exec,
@@ -4743,7 +4767,7 @@ impl ProcessManager {
         // fork() uses the process name to reload the binary.
         // This kernel-internal API loads bytes rather than a filesystem path.
         // Do not retain the pathname of the image it replaces.
-        process.exe_path = None;
+        process.exe = None;
         process.cmdline = None;
         process.cmdline_area = None;
         process.note_exec();
@@ -4946,8 +4970,7 @@ impl ProcessManager {
 
     /// Replace a process's address space with a new program (exec) with argv support
     ///
-    /// This is the extended version of exec_process that sets up argc/argv on the stack
-    /// following the Linux/FreeBSD ABI convention:
+    /// This is the extended version of exec_process that sets up argc/argv on the stack.
     ///
     /// Stack layout at _start (from high to low addresses):
     /// - argv strings (null-terminated)
@@ -4972,14 +4995,13 @@ impl ProcessManager {
     pub(crate) fn clear_exec_table(new_page_table: &mut ProcessPageTable) {
         // Unmap old pages
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("Failed to unmap old user code pages: {}", e);
         }
 
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("Failed to unmap old user data pages: {}", e);
         }
@@ -4988,9 +5010,7 @@ impl ProcessManager {
         {
             const STACK_SIZE: usize = 64 * 1024;
             const STACK_TOP: u64 = 0x7FFF_FF01_0000;
-            let unmap_bottom = VirtAddr::new(STACK_TOP - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(STACK_TOP);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(STACK_TOP - STACK_SIZE as u64..STACK_TOP) {
                 log::warn!("Failed to unmap old stack pages: {}", e);
             }
         }
@@ -5002,16 +5022,12 @@ impl ProcessManager {
         pid: ProcessId,
         image_source: impl Into<crate::exec_elf::ProcessImage<'a>>,
         program_name: Option<&str>,
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
         image: super::credentials::ExecIdentity,
         cred: super::credentials::ProcessCredentials,
     ) -> Result<PreparedExecImage, &'static str> {
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "exec allocation failed")?;
         let image_source = image_source.into();
         let interpreter_plan = image_source.interpreter_plan();
         let mut user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
@@ -5061,8 +5077,7 @@ impl ProcessManager {
         log::debug!("exec_process_with_argv: Mapping stack pages into new process page table");
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
 
         // Set up argc/argv/envp/auxv on the stack following the AMD64 psABI.
@@ -5094,7 +5109,7 @@ impl ProcessManager {
             loaded_elf,
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5209,7 +5224,7 @@ impl ProcessManager {
             #[cfg(target_arch = "x86_64")]
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5246,7 +5261,7 @@ impl ProcessManager {
             log::debug!("exec_process_with_argv: Updated process name to '{}'", name);
             process.name = name;
         }
-        process.exe_path = exe_path;
+        room.retired_exe = core::mem::replace(&mut process.exe, exe);
         process.note_exec();
         process.cmdline = Some(cmdline);
         process.cmdline_area = Some(cmdline_area);
@@ -5432,14 +5447,13 @@ impl ProcessManager {
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
 
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("ARM64: Failed to unmap old user code pages: {}", e);
         }
 
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("ARM64: Failed to unmap old user data pages: {}", e);
         }
@@ -5448,9 +5462,7 @@ impl ProcessManager {
 
         {
             const STACK_SIZE: usize = 64 * 1024;
-            let unmap_bottom = VirtAddr::new(user_stack_top - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(user_stack_top);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(user_stack_top - STACK_SIZE as u64..user_stack_top) {
                 log::warn!("ARM64: Failed to unmap old stack pages: {}", e);
             }
         }
@@ -5462,7 +5474,7 @@ impl ProcessManager {
         pid: ProcessId,
         image_source: impl Into<crate::exec_elf::ProcessImage<'a>>,
         program_name: Option<&str>,
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
         image: super::credentials::ExecIdentity,
@@ -5470,10 +5482,6 @@ impl ProcessManager {
     ) -> Result<PreparedExecImage, &'static str> {
         #[cfg(target_arch = "aarch64")]
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "exec allocation failed")?;
         let image_source = image_source.into();
         let interpreter_plan = image_source.interpreter_plan();
         let mut user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
@@ -5526,8 +5534,7 @@ impl ProcessManager {
         );
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
         let initial_tpidr_el0 = Self::map_initial_arm64_tls(new_page_table.as_mut(), stack_top)?;
 
@@ -5556,7 +5563,7 @@ impl ProcessManager {
             loaded_elf,
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5670,7 +5677,7 @@ impl ProcessManager {
             loaded_elf,
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5707,7 +5714,7 @@ impl ProcessManager {
             );
             process.name = name;
         }
-        process.exe_path = exe_path;
+        room.retired_exe = core::mem::replace(&mut process.exe, exe);
         process.note_exec();
         process.cmdline = Some(cmdline);
         process.cmdline_area = Some(cmdline_area);
@@ -5970,15 +5977,14 @@ impl ProcessManager {
 
         // Unmap the old program's pages in common userspace ranges
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("ARM64: Failed to unmap old user code pages: {}", e);
         }
 
         // Also unmap any pages in the BSS/data area (just after code)
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("ARM64: Failed to unmap old user data pages: {}", e);
         }
@@ -5988,9 +5994,7 @@ impl ProcessManager {
 
         {
             const STACK_SIZE: usize = 64 * 1024; // 64KB stack
-            let unmap_bottom = VirtAddr::new(user_stack_top - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(user_stack_top);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(user_stack_top - STACK_SIZE as u64..user_stack_top) {
                 log::warn!("ARM64: Failed to unmap old stack pages: {}", e);
             }
         }
@@ -6024,8 +6028,7 @@ impl ProcessManager {
         );
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
         let initial_tpidr_el0 = Self::map_initial_arm64_tls(new_page_table.as_mut(), stack_top)?;
 
@@ -6066,7 +6069,7 @@ impl ProcessManager {
         // Update the process with new program data
         // This kernel-internal API loads bytes rather than a filesystem path.
         // Do not retain the pathname of the image it replaces.
-        process.exe_path = None;
+        process.exe = None;
         process.cmdline = None;
         process.cmdline_area = None;
         process.note_exec();

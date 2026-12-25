@@ -31,7 +31,7 @@ pub fn interrupt_waits(count: u32) {
 pub struct WakeSignal {
     epoch: AtomicU64,
     #[cfg(not(test))]
-    queue: crate::task::waitqueue::WaitQueueHead,
+    queue: crate::task::waitqueue::WaitQueue,
 }
 
 impl WakeSignal {
@@ -39,7 +39,7 @@ impl WakeSignal {
         Self {
             epoch: AtomicU64::new(0),
             #[cfg(not(test))]
-            queue: crate::task::waitqueue::WaitQueueHead::new(),
+            queue: crate::task::waitqueue::WaitQueue::new(),
         }
     }
     pub fn epoch(&self) -> u64 {
@@ -48,7 +48,7 @@ impl WakeSignal {
     pub fn wake(&self) {
         self.epoch.fetch_add(1, Ordering::Release);
         #[cfg(not(test))]
-        self.queue.wake_up_deferred();
+        self.queue.notify_all_deferred();
     }
     /// Sleep until the epoch moves past `observed` or `deadline`. A claimed
     /// kill ends the wait with EINTR: the kill's wake returns the thread to

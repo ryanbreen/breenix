@@ -34,8 +34,8 @@ impl Disk {
 fn waiter_receipt(sector: u64) -> VirtioReadFailure {
     VirtioReadFailure {
         reason: "Block MMIO request waiter could not be allocated", stage: "gate-waiter-no-memory",
-        device: 0, sector, bytes: SECTOR, thread: Some(21), preempt_count: 0, kill_custody: None,
-        in_interrupt: false, interrupts_enabled: true, timer_ready: true,
+        device: 0, sector, bytes: SECTOR, thread: Some(21), context_count: 0, kill_custody: None,
+        in_irq_context: false, interrupts_enabled: true, timer_ready: true,
         gate_locked: true, gate_wedged: false, pending_token: 3, completed_token: 2, waiter_thread: 0,
         completed_desc: u32::MAX, completed_status: u32::MAX, used_idx: 9, last_used_idx: 9, device_status: 15,
     }

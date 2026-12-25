@@ -151,12 +151,12 @@ pub mod process {
 /// No scheduler runs here: a block returns at once, and wakes find no thread.
 pub mod task {
     pub mod waitqueue {
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
+            pub fn notify_all(&self) {}
         }
     }
 
@@ -166,7 +166,7 @@ pub mod task {
         }
     }
 
-    pub mod softirqd {
+    pub mod deferred_work {
         pub fn current_cpu() -> usize {
             0
         }
@@ -179,6 +179,23 @@ pub mod task {
         }
         pub struct Thread {
             pub privilege: ThreadPrivilege,
+        }
+        thread_local! {
+            /// `ThreadSignals::place`, as a check sets it.
+            pub static PLACE: core::cell::Cell<(u32, u32)> = const { core::cell::Cell::new((0, 0)) };
+        }
+        pub struct Signals;
+        impl Signals {
+            pub fn place(&self) -> (u32, u32) {
+                PLACE.get()
+            }
+            pub fn end_call(&self) {
+                let (handlers, ended) = PLACE.get();
+                PLACE.set((handlers, ended + 1));
+            }
+        }
+        pub fn current_thread_signals() -> Option<&'static Signals> {
+            Some(&Signals)
         }
     }
     pub mod scheduler {
@@ -199,8 +216,12 @@ pub mod task {
         pub fn with_current<R>(f: impl FnOnce(&mut Current) -> R) -> Option<R> {
             Some(f(&mut Current))
         }
+        thread_local! {
+            /// The calling thread, as a check sets it.
+            pub static CURRENT: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
+        }
         pub fn current_thread_id() -> Option<u64> {
-            Some(1)
+            Some(CURRENT.get())
         }
         pub fn yield_current() {}
         pub fn unblock_thread(_tid: u64) {}
@@ -328,7 +349,7 @@ pub mod sync {
 pub mod socket;
 
 pub mod per_cpu {
-    pub fn in_interrupt() -> bool {
+    pub fn in_irq_context() -> bool {
         false
     }
 }

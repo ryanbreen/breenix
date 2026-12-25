@@ -146,7 +146,7 @@ mod task {
         pub fn yield_current() { crate::give_up_cpu(); }
     }
     pub mod waitqueue {
-        pub use crate::{PrepareOutcome, WaitQueueHead};
+        pub use crate::{PrepareOutcome, WaitQueue};
         /// As production `sleep_while_blocked`: release the level, switch away while blocked,
         /// take the level back.
         pub fn schedule_current_wait() {
@@ -165,7 +165,7 @@ mod syscall {
         pub const ESRCH: i32 = 3;
         pub const EINTR: i32 = 4;
         pub const ENOMEM: i32 = 12;
-        pub const ERESTARTSYS: i32 = 512;
+        pub const RESTART_CALL: i32 = 9999;
     }
     pub fn fatal_signal_pending() -> bool { crate::KILLED.load(Ordering::SeqCst) }
     pub fn check_signals_for_wait() -> Option<i32> {
@@ -173,25 +173,25 @@ mod syscall {
     }
     pub fn check_signals_for_restartable_wait() -> Option<i32> {
         if crate::KILLED.load(Ordering::SeqCst) { return Some(errno::EINTR); }
-        crate::CAUGHT.load(Ordering::SeqCst).then_some(errno::ERESTARTSYS)
+        crate::CAUGHT.load(Ordering::SeqCst).then_some(errno::RESTART_CALL)
     }
     pub mod blocking_io {
         use super::errno;
         use crate::task::thread::ThreadState;
-        use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+        use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
         @@BLOCKING@@
     }
 }
 
 pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
-pub struct WaitQueueHead;
-impl WaitQueueHead {
+pub struct WaitQueue;
+impl WaitQueue {
     pub fn add_waiter(&self, _tid: u64) -> bool { true }
-    pub fn finish_wait(&self) {}
-    pub fn finish_wait_for(&self, _tid: u64) {}
+    pub fn leave(&self) {}
+    pub fn leave_for(&self, _tid: u64) {}
     pub fn take_waiter(&self, _tid: u64) -> bool { true }
 }
-static WAITERS: WaitQueueHead = WaitQueueHead;
+static WAITERS: WaitQueue = WaitQueue;
 static EVENTS: AtomicU64 = AtomicU64::new(0);
 static SENT: AtomicU64 = AtomicU64::new(0);
 static REAPER: AtomicU64 = AtomicU64::new(0);

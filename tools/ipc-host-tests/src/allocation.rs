@@ -69,7 +69,7 @@ pub(super) fn with_budget<T>(n: usize, call: impl FnOnce() -> T) -> T {
 mod flock_registry {
     use super::{with_budget, LEFT};
     use crate::syscall::errno;
-    use crate::task::waitqueue::WaitQueueHead;
+    use crate::task::waitqueue::WaitQueue;
     use spin::Mutex;
     use std::marker::PhantomData;
     use std::sync::atomic::AtomicBool;

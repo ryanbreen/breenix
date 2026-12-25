@@ -43,41 +43,25 @@ const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 // Common Configuration Register Offsets (VirtIO 1.0 spec, section 4.1.4.3)
 // =============================================================================
 
-/// Select device feature dword (0 = low 32, 1 = high 32)
-const COMMON_DFSELECT: usize = 0x00;
-/// Read device feature bits (dword selected by DFSELECT)
-const COMMON_DF: usize = 0x04;
-/// Select driver feature dword
-const COMMON_GFSELECT: usize = 0x08;
-/// Write driver feature bits
-const COMMON_GF: usize = 0x0C;
-/// MSI-X configuration vector
-const COMMON_MSIX: usize = 0x10;
-/// Number of virtqueues
-const COMMON_NUMQ: usize = 0x12;
-/// Device status
-const COMMON_STATUS: usize = 0x14;
-/// Configuration atomicity generation counter
-const COMMON_CFGGEN: usize = 0x15;
-/// Queue select
-const COMMON_Q_SELECT: usize = 0x16;
-/// Queue size (max)
-const COMMON_Q_SIZE: usize = 0x18;
-/// Queue MSI-X vector
-const COMMON_Q_MSIX: usize = 0x1A;
-/// Queue enable
-const COMMON_Q_ENABLE: usize = 0x1C;
-/// Queue notify offset (multiplied by notify_off_multiplier)
-const COMMON_Q_NOFF: usize = 0x1E;
-/// Queue descriptor table address (64-bit)
-const COMMON_Q_DESCLO: usize = 0x20;
-const COMMON_Q_DESCHI: usize = 0x24;
-/// Queue available ring address (64-bit)
-const COMMON_Q_AVAILLO: usize = 0x28;
-const COMMON_Q_AVAILHI: usize = 0x2C;
-/// Queue used ring address (64-bit)
-const COMMON_Q_USEDLO: usize = 0x30;
-const COMMON_Q_USEDHI: usize = 0x34;
+const CFG_DEVICE_FEATURE_SELECT: usize = 0x00;
+const CFG_DEVICE_FEATURE: usize = 0x04;
+const CFG_DRIVER_FEATURE_SELECT: usize = 0x08;
+const CFG_DRIVER_FEATURE: usize = 0x0c;
+const CFG_CONFIG_MSIX_VECTOR: usize = 0x10;
+const CFG_NUM_QUEUES: usize = 0x12;
+const CFG_DEVICE_STATUS: usize = 0x14;
+const CFG_CONFIG_GENERATION: usize = 0x15;
+const CFG_QUEUE_SELECT: usize = 0x16;
+const CFG_QUEUE_SIZE: usize = 0x18;
+const CFG_QUEUE_MSIX_VECTOR: usize = 0x1a;
+const CFG_QUEUE_ENABLE: usize = 0x1c;
+const CFG_QUEUE_NOTIFY_OFF: usize = 0x1e;
+const CFG_QUEUE_DESC_LOW: usize = 0x20;
+const CFG_QUEUE_DESC_HIGH: usize = 0x24;
+const CFG_QUEUE_DRIVER_LOW: usize = 0x28;
+const CFG_QUEUE_DRIVER_HIGH: usize = 0x2c;
+const CFG_QUEUE_DEVICE_LOW: usize = 0x30;
+const CFG_QUEUE_DEVICE_HIGH: usize = 0x34;
 
 // =============================================================================
 // VirtIO Status Bits
@@ -441,12 +425,12 @@ impl VirtioPciDevice {
 
     /// Read the device status register.
     pub fn read_status(&self) -> u8 {
-        self.common.read_u8(COMMON_STATUS)
+        self.common.read_u8(CFG_DEVICE_STATUS)
     }
 
     /// Write the device status register.
     pub fn write_status(&self, status: u8) {
-        self.common.write_u8(COMMON_STATUS, status);
+        self.common.write_u8(CFG_DEVICE_STATUS, status);
     }
 
     /// Reset the device.
@@ -516,12 +500,12 @@ impl VirtioPciDevice {
     /// Read 64-bit device features.
     pub fn read_device_features(&self) -> u64 {
         // Low 32 bits
-        self.common.write_u32(COMMON_DFSELECT, 0);
-        let low = self.common.read_u32(COMMON_DF) as u64;
+        self.common.write_u32(CFG_DEVICE_FEATURE_SELECT, 0);
+        let low = self.common.read_u32(CFG_DEVICE_FEATURE) as u64;
 
         // High 32 bits
-        self.common.write_u32(COMMON_DFSELECT, 1);
-        let high = self.common.read_u32(COMMON_DF) as u64;
+        self.common.write_u32(CFG_DEVICE_FEATURE_SELECT, 1);
+        let high = self.common.read_u32(CFG_DEVICE_FEATURE) as u64;
 
         (high << 32) | low
     }
@@ -529,12 +513,12 @@ impl VirtioPciDevice {
     /// Write 64-bit driver features.
     pub fn write_driver_features(&self, features: u64) {
         // Low 32 bits
-        self.common.write_u32(COMMON_GFSELECT, 0);
-        self.common.write_u32(COMMON_GF, features as u32);
+        self.common.write_u32(CFG_DRIVER_FEATURE_SELECT, 0);
+        self.common.write_u32(CFG_DRIVER_FEATURE, features as u32);
 
         // High 32 bits
-        self.common.write_u32(COMMON_GFSELECT, 1);
-        self.common.write_u32(COMMON_GF, (features >> 32) as u32);
+        self.common.write_u32(CFG_DRIVER_FEATURE_SELECT, 1);
+        self.common.write_u32(CFG_DRIVER_FEATURE, (features >> 32) as u32);
     }
 
     /// Get the cached device features.
@@ -548,53 +532,53 @@ impl VirtioPciDevice {
 
     /// Select a virtqueue for configuration.
     pub fn select_queue(&self, queue: u32) {
-        self.common.write_u16(COMMON_Q_SELECT, queue as u16);
+        self.common.write_u16(CFG_QUEUE_SELECT, queue as u16);
     }
 
     /// Get the maximum size of the currently selected queue.
     pub fn get_queue_num_max(&self) -> u32 {
-        self.common.read_u16(COMMON_Q_SIZE) as u32
+        self.common.read_u16(CFG_QUEUE_SIZE) as u32
     }
 
     /// Set the size of the currently selected queue.
     pub fn set_queue_num(&self, num: u32) {
-        self.common.write_u16(COMMON_Q_SIZE, num as u16);
+        self.common.write_u16(CFG_QUEUE_SIZE, num as u16);
     }
 
     /// Get the number of virtqueues.
     pub fn num_queues(&self) -> u16 {
-        self.common.read_u16(COMMON_NUMQ)
+        self.common.read_u16(CFG_NUM_QUEUES)
     }
 
     /// Set the descriptor table physical address for the current queue.
     pub fn set_queue_desc(&self, addr: u64) {
-        self.common.write_u32(COMMON_Q_DESCLO, addr as u32);
-        self.common.write_u32(COMMON_Q_DESCHI, (addr >> 32) as u32);
+        self.common.write_u32(CFG_QUEUE_DESC_LOW, addr as u32);
+        self.common.write_u32(CFG_QUEUE_DESC_HIGH, (addr >> 32) as u32);
     }
 
     /// Set the available ring physical address for the current queue.
     pub fn set_queue_avail(&self, addr: u64) {
-        self.common.write_u32(COMMON_Q_AVAILLO, addr as u32);
-        self.common.write_u32(COMMON_Q_AVAILHI, (addr >> 32) as u32);
+        self.common.write_u32(CFG_QUEUE_DRIVER_LOW, addr as u32);
+        self.common.write_u32(CFG_QUEUE_DRIVER_HIGH, (addr >> 32) as u32);
     }
 
     /// Set the used ring physical address for the current queue.
     pub fn set_queue_used(&self, addr: u64) {
-        self.common.write_u32(COMMON_Q_USEDLO, addr as u32);
-        self.common.write_u32(COMMON_Q_USEDHI, (addr >> 32) as u32);
+        self.common.write_u32(CFG_QUEUE_DEVICE_LOW, addr as u32);
+        self.common.write_u32(CFG_QUEUE_DEVICE_HIGH, (addr >> 32) as u32);
     }
 
     /// Enable or disable the currently selected queue.
     pub fn set_queue_ready(&self, ready: bool) {
         self.common
-            .write_u16(COMMON_Q_ENABLE, if ready { 1 } else { 0 });
+            .write_u16(CFG_QUEUE_ENABLE, if ready { 1 } else { 0 });
     }
 
     /// Notify the device that there are new buffers in a queue.
     pub fn notify_queue(&self, queue: u32) {
         // Read the queue's notify offset from the common config
         self.select_queue(queue);
-        let queue_notify_off = self.common.read_u16(COMMON_Q_NOFF) as u32;
+        let queue_notify_off = self.common.read_u16(CFG_QUEUE_NOTIFY_OFF) as u32;
 
         // The notification address is:
         //   notify_base + queue_notify_off * notify_off_multiplier
@@ -609,7 +593,7 @@ impl VirtioPciDevice {
     }
 
     /// Cache the notify address for a queue so `notify_queue_fast()` avoids
-    /// the two MMIO reads (COMMON_Q_SELECT + COMMON_Q_NOFF) on every notify.
+    /// the two MMIO reads (CFG_QUEUE_SELECT + CFG_QUEUE_NOTIFY_OFF) on every notify.
     ///
     /// Must be called after `set_queue_ready(true)` for the given queue.
     pub fn cache_queue_notify_addr(&mut self, queue: u32) {
@@ -617,7 +601,7 @@ impl VirtioPciDevice {
             return;
         }
         self.select_queue(queue);
-        let queue_notify_off = self.common.read_u16(COMMON_Q_NOFF) as u32;
+        let queue_notify_off = self.common.read_u16(CFG_QUEUE_NOTIFY_OFF) as u32;
         let offset = (queue_notify_off * self.notify_off_multiplier) as u64;
         self.cached_notify_addrs[queue as usize] = self.notify.virt_base + offset;
     }
@@ -626,7 +610,7 @@ impl VirtioPciDevice {
     #[cfg(target_arch = "x86_64")]
     pub fn queue_notify_addr_valid(&self, queue: u32) -> bool {
         self.select_queue(queue);
-        let offset = self.common.read_u16(COMMON_Q_NOFF) as u64 * self.notify_off_multiplier as u64;
+        let offset = self.common.read_u16(CFG_QUEUE_NOTIFY_OFF) as u64 * self.notify_off_multiplier as u64;
         offset + 2 <= self.notify.length as u64
     }
 
@@ -663,13 +647,13 @@ impl VirtioPciDevice {
     /// Returns the value read back (device confirms or returns NO_VECTOR if
     /// the vector is not available).
     pub fn set_config_msix_vector(&self, vector: u16) -> u16 {
-        self.common.write_u16(COMMON_MSIX, vector);
-        self.common.read_u16(COMMON_MSIX)
+        self.common.write_u16(CFG_CONFIG_MSIX_VECTOR, vector);
+        self.common.read_u16(CFG_CONFIG_MSIX_VECTOR)
     }
 
     /// Read the current config_msix_vector register.
     pub fn get_config_msix_vector(&self) -> u16 {
-        self.common.read_u16(COMMON_MSIX)
+        self.common.read_u16(CFG_CONFIG_MSIX_VECTOR)
     }
 
     /// Write the queue_msix_vector register (offset 0x1A in common config).
@@ -680,13 +664,13 @@ impl VirtioPciDevice {
     ///
     /// Returns the value read back.
     pub fn set_queue_msix_vector(&self, vector: u16) -> u16 {
-        self.common.write_u16(COMMON_Q_MSIX, vector);
-        self.common.read_u16(COMMON_Q_MSIX)
+        self.common.write_u16(CFG_QUEUE_MSIX_VECTOR, vector);
+        self.common.read_u16(CFG_QUEUE_MSIX_VECTOR)
     }
 
     /// Read the current queue_msix_vector register for the selected queue.
     pub fn get_queue_msix_vector(&self) -> u16 {
-        self.common.read_u16(COMMON_Q_MSIX)
+        self.common.read_u16(CFG_QUEUE_MSIX_VECTOR)
     }
 
     // =========================================================================
@@ -724,7 +708,7 @@ impl VirtioPciDevice {
 
     /// Read the configuration generation counter.
     pub fn config_generation(&self) -> u32 {
-        self.common.read_u8(COMMON_CFGGEN) as u32
+        self.common.read_u8(CFG_CONFIG_GENERATION) as u32
     }
 
     /// Size of the device-specific PCI capability.

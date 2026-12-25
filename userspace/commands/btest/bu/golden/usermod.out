@@ -13,4 +13,16 @@ Change an account.
   -e, --expiredate DATE  Set the expiry day or clear with -1.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+  -r, --remove  Remove the memberships that -G names.
+  -u, --uid ID  Change the user ID, and give the home's files to it.
+  -o, --non-unique  Accept a user ID that is in use, with -u.
+  -p, --password HASH  Set the password field.
+  -f, --inactive DAYS  Set the days from password expiry to a locked account.
+  -v, --add-subuids FIRST-LAST  Give the user subordinate user IDs.
+  -V, --del-subuids FIRST-LAST  Take subordinate user IDs away.
+  -w, --add-subgids FIRST-LAST  Give the user subordinate group IDs.
+  -W, --del-subgids FIRST-LAST  Take subordinate group IDs away.
+  -Z, --selinux-user USER  Refused: there is no SELinux.
+  -b, --badname  Accept a name that new accounts do not get.
+      --version  Print the program version.
   -h, --help  Show usage.

@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const MAX_PORTS: usize = 2;
@@ -37,6 +37,7 @@ static PORT_ACTIVE_CMD_NUM: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) 
 static PORT_ACKED_ERRORS: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
 static PORT_ACKED_TFD: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
 static PORT_IO_OWNER: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
+static PORT_LINK_CHANGED: [AtomicBool; MAX_PORTS] = [const { AtomicBool::new(false) }; MAX_PORTS];
 static PORT_POLL: [Lock; MAX_PORTS] = [const { Lock(Mutex::new(())) }; MAX_PORTS];
 static LOST_NOTIFICATIONS: [Notice; MAX_PORTS] = [const { Notice }; MAX_PORTS];
 static OVERDUE_NOTICES: [Notice; MAX_PORTS] = [const { Notice }; MAX_PORTS];
@@ -128,7 +129,7 @@ fn arm_lost_completion() {
     PORT_ACTIVE_CMD_NUM[0].store(TOKEN, Ordering::Release);
     PORT_ARMED_AT_NS[0].store(ARMED_AT, Ordering::Release);
     MODEL.with_borrow_mut(|device| {
-        device.port_is[0] = PORT_IRQ_D2H_REG_FIS;
+        device.port_is[0] = PXIS_DHRS;
         device.ci[0] = 0;
         device.tfd[0] = 0x50;
         device.hba_is = 1;
@@ -193,13 +194,13 @@ fn an_error_is_retired_with_its_status_kept_for_the_receipt() {
     arm_lost_completion();
     MODEL.with_borrow_mut(|device| {
         device.ci[0] = 1;
-        device.port_is[0] = PORT_IRQ_TF_ERR | PORT_IRQ_D2H_REG_FIS;
+        device.port_is[0] = PXIS_TFES | PXIS_DHRS;
         device.tfd[0] = 0x51;
     });
     assert_eq!(retire_overdue_commands(due()), 1);
     // The waiter's CommandReceipt reads these, so the error is not lost
     // with the acknowledged PxIS.
-    assert_ne!(PORT_ACKED_ERRORS[0].load(Ordering::Relaxed) & PORT_IRQ_TF_ERR, 0);
+    assert_ne!(PORT_ACKED_ERRORS[0].load(Ordering::Relaxed) & PXIS_TFES, 0);
     assert_eq!(PORT_ACKED_TFD[0].load(Ordering::Relaxed), 0x51);
 }
 

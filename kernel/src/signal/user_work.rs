@@ -53,7 +53,7 @@ pub extern "C" fn aarch64_user_work(frame: &mut crate::arch_impl::aarch64::excep
         return;
     }
     if continue_to_user_arm64(frame) == WorkEnd::Abandon {
-        crate::task::scheduler::set_need_resched();
+        crate::task::scheduler::set_resched_wanted();
     }
 }
 
@@ -213,7 +213,7 @@ extern "C" fn x86_user_work_continue() -> ! {
     // masked exit, IRETQ and entry have run since.
     let mut user = unsafe { (*STASH[crate::per_cpu::cpu_id()].0.get()).assume_init_read() };
     // Not inside the entry stub's register restore any more.
-    crate::per_cpu::clear_preempt_active();
+    crate::per_cpu::clear_return_guard();
     let level = crate::task::park::Braked::new();
     // SAFETY: the interrupt's EOI was sent on the way here; this is the
     // thread's own kernel stack, at its baseline.

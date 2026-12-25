@@ -59,7 +59,7 @@ fn recvmsg(sk: &Arc<Socket>, cap: usize, flags: u32) -> Read {
 const READERS: [fn(&Arc<Socket>, usize, u32) -> Read; 2] = [recvfrom, recvmsg];
 
 fn events(flow: &Flow) -> i16 {
-    tcp::tcp_poll_events(&flow.id).unwrap() as i16 & (POLLIN | POLLPRI)
+    tcp::tcp_readiness(&flow.id).unwrap() as i16 & (POLLIN | POLLPRI)
 }
 
 #[test]

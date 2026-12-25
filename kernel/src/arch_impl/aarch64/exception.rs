@@ -13,7 +13,6 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch_impl::aarch64::constants;
 use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
-use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::aarch64::syscall_entry::rust_syscall_handler_aarch64;
 use crate::arch_impl::traits::PerCpuOps;
 use crate::arch_impl::traits::SyscallFrame;
@@ -291,7 +290,7 @@ fn raise_el0_fault_signal(
 /// process does.
 fn abandon_el0_return(frame: &mut Aarch64ExceptionFrame) {
     terminate_current_scheduler_thread();
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
     frame.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
     frame.spsr = 0x5; // EL1h, interrupts enabled
     set_idle_stack_for_eret();
@@ -359,7 +358,7 @@ fn end_process_for_el0_fault(frame_ref: &mut Aarch64ExceptionFrame, status: i32)
     // Mark the scheduler's thread Terminated before switch_to_idle(), so no
     // CPU dispatches it again into the retired address space.
     terminate_current_scheduler_thread();
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
     // Set the frame before switch_to_idle(): a nested exception there must
     // already find a safe ELR/SPSR for the assembly ERET path.
     frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
@@ -537,7 +536,7 @@ pub(crate) fn set_idle_stack_for_eret() {
         Aarch64PerCpu::set_next_cr3(kernel_ttbr0);
         Aarch64PerCpu::set_saved_process_cr3(0);
         Aarch64PerCpu::set_current_thread_ptr(core::ptr::null_mut());
-        Aarch64PerCpu::clear_preempt_active();
+        Aarch64PerCpu::clear_return_guard();
     }
 }
 
@@ -875,7 +874,7 @@ mod exception_class {
 /// Only a user-address fault during a user thread's syscall can abandon that
 /// task. IRQ/softirq faults and kernel-address faults belong to the kernel.
 fn route_el1_abort(esr: u64, far: u64, elr: u64) {
-    let recoverable = !crate::per_cpu_aarch64::in_interrupt()
+    let recoverable = !crate::per_cpu_aarch64::in_irq_context()
         && far < crate::memory::layout::USER_STACK_REGION_END
         && current_thread_lock_free().is_some_and(|thread| {
             thread.privilege == crate::task::thread::ThreadPrivilege::User
@@ -886,7 +885,7 @@ fn route_el1_abort(esr: u64, far: u64, elr: u64) {
     } else {
         crate::graphics::boot_screen::show_fault(esr, far, elr);
         // Park rather than abandoning the active IRQ frame or signaling its task.
-        if crate::per_cpu_aarch64::in_interrupt() {
+        if crate::per_cpu_aarch64::in_irq_context() {
             crate::gpu::panic::park();
         }
     }
@@ -1325,7 +1324,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                     // the thread is Ready/Running and will re-dispatch it on
                     // another CPU, causing ERET to a freed address space.
                     terminate_current_scheduler_thread();
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
 
                     // CRITICAL: Set frame values BEFORE switch_to_idle() —
                     // if switch_to_idle hits a nested exception, the frame
@@ -1373,7 +1372,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             } else if let Some(thread) = current_thread_lock_free() {
                 crate::task::scheduler::terminate_thread_best_effort(thread.id());
             }
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
 
             // CRITICAL: Set frame values BEFORE switch_to_idle_best_effort() —
             // if switch_to_idle panics or hits a nested exception, the frame
@@ -1759,7 +1758,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
 
                 if terminated || already_terminated {
                     terminate_current_scheduler_thread();
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     // CRITICAL: Set frame values BEFORE switch_to_idle()
                     frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
                     frame_ref.spsr = 0x5; // EL1h, DAIF clear (interrupts enabled)
@@ -1807,7 +1806,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             } else if let Some(thread) = current_thread_lock_free() {
                 crate::task::scheduler::terminate_thread_best_effort(thread.id());
             }
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             frame_ref.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
             frame_ref.spsr = 0x5; // EL1h, DAIF clear (interrupts enabled)
 
@@ -2553,7 +2552,7 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
             // - Re-arming the timer
             // - Updating global time
             // - Decrementing time quantum
-            // - Setting need_resched flag
+            // - Setting resched_wanted flag
             crate::arch_impl::aarch64::timer_interrupt::timer_interrupt_handler(frame);
         }
 
@@ -2567,7 +2566,7 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
             if irq_id == constants::SGI_WAKE {
                 crate::syscall::reboot::park_if_halting();
                 // Taking the interrupt wakes WFI and reaches the ordinary
-                // return-to-user signal check without setting need_resched.
+                // return-to-user signal check without setting resched_wanted.
             } else if irq_id == constants::SGI_RESCHEDULE {
                 // IPI reschedule: another CPU unblocked a thread and wants us to pick it up
                 crate::tracing::record_event(
@@ -2575,7 +2574,7 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                     0,
                     irq_id,
                 );
-                crate::per_cpu_aarch64::set_need_resched(true);
+                crate::per_cpu_aarch64::set_resched_wanted(true);
             } else if irq_id == constants::SGI_TIMER_REARM {
                 // IPI timer re-arm: another CPU detected our timer is dead
                 // and wants us to re-arm it. This fixes Parallels HVF vtimer
@@ -2686,16 +2685,21 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
     }
 }
 
+/// Charge the current thread's CPU time to system mode, for an exception taken from EL0.
+fn enter_kernel_time(frame: *const Aarch64ExceptionFrame) {
+    // SAFETY: the assembly entry passes the frame it just saved.
+    if crate::per_cpu_aarch64::is_initialized() && unsafe { (*frame).spsr } & 0xF == 0 {
+        crate::task::thread::enter_kernel_time();
+    }
+}
+
 /// Charges the current thread's CPU time to system mode while an exception
 /// taken from EL0 is handled, and to user mode again when it returns there.
 struct KernelTime(*const Aarch64ExceptionFrame);
 
 impl KernelTime {
     fn enter(frame: *const Aarch64ExceptionFrame) -> Self {
-        // SAFETY: the assembly entry passes the frame it just saved.
-        if crate::per_cpu_aarch64::is_initialized() && unsafe { (*frame).spsr } & 0xF == 0 {
-            crate::task::thread::enter_kernel_time();
-        }
+        enter_kernel_time(frame);
         KernelTime(frame)
     }
 }
@@ -2709,132 +2713,72 @@ impl Drop for KernelTime {
     }
 }
 
-/// Handle IRQ interrupts
+/// An interrupt was taken. `boot.S` calls this with IRQ and FIQ masked and with
+/// the frame it saved, and in early boot before this CPU has its per-CPU block.
 ///
-/// Called from assembly after saving registers.
-/// This is the main IRQ dispatch point for ARM64.
+/// The CPU enters here once and serves every interrupt that is pending, until
+/// the controller has none, which saves an exception entry and return for each
+/// of the others. Arm IHI 0069, "Interrupt lifecycle", gives the steps for one:
+/// acknowledge it, drop the running priority, handle it, and deactivate it.
+///
+/// Where the controller splits the last two (`EOImode` 1), the handler runs
+/// with interrupts open: its own interrupt is active, so it is not signaled
+/// again, and any other may come. `SGI_SLAB_DRAIN`'s handler edits what a
+/// nested one could enter, so it stays masked.
 #[no_mangle]
 pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
-    // An interrupt inside a preempt-count window resumes at the window's
-    // start, decided before anything below reads or saves the frame's ELR
-    // (plan section 23.4).
     super::percpu::rewind_preempt_window(frame);
+
+    use super::{gic, irq_mask_account};
+    irq_mask_account::taken_irq();
     #[cfg(feature = "profile")]
-    let _profile_irq = crate::profile::IrqScope::enter(frame);
-    super::irq_mask_account::taken_irq();
+    let _irq_time = crate::profile::IrqScope::enter(frame);
+    // boot.S starts user time again last, once signals and the scheduler are done.
+    enter_kernel_time(frame);
     crate::tracing::providers::counters::count_irq();
-    let have_percpu = crate::per_cpu_aarch64::is_initialized();
 
-    // An interrupt taken from EL0 is system time until the return to EL0
-    // (`check_need_resched_and_switch_arm64`) resumes user time.
-    // SAFETY: the assembly entry passes the frame it just saved.
-    if have_percpu && unsafe { (*frame).spsr } & 0xF == 0 {
-        crate::task::thread::enter_kernel_time();
-    }
-
-    // Acknowledge the interrupt from GIC
-    if let Some(irq_id) = gic::acknowledge_irq() {
+    let nests = gic::effective_split_eoi() && interrupted_context_had_irqs_unmasked(frame);
+    super::percpu::Aarch64PerCpu::device_irq_begin();
+    while let Some(taken) = gic::acknowledge_irq() {
+        let irq_id = taken.irq();
+        IRQ_SOURCES.note(super::percpu::Aarch64PerCpu::cpu_id() as usize, irq_id as usize);
         #[cfg(feature = "profile")]
         crate::profile::calltrace::record(crate::profile::calltrace::IRQ_ID, irq_id, 0);
-        if have_percpu {
-            // IRQs stay masked until the handler below, so this CPU's row
-            // has one writer.
-            IRQ_SOURCES.note(
-                crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize,
-                irq_id as usize,
-            );
-        }
-        if have_percpu {
-            crate::per_cpu_aarch64::irq_enter();
-        }
+        gic::priority_drop_irq(taken);
+        // The priority drop takes effect before interrupts open, and the
+        // handler reads memory after the acknowledge: the sender of an SGI
+        // wrote what it is about before it sent it.
+        // SAFETY: a barrier.
+        unsafe { core::arch::asm!("isb", options(nostack, preserves_flags)) };
 
-        // In effective mode 0 and on GICv2 priority_drop_irq is a no-op.
-        // EOIR in deactivate_irq drops priority and deactivates together;
-        // uniform priorities keep the handler body non-preemptible by IRQs.
-        gic::priority_drop_irq(irq_id);
-        unsafe {
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-
-        // Nesting requires the early priority drop performed only in split mode.
-        // The slab drain edits this CPU's magazines, which an interrupt's
-        // hit would also edit, so its handler stays masked (plan 24.3(4)).
-        let reopen_nested_irq_window = gic::effective_split_eoi()
-            && interrupted_context_had_irqs_unmasked(frame)
-            && !gic::is_spi_level_triggered(irq_id)
-            && irq_id != super::constants::SGI_SLAB_DRAIN;
-        if reopen_nested_irq_window {
-            // This interrupt stays active until `deactivate_irq`, so when it is
-            // the timer's it holds the next tick off with interrupts enabled.
-            super::irq_mask_account::closing_nested();
-            unsafe {
-                core::arch::asm!("msr daifclr, #3", "isb", options(nomem, nostack));
-            }
+        if nests && irq_id != super::constants::SGI_SLAB_DRAIN {
+            irq_mask_account::closing_nested();
+            // SAFETY: opens IRQ and FIQ, which the interrupted code had open.
+            // This CPU's count holds the interrupt, so none that nests switches
+            // threads.
+            unsafe { core::arch::asm!("msr daifclr, #3", options(nostack, preserves_flags)) };
+            dispatch_irq_action(irq_id, frame);
+            // SAFETY: masks them again to complete the interrupt.
+            unsafe { core::arch::asm!("msr daifset, #3", options(nostack, preserves_flags)) };
+            irq_mask_account::opened();
+        } else {
+            dispatch_irq_action(irq_id, frame);
         }
 
-        dispatch_irq_action(irq_id, frame);
-
-        if reopen_nested_irq_window {
-            unsafe {
-                core::arch::asm!("msr daifset, #3", "isb", options(nomem, nostack));
-            }
-            super::irq_mask_account::opened();
-        }
-
-        // Mask IRQs before deactivation: a level source may already be
-        // asserted again after its handler, including a stalled timer PPI.
-        gic::deactivate_irq(irq_id);
-
-        if have_percpu {
-            crate::per_cpu_aarch64::irq_exit();
-        }
-
-        // Process pending softirqs (deferred work from interrupt handlers)
-        // This must happen after EOI but before rescheduling, while still
-        // in the IRQ exit path. Network RX processing runs here.
-        crate::task::softirqd::do_softirq();
-
-        // Check if we need to reschedule after handling the interrupt
-        // This is the ARM64 equivalent of x86's check_need_resched_and_switch
-        check_need_resched_on_irq_exit();
+        // The handler's writes that quiet a device or a timer come before the
+        // deactivation, or a level that is still high makes it pending again.
+        // SAFETY: barriers.
+        unsafe { core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags)) };
+        gic::deactivate_irq(taken);
     }
-}
+    let before = super::percpu::Aarch64PerCpu::device_irq_end();
 
-/// Check if rescheduling is needed and perform context switch if necessary
-///
-/// This is called at the end of IRQ handling, before returning via ERET.
-/// It checks the need_resched flag and performs a context switch if needed.
-///
-/// Note: This is a simplified version that only handles the scheduling decision.
-/// The actual context switch happens when the exception handler returns and
-/// the assembly code uses the modified exception frame.
-fn check_need_resched_on_irq_exit() {
-    // Check if per-CPU data is initialized
-    if !crate::per_cpu_aarch64::is_initialized() {
-        return;
+    // Deferred work runs now unless the interrupted code serves an interrupt
+    // itself, holds that work off, or is a return that loads its registers.
+    use crate::arch_impl::context_count::{BARS_DEFERRED, INTERRUPT_ONE};
+    if before & BARS_DEFERRED == INTERRUPT_ONE && interrupted_context_had_irqs_unmasked(frame) {
+        crate::task::deferred_work::run_deferred_after_interrupt();
     }
-
-    // Check if we're still in interrupt context (nested IRQs)
-    // Note: Timer interrupt already decremented HARDIRQ count before we get here
-    if crate::per_cpu_aarch64::in_interrupt() || crate::per_cpu_aarch64::in_softirq() {
-        return;
-    }
-
-    // Check if rescheduling is needed (don't clear yet - context_switch does that)
-    if !crate::task::scheduler::is_need_resched() {
-        return;
-    }
-
-    // The actual context switch will be performed by check_need_resched_and_switch_arm64
-    // which is called from the exception return path with access to the exception frame.
-    // Here we just signal that a reschedule is pending.
-    //
-    // The flow is:
-    // 1. Timer IRQ fires -> timer_interrupt_handler() sets need_resched
-    // 2. IRQ handler returns
-    // 3. Assembly exception return path calls check_need_resched_and_switch_arm64
-    // 4. Context switch happens if needed
-    // 5. ERET returns to new thread
 }
 
 /// Handle UART receive interrupt

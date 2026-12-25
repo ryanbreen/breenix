@@ -101,7 +101,7 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
 
     // Increment preempt count FIRST (prevents scheduling during syscall)
     // CRITICAL: No logging before this point - timer interrupt + logger lock = deadlock
-    Aarch64PerCpu::preempt_disable();
+    Aarch64PerCpu::preemption_hold();
 
     // Check if this is from EL0 (userspace) by examining SPSR
     let from_el0 = (frame.spsr & 0xF) == 0; // M[3:0] = 0 means EL0
@@ -110,7 +110,7 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
     if !from_el0 {
         // Don't log here - just return error
         frame.set_return_value(u64::MAX); // Error
-        Aarch64PerCpu::preempt_enable();
+        Aarch64PerCpu::preemption_release();
         return;
     }
 
@@ -213,7 +213,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                     crate::task::thread::syscall_return_braked(class);
                     drop(custody);
                     check_and_deliver_signals_aarch64(frame);
-                    Aarch64PerCpu::preempt_enable();
+                    Aarch64PerCpu::preemption_release();
                     return;
                 }
                 crate::syscall::SyscallResult::Err(errno) => (-(errno as i64)) as u64,
@@ -293,14 +293,11 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     trace_exit(result as i64);
     #[cfg(feature = "profile")]
     drop(profile_syscall);
-    frame.set_return_value(result);
-
-    // A wait a signal interrupted, to be resumed (SA_RESTART): return to the
-    // `svc` with its first argument back in X0, so the syscall runs again after
-    // any handler. X8 and the other arguments are untouched.
-    if result == (-(crate::syscall::errno::ERESTARTSYS as i64)) as u64 {
-        frame.x0 = arg1;
-        frame.elr -= 4;
+    if result == (-i64::from(crate::syscall::errno::RESTART_CALL)) as u64 {
+        // No result: X0 keeps the first argument for the call made once more.
+        frame.elr = crate::syscall::send_back(frame.elr);
+    } else {
+        frame.set_return_value(result);
     }
 
     // Check for pending signals before returning to userspace. User CPU time
@@ -312,7 +309,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     super::trace::trace_exec(b'D');
 
     // Decrement preempt count on syscall exit
-    Aarch64PerCpu::preempt_enable();
+    Aarch64PerCpu::preemption_release();
 }
 
 /// Ask the filters of `thread`, the calling thread, about the call in `frame`.
@@ -342,7 +339,7 @@ fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64Ex
     trace_exit(value as i64);
     frame.set_return_value(value);
     check_and_deliver_signals_aarch64(frame);
-    Aarch64PerCpu::preempt_enable();
+    Aarch64PerCpu::preemption_release();
     true
 }
 
@@ -463,18 +460,18 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
             }
             match signal_result {
                 SignalDeliveryResult::Terminated(notification) => {
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     signal_termination_info = Some(notification);
                 }
                 SignalDeliveryResult::DeferredExit => {
                     // A fatal default action can follow an ignored signal.
                     // Switch away at the assembly reschedule check before ERET.
                     // The exit drain handles the row and its thread group.
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     *abandon = true;
                 }
                 SignalDeliveryResult::FrameFault => {
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                     group_death = Some((process.id, -(crate::signal::constants::SIGSEGV as i32)));
                 }
                 SignalDeliveryResult::Handler(plan) => {
@@ -509,10 +506,10 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
             }
             Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
                 let _ = crate::signal::delivery::planned_frame_fault(&plan);
-                crate::task::scheduler::set_need_resched();
+                crate::task::scheduler::set_resched_wanted();
                 group_death = Some((pid, -(crate::signal::constants::SIGSEGV as i32)));
             }
-            _ => crate::task::scheduler::set_need_resched(),
+            _ => crate::task::scheduler::set_resched_wanted(),
         }
     }
 
@@ -699,7 +696,7 @@ fn report_last_userspace_exit(exit_code: i32) {
 /// address space and retires the row once it is reaped, with the status
 /// `signal_death_exit_code` gives, and the rest of its thread group dies with
 /// it. Called with no process-manager lock held and with the syscall's
-/// preempt_disable() still in force; never returns.
+/// preemption_hold() still in force; never returns.
 ///
 /// `custody` is the exit's kill-custody section, opened in the
 /// process-manager hold that took `sig`, and held, as the exit syscall holds
@@ -724,7 +721,7 @@ fn exit_by_signal_aarch64(sig: u32, custody: Option<crate::task::thread::KillCus
             // thread's fatal signal) killed it: the process's death is reported
             // once, by the thread that ended it, not once per thread (F4).
             let group_peer = sig == crate::signal::constants::SIGKILL
-                && process.group_exit_code.is_some()
+                && process.group_end_status.is_some()
                 && process.thread_group_id.is_some_and(|group| group != pid.as_u64());
             (
                 pid,
@@ -1594,8 +1591,8 @@ fn sys_exec_aarch64(
     };
     lap.lap(stage::EXEC_ARGS);
 
-    let (process_image, (image_identity, exe_path)) = match crate::syscall::exec::read_image(&program_name, &mut arguments, |path| {
-        load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec).map(|(data, identity, path)| (data, (identity, path)))
+    let (process_image, (image_identity, exe)) = match crate::syscall::exec::read_image(&program_name, &mut arguments, |path| {
+        load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec).map(|(data, identity, exe)| (data, (identity, exe)))
     }) {
         Ok(data) => data,
         Err(errno) => return (-(errno as i64)) as u64,
@@ -1647,7 +1644,7 @@ fn sys_exec_aarch64(
         current_pid,
         process_image,
         Some(&process_name),
-        Some(exe_path),
+        Some(exe),
         &argv_slices,
         &envp_slices,
         image_identity,
@@ -1865,11 +1862,11 @@ fn sys_exec_aarch64(
 ///
 /// NOTE: This function intentionally has NO logging to avoid timing overhead.
 /// The program image at `path`, the identity its set-ID bits confer, and its
-/// physical absolute pathname.
+/// file.
 fn load_elf_from_ext2(
     path: impl AsRef<[u8]>,
     purpose: crate::exec_elf::Purpose,
-) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, alloc::vec::Vec<u8>), i32> {
+) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, alloc::sync::Arc<crate::fs::vfs::exec::Executable>), i32> {
     let cred = crate::fs::permissions::Credentials::current(false).map_err(|errno| errno as i32)?;
     crate::fs::vfs::exec::load_image(path, &cred, crate::syscall::exec::caller_killed, purpose)
         .map_err(|errno| match errno.0 {
@@ -1973,8 +1970,8 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
             crate::serial_println!("[spawn] Failed to load /bin/{}: {}", program_path, errno);
         })
     };
-    let (elf_vec, exe_path) = match loaded
-        .and_then(|(image, _, path)| image.into_elf().map(|elf| (elf, path)).map_err(|errno| errno.0))
+    let (elf_vec, exe) = match loaded
+        .and_then(|(image, _, exe)| image.into_elf().map(|elf| (elf, exe)).map_err(|errno| errno.0))
     {
         Ok(image) => image,
         Err(errno) => return (-(errno as i64)) as u64,
@@ -2037,7 +2034,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
     let child = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
-            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe_path), reclaim_room)
+            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe), reclaim_room)
         } else {
             Err("Process manager not available")
         }

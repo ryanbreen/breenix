@@ -324,7 +324,7 @@ fn open_name(
 }
 
 /// Allocate the open description before any namespace or size mutation.
-fn prepare_open_descriptor(
+pub(crate) fn prepare_open_descriptor(
     open: crate::fs::vfs::file::OpenFile,
     name: Option<alloc::sync::Arc<HeldName>>,
     directory_mount: Option<usize>,
@@ -608,7 +608,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 }
             }
             if flags & O_NOFOLLOW != 0 && (crate::fs::devfs::links::lookup(path).is_some()
-                || (path.starts_with("/proc/") && crate::fs::procfs::link_owner(path).is_some()))
+                || (path.starts_with("/proc/") && crate::fs::procfs::link_owner(path).is_some())
+                || crate::fs::procfs::sysfs::link_target(path).is_some())
             {
                 return SyscallResult::Err(ELOOP as u64);
             }
@@ -1195,24 +1196,26 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 FdKind::FifoRead(_, _, entry)
                 | FdKind::FifoWrite(_, _, entry)
                 | FdKind::FifoReadWrite(_, _, entry) => FstatKind::Fifo(entry.clone()),
-                FdKind::ProcfsFile { ref content, inode, owner, mode, source, .. } => FstatKind::ProcfsFile {
-                    dev: if matches!(source, crate::fs::procfs::ProcEntryType::Sysfs(_)) {
+                FdKind::ProcfsFile(file) => FstatKind::ProcfsFile {
+                    dev: if matches!(file.source, crate::fs::procfs::ProcEntryType::Sysfs(_)) {
                         crate::fs::procfs::sysfs::DEVICE
                     } else {
                         0xffff0004
                     },
-                    inode: *inode,
-                    mode: *mode,
-                    size: content.len() as i64,
-                    owner: *owner,
+                    inode: file.inode,
+                    mode: file.mode,
+                    size: file.content.len() as i64,
+                    owner: file.owner,
                 },
                 FdKind::ProcfsDirectory { inode, owner, ref path, .. } => FstatKind::ProcfsDirectory {
-                    dev: if crate::fs::procfs::sysfs::lookup(path).is_some() {
+                    // By the name alone: this holds the process manager,
+                    // and a lookup of a disk goes on to the disk table.
+                    dev: if crate::fs::procfs::sysfs::contains(path) {
                         crate::fs::procfs::sysfs::DEVICE
                     } else {
                         0xffff0004
                     },
-                    mode: crate::fs::procfs::sysfs::lookup(path).map_or(0o555, |node| node.mode() & 0o7777),
+                    mode: if path.starts_with("/sys/") { 0o755 } else { 0o555 },
                     inode: *inode,
                     owner: *owner,
                 },
@@ -1627,7 +1630,7 @@ pub fn sys_unlink(pathname: u64) -> SyscallResult {
 }
 fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EISDIR, ENOENT, EPERM};
-    use crate::fs::{errno::Errno, namei::{self, Last, Target}};
+    use crate::fs::{errno::Errno, namei::{self, FinalPart, Target}};
 
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
@@ -1682,7 +1685,7 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         return result;
     }
 
-    if resolved.last != Last::Name {
+    if resolved.final_part != FinalPart::Name {
         return SyscallResult::Err(EISDIR as u64);
     }
     match resolved.target {
@@ -1789,7 +1792,7 @@ pub fn sys_rename(oldpath: u64, newpath: u64) -> SyscallResult {
 }
 fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mode: RenameMode) -> SyscallResult {
     use super::errno::{EBUSY, EINVAL, ENOENT, EXDEV};
-    use crate::fs::{errno::Errno, namei::{Last, Target}, vfs::{names, NodeKind}};
+    use crate::fs::{errno::Errno, namei::{FinalPart, Target}, vfs::{names, NodeKind}};
 
     // rename acts on the names themselves: neither final symlink is followed.
     let old = match resolve_user_rename_at(olddirfd, oldpath) {
@@ -1818,10 +1821,10 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
     log::debug!("sys_rename: old={}, new={}", String::from_utf8_lossy(&old.path), String::from_utf8_lossy(&new.path));
 
     for operand in [&old, &new] {
-        match operand.last {
-            Last::Dot | Last::DotDot => return SyscallResult::Err(EINVAL as u64),
-            Last::Root => return SyscallResult::Err(EBUSY as u64),
-            Last::Name => {}
+        match operand.final_part {
+            FinalPart::SelfDir | FinalPart::ParentDir => return SyscallResult::Err(EINVAL as u64),
+            FinalPart::RootDir => return SyscallResult::Err(EBUSY as u64),
+            FinalPart::Name => {}
         }
     }
     if old.is_mount_point() || new.is_mount_point() { return SyscallResult::Err(EBUSY as u64); }
@@ -1937,7 +1940,7 @@ pub fn sys_rmdir(pathname: u64) -> SyscallResult {
 }
 fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EBUSY, EINVAL, ENOENT, ENOTDIR, ENOTEMPTY};
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::namei::{FinalPart, Target};
 
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
@@ -1951,11 +1954,11 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
 
     log::debug!("sys_rmdir: path={}", String::from_utf8_lossy(&resolved.path));
 
-    match resolved.last {
-        Last::Dot => return SyscallResult::Err(EINVAL as u64),
-        Last::DotDot => return SyscallResult::Err(ENOTEMPTY as u64),
-        Last::Root => return SyscallResult::Err(EBUSY as u64),
-        Last::Name => {}
+    match resolved.final_part {
+        FinalPart::SelfDir => return SyscallResult::Err(EINVAL as u64),
+        FinalPart::ParentDir => return SyscallResult::Err(ENOTEMPTY as u64),
+        FinalPart::RootDir => return SyscallResult::Err(EBUSY as u64),
+        FinalPart::Name => {}
     }
     if resolved.is_mount_point() {
         return SyscallResult::Err(EBUSY as u64);
@@ -2025,7 +2028,7 @@ pub fn sys_link(oldpath: u64, newpath: u64) -> SyscallResult {
 }
 fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> SyscallResult {
     use super::errno::{EEXIST, ENOENT, EPERM, EXDEV};
-    use crate::fs::{errno::Errno, namei::{Last, Target}, vfs::names};
+    use crate::fs::{errno::Errno, namei::{FinalPart, Target}, vfs::names};
 
     let old = match resolve_user_at(olddirfd, oldpath, false) {
         Ok(r) => r,
@@ -2055,7 +2058,7 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
     }
     match new.target {
         Target::Inode { .. } => return SyscallResult::Err(EEXIST as u64),
-        _ if new.last != Last::Name => return SyscallResult::Err(EEXIST as u64),
+        _ if new.final_part != FinalPart::Name => return SyscallResult::Err(EEXIST as u64),
         // Only a directory is created at a name ending in `/`.
         Target::Absent { .. } if new.trailing_slash => return SyscallResult::Err(ENOENT as u64),
         Target::Absent { mount: m, .. } if m == mount => {}
@@ -2141,7 +2144,7 @@ pub fn sys_mkdir(pathname: u64, mode: u32) -> SyscallResult {
 fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
     use super::errno::{EEXIST, EPERM};
     use crate::fs::{attrs::InodeAttrs, vfs::{names, NewNode}};
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::namei::{FinalPart, Target};
 
     // A final symlink, even a dangling one, is an existing name.
     let resolved = match resolve_user_create_at(dirfd, pathname) {
@@ -2152,7 +2155,7 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
 
     log::debug!("sys_mkdir: path={}, mode={:#o}", path, mode);
 
-    if resolved.last != Last::Name {
+    if resolved.final_part != FinalPart::Name {
         return SyscallResult::Err(EEXIST as u64);
     }
     match resolved.target {
@@ -2237,7 +2240,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     use super::errno::{EEXIST, EINVAL, ENOENT, EPERM};
     use crate::fs::{attrs::InodeAttrs, vfs::{names, NewNode}};
     use super::userptr::copy_path_bytes_from_user;
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::namei::{FinalPart, Target};
 
     // Copy the target from userspace; it is stored as written.
     let target_str = match copy_path_bytes_from_user(target) {
@@ -2259,7 +2262,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     if target_str.is_empty() {
         return SyscallResult::Err(EINVAL as u64);
     }
-    if link.last != Last::Name {
+    if link.final_part != FinalPart::Name {
         return SyscallResult::Err(EEXIST as u64);
     }
     match link.target {
@@ -2390,7 +2393,7 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
             crate::fs::devfs::links::target(resolved.virtual_path().unwrap_or(""))
                 .unwrap_or(Err(EINVAL as u64))
         }
-        Target::Virtual if resolved.path.starts_with(b"/proc/") => {
+        Target::Virtual if resolved.path.starts_with(b"/proc/") || resolved.path.starts_with(b"/sys/") => {
             crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""))
         }
         Target::Inode { mount, ino, file_type: NodeKind::Symlink } => {
@@ -2588,7 +2591,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
     };
 
     if let Some(inode) = directory_inode {
-        if (normalized.starts_with("/proc/sys") || crate::fs::procfs::sysfs::lookup(normalized).is_some())
+        if (normalized.starts_with("/proc/sys") || crate::fs::procfs::sysfs::contains(normalized))
             && flags & (3 | O_TRUNC) != O_RDONLY
         {
             return SyscallResult::Err(super::errno::EISDIR as u64);
@@ -2660,7 +2663,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
         Err(errno) => return SyscallResult::Err(errno.unsigned_abs() as u64),
     };
 
-    let fd_kind = FdKind::ProcfsFile {
+    let file = crate::ipc::fd::ProcfsFile {
         source: entry.entry_type,
         inode: entry.entry_type.inode(),
         mode: match attrs {
@@ -2668,8 +2671,13 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
             None => virtual_node::proc_mode(normalized),
         },
         content,
-        position: 0,
+        position: core::sync::atomic::AtomicUsize::new(0),
+        reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
         owner: attrs.map_or_else(|| crate::fs::procfs::owner(path), |attrs| (attrs.uid, attrs.gid)),
+    };
+    let fd_kind = match alloc::sync::Arc::try_new(file) {
+        Ok(file) => FdKind::ProcfsFile(file),
+        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
     };
     // C2 has one probe-only writable object, using the existing descriptor I/O
     // boundary. Production kernels retain the ordinary read-only procfs path.
@@ -3006,7 +3014,7 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
     let fd = slot.install(&mut process.fd_table, entry);
     pair.mark_slave_opened();
     drop(manager_guard);
-    crate::tty::ctty::acquire_on_open(crate::tty::ctty::TtyId::Pty(pty_num), flags);
+    crate::tty::ctty::acquire_on_open(&crate::tty::ctty::TtyRef::Pty(pair), flags);
     SyscallResult::Ok(fd as u64)
 }
 
@@ -3942,7 +3950,7 @@ fn handle_fifo_open(
             drop(custody);
             result
         }
-        FifoOpenResult::Block(partner_opens_seen) => {
+        FifoOpenResult::Block => {
             // Need to block waiting for the other end
             // Following the TCP blocking pattern with proper HLT loop
             let mut open = Some(PendingFifoOpen {
@@ -3983,7 +3991,7 @@ fn handle_fifo_open(
             // signal, or a wake left over from an earlier wait of this thread
             // (a block-request completion buffered for it after it had
             // already seen the request finish), ends the HLT loop below with
-            // no partner yet; the open then registers again and keeps
+            // no partner yet; the open is still on its waiter list and keeps
             // waiting. It used to fail with EAGAIN in both cases while still
             // counted as a reader or writer, so the peer that opened later
             // saw a partner that would never do I/O.
@@ -4003,9 +4011,8 @@ fn handle_fifo_open(
                 // The other end might have opened between:
                 //   - when the open (or the last recheck) returned Block
                 //   - when we set thread state to Blocked
-                // If other end opened during that window, add_reader/add_writer
-                // would have tried to wake us but unblock() would have done nothing.
-                let checked = recheck_fifo_open(&entry, for_write, partner_opens_seen);
+                // A wake in that window finds nothing to unblock.
+                let checked = recheck_fifo_open(&entry, for_write);
                 if let FifoOpenResult::Error(e) = checked {
                     return fail_pending_fifo_open(thread_id, &entry, e as u64);
                 }
@@ -4028,7 +4035,7 @@ fn handle_fifo_open(
                 // see `blocking_io::wait_prepared`.
 
                 // HLT loop - wait for timer interrupt which will switch to another thread
-                // When other end opens, add_reader/add_writer will call unblock(tid)
+                // The other end's open unblocks this thread.
                 loop {
                     // Check for pending signals that should interrupt this syscall
                     if let Some(e) = crate::syscall::check_signals_for_restartable_wait() {
@@ -4057,10 +4064,10 @@ fn handle_fifo_open(
                         return SyscallResult::Err(e as u64);
                     }
 
-                    crate::per_cpu::preempt_enable();
+                    crate::per_cpu::preemption_release();
                     crate::task::scheduler::yield_current();
                     crate::arch_halt_while_blocked();
-                    crate::per_cpu::preempt_disable();
+                    crate::per_cpu::preemption_hold();
 
                     // Check if we were unblocked (thread state changed from Blocked)
                     let still_blocked = crate::task::scheduler::with_current(|sched| {
@@ -4093,7 +4100,7 @@ fn handle_fifo_open(
                 #[cfg(target_arch = "aarch64")]
                 {}
 
-                let checked = recheck_fifo_open(&entry, for_write, partner_opens_seen);
+                let checked = recheck_fifo_open(&entry, for_write);
                 if let FifoOpenResult::Error(e) = checked {
                     return fail_pending_fifo_open(thread_id, &entry, e as u64);
                 }
@@ -4973,13 +4980,13 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
                     .and_then(|handle| crate::fs::vfs::names::held(handle).map_err(u64::from))
                     .and_then(|(fs, node)| filesystem_statfs(node.mount, fs.as_ref(), mount_flags))
             }
-            FdKind::ProcfsFile { source: crate::fs::procfs::ProcEntryType::Sysfs(_), .. } => {
+            FdKind::ProcfsFile(file) if matches!(file.source, crate::fs::procfs::ProcEntryType::Sysfs(_)) => {
                 mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
-            FdKind::ProcfsDirectory { ref path, .. } if crate::fs::procfs::sysfs::lookup(path).is_some() => {
+            FdKind::ProcfsDirectory { ref path, .. } if crate::fs::procfs::sysfs::contains(path) => {
                 mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
-            FdKind::ProcfsFile { .. } | FdKind::ProcfsDirectory { .. } => {
+            FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => {
                 mounted_virtual_statfs("/proc", 0x9fa0)
             }
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => Ok(virtual_statfs(0x50495045)),

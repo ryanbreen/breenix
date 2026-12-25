@@ -79,6 +79,12 @@ mod path_io {
         assert!(table.get(fd).is_some());
         assert!(fd_state(&table, 0).is_ok());
         assert_eq!(fd_state(&table, fd as u64).err(), Some(EBADF));
+        // One look says what the descriptor is and whether it can read (TIOCSCTTY).
+        for (flags, readable) in [(0, true), (1, false), (2, true)] {
+            let entry = FileDescriptor::try_opened(FdKind::DevfsDirectory { position: 0 }, flags).unwrap();
+            let fd = table.alloc_with_entry(entry).unwrap();
+            assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::DevfsDirectory { .. }, false, read)) if read == readable));
+        }
         // poll translates a missing snapshot into POLLNVAL, even for events=0.
         let batch = table.poll_snapshots([fd, 0].into_iter()).unwrap();
         assert!(batch[0].is_none() && batch[1].is_some());
@@ -143,9 +149,13 @@ pub mod fs {
     pub mod procfs {
         pub use crate::procfs_report::Content;
         #[derive(Clone, Copy, Debug)]
-        pub enum ProcEntryType {}
+        pub enum ProcEntryType {
+            Text,
+        }
         pub fn open_entry(entry: ProcEntryType) -> Result<Content, i32> {
-            match entry {}
+            match entry {
+                ProcEntryType::Text => Content::bytes(b"text".to_vec()),
+            }
         }
     }
     pub use crate::attrs;
@@ -244,8 +254,33 @@ pub mod sysv;
 
 pub mod ipc {
     pub use crate::{fd, fd_flags, fifo, object, pipe};
+    pub mod poll {
+        use super::fd::{FdKind, FileDescriptor};
+        include!(concat!(env!("OUT_DIR"), "/poll_files.rs"));
+        std::thread_local! {
+            /// What another thread does once the next look is over.
+            pub static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+            pub static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        pub fn poll_fd(file: &FileDescriptor, events: i16) -> i16 {
+            LOOKS.set(LOOKS.get() + 1);
+            let ready = look(file, events);
+            if let Some(other) = AFTER_LOOK.take() {
+                other();
+            }
+            ready
+        }
+    }
     pub mod sleep_mutex {
-        pub type SleepMutex<T> = spin::Mutex<T>;
+        pub struct SleepMutex<T>(std::sync::Mutex<T>);
+        impl<T> SleepMutex<T> {
+            pub const fn new(value: T) -> Self {
+                Self(std::sync::Mutex::new(value))
+            }
+            pub fn enter(&self) -> Result<std::sync::MutexGuard<'_, T>, u64> {
+                Ok(self.0.lock().unwrap())
+            }
+        }
     }
     /// The initial IPC namespace, the one each of the host's processes is in.
     pub mod namespace {
@@ -347,9 +382,64 @@ pub mod ipc {
         }
     }
 }
+// The paths in this module start here, not in a directory of its name.
+#[path = "."]
 pub mod syscall {
-    pub mod epoll {
-        pub struct EpollInstance;
+    #[path = "../../../kernel/src/syscall/epoll.rs"]
+    pub mod epoll;
+    #[allow(dead_code)]
+    #[path = "../../../kernel/src/syscall/staging.rs"]
+    pub mod staging;
+    /// The sources of a wait and the registrations on them are the production
+    /// ones. The host's one thread sleeps by letting the others run and, when
+    /// none woke it, moving the clock.
+    #[allow(dead_code)]
+    pub mod multiplex {
+        use super::errno::ENOMEM;
+        use crate::fd::{FdKind, FileDescriptor};
+        use crate::ipc::poll::events;
+        use crate::pipe::PipeBuffer;
+        use crate::socket::object::{DeferRelease, Socket};
+        use crate::task::waitqueue::WaitQueue;
+        use crate::time::MONO;
+        use alloc::sync::{Arc, Weak};
+        use std::cell::Cell;
+        type Others = Cell<Option<Box<dyn FnOnce()>>>;
+        std::thread_local! {
+            /// What other threads do once the next wait has looked at its files
+            /// and has not yet gone to sleep.
+            pub static BEFORE_SLEEP: Others = const { Cell::new(None) };
+            /// What other threads do while the next wait sleeps.
+            pub static ASLEEP: Others = const { Cell::new(None) };
+        }
+        pub fn now() -> u64 {
+            MONO.get()
+        }
+        pub fn with_mask(_: u64, _: u64, call: impl FnOnce() -> Result<u64, u64>) -> Result<u64, u64> {
+            call()
+        }
+        include!(concat!(env!("OUT_DIR"), "/wait_set.rs"));
+        impl WaitSet {
+            pub fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
+                assert!(self.register());
+                if !ready() {
+                    BEFORE_SLEEP.take().into_iter().for_each(|others| others());
+                    if self.still_registered() {
+                        ASLEEP.take().into_iter().for_each(|others| others());
+                    }
+                    if self.still_registered() {
+                        let wake = if self.notified { deadline } else { deadline.min(now() + 1_000_000) };
+                        assert_ne!(wake, u64::MAX, "no other thread wakes this one");
+                        MONO.set(wake);
+                    }
+                }
+                self.unregister();
+                Ok(())
+            }
+        }
+    }
+    pub fn check_signals_for_wait() -> Option<i32> {
+        None
     }
     pub use crate::syscall_errno as errno;
     pub use crate::syscall_held_open as held_open;
@@ -375,8 +465,10 @@ pub mod syscall {
             }
             Ok(unsafe { ptr.read_unaligned() })
         }
+        /// An address in the user range with no memory behind it.
+        pub const UNMAPPED: u64 = 8;
         pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
-            if dst == 0 {
+            if dst == 0 || dst == UNMAPPED {
                 return Err(super::errno::EFAULT as u64);
             }
             unsafe { core::ptr::copy_nonoverlapping(src, dst as *mut u8, len) };
@@ -384,8 +476,8 @@ pub mod syscall {
         }
     }
     pub mod blocking_io {
-        use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
-        pub fn wait_prepared(q: &WaitQueueHead, outcome: PrepareOutcome) -> Result<(), i32> {
+        use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
+        pub fn wait_prepared(q: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
             if outcome == PrepareOutcome::Queued {
                 q.resume();
             }
@@ -401,10 +493,12 @@ pub mod syscall {
 pub mod time {
     std::thread_local! {
         pub static MONO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// How far MONO moves on at each look.
+        pub static MONO_STEP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         pub static REAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
     pub fn get_monotonic_time_ns() -> (u64, u64) {
-        split(MONO.get())
+        split(MONO.replace(MONO.get() + MONO_STEP.get()))
     }
     pub fn get_real_time_ns() -> (i64, i64) {
         let (s, n) = split(REAL.get());
@@ -543,6 +637,10 @@ pub mod task {
         pub fn set_exec_victim(marked: bool) {
             EXEC_VICTIM.with(|mark| mark.set(marked));
         }
+        pub fn share_current_thread_signals() -> Option<std::sync::Arc<crate::signal::ThreadSignals>> {
+            let usage = crate::signal::Usage { tid: super::scheduler::current_thread_id()? };
+            Some(std::sync::Arc::new(crate::signal::ThreadSignals { usage }))
+        }
     }
     pub mod scheduler {
         // Host IPC cases run synchronously; there is no guest thread to wake.
@@ -554,8 +652,54 @@ pub mod task {
         pub fn with_scheduler<R>(f: impl FnOnce(&mut Scheduler) -> R) -> Option<R> {
             Some(f(&mut Scheduler))
         }
+        std::thread_local! {
+            static CURRENT: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
+            static RANKS: core::cell::RefCell<Vec<(u64, i8)>> = const { core::cell::RefCell::new(Vec::new()) };
+            static NEXT_RANKS: core::cell::RefCell<Vec<(u64, i8)>> = const { core::cell::RefCell::new(Vec::new()) };
+            static HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+            static LOOKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        }
         pub fn current_thread_id() -> Option<u64> {
-            Some(1)
+            Some(CURRENT.get())
+        }
+        /// Run `f` as thread `tid`.
+        pub fn as_thread<R>(tid: u64, f: impl FnOnce() -> R) -> R {
+            let was = CURRENT.replace(tid);
+            let result = f();
+            CURRENT.set(was);
+            result
+        }
+        /// Give threads scheduling ranks, higher first; the others have 0.
+        pub fn set_ranks(ranks: &[(u64, i8)]) {
+            RANKS.set(ranks.to_vec());
+        }
+        /// Another processor gives threads these ranks as soon as it can once
+        /// the next rank was read.
+        pub fn set_ranks_after_a_look(ranks: &[(u64, i8)]) {
+            NEXT_RANKS.set(ranks.to_vec());
+        }
+        fn let_ranks_change() {
+            let next = NEXT_RANKS.take();
+            if !next.is_empty() {
+                set_ranks(&next);
+            }
+        }
+        pub fn rank(tid: u64) -> i8 {
+            let rank = RANKS.with_borrow(|ranks| ranks.iter().find(|r| r.0 == tid).map_or(0, |r| r.1));
+            LOOKED.set(true);
+            if !HELD.get() {
+                let_ranks_change();
+            }
+            rank
+        }
+        pub fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {
+            assert!(!HELD.replace(true));
+            let result = look();
+            HELD.set(false);
+            if LOOKED.take() {
+                let_ranks_change();
+            }
+            result
         }
         /// The host's one thread is not a user thread: checks act as the kernel.
         pub fn thread_is_user(_tid: u64) -> bool {
@@ -583,19 +727,39 @@ pub mod task {
             Queued,
         }
         #[derive(Default)]
-        pub struct WaitQueueHead {
+        pub struct WaitQueue {
             pub interrupted: Cell<bool>,
             pub error: Cell<i32>,
             pub wake: Cell<Option<u64>>,
+            /// What other threads do while the next one to sleep here does.
+            pub asleep: spin::Mutex<Option<Box<dyn FnOnce() + Send>>>,
             pub realtime_after: Cell<Option<u64>>,
+            pub waiters: spin::Mutex<Vec<u64>>,
         }
-        impl WaitQueueHead {
+        impl WaitQueue {
             pub fn new() -> Self {
                 Self::default()
             }
-            pub fn wake_up(&self) {}
-            pub fn wake_up_deferred(&self) {}
-            pub fn prepare_to_wait_checked(
+            pub fn notify_all(&self) {
+                self.waiters.lock().clear();
+            }
+            pub fn notify_all_deferred(&self) {
+                self.notify_all();
+            }
+            pub fn add_waiter(&self, tid: u64) -> bool {
+                let mut waiters = self.waiters.lock();
+                if !waiters.contains(&tid) {
+                    waiters.push(tid);
+                }
+                true
+            }
+            pub fn take_waiter(&self, tid: u64) {
+                self.waiters.lock().retain(|waiter| *waiter != tid);
+            }
+            pub fn contains_waiter(&self, tid: u64) -> bool {
+                self.waiters.lock().contains(&tid)
+            }
+            pub fn begin_wait_if(
                 &self,
                 _state: super::thread::ThreadState,
                 wake: Option<u64>,
@@ -608,6 +772,10 @@ pub mod task {
                 PrepareOutcome::Queued
             }
             pub fn resume(&self) {
+                let others = self.asleep.lock().take();
+                if let Some(others) = others {
+                    others();
+                }
                 if let Some(wake) = self.wake.get() {
                     crate::time::MONO.set(wake);
                 }
@@ -677,7 +845,7 @@ fn sysv_dispatch_routes_each_call_with_linux_argument_types() {
 #[test]
 fn deadline_waits_distinguish_readiness_timeout_and_interrupt() {
     use wait::{IpcDeadline, WaitEnd};
-    let q = task::waitqueue::WaitQueueHead::new();
+    let q = task::waitqueue::WaitQueue::new();
     time::MONO.set(20);
     assert_eq!(
         wait::wait_on(&q, &IpcDeadline::Monotonic(10), || false),
@@ -768,7 +936,7 @@ pub mod dir_entries;
 pub mod fd_flags;
 #[test]
 fn interrupted_wait_preserves_the_original_restart_or_exit_errno() {
-    let q = task::waitqueue::WaitQueueHead::new();
+    let q = task::waitqueue::WaitQueue::new();
     q.interrupted.set(true);
     for error in [4, 512, 3, 12] {
         q.error.set(error);
@@ -851,7 +1019,7 @@ fn fifo_abandoned_pending_open_resets_only_the_last_endpoint() {
         } else {
             fifo::open_fifo_read(&entry, false)
         };
-        assert!(matches!(result, fifo::FifoOpenResult::Block(0)));
+        assert!(matches!(result, fifo::FifoOpenResult::Block));
         let old = entry.lock().buffer.clone().unwrap();
         fifo::abandon_fifo_open(&fifo::PendingFifoOpen {
             tid: 1,
@@ -869,7 +1037,7 @@ fn fifo_abandoned_pending_open_resets_only_the_last_endpoint() {
 #[test]
 fn fifo_open_partner_history_survives_a_short_lived_peer() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Block(seen) = fifo::open_fifo_read(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, false) else {
         panic!("blocking reader");
     };
     let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_write(&entry, true) else {
@@ -879,7 +1047,7 @@ fn fifo_open_partner_history_survives_a_short_lived_peer() {
     fifo::close_fifo_write(&entry);
     assert!(entry.lock().buffer.is_some());
     assert!(matches!(
-        fifo::recheck_fifo_open(&entry, false, seen),
+        fifo::recheck_fifo_open(&entry, false),
         fifo::FifoOpenResult::Ready(_)
     ));
     assert_eq!(buffer.lock().read(&mut [0; 1]), Ok(0));
@@ -898,10 +1066,19 @@ fn fifo_nonblocking_writer_enxio_takes_no_reference() {
         fifo::open_fifo_write(&entry, true),
         fifo::FifoOpenResult::Error(6)
     ));
-    let entry = entry.lock();
-    assert_eq!((entry.readers, entry.writers), (0, 0));
-    assert_eq!(entry.writer_opens, 0);
-    assert!(entry.buffer.is_none());
+    {
+        let entry = entry.lock();
+        assert_eq!((entry.readers, entry.writers), (0, 0));
+        assert!(entry.buffer.is_none());
+    }
+    // The refused open is no partner for a reader that opens later.
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, false) else {
+        panic!("blocking reader");
+    };
+    assert!(matches!(
+        fifo::recheck_fifo_open(&entry, false),
+        fifo::FifoOpenResult::Block
+    ));
 }
 
 fn handle(ino: u64, incarnation: u64) -> alloc::sync::Arc<fs::vfs::VNode> {
@@ -1035,14 +1212,14 @@ fn closing_a_duplicated_end_preserves_the_surviving_descriptors_data() {
 #[test]
 fn abandoned_writer_leaves_buffered_data_then_eof_for_the_reader() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Block(seen) = fifo::open_fifo_write(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_write(&entry, false) else {
         panic!("writer");
     };
     let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, true) else {
         panic!("reader");
     };
     assert!(matches!(
-        fifo::recheck_fifo_open(&entry, true, seen),
+        fifo::recheck_fifo_open(&entry, true),
         fifo::FifoOpenResult::Ready(_)
     ));
     assert_eq!(buffer.lock().write(b"held"), Ok(4));
@@ -1145,6 +1322,11 @@ pub mod fd_slab;
 use memory::{kmem, slab_cache};
 pub mod memory {
     pub use crate::fd_slab as slab;
+    pub mod layout {
+        pub fn is_valid_user_range(address: u64, _: usize) -> bool {
+            address != 0
+        }
+    }
     pub mod file_map {
         pub struct WriteOpen;
     }
@@ -1190,6 +1372,18 @@ pub mod memory {
     }
 }
 pub mod signal {
+    /// A thread's words, of which a message queue reads the rank.
+    pub struct ThreadSignals {
+        pub usage: Usage,
+    }
+    pub struct Usage {
+        pub tid: u64,
+    }
+    impl Usage {
+        pub fn rank(&self) -> i8 {
+            crate::task::scheduler::rank(self.tid)
+        }
+    }
     pub mod types {
         #[derive(Clone)]
         pub struct SignalTable;
@@ -1203,6 +1397,32 @@ pub mod socket {
         pub struct Socket {
             pub family: i32,
             pub kind: i32,
+            pub common: Common,
+        }
+        impl Socket {
+            pub fn notifies(&self) -> bool {
+                true
+            }
+            /// A quiet connection.
+            pub fn poll(&self) -> u16 {
+                0
+            }
+        }
+        #[derive(Default)]
+        pub struct Common {
+            pub wq: crate::task::waitqueue::WaitQueue,
+        }
+        impl Common {
+            pub fn edges(&self) -> (u64, u64) {
+                (0, 0)
+            }
+        }
+        /// The host releases a socket wherever its last reference goes.
+        pub struct DeferRelease;
+        impl DeferRelease {
+            pub fn enter() -> Self {
+                Self
+            }
         }
     }
 }
@@ -1253,3 +1473,7 @@ pub mod tty {
 #[path = "../../../kernel/src/ipc/mqueue/store.rs"]
 pub mod mq_store;
 mod mq_allocation;
+pub mod net {
+    pub fn drain_loopback_queue() {}
+}
+mod epoll;

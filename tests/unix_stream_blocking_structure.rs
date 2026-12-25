@@ -120,11 +120,8 @@ fn guarded_state_defines_transmit_space_and_publication() {
             < send.find("wait_until(").unwrap()
     );
     assert!(!send.contains("PIPE_BUF"));
-    let wait = compact(&function(&read("kernel/src/socket/wait.rs"), "wait_until"));
-    assert!(wait.contains("letseq=sk.common.seq()"));
-    assert!(wait.contains("queue.prepare_to_wait_checked(ThreadState::BlockedOnIO,deadline_ns,||{sk.common.seq()==seq})"));
-    assert!(wait.contains("queue.finish_wait_for(tid)"));
-    assert!(wait.contains("check_signals_for_restartable_wait()"));
+    // What the wait itself does is tested by running it, in
+    // tools/waitqueue-host-tests (`socket_wait`).
 }
 #[test]
 fn driver_and_gate_have_six_scored_legs() {
@@ -215,7 +212,7 @@ fn socket_release_leaves_pm(object: &str) -> bool {
     let drop_body = compact(&function(object, "drop"));
     let drain = compact(&function(object, "drain_release_queue"));
     let finish = compact(&function(object, "finish"));
-    context.contains("in_interrupt()")
+    context.contains("in_irq_context()")
         && context.contains("process_manager_held_on_current_cpu()")
         && context.contains("scheduler_scope_active()")
         && context.contains("DEFER_RELEASE_DEPTH[defer_slot()].load(Ordering::Relaxed)!=0")

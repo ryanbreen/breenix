@@ -206,9 +206,9 @@ pub fn activate_inactive() {
     with_lru(zone, true, |lists| {
         let mut batch = [0u64; 64];
         while lists.inactive_len() > 0 {
-            let count = lists.scan_inactive(&mut DescLinks, batch.len(), &mut batch);
+            let count = lists.examine_inactive(&mut DescLinks, batch.len(), &mut batch);
             for &pfn in &batch[..count] {
-                lists.putback(&mut DescLinks, pfn, true).unwrap();
+                lists.give_back(&mut DescLinks, pfn, true).unwrap();
             }
         }
     });
@@ -368,7 +368,7 @@ impl Drop for CachePage {
         if desc.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
             // The allocator's free lists share the descriptor's link words
             // with the LRU lists, so a frame is freed only once it is off them.
-            assert_eq!(desc.pflags() as u8 & (lru::ON_LRU | lru::ISOLATED), 0, "a frame freed while the LRU links it");
+            assert_eq!(desc.pflags() as u8 & (lru::LISTED | lru::HELD), 0, "a frame freed while the LRU links it");
             if QUARANTINE.with(core::cell::Cell::get) {
                 // SAFETY: the last reference to a host frame; it is kept and not reused while quarantined.
                 unsafe { core::ptr::write_bytes(self.ptr(), FREED_BYTE, PAGE_SIZE as usize) };
@@ -647,16 +647,22 @@ pub struct ProcessId;
 impl ProcessId {
     pub fn new(_: u64) -> Self { Self }
 }
+/// The first byte after a range, as `memory/vma.rs` has it.
+#[derive(Clone, Copy)]
+pub struct RangeEnd(u64);
+impl RangeEnd {
+    pub fn new(end: u64) -> Self { Self(end) }
+}
 /// A VMA, and the binding that maps its file pages.
 pub struct Vma {
     pub start: VirtAddr,
-    pub end: VirtAddr,
+    pub end: RangeEnd,
     pub prot: Protection,
     pub flags: MmapFlags,
     pub backing: Option<HostBinding>,
 }
 impl Vma {
-    pub fn new(start: VirtAddr, end: VirtAddr, prot: Protection, flags: MmapFlags) -> Self {
+    pub fn new(start: VirtAddr, end: RangeEnd, prot: Protection, flags: MmapFlags) -> Self {
         Self { start, end, prot, flags, backing: None }
     }
     pub fn size(&self) -> u64 { self.end.0 - self.start.0 }
@@ -755,7 +761,7 @@ impl HostBinding {
         if store.is_some() && shared {
             // As `resolve_page` marks a store fault on a shared page.
             cache.desc().bump_version();
-            cache.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
+            cache.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
             inner.pages.set_dirty(index, true);
         }
         let rec = &mut inner.bindings[slot];
@@ -781,7 +787,7 @@ impl HostBinding {
     /// maps the binding's pages from `FAULT_VA` with `prot` and is `vma_pages`
     /// long. Production chooses the frame (`absent`, `fault_frame`), the fill and its
     /// cluster (`fault_cluster`, `fill_for_fault`), the entry flags
-    /// (`entry_flags`) and fault-around (`around_window`, `map_around`);
+    /// (`entry_flags`) and fault-around (`neighbor_window`, `map_around`);
     /// `table` stands for the process's page table. Returns the entries
     /// fault-around added.
     pub fn fault(&self, table: &mut HostTable, offset: u64, prot: Protection, vma_pages: u64) -> Result<u64, HostFault> {
@@ -814,7 +820,7 @@ impl HostBinding {
                     if shared && prot.contains(Protection::WRITE) {
                         return Ok(0);
                     }
-                    let window = around_window(address, FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE, FAULT_VA, pgoff, valid);
+                    let window = neighbor_window(address, (FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE), (FAULT_VA, pgoff), valid);
                     let exec = prot.contains(Protection::EXEC);
                     return Ok(map_around(&mut inner, table, self.0.id, address, window, (FAULT_VA, pgoff), flags, exec));
                 }

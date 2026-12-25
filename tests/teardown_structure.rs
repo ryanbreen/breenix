@@ -4331,8 +4331,8 @@ const BLOCKING_PRIMITIVES: &[(&str, &str, usize)] = &[
     ("kernel/src/task/scheduler.rs", "impl Scheduler::fn block_current_for_signal_with_context", 1),
     ("kernel/src/task/scheduler.rs", "impl Scheduler::fn block_current_for_timer", 1),
     ("kernel/src/task/scheduler.rs", "impl Scheduler::fn block_ready_user_thread", 1),
-    ("kernel/src/task/waitqueue.rs", "impl WaitQueueHead::fn prepare_to_wait", 1),
-    ("kernel/src/task/waitqueue.rs", "impl WaitQueueHead::fn prepare_to_wait_checked", 1),
+    ("kernel/src/task/waitqueue.rs", "impl WaitQueue::fn begin_wait", 1),
+    ("kernel/src/task/waitqueue.rs", "impl WaitQueue::fn begin_wait_if", 1),
     // #1649: x86_64 blocks the current thread under its own CPU's run-queue
     // lock. `rq::block_current` is the one body that publishes every blocked
     // kind there and departs the thread from the one queue a thread this CPU
@@ -4387,10 +4387,9 @@ const OPAQUE_THREAD_STATE_STORES: &[(&str, &str, usize)] = &[
     // local, which the self-rooted field resolver cannot type.
     ("kernel/src/fs/breenfs/recovery_service.rs", "fn install", 1),
     ("kernel/src/fs/breenfs/txn.rs", "impl<'a, S: NodeStore> Transaction<'a, S>::fn continue_with", 1),
-    // A TCP socket's own state machine (`TcpSockState`), returned to Bound or
-    // Unbound by `connect(AF_UNSPEC)`; no thread is involved. The socket's guard
-    // receiver is opaque to the local struct-field resolver.
-    ("kernel/src/socket/tcp.rs", "impl TcpSock::fn disconnect", 1),
+    // A TCP socket's own state machine (`TcpSockState`), whose every change is
+    // this one store; no thread's state is involved. The value is a parameter.
+    ("kernel/src/socket/tcp.rs", "impl Inner::fn enter", 1),
     // The #647 departure probe restores the state it snapshotted rather than
     // naming a variant, so its restore is an opaque store by construction. It is
     // the census's first non-fixture row: the probe is boot-test wiring, which
@@ -4686,7 +4685,7 @@ const ROW_REMOVAL_EPOCH_BUMPS: &[(&str, &str, usize)] = &[
 /// `BLOCKING_PRIMITIVES`. `block_ready` is the job-control member: it blocks a
 /// stopped process's ready, off-CPU thread rather than the current one, and
 /// owns that thread's ready-queue departure as the others own theirs.
-const BLOCKING_NAME_PREFIXES: &[&str] = &["block_current", "block_ready", "prepare_to_wait"];
+const BLOCKING_NAME_PREFIXES: &[&str] = &["block_current", "block_ready", "begin_wait"];
 
 /// #663 M2: every call site of `remove_from_ready_queue` under `kernel/src`,
 /// by enclosing item, whatever the receiver — `Scheduler`'s tid-keyed queue
@@ -6189,7 +6188,7 @@ fn validate_futex_queue_value_type(sources: &[(String, String)]) -> Result<(), V
 
 /// The publication primitives whose callers owe preempt discipline. The former
 /// `publish_current_io_wait_state` entry is gone with the wrapper it named: its
-/// only call site, `WaitQueueHead::prepare_to_wait`, now reaches the same
+/// only call site, `WaitQueue::begin_wait`, now reaches the same
 /// publication through `block_current_for_io_with_timeout`, which is already
 /// listed here — so the census this drives is unchanged, not diminished. The
 /// renamed private publisher `block_current_for_io_publish` is deliberately not
@@ -6200,8 +6199,8 @@ fn sleeping_publication_names() -> [&'static str; 5] {
         "block_current_for_timer",
         "block_current_for_io",
         "block_current_for_io_with_timeout",
-        "prepare_to_wait",
-        "prepare_to_wait_checked",
+        "begin_wait",
+        "begin_wait_if",
     ]
 }
 
@@ -6237,10 +6236,10 @@ fn validate_sleeping_preempt_discipline(
         {
             continue;
         }
-        let enables = call_offsets(body, &mask, "preempt_enable");
-        let disables = call_offsets(body, &mask, "preempt_disable");
+        let enables = call_offsets(body, &mask, "preemption_release");
+        let disables = call_offsets(body, &mask, "preemption_hold");
         // Either preemption is enabled for the whole loop, or (#1230: the
-        // syscall's preempt_disable stays in force until the loop's signal
+        // syscall's preemption_hold stays in force until the loop's signal
         // check has run) the loop enables it around each sleep and disables
         // it again before its next check.
         let around_loop = enables.first().is_some_and(|enable| *enable < first_loop)
@@ -6332,12 +6331,12 @@ fn validate_futex_wait_wake_logging(sources: &[(String, String)]) -> Result<(), 
     let waitqueue = source(sources, "kernel/src/task/waitqueue.rs");
     let waitqueue_mask = code_mask(waitqueue);
     for (open, close, item) in rendered_item_spans(&item_spans(waitqueue, &waitqueue_mask)) {
-        if !item.starts_with("impl WaitQueueHead::fn ") {
+        if !item.starts_with("impl WaitQueue::fn ") {
             continue;
         }
-        let name = item.strip_prefix("impl WaitQueueHead::fn ").unwrap_or_default();
-        if !(name.starts_with("prepare_to_wait")
-            || name.starts_with("wake_up")
+        let name = item.strip_prefix("impl WaitQueue::fn ").unwrap_or_default();
+        if !(name.starts_with("begin_wait")
+            || name.contains("notify")
             || name.starts_with("take_waiter"))
         {
             continue;
@@ -10806,7 +10805,7 @@ fn blocking_primitive_census_sees_pub_crate_members() {
     assert!(
         BLOCKING_PRIMITIVES.iter().any(|(path, item, _)| {
             *path == "kernel/src/task/waitqueue.rs"
-                && *item == "impl WaitQueueHead::fn prepare_to_wait_checked"
+                && *item == "impl WaitQueue::fn begin_wait_if"
         }),
         "the pub(crate) member the visibility filter hid must be in the inventory"
     );
@@ -12218,21 +12217,18 @@ fn aarch64_exit_kick_waits_are_progress_bounded() {
     let interrupt_handoff_ready = secondary_entry
         .find("BRINGUP_STAGE_INTERRUPT_HANDOFF_READY")
         .expect("secondary interrupt-handoff-ready stage");
-    let online_flag = secondary_entry
-        .find("CPU_ONLINE[cpu_id as usize].store(true, Ordering::Release);")
-        .expect("secondary per-CPU online publication");
     let online_stage = secondary_entry
         .find("set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_ONLINE);")
         .expect("secondary online stage publication");
-    let online_count = secondary_entry
-        .find("CPUS_ONLINE.fetch_add(1, Ordering::Release);")
-        .expect("secondary online-count publication");
+    // The count is the one word that says which CPUs are online.
+    let online_count = secondary_entry.find("join();").expect("secondary online-count publication");
+    assert!(function_body(&smp, "join").contains("CPUS_ONLINE.fetch_add(1, Ordering::Release);"));
+    assert!(function_body(&smp, "is_cpu_online").contains("cpus_online()"));
     let interrupt_enable = secondary_entry
         .find("super::cpu::enable_interrupts();")
         .expect("secondary interrupt enable");
     assert!(
-        interrupt_handoff_ready < online_flag
-            && online_flag < online_stage
+        interrupt_handoff_ready < online_stage
             && online_stage < online_count
             && online_count < interrupt_enable,
         "secondary readiness and online state must be published before a pending IRQ can schedule away the bootstrap continuation"
@@ -12327,8 +12323,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     // Removing the futex wait loop's preempt enable must be rejected, proving the derived
     // sleeping-function census does not pass merely because a loop and publication call exist.
     let broken_preempt = futex
-        .replace("crate::per_cpu_aarch64::preempt_enable();", "")
-        .replace("crate::per_cpu::preempt_enable();", "");
+        .replace("crate::per_cpu_aarch64::preemption_release();", "")
+        .replace("crate::per_cpu::preemption_release();", "");
     let broken_preempt_sources = with_replaced_source(
         &sources,
         "kernel/src/syscall/futex.rs",
@@ -12550,7 +12546,7 @@ fn deliberately_broken_variants_fail_the_ratchet() {
 
     // A `pub(crate)` family member must be visible to the census. Until the
     // visibility filter was dropped this probe was invisible, which is how
-    // `WaitQueueHead::prepare_to_wait_checked` stayed out of the inventory.
+    // `WaitQueue::begin_wait_if` stayed out of the inventory.
     let broken_pub_crate_blocking = with_synthetic_source(
         &sources,
         "kernel/src/task/synthetic_pub_crate_blocking.rs",
@@ -14656,10 +14652,10 @@ fn validate_reclaim_preempt_bracket(process_task: &str) -> Result<(), ()> {
     }
     let disable = function_body(process_task, "reclaim_preempt_disable");
     let enable = function_body(process_task, "reclaim_preempt_enable");
-    (disable.contains("crate::per_cpu_aarch64::preempt_disable()")
-        && disable.contains("crate::per_cpu::preempt_disable()")
-        && enable.contains("crate::per_cpu_aarch64::preempt_enable()")
-        && enable.contains("crate::per_cpu::preempt_enable()"))
+    (disable.contains("crate::per_cpu_aarch64::preemption_hold()")
+        && disable.contains("crate::per_cpu::preemption_hold()")
+        && enable.contains("crate::per_cpu_aarch64::preemption_release()")
+        && enable.contains("crate::per_cpu::preemption_release()"))
     .then_some(())
     .ok_or(())
 }
@@ -14680,12 +14676,12 @@ fn the_production_reclaim_claim_runs_with_preemption_disabled() {
 /// exactly one thing.
 const RECLAIM_BRACKET_FIXTURE: &str = r#"
 fn reclaim_preempt_disable() {
-    crate::per_cpu_aarch64::preempt_disable();
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
+    crate::per_cpu::preemption_hold();
 }
 fn reclaim_preempt_enable() {
-    crate::per_cpu_aarch64::preempt_enable();
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
+    crate::per_cpu::preemption_release();
 }
 fn reclaim_deferred_process_resources() {
     if reclaim_context_violation() {
@@ -14772,8 +14768,8 @@ fn reclaim_bracket_validator_rejects_a_deleted_release_enable() {
 #[test]
 fn reclaim_bracket_validator_rejects_an_interrupt_mask_in_place_of_a_preempt_bracket() {
     let mutated = RECLAIM_BRACKET_FIXTURE
-        .replace("crate::per_cpu_aarch64::preempt_disable();", "arch_without_interrupts(|| ());")
-        .replace("crate::per_cpu::preempt_disable();", "arch_without_interrupts(|| ());");
+        .replace("crate::per_cpu_aarch64::preemption_hold();", "arch_without_interrupts(|| ());")
+        .replace("crate::per_cpu::preemption_hold();", "arch_without_interrupts(|| ());");
     assert!(validate_reclaim_preempt_bracket(&mutated).is_err());
 }
 
@@ -16017,6 +16013,19 @@ fn aarch64_reclamation_stays_outside_the_masked_scheduler_window() {
     assert!(
         reclaim_calls[0] < mask_offsets[0].0,
         "idle reclamation must remain textually before the all-masked window"
+    );
+    // A dispatch restarts this loop at the top and does not save it, so a drain
+    // that a switch cut short would lose the fatal exits it had taken.
+    let code: String = loop_body.char_indices()
+        .filter(|(offset, character)| code_mask(loop_body)[*offset] && !character.is_whitespace())
+        .map(|(_, character)| character)
+        .collect();
+    assert!(
+        code.contains(concat!(
+            "crate::per_cpu_aarch64::preemption_hold();run_deferred_reclamation();",
+            "crate::per_cpu_aarch64::preemption_release();",
+        )),
+        "the idle loop must keep its CPU while it reclaims"
     );
 }
 

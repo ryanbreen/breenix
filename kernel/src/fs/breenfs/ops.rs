@@ -830,10 +830,11 @@ struct StagedEdit {
     key: Key,
     value: Option<Vec<u8>>,
 }
-/// A reference-count change a staged operation makes outside its tree
-/// edits (a trim's bookend reference, or the release of the item it
-/// replaces), applied before the edit at index `at` (review C2).
+/// A staged change of the reference count of the data run at `start`: one
+/// reference more, or one fewer.
 struct StagedCount {
+    /// How many edits were staged before it. It is applied after them and
+    /// before the next.
     at: usize,
     start: u64,
     length: u64,
@@ -3748,13 +3749,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
-    // Remove intersecting items. The blocks of an item that start before
-    // `start` or at or after `end` stay, as at most two bookend items naming
-    // the old extent: its head and its tail (audit R7's bookend items). No
-    // format change: an item already carries its own extent_offset and
-    // num_blocks. Each bookend needs its own reference; txn::delete releases
-    // the old one.
-    // Returns the blocks it unmapped.
+    /// Unmap the blocks of `ino` that begin in `[start, end)`, and return how
+    /// many there were. An extent that also has blocks before `start` or from
+    /// `end` on is replaced by an item for each piece kept. Each piece is a
+    /// reference to the whole data run, whose blocks are freed when no item
+    /// refers to the run any more.
     pub(super) fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<u64, Error> {
         if start >= end {
             return Ok(0);
@@ -3774,7 +3773,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                     continue;
                 }
                 self.change_count(e.phys_start, u64::from(e.phys_len), true)?;
-                let bookend = Extent {
+                let kept = Extent {
                     extent_offset: e.extent_offset + first as u32,
                     num_blocks: (last - first) as u32,
                     ..e
@@ -3784,7 +3783,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.insert(
                     ino,
                     self.inode_key(ino, format::EXTENT, k.offset + first * size),
-                    &bookend.encode(),
+                    &kept.encode(),
                 )?;
             }
             if k.offset < start {
@@ -4248,9 +4247,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         for (k, e) in batch {
             preemption_point();
             let kept = if k.offset < start {
-                // As remove_range's head bookend: a reference for the
-                // bookend, and the release of the one the same-key
-                // replacement retained.
+                // The item crosses `start`: a shorter one takes its place under
+                // the same key. The new item's reference is taken before the
+                // old one's is dropped, so the run is not freed in between.
                 let kept = (start - k.offset) / block;
                 self.change_count(e.phys_start, u64::from(e.phys_len), true)?;
                 self.insert(ino, k, &Extent { num_blocks: kept as u32, ..e }.encode())?;

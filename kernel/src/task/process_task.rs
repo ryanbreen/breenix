@@ -504,22 +504,22 @@ static BOOT_INJECTED_NESTED_REFUSALS: AtomicU64 = AtomicU64::new(0);
 #[inline]
 fn reclaim_preempt_disable() {
     #[cfg(target_arch = "aarch64")]
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     #[cfg(not(target_arch = "aarch64"))]
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 }
 
 /// Re-enable preemption at the end of the production drain's claim window.
 ///
-/// Neither arch's `preempt_enable` schedules of its own accord, so a
-/// `need_resched` raised during the pass is honoured at the next interrupt
+/// Neither arch's `preemption_release` schedules of its own accord, so a
+/// `resched_wanted` raised during the pass is honoured at the next interrupt
 /// return rather than here.
 #[inline]
 fn reclaim_preempt_enable() {
     #[cfg(target_arch = "aarch64")]
-    crate::per_cpu_aarch64::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
     #[cfg(not(target_arch = "aarch64"))]
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 #[cfg(feature = "boot_tests")]
@@ -1462,12 +1462,15 @@ impl ProcessScheduler {
     ///
     /// Two-phase design to minimize PM lock hold time and prevent deadlocks:
     ///
-    /// Phase 1 (under PM lock): Mark process terminated, extract FD entries,
-    ///   set SIGCHLD on parent, collect parent thread ID for wakeup.
+    /// Before them, what the process holds is released: the descriptors are
+    ///   extracted under the PM lock and closed without it (pipe wakeups, PTY
+    ///   cleanup), so a parent that sees the exit finds them closed.
+    ///
+    /// Phase 1 (under PM lock): Mark process terminated, set SIGCHLD on
+    ///   parent, collect parent thread IDs for wakeup.
     ///   No logging, no pipe wakeups, no scheduler calls.
     ///
-    /// Phase 2 (no PM lock): Close extracted FDs (pipe wakeups, PTY cleanup),
-    ///   wake parent thread via scheduler, log the exit.
+    /// Phase 2 (no PM lock): Wake parent threads via scheduler, log the exit.
     ///
     /// This prevents a system-wide hang on ARM64 SMP where the PM lock (acquired
     /// with interrupts disabled on all CPUs) combined with logging (which acquires
@@ -1505,13 +1508,29 @@ impl ProcessScheduler {
         // that is anyone's working directory, and a reaped row stays resident
         // until its address space retires (when the exit queued it, at the
         // next drain), so a parent that reaps the child and then removes the
-        // directory it ran in would find it busy. The namespaces go with it.
-        // Dropped after PM.
-        let released = crate::process::manager()
-            .as_mut()
-            .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
-            .map(|(_, process)| (process.cwd.release(), process.namespaces.release()));
-        drop(released);
+        // directory it ran in would find it busy. The namespaces and the
+        // program's file go with it. Dropped after PM.
+        //
+        // And the descriptors are closed (POSIX.1-2024 _exit, "Consequences
+        // of Process Termination"): a parent whose wait has reported the exit
+        // must not find a pipe the child held the last writer of still open.
+        // A row that shares its table lets go of it, and the last row to do so
+        // closes it before its own exit, which is then the process's.
+        let released = crate::process::manager().as_mut().and_then(|manager| {
+            // acct(5) ac_tty: the terminal before the exit gives it up, which
+            // closing its master below does too.
+            let (pid, _) = manager.find_process_by_thread(thread_id)?;
+            let ctty = crate::process::acct::exit_ctty(manager, pid);
+            let (_, process) = manager.find_process_by_thread_mut(thread_id)?;
+            let held = (process.cwd.release(), process.namespaces.release(), process.exe.take());
+            Some((ctty, held, process.take_fd_entries()))
+        });
+        let mut acct_ctty = None;
+        if let Some((ctty, held, fd_entries)) = released {
+            acct_ctty = ctty;
+            drop(held);
+            close_extracted_fds(fd_entries);
+        }
         crate::process::namespaces::kick();
         // Capture the claimer before taking PM. This is a separate scheduler-only
         // acquisition; no scheduler state is consulted while PM is live.
@@ -1555,9 +1574,6 @@ impl ProcessScheduler {
                     || manager
                         .find_process_by_thread(thread_id)
                         .is_some_and(|(pid, _)| manager.leader_waits_for_group(pid));
-                // acct(5) ac_tty: the terminal before a session leader's exit gives it up.
-                let acct_ctty = manager.find_process_by_thread(thread_id)
-                    .and_then(|(pid, _)| crate::process::acct::exit_ctty(manager, pid));
                 let terminal_exit = manager.find_process_by_thread(thread_id)
                     .map(|(pid, _)| pid)
                     .and_then(|pid| crate::tty::ctty::on_exit_locked(manager, pid));
@@ -1574,8 +1590,6 @@ impl ProcessScheduler {
                     let parent_pid = process.parent;
                     let process_name = crate::process::LogName::of(&process.name);
 
-                    // Extract FDs without closing them under the PM lock.
-                    let fd_entries = process.take_fd_entries();
                     #[cfg(target_arch = "aarch64")]
                     let tables_only = true;
                     #[cfg(target_arch = "x86_64")]
@@ -1607,23 +1621,17 @@ impl ProcessScheduler {
                         crate::process::process::ExitObligationState::Pending
                     );
 
-                    // Set SIGCHLD on parent and get parent thread ID for wakeup
+                    // Set SIGCHLD on parent and get its threads for wakeup
                     let child_info = manager
                         .get_process(pid)
                         .map(crate::signal::delivery::child_exit_info);
                     let mut signal_wake = None;
-                    let parent_tid = if let Some(parent_pid) = parent_pid.filter(|_| !thread_row) {
+                    let waiters = parent_pid.filter(|_| !thread_row).and_then(|parent_pid| {
                         if let (true, Some(info)) = (sigchld_pending && !sigchld_withheld, child_info) {
                             signal_wake = manager.queue_process_signal(parent_pid, crate::signal::constants::SIGCHLD, info);
                         }
-                        if let Some(parent_process) = manager.get_process_mut(parent_pid) {
-                            parent_process.main_thread.as_ref().map(|t| t.id)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
+                        manager.child_waiters(parent_pid)
+                    });
                     if sigchld_pending {
                         if let Some(process) = manager.get_process_mut(pid) {
                             process.exit_notifications.complete_sigchld();
@@ -1633,10 +1641,7 @@ impl ProcessScheduler {
                     // The children go to their reaper (init's stay with it),
                     // and the groups this exit leaves orphaned with a stopped
                     // member are marked, to be sent SIGHUP and SIGCONT outside
-                    // PM. Asked once per row: a signal death has already
-                    // terminated the row (`already_terminated`), and this is
-                    // still its first ask. These steps make no allocation
-                    // (E1-13b).
+                    // PM. These steps make no allocation (E1-13b).
                     let orphaned = manager.settle_exit_children(pid, designated_init != Some(pid));
                     // acct(2): the process's record, if this was its last row,
                     // and the process's exit for its pidfds.
@@ -1656,8 +1661,7 @@ impl ProcessScheduler {
                     Some((
                         pid,
                         process_name,
-                        fd_entries,
-                        parent_tid,
+                        waiters,
                         signal_wake,
                         retirement_receipt,
                         report_claimed,
@@ -1678,12 +1682,11 @@ impl ProcessScheduler {
             crate::gpu::owner_ended(owner);
         }
 
-        // Phase 2: No PM lock — safe to do pipe wakeups, scheduler calls, logging
+        // Phase 2: No PM lock — safe to do scheduler calls, logging
         if let Some((
             pid,
             process_name,
-            fd_entries,
-            parent_tid,
+            waiters,
             signal_wake,
             retirement_receipt,
             report_claimed,
@@ -1697,7 +1700,7 @@ impl ProcessScheduler {
             // Condition C8: a row the auto-reap removed is destroyed outside PM.
             drop(auto_reaped);
             if let Some(exited) = group_exited {
-                wake_group_parent(exited);
+                wake_group_parent(exited, pid);
             }
             if let Some(mut receipt) = retirement_receipt {
                 if let Some(reclaim) = receipt.take_contents() {
@@ -1705,13 +1708,16 @@ impl ProcessScheduler {
                 }
             }
 
-            // Linux closes descriptors before disassociating the terminal.
-            close_extracted_fds(fd_entries);
-            crate::process::acct::kick();
+            // POSIX.1-2024 _exit, "Consequences of Process Termination": with
+            // the descriptors closed, a process that led its session gives up
+            // the terminal, and its foreground group is sent SIGHUP (General
+            // Terminal Interface 11.1.3). acct(2)'s record was queued as the
+            // process ended; its writer starts before the parent is told. The
+            // orphaned groups' signals and the parent's wakeup follow.
             if let Some(exit) = terminal_exit {
                 crate::tty::ctty::finish_exit(exit);
             }
-
+            crate::process::acct::kick();
 
             if orphaned {
                 crate::syscall::signal::signal_orphaned_groups();
@@ -1720,17 +1726,11 @@ impl ProcessScheduler {
             if let Some(tid) = signal_wake {
                 scheduler::wake_for_signal(tid, true);
             }
-            // Wake the parent's thread if it waits in waitpid. An interruptible
+            // Wake the parent's threads that wait in waitpid. An interruptible
             // wait (pause, a futex wait) is woken only by `signal_wake` above,
             // which is set when the SIGCHLD is one the parent will act on: an
             // ignored SIGCHLD is discarded without waking anybody, as on Linux.
-            if let Some(parent_tid) = parent_tid {
-                scheduler::wake_for_child_exit(parent_tid);
-                crate::tracing::providers::process::trace_waitpid_wake(
-                    parent_tid as u16,
-                    pid.as_u64() as u16,
-                );
-            }
+            wake_child_waiters(waiters, pid);
 
             if report_claimed {
                 let completing_claimer = scheduler::current_thread_id().unwrap_or(report_claimer);
@@ -1781,19 +1781,34 @@ pub(crate) fn redeem_exit_report(pid: ProcessId, exit_code: i32, claimer: u64) {
     });
 }
 
-/// A thread group's last row has ended (`ProcessManager::group_exited`):
+/// Wake each of `waiters` that waits in waitpid or waitid, for a change of
+/// `child`. Called with PROCESS_MANAGER released.
+pub(crate) fn wake_child_waiters(waiters: Option<crate::process::manager::ChildWaiters>, child: ProcessId) {
+    let mut next = waiters;
+    while let Some(waiters) = next {
+        for &tid in waiters.threads() {
+            scheduler::wake_for_child_exit(tid);
+            crate::tracing::providers::process::trace_waitpid_wake(tid as u16, child.as_u64() as u16);
+        }
+        next = waiters
+            .full()
+            .then(|| crate::process::with_process_manager(|manager| manager.more_child_waiters(&waiters)))
+            .flatten()
+            .flatten();
+    }
+}
+
+/// A thread group's last row, `last`, has ended (`ProcessManager::group_exited`):
 /// wake its leader's parent, and drop a leader row that parent reaped.
 /// Called with PROCESS_MANAGER released (condition C8).
-fn wake_group_parent(exited: crate::process::manager::GroupExited) {
+fn wake_group_parent(exited: crate::process::manager::GroupExited, last: ProcessId) {
     drop(exited.reaped);
     if let Some(tid) = exited.signal_wake {
         scheduler::wake_for_signal(tid, true);
     }
     // As for a single-threaded child's exit: waitpid only, never an
     // interruptible wait for a SIGCHLD the parent discards.
-    if let Some(tid) = exited.parent_tid {
-        scheduler::wake_for_child_exit(tid);
-    }
+    wake_child_waiters(exited.waiters, last);
 }
 
 fn next_reclaim_pass_id(mut pass: u32) -> u32 {
@@ -2602,7 +2617,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                         PRODUCTION_PASS_SELECTION_CAP
                     };
                     if production_selections >= cap
-                        || (!pressured && scheduler::is_need_resched())
+                        || (!pressured && scheduler::is_resched_wanted())
                     {
                         crate::trace_count!(
                             crate::tracing::providers::teardown::RECLAIM_PASS_SELECTION_CAPPED

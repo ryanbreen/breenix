@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 mod testing;
 #[cfg(test)]
 mod tests;
+mod transfer;
 mod userland;
 #[cfg(test)]
 mod userland_tests;
@@ -264,7 +265,13 @@ fn git_state(checkout: &Path) -> Result<GitState> {
     })
 }
 
-fn stage(checkout: &Path, snapshot: &Path, roots: &BTreeSet<String>) -> Result<()> {
+/// Copy the sources of `roots`. With `packages`, leave out every other package's suite.
+fn stage(
+    checkout: &Path,
+    snapshot: &Path,
+    roots: &BTreeSet<String>,
+    packages: Option<&BTreeSet<String>>,
+) -> Result<()> {
     for root in roots {
         fs::create_dir_all(snapshot.join(root))?;
     }
@@ -273,7 +280,7 @@ fn stage(checkout: &Path, snapshot: &Path, roots: &BTreeSet<String>) -> Result<(
     let wonderland = checkout.join(WONDERLAND);
     for (checkout, roots) in [(checkout, own), (&wonderland, linked)] {
         if !roots.is_empty() {
-            stage_from(checkout, snapshot, &roots)?;
+            stage_from(checkout, snapshot, &roots, packages)?;
         }
     }
     // Cargo makes this one, and git ignores it.
@@ -284,7 +291,12 @@ fn stage(checkout: &Path, snapshot: &Path, roots: &BTreeSet<String>) -> Result<(
     Ok(())
 }
 
-fn stage_from(checkout: &Path, snapshot: &Path, roots: &[&str]) -> Result<()> {
+fn stage_from(
+    checkout: &Path,
+    snapshot: &Path,
+    roots: &[&str],
+    packages: Option<&BTreeSet<String>>,
+) -> Result<()> {
     let mut args = vec![
         "ls-files",
         "--cached",
@@ -296,6 +308,11 @@ fn stage_from(checkout: &Path, snapshot: &Path, roots: &[&str]) -> Result<()> {
     args.extend(roots);
     let files = String::from_utf8(git(checkout, &args)?)?;
     for name in files.split_terminator('\0').collect::<BTreeSet<_>>() {
+        if let (Some(packages), Some((package, _))) = (packages, name.split_once("/suite/")) {
+            if !packages.contains(package) {
+                continue;
+            }
+        }
         let relative = Path::new(name);
         for parent in relative.ancestors().skip(1) {
             match fs::symlink_metadata(checkout.join(parent)) {
@@ -440,11 +457,12 @@ fn sync(
     delete: bool,
     manifest: &SyncManifest,
     roots: &BTreeSet<String>,
+    packages: Option<&BTreeSet<String>>,
     git: GitState,
 ) -> Result<Vec<u8>> {
     let excludes = Excludes::new(&manifest.excludes)?;
     let snapshot = tempfile::tempdir()?;
-    stage(checkout, snapshot.path(), roots)?;
+    stage(checkout, snapshot.path(), roots, packages)?;
     if !git_state(checkout)?.same_checkout(&git) {
         return Err("Git state changed while preparing the source snapshot".into());
     }
@@ -454,26 +472,46 @@ fn sync(
         roots: BTreeMap::new(),
     };
     remote.run(&["/bin/mkdir", "-p", remote.source])?;
-    let mut work = Vec::new();
+    let names = roots.iter().map(String::as_str).collect::<Vec<_>>();
+    let listing = transfer::inventory(remote, &names, &manifest.excludes)?;
+    let (mut removed, mut sent) = (Vec::new(), Vec::new());
     for root in roots {
-        let path = format!("{}/{root}", remote.source);
-        let (parent, _) = path.rsplit_once('/').ok_or("source root has no parent")?;
-        remote.run(&["/bin/mkdir", "-p", parent])?;
-        let source = snapshot.path().join(root);
-        let tree = source_tree(&source, &excludes)?;
-        let destination = remote.destination(&path)?;
-        let listing = destination.inventory(false, &excludes)?;
-        let actions = source_plan(&tree, &listing.entries, &excludes, delete)?;
-        work.push((root, source, tree, destination, listing, actions));
+        let below = |path: &str| {
+            let rest = path.strip_prefix(root.as_str())?;
+            if rest.is_empty() {
+                Some("")
+            } else {
+                rest.strip_prefix('/')
+            }
+            .map(str::to_owned)
+        };
+        let on_box = listing
+            .iter()
+            .filter_map(|(path, entry)| Some((below(path)?, entry.clone())))
+            .collect();
+        let tree = source_tree(&snapshot.path().join(root), &excludes)?;
+        let actions = source_plan(&tree, &on_box, &excludes, delete)?;
+        eprintln!("sync {root} ({} changes)", actions.len());
+        for action in &actions {
+            let path = match action.path() {
+                "" => root.clone(),
+                path => format!("{root}/{path}"),
+            };
+            match action {
+                Action::RemoveFile(_) | Action::RemoveDir(_) => removed.push(path),
+                // Its mode comes with DirMode, which plan adds for each new directory.
+                Action::MakeDir(_) => {}
+                _ => sent.push(path),
+            }
+        }
+        stamp.roots.insert(root.clone(), root_digest(&tree));
     }
     publish_source(remote, || {
-        for (root, source, tree, destination, listing, actions) in work {
-            eprintln!("bsync {root} ({} changes)", actions.len());
-            for action in &actions {
-                eprintln!("{} {:?}", action.label(), action.path());
-            }
-            destination.apply(&listing, &source, &tree, &actions, false)?;
-            stamp.roots.insert(root.clone(), root_digest(&tree));
+        if !removed.is_empty() {
+            transfer::remove(remote, &removed)?;
+        }
+        if !sent.is_empty() {
+            transfer::send(remote, snapshot.path(), &sent)?;
         }
         Ok(stamp)
     })
@@ -773,6 +811,7 @@ fn source_command(remote: &BoxPaths<'_>, command: &[String]) -> Result<ExitCode>
                 !options.is_empty(),
                 &manifest,
                 &layout.roots,
+                None,
                 git_state(checkout)?,
             )?;
             io::stdout().write_all(&stamp)?;

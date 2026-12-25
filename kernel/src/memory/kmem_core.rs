@@ -36,8 +36,8 @@ pub enum Ctx {
 impl Ctx {
     /// The context a request runs in: lowered to `Atomic` in an interrupt
     /// handler or inside reclaim. A lowered context is not raised again.
-    pub fn lowered(self, in_interrupt: bool, in_reclaim: bool) -> Ctx {
-        if in_interrupt || in_reclaim {
+    pub fn lowered(self, in_irq_context: bool, in_reclaim: bool) -> Ctx {
+        if in_irq_context || in_reclaim {
             Ctx::Atomic
         } else {
             self
@@ -187,7 +187,7 @@ pub trait Pool {
 /// The CPU an allocation runs on.
 pub trait Cpu {
     /// Whether this CPU is in an interrupt handler (hard, NMI or softirq).
-    fn in_interrupt(&self) -> bool;
+    fn in_irq_context(&self) -> bool;
     /// This CPU's number.
     fn id(&self) -> usize;
     /// Run `f` with this CPU's interrupts masked, so it neither migrates nor
@@ -619,7 +619,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
             Ok(ptr) => return Ok(ptr),
             Err(miss) => miss,
         };
-        let ctx = requested.lowered(cpu.in_interrupt(), self.reclaim.held_by(cpu.id()));
+        let ctx = requested.lowered(cpu.in_irq_context(), self.reclaim.held_by(cpu.id()));
         add(&self.stats.slow[ctx.index()], 1);
         let miss = match miss {
             Miss::Busy if ctx.may_wait() => match self.small.take(layout, true) {
@@ -669,7 +669,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
         requested: Ctx,
         cpu: &C,
     ) -> Result<NonNull<u8>, AllocError> {
-        let ctx = requested.lowered(cpu.in_interrupt(), self.reclaim.held_by(cpu.id()));
+        let ctx = requested.lowered(cpu.in_irq_context(), self.reclaim.held_by(cpu.id()));
         let error = match self.large.take(layout, ctx) {
             Ok(ptr) => return Ok(ptr),
             Err(error) => error,
@@ -716,7 +716,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
     /// (steps 1-2), then runs the shrinkers, the slab shrinker first, for the
     /// frames plus the batch (steps 3-4).
     pub fn reclaim_frames<C: Cpu>(&self, frames: usize, cpu: &C) -> usize {
-        if cpu.in_interrupt() || self.reclaim.held_by(cpu.id()) {
+        if cpu.in_irq_context() || self.reclaim.held_by(cpu.id()) {
             return 0;
         }
         self.small.drain_own(false);
@@ -808,7 +808,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
             return Ok(ptr);
         }
         if self.large.contains(ptr) {
-            let ctx = Ctx::Normal.lowered(cpu.in_interrupt(), self.reclaim.held_by(cpu.id()));
+            let ctx = Ctx::Normal.lowered(cpu.in_irq_context(), self.reclaim.held_by(cpu.id()));
             // A failed resize leaves the block as it was, so it can be retried.
             let error = match unsafe { self.large.resize(ptr, layout, new_size, ctx) } {
                 Ok(resized) => return Ok(resized),

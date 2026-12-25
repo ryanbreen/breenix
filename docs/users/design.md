@@ -118,7 +118,7 @@ operations below call it or the parent policy built on it:
 | /proc | Pid directories stay listable. `exe`, `kernel_output` and any later `fd`, `environ` or `mem` use the ptrace-read rule (K9). `kmsg` and `trace/*` are root-only. Owners shown are the process's euid and egid. |
 | devfs | Real owners and modes, checked at open (K7). `null`, `zero`, `full` (device names in `kernel/src/fs/devfs/mod.rs`<!-- claim-lint:ok: kernel/src/fs/devfs/mod.rs -->), `tty` and `ptmx` 0666; `console` 0600 root; `tty1`–`tty6` 0620 root:tty, given to the user at login and returned at logout, when getty also revokes the terminal from the descriptors still open on it (vhangup); `vcs*` 0600 root; `rtc0` 0444; `seat0`, the console seat, 0600 root:root at boot, given to an account only by root (its `SEAT_ASSIGN` ioctl, or fchown and fchmod on an open descriptor). An ext2 device inode opens its device by its own owner and mode on a mount without `nodev`, and is refused (EACCES) on a `nodev` mount such as `/home`. Making one is device mknod, which only root may do, so an account cannot mint a device (ruling S13). |
 | fd passing | SCM_RIGHTS moves an open description with its access mode and no recheck, as POSIX intends. |
-| Privileged operations | One list in `kernel/src/process/privilege.rs`: clock_settime, sethostname, chroot, setns, the namespace flags of unshare and clone, pivot_root ([namespaces.md](namespaces.md)), raising hard rlimits, TCP and UDP ports below 1024 (K8), device mknod, framebuffer, audio and GPU calls outside the session's devices (the display take-over, the first mode set, the compositor claim, the input event reader and sound admit root and the owner of `/dev/seat0`; when root assigns the seat again, the compositor claim and the display ownership of a process that is not root end in that step, each input reader opened before the assignment reads end of file, and the sound stream stops; ARM64 window authority follows `docs/gui/breengel.md` section 17.4: LIST is filtered by the owner's effective uid except for root and the compositor; event writing and geometry remain compositor-only, with owner-mediated resizing under B41/B46; x86-64 keeps the v1 framebuffer path under B42), revoking a terminal (vhangup), reboot, and the trace controls. Refusals are EPERM, or EACCES for ports. |
+| Privileged operations | One list in `kernel/src/process/privilege.rs`: clock_settime, sethostname, chroot, setns, the namespace flags of unshare and clone, pivot_root ([namespaces.md](namespaces.md)), raising hard rlimits, TCP and UDP ports below 1024 (K8), device mknod, framebuffer, audio and GPU calls outside the session's devices (the display take-over, the first mode set, the compositor claim, the input event reader and sound admit root and the owner of `/dev/seat0`; when root assigns the seat again, the compositor claim and the display ownership of a process that is not root end in that step, each input reader opened before the assignment reads end of file, and the sound stream stops; ARM64 window authority follows `docs/gui/breengel.md` section 17.4: LIST is filtered by the owner's effective uid except for root and the compositor; event writing and geometry remain compositor-only, with owner-mediated resizing under B41/B46; x86-64 keeps the v1 framebuffer path under B42), revoking a terminal (vhangup), taking one from another session (TIOCSCTTY), reboot, and the trace controls. Refusals are EPERM, or EACCES for ports. |
 
 **Storage.** ext2 keeps its mode and split 32-bit owners, with no ACLs. The filesystem effort's `fs-interface` exposes
 `InodeAttrs { mode, uid, gid, nlink, times }` with the checks staying in the VFS; the CoW filesystem stores the same
@@ -164,7 +164,7 @@ without a shadow line cannot log in.
 | `passwd [name]` | `/usr/bin`, 4755 root | Your own password after the old one; root may set anyone's. At least 8 characters. |
 | `runuser`, `sulogin`, `agetty` | `/sbin`, 0755 | Root only, with no set-ID bit. [Logins](login.md) describes them. |
 | `vlock` | `/usr/bin`, 0755 | su checks the password of a caller other than root. |
-| `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
+| `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
 | `sudo [options] [cmd]` | `/usr/bin`, 4755 root | The policy below. |
 | `bprefs-helper OPERATION` | `/usr/libexec/breenix`, 4755 root | Preferences' account, network, and date and time changes, from a fixed list of operations (`password`, `set-password`, `add-user`, `remove-user`, `set-admin`, `interface`, `dns`, `hostname`, `zone`, `network-time`, and `time`), with the operands and the caller's own password on standard input. Changing your own password is open to each account; the other ten operations need wheel. The caller's password is checked under su's rules, and the helper runs useradd, userdel, usermod, gpasswd, chpasswd, ifdown, ifup, hostname, svc, and date with an argument vector and a cleared environment. It changes only accounts with uids 1000 to 65533, and refuses to remove the caller, or to remove or demote the last wheel member. The network operations write `/etc/network/interfaces`, `/etc/resolv.conf`, or `/etc/hostname` from checked values (see "Network settings" below), and the date and time operations `/etc/localtime`, `/etc/breenix/network-time`, or `/etc/breenix/sntp-servers` (see "Date and time settings" below). [bprefs-helper(8)](../../userspace/commands/man/man8/bprefs-helper.8). |
@@ -241,8 +241,8 @@ administrator's change goes through bprefs-helper:
   inside the zone directory and begin with `TZif`. Two zones need no compiled file: `UTC`, and `America/New_York`,
   the US Eastern time an image's `/etc/desktop-zone` holds. For `UTC`, and for `America/New_York` where the
   directory lacks it, the helper writes the zone's `TZ` value to `/etc/desktop-zone` and removes `/etc/localtime`.
-  The sheet lists those two and the compiled zones, starting at the present one. Images ship no compiled zones
-  yet, so those two are what a stock system offers.
+  The sheet lists those two and the compiled zones, starting at the present one. An image and
+  `bdev sync-userland` install the zones of the IANA database (`scripts/time-zones.sh`).
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
@@ -263,12 +263,12 @@ administrator's change goes through bprefs-helper:
 | `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
-| `/usr/share` | root 0755 | fonts, `factory/etc`, doc |
+| `/usr/share` | root 0755 | fonts, `factory/etc`, doc, `zoneinfo`, and Wonderland's text orders |
 | `/etc` | root 0755 | `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |
-| `/var/log` | root 0755 | `auth.log` and `kernel.log` 0640 root:adm |
+| `/var/log` | root 0755 | `auth.log`, `kernel.log`, and `syslog` 0640 root:adm |
 | `/var/lib`, `/var/spool`, `/var/cache` | root 0755 | Service state |
 | `/var/spool/cron/crontabs` | root 0700 | Personal tables are root-owned, mode 0600, and published by rename. |
 | `/run` | root 0755 | Emptied by init before services start |
@@ -378,7 +378,7 @@ desktop still runs as root; a graphical login is later main-path work.
 | `umask` | `umask-file`, `umask-dir`, `umask-fork`, `umask-threads` |
 | `layout` | `fhs-paths` (each table row's owner and mode), `shadow-0600`, `sudo-policy-0440`, `setuid-set` (no set-ID inode outside the design table), `run-cleared` |
 | `accounts` | `useradd-entries`, `useradd-home-0700`, `useradd-duplicate-refused`, `userdel-removes`, `usermod-groups`, `lock-serializes` (two concurrent useradds keep both), `interrupted-write-intact`, `passwd-own`, `passwd-other-refused`, `id-output` |
-| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, crontab, and bprefs-helper set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
+| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, crontab, and bprefs-helper set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-ok`, `su-dash-env`, `su-logged` |
 | `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-last-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
 | `login` | `login-user` (IDs, groups, HOME, cwd, shell), `login-root-refused`, `login-locked-refused`, `login-expired-refused`, `login-tty-owned`, `login-umask`, `logout-tty-restored`, `logout-revokes-terminal` |
 | `ssh` | `openssh-operator`, `openssh-root-refused` (the boot host's OpenSSH on the R240), `ssh-identity`, `ssh-root-refused`, `ssh-groups`, `ssh-pty-owner`, `ssh-bad-key-mode-refused` |

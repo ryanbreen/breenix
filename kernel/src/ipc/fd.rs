@@ -95,6 +95,41 @@ pub struct DirectoryFile {
     pub(crate) mount_pin: crate::fs::vfs::mount_table::MountPin,
 }
 
+/// An open procfs file. Its position belongs to the open file description, as
+/// every file offset does (POSIX open): dup and fork share it.
+pub struct ProcfsFile {
+    pub source: crate::fs::procfs::ProcEntryType,
+    pub inode: u64,
+    pub mode: u32,
+    /// What the file held when it was opened. The frames and kmem reports hold
+    /// a boot-reserved slot until the last descriptor closes (`procfs::report`).
+    pub content: crate::fs::procfs::Content,
+    /// Where the next read starts. Only the read that holds `reading` moves it.
+    pub position: AtomicUsize,
+    pub(crate) reading: crate::ipc::sleep_mutex::SleepMutex<()>,
+    /// The entry's user and group (`procfs::owner`).
+    pub owner: (u32, u32),
+}
+
+impl ProcfsFile {
+    /// read(2): `copy` out at most `count` bytes from the position, none of them
+    /// at `end` or past it, and move the position by as many. Reads through other
+    /// descriptors of the description wait, so that each gets a part of its own
+    /// (POSIX XSH 2.9.7). The position stays when `copy` faults. Call it as
+    /// `SleepMutex::enter`.
+    pub(crate) fn read<E>(
+        &self, end: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+    ) -> Result<usize, u64> {
+        let _reading = self.reading.enter()?;
+        let from = self.position.load(Ordering::Acquire);
+        let count = count.min(end.saturating_sub(from));
+        // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
+        let copied = self.content.read_with(from, count, copy).map_err(|_| crate::syscall::errno::EFAULT as u64)?;
+        self.position.store(from + copied, Ordering::Release);
+        Ok(copied)
+    }
+}
+
 /// Types of file descriptors
 ///
 /// This unified enum supports all fd types in Breenix:
@@ -140,18 +175,8 @@ pub enum FdKind {
     FifoWrite(alloc::string::String, Arc<Mutex<super::pipe::PipeBuffer>>, Arc<Mutex<super::fifo::FifoEntry>>),
     /// Linux O_RDWR FIFO endpoint: one reader and one writer reference.
     FifoReadWrite(alloc::string::String, Arc<Mutex<super::pipe::PipeBuffer>>, Arc<Mutex<super::fifo::FifoEntry>>),
-    /// Procfs virtual file (content generated at open time, shared by reads;
-    /// the frames and kmem reports hold a boot-reserved slot until the last
-    /// descriptor on it is closed, `procfs::report`)
-    ProcfsFile {
-        source: crate::fs::procfs::ProcEntryType,
-        inode: u64,
-        mode: u32,
-        content: crate::fs::procfs::Content,
-        position: usize,
-        /// The entry's user and group (`procfs::owner`).
-        owner: (u32, u32),
-    },
+    /// Procfs virtual file (content generated at open time)
+    ProcfsFile(Arc<ProcfsFile>),
     /// Procfs directory listing (for /proc and /proc/[pid])
     ProcfsDirectory {
         path: alloc::string::String,
@@ -217,14 +242,7 @@ impl FdKind {
             Self::FifoReadWrite(_, buffer, entry) => {
                 Self::FifoReadWrite(path, buffer.clone(), entry.clone())
             }
-            Self::ProcfsFile { source, inode, mode, content, position, owner } => Self::ProcfsFile {
-                source: *source,
-                inode: *inode,
-                mode: *mode,
-                content: content.clone(),
-                position: *position,
-                owner: *owner,
-            },
+            Self::ProcfsFile(file) => Self::ProcfsFile(file.clone()),
             Self::ProcfsDirectory { position, inode, owner, .. } => Self::ProcfsDirectory {
                 path,
                 position: *position,
@@ -263,8 +281,8 @@ impl core::fmt::Debug for FdKind {
             FdKind::FifoRead(path, _, _) => write!(f, "FifoRead({})", path),
             FdKind::FifoWrite(path, _, _) => write!(f, "FifoWrite({})", path),
             FdKind::FifoReadWrite(path, _, _) => write!(f, "FifoReadWrite({})", path),
-            FdKind::ProcfsFile { content, position, .. } => {
-                write!(f, "ProcfsFile(len={}, pos={})", content.len(), position)
+            FdKind::ProcfsFile(file) => {
+                write!(f, "ProcfsFile(len={}, pos={})", file.content.len(), file.position.load(Ordering::Relaxed))
             }
             FdKind::ProcfsDirectory { path, position, .. } => {
                 write!(f, "ProcfsDirectory(path={}, pos={})", path, position)
@@ -307,7 +325,8 @@ pub(crate) struct OpenFileDescription {
     /// Contract 4.1. Shared across dup, fork, blocked I/O and SCM_RIGHTS.
     vt: Option<VtOpen>,
     status: AtomicU32,
-    /// Shared /dev/kmsg sequence or /proc/sys write offset across dup and fork.
+    /// Shared across dup and fork: the /dev/kmsg sequence, the /proc/sys write
+    /// offset, or the seconds counted for /dev/rtc0 (`time::rtc_tick`).
     pub(crate) stream_cursor: AtomicU64,
     pub(crate) flock: spin::Once<Arc<crate::fs::flock::FileLocks>>,
     /// A regular file opened with write access counts in its file's writers
@@ -391,7 +410,7 @@ fn inherent_access_mode(kind: &FdKind) -> u32 {
         | FdKind::Directory(_)
         | FdKind::DevfsDirectory { .. }
         | FdKind::DevptsDirectory { .. }
-        | FdKind::ProcfsFile { .. }
+        | FdKind::ProcfsFile(_)
         | FdKind::ProcfsDirectory { .. } => status_flags::O_RDONLY,
         FdKind::StdIo(_) | FdKind::PipeWrite(_) | FdKind::FifoWrite(_, _, _) => status_flags::O_WRONLY,
         _ => status_flags::O_RDWR,
@@ -489,9 +508,18 @@ impl FileDescriptor {
     }
 
     /// The open file description this descriptor refers to, as a reference
-    /// that does not keep it open: epoll watches descriptions this way.
+    /// that does not keep it open.
     pub(crate) fn description_ref(&self) -> Weak<OpenFileDescription> {
         Arc::downgrade(&self.description)
+    }
+
+    /// This descriptor's file, as epoll watches it.
+    pub(crate) fn watched(&self) -> WatchedFile {
+        WatchedFile {
+            description: self.description_ref(),
+            kind: WatchedKind::of(&self.kind),
+            opened: self.opened,
+        }
     }
 
     /// Whether this descriptor refers to the open file description `of`.
@@ -600,7 +628,7 @@ impl FileDescriptor {
     pub(crate) fn allows_io(&self, write: bool) -> bool {
         let opened_for = if write { self.writable() } else { self.readable() };
         self.status_flags() & super::fd_flags::O_PATH == 0
-            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_) | FdKind::ProcfsFile { .. }))
+            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_) | FdKind::ProcfsFile(_)))
     }
 
     /// Whether the open file description was opened for reading.
@@ -640,6 +668,110 @@ impl FileDescriptor {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
                 Some((word & !SETTABLE_STATUS_FLAGS) | (flags & SETTABLE_STATUS_FLAGS))
             });
+    }
+}
+
+/// An open file and its description, kept without holding either open. It can
+/// be looked at for as long as a descriptor for the description exists
+/// anywhere: in any process, or in a message (epoll(7)).
+#[derive(Clone)]
+pub(crate) struct WatchedFile {
+    description: Weak<OpenFileDescription>,
+    kind: WatchedKind,
+    opened: u64,
+}
+
+/// What a `FdKind` refers to, without holding it open.
+#[derive(Clone)]
+enum WatchedKind {
+    Ipc(Weak<dyn super::object::IpcFile>),
+    PipeRead(Weak<Mutex<super::pipe::PipeBuffer>>),
+    PipeWrite(Weak<Mutex<super::pipe::PipeBuffer>>),
+    FifoRead(Weak<Mutex<super::pipe::PipeBuffer>>, Weak<Mutex<super::fifo::FifoEntry>>),
+    FifoWrite(Weak<Mutex<super::pipe::PipeBuffer>>, Weak<Mutex<super::fifo::FifoEntry>>),
+    FifoReadWrite(Weak<Mutex<super::pipe::PipeBuffer>>, Weak<Mutex<super::fifo::FifoEntry>>),
+    Socket(Weak<crate::socket::object::Socket>),
+    RegularFile(Weak<RegularFile>),
+    Directory(Weak<crate::sync::SpinLock<DirectoryFile>>),
+    PtyMaster(Weak<crate::tty::pty::PtyPair>),
+    PtySlave(Weak<crate::tty::pty::PtyPair>),
+    Epoll(Weak<crate::syscall::epoll::EpollInstance>),
+    StdIo(i32),
+    Device(crate::fs::devfs::DeviceType),
+    /// A directory the kernel makes up, which is always ready.
+    VirtualDirectory,
+    ProcfsFile(Weak<ProcfsFile>),
+}
+
+impl WatchedKind {
+    fn of(kind: &FdKind) -> Self {
+        match kind {
+            FdKind::Ipc(object) => Self::Ipc(Arc::downgrade(object)),
+            FdKind::PipeRead(pipe) => Self::PipeRead(Arc::downgrade(pipe)),
+            FdKind::PipeWrite(pipe) => Self::PipeWrite(Arc::downgrade(pipe)),
+            FdKind::FifoRead(_, pipe, entry) => Self::FifoRead(Arc::downgrade(pipe), Arc::downgrade(entry)),
+            FdKind::FifoWrite(_, pipe, entry) => Self::FifoWrite(Arc::downgrade(pipe), Arc::downgrade(entry)),
+            FdKind::FifoReadWrite(_, pipe, entry) => Self::FifoReadWrite(Arc::downgrade(pipe), Arc::downgrade(entry)),
+            FdKind::Socket(socket) => Self::Socket(Arc::downgrade(socket)),
+            FdKind::RegularFile(file) => Self::RegularFile(Arc::downgrade(file)),
+            FdKind::Directory(directory) => Self::Directory(Arc::downgrade(directory)),
+            FdKind::PtyMaster(pair) => Self::PtyMaster(Arc::downgrade(pair)),
+            FdKind::PtySlave(pair) => Self::PtySlave(Arc::downgrade(pair)),
+            FdKind::Epoll(instance) => Self::Epoll(Arc::downgrade(instance)),
+            FdKind::StdIo(n) => Self::StdIo(*n),
+            FdKind::Device(device) => Self::Device(*device),
+            FdKind::DevfsDirectory { .. } | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. } => {
+                Self::VirtualDirectory
+            }
+            FdKind::ProcfsFile(file) => Self::ProcfsFile(Arc::downgrade(file)),
+        }
+    }
+
+    /// The kind again, with no path: an epoll look does not read one.
+    fn upgrade(&self) -> Option<FdKind> {
+        Some(match self {
+            Self::Ipc(object) => FdKind::Ipc(object.upgrade()?),
+            Self::PipeRead(pipe) => FdKind::PipeRead(pipe.upgrade()?),
+            Self::PipeWrite(pipe) => FdKind::PipeWrite(pipe.upgrade()?),
+            Self::FifoRead(pipe, entry) => FdKind::FifoRead(String::new(), pipe.upgrade()?, entry.upgrade()?),
+            Self::FifoWrite(pipe, entry) => FdKind::FifoWrite(String::new(), pipe.upgrade()?, entry.upgrade()?),
+            Self::FifoReadWrite(pipe, entry) => {
+                FdKind::FifoReadWrite(String::new(), pipe.upgrade()?, entry.upgrade()?)
+            }
+            Self::Socket(socket) => FdKind::Socket(socket.upgrade()?),
+            Self::RegularFile(file) => FdKind::RegularFile(file.upgrade()?),
+            Self::Directory(directory) => FdKind::Directory(directory.upgrade()?),
+            Self::PtyMaster(pair) => FdKind::PtyMaster(pair.upgrade()?),
+            Self::PtySlave(pair) => FdKind::PtySlave(pair.upgrade()?),
+            Self::Epoll(instance) => FdKind::Epoll(instance.upgrade()?),
+            Self::StdIo(n) => FdKind::StdIo(*n),
+            Self::Device(device) => FdKind::Device(*device),
+            Self::VirtualDirectory => FdKind::DevfsDirectory { position: 0 },
+            Self::ProcfsFile(file) => FdKind::ProcfsFile(file.upgrade()?),
+        })
+    }
+}
+
+impl WatchedFile {
+    /// Whether every descriptor for the description is closed.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.description.strong_count() == 0
+    }
+
+    pub(crate) fn description(&self) -> &Weak<OpenFileDescription> {
+        &self.description
+    }
+
+    /// A temporary view of the file, as `FileDescriptor::try_snapshot` gives, or
+    /// None once it is closed. It allocates nothing.
+    pub(crate) fn view(&self) -> Option<FileDescriptor> {
+        Some(FileDescriptor {
+            description: self.description.upgrade()?,
+            kind: self.kind.upgrade()?,
+            flags: 0,
+            namespace_node: None,
+            opened: self.opened,
+        })
     }
 }
 
@@ -1356,21 +1488,6 @@ impl FdTableInner {
         Ok(fd)
     }
 
-    /// The lowest descriptor number that refers to the open file description
-    /// `of`.
-    pub(crate) fn find_description(
-        &self,
-        of: &Weak<OpenFileDescription>,
-    ) -> Option<(i32, &FileDescriptor)> {
-        self.fds
-            .iter()
-            .enumerate()
-            .find_map(|(fd, entry)| match entry {
-                Some(entry) if entry.refers_to(of) => Some((fd as i32, entry)),
-                _ => None,
-            })
-    }
-
     /// Install `entry` in slot `fd`, held by `reserve_slot`. A slot that is
     /// not held is allocated as `alloc_with_entry` would. A thread exec's
     /// kill marked gives the slot back and gets EINTR
@@ -1736,7 +1853,7 @@ impl Drop for FdTableInner {
                         notifications.deliver();
                         log::debug!("FdTable::drop() - closed FIFO write fd {} ({})", i, path);
                     }
-                    FdKind::ProcfsFile { .. } => {
+                    FdKind::ProcfsFile(_) => {
                         // Procfs files are purely in-memory, nothing to clean up
                     }
                     FdKind::ProcfsDirectory { .. } => {

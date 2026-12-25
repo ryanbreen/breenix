@@ -1,6 +1,6 @@
 //! Interruptible IPC waits. Callers retry their operation after `Woken`.
 use crate::syscall::{errno, userptr::copy_from_user};
-use crate::task::{thread::ThreadState, waitqueue::WaitQueueHead};
+use crate::task::{thread::ThreadState, waitqueue::WaitQueue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IpcDeadline {
@@ -61,8 +61,30 @@ pub fn relative(ts: u64) -> Result<IpcDeadline, u64> {
     nanoseconds(value, true).map(|ns| IpcDeadline::Monotonic(monotonic_ns().saturating_add(ns)))
 }
 
+/// One look at the clocks that a deadline can name, by which several of them
+/// can be judged alike.
+pub struct Moment {
+    monotonic: u64,
+    realtime: u64,
+}
+
+impl Moment {
+    pub fn now() -> Self {
+        Self { monotonic: monotonic_ns(), realtime: realtime_ns() }
+    }
+}
+
 impl IpcDeadline {
-    fn reached(&self) -> bool {
+    /// Whether the time had run out at `now`.
+    pub(crate) fn reached_at(&self, now: &Moment) -> bool {
+        match *self {
+            Self::Never => false,
+            Self::Monotonic(at) => now.monotonic >= at,
+            Self::Realtime(at) => now.realtime >= at,
+        }
+    }
+
+    pub(crate) fn reached(&self) -> bool {
         match *self {
             Self::Never => false,
             Self::Monotonic(at) => monotonic_ns() >= at,
@@ -89,10 +111,10 @@ impl IpcDeadline {
 /// Syscall entry already disables preemption; wait_prepared restores that
 /// invariant after sleeping. No caller guard may survive entry here; the caller retries after a wake,
 /// including a realtime recheck, and checks timeout validity only if blocked.
-pub fn wait_on(q: &WaitQueueHead, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> WaitEnd {
+pub fn wait_on(q: &WaitQueue, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> WaitEnd {
     let mut expired = false;
     let mut needed = false;
-    let outcome = q.prepare_to_wait_checked(ThreadState::BlockedOnIO, d.wake_ns(), || {
+    let outcome = q.begin_wait_if(ThreadState::BlockedOnIO, d.wake_ns(), || {
         if !cond() {
             return false;
         }

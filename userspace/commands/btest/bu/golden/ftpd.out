@@ -6,3 +6,4 @@ Serve one FTP connection from standard input. FTP sends passwords in clear text.
   -?, --help            display this help
   -V, --version         display the version
 Command lines are limited to 4096 bytes including CRLF.
+Only Breenix can serve connections.

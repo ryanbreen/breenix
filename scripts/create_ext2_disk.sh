@@ -15,6 +15,11 @@
 #   ./scripts/create_ext2_disk.sh --arch aarch64 --size 128
 #   ./scripts/create_ext2_disk.sh --stage-from SEED --output WORK_IMAGE --suite ID[,ID...]
 #       [--arch aarch64] [--toolchain-bundle BUNDLE] [--milestone EFFORT/ID]
+#   BREENIX_EXT2_OWNERS=FILE ./scripts/create_ext2_disk.sh --root DIR --programs DIR [--arch aarch64]
+#
+# --root puts the files of an ordinary image in a new directory and makes no image. The programs
+# are what `userspace/programs/build.sh --stage` left. FILE lists the owners, which scripts/install-layout.sh
+# cannot set. `bdev sync-userland` compares a running machine with the result.
 #
 # Suite staging makes a separate work image from the ordinary seed and
 # reserves target/ext2*.img and testdata/ext2.img for the seed builder.
@@ -46,6 +51,8 @@ STAGE_OUTPUT=
 STAGE_SUITE=
 TOOLCHAIN_BUNDLE=
 STAGE_MILESTONE=
+ROOT_DIR=
+PROGRAMS=
 while [[ $# -gt 0 ]]; do
     [ "$#" -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
     case "$1" in
@@ -54,6 +61,8 @@ while [[ $# -gt 0 ]]; do
         --suite) STAGE_SUITE="$2"; shift 2 ;;
         --toolchain-bundle) TOOLCHAIN_BUNDLE="$2"; shift 2 ;;
         --milestone) STAGE_MILESTONE="$2"; shift 2 ;;
+        --root) ROOT_DIR="$2"; shift 2 ;;
+        --programs) PROGRAMS="$2"; shift 2 ;;
         --arch)
             ARCH="$2"
             shift 2
@@ -70,6 +79,7 @@ while [[ $# -gt 0 ]]; do
         *)
             echo "Usage: $0 [--arch x86_64|aarch64] [--size MB]" >&2
             echo "       $0 --stage-from SEED --output WORK_IMAGE --suite SUITES [--toolchain-bundle BUNDLE]" >&2
+            echo "       BREENIX_EXT2_OWNERS=FILE $0 --root DIR --programs DIR [--arch x86_64|aarch64]" >&2
             exit 1
             ;;
     esac
@@ -90,6 +100,14 @@ fi
     echo "suite staging options need --stage-from" >&2
     exit 2
 }
+if [ -n "$ROOT_DIR$PROGRAMS" ]; then
+    [ -n "$ROOT_DIR" ] && [ -n "$PROGRAMS" ] && [ -n "${BREENIX_EXT2_OWNERS:-}" ] || {
+        echo "--root needs --programs and BREENIX_EXT2_OWNERS" >&2
+        exit 2
+    }
+    # The files go in place with this machine's tools, as for a reproducible image.
+    BREENIX_REPRODUCIBLE_EXT2=1
+fi
 
 if [[ "$ARCH" == "aarch64" ]]; then
     USERSPACE_DIR="$PROJECT_ROOT/userspace/programs/aarch64"
@@ -107,6 +125,7 @@ else
     TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2.img"
     STALE_TESTDATA=
 fi
+[ -z "$PROGRAMS" ] || USERSPACE_DIR="$PROGRAMS"
 # Pack into a private file beside the seed. The seed is replaced, by a rename,
 # only after the layout check, so a failed or interrupted pack leaves it as it was.
 OUTPUT_FILE="$TARGET_DIR/.$(basename "$SEED_FILE").partial"
@@ -115,13 +134,24 @@ OUTPUT_FILE="$TARGET_DIR/.$(basename "$SEED_FILE").partial"
 # The seed records the checked generation for suite staging (toolchain-image.py).
 GENERATION_RECORD="$TARGET_DIR/userspace-generation-$ARCH.json"
 mkdir -p "$TARGET_DIR"
-rm -f "$GENERATION_RECORD"
-python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH" --generation-record "$GENERATION_RECORD"
-rm -f "$OUTPUT_FILE"
-
-echo "Creating ext2 disk image..."
+if [ -z "$ROOT_DIR" ]; then
+    rm -f "$GENERATION_RECORD"
+    python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH" --generation-record "$GENERATION_RECORD"
+    rm -f "$OUTPUT_FILE"
+    echo "Creating ext2 disk image..."
+fi
 echo "  Arch: $ARCH"
-echo "  Output: $SEED_FILE"
+echo "  Output: ${ROOT_DIR:-$SEED_FILE}"
+
+# The breengel suite's test data (docs/gui/breengel.md sections 8.6, 10, 11 and 13):
+# testdata/breengel/ and the reviewed references under docs/suites/frames/breengel/ are
+# installed at /usr/local/test/share/breengel/ and /usr/local/test/share/breengel/frames/.
+BREENGEL_DATA="$PROJECT_ROOT/testdata/breengel"
+BREENGEL_FRAMES="$PROJECT_ROOT/docs/suites/frames/breengel"
+UITEST_FRAMES="$PROJECT_ROOT/docs/suites/frames/ui-testing"
+# The order of text in each language, which sort, ls, and the shells read. An older
+# Wonderland has none.
+TEXT_ORDERS="$PROJECT_ROOT/userland/data/collation/orders"
 
 # --- #850: refuse a --size too small for the real payload -----------------
 #
@@ -139,18 +169,14 @@ file_size_bytes() {
     stat -f%z "$1" 2>/dev/null || stat -c%s "$1"
 }
 
+# A directory has no size to fit, and counting takes seconds.
+if [[ -z "$ROOT_DIR" ]]; then
 payload_bytes=0
 for f in "$USERSPACE_DIR"/*.elf "$PROJECT_ROOT/fonts"/*.ttf; do
     [[ -f "$f" ]] || continue
     payload_bytes=$(( payload_bytes + $(file_size_bytes "$f") ))
 done
 
-# The breengel suite's test data (docs/gui/breengel.md sections 8.6, 10, 11 and 13):
-# testdata/breengel/ and the reviewed references under docs/suites/frames/breengel/ are
-# installed at /usr/local/test/share/breengel/ and /usr/local/test/share/breengel/frames/.
-BREENGEL_DATA="$PROJECT_ROOT/testdata/breengel"
-BREENGEL_FRAMES="$PROJECT_ROOT/docs/suites/frames/breengel"
-UITEST_FRAMES="$PROJECT_ROOT/docs/suites/frames/ui-testing"
 payload_bytes=$(( payload_bytes + $(file_size_bytes "$PROJECT_ROOT/docs/suites/frames/PROVENANCE.json") ))
 for dir in "$BREENGEL_DATA" "$BREENGEL_FRAMES" "$UITEST_FRAMES"; do
     [[ -d "$dir" ]] || continue
@@ -195,6 +221,7 @@ if (( SIZE_MB < required_mb )); then
     echo "  use the payload-derived default." >&2
     exit 1
 fi
+fi
 
 # Ensure target directory exists
 mkdir -p "$TARGET_DIR"
@@ -208,6 +235,7 @@ mkdir -p "$PROJECT_ROOT/testdata"
 TEST_SSH_DIR="${BREENIX_TEST_SSH_KEY_DIR:-}"
 TEST_SSH_TEMP=
 MAN_STAGE=
+ZONES_STAGE=
 if [[ -z "$TEST_SSH_DIR" ]]; then
     TEST_SSH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/breenix-test-ssh.XXXXXX")
     TEST_SSH_TEMP=$TEST_SSH_DIR
@@ -216,6 +244,9 @@ remove_image_temps() {
     if [[ -n "$MAN_STAGE" ]]; then
         rm -rf "$MAN_STAGE"
     fi
+    if [[ -n "$ZONES_STAGE" ]]; then
+        rm -rf "$ZONES_STAGE"
+    fi
     if [[ -n "$TEST_SSH_TEMP" ]]; then
         rm -rf "$TEST_SSH_TEMP"
     fi
@@ -223,6 +254,8 @@ remove_image_temps() {
 trap remove_image_temps EXIT
 MAN_STAGE=$(mktemp -d "$TARGET_DIR/man.XXXXXX")
 python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE" "$PROJECT_ROOT/userspace/commands/man"
+ZONES_STAGE=$(mktemp -d "$TARGET_DIR/zones.XXXXXX")
+"$SCRIPT_DIR/time-zones.sh" "$ZONES_STAGE"
 if [[ ! -f "$TEST_SSH_DIR/id_ed25519" ]]; then
     if ! command -v ssh-keygen &> /dev/null; then
         echo "Error: ssh-keygen (OpenSSH) is required to make the image's test-only SSH key"
@@ -254,6 +287,8 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
     BREENGEL_MOUNTS=()
     [[ -d "$BREENGEL_DATA" ]] && BREENGEL_MOUNTS+=(-v "$BREENGEL_DATA:/breengel-data:ro")
     [[ -d "$BREENGEL_FRAMES" ]] && BREENGEL_MOUNTS+=(-v "$BREENGEL_FRAMES:/breengel-frames:ro")
+    ORDERS_MOUNT=()
+    [[ ! -f "$TEXT_ORDERS" ]] || ORDERS_MOUNT=(-v "$TEXT_ORDERS:/text-orders:ro")
 
     docker run --rm --privileged \
         -v "$TARGET_DIR:/work" \
@@ -264,8 +299,11 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$PROJECT_ROOT/docs/suites/frames:/suite-frames:ro" \
         -v "$SCRIPT_DIR/install-ui-references.sh:/install-ui-references.sh:ro" \
         "${BREENGEL_MOUNTS[@]}" \
+        "${ORDERS_MOUNT[@]}" \
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$MAN_STAGE:/manuals:ro" \
+        -v "$ZONES_STAGE:/zones:ro" \
+        -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
@@ -447,6 +485,11 @@ EOF
             done
             echo "  Installed $font_count fonts in /usr/share/fonts"
 
+            if [ -f /text-orders ]; then
+                mkdir -p /mnt/ext2/usr/share/wonderland
+                install -m 0644 /text-orders /mnt/ext2/usr/share/wonderland/orders
+            fi
+
             sh /install-ui-references.sh /suite-frames /mnt/ext2
 
             # Install the breengel suite test data and reviewed reference frames
@@ -536,6 +579,9 @@ INITJS
             fi
             echo "  Created /etc/init.js"
 
+            # What syslogd writes where, syslog.conf(5).
+            install -m 0644 /syslog.conf /mnt/ext2/etc/syslog.conf
+
             # The service table init supervises (libs/libbreenix/src/services.rs).
             mkdir -p /mnt/ext2/etc/breenix
             cp "/service-tables/$BREENIX_ARCH" /mnt/ext2/etc/breenix/services
@@ -548,6 +594,7 @@ INITJS
 
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
             cp -R /manuals/* /mnt/ext2/usr/share/man/
+            cp -R /zones/* /mnt/ext2/usr/share/zoneinfo/
             cp /demos/* /mnt/ext2/usr/share/demos/
             # Image sysctl.d(5) defaults, which init applies at boot.
             install -m 0644 /sysctl.d/*.conf /mnt/ext2/usr/lib/sysctl.d/
@@ -570,7 +617,7 @@ INITJS
         '
 else
     # Linux - use native tools
-    if ! command -v mke2fs &> /dev/null; then
+    if [[ -z "$ROOT_DIR" ]] && ! command -v mke2fs &> /dev/null; then
         echo "Error: mke2fs not found. Install e2fsprogs:"
         echo "  apt-get install e2fsprogs  # Debian/Ubuntu"
         echo "  yum install e2fsprogs      # RHEL/CentOS"
@@ -578,7 +625,9 @@ else
     fi
 
     # Create empty image
-    dd if=/dev/zero of="$OUTPUT_FILE" bs=1M count=$SIZE_MB status=none
+    if [[ -z "$ROOT_DIR" ]]; then
+        dd if=/dev/zero of="$OUTPUT_FILE" bs=1M count=$SIZE_MB status=none
+    fi
 
     # Mounted ext2 allocation depends on host process IDs. Gate cache builds
     # populate through libext2fs instead, giving clean builds identical placement.
@@ -593,8 +642,13 @@ else
         exit 1
     fi
 
-    MOUNT_DIR=$(mktemp -d)
-    if [[ $EUID -ne 0 && "${BREENIX_REPRODUCIBLE_EXT2:-0}" == 1 ]]; then
+    if [[ -n "$ROOT_DIR" ]]; then
+        mkdir -p "$ROOT_DIR"
+        MOUNT_DIR=$(cd "$ROOT_DIR" && pwd)
+    else
+        MOUNT_DIR=$(mktemp -d)
+    fi
+    if [[ -z "$ROOT_DIR" && $EUID -ne 0 && "${BREENIX_REPRODUCIBLE_EXT2:-0}" == 1 ]]; then
         export BREENIX_EXT2_OWNERS="$MOUNT_DIR.owners"
         : > "$BREENIX_EXT2_OWNERS"
     fi
@@ -607,7 +661,7 @@ else
         rm -rf "$MOUNT_DIR"
         rm -f "${BREENIX_EXT2_OWNERS:-}"
     }
-    trap cleanup_mount EXIT
+    [[ -n "$ROOT_DIR" ]] || trap cleanup_mount EXIT
     if [[ "${BREENIX_REPRODUCIBLE_EXT2:-0}" == 1 ]]; then
         chmod 755 "$MOUNT_DIR"
     else
@@ -788,6 +842,10 @@ EOF
     cp "$PROJECT_ROOT/userspace/programs/share/applications/catalog" "$MOUNT_DIR/usr/share/applications/catalog"
     mkdir -p "$MOUNT_DIR/usr/share/bcheck"
     cp "$PROJECT_ROOT/userspace/programs/share/bcheck/catalog" "$MOUNT_DIR/usr/share/bcheck/catalog"
+    if [ -f "$TEXT_ORDERS" ]; then
+        mkdir -p "$MOUNT_DIR/usr/share/wonderland"
+        install -m 0644 "$TEXT_ORDERS" "$MOUNT_DIR/usr/share/wonderland/orders"
+    fi
 
     # Create default system font configuration
     cat > "$MOUNT_DIR/etc/fonts.conf" << FONTSCONF
@@ -861,21 +919,35 @@ INITJS
     fi
     echo "  Created /etc/init.js"
 
+    # What syslogd writes where, syslog.conf(5).
+    install -m 0644 "$PROJECT_ROOT/userspace/programs/share/syslog.conf" "$MOUNT_DIR/etc/syslog.conf"
+
     # The service table init supervises (libs/libbreenix/src/services.rs).
     mkdir -p "$MOUNT_DIR/etc/breenix"
     cp "$PROJECT_ROOT/libs/libbreenix/src/service-tables/$ARCH" "$MOUNT_DIR/etc/breenix/services"
     chmod 0644 "$MOUNT_DIR/etc/breenix/services"
     echo "  Created /etc/breenix/services"
     mkdir -p "$MOUNT_DIR/usr/lib/breenix"
-    cp "$GENERATION_RECORD" "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
-    chmod 0644 "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
-    echo "  Created /usr/lib/breenix/userspace-generation.json"
+    if [[ -z "$ROOT_DIR" ]]; then
+        cp "$GENERATION_RECORD" "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
+        chmod 0644 "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
+        echo "  Created /usr/lib/breenix/userspace-generation.json"
+    fi
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
+    cp -R "$ZONES_STAGE"/* "$MOUNT_DIR/usr/share/zoneinfo/"
     cp "$PROJECT_ROOT"/userspace/commands/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
     # Image sysctl.d(5) defaults, which init applies at boot.
     install -m 0644 "$PROJECT_ROOT"/libs/libbreenix/src/sysctl.d/*.conf "$MOUNT_DIR/usr/lib/sysctl.d/"
+
+    if [[ -n "$ROOT_DIR" ]]; then
+        if [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" ]]; then
+            # An image gets it from scripts/devbox/toolchain.py, which adds no other file to /bin, /sbin, or /usr.
+            install -m 0755 "$PROJECT_ROOT/userspace/commands/btest/bootstrap/bcargo" "$MOUNT_DIR/usr/bin/bcargo"
+        fi
+        exit 0
+    fi
 
     # Show what was created
     echo ""
@@ -883,7 +955,7 @@ INITJS
     ls -la "$MOUNT_DIR/bin/"
     echo "  Test binaries in /usr/libexec/breenix:"
     ls -la "$MOUNT_DIR/usr/libexec/breenix/" 2>/dev/null || echo "    (none)"
-    find "$MOUNT_DIR" -type f -not -path "$MOUNT_DIR/bin/*" -not -path "$MOUNT_DIR/usr/libexec/breenix/*" -exec ls -la {} \;
+    find "$MOUNT_DIR" -type f -not -path "$MOUNT_DIR/bin/*" -not -path "$MOUNT_DIR/usr/libexec/breenix/*" -exec ls -la {} +
 
     # Unmount and cleanup
     if [[ "${BREENIX_REPRODUCIBLE_EXT2:-0}" == 1 ]]; then

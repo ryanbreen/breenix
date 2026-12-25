@@ -39,12 +39,12 @@ pub mod fs {
             Absent { mount: Mount },
         }
         #[derive(PartialEq)]
-        pub enum Last {
+        pub enum FinalPart {
             Name,
         }
         pub struct Resolved {
             pub name: Vec<u8>,
-            pub last: Last,
+            pub final_part: FinalPart,
             pub trailing_slash: bool,
             pub target: Target,
             pub virtual_absent: bool,
@@ -240,12 +240,12 @@ static FS: HostFs = HostFs(Mutex::new(State {
 pub mod metadata {
     use super::*;
     pub fn resolve_bytes(path: &[u8]) -> Result<fs::namei::Resolved, u64> {
-        use fs::namei::{Last, Mount, Resolved, Target};
+        use fs::namei::{FinalPart, Mount, Resolved, Target};
         let state = FS.lock();
         let name = path.rsplit(|byte| *byte == b'/').next().unwrap();
         Ok(Resolved {
             name: name.to_vec(),
-            last: Last::Name,
+            final_part: FinalPart::Name,
             trailing_slash: path.ends_with(b"/"),
             target: match state.paths.get(name) {
                 Some(node) => Target::Inode {

@@ -138,7 +138,7 @@ BREENIX_HOST_ARGS=("$@")
 # leg-scoped fact -- kernel/src/fs/ext2/mod.rs's `EXT2_LOCK_PARK_FIRST`
 # marker, printed by `ext2_record_park()` the instant (not after any
 # timeout elapses) a contended ext2 acquisition is enqueued via
-# `prepare_to_wait_checked`'s `Queued` outcome -- and exits the moment it,
+# `begin_wait_if`'s `Queued` outcome -- and exits the moment it,
 # or a spin stall from the same construction, appears (see the "stall takes
 # precedence over park" note at the verdict block below -- the two are NOT
 # mutually exclusive; `ext2_acquire`/`ext2_acquire_write` park for up to

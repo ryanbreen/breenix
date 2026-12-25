@@ -1,6 +1,6 @@
 //! The per-file binding gate is taken inside exec and mmap system calls, which
 //! run with preemption disabled on both architectures. `yield_current` there
-//! only sets need_resched, so a retry loop around it keeps the CPU
+//! only sets resched_wanted, so a retry loop around it keeps the CPU
 //! (kernel/src/task/scheduler.rs yield_current). When an exec holding the gate
 //! blocks on disk I/O and all of the CPUs are retrying, the woken holder gets
 //! no CPU back (ARM 25.11d2 acceptance: 4 of 4 CPUs in
@@ -67,11 +67,11 @@ fn binding_gate_waiters_sleep_until_release() {
             "{name} retries the binding gate on the CPU; a system call cannot be switched out there"
         );
         assert!(
-            body.contains("prepare_to_wait_checked") && body.contains("wait_prepared_killable"),
+            body.contains("begin_wait_if") && body.contains("wait_prepared_killable"),
             "{name} must sleep on the binding wait queue, checked under its lock"
         );
     }
-    let releases = bodies_containing(&file_map, "binding_waiters.wake_up()");
+    let releases = bodies_containing(&file_map, "binding_waiters.notify_all()");
     let release_then_wake = compact(
         "{
             match self.held.take() {
@@ -79,7 +79,7 @@ fn binding_gate_waiters_sleep_until_release() {
                 Some(GateHold::Shared(guard)) => drop(guard),
                 None => {}
             }
-            self.binding_waiters.wake_up();
+            self.binding_waiters.notify_all();
         }",
     );
     assert!(
@@ -100,7 +100,7 @@ fn gate_waits_end_only_for_a_fatal_signal() {
     let body = compact(body);
     let publish_failed = compact(
         "PrepareOutcome::PublishFailed => {
-            queue.finish_wait();
+            queue.leave();
             return Err(if crate::syscall::fatal_signal_pending() {
                 errno::EINTR
             } else {
@@ -109,7 +109,7 @@ fn gate_waits_end_only_for_a_fatal_signal() {
         }",
     );
     let queued_result = compact(
-        "queue.finish_wait();
+        "queue.leave();
         if crate::syscall::fatal_signal_pending() {
             return Err(errno::EINTR);
         }

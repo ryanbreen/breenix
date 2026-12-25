@@ -263,7 +263,7 @@ static SWITCHING: AtomicBool = AtomicBool::new(false);
 /// it; 0 while no key has asked. A later key replaces one not yet taken.
 static KEY_SWITCH: AtomicU32 = AtomicU32::new(0);
 /// Threads blocked in `VT_WAITACTIVE`.
-static WAITACTIVE: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static WAITACTIVE: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 
 /// A log line a change asks for, printed once the lock is released.
 #[derive(Clone, Copy)]
@@ -334,7 +334,7 @@ impl Effects {
         }
         if let Some(at) = &at { at.at(Site::VtWake); }
         if self.wake {
-            WAITACTIVE.wake_up();
+            WAITACTIVE.notify_all();
         }
         // The xHCI boot keyboard driver, on both architectures, sends the
         // new LED state from its own thread.
@@ -958,7 +958,7 @@ pub fn wait_active(vt: u64) -> Result<(), i32> {
             if terminals.active(index) {
                 return None;
             }
-            Some(WAITACTIVE.prepare_to_wait_checked(crate::task::thread::ThreadState::BlockedOnIO, None, || {
+            Some(WAITACTIVE.begin_wait_if(crate::task::thread::ThreadState::BlockedOnIO, None, || {
                 !terminals.active(index)
             }))
         });
@@ -966,7 +966,7 @@ pub fn wait_active(vt: u64) -> Result<(), i32> {
             return Ok(());
         };
         if outcome == PrepareOutcome::Mismatch {
-            WAITACTIVE.finish_wait();
+            WAITACTIVE.leave();
             return Ok(());
         }
         crate::syscall::blocking_io::wait_prepared(&WAITACTIVE, outcome)?;
@@ -1155,7 +1155,7 @@ pub(super) fn frame(terminals: &Terminals<'_>) -> Frame {
 /// keyboard input is enabled. An installed history is reused.
 pub(super) fn ensure_history(index: usize) {
     static READY: [AtomicBool; VT_COUNT] = [const { AtomicBool::new(false) }; VT_COUNT];
-    if READY[index].load(Ordering::Acquire) || crate::per_cpu::in_interrupt() {
+    if READY[index].load(Ordering::Acquire) || crate::per_cpu::in_irq_context() {
         return;
     }
     let Some((cols, installed)) = super::with_grid(|console| {

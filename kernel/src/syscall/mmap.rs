@@ -9,7 +9,8 @@
 use crate::fs::{errno::Errno, vfs::VNode};
 use crate::ipc::fd::{FdKind, FileDescriptor, OpenFileDescription, RegularFile};
 use alloc::sync::Arc;
-use crate::memory::vma::{MmapFlags, Protection, Vma};
+use core::ops::Range;
+use crate::memory::vma::{user_pages, MmapFlags, Protection, RangeEnd, Vma};
 use crate::syscall::{ErrorCode, SyscallResult};
 
 // Conditional imports based on architecture
@@ -139,7 +140,9 @@ pub fn sys_mmap(
         log::warn!("sys_mmap: fd must be -1 for MAP_ANONYMOUS");
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     }
-
+    if flags.wants_first_2_gb() {
+        return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+    }
 
     // The address space this thread runs on, without PROCESS_MANAGER (E2.8).
     let Some(address_space) = crate::memory::address_space::current() else {
@@ -305,7 +308,7 @@ pub fn sys_mmap(
             root,
             Vma::new(
                 VirtAddr::new(start_addr),
-                VirtAddr::new(end_addr),
+                RangeEnd::new(end_addr),
                 prot,
                 flags,
             ),
@@ -326,7 +329,7 @@ pub fn sys_mmap(
         let mut guard = address_space.change_current();
         let vma = Vma::new(
             VirtAddr::new(start_addr),
-            VirtAddr::new(end_addr),
+            RangeEnd::new(end_addr),
             prot,
             flags,
         );
@@ -356,7 +359,7 @@ pub fn sys_mmap(
     }
     let vma = Vma::new(
         VirtAddr::new(start_addr),
-        VirtAddr::new(end_addr),
+        RangeEnd::new(end_addr),
         prot,
         flags,
     );
@@ -433,7 +436,7 @@ fn within_limits(
 /// The hint `addr`, rounded down to a page as Linux rounds it, if `length`
 /// bytes there lie inside the mmap region with nothing mapped: a mapping made
 /// without MAP_FIXED is placed exactly there, as Linux places it.
-fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, length: u64) -> Option<u64> {
+pub(crate) fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, length: u64) -> Option<u64> {
     let start = addr & !(PAGE_SIZE - 1);
     if start == 0 {
         return None;
@@ -484,7 +487,7 @@ fn map_lazy_private(
             .ok_or(Errno(ENOMEM))?;
         let end = start + length;
         super::memory_common::release_placement(space, start, end);
-        let mut vma = Vma::new(VirtAddr::new(start), VirtAddr::new(end), prot, flags);
+        let mut vma = Vma::new(VirtAddr::new(start), RangeEnd::new(end), prot, flags);
         mark(7);
         let binding = space.tables.table.as_deref().and_then(|table| {
             file_map::bind(
@@ -923,16 +926,12 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         return SyscallResult::Ok(0);
     }
 
-    // Round length up to page size. A length or end past the top of the
-    // address space is ENOMEM, as on Linux.
-    let Some(end_addr) = length
-        .checked_add(PAGE_SIZE - 1)
-        .and_then(|rounded| addr.checked_add(rounded & !(PAGE_SIZE - 1)))
-    else {
-        log::warn!("sys_mprotect: addr + length would overflow");
+    // Round length up to page size. A range that passes the end of user
+    // memory is ENOMEM, as on Linux.
+    let Some(Range { end: end_addr, .. }) = user_pages(addr, length) else {
+        log::warn!("sys_mprotect: the range passes the end of user memory");
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     };
-
 
     // Shared file mappings that may become writable clear their files' set-ID
     // bits under the filesystem lock, which PROCESS_MANAGER may not hold, and
@@ -1148,18 +1147,13 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     }
 
-    // Round length up to page size, refusing a length whose rounding or end
-    // passes the top of the address space with EINVAL, as Linux refuses it.
-    // Unchecked, the rounding wraps to zero in a release build
-    // (`overflow-checks = false`), and so can `addr + length`.
-    let Some(end_addr) = length
-        .checked_add(PAGE_SIZE - 1)
-        .and_then(|rounded| addr.checked_add(rounded & !(PAGE_SIZE - 1)))
-    else {
-        log::warn!("sys_munmap: addr + length would overflow");
+    // Round length up to page size. A range that passes the end of user
+    // memory is EINVAL (POSIX.1-2024 munmap); the page tables' walk would
+    // go on into other entries there.
+    let Some(Range { end: end_addr, .. }) = user_pages(addr, length) else {
+        log::warn!("sys_munmap: the range passes the end of user memory");
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     };
-
 
     let Some(address_space) = crate::memory::address_space::current() else {
         return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
@@ -1292,13 +1286,7 @@ pub fn sys_msync(addr: u64, length: u64, flags: u32) -> SyscallResult {
     {
         return SyscallResult::Err(EINVAL as u64);
     }
-    let Some(length) = length
-        .checked_add(PAGE_SIZE - 1)
-        .map(|n| n & !(PAGE_SIZE - 1))
-    else {
-        return SyscallResult::Err(ENOMEM as u64);
-    };
-    let Some(end) = addr.checked_add(length) else {
+    let Some(Range { end, .. }) = user_pages(addr, length) else {
         return SyscallResult::Err(ENOMEM as u64);
     };
     if length == 0 {

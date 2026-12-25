@@ -1,12 +1,12 @@
 //! System cache ownership and scheduler waits (breenfs design section 1.2).
 use super::cache::{bound_for_memory, BufferCache, PressureWait, Release, Wait};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use core::sync::atomic::{compiler_fence, AtomicU64, AtomicUsize, Ordering};
 use spin::Once;
 
 pub struct KernelWait {
     generation: AtomicU64,
-    queue: WaitQueueHead,
+    queue: WaitQueue,
 }
 
 impl Wait for KernelWait {
@@ -37,7 +37,7 @@ impl Wait for KernelWait {
 
     fn wake_all(&self) {
         self.generation.fetch_add(1, Ordering::Release);
-        self.queue.wake_up();
+        self.queue.notify_all();
     }
 }
 
@@ -80,9 +80,10 @@ pub type SystemCache = BufferCache<KernelWait>;
 static CACHE: Once<SystemCache> = Once::new();
 static RESIDENT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// The bytes the system block cache holds now (`/proc/meminfo` Buffers).
-pub fn resident_bytes() -> usize {
-    RESIDENT_BYTES.load(Ordering::Relaxed)
+/// The bytes the buffers of every cache hold, [in slab objects, in frames].
+pub fn held_bytes() -> [usize; 2] {
+    let [slab, frames] = &super::cache::HELD;
+    [slab.load(Ordering::Relaxed), frames.load(Ordering::Relaxed)]
 }
 
 fn shrinker_count() -> usize {
@@ -128,7 +129,7 @@ pub fn system_cache() -> &'static SystemCache {
             SystemCache::with_static_resident(
                 KernelWait {
                     generation: AtomicU64::new(0),
-                    queue: WaitQueueHead::new(),
+                    queue: WaitQueue::new(),
                 },
                 bound_for_memory(usize::try_from(memory).unwrap_or(usize::MAX)),
                 &RESIDENT_BYTES,
@@ -162,7 +163,7 @@ extern "C" fn assert_io_context_at(caller: usize) {
                     owner_tid,
                     current_cpu,
                     process::current_process_manager_tid(),
-                    crate::per_cpu::preempt_count(),
+                    crate::per_cpu::context_count(),
                 )
             })
         });

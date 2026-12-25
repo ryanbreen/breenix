@@ -30,19 +30,19 @@ static CLEANUPS: AtomicU32 = AtomicU32::new(0);
 static HALTS: AtomicU32 = AtomicU32::new(0);
 mod per_cpu {
     use super::*;
-    pub fn preempt_count() -> u32 { COUNT.load(SeqCst) }
-    pub fn preempt_disable() { COUNT.fetch_add(1, SeqCst); }
-    pub fn preempt_enable() {
+    pub fn context_count() -> u32 { COUNT.load(SeqCst) }
+    pub fn preemption_depth() -> u32 { COUNT.load(SeqCst) & 0xff }
+    pub fn preemption_hold() { COUNT.fetch_add(1, SeqCst); }
+    pub fn preemption_release() {
         if COUNT.load(SeqCst) == 0 { UNDERFLOWS.fetch_add(1, SeqCst); }
         else { COUNT.fetch_sub(1, SeqCst); }
     }
 }
-mod arch_impl { pub mod current { pub mod constants { pub const PREEMPT_MASK: u32 = 0xff; } } }
 mod time { pub mod timer { pub fn get_monotonic_time_ns() -> (u64, u64) { (1, 0) } } }
 mod task {
     pub mod park {
         fn depth() -> u32 {
-            crate::per_cpu::preempt_count() & crate::arch_impl::current::constants::PREEMPT_MASK
+            crate::per_cpu::preemption_depth()
         }
         fn baseline() -> u32 { depth() }
         #[derive(PartialEq)]
@@ -50,10 +50,10 @@ mod task {
         fn context() -> ParkContext { ParkContext::Sleepable }
         pub struct Braked;
         impl Braked {
-            fn new() -> Self { crate::per_cpu::preempt_disable(); Self }
+            fn new() -> Self { crate::per_cpu::preemption_hold(); Self }
         }
         impl Drop for Braked {
-            fn drop(&mut self) { crate::per_cpu::preempt_enable(); }
+            fn drop(&mut self) { crate::per_cpu::preemption_release(); }
         }
         BRAKE_FOR_WAIT
         mod sleep_release { SLEEP_RELEASE }
@@ -80,10 +80,10 @@ mod task {
         use super::thread::ThreadState;
         use crate::*;
         pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self { Self }
-            pub fn prepare_to_wait_checked(&self, state: ThreadState, wake: Option<u64>, check: impl FnOnce() -> bool) -> PrepareOutcome {
+            pub fn begin_wait_if(&self, state: ThreadState, wake: Option<u64>, check: impl FnOnce() -> bool) -> PrepareOutcome {
                 assert!(state == ThreadState::BlockedOnIO && check());
                 assert_eq!(wake, Some(1_010_000_000));
                 PUBLISHED_AT.store(COUNT.load(SeqCst), SeqCst);
@@ -98,9 +98,9 @@ mod task {
                     }
                 }
             }
-            pub fn finish_wait(&self) { CLEANUPS.fetch_add(1, SeqCst); }
+            pub fn leave(&self) { CLEANUPS.fetch_add(1, SeqCst); }
             pub fn take_waiter(&self, tid: u64) { assert_eq!(tid, 7); }
-            pub fn finish_wait_for(&self, tid: u64) {
+            pub fn leave_for(&self, tid: u64) {
                 assert_eq!(tid, 7);
                 assert!(COUNT.load(SeqCst) > 0, "cleanup must retain PREEMPT");
                 BLOCKED.store(false, SeqCst);
@@ -118,7 +118,7 @@ mod syscall {
     pub mod errno { pub const ESRCH: i32 = 3; pub const ENOMEM: i32 = 12; }
     pub mod blocking_io {
         use super::errno;
-        use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueueHead}};
+        use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueue}};
         // WAIT_PREPARED
     }
 }
@@ -138,7 +138,7 @@ fn main() {
             BLOCKED.store(false, SeqCst);
             CASE.store(case, SeqCst);
             let result = pause();
-            assert_eq!(per_cpu::preempt_count(), incoming, "pause leaked PREEMPT in case {case}");
+            assert_eq!(per_cpu::context_count(), incoming, "pause leaked PREEMPT in case {case}");
             assert_eq!(UNDERFLOWS.load(SeqCst), 0);
             assert_eq!(PUBLISHED_AT.load(SeqCst), 1, "publication must hold one PREEMPT level");
             assert_eq!(HALTS.load(SeqCst), u32::from(case == 0));

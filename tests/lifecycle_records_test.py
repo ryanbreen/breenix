@@ -152,7 +152,7 @@ class LifecycleRecords(unittest.TestCase):
         self.assertIsNotNone(guard, "every thread a group exit kills writes a signal-death line")
         assignment = re.search(r"let\s+group_peer\s*=([^;]*);", text)
         self.assertIsNotNone(assignment, "no group_peer decision in exit_by_signal_aarch64")
-        for part in ("group_exit_code.is_some()", "thread_group_id", "SIGKILL"):
+        for part in ("group_end_status.is_some()", "thread_group_id", "SIGKILL"):
             self.assertIn(part, assignment.group(1))
 
     def test_records_tests_and_gates_read_are_kept(self):

@@ -111,8 +111,24 @@ fn has_path_attribute(tokens: TokenStream) -> bool {
     })
 }
 
+/// Whether a module's `cfg` keeps it out of a program for this computer: a
+/// host test that loads a kernel file by its path compiles none of these.
+fn only_on_breenix(module: &ItemMod) -> bool {
+    module.attrs.iter().any(|attr| match &attr.meta {
+        Meta::List(list) if list.path.is_ident("cfg") => {
+            let condition = list.tokens.to_string().replace(' ', "");
+            matches!(
+                condition.as_str(),
+                "target_os=\"none\"" | "any(target_os=\"none\",target_os=\"breenix\")"
+            )
+        }
+        _ => false,
+    })
+}
+
 struct ModulePaths<'a> {
     source: &'a str,
+    host: bool,
     // An explicit path uses the containing directory. Plain declarations and
     // unannotated inline modules also inherit the stem of a flat module file.
     path_dir: PathBuf,
@@ -123,6 +139,9 @@ struct ModulePaths<'a> {
 
 impl<'ast> Visit<'ast> for ModulePaths<'_> {
     fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        if self.host && only_on_breenix(module) {
+            return;
+        }
         let mut paths = Vec::new();
         for attr in &module.attrs {
             collect_paths(&attr.meta, &mut paths);
@@ -179,6 +198,7 @@ impl ModulePaths<'_> {
     fn visit_inline(&mut self, module: &ItemMod, dir: PathBuf) {
         let mut nested = ModulePaths {
             source: self.source,
+            host: self.host,
             path_dir: dir.clone(),
             module_dir: dir,
             children: self.children,
@@ -191,12 +211,13 @@ impl ModulePaths<'_> {
 struct ModuleCheck<'a> {
     root: &'a Path,
     sources: BTreeMap<PathBuf, syn::File>,
-    visited: BTreeSet<(PathBuf, bool)>,
+    visited: BTreeSet<(PathBuf, bool, bool)>,
     missing: &'a mut Vec<String>,
 }
 
 impl ModuleCheck<'_> {
-    fn check_file(&mut self, file: PathBuf, flat_module: bool) {
+    /// `host` is for a file that a host test reaches.
+    fn check_file(&mut self, file: PathBuf, flat_module: bool, host: bool) {
         // Canonicalize the directory to match indexed paths reached via "..".
         // Keep the file name because a symlink can be loaded as a module.
         let parent = file.parent().unwrap().canonicalize().unwrap();
@@ -204,7 +225,7 @@ impl ModuleCheck<'_> {
         let Some(parsed) = self.sources.get(&file) else {
             return;
         };
-        if !self.visited.insert((file.clone(), flat_module)) {
+        if !self.visited.insert((file.clone(), flat_module, host)) {
             return;
         }
         let mut children = Vec::new();
@@ -215,6 +236,7 @@ impl ModuleCheck<'_> {
         };
         ModulePaths {
             source: &file.strip_prefix(self.root).unwrap().display().to_string(),
+            host,
             path_dir: parent,
             module_dir,
             children: &mut children,
@@ -222,7 +244,7 @@ impl ModuleCheck<'_> {
         }
         .visit_file(parsed);
         for (child, flat_module) in children {
-            self.check_file(child, flat_module);
+            self.check_file(child, flat_module, host);
         }
     }
 }
@@ -240,6 +262,7 @@ const GENERATED_SOURCES: &[&str] = &[
     "tests/fixtures/bterm_screen_selection_host.rs",
     "tests/fixtures/bwm_spawn.rs",
     "tests/fixtures/completion_killable.rs",
+    "tests/fixtures/console_delivery.rs",
     "tests/fixtures/ext2_mapped_service.rs",
     "tests/fixtures/gpu_progress.rs",
     "tests/fixtures/gpu_retire.rs",
@@ -265,9 +288,11 @@ const GENERATED_SOURCES: &[&str] = &[
     "tests/fixtures/guskit_async_file.rs",
     "tests/fixtures/mmap_placement.rs",
     "tests/fixtures/panic_capture_complete.rs",
+    "tests/fixtures/virtio_split_queue.rs",
     "tests/fixtures/wm_native_input.rs",
     "tests/libc-string-words-cases.rs",
     "tests/stdio-host/support.rs",
+    "tools/regular-read-host-tests/tests/fixtures/pwrite_description.rs",
     "tools/regular-read-host-tests/tests/fixtures/shared_offset.rs",
 ];
 
@@ -357,8 +382,10 @@ fn source_reference_errors(root: &Path) -> Vec<String> {
         missing: &mut missing,
     };
     for (file, entry) in files {
-        if entry || !check.visited.contains(&(file.clone(), true)) {
-            check.check_file(file, false);
+        let seen = |host| check.visited.contains(&(file.clone(), true, host));
+        if entry || !(seen(true) || seen(false)) {
+            let host = file.starts_with(root.join("tests")) || file.starts_with(root.join("tools"));
+            check.check_file(file, false, host);
         }
     }
     missing

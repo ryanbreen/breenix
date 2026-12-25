@@ -508,12 +508,12 @@ class FlashPathTest(unittest.TestCase):
             }
             cat() { printf '%s\n' '12-34-56'; }
         """
-        for executable in ('/sbin/init', '/bin/sh'):
+        for executable in ('/sbin/init', '/sbin/init (deleted)', '/bin/sh'):
             with self.subTest(executable=executable):
                 result = subprocess.run(['sh', '-c', shell + module['HEALTH']],
                                         env={'PID1': executable}, capture_output=True, text=True)
-                self.assertEqual(result.returncode, int(executable != '/sbin/init'))
-                self.assertEqual(result.stdout, '12-34-56\n' if executable == '/sbin/init' else '')
+                self.assertEqual(result.returncode, int(executable == '/bin/sh'))
+                self.assertEqual(result.stdout, '' if executable == '/bin/sh' else '12-34-56\n')
 
 
     def test_firmware_cold_reset_keeps_the_persistent_lease_through_off(self):

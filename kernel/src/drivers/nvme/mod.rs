@@ -49,14 +49,18 @@ const PCI_PROG_IF_NVME: u8 = 0x02;
 
 /// Queue depths. Both queues fit in one page:
 /// SQ entries are 64 bytes, CQ entries 16 bytes.
-const ADMIN_QUEUE_DEPTH: u16 = 32;
+///
+/// `init` sends one admin command at a time, so any depth from 2 on would do
+/// (NVMe 1.4, 3.1.8). It is not above the I/O depth, so it excludes no controller.
+const ADMIN_QUEUE_DEPTH: u16 = 16;
 const IO_QUEUE_DEPTH: u16 = 32;
 const IO_QUEUE_ID: u16 = 1;
 
 const IO_COMPLETION_TIMEOUT_NS: u64 = 5_000_000_000;
 const EARLY_IO_COMPLETION_TIMEOUT_NS: u64 = 100_000_000_000;
-/// Admin commands run only during init; the bound matches Linux's.
-const ADMIN_COMMAND_TIMEOUT_NS: u64 = 60_000_000_000;
+/// `init` sends only Identify, Set Features, and queue creation. None of them
+/// waits for the medium, so they get the bound of one I/O command.
+const ADMIN_COMMAND_TIMEOUT_NS: u64 = IO_COMPLETION_TIMEOUT_NS;
 /// CAP.TO is in units of 500 milliseconds.
 const READY_TIMEOUT_UNIT_NS: u64 = 500_000_000;
 /// A polled command is busy-polled this long before a scheduler thread
@@ -217,7 +221,7 @@ fn io_timeout_ns() -> u64 {
 struct RequestGate {
     locked: AtomicBool,
     wedged: AtomicBool,
-    waiters: crate::task::waitqueue::WaitQueueHead,
+    waiters: crate::task::waitqueue::WaitQueue,
     write_waiters: AdmissionWait,
 }
 
@@ -234,7 +238,7 @@ impl RequestGate {
         Self {
             locked: AtomicBool::new(false),
             wedged: AtomicBool::new(false),
-            waiters: crate::task::waitqueue::WaitQueueHead::new(),
+            waiters: crate::task::waitqueue::WaitQueue::new(),
             write_waiters: AdmissionWait::new(),
         }
     }
@@ -289,7 +293,7 @@ impl RequestGuard<'_> {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
         self.gate.write_waiters.wake_all();
-        self.gate.waiters.wake_up();
+        self.gate.waiters.notify_all();
     }
 }
 
@@ -298,7 +302,7 @@ impl Drop for RequestGuard<'_> {
         if self.release_on_drop {
             self.gate.locked.store(false, Ordering::Release);
             self.gate.write_waiters.wake_one();
-            self.gate.waiters.wake_up_one();
+            self.gate.waiters.notify_one();
         }
     }
 }

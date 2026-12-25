@@ -362,6 +362,9 @@ name = "ctx_diag_ring_sample_structure"
 name = "d1_runner"
 
 [[test]]
+name = "deferred_work_turns"
+
+[[test]]
 name = "degenerate_transfer_fd_validation_structure"
 
 [[test]]
@@ -1164,6 +1167,9 @@ name = "virtio_mmio_block_limit_structure"
 
 [[test]]
 name = "virtio_net_tx_hold"
+
+[[test]]
+name = "virtio_used_ring_structure"
 
 [[test]]
 name = "wait_epoch"

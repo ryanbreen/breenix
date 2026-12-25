@@ -324,9 +324,9 @@ fn console_log_sync_sleeps_in_a_syscall_instead_of_spinning() {
     let wait = function_body(&source, "wait_for_console_room").expect("console wait");
     for step in [
         "console_sync_can_sleep()",
-        "prepare_to_wait_checked(",
+        "begin_wait_if(",
         "schedule_current_wait()",
-        "finish_wait()",
+        "leave()",
     ] {
         assert!(wait.contains(step), "console wait must sleep through {step}");
     }
@@ -337,7 +337,7 @@ fn console_log_sync_sleeps_in_a_syscall_instead_of_spinning() {
     // excludes interrupt context and idle and requires depth == baseline,
     // at a baseline of exactly 1).
     assert!(can_sleep.contains("crate::task::park::sleepable_braked()"), "sleep rule must ask the park contract");
-    assert!(!can_sleep.contains("preempt_count"), "the sleep rule may not decide from the depth by hand");
+    assert!(!can_sleep.contains("context_count"), "the sleep rule may not decide from the depth by hand");
     let park = repo_text("kernel/src/task/park.rs");
     let braked = function_body(&park, "sleepable_braked").expect("park rule");
     assert!(braked.contains("context() == ParkContext::Sleepable && baseline() == 1"));

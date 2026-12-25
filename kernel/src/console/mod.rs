@@ -469,13 +469,13 @@ pub fn await_splash() {
             return;
         }
         let recheck = deadline.min(now + PASS_INTERVAL_MS * 1_000_000);
-        let outcome = PASS_ENDED.prepare_to_wait_checked(
+        let outcome = PASS_ENDED.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             Some(recheck),
             splash::is_up,
         );
         if outcome == PrepareOutcome::Mismatch {
-            PASS_ENDED.finish_wait();
+            PASS_ENDED.leave();
             continue;
         }
         if crate::syscall::blocking_io::wait_prepared(&PASS_ENDED, outcome).is_err() {
@@ -486,13 +486,13 @@ pub fn await_splash() {
 
 /// Woken at the end of each render pass, for the processes waiting in
 /// `wait_until_not_presenting` and `await_splash`.
-static PASS_ENDED: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static PASS_ENDED: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 
 /// The render thread's pass is over: it has no row on its way to the screen.
 fn end_pass() {
     PRESENTING.store(false, Ordering::SeqCst);
     if PASS_ENDED.has_waiters() {
-        PASS_ENDED.wake_up();
+        PASS_ENDED.notify_all();
     }
 }
 
@@ -535,13 +535,13 @@ pub fn await_repaint() {
         if now >= deadline {
             return;
         }
-        let outcome = PASS_ENDED.prepare_to_wait_checked(
+        let outcome = PASS_ENDED.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             Some(deadline.min(now + 1_000_000)),
             owed,
         );
         if outcome == PrepareOutcome::Mismatch {
-            PASS_ENDED.finish_wait();
+            PASS_ENDED.leave();
             continue;
         }
         if crate::syscall::blocking_io::wait_prepared(&PASS_ENDED, outcome).is_err() {
@@ -1364,7 +1364,7 @@ fn sleep_ms(ms: u64) {
     // as the ARM64 render thread does (`graphics::render_task`, #1177).
     #[cfg(target_arch = "aarch64")]
     loop {
-        let _ = scheduler::check_and_clear_need_resched();
+        let _ = scheduler::take_resched_wanted();
         scheduler::schedule();
         if scheduler::thread_state(tid) != Some(ThreadState::BlockedOnTimer) {
             break;

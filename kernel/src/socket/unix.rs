@@ -890,7 +890,7 @@ impl ProtoOps for UnixSock {
             out.put_int(i32::from(sk.common.root_only()));
             return Ok(());
         }
-        if level != 1 || name != 17 {
+        if level != 1 || name != super::opts::SO_PEERCRED {
             return Err(ENOPROTOOPT);
         }
         let s = self.inner.lock();

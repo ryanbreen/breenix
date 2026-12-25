@@ -18,8 +18,12 @@ pub mod addr {
         Unix,
         Inet { addr: [u8; 4], port: u16 },
     }
-    pub fn read_sockaddr(_: u64, _: u32, _: u16) -> Result<SockAddr, i32> {
-        unreachable!()
+    /// `from` points to a `SockAddr`, or is 0 for memory that cannot be read.
+    pub fn read_sockaddr(from: u64, _: u32, _: u16) -> Result<SockAddr, i32> {
+        if from == 0 {
+            return Err(crate::errno::EFAULT);
+        }
+        Ok(unsafe { *(from as *const SockAddr) })
     }
     pub fn write_sockaddr(_: &SockAddr, _: u64, _: u64) -> Result<(), i32> {
         unreachable!()
@@ -49,6 +53,15 @@ pub mod wait {
         REFUSE_REGISTRATION.with(|refuse| refuse.set(true));
     }
 
+    thread_local! {
+        static SIGNAL: core::cell::Cell<Option<i32>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// A signal ends the next wait that has to sleep, with `error`.
+    pub fn signal_next_wait(error: i32) {
+        SIGNAL.with(|signal| signal.set(Some(error)));
+    }
+
     pub fn now_ns() -> u64 {
         crate::harness::now_ms() * 1_000_000
     }
@@ -69,7 +82,12 @@ pub mod wait {
             let hook = ON_WAIT.with(|slot| slot.borrow_mut().take());
             if let Some(hook) = hook {
                 hook();
-                return check().unwrap_or(Err(EAGAIN));
+                if let Some(result) = check() {
+                    return result;
+                }
+            }
+            if let Some(error) = SIGNAL.with(|signal| signal.take()) {
+                return Err(error);
             }
         }
         Err(EAGAIN)

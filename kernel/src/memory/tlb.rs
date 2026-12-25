@@ -502,11 +502,11 @@ mod shootdown {
         // slot, while it waits with interrupts enabled.
         let interruptible = x86_64::instructions::interrupts::are_enabled()
             && crate::per_cpu::is_initialized()
-            && !crate::per_cpu::in_interrupt();
+            && !crate::per_cpu::in_irq_context();
         if interruptible {
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
             post_and_wait(kind, arg, &targeted, 0);
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
         } else {
             x86_64::instructions::interrupts::without_interrupts(|| {
                 post_and_wait(kind, arg, &targeted, 1)

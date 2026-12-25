@@ -248,9 +248,9 @@ pub fn irq_safe_log(_level: LogLevel, args: fmt::Arguments) {
     // Original implementation disabled to debug hang:
     /*
     // Check if we're in interrupt context
-    let in_interrupt = crate::per_cpu::in_interrupt() || crate::per_cpu::in_softirq();
+    let in_irq_context = crate::per_cpu::in_irq_context() || crate::per_cpu::deferred_held();
 
-    if in_interrupt {
+    if in_irq_context {
         // In interrupt context - just push to ring buffer
         // Disable interrupts to prevent nested interrupts while modifying ring
         x86_64::instructions::interrupts::without_interrupts(|| {

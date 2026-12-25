@@ -18,6 +18,7 @@
 #                              (default: <repo>/build/llvm-port)
 #   BREENIX_E6_DEVBOX          With x86_64, take the ordinary commands from this staged
 #                              development toolchain's build (scripts/devbox/README.md)
+#   BREENIX_DEV_BASE           The directory of such a build, to use instead of building them
 #   BREENIX_RUSTC_PORT_BUILDS   K5 twin cache with hosted/{bin,lib} and an
 #                              optional hosted/maps (diagnostic link maps)
 #                              (default: <repo>/build/rustc-port)
@@ -28,6 +29,8 @@
 #   ./userspace/programs/build.sh --arch aarch64 -p NAME [-p NAME...] [--stage DIR]
 #     Build only the named programs, of userland/, userspace/commands, or userspace/programs,
 #     and what they depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
+#   ./userspace/programs/build.sh --arch aarch64 --stage DIR
+#     Build all that an image installs into DIR, and leave the installed programs as they are.
 #   ./userspace/programs/build.sh --hosted-bin NAME [--features FEATURES]
 #     Build a single bin into target/hosted for the selected architecture.
 #     For E25 self-host, use --hosted-bin suite-self-host --features self-host.
@@ -80,7 +83,7 @@ if [ -z "$INHERITED_BUILD_LOCK" ] || ! [ "$INHERITED_BUILD_LOCK" -ef "$USERSPACE
 fi
 
 usage() {
-    echo "Usage: $0 [--arch x86_64|aarch64] [-p NAME... [--stage DIR] | --hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
+    echo "Usage: $0 [--arch x86_64|aarch64] [[-p NAME...] [--stage DIR] | --hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
     exit 2
 }
 
@@ -175,8 +178,7 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-[[ -z "$STAGE" || ${#NAMED[@]} -gt 0 ]] || usage
-if [[ ${#NAMED[@]} -gt 0 ]]; then
+if [[ ${#NAMED[@]} -gt 0 || -n "$STAGE" ]]; then
     [[ -z "$HOSTED_BIN" && ${#HOSTED_FEATURES[@]} == 0 &&
        $((RUST_HOST+BUNWIND+CXX_RUNTIME+LLVM+RUSTC_PORT+RUST_LINK+CARGO_SUITE+DYNAMIC+KD_LIBC+KD_LOADER+BBENCH)) == 0 ]] || usage
 fi
@@ -241,6 +243,12 @@ else
     TARGET_DIR="x86_64-breenix"
     TESTS_DIR="$SCRIPT_DIR"
     LIBC_RELEASE_DIR="$PROJECT_ROOT/libs/libbreenix-libc/target/x86_64-breenix/release"
+fi
+
+if [[ -n "$STAGE" ]]; then
+    mkdir -p "$STAGE"
+    STAGE="$(cd "$STAGE" && pwd)"
+    TESTS_DIR="$STAGE"
 fi
 
 # LIBC_RELEASE_DIR and RELEASE_DIR name each workspace's own target directory. An
@@ -636,7 +644,9 @@ RUST_FORK_TOOL="$PROJECT_ROOT/scripts/rust-fork.sh"
 if [[ -z "$HOSTED_BIN" ]]; then
     "$RUST_FORK_TOOL" verify
 fi
-RUST_HOSTED_LIBRARY="$("$RUST_FORK_TOOL" hosted-library)"
+if [[ -n "$HOSTED_BIN" || -z "$STAGE" ]]; then
+    RUST_HOSTED_LIBRARY="$("$RUST_FORK_TOOL" hosted-library)"
+fi
 
 # B42 keeps the v1 stress subject only on x86-64.
 LEGACY_GRAPHICS_FEATURES=()
@@ -654,6 +664,10 @@ build_packages() {
     for name in "$@"; do
         packages+=(-p "$name" --bin "$name")
     done
+    # Link-time optimization took five times the processor time after a change to a crate
+    # that every command uses. With one codegen unit for a crate the programs are as fast without it.
+    # scripts/devbox/dev_base.py and userspace/commands/btest/bootstrap/bcargo set the same.
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     cargo build --manifest-path "$PROJECT_ROOT/$workspace/Cargo.toml" \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
 }
@@ -763,6 +777,30 @@ if [[ "$BBENCH" == 1 ]]; then
     exit "${PIPESTATUS[0]}"
 fi
 
+# plan_commands [NAME...]: what to build goes to a file. An image with the development toolchain
+# holds the commands as that toolchain builds them (scripts/devbox/dev_base.py), so build the
+# plan's there, and not here too. None of this waits for libc.a.
+PLAN_FILE="$SCRIPT_DIR/target/build-plan-$ARCH"
+plan_commands() {
+    local names
+    : > "$PLAN_FILE.dev-base"
+    python3 "$SCRIPT_DIR/build_plan.py" "$@" > "$PLAN_FILE" || return 1
+    [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" ]] || return 0
+    # An image gets the commands of BREENIX_DEV_BASE later, from toolchain.py release. Staged programs do not.
+    [[ -z "${BREENIX_DEV_BASE:-}" || -n "$STAGE" ]] || return 0
+    names="$(sed -n 's/^userland //p; s,^userspace/commands ,,p' "$PLAN_FILE")"
+    [[ -n "$names" ]] || return 0
+    # shellcheck disable=SC2086 # The names are separated by spaces.
+    python3 "$PROJECT_ROOT/scripts/devbox/toolchain.py" programs --version "$BREENIX_E6_DEVBOX" $names \
+        > "$PLAN_FILE.dev-base"
+}
+if [[ -z "$HOSTED_BIN" ]]; then
+    # A run that fails holds the lock until what it started ends.
+    trap wait EXIT
+    plan_commands ${NAMED[@]+"${NAMED[@]}"} &
+    PLAN_JOB=$!
+fi
+
 # Step 1: Build libbreenix-libc (produces libc.a)
 echo "[1/3] Building libbreenix-libc ($ARCH)..."
 LIBC_DIR="$PROJECT_ROOT/libs/libbreenix-libc"
@@ -835,24 +873,41 @@ if [[ -n "$HOSTED_BIN" ]]; then
     exit 0
 fi
 
-python3 "$PROJECT_ROOT/scripts/libc-symbol-audit.py" --arch "$ARCH"
-# The std link takes the first of two definitions (--allow-multiple-definition), so
-# refuse a libc.a that defines a symbol twice.
-python3 "$PROJECT_ROOT/scripts/libc-duplicate-check.py" \
-    --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$LIBC_TOOLS"
-echo ""
+check_libc() {
+    python3 "$PROJECT_ROOT/scripts/libc-symbol-audit.py" --arch "$ARCH" || return 1
+    # The std link takes the first of two definitions (--allow-multiple-definition), so
+    # refuse a libc.a that defines a symbol twice.
+    python3 "$PROJECT_ROOT/scripts/libc-duplicate-check.py" \
+        --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$LIBC_TOOLS"
+}
+check_libc &
+CHECK_JOB=$!
+
+take_plan() {
+    wait "$PLAN_JOB" || exit 1
+    WHOLE_PLAN="$(< "$PLAN_FILE")"
+    BUILD_PLAN="$WHOLE_PLAN"
+    DEV_BASE="$(< "$PLAN_FILE.dev-base")"
+    if [[ -n "$DEV_BASE" ]]; then
+        BUILD_PLAN="$(sed '/^userland /d; /^userspace\/commands /d' <<< "$BUILD_PLAN")"
+    fi
+}
 
 if [[ ${#NAMED[@]} -gt 0 ]]; then
-    BUILD_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py" "${NAMED[@]}")"
-    build_rust_programs
+    take_plan
+    [[ -z "$BUILD_PLAN" ]] || build_rust_programs
+    wait "$CHECK_JOB" || exit 1
+    BUILD_PLAN="$WHOLE_PLAN"
     if [[ -n "$STAGE" ]]; then
         mkdir -p "$STAGE"
-        while read -r _ names; do
+        while read -r group names; do
+            built="$SCRIPT_DIR/target/$TARGET_DIR/release"
+            [[ -z "$DEV_BASE" || "$group" == programs || "$group" == artifacts ]] || built="$DEV_BASE"
             for name in $names; do
                 installed="$name"
                 # As STD_BINARIES below has it.
                 [[ "$name" != hello_std_real ]] || installed=hello_world
-                cp "$SCRIPT_DIR/target/$TARGET_DIR/release/$name" "$STAGE/$installed.elf"
+                cp "$built/$name" "$STAGE/$installed.elf"
                 [[ "$name" != bu ]] || bu_names > "$STAGE/bu-names.db"
             done
         done <<< "$BUILD_PLAN"
@@ -862,11 +917,8 @@ fi
 
 # Step 1b: C programs built against Breenix's own C library
 echo "[1b/3] Building the libc suite's C programs ($ARCH)..."
-if ! "$PROJECT_ROOT/userspace/libc-suite/build.sh" --arch "$ARCH"; then
-    echo "  ERROR: libc suite C build FAILED"
-    exit 1
-fi
-echo ""
+"$PROJECT_ROOT/userspace/libc-suite/build.sh" --arch "$ARCH" --out "$TESTS_DIR" &
+SUITE_JOB=$!
 
 # Additional POSIX C utilities are built only with Breenix's C driver.
 UTILITY_BUILD_DIR="$SCRIPT_DIR/target/utilities-$ARCH"
@@ -888,23 +940,15 @@ for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
     UTILITY_NAMES+="$name "
 done
 
+take_plan
 # Ordinary seeds install each command package.
-BUILD_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py")"
 USERLAND_BINS=()
 while read -r group names; do
     if [[ "$group" == userland || "$group" == userspace/commands ]]; then
         # shellcheck disable=SC2206 # The names are separated by spaces.
         USERLAND_BINS+=($names)
     fi
-done <<< "$BUILD_PLAN"
-
-# An image with the development toolchain holds these commands as that toolchain
-# builds them (scripts/devbox/dev_base.py). Install those, and do not compile them here too.
-DEV_BASE=""
-if [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" && -z "${BREENIX_DEV_BASE:-}" ]]; then
-    DEV_BASE="$(python3 "$PROJECT_ROOT/scripts/devbox/toolchain.py" programs --version "$BREENIX_E6_DEVBOX")"
-    BUILD_PLAN="$(grep -v '^userland \|^userspace/commands ' <<< "$BUILD_PLAN")"
-fi
+done <<< "$WHOLE_PLAN"
 
 # Step 2: Build all userspace binaries
 echo "[2/3] Building userspace ($ARCH)..."
@@ -914,6 +958,11 @@ if ! build_rust_programs; then
 fi
 
 echo "  Userspace build successful"
+wait "$CHECK_JOB" || exit 1
+if ! wait "$SUITE_JOB"; then
+    echo "  ERROR: libc suite C build FAILED"
+    exit 1
+fi
 # And refuse a C symbol that libc.a and another input of the std link both define:
 # the std programs would link whichever came first.
 STD_LINK_INPUTS=()
@@ -1249,14 +1298,16 @@ done
 
 RELEASE_DIR="$SCRIPT_DIR/target/$TARGET_DIR/release"
 HOSTED_RELEASE_DIR="$SCRIPT_DIR/target/hosted/$TARGET_DIR-hosted/release"
-"$SCRIPT_DIR/build.sh" --arch "$ARCH" --bunwind
-echo "  Building hosted userspace binary suite-rust-host ($ARCH)..."
-(
-    HOSTED_BIN="suite-rust-host"
-    HOSTED_FEATURES=(--features rust-host)
-    build_rust_programs
-)
-INSTALLED=0
+if [[ -z "$STAGE" ]]; then
+    "$SCRIPT_DIR/build.sh" --arch "$ARCH" --bunwind
+    echo "  Building hosted userspace binary suite-rust-host ($ARCH)..."
+    (
+        HOSTED_BIN="suite-rust-host"
+        HOSTED_FEATURES=(--features rust-host)
+        build_rust_programs
+    )
+fi
+INSTALLS=()
 FAILED=0
 
 mkdir -p "$TESTS_DIR"
@@ -1274,7 +1325,8 @@ while read -r category _; do
 done < "$PROJECT_ROOT/userspace/libc-suite/categories"
 for elf in "$TESTS_DIR"/*.elf; do
     [ -e "$elf" ] || continue
-    name="$(basename "$elf" .elf)"
+    name="${elf##*/}"
+    name="${name%.elf}"
     if [[ "$INSTALL_NAMES" != *" $name "* ]]; then
         rm -f "$elf"
         echo "  Removed stale ${name}.elf"
@@ -1291,6 +1343,8 @@ if [ -d "$TESTS_DIR" ]; then
             BIN_NAME="$entry"
             ELF_NAME="$entry"
         fi
+        # scripts/install-layout.sh does not install it.
+        [[ -z "$STAGE" || "$BIN_NAME" != suite-rust-host ]] || continue
 
         SRC="$RELEASE_DIR/$BIN_NAME"
         if [[ "$BIN_NAME" == suite-rust-host ]]; then
@@ -1301,15 +1355,21 @@ if [ -d "$TESTS_DIR" ]; then
         DST="$TESTS_DIR/${ELF_NAME}.elf"
 
         if [ -f "$SRC" ]; then
-            cp "$SRC" "$DST"
-            SIZE=$(stat -f%z "$DST" 2>/dev/null || stat -c%s "$DST")
-            echo "  Installed ${ELF_NAME}.elf ($SIZE bytes)"
-            INSTALLED=$((INSTALLED + 1))
+            INSTALLS+=("$SRC" "$DST")
         else
             echo "  WARNING: $BIN_NAME not found at $SRC"
             FAILED=$((FAILED + 1))
         fi
     done
+    python3 - "${INSTALLS[@]}" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+
+for source, elf in zip(sys.argv[1::2], map(Path, sys.argv[2::2])):
+    shutil.copy(source, elf)
+    print(f'  Installed {elf.name} ({elf.stat().st_size} bytes)')
+PY
 else
     echo "  WARNING: $TESTS_DIR not found, skipping ext2 copy"
 fi
@@ -1317,12 +1377,13 @@ fi
 echo ""
 echo "========================================"
 echo "  STD BUILD COMPLETE ($ARCH)"
-echo "  Installed: $INSTALLED binaries"
+echo "  Installed: $((${#INSTALLS[@]} / 2)) binaries"
 if [ $FAILED -gt 0 ]; then
     echo "  Failed: $FAILED binaries"
     exit 1
 fi
 echo "========================================"
+[[ -z "$STAGE" ]] || exit 0
 # Prebuilt consumers and the image builders verify the installed ELFs, the
 # producers' inventory and the E6 inputs against this record.
 # shellcheck disable=SC2086 # INSTALL_NAMES is a space-separated name list.

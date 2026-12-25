@@ -134,7 +134,7 @@ pub fn set_destination(destination: u32) -> Result<(), &'static str> {
 #[inline(always)]
 fn dispatch(index: usize, frame: &InterruptStackFrame) {
     let _trap_time = crate::task::thread::TrapTime::enter(frame.code_segment.0 & 3 == 3);
-    crate::per_cpu::irq_enter();
+    crate::per_cpu::device_irq_begin();
     let handler = HANDLERS[index].load(Ordering::Acquire);
     if handler != 0 {
         // SAFETY: a nonzero entry was stored from a `fn()` by `enable`.
@@ -142,7 +142,7 @@ fn dispatch(index: usize, frame: &InterruptStackFrame) {
         handler();
     }
     super::apic::eoi();
-    crate::per_cpu::irq_exit();
+    crate::per_cpu::device_irq_end();
 }
 
 macro_rules! entries {

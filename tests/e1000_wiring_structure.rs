@@ -54,12 +54,12 @@ fn x86_e1000_has_a_dhcp_worker_and_an_early_drain() {
     assert!(start.contains("uses_dhcp()"), "only an interface that takes DHCP: {start}");
 
     let main = read("kernel/src/main.rs");
-    let softirqd = main.find("task::softirqd::init_softirq();").expect("softirqd start");
+    let deferred_work = main.find("task::deferred_work::init_deferred_work();").expect("deferred_work start");
     let poller = main.find("crate::net::init_rx_poll();").expect("x86 starts the e1000 worker");
-    assert!(softirqd < poller, "the worker starts after softirqd");
+    assert!(deferred_work < poller, "the worker starts after deferred_work");
 
     let init = section(&net, "#[cfg(target_arch = \"x86_64\")]\npub fn init() {", "\n}\n");
     let registered = init.find("register_net_softirq();").expect("NetRx registered");
-    let drained = init.find("raise_softirq(SoftirqType::NetRx)").expect("x86 net::init raises NetRx");
+    let drained = init.find("post_deferred(DeferredKind::NetRx)").expect("x86 net::init raises NetRx");
     assert!(registered < drained, "the raise follows the registration:\n{init}");
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ptr::NonNull;
 
 use pagecache_host_tests::page_tree::{
-    height_for, worst_case_nodes, Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag, TreeError,
+    height_to_hold, worst_case_nodes, Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag, TreeError,
 };
 use pagecache_host_tests::Lcg;
 
@@ -110,7 +110,7 @@ fn insert_lookup_remove_across_height_changes() {
     let mut tree = PageTree::new();
     for (n, &index) in EDGES.iter().enumerate() {
         assert_eq!(store(&mut tree, &mut source, index, page(100 + n as u64)), Slot::Absent);
-        assert_eq!(tree.height(), height_for(index), "height after storing {index:#x}");
+        assert_eq!(tree.height(), height_to_hold(index), "height after storing {index:#x}");
         for (m, &seen) in EDGES.iter().enumerate().take(n + 1) {
             assert_eq!(tree.lookup(seen), Slot::Page { pfn: 100 + m as u64 });
         }
@@ -126,7 +126,7 @@ fn insert_lookup_remove_across_height_changes() {
         let expected = if n == 2 { Slot::Hole } else { Slot::Page { pfn: 100 + n as u64 } };
         assert_eq!(remove(&mut tree, &mut source, EDGES[n]), expected);
         assert_eq!(remove(&mut tree, &mut source, EDGES[n]), Slot::Absent);
-        let height = if n == 0 { 0 } else { height_for(EDGES[n - 1]) };
+        let height = if n == 0 { 0 } else { height_to_hold(EDGES[n - 1]) };
         assert_eq!(tree.height(), height, "height after removing {:#x}", EDGES[n]);
         for &kept in &EDGES[..n] {
             assert_ne!(tree.lookup(kept), Slot::Absent);
@@ -142,10 +142,10 @@ fn insert_lookup_remove_across_height_changes() {
     }
     for &index in &EDGES[..4] {
         remove(&mut tree, &mut source, index);
-        assert_eq!(tree.height(), height_for(EDGES[4]));
+        assert_eq!(tree.height(), height_to_hold(EDGES[4]));
         assert_eq!(tree.lookup(EDGES[4]), Slot::Page { pfn: EDGES[4] & 0xffff });
     }
-    assert_eq!(tree.nodes(), height_for(EDGES[4]) as usize);
+    assert_eq!(tree.nodes(), height_to_hold(EDGES[4]) as usize);
     remove(&mut tree, &mut source, EDGES[4]);
     assert_eq!((tree.height(), tree.nodes(), source.live), (0, 0, 0));
 }
@@ -250,7 +250,7 @@ fn a_failed_reservation_or_a_short_one_changes_nothing() {
     for &index in &[1u64 << 32, (1 << 52) - 1, 200_000] {
         let needed = tree.nodes_needed(index);
         assert!(needed >= 2, "index {index:#x} needs new nodes");
-        assert!(needed <= worst_case_nodes(height_for(index), 1));
+        assert!(needed <= worst_case_nodes(height_to_hold(index), 1));
 
         // A reservation one short is refused before anything changes.
         let mut short = NodeList::new();

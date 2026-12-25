@@ -29,21 +29,37 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::process::Process;
 use crate::process::ProcessId;
 use crate::signal::constants::{NSIG, SIG_DFL};
-use crate::syscall::errno::{EINTR, ENOMEM, ERESTARTSYS};
+use crate::syscall::errno::{EINTR, ENOMEM, ESRCH, RESTART_CALL};
 use crate::syscall::SyscallResult;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use state::IpcPerm;
 
-/// Whether `cred` is granted every bit of `wanted` (state::READ, state::WRITE)
-/// on an object with `perm`: POSIX's owner, group and other classes, where
-/// the creator counts as an owner and the creator's group as the group, and
-/// an effective user of 0 is always granted. Supplementary groups count for
-/// the group class, as on Linux, where POSIX names only the effective group.
-pub(crate) fn ipcperms(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
+/// Whether `cred` has the `wanted` access (mode bits) to an object. Takes no
+/// lock, so a caller may hold a table.
+pub(crate) fn access_granted(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
     perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
+}
+
+/// Whether `cred` gets the existing object of `perm` from an xxxget with
+/// `flags`. Takes no lock.
+pub(crate) fn get_granted(perm: &IpcPerm, cred: &Credentials, flags: u32) -> bool {
+    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
+}
+
+/// The calling process's real user ID, which SHM_LOCK charges, and its
+/// RLIMIT_MEMLOCK. Takes PROCESS_MANAGER, so it is called with no table
+/// locked.
+pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    crate::process::with_process_manager(|manager| {
+        let (_, process) = manager.find_process_by_thread(tid)?;
+        Some((process.cred.uid, process.limits.get(crate::process::limits::MEMLOCK).soft))
+    })
+    .flatten()
+    .ok_or(ESRCH as u64)
 }
 
 /// The calling process, read before any table is locked: credentials and
@@ -97,7 +113,7 @@ pub(crate) fn now() -> i64 {
 /// What a process sleeping on an object waits for: any change to the
 /// object, or its removal.
 pub(crate) struct Waiters {
-    queue: WaitQueueHead,
+    queue: WaitQueue,
     changes: AtomicU64,
     removed: AtomicBool,
     /// A change made under PROCESS_MANAGER that these sleepers have not
@@ -119,7 +135,7 @@ impl Waiters {
     /// A new object's sleepers, or ENOMEM.
     pub fn new() -> Result<Arc<Waiters>, i32> {
         Arc::try_new(Waiters {
-            queue: WaitQueueHead::new(),
+            queue: WaitQueue::new(),
             changes: AtomicU64::new(0),
             removed: AtomicBool::new(false),
             wake_owed: AtomicBool::new(false),
@@ -160,7 +176,7 @@ impl Waiters {
 
     /// Wake every sleeper. Called with no table locked.
     pub fn wake(&self) {
-        self.queue.wake_up();
+        self.queue.notify_all();
     }
 
     /// Owe the sleepers a wake, for a caller that holds PROCESS_MANAGER and
@@ -198,13 +214,12 @@ impl Waiters {
 }
 
 /// The errno of msgsnd and msgrcv when their wait ends with `error`: ENOMEM
-/// when the wait could not reserve its place on the queue; otherwise as
-/// Linux's ERESTARTNOHAND gives it: EINTR when a pending signal will run a
-/// handler or kill the process, whatever SA_RESTART says, and ERESTARTSYS
-/// for anything else, which the return path turns into the call made again
-/// (after a job-control stop, once the process continues). The answer rests
-/// on the pending signals, not on the stop state, which a SIGCONT's default
-/// action can clear before this runs.
+/// when the wait could not reserve its place on the queue; otherwise EINTR
+/// when a pending signal will run a handler or kill the process, whatever
+/// SA_RESTART says, and RESTART_CALL for anything else, which the return path
+/// turns into the call made again (after a job-control stop, once the process
+/// continues). The answer rests on the pending signals, not on the stop state,
+/// which a SIGCONT's default action can clear before this runs.
 pub(crate) fn interrupted_unless_handled(error: u64) -> i32 {
     if error == ENOMEM as u64 {
         return ENOMEM;
@@ -225,7 +240,7 @@ pub(crate) fn interrupted_unless_handled(error: u64) -> i32 {
     if handled {
         EINTR
     } else {
-        ERESTARTSYS
+        RESTART_CALL
     }
 }
 
@@ -280,9 +295,11 @@ fn task_of(row: ProcessId, process: &Process) -> (Ipc, u64, i32) {
     (process.namespaces.ipc(), task, process.thread_group_id.unwrap_or(task) as i32)
 }
 
-/// Row `pid` is about to end: its task leaves its SEM_UNDO list, before the
-/// commit that makes the row a zombie its parent can reap, as on Linux,
-/// where exit_sem runs before exit_notify. Called with no lock held.
+/// Row `pid` is about to become a zombie: its task leaves its SEM_UNDO list,
+/// and the last task to leave one has the list's adjustments applied
+/// (semop(2), and POSIX exit). Called with no lock held, before a parent can
+/// see the exit, so that what the parent then reads of the semaphores is
+/// final.
 pub fn row_exit(pid: ProcessId) {
     wake_deferred();
     let task = crate::process::with_process_manager(|manager| manager.get_process(pid).map(|p| task_of(pid, p)));

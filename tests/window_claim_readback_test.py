@@ -31,10 +31,10 @@ pub mod spin {
 pub mod breengel_abi { pub mod errno { pub const EPERM: i32=1; pub const ENOMEM: i32=12; pub const EINVAL: i32=22; pub const EFAULT: i32=14; pub const EAGAIN: i32=11; } }
 pub mod errno { #[derive(Debug, PartialEq)] pub enum Errno { EAGAIN, EINTR, ETIMEDOUT } }
 pub mod error { #[derive(Debug, PartialEq)] pub enum Error { Os(super::errno::Errno) } }
-pub struct WaitQueueHead(AtomicUsize);
-impl WaitQueueHead {
+pub struct WaitQueue(AtomicUsize);
+impl WaitQueue {
     pub fn new() -> Self { Self(AtomicUsize::new(0)) }
-    pub fn wake_up(&self) {
+    pub fn notify_all(&self) {
         // A wake while holding the registry is a publication/lock-order defect.
         assert!(REGISTRY.0.try_lock().unwrap().claim.is_none());
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -46,7 +46,8 @@ pub mod ipc {
         fn as_any(&self) -> &dyn core::any::Any;
         fn fill_stat(&self, st: &mut crate::syscall::fs::Stat);
         fn poll_events(&self) -> i16;
-        fn poll_queue(&self) -> Option<std::sync::Arc<crate::WaitQueueHead>>;
+        fn poll_queue(&self) -> Option<std::sync::Arc<crate::WaitQueue>>;
+        fn changes(&self) -> Option<(u64, u64)>;
         fn read(&self, buf: u64, count: usize) -> Result<u64,u64>;
     } }
 }
@@ -68,7 +69,7 @@ pub mod event_kind { pub const COMPOSITOR_CHANGED: u16=13; }
 fn kernel_event(kind: u16) -> Event { Event { kind, epoch: 0 } }
 pub struct Ring(Vec<Event>);
 impl Ring { fn push(&mut self, event: Event) { self.0.push(event); } }
-pub struct Waits { pub events: WaitQueueHead }
+pub struct Waits { pub events: WaitQueue }
 pub struct Window { pub ring: Ring, pub waits: Arc<Waits> }
 pub struct Registry {
     pub claim: Option<Held>, pub present: Present, pub compositor_tree: Option<()>,
@@ -170,7 +171,7 @@ fn claim_loss_wakes_and_retries_before_the_original_deadline() {
         for windows in [0,1] {
             { let mut reg=REGISTRY.lock(); reg.claim=Some(Held { first_serial: 7 });
               reg.windows.clear(); if windows==1 { reg.windows.insert(1,Window {
-                ring: Ring(vec![]), waits: Arc::new(Waits { events: WaitQueueHead::new() }) }); } }
+                ring: Ring(vec![]), waits: Arc::new(Waits { events: WaitQueue::new() }) }); } }
             assert_eq!(observe(),Err(11),"claim has not completed its first composite");
             NOW.store(0,Ordering::SeqCst); CALLS.store(0,Ordering::SeqCst);
             POLLS.store(0,Ordering::SeqCst); CLOSED.store(0,Ordering::SeqCst);

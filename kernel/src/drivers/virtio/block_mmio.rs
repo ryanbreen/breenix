@@ -21,7 +21,7 @@ use crate::arch_impl::traits::{CpuOps, InterruptController};
 use crate::drivers::block_wait::AdmissionWait;
 use crate::task::completion::Completion;
 use crate::block::read_failure::{VirtioReadFailure, WAITER_NO_MEMORY};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
 
@@ -57,7 +57,7 @@ struct BlockMmioRequestGate {
     wedged: AtomicBool,
     ranges: spin::Mutex<RangeTable<MAX_ADMITTED>>,
     /// Callers waiting for a range or for a chain slot.
-    waiters: WaitQueueHead,
+    waiters: WaitQueue,
     write_ranges: AdmissionWait,
     write_chains: AdmissionWait,
 }
@@ -85,7 +85,7 @@ impl BlockMmioRequestGate {
         Self {
             wedged: AtomicBool::new(false),
             ranges: spin::Mutex::new(RangeTable::new()),
-            waiters: WaitQueueHead::new(),
+            waiters: WaitQueue::new(),
             write_ranges: AdmissionWait::new(),
             write_chains: AdmissionWait::new(),
         }
@@ -158,7 +158,7 @@ impl BlockMmioRequestGate {
             // A flush that gave up: requests waiting behind it go ahead.
             crate::arch_without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
             self.write_ranges.wake_all();
-            self.waiters.wake_up();
+            self.waiters.notify_all();
         }
         entry.map(|(entry, io)| BlockMmioRequestGuard { gate: self, entry, release_on_drop: true, _custody: custody, io })
     }
@@ -215,7 +215,7 @@ impl BlockMmioRequestGate {
         crate::arch_without_interrupts(|| self.ranges.lock().release(entry));
         // One range can unblock several disjoint requests or a flush.
         self.write_ranges.wake_all();
-        self.waiters.wake_up();
+        self.waiters.notify_all();
     }
 
     /// `release` from an admission check, which a read runs holding
@@ -224,7 +224,7 @@ impl BlockMmioRequestGate {
     fn release_from_check(&self, entry: usize) {
         crate::arch_without_interrupts(|| self.ranges.lock().release(entry));
         self.write_ranges.wake_all();
-        self.waiters.try_wake_up_n_from_irq(u32::MAX);
+        self.waiters.try_notify_from_irq(u32::MAX);
     }
 
     fn is_busy(&self) -> bool {
@@ -240,7 +240,7 @@ impl BlockMmioRequestGuard<'_> {
         self.gate.wedged.store(true, Ordering::Release);
         self.gate.write_ranges.wake_all();
         self.gate.write_chains.wake_all();
-        self.gate.waiters.wake_up();
+        self.gate.waiters.notify_all();
     }
 }
 
@@ -766,13 +766,13 @@ fn drain_device(device_index: usize) {
             // A started write's range waits for whoever sees its chain back
             // (`release_returned_writes`): wake the requests that may wait on it.
             REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
-            REQUEST_GATES[device_index].waiters.try_wake_up_n_from_irq(u32::MAX);
+            REQUEST_GATES[device_index].waiters.try_notify_from_irq(u32::MAX);
         }
         if broken {
             REQUEST_GATES[device_index].wedged.store(true, Ordering::Release);
             REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
             REQUEST_GATES[device_index].write_chains.wake_all_from_irq();
-            REQUEST_GATES[device_index].waiters.try_wake_up_n_from_irq(u32::MAX);
+            REQUEST_GATES[device_index].waiters.try_notify_from_irq(u32::MAX);
         }
         fence(Ordering::SeqCst);
         if !queue.drain_pending.load(Ordering::SeqCst) {
@@ -1160,10 +1160,10 @@ fn read_failure_at(
     VirtioReadFailure {
         reason, stage, device: device_index, sector, bytes,
         thread: crate::task::scheduler::current_thread_id(),
-        preempt_count: crate::per_cpu_aarch64::preempt_count(),
+        context_count: crate::per_cpu_aarch64::context_count(),
         kill_custody: crate::per_cpu_aarch64::current_thread().map(|thread|
             thread.kill_custody.load(Ordering::Acquire)),
-        in_interrupt: crate::per_cpu_aarch64::in_interrupt(),
+        in_irq_context: crate::per_cpu_aarch64::in_irq_context(),
         interrupts_enabled: Aarch64Cpu::interrupts_enabled(),
         timer_ready: crate::arch_impl::aarch64::timer_interrupt::is_initialized(),
         gate_locked: gate.is_some_and(|gate| gate.is_busy()),
@@ -1317,7 +1317,7 @@ fn transfer(
                 }
                 Some(Err(Some(_))) => {
                     REQUEST_GATES[device_index].write_chains.wake_one();
-                    REQUEST_GATES[device_index].waiters.wake_up();
+                    REQUEST_GATES[device_index].waiters.notify_all();
                     failure = Some(TransferFailure { reason: "Block MMIO request does not fit its chain", stage: "submit", slot: None, sector });
                 }
             }
@@ -1359,7 +1359,7 @@ fn transfer(
             }
         }
         REQUEST_GATES[device_index].write_chains.wake_one();
-        REQUEST_GATES[device_index].waiters.wake_up();
+        REQUEST_GATES[device_index].waiters.notify_all();
     }
     drop(guard);
     match failure {
@@ -1657,7 +1657,7 @@ pub fn start_write(
             drop(guard);
             unrecord();
             REQUEST_GATES[device_index].write_chains.wake_one();
-            REQUEST_GATES[device_index].waiters.wake_up();
+            REQUEST_GATES[device_index].waiters.notify_all();
             match failed {
                 Some(Err(SubmitError::Stopped)) | None => Err(BLOCK_MMIO_WEDGED_ERROR),
                 _ => Err("Block MMIO request does not fit its chain"),
@@ -1692,7 +1692,7 @@ pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> R
         }
         gate.write_ranges.wake_all();
         gate.write_chains.wake_all();
-        gate.waiters.wake_up();
+        gate.waiters.notify_all();
     }
     let retired = with_engine(device_index, |engine| {
         // A stop can wake the owner of a lost chain. Only a used-ring
@@ -1712,7 +1712,7 @@ pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> R
         gate.release(entry);
     }
     gate.write_chains.wake_one();
-    gate.waiters.wake_up();
+    gate.waiters.notify_all();
     waited?;
     result.map_err(|error| request_error_reason(error).0)
 }

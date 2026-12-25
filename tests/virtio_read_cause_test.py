@@ -34,7 +34,7 @@ class VirtioReadCause(unittest.TestCase):
             failure = '''VirtioReadFailure {
                 reason: "Block MMIO request already in progress", stage: "gate-cannot-sleep",
                 device: 0, sector: 444976, bytes: 16384,
-                thread: Some(73), preempt_count: 0, kill_custody: Some(1), in_interrupt: false,
+                thread: Some(73), context_count: 0, kill_custody: Some(1), in_irq_context: false,
                 interrupts_enabled: true, timer_ready: true,
                 gate_locked: true, gate_wedged: false, pending_token: 17, completed_token: 0, waiter_thread: 0,
                 completed_desc: u32::MAX, completed_status: u32::MAX,
@@ -66,7 +66,16 @@ mod block_driver {{
         Ok((sector == 0).then_some(()))
     }}
 }}
-struct VirtioBlockWrapper {{ block_size: usize, device_index: usize }}
+// The disk counters behind /proc/diskstats are not what this probe is about.
+struct Stats;
+enum Kind {{ Read, Write }}
+struct Request;
+impl Request {{
+    fn begin(_: Option<&'static Stats>, _: Kind) -> Self {{ Self }}
+    fn completed(self, _: usize) {{}}
+    fn started(self) {{}}
+}}
+struct VirtioBlockWrapper {{ block_size: usize, device_index: usize, stats: Option<&'static Stats> }}
 impl VirtioBlockWrapper {{
     fn num_blocks(&self) -> u64 {{ 1_000_000 }}
     {method}
@@ -74,7 +83,7 @@ impl VirtioBlockWrapper {{
     {start}
 }}
 fn main() {{
-    let wrapper = VirtioBlockWrapper {{ block_size: 512, device_index: 0 }};
+    let wrapper = VirtioBlockWrapper {{ block_size: 512, device_index: 0, stats: None }};
     let error = wrapper.read_blocks(444976, 32, &mut [0; 16384]).unwrap_err();
     assert_eq!(INPUT.load(Relaxed), 0);
     wrapper.read_blocks(0, 2, &mut [0; 4096]).unwrap();
@@ -87,7 +96,7 @@ fn main() {{
     assert!(wrapper.start_write(0, &[0; 512]).unwrap().is_some());
     assert_eq!(OUTPUT.load(Relaxed), 3072);
     let actual = format!("{{error:?}}");
-    for expected in ["{REASON}", "gate-cannot-sleep", "preempt_count: 0",
+    for expected in ["{REASON}", "gate-cannot-sleep", "context_count: 0",
         "pending_token: 17", "completed_desc: 4294967295", "completed_status: 4294967295",
         "device_status: 15"] {{ assert!(actual.contains(expected), "lost {{expected}}: {{actual}}"); }}
 }}

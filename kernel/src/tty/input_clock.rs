@@ -22,7 +22,7 @@ fn idle_worker() {
     let mut next_alive = 0;
     loop {
         // A braked level selects the completion's sleeping wait (park::Braked);
-        // a bare preempt_disable() would make it spin this CPU for the second.
+        // a bare preemption_hold() would make it spin this CPU for the second.
         let braked = crate::task::park::Braked::new();
         let _ = sleeper.wait_timeout_uninterruptible(1, 1_000_000_000);
         drop(braked);

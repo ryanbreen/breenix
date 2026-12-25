@@ -3,7 +3,7 @@
 use super::{pid_path, text::Text, Hold};
 use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::fs::vfs::{mount, mount_ops};
+use crate::fs::vfs::{exec::Executable, mount, mount_ops};
 use crate::process::{namespace, namespaces, privilege, process::Process, ProcessId};
 use crate::syscall::{held_open::PathOnly, namespace::NamespaceFile};
 use alloc::{string::String, vec::Vec};
@@ -97,9 +97,19 @@ fn descriptor(pid: u64, n: i32) -> Result<HeldFd, u64> {
     })
 }
 
-/// The object a magic link names: an open descriptor, or a namespace of a
-/// process the caller may inspect.
+/// The file a process runs (proc_pid_exe(5)): ENOENT once the process has
+/// exited or when its program is in no file, and EACCES unless the caller may
+/// inspect the process.
+pub(super) fn program(pid: u64) -> Result<alloc::sync::Arc<Executable>, u64> {
+    inspect(pid, |p| p.exe.clone().ok_or(2))
+}
+
+/// The object a magic link names: an open descriptor, the program of a process
+/// the caller may inspect, or a namespace of one.
 pub(crate) fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
+    if let (id, pid_path::Entry::Exe) = pid_path::parse(path)? {
+        return Some(program(number(id)?).and_then(|exe| exe.opened().map_err(u64::from)));
+    }
     match parse(path)? {
         (pid, Hold::Link(n)) => Some(descriptor(pid, n)),
         (pid, Hold::NsLink(link)) => {
@@ -126,21 +136,12 @@ pub(crate) fn mounted_object(object: &dyn mount::Pinned) -> Result<HeldFd, u64> 
 
 /// The directory `/proc/<pid>/root` or `/proc/<pid>/cwd` names, with its
 /// process's mount namespace: a walk enters the directory itself, which a
-/// pathname from the caller's root need not name. An executable is followed by
-/// its pathname (`target`), so one that is in another mount namespace than
-/// `own`, the caller's, or outside the caller's root is ENOENT: there the text
-/// could name another file.
-pub(crate) fn follow_dir(path: &str, own: usize) -> Option<Result<(WorkingDir, usize), u64>> {
+/// pathname from the caller's root need not name.
+pub(crate) fn follow_dir(path: &str) -> Option<Result<(WorkingDir, usize), u64>> {
     let (id, entry) = pid_path::parse(path)?;
     let root = match entry {
         pid_path::Entry::Holds(Hold::Root) => true,
         pid_path::Entry::Holds(Hold::Cwd) => false,
-        pid_path::Entry::Exe => {
-            let id = number(id)?;
-            let theirs = inspect(id, |p| Ok(p.namespaces.space())).ok()?;
-            let (_, inside) = super::exe_target(id).ok()?;
-            return (theirs != own || !inside).then_some(Err(2));
-        }
         _ => return None,
     };
     // A refusal is `target`'s to report.
@@ -254,7 +255,7 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
         PtyMaster(_) => "/dev/ptmx",
         PtySlave(_) => "/dev/tty",
         Epoll(_) => "anon_inode:[eventpoll]",
-        ProcfsFile { .. } => "anon_inode:[proc]",
+        ProcfsFile(_) => "anon_inode:[proc]",
         Ipc(object) => {
             if let Some(disk) = object.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
                 return rendered(format_args!("/dev/{}", disk.device_type().name()));
@@ -287,9 +288,7 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         }
         PipeRead(p) | PipeWrite(p) => (0, 0, p.lock().inode()),
         Socket(s) => (0, 0, s.common.ino()),
-        ProcfsFile {
-            position, inode, ..
-        } => (position as u64, 0, inode),
+        ProcfsFile(f) => (f.position.load(core::sync::atomic::Ordering::Acquire) as u64, 0, f.inode),
         ProcfsDirectory {
             position, inode, ..
         } => (position, 0, inode),
@@ -334,14 +333,11 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
             rendered(format_args!("rchar: {r}\nwchar: {w}\nsyscr: {sr}\nsyscw: {sw}\nread_bytes: {rb}\nwrite_bytes: {wb}\ncancelled_write_bytes: 0\n"))
         }),
         Hold::Maps | Hold::Smaps => {
-            let (space, path) = inspect(pid, |p| {
-                Ok((p.address_space.clone().ok_or(2u64)?, p.exe_path.clone()))
+            let (space, exe) = inspect(pid, |p| {
+                Ok((p.address_space.clone().ok_or(2u64)?, p.exe.clone()))
             })?;
-            super::maps::report(
-                &space,
-                path.as_deref().map(Vec::as_slice).unwrap_or_default(),
-                h == Hold::Smaps,
-            )
+            let label = exe.map(|exe| exe.name.shown()).transpose()?.unwrap_or_default();
+            super::maps::report(&space, &label, h == Hold::Smaps)
         }
         // proc_pid_mountinfo(5), proc_pid_mounts(5): the mounts of the
         // process's mount namespace, as named from its root.

@@ -1,13 +1,12 @@
 Usage: deluser [OPTION]... USER
-  or:  deluser --group [OPTION]... GROUP
   or:  deluser [OPTION]... USER GROUP
-Remove a user, remove a group, or take a user out of a group.
+Remove a user, or take a user out of a group. Use delgroup to remove a group.
 
-  --group             remove a group
-  --system            remove only a system user or group, and accept that it
-                        does not exist
+  --group             accepted without effect; the name is still a user's
+  --system            remove only a system user, and accept that it does not
+                        exist
   --remove-home       also remove the user's home directory and mail
-  --only-if-empty     with --group, keep a group that has members
+  --only-if-empty     accepted with --group, without effect
   --quiet, --verbose, --debug
                       accepted without effect
   -R, --root DIR      use an offline account tree owned by the caller

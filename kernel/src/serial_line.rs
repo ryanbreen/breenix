@@ -193,7 +193,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool, const A
     // Keep their fallback behind older queued records under the same UART
     // ownership; raw diagnostic paths still bypass the scheduler and queue.
     let terminal_thread = TERMINAL && crate::per_cpu::is_initialized()
-        && !crate::per_cpu::in_interrupt();
+        && !crate::per_cpu::in_irq_context();
     // Raw diagnostics (including the timer's lockup capture) must stay on
     // their fixed-width writer path. Notice draining tees into the log rings
     // and can reach bounds-panic formatting, even though its runtime context
@@ -239,7 +239,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool, const A
 
 /// Thread context with interrupts enabled: not an interrupt or softirq handler.
 fn in_thread_context() -> bool {
-    crate::per_cpu::is_initialized() && crate::arch_interrupts_enabled() && !crate::per_cpu::in_interrupt()
+    crate::per_cpu::is_initialized() && crate::arch_interrupts_enabled() && !crate::per_cpu::in_irq_context()
 }
 
 /// Write out the lines posted on paths that may not log (`log_notice`), oldest

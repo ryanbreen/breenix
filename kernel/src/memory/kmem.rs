@@ -267,8 +267,8 @@ pub(super) fn named_cpu() -> Option<usize> {
 pub(super) struct KernelCpu;
 
 impl Cpu for KernelCpu {
-    fn in_interrupt(&self) -> bool {
-        crate::per_cpu::is_initialized() && crate::per_cpu::in_interrupt()
+    fn in_irq_context(&self) -> bool {
+        crate::per_cpu::is_initialized() && crate::per_cpu::in_irq_context()
     }
 
     fn id(&self) -> usize {

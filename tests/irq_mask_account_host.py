@@ -32,7 +32,7 @@ static CTL: AtomicU64 = AtomicU64::new(1);
 static IRQ: AtomicBool = AtomicBool::new(false);
 static PHYSICAL: AtomicBool = AtomicBool::new(false);
 mod task { pub mod scheduler { pub const MAX_CPUS: usize = 1; } }
-mod per_cpu_aarch64 { pub fn in_interrupt() -> bool { crate::IRQ.load(crate::Ordering::Relaxed) } }
+mod per_cpu_aarch64 { pub fn in_irq_context() -> bool { crate::IRQ.load(crate::Ordering::Relaxed) } }
 mod platform_config { pub fn use_physical_timer() -> bool { crate::PHYSICAL.load(crate::Ordering::Relaxed) } }
 mod arch_impl { pub mod aarch64 {
     pub mod timer_interrupt {

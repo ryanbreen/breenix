@@ -77,9 +77,9 @@ impl c2::Access for Io {
 }
 impl c2::observe::CounterAccess for Io {
     fn endpoint_scope<R>(&mut self, f:impl FnOnce(&mut Self)->R)->R {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let result=crate::arch_without_interrupts(|| f(self));
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         result
     }
     fn monotonic_ns(&mut self)->u64 {now_ns()}

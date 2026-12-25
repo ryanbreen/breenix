@@ -2,8 +2,8 @@
 //! DEV-225(2)): ARM64 preemption-count updates and reads run as restartable
 //! windows that the IRQ path rewinds, with no DAIF write.
 //!
-//! - The 12 ARM64 count updaters in `UPDATERS` (`preempt_disable`,
-//!   `preempt_enable`, `bh_*`, `irq_*`, `softirq_*`, `nmi_*`,
+//! - The 12 ARM64 count updaters in `UPDATERS` (`preemption_hold`,
+//!   `preemption_release`, `bh_*`, `irq_*`, `softirq_*`, `nmi_*`,
 //!   `*_preempt_active`) and the count read reach no DAIF write in
 //!   `arch_impl/aarch64/percpu.rs`, and they reach the out-of-line routines
 //!   `breenix_preempt_update` and `breenix_preempt_read`.
@@ -40,18 +40,18 @@ const CONSTANTS: &str = "kernel/src/arch_impl/aarch64/constants.rs";
 
 /// The count-update entry points of the ARM64 HAL.
 const UPDATERS: &[&str] = &[
-    "preempt_disable",
-    "preempt_enable",
-    "bh_disable",
-    "bh_enable",
-    "irq_enter",
-    "irq_exit",
-    "softirq_enter",
-    "softirq_exit",
-    "nmi_enter",
-    "nmi_exit",
-    "set_preempt_active",
-    "clear_preempt_active",
+    "preemption_hold",
+    "preemption_release",
+    "deferred_hold",
+    "deferred_release",
+    "device_irq_begin",
+    "device_irq_end",
+    "deferred_begin",
+    "deferred_end",
+    "nmi_begin",
+    "nmi_end",
+    "set_return_guard",
+    "clear_return_guard",
 ];
 
 /// `breenix_preempt_update`'s window before its commit (section 23.4).
@@ -310,14 +310,14 @@ fn update_path_violations(percpu: &str) -> Vec<String> {
             problems.push(format!("`{updater}` does not call `breenix_preempt_update`"));
         }
     }
-    let reads = reached_bodies(&code, &["preempt_count"]);
+    let reads = reached_bodies(&code, &["context_count"]);
     for (name, body) in &reads {
         if body.contains("daif") {
-            problems.push(format!("`preempt_count` reaches `{name}`, which writes DAIF"));
+            problems.push(format!("`context_count` reaches `{name}`, which writes DAIF"));
         }
     }
     if !reads.iter().any(|(_, body)| body.contains("bl breenix_preempt_read")) {
-        problems.push("`preempt_count` does not call `breenix_preempt_read`".to_string());
+        problems.push("`context_count` does not call `breenix_preempt_read`".to_string());
     }
     problems
 }
@@ -345,7 +345,7 @@ fn window_violations(percpu: &str, constants: &str) -> Vec<String> {
     };
     expect("breenix_preempt_update", UPDATE_WINDOW, UPDATE_COMMIT, Some(UPDATE_TAIL), &mut problems);
     expect("breenix_preempt_read", READ_WINDOW, READ_COMMIT, None, &mut problems);
-    let offset = "pub const PERCPU_PREEMPT_COUNT_OFFSET: usize = 32;";
+    let offset = "pub const PERCPU_CONTEXT_COUNT_OFFSET: usize = 32;";
     if !constants.contains(offset) {
         problems.push(format!("{CONSTANTS} no longer says `{offset}`; the windows hard-code #32"));
     }
@@ -514,14 +514,14 @@ const MASKED_FIXTURE: &str = r#"
 fn update_preempt_count(f: impl FnOnce(u32) -> u32) {
     unsafe { core::arch::asm!("mrs {}, daif", "msr daifset, #3", out(reg) daif); }
 }
-fn preempt_disable() { update_preempt_count(|c| c + 1); }
+fn preemption_hold() { update_preempt_count(|c| c + 1); }
 "#;
 
 #[test]
 fn a_masked_updater_is_refused() {
     let problems = update_path_violations(MASKED_FIXTURE);
-    assert!(problems.iter().any(|p| p.contains("`preempt_disable` reaches `update_preempt_count`, which writes DAIF")));
-    assert!(problems.iter().any(|p| p.contains("`preempt_disable` does not call `breenix_preempt_update`")));
+    assert!(problems.iter().any(|p| p.contains("`preemption_hold` reaches `update_preempt_count`, which writes DAIF")));
+    assert!(problems.iter().any(|p| p.contains("`preemption_hold` does not call `breenix_preempt_update`")));
 }
 
 const WINDOW_FIXTURE: &str = r#"
@@ -551,11 +551,11 @@ core::arch::global_asm!(
 
 #[test]
 fn a_store_inside_the_window_is_refused() {
-    let problems = window_violations(WINDOW_FIXTURE, "pub const PERCPU_PREEMPT_COUNT_OFFSET: usize = 32;");
+    let problems = window_violations(WINDOW_FIXTURE, "pub const PERCPU_CONTEXT_COUNT_OFFSET: usize = 32;");
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].starts_with("`breenix_preempt_update`'s window is"));
     let clean = WINDOW_FIXTURE.replace("    \"    str w10, [x9]\",\n", "");
-    assert!(window_violations(&clean, "pub const PERCPU_PREEMPT_COUNT_OFFSET: usize = 32;").is_empty());
+    assert!(window_violations(&clean, "pub const PERCPU_CONTEXT_COUNT_OFFSET: usize = 32;").is_empty());
 }
 
 #[test]

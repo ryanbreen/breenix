@@ -56,9 +56,51 @@ struct Inner {
     /// What the options said when the socket was bound, which its place in the
     /// port table was made with. They change only for what comes after.
     claim: Claim,
+    /// The connect that is to be made again for its outcome.
+    interrupted: Option<InterruptedConnect>,
+    /// Counts the changes of `state`.
+    changes: u64,
+}
+
+/// A blocking connect that its thread was sent back to make once more while its
+/// connection was opening, because of a stop or a signal. Made again, it waits
+/// for the outcome and returns it, once: to its caller it is one call. Any
+/// other connect fails with EALREADY or EISCONN (POSIX.1-2024 connect), also
+/// one to the same peer after this one failed with EINTR. A connect that ends
+/// leaves its place (`ThreadSignals::end_call`), so what is still kept here for
+/// one made once more is nobody's after that call, whatever came of it.
+#[derive(Clone, Copy, PartialEq)]
+struct InterruptedConnect {
+    thread: u64,
+    /// Where the thread made it (`ThreadSignals::place`).
+    place: (u32, u32),
+    /// The address the call named.
+    peer: ([u8; 4], u16),
+}
+
+impl InterruptedConnect {
+    /// The connect to `peer` that the calling thread makes now.
+    fn this_call(peer: ([u8; 4], u16)) -> Option<Self> {
+        let thread = crate::task::scheduler::current_thread_id()?;
+        let place = crate::task::thread::current_thread_signals()?.place();
+        Some(Self { thread, place, peer })
+    }
 }
 
 impl Inner {
+    fn new(state: TcpSockState) -> Self {
+        Inner { state, bound: None, claim: Claim::default(), interrupted: None, changes: 0 }
+    }
+
+    /// Give the socket its next state. An interrupted connect ends with the
+    /// state it was made in, even when the next connection has the same
+    /// addresses and ports, and so the same `ConnectionId`.
+    fn enter(&mut self, state: TcpSockState) {
+        self.state = state;
+        self.interrupted = None;
+        self.changes = self.changes.wrapping_add(1);
+    }
+
     /// The claim of the listener or connection that takes over the binding.
     fn claim_now(&self, sk: &Socket) -> Claim {
         Claim { device: sk.common.device(), ..self.claim }
@@ -80,22 +122,45 @@ pub struct TcpSock {
 
 impl TcpSock {
     pub fn new() -> TcpSock {
-        TcpSock {
-            inner: Mutex::new(Inner {
-                state: TcpSockState::Unbound,
-                bound: None,
-                claim: Claim::default(),
-            }),
-        }
+        TcpSock { inner: Mutex::new(Inner::new(TcpSockState::Unbound)) }
     }
 
     pub fn connected(conn: ConnectionId) -> TcpSock {
-        TcpSock {
-            inner: Mutex::new(Inner {
-                state: TcpSockState::Connected(conn),
-                bound: None,
-                claim: Claim::default(),
-            }),
+        TcpSock { inner: Mutex::new(Inner::new(TcpSockState::Connected(conn))) }
+    }
+
+    /// Wait for `conn` to open, for a blocking connect to `peer`: its outcome.
+    /// `change` is `Inner::changes` as that call found or left it.
+    fn await_open(
+        &self,
+        sk: &Arc<Socket>,
+        conn: ConnectionId,
+        peer: ([u8; 4], u16),
+        change: u64,
+    ) -> Result<(), i32> {
+        // A refused or timed-out handshake leaves its errno in SO_ERROR; the
+        // retransmission timer gives up with ETIMEDOUT. SO_SNDTIMEO bounds the
+        // wait, as on Linux, after which the connect continues in the background.
+        let result = wait_until(sk, false, sk.common.snd_deadline(), || {
+            match tcp::tcp_get_state(&conn) {
+                Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => None,
+                Some(tcp::TcpState::Closed) | None => {
+                    let error = sk.common.take_error();
+                    Some(Err(if error != 0 { error } else { errno::ECONNREFUSED }))
+                }
+                Some(_) => Some(Ok(())),
+            }
+        });
+        match result {
+            Err(errno::EAGAIN) => Err(errno::EINPROGRESS),
+            Err(errno::RESTART_CALL) => {
+                let mut inner = self.inner.lock();
+                if inner.changes == change {
+                    inner.interrupted = InterruptedConnect::this_call(peer);
+                }
+                Err(errno::RESTART_CALL)
+            }
+            other => other,
         }
     }
 
@@ -243,16 +308,16 @@ impl TcpSock {
         let state = core::mem::replace(&mut inner.state, TcpSockState::Unbound);
         TcpSock {
             inner: Mutex::new(Inner {
-                state,
                 bound: inner.bound.take(),
                 claim: inner.claim,
+                ..Inner::new(state)
             }),
         }
     }
 
-    /// connect to AF_UNSPEC (Linux's tcp_disconnect): abort a connection, with
-    /// a reset where the peer needs one, or stop listening, and return to the
-    /// address bind() gave, or to unbound.
+    /// connect() to AF_UNSPEC: end the connection with a reset, or the
+    /// listening, and leave a socket that may connect again (connect(2)), at
+    /// the address bind gave it if that is still free.
     fn disconnect(&self, sk: &Socket) -> Result<(), i32> {
         let reuse = sk.common.reuseaddr();
         let mut inner = self.inner.lock();
@@ -263,7 +328,7 @@ impl TcpSock {
                 let _ = tcp::tcp_close_connection(&conn, true, reuse);
             }
         }
-        inner.state = match inner.bound {
+        let next = match inner.bound {
             Some((addr, port)) if tcp::tcp_bind_port(addr, port, inner.claim).is_ok() => {
                 TcpSockState::Bound { addr, port }
             }
@@ -272,6 +337,7 @@ impl TcpSock {
                 TcpSockState::Unbound
             }
         };
+        inner.enter(next);
         drop(inner);
         crate::net::drain_loopback_queue();
         Ok(())
@@ -316,8 +382,8 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
     })
 }
 
-/// SO_LINGER with a positive time: wait, at most that long, for the peer to
-/// acknowledge the FIN, as Linux's tcp_close does. A signal ends the wait.
+/// SO_LINGER's wait in close (POSIX XSH 2.10.16): until the peer has
+/// acknowledged everything through our FIN, a signal, or `seconds` seconds.
 fn linger_close(sk: &Socket, conn: &ConnectionId, seconds: u32) {
     // Only a process's own close lingers: a kernel thread that dropped the
     // last reference (ktcptimerd delivering a notice) must not stall on it.
@@ -369,7 +435,7 @@ impl ProtoOps for TcpSock {
             tcp::tcp_bind_port(addr, port, claim)?;
             port
         };
-        inner.state = TcpSockState::Bound { addr, port };
+        inner.enter(TcpSockState::Bound { addr, port });
         inner.bound = Some((addr, port));
         inner.claim = claim;
         Ok(())
@@ -406,7 +472,7 @@ impl ProtoOps for TcpSock {
             Some(Arc::downgrade(sk)),
         ) {
             Ok(id) => {
-                inner.state = TcpSockState::Listening { addr, port, id };
+                inner.enter(TcpSockState::Listening { addr, port, id });
                 Ok(())
             }
             // A socket that bound keeps its binding; an ephemeral one gives
@@ -460,7 +526,8 @@ impl ProtoOps for TcpSock {
         };
         let pid = super::object::caller_pid();
         let claim = claim(sk);
-        let conn = {
+        let peer = (remote_ip, remote_port);
+        let (conn, change) = {
             let mut inner = self.inner.lock();
             let (ttl, rcvbuf) = sk.common.with_opts(|o| (o.ttl, o.rcvbuf));
             let (bind_addr, local_port, autobound) = match inner.state {
@@ -475,6 +542,13 @@ impl ProtoOps for TcpSock {
                 }
                 TcpSockState::Bound { addr, port } => (addr, port, false),
                 TcpSockState::Connected(conn) => {
+                    let this = InterruptedConnect::this_call(peer);
+                    if !nonblock && this.is_some() && inner.interrupted == this {
+                        inner.interrupted = None;
+                        let change = inner.changes;
+                        drop(inner);
+                        return self.await_open(sk, conn, peer, change);
+                    }
                     return Err(match tcp::tcp_get_state(&conn) {
                         Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => {
                             errno::EALREADY
@@ -499,8 +573,8 @@ impl ProtoOps for TcpSock {
             };
             tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
             apply_options(sk, &conn);
-            inner.state = TcpSockState::Connected(conn);
-            conn
+            inner.enter(TcpSockState::Connected(conn));
+            (conn, inner.changes)
         };
         // The loopback SYN, SYN+ACK and ACK go through now, with no lock held.
         crate::net::drain_loopback_queue();
@@ -509,23 +583,7 @@ impl ProtoOps for TcpSock {
             // already finished; the outcome is read with poll and SO_ERROR.
             return Err(errno::EINPROGRESS);
         }
-        // A refused or timed-out handshake leaves its errno in SO_ERROR; the
-        // retransmission timer gives up with ETIMEDOUT. SO_SNDTIMEO bounds the
-        // wait, as on Linux, after which the connect continues in the background.
-        let result = wait_until(sk, false, sk.common.snd_deadline(), || {
-            match tcp::tcp_get_state(&conn) {
-                Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => None,
-                Some(tcp::TcpState::Closed) | None => {
-                    let error = sk.common.take_error();
-                    Some(Err(if error != 0 { error } else { errno::ECONNREFUSED }))
-                }
-                Some(_) => Some(Ok(())),
-            }
-        });
-        match result {
-            Err(errno::EAGAIN) => Err(errno::EINPROGRESS),
-            other => other,
-        }
+        self.await_open(sk, conn, peer, change)
     }
 
     fn sendmsg(&self, sk: &Arc<Socket>, msg: &mut SendMsg) -> Result<usize, i32> {
@@ -670,7 +728,7 @@ impl ProtoOps for TcpSock {
                 }
             }
             // A connection the table has let go of is closed both ways.
-            TcpSockState::Connected(conn) => tcp::tcp_poll_events(&conn)
+            TcpSockState::Connected(conn) => tcp::tcp_readiness(&conn)
                 .unwrap_or(POLLIN | POLLOUT | POLLHUP | POLLRDHUP),
         }
     }
@@ -722,23 +780,22 @@ impl ProtoOps for TcpSock {
     }
 }
 
-/// recv(MSG_OOB): the urgent byte, flagged MSG_OOB, or MSG_TRUNC when the
-/// buffer has no room for it (it is read all the same, as on Linux).
+/// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is
+/// made first, so that a failure leaves the byte to be read.
 fn recv_oob(conn: &ConnectionId, msg: &mut RecvMsg, peek: bool) -> Result<usize, i32> {
-    let copy = msg.cap > 0 && msg.flags & MSG_TRUNC == 0;
-    if copy && msg.data.try_reserve_exact(1).is_err() {
+    if msg.cap == 0 {
+        return Ok(0);
+    }
+    let discard = msg.flags & MSG_TRUNC != 0;
+    if !discard && msg.data.try_reserve_exact(1).is_err() {
         return Err(errno::ENOMEM);
     }
-    let Some(byte) = tcp::tcp_recv_oob(conn, peek)? else {
+    let Some(byte) = tcp::tcp_take_urgent(conn, peek)? else {
         return Ok(0);
     };
-    msg.out_flags |= MSG_OOB;
-    if msg.cap == 0 {
-        msg.out_flags |= MSG_TRUNC;
-        return Ok(0);
-    }
-    if copy {
+    if !discard {
         msg.data.push(byte);
     }
+    msg.out_flags |= MSG_OOB;
     Ok(1)
 }

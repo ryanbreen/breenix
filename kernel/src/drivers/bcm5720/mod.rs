@@ -123,7 +123,7 @@ fn interrupt(slot: usize) {
     // SAFETY: the port's mapped register window, published once it was live.
     unsafe { write_volatile((regs + MBOX_INTERRUPT_0) as *mut u32, 1) };
     INTERRUPTS[slot].fetch_add(1, Ordering::Release);
-    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+    crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
 }
 
 fn now_ms() -> u64 {
@@ -844,7 +844,7 @@ impl Port {
                 // A status update concurrent with rearm must schedule a drain
                 // even if its interrupt was cleared by the mailbox write.
                 if self.status.word(0) & STATUS_WORD_UPDATED != 0 {
-                    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+                    crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
                 }
                 return None;
             }
@@ -890,7 +890,7 @@ impl Port {
                 return Some(length - 4);
             }
         }
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
         None
     }
 
@@ -983,7 +983,7 @@ impl Port {
             READY.store(true, Ordering::Release);
         }
         crate::net::register_net_softirq();
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
         let mut connectivity_reported = false;
         if let Some(lease) = dhcp::acquire(mac) {
             connectivity_reported = true;

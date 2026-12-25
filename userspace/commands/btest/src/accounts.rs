@@ -9,7 +9,7 @@
 use bu_case::Case;
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -52,17 +52,31 @@ pub fn caller(case: &Case, privileged: bool, btest: (u32, u32)) -> Result<Caller
     Ok(chosen)
 }
 
+/// Copy the program and `shell` into `dir` once, for each `BTEST_ACCOUNTS` case
+/// of a suite to link, and return the space they take.
+pub fn copy_programs(dir: &Path, program: &Path, shell: &Path) -> io::Result<u64> {
+    fs::create_dir(dir)?;
+    let mut size = 0;
+    for (from, name) in [(program, "program"), (shell, "shell")] {
+        let to = dir.join(name);
+        fs::copy(from, &to)?;
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o755))?;
+        size += fs::metadata(&to)?.blocks() * 512;
+    }
+    Ok(size)
+}
+
 /// Fill the case directory for `BTEST_ACCOUNTS`: check that the fixture made
-/// the three account files, and copy in the program, at its own path, and
-/// `shell` as `/bin/sh`.
-pub fn prepare_root(dir: &Path, program: &Path, shell: &Path) -> io::Result<()> {
+/// the three account files, and link in the program, at its own path, and the
+/// shell, as `/bin/sh`, from the directory `copy_programs` filled.
+pub fn prepare_root(dir: &Path, program: &Path, programs: &Path) -> io::Result<()> {
     for name in FILES {
         if !fs::symlink_metadata(dir.join(name))?.is_file() {
             return Err(io::Error::other(format!("{name}: not a regular file")));
         }
     }
-    copy_executable(program, &inside(dir, program)?)?;
-    copy_executable(shell, &dir.join("bin/sh"))
+    link(&programs.join("program"), &inside(dir, program)?)?;
+    link(&programs.join("shell"), &dir.join("bin/sh"))
 }
 
 /// Where `path`, an absolute path, lies inside `dir`.
@@ -73,12 +87,11 @@ fn inside(dir: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(dir.join(relative))
 }
 
-fn copy_executable(from: &Path, to: &Path) -> io::Result<()> {
+fn link(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::copy(from, to)?;
-    fs::set_permissions(to, fs::Permissions::from_mode(0o755))
+    fs::hard_link(from, to)
 }
 
 #[cfg(test)]
@@ -133,18 +146,24 @@ mod tests {
         fs::write(&program, b"program").unwrap();
         let shell = dir.join("shell");
         fs::write(&shell, b"shell").unwrap();
+        let programs = dir.join("programs");
+        let size = copy_programs(&programs, &program, &shell).unwrap();
         // A fixture with two of the three account files is refused.
         for name in &FILES[..2] {
             fs::write(root.join(name), b"").unwrap();
         }
-        assert!(prepare_root(&root, &program, &shell).is_err());
+        assert!(prepare_root(&root, &program, &programs).is_err());
         fs::write(root.join(FILES[2]), b"").unwrap();
-        prepare_root(&root, &program, &shell).unwrap();
+        prepare_root(&root, &program, &programs).unwrap();
         let copied = inside(&root, &program).unwrap();
         assert_eq!(fs::read(&copied).unwrap(), b"program");
         assert_eq!(fs::read(root.join("bin/sh")).unwrap(), b"shell");
         let mode = fs::metadata(&copied).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+        // The case's directory takes no more than what the copies did.
+        let mut left = size;
+        bu_harness::scratch::charge_scratch(&root, &mut left).unwrap();
+        assert_eq!(left, 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

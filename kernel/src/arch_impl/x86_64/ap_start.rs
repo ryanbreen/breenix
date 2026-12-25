@@ -400,7 +400,7 @@ fn register_idle_thread(cpu: usize) -> Result<(), &'static str> {
 
     let stack_top = VirtAddr::new(STACK_TOP[cpu].load(Ordering::Acquire));
 
-    let name = crate::task::fallible::try_format(format_args!("swapper/{}", cpu))
+    let name = crate::task::fallible::try_format(format_args!("idle/{}", cpu))
         .map_err(|_| "no memory for the idle thread's name")?;
     let idle = Thread::new(
         name,

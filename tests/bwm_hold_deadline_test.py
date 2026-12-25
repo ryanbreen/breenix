@@ -58,25 +58,28 @@ mod task{
   pub fn yield_current(){}
  }
 }
-mod per_cpu{pub fn preempt_enable(){}pub fn preempt_disable(){}}
+mod per_cpu{pub fn preemption_release(){}pub fn preemption_hold(){}}
 fn arch_halt_while_blocked(){let due=DUE.with(Cell::get);NOW.with(|n|n.set(due.min(1_005_000_000)));}
 fn check_signals_for_wait()->Option<()>{None}
 mod handlers{pub fn poll_ensure_address_space(){}}
 mod multiplex{
  const ENOMEM: i32 = 12;
  fn now()->u64{crate::NOW.with(|n|n.get())}
- pub struct WaitSet{pub notified:bool}
- impl WaitSet{fn register(&self)->bool{true}fn unregister(&self){} PARK }
+ pub struct WaitSet{pub notified:bool,pub woken:bool}
+ impl WaitSet{fn register(&self)->bool{true}fn still_registered(&self)->bool{!self.woken}fn unregister(&self){} PARK }
 }
 #[test]fn exact_wake_precedes_the_tick(){
  let deadline=1_002_199_999;
- multiplex::WaitSet{notified:true}.park(deadline,||false).unwrap();
+ multiplex::WaitSet{notified:true,woken:false}.park(deadline,||false).unwrap();
  assert_eq!(NOW.with(Cell::get),deadline,"descriptor timeout waited for the 5ms tick");
 }
 #[test]fn readiness_does_not_sleep(){
  NOW.with(|n|n.set(1_000_999_999));
- multiplex::WaitSet{notified:true}.park(1_002_199_999,||true).unwrap();
- assert_eq!(NOW.with(Cell::get),1_000_999_999);
+ // Ready at the last look, or woken between it and the sleep.
+ for (woken,ready) in [(false,true),(true,false)] {
+  multiplex::WaitSet{notified:true,woken}.park(1_002_199_999,||ready).unwrap();
+  assert_eq!(NOW.with(Cell::get),1_000_999_999);
+ }
 }
 '''.replace('PARK',park)
         self.run_fixture(fixture)

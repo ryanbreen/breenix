@@ -100,7 +100,7 @@ fn install(at: u64) -> Result<u64, u64> {
 #[derive(Clone, Copy)]
 pub enum Refusal {
     /// Return this value to user mode. It is the filter's, so a value that
-    /// means something inside the kernel (ERESTARTSYS) has no effect.
+    /// means something inside the kernel (RESTART_CALL) has no effect.
     Return(u64),
     /// End the calling thread with this exit code.
     End(i32),
@@ -124,7 +124,7 @@ pub fn refusal(thread: &ThreadSignals, number: u64, ip: u64, args: [u64; 6]) -> 
             crate::process::with_process_manager(|manager| {
                 let (pid, row) = manager.find_process_by_thread(tid)?;
                 // A process already ending keeps the status it ends with.
-                let code = row.group_exit_code.unwrap_or(sigsys);
+                let code = row.group_end_status.unwrap_or(sigsys);
                 // The last thread takes the process with it.
                 Some((code, (process || !manager.group_has_other_live_rows(pid)).then_some(pid)))
             })

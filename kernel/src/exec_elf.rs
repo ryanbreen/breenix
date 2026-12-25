@@ -24,10 +24,12 @@ const EM_AARCH64: u16 = 183;
 const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
+/// Longest interpreter pathname, its NUL included: PATH_MAX (POSIX <limits.h>),
+/// which is also the resolver's limit (`fs::path_bytes::PATH_MAX`). Host tests
+/// compile this file without the resolver, so the value is repeated here.
+const PATH_MAX: u64 = 4096;
 // OS-specific auxv entry supplies the bias even without a PT_PHDR segment.
 const AT_BREENIX_LOAD_BIAS: u64 = 0x6000_0000;
-// The pathname resolver accepts fewer than 4096 bytes, excluding the NUL.
-const INTERP_PATH_MAX: u64 = 4096;
 
 #[derive(Clone, Copy)]
 struct ProgramHeader {
@@ -48,6 +50,53 @@ impl ProgramHeader {
             kind: u32_at(0), flags: u32_at(4), offset: u64_at(8),
             address: u64_at(16), filesz: u64_at(32), memsz: u64_at(40), align: u64_at(48),
         }
+    }
+}
+
+/// Finds where an image maps its program header table, for AT_PHDR. The file
+/// holds the table at `e_phoff`, and memory holds it only if a PT_LOAD's file
+/// bytes include it. PT_PHDR names its address, and may be there only for a
+/// table that is in memory (gABI ch. 5, "Program Header").
+pub(crate) struct HeaderTable {
+    file: Range<u64>,
+    named: Option<u64>,
+    mapped: Option<u64>,
+}
+
+impl HeaderTable {
+    /// The table of `count` entries at file offset `offset`. None when its end
+    /// overflows.
+    pub(crate) fn new(offset: u64, count: u16) -> Option<Self> {
+        let end = offset.checked_add(u64::from(count) * PHDR as u64)?;
+        Some(Self { file: offset..end, named: None, mapped: None })
+    }
+
+    /// Note one program header, whose `p_vaddr` the loader maps at `address`.
+    /// When two PT_LOADs hold the table, the one PT_PHDR names counts.
+    pub(crate) fn note(&mut self, kind: u32, offset: u64, address: u64, filesz: u64) {
+        if kind == PT_PHDR {
+            self.named = Some(address);
+        }
+        if kind != PT_LOAD
+            || offset > self.file.start
+            || offset.checked_add(filesz).is_none_or(|end| end < self.file.end)
+        {
+            return;
+        }
+        let Some(at) = address.checked_add(self.file.start - offset) else {
+            return;
+        };
+        if self.mapped.is_none() || self.named == Some(at) {
+            self.mapped = Some(at);
+        }
+    }
+
+    /// The table's address below `user_end`. None when no PT_LOAD holds it, or
+    /// PT_PHDR names another place: the file contradicts itself.
+    pub(crate) fn address(&self, user_end: u64) -> Option<u64> {
+        let at = self.mapped.filter(|&at| self.named.is_none_or(|named| named == at))?;
+        let end = at.checked_add(self.file.end - self.file.start)?;
+        (end <= user_end).then_some(at)
     }
 }
 
@@ -134,6 +183,7 @@ pub(crate) struct Headers {
     entry: u64,
     table: Vec<u8>,
     interpreter_path: Option<Vec<u8>>,
+    /// `HeaderTable::address`, or 0 when the headers are not in memory.
     phdr_vaddr: u64,
     first_page: u64,
     segments_end: u64,
@@ -193,11 +243,11 @@ impl Headers {
         let mut load_align = PAGE as u64;
         let mut image_size = 0u64;
         let mut data_size = 0u64;
-        let mut explicit_phdr = None;
-        let mut mapped_phdr = None;
+        let mut header_table = HeaderTable::new(phoff, count as u16).ok_or(Errno(ENOEXEC))?;
         #[cfg(all(not(test), target_arch = "aarch64"))]
         let mut load_base = u64::MAX;
         for ph in table.chunks_exact(PHDR).map(ProgramHeader::parse) {
+            header_table.note(ph.kind, ph.offset, ph.address, ph.filesz);
             match ph.kind {
                 // gABI ch. 5: PT_INTERP is unique and precedes the loads.
                 PT_INTERP => {
@@ -207,11 +257,7 @@ impl Headers {
                     interpreter_path = Some(read_interpreter_path(ph, file_len, read)?);
                     continue;
                 }
-                PT_PHDR if ph.address < user_end => {
-                    explicit_phdr = Some(ph.address);
-                    continue;
-                }
-                PT_PHDR => return Err(Errno(ENOEXEC)),
+                PT_PHDR if ph.address >= user_end => return Err(Errno(ENOEXEC)),
                 PT_LOAD => {}
                 _ => continue,
             }
@@ -233,16 +279,6 @@ impl Headers {
             if ph.flags & 1 != 0 && (ph.address..memory_end).contains(&entry) {
                 executable_entry = true;
             }
-            if phoff >= ph.offset && table_end <= file_end {
-                let address = ph.address + (phoff - ph.offset);
-                // The x86 loader picked the first containing load and the ARM
-                // loader the last one. Normal layouts have just one.
-                if machine == EM_X86_64 {
-                    mapped_phdr = mapped_phdr.or(Some(address));
-                } else {
-                    mapped_phdr = Some(address);
-                }
-            }
             let bytes = (((ph.address % PAGE as u64) + ph.memsz + PAGE as u64 - 1)
                 / PAGE as u64) * PAGE as u64;
             image_size = image_size.checked_add(bytes).ok_or(Errno(ENOEXEC))?;
@@ -253,10 +289,13 @@ impl Headers {
             #[cfg(all(not(test), target_arch = "aarch64"))]
             { load_base = load_base.min(ph.address); }
         }
-        if !executable_entry
-            || (interpreter_path.is_some() && (mapped_phdr.is_none()
-                || (explicit_phdr.is_some() && explicit_phdr != mapped_phdr)))
-        {
+        if !executable_entry {
+            return Err(Errno(ENOEXEC));
+        }
+        // An interpreter finds the program through AT_PHDR (getauxval(3)). A
+        // program without one may leave its headers out of memory.
+        let phdr_vaddr = header_table.address(user_end);
+        if interpreter_path.is_some() && phdr_vaddr.is_none() {
             return Err(Errno(ENOEXEC));
         }
         Ok(Self {
@@ -265,7 +304,7 @@ impl Headers {
             entry,
             table,
             interpreter_path,
-            phdr_vaddr: explicit_phdr.or(mapped_phdr).unwrap_or(0),
+            phdr_vaddr: phdr_vaddr.unwrap_or(0),
             first_page,
             segments_end: (max_end + PAGE as u64 - 1) & !(PAGE as u64 - 1),
             load_align,
@@ -623,22 +662,28 @@ impl Headers {
     }
 }
 
+/// Read the pathname a PT_INTERP segment holds, without its NUL. The segment
+/// is that pathname and its terminating NUL and nothing else (gABI ch. 5,
+/// "Program Interpreter"), so a segment outside the file, one with no name, or
+/// one whose only NUL is not its last byte is a malformed image, which
+/// execve(2) reports as ENOEXEC. No caller could resolve a pathname longer
+/// than PATH_MAX, so the length is refused before it sizes an allocation.
 fn read_interpreter_path(
     ph: ProgramHeader,
     file_len: u64,
     read: &mut ReadAt<'_>,
 ) -> Result<Vec<u8>, Errno> {
-    if !(2..=INTERP_PATH_MAX).contains(&ph.filesz)
-        || ph.offset.checked_add(ph.filesz).is_none_or(|end| end > file_len)
-    {
+    let in_file = ph.offset.checked_add(ph.filesz).is_some_and(|end| end <= file_len);
+    if !in_file || ph.filesz > PATH_MAX {
         return Err(Errno(ENOEXEC));
     }
-    let len = ph.filesz as usize;
+    let length = ph.filesz as usize;
     let mut path = Vec::new();
-    path.try_reserve_exact(len).map_err(|_| Errno(ENOMEM))?;
-    path.resize(len, 0);
+    path.try_reserve_exact(length).map_err(|_| Errno(ENOMEM))?;
+    path.resize(length, 0);
     read(ph.offset, &mut path)?;
-    if path.pop() != Some(0) || path.contains(&0) {
+    let terminated = path.pop() == Some(0);
+    if !terminated || path.is_empty() || path.contains(&0) {
         return Err(Errno(ENOEXEC));
     }
     Ok(path)
@@ -867,11 +912,11 @@ impl ImageTarget for KernelImage<'_, '_> {
     }
 
     fn zero(&mut self, start: u64, end: u64, flags: u32) -> Result<(), Errno> {
-        use crate::memory::vma::{MmapFlags, Vma};
+        use crate::memory::vma::{MmapFlags, RangeEnd, Vma};
         self.vmas.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let anonymous =
             MmapFlags::from_bits_truncate(MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits());
-        self.vmas.insert(Vma::new(VirtAddr::new(start), VirtAddr::new(end), protection(flags), anonymous));
+        self.vmas.insert(Vma::new(VirtAddr::new(start), RangeEnd::new(end), protection(flags), anonymous));
         Ok(())
     }
 
@@ -1018,7 +1063,7 @@ impl MappedElf {
         open: impl FnOnce(&[u8], &mut ReadInterpreter<'_>) -> Result<ExecPlan, Errno>,
     ) -> Result<Self, Errno> {
         use crate::memory::layout::{MMAP_REGION_END, MMAP_REGION_START};
-        use crate::memory::vma::{MmapFlags, Protection, Vma};
+        use crate::memory::vma::{MmapFlags, Protection, RangeEnd, Vma};
         #[cfg(target_arch = "aarch64")]
         let map_page = map_interpreted_arm_page;
         #[cfg(target_arch = "x86_64")]
@@ -1046,7 +1091,7 @@ impl MappedElf {
         for region in regions {
             vmas.insert(Vma::new(
                 VirtAddr::new(region.start),
-                VirtAddr::new(region.end),
+                RangeEnd::new(region.end),
                 Protection::from_bits_truncate(prot_bits(region.flags)),
                 flags,
             ));

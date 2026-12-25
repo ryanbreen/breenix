@@ -6,9 +6,9 @@ use crate::ipc::{
     pipe::PipeBuffer,
     poll::{self, events, PollFd},
 };
-use crate::socket::object::Socket;
-use crate::task::waitqueue::WaitQueueHead;
-use alloc::sync::Arc;
+use crate::socket::object::{DeferRelease, Socket};
+use crate::task::waitqueue::WaitQueue;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 fn result(r: Result<u64, u64>) -> SyscallResult {
@@ -17,21 +17,24 @@ fn result(r: Result<u64, u64>) -> SyscallResult {
         Err(e) => SyscallResult::Err(e),
     }
 }
-fn now() -> u64 {
+/// CLOCK_MONOTONIC in nanoseconds, which deadlines are measured in.
+pub(super) fn now() -> u64 {
     let (s, n) = crate::time::get_monotonic_time_ns();
     (s as u64)
         .saturating_mul(1_000_000_000)
         .saturating_add(n as u64)
 }
 
-/// A source a poll-style wait sleeps on.
+/// A source a poll-style wait sleeps on. None holds a file open: epoll sleeps
+/// while the files it watches are closed (epoll(7)). A pipe counts its ends
+/// apart from the references to its buffer.
 enum Source {
     /// A pipe or FIFO with data to read.
     PipeReader(Arc<spin::Mutex<PipeBuffer>>),
     /// A socket whose protocol publishes through `notify`.
-    Socket(Arc<Socket>),
+    Socket(Weak<Socket>),
     /// A wait queue: a pipe's writers, an epoll instance's waiters.
-    Queue(Arc<WaitQueueHead>),
+    Queue(Arc<WaitQueue>),
 }
 
 /// The sources one poll, select or epoll wait sleeps on. A descriptor with
@@ -75,21 +78,26 @@ impl WaitSet {
                 _ => {}
             }
         }
-        if wanted & events::POLLOUT != 0 {
-            match &entry.kind {
-                FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
-                    let queue = pipe.lock().write_waiters.clone();
-                    self.add(Source::Queue(queue))?;
-                    watched = true;
-                }
-                _ => {}
+        // The write end tells of its last reader's leaving (POLLERR) whatever is
+        // asked for, and that wakes the same queue as room does.
+        match &entry.kind {
+            FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) => {
+                let queue = pipe.lock().write_waiters.clone();
+                self.add(Source::Queue(queue))?;
+                watched = true;
             }
+            FdKind::FifoReadWrite(_, pipe, _) if wanted & events::POLLOUT != 0 => {
+                let queue = pipe.lock().write_waiters.clone();
+                self.add(Source::Queue(queue))?;
+                watched = true;
+            }
+            _ => {}
         }
         match &entry.kind {
             // A socket whose protocol publishes through notify() wakes the
             // wait; one that still wakes by thread id keeps the rescan.
             FdKind::Socket(socket) if socket.notifies() => {
-                self.add(Source::Socket(socket.clone()))?;
+                self.add(Source::Socket(Arc::downgrade(socket)))?;
             }
             _ if watched => {}
             _ => self.notified = false,
@@ -98,7 +106,7 @@ impl WaitSet {
     }
 
     /// Sleep on `queue` as well.
-    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueueHead>) -> Result<(), u64> {
+    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueue>) -> Result<(), u64> {
         self.add(Source::Queue(queue))
     }
 
@@ -109,11 +117,24 @@ impl WaitSet {
         for source in &self.sources {
             all &= match source {
                 Source::PipeReader(pipe) => pipe.lock().try_add_read_waiter(self.tid).is_ok(),
-                Source::Socket(socket) => socket.common.wq.add_waiter(self.tid),
+                Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.add_waiter(self.tid)),
                 Source::Queue(queue) => queue.add_waiter(self.tid),
             };
         }
         all
+    }
+
+    /// Whether no source has woken this thread since `register`: a wake takes
+    /// the thread off its source's waiters. A socket closed meanwhile has no
+    /// more to report. The caller is marked blocked, so a socket's last
+    /// reference must not be released here.
+    fn still_registered(&self) -> bool {
+        let _deferred = DeferRelease::enter();
+        self.sources.iter().all(|source| match source {
+            Source::PipeReader(pipe) => pipe.lock().has_read_waiter(self.tid),
+            Source::Socket(socket) => socket.upgrade().is_none_or(|socket| socket.common.wq.contains_waiter(self.tid)),
+            Source::Queue(queue) => queue.contains_waiter(self.tid),
+        })
     }
 
     fn unregister(&self) {
@@ -121,7 +142,9 @@ impl WaitSet {
             match source {
                 Source::PipeReader(pipe) => pipe.lock().remove_read_waiter(self.tid),
                 Source::Socket(socket) => {
-                    socket.common.wq.take_waiter(self.tid);
+                    if let Some(socket) = socket.upgrade() {
+                        socket.common.wq.take_waiter(self.tid);
+                    }
                 }
                 Source::Queue(queue) => {
                     queue.take_waiter(self.tid);
@@ -133,37 +156,39 @@ impl WaitSet {
     /// Sleep until a source wakes the thread, `deadline` passes or a signal
     /// arrives (Err(EINTR)); `ready` says whether to stay awake.
     ///
-    /// The blocked state is published, then the thread registers on every
-    /// source, then `ready` runs. A wake after the registration finds the
-    /// thread blocked; a change before it is seen by `ready`. A wake that
-    /// emptied a queue before the publication (a change `ready` does not
-    /// count) cannot leave the thread asleep unregistered, since it registers
-    /// again after publishing.
+    /// The thread registers on every source, then `ready` runs, then the
+    /// thread is marked blocked and looks whether it is still registered. A
+    /// change before the registration is seen by `ready`. A wake after it
+    /// takes the thread off its source: before the look, that keeps the thread
+    /// awake, and later it finds the thread blocked.
     ///
-    /// The recheck runs before preemption is enabled. It takes descriptor
-    /// locks (a pipe buffer's) while the thread is already marked blocked,
+    /// `ready` runs before the thread is marked blocked, so it may let go of a
+    /// file closed meanwhile, whose release can sleep.
+    ///
+    /// The look runs before preemption is enabled. It takes descriptor locks
+    /// (a pipe buffer's) while the thread is already marked blocked,
     /// and an interrupt that preempted it there would switch it out holding
     /// the lock, for good: the writer that would wake it spins on that lock
     /// first. The signal check runs before it too (#1230): see
     /// `blocking_io::wait_prepared`.
     pub(super) fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
+        if !self.register() {
+            self.unregister();
+            return Err(ENOMEM as u64);
+        }
+        if ready() {
+            self.unregister();
+            return Ok(());
+        }
         let wake = if self.notified {
             deadline
         } else {
             deadline.min(now().saturating_add(1_000_000))
         };
-        // Registered before the publication too, so the queues have room
-        // and the second registration only replaces a waiter a wake took.
-        if !self.register() {
-            self.unregister();
-            return Err(ENOMEM as u64);
-        }
         crate::task::scheduler::with_current(|s| {
             s.block_current_for_io_with_timeout((wake != u64::MAX).then_some(wake));
         });
-        let registered = self.register();
-        // A failed second registration is unwound without parking.
-        let already_ready = !registered || ready();
+        let already_ready = !self.still_registered();
         // A descriptor deadline must not wait for the regular scheduler tick.
         // Preemption is disabled until the blocked state and one-shot are armed.
         if !already_ready && wake != u64::MAX {
@@ -184,10 +209,10 @@ impl WaitSet {
             if !blocked {
                 break;
             }
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             crate::task::scheduler::yield_current();
             crate::arch_halt_while_blocked();
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         }
         crate::task::scheduler::with_current(|s| {
             if let Some(t) = s.current_thread_mut() {
@@ -201,9 +226,6 @@ impl WaitSet {
         self.unregister();
         #[cfg(target_arch = "aarch64")]
         super::handlers::poll_ensure_address_space();
-        if !registered {
-            return Err(ENOMEM as u64);
-        }
         if interrupted {
             Err(4)
         } else {
@@ -289,9 +311,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         }
         let ret = waits.park(deadline, || {
             fds.iter().zip(&entries).any(|(f, entry)| {
-                let Some(entry) = entry else {
-                    return false;
-                };
+                let Some(entry) = entry else { return false };
                 let bits = poll::poll_fd(entry, f.events);
                 if select {
                     (f.events & events::POLLIN != 0

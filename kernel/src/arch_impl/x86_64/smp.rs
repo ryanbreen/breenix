@@ -23,9 +23,11 @@
 //!
 //! ## Two different numbers
 //!
-//! `madt_cpu_count()` is what the firmware reports — it tracks `-smp N`.
-//! `cpus_present()` is that count clamped into what this kernel's per-CPU
-//! state can address, `crate::task::scheduler::MAX_CPUS`. Neither is the
+//! `madt_cpu_count()` is what the firmware reports — it tracks `-smp N`. A
+//! board lists a processor for each APIC id it has room for, and marks the
+//! ones that exist as enabled (ACPI 6.5, table 5.23, Local APIC flags).
+//! `cpus_present()` is the count of enabled ones, clamped into what this
+//! kernel's per-CPU state can address, `crate::task::scheduler::MAX_CPUS`. Neither is the
 //! online count: placement and every per-CPU loop that must see only running
 //! CPUs read `cpus_online()` or `is_cpu_online()`.
 //!
@@ -222,8 +224,8 @@ pub fn cpu_of_apic_id(apic_id: u32) -> Option<usize> {
     (0..MAX_CPUS).find(|&cpu| CPU_APIC_ID[cpu].load(Ordering::Acquire) == apic_id)
 }
 
-/// Number of processors this kernel can address, MADT count clamped to
-/// `MAX_CPUS`.
+/// Number of processors that exist and this kernel can address: the MADT's
+/// enabled entries, at most `MAX_CPUS`.
 #[inline(always)]
 pub fn cpus_present() -> u64 {
     CPUS_PRESENT.load(Ordering::Acquire)
@@ -368,7 +370,7 @@ pub fn init(rsdp_phys: Option<u64>, physical_memory_offset: u64) {
     MADT_X2APIC.store(x2apic, Ordering::Release);
     SOURCE.store(source, Ordering::Release);
 
-    let present = (madt_cpus as usize).clamp(1, MAX_CPUS);
+    let present = (enabled as usize).clamp(1, MAX_CPUS);
     CPUS_PRESENT.store(present as u64, Ordering::Release);
 
     // The one emission site for this marker. `tests/x86_smp_enum_structure.rs`

@@ -24,7 +24,7 @@
 //!   so probe A passing later cannot be the result of a blanket refusal.
 //! - **C** — passive census: does any slot get named by a CPU that does not own
 //!   it, and how many CPUs ever name one slot at once.
-//! - **D** — is thread id 0 a live thread id (the `swapper/0` overwrite), and
+//! - **D** — is thread id 0 a live thread id (the `idle/0` overwrite), and
 //!   does resolving tid 0 through the scheduler's idle lookup succeed.
 
 #[cfg(all(
@@ -368,7 +368,7 @@ static C_WORST_CPU: AtomicU64 = AtomicU64::new(0);
     feature = "percpu_stack_custody_oracle",
     feature = "boot_tests"
 ))]
-static D_SWAPPER_TID: AtomicU64 = AtomicU64::new(0);
+static D_IDLE_TID: AtomicU64 = AtomicU64::new(0);
 #[cfg(all(
     target_arch = "aarch64",
     feature = "percpu_stack_custody_oracle",
@@ -617,8 +617,8 @@ fn run_control_arm(target_image_top: Option<u64>) {
     feature = "boot_tests"
 ))]
 fn run_zero_tid_probe() {
-    if let Some((swapper_tid, zero_resolves)) = super::scheduler::zero_tid_idle_probe() {
-        D_SWAPPER_TID.store(swapper_tid, Ordering::Release);
+    if let Some((idle_tid, zero_resolves)) = super::scheduler::zero_tid_idle_probe() {
+        D_IDLE_TID.store(idle_tid, Ordering::Release);
         D_ZERO_RESOLVES.store(u64::from(zero_resolves), Ordering::Release);
     }
 }
@@ -766,13 +766,13 @@ fn report_occupancy_census() {
     feature = "boot_tests"
 ))]
 fn report_zero_tid() {
-    let swapper_tid = D_SWAPPER_TID.load(Ordering::Acquire);
+    let idle_tid = D_IDLE_TID.load(Ordering::Acquire);
     let zero_resolves = D_ZERO_RESOLVES.load(Ordering::Acquire);
-    let passed = swapper_tid != 0 && zero_resolves == 0;
+    let passed = idle_tid != 0 && zero_resolves == 0;
 
     crate::serial_println!(
-        "[PERCPU_STACK_CUSTODY_ORACLE:aarch64:leg=D:swapper_tid={}:zero_resolves={}:{}]",
-        swapper_tid,
+        "[PERCPU_STACK_CUSTODY_ORACLE:aarch64:leg=D:idle_tid={}:zero_resolves={}:{}]",
+        idle_tid,
         zero_resolves,
         if passed { "PASS" } else { "FAIL" },
     );

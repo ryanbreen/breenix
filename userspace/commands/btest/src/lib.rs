@@ -98,6 +98,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 && identifier(id)
                 && (options.is_empty() || options == ["--json"]) =>
         {
+            // The goldens were captured under umask 022, and sudo can give an account 002.
+            bu_sys::replace_umask(0o022);
             match cases::supervisor(Path::new(stage), id, !options.is_empty(), &command) {
                 Ok(result) => {
                     println!("{result}");
@@ -578,6 +580,15 @@ fn run_suite(
         &staged_suite.join("manifest.json"),
         0o444,
     )?;
+    let hosts = match fs::read_to_string(dir.join("hosts.tsv")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text.map_err(|e| format!("{}/hosts.tsv: {e}", dir.display()))?,
+    };
+    // `{version:NAME}` names a package beside the suite's own. bu's suite names userland's.
+    let package = match suite.program.as_str() {
+        "bu" => dir.join("../../../../userland/crates/bu"),
+        _ => dir.into(),
+    };
     // Several cases can share a fixture. Its first staged copy is read-only.
     let mut staged_fixtures = BTreeSet::new();
     let mut staged_inputs = BTreeSet::new();
@@ -588,9 +599,10 @@ fn run_suite(
         {
             let path = PathBuf::from("golden").join(format!("{}.{ext}", case.id));
             let dest = staged_suite.join(&path);
-            copy(&dir.join(&path), &dest, 0o644)?;
+            let source = golden(&hosts, env::consts::ARCH, &case.id, ext).unwrap_or(path);
+            copy(&dir.join(source), &dest, 0o644)?;
             if matches!(ext, "out" | "err") {
-                stage_versions(dir, &dest)?;
+                stage_versions(&package, &dest)?;
             }
             fs::set_permissions(&dest, Permissions::from_mode(0o444))
                 .map_err(|e| format!("stage {}: {e}", dest.display()))?;
@@ -648,6 +660,24 @@ fn run_suite(
         return Err(format!("case supervisor {status}"));
     }
     result
+}
+
+/// The file that hosts.tsv names in place of `golden/ID.EXT` on this architecture:
+/// `ID golden ARCH` replaces the output, the errors, and the status, and
+/// `ID stdout ARCH` the output alone.
+fn golden(hosts: &str, arch: &str, id: &str, ext: &str) -> Option<PathBuf> {
+    hosts.lines().find_map(|line| {
+        let fields: Vec<_> = line.split('\t').collect();
+        match (fields[..] == [id, "golden", arch], ext) {
+            (true, "out" | "err" | "status") => {
+                Some(format!("hosts/{arch}/golden/{id}.{ext}").into())
+            }
+            (false, "out") if fields[..] == [id, "stdout", arch] => {
+                Some(format!("hosts/{arch}/{id}.out").into())
+            }
+            _ => None,
+        }
+    })
 }
 
 fn read_cases(stdout: impl BufRead) -> Result<BTreeMap<String, Json>, String> {

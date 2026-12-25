@@ -1,4 +1,4 @@
-use libbreenix::service_logs::{KmsgFollower, LIMIT};
+use libbreenix::service_logs::{bound_system_logs, KmsgArrivals, KmsgFollower, LIMIT, SYSTEM_LOG_LIMIT};
 use std::{cell::Cell, fs, mem::ManuallyDrop, os::fd::FromRawFd, os::unix::fs::PermissionsExt,
     path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -154,6 +154,47 @@ fn external_log_changes_do_not_strand_the_cursor() {
         assert!(!log.contains("[kernel] one\n") || remove_pins);
         if !remove_pins { assert!(log.contains("reason=cursor-output-changed")); }
     }
+}
+
+#[test]
+fn a_system_log_over_its_limit_moves_on_and_four_older_ones_stay() {
+    let f = Fixture::new();
+    let read = |name: &str| fs::read(f.0.join(name)).ok();
+    let full = |byte: u8| vec![byte; SYSTEM_LOG_LIMIT as usize + 1];
+    // Neither file is there, and then one is exactly at its limit.
+    bound_system_logs(&f.0).unwrap();
+    assert_eq!(fs::read_dir(&f.0).unwrap().count(), 0);
+    fs::write(f.0.join("syslog"), &full(b'0')[1..]).unwrap();
+    bound_system_logs(&f.0).unwrap();
+    assert!(read("syslog.1").is_none());
+    for byte in b"abcdef" {
+        fs::write(f.0.join("syslog"), full(*byte)).unwrap();
+        fs::write(f.0.join("auth.log"), b"one line\n").unwrap();
+        bound_system_logs(&f.0).unwrap();
+        assert_eq!(read("syslog"), Some(Vec::new()));
+    }
+    let kept = |index| read(&format!("syslog.{index}")).map(|bytes| bytes[0]);
+    assert_eq!([1, 2, 3, 4, 5].map(kept), [Some(b'f'), Some(b'e'), Some(b'd'), Some(b'c'), None]);
+    assert_eq!(read("auth.log").unwrap(), b"one line\n");
+    for name in ["syslog", "syslog.1"] {
+        assert_eq!(fs::metadata(f.0.join(name)).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+}
+
+#[test]
+fn an_idle_record_device_asks_for_a_snapshot_once_a_minute() {
+    use std::io::Write;
+    let device = std::env::temp_dir().join(format!("blogd-arrivals-{}", std::process::id()));
+    let mut arrivals = KmsgArrivals::new(&device);
+    // No such device: every poll takes a snapshot, as it did without records.
+    assert!((0..5).all(|_| arrivals.poll()));
+    fs::write(&device, b"6,1,1,-;boot\n").unwrap();
+    // The records there are, the poll after them, and then one poll in 240.
+    let mut due = |polls| (0..polls).filter(|_| arrivals.poll()).collect::<Vec<usize>>();
+    assert_eq!(due(500), [0, 1, 241, 481]);
+    fs::OpenOptions::new().append(true).open(&device).unwrap().write_all(b"6,2,2,-;more\n").unwrap();
+    assert_eq!(due(200), [0, 1]);
+    fs::remove_file(&device).unwrap();
 }
 
 // fchown(2) reports a refusal as -1 with errno set: EBADF for a bad descriptor,

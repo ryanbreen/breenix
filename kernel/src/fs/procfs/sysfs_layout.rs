@@ -28,6 +28,7 @@
 //!   since the epoch); the sysfs-dev document's `dev`, `MAJOR:MINOR`. By the
 //!   sysfs-devices-power document, a device that cannot wake the system from
 //!   a sleep state has no `power/wakeup` file; Breenix has no sleep states.
+//! - The block devices: `sysfs_block.rs`.
 //! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
 //!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
 //!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
@@ -43,6 +44,10 @@
 use super::text::render;
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
+
+#[path = "sysfs_block.rs"]
+mod block;
+pub use block::{Device as BlockDevice, Number as BlockNumber, Storage};
 
 /// statfs(2) `f_type` for sysfs.
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;
@@ -112,6 +117,7 @@ pub enum Node {
     RtcClass,
     Rtc,
     RtcFile(RtcFile),
+    Storage(Storage),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,6 +184,8 @@ pub trait Facts {
     fn rtc_time(&self) -> Result<(u64, [i32; 9]), i32>;
     /// When the clock's alarm will next match; absent while it is off.
     fn rtc_wake(&self) -> Result<Option<u64>, i32>;
+    /// Each block device, a disk before its partitions.
+    fn block_devices(&self, each: &mut dyn FnMut(&BlockDevice<'_>)) -> Result<(), i32>;
 }
 
 const CPU_LISTS: [(&str, CpuList); 5] = [
@@ -271,7 +279,19 @@ impl Node {
                 | Self::Watchdog
                 | Self::RtcClass
                 | Self::Rtc
-        )
+        ) || matches!(self, Self::Storage(storage) if storage.directory())
+    }
+
+    pub fn link(self) -> bool {
+        matches!(self, Self::Storage(storage) if storage.link())
+    }
+
+    /// Where a link leads, from the directory it is in.
+    pub fn target(self, facts: &dyn Facts) -> Result<String, i32> {
+        match self {
+            Self::Storage(storage) => storage.target(facts),
+            _ => Err(ENOENT),
+        }
     }
 
     /// The files a write to would change hotplug or pool state; each such
@@ -290,6 +310,7 @@ impl Node {
     pub fn mode(self) -> u32 {
         match self {
             Self::Root => 0o040555,
+            node if node.link() => 0o120777,
             node if node.directory() => 0o040755,
             node if node.writable() => 0o100644,
             _ => 0o100444,
@@ -314,6 +335,7 @@ impl Node {
             Self::Watchdog => 13,
             Self::RtcClass => 14,
             Self::Rtc => 15,
+            Self::Storage(storage) => storage.inode(),
             Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::RtcFile(file) => 0x400 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
@@ -332,6 +354,11 @@ impl Node {
             (Root, "devices") => Some(Devices),
             (Root, "kernel") => Some(Kernel),
             (Root, "class") => Some(Class),
+            (Root, "block") => Some(Storage(block::Storage::Index(block::Index::Disks))),
+            (Root, "dev") => Some(Storage(block::Storage::Dev)),
+            (Devices, "block") => Some(Storage(block::Storage::Home)),
+            (Class, "block") => Some(Storage(block::Storage::Index(block::Index::Class))),
+            (Storage(storage), _) => storage.child(name, facts).map(Storage),
             (Class, "watchdog") => Some(WatchdogClass),
             (WatchdogClass, "watchdog0") => Some(Watchdog),
             (Watchdog, _) => WATCHDOG_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| WatchdogFile(f)),
@@ -377,13 +404,14 @@ impl Node {
         };
         match self {
             Node::Root => {
-                push(format_args!("devices"))?;
-                push(format_args!("kernel"))?;
-                push(format_args!("class"))?;
+                for name in ["devices", "kernel", "class", "block", "dev"] {
+                    push(format_args!("{name}"))?;
+                }
             }
             Node::Class => {
                 push(format_args!("watchdog"))?;
                 push(format_args!("rtc"))?;
+                push(format_args!("block"))?;
             }
             Node::RtcClass => {
                 if facts.rtc().is_some() {
@@ -401,7 +429,11 @@ impl Node {
                     push(format_args!("{name}"))?;
                 }
             }
-            Node::Devices => push(format_args!("system"))?,
+            Node::Devices => {
+                push(format_args!("system"))?;
+                push(format_args!("block"))?;
+            }
+            Node::Storage(storage) => storage.list(facts, &mut push)?,
             Node::System => {
                 push(format_args!("cpu"))?;
                 push(format_args!("memory"))?;
@@ -490,6 +522,7 @@ impl Node {
                     line(out, format_args!("{zone}"))
                 }
             },
+            Node::Storage(storage) => storage.read(facts, out),
             Node::Huge(_) => line(out, format_args!("0")),
             Node::WatchdogFile(file) => {
                 let dog = facts.watchdog();

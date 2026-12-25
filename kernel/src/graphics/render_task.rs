@@ -104,7 +104,7 @@ fn wait_for_next_tick() {
         // The switch below answers any reschedule asked of this CPU, as the
         // idle loop's does; left set, the request would preempt the thread
         // this CPU switches to.
-        let _ = scheduler::check_and_clear_need_resched();
+        let _ = scheduler::take_resched_wanted();
         scheduler::schedule();
         if scheduler::thread_state(tid) != Some(ThreadState::BlockedOnTimer) {
             break;

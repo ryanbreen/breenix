@@ -35,7 +35,7 @@ pub mod task { pub mod scheduler {
 pub mod per_cpu {
     pub struct Thread { pub signals: alloc::sync::Arc<crate::signal::ThreadSignals> }
     pub fn is_initialized() -> bool { false }
-    pub fn in_interrupt() -> bool { true }
+    pub fn in_irq_context() -> bool { true }
     pub fn current_thread() -> Option<Thread> { None }
 }
 pub mod signal {

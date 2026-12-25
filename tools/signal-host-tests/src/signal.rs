@@ -11,3 +11,5 @@ pub mod constants;
 pub mod types;
 
 pub use crate::stubs::timers;
+#[cfg(test)]
+pub use types::ThreadSignals;

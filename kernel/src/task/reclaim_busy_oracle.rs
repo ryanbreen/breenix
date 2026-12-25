@@ -343,12 +343,12 @@ fn caller_held_cpu() -> Option<usize> {
     use crate::arch_impl::PerCpuOps;
     #[cfg(target_arch = "aarch64")]
     let (count, cpu) = (
-        crate::per_cpu_aarch64::preempt_count(),
+        crate::per_cpu_aarch64::context_count(),
         crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id(),
     );
     #[cfg(target_arch = "x86_64")]
     let (count, cpu) = (
-        crate::per_cpu::preempt_count(),
+        crate::per_cpu::context_count(),
         crate::arch_impl::x86_64::percpu::X86PerCpu::cpu_id(),
     );
     (count != 0).then_some(cpu as usize)

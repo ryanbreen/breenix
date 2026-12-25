@@ -1,15 +1,15 @@
-//! Spinlock implementation with preempt_count integration
+//! Spinlock implementation with context_count integration
 //!
 //! This matches Linux kernel spinlock semantics where acquiring
-//! a spinlock disables preemption via preempt_count.
+//! a spinlock disables preemption via context_count.
 
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// A simple spinlock that integrates with preempt_count
+/// A simple spinlock that integrates with context_count
 ///
-/// When a spinlock is acquired, it increments preempt_count to disable
-/// preemption. When released, it decrements preempt_count and may trigger
+/// When a spinlock is acquired, it increments context_count to disable
+/// preemption. When released, it decrements context_count and may trigger
 /// scheduling if needed.
 pub struct SpinLock {
     locked: AtomicBool,
@@ -25,12 +25,12 @@ impl SpinLock {
 
     /// Acquire the spinlock
     ///
-    /// This disables preemption by incrementing preempt_count,
+    /// This disables preemption by incrementing context_count,
     /// then spins until the lock is acquired.
     pub fn lock(&self) -> SpinLockGuard<'_> {
         // Disable preemption FIRST before trying to acquire the lock
         // This prevents being preempted while holding the lock
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
 
         // Now spin until we acquire the lock
         while self
@@ -51,7 +51,7 @@ impl SpinLock {
     #[allow(dead_code)]
     pub fn try_lock(&self) -> Option<SpinLockGuard<'_>> {
         // Disable preemption first
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
 
         // Try to acquire the lock
         if self
@@ -62,7 +62,7 @@ impl SpinLock {
             Some(SpinLockGuard { lock: self })
         } else {
             // Failed to acquire, re-enable preemption
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             None
         }
     }
@@ -71,7 +71,7 @@ impl SpinLock {
     fn unlock(&self) {
         self.locked.store(false, Ordering::Release);
         // Re-enable preemption, which may trigger scheduling
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 }
 
@@ -159,12 +159,12 @@ pub fn test_spinlock_preemption() {
     log::info!("Testing spinlock preemption integration...");
 
     let lock = SpinLock::new();
-    let initial_count = crate::per_cpu::preempt_count();
+    let initial_count = crate::per_cpu::context_count();
     log::info!("Initial preempt_count: {:#x}", initial_count);
 
     // Acquire the lock
     let guard = lock.lock();
-    let with_lock_count = crate::per_cpu::preempt_count();
+    let with_lock_count = crate::per_cpu::context_count();
     log::info!("With spinlock held: {:#x}", with_lock_count);
 
     // Preempt count should be incremented
@@ -176,7 +176,7 @@ pub fn test_spinlock_preemption() {
 
     // Release the lock
     drop(guard);
-    let after_release = crate::per_cpu::preempt_count();
+    let after_release = crate::per_cpu::context_count();
     log::info!("After spinlock release: {:#x}", after_release);
 
     // Preempt count should be back to initial

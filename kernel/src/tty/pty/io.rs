@@ -1,5 +1,6 @@
 //! read(2) and write(2) on pseudo-terminal descriptors.
 
+use super::pair::PTY_BUFFER_SIZE;
 use super::PtyPair;
 use crate::syscall::blocking_io::wait_prepared;
 use crate::syscall::errno::{EAGAIN, EIO};
@@ -7,30 +8,30 @@ use crate::syscall::SyscallResult;
 use crate::task::thread::ThreadState;
 use crate::tty::ctty::TtyRef;
 use crate::tty::jobctl::{self, JobOp};
+use crate::tty::{check_read_range, copy_read};
 use alloc::sync::Arc;
-
-/// The most a master read returns: more than its ring (4095 bytes) ever holds.
-const READ_MAX: u64 = super::pair::PTY_BUFFER_SIZE as u64;
 
 /// read(2) on a master: the slave's output.
 pub fn read_master(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool) -> SyscallResult {
-    let count = count.min(READ_MAX) as usize;
+    // More than the ring (4095 bytes) ever holds.
+    let mut output = [0; PTY_BUFFER_SIZE];
+    let count = count.min(output.len() as u64) as usize;
     loop {
         let outcome = {
             let mut ring = pair.slave_to_master.lock();
-            let (taken, result) = ring.read_user(buf_ptr, count);
-            // Taken bytes made room even when their copy faulted.
+            if let Err(e) = check_read_range(buf_ptr, count.min(ring.available())) {
+                return SyscallResult::Err(e as u64);
+            }
+            let taken = ring.read(&mut output[..count]);
             if taken > 0 {
                 drop(ring);
+                // They made room, also when their copy faults.
                 pair.drain_echo();
-                pair.slave_writers.wake_up();
-                return match result {
+                pair.slave_writers.notify_all();
+                return match copy_read(buf_ptr, &output[..taken]) {
                     Ok(n) => SyscallResult::Ok(n as u64),
                     Err(e) => SyscallResult::Err(e as u64),
                 };
-            }
-            if let Err(e) = result {
-                return SyscallResult::Err(e as u64);
             }
             // Linux: once the slave has been opened and every slave fd is
             // closed, the master reads the buffered output and then EIO.
@@ -41,7 +42,7 @@ pub fn read_master(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: b
                 return SyscallResult::Err(EAGAIN as u64);
             }
             pair.master_readers
-                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+                .begin_wait_if(ThreadState::BlockedOnIO, None, || {
                     ring.is_empty() && !pair.has_slave_hung_up()
                 })
         };
@@ -82,7 +83,7 @@ pub fn write_master(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool) -> Sysc
         let outcome = {
             let ldisc = pair.ldisc.lock();
             pair.master_writers
-                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+                .begin_wait_if(ThreadState::BlockedOnIO, None, || {
                     (!ldisc.input_room() || pair.master_output_stopped()) && !pair.has_slave_hung_up()
                 })
         };
@@ -93,47 +94,49 @@ pub fn write_master(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool) -> Sysc
     SyscallResult::Ok(done as u64)
 }
 
-/// write(2) on a slave: output to the master. A blocking write waits for
-/// room in the master's buffer, and while output is stopped (TCXONC), until
-/// the whole of `data` is written. A description the slave was revoked from
-/// (`opened`, `tty::revoke`) writes no further bytes: EIO.
+/// write(2) on a slave: output to the master, processed as the attributes say
+/// (POSIX.1-2024 11.1.8). A blocking write waits for room in the master's ring,
+/// and while output is suspended, until all of `data` is written. `opened` is
+/// the description's open-clock stamp: once the slave is revoked from it, or
+/// the master has closed, the write fails with EIO. Job control is asked again
+/// after each wait, which can last until the caller is in the background.
 pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: u64) -> SyscallResult {
-    // A hung-up slave fails writes with EIO before any job-control check.
-    if pair.master_closed() || pair.revoked_since(opened) {
-        return SyscallResult::Err(EIO as u64);
-    }
-    if let Err(e) = jobctl::check(&TtyRef::Pty(pair.clone()), JobOp::Write) {
-        return SyscallResult::Err(e as u64);
-    }
-    pair.drain_echo();
+    let terminal = TtyRef::Pty(pair.clone());
+    let gone = || pair.master_closed() || pair.revoked_since(opened);
     let mut done = 0;
     while done < data.len() {
-        if pair.master_closed() || pair.revoked_since(opened) {
+        if gone() {
             return progress_or(done, EIO);
         }
-        // The output settings are read on every pass, so a writer that
-        // waited writes with the settings in force when it resumes.
-        let termios = pair.termios_snapshot();
-        let onlcr = termios.is_opost() && termios.is_onlcr();
+        if let Err(error) = jobctl::check(&terminal, JobOp::Write) {
+            return progress_or(done, error);
+        }
+        // Echo of earlier input goes before this output.
+        pair.drain_echo();
         let outcome = {
+            // Held until the wait is registered: a change of the settings comes
+            // before this look at them or wakes the writer after it.
+            let ldisc = pair.ldisc.lock();
+            let onlcr = ldisc.termios().is_opost() && ldisc.termios().is_onlcr();
             let mut ring = pair.slave_to_master.lock();
             if !pair.output_stopped() {
-                let n = PtyPair::put_output(&mut ring, &data[done..], onlcr);
-                if n > 0 {
+                let written = PtyPair::put_output(&mut ring, &data[done..], onlcr);
+                if written > 0 {
                     drop(ring);
-                    done += n;
-                    pair.master_readers.wake_up();
+                    drop(ldisc);
+                    done += written;
+                    pair.master_readers.notify_all();
                     continue;
                 }
             }
             if nonblocking {
                 return progress_or(done, EAGAIN);
             }
-            // Nothing fit: the ring has less room than the next byte needs
-            // (two for a translated newline), or output is stopped.
+            // A translated newline goes in whole.
+            let needed = if onlcr && data[done] == b'\n' { 2 } else { 1 };
             pair.slave_writers
-                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
-                    (pair.output_stopped() || ring.space() < 2) && !pair.master_closed() && !pair.revoked_since(opened)
+                .begin_wait_if(ThreadState::BlockedOnIO, None, || {
+                    (pair.output_stopped() || ring.space() < needed) && !gone()
                 })
         };
         if let Err(error) = wait_prepared(&pair.slave_writers, outcome) {

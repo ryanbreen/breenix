@@ -214,6 +214,12 @@ read end of the capture pipe after that many bytes, for producers such as
 Each capture is limited to 1 MiB. The [yes invocation] and [common options]
 manual sections define the interface for the hand-written `yes` goldens.
 
+Where an answer depends on the architecture, the suite's `hosts.tsv` has a row of
+three fields with a tab between them. On an x86_64 box, `ID golden x86_64` takes
+the case's files from `hosts/x86_64/golden/ID.{out,err,status}`, and
+`ID stdout x86_64` takes only its output, from `hosts/x86_64/ID.out`. The other
+rows are for Wonderland's tests on other systems.
+
 The runner's suite includes `fixtures/wrong-usage-help.out`. Substitute it
 for `golden/usage-help.out` in a disposable suite copy to exercise the
 failing diff. The regular golden matches the runner's usage message.
@@ -320,9 +326,9 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   root with its case directory as the root directory (chroot(2)), so the
   command reads the fixture's `etc/passwd`, `etc/group`, and `etc/shadow`
   and not the box's. The case needs a fixture with those three files. The
-  supervisor copies the program to its own path inside the directory and
-  the box's `/bin/sh` to `bin/sh`; both copies count against the suite's
-  scratch budget. The directory has no `/dev`, so a fixture supplies any
+  supervisor copies the program and the box's `/bin/sh` once for the suite,
+  and links them into the directory, at the program's own path and `bin/sh`.
+  They do not count against the suite's scratch budget. The directory has no `/dev`, so a fixture supplies any
   file the command writes there, such as a regular `dev/kmsg`, and the
   command reaches its terminal only through descriptors it already holds.
   bcapture mounts the same three files over the reference image's.
@@ -343,11 +349,11 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   restores foreground and log routing outside the case process group.
   The font is fixed at boot. The fixture protects the keyboard mode
   and the two key positions it exercises.
-* Run the privileged `adjtimex` suite only on the ARM64 development VM
-  with the current btest. The supervisor snapshots the clock, supplies
+* Run the privileged `adjtimex` suite on a Breenix machine that nothing
+  is timing, with the current btest. The supervisor snapshots the clock, supplies
   distinct `{frequency}`, `{tick}` and `{offset}` arguments, checks the
-  kernel settings and shared clock page, then restores the original rate
-  and elapsed wall time before the final readback.
+  kernel settings and shared clock page, then restores the original rate,
+  elapsed wall time, and error bounds before the final readback.
 
 ### Text console
 

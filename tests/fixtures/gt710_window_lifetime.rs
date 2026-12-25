@@ -196,7 +196,7 @@ mod process {
         // LIMITS_RESERVE
     }
     use crate::memory::address_space::AddressSpace;
-    pub struct Process{pub space:Arc<AddressSpace>,pub thread_group_id:Option<u64>,pub exit_started:bool,pub group_exit_code:Option<i32>,pub terminated:bool}
+    pub struct Process{pub space:Arc<AddressSpace>,pub thread_group_id:Option<u64>,pub exit_started:bool,pub group_end_status:Option<i32>,pub terminated:bool}
     impl Process {
         pub fn is_terminated(&self)->bool{self.terminated}
     }
@@ -206,7 +206,7 @@ mod process {
             let owner=Arc::new(AddressSpace::new(7));
             let holder=Arc::new(AddressSpace::new(8));
             let rows=[(7,7,owner.clone()),(8,8,holder),(9,7,owner)].into_iter().map(|(id,group,space)|
-                (id,Process{space,thread_group_id:Some(group),exit_started:false,group_exit_code:None,terminated:false})).collect();
+                (id,Process{space,thread_group_id:Some(group),exit_started:false,group_end_status:None,terminated:false})).collect();
             Self{rows}
         }
         pub fn get_process(&self,id:ProcessId)->Option<&Process>{self.rows.get(&id.0)}
@@ -337,7 +337,7 @@ mod window {
     impl Caller{pub fn current()->Result<Self,i32>{Ok(Self{tgid:7})}pub fn is_root(&self)->bool{true}}
     #[derive(Default)] pub struct Waits{pub acquire:Queue,pub events:Queue}
     #[derive(Default)] pub struct Queue;
-    impl Queue{fn wake_up(&self){}}
+    impl Queue{fn notify_all(&self){}}
     pub struct Buffer{pub mem:Arc<Target>}
     pub struct Tree{pub bytes:Vec<u8>}
     impl Tree{fn len(&self)->u64{self.bytes.len() as u64}}
@@ -346,7 +346,7 @@ mod window {
     pub struct Present{pub shown:()}
     pub struct State;
     impl State{fn uncover(&mut self,_:()){}}
-    #[derive(Clone,Copy)] pub struct Claim{pub holder:u64}
+    #[derive(Clone,Copy)] pub struct Claim{pub holder:u64,pub grant:u64}
     // REMNANT
     pub struct Registry{pub windows:BTreeMap<u64,Window>,pub remnants:Rows<u64,Remnant>,pub claim:Option<Claim>,pub present:State}
     impl Registry{
@@ -358,6 +358,7 @@ mod window {
     mod who{use super::Caller;pub fn owner(o:bool,_:bool,_:&Caller)->bool{o}}
     pub mod mem{
         pub use super::Tree as Mem;
+        pub fn revoke_claim(_:u64){panic!("no process here holds the compositor claim")}
         pub fn unmap(tree:&Mem,_:u64){
             let space=crate::space_of(7).unwrap();
             let mapping=space.write();

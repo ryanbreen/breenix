@@ -5,7 +5,7 @@
 //! read and write ends of a pipe.
 
 use crate::syscall::errno::{EAGAIN, EPIPE};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +26,7 @@ pub enum WriteAttempt {
 /// PM guard first (P-2/#919; see `Process::close_all_fds()`).
 #[must_use = "close notifications must be delivered via deliver() or deliver_deferred()"]
 pub struct CloseNotifications {
-    writers: Option<Arc<WaitQueueHead>>,
+    writers: Option<Arc<WaitQueue>>,
 }
 
 impl CloseNotifications {
@@ -37,7 +37,7 @@ impl CloseNotifications {
     /// (Level 1 under Level 2 is a lock-order violation; see `scheduler.rs`).
     pub fn deliver(self) {
         if let Some(queue) = self.writers {
-            queue.wake_up();
+            queue.notify_all();
         }
     }
 
@@ -45,10 +45,10 @@ impl CloseNotifications {
     /// other lock that must not nest under SCHEDULER). Routes through the
     /// lock-free ISR wake buffer instead of acquiring the scheduler lock
     /// inline in the common case (the buffer's own full-buffer fallback can
-    /// still take it); see `WaitQueueHead::wake_up_deferred()`.
+    /// still take it); see `WaitQueue::notify_all_deferred()`.
     pub fn deliver_deferred(self) {
         if let Some(queue) = self.writers {
-            queue.wake_up_deferred();
+            queue.notify_all_deferred();
         }
     }
 }
@@ -111,7 +111,7 @@ pub struct PipeBuffer {
     /// Threads waiting to read from this pipe
     read_waiters: Vec<u64>,
     /// Data writers, distinct from FIFO open waiters and legacy pipe readers.
-    pub write_waiters: Arc<WaitQueueHead>,
+    pub write_waiters: Arc<WaitQueue>,
     /// Changes on the read side (data written, a writer gone) and on the
     /// write side (data read, a reader gone), for edge-triggered epoll.
     rx_changes: u64,
@@ -147,7 +147,7 @@ impl PipeBuffer {
             writers: 0,
             hangup: false,
             read_waiters: Vec::new(),
-            write_waiters: Arc::try_new(WaitQueueHead::new()).map_err(|_| 12)?,
+            write_waiters: Arc::try_new(WaitQueue::new()).map_err(|_| 12)?,
             rx_changes: 0,
             tx_changes: 0,
         })
@@ -184,7 +184,7 @@ impl PipeBuffer {
         self.len -= read;
         self.tx_changes = self.tx_changes.wrapping_add(u64::from(read > 0));
         if read > 0 {
-            self.write_waiters.wake_up();
+            self.write_waiters.notify_all();
         }
         Ok(read)
     }
@@ -320,6 +320,10 @@ impl PipeBuffer {
         Ok(())
     }
 
+    pub fn has_read_waiter(&self, tid: u64) -> bool {
+        self.read_waiters.contains(&tid)
+    }
+
     /// Unregister a thread from the read wait list
     #[allow(dead_code)]
     pub fn remove_read_waiter(&mut self, tid: u64) {
@@ -376,7 +380,7 @@ impl PipeBuffer {
         if grew {
             // Room for writing appeared: the write side changed.
             self.tx_changes = self.tx_changes.wrapping_add(1);
-            self.write_waiters.wake_up();
+            self.write_waiters.notify_all();
         }
         Ok(old)
     }

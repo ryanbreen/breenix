@@ -183,9 +183,9 @@ pub fn end_thread(exit_code: i32) -> SyscallResult {
         log::error!("sys_exit: No current thread in scheduler");
     }
 
-    // Force an immediate reschedule by setting the need_resched flag
+    // Force an immediate reschedule by setting the resched_wanted flag
     // This ensures the terminated thread won't continue executing
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 
     // The terminated thread should never run again
     // The reschedule will happen when we return from the syscall
@@ -529,18 +529,17 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         != 0,
                     opened: fd_entry.opened(),
                 },
-                FdKind::ProcfsFile {
-                    source: crate::fs::procfs::ProcEntryType::Sysctl(node), ..
-                } if node.writable() => {
-                    WriteOperation::Sysctl(*node, fd_entry.open_description())
+                FdKind::ProcfsFile(file) => {
+                    use crate::fs::procfs::ProcEntryType;
+                    match file.source {
+                        ProcEntryType::Sysctl(node) if node.writable() => {
+                            WriteOperation::Sysctl(node, fd_entry.open_description())
+                        }
+                        ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
+                        ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
+                        _ => WriteOperation::Ebadf,
+                    }
                 }
-                FdKind::ProcfsFile {
-                    source: crate::fs::procfs::ProcEntryType::PidOomScoreAdj(pid), ..
-                } => WriteOperation::OomScoreAdj(*pid),
-                FdKind::ProcfsFile {
-                    source: crate::fs::procfs::ProcEntryType::Sysfs(node), ..
-                } if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
-                FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
             }
@@ -951,10 +950,10 @@ fn read_pipe(
                         return SyscallResult::Err(e as u64);
                     }
 
-                    crate::per_cpu::preempt_enable();
+                    crate::per_cpu::preemption_release();
                     crate::task::scheduler::yield_current();
                     crate::arch_halt_while_blocked();
-                    crate::per_cpu::preempt_disable();
+                    crate::per_cpu::preemption_hold();
 
                     let still_blocked = crate::task::scheduler::with_current(|sched| {
                         if let Some(thread) = sched.current_thread_mut() {
@@ -1272,10 +1271,10 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                                 return SyscallResult::Err(e as u64);
                             }
 
-                            crate::per_cpu::preempt_enable();
+                            crate::per_cpu::preemption_release();
                             crate::task::scheduler::yield_current();
                             crate::arch_halt_while_blocked();
-                            crate::per_cpu::preempt_disable();
+                            crate::per_cpu::preemption_hold();
 
                             let still_blocked = crate::task::scheduler::with_current(|sched| {
                                 if let Some(thread) = sched.current_thread_mut() {
@@ -1479,42 +1478,21 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 crate::tty::slave_read::read(hold.pair(), buf_ptr, count, is_nonblocking, opened)
             }
         }
-        FdKind::ProcfsFile {
-            ref content,
-            position,
-            ..
-        } => {
+        FdKind::ProcfsFile(file) => {
             // A root-opened configuration fd can survive a UID drop or
             // cross a Unix socket. Recheck the PCI header boundary on read.
-            let count = if process.cred.euid != 0 && matches!(fd_entry.kind,
-                FdKind::ProcfsFile { source: crate::fs::procfs::ProcEntryType::Bus(
-                    crate::fs::procfs::bus::Node::Config(..)), .. }) {
-                count.min(64usize.saturating_sub(*position) as u64)
-            } else { count };
-            let content = content.clone();
-            let pos = *position;
+            let end = if process.cred.euid != 0 && matches!(file.source,
+                crate::fs::procfs::ProcEntryType::Bus(crate::fs::procfs::bus::Node::Config(..))) {
+                64
+            } else { usize::MAX };
+            let file = file.clone();
             drop(manager_guard);
-            // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
-            let copied = content.read_with(pos, count as usize, |offset, chunk| {
+            match file.read(end, count as usize, |offset, chunk| {
                 copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
-            });
-            let to_copy = match copied {
-                Ok(0) => return SyscallResult::Ok(0),
-                Ok(copied) => copied,
-                Err(_) => return SyscallResult::Err(14), // EFAULT
-            };
-            // Update position - re-acquire the manager lock
-            let mut mg = crate::process::manager();
-            if let Some(manager) = &mut *mg {
-                if let Some((_pid, process)) = manager.find_process_by_thread_mut(thread_id) {
-                    if let Some(fd_entry) = process.fd_table.get_mut(fd as i32) {
-                        if let FdKind::ProcfsFile { position, .. } = &mut fd_entry.kind {
-                            *position += to_copy;
-                        }
-                    }
-                }
+            }) {
+                Ok(copied) => SyscallResult::Ok(copied as u64),
+                Err(errno) => SyscallResult::Err(errno),
             }
-            SyscallResult::Ok(to_copy as u64)
         }
         FdKind::ProcfsDirectory { .. } => {
             // Cannot read from directory with read() - must use getdents
@@ -1624,7 +1602,7 @@ pub fn sys_clone_fork_with_frame(
 /// (`process/mod.rs`'s `#[cfg(not(target_arch = "aarch64"))] manager()` arm).
 ///
 /// Timer dispatch uses non-blocking process-manager acquisition and re-arms
-/// need_resched when the lock is held. Fault handlers also use try_manager,
+/// resched_wanted when the lock is held. Fault handlers also use try_manager,
 /// except the user page-fault and GPF termination arms. Those blocking arms
 /// cannot be reached by a kernel-mode fork on the same CPU; on another CPU
 /// the runnable fork holder can release the lock. See interrupts.rs and
@@ -1852,10 +1830,10 @@ pub fn sys_fork() -> SyscallResult {
 /// It's called on every exec syscall, and serial I/O causes CI timing issues.
 #[cfg(all(target_arch = "x86_64", feature = "testing"))]
 /// The program image at `path`, the identity its set-ID bits confer, and its
-/// physical absolute pathname.
+/// file.
 fn load_elf_from_ext2(
     path: impl AsRef<[u8]>,
-) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, Vec<u8>), i32> {
+) -> Result<(crate::exec_elf::Image, crate::process::credentials::ExecIdentity, alloc::sync::Arc<crate::fs::vfs::exec::Executable>), i32> {
     let cred = crate::fs::permissions::Credentials::current(false).map_err(|errno| errno as i32)?;
     crate::fs::vfs::exec::load_image(path, &cred, crate::syscall::exec::caller_killed,
         crate::exec_elf::Purpose::Exec)
@@ -1988,10 +1966,10 @@ pub fn sys_execv_with_frame(
     {
         // Load ELF binary WITH interrupts enabled - ext2 I/O needs timer interrupts
         // for proper VirtIO operation
-        let (elf_vec, (image_identity, exe_path)) =
+        let (elf_vec, (image_identity, exe)) =
             match super::exec::read_image(program_name, &mut arguments, |path| {
                 match load_elf_from_ext2(path) {
-                    Ok((data, identity, path)) => Ok((data, (identity, Some(path)))),
+                    Ok((data, identity, exe)) => Ok((data, (identity, Some(exe)))),
                     // A test image has no pathname in the filesystem.
                     Err(errno) if errno == super::errno::ENOENT && !program_name.contains(&b'/') => {
                         core::str::from_utf8(program_name).ok()
@@ -2049,7 +2027,7 @@ pub fn sys_execv_with_frame(
             current_pid,
             elf_vec,
             Some(&process_name),
-            exe_path,
+            exe,
             &argv_slices,
             &envp_slices,
             image_identity,
@@ -2192,7 +2170,7 @@ pub fn sys_execv_with_frame(
         // section 2.1, #713 anti-vacuity / precheck section 4.6). This read happens with
         // interrupts enabled, before any lock is taken — see this function's own
         // top-of-file comment; do not move it inside the masked section below (X2).
-        let (elf_vec, (image_identity, exe_path)) =
+        let (elf_vec, (image_identity, exe)) =
             match super::exec::read_image(program_name, &mut arguments, |path| {
                 crate::boot::init_image::read_program_image(path)
                     .map(|(data, identity, path)| (data, (identity, path)))
@@ -2251,7 +2229,7 @@ pub fn sys_execv_with_frame(
             current_pid,
             elf_vec,
             Some(&process_name),
-            Some(exe_path),
+            Some(exe),
             &argv_slices,
             &envp_slices,
             image_identity,
@@ -2445,7 +2423,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
         super::staging::append_bytes(resolved_path.as_mut_vec(), program_path.as_bytes());
     }
 
-    let (elf_vec, exe_path) = match crate::boot::init_image::read_program(&resolved_path) {
+    let (elf_vec, exe) = match crate::boot::init_image::read_program(&resolved_path) {
         Ok(image) => image,
         Err(errno) => return SyscallResult::Err(errno as u64),
     };
@@ -2514,7 +2492,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
         let mut manager_guard = crate::process::manager();
         match *manager_guard {
             Some(ref mut manager) => {
-                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe_path), reclaim_room)
+                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe), reclaim_room)
             }
             None => Err("Process manager not available"),
         }
@@ -2825,18 +2803,18 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
     //   * An asynchronous bottom half CAN block on this lock, so the guard is
     //     not "no asynchronous waiter for PM exists": `net/udp.rs`'s
     //     `handle_udp` takes the blocking `with_process_manager()`, and
-    //     it is reached from `net/mod.rs`'s `net_rx_softirq_handler`, which
-    //     `task::softirqd::do_softirq()` runs at IRQ exit on both architectures
+    //     it is reached from `net/mod.rs`'s `receive_deferred`, which
+    //     `task::deferred_work::run_deferred()` runs at IRQ exit on both architectures
     //     (`arch_impl/aarch64/exception.rs`'s `handle_irq`, `per_cpu.rs`'s
-    //     `irq_exit`). What makes waiting here safe is narrower: no bottom half
+    //     `device_irq_end`). What makes waiting here safe is narrower: no bottom half
     //     can run on THIS CPU while this frame awaits or owns the lock.
     //     - aarch64: `manager()` executes `msr daifset, #0xf` before it takes
     //       the mutex and restores DAIF only in `Drop` (`process/mod.rs`), so no
     //       IRQ -- hence no softirq -- is taken across the wait or the hold.
     //     - x86_64: `manager()` masks no interrupt state, but `rust_syscall_handler`
-    //       brackets the whole syscall in `preempt_disable`/`preempt_enable`
-    //       (`syscall/handler.rs`), and `per_cpu::irq_exit()` runs
-    //       `do_softirq()` only when `preempt_count() == 0`.
+    //       brackets the whole syscall in `preemption_hold`/`preemption_release`
+    //       (`syscall/handler.rs`), and `per_cpu::device_irq_end()` runs
+    //       `run_deferred()` only when `context_count() == 0`.
     //     A peer CPU's softirq that blocks on PM waits this window out; the wait
     //     is one-directional, so it cannot close a cycle: 0 of the 2 operations
     //     inside this window (the process lookup and the `fd_table` mutation)
@@ -3663,7 +3641,7 @@ fn change_credentials(
         // process's identity: an exec past its kill commits the identity it
         // checked then (`ProcessManager::recheck_exec_room`). The pending
         // SIGKILL ends the thread at its return.
-        if caller.group_exit_code.is_some() {
+        if caller.group_end_status.is_some() {
             return SyscallResult::Err(super::errno::EINTR as u64);
         }
         let mut credentials = caller.cred.clone();

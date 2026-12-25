@@ -271,11 +271,11 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             if !crate::fs::vfs::release_path_cache() {
                 return err(EAGAIN);
             }
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
             let magazines = crate::memory::kmem::release_slab_caches();
             let gpu = magazines && crate::gpu::release_table_spare();
             let windows = magazines && crate::window::release_spare();
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             let slab = crate::memory::kmem::release_slab_caches();
             let spans = crate::memory::large::release_kept_spans();
             if block.kept != 0 || !magazines || !gpu || !windows || !slab || !spans {
@@ -292,7 +292,7 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
 /// Op 7's slot: the one process held inside its next exec's image population.
 static EXEC_STALL: exec_stall::ExecStall = exec_stall::ExecStall::new();
 /// Where a held exec parks; a release wakes it.
-static EXEC_STALL_WAKE: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static EXEC_STALL_WAKE: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 
 const _: () = {
     use gpu_abi::stall_exec as abi;
@@ -334,7 +334,7 @@ fn stall_exec_control(arg: u64, len: u64) -> SyscallResult {
         }
         action::RELEASE => {
             if EXEC_STALL.release() {
-                EXEC_STALL_WAKE.wake_up();
+                EXEC_STALL_WAKE.notify_all();
             }
             SyscallResult::Ok(0)
         }

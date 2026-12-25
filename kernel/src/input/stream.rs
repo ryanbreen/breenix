@@ -3,7 +3,7 @@
 use crate::{
     ipc::object::{Deliver, IpcFile},
     syscall::{errno::*, userptr},
-    task::waitqueue::WaitQueueHead,
+    task::waitqueue::WaitQueue,
 };
 use alloc::{
     boxed::Box,
@@ -75,7 +75,7 @@ fn wake_readers() {
         };
         let Some((id, wake)) = next else { break };
         after = id;
-        wake.wake_up_deferred();
+        wake.notify_all_deferred();
     }
 }
 
@@ -109,7 +109,7 @@ pub struct InputFile {
     reader: Option<u64>,
     device: spin::Mutex<Option<u32>>,
     read_gate: spin::Mutex<()>,
-    wake: Arc<WaitQueueHead>,
+    wake: Arc<WaitQueue>,
     retirement: Option<Box<Retirement>>,
 }
 impl core::fmt::Debug for InputFile {
@@ -124,7 +124,7 @@ include!("stream_ioctl.rs");
 impl InputFile {
     pub fn open(injector: bool) -> Result<Arc<dyn IpcFile>, u64> {
         retire_descriptors();
-        let wake = Arc::try_new(WaitQueueHead::new()).map_err(|_| ENOMEM as u64)?;
+        let wake = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM as u64)?;
         let mut batches = VecDeque::new();
         if !injector {
             batches.try_reserve_exact(input_abi::READER_EVENTS).map_err(|_| ENOMEM as u64)?;
@@ -354,8 +354,17 @@ impl IpcFile for InputFile {
             None => 4 | if self.device.lock().is_some() { 1 } else { 0 },
         }
     }
-    fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> {
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
         Some(self.wake.clone())
+    }
+    fn changes(&self) -> Option<(u64, u64)> {
+        // Each event published takes a serial, and a revoked reader gets no more.
+        let Some(id) = self.reader else {
+            return Some((self.device.lock().map_or(0, u64::from), 0));
+        };
+        let state = STATE.lock();
+        let revoked = state.readers.get(&id).is_some_and(|r| r.revoked);
+        Some((if revoked { 0 } else { state.next_serial }, 0))
     }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         self.read_with_status(buf, count, false)
@@ -442,18 +451,18 @@ impl IpcFile for InputFile {
             }
             let Some(_) = self
                 .wake
-                .prepare_to_wait(crate::task::thread::ThreadState::BlockedOnIO)
+                .begin_wait(crate::task::thread::ThreadState::BlockedOnIO)
             else {
                 return Err(ENOMEM as u64);
             };
             if let Some(error) = crate::syscall::check_signals_for_restartable_wait() {
-                self.wake.finish_wait();
+                self.wake.leave();
                 return Err(error as u64);
             }
             if self.poll_events() & 1 == 0 {
                 crate::task::waitqueue::schedule_current_wait();
             }
-            self.wake.finish_wait();
+            self.wake.leave();
         }
     }
     fn write(&self, bytes: &[u8], _append: bool) -> Result<u64, u64> {
@@ -469,7 +478,7 @@ impl IpcFile for InputFile {
             None => *slot = Some(self.create(bytes)?),
             Some(id) => self.inject(id, bytes)?,
         }
-        self.wake.wake_up_deferred();
+        self.wake.notify_all_deferred();
         Ok(bytes.len() as u64)
     }
 }
@@ -487,7 +496,7 @@ impl Drop for InputFile {
 
 include!("stream_query.rs");
 
-static RELEASE_WORK: WaitQueueHead = WaitQueueHead::new();
+static RELEASE_WORK: WaitQueue = WaitQueue::new();
 static SERVICE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Start before userspace memory accounting begins. The service is idle until
@@ -607,7 +616,7 @@ fn release_service() {
                 );
             }
             if let Some((queue, _)) = wake {
-                queue.wake_up();
+                queue.notify_all();
             }
         }
         // The serial IRQ only increments a generation. A bounded timed wait
@@ -615,7 +624,7 @@ fn release_service() {
         // needs a waitqueue or scheduler lock. Ordinary boots remain event-driven.
         let host_deadline = super::host::armed().then(|| crate::window::events::now_ns().saturating_add(1_000_000));
         at.at(Site::ServiceWait);
-        let outcome = RELEASE_WORK.prepare_to_wait_checked(ThreadState::BlockedOnIO, host_deadline, || {
+        let outcome = RELEASE_WORK.begin_wait_if(ThreadState::BlockedOnIO, host_deadline, || {
             // IRQ wakes may interrupt a task holding STATE. Keep this predicate
             // lock-free; the generation detects work published since draining.
             SERVICE_GENERATION.load(Ordering::Acquire) == generation
@@ -623,7 +632,7 @@ fn release_service() {
         match outcome {
             PrepareOutcome::Queued => {
                 crate::task::waitqueue::schedule_current_wait();
-                RELEASE_WORK.finish_wait();
+                RELEASE_WORK.leave();
             }
             PrepareOutcome::Mismatch => {}
             PrepareOutcome::OutOfMemory => crate::task::scheduler::yield_current(),
@@ -642,7 +651,7 @@ pub(super) fn notify_host() {
 
 pub fn wake_service() {
     SERVICE_GENERATION.fetch_add(1, Ordering::Release);
-    RELEASE_WORK.wake_up_deferred();
+    RELEASE_WORK.notify_all_deferred();
 }
 
 /// IRQ-safe driver publication; the service drains the fixed-storage handoff.

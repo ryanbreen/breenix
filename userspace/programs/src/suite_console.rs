@@ -1477,14 +1477,10 @@ fn getty_held_screen_only_prompt() -> CaseResult {
 mod gt710_wait_probe;
 
 fn bsh_completion() -> CaseResult {
-    check_bsh("/bin/bsh")
-}
-
-fn check_bsh(shell: &str) -> CaseResult {
     use std::io::Write;
     use std::process::{Command, Stdio};
     measured(|| {
-        let mut child = Command::new(shell)
+        let mut child = Command::new("/bin/bsh")
             .env("BSH_CASE_A", "one").env("BSH_CASE_B", "two")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
             .map_err(|e| format!("start bsh: {e}"))?;
@@ -1540,17 +1536,6 @@ fn final_upload() {
 }
 
 pub fn main() {
-    // On a running desktop the normal boot runner would take over the
-    // display and idle at the result screen. Run the same pipe case and exit.
-    if std::env::args().nth(1).as_deref() == Some("--check-bsh") {
-        let shell = std::env::args().nth(2).expect("--check-bsh requires a shell path");
-        if let Err(error) = check_bsh(&shell) {
-            eprintln!("text/bsh-completion: {error:?}");
-            std::process::exit(1);
-        }
-        println!("PASS text/bsh-completion");
-        return;
-    }
     SUITE.setup(prepare);
     SUITE.run()
 }

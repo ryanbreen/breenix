@@ -36,7 +36,7 @@ mod signal {
         super::CLOCK.fetch_add(super::PERIOD, super::Ordering::Relaxed) + super::PERIOD
     }
 }
-mod per_cpu { pub fn preempt_disable() {} pub fn preempt_enable() {} }
+mod per_cpu { pub fn preemption_hold() {} pub fn preemption_release() {} }
 mod tracing { pub mod counter {
     use std::sync::atomic::{AtomicU64, Ordering};
     pub struct TraceCounter(AtomicU64);
@@ -54,7 +54,7 @@ mod tracing { pub mod counter {
 mod window { PROVIDER }
 fn main() {
     window::init();
-    per_cpu::preempt_disable(); per_cpu::preempt_enable();
+    per_cpu::preemption_hold(); per_cpu::preemption_release();
     window::count_damage_rects(3); window::count_buffer_alloc();
     window::record_irq_masked(2); window::reset_irq_masked();
     assert_eq!(window::composite_clock(), (0, 0));

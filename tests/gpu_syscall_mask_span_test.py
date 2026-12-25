@@ -41,7 +41,7 @@ pub struct Thread {pub signals:alloc::sync::Arc<signal::ThreadSignals>}
 pub mod per_cpu {
  pub fn cpu_id()->usize{crate::CPU.with(std::cell::Cell::get)}
  pub fn is_initialized()->bool{true}
- pub fn in_interrupt()->bool{false}
+ pub fn in_irq_context()->bool{false}
  pub fn current_thread()->Option<&'static crate::Thread>{None}
 }
 pub mod tracing {

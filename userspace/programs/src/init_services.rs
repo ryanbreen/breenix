@@ -1512,6 +1512,7 @@ fn launch(def: &Service, account: &Account, capture: bool) -> Result<(i32, Vec<O
             if let Err(why) = process::chdir(b"/\0") {
                 fail(format!("chdir: {}", why), 126);
             }
+            default_signals();
             let error = process::execve(&path, argv.as_ptr(), envp.as_ptr());
             fail(format!("exec {}: {:?}", def.command[0], error.err()), 127);
         }
@@ -1536,6 +1537,17 @@ fn launch(def: &Service, account: &Account, capture: bool) -> Result<(i32, Vec<O
             }
         }
     }
+}
+
+/// Give a child of init the default action of each signal, with none blocked, before it
+/// runs its program. exec(2) keeps what is ignored: SIGPIPE, which Rust's runtime ignores
+/// in init, and SIGHUP, which init ignores when it lets go of the console.
+pub fn default_signals() {
+    for number in 1..=64 {
+        // SIGKILL and SIGSTOP take no action of their own.
+        let _ = signal::sigaction(number, Some(&signal::Sigaction::default_action()), None);
+    }
+    let _ = signal::sigprocmask(signal::SIG_SETMASK, Some(&0), None);
 }
 
 /// Run by the services suite as a non-root service with no terminal input.

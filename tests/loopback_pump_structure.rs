@@ -584,12 +584,12 @@ fn validate_any_context_wake_never_takes_scheduler_lock_in_interrupt_context(
     let wake = function_body(source, "wake_thread_any_context")
         .ok_or_else(|| "missing wake_thread_any_context".to_string())?;
     let mask = code_mask(wake);
-    let interrupt = identifier_offsets(wake, &mask, "in_interrupt")
+    let interrupt = identifier_offsets(wake, &mask, "in_irq_context")
         .into_iter()
         .next()
-        .ok_or_else(|| "wake_thread_any_context has no in_interrupt arm".to_string())?;
+        .ok_or_else(|| "wake_thread_any_context has no in_irq_context arm".to_string())?;
     let arm = braced_block(wake, &mask, interrupt)
-        .ok_or_else(|| "cannot parse in_interrupt arm".to_string())?;
+        .ok_or_else(|| "cannot parse in_irq_context arm".to_string())?;
     for forbidden in ["with_scheduler", "lock_scheduler", "SCHEDULER"] {
         if has_identifier(arm, forbidden) {
             return Err(format!("interrupt wake arm references {forbidden}"));
@@ -818,12 +818,12 @@ fn validate_drain_guard_spans_delivery(source: &str) -> Result<(), String> {
         .ok_or_else(|| "missing drain_loopback_rounds".to_string())?;
     let code = normalized_code(drain);
     let steps = [
-        "crate::per_cpu::preempt_disable();",
+        "crate::per_cpu::preemption_hold();",
         "LoopbackDrainGuard::acquire()",
         "take_queued_loopback_packets()",
         "ipv4::handle_loopback_ipv4(",
         "drop(delivering);",
-        "crate::per_cpu::preempt_enable(); core::sync::atomic::fence(",
+        "crate::per_cpu::preemption_release(); core::sync::atomic::fence(",
         "rearm_if_work_remains()",
     ];
     let mut at = 0;
@@ -909,7 +909,7 @@ fn validate_net_lock_guard_disables_bottom_halves_not_softirq_execution(
         .ok_or_else(|| "missing net_lock_guard".to_string())?;
     let acquire_x86 = cfg_arch_block(acquire, "x86_64")
         .ok_or_else(|| "missing x86_64 net_lock_guard arm".to_string())?;
-    if !has_identifier(acquire_x86, "bh_disable") || has_identifier(acquire_x86, "softirq_enter") {
+    if !has_identifier(acquire_x86, "deferred_hold") || has_identifier(acquire_x86, "deferred_begin") {
         return Err("x86 net_lock_guard does not use pure BH disable".to_string());
     }
 
@@ -919,7 +919,7 @@ fn validate_net_lock_guard_disables_bottom_halves_not_softirq_execution(
         .ok_or_else(|| "missing NetLockGuard::drop".to_string())?;
     let drop_x86 = cfg_arch_block(drop, "x86_64")
         .ok_or_else(|| "missing x86_64 NetLockGuard::drop arm".to_string())?;
-    if !has_identifier(drop_x86, "bh_enable") || has_identifier(drop_x86, "softirq_exit") {
+    if !has_identifier(drop_x86, "deferred_release") || has_identifier(drop_x86, "deferred_end") {
         return Err("x86 NetLockGuard::drop does not use pure BH enable".to_string());
     }
     Ok(())
@@ -928,10 +928,10 @@ fn validate_net_lock_guard_disables_bottom_halves_not_softirq_execution(
 fn validate_any_context_wake_dispatches_on_execution_context(source: &str) -> Result<(), String> {
     let wake = function_body(source, "wake_thread_any_context")
         .ok_or_else(|| "missing wake_thread_any_context".to_string())?;
-    if !has_identifier(wake, "in_interrupt") {
-        return Err("wake_thread_any_context does not use in_interrupt".to_string());
+    if !has_identifier(wake, "in_irq_context") {
+        return Err("wake_thread_any_context does not use in_irq_context".to_string());
     }
-    for forbidden in ["in_softirq", "softirq_count"] {
+    for forbidden in ["deferred_held", "deferred_depth"] {
         if has_identifier(wake, forbidden) {
             return Err(format!(
                 "wake_thread_any_context branches on wide predicate {forbidden}"
@@ -1750,7 +1750,7 @@ fn any_context_wake_validator_rejects_interrupt_scheduler_lock() {
     let mutated = inject_into_block_after_identifier(
         &source,
         "wake_thread_any_context",
-        "in_interrupt",
+        "in_irq_context",
         "with_scheduler(|scheduler| scheduler.unblock(tid));",
     );
     assert!(
@@ -2019,8 +2019,8 @@ fn net_lock_guard_context_validator_rejects_softirq_execution_entry() {
     let source = repo_text("kernel/src/net/mod.rs");
     let acquire = function_body(&source, "net_lock_guard").expect("find net_lock_guard fixture");
     let mutated_acquire = acquire.replacen(
-        "crate::per_cpu::bh_disable()",
-        "crate::per_cpu::softirq_enter()",
+        "crate::per_cpu::deferred_hold()",
+        "crate::per_cpu::deferred_begin()",
         1,
     );
     assert_ne!(mutated_acquire, acquire, "fixture mutation must apply");
@@ -2043,7 +2043,7 @@ fn any_context_wake_dispatch_validator_rejects_wide_softirq_predicate() {
     let source = repo_text("kernel/src/task/scheduler.rs");
     let wake = function_body(&source, "wake_thread_any_context")
         .expect("find wake_thread_any_context fixture");
-    let mutated_wake = wake.replacen("in_interrupt", "in_softirq", 1);
+    let mutated_wake = wake.replacen("in_irq_context", "deferred_held", 1);
     assert_ne!(mutated_wake, wake, "fixture mutation must apply");
     let mutated = source.replacen(wake, &mutated_wake, 1);
     assert!(validate_any_context_wake_dispatches_on_execution_context(&mutated).is_err());
@@ -3770,12 +3770,12 @@ fn validate_loopback_enqueue_owns_its_delivery(source: &str) -> Result<(), Strin
 
     let kick = function_body(source, "kick_loopback_delivery")
         .ok_or_else(|| "kick_loopback_delivery is not defined".to_string())?;
-    if !normalized_code(kick).contains("raise_softirq(SoftirqType::NetRx)") {
+    if !normalized_code(kick).contains("post_deferred(DeferredKind::NetRx)") {
         return Err("kick_loopback_delivery does not raise the NetRx softirq".to_string());
     }
 
-    let handler = function_body(source, "net_rx_softirq_handler")
-        .ok_or_else(|| "net_rx_softirq_handler is not defined".to_string())?;
+    let handler = function_body(source, "receive_deferred")
+        .ok_or_else(|| "receive_deferred is not defined".to_string())?;
     if !normalized_code(handler)
         .contains("drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Softirq)")
     {
@@ -3809,7 +3809,7 @@ fn validate_loopback_drain_exits_own_their_leftovers(source: &str) -> Result<(),
         ));
     }
     if !code.contains(
-        "else { crate::per_cpu::preempt_enable(); tcp::drain_deferred_tx(); return false; };",
+        "else { crate::per_cpu::preemption_release(); tcp::drain_deferred_tx(); return false; };",
     ) {
         return Err("the contended exit does not flush deferred TX".to_string());
     }
@@ -3848,7 +3848,7 @@ fn loopback_enqueue_validator_rejects_a_missing_kick() {
 fn loopback_enqueue_validator_rejects_a_softirq_that_does_not_drain() {
     let source = repo_text("kernel/src/net/mod.rs");
     let handler =
-        function_body(&source, "net_rx_softirq_handler").expect("find the NetRx handler fixture");
+        function_body(&source, "receive_deferred").expect("find the NetRx handler fixture");
     let drain = "let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Softirq);";
     assert!(
         handler.contains(drain),

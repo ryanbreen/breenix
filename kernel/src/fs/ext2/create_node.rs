@@ -17,35 +17,28 @@ pub(super) fn dir_entry_type(inode: &Ext2Inode) -> u8 {
     }
 }
 
+/// The inode mknod(2) gives a new node: empty, with one name. `mode` holds the
+/// file's type too. Only a device keeps `dev`, in the second block pointer,
+/// which has room for all 32 bits of the number.
 pub fn node_inode(mode: u16, uid: u32, gid: u32, dev: u32) -> Ext2Inode {
-    let mut inode = Ext2Inode::new_regular_file(mode & 0o7777, 0, 0);
+    let mut inode = Ext2Inode::new_regular_file(mode, 0, 0);
     inode.i_mode = mode;
     inode.set_owner(uid, gid);
-    if mode & 0o170000 == EXT2_S_IFCHR || mode & 0o170000 == EXT2_S_IFBLK {
-        let major = (dev >> 8) & 0xfff;
-        let minor = (dev & 0xff) | ((dev >> 12) & 0xfff00);
-        if major < 256 && minor < 256 {
-            inode.i_block[0] = (major << 8) | minor;
-        } else {
-            inode.i_block[1] = dev;
-        }
+    if matches!(inode.file_type(), FileType::CharDevice | FileType::BlockDevice) {
+        inode.i_block[1] = dev;
     }
     inode
 }
 
+/// The number of the device an inode stands for (stat(2), st_rdev), or 0 when
+/// it is not a device. An image made elsewhere can hold a number of 16 bits in
+/// the first block pointer instead; a node made here has 0 there.
 pub fn node_device(inode: &Ext2Inode) -> u64 {
-    if !matches!(
-        inode.file_type(),
-        FileType::CharDevice | FileType::BlockDevice
-    ) {
+    if !matches!(inode.file_type(), FileType::CharDevice | FileType::BlockDevice) {
         return 0;
     }
-    let old = inode.i_block[0];
-    if old != 0 {
-        old as u64
-    } else {
-        inode.i_block[1] as u64
-    }
+    let pointers = inode.i_block;
+    u64::from(if pointers[0] != 0 { pointers[0] } else { pointers[1] })
 }
 
 impl Ext2Fs {

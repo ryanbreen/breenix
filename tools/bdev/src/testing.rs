@@ -378,7 +378,20 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         Ok(ticks)
     };
     let before = ticks();
-    sync(checkout, &remote, true, &manifest, &layout.roots, state)?;
+    // btest reads the workspaces and the suites it runs. The toolchain is for bdev build.
+    let mut roots = layout.roots.clone();
+    roots.remove("toolchain");
+    let inputs = programs.iter().filter_map(|name| layout.suites.get(name));
+    let packages = inputs.flatten().cloned().collect();
+    sync(
+        checkout,
+        &remote,
+        true,
+        &manifest,
+        &roots,
+        Some(&packages),
+        state,
+    )?;
     match (before, ticks()) {
         (Ok(before), Ok(after)) if after.0 > before.0 => {
             let elapsed = after.0 - before.0;

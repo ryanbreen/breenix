@@ -80,7 +80,7 @@ fn current_key() -> (usize, bool) {
         let key = crate::per_cpu_aarch64::current_thread_ptr() as usize;
         #[cfg(target_arch = "x86_64")]
         let key = crate::per_cpu::current_thread_id_lock_free().map_or(0, |id| id as usize + 2);
-        let interrupt = crate::per_cpu::is_initialized() && crate::per_cpu::in_interrupt();
+        let interrupt = crate::per_cpu::is_initialized() && crate::per_cpu::in_irq_context();
         (key, interrupt)
     })
 }

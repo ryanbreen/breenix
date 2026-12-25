@@ -414,7 +414,7 @@
       "name": "Precondition 7: Preemption disabled",
       "marker": "PRECONDITION 7: Preemption disabled ✓ PASS",
       "failureMeaning": "Preemption is not disabled - the boot sequence's scheduling brake is not held, so the scheduler could switch away before boot finishes registering test processes",
-      "checkHint": "per_cpu::preempt_count() - verify the unconditional preempt_disable() at the top of kernel_main_continue() in kernel/src/main.rs"
+      "checkHint": "per_cpu::context_count() - verify the unconditional preemption_hold() at the top of kernel_main_continue() in kernel/src/main.rs"
     },
     {
       "name": "All preconditions passed",
@@ -1613,56 +1613,56 @@
     {
       "name": "Softirq system initialized",
       "marker": "SOFTIRQ_INIT: Softirq subsystem initialized",
-      "failureMeaning": "Softirq initialization failed - ksoftirqd not spawned",
-      "checkHint": "Check init_softirq() in kernel/src/task/softirqd.rs"
+      "failureMeaning": "Softirq initialization failed - no worker thread started",
+      "checkHint": "Check init_deferred_work() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq handler registration test passed",
       "marker": "SOFTIRQ_TEST: handler registration passed",
       "failureMeaning": "Softirq handler registration test failed",
-      "checkHint": "Check register_softirq_handler() in kernel/src/task/softirqd.rs"
+      "checkHint": "Check set_deferred_handler() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq Timer test passed",
       "marker": "SOFTIRQ_TEST: Timer softirq passed",
       "failureMeaning": "Timer softirq test failed - handler not called",
-      "checkHint": "Check raise_softirq() and do_softirq() in kernel/src/task/softirqd.rs"
+      "checkHint": "Check post_deferred() and run_deferred() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq NetRx test passed",
       "marker": "SOFTIRQ_TEST: NetRx softirq passed",
       "failureMeaning": "NetRx softirq test failed - handler not called",
-      "checkHint": "Check raise_softirq() and do_softirq() in kernel/src/task/softirqd.rs"
+      "checkHint": "Check post_deferred() and run_deferred() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq multiple test passed",
       "marker": "SOFTIRQ_TEST: multiple softirqs passed",
       "failureMeaning": "Multiple softirq test failed - handlers not all called",
-      "checkHint": "Check do_softirq() iteration in kernel/src/task/softirqd.rs"
+      "checkHint": "Check run_deferred() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq priority order test passed",
       "marker": "SOFTIRQ_TEST: priority order passed",
       "failureMeaning": "Priority order test failed - lower priority softirq executed before higher priority",
-      "checkHint": "Check trailing_zeros() priority order in do_softirq() in kernel/src/task/softirqd.rs"
+      "checkHint": "Check the order in which run_deferred() in kernel/src/task/deferred_work.rs takes the kinds"
     },
     {
       "name": "Softirq nested interrupt rejection test passed",
       "marker": "SOFTIRQ_TEST: nested interrupt rejection passed",
-      "failureMeaning": "Nested interrupt rejection failed - do_softirq() should return false in interrupt context",
-      "checkHint": "Check in_interrupt() check at start of do_softirq() in kernel/src/task/softirqd.rs"
+      "failureMeaning": "Nested interrupt rejection failed - run_deferred() should return false in interrupt context",
+      "checkHint": "Check run_deferred() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq iteration limit test passed",
       "marker": "SOFTIRQ_TEST: iteration limit passed",
-      "failureMeaning": "Iteration limit test failed - do_softirq() did not stop at its restart limit, or ksoftirqd did not run the deferred work",
-      "checkHint": "The [SOFTIRQ_DEFERRAL_ORACLE:...] line gives the verdict; check test_deferral() in kernel/src/task/softirq_tests.rs and MAX_SOFTIRQ_RESTART/wakeup_ksoftirqd() in kernel/src/task/softirqd.rs"
+      "failureMeaning": "Iteration limit test failed - run_deferred() did not stop after the kind's turns, or the worker did not run the rest",
+      "checkHint": "The [SOFTIRQ_DEFERRAL_ORACLE:...] line gives the verdict; check test_deferral() in kernel/src/task/softirq_tests.rs and run_deferred() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq ksoftirqd verification passed",
       "marker": "SOFTIRQ_TEST: ksoftirqd verification passed",
-      "failureMeaning": "ksoftirqd verification failed - thread not initialized",
-      "checkHint": "Check is_initialized() and ksoftirqd_fn() in kernel/src/task/softirqd.rs"
+      "failureMeaning": "Worker verification failed - no worker thread",
+      "checkHint": "Check is_initialized() in kernel/src/task/deferred_work.rs"
     },
     {
       "name": "Softirq all tests passed",

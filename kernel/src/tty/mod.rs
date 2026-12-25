@@ -35,32 +35,25 @@ pub use input_source::InputSource;
 #[allow(unused_imports)]
 pub use driver::{console, push_char, push_char_nonblock, push_char_from, push_char_nonblock_from, write_output, TtyDevice};
 
-/// Breenix stack budget for a terminal copy (console contract 1.1).
-const READ_CHUNK: usize = 64;
+/// EFAULT unless the `n` bytes at user address `ptr` are in user space. A read
+/// asks before it takes `n` bytes from a queue, so that a bad address loses no
+/// input (`docs/console/contract.md` 1.1).
+pub(crate) fn check_read_range(ptr: u64, n: usize) -> Result<(), i32> {
+    if n == 0 {
+        return Ok(());
+    }
+    crate::syscall::userptr::validate_user_buffer(ptr as *const u8, n).map_err(|_| crate::syscall::errno::EFAULT)
+}
 
-/// termios(3) governs how much input is available. Breenix rejects an invalid
-/// range before dequeueing. A later copy fault consumes the attempted chunk
-/// and returns the copied prefix, or EFAULT if empty (console contract 1.1).
-pub(crate) fn read_to_user(ptr: u64, n: usize, mut take: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
-    use crate::syscall::errno::EFAULT;
-    if n > 0 && (ptr == 0 || !crate::memory::layout::is_valid_user_range(ptr, n)) {
-        return (0, Err(EFAULT));
+/// Copy the bytes a read took from a queue to user address `ptr`. Returns how
+/// many went before a fault, or EFAULT when none did. Called with no lock held:
+/// the caller sleeps while a page of the buffer is brought in, and whoever spun
+/// on its lock meanwhile could keep it from running again.
+pub(crate) fn copy_read(ptr: u64, bytes: &[u8]) -> Result<usize, i32> {
+    match crate::syscall::userptr::write_user_prefix(ptr, bytes.as_ptr(), bytes.len()) {
+        0 if !bytes.is_empty() => Err(crate::syscall::errno::EFAULT),
+        copied => Ok(copied),
     }
-    let mut chunk = [0u8; READ_CHUNK];
-    let mut taken = 0;
-    while taken < n {
-        let got = take(&mut chunk[..(n - taken).min(READ_CHUNK)]);
-        if got == 0 {
-            break;
-        }
-        let copied = crate::syscall::userptr::write_user_prefix(ptr + taken as u64, chunk.as_ptr(), got);
-        if copied < got {
-            let done = taken + copied;
-            return (taken + got, if done > 0 { Ok(done) } else { Err(EFAULT) });
-        }
-        taken += got;
-    }
-    (taken, Ok(taken))
 }
 
 /// Initialize the TTY subsystem

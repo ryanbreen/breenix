@@ -17,6 +17,23 @@ const RTC_BINARY_FORMAT: u8 = 0x04;
 /// Unix timestamp at boot time
 static BOOT_WALL_TIME: AtomicU64 = AtomicU64::new(0);
 
+/// The monotonic time at which the RTC showed BOOT_WALL_TIME. It stays 0 for a
+/// time that the loader read, before the monotonic clock began.
+static BOOT_READ_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Keep the RTC's second, read just now.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn keep_boot_time(timestamp: u64) {
+    let (seconds, nanos) = super::get_monotonic_time_ns();
+    BOOT_READ_AT.store(seconds * 1_000_000_000 + nanos, Ordering::Relaxed);
+    BOOT_WALL_TIME.store(timestamp, Ordering::Relaxed);
+}
+
+/// The monotonic time at which the RTC showed `get_boot_wall_time`.
+pub(super) fn boot_read_at() -> u64 {
+    BOOT_READ_AT.load(Ordering::Relaxed)
+}
+
 /// Human-readable date and time
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateTime {
@@ -62,37 +79,37 @@ fn bcd_to_binary(value: u8) -> u8 {
     ((value & 0xF0) >> 4) * 10 + (value & 0x0F)
 }
 
+/// One attempt at the calendar. The lock and the interrupt mask last no longer.
 #[cfg(target_arch = "x86_64")]
-fn read_rtc_raw() -> Result<RTCTime, &'static str> {
-    read_rtc_raw_with(read_rtc_register)
+fn attempt() -> Option<RTCTime> {
+    let hz = super::tsc::frequency_hz();
+    // 244 us, rounded down: 1/4096 s is 244.1 us.
+    let timing = cmos::Timing { quiet: hz / 4096, budget: hz / 2 };
+    let mut now = super::tsc::read_tsc_serialized;
+    crate::arch_without_interrupts(|| {
+        cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut now, read_rtc_register)
+    }).map(decode_rtc)
 }
 
+/// Attempt what an update of the clock can prevent until it is done (`cmos::read`).
 #[cfg(target_arch = "x86_64")]
-fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static str> {
-    // UIP can cover a millisecond-scale update. A count bound can expire too
-    // soon on physical CMOS, whose port accesses are much faster than KVM's.
-    let frequency = super::tsc::frequency_hz();
-    let timing = cmos::Timing {
-        quiet: frequency / 1_000_000 * 244,
-        budget: frequency / 2,
-        gap: frequency / 10_000, // 100 us between polls of an update in progress.
-        timeout: frequency / 100, // 10 ms stabilization retry window.
+pub fn between_updates<T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    use super::tsc::read_tsc_serialized as now;
+    let hz = super::tsc::frequency_hz();
+    let pause = || {
+        let began = now();
+        // 100 us, rounded up.
+        while now().wrapping_sub(began) <= hz / 10_000 {
+            core::hint::spin_loop();
+        }
     };
-    let mut clock = super::tsc::read_tsc_serialized;
-    cmos::read(
-        &timing,
-        super::tsc::read_tsc_serialized,
-        || crate::arch_without_interrupts(|| cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut clock, &mut read)),
-        // With interrupts enabled; an update keeps UIP set for up to about 2 ms.
-        || {
-            let paused = super::tsc::read_tsc_serialized();
-            while super::tsc::read_tsc_serialized().wrapping_sub(paused) < timing.gap {
-                core::hint::spin_loop();
-            }
-        },
-    )
-    .map(decode_rtc)
-    .ok_or("RTC did not stabilize")
+    cmos::read(attempt, pause)
+}
+
+/// The PL031's count is one register, which no update makes unreadable.
+#[cfg(target_arch = "aarch64")]
+pub fn between_updates<T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    attempt()
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -242,7 +259,7 @@ impl DateTime {
 
 #[cfg(target_arch = "x86_64")]
 pub fn read_rtc_time() -> Result<u64, &'static str> {
-    read_rtc_raw().map(|time| rtc_to_unix_timestamp(&time))
+    between_updates(glance).ok_or("the RTC gave no calendar")
 }
 
 /// Emit the UTC boot sample on the console, including production ARM64 boots
@@ -261,7 +278,7 @@ fn report_boot_time(timestamp: u64, source: &str) {
 pub fn init() {
     match read_rtc_time() {
         Ok(timestamp) => {
-            BOOT_WALL_TIME.store(timestamp, Ordering::Relaxed);
+            keep_boot_time(timestamp);
             let dt = DateTime::from_unix_timestamp(timestamp);
             log::info!(
                 "RTC initialized: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
@@ -361,7 +378,7 @@ pub fn init() {
     }
     match read_rtc_time() {
         Ok(timestamp) => {
-            BOOT_WALL_TIME.store(timestamp, Ordering::Relaxed);
+            keep_boot_time(timestamp);
             let dt = DateTime::from_unix_timestamp(timestamp);
             log::info!(
                 "PL031 RTC initialized: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
@@ -403,45 +420,60 @@ pub fn get_boot_wall_time() -> u64 {
     BOOT_WALL_TIME.load(Ordering::Relaxed)
 }
 
-/// MC146818-compatible CMOS: SET inhibits calendar updates, then releasing SET
-/// resumes calendar updates. Preserve data format, 12/24-hour mode and NMI masking.
-#[cfg(target_arch = "x86_64")]
+/// Set the clock to `dt`. Those who count its updates (`rtc_tick`) go on from where
+/// they were. A clock that shows no time to go on from is set all the same.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
+    #[cfg(target_arch = "aarch64")]
+    if !crate::platform_config::is_qemu() { return Err("Firmware RTC writing awaits persistent VM catch-up"); }
+    let second = dt.to_unix_timestamp();
+    if between_updates(|| super::rtc_tick::set_clock(second, || write_clock(dt))).is_none() {
+        write_clock(dt);
+    }
+    Ok(())
+}
+
+/// The clock takes the second of `dt` to be half over (`cmos::set`). The NMI mask
+/// in the index port's top bit stays as it is.
+#[cfg(target_arch = "x86_64")]
+fn write_clock(dt: DateTime) {
     crate::arch_without_interrupts(|| {
         let mut cache = CMOS_LOCK.lock();
         unsafe {
             let mut index: Port<u8> = Port::new(RTC_ADDR_PORT);
             let mut data: Port<u8> = Port::new(RTC_DATA_PORT);
             let saved = index.read();
-            index.write((saved & 0x80) | 0x0b);
-            let status = data.read();
-            data.write(status | 0x80);
-            let encode = |n: u8| if status & 4 != 0 { n } else { (n / 10) << 4 | (n % 10) };
-            let hour = if status & 2 != 0 { encode(dt.hour) } else {
-                encode(if dt.hour % 12 == 0 { 12 } else { dt.hour % 12 })
-                    | if dt.hour >= 12 { 0x80 } else { 0 }
-            };
-            for (reg, value) in [(0, encode(dt.second)), (2, encode(dt.minute)),
-                (4, hour), (7, encode(dt.day)), (8, encode(dt.month)), (9, encode((dt.year % 100) as u8))] {
-                index.write((saved & 0x80) | reg);
-                data.write(value);
-            }
-            index.write((saved & 0x80) | 0x0b);
-            data.write(cmos::utc_status(status));
+            let calendar = [dt.second, dt.minute, dt.hour, dt.day, dt.month, (dt.year % 100) as u8];
+            cmos::set(calendar, |register, value| {
+                index.write((saved & 0x80) | register);
+                match value {
+                    Some(value) => { data.write(value); value }
+                    None => data.read(),
+                }
+            });
             index.write(saved);
         }
         *cache = None;
     });
-    Ok(())
+}
+
+/// The clock's time from one look that does not wait: none while an update could be
+/// changing it, and none for a clock that is read through the firmware.
+#[cfg(target_arch = "x86_64")]
+pub fn glance() -> Option<u64> {
+    attempt().map(|time| rtc_to_unix_timestamp(&time))
 }
 
 #[cfg(target_arch = "aarch64")]
-pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
-    if !crate::platform_config::is_qemu() { return Err("Firmware RTC writing awaits persistent VM catch-up"); }
+pub fn glance() -> Option<u64> {
+    crate::platform_config::is_qemu().then(|| pl031_read(PL031_DR).into())
+}
+
+#[cfg(target_arch = "aarch64")]
+fn write_clock(dt: DateTime) {
     use crate::arch_impl::aarch64::constants::HHDM_BASE;
     let addr = (HHDM_BASE + PL031_BASE_PHYS + 0x008) as *mut u32;
     unsafe { core::ptr::write_volatile(addr, dt.to_unix_timestamp() as u32); }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -453,10 +485,12 @@ pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
 // masks each pin; no kernel source names PM1 enable or the PL031 SPI.
 // ---------------------------------------------------------------------------
 
-/// The clock's name in sysfs, a Breenix choice: what the time is read from.
+/// The clock's name in sysfs. hwclock(8) knows a PC's clock as `rtc_cmos`, and
+/// sets it half a second late, as `cmos::set` wants; the other names are a
+/// Breenix choice, and say what the time is read from.
 pub fn name() -> &'static str {
     #[cfg(target_arch = "x86_64")]
-    return "pc-cmos";
+    return "rtc_cmos";
     #[cfg(target_arch = "aarch64")]
     return if crate::platform_config::is_qemu() { "pl031" } else { "uefi" };
 }

@@ -92,7 +92,7 @@ mod instruction {
         // The frame is Linux's rt_sigframe: the return address, then the
         // ucontext, whose uc_mcontext (at byte 48) saves RAX, RCX and RIP at
         // its bytes 104, 112 and 128.
-        // ERESTARTSYS must restore READ's number and rewind onto SYSCALL.
+        // A restarted READ is entered again: its number, at its SYSCALL.
         // RCX holds the next RIP only if SYSCALL ran: read_entered() loads
         // zero, so a frame interrupted before READ entered cannot match.
         let rip = unsafe { *frame.add(22) };

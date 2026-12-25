@@ -27,7 +27,7 @@ mod task {
         pub use crate::block_wait_host::Arrival;
         pub fn release_baseline() {}
         pub fn retake_baseline(_: ()) {}
-        use super::waitqueue::WaitQueueHead;
+        use super::waitqueue::WaitQueue;
 
         #[derive(Clone, Copy, PartialEq)]
         pub enum IoContext {
@@ -47,7 +47,7 @@ mod task {
             Ok(IoContext::Sleepable)
         }
         pub fn wait(
-            _: &WaitQueueHead,
+            _: &WaitQueue,
             ready: impl FnOnce() -> bool,
             _: Option<u64>,
             _: WaitMode,
@@ -62,13 +62,13 @@ mod task {
 
     pub mod waitqueue {
         pub use crate::block_wait_host::KernelHooks;
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
-            pub fn wake_up_one(&self) {}
+            pub fn notify_all(&self) {}
+            pub fn notify_one(&self) {}
         }
     }
 

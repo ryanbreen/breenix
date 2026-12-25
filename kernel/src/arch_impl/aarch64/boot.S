@@ -18,6 +18,12 @@
 
 // High-half kernel base (must match linker.ld)
 .equ KERNEL_VIRT_BASE, 0xFFFF000000000000
+// The per-CPU context count (arch_impl/context_count.rs). Bit 31 is the return
+// window: this CPU is loading a return's registers, and an exception taken
+// meanwhile leaves that return's saved stack pointer alone.
+.equ PERCPU_CONTEXT_COUNT, 32
+.equ RETURN_WINDOW_BIT, 31
+.equ RETURN_WINDOW, 0x80000000
 .equ PERCPU_ERET_GUARD_ELR, 120
 .equ PERCPU_ERET_GUARD_SPSR, 128
 .equ PERCPU_ERET_GUARD_SOURCE, 136
@@ -204,7 +210,7 @@ bss_done:
     bl setup_mmu
 
     // Switch to CPU 0's high-half kernel stack: per-CPU slot 0's
-    // idle/exception half (linker.ld), the stack init_idle gives swapper/0.
+    // idle/exception half (linker.ld), the stack init_idle gives idle/0.
     // The low boot stack above serves only the MMU-off code: it sits directly
     // above the boot page tables with no guard, and kernel_main's mount path
     // is deeper than its 64 KiB (#3685).
@@ -538,8 +544,8 @@ fill_l2_loop:
  * Dispatch handler for synchronous exceptions from EL0 (userspace).
  *
  * SVCs (syscalls) are routed to syscall_entry_from_el0 in syscall_entry.S,
- * which has proper interrupt masking, reschedule checks, TTBR0 handling,
- * and PREEMPT_ACTIVE management.
+ * which has proper interrupt masking, reschedule checks, and TTBR0
+ * handling.
  *
  * All other sync exceptions (page faults, etc.) go to the generic
  * sync_exception_handler which passes ESR/FAR to the Rust handler.
@@ -593,15 +599,12 @@ sync_exception_handler:
     // Runtime vectors are installed before per-CPU initialization. An early
     // fault must preserve ESR/ELR/FAR for GDB, never touch storage at address 0.
     cbz x2, unhandled_exception
-    // Preserve the outer return SP across nested exceptions while
-    // PREEMPT_ACTIVE is set. In that window, user_rsp_scratch already holds
-    // the dispatched thread's target SP; overwriting it with this transient
-    // exception-stack SP would bounce the return path back onto the wrong stack.
-    ldr w3, [x2, #32]
-    tbnz w3, #28, 9f
+    // In an open return window, user_rsp_scratch is the interrupted return's.
+    ldr w3, [x2, #PERCPU_CONTEXT_COUNT]
+    tbnz w3, #RETURN_WINDOW_BIT, .Lsync_return_sp_kept
     add x3, sp, #272
-    str x3, [x2, #40]          // user_rsp_scratch = sp + 272
-9:
+    str x3, [x2, #40]
+.Lsync_return_sp_kept:
 
     // Call Rust handler
     mov x0, sp              // Pass frame pointer
@@ -783,21 +786,19 @@ irq_handler:
     cbz x2, 50f
 
     // --- Normal path: per-CPU data is available ---
-    // If PREEMPT_ACTIVE is set, we're nested inside the outer path's pre-ERET
-    // IRQ window. Keep the outer user_rsp_scratch intact so the final outer
-    // return still lands on the dispatched thread's stack, and stash this
-    // nested EL1 resume SP separately in the unused per-CPU TSS slot (offset
-    // 48). The nested IRQ return path must restore the interrupted outer SP,
-    // not the outer dispatch target SP.
-    ldr w3, [x2, #32]
-    tbnz w3, #28, 51f
+    // Record this interrupt's return SP. In an open return window,
+    // user_rsp_scratch is the interrupted return's, so it goes into the nested
+    // slot (offset 48), and the exit below takes it from there. Interrupts are
+    // masked from here to the ERET, so one slot is enough.
+    ldr w3, [x2, #PERCPU_CONTEXT_COUNT]
+    tbnz w3, #RETURN_WINDOW_BIT, .Lirq_in_return_window
     add x3, sp, #272
     str x3, [x2, #40]
-    b 52f
-51:
+    b .Lirq_return_sp_kept
+.Lirq_in_return_window:
     add x3, sp, #272
     str x3, [x2, #48]
-52:
+.Lirq_return_sp_kept:
 
     mov x0, sp
     bl check_need_resched_and_switch_arm64
@@ -888,23 +889,9 @@ irq_handler:
     ldr x17, [sp, #128]      // x17 = frame.x16 (temp)
     str x17, [x16, #96]      // percpu.eret_scratch = frame.x16
 
-    // Re-restore x17 from frame (was used as temp above)
-    ldr x17, [sp, #136]      // x17 = frame.x17 (final value)
-
-    // Clear PREEMPT_ACTIVE before restoring the final SP and ERETing into the
-    // dispatched context. A nested IRQ may have fired in Rust's pre-ERET IRQ
-    // window; while PREEMPT_ACTIVE was set, that nested return path skipped any
-    // context switch/save against the transient scheduler stack. Clear it only
-    // now, when we are committed to this return path.
-    mrs x16, tpidr_el1
-    cbz x16, 59f
-    ldr w17, [x16, #32]
-    bic w17, w17, #0x10000000
-    str w17, [x16, #32]
-    ldr x17, [sp, #136]      // restore frame.x17 after scratch use
-59:
-
-    // Set SP based on ERET destination:
+    // Set SP based on ERET destination, and close the return window the switch
+    // opened. A nested return leaves it open: it belongs to the outer return,
+    // which goes on after this ERET. x16 and x17 are scratch until label 61.
     // - EL0 return (SPSR.M[3:0] == 0): use kernel_stack_top (offset 16).
     // - EL1 nested-IRQ return: use the interrupted outer SP saved in the
     //   per-CPU TSS slot (offset 48), then clear that slot.
@@ -915,6 +902,9 @@ irq_handler:
     cbnz x16, 60f            // If M != 0 (EL1), use user_rsp_scratch
     // EL0 return: use kernel_stack_top (offset 16)
     mrs x16, tpidr_el1
+    ldr w17, [x16, #PERCPU_CONTEXT_COUNT]
+    bic w17, w17, #RETURN_WINDOW
+    str w17, [x16, #PERCPU_CONTEXT_COUNT]
     ldr x16, [x16, #16]      // x16 = kernel_stack_top
     b 61f
 60: // EL1 return
@@ -923,12 +913,14 @@ irq_handler:
     cbz x17, 62f
     str xzr, [x16, #48]      // consume nested resume SP
     mov x16, x17
-    ldr x17, [sp, #136]      // restore frame.x17 after scratch use
     b 61f
 62:
+    ldr w17, [x16, #PERCPU_CONTEXT_COUNT]
+    bic w17, w17, #RETURN_WINDOW
+    str w17, [x16, #PERCPU_CONTEXT_COUNT]
     ldr x16, [x16, #40]      // x16 = user_rsp_scratch
-    ldr x17, [sp, #136]      // restore frame.x17 after scratch use
-61: mov sp, x16               // SP = correct stack
+61: ldr x17, [sp, #136]      // x17 = frame.x17 (final value)
+    mov sp, x16               // SP = correct stack
 
     // Restore x16 from per-CPU ERET scratch
     mrs x16, tpidr_el1

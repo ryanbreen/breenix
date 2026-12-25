@@ -206,7 +206,7 @@ fn kernel_main(boot_info: &'static mut bootloader_api::BootInfo) -> ! {
     per_cpu::set_tss(gdt::tss_ptr(0));
     log::info!("Per-CPU data initialized");
 
-    // Run comprehensive preempt_count tests (before interrupts are enabled)
+    // Run comprehensive context_count tests (before interrupts are enabled)
     log::info!("Running preempt_count comprehensive tests...");
     preempt_count_test::test_preempt_count_comprehensive();
     preempt_count_test::test_preempt_count_scheduling();
@@ -546,10 +546,9 @@ extern "C" fn kernel_main_on_kernel_stack_checked(
     let idle_kernel_stack_top = VirtAddr::new(arg as u64);
 
     // Create init_task (PID 0) - represents the currently running boot thread
-    // This is the Linux swapper/idle task pattern
     let tls_base = tls::current_tls_base();
     let mut init_task = Box::new(task::thread::Thread::new(
-        "swapper/0".to_string(), // Linux convention: swapper/0 is the idle task
+        "idle/0".to_string(),
         idle_thread_fn,
         VirtAddr::new(0),      // Will be set to current RSP
         idle_kernel_stack_top, // Use the properly allocated kernel stack
@@ -579,15 +578,14 @@ extern "C" fn kernel_main_on_kernel_stack_checked(
     log::info!("TSS.RSP0 verified at {:#x}", idle_kernel_stack_top);
 
     // Initialize scheduler with init_task as the current thread
-    // This follows Linux where the boot thread becomes the idle task
     task::scheduler::init_with_current(init_task);
-    log::info!("Threading subsystem initialized with init_task (swapper/0)");
+    log::info!("Threading subsystem initialized with init_task (idle/0)");
     kernel::console::splash::stage(kernel::console::splash::Stage::Threading);
     #[cfg(feature = "btrt")]
     kernel::test_framework::btrt::pass(kernel::test_framework::catalog::SCHEDULER_INIT);
 
     log::info!(
-        "percpu: cpu0 base={:#x}, current=swapper/0, rsp0={:#x}",
+        "percpu: cpu0 base={:#x}, current=idle/0, rsp0={:#x}",
         x86_64::registers::model_specific::GsBase::read().as_u64(),
         idle_kernel_stack_top
     );
@@ -617,7 +615,7 @@ extern "C" fn kernel_main_on_kernel_stack_checked(
     kernel::test_framework::btrt::pass(kernel::test_framework::catalog::WORKQUEUE_INIT);
 
     // Initialize softirq subsystem (depends on kthread infrastructure)
-    task::softirqd::init_softirq();
+    task::deferred_work::init_deferred_work();
     crate::net::init_loopback_pump();
     crate::net::tcp::init_timer_thread();
     crate::net::init_neighbor_discovery();
@@ -2136,7 +2134,7 @@ fn nonblock_eagain_test_main() -> ! {
 ))]
 fn launch_x86_production_init(
     name: &str,
-    exe_path: &[u8],
+    exe: alloc::sync::Arc<kernel::fs::vfs::exec::Executable>,
     elf_data: kernel::exec_elf::MappedElf,
     only: Option<&str>,
     console_mode: Option<X86ConsoleMode>,
@@ -2159,6 +2157,7 @@ fn launch_x86_production_init(
     // published and outside PROCESS_MANAGER (E1-13c).
     let reclaim_room = kernel::task::process_task::reserve_process_reclaim()
         .map_err(|_| "init reclaim room refused")?;
+    let exe_path = exe.path().map_err(|_| "init pathname refused")?;
     let (thread, designated_pid_raw, reserved_collisions) = {
         let mut manager_guard = process::manager();
         let manager = manager_guard
@@ -2188,12 +2187,12 @@ fn launch_x86_production_init(
             argv.extend_from_slice(&[b"--hostkeys", value.as_bytes()]);
         }
         let ticket = manager.create_init_process_with_argv(
-            String::from(name), exe_path, elf_data, &argv, reclaim_room,
+            String::from(name), Some(exe), elf_data, &argv, reclaim_room,
         )?;
         let publication = manager.designate_init(ticket)?;
         // Decide suite controls after designation and before the init thread is published.
         let suite_path = if argv.get(1) == Some(&b"suite".as_slice()) { argv.get(2).copied() } else { None };
-        kernel::test_control::latch_init_program(suite_path.unwrap_or(exe_path));
+        kernel::test_control::latch_init_program(suite_path.unwrap_or(&exe_path));
         let designated_pid_raw = manager
             .designated_init()
             .ok_or("init designation missing after publication")?
@@ -2393,7 +2392,7 @@ fn x86_console_mode() -> Option<X86ConsoleMode> {
 /// Read the program the production kernel runs as PID 1 from the ext2 root:
 /// `/sbin/suite-<id>` or `/sbin/probe` when `x86_boot_target` names one whose
 /// binary reads and is a loadable ELF, otherwise `/sbin/init`. Returns its
-/// process name, physical pathname and ELF. A binary that cannot be used is
+/// process name, file, and ELF. A binary that cannot be used is
 /// noted and the default init runs.
 #[cfg(all(
     target_arch = "x86_64",
@@ -2404,17 +2403,17 @@ fn x86_console_mode() -> Option<X86ConsoleMode> {
     ))
 ))]
 fn read_x86_production_init(
-) -> Result<(alloc::string::String, alloc::vec::Vec<u8>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
+) -> Result<(alloc::string::String, alloc::sync::Arc<kernel::fs::vfs::exec::Executable>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
     use kernel::boot::{init_image::read_init_from_ext2, target};
 
     let suite = match x86_boot_target() {
         Some(X86BootTarget::Suite(suite)) => Some(suite),
         Some(X86BootTarget::Probe) => {
             match read_init_from_ext2("/sbin/probe") {
-                Ok((elf_data, exe_path)) => {
+                Ok((elf_data, exe)) => {
                     log::info!("[boot] Boot mode: probe");
                     kernel::console::splash::set_mode(format_args!("probe"));
-                    return Ok((alloc::string::String::from("probe"), exe_path, elf_data, None, None));
+                    return Ok((alloc::string::String::from("probe"), exe, elf_data, None, None));
                 }
                 Err(e) => log::warn!("[boot] Ignoring boot mode \"probe\": /sbin/probe could not be loaded ({})", e),
             }
@@ -2422,10 +2421,10 @@ fn read_x86_production_init(
         }
         Some(X86BootTarget::PersistentInstall) => {
             match read_init_from_ext2("/sbin/persistent-install") {
-                Ok((elf_data, exe_path)) => {
+                Ok((elf_data, exe)) => {
                     log::info!("[boot] Boot mode: persistent-install");
                     kernel::console::splash::set_mode(format_args!("persistent-install"));
-                    return Ok((alloc::string::String::from("persistent-install"), exe_path, elf_data, None, None));
+                    return Ok((alloc::string::String::from("persistent-install"), exe, elf_data, None, None));
                 }
                 Err(e) => log::warn!(
                     "[boot] Ignoring boot mode \"persistent-install\": /sbin/persistent-install could not be loaded ({})",
@@ -2435,10 +2434,10 @@ fn read_x86_production_init(
             None
         }
         Some(X86BootTarget::PersistentMigrate) => {
-            let (elf_data, exe_path) = read_init_from_ext2("/sbin/persistent-migrate")?;
+            let (elf_data, exe) = read_init_from_ext2("/sbin/persistent-migrate")?;
             log::info!("[boot] Boot mode: persistent-migrate");
             kernel::console::splash::set_mode(format_args!("persistent-migrate"));
-            return Ok((alloc::string::String::from("persistent-migrate"), exe_path, elf_data, None, None));
+            return Ok((alloc::string::String::from("persistent-migrate"), exe, elf_data, None, None));
         }
         None => None,
     };
@@ -2446,7 +2445,7 @@ fn read_x86_production_init(
         let id = suite.id;
         let path = target::suite_path(&id);
         match read_init_from_ext2(if id == "users" || id == "gui-apps" { "/sbin/init" } else { &path }) {
-            Ok((elf_data, exe_path)) => {
+            Ok((elf_data, exe)) => {
                 if let Some(case) = &suite.case {
                     log::info!("[boot] Boot mode: suite {} case {}", id, case);
                     kernel::console::splash::set_mode(format_args!("suite {} case {}", id, case));
@@ -2454,7 +2453,7 @@ fn read_x86_production_init(
                     log::info!("[boot] Boot mode: suite {}", id);
                     kernel::console::splash::set_mode(format_args!("suite {}", id));
                 }
-                return Ok((alloc::format!("suite-{}", id), exe_path, elf_data, suite.case, None));
+                return Ok((alloc::format!("suite-{}", id), exe, elf_data, suite.case, None));
             }
             Err(e) => log::warn!(
                 "[boot] Ignoring boot mode \"suite\": {} could not be loaded ({})",
@@ -2476,14 +2475,14 @@ fn read_x86_production_init(
     ))
 ))]
 fn read_default_x86_init(
-) -> Result<(alloc::string::String, alloc::vec::Vec<u8>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
+) -> Result<(alloc::string::String, alloc::sync::Arc<kernel::fs::vfs::exec::Executable>, kernel::exec_elf::MappedElf, Option<alloc::string::String>, Option<X86ConsoleMode>), &'static str> {
     // Prepare terminal input and the keyboard when falling back to init.
     let mode = Some(x86_console_mode().unwrap_or(X86ConsoleMode::Desktop));
     let mode_name = mode.map_or("default", X86ConsoleMode::arg);
     log::info!("[boot] Boot mode: {}", mode_name);
     kernel::console::splash::set_mode(format_args!("{}", mode_name));
     kernel::boot::init_image::read_init_from_ext2("/sbin/init")
-        .map(|(elf_data, exe_path)| (alloc::string::String::from("init"), exe_path, elf_data, None, mode))
+        .map(|(elf_data, exe)| (alloc::string::String::from("init"), exe, elf_data, None, mode))
 }
 
 /// Load and publish PID 1 from a schedulable thread. A BreenFS commit worker
@@ -2502,10 +2501,10 @@ fn run_x86_production_init() {
     let mut image = read_x86_production_init();
     loop {
         match image {
-            Ok((name, exe_path, elf_data, only, mode)) => {
+            Ok((name, exe, elf_data, only, mode)) => {
                 kernel::console::splash::set_status(format_args!("Starting {}", name));
                 let launched =
-                    launch_x86_production_init(&name, &exe_path, elf_data, only.as_deref(), mode);
+                    launch_x86_production_init(&name, exe, elf_data, only.as_deref(), mode);
                 match launched {
                     Ok(()) => {
                         kernel::console::splash::stage(kernel::console::splash::Stage::StartingPid1);
@@ -2552,12 +2551,12 @@ fn kernel_main_continue() -> ! {
     // This is the last point in the x86 boot where the registry CAN be
     // dispatched: `run_staged_tests` spawns one kthread per subsystem and
     // `kthread_join`s them, so it needs preemption enabled, and the boot thread
-    // has to still be running. The `preempt_disable()` below takes the
+    // has to still be running. The `preemption_hold()` below takes the
     // scheduling brake, so joining the registry workers requires this earlier,
     // preemptible site. (The test_exec registration that once ran under that
     // brake is on the boot_storage thread since E2.4x.)
     //
-    // The historical call site sat next to `preempt_enable()` several hundred
+    // The historical call site sat next to `preemption_release()` several hundred
     // lines further down, past both of those. It was therefore unreachable, and
     // #533's symptom was exactly that: an x86 boot emitted no
     // `[BOOT_TESTS:START]` and no per-test markers at all, and the only
@@ -2616,7 +2615,7 @@ fn kernel_main_continue() -> ! {
 
         // Dispatch ProcessContext while the boot thread is preemptible: the
         // staged executor joins its kthreads, which requires preemption. The
-        // `preempt_disable()` below prevents those joins later in boot.
+        // `preemption_hold()` below prevents those joins later in boot.
         // Its precondition holds here - `kernel_main_on_kernel_stack_checked` has
         // already created and retired user processes by this point, so the
         // process manager is populated and the boot thread is a live scheduler
@@ -2641,26 +2640,26 @@ fn kernel_main_continue() -> ! {
     // Take the boot sequence's scheduling brake.
     //
     // This call is UNCONDITIONAL and must stay that way. The matching
-    // preempt_enable() several hundred lines below is unconditional too, and
+    // preemption_release() several hundred lines below is unconditional too, and
     // the two are one protocol: they compile together or not at all. #672 was
     // the asymmetry - the disable used to sit inside the
     // `#[cfg(all(feature = "testing", not(feature = "interactive")))]` block
     // immediately below, so every shipped (zero-feature) boot and every
-    // `interactive` boot decremented a preempt_count that had never been
+    // `interactive` boot decremented a context_count that had never been
     // incremented. The x86 HAL decrement is a bare `sub` on a u32, so the count
     // wrapped to 0xFFFFFFFF and clean preemptive scheduling stayed off for the
     // rest of that CPU's uptime. Whatever cfg the release below carries, this
     // call must carry the identical one; tests/preempt_bracket_structure.rs
-    // pins that symmetry and per_cpu::preempt_enable() now refuses (and counts)
+    // pins that symmetry and per_cpu::preemption_release() now refuses (and counts)
     // a decrement below zero rather than wrapping.
     //
-    // preempt_disable() is the brake here, not interrupts::disable(), because
-    // the timer checks below need interrupts hardware-enabled: preempt_count
+    // preemption_hold() is the brake here, not interrupts::disable(), because
+    // the timer checks below need interrupts hardware-enabled: context_count
     // gates scheduling instead. PRECONDITION 7 checks that invariant. The brake
     // also holds back the CPU-0 boot_storage thread, released below, until
     // this continuation's sequential work is done (E2.4x). This continuation
     // reads no storage.
-    kernel::per_cpu::preempt_disable();
+    kernel::per_cpu::preemption_hold();
 
     // Keep boot's idle continuation until its sequential work is complete.
     // Hardware interrupts remain enabled for the timer checks below.
@@ -2670,7 +2669,7 @@ fn kernel_main_continue() -> ! {
         feature = "disable_x86_prod_init"
     )))]
     {
-        kernel::per_cpu::preempt_disable();
+        kernel::per_cpu::preemption_hold();
         x86_64::instructions::interrupts::enable();
     }
 
@@ -2814,11 +2813,11 @@ fn kernel_main_continue() -> ! {
     };
 
     // PRECONDITION 7: Preemption Currently Disabled
-    // (Interrupts may already be hardware-enabled by this point. preempt_count
+    // (Interrupts may already be hardware-enabled by this point. context_count
     // is the real invariant: it holds back the boot_storage thread's program
     // phase, and other CPU-0 switches, until the release below.)
     log::info!("PRECONDITION 7: Verifying preemption is currently disabled...");
-    let preemption_disabled = kernel::per_cpu::preempt_count() > 0;
+    let preemption_disabled = kernel::per_cpu::context_count() > 0;
     if preemption_disabled {
         log::info!("PRECONDITION 7: Preemption disabled ✓ PASS");
         log::info!("  Ready to enable preemption safely");
@@ -2881,10 +2880,10 @@ fn kernel_main_continue() -> ! {
     kernel::test_framework::btrt::finalize();
 
     // Release the scheduling brake taken in the first RING3_SMOKE block
-    // above (see its preempt_disable() comment) - this is the true,
+    // above (see its preemption_hold() comment) - this is the true,
     // intended start of preemption for userspace processes registered
     // since then.
-    kernel::per_cpu::preempt_enable();
+    kernel::per_cpu::preemption_release();
 
     // Enable interrupts for preemptive multitasking - userspace processes will now run
     // WARNING: After this call, kernel_main will likely be preempted immediately
@@ -2903,9 +2902,9 @@ fn kernel_main_continue() -> ! {
     log::info!("Disabling interrupts after scheduler test...");
 
     // Preempt-bracket census (#672). Unconditional, once per boot, on the way
-    // to the executor: a nonzero value means some path called preempt_enable()
-    // without a matching preempt_disable(), which per_cpu::preempt_enable()
-    // now refuses and counts instead of wrapping preempt_count to 0xFFFFFFFF.
+    // to the executor: a nonzero value means some path called preemption_release()
+    // without a matching preemption_hold(), which per_cpu::preemption_release()
+    // now refuses and counts instead of wrapping context_count to 0xFFFFFFFF.
     // Pinned at zero by docker/qemu/run-x86-prod-profile-boot-test.sh.
     log::info!(
         "[PREEMPT_BRACKET_CENSUS:underflow={}]",
@@ -2975,7 +2974,7 @@ fn kernel_main_continue() -> ! {
             || {
                 // #673 review, R3-B1: census the production bracket's
                 // release from HERE, not from boot's own tail after
-                // preempt_enable() below (see that call's comment for why
+                // preemption_release() below (see that call's comment for why
                 // boot's own reads are a footrace this profile cannot win).
                 // This kthread's context is never abandoned the way
                 // boot/idle's is -- it is dispatched and resumed by the
@@ -2992,12 +2991,12 @@ fn kernel_main_continue() -> ! {
                 // `returning_to_idle_kernel`/`need_resched_set`, OR'd with
                 // the separate blocked/terminated admission this thread
                 // does not hold here) refuses that switch while ANY
-                // preempt_disable() bracket is still held on this CPU.
+                // preemption_hold() bracket is still held on this CPU.
                 // kthread_run() only calls scheduler::spawn() (adds this
                 // thread to the ready queue); it never forces an immediate
                 // dispatch. So the first instruction of this closure can
-                // only run once preempt_count has already dropped to 0 on
-                // this CPU -- and the ONLY preempt_enable() call left
+                // only run once context_count has already dropped to 0 on
+                // this CPU -- and the ONLY preemption_release() call left
                 // between here and that point in this profile is the very
                 // next line below (this is boot's SECOND, more-nested brake,
                 // #673 review B3/B4 -- its release is boot's first
@@ -3042,7 +3041,7 @@ fn kernel_main_continue() -> ! {
         // The last worker is started: suites may measure memory once the census reports.
         kernel::boot::settled::tail_done();
 
-        kernel::per_cpu::preempt_enable();
+        kernel::per_cpu::preemption_release();
 
         // #673 review, R3-B1: the census that used to sit here
         // ([PROD_BRACKET_RELEASE_CENSUS:...]) was a designed footrace and
@@ -3056,13 +3055,13 @@ fn kernel_main_continue() -> ! {
         // is_ring3_confirmed() latches and context_switch.rs permanently
         // abandons whatever context idle is next preempted from -- boot
         // never resumes its own saved context again. A formatted
-        // log::info!() call is not atomic with the preempt_enable() call
-        // above it: between the two, this CPU is preemptible (preempt_count
+        // log::info!() call is not atomic with the preemption_release() call
+        // above it: between the two, this CPU is preemptible (context_count
         // is already 0) and the very next 1 kHz timer tick can switch away
         // from boot before it reaches the log call, permanently stranding
         // it unexecuted (measured: 1/6 shipping-profile boots at the #673
         // fix-round-3 review). The release itself was never affected by
-        // this -- preempt_enable() above always completes -- only the
+        // this -- preemption_release() above always completes -- only the
         // diagnostic line describing it could be lost. See #712 for the
         // full mechanism and the corrected account (this is boot's tail
         // being dropped after a correct release, not a stranded brake).

@@ -22,10 +22,9 @@ static CAT_IMAGES: std::sync::LazyLock<[CatImage; 2]> = std::sync::LazyLock::new
     assert!(status.success());
     ["image", "sync-cache"].map(|lane| {
         let root = scratch.path().join(lane);
-        let out = root.join("out");
         CatImage {
-            tree: image_tree(&root.join("disk.img"), &out, &search_path()).unwrap(),
-            cat: fs::read(out.join("bin/cat")).unwrap(),
+            tree: layout_tree(&root, b"").unwrap(),
+            cat: fs::read(root.join("bin/cat")).unwrap(),
         }
     })
 });
@@ -345,7 +344,7 @@ impl Fixture {
             [ \"$(shasum -a 256 < \"$part\" | cut -d' ' -f1)\" = \"$3\" ]\n\
             chmod \"$4\" \"$part\"\nmv -f \"$part\" \"$1\"",
         );
-        tool("tools/sha256sum", "exec shasum -a 256");
+        tool("tools/sha256sum", "exec shasum -a 256 \"$@\"");
         tool("tools/sync", ":");
         // Breenix's -T takes the last name as it is. macOS has only -h, which still enters
         // a directory that is not behind a link.
@@ -369,8 +368,9 @@ impl Fixture {
         tool(
             "tools/stat",
             "follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
-            format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
-            /usr/bin/stat $follow -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
+            format=$(printf '%s' \"$2\" | sed 's/%f/%Xp/; s/%a/%Mp%Lp/; s/%s/%z/; s/%n/%N/')\n\
+            shift 2\n\
+            /usr/bin/stat $follow -f \"$format\" \"$@\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
         // bsync's scripts name the box's programs by absolute path. The stand-in box keeps
         // its servers under box/ and Breenix's own tools in tools/.
@@ -713,9 +713,10 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
             &tar(&fixture),
         )
         .unwrap();
+        // /sbin/cat is another name of the new tar.
         assert_eq!(
             changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
-            ["/bin/tar", "/usr/bin/tar"]
+            ["/bin/tar", "/sbin/cat", "/usr/bin/tar"]
         );
         // /usr/bu is not on the box, so its cat link waits for a whole sync.
         let cat = select(
@@ -851,6 +852,54 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
 }
 
 #[test]
+fn a_setting_for_one_package_reaches_the_programs_built_from_it() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let program = |inputs: &[&str]| Source {
+        version: "0.1.0".into(),
+        inputs: inputs.iter().map(|path| path.to_string()).collect(),
+    };
+    let sources = BTreeMap::from([
+        ("cat".to_owned(), program(&["userland/cat"])),
+        (
+            "diff".to_owned(),
+            program(&["userland/crates/bu-diff", "userland/diff"]),
+        ),
+    ]);
+    let manifest = "[workspace]\nmembers = [\"cat\"]\n\n[workspace.dependencies]\na = \"1\"\n\n\
+                    [profile.release]\nopt-level = \"z\"\n";
+    let old = commit(repo, &[("userland/Cargo.toml", manifest)]);
+    let section = |name: &str| {
+        format!("{manifest}\n# Why.\n[profile.release.package.{name}]\nopt-level = 3\n")
+    };
+    let every = Some(vec!["cat", "diff"]);
+    for (text, expected) in [
+        (section("bu-diff"), Some(vec!["diff"])),
+        (section("cat"), Some(vec!["cat"])),
+        (section("\"*\""), None),
+        (manifest.replace("\"z\"", "3"), None),
+        // What uses a new entry has a new manifest of its own.
+        (
+            manifest.replace("a = \"1\"", "a = \"1\"\nb = \"1\""),
+            Some(vec![]),
+        ),
+        (manifest.replace("a = \"1\"", "a = \"2\""), None),
+    ] {
+        let new = commit(repo, &[("userland/Cargo.toml", &text)]);
+        for (from, to) in [(&old, &new), (&new, &old)] {
+            let changed = changed_inputs(repo, from, to, &sources).unwrap();
+            let names = sources.iter().filter(|(_, program)| {
+                let differs = |changed: &BTreeSet<_>| !changed.is_disjoint(&program.inputs);
+                changed.as_ref().is_none_or(differs)
+            });
+            let names: Vec<_> = names.map(|(name, _)| name.as_str()).collect();
+            assert_eq!(Some(names), expected.clone().or(every.clone()), "{text}");
+        }
+    }
+}
+
+#[test]
 fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() {
     let files = tempfile::tempdir().unwrap();
     let source = files.path().canonicalize().unwrap();
@@ -886,7 +935,7 @@ fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() 
         "userspace/commands/btest/src/main.rs",
         r#"const A: &[u8] = include_bytes!("../../../../userland/cat/fonts/a"); fn main() {}"#,
     );
-    let found: Vec<_> = sources(&source)
+    let found: Vec<_> = sources(&source, true)
         .unwrap()
         .into_iter()
         .map(|(name, program)| (name, Vec::from_iter(program.inputs).join(" ")))
@@ -953,12 +1002,14 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     fs::create_dir_all(at("programs")).unwrap();
     fs::write(at("programs/write.elf"), "write").unwrap();
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
+    fs::write(at("programs/psh.elf"), "psh").unwrap();
+    fs::write(at("programs/mkfs-ext4.elf"), "mkfs-ext4").unwrap();
     fs::write(at("programs/bu.elf"), "bu").unwrap();
     fs::write(at("programs/bu-names.db"), "cat\n").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [root, programs, owners] =
         ["root", "programs", "owners"].map(|name| at(name).display().to_string());
-    let tree = lay_out(&repo, &root, &programs, &owners).unwrap();
+    let tree = lay_out(&repo, &root, &programs, &owners, None).unwrap();
     let file = |text: &str, mode: &str, gid| Node::File {
         sha256: format!("{:x}", Sha256::digest(text)),
         size: text.len() as u64,
@@ -977,7 +1028,14 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
         changes.retain(|(_, node)| !matches!(node, Node::Dir { .. }));
         changes.into_iter().map(|(path, _)| path).collect()
     };
-    assert_eq!(files("["), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    for name in ["[", "bracket"] {
+        assert_eq!(files(name), ["/bin/[", "/usr/libexec/breenix/bracket"]);
+    }
+    let mkfs = ["/usr/sbin/mkfs-ext4", "/usr/sbin/mkfs.ext4"];
+    assert_eq!(files("mkfs-ext4"), mkfs);
+    for name in ["psh", "sh"] {
+        assert_eq!(files(name), ["/bin/ash", "/bin/sh", "/usr/bin/psh"]);
+    }
     let bu = "/usr/libexec/breenix/bu";
     assert_eq!(files("bu"), [format!("{bu}/bu"), format!("{bu}/cat")]);
 }
@@ -1021,6 +1079,135 @@ fn a_build_may_see_origin_main_move_but_not_its_own_sources() {
     );
     let error = build(repo, "aarch64", &only).err().unwrap();
     assert_eq!(error.to_string(), "the build changed its sources");
+}
+
+#[test]
+fn the_text_orders_go_without_a_build_and_by_themselves() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    // A build would stop here: there is no build script.
+    let layout = "mkdir -p \"$1/bin\" \"$1/sbin\" \"$1/usr/share\"\n: > \"$BREENIX_EXT2_OWNERS\"\n";
+    let old = [
+        (".gitignore", "/target\n"),
+        ("scripts/install-layout.sh", layout),
+    ];
+    let old = commit(repo, &old);
+    git(repo, &["update-ref", "refs/remotes/origin/main", &old]).unwrap();
+    let only = [ORDERS.to_owned()];
+    let (_built, tree) = build(repo, "aarch64", &only).unwrap();
+    // An older Wonderland has no such file.
+    assert!(!tree.contains_key(ORDERS));
+
+    commit(repo, &[("userland/data/collation/orders", "a b c")]);
+    let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
+    let Node::File { mode, uid, gid, .. } = &wanted[ORDERS].node else {
+        panic!("{:?}", wanted[ORDERS]);
+    };
+    assert_eq!((mode.as_str(), *uid, *gid), ("644", 0, 0));
+
+    let fixture = Fixture::new();
+    // The test cannot give a file to root.
+    for entry in wanted.values_mut() {
+        if let Node::File { uid, gid, .. } | Node::Dir { uid, gid, .. } = &mut entry.node {
+            (*uid, *gid) = (fixture.uid, fixture.gid);
+        }
+    }
+    let cat = fixture.built("bin/cat", "cat", "755");
+    wanted.insert(cat.0, cat.1);
+    fixture.with(|live| {
+        let changes = || {
+            let (found, busybox) = live.survey(&wanted, &only).unwrap();
+            select(&wanted, &found, &busybox, &only, &Tree::new()).unwrap()
+        };
+        let first = changes();
+        let paths: Vec<_> = first.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(paths, ["/usr/share", "/usr/share/wonderland", ORDERS]);
+        let next = sync("next", "base", &[ORDERS], first);
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(record, next, built.path(), BTreeMap::new())
+            .unwrap();
+        let text = fs::read_to_string(fixture.path("box").join(&ORDERS[1..])).unwrap();
+        assert_eq!(text, "a b c");
+        assert_eq!(changes(), []);
+    });
+}
+
+#[test]
+fn the_shared_library_is_replaced_whole_and_its_old_users_are_named() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let layout = "mkdir -p \"$1/bin\" \"$1/sbin\" \"$1/usr\"\n: > \"$BREENIX_EXT2_OWNERS\"\n";
+    let recipe = "#!/bin/sh\nset -e\nkd=userspace/programs/target/kd/aarch64\nmkdir -p $kd\n\
+                  case $3 in\n--kd-libc) echo new libc > $kd/libc.so ;;\n\
+                  --kd-loader) echo new loader > $kd/ld-breenix.so ;;\n*) exit 1 ;;\nesac\n";
+    let head = commit(
+        repo,
+        &[
+            (".gitignore", "target\n"),
+            ("scripts/rust-fork.sh", "#!/bin/sh\n"),
+            ("scripts/install-layout.sh", layout),
+            ("userspace/programs/build.sh", recipe),
+        ],
+    );
+    git(repo, &["config", "core.fileMode", "false"]).unwrap();
+    git(repo, &["update-ref", "refs/remotes/origin/main", &head]).unwrap();
+    for script in ["scripts/rust-fork.sh", "userspace/programs/build.sh"] {
+        fs::set_permissions(repo.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let only = LIBRARIES.map(str::to_owned);
+    let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
+
+    let fixture = Fixture::new();
+    for entry in wanted.values_mut() {
+        if let Node::File { uid, gid, .. } | Node::Dir { uid, gid, .. } = &mut entry.node {
+            (*uid, *gid) = (fixture.uid, fixture.gid);
+        }
+    }
+    fs::create_dir(fixture.path("box/lib")).unwrap();
+    fixture.installed("lib/libc.so", "old");
+    let mut running = fs::File::open(fixture.path("box/lib/libc.so")).unwrap();
+    let process = |pid: u32, name: &str, maps: &str| {
+        let directory = fixture.path(&format!("box/proc/{pid}"));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("comm"), format!("{name}\n")).unwrap();
+        fs::write(directory.join("maps"), maps).unwrap();
+    };
+    process(
+        12,
+        "sshd",
+        "10000-20000 r-xp 00000000 00:01 7          /usr/sbin/sshd (deleted)\n\
+         20000-30000 rw-p 00000000 00:01 7          /usr/sbin/sshd (deleted)\n\
+         30000-40000 r-xp 00000000 00:01 8          /lib/libc.so (deleted)\n",
+    );
+    process(
+        3,
+        "less",
+        "10000-20000 r-xp 00000000 00:01 9          /usr/bin/less\n\
+         20000-30000 rw-p 00000000 00:01 5          /tmp/scratch (deleted)\n",
+    );
+    fixture.with(|live| {
+        let (found, busybox) = live.survey(&wanted, &only).unwrap();
+        let changes = select(&wanted, &found, &busybox, &only, &Tree::new()).unwrap();
+        let paths: Vec<_> = changes.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(paths, ["/lib/ld-breenix.so", "/lib/libc.so"]);
+        let next = sync("next", "base", &LIBRARIES, changes);
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(record, next, built.path(), BTreeMap::new())
+            .unwrap();
+        let text = fs::read_to_string(fixture.path("box/lib/libc.so")).unwrap();
+        assert_eq!(text, "new libc\n");
+        let mut old = String::new();
+        std::io::Read::read_to_string(&mut running, &mut old).unwrap();
+        assert_eq!(old, "old");
+        let sshd = Outdated {
+            pid: 12,
+            name: "sshd".into(),
+            files: ["/lib/libc.so", "/usr/sbin/sshd"].map(str::to_owned).into(),
+        };
+        assert_eq!(live.outdated().unwrap(), [sshd]);
+    });
 }
 
 #[test]
@@ -1077,7 +1264,8 @@ fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
     symlink("../usr/bin/psh", fixture.path("box/bin/busybox")).unwrap();
     assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
-    assert_eq!(paths(&["sh".into()]), shell[1..]);
+    // The sync records psh as current, so its other name comes too.
+    assert_eq!(paths(&["sh".into()]), shell);
 }
 
 #[test]
@@ -1286,7 +1474,7 @@ fn a_sync_that_stopped_is_finished_by_the_next_one() {
             |commit: &str, time: u64, wanted: &Tree| sync_to(&fixture, live, commit, time, wanted);
         let shown = || {
             let (record, stopped) = live.record(&image("base")).unwrap();
-            status(&record, stopped)
+            status(&record, stopped, &[])
         };
         install("first", 1, &first).unwrap();
         let original = fixture.contents();
@@ -1378,34 +1566,17 @@ fn a_file_created_during_the_upload_is_not_replaced() {
 }
 
 #[test]
-fn a_name_that_is_not_utf8_is_read_from_the_image() {
+fn a_name_that_is_not_utf8_is_a_second_name_of_its_file() {
     let files = tempfile::tempdir().unwrap();
     let path = |name: &str| files.path().join(name);
-    for directory in ["root/bin", "root/sbin", "root/usr", "out"] {
+    for directory in ["bin", "sbin", "usr"] {
         fs::create_dir_all(path(directory)).unwrap();
     }
-    fs::write(path("root/usr/child_test"), "child").unwrap();
+    fs::write(path("usr/child_test"), "child").unwrap();
     // As scripts/install-layout.sh does: a hard link that APFS cannot hold.
-    fs::write(
-        path("link"),
-        b"link /usr/child_test \"/usr/child_test\xff\"\n",
-    )
-    .unwrap();
-    let run = |program: &str, words: &[&str]| {
-        let output = std::process::Command::new(program)
-            .env("PATH", search_path())
-            .args(words)
-            .current_dir(files.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    run(
-        "mke2fs",
-        &["-q", "-t", "ext2", "-d", "root", "image", "1024k"],
-    );
-    run("debugfs", &["-w", "-f", "link", "image"]);
-    let tree = image_tree(&path("image"), &path("out"), &search_path()).unwrap();
+    let file = path("usr/child_test").display().to_string();
+    let owners = [format!("link\t{file}\t{file}").as_bytes(), b"\xff\n"].concat();
+    let tree = layout_tree(files.path(), &owners).unwrap();
     let found: Vec<_> = tree
         .iter()
         .filter(|(path, _)| path.starts_with("/usr/child_test"))
@@ -1419,10 +1590,7 @@ fn a_name_that_is_not_utf8_is_read_from_the_image() {
     assert_eq!(name_text("caf\u{e9}".as_bytes()), "caf\u{e9}");
     let private = "\u{e0ff}".as_bytes();
     assert_eq!(name_bytes(&name_text(private)), private);
-    assert_eq!(
-        fs::read_to_string(path("out").join(&other[1..])).unwrap(),
-        "child"
-    );
+    assert_eq!(fs::read_to_string(path(&other[1..])).unwrap(), "child");
 }
 
 #[test]

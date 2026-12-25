@@ -11,10 +11,12 @@ use crate::process::{EUID, PRIVILEGED};
 use crate::socket::addr::SockAddr;
 use crate::socket::object::{OptBuf, Socket, SocketProto};
 use crate::socket::opts::{
-    self, IPPROTO_TCP, SOL_SOCKET, SO_BINDTODEVICE, SO_KEEPALIVE, SO_REUSEPORT, TCP_KEEPCNT,
-    TCP_KEEPIDLE, TCP_KEEPINTVL,
+    self, IPPROTO_TCP, SOL_SOCKET, SO_ACCEPTCONN, SO_BINDTODEVICE, SO_DOMAIN, SO_ERROR,
+    SO_KEEPALIVE, SO_PEERCRED, SO_PROTOCOL, SO_REUSEPORT, SO_TYPE, TCP_KEEPCNT, TCP_KEEPIDLE,
+    TCP_KEEPINTVL,
 };
 use crate::socket::tcp::TcpSock;
+use crate::socket::wait;
 use std::sync::Arc;
 
 fn socket() -> Arc<Socket> {
@@ -127,6 +129,79 @@ fn a_shorter_idle_time_leaves_the_probes_their_interval() {
     assert_eq!(sk.common.take_error(), ETIMEDOUT);
 }
 
+/// tcp(7): TCP_KEEPCNT counts probes sent. One that IP output refused reached
+/// nobody, so it is tried again an interval later and does not count.
+#[test]
+fn a_probe_that_ip_output_refused_does_not_count() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    connected(&sk, 15306);
+    set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+    for (name, value) in [(TCP_KEEPIDLE, 5), (TCP_KEEPINTVL, 2), (TCP_KEEPCNT, 1)] {
+        set(&sk, IPPROTO_TCP, name, value).unwrap();
+    }
+    let probes = |ms| {
+        harness::advance(ms);
+        let next = tcp::run_timers();
+        assert!(next.is_none_or(|at| at > harness::now_ms()), "the timer thread would spin");
+        harness::take_sent(15306).len()
+    };
+    harness::refuse_output(true);
+    let refused = [5_000, 2_000].map(probes);
+    harness::refuse_output(false);
+    assert_eq!((refused, sk.common.peek_error()), ([0, 0], 0));
+    assert_eq!([1_999, 1, 1_999].map(probes), [0, 1, 0]);
+    assert_eq!(sk.common.peek_error(), 0);
+    assert_eq!(probes(1), 1, "the reset that gives up");
+    assert_eq!(sk.common.take_error(), ETIMEDOUT);
+}
+
+/// With no route to the peer, no probe leaves, and the reader still gets
+/// ETIMEDOUT: after the time all the probes take, and 100 seconds at least.
+#[test]
+fn a_peer_that_ip_output_never_reaches_is_given_up() {
+    let _clock = harness::lock(1000);
+    for (port, interval, count, wait) in [(15307, 2, 3, 100_000), (15308, 60, 3, 180_000)] {
+        let sk = socket();
+        let id = connected(&sk, port);
+        set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+        for (name, value) in [(TCP_KEEPIDLE, 5), (TCP_KEEPINTVL, interval), (TCP_KEEPCNT, count)] {
+            set(&sk, IPPROTO_TCP, name, value).unwrap();
+        }
+        harness::refuse_output(true);
+        harness::advance(5_000);
+        tcp::run_timers();
+        let mut waited = 0;
+        while sk.common.peek_error() == 0 && waited <= wait {
+            harness::advance(interval as u64 * 1_000);
+            waited += interval as u64 * 1_000;
+            tcp::run_timers();
+        }
+        harness::refuse_output(false);
+        assert_eq!((waited, sk.common.take_error()), (wait, ETIMEDOUT));
+        assert!(!matches!(tcp::tcp_get_state(&id), Some(TcpState::Established)));
+    }
+}
+
+/// socket(7)'s read-only options: what socket() was asked for, whether the
+/// socket listens, and the pending error, which one read clears.
+#[test]
+fn read_only_options_report_the_socket_and_refuse_a_value() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    let read = |name| get(&sk, SOL_SOCKET, name);
+    assert_eq!([SO_DOMAIN, SO_TYPE, SO_PROTOCOL, SO_ACCEPTCONN].map(read), [2, 1, 6, 0]);
+    sk.ops().bind(&sk, &local(15309)).unwrap();
+    sk.ops().listen(&sk, 1).unwrap();
+    assert_eq!(read(SO_ACCEPTCONN), 1);
+    sk.common.set_error(ETIMEDOUT);
+    for name in [SO_DOMAIN, SO_TYPE, SO_PROTOCOL, SO_ACCEPTCONN, SO_ERROR, SO_PEERCRED] {
+        assert_eq!(set(&sk, SOL_SOCKET, name, 1), Err(ENOPROTOOPT), "option {name}");
+        assert_eq!(opts::setsockopt(&sk, SOL_SOCKET, name, &[1]), Err(EINVAL), "option {name}");
+    }
+    assert_eq!([SO_ERROR, SO_ERROR].map(read), [ETIMEDOUT, 0]);
+}
+
 #[test]
 fn an_accepted_connection_inherits_the_keepalive_options() {
     let _clock = harness::lock(1000);
@@ -236,4 +311,191 @@ fn a_stream_socket_refuses_the_datagram_options() {
     assert_eq!(set(&sk, opts::IPPROTO_IP, opts::IP_RECVERR, 1), Ok(()));
     assert_eq!(get(&sk, opts::IPPROTO_IP, opts::IP_RECVERR), 1);
     assert_eq!(set(&sk, SOL_SOCKET, opts::SO_TIMESTAMP, 1), Err(ENOPROTOOPT));
+}
+
+/// The outcome owed to an interrupted connect is for that call alone: not for
+/// one to another peer or port (POSIX.1-2024 connect: EALREADY, then EISCONN),
+/// and not for a connection made after the socket was disconnected, whose
+/// addresses and ports are the same.
+#[test]
+fn an_interrupted_connect_owes_its_outcome_to_the_same_call_only() {
+    use crate::errno::{EALREADY, EINPROGRESS, EINTR, EISCONN, RESTART_CALL};
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let [a, b, c, d] = PEER_IP;
+    let others = [
+        SockAddr::Inet { addr: [a, b, c, d ^ 1], port: PEER_PORT },
+        SockAddr::Inet { addr: PEER_IP, port: PEER_PORT + 1 },
+    ];
+    let mut port = 55830;
+    for ended in [RESTART_CALL, EINTR] {
+        port += 1;
+        let sk = socket();
+        let accept = || {
+            let syn = harness::take_sent(port).pop().expect("a SYN");
+            deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        };
+        sk.ops().bind(&sk, &local(port)).unwrap();
+        wait::signal_next_wait(ended);
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(ended));
+        for other in &others {
+            assert_eq!(sk.ops().connect(&sk, other, false), Err(EALREADY), "while it opens");
+        }
+        accept();
+        for other in &others {
+            assert_eq!(sk.ops().connect(&sk, other, false), Err(EISCONN), "once it is open");
+        }
+
+        // The outcome is still due when the socket is disconnected.
+        sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+        harness::take_sent(port);
+        assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EINPROGRESS));
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY), "a new connection owes nothing");
+        accept();
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN), "a new connection owes nothing");
+        sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+    }
+}
+
+/// Another thread disconnects the socket, and connects it to the same peer
+/// again, while a connect waits: the signal that then ends that wait leaves
+/// nothing owed on the new connection.
+#[test]
+fn a_connect_that_lost_its_connection_is_owed_nothing() {
+    use crate::errno::{EALREADY, EINPROGRESS, RESTART_CALL};
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let sk = socket();
+    sk.ops().bind(&sk, &local(55840)).unwrap();
+    let other = sk.clone();
+    wait::on_wait(move || {
+        other.ops().connect(&other, &SockAddr::Unspec, false).unwrap();
+        let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+        assert_eq!(other.ops().connect(&other, &peer, true), Err(EINPROGRESS));
+        wait::signal_next_wait(RESTART_CALL);
+    });
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(RESTART_CALL));
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY));
+    sk.ops().connect(&sk, &SockAddr::Unspec, false).unwrap();
+}
+
+/// POSIX.1-2024 connect: after EINTR the connection is made asynchronously, and
+/// a later connect finds it on its way (EALREADY) or made (EISCONN), also one to
+/// the same peer. The call fails with EINTR when its wait had a timeout, or when
+/// the handler that runs next was installed without SA_RESTART.
+#[test]
+fn a_connect_after_eintr_is_a_new_call() {
+    use crate::errno::{EALREADY, EINTR, EISCONN, RESTART_CALL};
+    use crate::task::thread::PLACE;
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    for (port, ended) in [(55850, EINTR), (55851, RESTART_CALL)] {
+        let sk = socket();
+        sk.ops().bind(&sk, &local(port)).unwrap();
+        wait::signal_next_wait(ended);
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(ended));
+        if ended == RESTART_CALL {
+            // The handler made the call fail, and returned.
+            PLACE.set((0, 1));
+        }
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY), "ended with {ended}");
+        let syn = harness::take_sent(port).pop().expect("a SYN");
+        deliver(Link::Ethernet, PEER_PORT, port, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN), "ended with {ended}");
+        PLACE.set((0, 0));
+    }
+}
+
+/// The outcome is owed to the call that the thread makes once more, and to no
+/// later one, also when that call ends before it gets to the connection: here the
+/// address cannot be read. The next connect is a new one (POSIX.1-2024 connect:
+/// EALREADY, then EISCONN).
+#[test]
+fn the_outcome_of_an_interrupted_connect_does_not_outlive_its_restart() {
+    use crate::errno::{EALREADY, EFAULT, EISCONN, RESTART_CALL};
+    use crate::syscall::{socket::sys_connect, SyscallResult};
+    use crate::task::thread::PLACE;
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let sk = socket();
+    sk.ops().bind(&sk, &local(55870)).unwrap();
+    crate::process::with_socket_fd(sk.clone(), || {
+        let connect = |to: Option<&SockAddr>| match sys_connect(3, to.map_or(0, |to| to as *const _ as u64), 16) {
+            SyscallResult::Ok(_) => Ok(()),
+            SyscallResult::Err(error) => Err(error as i32),
+        };
+        wait::signal_next_wait(RESTART_CALL);
+        assert_eq!(connect(Some(&peer)), Err(RESTART_CALL));
+        assert_eq!(connect(None), Err(EFAULT), "the call made once more");
+        assert_eq!(connect(Some(&peer)), Err(EALREADY));
+        let syn = harness::take_sent(55870).pop().expect("a SYN");
+        deliver(Link::Ethernet, PEER_PORT, 55870, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        assert_eq!(connect(Some(&peer)), Err(EISCONN));
+    });
+    PLACE.set((0, 0));
+}
+
+/// A handler installed with SA_RESTART can call connect too, on the same socket
+/// and to the same peer: that is not the call it interrupted.
+#[test]
+fn a_connect_in_a_handler_leaves_the_outcome_to_the_interrupted_one() {
+    use crate::errno::{EALREADY, EISCONN, RESTART_CALL};
+    use crate::task::thread::PLACE;
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let sk = socket();
+    sk.ops().bind(&sk, &local(55860)).unwrap();
+    wait::signal_next_wait(RESTART_CALL);
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(RESTART_CALL));
+    PLACE.set((1, 0));
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY));
+    let syn = harness::take_sent(55860).pop().expect("a SYN");
+    deliver(Link::Ethernet, PEER_PORT, 55860, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN));
+    PLACE.set((0, 0));
+    assert_eq!(sk.ops().connect(&sk, &peer, false), Ok(()));
+}
+
+/// A signal ends a blocking connect whose handshake goes on. The call made
+/// again gets the outcome, whether that comes before or after, and only once.
+/// Another thread's connect, and a nonblocking one, find a connection on its way.
+#[test]
+fn a_connect_made_again_gets_the_outcome_of_the_first() {
+    use crate::errno::{EALREADY, ECONNREFUSED, EISCONN, RESTART_CALL};
+    use crate::task::scheduler::CURRENT;
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let mut port = 55810;
+    for refused in [false, true] {
+        for before in [true, false] {
+            port += 1;
+            let case = format!("refused {refused}, before {before}");
+            let sk = socket();
+            sk.ops().bind(&sk, &local(port)).unwrap();
+            wait::signal_next_wait(RESTART_CALL);
+            assert_eq!(sk.ops().connect(&sk, &peer, false), Err(RESTART_CALL), "{case}");
+            let syn = harness::take_sent(port).pop().expect("a SYN");
+            let answer = move || {
+                let ack = syn.seq.wrapping_add(1);
+                let flags = if refused { TcpFlags::rst_ack() } else { TcpFlags::syn_ack() };
+                deliver(Link::Ethernet, PEER_PORT, port, 100, ack, flags);
+            };
+            assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EALREADY), "{case}");
+            CURRENT.set(9);
+            assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY), "{case}");
+            CURRENT.set(1);
+            // A second signal, while the call made again waits.
+            wait::signal_next_wait(RESTART_CALL);
+            assert_eq!(sk.ops().connect(&sk, &peer, false), Err(RESTART_CALL), "{case}");
+            if before {
+                answer();
+            } else {
+                wait::on_wait(answer);
+            }
+            let outcome = if refused { Err(ECONNREFUSED) } else { Ok(()) };
+            assert_eq!(sk.ops().connect(&sk, &peer, false), outcome, "{case}");
+            assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN), "{case}");
+            assert!(harness::take_sent(port).iter().all(|sent| sent.flags & 2 == 0), "{case}: one SYN only");
+        }
+    }
 }

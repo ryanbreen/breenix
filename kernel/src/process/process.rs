@@ -142,8 +142,6 @@ pub struct JobControl {
     /// syscall is not parked: that wait goes on, and the thread is held at the
     /// syscall's return.
     pub parked: bool,
-    /// The row's exit has looked for process groups it left orphaned.
-    pub orphan_check_done: bool,
     /// An exit left this row's process group, the one named, orphaned with a
     /// stopped member, and the group has not yet been sent SIGHUP and
     /// SIGCONT. Each member of the group carries the mark, so a member that
@@ -154,6 +152,9 @@ pub struct JobControl {
     /// members then in the group are marked
     /// (`ProcessManager::hand_on_orphan_hangup`).
     pub orphan_hangup: Option<ProcessId>,
+    /// This row's exit has looked for the groups it orphans
+    /// (`ProcessManager::mark_groups_orphaned_by_exit`), which it does once.
+    pub orphans_sought: bool,
 }
 
 /// Where the row sits in the reap/tombstone lifetime.
@@ -324,8 +325,8 @@ pub struct Process {
     #[allow(dead_code)]
     pub id: ProcessId,
 
-    /// Forked and has not exec'd since (Linux's PF_FORKNOEXEC). Such a child
-    /// carries its parent's name; exit accounting still tells it apart.
+    /// Forked and has not exec'd since. Such a child carries its parent's
+    /// name; exit accounting still tells it apart.
     pub forked_without_exec: bool,
 
     /// Process group ID (for job control)
@@ -375,8 +376,9 @@ pub struct Process {
     /// Process name (for debugging)
     pub name: String,
 
-    /// Absolute executable pathname, shared across fork and replaced only on exec commit.
-    pub exe_path: Option<alloc::sync::Arc<alloc::vec::Vec<u8>>>,
+    /// The file the process runs, shared across fork, replaced only on exec
+    /// commit, and released at the exit. None for an image that is in no file.
+    pub exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
 
     /// The arguments of the program's exec, each ending in a NUL byte, as
     /// /proc/[pid]/cmdline reports them. Shared across fork and replaced on
@@ -385,7 +387,7 @@ pub struct Process {
 
     /// Where exec wrote the argument strings in the process's memory: their
     /// start address, argv byte length and following environment byte length. /proc/[pid]/cmdline reads them from there,
-    /// so a program that rewrites its argv shows the new bytes, as on Linux.
+    /// so a program that rewrites its argv shows the new bytes.
     pub cmdline_area: Option<(u64, u64, u64)>,
 
     /// Milliseconds after boot at which the process was created. Exec keeps it.
@@ -455,11 +457,13 @@ pub struct Process {
     /// open. See `PendingFifoOpen`.
     pub pending_fifo_opens: Vec<crate::ipc::fifo::PendingFifoOpen>,
 
-    /// The status this row reports when a SIGKILL `kill_process_now` left
-    /// pending ends it: that of the thread-group death that sent it (a member
-    /// dying of SIGTERM takes its peers with -SIGTERM), or -SIGKILL for a
-    /// plain kill. The first kill sets it.
-    pub group_exit_code: Option<i32>,
+    /// The status the whole process is ending with, once something has ended
+    /// it: exit_group, a signal that is fatal to it, or an exec by another of
+    /// its threads. The first to end it sets it (`claim_kill_locked`,
+    /// `mark_group_peer`). A row's death by the SIGKILL that follows reports
+    /// this status (`signal_death_exit_code`), and until then the row makes
+    /// no thread or child and changes no credentials.
+    pub group_end_status: Option<i32>,
 
     /// Another thread of this row's process is exec'ing and killed this row
     /// so that it can run its new image (`terminate_peers_for_exec`). The
@@ -630,10 +634,10 @@ impl Process {
             namespaces: super::namespaces::Namespaces::default(),
             name,
             forked_without_exec: false,
-            exe_path: None,
+            exe: None,
             cmdline: None,
             cmdline_area: None,
-            start_ms: crate::time::get_monotonic_time(),
+            start_ms: crate::time::uptime_ms(),
             state: ProcessState::Creating,
             entry_point,
             main_thread: None,
@@ -649,7 +653,7 @@ impl Process {
             signals: SignalState::try_new()?,
             fd_table,
             pending_fifo_opens: Vec::new(),
-            group_exit_code: None,
+            group_end_status: None,
             itimers: alloc::sync::Arc::try_new(crate::signal::IntervalTimers::default())?,
             thread_group_id: None,
             exec_id: 0,
@@ -707,6 +711,7 @@ impl Process {
         thread.cpu_account = Some(self.cpu.clone());
         self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
+        crate::task::scheduler::publish_rank(&thread);
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
         thread.address_space = self.address_space.clone();
@@ -722,6 +727,7 @@ impl Process {
         thread.cpu_account = Some(self.cpu.clone());
         self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
+        crate::task::scheduler::publish_rank(&thread);
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
         thread.address_space = self.address_space.clone();
@@ -981,7 +987,7 @@ impl Process {
                         // context_switch.rs:1400, manager.rs's
                         // exit_process_locked, and both
                         // signal/delivery.rs default-action arms -- so a
-                        // direct wake_up() would risk acquiring SCHEDULER
+                        // direct notify_all() would risk acquiring SCHEDULER
                         // (Level 1) while PM (Level 2) is held, which this
                         // file's "Lock Ordering Discipline" note
                         // (scheduler.rs) forbids. deliver_deferred() instead
@@ -1056,7 +1062,7 @@ impl Process {
                         // context_switch.rs:1400, manager.rs's
                         // exit_process_locked, and both
                         // signal/delivery.rs default-action arms -- so a
-                        // direct wake_up() would risk acquiring SCHEDULER
+                        // direct notify_all() would risk acquiring SCHEDULER
                         // (Level 1) while PM (Level 2) is held, which this
                         // file's "Lock Ordering Discipline" note
                         // (scheduler.rs) forbids. deliver_deferred() instead
@@ -1171,7 +1177,7 @@ impl Process {
 
     /// A row `clone(CLONE_THREAD)` made for a thread of another row's
     /// process. It is no process's child: it raises no SIGCHLD, no wait can
-    /// report it, and it is reaped as it exits (Linux's `exit_signal` of -1).
+    /// report it, and it is reaped as it exits.
     pub fn is_non_leader_thread(&self) -> bool {
         self.thread_group_id.is_some_and(|group| group != self.id.as_u64())
     }

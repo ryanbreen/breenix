@@ -112,7 +112,7 @@ impl NetDevice {
         let phys = self.rx_buffers[index as usize].phys;
         let desc = self
             .rx
-            .add_buf(phys, BUFFER_LEN, true)
+            .post_buffer(phys, BUFFER_LEN, true)
             .ok_or("VirtIO net: receive queue full")?;
         self.rx_by_desc[desc as usize] = index;
         Ok(())
@@ -145,8 +145,8 @@ impl NetDevice {
 
     /// Return every transmit buffer the device has finished with.
     fn reclaim_tx(&mut self) {
-        while let Some((desc, _)) = self.tx.get_used() {
-            self.tx.free_chain(desc);
+        while let Some((desc, _)) = self.tx.take_completed() {
+            self.tx.release_chain(desc);
             let buffer = core::mem::replace(&mut self.tx_by_desc[desc as usize], NO_BUFFER);
             if buffer != NO_BUFFER {
                 self.tx_free.push(buffer);
@@ -272,7 +272,7 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
         }
         let Some(desc) = net
             .tx
-            .add_buf(target.phys, (NET_HDR_LEN + data.len()) as u32, false)
+            .post_buffer(target.phys, (NET_HDR_LEN + data.len()) as u32, false)
         else {
             net.tx_free.push(buffer);
             return Err("TX ring full");
@@ -288,8 +288,8 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
 /// device. Returns the frame length, or `None` when no frame is waiting.
 pub fn receive(out: &mut [u8]) -> Option<usize> {
     with_device(|net| {
-        let (desc, written) = net.rx.get_used()?;
-        net.rx.free_chain(desc);
+        let (desc, written) = net.rx.take_completed()?;
+        net.rx.release_chain(desc);
         let buffer = core::mem::replace(&mut net.rx_by_desc[desc as usize], NO_BUFFER);
         if buffer == NO_BUFFER {
             return None;
@@ -325,6 +325,6 @@ pub fn handle_interrupt(irq: u8) {
     let mut isr = Port::<u8>::new(IO_BASE.load(Ordering::Relaxed) + ISR_STATUS);
     // SAFETY: a read of the device's own ISR register.
     if unsafe { isr.read() } & 1 != 0 {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
 }

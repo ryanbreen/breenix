@@ -1,17 +1,18 @@
-//! wait4 and waitid: report a child's exit, stop or continue to its parent.
+//! wait4 and waitid: wait for a child to exit, stop, or continue (POSIX.1-2024
+//! wait, waitpid, and waitid; wait(2)).
 //!
-//! One implementation for both architectures. A child is selected by PID, by
-//! process group or as any child; its state changes are reported in the order
-//! Linux's `wait_consider_task` takes them: an exit (the child is reaped unless
-//! WNOWAIT), then a stop (WUNTRACED / WSTOPPED), then a continue (WCONTINUED).
-//! A stop or continue is reported once, unless WNOWAIT leaves it in place.
+//! `scan` looks for a child with a change to report, `wait_for_child` blocks
+//! until there is one, and `complete_wait` reaps a child that has exited. Any
+//! thread of the process may do so: when another reaps the child first, the
+//! wait looks again, for another child or for none (ECHILD). The thread that
+//! reaps wakes the others that wait, for the same reason.
 
 use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
 use super::pidfd_rules;
 use super::userptr;
 use super::SyscallResult;
-use crate::process::process::JobReport;
-use crate::process::ProcessId;
+use crate::process::process::{JobReport, Process};
+use crate::process::{ProcessId, ProcessManager};
 use crate::signal::constants::{CLD_CONTINUED, CLD_STOPPED};
 use core::sync::atomic::Ordering;
 
@@ -54,10 +55,6 @@ pub const WEXITED: u32 = 4;
 pub const WCONTINUED: u32 = 8;
 /// waitid: leave the reported child waitable.
 pub const WNOWAIT: u32 = 0x0100_0000;
-/// Linux's thread and clone selection flags. Each row waits for its own
-/// children here, so __WNOTHREAD changes nothing. __WCLONE selects only
-/// children created by clone (CLONE_VM rows), unless __WALL, which selects
-/// every child as a plain wait does.
 const WNOTHREAD: u32 = 0x2000_0000;
 const WALL: u32 = 0x4000_0000;
 const WCLONE: u32 = 0x8000_0000;
@@ -81,7 +78,7 @@ enum Selector {
     /// Children in this process group.
     Group(ProcessId),
     /// Children in the caller's process group, as it was when the wait
-    /// began: the first scan makes it a `Group` under its own hold.
+    /// began.
     CallerGroup,
     /// Any child.
     Any,
@@ -108,91 +105,78 @@ struct Found {
     event: Event,
 }
 
-/// Look once through the calling process's thread group's children for a state
-/// change `options` asks for. A stop or continue it reports is consumed here,
-/// unless WNOWAIT; an exit is left for `reap` to claim. ECHILD when no child
-/// matches the selector. A `CallerGroup` selector is bound here to the
-/// caller's group, so a later setpgid by the caller does not change which
-/// children the wait selects, and the group read and the scan share one hold.
-/// `mutations` is set to `process::process_manager_mutations()` as that hold ends; an empty scan exposes no mutable access.
+/// Look once for a child of thread `thread_id`'s process that `selector`
+/// names and that has a change `options` asks for. Ok(None) when such children
+/// exist and none has one, and ECHILD when there is no such child. A stop or
+/// a continue is reported once, so it is taken here unless WNOWAIT leaves it;
+/// an exit is left for `complete_wait` to claim.
+///
+/// `Selector::CallerGroup` becomes the group the caller is in now, which the
+/// first scan of a wait thereby fixes for the rest of it. `mutations` is set
+/// to the count (`process::process_manager_mutations`) that says, while it
+/// stands, that the children are as this scan saw them.
 fn scan(
     thread_id: u64,
     selector: &mut Selector,
     options: u32,
     mutations: &mut u64,
 ) -> Result<Option<Found>, u64> {
+    const NO_CHILD: u64 = ECHILD as u64;
+    // wait(2): __WCLONE without __WALL waits only for children whose exit
+    // sends a signal other than SIGCHLD, and clone makes none.
+    if options & (WCLONE | WALL) == WCLONE {
+        return Err(NO_CHILD);
+    }
     let mut guard = crate::process::manager();
-    let manager = guard.as_ref().ok_or(ECHILD as u64)?;
-    *mutations = crate::process::process_manager_mutations();
-    let result = (|| {
-        let (reaper, caller_pgid) = match manager.find_process_by_thread(thread_id) {
-            Some((pid, caller)) => (pid, caller.pgid),
-            None => return Err(EINVAL as u64),
+    let manager = guard.as_ref().ok_or(NO_CHILD)?;
+    let (reaper, caller) = manager.find_process_by_thread(thread_id).ok_or(NO_CHILD)?;
+    if let Selector::CallerGroup = selector {
+        *selector = Selector::Group(caller.pgid);
+    }
+    let mut no_child = true;
+    let mut found = None;
+    for pid in manager.wait_children(reaper, options & WNOTHREAD != 0)? {
+        let Some(child) = manager.get_process(pid) else {
+            continue;
         };
-        let children = manager.wait_children(reaper, options & WNOTHREAD != 0)?;
-        if let Selector::CallerGroup = *selector {
-            *selector = Selector::Group(caller_pgid);
+        let selected = match *selector {
+            Selector::Pid(wanted) => pid == wanted,
+            Selector::Group(pgid) => child.pgid == pgid,
+            Selector::CallerGroup | Selector::Any => true,
+        };
+        if !selected {
+            continue;
         }
-        let selector = *selector;
-        let clone_only = options & WCLONE != 0 && options & WALL == 0;
-        let mut any = false;
-        for child_pid in children {
-            // A leader whose other threads still run is a running process.
-            let group_running = manager.leader_waits_for_group(child_pid);
-            let Some(child) = manager.get_process(child_pid) else {
-                continue;
-            };
-            let selected = match selector {
-                Selector::Pid(pid) => child_pid == pid,
-                Selector::Group(pgid) => child.pgid == pgid,
-                Selector::CallerGroup => child.pgid == caller_pgid,
-                Selector::Any => true,
-            } && (!clone_only || child.thread_group_id.is_some());
-            if !selected {
-                continue;
-            }
-            any = true;
-            let uid = child.cred.uid;
-            if let crate::process::ProcessState::Terminated(code) = child.state {
-                if options & WEXITED != 0 && !group_running {
-                    return Ok(Some(Found {
-                        reaper,
-                        pid: child_pid,
-                        uid,
-                        event: Event::Exited(code),
-                    }));
-                }
-                continue;
-            }
-            let event = match child.job.report {
-                Some(JobReport::Stopped(sig))
-                    if options & WUNTRACED != 0 && child.job.stopped.is_some() =>
-                {
-                    Event::Stopped(sig)
-                }
-                Some(JobReport::Continued) if options & WCONTINUED != 0 => Event::Continued,
-                _ => continue,
-            };
-            return Ok(Some(Found {
-                reaper,
-                pid: child_pid,
-                uid,
-                event,
-            }));
-        }
-        if any {
-            Ok(None)
-        } else {
-            Err(ECHILD as u64)
-        }
-    })();
-    if let Ok(Some(found)) = &result {
-        if options & WNOWAIT == 0 && !matches!(found.event, Event::Exited(_)) {
-            guard.as_mut().unwrap().get_process_mut(found.pid).unwrap().job.report = None;
-            *mutations = mutations.wrapping_add(1);
+        no_child = false;
+        if let Some(event) = reportable(manager, child, options) {
+            found = Some(Found { reaper, pid, uid: child.cred.uid, event });
+            break;
         }
     }
-    result
+    // Read with the lock held: whoever changes a child next counts up after.
+    *mutations = crate::process::process_manager_mutations();
+    let Some(found) = found else {
+        return if no_child { Err(NO_CHILD) } else { Ok(None) };
+    };
+    if options & WNOWAIT == 0 && !matches!(found.event, Event::Exited(_)) {
+        if let Some(child) = guard.as_mut().and_then(|manager| manager.get_process_mut(found.pid)) {
+            child.job.report = None;
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The change of `child` that a wait with `options` reports. A child that has
+/// exited has only its exit, whatever it did before. A process whose first
+/// thread has ended while others run has not exited.
+fn reportable(manager: &ProcessManager, child: &Process, options: u32) -> Option<Event> {
+    if child.is_terminated() && !manager.leader_waits_for_group(child.id) {
+        return (options & WEXITED != 0).then(|| Event::Exited(child.exit_code.unwrap_or(0)));
+    }
+    match child.job.report? {
+        JobReport::Stopped(sig) => (options & WUNTRACED != 0).then_some(Event::Stopped(sig)),
+        JobReport::Continued => (options & WCONTINUED != 0).then_some(Event::Continued),
+    }
 }
 
 /// Let the calling thread run on after `block_current_for_child_exit`.
@@ -219,7 +203,7 @@ fn quiet_wait_query(selector: Selector, options: u32) -> Option<u64> {
 
 /// Wait for a state change `options` asks for, blocking unless WNOHANG.
 /// Ok(None) only for WNOHANG with nothing to report. A signal interrupts the
-/// wait with EINTR, or ERESTARTSYS when it is to be restarted.
+/// wait with EINTR, or RESTART_CALL when the call is to run again.
 ///
 /// A parent polling with WNOHANG asks the same question over and over, and
 /// each scan holds PROCESS_MANAGER. Every
@@ -232,9 +216,12 @@ fn quiet_wait_query(selector: Selector, options: u32) -> Option<u64> {
 /// Blocking marks the thread BlockedOnChildExit first and scans again after,
 /// so a change landing between the two is seen by the scan or wakes the thread
 /// (`unblock_for_child_exit`); the scheduler lock orders the two.
-fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>, u64> {
+///
+/// `selector` keeps what the first scan fixes of it (`scan`), for a wait that
+/// has to look again.
+fn wait_for_child(selector: &mut Selector, options: u32) -> Result<Option<Found>, u64> {
     let quiet = if options & WNOHANG != 0 {
-        quiet_wait_query(selector, options).zip(crate::task::thread::current_thread_signals())
+        quiet_wait_query(*selector, options).zip(crate::task::thread::current_thread_signals())
     } else {
         None
     };
@@ -248,7 +235,7 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
     }
     let thread_id = crate::task::scheduler::current_thread_id().ok_or(EINVAL as u64)?;
     let mut mutations = 0;
-    if let Some(found) = scan(thread_id, &mut selector, options, &mut mutations)? {
+    if let Some(found) = scan(thread_id, selector, options, &mut mutations)? {
         return Ok(Some(found));
     }
     if options & WNOHANG != 0 {
@@ -261,7 +248,7 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
     loop {
         crate::task::scheduler::with_current(|sched| sched.block_current_for_child_exit());
         crate::tracing::providers::process::trace_waitpid_block(thread_id as u16, 0);
-        match scan(thread_id, &mut selector, options, &mut mutations) {
+        match scan(thread_id, selector, options, &mut mutations) {
             Ok(None) => {}
             done => {
                 unblock_self();
@@ -274,17 +261,17 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
             // wait whose child is now reportable: wait/interrupted's second
             // waitpid returned EINTR once on x86. Report the child instead;
             // the signal stays pending for the return to user mode.
-            let found = scan(thread_id, &mut selector, options, &mut mutations);
+            let found = scan(thread_id, selector, options, &mut mutations);
             unblock_self();
             return match found {
                 Ok(None) => Err(e as u64),
                 done => done,
             };
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
 }
 
@@ -319,45 +306,41 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
         return SyscallResult::Err(EINVAL as u64);
     }
     let pid = pid as i32;
-    let selector = match pid {
+    let mut selector = match pid {
         -1 => Selector::Any,
         0 => Selector::CallerGroup,
         i32::MIN => return SyscallResult::Err(ESRCH as u64),
         p if p < 0 => Selector::Group(ProcessId::new((-p) as u64)),
         p => Selector::Pid(ProcessId::new(p as u64)),
     };
-    let found = match wait_for_child(selector, options | WEXITED) {
-        Ok(Some(found)) => found,
-        Ok(None) => return SyscallResult::Ok(0),
-        Err(e) => return SyscallResult::Err(e),
-    };
-    // Snapshot before removal, copy only after the winning reap claim.
-    let usage = if usage_ptr != 0 {
-        let guard = crate::process::manager();
-        let Some(m) = guard.as_ref() else {
-            return SyscallResult::Err(ECHILD as u64);
+    let (result, usage) = loop {
+        let found = match wait_for_child(&mut selector, options | WEXITED) {
+            Ok(Some(found)) => found,
+            Ok(None) => return SyscallResult::Ok(0),
+            Err(e) => return SyscallResult::Err(e),
         };
-        let Some(p) = m.get_process(found.pid) else {
-            return SyscallResult::Err(ECHILD as u64);
+        // Snapshot before removal, copy only after the winning reap claim.
+        let usage = if usage_ptr != 0 {
+            let Some(usage) = child_usage(found.pid) else {
+                // Another thread has reaped it.
+                continue;
+            };
+            Some(usage)
+        } else {
+            None
         };
-        let mut u = crate::task::usage::group(m, &p.cpu);
-        u.merge(p.cpu.waited.read());
-        let (user, sys) = p.cpu.split_ns();
-        let (cu, cs) = p.cpu.children_split_ns();
-        Some(u.abi((user + cu, sys + cs)))
-    } else {
-        None
-    };
-    let result = match found.event {
-        Event::Exited(code) => complete_wait(found.pid, code, status_ptr, found.reaper),
-        event => {
+        let Event::Exited(code) = found.event else {
             if status_ptr != 0 {
                 ensure_current_address_space();
-                if userptr::copy_to_user(status_ptr as *mut i32, &wait_status(event)).is_err() {
+                if userptr::copy_to_user(status_ptr as *mut i32, &wait_status(found.event)).is_err() {
                     return SyscallResult::Err(EFAULT as u64);
                 }
             }
-            SyscallResult::Ok(found.pid.as_u64())
+            break (SyscallResult::Ok(found.pid.as_u64()), usage);
+        };
+        match complete_wait(found.pid, code, status_ptr, found.reaper) {
+            SyscallResult::Err(e) if e == ECHILD as u64 => {}
+            result => break (result, usage),
         }
     };
     if let (SyscallResult::Ok(_), Some(data)) = (&result, usage) {
@@ -367,6 +350,19 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
         }
     }
     result
+}
+
+/// The resource usage wait4 reports for `child`, its own and that of the
+/// children it waited for. None once it has been reaped.
+fn child_usage(child: ProcessId) -> Option<[i64; 18]> {
+    let guard = crate::process::manager();
+    let manager = guard.as_ref()?;
+    let cpu = &manager.get_process(child)?.cpu;
+    let mut usage = crate::task::usage::group(manager, cpu);
+    usage.merge(cpu.waited.read());
+    let (user, system) = cpu.split_ns();
+    let (children_user, children_system) = cpu.children_split_ns();
+    Some(usage.abi((user + children_user, system + children_system)))
 }
 
 /// waitid(idtype, id, infop, options, rusage): wait for a child to change
@@ -387,7 +383,7 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
     let id = id as i32;
     let mut options = options;
     let mut eagain = false;
-    let selector = match idtype {
+    let mut selector = match idtype {
         P_ALL => Selector::Any,
         P_PID if id > 0 => Selector::Pid(ProcessId::new(id as u64)),
         P_PGID if id == 0 => Selector::CallerGroup,
@@ -402,9 +398,23 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
         }
         _ => return SyscallResult::Err(EINVAL as u64),
     };
-    let found = match wait_for_child(selector, options) {
-        Ok(found) => found,
-        Err(e) => return SyscallResult::Err(e),
+    let found = loop {
+        let found = match wait_for_child(&mut selector, options) {
+            Ok(found) => found,
+            Err(e) => return SyscallResult::Err(e),
+        };
+        if let Some(Found { reaper, pid, event: Event::Exited(code), .. }) = found {
+            if options & WNOWAIT == 0 {
+                // The child is reaped as wait4 reaps it; its status goes in
+                // the siginfo, not through a status pointer.
+                match complete_wait(pid, code, 0, reaper) {
+                    SyscallResult::Ok(_) => {}
+                    SyscallResult::Err(e) if e == ECHILD as u64 => continue,
+                    SyscallResult::Err(e) => return SyscallResult::Err(e),
+                }
+            }
+        }
+        break found;
     };
     if found.is_none() {
         if let Err(errno) = pidfd_rules::waitid_nothing(eagain) {
@@ -426,22 +436,6 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
         info[6] = status;
     }
 
-    if let Some(Found {
-        reaper,
-        pid,
-        event: Event::Exited(code),
-        ..
-    }) = found
-    {
-        if options & WNOWAIT == 0 {
-            // The child is reaped as wait4 reaps it; its status goes in the
-            // siginfo, not through a status pointer.
-            if let SyscallResult::Err(e) = complete_wait(pid, code, 0, reaper) {
-                return SyscallResult::Err(e);
-            }
-        }
-    }
-
     if infop != 0 {
         ensure_current_address_space();
         if userptr::copy_to_user(infop as *mut [i32; 32], &info).is_err() {
@@ -454,7 +448,8 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
 /// Helper function to complete a wait operation
 ///
 /// `reaper` is the process calling `waitpid`; it is the identity recorded in the
-/// row's reap claim (P6a's reap arm).
+/// row's reap claim (P6a's reap arm). ECHILD, and only then, when another
+/// thread reaped the child first: the caller looks for another.
 fn complete_wait(
     child_pid: crate::process::ProcessId,
     exit_code: i32,
@@ -470,6 +465,10 @@ fn complete_wait(
     let mut claim_refused = false;
     if crate::task::scheduler::current_thread_id().is_some() {
         let mut evicted = None;
+        // A reap changes what the process's other threads wait for: with the
+        // child gone, a wait for it alone, or for any child when it was the
+        // last, fails with ECHILD. They are named in the hold of the reap.
+        let mut waiters = None;
         {
             let mut manager_guard = crate::process::manager();
             if let Some(ref mut manager) = *manager_guard {
@@ -478,7 +477,10 @@ fn complete_wait(
                     parent.children.retain(|&id| id != child_pid);
                 }
                 match manager.reap_row(child_pid, reaper, exit_code) {
-                    crate::process::manager::ReapOutcome::Claimed(row) => evicted = row,
+                    crate::process::manager::ReapOutcome::Claimed(row) => {
+                        evicted = row;
+                        waiters = manager.child_waiters_beside(reaper);
+                    }
                     crate::process::manager::ReapOutcome::Refused => claim_refused = true,
                 }
             }
@@ -486,6 +488,7 @@ fn complete_wait(
         // Condition C8: the row destructor runs after the guard is released, so
         // no `Process` drop happens inside the DAIF-masked PM window.
         drop(evicted);
+        crate::task::process_task::wake_child_waiters(waiters, child_pid);
         log::debug!(
             "complete_wait: reap arm for child {} ({})",
             child_pid.as_u64(),

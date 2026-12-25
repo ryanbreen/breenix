@@ -1017,6 +1017,7 @@ fn bssh_arm(user: &[u8], extra: &[&[u8]]) -> (i32, String) {
             let _ = io::close(read_end);
             let _ = io::dup2(write_end, Fd::STDOUT);
             let _ = io::close(write_end);
+            init_services::default_signals();
             let _ = libbreenix::process::execv(b"/usr/bin/bssh\0", argv.as_ptr());
             libbreenix::process::exit(127);
         }

@@ -1,10 +1,5 @@
 //! Space-tree item operations from breenfs design sections 2.4 and 2.5.
 //!
-//! The caller supplies a private transaction store/root. As with `btree`, a
-//! fallible store must roll back a failed edit; this layer does not publish roots
-//! or perform I/O. The transaction layer owns allocation policy, the delayed
-//! reference heads and space-tree node allocation; this layer edits items.
-//!
 //! Free space is chosen from `FreeIndex`, an in-memory mirror of the FREE items
 //! ordered by start and by length (the pair of by-block and by-size trees of
 //! XFS's free-space design), so allocation does not walk FREE on disk. The
@@ -14,6 +9,13 @@
 //! the runs each generation wrote, coalesced, so promotion deletes known keys
 //! instead of reading PENDING. PENDING that a mount found on disk is promoted
 //! by a streaming scan in batches of `PROMOTE_BATCH` records.
+//!
+//! This file only edits items of the tree whose root the caller passes. It does
+//! no device I/O of its own and publishes no root: `txn.rs` decides what to allocate and
+//! release, keeps the counts, allocates the space tree's own nodes and carries
+//! the new root to the commit. An edit of several items that fails can leave
+//! some of them made, so a store that can fail has to discard its copy of the
+//! tree then, as a poisoned transaction does.
 use super::preempt::preemption_point;
 use super::{
     btree::{self, NodeStore},
@@ -21,6 +23,7 @@ use super::{
     ordered::{NoMemory, OrderedMap, OrderedSet},
 };
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 pub(super) const FREE_OBJECT: u64 = 0xffff_ffff_ffff_ff20;
 const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
@@ -117,59 +120,47 @@ pub fn reference<S: NodeStore>(
     Ok(Some(r))
 }
 
-/// Store a REF for an allocation whose count changed in this transaction.
-pub fn put_reference<S: NodeStore>(
-    store: &mut S,
-    root: &mut BlockPtr,
-    start: u64,
-    length: u64,
-    r: &Ref,
-) -> Result<(), Error> {
-    if !valid_ref(length, r) {
-        return Err(Error::Invalid);
+/// REF and DEAD items to write or remove, as one B-tree batch. The caller adds
+/// runs in ascending order of their start; a run's REF comes before its DEAD
+/// mark, as their keys do.
+pub struct ReferenceChanges(Vec<(Key, Option<Vec<u8>>)>);
+impl ReferenceChanges {
+    /// Room for `runs` runs, each with a REF and a DEAD change.
+    pub fn with_room(runs: usize) -> Result<Self, NoMemory> {
+        let mut changes = Vec::new();
+        changes.try_reserve_exact(runs.checked_mul(2).ok_or(NoMemory)?).map_err(|_| NoMemory)?;
+        Ok(Self(changes))
     }
-    btree::insert(store, root, key(start, format::REF, length), &r.encode()?)?;
-    Ok(())
-}
-
-/// The key of the REF for `[start, start + length)`.
-pub(super) fn ref_key(start: u64, length: u64) -> Key {
-    key(start, format::REF, length)
-}
-/// The key of the DEAD record for the FS node at `addr`.
-pub(super) fn dead_key(addr: u64) -> Key {
-    key(addr, format::DEAD, 4)
-}
-/// `r` encoded as `put_reference` stores it, for a batch of space edits.
-pub(super) fn encoded_reference(length: u64, r: &Ref) -> Result<Vec<u8>, Error> {
-    if !valid_ref(length, r) {
-        return Err(Error::Invalid);
+    fn add(&mut self, key: Key, value: Option<Vec<u8>>) -> Result<(), Error> {
+        self.0.try_reserve(1).map_err(|_| NoMemory)?;
+        self.0.push((key, value));
+        Ok(())
     }
-    Ok(r.encode()?)
-}
-
-/// Remove a REF whose count reached 0. `dead` keeps an FS node's outgoing
-/// references for the reaper (design 2.6); otherwise the caller quarantines it.
-pub fn drop_reference<S: NodeStore>(
-    store: &mut S,
-    root: &mut BlockPtr,
-    start: u64,
-    length: u64,
-    dead: bool,
-) -> Result<(), Error> {
-    if btree::delete(store, root, key(start, format::REF, length))?.is_none() {
-        return Err(Error::Invalid);
+    /// The run's REF becomes `r`.
+    pub fn put(&mut self, start: u64, length: u64, r: &Ref) -> Result<(), Error> {
+        if !valid_ref(length, r) {
+            return Err(Error::Invalid);
+        }
+        self.add(key(start, format::REF, length), Some(r.encode()?))
     }
-    if dead {
-        mark_dead(store, root, start)?;
+    /// The run's REF, which `reference` found, goes away.
+    pub fn remove(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        self.add(key(start, format::REF, length), None)
     }
-    Ok(())
+    /// The FS node at `addr` has no reference left, but its own references
+    /// still count until it is reaped (design 2.6).
+    pub fn mark_dead(&mut self, addr: u64) -> Result<(), Error> {
+        self.add(key(addr, format::DEAD, NODE_BLOCKS), Some(Vec::new()))
+    }
+    /// Make the changes, one walk of the tree for each leaf they fall in.
+    pub fn apply<S: NodeStore>(&self, store: &mut S, root: &mut BlockPtr) -> Result<(), Error> {
+        Ok(btree::change_batch(store, root, self)?)
+    }
 }
-
-/// Mark an unreferenced FS node whose children still count as referenced.
-pub fn mark_dead<S: NodeStore>(store: &mut S, root: &mut BlockPtr, addr: u64) -> Result<(), Error> {
-    btree::insert(store, root, key(addr, format::DEAD, 4), &[])?;
-    Ok(())
+impl btree::Batch for ReferenceChanges {
+    fn len(&self) -> usize { self.0.len() }
+    fn key(&self, i: usize) -> Key { self.0[i].0 }
+    fn value(&self, i: usize) -> Option<&[u8]> { self.0[i].1.as_deref() }
 }
 
 /// Add `[start, start + length)` to disjoint runs keyed by start, merging it
@@ -282,13 +273,13 @@ pub fn claim<S: NodeStore>(
 /// Claim allocations, in ascending order and disjoint, as `claim` claims
 /// each: each must lie inside one FREE item. Adjacent allocations inside
 /// the same item are one edit of it (DEV-319(3)).
-pub fn claim_all<S: NodeStore>(
+pub fn claim_all<S: NodeStore, C: Borrow<(u64, u64)>>(
     store: &mut S,
     root: &mut BlockPtr,
-    claims: &[(u64, u64)],
+    claims: impl IntoIterator<Item = C>,
 ) -> Result<(), Error> {
-    let mut i = 0;
-    while let Some(&(start, length)) = claims.get(i) {
+    let mut claims = claims.into_iter().map(|claim| *claim.borrow()).peekable();
+    while let Some((start, length)) = claims.next() {
         preemption_point();
         let mut stop = end(start, length)?;
         let mut found = None;
@@ -301,8 +292,7 @@ pub fn claim_all<S: NodeStore>(
         if item_end < stop {
             return Err(Error::Invalid);
         }
-        i += 1;
-        while let Some(&(next, length)) = claims.get(i) {
+        while let Some(&(next, length)) = claims.peek() {
             let next_stop = end(next, length)?;
             if next < stop {
                 return Err(Error::Invalid);
@@ -311,7 +301,7 @@ pub fn claim_all<S: NodeStore>(
                 break;
             }
             stop = next_stop;
-            i += 1;
+            claims.next();
         }
         claim_range(store, root, start, stop, addr, item_end)?;
     }

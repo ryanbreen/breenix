@@ -5,7 +5,7 @@ Lock this terminal until its user's password is typed.
   -a, --all                also stop switching between virtual consoles
                              (root only)
   -n, --new                like -a, on an unused virtual console
-  -s, --disable-sysrq      accepted with -a; Breenix has no SysRq keys
+  -s, --disable-sysrq      accepted with -a; it changes no SysRq setting
   -t, --timeout=SECONDS    accepted; there are no screen savers to start
   -h, --help               show this help and exit
   -v, --version            show version information and exit
