@@ -16,7 +16,14 @@ const UIP: u8 = 0x80;
 ///
 /// UIP clear means that no update starts for at least 244 us (MC146818A, register
 /// A), which is `quiet`. So the whole calendar belongs to one second if the reads,
-/// timed from before the look at UIP, end inside that window. Nothing is read twice.
+/// timed from before the look at UIP, end inside that window, and nothing is read
+/// twice. A chip whose reads take longer than that has its seconds read again: each
+/// update moves them, so if they stand as before, no update came between the two,
+/// and none could touch what was read there. Both times the seconds are read inside a
+/// window of their own (`settled_second`), because during an update they could read
+/// as anything. The caller refuses a calendar that took so long that the seconds could
+/// have come round again.
+///
 /// Status B holds the format bits, which an update leaves alone, so its read comes
 /// after the window.
 pub(crate) fn snapshot(
@@ -24,16 +31,27 @@ pub(crate) fn snapshot(
     quiet: u64,
     mut read: impl FnMut(u8) -> u8,
 ) -> Option<[u8; 7]> {
+    let (began, second) = settled_second(now, quiet, &mut read)?;
+    let [minute, hour, day, month, year] = [MINUTES, HOURS, DAY, MONTH, YEAR].map(&mut read);
+    if now().wrapping_sub(began) >= quiet && settled_second(now, quiet, &mut read)?.1 != second {
+        return None;
+    }
+    Some([second, minute, hour, day, month, year, read(STATUS_B)])
+}
+
+/// The seconds, and the counter just before the look at UIP that vouches for them.
+/// None when an update was in progress, or could have started before they were read.
+fn settled_second(
+    now: &mut impl FnMut() -> u64,
+    quiet: u64,
+    read: &mut impl FnMut(u8) -> u8,
+) -> Option<(u64, u8)> {
     let began = now();
     if read(STATUS_A) & UIP != 0 {
         return None;
     }
-    let [second, minute, hour, day, month, year] =
-        [SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR].map(&mut read);
-    if now().wrapping_sub(began) >= quiet {
-        return None;
-    }
-    Some([second, minute, hour, day, month, year, read(STATUS_B)])
+    let second = read(SECONDS);
+    (now().wrapping_sub(began) < quiet).then_some((began, second))
 }
 
 /// Live seconds and minutes after a status A read with UIP clear. UIP clear means no
@@ -323,10 +341,13 @@ mod tests {
     }
 
     #[test]
-    fn a_calendar_counts_only_if_its_reads_end_inside_the_quiet_window() {
-        // The seven reads from status A to the year share the time; status B is free.
-        for (spent, expected) in [(UIP_LEAD - 1, Some(OLD)), (UIP_LEAD, None), (SECOND, None)] {
-            for slow in [STATUS_A, SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR] {
+    fn a_read_past_the_quiet_window_counts_only_if_the_seconds_were_read_inside_one() {
+        // An update could have garbled seconds that came late. What came late after them
+        // stands, since the seconds read the same again.
+        for spent in [UIP_LEAD - 1, UIP_LEAD, SECOND / 4] {
+            for slow in [STATUS_A, SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR, STATUS_B] {
+                let late = spent >= UIP_LEAD && matches!(slow, STATUS_A | SECONDS);
+                let expected = (!late).then_some(OLD);
                 // A counter about to wrap.
                 let now = core::cell::Cell::new(u64::MAX - 5);
                 let read = |reg| {
@@ -400,6 +421,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_slow_read_stands_only_if_no_update_came_during_it() {
+        // Each register read takes `cost`. The calendar is read from each point of a
+        // second whose update ends a year, and a register read during the update
+        // gives the next second's value, the most plausible wrong one.
+        for cost in [35_000, 60_000, 110_000] {
+            let mut read_whole = 0;
+            for start in (0..SECOND).step_by(37_003) {
+                let now = core::cell::Cell::new(start);
+                // The update runs from half a second on.
+                let (from, to) = (SECOND / 2, SECOND / 2 + UPDATE);
+                let raw = snapshot(&mut || now.get(), UIP_LEAD, |reg| {
+                    let t = now.get();
+                    now.set(t + cost);
+                    match reg {
+                        STATUS_A => if (from - UIP_LEAD..to).contains(&t) { UIP } else { 0 },
+                        _ => register(if t < from { OLD } else { NEW }, reg),
+                    }
+                });
+                match raw {
+                    Some(raw) => {
+                        assert_eq!(raw, if start < from { OLD } else { NEW }, "cost {cost} start {start}");
+                        read_whole += 1;
+                    }
+                    // Only an update that comes within the nine reads refuses one.
+                    None => assert!((from - 9 * cost - UIP_LEAD..to).contains(&start), "cost {cost} start {start}"),
+                }
+            }
+            assert!(read_whole > 0);
+        }
+    }
+
     /// The driver's bounds on a 1 GHz counter, as `rtc.rs` sets them.
     fn timing() -> Timing {
         Timing { quiet: UIP_LEAD, budget: SECOND / 2 }
@@ -407,8 +460,9 @@ mod tests {
 
     /// Call `read` back to back for four seconds against an RTC whose register reads
     /// take `cost`, as the time suite's clocks/rate-counter polls RTC_RD_TIME. Each
-    /// call returns the calendar the RTC showed at some instant inside the call, and
-    /// the RTC's registers are idle at least half of the time.
+    /// call returns the calendar the RTC showed at some instant inside the call. With
+    /// reads that fit the quiet window, the RTC's registers are idle at least half of
+    /// the time.
     fn poll_back_to_back(cost: u64, phase: u64) {
         let rtc = Rtc { now: core::cell::Cell::new(57 * SECOND + 400_000_000), cost, phase, busy: core::cell::Cell::new(0) };
         let timing = timing();
@@ -432,15 +486,16 @@ mod tests {
             rtc.now.set(rtc.now.get() + 1_000);
         }
         let elapsed = rtc.now.get() - started;
-        assert!(rtc.busy.get() * 2 <= elapsed,
+        assert!(7 * cost > UIP_LEAD || rtc.busy.get() * 2 <= elapsed,
             "cost {cost} phase {phase}: {calls} calls kept the RTC's registers busy {} of {elapsed} ns",
             rtc.busy.get());
     }
 
     #[test]
     fn a_back_to_back_reader_gets_exact_seconds_and_leaves_the_cmos_idle_half_the_time() {
-        // 28 us a register read is slower than the R240's (#3705).
-        for cost in [1_000, 28_000] {
+        // 28 us a register read is slower than the R240's (#3705). At 35 us and more the
+        // seven reads outlast the quiet window.
+        for cost in [1_000, 28_000, 35_000, 60_000, 100_000] {
             for phase in [0, 123_456_789, 999_000_000 - UPDATE] {
                 poll_back_to_back(cost, phase);
             }
@@ -477,7 +532,8 @@ mod tests {
     #[test]
     fn completed_rollover_at_every_read_boundary_never_returns_a_torn_date() {
         // A year rollover completes just before each of the eight reads. It starts no
-        // sooner than UIP_LEAD after a clear UIP, so the counter has moved that far.
+        // sooner than UIP_LEAD after a clear UIP, so the counter has moved that far, and
+        // a rollover before the last of them has the seconds read again.
         for boundary in 0..=8 {
             let now = core::cell::Cell::new(0);
             let mut accesses = 0;
