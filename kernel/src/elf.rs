@@ -58,7 +58,8 @@ pub struct LoadedElf {
     pub image_size: u64,
     pub segments: alloc::sync::Arc<alloc::vec::Vec<crate::memory::address_space::Segment>>,
     pub data_size: u64,
-    /// Virtual address of program headers in their mapped PT_LOAD segment
+    /// Virtual address of program headers in their mapped PT_LOAD segment, 0
+    /// when none holds them (`exec_elf::HeaderTable`)
     pub phdr_vaddr: u64,
     /// Number of program headers
     pub phnum: u16,
@@ -155,15 +156,15 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
     let mut segments = alloc::vec::Vec::new();
     let mut data_size = 0u64;
     let mut max_segment_end = 0u64;
-    // Track PT_PHDR for auxv
-    let mut phdr_vaddr: Option<u64> = None;
+    let mut header_table = crate::exec_elf::HeaderTable::new(header.phoff, header.phnum)
+        .ok_or("Program header overflow")?;
 
     for i in 0..ph_count {
         let ph = read_program_header(data, &header, i)?;
 
-        // Check for PT_PHDR segment
         if ph.p_type == SegmentType::Phdr as u32 {
-            phdr_vaddr = Some(biased_address(ph.p_vaddr, base_offset)?.as_u64());
+            let address = biased_address(ph.p_vaddr, base_offset)?.as_u64();
+            header_table.note(ph.p_type, ph.p_offset, address, ph.p_filesz);
         }
 
         if ph.p_type == SegmentType::Load as u32 {
@@ -187,6 +188,7 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
 
             // Calculate end of this segment (vaddr + memsz) considering base offset
             let vaddr = biased_address(ph.p_vaddr, base_offset)?.as_u64();
+            header_table.note(ph.p_type, ph.p_offset, vaddr, ph.p_filesz);
             let segment_end = vaddr
                 .checked_add(ph.p_memsz)
                 .ok_or("Segment address overflow")?;
@@ -202,7 +204,7 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
         .ok_or("Heap address overflow")?
         & !0xfff;
 
-    let phdr_vaddr: u64 = todo!();
+    let phdr_vaddr = header_table.address(crate::memory::layout::USER_STACK_REGION_END).unwrap_or(0);
 
     // The entry point should be the header entry point directly
     // since our userspace binaries are compiled with absolute addresses
@@ -388,17 +390,18 @@ pub fn load_elf_into_page_table(
     let mut segments = alloc::vec::Vec::new();
     let mut data_size = 0u64;
     let mut max_segment_end = 0u64;
-    // Track PT_PHDR for auxv
-    let mut phdr_vaddr: Option<u64> = None;
+    let mut header_table = crate::exec_elf::HeaderTable::new(header.phoff, header.phnum)
+        .ok_or("Program header overflow")?;
 
     // Load program segments
     for i in 0..header.phnum {
         let ph = read_program_header(data, &header, i as usize)?;
 
-        // Check for PT_PHDR segment
         if ph.p_type == SegmentType::Phdr as u32 {
-            phdr_vaddr = Some(user_address(ph.p_vaddr)?.as_u64());
+            user_address(ph.p_vaddr)?;
         }
+        // This loader maps absolute p_vaddr addresses (load bias zero).
+        header_table.note(ph.p_type, ph.p_offset, ph.p_vaddr, ph.p_filesz);
 
         if ph.p_type == SegmentType::Load as u32 {
             let bytes = (ph.p_vaddr & 4095)
@@ -436,8 +439,7 @@ pub fn load_elf_into_page_table(
         .ok_or("Heap address overflow")?
         & !0xfff;
 
-    // This loader maps absolute p_vaddr addresses (load bias zero).
-    let phdr_vaddr: u64 = todo!();
+    let phdr_vaddr = header_table.address(crate::memory::layout::USER_STACK_REGION_END).unwrap_or(0);
 
     log::info!(
         "ELF loaded: segments end at {:#x}, heap will start at {:#x}",

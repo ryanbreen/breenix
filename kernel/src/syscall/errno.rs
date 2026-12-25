@@ -15,8 +15,11 @@ pub const ESRCH: i32 = 3;
 /// Interrupted system call
 pub const EINTR: i32 = 4;
 
-/// Internal to the kernel: the system call is to run again.
-pub const RESTART_CALL: i32 = todo!();
+/// Internal to the kernel: the system call is to run again. The return path
+/// replaces it before user mode or a signal frame can see it. ARM64 has only
+/// the negated value to know it by, so it lies far from each errno and each
+/// negative number a call returns.
+pub const RESTART_CALL: i32 = i32::MAX;
 
 /// I/O error
 pub const EIO: i32 = 5;

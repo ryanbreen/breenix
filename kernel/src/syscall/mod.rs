@@ -736,8 +736,33 @@ pub fn check_signals_for_wait() -> Option<i32> {
     }
 }
 
+/// How a wait that a caught signal may restart goes on, for the current thread:
+/// None to keep waiting, or the errno it ends with. That is EINTR when the next
+/// signal runs a handler installed without SA_RESTART, and otherwise
+/// RESTART_CALL: the return path runs the handler, holds the stopped thread
+/// until SIGCONT, or ends the process, and a thread that is left makes the
+/// call again (POSIX.1-2024 sigaction, SA_RESTART; signal(7), "Interruption of
+/// system calls and library functions by signal handlers").
+///
+/// The caller has published its blocked state, so a stop is left to the return
+/// path instead of held here as in `check_signals_for_wait`. The thread's
+/// copies say whether there is anything to act on; only then is PROCESS_MANAGER
+/// taken, for the action.
 pub fn check_signals_for_restartable_wait() -> Option<i32> {
-    todo!()
+    let signals = signal_wait_signals()?;
+    if !signals.mirror.job_stopped() && !signals.mirror.interrupting(&signals) {
+        return None;
+    }
+    let tid = signal_wait_thread()?;
+    let guard = crate::process::manager();
+    let (_, p) = guard.as_ref()?.find_process_by_thread(tid)?;
+    if p.job.stopped.is_none() && !p.signals.has_deliverable_signals() {
+        return None;
+    }
+    match p.signals.interruption_restarts() {
+        true => Some(errno::RESTART_CALL),
+        false => Some(errno::EINTR),
+    }
 }
 
 /// Match the IDT entry alias used when the kernel is linked in low memory.

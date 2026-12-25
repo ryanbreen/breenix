@@ -42,7 +42,14 @@ const FUTEX_WAITERS: u32 = 0x8000_0000;
 const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
 /// The owner's thread ID in a priority-inheritance futex word.
 const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
-const PI_CHAIN_MAX: usize = todo!();
+/// The most owners followed along a chain of threads, each blocked on a futex
+/// the next one owns. A FUTEX_LOCK_PI that finds a longer chain fails with
+/// EDEADLK, as for a cycle (futex(2)). The futex table's spin lock is held for
+/// the walk, and no address space may make it unbounded for the others. A
+/// chain this long takes as many threads, each holding one lock while it waits
+/// for the next: far past how deep programs nest their locks, and room for one
+/// that hands its threads along a list lock by lock.
+const PI_CHAIN_MAX: usize = 256;
 /// The futex is private to the calling process: no other process maps it.
 const FUTEX_PRIVATE_FLAG: u32 = 128;
 /// FUTEX_WAIT_BITSET's absolute timeout is on CLOCK_REALTIME, not

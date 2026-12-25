@@ -2393,12 +2393,26 @@ impl ProcessManager {
         ReapOutcome::Claimed(evicted)
     }
 
+    /// The credentials process `pid` has after it executes an image that
+    /// confers `image` (`ProcessCredentials::after_exec`), or None without a
+    /// live row. The other threads of its own process end before the image
+    /// runs, so only another process counts as sharing its file-system context
+    /// (CLONE_FS). That is looked for only when there is an identity to
+    /// withhold.
     pub(crate) fn credentials_after_exec(
         &self,
         pid: ProcessId,
         image: super::credentials::ExecIdentity,
     ) -> Option<super::credentials::ProcessCredentials> {
-        todo!()
+        let caller = self.processes.live_row(&pid)?;
+        let group = caller.thread_group_id.unwrap_or(pid.as_u64());
+        let shared_fs = image.any()
+            && self.iter_processes().any(|(other, row)| {
+                !row.is_terminated()
+                    && row.thread_group_id.unwrap_or(other.as_u64()) != group
+                    && row.cwd.same_as(&caller.cwd)
+            });
+        Some(caller.cred.after_exec(image, shared_fs))
     }
 
     /// Whether another live row, a thread or a process, shares `pid`'s root

@@ -19,8 +19,9 @@ reaper = process[process.index("pub struct ReaperState"):process.index("/// Proc
 handlers = (ROOT / "kernel/src/syscall/handlers.rs").read_text()
 methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "wait_children", "thread_group_peer_ids", "reparent_children_to_init",
-    "settle_exit_children", "iter_processes_mut",
-))
+    "settle_exit_children", "iter_processes_mut", "iter_processes",
+    "credentials_after_exec", "exec_credentials_hold",
+)).replace("super::credentials::", "credentials::")
 row_map = "\n".join(item(manager, signature) for signature in (
     "trait ProcessRowMap", "impl ProcessRowMap for",
 ))
@@ -56,6 +57,7 @@ pub struct Process {
     pub tombstone: bool,
     pub terminated: bool,
     pub cred: credentials::ProcessCredentials,
+    pub cwd: SharedDirs,
     pub published_identity: std::cell::Cell<(u32, u32, u32)>,
 }
 impl Process {
@@ -67,6 +69,17 @@ impl Process {
     }
 }
 ROW_MAP
+/// The file-system context of a row, released when it ends (`SharedWorkingDir`).
+pub struct SharedDirs(Option<std::sync::Arc<()>>);
+impl SharedDirs {
+    fn new() -> Self { Self(Some(Default::default())) }
+    fn share(&self) -> Self { Self(self.0.clone()) }
+    fn same_as(&self, other: &Self) -> bool {
+        matches!((&self.0, &other.0), (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b))
+    }
+}
+/// What exec prepared: only the identity its image confers and the result.
+struct PreparedExecImage { image: credentials::ExecIdentity, cred: credentials::ProcessCredentials }
 pub struct Manager { processes: BTreeMap<ProcessId, Process>, designated_init: Option<ProcessId> }
 impl Manager {
     fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Process)> {
@@ -93,6 +106,7 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         tombstone: false,
         terminated: false,
         cred: credentials::ProcessCredentials::root(),
+        cwd: SharedDirs::new(),
         published_identity: std::cell::Cell::new((0, 0, 0)),
     }
 }
@@ -166,6 +180,62 @@ fn children_remain_in_group_when_spawning_thread_exits() {
     m.processes.live_row_mut(&ProcessId(11)).unwrap().terminated = true;
     m.settle_exit_children(ProcessId(11), true);
     assert_eq!(m.processes.live_row(&ProcessId(20)).unwrap().parent, Some(ProcessId(1)));
+}
+/// Rows 10 and 11 are one process's threads and share their context, as CLONE_FS
+/// threads do. Only a live row of another process that shares it withholds
+/// the identity, whichever thread asks.
+#[test]
+fn only_an_outside_sharer_withholds_a_set_id_identity() {
+    let set_id = credentials::ExecIdentity { uid: Some(7), gid: Some(8) };
+    let ids = |m: &Manager, pid: u64, image| m.credentials_after_exec(ProcessId(pid), image)
+        .map(|c| [c.uid, c.euid, c.suid, c.gid, c.egid, c.sgid]);
+    let mut m = manager();
+    let shared = m.processes.live_row(&ProcessId(10)).unwrap().cwd.share();
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().cwd = shared;
+    for pid in [10, 11] {
+        m.processes.live_row_mut(&ProcessId(pid)).unwrap().cred.setuid(5).unwrap();
+    }
+    let gained = Some([5, 7, 7, 0, 8, 8]);
+    let kept = Some([5, 5, 5, 0, 0, 0]);
+    for pid in [10, 11] {
+        assert_eq!(ids(&m, pid, set_id), gained, "its own threads are no outside sharers");
+    }
+    // A leader's row may name no group: its own ID is the group's.
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().thread_group_id = None;
+    assert_eq!(ids(&m, 11, set_id), gained);
+    assert_eq!(ids(&m, 10, set_id), gained);
+
+    let outside = m.processes.live_row(&ProcessId(10)).unwrap().cwd.share();
+    m.processes.live_row_mut(&ProcessId(30)).unwrap().cwd = outside;
+    let prepared = |m: &Manager| PreparedExecImage {
+        image: set_id, cred: m.credentials_after_exec(ProcessId(10), set_id).unwrap(),
+    };
+    let while_shared = prepared(&m);
+    for pid in [10, 11] {
+        assert_eq!(ids(&m, pid, set_id), kept, "process 30 shares the context");
+        assert_eq!(ids(&m, pid, Default::default()), kept);
+    }
+    assert_eq!(m.exec_credentials_hold(ProcessId(10), &while_shared, false), Some(true));
+    // The sharer exits: a new exec gains the identity, and one past its kill
+    // may still commit what it prepared.
+    m.processes.live_row_mut(&ProcessId(30)).unwrap().terminated = true;
+    assert_eq!(ids(&m, 10, set_id), gained);
+    assert_eq!(m.exec_credentials_hold(ProcessId(10), &while_shared, false), Some(false));
+    assert_eq!(m.exec_credentials_hold(ProcessId(10), &while_shared, true), Some(true));
+    // One that arrives after the image was prepared is never accepted.
+    let alone = prepared(&m);
+    m.processes.live_row_mut(&ProcessId(30)).unwrap().terminated = false;
+    for past_kill in [false, true] {
+        assert_eq!(m.exec_credentials_hold(ProcessId(10), &alone, past_kill), Some(false));
+    }
+    // A released context is shared with nobody, and a missing row has no answer.
+    m.processes.live_row_mut(&ProcessId(30)).unwrap().cwd = SharedDirs(None);
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().cwd = SharedDirs(None);
+    assert_eq!(ids(&m, 10, set_id), gained);
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().tombstone = true;
+    assert_eq!(ids(&m, 10, set_id), None);
+    assert_eq!(ids(&m, 99, set_id), None);
+    assert_eq!(m.exec_credentials_hold(ProcessId(99), &alone, true), None);
 }
 #[test]
 fn orphans_go_to_nearest_live_subreaper_and_then_init() {

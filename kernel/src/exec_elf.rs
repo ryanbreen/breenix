@@ -51,6 +51,53 @@ impl ProgramHeader {
     }
 }
 
+/// Finds where an image maps its program header table, for AT_PHDR. The file
+/// holds the table at `e_phoff`, and memory holds it only if a PT_LOAD's file
+/// bytes include it. PT_PHDR names its address, and may be there only for a
+/// table that is in memory (gABI ch. 5, "Program Header").
+pub(crate) struct HeaderTable {
+    file: Range<u64>,
+    named: Option<u64>,
+    mapped: Option<u64>,
+}
+
+impl HeaderTable {
+    /// The table of `count` entries at file offset `offset`. None when its end
+    /// overflows.
+    pub(crate) fn new(offset: u64, count: u16) -> Option<Self> {
+        let end = offset.checked_add(u64::from(count) * PHDR as u64)?;
+        Some(Self { file: offset..end, named: None, mapped: None })
+    }
+
+    /// Note one program header, whose `p_vaddr` the loader maps at `address`.
+    /// When two PT_LOADs hold the table, the one PT_PHDR names counts.
+    pub(crate) fn note(&mut self, kind: u32, offset: u64, address: u64, filesz: u64) {
+        if kind == PT_PHDR {
+            self.named = Some(address);
+        }
+        if kind != PT_LOAD
+            || offset > self.file.start
+            || offset.checked_add(filesz).is_none_or(|end| end < self.file.end)
+        {
+            return;
+        }
+        let Some(at) = address.checked_add(self.file.start - offset) else {
+            return;
+        };
+        if self.mapped.is_none() || self.named == Some(at) {
+            self.mapped = Some(at);
+        }
+    }
+
+    /// The table's address below `user_end`. None when no PT_LOAD holds it, or
+    /// PT_PHDR names another place: the file contradicts itself.
+    pub(crate) fn address(&self, user_end: u64) -> Option<u64> {
+        let at = self.mapped.filter(|&at| self.named.is_none_or(|named| named == at))?;
+        let end = at.checked_add(self.file.end - self.file.start)?;
+        (end <= user_end).then_some(at)
+    }
+}
+
 type ReadAt<'a> = dyn FnMut(u64, &mut [u8]) -> Result<(), Errno> + 'a;
 /// Read an interpreter: its size, its bytes, and the cache exec may map it
 /// from (`Source`, absent for an image that is not a cached file).
@@ -134,6 +181,7 @@ pub(crate) struct Headers {
     entry: u64,
     table: Vec<u8>,
     interpreter_path: Option<Vec<u8>>,
+    /// `HeaderTable::address`, or 0 when the headers are not in memory.
     phdr_vaddr: u64,
     first_page: u64,
     segments_end: u64,
@@ -193,10 +241,11 @@ impl Headers {
         let mut load_align = PAGE as u64;
         let mut image_size = 0u64;
         let mut data_size = 0u64;
-        let mut explicit_phdr = None;
+        let mut header_table = HeaderTable::new(phoff, count as u16).ok_or(Errno(ENOEXEC))?;
         #[cfg(all(not(test), target_arch = "aarch64"))]
         let mut load_base = u64::MAX;
         for ph in table.chunks_exact(PHDR).map(ProgramHeader::parse) {
+            header_table.note(ph.kind, ph.offset, ph.address, ph.filesz);
             match ph.kind {
                 // gABI ch. 5: PT_INTERP is unique and precedes the loads.
                 PT_INTERP => {
@@ -206,11 +255,7 @@ impl Headers {
                     interpreter_path = Some(read_interpreter_path(ph, file_len, read)?);
                     continue;
                 }
-                PT_PHDR if ph.address < user_end => {
-                    explicit_phdr = Some(ph.address);
-                    continue;
-                }
-                PT_PHDR => return Err(Errno(ENOEXEC)),
+                PT_PHDR if ph.address >= user_end => return Err(Errno(ENOEXEC)),
                 PT_LOAD => {}
                 _ => continue,
             }
@@ -245,14 +290,19 @@ impl Headers {
         if !executable_entry {
             return Err(Errno(ENOEXEC));
         }
-        let phdr_vaddr: u64 = todo!();
+        // An interpreter finds the program through AT_PHDR (getauxval(3)). A
+        // program without one may leave its headers out of memory.
+        let phdr_vaddr = header_table.address(user_end);
+        if interpreter_path.is_some() && phdr_vaddr.is_none() {
+            return Err(Errno(ENOEXEC));
+        }
         Ok(Self {
             kind,
             machine,
             entry,
             table,
             interpreter_path,
-            phdr_vaddr,
+            phdr_vaddr: phdr_vaddr.unwrap_or(0),
             first_page,
             segments_end: (max_end + PAGE as u64 - 1) & !(PAGE as u64 - 1),
             load_align,
