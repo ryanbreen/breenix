@@ -1351,16 +1351,15 @@ fn mark_stopped(row: &mut Process, sig: u32) {
     row.signals.clear_pending(SIGCONT);
 }
 
-/// `pid` is the row of a new thread, published in this PM hold, whose creator
-/// was still in clone when its process stopped. A stop is the whole process's,
-/// so the thread starts stopped, as if it had been there, and is held before
-/// it runs any user code. A stop taken after this hold finds the row itself.
-pub fn join_group_stop(manager: &mut ProcessManager, pid: ProcessId) {
-    let Some(sig) = manager.thread_group_of(pid).and_then(|group| group_stop(manager, group)) else {
-        return;
-    };
-    if let Some(row) = manager.get_process_mut(pid) {
-        mark_stopped(row, sig);
+/// Give `thread`, a row not yet published, the stop its creator is under.
+/// A stop signal stops the process, not a thread (POSIX 2.4.3), and its creator
+/// can still be in clone when that happens. The creator is live and its row
+/// carries any stop of the process, so what holds the creator holds the new
+/// thread too, before it runs any user code. PM is held from here until the
+/// row is published, so a later stop or SIGCONT finds the row in its group.
+pub fn inherit_stop(thread: &mut Process, creator: &Process) {
+    if let Some(sig) = creator.job.stopped {
+        mark_stopped(thread, sig);
     }
 }
 
@@ -1416,7 +1415,7 @@ fn stop_thread_group(
 
 /// The signal that stopped thread group `group`, while it is stopped. Every
 /// thread still running or able to run is marked, by the stop
-/// (`stop_thread_group`) or as it was created (`join_group_stop`).
+/// (`stop_thread_group`) or by its creator's mark (`inherit_stop`).
 fn group_stop(manager: &ProcessManager, group: u64) -> Option<u32> {
     manager.group_rows(group).find_map(|row| row.job.stopped)
 }

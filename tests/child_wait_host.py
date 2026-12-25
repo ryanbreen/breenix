@@ -46,17 +46,21 @@ steps = [exit_steps.index(step) for step in ("process.take_fd_entries()", "close
 assert steps == sorted(steps), "an exit makes its row a zombie before its descriptors are closed"
 assert exit_steps.count("take_fd_entries") == exit_steps.count("close_extracted_fds") == 1
 
-# A new thread joins its process's stop in the hold that publishes its row.
+# A new thread has its creator's stop, on the signal state it keeps, before its
+# row is published, and in the hold that publishes it. A new process has not.
 clone = read("syscall/clone.rs")
-steps = [clone.index(step) for step in ("manager.insert_process(child_pid, child_process);", "join_group_stop(manager, child_pid)",
-                                        "drop(manager_guard);\n\n    if let Some((ptr, tid)) = child_tid_write",
+INHERIT = "if flags & CLONE_THREAD != 0 {\n        crate::signal::delivery::inherit_stop(&mut child_process, parent);\n    }"
+steps = [clone.index(step) for step in ("child_process.signals = parent_signals;", INHERIT,
+                                        "manager.insert_process(child_pid, child_process);",
                                         "spawn_admitted(scheduler_thread, admission)")]
-assert steps == sorted(steps), "a new thread is published, then marked as stopped in another hold"
+assert steps == sorted(steps), "a new thread is published before it has its creator's stop"
+assert clone.count("inherit_stop(") == clone.count("child_process.signals = ") == 1
+assert "drop(manager_guard)" not in clone[steps[0]:steps[2]], "a stop can land between the look and the publication"
 
 MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "group_rows_mut", "wait_children",
            "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
            "more_child_waiters", "child_waiters_after"]
-DELIVERY = ["notify_parent_of_job_change_locked", "mark_stopped", "join_group_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
+DELIVERY = ["notify_parent_of_job_change_locked", "mark_stopped", "inherit_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
 harness = r'''
@@ -269,8 +273,8 @@ pub mod signal {
         pub fn stop(manager: &mut ProcessManager, pid: ProcessId, sig: u32, caller: Option<u64>) {
             stop_thread_group(manager, pid, sig, caller);
         }
-        pub fn join(manager: &mut ProcessManager, pid: ProcessId) {
-            join_group_stop(manager, pid);
+        pub fn inherit(thread: &mut Process, creator: &Process) {
+            inherit_stop(thread, creator);
         }
     }
 }
@@ -405,29 +409,33 @@ fn a_reap_wakes_the_other_threads() {
     }
 }
 
-/// A thread its creator publishes after their process has stopped is stopped
-/// too, whatever thread took the stop; one of a running process is not.
+/// A thread made after its process has stopped is stopped too, whichever
+/// thread took the stop and whichever live one makes it; one of a running
+/// process is not. The stop its creator carries is all it needs: a stop marks
+/// every live row, so none can hand on a stop it missed.
 #[test]
-fn a_new_thread_joins_the_stop_of_its_process() {
-    let join = |rows: Vec<Row>, stop: bool| {
-        install(rows, 10);
-        process::with_process_manager(|m| {
-            if stop {
-                signal::delivery::stop(m, ProcessId(21), 19, None);
-            }
-            m.processes.insert(ProcessId(22), row(22, 20, 1));
-            signal::delivery::join(m, ProcessId(22));
-            let new = m.get_process(ProcessId(22)).unwrap();
-            let mirror = new.signals.thread.mirror.stopped.load(Ordering::Relaxed);
-            assert_eq!(new.job.stopped.is_some(), mirror);
-            assert_eq!(new.signals.thread.return_work.load(Ordering::Relaxed), mirror);
-            new.job.stopped
-        })
-        .unwrap()
-    };
-    assert_eq!(join(vec![row(10, 10, 1), row(20, 20, 10), row(21, 20, 10)], true), Some(19));
-    assert_eq!(join(vec![row(10, 10, 1), exited(row(20, 20, 10), 0), row(21, 20, 10)], true), Some(19));
-    assert_eq!(join(vec![row(10, 10, 1), row(20, 20, 10), row(21, 20, 10)], false), None);
+fn a_new_thread_has_the_stop_of_its_process() {
+    for stopper in [None, Some(20), Some(21), Some(23)] {
+        for first_ended in [false, true] {
+            let first = if first_ended { exited(row(20, 20, 10), 0) } else { row(20, 20, 10) };
+            install(vec![row(10, 10, 1), first, row(21, 20, 10), row(23, 20, 10)], 10);
+            process::with_process_manager(|m| {
+                if let Some(pid) = stopper {
+                    signal::delivery::stop(m, ProcessId(pid), 19, Some(pid + 1000));
+                }
+                for creator in m.group_rows(20) {
+                    let mut new = row(22, 20, 1);
+                    signal::delivery::inherit(&mut new, creator);
+                    assert_eq!(new.job.stopped, stopper.map(|_| 19), "made by {:?}, stopped by {stopper:?}", creator.id);
+                    assert_eq!(new.signals.thread.mirror.stopped.load(Ordering::Relaxed), stopper.is_some());
+                    assert_eq!(new.signals.thread.return_work.load(Ordering::Relaxed), stopper.is_some());
+                }
+                let other = m.get_process(ProcessId(10)).unwrap();
+                assert_eq!(other.job.stopped, None, "the stop reached another process");
+            })
+            .unwrap();
+        }
+    }
 }
 
 /// A process whose first thread has ended is still stopped as a whole, and its

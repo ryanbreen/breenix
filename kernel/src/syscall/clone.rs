@@ -620,6 +620,10 @@ pub fn sys_clone_thread(
     // Threads of a process share its signal dispositions (sys_sigaction keeps
     // the group's copies in step) and start with the creator's signal mask.
     child_process.signals = parent_signals;
+    // A thread of a stopped process starts stopped. A new process does not.
+    if flags & CLONE_THREAD != 0 {
+        crate::signal::delivery::inherit_stop(&mut child_process, parent);
+    }
 
     // Set clear_child_tid for thread exit notification
     if flags & CLONE_CHILD_CLEARTID != 0 && child_tidptr != 0 {
@@ -706,9 +710,6 @@ pub fn sys_clone_thread(
             .as_mut()
             .expect("clone child retains its attached main thread")
             .state = crate::task::thread::ThreadState::Ready;
-    }
-    if flags & CLONE_THREAD != 0 {
-        crate::signal::delivery::join_group_stop(manager, child_pid);
     }
 
     // A new process is its creator's child. A thread is not, so wait does not
