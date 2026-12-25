@@ -1,9 +1,16 @@
 # Breenix
 
-Breenix is a POSIX-oriented operating system with a kernel written in Rust. It
-runs on ARM64 in QEMU, and on x86-64 on bare metal. It has a clean-room C library, a port of the Rust standard
-library, the Breenish shell (`bsh`), POSIX utilities, users and permissions,
-an SSH server, and a native C toolchain.
+Breenix is the operating system I've been fooling around with for a decade. The
+kernel is written in Rust, it aims for POSIX, and it boots two ways: on ARM64 in
+QEMU, and on a real x86-64 server.
+
+It has a lot more than a kernel now. There's a desktop, a filesystem, a C
+library, users and permissions, a shell called `bsh`, and a C compiler that runs
+on Breenix itself. And I've created a completely new, Rust-only, zero-dependency
+userland for it, [Wonderland](https://github.com/ryanbreen/wonderland), which is
+where the commands and the SSH server come from. These days we build it
+ourselves, from public documentation. It wasn't always that way, and
+[Why the GPL](#why-the-gpl) has that story.
 [Shell guide](docs/user-guide/bsh-shell-guide.md) · [Users design](docs/users/design.md) ·
 [x86 execution policy](docs/x86-execution-policy.md)
 
@@ -12,17 +19,18 @@ an SSH server, and a native C toolchain.
 The desktop on ARM64 QEMU: Terminal running `bsh` with colored `ls` output, the
 Bounce demo, and Preferences showing its Users pane.
 
-BreenFS is Breenix's copy-on-write B-tree filesystem. It supports atomic commits,
-data and metadata checksums with scrub, snapshots, and writable clones. QEMU
-boots can use it as the root filesystem, and on the x86-64 server `/` and
-`/home` are BreenFS. Power-cut tests cut a writer mid-commit, check the stopped
-disk against the records the writer acknowledged, and boot recovery on the same disk.
+BreenFS is our own copy-on-write filesystem. It has snapshots, writable clones,
+and checksums on everything, and my server runs on it. A filesystem is only as
+good as what it does when the power goes out, so the tests stop a write halfway
+through, then check that everything BreenFS said was saved is still there.
 [BreenFS design](docs/fs/breenfs-design.md) · [BreenFS format](docs/fs/breenfs-format.md) ·
 [Power-cut writer](docs/suites/README.md#filesystem-power-cut-writer)
 
-The desktop uses BreenGL for 2D graphics and `bwm` to compose windows and route
-input. Apps include the `bterm` terminal, the `blauncher` app launcher,
-Preferences (`bprefs`), and the Gus Kit drawing app.
+The desktop is ours too. BreenGL draws it, and `bwm` manages the windows.
+There's a terminal, an app launcher, Preferences, and Gus Kit, a drawing app.
+
+Gus Kit is extensively tested by my son, and it passes his eye test. He and I
+are its entire global power user community. We hold user group meetings.
 [BreenGL](docs/gui/breengel.md) · [Window manager](docs/gui/bwm.md)
 
 ![The blauncher app launcher open over the desktop](docs/images/desktop/launcher.png)
@@ -36,18 +44,14 @@ account name, a password, and whether the account is an administrator.
 
 ## Progress
 
-The effort path defines 25 efforts, each with an outcome and milestones. A
-milestone has one measure: boot-path stages (13 milestones), suite categories
-that must pass (188), or POSIX system interfaces that must each be backed by a
-dispatched syscall (10, one per POSIX-area effort from Files & I/O through
-Networking). Kernel bring-up's seventh milestone is a retained x86 hardware
-profile, outside main-path scoring. The plan lists ARM64 QEMU as a target for 25 of 25
-efforts. The window
-manager, UI test framework, and GUI applications are also measured on x86-64
-bare metal. For the unattended server, users and permissions, copy-on-write
-filesystem, and building on the box, x86-64 bare metal leads and ARM64
-QEMU follows. Milestone state is scored from boot evidence by tooling
-outside this repository, so this table lists milestones, not completion.
+Everything here is from about the last year and a half, since I relaunched
+Breenix in earnest in May 2025. The decade before that was mostly me fooling
+around.
+
+I split the work into 25 efforts, from getting the kernel to boot all the way to
+building Breenix on Breenix. Each has milestones, and a milestone counts only
+when something measurable passes. The table shows how many milestones each
+effort has, not how many are done.
 [Effort definitions and measurement](docs/efforts/README.md) ·
 [Main effort plan](docs/efforts/path.json)
 
@@ -79,41 +83,32 @@ outside this repository, so this table lists milestones, not completion.
 | Copy-on-write filesystem | 13 | Yes, leads |
 | Building on the box | 12 | Yes, leads |
 
-The separate x86-64 bare-metal path has six efforts: bring-up (4 milestones),
-userspace (5), networking (9), storage (3), local console (4), and GT 710
-graphics bring-up (28).
+The server has its own list of six: bring-up (4 milestones), userspace (5),
+networking (9), storage (3), local console (4), and graphics on its GT 710 (28).
 [Bare-metal plan](docs/efforts/metal.json)
 
-The latest full-suite runs recorded in the repository are from December 10,
-2026. On ARM64 QEMU, the first run at `d977ae6ba` passed 3,033 of 3,035 cases.
-After fixes to two cases, re-runs of the two affected suites brought the result
-to 19 of 19 suites and 3,035 of 3,035 cases. On the R240, the run at
-`bcd1b57d9` passed 2,860 of 2,865 cases in 18 suites. Later boots passed each
-of the five failed cases, and the breengel suite's memory reading was still
-over its allowance.
+The last time we recorded every suite was December 10, 2026. ARM64 finished at
+3,035 of 3,035 cases, after we fixed two that failed the first time through. The
+server passed 2,860 of 2,865. The other five passed on later boots, but one
+graphics suite was still using more memory than we allow it.
 [ARM64 run](docs/plans/arm64-regression-20261210.md) ·
 [R240 run](docs/plans/r240-regression-20261210.md)
 
-The building-on-the-box effort is a C toolchain written in Rust that is built
-for and runs on Breenix. `bcc` is a C compiler with x86-64 and AArch64 code
-generation. `bas` assembles x86-64 and AArch64 ELF64 objects, `bld` links
-static and relocatable ELF64 files, `bar` writes deterministic archives, `bnm`
-lists symbols, `bmake` is a POSIX make, and `brt` is the compiler runtime
-(atomic libcalls and binary128 arithmetic). Breenix also runs hosted builds of
-`rustc`, Cargo, and LLVM, which rebuild these tools on the box. The C11 cases
-passed on both architectures on November 23, 2026.
+Breenix also has its own C toolchain, written in Rust: a compiler (`bcc`), an
+assembler, a linker, `make`, and the small tools around them. It runs hosted
+builds of `rustc`, Cargo, and LLVM too, and can use them to rebuild that
+toolchain on the box.
 [Toolchain workspace](toolchain/Cargo.toml) · [Toolchain suite](docs/suites/toolchain.json) ·
 [Self-host suite](docs/suites/self-host.json) · [C11 coverage](toolchain/docs/c11-coverage.md)
 
 ### Performance against Linux
 
-The ARM64 QEMU rig runs the same benchmarks on Breenix and on a stock Linux in
-the same VM shape, with BreenFS on Breenix and ext4 on Linux. Its headline is
-the geometric mean of per-row Breenix-to-Linux ratios over the OS table's
-process, memory, disk, and network rows, oriented so that above 1, Breenix is
-slower. Headline j, on main
-`027197b56` on December 10, 2026, was 0.898 with a 95% bootstrap interval of
-[0.830, 0.924] over 13 rows.
+I didn't want a toy that boots and then crawls, so we run the same benchmarks on
+Breenix and on stock Linux, in the same size of virtual machine. On December 10,
+2026, Breenix came out about 10% ahead across 13 process, memory, disk, and
+network tests. The exact figure is 0.898, where 1 is a tie and lower is better
+for Breenix, with a 95% interval of 0.830 to 0.924. That's ARM64 in QEMU, with
+BreenFS on our side and ext4 on theirs.
 [Rig method](userspace/commands/bbench/RIG.md) · [Headline j](docs/plans/headline-j-20261210.md) ·
 [Geomean script](userspace/commands/bbench/geomean.py)
 
@@ -142,6 +137,14 @@ Userspace and SDK builds use `rust-fork/library` by default. Set
 override that path. The fork's Cargo patch for the Rust `libc` bindings must
 resolve to this checkout's `libs/libc`.
 
+Most commands, and the terminal emulator library libvt, are in
+[Wonderland](https://github.com/ryanbreen/wonderland). Clone it beside this
+repository, or set `WONDERLAND` to its path. A build makes a worktree of its
+main branch in `build/wonderland`, where `userland` and `libs/libvt` lead.
+`scripts/lanes.py wonderland REF` moves that worktree to another commit or to a
+checkout's. Wonderland's `libs/libbreenix/Cargo.toml` names the oldest Breenix
+commit its commands need, so when work changes both, land Breenix's part first.
+
 ### QEMU
 
 Build the production kernel and userspace image without starting a VM, then
@@ -164,33 +167,26 @@ scripts/boot-interactive.sh --mode desktop --gpu-gl
 
 ## x86-64 bare metal
 
-The x86-64 target is a Dell PowerEdge R240 with a GeForce GT 710 GPU. The
-`metal-run` boot loop stages the kernel and boot image for UEFI HTTP boot,
-captures serial output, and powers the machine off when a test boot ends. A test
-boot rewrites only the disk's test root partition.
+The real machine is a Dell PowerEdge R240 with a GeForce GT 710 in it. It stays
+on, and we update it in place, one change at a time.
 [Bare-metal boot loop](docs/metal/README.md)
 
-The disk also holds a persistent install. A Breenix boot manager on the EFI
-system partition asks the boot host whether a test boot is pending, then either
-starts the test path or boots the current or previous kernel slot. A kernel-only
-flash replaces the kernel slot and keeps the system root. A paired upgrade
-deploys a kernel slot together with a writable BreenFS clone of the running
-system, commits or rolls back the two together, and keeps `/home` and shared
-state such as `/etc` and `/root` outside the generation. The install moved
-from ext2 to BreenFS through a migration that compares manifests of both copies
-before cutover. The R240 is a development machine that stays on and is updated in place,
-one change at a time.
+Its disk holds an installed Breenix and a separate partition for test boots. Our
+boot manager checks whether a test is waiting. If not, it starts the installed
+system, with the previous kernel kept as a spare. A bigger upgrade clones the
+running system, changes the clone, and switches over, so we can go back.
+`/home`, `/etc`, and `/root` stay out of it.
 [Boot manager and persistent install](docs/metal/README.md#boot-manager-and-persistent-install) ·
 [Paired generations](docs/metal/paired-generations.md)
 
-The unattended server suite runs from the boot host against a persistent
-session: SSH by keys only, supervised services and logs, time
-synchronization, clean reboot, watchdog recovery, the resting state that a
-queued test boot preempts, and remote upgrades with rollback. The kernel's
-own GT 710 driver covers display modes, command channels, copy-engine
-transfers, and graphics contexts. The shared GPU suite runs on the R240 when
-selected by name (`--suite gpu`), but the native backend is not yet admitted
-for it, so an aggregate suite run leaves it out until the backend's milestone 8.7.
+The server tests cover what you'd want from a box nobody is sitting at: SSH with
+keys only, services that restart, clean reboots, a watchdog, and upgrades that
+roll back.
+
+The GT 710 driver sets display modes and draws the graphics on the server's
+screen. It's where we leaned hardest on other people's work: parts of it come
+from the MIT-licensed nouveau, envytools, and Mesa projects, and
+[the notices](THIRD_PARTY_NOTICES) credit them.
 [Server categories](docs/suites/README.md#server-host-driven-persistent-categories) ·
 [GT 710](docs/metal/gt710.md)
 
@@ -258,33 +254,33 @@ has come from AI agents. Thank you, Philipp.
 
 ## Contributing
 
-Use GitHub Issues for bug reports and work tracking. Open pull requests from
-a topic branch and include the checks relevant to your change. See the project
-instructions for target rules, debugging, and test evidence.
-[Repository instructions](AGENTS.md) · [Development workflow](CLAUDE.md)
+I think there's almost no world in which anyone else even grabs this and tries
+to boot it. But if you do, what the hell, give me a shout:
+[open an issue](https://github.com/ryanbreen/breenix/issues/new) and tell me how
+it went, in whatever form you like. Nothing feeds those to the agents
+automatically.
 
-Most commands, and the terminal emulator library libvt, are in
-[Wonderland](https://github.com/ryanbreen/wonderland). Clone it beside this
-repository, or set `WONDERLAND` to its path. A build makes a worktree of its
-main branch in `build/wonderland`, where `userland` and `libs/libvt` lead.
-`scripts/lanes.py wonderland REF` moves that worktree to another commit or to a
-checkout's. Wonderland's `libs/libbreenix/Cargo.toml` names the oldest Breenix
-commit its commands need, so when work changes both, land Breenix's part first.
+Otherwise it's the same deal as
+[Wonderland](https://github.com/ryanbreen/wonderland#contributing): fork away,
+and do what you like with it, within the GPL. It's hard to imagine a world in
+which I'd accept code contributions, because it's easier to write the code than
+to find a stopping point to review and merge it.
+[Repository instructions](AGENTS.md) · [Development workflow](CLAUDE.md)
 
 ## License
 
-Copyright (C) 2015-2026 Ryan Breen. Breenix is licensed under the GNU General Public
-License, version 2 only ([LICENSE](LICENSE)). Third-party parts keep their own terms,
-which [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists.
+Breenix is under version 2 of the GPL, and only version 2 ([LICENSE](LICENSE)).
+Copyright (C) 2015-2026 Ryan Breen. The parts that came from other people keep their own
+terms, listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
-A program for Breenix may have any license. [EXCEPTIONS.md](EXCEPTIONS.md) says that
-system calls do not make a program a derived work, permits linking with the libraries
-that programs use, and leaves the SDK's templates free of terms.
+Programs you write for Breenix are yours, under any license you like.
+[EXCEPTIONS.md](EXCEPTIONS.md) says so properly.
 
-Wonderland and libvt have their own license, MIT OR Apache-2.0, and their notices list
-the third-party data in them: [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE),
-[its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE), and
-[libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE).
+Wonderland and its terminal library, libvt, are MIT OR Apache-2.0, with notices of their
+own.
+[Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE) ·
+[its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE) ·
+[libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE)
 
 ### Why the GPL
 
@@ -292,8 +288,9 @@ I've taken a lot of different approaches in this repository, from its early days
 learning kernel through the fall of 2026. Plenty along the way was inspired by Linux,
 and some of it rose to the level of ports, usually unsuccessful ones, of this or that
 component. That fall I switched to "we do our own thing" mode: we build everything
-ourselves, with only public documentation as a reference. Given that heritage, it
-makes sense to stick with version 2 of the GPL here.
+ourselves, with only public documentation as a reference. The exception is the
+graphics driver, which builds on MIT-licensed work. Given that heritage, it makes
+sense to stick with version 2 of the GPL here.
 
 [Wonderland](https://github.com/ryanbreen/wonderland) is different. It is an explicit
 attempt to create a new userspace under MIT OR Apache-2.0, and its [clean room
