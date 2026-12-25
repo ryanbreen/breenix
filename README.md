@@ -248,6 +248,14 @@ an ext2 image. An application can build outside the Breenix source tree.
 | `tests/`, `tools/` | Host tests, run inspector, and other development tools |
 | `docs/` | Boot contracts, effort plans, suite manifests, and subsystem guides |
 
+## Where it came from
+
+I began Breenix in November 2015. I wrote the older versions by hand, following
+Philipp Oppermann's tutorials, [Writing an OS in Rust](https://os.phil-opp.com), and
+toyed with taking them further, into network drivers, for example. When I brought
+Breenix back in May 2025, it started from the same tutorials. Every line since then
+has come from AI agents. Thank you, Philipp.
+
 ## Contributing
 
 Use GitHub Issues for bug reports and work tracking. Open pull requests from
