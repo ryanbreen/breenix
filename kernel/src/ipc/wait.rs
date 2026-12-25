@@ -1,6 +1,6 @@
 //! Interruptible IPC waits. Callers retry their operation after `Woken`.
 use crate::syscall::{errno, userptr::copy_from_user};
-use crate::task::{thread::ThreadState, waitqueue::WaitQueueHead};
+use crate::task::{thread::ThreadState, waitqueue::WaitQueue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IpcDeadline {
@@ -89,10 +89,10 @@ impl IpcDeadline {
 /// Syscall entry already disables preemption; wait_prepared restores that
 /// invariant after sleeping. No caller guard may survive entry here; the caller retries after a wake,
 /// including a realtime recheck, and checks timeout validity only if blocked.
-pub fn wait_on(q: &WaitQueueHead, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> WaitEnd {
+pub fn wait_on(q: &WaitQueue, d: &IpcDeadline, cond: impl FnOnce() -> bool) -> WaitEnd {
     let mut expired = false;
     let mut needed = false;
-    let outcome = q.prepare_to_wait_checked(ThreadState::BlockedOnIO, d.wake_ns(), || {
+    let outcome = q.begin_wait_if(ThreadState::BlockedOnIO, d.wake_ns(), || {
         if !cond() {
             return false;
         }

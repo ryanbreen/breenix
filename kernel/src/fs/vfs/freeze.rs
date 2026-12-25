@@ -263,7 +263,7 @@ impl FreezeGate {
 struct Signal {
     epoch: AtomicU64,
     #[cfg(not(test))]
-    queue: crate::task::waitqueue::WaitQueueHead,
+    queue: crate::task::waitqueue::WaitQueue,
     /// Host checks: callers inside `wait`, so a check can order itself
     /// after a caller has started waiting.
     #[cfg(test)]
@@ -275,7 +275,7 @@ impl Signal {
         Self {
             epoch: AtomicU64::new(0),
             #[cfg(not(test))]
-            queue: crate::task::waitqueue::WaitQueueHead::new(),
+            queue: crate::task::waitqueue::WaitQueue::new(),
             #[cfg(test)]
             waiting: AtomicUsize::new(0),
         }
@@ -288,7 +288,7 @@ impl Signal {
     fn wake(&self) {
         self.epoch.fetch_add(1, SeqCst);
         #[cfg(not(test))]
-        self.queue.wake_up_deferred();
+        self.queue.notify_all_deferred();
     }
 
     /// Sleep until the epoch moves past `observed` or `done` holds. Only a

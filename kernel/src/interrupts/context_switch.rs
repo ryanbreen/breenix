@@ -252,7 +252,7 @@ pub extern "C" fn check_need_resched_and_switch(
     // !from_userspace` early return above, so by the time we reach it,
     // either preempt_count is already zero or we entered from userspace --
     // never mid-brake. Every x86 producer of BlockedOnIO (the
-    // WaitQueueHead-based `prepare_to_wait(BlockedOnIO)` sites in
+    // WaitQueue-based `begin_wait(BlockedOnIO)` sites in
     // drivers/virtio/{block,block_mmio,sound,sound_mmio}.rs and
     // syscall/graphics.rs, and the scheduler-internal
     // `block_current_for_io_with_timeout()` the Completion-based device

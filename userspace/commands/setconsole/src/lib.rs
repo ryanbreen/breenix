@@ -1,144 +1,130 @@
-//! TIOCCONS(2const) with the Breenix last-close rule (contract §1.2).
-//! Keep exactly the installing description alive until reset. One local
-//! connection ends that hold, without a PID file, polling or signals.
+//! setconsole(8). TIOCCONS(2const) moves the writes to the system console to a
+//! terminal, until the open description that asked closes (contract §1.2). So a
+//! route leaves a child behind that keeps the terminal open. The child waits on
+//! a FIFO for the next command, which asks it to let go.
+use bu_sys::{process, shell};
 use bu_vt as vt;
 use std::{
-    ffi::OsStr,
-    fs::{self, DirBuilder, File},
-    io::{self, Read, Write},
+    ffi::{OsStr, OsString},
+    fs::{self, File},
+    io::{self, IsTerminal, Read, Write},
     os::{
         fd::AsFd,
-        unix::{
-            fs::{DirBuilderExt, MetadataExt},
-            net::{UnixListener, UnixStream},
-            process::CommandExt,
-        },
+        unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
 };
 
-// Private runtime state under init's root-owned runtime directory.
-const DIR: &str = "/run/breenix/setconsole";
-const SOCKET: &str = "/run/breenix/setconsole/close";
-const LOCK: &str = "/run/breenix/setconsole/lock";
+const NAME: &str = "setconsole";
+/// Only root can write in /run.
+const GATE: &str = "/run/setconsole";
+/// The lock that a command holds from its request until the child of the route it
+/// replaces is gone and its own child waits. So a route and its child change together.
+const TURN: &str = "/run/setconsole.lock";
+/// flock(2)'s exclusive lock. bu-sys names it only on the hosts.
+const LOCK_EX: i32 = 2;
 
-fn hold() -> io::Result<()> {
-    // stdin is the target, stdout the startup acknowledgement, stderr null.
-    // Drop any extra descriptors inherited from the shell.
-    bu_sys::accounts::session::close_from(3)?;
-    let socket = UnixListener::bind(SOCKET)?;
-    io::stdout().write_all(b"+")?;
-    io::stdout().flush()?;
-    let (mut peer, _) = socket.accept()?;
-    // Release stdin before acknowledging, even if the caller immediately
-    // runs deallocvt. Redirection has already been reset by the caller.
-    bu_sys::launch::redirect(&File::open("/dev/null")?, 0)?;
-    peer.write_all(b"-")
-}
-
-fn release_holder() -> io::Result<()> {
-    match UnixStream::connect(SOCKET) {
-        Ok(mut peer) => {
-            let mut ack = [0];
-            peer.read_exact(&mut ack)?;
-            if ack != *b"-" {
-                return Err(io::Error::other("invalid reset acknowledgement"));
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {}
-        Err(e) => return Err(e),
-    }
-    fs::remove_file(SOCKET)
-}
-
-fn apply(device: &OsStr) -> io::Result<()> {
-    let target = vt::open(device, false)?;
-    let dev = target.metadata()?.rdev();
-    let reset =
-        dev == fs::metadata("/dev/console")?.rdev() || dev == fs::metadata("/dev/tty0")?.rdev();
-    // /dev/tty can open a PTY slave. A detached holder would keep the
-    // master from seeing hangup at logout. Check the actual descriptor
-    // before TIOCCONS changes the route (console contract §4.1).
-    if !reset {
-        vt::state(&target).map_err(|e| {
-            if e.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
-                io::Error::other("use a virtual console such as /dev/tty2")
-            } else {
-                e
-            }
-        })?;
-    }
-    match DirBuilder::new().mode(0o700).create(DIR) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        result => result?,
-    }
-    let meta = fs::symlink_metadata(DIR)?;
-    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(LOCK)?;
-    bu_sys::lock_exclusive(lock.as_fd())?;
-    // A failed install (including EBUSY) must leave the previous owner
-    // alone. A successful install can retire a holder left by a direct
-    // ioctl reset outside setconsole.
-    vt::redirect(&target)?;
-    release_holder()?;
-    if reset {
-        return Ok(());
-    }
-    let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg0("setconsole-holder")
-        .arg("--hold-stdin")
-        .current_dir("/")
-        .env_clear()
-        .stdin(target)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    bu_sys::launch::new_session(&mut cmd, false);
-    let mut child = cmd.spawn()?;
-    drop(cmd);
-    let mut ack = [0];
-    if child.stdout.take().unwrap().read_exact(&mut ack).is_err() || ack != *b"+" {
-        let _ = child.wait();
-        return Err(io::Error::other("cannot retain the console destination"));
-    }
-    Ok(())
-}
-
-pub fn main(mut argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    let name = argv.next();
-    let args: Vec<_> = argv.collect();
-    if args.len() == 1
-        && args[0] == "--hold-stdin"
-        && name.is_some_and(|n| n == "setconsole-holder")
-        && bu_sys::user_ids() == (0, 0)
-    {
-        std::process::exit(i32::from(hold().is_err()))
-    }
+pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let args: Vec<_> = argv.skip(1).collect();
     let p = vt::options(
-        "setconsole",
+        NAME,
         env!("CARGO_PKG_VERSION"),
         &args,
         [bu_run::Spec::new("reset", Some('r'), bu_run::Flag)],
         "[-r | DEVICE]
-Route console writes to a virtual console (default /dev/tty). Serial retains its copy.
-Pseudo-terminals are unsupported. Over SSH, specify a device such as /dev/tty2.
-  -r, --reset  End redirection, like selecting /dev/console",
+Send the output of the system console to DEVICE, or to /dev/tty.
+  -r, --reset    Send it to its usual place again",
     );
-    let device = match (p.options.is_empty(), p.operands.as_slice()) {
-        (true, [path]) => *path,
-        (true, []) => OsStr::new("/dev/tty"),
-        (false, []) => OsStr::new("/dev/console"),
-        _ => bu_run::fail("setconsole", "expected a device or --reset", 1),
+    let reset = p.options.iter().any(|o| o.name == "reset");
+    let path = match (reset, p.operands.as_slice()) {
+        (true, []) => OsStr::new("/dev/console"),
+        (false, []) => OsStr::new("/dev/tty"),
+        (false, [device]) => device,
+        (true, _) => bu_run::fail(NAME, "--reset takes no device", 1),
+        (false, _) => bu_run::fail(NAME, "expected at most one device", 1),
     };
-    if bu_sys::user_ids() != (0, 0) {
-        bu_run::fail("setconsole", "root privileges required", 1)
+    // Not blocking, so that a FIFO is refused and not waited for.
+    let device = vt::checked(NAME, path, bu_sys::console::open(path.as_ref(), bu_sys::console::Access::Write, true));
+    if device.is_terminal() && vt::state(&device).is_err() {
+        // A pseudo-terminal, whose master sees no hangup while the child has it open.
+        let mut msg = path.to_owned();
+        msg.push(": use a virtual console such as /dev/tty2");
+        bu_run::fail(NAME, msg, 1)
     }
-    vt::checked("setconsole", device, apply(device));
+    let turn = vt::checked(NAME, TURN, turn());
+    vt::checked(NAME, path, vt::redirect(&device));
+    // The request succeeded, so a child that still waits holds no route.
+    vt::checked(NAME, GATE, release());
+    if !vt::checked(NAME, path, is_console(&device)) {
+        vt::checked(NAME, GATE, hold(device, turn));
+    }
     ExitCode::SUCCESS
+}
+
+/// Whether this is one of the two devices whose writes a route moves. The
+/// request on them resets the route.
+fn is_console(device: &File) -> io::Result<bool> {
+    let device = device.metadata()?.rdev();
+    Ok(["/dev/console", "/dev/tty0"].iter().any(|name| fs::metadata(name).is_ok_and(|m| m.rdev() == device)))
+}
+
+/// Wait for the commands that came first. The lock lasts as long as the file is open.
+fn turn() -> io::Result<File> {
+    let turn = File::options().write(true).create(true).mode(0o600).open(TURN)?;
+    process::flock(turn.as_fd(), LOCK_EX)?;
+    Ok(turn)
+}
+
+/// Ask the child of an earlier route to close its terminal, and wait until it has.
+fn release() -> io::Result<()> {
+    // Without a reader this open fails with ENXIO (POSIX open()).
+    let gate = File::options().write(true).custom_flags(bu_sys::OpenFlags::NONBLOCK as i32).open(GATE);
+    let mut gate = match gate {
+        Ok(gate) => gate,
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(bu_sys::errno::ENXIO) => {
+            return Ok(())
+        }
+        Err(e) => return Err(e),
+    };
+    match gate.write_all(b"\n") {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
+        _ => process::flock(gate.as_fd(), LOCK_EX),
+    }
+}
+
+/// Leave a child behind that keeps `device` open until `release`. It holds the
+/// lock on the gate for as long, and no other file.
+fn hold(device: File, turn: File) -> io::Result<()> {
+    match bu_sys::make_node(GATE.as_ref(), bu_sys::S_IFIFO | 0o600, 0) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => (),
+    }
+    // Open for writing too, so that the open does not wait and the read below
+    // meets no end of file.
+    let gate = File::options().read(true).write(true).open(GATE)?;
+    if !gate.metadata()?.file_type().is_fifo() {
+        return Err(io::Error::other("not a FIFO"));
+    }
+    process::flock(gate.as_fd(), LOCK_EX)?;
+    let (mut detached, attached) = io::pipe()?;
+    if let shell::Fork::Parent(_) = shell::fork()? {
+        // End of file: the child has left this session, whose end could stop it, and
+        // has closed what this command inherited.
+        drop(attached);
+        return detached.read(&mut [0]).map(drop);
+    }
+    // The child. It has no one to report to.
+    let _ = process::setsid();
+    let _ = std::env::set_current_dir("/");
+    let _ = bu_sys::launch::redirect(&gate, 0);
+    let _ = bu_sys::launch::redirect(&device, 1);
+    let _ = bu_sys::launch::redirect(&attached, 2);
+    drop((gate, device, turn, detached, attached));
+    let _ = bu_sys::accounts::session::close_from(3);
+    // Only the gate and the terminal are left once this closes the pipe.
+    let gate = io::stdin();
+    let _ = bu_sys::launch::redirect(&gate, 2);
+    let _ = gate.lock().read(&mut [0]);
+    // Close the terminal before the lock goes with the gate.
+    bu_sys::launch::redirect(&gate, 1)
 }

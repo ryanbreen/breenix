@@ -345,8 +345,8 @@ fn pty_ioctl(pair: &Arc<PtyPair>, side: Side, request: u64, arg: u64) -> Result<
             }
             // The new settings can resume output, complete a read, or make room.
             pair.update_input_flow();
-            pair.slave_readers.wake_up();
-            pair.master_writers.wake_up();
+            pair.slave_readers.notify_all();
+            pair.master_writers.notify_all();
         }
         TCFLSH => {
             let (received, sent) = match arg {
@@ -359,7 +359,7 @@ fn pty_ioctl(pair: &Arc<PtyPair>, side: Side, request: u64, arg: u64) -> Result<
             let (input, output) = if side == Side::Master { (sent, received) } else { (received, sent) };
             if input {
                 pair.ldisc.lock().flush_input();
-                pair.master_writers.wake_up();
+                pair.master_writers.notify_all();
             }
             if output {
                 pair.flush_output();

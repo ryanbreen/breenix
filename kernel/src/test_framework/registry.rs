@@ -7900,7 +7900,7 @@ fn take_reschedule_interrupt_now() -> bool {
 /// published blocked on a private queue, with a 3 s deadline. This thread then
 /// makes the waiter's condition true and, inside its own checked registration
 /// on that queue (whose condition runs under the queue lock, requirement 2),
-/// issues the hard-IRQ wake (`try_wake_up_n_from_irq`) with the per-CPU
+/// issues the hard-IRQ wake (`try_notify_from_irq`) with the per-CPU
 /// hard-IRQ count raised. The wake finds the lock held and returns 0. The
 /// waiter's wait must still end through that wake once the lock is released,
 /// not at its own deadline.
@@ -7914,10 +7914,10 @@ fn take_reschedule_interrupt_now() -> bool {
 /// raised" in 5 of 50 gate boots.
 fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
     use crate::task::thread::ThreadState;
-    use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+    use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    static QUEUE: WaitQueueHead = WaitQueueHead::new();
+    static QUEUE: WaitQueue = WaitQueue::new();
     static RAISED: AtomicBool = AtomicBool::new(false);
     static QUEUED: AtomicBool = AtomicBool::new(false);
     static DEADLINE: AtomicU64 = AtomicU64::new(0);
@@ -7938,7 +7938,7 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
         crate::per_cpu::preempt_disable();
         let deadline = monotonic_now_ns().saturating_add(OWED_WAKE_WAITER_DEADLINE_NS);
         DEADLINE.store(deadline, Ordering::SeqCst);
-        let outcome = QUEUE.prepare_to_wait_checked(ThreadState::BlockedOnIO, Some(deadline), || {
+        let outcome = QUEUE.begin_wait_if(ThreadState::BlockedOnIO, Some(deadline), || {
             !RAISED.load(Ordering::SeqCst)
         });
         if outcome == PrepareOutcome::Queued {
@@ -7946,7 +7946,7 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
             QUEUED.store(true, Ordering::SeqCst);
             crate::task::waitqueue::schedule_current_wait();
         }
-        QUEUE.finish_wait();
+        QUEUE.leave();
         crate::per_cpu::preempt_enable();
         ENDED_AT.store(monotonic_now_ns().max(1), Ordering::SeqCst);
     };
@@ -7977,14 +7977,14 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
 
     let mut irq_woke = u32::MAX;
     let raised_at = monotonic_now_ns();
-    let outcome = QUEUE.prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+    let outcome = QUEUE.begin_wait_if(ThreadState::BlockedOnIO, None, || {
         RAISED.store(true, Ordering::SeqCst);
         crate::per_cpu::irq_enter();
-        irq_woke = QUEUE.try_wake_up_n_from_irq(1);
+        irq_woke = QUEUE.try_notify_from_irq(1);
         crate::per_cpu::irq_exit();
         false
     });
-    QUEUE.finish_wait();
+    QUEUE.leave();
     let registered_after_release = QUEUE.contains_waiter(tid);
 
     if crate::task::kthread::kthread_join(&handle).is_err() {
@@ -8040,10 +8040,10 @@ const INVOLUNTARY_SWITCH_RUN_AGAIN_NS: u64 = 2_000_000_000;
 /// window does this thread make the condition true and wake the queue.
 fn test_involuntary_switch_does_not_commit_a_park() -> TestResult {
     use crate::task::park::{self, exit_probe, WaitEnd, WaitMode};
-    use crate::task::waitqueue::WaitQueueHead;
+    use crate::task::waitqueue::WaitQueue;
     use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-    static QUEUE: WaitQueueHead = WaitQueueHead::new();
+    static QUEUE: WaitQueue = WaitQueue::new();
     static DONE: AtomicBool = AtomicBool::new(false);
     // 0 not ended, 1 woken, 2 condition, 3 another end, 4 refused.
     static END: AtomicU8 = AtomicU8::new(0);
@@ -8081,7 +8081,7 @@ fn test_involuntary_switch_does_not_commit_a_park() -> TestResult {
     let (exits, switched_out) = exit_probe::exits();
 
     DONE.store(true, Ordering::SeqCst);
-    QUEUE.wake_up();
+    QUEUE.notify_all();
     if crate::task::kthread::kthread_join(&handle).is_err() {
         return TestResult::Fail("could not join the waiter thread");
     }

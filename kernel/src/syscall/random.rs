@@ -91,8 +91,8 @@ fn copy_random(buf_ptr: u64, len: usize) -> SyscallResult {
 /// available and let caught/fatal signals end the call.
 fn wait_ready() -> Result<(), i32> {
     use crate::task::thread::ThreadState;
-    use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
-    static WAITERS: WaitQueueHead = WaitQueueHead::new();
+    use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
+    static WAITERS: WaitQueue = WaitQueue::new();
 
     while !crate::random::is_ready() {
         if let Some(error) = super::check_signals_for_wait() {
@@ -101,15 +101,15 @@ fn wait_ready() -> Result<(), i32> {
         crate::random::reseed();
         let deadline = crate::signal::monotonic_nanos().saturating_add(10_000_000);
         let outcome =
-            WAITERS.prepare_to_wait_checked(ThreadState::BlockedOnIO, Some(deadline), || {
+            WAITERS.begin_wait_if(ThreadState::BlockedOnIO, Some(deadline), || {
                 !crate::random::is_ready()
             });
         match outcome {
             PrepareOutcome::Mismatch => {
-                WAITERS.finish_wait();
+                WAITERS.leave();
             }
             PrepareOutcome::PublishFailed => {
-                WAITERS.finish_wait();
+                WAITERS.leave();
                 return Err(super::errno::ESRCH);
             }
             PrepareOutcome::OutOfMemory => return Err(super::errno::ENOMEM),
@@ -120,7 +120,7 @@ fn wait_ready() -> Result<(), i32> {
                 if interrupted.is_none() {
                     crate::task::waitqueue::schedule_current_wait();
                 }
-                WAITERS.finish_wait();
+                WAITERS.leave();
                 if let Some(error) = interrupted.or_else(super::check_signals_for_wait) {
                     return Err(error);
                 }

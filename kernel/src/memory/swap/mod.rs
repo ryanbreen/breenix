@@ -29,7 +29,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
 use crate::syscall::errno::{EBUSY, EINTR, EINVAL, ENOMEM, EPERM};
 use crate::task::park::{self, WaitEnd, WaitMode};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -173,7 +173,7 @@ pub(crate) fn forking<T: PartialEq>(
 struct Changing;
 
 static CHANGING: AtomicBool = AtomicBool::new(false);
-static CHANGED: WaitQueueHead = WaitQueueHead::new();
+static CHANGED: WaitQueue = WaitQueue::new();
 
 impl Changing {
     fn enter() -> Result<Self, u64> {
@@ -195,7 +195,7 @@ impl Changing {
 impl Drop for Changing {
     fn drop(&mut self) {
         CHANGING.store(false, Ordering::Release);
-        CHANGED.wake_up();
+        CHANGED.notify_all();
     }
 }
 
@@ -258,7 +258,7 @@ const PATIENCE_NS: u64 = 10_000_000_000;
 const PAUSE_NS: u64 = 20_000_000;
 
 fn empty(index: usize) -> Result<(), u64> {
-    static PAUSE: WaitQueueHead = WaitQueueHead::new();
+    static PAUSE: WaitQueue = WaitQueue::new();
     let mut progress = (0, now());
     loop {
         // A process made after the round began has its turn in the next.
@@ -314,7 +314,7 @@ fn now() -> u64 {
 
 /// Sleep until `end`. False when a signal that `mode` admits ended it.
 fn sleep_until(end: u64, mode: WaitMode) -> bool {
-    static PAUSE: WaitQueueHead = WaitQueueHead::new();
+    static PAUSE: WaitQueue = WaitQueue::new();
     while now() < end {
         match park::wait(&PAUSE, || false, Some(end), mode) {
             Ok(WaitEnd::Interrupted(_) | WaitEnd::Killed) => return false,

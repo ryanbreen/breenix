@@ -19,7 +19,7 @@ const SOUND_TEST_SILENCE: [u8; 16_384] = [0; 16_384];
 struct SoundRequestGate {
     locked: AtomicBool,
     wedged: AtomicBool,
-    waiters: crate::task::waitqueue::WaitQueueHead,
+    waiters: crate::task::waitqueue::WaitQueue,
 }
 
 struct SoundRequestGuard<'a> {
@@ -32,7 +32,7 @@ impl SoundRequestGate {
         Self {
             locked: AtomicBool::new(false),
             wedged: AtomicBool::new(false),
-            waiters: crate::task::waitqueue::WaitQueueHead::new(),
+            waiters: crate::task::waitqueue::WaitQueue::new(),
         }
     }
 
@@ -80,7 +80,7 @@ impl SoundRequestGate {
 
     fn unlock(&self) {
         self.locked.store(false, Ordering::Release);
-        self.waiters.wake_up_one();
+        self.waiters.notify_one();
     }
 }
 
@@ -88,7 +88,7 @@ impl SoundRequestGuard<'_> {
     fn wedge(&mut self) {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
-        self.gate.waiters.wake_up();
+        self.gate.waiters.notify_all();
     }
 }
 
@@ -396,7 +396,7 @@ impl VirtioSoundDevice {
 
         {
             let mut queue = self.ctrl_queue.lock();
-            if queue.add_chain(&buffers).is_none() {
+            if queue.post_chain(&buffers).is_none() {
                 self.ctrl_completion.clear();
                 return Err("Control queue full");
             }
@@ -426,7 +426,7 @@ impl VirtioSoundDevice {
 
         {
             let mut queue = self.ctrl_queue.lock();
-            queue.free_chain(completed_desc);
+            queue.release_chain(completed_desc);
         }
 
         let result = self.check_response();
@@ -606,7 +606,7 @@ impl VirtioSoundDevice {
 
         {
             let mut queue = self.tx_queue.lock();
-            if queue.add_chain(&buffers).is_none() {
+            if queue.post_chain(&buffers).is_none() {
                 self.tx_completion.clear();
                 return Err("TX queue full");
             }
@@ -639,7 +639,7 @@ impl VirtioSoundDevice {
 
         {
             let mut queue = self.tx_queue.lock();
-            queue.free_chain(completed_desc);
+            queue.release_chain(completed_desc);
         }
 
         self.tx_completion.clear();
@@ -674,7 +674,7 @@ impl VirtioSoundDevice {
             return;
         };
 
-        if let Some((completed_desc, _bytes)) = queue.get_used() {
+        if let Some((completed_desc, _bytes)) = queue.take_completed() {
             self.ctrl_completion.complete_desc(completed_desc);
         }
     }
@@ -688,7 +688,7 @@ impl VirtioSoundDevice {
             return;
         };
 
-        if let Some((completed_desc, _bytes)) = queue.get_used() {
+        if let Some((completed_desc, _bytes)) = queue.take_completed() {
             self.tx_completion.complete_desc(completed_desc);
         }
     }

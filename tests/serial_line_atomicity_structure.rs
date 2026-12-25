@@ -324,9 +324,9 @@ fn console_log_sync_sleeps_in_a_syscall_instead_of_spinning() {
     let wait = function_body(&source, "wait_for_console_room").expect("console wait");
     for step in [
         "console_sync_can_sleep()",
-        "prepare_to_wait_checked(",
+        "begin_wait_if(",
         "schedule_current_wait()",
-        "finish_wait()",
+        "leave()",
     ] {
         assert!(wait.contains(step), "console wait must sleep through {step}");
     }

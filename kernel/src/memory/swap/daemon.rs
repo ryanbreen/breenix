@@ -11,7 +11,7 @@ use crate::memory::zone::ZONES;
 use crate::sync::Progress;
 use crate::syscall::errno::ENOMEM;
 use crate::task::park::{self, WaitMode};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The frames asked for since the last pass began.
@@ -21,7 +21,7 @@ static WANTED: AtomicUsize = AtomicUsize::new(0);
 static WANTED_IN: AtomicUsize = AtomicUsize::new(0);
 /// Frames of either zone: a user page can be in each.
 pub(crate) const ANY_ZONE: usize = (1 << ZONES) - 1;
-static WAKE: WaitQueueHead = WaitQueueHead::new();
+static WAKE: WaitQueue = WaitQueue::new();
 /// Moves at the end of each pass. Set once `swapd` runs.
 static PASSES: spin::Once<Progress> = spin::Once::new();
 
@@ -61,7 +61,7 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
     // The zones first, as the pass reads them last.
     WANTED_IN.fetch_or(zones, Ordering::SeqCst);
     WANTED.fetch_max(frames.max(1), Ordering::SeqCst);
-    WAKE.wake_up();
+    WAKE.notify_all();
     Some((passes, seen))
 }
 

@@ -2,7 +2,7 @@
 //! The service owns channels and backing independently of the waiting process.
 use super::*;
 use core::sync::atomic::AtomicBool;
-use crate::task::{waitqueue::{WaitQueueHead,PrepareOutcome},thread::ThreadState};
+use crate::task::{waitqueue::{WaitQueue,PrepareOutcome},thread::ThreadState};
 static SESSION:super::super::lock::Mutex<Option<Session>>=super::super::lock::Mutex::new(None);
 // Sticky through failed startup too: cleanup may retain channels/backing.
 // Keep this visible while initialize_core temporarily takes SESSION.
@@ -10,9 +10,9 @@ static CORE_STARTED:AtomicBool=AtomicBool::new(false);
 static RECOVERY_STARTED:AtomicBool=AtomicBool::new(false);
 static RECOVERY_READY:AtomicBool=AtomicBool::new(false);
 static RECOVERY_RESULT:spin::Mutex<Option<Result<String,&'static str>>>=spin::Mutex::new(None);
-static RECOVERY_WAITERS:WaitQueueHead=WaitQueueHead::new();
+static RECOVERY_WAITERS:WaitQueue=WaitQueue::new();
 static WAITING:AtomicBool=AtomicBool::new(false);
-static WAITERS:WaitQueueHead=WaitQueueHead::new();
+static WAITERS:WaitQueue=WaitQueue::new();
 struct Work {a:Channel,b:Channel,ticket:Option<Ticket>,request:Request,seed:u32,baseline:memory::allocator::Stats,old:[u32;3],userd:Allocation,engine:Engine}
 pub(super) struct Session {pub(super) layout:memory::Layout,pub(super) registers:usize,pub(super) bar:usize,pub(super) bi:u64,pub(super) bd:u64,pub(super) pte:u64,pub(super) total:u64,console:super::super::ConsoleSurface,modes:Vec<gpu_abi::Mode>,mode:u32,output_perturbation:super::super::display_crc::Perturbation,evo:super::super::native::Evo,pending_present:Option<super::super::present::Surface>,ready_present:Option<super::super::present::Receipt>,scanout:Vec<super::super::resource::Hold>,work:Option<Work>,resources:super::super::resource::Resources<crate::gpu::dma::Pages>}
 pub(in crate::gk208) fn test_ownership()->Result<(),&'static str> {
@@ -159,12 +159,12 @@ fn recovery_read()->Result<Vec<u8>,i32> {
             } else {Err("native recovery owner absent")};
             *RECOVERY_RESULT.lock()=Some(result);
             RECOVERY_READY.store(true,Ordering::Release);
-            RECOVERY_WAITERS.wake_up();
+            RECOVERY_WAITERS.notify_all();
         },"kgk208");
         if started.is_err() {
             *RECOVERY_RESULT.lock()=Some(Err("native recovery worker creation failed"));
             RECOVERY_READY.store(true,Ordering::Release);
-            RECOVERY_WAITERS.wake_up();
+            RECOVERY_WAITERS.notify_all();
             return Err(-12);
         }
     }
@@ -176,7 +176,7 @@ fn recovery_read()->Result<Vec<u8>,i32> {
                     .map(String::into_bytes).map_err(|_| -12),
             };
         }
-        let outcome=RECOVERY_WAITERS.prepare_to_wait_checked(ThreadState::BlockedOnIO,None,||!RECOVERY_READY.load(Ordering::Acquire));
+        let outcome=RECOVERY_WAITERS.begin_wait_if(ThreadState::BlockedOnIO,None,||!RECOVERY_READY.load(Ordering::Acquire));
         crate::syscall::blocking_io::wait_prepared(&RECOVERY_WAITERS,outcome).map_err(|e|-e)?;
     }
 }
@@ -206,7 +206,7 @@ pub(crate) fn proc_read(op:u8)->Result<Vec<u8>,i32> {
             }
             let (seconds,nanos)=crate::time::timer::get_monotonic_time_ns();
             let wake=seconds.saturating_mul(1_000_000_000).saturating_add(nanos).saturating_add(10_000_000).min(deadline);
-            let outcome=WAITERS.prepare_to_wait_checked(ThreadState::BlockedOnIO,Some(wake),||true);
+            let outcome=WAITERS.begin_wait_if(ThreadState::BlockedOnIO,Some(wake),||true);
             if matches!(outcome,PrepareOutcome::Queued) {WAITING.store(true,Ordering::Release);}
             crate::syscall::blocking_io::wait_prepared(&WAITERS,outcome).map_err(|e|-e)?;
             if matches!(outcome,PrepareOutcome::Mismatch) {continue;}

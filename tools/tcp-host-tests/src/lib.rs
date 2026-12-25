@@ -151,12 +151,12 @@ pub mod process {
 /// No scheduler runs here: a block returns at once, and wakes find no thread.
 pub mod task {
     pub mod waitqueue {
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
+            pub fn notify_all(&self) {}
         }
     }
 

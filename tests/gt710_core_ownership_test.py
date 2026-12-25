@@ -68,16 +68,16 @@ mod spin {
 mod task {
  pub mod thread {pub enum ThreadState{BlockedOnIO}}
  pub mod waitqueue {
-  pub struct WaitQueueHead;
-  impl WaitQueueHead {
-   pub const fn new()->Self{Self} pub fn wake_up(&self){}
-   pub fn prepare_to_wait_checked(&self,_:super::thread::ThreadState,_:Option<u64>,_:impl FnOnce()->bool){}
+  pub struct WaitQueue;
+  impl WaitQueue {
+   pub const fn new()->Self{Self} pub fn notify_all(&self){}
+   pub fn begin_wait_if(&self,_:super::thread::ThreadState,_:Option<u64>,_:impl FnOnce()->bool){}
   }
  }
  pub mod kthread {pub fn kthread_run(f:impl FnOnce(),_:&str)->Result<(),()>{f();Ok(())}}
 }
 mod syscall {pub mod blocking_io {
- pub fn wait_prepared(_:&crate::task::waitqueue::WaitQueueHead,_:())->Result<(),i32>{panic!("worker did not publish refusal")}
+ pub fn wait_prepared(_:&crate::task::waitqueue::WaitQueue,_:())->Result<(),i32>{panic!("worker did not publish refusal")}
 }}
 mod drivers {pub mod pci {pub fn find_device(_:u16,_:u16)->Option<()>{Some(())}}}
 CANVAS
@@ -112,14 +112,14 @@ mod gk208 {
    }
   }
   pub mod process {
-   use crate::{spin,hardware,AtomicBool,Ordering,task::{thread::ThreadState,waitqueue::WaitQueueHead}};
+   use crate::{spin,hardware,AtomicBool,Ordering,task::{thread::ThreadState,waitqueue::WaitQueue}};
    use super::Registers;
    static SESSION:spin::Mutex<Option<Session>>=spin::Mutex::new(None);
    static CORE_STARTED:AtomicBool=AtomicBool::new(false);
    static RECOVERY_STARTED:AtomicBool=AtomicBool::new(false);
    static RECOVERY_READY:AtomicBool=AtomicBool::new(false);
    static RECOVERY_RESULT:spin::Mutex<Option<Result<String,&'static str>>>=spin::Mutex::new(None);
-   static RECOVERY_WAITERS:WaitQueueHead=WaitQueueHead::new();
+   static RECOVERY_WAITERS:WaitQueue=WaitQueue::new();
    pub(super) struct Session{registers:usize,layout:[u64;4],console:u64,MODE_FIELD CORE_FIELD work:Option<()>}
    HELPER
    INITIALIZE

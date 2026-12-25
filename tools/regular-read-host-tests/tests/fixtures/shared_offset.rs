@@ -241,7 +241,7 @@ mod ipc {
 
         #[allow(dead_code)]
         pub fn wait_on(
-            q: &crate::task::waitqueue::WaitQueueHead,
+            q: &crate::task::waitqueue::WaitQueue,
             _: &IpcDeadline,
             blocked: impl FnOnce() -> bool,
         ) -> WaitEnd {
@@ -262,16 +262,16 @@ mod task {
     }
     pub mod waitqueue {
         #[allow(dead_code)]
-        pub struct WaitQueueHead {
+        pub struct WaitQueue {
             pub state: crate::Mutex<()>,
             pub wake: std::sync::Condvar,
         }
         #[allow(dead_code)]
-        impl WaitQueueHead {
+        impl WaitQueue {
             pub const fn new() -> Self {
                 Self { state: crate::Mutex::new(()), wake: std::sync::Condvar::new() }
             }
-            pub fn wake_up(&self) {
+            pub fn notify_all(&self) {
                 let _lock = self.state.lock();
                 self.wake.notify_all();
             }

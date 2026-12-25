@@ -257,7 +257,7 @@ mod transport {
             read_gate: Lock::new(()),
         }
     }
-    struct WaitQueueHead;
+    struct WaitQueue;
     include!("../../kernel/src/input/stream_state.rs");
     include!("../../kernel/src/input/stream_batch.rs");
     include!("../../kernel/src/input/stream_query.rs");
@@ -373,7 +373,7 @@ mod transport {
                 batches: VecDeque::new(),
                 events: 0,
                 dropped: None,
-                wake: Arc::new(WaitQueueHead),
+                wake: Arc::new(WaitQueue),
                 revoked: false,
             },
         );

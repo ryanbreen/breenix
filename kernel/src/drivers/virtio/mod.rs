@@ -89,6 +89,10 @@ mod regs {
     pub const DEVICE_CONFIG: u16 = 0x14;
 }
 
+/// Status reads that `init` allows a reset to take.
+#[cfg(target_arch = "x86_64")]
+const RESET_POLLS: u32 = 1_000_000;
+
 /// VirtIO device abstraction (x86_64 legacy I/O port interface)
 ///
 /// Provides access to the VirtIO legacy I/O port interface.
@@ -253,39 +257,14 @@ impl VirtioDevice {
             self.write_u32(regs::QUEUE_ADDRESS, 0);
         }
 
-        // Step 1: Reset the device
-        // This is CRITICAL for QEMU when taking over from UEFI bootloader.
+        // Step 1: Reset the device. It is done when the status reads 0 (virtio 1.0,
+        // 4.1.4.3.2). One status read is a port access of about a microsecond, so
+        // the bound is on the order of a second. A reset that ends later would undo
+        // the features and queues set below, so the device is not used.
         self.reset();
-
-        // Wait for reset to complete - poll status until it reads 0.
-        // VirtIO spec §3.1.1 requires device must set status to 0 to indicate
-        // reset complete. Hardware handshake (NOT event polling) — Linux uses
-        // cpu_relax() in vp_modern_reset() for the equivalent loop. Bounded by
-        // reset_attempts >= 100. Allowlisted per docs/polling-allowlist.md.
-        let mut reset_attempts = 0;
-        loop {
-            // Small delay between polls
-            for _ in 0..10000 {
-                core::hint::spin_loop();
-            }
-
-            let status = self.read_status();
-            if status == 0 {
-                break;
-            }
-
-            reset_attempts += 1;
-            if reset_attempts >= 100 {
-                log::warn!(
-                    "VirtIO: Device status still {:#x} after {} reset attempts",
-                    status,
-                    reset_attempts
-                );
-                break;
-            }
+        if !(0..RESET_POLLS).any(|_| self.read_status() == 0) {
+            return Err("VirtIO reset timed out");
         }
-
-        log::debug!("VirtIO: Reset complete after {} attempts", reset_attempts);
 
         // Step 2: Set ACKNOWLEDGE status bit
         self.write_status(status::ACKNOWLEDGE);
