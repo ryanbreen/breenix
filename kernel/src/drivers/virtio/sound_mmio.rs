@@ -903,6 +903,8 @@ fn drain_queue_completion(completion: &SoundMmioQueueCompletion, queue: *const Q
     if used_idx == previous_used_idx {
         return;
     }
+    // The entry below the index is read after it (Virtio 1.2, 2.7.14).
+    super::barrier::read();
 
     let ring_index = (previous_used_idx % 16) as usize;
     let used_elem = unsafe { read_volatile(&(*queue).used.ring[ring_index]) };

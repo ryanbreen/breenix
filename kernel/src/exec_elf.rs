@@ -24,10 +24,12 @@ const EM_AARCH64: u16 = 183;
 const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
+/// Longest interpreter pathname, its NUL included: PATH_MAX (POSIX <limits.h>),
+/// which is also the resolver's limit (`fs::path_bytes::PATH_MAX`). Host tests
+/// compile this file without the resolver, so the value is repeated here.
+const PATH_MAX: u64 = 4096;
 // OS-specific auxv entry supplies the bias even without a PT_PHDR segment.
 const AT_BREENIX_LOAD_BIAS: u64 = 0x6000_0000;
-// The pathname resolver accepts fewer than 4096 bytes, excluding the NUL.
-const INTERP_PATH_MAX: u64 = 4096;
 
 #[derive(Clone, Copy)]
 struct ProgramHeader {
@@ -660,22 +662,28 @@ impl Headers {
     }
 }
 
+/// Read the pathname a PT_INTERP segment holds, without its NUL. The segment
+/// is that pathname and its terminating NUL and nothing else (gABI ch. 5,
+/// "Program Interpreter"), so a segment outside the file, one with no name, or
+/// one whose only NUL is not its last byte is a malformed image, which
+/// execve(2) reports as ENOEXEC. No caller could resolve a pathname longer
+/// than PATH_MAX, so the length is refused before it sizes an allocation.
 fn read_interpreter_path(
     ph: ProgramHeader,
     file_len: u64,
     read: &mut ReadAt<'_>,
 ) -> Result<Vec<u8>, Errno> {
-    if !(2..=INTERP_PATH_MAX).contains(&ph.filesz)
-        || ph.offset.checked_add(ph.filesz).is_none_or(|end| end > file_len)
-    {
+    let in_file = ph.offset.checked_add(ph.filesz).is_some_and(|end| end <= file_len);
+    if !in_file || ph.filesz > PATH_MAX {
         return Err(Errno(ENOEXEC));
     }
-    let len = ph.filesz as usize;
+    let length = ph.filesz as usize;
     let mut path = Vec::new();
-    path.try_reserve_exact(len).map_err(|_| Errno(ENOMEM))?;
-    path.resize(len, 0);
+    path.try_reserve_exact(length).map_err(|_| Errno(ENOMEM))?;
+    path.resize(length, 0);
     read(ph.offset, &mut path)?;
-    if path.pop() != Some(0) || path.contains(&0) {
+    let terminated = path.pop() == Some(0);
+    if !terminated || path.is_empty() || path.contains(&0) {
         return Err(Errno(ENOEXEC));
     }
     Ok(path)

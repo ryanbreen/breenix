@@ -1168,6 +1168,9 @@ name = "virtio_mmio_block_limit_structure"
 name = "virtio_net_tx_hold"
 
 [[test]]
+name = "virtio_used_ring_structure"
+
+[[test]]
 name = "wait_epoch"
 
 [[test]]

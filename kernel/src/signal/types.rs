@@ -473,11 +473,12 @@ pub struct ThreadSignals {
     /// the thread itself uses it.
     sent_back: AtomicU64,
     /// How many handlers the thread is in: those entered less those it returned
-    /// from with sigreturn. Only the thread itself uses this and `failed_calls`.
+    /// from with sigreturn. Only the thread itself uses this and `ended_calls`.
     handlers: AtomicU32,
-    /// How many of its calls a handler made fail with EINTR, for each number of
-    /// handlers it was in, modulo the length.
-    failed_calls: [AtomicU32; 4],
+    /// How many of its calls that can be made once more have ended, for each
+    /// number of handlers it was in, modulo the length: those that a handler
+    /// made fail with EINTR, and those that called `end_call`.
+    ended_calls: [AtomicU32; 4],
 }
 
 /// The bytes of a system call instruction: SYSCALL (0F 05) and INT n (CD ib)
@@ -809,7 +810,7 @@ impl ThreadSignals {
     pub fn begin_handler(&self, action: &SignalAction) {
         let depth = self.handlers.load(Ordering::Relaxed);
         if self.call_failed_by(action).is_some() {
-            self.failed_calls_at(depth).fetch_add(1, Ordering::Relaxed);
+            self.end_call();
         }
         self.handlers.store(depth.wrapping_add(1), Ordering::Relaxed);
         self.leave_call();
@@ -820,17 +821,25 @@ impl ThreadSignals {
         self.handlers.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn failed_calls_at(&self, depth: u32) -> &AtomicU32 {
-        &self.failed_calls[depth as usize % self.failed_calls.len()]
+    fn ended_calls_at(&self, depth: u32) -> &AtomicU32 {
+        &self.ended_calls[depth as usize % self.ended_calls.len()]
+    }
+
+    /// The call that the thread makes now ends, and is not made once more. A
+    /// call that keeps something for itself under its `place` ends with this
+    /// whatever its result, so that no later call finds it there.
+    pub fn end_call(&self) {
+        self.ended_calls_at(self.handlers.load(Ordering::Relaxed)).fetch_add(1, Ordering::Relaxed);
     }
 
     /// Tells a call that the thread was sent back to make once more from its
     /// other calls: it is made at the place where it was made first. Calls in a
     /// handler that runs in between are made at another place, and so are those
-    /// after a handler that made the call fail, or that was left by a jump.
+    /// after a handler that made the call fail, or that was left by a jump, and
+    /// those after the call has ended (`end_call`).
     pub fn place(&self) -> (u32, u32) {
         let depth = self.handlers.load(Ordering::Relaxed);
-        (depth, self.failed_calls_at(depth).load(Ordering::Relaxed))
+        (depth, self.ended_calls_at(depth).load(Ordering::Relaxed))
     }
 
     pub fn needs_return_check(&self) -> bool {

@@ -334,7 +334,7 @@
         },
         {
           "id": "mount-bind",
-          "title": "A bind mount shows a directory at a second place, and a move takes the mount and its open files along"
+          "title": "A bind mount shows a directory at a second place, a move takes the mount and its open files along, and a program that runs through it keeps it busy (EBUSY) and has its flags at /proc/<pid>/exe"
         },
         {
           "id": "mount-info",

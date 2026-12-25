@@ -2,10 +2,10 @@
 //! proc_pid_mountinfo(5). Each case works on tmpfs mounts of its own under a
 //! scratch directory.
 use super::{
-    as_user, become_account, close, helper_copy, helper_report, ids, make_file, mkdir, mknod, ok, open, pid,
-    readlink, refused, report_is, rmdir, sc, stat, statvfs_flags, try_open, unlink, want, write_fd, Checked, Dir, A,
-    EACCES, EPERM, MAP_SHARED, NULL_RDEV, O_CLOEXEC, O_CREAT, O_RDONLY, O_RDWR, O_WRONLY, PROT_READ, ST_NODEV,
-    ST_NOSUID, S_IFCHR, UA, UB,
+    as_user, become_account, close, fstatvfs_flags, helper_copy, helper_report, ids, make_file, mkdir, mknod, ok,
+    open, pid, readlink, refused, report_is, rmdir, sc, stat, statvfs_flags, try_open, unlink, want, write_fd,
+    Checked, Dir, A, EACCES, EPERM, MAP_SHARED, NULL_RDEV, O_CLOEXEC, O_CREAT, O_RDONLY, O_RDWR, O_WRONLY, PROT_READ,
+    ST_NODEV, ST_NOSUID, S_IFCHR, UA, UB,
 };
 use breenix_suite::suite::{CaseError, CaseResult};
 use libbreenix::fs::{MNT_DETACH, MS_BIND, MS_MOVE, MS_NODEV, MS_NOEXEC, MS_NOSUID, MS_RDONLY, MS_REMOUNT};
@@ -239,7 +239,41 @@ pub(super) fn bind_and_move() -> CaseResult {
 
     bound.unmount()?;
     ok("the source after the umount", try_open(&format!("{below}/g"), O_RDONLY))?;
+    running_program(&scratch, &old)?;
     scratch.unmount().map_err(CaseError::from)
+}
+
+/// umount(2), EBUSY, and proc_pid_exe(5): a program started through a
+/// read-only bind of the writable `scratch` at `to`.
+fn running_program(scratch: &Mounted, to: &str) -> Checked {
+    let image = std::fs::read("/bin/sleep").map_err(|e| format!("reading /bin/sleep: {e}"))?;
+    make_file(&scratch.path("sleep"), &image)?;
+    ok("chmod", super::chmod(&scratch.path("sleep"), 0o755))?;
+
+    for detached in [false, true] {
+        ok("bind", mount(&scratch.0, to, "", MS_BIND, ""))?;
+        let bound = Mounted(to.into());
+        ok("make the bind read-only", bound.remount(MS_BIND | MS_RDONLY, ""))?;
+        let path = bound.path("sleep");
+        let mut child =
+            std::process::Command::new(&path).arg("60").spawn().map_err(|e| format!("start {path}: {e}"))?;
+        let link = format!("/proc/{}/exe", child.id());
+        let checks = (|| -> Checked {
+            match detached {
+                false => refused("umount with a program running", umount(to, 0), EBUSY)?,
+                true => ok("detach with a program running", umount(to, MNT_DETACH)).map(|_| ())?,
+            }
+            let flags = fstatvfs_flags(&link, O_RDONLY)?;
+            want(flags & ST_RDONLY != 0, format!("detached {detached}: {link} opened with flags {flags:#x}"))
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        checks?;
+        if !detached {
+            bound.unmount()?;
+        }
+    }
+    Ok(())
 }
 
 /// One line of /proc/self/mountinfo. Its words follow proc_pid_mountinfo(5)'s

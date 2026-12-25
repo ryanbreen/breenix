@@ -18,8 +18,12 @@ pub mod addr {
         Unix,
         Inet { addr: [u8; 4], port: u16 },
     }
-    pub fn read_sockaddr(_: u64, _: u32, _: u16) -> Result<SockAddr, i32> {
-        unreachable!()
+    /// `from` points to a `SockAddr`, or is 0 for memory that cannot be read.
+    pub fn read_sockaddr(from: u64, _: u32, _: u16) -> Result<SockAddr, i32> {
+        if from == 0 {
+            return Err(crate::errno::EFAULT);
+        }
+        Ok(unsafe { *(from as *const SockAddr) })
     }
     pub fn write_sockaddr(_: &SockAddr, _: u64, _: u64) -> Result<(), i32> {
         unreachable!()

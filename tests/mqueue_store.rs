@@ -36,7 +36,10 @@ impl Waiter for Call {
     fn rank(&self) -> i8 {
         self.rank.get()
     }
-    fn timed_out(&self) -> bool {
+    /// The test sets `over` in place of the clock.
+    type Moment = ();
+    fn now() {}
+    fn timed_out(&self, (): &()) -> bool {
         self.over.get()
     }
     fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {

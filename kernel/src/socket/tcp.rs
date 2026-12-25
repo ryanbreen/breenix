@@ -66,7 +66,9 @@ struct Inner {
 /// connection was opening, because of a stop or a signal. Made again, it waits
 /// for the outcome and returns it, once: to its caller it is one call. Any
 /// other connect fails with EALREADY or EISCONN (POSIX.1-2024 connect), also
-/// one to the same peer after this one failed with EINTR.
+/// one to the same peer after this one failed with EINTR. A connect that ends
+/// leaves its place (`ThreadSignals::end_call`), so what is still kept here for
+/// one made once more is nobody's after that call, whatever came of it.
 #[derive(Clone, Copy, PartialEq)]
 struct InterruptedConnect {
     thread: u64,

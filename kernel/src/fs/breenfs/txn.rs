@@ -75,6 +75,28 @@ fn no_memory<T>(_: T) -> Error {
     Error::Tree(btree::Error::allocation(0))
 }
 
+/// The count edits one pass of settlement takes, and so the most runs whose
+/// REFs it holds in memory: at most 1 KiB of checksums each (design 2.4).
+///
+/// Chosen by a sweep on Breenix (ARM64 QEMU, 4 processors, a BreenFS root).
+/// Each bound ran bbench's `small-files 10000` and `walk 10000` three times,
+/// about 64,000 edits. The row of 512 has the warm-up run as well, 87,000:
+///
+/// | bound     | ns per edit | longest pass | most SPACE nodes |
+/// |-----------|-------------|--------------|------------------|
+/// | 16        | 399         | 0.06 ms      | 128              |
+/// | 64        | 345         | 0.08 ms      | 125              |
+/// | 256       | 330         | 0.11 ms      | 119              |
+/// | 512       | 336         | 0.25 ms      | 116              |
+/// | 1024      | 320         | 0.40 ms      | 112              |
+/// | 4096      | 345         | 1.72 ms      | 111              |
+/// | 1,000,000 | 349         | 4.28 ms      | 111              |
+///
+/// Small passes copy more SPACE nodes, and from 256 on an edit costs about the
+/// same. 512 is near the least of both. From 768 on, unlinking 10,000 files
+/// needs more than the 256 KiB of heap that breenfs-host-tests allows it.
+const COUNT_EDITS_PER_PASS: usize = 512;
+
 /// Fixed transaction budget from the snapshot deletion contract.
 pub const REAP_PER_COMMIT: usize = 16;
 
@@ -363,8 +385,8 @@ pub struct Transaction<'a, S> {
     data_allocations: OrderedMap<u64, u64>,
     counts: OrderedMap<(u64, u64), u32>,
     count_edits: OrderedMap<(u64, u64), CountEdit>,
-    // Heads allocated by this transaction whose count is back to 0: their
-    // settlement claims FREE and quarantines (metadata_estimate).
+    // Runs allocated by this transaction whose count is back to 0
+    // (metadata_estimate).
     released_new: u64,
     root_changes: VecDeque<RootChange>,
     // This generation's releases not yet written to PENDING, coalesced.
@@ -1754,10 +1776,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         Ok(space::insert_run(&mut self.staged, start, length)?)
     }
-    /// Apply deferred changes to the real COW SPACE tree: the promotion, ROOT
-    /// changes, one edit per count edit and the quarantine runs.
-    /// Its copies/splits add count edits; edited paths remain in T, so revisiting them
-    /// does not recursively copy them again (design 2.5).
+    /// Bring SPACE up to date with this transaction's counts, allocations,
+    /// releases, promotion and ROOT changes (design 2.5, commit step 1), and
+    /// return its root for the commit. Everything it writes is a private node:
+    /// until a superblock names the new root, a crash finds the last
+    /// commit's tree, whose blocks this transaction has not reused.
     pub fn settle(&mut self) -> Result<BlockPtr, Error> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _step = crate::profile::Step::enter(crate::profile::CK_SETTLE);
@@ -1810,172 +1833,83 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             self.space_root = root;
         }
     }
-    /// Settle the next count edits, up to COUNT_EDIT_BATCH of them in address order, as
-    /// `apply_count_edit` settles each (DEV-319(3)): first their FREE claims, a run
-    /// of adjacent new allocations inside one FREE item claimed as one edit
-    /// (`space::claim_all`), then their REF and
-    /// DEAD edits as one space-tree batch, one walk per leaf. Each count edit's
-    /// count and REF are read before the batch, as `apply_count_edit` reads them
-    /// before its own edits; an edit that then changes a count opens a new
-    /// count edit, which a later pass settles, as after `apply_count_edit`. Recovery,
-    /// which bounds its space edits per walk, and a refused list take one
-    /// count edit at a time.
+    /// Write the lowest-addressed `COUNT_EDITS_PER_PASS` count edits to SPACE.
+    ///
+    /// Copying a SPACE node to edit it releases one node and allocates another
+    /// (Rodeh 2008, reference-counted shadowing), so a pass opens new count
+    /// edits while it works. An edit is therefore taken out of `count_edits`
+    /// with the count its run has at that moment, and that count is what the
+    /// pass writes. A later change of the same run opens a new edit whose
+    /// `stored` is the count written here. The passes end because a
+    /// transaction copies each node at most once.
     fn settle_count_edits(&mut self, root: &mut BlockPtr) -> Result<(), Error> {
-        let mut count_edits = Vec::new();
-        let mut edits: Vec<(Key, Option<Vec<u8>>)> = Vec::new();
-        let mut claims: Vec<(u64, u64)> = Vec::new();
-        let mut quarantined: Vec<(u64, u64)> = Vec::new();
-        let listed = count_edits.try_reserve_exact(COUNT_EDIT_BATCH).is_ok()
-            && edits.try_reserve_exact(2 * COUNT_EDIT_BATCH).is_ok()
-            && claims.try_reserve_exact(COUNT_EDIT_BATCH).is_ok()
-            && quarantined.try_reserve_exact(COUNT_EDIT_BATCH).is_ok();
-        if !listed || self.recovery.is_some() {
-            let (extent, count_edit) = self.count_edits.pop_first().ok_or(Error::Invalid)?;
-            self.base.get().item_work(1)?;
-            return self.apply_count_edit(root, extent, count_edit);
+        struct Run {
+            start: u64,
+            length: u64,
+            count: u32,
+            edit: CountEdit,
         }
-        while count_edits.len() < COUNT_EDIT_BATCH {
-            let Some(next) = self.count_edits.pop_first() else { break };
-            count_edits.push(next);
-        }
-        let generation = self.generation;
-        for ((start, length), count_edit) in count_edits {
+        let taken = self.count_edits.len().min(COUNT_EDITS_PER_PASS);
+        let mut runs: Vec<Run> = Vec::new();
+        runs.try_reserve(taken).map_err(no_memory)?;
+        for _ in 0..taken {
             preemption_point();
+            let Some(((start, length), edit)) = self.count_edits.pop_first() else { break };
             self.base.get().item_work(1)?;
             let count = self.known_count(start, length).ok_or(Error::Invalid)?;
-            let end = start.checked_add(length).ok_or(Error::Invalid)?;
-            let quarantine = match count_edit.allocation {
-                Some((kind, crcs)) => {
-                    claims.push((start, length));
-                    if count > 0 {
-                        let r = Ref { refcount: count, kind: kind as u8, alloc_generation: generation, crcs };
-                        edits.push((space::ref_key(start, length), Some(space::encoded_reference(length, &r)?)));
-                        false
-                    } else if count_edit.keeps_outgoing {
-                        if kind != Kind::FsNode {
-                            return Err(Error::Invalid);
-                        }
-                        edits.push((space::dead_key(start), Some(Vec::new())));
-                        false
-                    } else {
-                        true
-                    }
-                }
-                None => {
-                    if count == count_edit.stored {
-                        continue;
-                    }
-                    let mut r = {
-                        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-                        let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
-                        let store = EditStore { txn: self, tree: 2 };
-                        space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?
-                    };
-                    if r.refcount != count_edit.stored
-                        || (count > r.refcount && r.kind == Kind::SpaceNode as u8)
-                        || (count < r.refcount && generation < r.alloc_generation)
-                        || (count_edit.keeps_outgoing && r.kind != Kind::FsNode as u8)
-                    {
-                        return Err(Error::Invalid);
-                    }
-                    if count == 0 {
-                        edits.push((space::ref_key(start, length), None));
-                        if count_edit.keeps_outgoing {
-                            edits.push((space::dead_key(start), Some(Vec::new())));
-                        }
-                        !count_edit.keeps_outgoing
-                    } else {
-                        r.refcount = count;
-                        edits.push((space::ref_key(start, length), Some(space::encoded_reference(length, &r)?)));
-                        false
-                    }
-                }
-            };
-            if quarantine {
-                quarantined.push((start, end - start));
+            if edit.allocation.is_some() || count != edit.stored {
+                runs.push(Run { start, length, count, edit });
             }
         }
-        let mut store = EditStore { txn: self, tree: 2 };
         {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let _step = crate::profile::Step::enter(crate::profile::CK_SET_CLAIM);
-            space::claim_all(&mut store, root, &claims)?;
+            let claims = runs.iter().filter(|run| run.edit.allocation.is_some())
+                .map(|run| (run.start, run.length));
+            space::claim_all(&mut EditStore { txn: self, tree: 2 }, root, claims)?;
         }
+        let mut changes = space::ReferenceChanges::with_room(runs.len()).map_err(no_memory)?;
         {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-            let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
-            if edits.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-                return Err(Error::Invalid);
-            }
-            btree::change_batch(&mut store, root, &SpaceEdits(&edits))?;
-        }
-        for (start, length) in quarantined {
-            self.stage(start, length)?;
-        }
-        Ok(())
-    }
-    /// One REF edit for the count changes this transaction made to an
-    /// allocation, skipped when they cancel; a FREE claim for a new allocation;
-    /// at 0, DEAD for a node with children, else the quarantine.
-    fn apply_count_edit(&mut self, root: &mut BlockPtr, (start, length): (u64, u64), count_edit: CountEdit) -> Result<(), Error> {
-        let count = self.known_count(start, length).ok_or(Error::Invalid)?;
-        let generation = self.generation;
-        let mut store = EditStore { txn: self, tree: 2 };
-        let quarantine = match count_edit.allocation {
-            Some((kind, crcs)) => {
-                {
-                    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-                    let _step = crate::profile::Step::enter(crate::profile::CK_SET_CLAIM);
-                    space::claim(&mut store, root, start, length)?;
-                }
-                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-                let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
-                if count > 0 {
-                    let r = Ref { refcount: count, kind: kind as u8, alloc_generation: generation, crcs };
-                    space::put_reference(&mut store, root, start, length, &r)?;
-                    false
-                } else if count_edit.keeps_outgoing {
-                    if kind != Kind::FsNode {
-                        return Err(Error::Invalid);
+            let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
+            for Run { start, length, count, edit } in runs {
+                preemption_point();
+                let allocated = edit.allocation.is_some();
+                let reference = match edit.allocation {
+                    Some((kind, crcs)) => Ref {
+                        refcount: count, kind: kind as u8, alloc_generation: self.generation, crcs,
+                    },
+                    None => {
+                        let stored = space::reference(&self.view(), *root, start, length)?
+                            .ok_or(Error::Invalid)?;
+                        if stored.refcount != edit.stored
+                            || (count < edit.stored && stored.alloc_generation > self.generation)
+                        {
+                            return Err(Error::Invalid);
+                        }
+                        // `put` refuses a second reference to a SPACE node.
+                        Ref { refcount: count, ..stored }
                     }
-                    space::mark_dead(&mut store, root, start)?;
-                    false
-                } else {
-                    true
-                }
-            }
-            None => {
-                if count == count_edit.stored {
-                    return Ok(());
-                }
-                let mut r = {
-                    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-                    let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
-                    space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?
                 };
-                if r.refcount != count_edit.stored
-                    || (count > r.refcount && r.kind == Kind::SpaceNode as u8)
-                    || (count < r.refcount && generation < r.alloc_generation)
-                    || (count_edit.keeps_outgoing && r.kind != Kind::FsNode as u8)
-                {
+                if count != 0 {
+                    changes.put(start, length, &reference)?;
+                    continue;
+                }
+                if !allocated {
+                    changes.remove(start, length)?;
+                }
+                if !edit.keeps_outgoing {
+                    self.stage(start, length)?;
+                } else if reference.kind == Kind::FsNode as u8 {
+                    changes.mark_dead(start)?;
+                } else {
                     return Err(Error::Invalid);
                 }
-                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-                let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
-                if count == 0 {
-                    space::drop_reference(&mut store, root, start, length, count_edit.keeps_outgoing)?;
-                    !count_edit.keeps_outgoing
-                } else {
-                    r.refcount = count;
-                    space::put_reference(&mut store, root, start, length, &r)?;
-                    false
-                }
             }
-        };
-        if quarantine {
-            self.stage(start, length)?;
         }
-        Ok(())
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
+        Ok(changes.apply(&mut EditStore { txn: self, tree: 2 }, root)?)
     }
     /// Host oracle after each settlement: the FREE index equals the FREE
     /// items, and each quarantine run this mount wrote is stored as such.
@@ -2018,15 +1952,6 @@ fn node_kind(tree: u8) -> Result<Kind, Error> {
         2 => Ok(Kind::SpaceNode),
         _ => Err(Error::Invalid),
     }
-}
-/// The most count edits `settle_count_edits` settles in one pass.
-const COUNT_EDIT_BATCH: usize = 512;
-/// Space-tree edits in ascending key order, as one B-tree batch.
-struct SpaceEdits<'a>(&'a [(Key, Option<Vec<u8>>)]);
-impl btree::Batch for SpaceEdits<'_> {
-    fn len(&self) -> usize { self.0.len() }
-    fn key(&self, i: usize) -> Key { self.0[i].0 }
-    fn value(&self, i: usize) -> Option<&[u8]> { self.0[i].1.as_deref() }
 }
 /// Deletes of keys in ascending order, as one B-tree batch.
 struct Deletes<'a>(&'a [Key]);

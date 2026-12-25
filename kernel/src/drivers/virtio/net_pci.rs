@@ -1089,10 +1089,13 @@ pub fn receive() -> Option<&'static [u8]> {
     if used_idx == last_used {
         return None;
     }
+    // The entries below the index, and the frames they name, are read after it
+    // (Virtio 1.2, 2.7.14).
+    super::barrier::read();
 
     let (desc_idx, packet_len) = unsafe {
         let q = &raw const PCI_RX_QUEUE;
-        let elem = &(*q).used.ring[(last_used % VIRTQ_SIZE as u16) as usize];
+        let elem = read_volatile(&(*q).used.ring[(last_used % VIRTQ_SIZE as u16) as usize]);
         (elem.id as usize, elem.len as usize)
     };
 

@@ -127,7 +127,7 @@ static SUITE: Suite = suite(
             case("inet6-stubs", "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)", suite_net_ipv6::stubs),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
             case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
-            case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
+            case("mount-bind", "A bind mount shows a directory at a second place, a move takes the mount and its open files along, and a program that runs through it keeps it busy (EBUSY) and has its flags at /proc/<pid>/exe", suite_mount::bind_and_move),
             case("mount-info", "/proc/<pid>/mountinfo has a line for a tmpfs and its bind that follows a remount and a move", suite_mount::mountinfo),
             case("mount-tmpfs", "A tmpfs keeps to its size=, nr_inodes=, and mode= options", suite_mount::tmpfs_options),
             case("disk-nodes", "Disk and partition nodes are root's alone (EACCES), and their names, numbers, sizes, sector sizes, and ends agree with /proc/partitions", suite_disks::nodes),

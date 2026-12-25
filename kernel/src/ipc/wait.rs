@@ -61,7 +61,29 @@ pub fn relative(ts: u64) -> Result<IpcDeadline, u64> {
     nanoseconds(value, true).map(|ns| IpcDeadline::Monotonic(monotonic_ns().saturating_add(ns)))
 }
 
+/// One look at the clocks that a deadline can name, by which several of them
+/// can be judged alike.
+pub struct Moment {
+    monotonic: u64,
+    realtime: u64,
+}
+
+impl Moment {
+    pub fn now() -> Self {
+        Self { monotonic: monotonic_ns(), realtime: realtime_ns() }
+    }
+}
+
 impl IpcDeadline {
+    /// Whether the time had run out at `now`.
+    pub(crate) fn reached_at(&self, now: &Moment) -> bool {
+        match *self {
+            Self::Never => false,
+            Self::Monotonic(at) => now.monotonic >= at,
+            Self::Realtime(at) => now.realtime >= at,
+        }
+    }
+
     pub(crate) fn reached(&self) -> bool {
         match *self {
             Self::Never => false,

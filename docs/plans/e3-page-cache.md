@@ -282,31 +282,26 @@ once it is empty. So: <!-- claim-lint:ok: normative requirement of docs/plans/e3
 
 ### 4.3 The radix tree
 
-A digital search tree on the page index (Fredkin 1960; Knuth, *TAOCP* vol. 3, section 6.3):
+`memory/page_tree.rs` maps a page index of the file to what the cache holds there: a page, by its frame number,
+or a Hole, which is a page with no bytes stored that reads as zeros. An index with no entry is absent.
 
-- Each node has 64 slots, consuming 6 bits of the index per level. The height grows and shrinks with the
-  largest index present. An index is a u64 page number, so the height is at most 11. Nodes come from an E1
-  slab cache, each about 0.6 KiB with tags. For a densely cached file, that is under 0.25% of the cached
-  bytes.
-- **Entry words** (u64), by their low two bits:
-  - `00`: empty. The page is absent.
-  - `01`: a page. Bits 12-63 hold the pfn. The page's flags live in its `FrameMeta` (4.4).
-  - `10`: an interior node pointer.
-  - `11`: a value entry. Bits 2-3 give the kind: 0 is `Hole`. A value entry holds no frame. A failed
-    fill leaves no entry: its waiters read the outcome from the frame they hold (9.2a), and the index
-    becomes `Absent`.
-  - E12's large pages will need a multi-index entry (one entry covering 2^k aligned indices). The encoding
-    reserves the `11` kind value 2 for it, so E3 has no format to change later.
-- **Tags.** Each node carries one 64-bit bitmap per tag, set for each slot whose subtree holds a page with
-  that tag: `DIRTY` and `WRITEBACK`. Tagged iteration visits only marked subtrees. So writeback, fsync and
-  the freeze find dirty pages in index order without walking clean ones, which replaces the full-vector
-  scans of today's writeback snapshot.
-- **Fallible.** Insertion that needs nodes takes them from a reservation made before `tree_lock`
-  (`reserve(n)`, worst case: the height times the number of new leaves). A reservation that fails is
-  `ENOMEM` for a syscall and a counted failure for a fault (E1 section 7.4), before anything changes.
-  Removal never allocates. Empty nodes go back to the slab after `tree_lock` is released. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
-- **Lookup** walks under `tree_lock` and takes a page reference (4.4) before releasing it. Lock-free
-  lookups are later work (E12). A per-file lock is not a global one, and nothing holds it long. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
+- **Shape.** The tree is a digital search tree on the index (Fredkin 1960; Knuth, vol. 3, section 6.3). A node
+  has 64 slots and uses 6 bits of the index, so 11 levels cover 64 bits. The height is the least that holds the
+  largest index present, and a file of one page has no node at all: its entry is the root word. An entry is one
+  word, whose low bit tells a page from a Hole. The words that are neither leave room for the multi-page
+  entries of E12.
+- **Tags.** An entry of a page can carry `Dirty` and `Writeback`. Each node has a bitmap per tag with a bit for
+  each slot that has a tagged entry below it, and the tree has one for its root. So a search for the next
+  dirty page enters only subtrees that have one, and "does this file have a dirty page" reads one word. A store
+  puts its entry in without tags.
+- **Node reservations.** A store takes its new nodes from a list that the caller filled before it took
+  `tree_lock`. It counts the nodes it needs first (`nodes_needed`), and with too few reserved it returns
+  `NeedNodes` and changes nothing. A caller that cannot know the tree's shape yet reserves an upper bound:
+  `worst_case_nodes` for separate pages, and `run_nodes` for a run, which is about one node for each 64 pages.
+  An allocation can therefore fail only before the cache or the disk has changed (2.3).
+- **Removal** allocates nothing. It clears the entry and its tags, takes out each node that is empty now, and
+  lowers the height while the top node leads only to its first slot. The nodes go on a list, threaded through the
+  nodes themselves, that the caller frees after it has dropped the lock.
 
 ### 4.4 Page descriptors in FrameMeta
 
@@ -668,29 +663,21 @@ Once faults may sleep (E2.9), `read` copies from referenced cache frames straigh
 
 ### 8.1 Sequential detection
 
-Each open file description, and each file VMA, carries a small readahead state:
-`{ prev: u64, start: u64, size: u32, trigger_page: u64 }`.
+A reader's state (`Readahead` in `memory/readahead.rs`) is the last window it was given and its hint. It hears of
+two events only: a miss, and the first use of the page that ends the demanded part of a window, its trigger.
 
-- **Sequential.** A miss at index i is sequential if i = prev + 1 or i lies in the current window. Then the
-  window doubles, up to `max`.
-- **Otherwise** the window resets to the request's own pages, rounded up to 4, and at most `max`.
-- **The first read at offset 0** starts with a window of twice the request, at most `max`. Files read
-  from their start are usually read through (McKusick et al. 2014, ch. 9, read clustering; McVoy and
-  Kleiman 1991).
-- **`max`** is the device's maximum transfer times its queue depth (E4 reports the depth; before E4 it is
-  1), capped at 2 MiB. It halves while the pressure flag of any zone is set (E1 5.3). The 2 MiB cap is a
-  tuning constant, not a RAM ceiling.
-- **One cap.** Every window, on every path (sequential growth, reset, the first read, the hints, a <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
-  fault's read-around in 9.4 and `MAP_POPULATE`), is clipped to `max` by the one function in
-  `memory/readahead.rs`. A demanded request larger than `max` is filled in successive windows of at
-  most `max`, each completed before the next is claimed, so one call never holds more than `max` pages
-  in `Filling`.
-- **Hints.** `POSIX_FADV_SEQUENTIAL` and `MADV_SEQUENTIAL` start at `max`. `POSIX_FADV_RANDOM` and
-  `MADV_RANDOM` disable growth (window = request). `POSIX_FADV_WILLNEED` and `MADV_WILLNEED` queue an
-  asynchronous fill of the range as windows of at most `max`, replacing today's synchronous 16-page
-  population. The queue holds at most one stream's share of such windows per call; the rest of the range
-  is dropped, as a hint may be. `POSIX_FADV_DONTNEED`
-  drops clean unmapped pages of the range.
+- **A miss** at page `index`, for a request of some pages, gets a window that starts at `index`. When `index`
+  lies in the last window or at its end, the reads are sequential, and the window is twice the last one, or twice
+  the request if that is larger. Any other miss gets the request, and at least 4 pages. A new reader's last
+  window is empty and ends at page 0, so a first read at the start of a file counts as sequential.
+- **The trigger** of a window is its first page past the request. Its first use asks for the window after, twice
+  as large, whose own trigger is its first page (8.2). A window with nothing past the request has no trigger.
+- **`max`, the largest window,** is the device's largest transfer times its queue depth, and at most 512 pages
+  (2 MiB). It is halved while a zone is short of memory, and it is at least one page. All windows are clipped
+  to it, those of a demand too: a request larger than `max` is filled in successive windows.
+- **Hints.** After `POSIX_FADV_SEQUENTIAL` each window is `max`. After `POSIX_FADV_RANDOM` a miss gets its
+  request alone, and nothing is read ahead. `POSIX_FADV_WILLNEED` and `MAP_POPULATE` read the range they
+  name in windows of at most `max`.
 
 ### 8.2 Asynchronous readahead
 
@@ -1081,23 +1068,20 @@ before any parks. So the count is charged before pages become dirty:
 
 ### 12.1 The LRU approximation
 
-- **Lists.** Each E1 zone (DMA32, NORMAL) has two lists of file pages, `inactive` and `active`, under one
-  spin lock per zone. A list is threaded through FrameMeta's `use` words, so it needs no allocation.
-- **Insertion.** New pages enter `inactive` at its head with `USED` clear. That is the scan-resistant
-  first queue of 2Q (Johnson and Shasha 1994), and the inactive queue of the BSD pageout design (McKusick et
-  al. 2014, ch. 6).
-- **Reference.** A read hit, a lookup for mapping, or an accessed bit found by the scan sets `USED`.
-  No list operation happens on a hit, so hits never take the LRU lock. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
-- **Inactive scan,** from the tail:
-  - `USED` → move to `active`, clearing the bit. A second reference promotes.
-  - Otherwise the page is a reclaim candidate (12.3).
-- **Active aging.** While `inactive` is below half of `active`, the tail of `active` moves to the head of
-  `inactive` with `USED` cleared. A referenced active page is rotated once instead (second chance;
-  Corbató 1968).
+Each zone has two lists of file pages, `inactive` and `active` (`memory/lru.rs`). They are linked through the
+frames' own `use` words (4.4), so moving a page allocates nothing, and the zone's lock covers them.
 
-ARC (Megiddo and Modha 2003) and CLOCK-Pro (Jiang et al. 2005) adapt the split between the two lists from
-the history of evicted pages. The two-list structure leaves room for that later through shadow entries in
-the tree (the `11` kind value 3 is unused). E3 does not need it to close the gaps in section 20.
+- **A page enters at the head of `inactive`,** unused. A use, which is a lookup that copies or maps the
+  page, sets its `USED` bit with a compare-and-exchange. It takes no lock and moves nothing.
+- **The scan of `inactive`** looks at pages from its tail. A page used since it entered goes to the head of
+  `active` and loses the bit. The others are taken off the list and held for reclaim, which frees each one or
+  gives it back (12.3). So a page that is read once passes through `inactive` alone, and pages used again are
+  kept apart from it (the 2Q idea, Johnson and Shasha 1994).
+- **`active` is a clock** (Corbató 1968). While it has more than two pages for each page of `inactive`, the scan
+  looks at its tail: a used page loses the bit and goes round again, and an unused one goes to the head of
+  `inactive`, where it has one more chance to be used.
+- **A page is on one list, held by one scan, or neither** (`LISTED`, `HELD`). A use of a held page is recorded
+  and counts when the page is given back.
 
 ### 12.2 What can be reclaimed
 
@@ -2639,10 +2623,6 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   ends inside runs.
 - **E3-6, the name (4.1).** The FileCache keeps the name `MapState`, because the name reaches
   `kernel/src/syscall/`, which DEV-67 gives to the other lane while this PR runs.
-- **E3-6, what the tree holds (4.3).** The tree (`PageMap`) holds the frame entries; Holes and poisoned
-  pages stay in their sorted index sets beside it, because each Hole is inserted by the post-disk hooks
-  from room `prepare_write` and `prepare_resize` reserved in that set, and before E3-11 a Hole exists
-  only for a binding's fault. The tree's `Hole` value kind stays for E3-11's fill-reported Holes.
 - **E3-6, FrameMeta's fields (4.4).** FrameMeta grows to 64 bytes with `cache`, `index`, `pflags`,
   `version` and `dirty_gen`. There is no `refs` word: the tree's reference, a fill's and a reclaim scan's
   isolation reference stay the frame's leaf references (`CachePage`), because the frame's lifetime is
@@ -2650,15 +2630,6 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   version that today's writeback receipts compare, and `dirty_gen` holds a receipt's generation, with
   `PAGE_STAGED` standing for a receipt of the current version, because today's per-page `gen` and
   `written` records have to fit the descriptor until E3-8 replaces them.
-- **E3-6, DIRTY (4.3, 4.4).** `PAGE_DIRTY` in `pflags` is the page's state and the tree's DIRTY tag mirrors
-  it (`PageMap::set_dirty`), because a scan reads the flag without the tree and writeback finds dirty pages
-  through the tag.
-- **E3-6, the node source (4.3).** Tree nodes come from the kernel heap, which since E1-9 serves a
-  `Node`'s layout from its slab classes, rather than from a cache of their own, because the heap's slab
-  classes are E1's slab caches and the host checks then use the same source code.
-- **E3-6, the reservation (4.3).** A store reserves `PageTree::run_nodes(first, last)`: per level, the nodes
-  that cover the run, and a root chain for growth. `worst_case_nodes` reserves a full path per page, which
-  is about 3,000 nodes for a 1,000-page run where `run_nodes` takes about 20.
 - **E3-6, reaching a page's cache (12.3).** Each descriptor records the address of a weak reference the
   cache owns (`PageMap::owner`), and a scan upgrades it under the lists' lock, because the cache removes its
   pages from the lists before it gives that reference back, so the upgrade never meets freed memory and a
@@ -2678,19 +2649,6 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-6, an observer's adoption (4.2).** An open file drops its clean pages and Holes that no binding
   covers and no claim holds (`drop_unbound_clean`), and a kept cache no VNode holds goes whole, because
   before E3-11 a bound page cannot be refilled by its fault.
-- **E3-6, USED (12.1).** A population (mmap or exec) that finds a page already resident sets
-  `USED`; the faults that then map a population's own pages do not, because before E3-11 every mapped
-  page is faulted once after its population, and counting that fault made every page look used twice. <!-- claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page. -->
-- **E3-6, putting pages back (12.3).** A page reclaim keeps for its state (a binding, a claim, dirty bytes,
-  a page-table entry) goes back to the active list, and one whose cache's lock was busy to the inactive head,
-  because kept pages left on the inactive list held it above half of the active one, so aging stopped and
-  reclaimable pages stayed on the active list.
-- **E3-6, the lists' lock in direct reclaim (12.3, E1 7.3).** Direct reclaim takes the lists' lock with
-  `try_lock` to isolate, and stops with no progress when it is busy; it then waits for the lock to put its
-  isolated pages back, because a page left isolated is lost to the lists, and the lock's holders only edit
-  lists with interrupts masked. The locks are `IrqSpinLock`s.
-- **E3-6, aging (12.1).** `Lru::rebalance` ages while `inactive * 2 < active`, because `inactive <
-  active / 2` rounds a one-page active list to 0 and never ages it. <!-- claim-lint:ok: kernel/src/memory/lru.rs rebalance; checked by tools/breenfs-host-tests/src/mapped_writeback.rs populated_pages_survive_eviction_until_the_binding_is_published. -->
 - **E3-6, the page daemon (12.4).** It reads the zones' pressure flags every 200 ms and reclaims back to
   `high`, rather than waiting for a wake from the allocator, because the allocator crosses `low` inside
   allocations that may not wake a thread; the allocator's slow path runs the shrinker itself. A retaining
@@ -2722,17 +2680,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   in 64-page calls; `tests/file_map_orphan_cache_test.py` runs `discard_unobserved` over the tree's methods.
   The kmem checks that encoded 32-byte entries derive their bounds from `ENTRIES_PER_PAGE` and
   `size_of::<FrameMeta>()` (Q6).
-- **E3-6, a page removed while isolated (12.3; #3350 review).** `lru_remove` clears the descriptor's owner
-  under the lists' lock, and the scan's putback, under that lock, sends a kept page with no owner off the
-  lists for good, because a page truncated between the verdict and the putback was listed again and then
-  freed by the scan's reference while the lists still linked it.
 - **E3-6, the writeback snapshot's frames (11.3; #3350 review).** The snapshot keeps naming frames without
   a reference, and the copy, under the map lock, takes only the run's leading pages whose tree entry is
   still the snapshot's frame, skipping the first that is not, because a second fsync and reclaim in the gap
   could free a snapshot frame, and a check under the lock costs no allocation in the writeback path.
-- **E3-6, aging within direct reclaim (12.3; #3350 review).** A batch that isolates 0 pages ends a zone only
-  when both of its lists are empty, because a batch that only promoted referenced pages left the inactive
-  list empty with the candidates on the active one and the call's second batch unused.
 - **E3-6, the page daemon's rounds (12.4; #3350 review).** Each zone under pressure gets a pass of its own,
   by its own deficit, and after a round that freed 0 pages the next wait sleeps its full period, because
   the summed want was reclaimed from DMA32 first and an already-true early condition made the daemon spin.
