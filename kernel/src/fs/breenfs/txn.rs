@@ -77,6 +77,24 @@ fn no_memory<T>(_: T) -> Error {
 
 /// The count edits one pass of settlement takes, and so the most runs whose
 /// REFs it holds in memory: at most 1 KiB of checksums each (design 2.4).
+///
+/// Chosen by a sweep on Breenix (ARM64 QEMU, 4 processors, a BreenFS root).
+/// Each bound ran bbench's `small-files 10000` and `walk 10000` three times,
+/// about 64,000 edits:
+///
+/// | bound     | ns per edit | longest pass | most SPACE nodes |
+/// |-----------|-------------|--------------|------------------|
+/// | 16        | 399         | 0.06 ms      | 128              |
+/// | 64        | 345         | 0.08 ms      | 125              |
+/// | 256       | 330         | 0.11 ms      | 119              |
+/// | 512       | 336         | 0.25 ms      | 116              |
+/// | 1024      | 320         | 0.40 ms      | 112              |
+/// | 4096      | 345         | 1.72 ms      | 111              |
+/// | 1,000,000 | 349         | 4.28 ms      | 111              |
+///
+/// Small passes copy more SPACE nodes, and from 256 on an edit costs about the
+/// same. 512 is near the least of both. From 768 on, unlinking 10,000 files
+/// needs more than the 256 KiB of heap that breenfs-host-tests allows it.
 const COUNT_EDITS_PER_PASS: usize = 512;
 
 /// Fixed transaction budget from the snapshot deletion contract.
