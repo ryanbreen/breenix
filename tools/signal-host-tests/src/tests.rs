@@ -169,6 +169,45 @@ fn a_realtime_signal_without_an_instance_keeps_its_place() {
     assert_eq!(s.pending_set(), 0);
 }
 
+/// Each signal of one number is taken in the order it was generated, wherever
+/// it was kept: without an instance, queued on the thread, or queued on
+/// another thread of the process and moved here (signal(7), "Real-time
+/// signals"). `sources` says where each of the process's signals went.
+#[test]
+fn signals_moved_between_threads_keep_the_order_they_were_generated_in() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum At { Slot, Queue, Other, OtherSlot }
+    use At::*;
+    for sources in [
+        &[Slot, Other][..],
+        &[Other, Slot],
+        &[OtherSlot, Queue],
+        &[Queue, OtherSlot],
+        &[Slot, Other, Queue, Other],
+        &[Queue, OtherSlot, Queue, Other],
+    ] {
+        let (mut here, mut other) = (state(), state());
+        for (id, at) in sources.iter().enumerate() {
+            let info = SigInfo::sender(SI_QUEUE, id as u32, 0);
+            let to = if matches!(at, Other | OtherSlot) { &mut other } else { &mut here };
+            match at {
+                Slot | OtherSlot => to.pend_unqueued(SIGRTMIN, info, true),
+                Queue | Other => assert!(to.try_generate(SIGRTMIN, info, true)),
+            }
+        }
+        while other.pending_set() != 0 {
+            assert!(here.reserve_instance());
+            let moved = other.take_process_directed(SIGRTMIN).unwrap();
+            here.accept_moved(moved, SIGRTMIN);
+        }
+        for id in 0..sources.len() as u64 {
+            assert_eq!(here.next_deliverable_signal(), Some(SIGRTMIN));
+            assert_eq!(here.take(SIGRTMIN).fields[0], id);
+        }
+        assert_eq!(here.pending_set(), 0);
+    }
+}
+
 /// A realtime signal with no memory for an instance is pending all the same,
 /// once, with its siginfo, and the return path is asked to deliver it.
 #[test]

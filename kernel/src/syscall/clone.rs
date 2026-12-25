@@ -707,6 +707,9 @@ pub fn sys_clone_thread(
             .expect("clone child retains its attached main thread")
             .state = crate::task::thread::ThreadState::Ready;
     }
+    if flags & CLONE_THREAD != 0 {
+        crate::signal::delivery::join_group_stop(manager, child_pid);
+    }
 
     // A new process is its creator's child. A thread is not, so wait does not
     // select it; its exit hook reaps its row (`reap_if_unwaited`, #1712).

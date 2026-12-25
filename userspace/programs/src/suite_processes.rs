@@ -2491,6 +2491,32 @@ fn wait_any_thread() -> CaseResult {
     Ok(())
 }
 
+/// A thread that waits for a child to stop sleeps through its exit, and has
+/// nothing left to wait for once another thread has reaped it.
+fn wait_reaped_elsewhere() -> CaseResult {
+    for signaled in [false, true] {
+        let (rel_r, rel_w) = io::pipe()?;
+        let mut child = Child::start(|| { let _ = io::close(rel_w); drain(rel_r); 0 })?;
+        io::close(rel_r)?;
+        let pid = child.pid;
+        let waiter = std::thread::spawn(move || {
+            let mut info = [0i32; 32];
+            sc(nr::WAITID, &[P_PID, pid as u64, info.as_mut_ptr() as u64, WUNTRACED as u64, 0])
+        });
+        // Time for the thread to block, before the exit and again after it.
+        let _ = time::sleep_ms(50);
+        if signaled { want("kill(SIGKILL)", kill(pid, SIGKILL))?; }
+        io::close(rel_w)?;
+        let _ = time::sleep_ms(50);
+        let (_, status) = wait_within(pid, 0, WAIT_MS)?;
+        child.live = false;
+        check(if signaled { !exited(status) } else { exited(status) },
+            &format!("the child ended with {}", status_text(status)))?;
+        want_err("waitid(WSTOPPED) for a child another thread reaped", waited(waiter, "that waitid")?, ECHILD)?;
+    }
+    Ok(())
+}
+
 fn wait_stopped_threads() -> CaseResult {
     let mut child = Child::start(|| {
         let ready = setpgid(0, 0) == 0 && block(bit(SIGTSTP)).is_ok();
@@ -3749,6 +3775,7 @@ static SUITE: Suite = suite(
             case("null-status", "waitpid with a null status pointer reaps the child", wait_null_status),
             case("exit-closes", "_exit closes every descriptor the child held", wait_exit_closes),
             case("any-thread", "A child is reported to whichever thread waits for it, and two threads reap one of two children each", wait_any_thread),
+            case("reaped-elsewhere", "A thread waiting for a child to stop gets ECHILD once another thread has reaped it", wait_reaped_elsewhere),
             case("stopped-threads", "WUNTRACED reports the stop of a process whose first thread has ended", wait_stopped_threads),
         ]),
         category("groups-sessions", "process groups & sessions", &[

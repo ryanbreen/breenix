@@ -1342,6 +1342,28 @@ pub fn notify_parent_of_job_change_locked(
     }
 }
 
+/// Mark `row` as stopped by `sig`, with PM held: its thread is held on its way
+/// to user mode, and a pending SIGCONT is discarded.
+fn mark_stopped(row: &mut Process, sig: u32) {
+    row.job.stopped = Some(sig);
+    row.signals.thread.mirror.set_job_stopped(true);
+    row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
+    row.signals.clear_pending(SIGCONT);
+}
+
+/// `pid` is the row of a new thread, published in this PM hold, whose creator
+/// was still in clone when its process stopped. A stop is the whole process's,
+/// so the thread starts stopped, as if it had been there, and is held before
+/// it runs any user code. A stop taken after this hold finds the row itself.
+pub fn join_group_stop(manager: &mut ProcessManager, pid: ProcessId) {
+    let Some(sig) = manager.thread_group_of(pid).and_then(|group| group_stop(manager, group)) else {
+        return;
+    };
+    if let Some(row) = manager.get_process_mut(pid) {
+        mark_stopped(row, sig);
+    }
+}
+
 /// Stop `pid`'s process for stop signal `sig`, with PM held: every row of its
 /// thread group is stopped, a pending SIGCONT is discarded, and a thread
 /// waiting on no CPU to resume in user mode is parked at once. A thread
@@ -1362,10 +1384,7 @@ fn stop_thread_group(
     // x86_64: each thread under the lock of the CPU that owns it (#1649).
     #[cfg(target_arch = "x86_64")]
     for row in manager.group_rows_mut(group) {
-        row.job.stopped = Some(sig);
-        row.signals.thread.mirror.set_job_stopped(true);
-        row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
-        row.signals.clear_pending(SIGCONT);
+        mark_stopped(row, sig);
         let Some(thread_id) = row.main_thread.as_ref().map(|thread| thread.id) else {
             continue;
         };
@@ -1376,10 +1395,7 @@ fn stop_thread_group(
     #[cfg(not(target_arch = "x86_64"))]
     crate::task::scheduler::with_scheduler(|scheduler| {
         for row in manager.group_rows_mut(group) {
-            row.job.stopped = Some(sig);
-            row.signals.thread.mirror.set_job_stopped(true);
-            row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
-            row.signals.clear_pending(SIGCONT);
+            mark_stopped(row, sig);
             let Some(thread_id) = row.main_thread.as_ref().map(|thread| thread.id) else {
                 continue;
             };
@@ -1399,7 +1415,8 @@ fn stop_thread_group(
 }
 
 /// The signal that stopped thread group `group`, while it is stopped. Every
-/// thread still running or able to run is marked (`stop_thread_group`).
+/// thread still running or able to run is marked, by the stop
+/// (`stop_thread_group`) or as it was created (`join_group_stop`).
 fn group_stop(manager: &ProcessManager, group: u64) -> Option<u32> {
     manager.group_rows(group).find_map(|row| row.job.stopped)
 }

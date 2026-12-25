@@ -111,13 +111,15 @@ pub(crate) struct GroupExited {
     pub(crate) reaped: Option<Process>,
 }
 
-/// The threads of a process to wake for a change of one of its children. A
-/// child belongs to the whole process (POSIX wait), so any thread may be the
-/// one waiting for it. An exit names them under PROCESS_MANAGER, without
-/// allocating, and wakes them once it is released
+/// The threads of a process to wake for a change of one of its children: its
+/// exit, stop, or continue, or that another thread has reaped it. A child
+/// belongs to the whole process (POSIX wait), so any thread may be waiting for
+/// it. Whoever makes the change names them in the same PROCESS_MANAGER hold,
+/// without allocating, and wakes them once it is released
 /// (`process_task::wake_child_waiters`); a thread that starts to wait later
-/// sees the change itself. A process with more threads than fit is named in
-/// turns, each after the last row of the one before.
+/// sees the change itself. So when a child is reaped before its exit has named
+/// the waiters, the reap wakes them. A process with more threads than fit is
+/// named in turns, each after the last row of the one before.
 #[derive(Clone, Copy)]
 pub(crate) struct ChildWaiters {
     group: u64,
@@ -3061,17 +3063,32 @@ impl ProcessManager {
 
     /// The threads of `parent`'s process to wake for a change of its child.
     pub(crate) fn child_waiters(&self, parent: ProcessId) -> Option<ChildWaiters> {
-        self.child_waiters_after(self.thread_group_of(parent)?, None)
+        self.child_waiters_after(self.thread_group_of(parent)?, None, None)
     }
 
-    /// The threads that follow `waiters`, which was full.
+    /// The other threads of `reaper`'s process, to wake when `reaper` has
+    /// reaped a child: what each waits for may no longer exist (ECHILD).
+    pub(crate) fn child_waiters_beside(&self, reaper: ProcessId) -> Option<ChildWaiters> {
+        self.child_waiters_after(self.thread_group_of(reaper)?, None, Some(reaper))
+    }
+
+    /// The threads that follow `waiters`, which was full. The reaper that
+    /// `child_waiters_beside` left out may be among them: it is not waiting,
+    /// so waking it does nothing.
     pub(crate) fn more_child_waiters(&self, waiters: &ChildWaiters) -> Option<ChildWaiters> {
-        self.child_waiters_after(waiters.group, Some(waiters.last))
+        self.child_waiters_after(waiters.group, Some(waiters.last), None)
     }
 
-    fn child_waiters_after(&self, group: u64, after: Option<ProcessId>) -> Option<ChildWaiters> {
+    fn child_waiters_after(
+        &self,
+        group: u64,
+        after: Option<ProcessId>,
+        except: Option<ProcessId>,
+    ) -> Option<ChildWaiters> {
         let mut waiters = ChildWaiters { group, threads: [0; ChildWaiters::ROOM], count: 0, last: ProcessId::new(group) };
-        let rows = self.group_rows(group).filter(|row| after.map_or(true, |after| row.id > after));
+        let rows = self
+            .group_rows(group)
+            .filter(|row| after.map_or(true, |after| row.id > after) && except != Some(row.id));
         for (row, thread) in rows.filter_map(|row| Some((row, row.main_thread.as_ref()?))).take(ChildWaiters::ROOM) {
             waiters.threads[waiters.count] = thread.id;
             waiters.count += 1;

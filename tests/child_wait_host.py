@@ -5,9 +5,10 @@ kernel/src/syscall/wait.rs is compiled as it is, with the functions that report
 a child to its parent copied out of process/manager.rs, signal/delivery.rs, and
 task/process_task.rs, against stand-in rows. Another thread's reap is made to
 land between a wait's scan and its claim, which on a machine is a race. Checked
-as well: every thread of the parent is woken, a stop is reported although the
-process's first thread has ended, and an exit closes the descriptors before
-the row can be reaped.
+as well: every thread of the parent is woken, by a reap too, a stop is reported
+although the process's first thread has ended, a thread created while its
+process is stopped starts stopped, and an exit closes the descriptors before the
+row can be reaped.
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -45,10 +46,17 @@ steps = [exit_steps.index(step) for step in ("process.take_fd_entries()", "close
 assert steps == sorted(steps), "an exit makes its row a zombie before its descriptors are closed"
 assert exit_steps.count("take_fd_entries") == exit_steps.count("close_extracted_fds") == 1
 
+# A new thread joins its process's stop in the hold that publishes its row.
+clone = read("syscall/clone.rs")
+steps = [clone.index(step) for step in ("manager.insert_process(child_pid, child_process);", "join_group_stop(manager, child_pid)",
+                                        "drop(manager_guard);\n\n    if let Some((ptr, tid)) = child_tid_write",
+                                        "spawn_admitted(scheduler_thread, admission)")]
+assert steps == sorted(steps), "a new thread is published, then marked as stopped in another hold"
+
 MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "group_rows_mut", "wait_children",
-           "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "more_child_waiters",
-           "child_waiters_after"]
-DELIVERY = ["notify_parent_of_job_change_locked", "stop_thread_group", "group_stop", "complete_stop_report"]
+           "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "child_waiters_beside",
+           "more_child_waiters", "child_waiters_after"]
+DELIVERY = ["notify_parent_of_job_change_locked", "mark_stopped", "join_group_stop", "stop_thread_group", "group_stop", "complete_stop_report"]
 job_start = process.index("/// A stop or continue a parent has not yet collected")
 
 harness = r'''
@@ -254,12 +262,15 @@ pub mod signal {
     }
     pub mod delivery {
         use super::{constants::*, SigInfo};
-        use crate::process::{process::JobReport, ProcessId, ProcessManager};
+        use crate::process::{process::{JobReport, Process}, ProcessId, ProcessManager};
         #[derive(Clone, Copy)]
         pub @@NOTIFICATION@@
         @@DELIVERY@@
         pub fn stop(manager: &mut ProcessManager, pid: ProcessId, sig: u32, caller: Option<u64>) {
             stop_thread_group(manager, pid, sig, caller);
+        }
+        pub fn join(manager: &mut ProcessManager, pid: ProcessId) {
+            join_group_stop(manager, pid);
         }
     }
 }
@@ -287,7 +298,7 @@ pub mod syscall {
     }
 }
 
-use syscall::wait::{sys_waitid, sys_waitpid, WEXITED, WUNTRACED};
+use syscall::wait::{sys_waitid, sys_waitpid, WEXITED, WNOHANG, WNOWAIT, WUNTRACED};
 use syscall::SyscallResult;
 const ECHILD: SyscallResult = SyscallResult::Err(10);
 
@@ -365,6 +376,58 @@ fn every_thread_of_the_parent_is_woken() {
         task::process_task::wake_child_waiters(waiters, ProcessId(301));
         assert_eq!(*WOKEN.lock().unwrap(), (1100..1100 + threads).collect::<Vec<_>>());
     }
+}
+
+/// A reap wakes the parent's other threads: what they wait for may be gone. A
+/// thread that waits for the reaped child to stop had looked at it before, when
+/// it had only exited, and slept. A wait that leaves the child wakes nobody.
+#[test]
+fn a_reap_wakes_the_other_threads() {
+    let mut info = [0i32; 32];
+    let to_info = &mut info as *mut _ as u64;
+    for threads in [1u64, 2, 9, 12] {
+        for by_waitid in [false, true] {
+            let mut rows: Vec<_> = (10..10 + threads).map(|id| row(id, 10, 1)).collect();
+            rows.push(exited(row(41, 41, 10), 3));
+            install(rows, 10);
+            assert_eq!(sys_waitid(1, 41, to_info, WEXITED | WNOWAIT), SyscallResult::Ok(0));
+            assert_eq!(sys_waitid(1, 41, to_info, WUNTRACED | WNOHANG), SyscallResult::Ok(0));
+            assert_eq!(*WOKEN.lock().unwrap(), [0u64; 0]);
+            if by_waitid {
+                assert_eq!(sys_waitid(1, 41, to_info, WEXITED), SyscallResult::Ok(0));
+            } else {
+                assert_eq!(sys_waitpid(41, 0, 0, 0), SyscallResult::Ok(41));
+            }
+            assert_eq!(*WOKEN.lock().unwrap(), (1011..1010 + threads).collect::<Vec<_>>());
+            CURRENT.store(1009 + threads, Ordering::Relaxed);
+            assert_eq!(sys_waitid(1, 41, to_info, WUNTRACED), ECHILD);
+        }
+    }
+}
+
+/// A thread its creator publishes after their process has stopped is stopped
+/// too, whatever thread took the stop; one of a running process is not.
+#[test]
+fn a_new_thread_joins_the_stop_of_its_process() {
+    let join = |rows: Vec<Row>, stop: bool| {
+        install(rows, 10);
+        process::with_process_manager(|m| {
+            if stop {
+                signal::delivery::stop(m, ProcessId(21), 19, None);
+            }
+            m.processes.insert(ProcessId(22), row(22, 20, 1));
+            signal::delivery::join(m, ProcessId(22));
+            let new = m.get_process(ProcessId(22)).unwrap();
+            let mirror = new.signals.thread.mirror.stopped.load(Ordering::Relaxed);
+            assert_eq!(new.job.stopped.is_some(), mirror);
+            assert_eq!(new.signals.thread.return_work.load(Ordering::Relaxed), mirror);
+            new.job.stopped
+        })
+        .unwrap()
+    };
+    assert_eq!(join(vec![row(10, 10, 1), row(20, 20, 10), row(21, 20, 10)], true), Some(19));
+    assert_eq!(join(vec![row(10, 10, 1), exited(row(20, 20, 10), 0), row(21, 20, 10)], true), Some(19));
+    assert_eq!(join(vec![row(10, 10, 1), row(20, 20, 10), row(21, 20, 10)], false), None);
 }
 
 /// A process whose first thread has ended is still stopped as a whole, and its

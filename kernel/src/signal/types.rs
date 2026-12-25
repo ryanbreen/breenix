@@ -299,11 +299,15 @@ pub fn child_exit_code_status(exit_code: i32) -> (i32, i32) {
 /// A process's signal dispositions and the siginfo of each standard signal,
 /// one per signal: a standard signal already pending keeps the information it
 /// was first generated with, as on Linux. For a realtime signal the slot holds
-/// the instance delivery last took off the queue (`SignalState::take`).
+/// the one pending without an instance (`SignalState::pend_unqueued`), or the
+/// instance delivery last took off the queue (`SignalState::take`).
 #[derive(Clone)]
 pub struct SignalTable {
     actions: [SignalAction; 64],
     info: [SigInfo; 64],
+    /// The place of a signal pending in its slot in the order signals were
+    /// generated, as `Instance::seq`.
+    seq: [u64; 64],
 }
 
 impl SignalTable {
@@ -316,6 +320,7 @@ impl SignalTable {
                 mask: 0,
             }; 64],
             info: [SigInfo::kernel(); 64],
+            seq: [0; 64],
         }
     }
 }
@@ -932,9 +937,10 @@ pub struct SignalState {
     /// Signals whose SA_RESETHAND action delivery reset in this row and not
     /// yet in the other rows of its thread group (`mark_group_reset`).
     group_resets: u64,
-    /// Pending instances of realtime signals, oldest first. A realtime
-    /// signal's `pending` bit is set while it has one here, and its
-    /// `process_pending` bit while one of them is process-directed.
+    /// Pending instances of realtime signals, in the order of their `seq`,
+    /// oldest first (`enqueue`). A realtime signal's `pending` bit is set
+    /// while it has one here, and its `process_pending` bit while one of them
+    /// is process-directed.
     queued: Vec<Instance>,
 }
 
@@ -944,9 +950,9 @@ pub struct SignalState {
 struct Instance {
     sig: u32,
     info: SigInfo,
-    /// Its place in the order signals were generated (`NEXT_INSTANCE`), which
-    /// keeps a signal's instances in that order when one moves to another
-    /// thread of its process.
+    /// Its place in the order signals were generated (`next_seq`). It is
+    /// given once, when the signal is generated, and stays with the signal
+    /// wherever it is kept: in its slot, here, or on another thread.
     seq: u64,
     /// Sent to the process, so it may move to another of its threads; else
     /// sent to this row's thread (tkill, tgkill), where it stays.
@@ -960,8 +966,11 @@ struct Instance {
 /// another: its siginfo, generation order and timer.
 pub type MovedSignal = (SigInfo, u64, Option<Arc<super::timers::TimerSignal>>);
 
-/// The generation order of the next realtime instance.
-static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+/// The place of a signal generated now in the order signals are generated.
+fn next_seq() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Whether `sig` is a realtime signal, whose instances are queued rather than
 /// coalesced.
@@ -1127,8 +1136,7 @@ impl SignalState {
         }
         let bit = sig_mask(sig);
         self.queue_ordinary_pending(sig);
-        let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
-        self.queued.push(Instance { sig, info, seq, process, timer: Some(timer) });
+        self.enqueue(Instance { sig, info, seq: next_seq(), process, timer: Some(timer) });
         self.pending |= bit;
         self.thread.return_work.store(true, Ordering::Release);
         if process {
@@ -1137,20 +1145,34 @@ impl SignalState {
         self.sync_mirror();
     }
 
+    /// Put `sig`, generated as number `seq`, in its slot, to be pending there.
+    fn fill_slot(&mut self, sig: u32, info: SigInfo, seq: u64) {
+        let at = (sig - 1) as usize;
+        self.handlers.info[at] = info;
+        self.handlers.seq[at] = seq;
+    }
+
+    /// Queue `instance`, for which there must be room, in the order the
+    /// signals were generated. One generated now goes last.
+    fn enqueue(&mut self, instance: Instance) {
+        let at = self.queued.iter().rposition(|i| i.seq < instance.seq).map_or(0, |older| older + 1);
+        self.queued.insert(at, instance);
+    }
+
     /// Before an instance of `sig` is queued: a `sig` already pending without
     /// an instance, a standard signal or a realtime one from `pend_unqueued`,
-    /// gets one, older than the one about to be queued, so each is taken in
-    /// turn and the pending bit stays until both are. Room for it must have
-    /// been reserved.
+    /// gets one, with the place in the order it was generated in, so each is
+    /// taken in turn and the pending bit stays until both are. Room for it
+    /// must have been reserved.
     fn queue_ordinary_pending(&mut self, sig: u32) {
         let bit = sig_mask(sig);
         if self.pending & bit == 0 || self.queued.iter().any(|i| i.sig == sig) {
             return;
         }
-        let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
-        let info = self.handlers.info[(sig - 1) as usize];
+        let at = (sig - 1) as usize;
+        let (info, seq) = (self.handlers.info[at], self.handlers.seq[at]);
         let process = self.process_pending & bit != 0;
-        self.queued.push(Instance { sig, info, seq, process, timer: None });
+        self.enqueue(Instance { sig, info, seq, process, timer: None });
     }
 
     /// Drop every queued signal a POSIX timer sent and every one due here:
@@ -1253,7 +1275,7 @@ impl SignalState {
             }
             process = instances.any(|i| i.process);
         } else {
-            self.handlers.info[(sig - 1) as usize] = info;
+            self.fill_slot(sig, info, next_seq());
         }
         self.pending |= bit;
         if !process {
@@ -1340,10 +1362,9 @@ impl SignalState {
                 return false;
             }
             self.queue_ordinary_pending(sig);
-            let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
-            self.queued.push(Instance { sig, info, seq, process, timer: None });
+            self.enqueue(Instance { sig, info, seq: next_seq(), process, timer: None });
         } else if self.pending & bit == 0 {
-            self.handlers.info[(sig - 1) as usize] = info;
+            self.fill_slot(sig, info, next_seq());
         }
         self.pending |= bit;
         self.thread.return_work.store(true, Ordering::Release);
@@ -1372,7 +1393,7 @@ impl SignalState {
         if self.pending & bit != 0 {
             return;
         }
-        self.handlers.info[(sig - 1) as usize] = info;
+        self.fill_slot(sig, info, next_seq());
         self.pending |= bit;
         if process {
             self.process_pending |= bit;
@@ -1437,9 +1458,10 @@ impl SignalState {
             self.process_pending &= !sig_mask(sig);
             return None;
         }
-        let info = self.pending_info(sig);
+        let at = (sig - 1) as usize;
+        let (info, seq) = (self.handlers.info[at], self.handlers.seq[at]);
         self.clear_pending(sig);
-        Some((info, 0, None))
+        Some((info, seq, None))
     }
 
     /// Upper bound for moving this row's process signals during exec,
@@ -1472,13 +1494,13 @@ impl SignalState {
             }
             return;
         }
-        if !is_realtime(sig) && timer.is_none() {
-            self.generate(sig, info, true);
-            return;
+        if is_realtime(sig) || timer.is_some() {
+            self.queue_ordinary_pending(sig);
+            self.enqueue(Instance { sig, info, seq, process: true, timer });
+        } else if self.pending & sig_mask(sig) == 0 {
+            // A standard signal already pending here stands for this one.
+            self.fill_slot(sig, info, seq);
         }
-        self.queue_ordinary_pending(sig);
-        let at = self.queued.iter().position(|i| i.seq > seq).unwrap_or(self.queued.len());
-        self.queued.insert(at, Instance { sig, info, seq, process: true, timer });
         self.pending |= sig_mask(sig);
         self.thread.return_work.store(true, Ordering::Release);
         self.process_pending |= sig_mask(sig);

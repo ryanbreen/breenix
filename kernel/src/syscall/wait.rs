@@ -4,7 +4,8 @@
 //! `scan` looks for a child with a change to report, `wait_for_child` blocks
 //! until there is one, and `complete_wait` reaps a child that has exited. Any
 //! thread of the process may do so: when another reaps the child first, the
-//! wait looks again, for another child or for none (ECHILD).
+//! wait looks again, for another child or for none (ECHILD). The thread that
+//! reaps wakes the others that wait, for the same reason.
 
 use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
 use super::pidfd_rules;
@@ -464,6 +465,10 @@ fn complete_wait(
     let mut claim_refused = false;
     if crate::task::scheduler::current_thread_id().is_some() {
         let mut evicted = None;
+        // A reap changes what the process's other threads wait for: with the
+        // child gone, a wait for it alone, or for any child when it was the
+        // last, fails with ECHILD. They are named in the hold of the reap.
+        let mut waiters = None;
         {
             let mut manager_guard = crate::process::manager();
             if let Some(ref mut manager) = *manager_guard {
@@ -472,7 +477,10 @@ fn complete_wait(
                     parent.children.retain(|&id| id != child_pid);
                 }
                 match manager.reap_row(child_pid, reaper, exit_code) {
-                    crate::process::manager::ReapOutcome::Claimed(row) => evicted = row,
+                    crate::process::manager::ReapOutcome::Claimed(row) => {
+                        evicted = row;
+                        waiters = manager.child_waiters_beside(reaper);
+                    }
                     crate::process::manager::ReapOutcome::Refused => claim_refused = true,
                 }
             }
@@ -480,6 +488,7 @@ fn complete_wait(
         // Condition C8: the row destructor runs after the guard is released, so
         // no `Process` drop happens inside the DAIF-masked PM window.
         drop(evicted);
+        crate::task::process_task::wake_child_waiters(waiters, child_pid);
         log::debug!(
             "complete_wait: reap arm for child {} ({})",
             child_pid.as_u64(),
