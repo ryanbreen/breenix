@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""Run wait4, waitid, and the reports they wait for on the host.
+
+kernel/src/syscall/wait.rs is compiled as it is, with the functions that report
+a child to its parent copied out of process/manager.rs, signal/delivery.rs, and
+task/process_task.rs, against stand-in rows. Another thread's reap is made to
+land between a wait's scan and its claim, which on a machine is a race. Checked
+as well: every thread of the parent is woken, a stop is reported although the
+process's first thread has ended, and an exit closes the descriptors before
+the row can be reaped.
+
+Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
+"""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def block(source, marker):
+    """The item that starts at `marker`, through its closing brace."""
+    start = source.index(marker)
+    brace = source.index("{", start)
+    depth, pos = 1, brace + 1
+    while depth:
+        depth += (source[pos] == "{") - (source[pos] == "}")
+        pos += 1
+    return source[start:pos]
+
+
+def read(name):
+    return (ROOT / "kernel/src" / name).read_text(encoding="utf-8")
+
+
+manager, delivery, process_task = read("process/manager.rs"), read("signal/delivery.rs"), read("task/process_task.rs")
+process, wait = read("process/process.rs"), read("syscall/wait.rs")
+
+# An exit's steps, in the order the parent can see them.
+exit_steps = block(process_task, "fn thread_exit(")
+steps = [exit_steps.index(step) for step in ("process.take_fd_entries()", "close_extracted_fds(fd_entries)",
+                                            "process.terminate_minimal(exit_code)")]
+assert steps == sorted(steps), "an exit makes its row a zombie before its descriptors are closed"
+assert exit_steps.count("take_fd_entries") == exit_steps.count("close_extracted_fds") == 1
+
+MANAGER = ["get_process", "get_process_mut", "thread_group_of", "group_rows", "group_rows_mut", "wait_children",
+           "leader_waits_for_group", "group_has_other_live_rows", "child_waiters", "more_child_waiters",
+           "child_waiters_after"]
+DELIVERY = ["notify_parent_of_job_change_locked", "stop_thread_group", "group_stop", "complete_stop_report"]
+job_start = process.index("/// A stop or continue a parent has not yet collected")
+
+harness = r'''
+#![allow(dead_code, unused_imports, unused_variables, unused_mut)]
+extern crate alloc;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct ProcessId(u64);
+impl ProcessId {
+    pub const fn new(id: u64) -> Self { ProcessId(id) }
+    pub const fn as_u64(self) -> u64 { self.0 }
+}
+
+pub mod log {
+    macro_rules! quiet { ($($t:tt)*) => {}; }
+    pub(crate) use quiet as debug;
+    pub(crate) use quiet as error;
+}
+
+#[derive(Default)]
+pub struct Mirror { stopped: AtomicBool }
+impl Mirror { pub fn set_job_stopped(&self, stopped: bool) { self.stopped.store(stopped, Ordering::Relaxed); } }
+#[derive(Default)]
+pub struct ThreadSignals {
+    pub quiet_wait_query: AtomicU64,
+    pub quiet_wait_mutations: AtomicU64,
+    pub return_work: AtomicBool,
+    pub mirror: Mirror,
+}
+#[derive(Default)]
+pub struct Action { pub flags: u64 }
+#[derive(Default)]
+pub struct Signals { pub thread: ThreadSignals, action: Action }
+impl Signals {
+    pub fn get_handler(&self, _sig: u32) -> &Action { &self.action }
+    pub fn has_deliverable_signals(&self) -> bool { false }
+    pub fn clear_pending(&mut self, _sig: u32) {}
+}
+#[derive(Default)]
+pub struct Cpu { pub waited: Totals }
+#[derive(Default)]
+pub struct Totals;
+impl Totals { pub fn read(&self) {} }
+impl Cpu {
+    pub fn split_ns(&self) -> (u64, u64) { (3, 4) }
+    pub fn children_split_ns(&self) -> (u64, u64) { (0, 0) }
+}
+pub struct Thread { pub id: u64 }
+#[derive(Default)]
+pub struct Cred { pub uid: u32 }
+
+@@JOB@@
+
+pub struct Row {
+    pub id: ProcessId,
+    pub parent: Option<ProcessId>,
+    pub children: Vec<ProcessId>,
+    pub thread_group_id: Option<u64>,
+    pub pgid: ProcessId,
+    pub cred: Cred,
+    pub job: JobControl,
+    pub exit_code: Option<i32>,
+    pub reaped: bool,
+    pub main_thread: Option<Thread>,
+    pub signals: Signals,
+    pub cpu: Cpu,
+}
+impl Row {
+    pub fn is_terminated(&self) -> bool { self.exit_code.is_some() }
+    pub fn is_tombstone(&self) -> bool { self.reaped }
+    pub fn cr3_value(&self) -> Option<u64> { None }
+}
+type Process = Row;
+
+trait Rows {
+    fn live_row(&self, pid: &ProcessId) -> Option<&Row>;
+    fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Row>;
+}
+impl Rows for BTreeMap<ProcessId, Row> {
+    fn live_row(&self, pid: &ProcessId) -> Option<&Row> { self.get(pid).filter(|row| !row.reaped) }
+    fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Row> { self.get_mut(pid).filter(|row| !row.reaped) }
+}
+
+pub struct Manager { processes: BTreeMap<ProcessId, Row> }
+use process::manager::ChildWaiters;
+impl Manager {
+@@MANAGER@@
+    pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Row)> {
+        self.processes.values().find(|row| !row.reaped && row.main_thread.as_ref().unwrap().id == tid).map(|row| (row.id, row))
+    }
+    /// The production claim's outcome: one claimer of a row that has ended.
+    pub fn reap_row(&mut self, pid: ProcessId, _reaper: ProcessId, _status: i32) -> process::manager::ReapOutcome {
+        match self.processes.live_row_mut(&pid) {
+            Some(row) if row.is_terminated() => row.reaped = true,
+            _ => return process::manager::ReapOutcome::Refused,
+        }
+        process::manager::ReapOutcome::Claimed(None)
+    }
+    pub fn queue_process_signal(&mut self, _pid: ProcessId, _sig: u32, _info: signal::SigInfo) -> Option<u64> { None }
+}
+
+static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
+/// The thread whose system call runs.
+static CURRENT: AtomicU64 = AtomicU64::new(0);
+/// The threads woken for a child's change, in order.
+static WOKEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Acquisitions of PROCESS_MANAGER left before another thread reaps this PID.
+static RIVAL: Mutex<Option<(usize, u64)>> = Mutex::new(None);
+
+pub mod process {
+    pub use crate::{Manager as ProcessManager, ProcessId};
+    pub mod process { pub use crate::{JobReport, Row as Process}; }
+    pub mod manager {
+        use crate::{ProcessId, Row as Process};
+        pub enum ReapOutcome { Claimed(Option<Process>), Refused }
+        @@WAITERS@@
+    }
+    pub fn manager() -> crate::MutexGuard<'static, Option<crate::Manager>> {
+        let mut guard = crate::MANAGER.lock().unwrap();
+        let mut rival = crate::RIVAL.lock().unwrap();
+        *rival = match *rival {
+            Some((0, pid)) => {
+                let _ = guard.as_mut().unwrap().reap_row(ProcessId(pid), ProcessId(0), 0);
+                None
+            }
+            Some((left, pid)) => Some((left - 1, pid)),
+            None => None,
+        };
+        guard
+    }
+    pub fn with_process_manager<R>(f: impl FnOnce(&mut crate::Manager) -> R) -> Option<R> { manager().as_mut().map(f) }
+    pub fn process_manager_mutations() -> u64 { 0 }
+}
+
+pub mod task {
+    pub mod scheduler {
+        pub struct Current;
+        pub struct CurrentThread { pub blocked_in_syscall: bool }
+        impl CurrentThread { pub fn set_ready(&mut self) {} }
+        impl Current {
+            pub fn block_current_for_child_exit(&mut self) {}
+            pub fn current_thread_mut(&mut self) -> Option<&mut CurrentThread> { None }
+            /// Every thread but the caller is blocked.
+            pub fn thread_may_run(&self, _tid: u64) -> bool { false }
+            pub fn block_ready_user_thread(&mut self, _tid: u64) -> bool { false }
+            pub fn kick_thread(&mut self, _tid: u64) {}
+        }
+        pub fn with_current<R>(f: impl FnOnce(&mut Current) -> R) -> Option<R> { Some(f(&mut Current)) }
+        pub fn with_scheduler<R>(f: impl FnOnce(&mut Current) -> R) -> Option<R> { Some(f(&mut Current)) }
+        pub fn thread_may_run(_tid: u64) -> bool { false }
+        pub fn park_for_stop(_tid: u64, _caller: bool) -> bool { false }
+        pub fn current_thread_id() -> Option<u64> { Some(crate::CURRENT.load(crate::Ordering::Relaxed)) }
+        pub fn yield_current() { panic!("the wait slept with a child to report") }
+        pub fn wake_for_child_exit(tid: u64) { crate::WOKEN.lock().unwrap().push(tid); }
+        pub fn wake_for_signal(_tid: u64, _child_exit: bool) {}
+    }
+    pub mod thread {
+        pub fn current_thread_signals() -> Option<&'static crate::ThreadSignals> { None }
+    }
+    pub mod usage {
+        pub struct Usage;
+        impl Usage {
+            pub fn merge(&mut self, _: ()) {}
+            pub fn abi(&self, (user, system): (u64, u64)) -> [i64; 18] {
+                let mut words = [0; 18];
+                (words[1], words[3]) = (user as i64, system as i64);
+                words
+            }
+        }
+        pub fn group(_: &crate::Manager, _: &crate::Cpu) -> Usage { Usage }
+    }
+    pub mod process_task {
+        use super::scheduler;
+        use crate::process::ProcessId;
+        pub(crate) @@WAKE@@
+    }
+}
+pub mod tracing { pub mod providers { pub mod process {
+    pub fn trace_waitpid_block(_: u16, _: u16) {}
+    pub fn trace_waitpid_wake(_: u16, _: u16) {}
+} } }
+pub mod per_cpu {
+    pub fn preempt_enable() {}
+    pub fn preempt_disable() {}
+}
+pub mod arch_impl { pub mod aarch64 { pub mod ttbr0 { pub fn restore_process_ttbr0(_: u64) {} } } }
+pub fn arch_halt_while_blocked() {}
+
+pub mod signal {
+    #[path = "@@ROOT@@/kernel/src/signal/constants.rs"]
+    pub mod constants;
+    pub mod types {
+        use super::constants::*;
+        pub @@CHILD_STATUS@@
+    }
+    pub struct SigInfo;
+    impl SigInfo {
+        pub fn kernel() -> Self { SigInfo }
+        pub fn child(_code: i32, _pid: u32, _uid: u32, _status: i32) -> Self { SigInfo }
+    }
+    pub mod delivery {
+        use super::{constants::*, SigInfo};
+        use crate::process::{process::JobReport, ProcessId, ProcessManager};
+        #[derive(Clone, Copy)]
+        pub @@NOTIFICATION@@
+        @@DELIVERY@@
+        pub fn stop(manager: &mut ProcessManager, pid: ProcessId, sig: u32, caller: Option<u64>) {
+            stop_thread_group(manager, pid, sig, caller);
+        }
+    }
+}
+
+pub mod syscall {
+    #[path = "@@ROOT@@/kernel/src/syscall/errno.rs"]
+    pub mod errno;
+    #[path = "@@ROOT@@/kernel/src/syscall/pidfd_rules.rs"]
+    pub mod pidfd_rules;
+    #[derive(Debug, PartialEq)]
+    pub enum SyscallResult { Ok(u64), Err(u64) }
+    pub mod userptr {
+        pub fn copy_to_user<T: Copy>(to: *mut T, value: &T) -> Result<(), u64> {
+            unsafe { to.write_unaligned(*value) };
+            Ok(())
+        }
+    }
+    pub mod pidfd {
+        pub struct Target { pub nonblocking: bool, pub pid: crate::ProcessId }
+        pub fn target(_fd: i32) -> Result<Target, u64> { Err(9) }
+    }
+    pub fn check_signals_for_restartable_wait() -> Option<i32> { None }
+    pub mod wait {
+@@WAIT@@
+    }
+}
+
+use syscall::wait::{sys_waitid, sys_waitpid, WEXITED, WUNTRACED};
+use syscall::SyscallResult;
+const ECHILD: SyscallResult = SyscallResult::Err(10);
+
+/// Thread `id` of process `group`, whose row's parent is `parent`.
+fn row(id: u64, group: u64, parent: u64) -> Row {
+    Row {
+        id: ProcessId(id), parent: Some(ProcessId(parent)), children: Vec::new(), thread_group_id: Some(group),
+        pgid: ProcessId(group), cred: Cred::default(), job: JobControl::default(), exit_code: None, reaped: false,
+        main_thread: Some(Thread { id: id + 1000 }), signals: Signals::default(), cpu: Cpu::default(),
+    }
+}
+
+/// Install `rows`, each on its parent's list, with row `caller` making the calls.
+fn install(rows: Vec<Row>, caller: u64) {
+    let mut processes: BTreeMap<_, _> = rows.into_iter().map(|row| (row.id, row)).collect();
+    let children: Vec<_> = processes.values().filter(|row| row.thread_group_id == Some(row.id.0)).map(|row| (row.id, row.parent)).collect();
+    for (child, parent) in children {
+        if let Some(parent) = parent.and_then(|parent| processes.get_mut(&parent)) { parent.children.push(child); }
+    }
+    *MANAGER.lock().unwrap() = Some(Manager { processes });
+    CURRENT.store(caller + 1000, Ordering::Relaxed);
+    WOKEN.lock().unwrap().clear();
+    *RIVAL.lock().unwrap() = None;
+}
+
+fn exited(mut row: Row, code: i32) -> Row { row.exit_code = Some(code); row }
+
+/// Process 10, whose thread 11 calls, has these children; another of its
+/// threads reaps 21 as the call takes PROCESS_MANAGER for the time after
+/// `before` others.
+fn with_rival(children: &[(u64, i32)], before: usize) {
+    let mut rows = vec![row(10, 10, 1), row(11, 10, 1)];
+    rows.extend(children.iter().map(|&(id, code)| exited(row(id, id, 10), code)));
+    install(rows, 11);
+    *RIVAL.lock().unwrap() = Some((before, 21));
+}
+
+/// A wait whose child another thread reaps first reports the next child, and
+/// ECHILD only when none is left (POSIX wait: ECHILD, "no existing unwaited-for
+/// child processes").
+#[test]
+fn a_wait_that_loses_a_child_reports_the_next() {
+    let (mut status, mut usage) = (0i32, [0i64; 18]);
+    let (to_status, to_usage) = (&mut status as *mut i32 as u64, &mut usage as *mut _ as u64);
+    with_rival(&[(21, 1), (22, 2)], 1);
+    assert_eq!(sys_waitpid(-1, to_status, 0, 0), SyscallResult::Ok(22));
+    assert_eq!(status, 2 << 8);
+    assert_eq!(sys_waitpid(-1, to_status, 0, 0), ECHILD);
+    // Before the usage is read, and between that and the claim.
+    for before in [1, 2] {
+        with_rival(&[(21, 1), (22, 2)], before);
+        usage = [0; 18];
+        assert_eq!(sys_waitpid(-1, to_status, 0, to_usage), SyscallResult::Ok(22), "after {before} acquisitions");
+        assert_eq!((usage[1], usage[3]), (3, 4));
+    }
+    with_rival(&[(21, 1)], 1);
+    status = 77;
+    assert_eq!(sys_waitpid(-1, to_status, 0, 0), ECHILD);
+    assert_eq!(status, 77, "a wait that reaped nothing wrote a status");
+    let mut info = [0i32; 32];
+    with_rival(&[(21, 1), (22, 2)], 1);
+    assert_eq!(sys_waitid(0, 0, &mut info as *mut _ as u64, WEXITED), SyscallResult::Ok(0));
+    assert_eq!((info[0], info[4], info[6]), (17, 22, 2), "si_signo, si_pid, and si_status");
+}
+
+/// A child's change wakes every thread of its parent's process that is left,
+/// however many there are.
+#[test]
+fn every_thread_of_the_parent_is_woken() {
+    for threads in [1u64, 8, 9, 16, 21] {
+        let mut rows: Vec<_> = (100..100 + threads).map(|id| row(id, 100, 1)).collect();
+        rows.extend([exited(row(99, 100, 1), 0), row(300, 300, 1), exited(row(301, 301, 100), 0)]);
+        install(rows, 100);
+        let waiters = process::with_process_manager(|m| m.child_waiters(ProcessId(100))).unwrap();
+        task::process_task::wake_child_waiters(waiters, ProcessId(301));
+        assert_eq!(*WOKEN.lock().unwrap(), (1100..1100 + threads).collect::<Vec<_>>());
+    }
+}
+
+/// A process whose first thread has ended is still stopped as a whole, and its
+/// parent's wait reports the stop once, in any of the parent's threads.
+#[test]
+fn a_stop_is_reported_after_the_first_thread_has_ended() {
+    install(vec![row(10, 10, 1), row(11, 10, 1), exited(row(20, 20, 10), 0), row(21, 20, 10)], 11);
+    let stop = |m: &mut Manager| signal::delivery::stop(m, ProcessId(21), 20, Some(1021));
+    process::with_process_manager(stop).unwrap();
+    assert_eq!(*WOKEN.lock().unwrap(), [1010, 1011]);
+    let mut status = 0i32;
+    let to_status = &mut status as *mut i32 as u64;
+    assert_eq!(sys_waitpid(20, to_status, WUNTRACED | 1, 0), SyscallResult::Ok(20));
+    assert_eq!(status, 20 << 8 | 0x7f);
+    assert_eq!(sys_waitpid(20, to_status, WUNTRACED | 1, 0), SyscallResult::Ok(0));
+}
+'''
+
+waiters = block(manager, "pub(crate) struct ChildWaiters {") + "\n" + block(manager, "impl ChildWaiters {")
+for name, text in {
+    "JOB": process[job_start:process.index("/// Where the row sits", job_start)],
+    "MANAGER": "\n".join(block(manager, "fn " + name + "(") for name in MANAGER),
+    # The fields are private to manager.rs, which holds the walk that fills them.
+    "WAITERS": waiters.replace("    group: u64", "    pub group: u64").replace("    threads: [", "    pub threads: [")
+                      .replace("    count: usize", "    pub count: usize").replace("    last: Proc", "    pub last: Proc")
+                      .replace("    const ROOM", "    pub const ROOM"),
+    "WAKE": block(process_task, "fn wake_child_waiters("),
+    "CHILD_STATUS": block(read("signal/types.rs"), "fn child_exit_code_status("),
+    "NOTIFICATION": block(delivery, "struct JobNotification {"),
+    "DELIVERY": "\n".join(block(delivery, "fn " + name + "(") for name in DELIVERY),
+    "WAIT": wait.replace("log::", "crate::log::"),
+    "ROOT": str(ROOT),
+}.items():
+    harness = harness.replace("@@" + name + "@@", text)
+
+with tempfile.TemporaryDirectory(prefix="breenix-child-wait-") as tmp:
+    test, binary = Path(tmp) / "child_wait.rs", Path(tmp) / "child_wait"
+    test.write_text(harness, encoding="utf-8")
+    subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, env=dict(os.environ), check=True)
+    subprocess.run([str(binary), "--test-threads=1", *sys.argv[1:]], check=True)

@@ -2,7 +2,9 @@
 //! wait, waitpid, and waitid; wait(2)).
 //!
 //! `scan` looks for a child with a change to report, `wait_for_child` blocks
-//! until there is one, and `complete_wait` reaps a child that has exited.
+//! until there is one, and `complete_wait` reaps a child that has exited. Any
+//! thread of the process may do so: when another reaps the child first, the
+//! wait looks again, for another child or for none (ECHILD).
 
 use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
 use super::pidfd_rules;
@@ -213,9 +215,12 @@ fn quiet_wait_query(selector: Selector, options: u32) -> Option<u64> {
 /// Blocking marks the thread BlockedOnChildExit first and scans again after,
 /// so a change landing between the two is seen by the scan or wakes the thread
 /// (`unblock_for_child_exit`); the scheduler lock orders the two.
-fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>, u64> {
+///
+/// `selector` keeps what the first scan fixes of it (`scan`), for a wait that
+/// has to look again.
+fn wait_for_child(selector: &mut Selector, options: u32) -> Result<Option<Found>, u64> {
     let quiet = if options & WNOHANG != 0 {
-        quiet_wait_query(selector, options).zip(crate::task::thread::current_thread_signals())
+        quiet_wait_query(*selector, options).zip(crate::task::thread::current_thread_signals())
     } else {
         None
     };
@@ -229,7 +234,7 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
     }
     let thread_id = crate::task::scheduler::current_thread_id().ok_or(EINVAL as u64)?;
     let mut mutations = 0;
-    if let Some(found) = scan(thread_id, &mut selector, options, &mut mutations)? {
+    if let Some(found) = scan(thread_id, selector, options, &mut mutations)? {
         return Ok(Some(found));
     }
     if options & WNOHANG != 0 {
@@ -242,7 +247,7 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
     loop {
         crate::task::scheduler::with_current(|sched| sched.block_current_for_child_exit());
         crate::tracing::providers::process::trace_waitpid_block(thread_id as u16, 0);
-        match scan(thread_id, &mut selector, options, &mut mutations) {
+        match scan(thread_id, selector, options, &mut mutations) {
             Ok(None) => {}
             done => {
                 unblock_self();
@@ -255,7 +260,7 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
             // wait whose child is now reportable: wait/interrupted's second
             // waitpid returned EINTR once on x86. Report the child instead;
             // the signal stays pending for the return to user mode.
-            let found = scan(thread_id, &mut selector, options, &mut mutations);
+            let found = scan(thread_id, selector, options, &mut mutations);
             unblock_self();
             return match found {
                 Ok(None) => Err(e as u64),
@@ -300,45 +305,41 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
         return SyscallResult::Err(EINVAL as u64);
     }
     let pid = pid as i32;
-    let selector = match pid {
+    let mut selector = match pid {
         -1 => Selector::Any,
         0 => Selector::CallerGroup,
         i32::MIN => return SyscallResult::Err(ESRCH as u64),
         p if p < 0 => Selector::Group(ProcessId::new((-p) as u64)),
         p => Selector::Pid(ProcessId::new(p as u64)),
     };
-    let found = match wait_for_child(selector, options | WEXITED) {
-        Ok(Some(found)) => found,
-        Ok(None) => return SyscallResult::Ok(0),
-        Err(e) => return SyscallResult::Err(e),
-    };
-    // Snapshot before removal, copy only after the winning reap claim.
-    let usage = if usage_ptr != 0 {
-        let guard = crate::process::manager();
-        let Some(m) = guard.as_ref() else {
-            return SyscallResult::Err(ECHILD as u64);
+    let (result, usage) = loop {
+        let found = match wait_for_child(&mut selector, options | WEXITED) {
+            Ok(Some(found)) => found,
+            Ok(None) => return SyscallResult::Ok(0),
+            Err(e) => return SyscallResult::Err(e),
         };
-        let Some(p) = m.get_process(found.pid) else {
-            return SyscallResult::Err(ECHILD as u64);
+        // Snapshot before removal, copy only after the winning reap claim.
+        let usage = if usage_ptr != 0 {
+            let Some(usage) = child_usage(found.pid) else {
+                // Another thread has reaped it.
+                continue;
+            };
+            Some(usage)
+        } else {
+            None
         };
-        let mut u = crate::task::usage::group(m, &p.cpu);
-        u.merge(p.cpu.waited.read());
-        let (user, sys) = p.cpu.split_ns();
-        let (cu, cs) = p.cpu.children_split_ns();
-        Some(u.abi((user + cu, sys + cs)))
-    } else {
-        None
-    };
-    let result = match found.event {
-        Event::Exited(code) => complete_wait(found.pid, code, status_ptr, found.reaper),
-        event => {
+        let Event::Exited(code) = found.event else {
             if status_ptr != 0 {
                 ensure_current_address_space();
-                if userptr::copy_to_user(status_ptr as *mut i32, &wait_status(event)).is_err() {
+                if userptr::copy_to_user(status_ptr as *mut i32, &wait_status(found.event)).is_err() {
                     return SyscallResult::Err(EFAULT as u64);
                 }
             }
-            SyscallResult::Ok(found.pid.as_u64())
+            break (SyscallResult::Ok(found.pid.as_u64()), usage);
+        };
+        match complete_wait(found.pid, code, status_ptr, found.reaper) {
+            SyscallResult::Err(e) if e == ECHILD as u64 => {}
+            result => break (result, usage),
         }
     };
     if let (SyscallResult::Ok(_), Some(data)) = (&result, usage) {
@@ -348,6 +349,19 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
         }
     }
     result
+}
+
+/// The resource usage wait4 reports for `child`, its own and that of the
+/// children it waited for. None once it has been reaped.
+fn child_usage(child: ProcessId) -> Option<[i64; 18]> {
+    let guard = crate::process::manager();
+    let manager = guard.as_ref()?;
+    let cpu = &manager.get_process(child)?.cpu;
+    let mut usage = crate::task::usage::group(manager, cpu);
+    usage.merge(cpu.waited.read());
+    let (user, system) = cpu.split_ns();
+    let (children_user, children_system) = cpu.children_split_ns();
+    Some(usage.abi((user + children_user, system + children_system)))
 }
 
 /// waitid(idtype, id, infop, options, rusage): wait for a child to change
@@ -368,7 +382,7 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
     let id = id as i32;
     let mut options = options;
     let mut eagain = false;
-    let selector = match idtype {
+    let mut selector = match idtype {
         P_ALL => Selector::Any,
         P_PID if id > 0 => Selector::Pid(ProcessId::new(id as u64)),
         P_PGID if id == 0 => Selector::CallerGroup,
@@ -383,9 +397,23 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
         }
         _ => return SyscallResult::Err(EINVAL as u64),
     };
-    let found = match wait_for_child(selector, options) {
-        Ok(found) => found,
-        Err(e) => return SyscallResult::Err(e),
+    let found = loop {
+        let found = match wait_for_child(&mut selector, options) {
+            Ok(found) => found,
+            Err(e) => return SyscallResult::Err(e),
+        };
+        if let Some(Found { reaper, pid, event: Event::Exited(code), .. }) = found {
+            if options & WNOWAIT == 0 {
+                // The child is reaped as wait4 reaps it; its status goes in
+                // the siginfo, not through a status pointer.
+                match complete_wait(pid, code, 0, reaper) {
+                    SyscallResult::Ok(_) => {}
+                    SyscallResult::Err(e) if e == ECHILD as u64 => continue,
+                    SyscallResult::Err(e) => return SyscallResult::Err(e),
+                }
+            }
+        }
+        break found;
     };
     if found.is_none() {
         if let Err(errno) = pidfd_rules::waitid_nothing(eagain) {
@@ -407,22 +435,6 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
         info[6] = status;
     }
 
-    if let Some(Found {
-        reaper,
-        pid,
-        event: Event::Exited(code),
-        ..
-    }) = found
-    {
-        if options & WNOWAIT == 0 {
-            // The child is reaped as wait4 reaps it; its status goes in the
-            // siginfo, not through a status pointer.
-            if let SyscallResult::Err(e) = complete_wait(pid, code, 0, reaper) {
-                return SyscallResult::Err(e);
-            }
-        }
-    }
-
     if infop != 0 {
         ensure_current_address_space();
         if userptr::copy_to_user(infop as *mut [i32; 32], &info).is_err() {
@@ -435,7 +447,8 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
 /// Helper function to complete a wait operation
 ///
 /// `reaper` is the process calling `waitpid`; it is the identity recorded in the
-/// row's reap claim (P6a's reap arm).
+/// row's reap claim (P6a's reap arm). ECHILD, and only then, when another
+/// thread reaped the child first: the caller looks for another.
 fn complete_wait(
     child_pid: crate::process::ProcessId,
     exit_code: i32,

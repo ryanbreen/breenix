@@ -93,11 +93,16 @@ pub mod timers {
 
     pub const SI_TIMER: i32 = -2;
 
-    /// A POSIX timer's signal; the host tests queue no timer signals.
-    pub struct TimerSignal;
+    /// A POSIX timer's signal, which counts the times it was discarded.
+    #[derive(Default)]
+    pub struct TimerSignal {
+        pub discards: core::sync::atomic::AtomicUsize,
+    }
 
     impl TimerSignal {
-        pub fn discard(&self) {}
+        pub fn discard(&self) {
+            self.discards.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         pub fn overrun(&self) -> i32 {
             0
         }

@@ -650,8 +650,9 @@ impl SignalMirror {
         (self.pending() | (expired & !ignored)) & !thread.blocked.load(Ordering::Relaxed) & !ignored
     }
 
-    /// The signal delivery takes next, from the copies:
-    /// `SignalState::next_deliverable_signal`.
+    /// The signal delivery takes next once those not yet queued on the row are,
+    /// from the copies: `SignalState::next_deliverable_signal` after
+    /// `SignalState::collect_timer_signals`.
     pub fn next_deliverable(&self, thread: &ThreadSignals) -> Option<u32> {
         first_to_deliver(self.deliverable(thread))
     }
@@ -1055,6 +1056,12 @@ impl SignalState {
         self.pending | (expired & !self.ignored)
     }
 
+    /// The signals of `set` this thread can take now: neither blocked nor
+    /// ignored.
+    fn takeable(&self, set: u64) -> u64 {
+        set & !self.blocked() & !self.ignored
+    }
+
     /// Queue the signals of the process's timers the scheduler expired with
     /// this row's thread as recipient: the interval timers' (`timers`, which
     /// is the process's), and the POSIX timers' due here, in expiry order.
@@ -1130,13 +1137,14 @@ impl SignalState {
         self.sync_mirror();
     }
 
-    /// Before an instance of standard signal `sig` is queued: an ordinary
-    /// `sig` already pending, which has no instance, gets one, older than the
-    /// one about to be queued, so each is taken in turn and the pending bit
-    /// stays until both are. Room for it must have been reserved.
+    /// Before an instance of `sig` is queued: a `sig` already pending without
+    /// an instance, a standard signal or a realtime one from `pend_unqueued`,
+    /// gets one, older than the one about to be queued, so each is taken in
+    /// turn and the pending bit stays until both are. Room for it must have
+    /// been reserved.
     fn queue_ordinary_pending(&mut self, sig: u32) {
         let bit = sig_mask(sig);
-        if is_realtime(sig) || self.pending & bit == 0 || self.queued.iter().any(|i| i.sig == sig) {
+        if self.pending & bit == 0 || self.queued.iter().any(|i| i.sig == sig) {
             return;
         }
         let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
@@ -1182,7 +1190,7 @@ impl SignalState {
     /// The cached mask makes this O(1), including on syscall/interrupt return.
     #[inline]
     pub fn has_deliverable_signals(&self) -> bool {
-        (self.pending_set() & !self.blocked() & !self.ignored) != 0
+        self.takeable(self.pending_set()) != 0
     }
 
     /// Interruptible waits use the same disposition decision as delivery.
@@ -1193,9 +1201,10 @@ impl SignalState {
 
     /// Whether a restartable wait this state's next deliverable signal
     /// interrupts is resumed (SA_RESTART): it is unless that signal will run a
-    /// handler installed without SA_RESTART.
+    /// handler installed without SA_RESTART. A signal not yet queued on the
+    /// row counts, since it interrupts the wait too.
     pub fn interruption_restarts(&self) -> bool {
-        match self.next_deliverable_signal() {
+        match first_to_deliver(self.takeable(self.pending_set())) {
             Some(sig) => {
                 let action = self.get_handler(sig);
                 !action.is_handler() || action.flags & SA_RESTART != 0
@@ -1204,26 +1213,54 @@ impl SignalState {
         }
     }
 
-    /// The signal delivery takes next: pending, neither blocked nor ignored,
-    /// and first in `first_to_deliver`'s order.
+    /// The signal delivery takes next: pending on the row, neither blocked nor
+    /// ignored, and first in `first_to_deliver`'s order. A timer can expire on
+    /// another CPU, and a kill can be sent, after `collect_timer_signals` ran;
+    /// that signal has no siginfo here yet and is left for the next
+    /// collection, which `needs_return_check` asks for.
     pub fn next_deliverable_signal(&self) -> Option<u32> {
-        first_to_deliver(self.pending_set() & !self.blocked() & !self.ignored)
+        first_to_deliver(self.takeable(self.pending))
     }
 
-    /// Raise `sig` for a thread that cannot go on without acting on it: its
-    /// instruction faulted, or its signal frame is unusable. POSIX (2.4.1,
-    /// sigprocmask) leaves such a signal undefined while it is blocked or
-    /// ignored. Here it then takes its default action, since the handler, if
-    /// there is one, asked not to be entered now. An instance already pending
-    /// gives way, so the handler is given this fault's `info`.
+    /// Make standard signal `sig`, with `info`, the next `sig` this thread
+    /// acts on: its instruction faulted, or its signal frame is unusable, so
+    /// it cannot run on before it has. POSIX (sigaction, sigprocmask) leaves
+    /// the outcome undefined when `sig` is ignored or blocked. Only a handler
+    /// that can be entered now is kept; anything else ends in the default
+    /// action.
+    ///
+    /// `take` takes the oldest `sig` first, so the fault becomes that one: it
+    /// replaces the oldest pending `sig`, as POSIX (2.4.1) allows for a signal
+    /// generated again while it is pending, and those behind it stay. It needs
+    /// no memory, and it is this thread's, so no other thread can accept it.
     pub fn raise_unavoidable(&mut self, sig: u32, info: SigInfo) {
-        if self.is_blocked(sig) || self.get_handler(sig).is_ignore() {
+        let bit = sig_mask(sig);
+        let action = *self.get_handler(sig);
+        let enterable = action.is_handler() && self.blocked() & bit == 0;
+        if !enterable && !action.is_default() {
             self.set_handler(sig, SignalAction::default());
             self.mark_group_reset(sig);
-            self.unblock_signals(sig_mask(sig));
         }
-        self.clear_pending(sig);
-        self.set_pending_info(sig, info);
+        self.thread.blocked.fetch_and(!bit, Ordering::Relaxed);
+
+        let mut process = false;
+        let mut instances = self.queued.iter_mut().filter(|i| i.sig == sig);
+        if let Some(oldest) = instances.next() {
+            oldest.info = info;
+            oldest.process = false;
+            if let Some(timer) = oldest.timer.take() {
+                timer.discard();
+            }
+            process = instances.any(|i| i.process);
+        } else {
+            self.handlers.info[(sig - 1) as usize] = info;
+        }
+        self.pending |= bit;
+        if !process {
+            self.process_pending &= !bit;
+        }
+        self.thread.return_work.store(true, Ordering::Release);
+        self.sync_mirror();
     }
 
     /// Mark a signal the kernel generated as pending (si_code SI_KERNEL).
@@ -1299,9 +1336,10 @@ impl SignalState {
         }
         let bit = sig_mask(sig);
         if is_realtime(sig) {
-            if self.queued.try_reserve(1).is_err() {
+            if !self.reserve_instance() {
                 return false;
             }
+            self.queue_ordinary_pending(sig);
             let seq = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed);
             self.queued.push(Instance { sig, info, seq, process, timer: None });
         } else if self.pending & bit == 0 {
@@ -1327,7 +1365,8 @@ impl SignalState {
     /// Make realtime signal `sig`, which `discards` does not discard, pending
     /// without queuing an instance. As with a standard signal, one already
     /// pending stands for this one too, and otherwise `take` finds `info` in
-    /// the signal's slot.
+    /// the signal's slot, or in the instance `queue_ordinary_pending` gives it
+    /// when another `sig` is queued behind it.
     pub fn pend_unqueued(&mut self, sig: u32, info: SigInfo, process: bool) {
         let bit = sig_mask(sig);
         if self.pending & bit != 0 {
@@ -1413,8 +1452,8 @@ impl SignalState {
         self.queued.try_reserve(count.saturating_mul(2)).is_ok()
     }
 
-    /// Make room for what `accept_moved` will queue: an instance, and an
-    /// ordinary pending standard signal it keeps ahead of it
+    /// Make room for what `try_generate` or `accept_moved` will queue: an
+    /// instance, and one for a signal already pending without any
     /// (`queue_ordinary_pending`), so that it allocates nothing. False when
     /// there is no memory for them.
     pub fn reserve_instance(&mut self) -> bool {

@@ -333,6 +333,14 @@
         {
           "id": "exit-closes",
           "title": "_exit closes every descriptor the child held"
+        },
+        {
+          "id": "any-thread",
+          "title": "A child is reported to whichever thread waits for it, and two threads reap one of two children each"
+        },
+        {
+          "id": "stopped-threads",
+          "title": "WUNTRACED reports the stop of a process whose first thread has ended"
         }
       ]
     },

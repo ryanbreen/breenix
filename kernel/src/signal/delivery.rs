@@ -1326,13 +1326,15 @@ pub fn notify_parent_of_job_change_locked(
     } else { None };
     let Some(parent) = manager.get_process_mut(notification.parent_pid) else { return; };
     let signal_eligible = parent.signals.has_deliverable_signals();
-    let Some(parent_tid) = parent.main_thread.as_ref().map(|thread| thread.id) else {
-        return;
-    };
-    // `Scheduler::unblock_for_job_change`: waitpid always, a signal wait when
-    // the SIGCHLD is deliverable.
-    crate::task::scheduler::wake_for_child_exit(parent_tid);
-    if signal_eligible {
+    let parent_tid = parent.main_thread.as_ref().map(|thread| thread.id);
+    // waitpid always, in whichever threads of the parent wait: the child is
+    // the process's. A signal wait when the SIGCHLD is deliverable.
+    if let Some(group) = manager.thread_group_of(notification.parent_pid) {
+        for thread in manager.group_rows(group).filter_map(|row| row.main_thread.as_ref()) {
+            crate::task::scheduler::wake_for_child_exit(thread.id);
+        }
+    }
+    if let Some(parent_tid) = parent_tid.filter(|_| signal_eligible) {
         crate::task::scheduler::wake_for_signal(parent_tid, false);
     }
     if let Some(tid) = signal_wake {
@@ -1396,6 +1398,12 @@ fn stop_thread_group(
     complete_stop_report(manager, group, caller_tid);
 }
 
+/// The signal that stopped thread group `group`, while it is stopped. Every
+/// thread still running or able to run is marked (`stop_thread_group`).
+fn group_stop(manager: &ProcessManager, group: u64) -> Option<u32> {
+    manager.group_rows(group).find_map(|row| row.job.stopped)
+}
+
 /// Report thread group `group`'s stop to its parent once no thread of it can
 /// still be running in user mode: each is blocked, terminated, or
 /// `caller_tid`, which is in the kernel and is held before it returns. Called
@@ -1426,10 +1434,12 @@ fn complete_stop_report(manager: &mut ProcessManager, group: u64, caller_tid: Op
     if !quiescent {
         return;
     }
-    let Some(row) = manager.get_process_mut(leader) else {
+    // A leader whose thread has ended is no longer stopped, or anything else:
+    // the stop is that of the threads still in the group.
+    let Some(sig) = group_stop(manager, group) else {
         return;
     };
-    let Some(sig) = row.job.stopped else {
+    let Some(row) = manager.get_process_mut(leader) else {
         return;
     };
     row.job.report_owed = false;
@@ -1473,7 +1483,7 @@ pub fn generate_stop_locked(
         return false;
     }
     // Already stopped: there is nothing more to take or report.
-    if process.job.stopped.is_some() {
+    if group_stop(manager, group).is_some() {
         return true;
     }
     if sig != SIGSTOP && manager.process_group_is_orphaned(process.pgid) {
@@ -2030,7 +2040,7 @@ fn exit_on_syscall_return(exit_code: i32) -> ! {
 ///
 /// This function:
 /// 1. Sends SIGCHLD to the parent process
-/// 2. Unblocks the parent's main thread if it's blocked on waitpid
+/// 2. Unblocks the parent's threads that are blocked on waitpid
 ///
 /// This is critical for waitpid() to work correctly when children are killed by signals.
 ///
@@ -2049,7 +2059,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
 
     // Get process manager to find and update parent
     // This is safe because we're called after the caller released their lock
-    let (parent_thread_id, auto_reaped, signal_wake) = {
+    let (parent_thread_id, waiters, auto_reaped, signal_wake) = {
         let mut manager_guard = crate::process::manager();
         let Some(ref mut manager) = *manager_guard else {
             log::warn!("notify_parent_of_termination_deferred: no process manager");
@@ -2084,7 +2094,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
             );
             None
         };
-        (parent_thread_id, auto_reaped, signal_wake)
+        (parent_thread_id, manager.child_waiters(parent_pid), auto_reaped, signal_wake)
         // manager_guard is dropped here
     };
     drop(auto_reaped);
@@ -2092,10 +2102,10 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         crate::task::scheduler::wake_for_signal(tid, true);
     }
 
-    // Unblock parent thread if it's waiting on waitpid or sigsuspend
+    // Wake the parent's threads blocked in waitpid (BlockedOnChildExit).
+    crate::task::process_task::wake_child_waiters(waiters, child_pid);
+    // Unblock the parent's thread if it's waiting on sigsuspend
     if let Some((parent_tid, signal_eligible)) = parent_thread_id {
-        // Wake parent if blocked in waitpid (BlockedOnChildExit)
-        crate::task::scheduler::wake_for_child_exit(parent_tid);
         // A child exit wakes waitpid even when SIGCHLD is ignored or blocked.
         // Signal waits only wake when there is actual delivery work.
         if signal_eligible {

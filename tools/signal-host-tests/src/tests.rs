@@ -107,6 +107,68 @@ fn a_fault_cannot_be_blocked_or_ignored() {
     }
 }
 
+/// A fault is taken before a signal of its number that was pending already,
+/// whose place it takes; a timer's signal behind that one stays, and the timer
+/// whose signal was displaced can send another. The fault is the thread's own.
+#[test]
+fn a_fault_takes_the_oldest_place_of_its_signal() {
+    let mut s = state();
+    s.set_handler(SIGSEGV, SignalAction { handler: 0x1000, mask: 0, flags: 0, restorer: 0 });
+    let timers = [Arc::new(TimerSignal::default()), Arc::new(TimerSignal::default())];
+    for (id, timer) in timers.iter().enumerate() {
+        assert!(s.reserve_timer_signal());
+        s.queue_timer_signal(SIGSEGV, SigInfo::timer(id as i32, 0), true, timer.clone());
+    }
+    s.raise_unavoidable(SIGSEGV, SigInfo::fault(1, 0xdead000));
+    assert_eq!(timers.each_ref().map(|timer| timer.discards.load(Ordering::Relaxed)), [1, 0]);
+    assert!(s.get_handler(SIGSEGV).is_handler());
+    assert_eq!(s.take(SIGSEGV).fields[0], 0xdead000, "si_addr");
+    assert_eq!(s.next_deliverable_signal(), Some(SIGSEGV), "the second timer's signal was lost");
+    assert_eq!(s.take(SIGSEGV).fields[0], 1, "si_timerid");
+    assert_eq!(s.pending_set(), 0);
+
+    s.set_process_pending(SIGSEGV);
+    s.raise_unavoidable(SIGSEGV, SigInfo::fault(1, 0xdead000));
+    assert_eq!(s.process_pending, 0, "another thread could accept the fault");
+}
+
+/// A timer that expires, or a kill that is sent, after the row's collection
+/// interrupts the thread but is not delivered: it has no siginfo on the row
+/// until the next collection.
+#[test]
+fn a_signal_not_yet_collected_is_not_delivered() {
+    let mut s = state();
+    let caught = SignalAction { handler: 0x1000, mask: 0, flags: 0, restorer: 0 };
+    for sig in [SIGALRM, SIGUSR1, SIGUSR2] {
+        s.set_handler(sig, caught);
+    }
+    s.thread.posix_pending.store(sig_mask(SIGUSR1), Ordering::Release);
+    s.thread.timer_pending.store(sig_mask(SIGALRM), Ordering::Release);
+    assert!(s.thread.post_sent(SIGUSR2, 7, 0, false));
+    assert_eq!(s.next_deliverable_signal(), None);
+    assert!(s.has_deliverable_signals() && s.thread.needs_return_check());
+    assert!(!s.interruption_restarts(), "the handler was installed without SA_RESTART");
+    s.collect_sent_signals();
+    assert_eq!(s.next_deliverable_signal(), Some(SIGUSR2));
+    assert_eq!(s.take(SIGUSR2).fields[0], 7, "si_pid");
+    assert_eq!(s.next_deliverable_signal(), None);
+}
+
+/// A realtime signal kill left pending without an instance is delivered before
+/// one sigqueue queues after it, and neither is lost.
+#[test]
+fn a_realtime_signal_without_an_instance_keeps_its_place() {
+    let mut s = state();
+    s.pend_unqueued(SIGRTMIN, SigInfo::sender(SI_USER, 7, 0), true);
+    assert!(s.try_generate(SIGRTMIN, SigInfo::sender(SI_QUEUE, 8, 0), false));
+    assert_eq!(s.next_info(SIGRTMIN).fields[0], 7);
+    assert_eq!(s.take(SIGRTMIN).fields[0], 7);
+    assert_eq!(s.process_pending, 0, "the instance left was sent to the thread");
+    assert_eq!(s.next_deliverable_signal(), Some(SIGRTMIN), "the queued instance was lost");
+    assert_eq!(s.take(SIGRTMIN).fields[0], 8);
+    assert_eq!(s.pending_set(), 0);
+}
+
 /// A realtime signal with no memory for an instance is pending all the same,
 /// once, with its siginfo, and the return path is asked to deliver it.
 #[test]
@@ -169,4 +231,6 @@ fn a_new_thread_starts_with_its_creators_filters() {
 }
 
 use crate::seccomp::{Compiler, Insn};
+use crate::signal::timers::TimerSignal;
+use alloc::sync::Arc;
 use crate::signal::types::{AltStack, IntervalTimer, Itimerval, SigInfo, SignalAction, Timeval};

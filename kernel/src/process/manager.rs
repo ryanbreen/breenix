@@ -107,8 +107,36 @@ impl ProcessRowMap for BTreeMap<ProcessId, Process> {
 /// Done by `process_task::wake_group_parent`.
 pub(crate) struct GroupExited {
     pub(crate) signal_wake: Option<u64>,
-    pub(crate) parent_tid: Option<u64>,
+    pub(crate) waiters: Option<ChildWaiters>,
     pub(crate) reaped: Option<Process>,
+}
+
+/// The threads of a process to wake for a change of one of its children. A
+/// child belongs to the whole process (POSIX wait), so any thread may be the
+/// one waiting for it. An exit names them under PROCESS_MANAGER, without
+/// allocating, and wakes them once it is released
+/// (`process_task::wake_child_waiters`); a thread that starts to wait later
+/// sees the change itself. A process with more threads than fit is named in
+/// turns, each after the last row of the one before.
+#[derive(Clone, Copy)]
+pub(crate) struct ChildWaiters {
+    group: u64,
+    threads: [u64; Self::ROOM],
+    count: usize,
+    last: ProcessId,
+}
+
+impl ChildWaiters {
+    const ROOM: usize = 8;
+
+    pub(crate) fn threads(&self) -> &[u64] {
+        &self.threads[..self.count]
+    }
+
+    /// Whether there may be more threads than these.
+    pub(crate) fn full(&self) -> bool {
+        self.count == Self::ROOM
+    }
 }
 
 /// Outcome of the two-event join's reap arm.
@@ -3031,6 +3059,27 @@ impl ProcessManager {
         }
     }
 
+    /// The threads of `parent`'s process to wake for a change of its child.
+    pub(crate) fn child_waiters(&self, parent: ProcessId) -> Option<ChildWaiters> {
+        self.child_waiters_after(self.thread_group_of(parent)?, None)
+    }
+
+    /// The threads that follow `waiters`, which was full.
+    pub(crate) fn more_child_waiters(&self, waiters: &ChildWaiters) -> Option<ChildWaiters> {
+        self.child_waiters_after(waiters.group, Some(waiters.last))
+    }
+
+    fn child_waiters_after(&self, group: u64, after: Option<ProcessId>) -> Option<ChildWaiters> {
+        let mut waiters = ChildWaiters { group, threads: [0; ChildWaiters::ROOM], count: 0, last: ProcessId::new(group) };
+        let rows = self.group_rows(group).filter(|row| after.map_or(true, |after| row.id > after));
+        for (row, thread) in rows.filter_map(|row| Some((row, row.main_thread.as_ref()?))).take(ChildWaiters::ROOM) {
+            waiters.threads[waiters.count] = thread.id;
+            waiters.count += 1;
+            waiters.last = row.id;
+        }
+        (waiters.count != 0).then_some(waiters)
+    }
+
     /// Children wait may collect across all rows in its POSIX thread group,
     /// including an exited leader whose children still belong to the group.
     pub(crate) fn wait_children(&self, pid: ProcessId, own_only: bool) -> Result<Vec<ProcessId>, u64> {
@@ -3197,7 +3246,7 @@ impl ProcessManager {
             _ => {
                 return GroupExited {
                     signal_wake: None,
-                    parent_tid: None,
+                    waiters: None,
                     reaped: None,
                 }
             }
@@ -3213,14 +3262,11 @@ impl ProcessManager {
             }
             _ => None,
         };
-        let parent_tid = parent
-            .and_then(|parent| self.processes.live_row(&parent))
-            .and_then(|row| row.main_thread.as_ref())
-            .map(|thread| thread.id);
+        let waiters = parent.and_then(|parent| self.child_waiters(parent));
         let reaped = self.reap_if_unwaited(leader);
         GroupExited {
             signal_wake,
-            parent_tid,
+            waiters,
             reaped,
         }
     }
