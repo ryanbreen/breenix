@@ -724,7 +724,7 @@ fn exit_by_signal_aarch64(sig: u32, custody: Option<crate::task::thread::KillCus
             // thread's fatal signal) killed it: the process's death is reported
             // once, by the thread that ended it, not once per thread (F4).
             let group_peer = sig == crate::signal::constants::SIGKILL
-                && process.group_exit_code.is_some()
+                && process.group_end_status.is_some()
                 && process.thread_group_id.is_some_and(|group| group != pid.as_u64());
             (
                 pid,

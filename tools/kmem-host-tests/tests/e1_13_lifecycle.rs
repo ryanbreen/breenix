@@ -829,7 +829,7 @@ fn exec_settles_its_credentials_before_the_kill() {
     let delivery = code("kernel/src/signal/delivery.rs");
     let exec = code("kernel/src/syscall/exec.rs");
     let mut failures = Vec::new();
-    if !flat(function(&handlers, "change_credentials")).contains("caller.group_exit_code.is_some()") {
+    if !flat(function(&handlers, "change_credentials")).contains("caller.group_end_status.is_some()") {
         failures.push("change_credentials lets a thread an exec ended change the process's identity".to_string());
     }
     let terminate = flat(function(&delivery, "terminate_peers_for_exec"));

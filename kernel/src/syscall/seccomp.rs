@@ -124,7 +124,7 @@ pub fn refusal(thread: &ThreadSignals, number: u64, ip: u64, args: [u64; 6]) -> 
             crate::process::with_process_manager(|manager| {
                 let (pid, row) = manager.find_process_by_thread(tid)?;
                 // A process already ending keeps the status it ends with.
-                let code = row.group_exit_code.unwrap_or(sigsys);
+                let code = row.group_end_status.unwrap_or(sigsys);
                 // The last thread takes the process with it.
                 Some((code, (process || !manager.group_has_other_live_rows(pid)).then_some(pid)))
             })

@@ -61,7 +61,7 @@ pub fn sys_kill(pid: i64, sig: i32) -> SyscallResult {
 /// its group's, and IDs only increase: a process a holder forks before the
 /// walk reaches its thread group ID is found by the walk. A holder that is
 /// inside fork, clone, or spawn when SIGKILL finds it is marked as exiting
-/// (`claim_kill_locked` sets `group_exit_code`), and each of those refuses to
+/// (`claim_kill_locked` sets `group_end_status`), and each of those refuses to
 /// publish a child for a parent so marked. So one SIGKILL leaves no holder
 /// alive that was forked from a holder it found.
 /// claim-lint:ok: userspace/programs/src/suite_sched_needs.rs (login-tag-chain)
@@ -299,7 +299,7 @@ pub(crate) fn claim_kill_locked(
 ) -> bool {
     if let Some(process) = manager.get_process_mut(victim) {
         // A deferred kill reports this status, not SIGKILL's own.
-        process.group_exit_code.get_or_insert(exit_code);
+        process.group_end_status.get_or_insert(exit_code);
         process.signals.set_pending(SIGKILL);
         if process.exec_owner_pending {
             return false;
@@ -367,13 +367,6 @@ impl Sender {
             Sender::Process { row, .. } => Some(row),
             Sender::Kernel | Sender::KernelToImage(_) => None,
         }
-    }
-
-    /// Whether a realtime signal from this sender with `info` that cannot be
-    /// queued is still generated, without an instance of its own: the
-    /// kernel's, and kill's (SI_USER). Any other fails with EAGAIN (Linux).
-    fn may_lose_info(&self, info: &SigInfo) -> bool {
-        matches!(*self, Sender::Kernel | Sender::KernelToImage(_)) || info.code == SI_USER
     }
 
     /// Whether this sender may send `sig` to `target` (POSIX kill): a
@@ -699,13 +692,15 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
         if let Some(process) = manager.get_process_mut(recipient) {
             let process_directed = to == Recipient::Process;
             if at_limit || !process.signals.try_generate(sig, info, process_directed) {
-                // Not queued: sigqueue and tgkill fail; kill and the kernel
-                // still generate the signal while none of it is pending, as
-                // on Linux.
-                if !sender.may_lose_info(&info) {
+                // sigqueue(3), rt_sigqueueinfo(2), and tgkill(2) fail with
+                // EAGAIN. kill has no such error, and getrlimit(2) says it can
+                // queue one instance of a signal whatever the limit is. The
+                // kernel has nobody to tell. The signal of either becomes
+                // pending without an instance of its own.
+                if sender.row().is_some() && info.code != SI_USER {
                     return SyscallResult::Err(EAGAIN as u64);
                 }
-                process.signals.generate_unqueued(sig, info, process_directed);
+                process.signals.pend_unqueued(sig, info, process_directed);
             }
 
             // A stopped process runs nothing until SIGCONT; what is pending
@@ -1443,7 +1438,7 @@ pub fn sys_sigreturn_with_frame(frame: &mut super::handler::SyscallFrame) -> Sys
         if let Some(ref mut manager) = *manager_guard {
             if let Some((_, process)) = manager.find_process_by_thread_mut(current_thread_id) {
                 process.signals.set_blocked(sigmask);
-                restore_alt_stack(process, &uc_stack, handler_sp);
+                apply_frame_alt_stack(process, &uc_stack, handler_sp);
             }
             manager.route_pending_signals_to(current_thread_id);
         }
@@ -1466,7 +1461,7 @@ fn force_sigreturn_segv(thread_id: u64) {
     let mut manager_guard = crate::process::manager();
     if let Some(ref mut manager) = *manager_guard {
         if let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) {
-            process.signals.force_signal(SIGSEGV, SigInfo::kernel());
+            process.signals.raise_unavoidable(SIGSEGV, SigInfo::kernel());
         }
     }
 }
@@ -1542,7 +1537,7 @@ pub fn sys_sigaltstack(ss: u64, old_ss: u64, user_sp: u64) -> SyscallResult {
         };
 
         let alt = process.signals.alt_stack();
-        (alt.stack_t(user_sp), alt.on_stack(user_sp))
+        (alt.stack_t(user_sp), alt.contains_sp(user_sp))
     };
 
     if old_ss != 0 {
@@ -1647,16 +1642,20 @@ fn alt_stack_from(new_stack: &StackT) -> Result<crate::signal::types::AltStack, 
     })
 }
 
-/// rt_sigreturn's half of sigaltstack, as Linux's restore_altstack: the
-/// alternate stack the frame's `uc_stack` names (which the handler may have
-/// changed) is installed, unless the thread, at `sp`, is running on the
-/// current one. A `uc_stack` sigaltstack would refuse leaves it unchanged.
-fn restore_alt_stack(process: &mut crate::process::Process, uc_stack: &StackT, sp: u64) {
-    if process.signals.alt_stack().on_stack(sp) {
+/// rt_sigreturn, with the stack pointer at `sp`, puts back the alternate stack
+/// the frame saved in `uc_stack` (sigreturn(2)), as sigaltstack would set it:
+/// not while the thread runs on the current one, and not to a stack
+/// sigaltstack refuses. A handler may have changed either, and sigreturn has
+/// no error for it, so the current stack then stays. PROCESS_MANAGER held.
+fn apply_frame_alt_stack(process: &mut crate::process::Process, uc_stack: &StackT, sp: u64) {
+    let current = *process.signals.alt_stack();
+    if current.contains_sp(sp) {
         return;
     }
-    if let Ok(alt) = alt_stack_from(uc_stack) {
-        process.signals.set_alt_stack(alt);
+    if let Ok(saved) = alt_stack_from(uc_stack) {
+        if saved != current {
+            process.signals.set_alt_stack(saved);
+        }
     }
 }
 
@@ -2071,7 +2070,7 @@ pub fn sys_sigreturn_with_frame_aarch64(
         if let Some(ref mut manager) = *manager_guard {
             if let Some((_, process)) = manager.find_process_by_thread_mut(current_thread_id) {
                 process.signals.set_blocked(sigmask);
-                restore_alt_stack(process, &uc_stack, sp);
+                apply_frame_alt_stack(process, &uc_stack, sp);
             }
             manager.route_pending_signals_to(current_thread_id);
         }

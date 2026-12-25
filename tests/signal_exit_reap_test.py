@@ -34,8 +34,13 @@ pub(crate) use trace_count;
 type ProcessId = u64;
 struct Thread { id: u64 }
 impl Thread { fn id(&self) -> u64 { self.id } }
+#[derive(Default)]
+struct ThreadSignals { row_reaped: core::sync::atomic::AtomicBool }
+#[derive(Default)]
+struct SignalState { thread: ThreadSignals }
 struct Process {
     main_thread: Option<Thread>,
+    signals: SignalState,
     unqueued_fatal_exit: Option<i32>,
     terminated: bool,
     reaped: Option<(ProcessId, i32)>,
@@ -111,7 +116,7 @@ fn both_orderings_release_every_resource() {
                 let [cwd, root, files, mappings, free_gaps] = resources.map(|_| Rc::new(()));
                 let refs = [&cwd, &root, &files, &mappings, &free_gaps].map(Rc::downgrade);
                 let mut rows = [(2, Process {
-                    main_thread: Some(Thread { id: 3 }), unqueued_fatal_exit: None,
+                    main_thread: Some(Thread { id: 3 }), signals: SignalState::default(), unqueued_fatal_exit: None,
                     terminated: false, reaped: None,
                     dirs: Some((cwd, root)), files: Some(files),
                     mappings: Some(mappings), free_gaps: Some(free_gaps),

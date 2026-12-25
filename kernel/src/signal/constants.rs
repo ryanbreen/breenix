@@ -164,14 +164,10 @@ pub const fn sig_mask(sig: u32) -> u64 {
 /// Signals that cannot be caught, blocked, or ignored
 pub const UNCATCHABLE_SIGNALS: u64 = sig_mask(SIGKILL) | sig_mask(SIGSTOP);
 
-/// Signals a fault raises, which are taken before any other pending signal
-/// so that the handler sees the fault's context (as Linux's next_signal).
-pub const SYNCHRONOUS_SIGNALS: u64 = sig_mask(SIGSEGV)
-    | sig_mask(SIGBUS)
-    | sig_mask(SIGILL)
-    | sig_mask(SIGTRAP)
-    | sig_mask(SIGFPE)
-    | sig_mask(SIGSYS);
+/// The signals a faulting instruction raises, whose si_addr is the address of
+/// the fault (sigaction(2), "The siginfo_t argument to a SA_SIGINFO handler").
+pub const FAULT_SIGNALS: u64 =
+    sig_mask(SIGILL) | sig_mask(SIGTRAP) | sig_mask(SIGBUS) | sig_mask(SIGFPE) | sig_mask(SIGSEGV);
 
 /// Check if a signal number is valid
 #[inline]

@@ -215,7 +215,7 @@ mod process {
         pub fn group_rows(&self, group: u64) -> impl Iterator<Item = &Process> {
             self.rows.iter().filter(move |row| !row.exited && row.thread_group_id.unwrap_or(row.id.0) == group)
         }
-        pub fn pgrp_is_orphaned(&self, _: ProcessId, _: Option<ProcessId>) -> bool {
+        pub fn process_group_is_orphaned(&self, _: ProcessId, _: Option<ProcessId>) -> bool {
             self.orphaned
         }
     }

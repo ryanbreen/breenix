@@ -107,8 +107,38 @@ impl ProcessRowMap for BTreeMap<ProcessId, Process> {
 /// Done by `process_task::wake_group_parent`.
 pub(crate) struct GroupExited {
     pub(crate) signal_wake: Option<u64>,
-    pub(crate) parent_tid: Option<u64>,
+    pub(crate) waiters: Option<ChildWaiters>,
     pub(crate) reaped: Option<Process>,
+}
+
+/// The threads of a process to wake for a change of one of its children: its
+/// exit, stop, or continue, or that another thread has reaped it. A child
+/// belongs to the whole process (POSIX wait), so any thread may be waiting for
+/// it. Whoever makes the change names them in the same PROCESS_MANAGER hold,
+/// without allocating, and wakes them once it is released
+/// (`process_task::wake_child_waiters`); a thread that starts to wait later
+/// sees the change itself. So when a child is reaped before its exit has named
+/// the waiters, the reap wakes them. A process with more threads than fit is
+/// named in turns, each after the last row of the one before.
+#[derive(Clone, Copy)]
+pub(crate) struct ChildWaiters {
+    group: u64,
+    threads: [u64; Self::ROOM],
+    count: usize,
+    last: ProcessId,
+}
+
+impl ChildWaiters {
+    const ROOM: usize = 8;
+
+    pub(crate) fn threads(&self) -> &[u64] {
+        &self.threads[..self.count]
+    }
+
+    /// Whether there may be more threads than these.
+    pub(crate) fn full(&self) -> bool {
+        self.count == Self::ROOM
+    }
 }
 
 /// Outcome of the two-event join's reap arm.
@@ -1416,7 +1446,7 @@ impl ProcessManager {
             // found it inside this call) starts no process, as a fork refuses
             // (`end_fork_copy`): a group or login-session kill that already
             // passed it would miss the child.
-            if parent.group_exit_code.is_some() {
+            if parent.group_end_status.is_some() {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
@@ -1987,7 +2017,7 @@ impl ProcessManager {
             // found it inside this call) starts no process, as a fork refuses
             // (`end_fork_copy`): a group or login-session kill that already
             // passed it would miss the child.
-            if parent.group_exit_code.is_some() {
+            if parent.group_end_status.is_some() {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
@@ -2719,96 +2749,94 @@ impl ProcessManager {
             .map(|(pid, p)| (*pid, p))
     }
 
-    /// Whether process group `pgid` is orphaned (POSIX): no member has a parent
-    /// in a different process group of the same session. As in Linux, members
-    /// that have exited, `ignore`, and members whose parent is the designated
-    /// init or has exited do not count; a group with no counted member is
-    /// orphaned.
-    pub fn pgrp_is_orphaned(&self, pgid: ProcessId, ignore: Option<ProcessId>) -> bool {
-        let init = self.designated_init;
-        !self.processes.values().any(|member| {
-            !member.is_terminated()
-                && member.pgid == pgid
-                && Some(member.id) != ignore
-                && member
-                    .parent
-                    .filter(|&parent| Some(parent) != init)
-                    .and_then(|parent| self.processes.live_row(&parent))
-                    .is_some_and(|parent| {
-                        !parent.is_terminated() && parent.pgid != pgid && parent.sid == member.sid
-                    })
-        })
+    /// Whether process group `pgid` is orphaned (POSIX.1-2024, "Orphaned
+    /// Process Group"): no member has a parent in another group of its session,
+    /// which could continue the group once it stopped. Only a process still
+    /// running counts, as the member or as its parent.
+    pub fn process_group_is_orphaned(&self, pgid: ProcessId) -> bool {
+        !self
+            .processes
+            .values()
+            .any(|row| row.pgid == pgid && !row.is_terminated() && self.has_job_parent(row))
     }
 
-    /// Whether process group `pgid` has a member stopped by a stop signal.
-    pub fn pgrp_has_stopped_member(&self, pgid: ProcessId) -> bool {
-        self.processes.values().any(|member| {
-            !member.is_terminated() && member.pgid == pgid && member.job.stopped.is_some()
-        })
+    /// Whether the parent of `row`'s process keeps `row`'s group from being
+    /// orphaned: it runs, in the same session and in another group. The parent
+    /// is the one of the row that leads the thread group. Designated init only
+    /// adopts processes and continues no job, so it is not such a parent, in
+    /// whatever session it runs.
+    fn has_job_parent(&self, row: &Process) -> bool {
+        let leader = row.thread_group_id.map_or(row.id, ProcessId::new);
+        self.processes
+            .live_row(&leader)
+            .and_then(|leader| self.processes.live_row(&leader.parent?))
+            .is_some_and(|parent| {
+                !parent.is_terminated()
+                    && self.designated_init != Some(parent.thread_group_id.map_or(parent.id, ProcessId::new))
+                    && parent.sid == row.sid
+                    && parent.pgid != row.pgid
+            })
     }
 
-    /// Mark the process groups the exit of `exiting` leaves orphaned while
-    /// they have a stopped member; POSIX has each sent SIGHUP and then
-    /// SIGCONT. Called once `exiting` has terminated and `children`, its
-    /// former children, have been reparented. A group counts when `exiting`
-    /// was what kept it connected to its session: its own group, when its
-    /// parent is in another group of the same session, and the group of each
-    /// child in another group of the same session.
-    ///
-    /// The exit cannot be refused memory, so no list of groups is built
-    /// (E1-13b): each member of a group found is marked with the group
-    /// (`JobControl::orphan_hangup`), and the exit's caller takes the marked
-    /// groups one at a time after PROCESS_MANAGER is released
-    /// (`take_orphaned_group`). A group already marked, by this exit's walk or
-    /// by another exit whose signals are not yet sent, is not marked again.
-    /// Returns whether a group was marked.
-    ///
-    /// Answered once per row: an exit can pass through more than one exit path
-    /// (a signal death terminates the row before its thread's exit hook runs),
-    /// and the first to ask is the one that reports.
+    /// Mark each process group the exit of `exiting` has orphaned and that has
+    /// a stopped member, which POSIX _exit then sends SIGHUP and SIGCONT
+    /// (`take_orphaned_group`), and return whether there is one. `exiting` has
+    /// terminated, and `children`, which were its children, have their new
+    /// parent. More than one exit path can come here for one row, and only
+    /// the first looks. The rows are walked in place, and most exits find no
+    /// stopped process and walk them once. Nothing is allocated (E1-13b).
     pub fn mark_groups_orphaned_by_exit(
         &mut self,
         exiting: ProcessId,
         children: &ChildList,
     ) -> bool {
         match self.processes.live_row_mut(&exiting) {
-            Some(row) if !row.job.orphan_check_done => row.job.orphan_check_done = true,
+            Some(row) if !row.job.orphans_sought => row.job.orphans_sought = true,
             _ => return false,
         }
-        let Some(me) = self.processes.live_row(&exiting) else {
-            return false;
-        };
-        let (my_pgid, my_sid) = (me.pgid, me.sid);
-        let own = me
-            .parent
-            .and_then(|parent| self.processes.live_row(&parent))
-            .is_some_and(|parent| parent.pgid != my_pgid && parent.sid == my_sid);
         let mut marked = false;
-        if own {
-            marked |= self.mark_orphaned_group(my_pgid, exiting);
-        }
-        for child in children.iter() {
-            let pgid = match self.processes.live_row(child) {
-                Some(row) if row.pgid != my_pgid && row.sid == my_sid => row.pgid,
-                _ => continue,
+        loop {
+            let orphaned = self
+                .processes
+                .values()
+                .filter(|row| {
+                    row.job.stopped.is_some() && row.job.orphan_hangup.is_none() && !row.is_terminated()
+                })
+                .map(|row| row.pgid)
+                .find(|&pgid| {
+                    self.exit_cut_job_parent(exiting, children, pgid) && self.process_group_is_orphaned(pgid)
+                });
+            let Some(pgid) = orphaned else {
+                return marked;
             };
-            marked |= self.mark_orphaned_group(pgid, exiting);
+            // The stopped member found above is marked here, so the loop ends.
+            self.mark_orphan_hangup(pgid);
+            marked = true;
         }
-        marked
     }
 
-    /// Mark each member of `pgid` with it, when the group is not marked yet,
-    /// is orphaned once `exiting` is gone and has a stopped member. Returns
-    /// whether it marked the group.
-    fn mark_orphaned_group(&mut self, pgid: ProcessId, exiting: ProcessId) -> bool {
-        let marked = self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid));
-        if marked || !self.pgrp_is_orphaned(pgid, Some(exiting)) || !self.pgrp_has_stopped_member(pgid) {
+    /// Whether group `pgid` had, until `exiting` ended, a member and a parent
+    /// that kept it from being orphaned (`has_job_parent`), of which `exiting`
+    /// was one: the member, or the parent of one of `children`. A group that
+    /// had none was orphaned before this exit.
+    fn exit_cut_job_parent(&self, exiting: ProcessId, children: &ChildList, pgid: ProcessId) -> bool {
+        let Some(gone) = self.processes.live_row(&exiting) else {
             return false;
+        };
+        if gone.pgid == pgid {
+            return self.has_job_parent(gone);
         }
-        for row in self.processes.values_mut().filter(|row| !row.is_terminated() && row.pgid == pgid) {
+        children.iter().filter_map(|child| self.processes.live_row(child)).any(|child| {
+            child.pgid == pgid && child.sid == gone.sid && self.group_rows(child.id.as_u64()).next().is_some()
+        })
+    }
+
+    /// Mark the members of group `pgid` as owed SIGHUP and SIGCONT. A
+    /// tombstone is no member.
+    fn mark_orphan_hangup(&mut self, pgid: ProcessId) {
+        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
             row.job.orphan_hangup = Some(pgid);
         }
-        true
     }
 
     /// Keep group `pgid`'s pending SIGHUP and SIGCONT when a row carrying its
@@ -2826,9 +2854,7 @@ impl ProcessManager {
         if self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid)) {
             return;
         }
-        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
-            row.job.orphan_hangup = Some(pgid);
-        }
+        self.mark_orphan_hangup(pgid);
     }
 
     /// Move the rows of process `group` (its thread group) into process group
@@ -3035,6 +3061,42 @@ impl ProcessManager {
         }
     }
 
+    /// The threads of `parent`'s process to wake for a change of its child.
+    pub(crate) fn child_waiters(&self, parent: ProcessId) -> Option<ChildWaiters> {
+        self.child_waiters_after(self.thread_group_of(parent)?, None, None)
+    }
+
+    /// The other threads of `reaper`'s process, to wake when `reaper` has
+    /// reaped a child: what each waits for may no longer exist (ECHILD).
+    pub(crate) fn child_waiters_beside(&self, reaper: ProcessId) -> Option<ChildWaiters> {
+        self.child_waiters_after(self.thread_group_of(reaper)?, None, Some(reaper))
+    }
+
+    /// The threads that follow `waiters`, which was full. The reaper that
+    /// `child_waiters_beside` left out may be among them: it is not waiting,
+    /// so waking it does nothing.
+    pub(crate) fn more_child_waiters(&self, waiters: &ChildWaiters) -> Option<ChildWaiters> {
+        self.child_waiters_after(waiters.group, Some(waiters.last), None)
+    }
+
+    fn child_waiters_after(
+        &self,
+        group: u64,
+        after: Option<ProcessId>,
+        except: Option<ProcessId>,
+    ) -> Option<ChildWaiters> {
+        let mut waiters = ChildWaiters { group, threads: [0; ChildWaiters::ROOM], count: 0, last: ProcessId::new(group) };
+        let rows = self
+            .group_rows(group)
+            .filter(|row| after.map_or(true, |after| row.id > after) && except != Some(row.id));
+        for (row, thread) in rows.filter_map(|row| Some((row, row.main_thread.as_ref()?))).take(ChildWaiters::ROOM) {
+            waiters.threads[waiters.count] = thread.id;
+            waiters.count += 1;
+            waiters.last = row.id;
+        }
+        (waiters.count != 0).then_some(waiters)
+    }
+
     /// Children wait may collect across all rows in its POSIX thread group,
     /// including an exited leader whose children still belong to the group.
     pub(crate) fn wait_children(&self, pid: ProcessId, own_only: bool) -> Result<Vec<ProcessId>, u64> {
@@ -3201,7 +3263,7 @@ impl ProcessManager {
             _ => {
                 return GroupExited {
                     signal_wake: None,
-                    parent_tid: None,
+                    waiters: None,
                     reaped: None,
                 }
             }
@@ -3217,14 +3279,11 @@ impl ProcessManager {
             }
             _ => None,
         };
-        let parent_tid = parent
-            .and_then(|parent| self.processes.live_row(&parent))
-            .and_then(|row| row.main_thread.as_ref())
-            .map(|thread| thread.id);
+        let waiters = parent.and_then(|parent| self.child_waiters(parent));
         let reaped = self.reap_if_unwaited(leader);
         GroupExited {
             signal_wake,
-            parent_tid,
+            waiters,
             reaped,
         }
     }
@@ -3672,7 +3731,7 @@ impl ProcessManager {
         let refusal = match (copied, self.processes.live_row(&parent_pid)) {
             (Err(error), _) => Some(error),
             (Ok(()), None) => Some("Parent process not found"),
-            (Ok(()), Some(parent)) if parent.group_exit_code.is_some() => {
+            (Ok(()), Some(parent)) if parent.group_end_status.is_some() => {
                 Some("Parent process is exiting")
             }
             (Ok(()), Some(_)) => None,

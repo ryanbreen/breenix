@@ -350,9 +350,10 @@ fn is_default_stop(process: &Process, sig: u32) -> bool {
 
 /// Whether a thread of `process` has a stop to act on before it returns to
 /// user mode: the process is stopped, or its next deliverable signal stops
-/// it. A pending SIGKILL overrides both.
+/// it. A pending SIGKILL overrides both, and an exited process is not held.
 pub fn stop_pending_or_in_force(process: &Process) -> bool {
-    !sigkill_pending(process)
+    !process.is_terminated()
+        && !sigkill_pending(process)
         && (process.job.stopped.is_some()
             || process
                 .signals
@@ -360,13 +361,12 @@ pub fn stop_pending_or_in_force(process: &Process) -> bool {
                 .is_some_and(|sig| is_default_stop(process, sig)))
 }
 
-/// Raise fault signal `sig` for the thread of `process` whose instruction
-/// faulted, with its siginfo, as Linux's force_sig_fault: a blocked or
-/// ignored fault signal is unblocked and its action reset to SIG_DFL, since
-/// the faulting instruction cannot go on. Returns whether a handler will run
-/// for it; otherwise its default action ends the process. PM held.
+/// Raise `sig` with `info` for the thread of `process`'s row, whose
+/// instruction faulted, with PROCESS_MANAGER held. Returns whether a handler
+/// will run for it. When none will, the caller ends the process: the
+/// instruction would only fault again.
 pub fn raise_fault_signal(process: &mut Process, sig: u32, info: SigInfo) -> bool {
-    process.signals.force_signal(sig, info);
+    process.signals.raise_unavoidable(sig, info);
     process.signals.get_handler(sig).is_handler()
 }
 
@@ -496,22 +496,13 @@ fn enter_handler(process: &mut Process, sig: u32, action: &SignalAction) {
 
 /// The si_addr a fault signal reports, for the sigcontext's fault address.
 fn fault_address(sig: u32, info: &SigInfo) -> u64 {
-    if sig_mask(sig) & SYNCHRONOUS_SIGNALS != 0 && info.code > 0 {
+    if sig_mask(sig) & FAULT_SIGNALS != 0 && info.code > 0 {
         info.fields[0]
     } else {
         0
     }
 }
 
-/// Install the handler frame for `sig` and point `user_return` at the handler.
-/// Returns an error, with nothing changed but the stack bytes below the
-/// interrupted stack pointer, when the frame cannot be installed.
-///
-/// The frame is Linux's: the handler is called as
-/// `handler(sig, &frame.info, &frame.uc)` with RSP pointing at the return
-/// address, so RSP + 8 is 16-byte aligned. The interrupted FP/vector image
-/// lies above the frame. The handler starts with architectural defaults. On the thread's own stack the
-/// 128-byte red zone below the interrupted RSP is left alone.
 /// What installing a handler frame reads and writes: the process row, under
 /// PROCESS_MANAGER (`RowTarget`), or the thread's own copies of its row's
 /// signal state, without it (`LocklessTarget`).
@@ -923,6 +914,19 @@ pub(crate) fn install_planned_frame(
     )
 }
 
+/// Write the frame of a handler for `sig` on the user stack, and point
+/// `user_return` and `saved_regs` at the handler, called as
+/// `handler(sig, &frame.info, &frame.uc)` (sigaction(2), SA_SIGINFO). The
+/// frame goes below the interrupted code's red zone, or at the top of the
+/// alternate stack when SA_ONSTACK asks for it and the thread is not already
+/// there (sigaltstack(2)). Above it are the return trampoline, for an action
+/// without a restorer, and the x87 and vector state
+/// (`xstate_layout::signal_placement`).
+///
+/// No PROCESS_MANAGER is held, and nothing is allocated. On an error the
+/// return context is as it was: `Fault` when no stack can hold the frame,
+/// and `Retry` when the signal is to stay pending. The caller resets the FP
+/// state for the handler (`fpu::reset_current`).
 #[cfg(target_arch = "x86_64")]
 fn install_user_handler_x86_64(
     target: &mut impl HandlerTarget,
@@ -932,53 +936,50 @@ fn install_user_handler_x86_64(
     handler_addr: u64,
     action: &SignalAction,
 ) -> Result<(), PrepareWriteError> {
-    use crate::arch_impl::x86_64::fpu;
+    use crate::arch_impl::x86_64::{fpu, xstate_layout};
 
-    use crate::arch_impl::x86_64::xstate_layout::signal_placement;
-
-    let original_rsp = user_return.rsp;
-    let alt = target.alt_stack();
-    let alt_enabled = alt.flags & super::constants::SS_DISABLE as u32 == 0 && alt.size != 0;
-    let alt_top = if alt_enabled {
-        alt.base.checked_add(alt.size as u64).ok_or(PrepareWriteError::Fault)?
-    } else {
-        alt.base
-    };
-    let use_alt = alt_enabled
-        && action.flags & SA_ONSTACK != 0
-        && !alt.on_stack(original_rsp);
-    let use_restorer = (action.flags & super::constants::SA_RESTORER) != 0 && action.restorer != 0;
-    let frame_size = fpu::frame_size();
-    let placement = signal_placement(
-        original_rsp, alt.base, alt_top, use_alt, frame_size as u64, SignalFrame::SIZE as u64,
-        (!use_restorer).then_some(super::trampoline::SIGNAL_TRAMPOLINE_SIZE as u64),
-    ).ok_or(PrepareWriteError::Fault)?;
-    let frame_rsp = placement.rsp;
-    let fp_addr = placement.image;
-    let trampoline_addr = placement.trampoline;
-    if x86_64::VirtAddr::try_new(handler_addr).is_err()
-        || !crate::memory::layout::is_valid_user_range(
-            frame_rsp, (fp_addr - frame_rsp) as usize + frame_size,
-        )
-    {
+    // IRETQ to a non-canonical address faults in the kernel, not in the
+    // handler (Intel SDM vol. 2, IRET).
+    if x86_64::VirtAddr::try_new(handler_addr).is_err() {
         return Err(PrepareWriteError::Fault);
     }
-    let return_addr = trampoline_addr.unwrap_or(action.restorer);
-    let thread_id = target.thread_id().ok_or(PrepareWriteError::Retry)?;
-    let info = target.info(sig);
-    let blocked = target.frame_mask();
+    let Some(thread_id) = target.thread_id() else {
+        return Err(PrepareWriteError::Retry);
+    };
 
-    let signal_frame = SignalFrame {
-        // When the handler does 'ret', it pops this and jumps there.
-        pretcode: return_addr,
+    let sp = user_return.rsp;
+    let alt = target.alt_stack();
+    let alt_top = alt.base.saturating_add(alt.size as u64);
+    let use_alt_stack = action.flags & SA_ONSTACK != 0
+        && alt.flags & SS_DISABLE == 0
+        && alt.size > 0
+        && !alt.contains_sp(sp);
+    let use_restorer = action.flags & SA_RESTORER != 0 && action.restorer != 0;
+    let image_size = fpu::frame_size();
+    let place = xstate_layout::signal_placement(
+        sp,
+        alt.base,
+        alt_top,
+        use_alt_stack,
+        image_size as u64,
+        SignalFrame::SIZE as u64,
+        (!use_restorer).then_some(super::trampoline::SIGNAL_TRAMPOLINE_SIZE as u64),
+    )
+    .ok_or(PrepareWriteError::Fault)?;
+    let fp_addr = place.image;
+    let length = (fp_addr - place.rsp) as usize + image_size;
+    if !crate::memory::layout::is_valid_user_range(place.rsp, length) {
+        return Err(PrepareWriteError::Fault);
+    }
+
+    let info = target.info(sig);
+    let frame_mask = target.frame_mask();
+    let frame = SignalFrame {
+        return_address: place.trampoline.unwrap_or(action.restorer),
         uc: UContext {
-            uc_flags: if frame_size == 512 {
-                0
-            } else {
-                super::constants::UC_BREENIX_XSTATE_V1
-            },
+            uc_flags: if image_size == xstate_layout::LEGACY_SIZE { 0 } else { UC_BREENIX_XSTATE_V1 },
             uc_link: 0,
-            uc_stack: alt.stack_t(original_rsp),
+            uc_stack: alt.stack_t(sp),
             uc_mcontext: SigContext {
                 r8: saved_regs.r8,
                 r9: saved_regs.r9,
@@ -995,74 +996,53 @@ fn install_user_handler_x86_64(
                 rdx: saved_regs.rdx,
                 rax: saved_regs.rax,
                 rcx: saved_regs.rcx,
-                rsp: original_rsp,
+                rsp: sp,
                 rip: user_return.rip,
                 eflags: user_return.rflags,
                 cs: crate::gdt::user_code_selector().0,
+                gs: 0,
+                fs: 0,
                 ss: crate::gdt::user_data_selector().0,
                 err: info.trap.error,
                 trapno: info.trap.number,
-                oldmask: blocked,
+                oldmask: frame_mask,
                 cr2: fault_address(sig, &info),
                 fpstate: fp_addr,
-                ..SigContext::default()
+                reserved: [0; 8],
             },
-            uc_sigmask: blocked,
+            uc_sigmask: frame_mask,
         },
         info: info.to_linux(sig),
     };
 
-    // The xstate image is taken with interrupts masked into the thread's own
-    // signal scratch, allocated with the thread, and written to the user
-    // stack from there in the delivery's own interrupt state
-    // (`export_signal`): in the return-to-user continuation that write may
-    // fault, sleep and restart like the rest of the frame (E2.9). Delivery
-    // has no allocation to refuse, and the image goes first: the only step
-    // here that can refuse without a write failing (a thread that is not the
-    // current one) comes before the first user byte is written.
+    // From the top down, the way the stack grows.
     fpu::export_signal(thread_id, |image| target.write(fp_addr, image))
-        .ok_or(PrepareWriteError::Retry)??;
-    if let Some(addr) = trampoline_addr {
+        .unwrap_or(Err(PrepareWriteError::Retry))?;
+    if let Some(addr) = place.trampoline {
         target.write(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
     }
     // SAFETY: SignalFrame is repr(C) plain data with no padding (types.rs
-    // checks each size against its fields), and every field is initialized.
+    // checks each size against its fields), and each field is initialized.
     let bytes = unsafe {
-        core::slice::from_raw_parts(
-            core::ptr::addr_of!(signal_frame) as *const u8,
-            SignalFrame::SIZE,
-        )
+        core::slice::from_raw_parts(core::ptr::addr_of!(frame) as *const u8, SignalFrame::SIZE)
     };
-    target.write(frame_rsp, bytes)?;
+    target.write(place.rsp, bytes)?;
     target.frame_installed(sig, action);
 
-    // The complete frame is installed before changing the return context.
-    user_return.rip = handler_addr;
-    user_return.rsp = frame_rsp;
-    // The handler starts with DF clear, as the ABI requires at a call, and
-    // without single-stepping.
-    const TF: u64 = 1 << 8;
+    // System V x86-64 psABI 3.2: the first three arguments are in RDI, RSI,
+    // and RDX, AL counts the vector registers a call with a variable argument
+    // list uses, and DF is clear on entry to a function. TF and RF belong to
+    // the interrupted instruction (Intel SDM vol. 3, 18.3), not the handler's.
     const DF: u64 = 1 << 10;
+    const TF: u64 = 1 << 8;
     const RF: u64 = 1 << 16;
-    user_return.rflags &= !(TF | DF | RF);
-
-    // void handler(int signum, siginfo_t *info, void *ucontext)
-    saved_regs.rdi = sig as u64;
-    saved_regs.rsi = frame_rsp + core::mem::offset_of!(SignalFrame, info) as u64;
-    saved_regs.rdx = frame_rsp + core::mem::offset_of!(SignalFrame, uc) as u64;
-    // For a handler declared without a prototype, as Linux does.
+    user_return.rip = handler_addr;
+    user_return.rsp = place.rsp;
+    user_return.rflags &= !(DF | TF | RF);
+    saved_regs.rdi = u64::from(sig);
+    saved_regs.rsi = place.rsp + core::mem::offset_of!(SignalFrame, info) as u64;
+    saved_regs.rdx = place.rsp + core::mem::offset_of!(SignalFrame, uc) as u64;
     saved_regs.rax = 0;
-
-    log::debug!(
-        "Signal {} delivered to handler at {:#x}{}, RSP={:#x}->{:#x}, return={:#x}",
-        sig,
-        handler_addr,
-        if use_alt { " on ALTERNATE STACK" } else { "" },
-        original_rsp,
-        frame_rsp,
-        return_addr
-    );
-
     Ok(())
 }
 
@@ -1103,7 +1083,7 @@ pub(crate) fn install_planned_frame(
     let use_alt_stack = (action.flags & SA_ONSTACK) != 0
         && (plan.alt.flags & super::constants::SS_DISABLE as u32) == 0
         && plan.alt.size > 0
-        && !plan.alt.on_stack(original_sp);
+        && !plan.alt.contains_sp(original_sp);
 
     let top = if use_alt_stack {
         // Use alternate stack - stack grows down, so start at top (base + size)
@@ -1137,8 +1117,8 @@ pub(crate) fn install_planned_frame(
     };
     // A frame on the alternate stack, first or nested, must fit on it.
     let alt = &plan.alt;
-    if (use_alt_stack || alt.on_stack(original_sp))
-        && (!alt.on_stack(frame_sp)
+    if (use_alt_stack || alt.contains_sp(original_sp))
+        && (!alt.contains_sp(frame_sp)
             || alt.base.checked_add(alt.size as u64).is_none_or(|end| top > end))
     {
         return Err(PrepareWriteError::Fault);
@@ -1346,17 +1326,40 @@ pub fn notify_parent_of_job_change_locked(
     } else { None };
     let Some(parent) = manager.get_process_mut(notification.parent_pid) else { return; };
     let signal_eligible = parent.signals.has_deliverable_signals();
-    let Some(parent_tid) = parent.main_thread.as_ref().map(|thread| thread.id) else {
-        return;
-    };
-    // `Scheduler::unblock_for_job_change`: waitpid always, a signal wait when
-    // the SIGCHLD is deliverable.
-    crate::task::scheduler::wake_for_child_exit(parent_tid);
-    if signal_eligible {
+    let parent_tid = parent.main_thread.as_ref().map(|thread| thread.id);
+    // waitpid always, in whichever threads of the parent wait: the child is
+    // the process's. A signal wait when the SIGCHLD is deliverable.
+    if let Some(group) = manager.thread_group_of(notification.parent_pid) {
+        for thread in manager.group_rows(group).filter_map(|row| row.main_thread.as_ref()) {
+            crate::task::scheduler::wake_for_child_exit(thread.id);
+        }
+    }
+    if let Some(parent_tid) = parent_tid.filter(|_| signal_eligible) {
         crate::task::scheduler::wake_for_signal(parent_tid, false);
     }
     if let Some(tid) = signal_wake {
         crate::task::scheduler::wake_for_signal(tid, true);
+    }
+}
+
+/// Mark `row` as stopped by `sig`, with PM held: its thread is held on its way
+/// to user mode, and a pending SIGCONT is discarded.
+fn mark_stopped(row: &mut Process, sig: u32) {
+    row.job.stopped = Some(sig);
+    row.signals.thread.mirror.set_job_stopped(true);
+    row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
+    row.signals.clear_pending(SIGCONT);
+}
+
+/// Give `thread`, a row not yet published, the stop its creator is under.
+/// A stop signal stops the process, not a thread (POSIX 2.4.3), and its creator
+/// can still be in clone when that happens. The creator is live and its row
+/// carries any stop of the process, so what holds the creator holds the new
+/// thread too, before it runs any user code. PM is held from here until the
+/// row is published, so a later stop or SIGCONT finds the row in its group.
+pub fn inherit_stop(thread: &mut Process, creator: &Process) {
+    if let Some(sig) = creator.job.stopped {
+        mark_stopped(thread, sig);
     }
 }
 
@@ -1380,10 +1383,7 @@ fn stop_thread_group(
     // x86_64: each thread under the lock of the CPU that owns it (#1649).
     #[cfg(target_arch = "x86_64")]
     for row in manager.group_rows_mut(group) {
-        row.job.stopped = Some(sig);
-        row.signals.thread.mirror.set_job_stopped(true);
-        row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
-        row.signals.clear_pending(SIGCONT);
+        mark_stopped(row, sig);
         let Some(thread_id) = row.main_thread.as_ref().map(|thread| thread.id) else {
             continue;
         };
@@ -1394,10 +1394,7 @@ fn stop_thread_group(
     #[cfg(not(target_arch = "x86_64"))]
     crate::task::scheduler::with_scheduler(|scheduler| {
         for row in manager.group_rows_mut(group) {
-            row.job.stopped = Some(sig);
-            row.signals.thread.mirror.set_job_stopped(true);
-            row.signals.thread.return_work.store(true, core::sync::atomic::Ordering::Release);
-            row.signals.clear_pending(SIGCONT);
+            mark_stopped(row, sig);
             let Some(thread_id) = row.main_thread.as_ref().map(|thread| thread.id) else {
                 continue;
             };
@@ -1414,6 +1411,13 @@ fn stop_thread_group(
         leader.job.report_owed = true;
     }
     complete_stop_report(manager, group, caller_tid);
+}
+
+/// The signal that stopped thread group `group`, while it is stopped. Every
+/// thread still running or able to run is marked, by the stop
+/// (`stop_thread_group`) or by its creator's mark (`inherit_stop`).
+fn group_stop(manager: &ProcessManager, group: u64) -> Option<u32> {
+    manager.group_rows(group).find_map(|row| row.job.stopped)
 }
 
 /// Report thread group `group`'s stop to its parent once no thread of it can
@@ -1446,10 +1450,12 @@ fn complete_stop_report(manager: &mut ProcessManager, group: u64, caller_tid: Op
     if !quiescent {
         return;
     }
-    let Some(row) = manager.get_process_mut(leader) else {
+    // A leader whose thread has ended is no longer stopped, or anything else:
+    // the stop is that of the threads still in the group.
+    let Some(sig) = group_stop(manager, group) else {
         return;
     };
-    let Some(sig) = row.job.stopped else {
+    let Some(row) = manager.get_process_mut(leader) else {
         return;
     };
     row.job.report_owed = false;
@@ -1493,10 +1499,10 @@ pub fn generate_stop_locked(
         return false;
     }
     // Already stopped: there is nothing more to take or report.
-    if process.job.stopped.is_some() {
+    if group_stop(manager, group).is_some() {
         return true;
     }
-    if sig != SIGSTOP && manager.pgrp_is_orphaned(process.pgid, None) {
+    if sig != SIGSTOP && manager.process_group_is_orphaned(process.pgid) {
         return true;
     }
     stop_thread_group(manager, pid, sig, caller_tid);
@@ -1562,38 +1568,39 @@ pub fn continue_thread_group_locked(manager: &mut ProcessManager, pid: ProcessId
     }
 }
 
-/// At `thread_id`'s return to user mode, with PM held: take a pending stop
-/// signal whose action is the default, and say whether the thread is to be
-/// held because its process is stopped. A pending SIGKILL is never held. A
-/// SIGTSTP, SIGTTIN or SIGTTOU that would stop a process in an orphaned
-/// process group is discarded, judged here where the stop is taken, as
-/// Linux's get_signal does, rather than where it was queued.
+/// Take the stop thread `thread_id` has to act on before it returns to user
+/// mode, with PM held, and return whether its process is stopped, so that the
+/// caller holds the thread. The next signal to deliver is taken when its
+/// default action stops the process: SIGSTOP always does, and SIGTSTP,
+/// SIGTTIN, and SIGTTOU are discarded in an orphaned process group (POSIX
+/// 2.4.3), where nothing would continue it. A caught signal that comes first
+/// is delivered first, and a pending SIGKILL ends the process instead. A
+/// timer's signal not yet queued on the row (`collect_timer_signals`) is left
+/// for the check that queues it.
 pub fn take_stop_locked(manager: &mut ProcessManager, thread_id: u64) -> bool {
-    let Some((pid, _)) = manager.find_process_by_thread(thread_id) else {
-        return false;
-    };
     loop {
-        let Some(process) = manager.get_process_mut(pid) else {
+        let Some((pid, row)) = manager.find_process_by_thread_mut(thread_id) else {
             return false;
         };
-        if sigkill_pending(process) {
+        if row.is_terminated() || sigkill_pending(row) {
             return false;
         }
-        if process.job.stopped.is_some() {
+        if row.job.stopped.is_some() {
             return true;
         }
-        let Some(sig) = process.signals.next_deliverable_signal() else {
+        let stop = row
+            .signals
+            .next_deliverable_signal()
+            .filter(|&sig| is_default_stop(row, sig) && row.signals.is_pending(sig));
+        let Some(sig) = stop else {
             return false;
         };
-        if !is_default_stop(process, sig) {
-            return false;
+        row.signals.take(sig);
+        let pgid = row.pgid;
+        if sig == SIGSTOP || !manager.process_group_is_orphaned(pgid) {
+            stop_thread_group(manager, pid, sig, Some(thread_id));
+            return true;
         }
-        process.signals.clear_pending(sig);
-        let pgid = process.pgid;
-        if sig != SIGSTOP && manager.pgrp_is_orphaned(pgid, None) {
-            continue;
-        }
-        stop_thread_group(manager, pid, sig, Some(thread_id));
     }
 }
 
@@ -1750,14 +1757,15 @@ pub fn fault_death_exit_code(sig: u32) -> i32 {
     fatal_exit_code(sig).unwrap_or(-(sig as i32))
 }
 
-/// The exit status `process` reports when `sig`'s default action ends it. A
-/// SIGKILL that a thread-group death left pending reports the status the
-/// group died with (`Process::group_exit_code`), as Linux's group_exit_code.
+/// The exit status `process` reports when `sig` ends it. A process that was
+/// already ending ends its other threads with SIGKILL, and one status is
+/// reported for all of them (POSIX _exit, wait(2)): the one it was ending
+/// with, not that SIGKILL's.
 pub fn signal_death_exit_code(process: &Process, sig: u32) -> i32 {
-    match process.group_exit_code {
-        Some(code) if sig == SIGKILL => code,
-        _ => fatal_exit_code(sig).unwrap_or(-(sig as i32)),
-    }
+    process
+        .group_end_status
+        .filter(|_| sig == SIGKILL)
+        .unwrap_or_else(|| fault_death_exit_code(sig))
 }
 
 /// A signal's default action ends the whole process, not one thread: kill the
@@ -1833,7 +1841,7 @@ pub fn terminate_peers_for_exec(
     let current = crate::task::scheduler::current_thread_id();
     let (peers, claims) = crate::process::with_process_manager(|manager| {
         let caller = manager.get_process(pid).ok_or(EINTR)?;
-        if caller.group_exit_code.is_some() || sigkill_pending(caller) {
+        if caller.group_end_status.is_some() || sigkill_pending(caller) {
             return Err(EINTR);
         }
         // A refused list or reservation, before any peer is excluded,
@@ -1921,7 +1929,7 @@ fn mark_thread_group_peers(
 /// and `kill_process_now` leaves SIGKILL pending on a peer only when it
 /// cannot claim it (#1413).
 fn mark_group_peer(row: &mut Process, exit_code: i32, current: Option<u64>, by_exec: bool) -> bool {
-    row.group_exit_code.get_or_insert(exit_code);
+    row.group_end_status.get_or_insert(exit_code);
     row.killed_by_exec |= by_exec;
     let runs_this = current.is_some() && row.main_thread.as_ref().map(|thread| thread.id) == current;
     if runs_this {
@@ -2046,7 +2054,7 @@ fn exit_on_syscall_return(exit_code: i32) -> ! {
 ///
 /// This function:
 /// 1. Sends SIGCHLD to the parent process
-/// 2. Unblocks the parent's main thread if it's blocked on waitpid
+/// 2. Unblocks the parent's threads that are blocked on waitpid
 ///
 /// This is critical for waitpid() to work correctly when children are killed by signals.
 ///
@@ -2065,7 +2073,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
 
     // Get process manager to find and update parent
     // This is safe because we're called after the caller released their lock
-    let (parent_thread_id, auto_reaped, signal_wake) = {
+    let (parent_thread_id, waiters, auto_reaped, signal_wake) = {
         let mut manager_guard = crate::process::manager();
         let Some(ref mut manager) = *manager_guard else {
             log::warn!("notify_parent_of_termination_deferred: no process manager");
@@ -2100,7 +2108,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
             );
             None
         };
-        (parent_thread_id, auto_reaped, signal_wake)
+        (parent_thread_id, manager.child_waiters(parent_pid), auto_reaped, signal_wake)
         // manager_guard is dropped here
     };
     drop(auto_reaped);
@@ -2108,10 +2116,10 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         crate::task::scheduler::wake_for_signal(tid, true);
     }
 
-    // Unblock parent thread if it's waiting on waitpid or sigsuspend
+    // Wake the parent's threads blocked in waitpid (BlockedOnChildExit).
+    crate::task::process_task::wake_child_waiters(waiters, child_pid);
+    // Unblock the parent's thread if it's waiting on sigsuspend
     if let Some((parent_tid, signal_eligible)) = parent_thread_id {
-        // Wake parent if blocked in waitpid (BlockedOnChildExit)
-        crate::task::scheduler::wake_for_child_exit(parent_tid);
         // A child exit wakes waitpid even when SIGCHLD is ignored or blocked.
         // Signal waits only wake when there is actual delivery work.
         if signal_eligible {

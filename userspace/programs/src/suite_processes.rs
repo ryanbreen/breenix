@@ -20,7 +20,7 @@ use libbreenix::memory::{self, MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED, PROT_READ
 use libbreenix::process::{self, ForkResult, WNOHANG};
 use libbreenix::signal::{
     self, Sigaction, StackT, SA_ONSTACK, SA_RESTART, SIGCHLD, SIGCONT, SIGHUP, SIGKILL, SIGSEGV,
-    SIGQUIT, SIGSTOP, SIGTERM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIG_IGN,
+    SIGQUIT, SIGSTOP, SIGTERM, SIGTSTP, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIG_IGN,
 };
 use breenix_suite::suite::prerequisites;
 use breenix_suite::suite::{case, case_ms_left, category, check, fail, suite, CaseError, CaseResult, Suite};
@@ -321,6 +321,8 @@ fn stack_trampoline() -> CaseResult {
 #[cfg(target_arch = "x86_64")]
 mod nr {
     pub const WRITE: u64 = 1;
+    /// Ends the calling thread alone.
+    pub const EXIT: u64 = 60;
     pub const DUP2: u64 = 33;
     pub const FCNTL: u64 = 72;
     pub const KILL: u64 = 62;
@@ -363,6 +365,8 @@ mod nr {
 #[cfg(target_arch = "aarch64")]
 mod nr {
     pub const WRITE: u64 = 64;
+    /// Ends the calling thread alone.
+    pub const EXIT: u64 = 93;
     /// There is no dup2 here; a C library's dup2 calls dup3 with no flags.
     pub const DUP2: u64 = 24;
     pub const FCNTL: u64 = 25;
@@ -2444,6 +2448,96 @@ fn wait_exit_closes() -> CaseResult {
     child.expect_exit(0, "the child")
 }
 
+/// wait4(pid) in a thread of its own: the PID it returned, or an error.
+fn wait_in_thread(pid: i32) -> std::thread::JoinHandle<i64> {
+    std::thread::spawn(move || {
+        let mut status = 0;
+        wait4(pid, &mut status, 0)
+    })
+}
+
+/// What `waiter` returned, if it did so within WAIT_MS.
+fn waited(waiter: std::thread::JoinHandle<i64>, what: &str) -> Result<i64, CaseError> {
+    let (start, limit) = (now_ms(), bounded(WAIT_MS, CLEANUP_MS));
+    while !waiter.is_finished() {
+        if now_ms().saturating_sub(start) >= limit { return err(format!("{what} never returned")); }
+        nap();
+    }
+    waiter.join().map_err(|_| CaseError::Fail(format!("{what} panicked")))
+}
+
+/// Children belong to the process, not to the thread that forked them.
+fn wait_any_thread() -> CaseResult {
+    let (rel_r, rel_w) = io::pipe()?;
+    let mut child = Child::start(|| { let _ = io::close(rel_w); drain(rel_r); 0 })?;
+    io::close(rel_r)?;
+    let waiter = wait_in_thread(child.pid);
+    // Time for the thread to block, so that the exit has to wake it.
+    let _ = time::sleep_ms(50);
+    io::close(rel_w)?;
+    want_eq("waitpid in a thread that did not fork the child", waited(waiter, "that waitpid")?, child.pid as i64)?;
+    child.live = false;
+    for round in 0..64 {
+        let mut children = [Child::start(|| 0)?, Child::start(|| 0)?];
+        let waiters = [wait_in_thread(-1), wait_in_thread(-1)];
+        for waiter in waiters {
+            let got = waited(waiter, "waitpid(-1) in one of two threads")?;
+            let Some(child) = children.iter_mut().find(|c| c.live && c.pid as i64 == got) else {
+                return fail(format!("round {round}: with two children, one of two waits returned {}", shown(got)));
+            };
+            child.live = false;
+        }
+    }
+    Ok(())
+}
+
+/// A thread that waits for a child to stop sleeps through its exit, and has
+/// nothing left to wait for once another thread has reaped it.
+fn wait_reaped_elsewhere() -> CaseResult {
+    for signaled in [false, true] {
+        let (rel_r, rel_w) = io::pipe()?;
+        let mut child = Child::start(|| { let _ = io::close(rel_w); drain(rel_r); 0 })?;
+        io::close(rel_r)?;
+        let pid = child.pid;
+        let waiter = std::thread::spawn(move || {
+            let mut info = [0i32; 32];
+            sc(nr::WAITID, &[P_PID, pid as u64, info.as_mut_ptr() as u64, WUNTRACED as u64, 0])
+        });
+        // Time for the thread to block, before the exit and again after it.
+        let _ = time::sleep_ms(50);
+        if signaled { want("kill(SIGKILL)", kill(pid, SIGKILL))?; }
+        io::close(rel_w)?;
+        let _ = time::sleep_ms(50);
+        let (_, status) = wait_within(pid, 0, WAIT_MS)?;
+        child.live = false;
+        check(if signaled { !exited(status) } else { exited(status) },
+            &format!("the child ended with {}", status_text(status)))?;
+        want_err("waitid(WSTOPPED) for a child another thread reaped", waited(waiter, "that waitid")?, ECHILD)?;
+    }
+    Ok(())
+}
+
+fn wait_stopped_threads() -> CaseResult {
+    let mut child = Child::start(|| {
+        let ready = setpgid(0, 0) == 0 && block(bit(SIGTSTP)).is_ok();
+        std::thread::spawn(move || {
+            // Time for the first thread to end. The stop signal, pending while
+            // blocked, is then taken by this thread as it unblocks it.
+            let _ = time::sleep_ms(50);
+            let sent = kill(pid(), SIGTSTP) == 0;
+            let taken = signal::sigprocmask(signal::SIG_UNBLOCK, Some(&bit(SIGTSTP)), None).is_ok();
+            process::exit(if ready && sent && taken { 0 } else { 1 })
+        });
+        sc(nr::EXIT, &[0]) as i32
+    })?;
+    let (_, status) = wait_within(child.pid, WUNTRACED, WAIT_MS)?;
+    if exited(status) { child.live = false; }
+    check(stopped(status) && stop_sig(status) == SIGTSTP,
+        &format!("WUNTRACED reported {} for a process whose second thread took SIGTSTP", status_text(status)))?;
+    want("kill(SIGCONT)", kill(child.pid, SIGCONT))?;
+    child.expect_exit(0, "the continued process")
+}
+
 // ---------------------------------------------------------------------------
 // process groups and sessions
 
@@ -3680,6 +3774,9 @@ static SUITE: Suite = suite(
             case("waitid-nowait", "waitid with WNOWAIT reports the child and leaves it waitable", wait_waitid_nowait),
             case("null-status", "waitpid with a null status pointer reaps the child", wait_null_status),
             case("exit-closes", "_exit closes every descriptor the child held", wait_exit_closes),
+            case("any-thread", "A child is reported to whichever thread waits for it, and two threads reap one of two children each", wait_any_thread),
+            case("reaped-elsewhere", "A thread waiting for a child to stop gets ECHILD once another thread has reaped it", wait_reaped_elsewhere),
+            case("stopped-threads", "WUNTRACED reports the stop of a process whose first thread has ended", wait_stopped_threads),
         ]),
         category("groups-sessions", "process groups & sessions", &[
             case("inherit", "getpgrp and getsid agree with getpgid, and a child inherits both", groups_inherit),

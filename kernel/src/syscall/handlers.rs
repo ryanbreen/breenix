@@ -3647,7 +3647,7 @@ fn change_credentials(
         // process's identity: an exec past its kill commits the identity it
         // checked then (`ProcessManager::recheck_exec_room`). The pending
         // SIGKILL ends the thread at its return.
-        if caller.group_exit_code.is_some() {
+        if caller.group_end_status.is_some() {
             return SyscallResult::Err(super::errno::EINTR as u64);
         }
         let mut credentials = caller.cred.clone();
