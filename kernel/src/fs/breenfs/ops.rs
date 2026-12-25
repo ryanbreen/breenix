@@ -830,7 +830,11 @@ struct StagedEdit {
     key: Key,
     value: Option<Vec<u8>>,
 }
+/// A staged change of the reference count of the data run at `start`: one
+/// reference more, or one fewer.
 struct StagedCount {
+    /// How many edits were staged before it. It is applied after them and
+    /// before the next.
     at: usize,
     start: u64,
     length: u64,
@@ -3745,6 +3749,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
+    /// Unmap the blocks of `ino` that begin in `[start, end)`, and return how
+    /// many there were. An extent that also has blocks before `start` or from
+    /// `end` on is replaced by an item for each piece kept. Each piece is a
+    /// reference to the whole data run, whose blocks are freed when no item
+    /// refers to the run any more.
     pub(super) fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<u64, Error> {
         if start >= end {
             return Ok(0);
@@ -4238,6 +4247,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         for (k, e) in batch {
             preemption_point();
             let kept = if k.offset < start {
+                // The item crosses `start`: a shorter one takes its place under
+                // the same key. The new item's reference is taken before the
+                // old one's is dropped, so the run is not freed in between.
                 let kept = (start - k.offset) / block;
                 self.change_count(e.phys_start, u64::from(e.phys_len), true)?;
                 self.insert(ino, k, &Extent { num_blocks: kept as u32, ..e }.encode())?;

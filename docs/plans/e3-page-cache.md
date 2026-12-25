@@ -282,6 +282,27 @@ once it is empty. So: <!-- claim-lint:ok: normative requirement of docs/plans/e3
 
 ### 4.3 The radix tree
 
+`memory/page_tree.rs` maps a page index of the file to what the cache holds there: a page, by its frame number,
+or a Hole, which is a page with no bytes stored that reads as zeros. An index with no entry is absent.
+
+- **Shape.** The tree is a digital search tree on the index (Fredkin 1960; Knuth, vol. 3, section 6.3). A node
+  has 64 slots and uses 6 bits of the index, so 11 levels cover 64 bits. The height is the least that holds the
+  largest index present, and a file of one page has no node at all: its entry is the root word. An entry is one
+  word, whose low bit tells a page from a Hole. The words that are neither leave room for the multi-page
+  entries of E12.
+- **Tags.** An entry of a page can carry `Dirty` and `Writeback`. Each node has a bitmap per tag with a bit for
+  each slot that has a tagged entry below it, and the tree has one for its root. So a search for the next
+  dirty page enters only subtrees that have one, and "does this file have a dirty page" reads one word. A store
+  puts its entry in without tags.
+- **Node reservations.** A store takes its new nodes from a list that the caller filled before it took
+  `tree_lock`. It counts the nodes it needs first (`nodes_needed`), and with too few reserved it returns
+  `NeedNodes` and changes nothing. A caller that cannot know the tree's shape yet reserves an upper bound:
+  `worst_case_nodes` for separate pages, and `run_nodes` for a run, which is about one node for each 64 pages.
+  An allocation can therefore fail only before the cache or the disk has changed (2.3).
+- **Removal** allocates nothing. It clears the entry and its tags, takes out each node that is empty now, and
+  lowers the height while the top node leads only to its first slot. The nodes go on a list, threaded through the
+  nodes themselves, that the caller frees after it has dropped the lock.
+
 ### 4.4 Page descriptors in FrameMeta
 
 E1 section 5.7 sets aside FrameMeta's growth to 64 bytes for E3. A cache page's frame uses E1's fields as
@@ -641,6 +662,22 @@ Once faults may sleep (E2.9), `read` copies from referenced cache frames straigh
 ## 8. Readahead
 
 ### 8.1 Sequential detection
+
+A reader's state (`Readahead` in `memory/readahead.rs`) is the last window it was given and its hint. It hears of
+two events only: a miss, and the first use of the page that ends the demanded part of a window, its trigger.
+
+- **A miss** at page `index`, for a request of some pages, gets a window that starts at `index`. When `index`
+  lies in the last window or at its end, the reads are sequential, and the window is twice the last one, or twice
+  the request if that is larger. Any other miss gets the request, and at least 4 pages. A new reader's last
+  window is empty and ends at page 0, so a first read at the start of a file counts as sequential.
+- **The trigger** of a window is its first page past the request. Its first use asks for the window after, twice
+  as large, whose own trigger is its first page (8.2). A window with nothing past the request has no trigger.
+- **`max`, the largest window,** is the device's largest transfer times its queue depth, and at most 512 pages
+  (2 MiB). It is halved while a zone is short of memory, and it is at least one page. All windows are clipped
+  to it, those of a demand too: a request larger than `max` is filled in successive windows.
+- **Hints.** After `POSIX_FADV_SEQUENTIAL` each window is `max`. After `POSIX_FADV_RANDOM` a miss gets its
+  request alone, and nothing is read ahead. `POSIX_FADV_WILLNEED` and `MAP_POPULATE` read the range they
+  name in windows of at most `max`.
 
 ### 8.2 Asynchronous readahead
 
@@ -1030,6 +1067,21 @@ before any parks. So the count is charged before pages become dirty:
 ## 12. Reclaim
 
 ### 12.1 The LRU approximation
+
+Each zone has two lists of file pages, `inactive` and `active` (`memory/lru.rs`). They are linked through the
+frames' own `use` words (4.4), so moving a page allocates nothing, and the zone's lock covers them.
+
+- **A page enters at the head of `inactive`,** unused. A use, which is a lookup that copies or maps the
+  page, sets its `USED` bit with a compare-and-exchange. It takes no lock and moves nothing.
+- **The scan of `inactive`** looks at pages from its tail. A page used since it entered goes to the head of
+  `active` and loses the bit. The others are taken off the list and held for reclaim, which frees each one or
+  gives it back (12.3). So a page that is read once passes through `inactive` alone, and pages used again are
+  kept apart from it (the 2Q idea, Johnson and Shasha 1994).
+- **`active` is a clock** (Corbató 1968). While it has more than two pages for each page of `inactive`, the scan
+  looks at its tail: a used page loses the bit and goes round again, and an unused one goes to the head of
+  `inactive`, where it has one more chance to be used.
+- **A page is on one list, held by one scan, or neither** (`LISTED`, `HELD`). A use of a held page is recorded
+  and counts when the page is given back.
 
 ### 12.2 What can be reclaimed
 

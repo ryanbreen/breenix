@@ -4703,6 +4703,10 @@ impl<W: Wait> MountState<W> {
             return Ok(DataGrant { grant, metadata: metadata + 4, first_write_space, funded_debt,
                 replay_space: replay.map(|(_, space)| space), drain_growth: 1 });
         }
+        // The drain edits an EXTENT item for each run of dirty pages, and the
+        // INODE item. Each edit may split a node at every level, make a new
+        // root, and copy the siblings that a split or a merge touches: four
+        // nodes a level, as in `metadata_estimate`.
         let fs_levels = runs.checked_add(1)
             .and_then(|n| n.checked_mul(4 * (paths.fs_height + 2)))
             .ok_or(Errno(ENOSPC))?;
@@ -4904,6 +4908,10 @@ impl<W: Wait> MountState<W> {
     fn front_data_grant(&mut self, new_pages: u64, pages: u64, extra: u64, operation: Operation)
         -> Result<DataGrant, AdmissionError>
     {
+        // At worst each new page is an EXTENT item of its own. The other two
+        // keys are a second item for an extent that the write cuts in two,
+        // and the INODE item. SPACE has three changes for each data run
+        // allocated (`Estimate::space_changes`), and for one that is replaced.
         let keys = new_pages.saturating_add(2);
         let space = new_pages.saturating_add(1).saturating_mul(3);
         let nodes = self.files.front_nodes.len() as u64;
@@ -14058,6 +14066,11 @@ fn settled_deferred<W: Wait + 'static>(
     frozen.ledger.release(grant);
     Ok(Some(spent))
 }
+/// The blocks one batch of a trim can need. The batch edits neighboring EXTENT
+/// items, the INODE item, and the TRIM item, so its FS paths are priced as three
+/// edits. In SPACE, the run of each item it takes out loses a reference, which
+/// changes at most two items: the REF, and the DEAD or FREE item when that was
+/// the last one. The two runs more are for the extent that the new end cuts.
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
     estimate.space_changes = estimate.space_changes.checked_add(2 * (ops::TRIM_BATCH as u64 + 2))?;
