@@ -5,10 +5,15 @@ Create a local user or group, or enroll an existing user.
   --home DIR  Choose a home path.
   --shell PATH  Choose the login shell.
   --disabled-password  Leave password authentication locked.
+  --disabled-login  The same, with the login shell /usr/sbin/nologin.
   --no-create-home  Skip directory creation.
-  --comment TEXT  Set the public profile.
+  --comment, --gecos TEXT  Set the public profile.
+  --quiet  Print warnings and errors only, as is always done.
   --ingroup GROUP  Select an existing primary group.
   --uid ID  Choose a user ID.
-  --gid ID  Choose a group ID.
+  --gid ID  Choose the primary group by its ID.
+  --firstuid ID, --lastuid ID  Choose the user ID in this range.
+  --allow-bad-names  Permit a period, and a digit or an underscore in front.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.

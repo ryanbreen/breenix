@@ -1,16 +1,43 @@
-Usage: mount [-t TYPE] [-o OPTIONS] [SOURCE] [TARGET]
+Usage: mount [-l] [-t TYPE]
+       mount -a [-t TYPE] [-O OPTIONS]
+       mount [OPTION]... SOURCE | TARGET
+       mount [OPTION]... SOURCE TARGET
+       mount --make-... TARGET
 With no operands, list mounted filesystems.
+  -l, --show-labels  Add labels to the list
   -a, --all          Attach automatic entries from fstab
+  -F, --fork         With -a, attach them all at once
+  -O, --test-opts LIST  With -a, only entries that have these options
   -T, --fstab FILE   Read this configuration instead
   -t, --types LIST   Set the type or filter the table
   -o, --options LIST  Set comma-separated flags and filesystem options
+      --options-mode HOW  Combine them with those in fstab: ignore the ones in
+                     fstab, append those, prepend those (the default), or
+                     replace the given ones with those
+      --options-source LIST  Look in fstab, mtab, or both, or in neither
+                     (disable)
+      --options-source-force  Look even when both operands are given
+      --source SOURCE  Name the source: a device, LABEL=, UUID=, or a path
+  -L, --label LABEL  The same as --source LABEL=LABEL
+  -U, --uuid UUID    The same as --source UUID=UUID
+      --target DIR   Name the mount point
+      --target-prefix DIR  Put every mount point below DIR
+  -m, --mkdir[=MODE]  Make the mount point if it is missing
   -B, --bind         Attach an existing file or directory elsewhere
+  -R, --rbind        The same, with everything mounted below it
   -M, --move         Relocate a mount
-  -r, --read-only    Request read-only access
-  -w, --rw           Request writable access
+      --make-shared, --make-slave, --make-private, --make-unbindable
+                     Change how a mount passes on mounts below it
+      --make-rshared, --make-rslave, --make-rprivate, --make-runbindable
+                     The same for every mount below it too
+      --onlyonce     Refuse what is already mounted there
+  -r, --read-only, --ro  Request read-only access
+  -w, --rw, --read-write  Request writable access
+  -N, --namespace NS  Work in the mount namespace of a process ID or a file
+  -i, --internal-only  Do not run a helper
   -c, --no-canonicalize  Keep operand paths as given
   -f, --fake         Plan without changing the mount table
-  -n, --no-mtab      Leave the userspace mount table alone
+  -n, --no-mtab      Write no /etc/mtab, as in any case
   -v, --verbose      Describe each action
-  -h, --help       Show this guide
-  -V, --version    Show the version
+  -h, --help         Show this guide
+  -V, --version      Show the version

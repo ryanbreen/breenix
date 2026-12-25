@@ -4,5 +4,6 @@ Edit the group database under the password lock.
   -g, --group  Choose group records.
   -p, --passwd  Choose user records.
   -q, --quiet  Suppress the unchanged message.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.

@@ -1,4 +1,5 @@
 Usage: sg [-] GROUP [[-c] COMMAND]
 Run a command under a selected group through newgrp.
   -c, --command TEXT  Execute TEXT with /bin/sh.
+  -V, --version  Print the program version.
   -h, --help  Show usage.
