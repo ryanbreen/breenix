@@ -5,7 +5,8 @@
 //! - PIT: Millisecond precision (1000 Hz interrupt-driven)
 //! - RTC: Second precision (CMOS real-time clock)
 
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use crate::task::kthread::{self, KthreadHandle};
+use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 #[cfg(target_arch = "aarch64")]
 pub mod firmware_rtc;
@@ -222,44 +223,45 @@ pub fn set_real_time_ns(secs: i64, nanos: i64) {
 }
 
 /// adjtimex(2) for `sys_adjtimex`: the clock's state, TIME_OK to TIME_ERROR.
+/// After an error nothing has changed, so the thread that a leap second needs is
+/// there before the clock changes.
 pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<i64, u64> {
-    let (state, leaps) = update_wall(|clock, now| Ok((clock.adjust(tx, root, now)?, clock.leaps())))?;
-    if leaps && !LEAP_SERVICE.swap(true, Ordering::AcqRel)
-        && crate::task::kthread::kthread_run(leap_service, "leap-second").is_err() {
-        let _ = update_wall(|clock, _| {
-            clock.leap_never();
-            LEAP_SERVICE.store(false, Ordering::Release);
-            Ok(())
-        });
-        return Err(crate::syscall::errno::ENOMEM as u64);
+    let service = if root && discipline::asks_leap(tx) { Some(leap_thread()?) } else { None };
+    let state = update_wall(|clock, now| clock.adjust(tx, root, now))?;
+    if let Some(service) = service {
+        kthread::kthread_unpark(&service);
     }
     Ok(state)
 }
 
-/// Whether `leap_service` runs. It clears this in the update that finds nothing
-/// to do, so a caller that asks for a leap second after that starts it again.
-static LEAP_SERVICE: AtomicBool = AtomicBool::new(false);
+/// The thread of `leap_service`, which the first call that asks for a leap second starts.
+fn leap_thread() -> Result<KthreadHandle, u64> {
+    static THREAD: spin::Once<crate::sync::SleepLock<Option<KthreadHandle>>> = spin::Once::new();
+    let mut thread = THREAD.call_once(|| crate::sync::SleepLock::new(None)).lock();
+    if let Some(running) = &*thread {
+        return Ok(running.clone());
+    }
+    let started = kthread::kthread_run(leap_service, "leap-second")
+        .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
+    *thread = Some(started.clone());
+    Ok(started)
+}
 
 /// Inserts and deletes leap seconds, at the end of each UTC day for as long as
-/// STA_INS or STA_DEL is set, and ends when neither is. It looks every second,
+/// STA_INS or STA_DEL is set, and is parked while neither is. It looks every second,
 /// because the clock can be set or change its rate meanwhile.
 fn leap_service() {
     loop {
-        let (stepped, left) = update_wall(|clock, now| {
-            let done = clock.leap(now);
-            if done.1.is_none() {
-                LEAP_SERVICE.store(false, Ordering::Release);
-            }
-            Ok(done)
-        }).unwrap_or((false, None));
+        let (stepped, left) = update_wall(|clock, now| Ok(clock.leap(now))).unwrap_or((false, None));
         if stepped {
             crate::syscall::sleep::realtime_changed();
         }
-        let Some(left) = left else { return };
-        // A thread always has a context here; without one the clock goes on unstepped.
-        if crate::drivers::watchdog_round::wait((left / 1_000_000 + 1).min(1000)).is_err() {
-            LEAP_SERVICE.store(false, Ordering::Release);
-            return;
+        match left {
+            Some(left) => {
+                // It fails only without a thread context, which this thread has.
+                let _ = crate::drivers::watchdog_round::wait((left / 1_000_000 + 1).min(1000));
+            }
+            None => kthread::kthread_park_if(|| !update_wall(|clock, _| Ok(clock.leaps())).unwrap_or(false)),
         }
     }
 }

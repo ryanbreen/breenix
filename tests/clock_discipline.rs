@@ -84,6 +84,11 @@ fn rate_changes_preserve_elapsed_correction_and_pending_slew() {
     // adjtime(3) gives what was left of the slew that a new one replaces.
     let (tx, _) = call(&mut clock, 0x8001, &[(1, 9)], 3 * SECOND).unwrap();
     assert_eq!((tx[1], clock.delta), (-500, 9_000));
+    // An offset for the loop is no part of either.
+    call(&mut clock, 0x11, &[(1, 700), (5, 1)], 3 * SECOND).unwrap();
+    assert_eq!(call(&mut clock, 0xa001, &[], 3 * SECOND).unwrap().0[1], 0);
+    assert_eq!(read(&mut clock, 3 * SECOND).0[1], 700);
+    assert_eq!(call(&mut clock, 0x8001, &[(1, 5)], 3 * SECOND).unwrap().0[1], 0);
 }
 
 #[test]
@@ -242,6 +247,8 @@ fn a_leap_second_repeats_or_skips_the_last_second_of_the_day() {
     // A clock that is set to another day has its leap second at that day's end.
     clock.set((EVE + 86_400) * i128::from(SECOND), 0);
     assert_eq!(clock.leap(0), (false, Some(59 * SECOND)));
-    clock.leap_never();
+    call(&mut clock, 0x10, &[], 0).unwrap();
     assert_eq!(clock.leap(59 * SECOND), (false, None));
+    let asks = |mode, status| { let mut tx = [0; 26]; (tx[0], tx[5]) = (mode, status); asks_leap(&tx) };
+    assert!(asks(0x10, 0x10) && asks(0x110, 0x20) && !asks(0x100, 0x10) && !asks(0x10, 1));
 }

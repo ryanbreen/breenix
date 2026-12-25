@@ -130,6 +130,8 @@ pub struct Discipline {
     /// The monotonic time that the slew and the rate count from.
     pub start: u64,
     pub delta: i64,
+    /// Whether the slew is an ADJ_OFFSET_SINGLESHOT and not an offset for the loop.
+    single: bool,
     freq: i64,
     tick: i64,
     status: i32,
@@ -145,12 +147,18 @@ pub struct Discipline {
     midnight: i64,
 }
 
+/// Whether a call asks for a leap second.
+pub fn asks_leap(tx: &[i64; 26]) -> bool {
+    tx[0] as u32 & STATUS != 0 && tx[5] as i32 & (STA_INS | STA_DEL) != 0
+}
+
 impl Discipline {
     pub const fn new() -> Self {
         Self {
             base_ns: 0,
             start: 0,
             delta: 0,
+            single: false,
             freq: 0,
             tick: NOMINAL_TICK,
             status: STA_UNSYNC,
@@ -242,7 +250,7 @@ impl Discipline {
             let mut next = *self;
             next.apply(mode, tx, now)?;
             // The outstanding part of a slew that this call replaces, for adjtime(3).
-            let replaced = self.remaining(now);
+            let replaced = self.single_shot(now);
             *self = next;
             if mode == SINGLESHOT {
                 self.fill(tx, now);
@@ -252,9 +260,14 @@ impl Discipline {
         }
         self.fill(tx, now);
         if mode == READ {
-            tx[1] = self.remaining(now) / 1000;
+            tx[1] = self.single_shot(now) / 1000;
         }
         Ok(self.state(now))
+    }
+
+    /// What is left of an ADJ_OFFSET_SINGLESHOT.
+    fn single_shot(&self, now: u64) -> i64 {
+        if self.single { self.remaining(now) } else { 0 }
     }
 
     fn remaining(&self, now: u64) -> i64 {
@@ -292,6 +305,7 @@ impl Discipline {
                 return Err(EINVAL);
             }
             self.delta = tx[1] * 1000;
+            self.single = true;
             return Ok(());
         }
         if mode & !MODES != 0 || mode & (MICRO | NANO) == MICRO | NANO {
@@ -385,6 +399,7 @@ impl Discipline {
         // 2^-16 ppm of a rate that is given in nanoseconds per second.
         const SCALE: (i128, i128) = (65536, 1000);
         self.delta = offset;
+        self.single = false;
         let Some(last) = self.updated.replace(now) else { return };
         if self.status & STA_FREQHOLD != 0 {
             return;
@@ -405,12 +420,6 @@ impl Discipline {
     /// Whether a leap second is asked for.
     pub fn leaps(&self) -> bool {
         self.status & (STA_INS | STA_DEL) != 0
-    }
-
-    /// Ask for no leap second.
-    pub fn leap_never(&mut self) {
-        self.status &= !(STA_INS | STA_DEL);
-        self.leap = Leap::None;
     }
 
     /// Insert or delete the day's leap second when its time has come. Says whether
