@@ -80,7 +80,7 @@ fn no_memory<T>(_: T) -> Error {
 ///
 /// Chosen by a sweep on Breenix (ARM64 QEMU, 4 processors, a BreenFS root).
 /// Each bound ran bbench's `small-files 10000` and `walk 10000` three times,
-/// about 64,000 edits:
+/// about 64,000 edits. The row of 512 has the warm-up run as well, 87,000:
 ///
 /// | bound     | ns per edit | longest pass | most SPACE nodes |
 /// |-----------|-------------|--------------|------------------|
