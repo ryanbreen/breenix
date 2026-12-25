@@ -286,7 +286,7 @@
         },
         {
           "id": "tcp-urgent",
-          "title": "MSG_OOB sends and receives an urgent byte, and a read stops at its mark"
+          "title": "MSG_OOB carries an urgent byte, a read stops at its mark, SIOCATMARK finds it, SO_OOBINLINE keeps it in place, and SIGURG tells the owner"
         },
         {
           "id": "net-rename",

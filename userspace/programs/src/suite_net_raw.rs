@@ -7,7 +7,11 @@
 use super::suite_net_config::{routes, Control as Interfaces};
 use super::{as_user, ok, refused, sc, want, Checked, B, EACCES, EPERM, UA};
 use breenix_suite::suite::{CaseError, CaseResult};
+use libbreenix::io::{fcntl_cmd, OwnerEx, F_OWNER_PGRP, F_OWNER_PID};
+use libbreenix::signal::{sigaction, Sigaction, SIGURG};
+use libbreenix::socket::{FIOGETOWN, SIOCATMARK, SIOCSPGRP, SO_OOBINLINE};
 use libbreenix::syscall::nr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const AF_INET: u16 = 2;
@@ -16,7 +20,9 @@ const SOCK_DGRAM: u64 = 2;
 const SOCK_RAW: u64 = 3;
 const ICMP: u64 = 1;
 
+const ESRCH: i64 = 3;
 const EINVAL: i64 = 22;
+const ENOTTY: i64 = 25;
 const ENODEV: i64 = 19;
 const ENOPROTOOPT: i64 = 92;
 const EADDRINUSE: i64 = 98;
@@ -602,12 +608,110 @@ pub(super) fn socket_options() -> CaseResult {
     Ok(keepalive()?)
 }
 
-pub(super) fn tcp_urgent() -> CaseResult {
+/// The ends of a new TCP connection: the client's, and the server's.
+fn connection() -> Result<(Sock, Sock), String> {
     let listener = Sock::bound(SOCK_STREAM, LOCALHOST)?;
     ok("listen", sc(nr::LISTEN, &[listener.0 as u64, 1]))?;
     let client = Sock::open(SOCK_STREAM, 0)?;
     ok("connect", client.connect(listener.name()?))?;
     let server = Sock(ok("accept", sc(nr::ACCEPT, &[listener.0 as u64, 0, 0]))?);
+    Ok((client, server))
+}
+
+/// ioctl(2) with an int: its answer.
+fn int_ioctl(fd: i64, request: u64, mut value: i32) -> Result<i32, i64> {
+    let ret = sc(nr::IOCTL, &[fd as u64, request, &mut value as *mut i32 as u64]);
+    if ret < 0 { Err(ret) } else { Ok(value) }
+}
+
+/// SIOCATMARK and SO_OOBINLINE (sockatmark(3), socket(7)): the mark is found
+/// before, at, and after the urgent byte, which stays in its place.
+fn urgent_mark() -> Checked {
+    let (client, server) = connection()?;
+    let at = |place: &str, expected: i32| {
+        let got = int_ioctl(server.0, SIOCATMARK, -1);
+        want(got == Ok(expected), format!("SIOCATMARK {place} gives {got:?}"))
+    };
+    let read = |expected: &[u8]| {
+        let got = server.recv("the stream", 0, SOON, |_| true)?.data;
+        want(got == expected, format!("a read gave {got:?}, expected {expected:?}"))
+    };
+    at("with nothing sent", 0)?;
+    server.change((SOL_SOCKET, SO_OOBINLINE), 0, 1)?;
+    // The byte goes in one segment with what came before it, and then alone.
+    ok("send", client.sendto(b"ab!", MSG_OOB, None))?;
+    want(server.poll(POLLPRI, SOON)? & POLLPRI != 0, "the urgent byte did not come")?;
+    at("before the mark", 0)?;
+    refused("MSG_OOB with SO_OOBINLINE", server.try_recv(MSG_OOB).map_or_else(|e| e, |_| 0), EINVAL)?;
+    read(b"ab")?;
+    at("at the mark", 1)?;
+    read(b"!")?;
+    at("after the mark", 0)?;
+    ok("send", client.sendto(b"?", MSG_OOB, None))?;
+    want(server.poll(POLLPRI, SOON)? & POLLPRI != 0, "the second urgent byte did not come")?;
+    at("at a byte that came alone", 1)?;
+    read(b"?")?;
+    at("at the end", 0)?;
+
+    let udp = Sock::open(SOCK_DGRAM, 0)?;
+    want(int_ioctl(udp.0, SIOCATMARK, 0) == Err(-ENOTTY), "a UDP socket has a mark")
+}
+
+static URGENT_SIGNALS: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn on_urgent(_signal: i32) {
+    URGENT_SIGNALS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// SIGURG goes to the owner of the socket, a process or a group, and to nobody
+/// when it has none (POSIX fcntl).
+fn urgent_signal() -> Checked {
+    sigaction(SIGURG, Some(&Sigaction::new(on_urgent)), None).map_err(|e| format!("sigaction: {e}"))?;
+    let result = urgent_owners();
+    sigaction(SIGURG, Some(&Sigaction::default_action()), None).map_err(|e| format!("sigaction: {e}"))?;
+    result
+}
+
+fn urgent_owners() -> Checked {
+    let (client, server) = connection()?;
+    let fcntl = |cmd: i32, arg: u64| sc(nr::FCNTL, &[server.0 as u64, cmd as u64, arg]);
+    let pid = ok("getpid", sc(nr::GETPID, &[]))? as i32;
+    let group = ok("getpgid", sc(nr::GETPGID, &[0]))? as i32;
+    let owner = |kind: i32, pid: i32| {
+        let mut got = OwnerEx::default();
+        ok("F_GETOWN_EX", fcntl(fcntl_cmd::F_GETOWN_EX, &mut got as *mut OwnerEx as u64))?;
+        want(got == OwnerEx { kind, pid }, format!("the owner is {got:?}, expected {kind} {pid}"))
+    };
+    // One more urgent byte, and how many signals there are once it is here.
+    let hurry = |expected: u32| {
+        ok("send", client.sendto(b"!", MSG_OOB, None))?;
+        want(server.poll(POLLPRI, SOON)? & POLLPRI != 0, "the urgent byte did not come")?;
+        let end = Instant::now() + SOON;
+        while URGENT_SIGNALS.load(Ordering::Relaxed) < expected && Instant::now() < end {
+            std::thread::yield_now();
+        }
+        let got = URGENT_SIGNALS.load(Ordering::Relaxed);
+        want(got == expected, format!("{got} SIGURG came, expected {expected}"))?;
+        let byte = server.try_recv(MSG_OOB).map(|got| got.data);
+        want(byte.as_deref() == Ok(b"!"), format!("MSG_OOB gave {byte:?}"))
+    };
+    URGENT_SIGNALS.store(0, Ordering::Relaxed);
+    owner(F_OWNER_PID, 0)?;
+    hurry(0)?;
+    ok("F_SETOWN", fcntl(fcntl_cmd::F_SETOWN, pid as u64))?;
+    owner(F_OWNER_PID, pid)?;
+    hurry(1)?;
+    want(int_ioctl(server.0, SIOCSPGRP, -group).is_ok(), "SIOCSPGRP failed")?;
+    owner(F_OWNER_PGRP, group)?;
+    want(int_ioctl(server.0, FIOGETOWN, 0) == Ok(-group), "FIOGETOWN names another owner")?;
+    hurry(2)?;
+    refused("an owner that is not there", fcntl(fcntl_cmd::F_SETOWN, i32::MAX as u64), ESRCH)?;
+    ok("F_SETOWN", fcntl(fcntl_cmd::F_SETOWN, 0))?;
+    hurry(2)
+}
+
+pub(super) fn tcp_urgent() -> CaseResult {
+    let (client, server) = connection()?;
     let soon = |events: i16| server.poll(events, SOON);
     let recv = |flags: u64| server.try_recv(flags).map(|got| got.data);
 
@@ -626,5 +730,7 @@ pub(super) fn tcp_urgent() -> CaseResult {
     want(recv(MSG_OOB) == Err(-EINVAL), "MSG_OOB gave the byte twice")?;
     soon(POLLIN)?;
     let rest = recv(0);
-    Ok(want(rest.as_deref() == Ok(b"cd"), format!("the read after the mark gave {rest:?}"))?)
+    want(rest.as_deref() == Ok(b"cd"), format!("the read after the mark gave {rest:?}"))?;
+    urgent_mark()?;
+    Ok(urgent_signal()?)
 }

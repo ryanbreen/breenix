@@ -965,14 +965,24 @@ pub unsafe extern "C" fn umask(mask: u32) -> u32 {
 /// their values 7 and 38 match kernel/src/syscall/fs.rs.
 #[no_mangle]
 pub unsafe extern "C" fn fcntl(fd: i32, cmd: i32, arg: u64) -> i32 {
+    use libbreenix::io::{fcntl_cmd, OwnerEx, F_OWNER_PGRP};
     const F_SETLKW: i32 = 7;
     const F_OFD_SETLKW: i32 = 38;
     if cmd == F_SETLKW || cmd == F_OFD_SETLKW {
         return syscall_result_to_c_int(pthread::cancel_syscall(libbreenix::syscall::nr::FCNTL,
             [fd as u64, cmd as u64, arg, 0, 0, 0]));
     }
-    let result = libbreenix::io::fcntl(Fd::from_raw(fd as u64), cmd, arg as i64);
-    result_i64_to_c_int(result)
+    let fd = Fd::from_raw(fd as u64);
+    // The kernel's own F_GETOWN gives a process group as a negative number,
+    // which could not be told from an error.
+    if cmd == fcntl_cmd::F_GETOWN {
+        let mut owner = OwnerEx::default();
+        let result = libbreenix::io::fcntl(fd, fcntl_cmd::F_GETOWN_EX, &mut owner as *mut OwnerEx as i64);
+        return result_i64_to_c_int(result.map(|_| {
+            i64::from(if owner.kind == F_OWNER_PGRP { -owner.pid } else { owner.pid })
+        }));
+    }
+    result_i64_to_c_int(libbreenix::io::fcntl(fd, cmd, arg as i64))
 }
 
 /// Apply or remove an advisory whole-file lock (LSB Core 5.0).
@@ -1799,6 +1809,12 @@ pub unsafe extern "C" fn getsockname(
 #[no_mangle]
 pub extern "C" fn shutdown(sockfd: i32, how: i32) -> i32 {
     result_unit_to_c_int(libbreenix::socket::shutdown(Fd::from_raw(sockfd as u64), how))
+}
+
+/// sockatmark - whether a socket is at the out-of-band mark
+#[no_mangle]
+pub extern "C" fn sockatmark(sockfd: i32) -> i32 {
+    result_i64_to_c_int(libbreenix::socket::at_mark(Fd::from_raw(sockfd as u64)).map(i64::from))
 }
 
 /// socketpair - create a pair of connected sockets

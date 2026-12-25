@@ -53,6 +53,8 @@ typedef __breenix_mode_t mode_t;
 #define F_SETLKW 7
 #define F_SETOWN 8
 #define F_GETOWN 9
+#define F_SETOWN_EX 15
+#define F_GETOWN_EX 16
 #define F_DUPFD_CLOEXEC 1030
 
 #define FD_CLOEXEC 1
@@ -105,6 +107,15 @@ typedef __breenix_mode_t mode_t;
 #define S_IWOTH 02
 #define S_IXOTH 01
 #endif
+
+#define F_OWNER_PID 1
+#define F_OWNER_PGRP 2
+
+/* Whom F_SETOWN_EX and F_GETOWN_EX name: a process, or a process group. */
+struct f_owner_ex {
+    int type;
+    pid_t pid;
+};
 
 struct flock {
     short l_type;
