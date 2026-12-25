@@ -7,6 +7,7 @@
 use super::netchange::{self, Change};
 use super::netconf::{self, Method};
 use super::network_time;
+use super::new_password;
 use super::request::Request;
 use super::timechange::{self, TimeChange};
 use super::timeconf;
@@ -333,13 +334,14 @@ pub fn perform(request: &Request<'_>, caller_uid: u32, caller: &[u8]) -> Result<
     }
     match request.op {
         // Root needs no old password; anyone else's was checked as the
-        // caller's password and is checked again by the update.
+        // caller's password and is checked again by the update, which also keeps
+        // to the minimum age of the password, as passwd does.
         Op::Password if caller_uid == 0 => chpasswd(caller, request.new_password),
         Op::Password => {
             let name = std::str::from_utf8(caller).map_err(|_| "account name is not UTF-8".to_string())?;
             let old = Secret(request.password.to_vec());
             let new = Secret(request.new_password.to_vec());
-            bu_shadow::renew(name, &old, &new)
+            new_password::renew(name, &old, &new)
         }
         Op::SetPassword => chpasswd(login, request.new_password),
         Op::AddUser => {
