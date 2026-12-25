@@ -18,6 +18,11 @@ const LOOP_MAJOR: u32 = 7;
 const DISK_MAJOR: u32 = 8;
 const PARTITION_MAJOR: u32 = 259;
 
+/// The bytes the kernel reads ahead at most, on any disk
+/// (`memory::readahead`): BLKRAGET and `queue/read_ahead_kb`.
+#[cfg(not(test))]
+pub const READ_AHEAD: u64 = crate::memory::readahead::CAP_PAGES as u64 * 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Node {
     /// A disk, or partition `part` (from 1) of it. `part` 0 is the whole disk.
@@ -219,10 +224,16 @@ mod hardware {
         DeviceNode::new(node.device_type(), major, minor)
     }
 
-    /// One disk or partition as `/proc/partitions` and `/proc/diskstats` list it.
+    /// One disk or partition as `/proc/partitions`, `/proc/diskstats`, and
+    /// sysfs list it.
     pub struct Listed {
         pub node: DeviceNode,
+        /// A partition's first sector on its disk, or 0.
+        pub first: u64,
+        /// The bytes in a sector.
+        pub sector: u64,
         pub bytes: u64,
+        pub read_only: bool,
         pub stats: Option<&'static stats::Stats>,
     }
 
@@ -240,9 +251,13 @@ mod hardware {
             let Extent { disk: identity, first, .. } = disk.extent();
             let block = disk.block_size() as u64;
             listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
+            let protected = disk.is_read_only();
             let mut add = |part, first, sectors: u64| listed.push(Listed {
                 node: node(Node::Disk { disk: index as u8, part }),
+                first: if part == 0 { 0 } else { first },
+                sector: block,
                 bytes: sectors * block,
+                read_only: protected || set_read_only(Extent { disk: identity, first, sectors }),
                 stats: stats::of(identity, first),
             });
             add(0, first, disk.num_blocks());
@@ -251,9 +266,9 @@ mod hardware {
             }
         }
         for number in loops::numbers().map_err(|errno| errno as u64)? {
-            if let Some((bytes, stats)) = loops::listing(number) {
+            if let Some((bytes, sector, read_only, stats)) = loops::listing(number) {
                 listed.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-                listed.push(Listed { node: node(Node::Loop(number)), bytes, stats });
+                listed.push(Listed { node: node(Node::Loop(number)), first: 0, sector, bytes, read_only, stats });
             }
         }
         Ok(listed)

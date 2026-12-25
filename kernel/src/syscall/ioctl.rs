@@ -112,6 +112,9 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         };
     }
     if matches!(kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) {
+        if matches!(request, 0x7003 | 0x7004) { // RTC_UIE_ON and RTC_UIE_OFF
+            return rtc_ticks(fd as i32, request == 0x7003);
+        }
         return rtc_ioctl(request, arg);
     }
     if matches!(kind, FdKind::Device(crate::fs::devfs::DeviceType::Seat)) {
@@ -356,6 +359,34 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
             super::userptr::copy_to_user(arg as *mut WkAlrm, &wake)
         }
     }
+}
+
+/// Count the clock's seconds for this open of it, or stop (`time::rtc_tick`).
+/// EINVAL for a clock that is read through the firmware, which has no such interrupt.
+fn rtc_ticks(fd: i32, on: bool) -> SyscallResult {
+    use crate::time::{rtc, rtc_tick};
+    if rtc::alarm_kind().is_none() {
+        return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
+    // Hold the open clock itself. Its number can lead to another file by the time
+    // that an update has been waited out, which is done without the manager's lock.
+    let clock = {
+        let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(EBADF); };
+        let guard = crate::process::manager();
+        let entry = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid))
+            .and_then(|(_, process)| process.fd_table.get_io(fd));
+        match entry {
+            Some(entry) if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) => entry.open_description(),
+            Some(_) => return SyscallResult::Err(ENOTTY),
+            None => return SyscallResult::Err(EBADF),
+        }
+    };
+    if !on {
+        rtc_tick::stop(&clock.stream_cursor);
+    } else if rtc::between_updates(|| rtc_tick::start(&clock.stream_cursor)).is_none() {
+        return SyscallResult::Err(EIO);
+    }
+    SyscallResult::Ok(0)
 }
 
 /// rtc(4) on /dev/rtc0: RTC_RD_TIME, root's RTC_SET_TIME, and the alarm requests.

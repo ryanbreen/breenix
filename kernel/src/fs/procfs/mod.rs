@@ -672,6 +672,7 @@ impl ProcEntryType {
     pub fn is_link(&self) -> bool {
         matches!(self, ProcEntryType::Holds(_, h) if h.link())
             || matches!(self, ProcEntryType::SelfLink | ProcEntryType::PidExe(_))
+            || matches!(self, ProcEntryType::Sysfs(node) if node.link())
     }
 
     /// Check if this is a directory
@@ -1738,16 +1739,19 @@ fn generate_meminfo() -> Result<String, i32> {
     let free_kb = stats.free_kb();
 
     // Slab memory: the pages the slab layer holds, the size classes', the
-    // named caches' and its descriptors' and magazines'.
-    let slab_kb = crate::memory::kmem::slab_pages() as u64 * 4;
+    // named caches' and its descriptors' and magazines'. The block cache
+    // keeps its small blocks in slabs too, and those are Buffers' alone, so
+    // that no page is counted twice.
+    let [small, framed] = crate::block::cache_kernel::held_bytes();
+    let slab_kb = (crate::memory::kmem::slab_pages() as u64 * 4).saturating_sub(small as u64 / 1024);
 
     // What the caches hold (DEV-275(3)): Cached is the page cache's resident
-    // pages, Buffers the block cache's resident bytes (metadata since E3).
+    // pages, Buffers the blocks in the block cache (metadata since E3).
     // MemAvailable adds the page cache less its charged dirty frames to
     // MemFree: an estimate, as mapped pages are not reclaimed yet (E3 12.2).
     let cached_pages = crate::memory::file_map::cache_counts()[0];
     let cached_kb = cached_pages * 4;
-    let buffers_kb = crate::block::cache_kernel::resident_bytes() as u64 / 1024;
+    let buffers_kb = (small + framed) as u64 / 1024;
     let dirty_frames = crate::fs::breenfs::vfs::dirty_limit_counts()[0];
     let available_kb = free_kb + cached_pages.saturating_sub(dirty_frames) * 4;
 
@@ -2832,37 +2836,6 @@ pub(crate) fn current_pid() -> Option<u64> {
         .map(|(pid, process)| process.thread_group_id.unwrap_or(pid.as_u64()))
 }
 
-/// The pathname `/proc/<pid>/exe` names, from the caller's root, and whether it
-/// is below that root (`namei::shown_path`): ENOENT once the process has
-/// exited, and EACCES unless the caller may inspect the process
-/// (`process::privilege::may_inspect`).
-fn exe_target(pid: u64) -> Result<(Vec<u8>, bool), u64> {
-    use crate::syscall::errno::{EACCES, ENOENT};
-    let own = current_pid() == Some(pid);
-    let inspector = crate::process::privilege::current_identity()?;
-    let exe_path = {
-        let guard = crate::process::manager();
-        let process = guard
-            .as_ref()
-            .and_then(|manager| manager.get_process(crate::process::ProcessId::new(pid)))
-            .ok_or(ENOENT as u64)?;
-        if process.is_terminated() {
-            return Err(ENOENT as u64);
-        }
-        if !own && !crate::process::privilege::may_inspect(&inspector, &process.cred) {
-            return Err(EACCES as u64);
-        }
-        process.exe_path.clone().ok_or(ENOENT as u64)?
-    };
-    // An immutable Arc snapshot: exec or exit may proceed once the lock drops.
-    let mut target = Vec::new();
-    target
-        .try_reserve_exact(exe_path.len())
-        .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
-    target.extend_from_slice(&exe_path);
-    Ok(crate::fs::namei::shown_path(target))
-}
-
 /// The caller's process directory, relative to /proc, as `/proc/self` names it.
 fn self_target() -> Result<Vec<u8>, u64> {
     use crate::syscall::errno::{ENOENT, ENOMEM};
@@ -2880,6 +2853,9 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
     if path == "/proc/self" {
         return Some(self_target());
     }
+    if sysfs::contains(path) {
+        return sysfs::link_target(path);
+    }
     match pid_path::parse(path)? {
         (pid, pid_path::Entry::Holds(h)) if h.link() => {
             let pid = match pid {
@@ -2893,8 +2869,8 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
                 pid_path::Pid::Caller => current_pid(),
                 pid_path::Pid::Number(pid) => Some(pid),
             };
-            let target = pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(exe_target);
-            Some(target.map(|(text, _)| text))
+            Some(pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(holds::program)
+                .and_then(|exe| exe.name.shown()))
         }
         _ => None,
     }

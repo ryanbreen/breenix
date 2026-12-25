@@ -4,6 +4,7 @@
 
 use super::BlockError;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Frame-backed storage (docs/plans/e3-page-cache.md 14): a block of 2^order
 /// frames of the reclaimable class. In the kernel it comes from the frame
@@ -159,6 +160,11 @@ pub(crate) mod frames {
     unsafe impl Sync for Block {}
 }
 
+/// The bytes the buffers hold now, in slab objects and in whole frames, by
+/// `Storage::frames`: `/proc/meminfo` counts the first beside the slabs they
+/// lie in.
+pub(crate) static HELD: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+
 /// A buffer's bytes: frames for a block of a frame or more (a 16 KiB BreenFS
 /// node is an order-2 block, a 4 KiB ext2 block one frame), and a slab object
 /// for a smaller one, such as the 512-byte sectors a commit stages, which a
@@ -179,13 +185,24 @@ impl Storage {
     }
 
     pub(super) fn try_copy(bytes: &[u8]) -> Result<Self, BlockError> {
-        if bytes.len() >= frames::FRAME {
-            frames::Block::try_copy(bytes).map(Self::Frames).ok_or(BlockError::OutOfMemory)
+        let copy = if bytes.len() >= frames::FRAME {
+            Self::Frames(frames::Block::try_copy(bytes).ok_or(BlockError::OutOfMemory)?)
         } else {
             let mut copy = Vec::new();
             copy.try_reserve_exact(bytes.len()).map_err(|_| BlockError::OutOfMemory)?;
             copy.extend_from_slice(bytes);
-            Ok(Self::Heap(copy))
+            Self::Heap(copy)
+        };
+        let (kind, size) = copy.held();
+        HELD[kind].fetch_add(size, Ordering::Relaxed);
+        Ok(copy)
+    }
+
+    /// Where `HELD` counts it, and the bytes it takes.
+    fn held(&self) -> (usize, usize) {
+        match self {
+            Self::Frames(block) => (1, block.frames() * frames::FRAME),
+            Self::Heap(bytes) => (0, bytes.capacity()),
         }
     }
 
@@ -218,5 +235,12 @@ impl Storage {
             Self::Frames(block) => block.as_mut_slice(),
             Self::Heap(bytes) => bytes,
         }
+    }
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        let (kind, size) = self.held();
+        HELD[kind].fetch_sub(size, Ordering::Relaxed);
     }
 }

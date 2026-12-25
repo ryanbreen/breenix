@@ -3,6 +3,12 @@
 # Stanzas start in this order on each pass; a service whose needs do not hold
 # yet waits without holding up the ones after it.
 
+# The system log: /dev/log for logger(1) and the commands that log, written as
+# /etc/syslog.conf says. It starts first, so that the others are heard. blogd has the
+# kernel's messages, and those of C programs, whose syslog(3) writes to /dev/kmsg.
+[syslogd]
+command = /usr/sbin/syslogd --no-detach --no-klog --mark=0
+
 # bdm, the display manager: the login screen (bwm and bgreet as greeter) and each
 # desktop session. `init desktop` starts it.
 [bdm]

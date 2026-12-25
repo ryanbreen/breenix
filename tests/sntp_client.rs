@@ -27,6 +27,14 @@ fn four_timestamps_remove_roundtrip_and_server_processing_across_era_rollover() 
 }
 
 #[test]
+fn the_error_bounds_are_the_root_distance_and_the_dispersion() {
+    let (mut p, _) = packet(1_790_000_000 * sntp::NS);
+    p[4..8].copy_from_slice(&(1i32 << 14).to_be_bytes()); // A quarter of a second.
+    p[8..12].copy_from_slice(&(1u32 << 13).to_be_bytes()); // An eighth.
+    assert_eq!(sntp::errors(&p, 50_000_000), (275_000_000, 125_000_000));
+}
+
+#[test]
 fn rejects_bad_wire_and_unfit_clock_instead_of_accepting_transmit_alone() {
     let t = 1_790_000_000 * sntp::NS;
     let (good, origin) = packet(t);

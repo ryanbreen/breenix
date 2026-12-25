@@ -80,10 +80,10 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         ]);
     }
     if suite == "users" && only == Some("report-needs") {
-        return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
+        return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/sysfs-block", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
     }
     if suite == "users" && only == Some("devtime-needs") {
-        return Some(&["proc-dev/watchdog-status", "proc-dev/rtc-set-time", "proc-dev/rtc-alarm"]);
+        return Some(&["proc-dev/watchdog-status", "proc-dev/rtc-set-time", "proc-dev/rtc-seconds", "proc-dev/rtc-alarm"]);
     }
     if suite == "users" && only == Some("namespace-needs") {
         return Some(&[

@@ -79,12 +79,15 @@ pub fn sys_adjtimex(ptr: u64) -> SyscallResult {
         Ok(tx) => tx, Err(e) => return SyscallResult::Err(e),
     };
     let root = matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0));
-    match crate::time::adjtimex(&mut tx, root) {
-        Ok(true) => super::sleep::realtime_changed(),
-        Ok(false) => {}
+    let changes = !matches!(tx[0] as u32, 0 | crate::time::ADJ_READ);
+    let state = match crate::time::adjtimex(&mut tx, root) {
+        Ok(state) => state,
         Err(errno) => return SyscallResult::Err(errno),
+    };
+    if changes {
+        super::sleep::realtime_changed();
     }
     match userptr::copy_to_user(ptr as *mut [i64; 26], &tx) {
-        Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e),
+        Ok(()) => SyscallResult::Ok(state as u64), Err(e) => SyscallResult::Err(e),
     }
 }

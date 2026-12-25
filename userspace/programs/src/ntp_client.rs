@@ -80,20 +80,28 @@ fn rtc_read() -> Result<[i32; 9], String> {
     let _ = syscall(nr::CLOSE, fd.raw(), 0, 0);
     result.map(|()| tm)
 }
+/// How far into a second its calendar is written: a PC's clock counts on half a
+/// second after a write (MC146818A), and the PL031 at once.
+const RTC_PHASE: i128 = if cfg!(target_arch = "x86_64") { sntp::NS / 2 } else { 0 };
+
 fn rtc_write() -> Result<(), String> {
-    // Align the integer calendar to a realtime seconds edge rather than
-    // discarding up to one second when loading a fractional wall clock.
-    loop {
-        let now = time::now_realtime().map_err(|e| format!("realtime: {e:?}"))?;
-        if now.tv_nsec >= 990_000_000 {
-            while real() / sntp::NS == i128::from(now.tv_sec) {
-                std::hint::spin_loop();
+    // Wait for that point of a second, rather than be up to a second wrong.
+    let secs = loop {
+        let second = (real() - RTC_PHASE).div_euclid(sntp::NS) + 1;
+        let late = loop {
+            let left = second * sntp::NS + RTC_PHASE - real();
+            if left <= 0 || left > 2 * sntp::NS {
+                break left.abs();
             }
-            break;
+            if left > 20_000_000 {
+                sleep((left / 1_000_000 - 10).min(100) as u64);
+            }
+        };
+        // Something else ran just then, or the clock was set: take the next second.
+        if late < 2_000_000 {
+            break second as u64;
         }
-        sleep(10);
-    }
-    let secs = (real() / sntp::NS) as u64;
+    };
     let days = secs / 86400;
     let mut year = 1970;
     let leap = |y| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
@@ -187,7 +195,14 @@ fn resolve(name: &str) -> Result<[u8; 4], String> {
         .map_err(|e| format!("DNS: {e:?}"))
 }
 
-fn query(name: &str, port: u16) -> Result<i64, String> {
+/// How far the clock is off, and the bounds on the error of that (`sntp::errors`).
+struct Sample {
+    offset: i64,
+    distance: i128,
+    dispersion: i128,
+}
+
+fn query(name: &str, port: u16) -> Result<Sample, String> {
     let ip = resolve(name)?;
     // Persist per-endpoint minimum intervals across daemon restarts and --once.
     // A KoD RATE extends it, DENY/RSTR disables this endpoint for this boot.
@@ -242,7 +257,11 @@ fn query(name: &str, port: u16) -> Result<i64, String> {
                 )
                 .map_err(str::to_owned)?
                 {
-                    sntp::Reply::Offset(offset) => Ok(offset),
+                    sntp::Reply::Offset(offset) => {
+                        let reply = packet[..48].try_into().expect("a checked length");
+                        let (distance, dispersion) = sntp::errors(reply, elapsed);
+                        Ok(Sample { offset, distance, dispersion })
+                    }
                     sntp::Reply::Rate(seconds) => {
                         fs::write(
                             &peer,
@@ -266,11 +285,34 @@ fn query(name: &str, port: u16) -> Result<i64, String> {
     result
 }
 
+fn adjtimex(tx: &mut [i64; 26]) -> Result<(), String> {
+    #[cfg(target_arch = "x86_64")]
+    const ADJTIMEX: u64 = 159;
+    #[cfg(target_arch = "aarch64")]
+    const ADJTIMEX: u64 = 171;
+    syscall(ADJTIMEX, tx.as_mut_ptr() as u64, 0, 0)
+}
+
+/// Tell the kernel that the clock is synchronized, and how wrong it can be:
+/// ADJ_MAXERROR, ADJ_ESTERROR, and ADJ_STATUS without STA_UNSYNC.
+fn synchronized(sample: &Sample, slewing: bool) -> Result<(), String> {
+    let mut tx = [0i64; 26];
+    adjtimex(&mut tx)?;
+    let rest = if slewing { i128::from(sample.offset).abs() } else { 0 };
+    tx[0] = 0x4 | 0x8 | 0x10;
+    tx[3] = ((sample.distance + rest) / 1000) as i64;
+    tx[4] = ((sample.dispersion + rest) / 1000) as i64;
+    tx[5] &= !0x40;
+    adjtimex(&mut tx)
+}
+
 fn synchronize(server: &str, port: u16, source: &str) -> Result<(), String> {
-    let offset = query(server, port)?;
+    let sample = query(server, port)?;
+    let offset = sample.offset;
     // A marker published before the first step prevents a restarted client
     // from stepping a second time, including after a partial synchronization.
-    if !Path::new(STEPPED).exists() {
+    let slewing = Path::new(STEPPED).exists();
+    if !slewing {
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -287,12 +329,9 @@ fn synchronize(server: &str, port: u16, source: &str) -> Result<(), String> {
         let mut tx = [0i64; 26];
         tx[0] = 0x8001;
         tx[1] = offset / 1000;
-        #[cfg(target_arch = "x86_64")]
-        const ADJTIMEX: u64 = 159;
-        #[cfg(target_arch = "aarch64")]
-        const ADJTIMEX: u64 = 171;
-        syscall(ADJTIMEX, tx.as_mut_ptr() as u64, 0, 0)?;
+        adjtimex(&mut tx)?;
     }
+    synchronized(&sample, slewing)?;
     rtc_write()?;
     let mut state = State::load();
     let now = mono() / 1_000_000;

@@ -30,21 +30,6 @@ impl Log {
     pub fn retry(&mut self) {
         if !self.initialized || self.lost > 0 { let _ = self.append(b""); }
     }
-    fn rotate(&mut self) -> io::Result<()> {
-        for index in (1..=ARCHIVES).rev() {
-            let from = if index == 1 { self.path.clone() } else { self.path.with_extension(format!("log.{}", index - 1)) };
-            let to = self.path.with_extension(format!("log.{}", index));
-            match fs::rename(from, to) {
-                Ok(()) => {
-                    let archive = OpenOptions::new().append(true).open(self.path.with_extension(format!("log.{}", index)))?;
-                    protect(&archive)?;
-                },
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
     fn append(&mut self, data: &[u8]) -> io::Result<()> {
         if !self.initialized {
             fs::create_dir_all(self.path.parent().unwrap())?;
@@ -52,7 +37,7 @@ impl Log {
                 Ok(file) => {
                     let mut header = Vec::new();
                     file.take(self.header.len() as u64).read_to_end(&mut header)?;
-                    if header != self.header { self.rotate()?; }
+                    if header != self.header { rotate(&self.path)?; }
                 },
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {},
                 Err(e) => return Err(e),
@@ -65,7 +50,7 @@ impl Log {
             Err(e) => return Err(e),
         };
         let gap = if self.lost > 0 { format!("\n[log] lost lines={} reason=write-error\n", self.lost) } else { String::new() };
-        if size.max(self.header.len() as u64) + data.len() as u64 + gap.len() as u64 > LIMIT { self.rotate()?; }
+        if size.max(self.header.len() as u64) + data.len() as u64 + gap.len() as u64 > LIMIT { rotate(&self.path)?; }
         let mut file = OpenOptions::new().create(true).append(true).mode(0o640).open(&self.path)?;
         protect(&file)?;
         if file.metadata()?.len() == 0 { file.write_all(&self.header)?; }
@@ -79,6 +64,46 @@ impl Log {
         if self.append(data).is_err() { self.lost = self.lost.saturating_add(data.iter().filter(|&&b| b == b'\n').count().max(1) as u64); }
     }
 }
+
+/// Move `path` to `path.1`, and each archive one number on. The last one goes.
+fn rotate(path: &Path) -> io::Result<()> {
+    let numbered = |index: usize| {
+        let mut name = path.as_os_str().to_os_string();
+        if index != 0 { name.push(format!(".{index}")); }
+        PathBuf::from(name)
+    };
+    for index in (1..=ARCHIVES).rev() {
+        match fs::rename(numbered(index - 1), numbered(index)) {
+            Ok(()) => protect(&OpenOptions::new().append(true).open(numbered(index))?)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The logs that syslogd and the account tools write, which open the file for each record.
+pub const SYSTEM_LOGS: [&str; 2] = ["syslog", "auth.log"];
+pub const SYSTEM_LOG_LIMIT: u64 = 1_048_576;
+
+/// Rotate each of `SYSTEM_LOGS` in `directory` that has grown over its limit.
+pub fn bound_system_logs(directory: &Path) -> io::Result<()> {
+    for name in SYSTEM_LOGS {
+        let path = directory.join(name);
+        match fs::metadata(&path) {
+            Ok(meta) if meta.len() > SYSTEM_LOG_LIMIT => {
+                rotate(&path)?;
+                // Its writers would make the file too, but not for the adm group.
+                protect(&OpenOptions::new().create(true).append(true).mode(0o640).open(&path)?)?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 use std::os::unix::io::AsRawFd;
 extern "C" { fn fchown(fd: i32, uid: u32, gid: u32) -> i32; }
 fn protect(file: &std::fs::File) -> io::Result<()> {
@@ -180,6 +205,67 @@ impl KmsgSnapshot {
             return Err(longer_than_ring());
         }
         apply(start, end, &self.buffer[..len])
+    }
+}
+
+/// Tells whether the kernel logged anything, by draining a `/dev/kmsg` descriptor,
+/// so that an idle machine neither builds nor reads a snapshot. The record device
+/// serves the same lines as the snapshot, one record at a time; the snapshot keeps
+/// the byte offsets that a follower's cursor is made of.
+pub struct KmsgArrivals {
+    device: PathBuf,
+    file: Option<fs::File>,
+    /// Polls until the next one that says yes on its own.
+    quiet: u32,
+}
+
+/// Polls after which a snapshot is due without a record: a minute of blogd's polls.
+/// Not every captured byte belongs to a record.
+const QUIET_POLLS: u32 = 240;
+/// Records read in one poll. A writer faster than this gets a snapshot meanwhile.
+const DRAIN_LIMIT: usize = 4096;
+
+impl KmsgArrivals {
+    pub fn new(device: &Path) -> Self {
+        Self { device: device.to_owned(), file: None, quiet: 0 }
+    }
+
+    /// Whether a snapshot is due. The poll after one that found records is due too:
+    /// a record can be published before its bytes are in the snapshot.
+    pub fn poll(&mut self) -> bool {
+        if self.drain() {
+            self.quiet = 1;
+            return true;
+        }
+        if self.quiet <= 1 {
+            self.quiet = QUIET_POLLS;
+            return true;
+        }
+        self.quiet -= 1;
+        false
+    }
+
+    /// Read what there is. A device that cannot be opened or read counts as news, so
+    /// the follower falls back to its snapshots.
+    fn drain(&mut self) -> bool {
+        if self.file.is_none() {
+            self.file = OpenOptions::new().read(true).custom_flags(crate::fs::O_NONBLOCK as i32).open(&self.device).ok();
+        }
+        let Some(file) = &mut self.file else { return true };
+        let mut record = [0; 8192];
+        let mut news = false;
+        for _ in 0..DRAIN_LIMIT {
+            match file.read(&mut record) {
+                Ok(0) => break,
+                Ok(_) => news = true,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                // EPIPE: records were overwritten unread. The next read goes on.
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => news = true,
+                Err(_) => { self.file = None; return true; }
+            }
+        }
+        news
     }
 }
 

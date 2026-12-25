@@ -647,7 +647,8 @@ pub struct ProcessId;
 impl ProcessId {
     pub fn new(_: u64) -> Self { Self }
 }
-/// The first byte after a mapping.
+/// The first byte after a range, as `memory/vma.rs` has it.
+#[derive(Clone, Copy)]
 pub struct RangeEnd(u64);
 impl RangeEnd {
     pub fn new(end: u64) -> Self { Self(end) }

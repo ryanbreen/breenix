@@ -189,7 +189,7 @@ mod cache_storage;
 // BreenFS's checkpoint staging (fs/breenfs/ops.rs) uses this re-export on the
 // kernel targets only, under the same cfg; host crates build it unused.
 #[cfg(any(target_os = "none", target_os = "breenix"))]
-pub(crate) use cache_storage::frames;
+pub(crate) use cache_storage::{frames, HELD};
 use cache_storage::Storage;
 
 #[derive(Clone)]

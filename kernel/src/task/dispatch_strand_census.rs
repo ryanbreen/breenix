@@ -5,8 +5,11 @@
 //! kernel context saved, whether its most recent save/restore event was a
 //! restore, and whether it later exited.  Keep exactly those facts in a fixed
 //! atomic ledger so the hot path adds no lock, allocation, or formatting.  The
-//! loopback pump and the `kstrandd` census kthread queue rate-limited snapshots
-//! with interrupts enabled. `kstrandd` drains COM2 one FIFO burst per timer wake,
+//! loopback pump and the `kstrandd` census kthread read the ledger once a second
+//! with interrupts enabled. The readings stay in memory, where
+//! `/proc/trace/counters` shows them; a line is queued when a thread has stayed
+//! stranded for `LASTING_READINGS` of them, and when it runs after all, so a
+//! healthy machine writes nothing. `kstrandd` drains COM2 one FIFO burst per timer wake,
 //! sleeping between bursts so UART time does not occupy a processor. Completion
 //! snapshots keep the normal COM2 log path.
 
@@ -23,10 +26,29 @@ const DRAIN_RETRY_INTERVAL_NS: u64 = 1_000_000;
 const EVER_SAVED: u8 = 1 << 0;
 const LAST_EVENT_RESTORED: u8 = 1 << 1;
 const EXITED: u8 = 1 << 2;
+/// The bits above the three flags count saves, so that two readings tell one
+/// long strand from a thread that ran and was saved again between them.
+const SAVE_COUNT_ONE: u8 = 1 << 3;
+/// Readings, one a second, that must find a thread stranded by the same save
+/// before the log says so. A ready thread waits for a processor for a moment,
+/// up to 10.3 s in the slowest measured dispatch (see `census_thread_fn`).
+const LASTING_READINGS: u8 = 15;
 
 static LEDGER: [AtomicU8; LEDGER_CAPACITY] = [const { AtomicU8::new(0) }; LEDGER_CAPACITY];
 static OVERFLOW_EVENTS: AtomicU64 = AtomicU64::new(0);
 static LAST_HEARTBEAT_NS: AtomicU64 = AtomicU64::new(0);
+/// The ledger byte that the last periodic reading found stranded, and how many
+/// readings in a row found that same byte.
+static STRANDED_BYTE: [AtomicU8; LEDGER_CAPACITY] = [const { AtomicU8::new(0) }; LEDGER_CAPACITY];
+static STRANDED_READINGS: [AtomicU8; LEDGER_CAPACITY] =
+    [const { AtomicU8::new(0) }; LEDGER_CAPACITY];
+/// The latest periodic reading, and the last thread that stayed stranded.
+static READINGS: AtomicU64 = AtomicU64::new(0);
+static READ_SAVED: AtomicU64 = AtomicU64::new(0);
+static READ_STRANDED: AtomicU64 = AtomicU64::new(0);
+static READ_WAITING: AtomicU64 = AtomicU64::new(0);
+static LAST_LASTING_TID: AtomicU64 = AtomicU64::new(0);
+static LAST_LASTING_NS: AtomicU64 = AtomicU64::new(0);
 static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The dispatch-path facts that used to be published by a `log::*!` call in
@@ -156,7 +178,7 @@ pub(crate) fn note_save(tid: u64) {
         return;
     };
     let _ = state.fetch_update(Ordering::Release, Ordering::Relaxed, |old| {
-        Some((old | EVER_SAVED) & !LAST_EVENT_RESTORED)
+        Some((old.wrapping_add(SAVE_COUNT_ONE) | EVER_SAVED) & !LAST_EVENT_RESTORED)
     });
 }
 
@@ -211,7 +233,7 @@ impl fmt::Display for TidList<'_> {
 /// claim-lint:ok: the three call sites are pinned by
 /// tests/dispatch_strand_census_structure.rs.
 ///
-/// Periodic snapshots only enqueue their formatted record. `kstrandd` drains
+/// A periodic reading that has a line to write only enqueues it. `kstrandd` drains
 /// one FIFO burst per wake and blocks between bursts. Completion and explicit
 /// boot-test snapshots use the normal log path, which drains synchronously when
 /// the caller may wait; otherwise it leaves delivery to idle housekeeping.
@@ -263,37 +285,111 @@ fn parked_in_wait(tid: u64, now_ns: u64) -> bool {
     }
 }
 
-fn snapshot(deferred: bool) {
-    let mut threads_saved_blocked = 0u64;
-    let mut stranded = 0u64;
-    let mut waiting = 0u64;
-    let mut stranded_tids = [0u64; STRANDED_TID_CAPACITY];
-    let mut stranded_tid_count = 0usize;
-    let now_ns = monotonic_now_ns();
+/// What one pass over the ledger found.
+struct Reading {
+    saved: u64,
+    stranded: u64,
+    waiting: u64,
+    tids: [u64; STRANDED_TID_CAPACITY],
+    listed: usize,
+}
+
+/// Read the ledger once. `each` gets every saved thread, with the ledger byte
+/// when the thread is stranded.
+fn read_ledger(now_ns: u64, mut each: impl FnMut(usize, Option<u8>)) -> Reading {
+    let mut reading = Reading {
+        saved: 0,
+        stranded: 0,
+        waiting: 0,
+        tids: [0; STRANDED_TID_CAPACITY],
+        listed: 0,
+    };
     for (tid, slot) in LEDGER.iter().enumerate() {
         let state = slot.load(Ordering::Acquire);
         if state & EVER_SAVED == 0 {
             continue;
         }
-        threads_saved_blocked += 1;
+        reading.saved += 1;
+        let mut stranded = None;
         if state & (EXITED | LAST_EVENT_RESTORED) == 0 {
             if parked_in_wait(tid as u64, now_ns) {
-                waiting += 1;
-                continue;
-            }
+                reading.waiting += 1;
             // Restored or exited after the first read: the thread ran, and the
             // state just read (Running, or no row) is the run, not a strand.
-            if slot.load(Ordering::Acquire) & (EXITED | LAST_EVENT_RESTORED) != 0 {
-                continue;
-            }
-            stranded += 1;
-            if stranded_tid_count < stranded_tids.len() {
-                stranded_tids[stranded_tid_count] = tid as u64;
-                stranded_tid_count += 1;
+            } else if slot.load(Ordering::Acquire) & (EXITED | LAST_EVENT_RESTORED) == 0 {
+                stranded = Some(state);
+                reading.stranded += 1;
+                if reading.listed < reading.tids.len() {
+                    reading.tids[reading.listed] = tid as u64;
+                    reading.listed += 1;
+                }
             }
         }
+        each(tid, stranded);
     }
-    let tid_overflow = stranded.saturating_sub(stranded_tid_count as u64);
+    reading
+}
+
+/// Take the periodic reading and keep it in memory. True when the log is due a
+/// line: a thread has been stranded for `LASTING_READINGS` readings by one
+/// save, or one that was reported ran after all.
+fn watch_strands(now_ns: u64) -> bool {
+    let mut due = false;
+    let reading = read_ledger(now_ns, |tid, stranded| {
+        let (byte, count) = (&STRANDED_BYTE[tid], &STRANDED_READINGS[tid]);
+        let before = count.load(Ordering::Relaxed);
+        let now = match stranded {
+            None => 0,
+            Some(state) if before != 0 && byte.load(Ordering::Relaxed) == state => {
+                before.saturating_add(1)
+            }
+            Some(state) => {
+                byte.store(state, Ordering::Relaxed);
+                1
+            }
+        };
+        if now != before {
+            count.store(now, Ordering::Relaxed);
+        }
+        if now >= LASTING_READINGS {
+            LAST_LASTING_TID.store(tid as u64, Ordering::Relaxed);
+            LAST_LASTING_NS.store(now_ns, Ordering::Relaxed);
+        }
+        due |= (now >= LASTING_READINGS) != (before >= LASTING_READINGS);
+    });
+    READ_SAVED.store(reading.saved, Ordering::Relaxed);
+    READ_STRANDED.store(reading.stranded, Ordering::Relaxed);
+    READ_WAITING.store(reading.waiting, Ordering::Relaxed);
+    READINGS.fetch_add(1, Ordering::Release);
+    due
+}
+
+/// The record in memory, as one `name: value` line of `/proc/trace/counters`.
+pub(crate) struct Record;
+
+impl fmt::Display for Record {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let readings = READINGS.load(Ordering::Acquire);
+        write!(
+            formatter,
+            "DISPATCH_STRANDED: {} readings={} read_ms={} saved={} waiting={} \
+             last_lasting_tid={} last_lasting_ms={}{}",
+            READ_STRANDED.load(Ordering::Relaxed),
+            readings,
+            LAST_HEARTBEAT_NS.load(Ordering::Relaxed) / 1_000_000,
+            READ_SAVED.load(Ordering::Relaxed),
+            READ_WAITING.load(Ordering::Relaxed),
+            LAST_LASTING_TID.load(Ordering::Relaxed),
+            LAST_LASTING_NS.load(Ordering::Relaxed) / 1_000_000,
+            FactFields(fact_counts()),
+        )
+    }
+}
+
+fn snapshot(deferred: bool) {
+    let now_ns = monotonic_now_ns();
+    let reading = read_ledger(now_ns, |_, _| {});
+    let tid_overflow = reading.stranded.saturating_sub(reading.listed as u64);
     let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Release) + 1;
 
     let emit = |args| {
@@ -308,13 +404,13 @@ fn snapshot(deferred: bool) {
         seq,
         crate::time::get_ticks(),
         now_ns / 1_000_000,
-        threads_saved_blocked,
-        stranded,
-        TidList(&stranded_tids[..stranded_tid_count]),
+        reading.saved,
+        reading.stranded,
+        TidList(&reading.tids[..reading.listed]),
         tid_overflow,
         OVERFLOW_EVENTS.load(Ordering::Acquire),
         FactFields(fact_counts()),
-        waiting,
+        reading.waiting,
     ));
 }
 
@@ -330,14 +426,14 @@ fn monotonic_now_ns() -> u64 {
 /// two bracketing census lines its verdict is read against to be adjacent in
 /// the capture rather than up to a second apart. It shares the emission
 /// boundary's contract by construction -- the oracle runs on the boot thread
-/// with interrupts enabled -- and it does not disturb the limiter, so the
-/// 1 Hz cadence the gate measures is unchanged.
+/// with interrupts enabled -- and it does not disturb the limiter.
 #[cfg(feature = "boot_tests")]
 pub(crate) fn force_snapshot() {
     report_snapshot();
 }
 
-/// Emit at most one census snapshot per second from existing housekeeping.
+/// Read the ledger at most once a second from existing housekeeping, and write
+/// a line only when the set of lasting strands changed.
 pub(crate) fn report_heartbeat_if_due() {
     // loopback_pump_fn and census_thread_fn both call from ordinary thread
     // context after a halt returns. Keep this check at the emission boundary
@@ -357,12 +453,13 @@ pub(crate) fn report_heartbeat_if_due() {
     if LAST_HEARTBEAT_NS
         .compare_exchange(last, now.max(1), Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
+        && watch_strands(now)
     {
         snapshot(true);
     }
 }
 
-/// The `kstrandd` census kthread offers a snapshot to the shared limiter and
+/// The `kstrandd` census kthread offers a reading to the shared limiter and
 /// writes at most one ready FIFO burst before blocking on the scheduler timer.
 /// While COM2 has pending bytes it requests a 1 ms deadline; the 200 Hz x86
 /// timer services that in roughly 5–10 ms before dispatch latency. One burst

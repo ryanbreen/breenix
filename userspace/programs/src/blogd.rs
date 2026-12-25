@@ -1,5 +1,6 @@
-//! Persistent, bounded kernel logs from non-destructive sequenced proc snapshots.
-use libbreenix::service_logs::{KmsgFollower, KmsgSnapshot};
+//! Persistent, bounded kernel logs from non-destructive sequenced proc snapshots, and the
+//! limit on the logs that syslogd and the account tools write.
+use libbreenix::service_logs::{bound_system_logs, KmsgArrivals, KmsgFollower, KmsgSnapshot};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,9 +22,26 @@ fn main() {
     }
     let mut follower = None;
     let mut snapshot = KmsgSnapshot::new();
+    let mut arrivals = KmsgArrivals::new(Path::new("/dev/kmsg"));
     let mut failures = 0u64;
+    let mut unbounded = false;
+    let mut polls = 0u32;
     println!("[blogd] logging kernel snapshots boot={}", boot.trim());
     while !STOP.load(Ordering::Relaxed) {
+        // Each ten seconds.
+        if polls % 40 == 0 {
+            let result = bound_system_logs(&directory);
+            if let (Err(error), false) = (&result, unbounded) {
+                eprintln!("[blogd] system logs are not rotated: {error}");
+            }
+            unbounded = result.is_err();
+        }
+        polls = polls.wrapping_add(1);
+        // Without news there is nothing to follow, unless the last try failed.
+        if !arrivals.poll() && failures == 0 {
+            let _ = libbreenix::time::sleep_ms(250);
+            continue;
+        }
         let result = (|| -> std::io::Result<()> {
             if follower.is_none() {
                 follower = Some(KmsgFollower::restore(&directory, &state, boot.trim())?);

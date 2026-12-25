@@ -400,7 +400,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(-22),
         DeviceType::Seat | DeviceType::LoopControl => Err(-22), // These have only their ioctls.
-        DeviceType::Rtc => Err(-22), // RTC data is read through RTC_RD_TIME.
+        DeviceType::Rtc => Err(-22), // Its interrupts belong to an open description (`time::rtc_tick`).
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
         DeviceType::Null => {
             // /dev/null always returns EOF (0 bytes read)

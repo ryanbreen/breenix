@@ -19,6 +19,8 @@ Run COMMAND as another user, root by default, if /etc/sudoers allows it. With
   -C, --close-from=NUM         close the descriptors from NUM up, if allowed, and
                                  not those from the policy's limit up
   -D, --chdir=DIRECTORY        run COMMAND in DIRECTORY, if allowed
+  -R, --chroot=DIRECTORY       run COMMAND with the root directory DIRECTORY, if
+                                 allowed
   -T, --command-timeout=TIME   end COMMAND after TIME, if allowed: a number of
                                  seconds, or numbers with the units d, h, m,
                                  and s, as in 1h30m

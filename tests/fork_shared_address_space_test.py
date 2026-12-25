@@ -40,7 +40,7 @@ struct Process {
     address_space: Option<Arc<memory::address_space::AddressSpace>>,
     name: String,
     entry_point: u64,
-    exe_path: Option<String>,
+    exe: Option<String>,
     cmdline: Option<String>,
     cmdline_area: u64,
     parent: Option<ProcessId>,

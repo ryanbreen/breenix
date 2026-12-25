@@ -218,6 +218,47 @@ pub mod memory {
     }
 }
 
+pub mod sync {
+    pub use crate::Mutex as IrqSpinLock;
+    pub use crate::Mutex as SleepLock;
+}
+// The leap second service. The first start of its thread fails.
+pub mod task {
+    pub mod kthread {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        pub static STARTS: AtomicU32 = AtomicU32::new(0);
+        pub static WAKES: AtomicU32 = AtomicU32::new(0);
+        #[derive(Clone)]
+        pub struct KthreadHandle;
+        pub fn kthread_run(_: fn(), _: &str) -> Result<KthreadHandle, ()> {
+            if STARTS.fetch_add(1, Relaxed) == 0 { Err(()) } else { Ok(KthreadHandle) }
+        }
+        pub fn kthread_unpark(_: &KthreadHandle) {
+            WAKES.fetch_add(1, Relaxed);
+        }
+        pub fn kthread_park_if(_: impl FnOnce() -> bool) {
+            unreachable!()
+        }
+    }
+}
+pub mod drivers {
+    pub mod watchdog_round {
+        pub fn wait(_: u64) -> Result<(), &'static str> {
+            unreachable!()
+        }
+    }
+}
+pub mod syscall {
+    pub mod errno {
+        pub const ENOMEM: i32 = 12;
+    }
+    pub mod sleep {
+        pub fn realtime_changed() {
+            unreachable!()
+        }
+    }
+}
+
 pub mod interrupts {
     pub fn validate_pic_irq0_unmasked() -> (bool, bool) {
         unreachable!("no PIC validation")
@@ -231,10 +272,38 @@ pub fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T {
 #[allow(dead_code, unused_imports)] // The façade exports unrelated timer and mapping APIs.
 mod time;
 
+/// ADJ_STATUS with STA_INS and ADJ_SETOFFSET in one call. Without memory for the
+/// thread it is refused whole, so that the caller can make the call again.
+fn leap_second_without_a_thread() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use task::kthread::{STARTS, WAKES};
+    let call = || {
+        let mut tx = [0i64; 26];
+        (tx[0], tx[5], tx[9]) = (0x110, 0x10, 5);
+        time::adjtimex(&mut tx, true)
+    };
+    let before = time::current_unix_time();
+    assert_eq!(call(), Err(12));
+    assert_eq!(time::current_unix_time(), before, "a refused call moved the clock");
+    let mut tx = [0i64; 26];
+    time::adjtimex(&mut tx, false).unwrap();
+    assert_eq!(tx[5] & 0x10, 0, "a refused call set the status");
+    for calls in 1..=2 {
+        assert!(call().is_ok());
+        assert_eq!(time::current_unix_time(), before + 5 * calls);
+        assert_eq!((STARTS.load(Relaxed), WAKES.load(Relaxed)), (2, calls as u32));
+    }
+}
+
 fn main() {
     NOW.set(CALIBRATION_EDGE + 1_407_000_000);
     time::init();
     assert_eq!(time::rtc::get_boot_wall_time(), 1_795_159_039);
+    assert_eq!(
+        time::get_real_time_ns(),
+        (1_795_159_039, 500_000_000),
+        "the time before the RTC was read must not count twice"
+    );
     let created = time::current_unix_time();
     NOW.set(NOW.get() + 1_100_000_000);
     time::timer_interrupt();
@@ -254,4 +323,6 @@ fn main() {
         read, now,
         "coarse and precise wall time must share the calibration epoch"
     );
+    COUNTER_READABLE.set(true);
+    leap_second_without_a_thread();
 }
