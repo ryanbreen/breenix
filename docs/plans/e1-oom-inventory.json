@@ -4229,11 +4229,13 @@
    "rollback": "before a message, waiter, charge or name is linked",
    "status": "converted",
    "functions": [
+    "Line::enter",
     "MessageStore::place",
     "MessageStore::start_waiting",
     "NameTable::insert",
     "Usage::charge"
-   ]
+   ],
+   "reason": "MessageStore::start_waiting and start_sending reserve the place in line that Line::enter fills."
   },
   {
    "file": "kernel/src/ipc/pipe.rs",
