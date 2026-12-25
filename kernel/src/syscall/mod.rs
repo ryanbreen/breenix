@@ -737,17 +737,19 @@ pub fn check_signals_for_wait() -> Option<i32> {
 }
 
 /// How a wait that a caught signal may restart goes on, for the current thread:
-/// None to keep waiting, or the errno it ends with. That is EINTR when the next
-/// signal runs a handler installed without SA_RESTART, and otherwise
-/// RESTART_CALL: the return path runs the handler, holds the stopped thread
-/// until SIGCONT, or ends the process, and a thread that is left makes the
-/// call again (POSIX.1-2024 sigaction, SA_RESTART; signal(7), "Interruption of
-/// system calls and library functions by signal handlers").
+/// None to keep waiting, or RESTART_CALL for a stop or a signal to act on. The
+/// return path then runs the handler, holds the stopped thread until SIGCONT,
+/// or ends the process, and a thread that is left makes the call again. User
+/// mode sees EINTR instead when the first handler that runs was installed
+/// without SA_RESTART (`signal::types::context_under_handler`). Its action can
+/// change until then, so it is not looked at here (POSIX.1-2024 sigaction,
+/// SA_RESTART; signal(7), "Interruption of system calls and library functions
+/// by signal handlers").
 ///
 /// The caller has published its blocked state, so a stop is left to the return
 /// path instead of held here as in `check_signals_for_wait`. The thread's
-/// copies say whether there is anything to act on; only then is PROCESS_MANAGER
-/// taken, for the action.
+/// copies say whether there may be anything to act on, and only then is
+/// PROCESS_MANAGER taken, for the row.
 pub fn check_signals_for_restartable_wait() -> Option<i32> {
     let signals = signal_wait_signals()?;
     if !signals.mirror.job_stopped() && !signals.mirror.interrupting(&signals) {
@@ -759,9 +761,15 @@ pub fn check_signals_for_restartable_wait() -> Option<i32> {
     if p.job.stopped.is_none() && !p.signals.has_deliverable_signals() {
         return None;
     }
-    match p.signals.interruption_restarts() {
-        true => Some(errno::RESTART_CALL),
-        false => Some(errno::EINTR),
+    Some(errno::RESTART_CALL)
+}
+
+/// The return path of the current thread's interrupted call moved its return
+/// context back to `pc`, the call's own instruction.
+#[cold]
+pub fn restart_call_at(pc: u64) {
+    if let Some(signals) = crate::task::thread::current_thread_signals() {
+        signals.restart_call(pc);
     }
 }
 

@@ -1,10 +1,11 @@
 //! `check_signals_for_restartable_wait`, the kernel's own text, over one row and
-//! its thread. Host stand-ins: the current thread, and a process manager
+//! its thread, and what the interrupted call comes to under the handler that
+//! delivery enters. Host stand-ins: the current thread, and a process manager
 //! that counts how often it is locked.
 
 use crate::errno::{EINTR, RESTART_CALL};
 use crate::signal::constants::*;
-use crate::signal::types::{SignalAction, SignalState, ThreadSignals};
+use crate::signal::types::{context_under_handler, SignalAction, SignalState, ThreadSignals, CALL_BYTES};
 use crate::syscall::check_signals_for_restartable_wait as check;
 use std::cell::{Cell, RefCell, RefMut};
 use std::sync::{atomic::Ordering, Arc};
@@ -64,7 +65,11 @@ pub mod per_cpu {
 }
 
 const RESTARTS: Option<i32> = Some(RESTART_CALL);
-const FAILS: Option<i32> = Some(EINTR);
+/// Where the interrupted call's instruction is, and the call's first argument
+/// or number, which its result register holds again.
+const CALL: (u64, u64) = (0x40_0100, 5);
+const AGAIN: (u64, u64) = CALL;
+const FAILED: (u64, u64) = (CALL.0 + CALL_BYTES, (-(EINTR as i64)) as u64);
 
 /// Check a wait of a process that `prepare` set up: the result, whether
 /// PROCESS_MANAGER was taken, and what stays pending for the return path.
@@ -84,6 +89,17 @@ fn stop(process: &mut Process) {
     process.job.stopped = Some(SIGSTOP);
     process.signals.thread.mirror.set_job_stopped(true);
     process.signals.thread.return_work.store(true, Ordering::Release);
+}
+
+/// The code under the handler that delivery enters next, for a thread whose
+/// wait ended with RESTART_CALL.
+fn under_handler(process: &mut Process) -> (u64, u64) {
+    process.signals.thread.restart_call(CALL.0);
+    process.signals.collect_sent_signals();
+    let sig = process.signals.next_deliverable_signal().expect("a signal to deliver");
+    let action = *process.signals.get_handler(sig);
+    assert!(action.is_handler());
+    context_under_handler(process.signals.thread.restart_at(), action.flags, CALL.0, CALL.1)
 }
 
 fn catch(process: &mut Process, sig: u32, flags: u64) {
@@ -111,8 +127,8 @@ fn a_wait_with_nothing_to_act_on_goes_on_without_the_process_manager() {
 /// POSIX.1-2024 sigaction, SA_RESTART, for a signal on the row, one kill sent,
 /// and one an interval timer raised, the last two not yet on the row.
 #[test]
-fn a_caught_signal_restarts_the_call_only_with_sa_restart() {
-    for (flags, expected) in [(0, FAILS), (SA_RESTART, RESTARTS), (SA_SIGINFO, FAILS), (SA_RESTART | SA_SIGINFO, RESTARTS)] {
+fn a_caught_signal_ends_the_wait_and_restarts_the_call_only_with_sa_restart() {
+    for (flags, expected) in [(0, FAILED), (SA_RESTART, AGAIN), (SA_SIGINFO, FAILED), (SA_RESTART | SA_SIGINFO, AGAIN)] {
         let ways: [fn(&mut Process); 3] = [
             |p| p.signals.set_pending(SIGUSR1),
             |p| assert!(p.signals.thread.post_sent(SIGUSR1, 1, 0, true)),
@@ -123,9 +139,47 @@ fn a_caught_signal_restarts_the_call_only_with_sa_restart() {
                 catch(p, SIGUSR1, flags);
                 send(p);
             });
-            assert_eq!((result, pending), (expected, sig_mask(SIGUSR1)), "flags {flags:#x}");
+            assert_eq!((result, pending), (RESTARTS, sig_mask(SIGUSR1)), "flags {flags:#x}");
         }
+        assert_eq!(context_under_handler(CALL.0, flags, CALL.0, CALL.1), expected, "flags {flags:#x}");
     }
+}
+
+/// Another thread can change the action after the wait has seen the signal, and
+/// a signal that comes later can be delivered first. The handler that runs
+/// decides, both ways.
+#[test]
+fn the_handler_that_runs_decides_not_the_one_the_wait_saw() {
+    for (seen, runs, expected) in [(SA_RESTART, 0, FAILED), (0, SA_RESTART, AGAIN)] {
+        let changed = |change: fn(&mut Process, u64)| {
+            assert_eq!(wait(|p| { catch(p, SIGUSR2, seen); p.signals.set_pending(SIGUSR2); }).0, RESTARTS);
+            let mut manager = MANAGER.with(|manager| *manager).borrow_mut();
+            let process = &mut manager.as_mut().unwrap().0;
+            change(process, runs);
+            under_handler(process)
+        };
+        assert_eq!(changed(|p, runs| catch(p, SIGUSR2, runs)), expected, "a new action, flags {runs:#x}");
+        let earlier = changed(|p, runs| {
+            catch(p, SIGUSR1, runs);
+            p.signals.set_pending(SIGUSR1);
+        });
+        assert_eq!(earlier, expected, "a signal delivered first, flags {runs:#x}");
+    }
+}
+
+/// Only the call that is to be made again becomes EINTR: not code anywhere else,
+/// and not the call once the thread has passed a check with nothing to deliver.
+#[test]
+fn a_handler_leaves_other_code_as_it_was() {
+    let state = SignalState::default();
+    assert_eq!(context_under_handler(state.thread.restart_at(), 0, CALL.0, CALL.1), CALL);
+    state.thread.restart_call(CALL.0);
+    assert!(state.thread.needs_return_check(), "the return to user mode checks before it forgets the call");
+    let elsewhere = (CALL.0 + CALL_BYTES, 7);
+    assert_eq!(context_under_handler(state.thread.restart_at(), 0, elsewhere.0, elsewhere.1), elsewhere);
+    state.clear_quiet_return_hint();
+    assert!(!state.thread.needs_return_check());
+    assert_eq!(context_under_handler(state.thread.restart_at(), 0, CALL.0, CALL.1), CALL);
 }
 
 /// A stop is left to the return path, which reports it to the parent and holds
@@ -154,8 +208,11 @@ fn a_job_control_stop_ends_the_wait_and_restarts_the_call() {
             stop(p);
         }
     });
-    assert_eq!(caught(SIGTSTP, false).0, FAILS);
-    assert_eq!(caught(SIGUSR1, true).0, FAILS);
+    for (sig, stopped) in [(SIGTSTP, false), (SIGUSR1, true)] {
+        assert_eq!(caught(sig, stopped).0, RESTARTS);
+        let mut manager = MANAGER.with(|manager| *manager).borrow_mut();
+        assert_eq!(under_handler(&mut manager.as_mut().unwrap().0), FAILED, "signal {sig}");
+    }
 }
 
 #[test]
@@ -172,19 +229,21 @@ fn a_fatal_signal_ends_the_wait_and_stays_for_the_return_path() {
 }
 
 /// A signal whose default action does nothing in a running process neither ends
-/// the wait nor decides for the caught signal behind it.
+/// the wait nor hides the caught signal behind it.
 #[test]
 fn a_signal_without_effect_does_not_end_the_wait() {
     for idle in [SIGCHLD, SIGCONT, SIGWINCH] {
         assert_eq!(wait(|p| p.signals.set_pending(idle)).0, None, "signal {idle}");
-        for (flags, expected) in [(0, FAILS), (SA_RESTART, RESTARTS)] {
+        for (flags, expected) in [(0, FAILED), (SA_RESTART, AGAIN)] {
             let result = wait(|p| {
                 catch(p, SIGURG, flags);
                 for sig in [idle, SIGURG] {
                     p.signals.set_pending(sig);
                 }
             });
-            assert_eq!(result.0, expected, "signal {idle} beside a caught one");
+            assert_eq!(result.0, RESTARTS, "signal {idle} beside a caught one");
+            let mut manager = MANAGER.with(|manager| *manager).borrow_mut();
+            assert_eq!(under_handler(&mut manager.as_mut().unwrap().0), expected, "signal {idle} beside a caught one");
         }
     }
 }

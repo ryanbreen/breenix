@@ -17,15 +17,18 @@
 //! Handlers are installed with the `struct sigaction` libbreenix passes to rt_sigaction;
 //! `dispositions/sigaction-layout` checks that structure against the Linux ABI on its own.
 use libbreenix::io;
+use libbreenix::netdev::{self, InterfaceRequest, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFNETMASK};
 use libbreenix::memory::{self, MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
 use libbreenix::process::{self, ForkResult};
 use libbreenix::signal::{Sigaction, StackT};
 use breenix_suite::suite::prerequisites;
 use breenix_suite::suite::{case, case_ms_left, category, check, fail, suite, CaseError, CaseResult, Suite};
 #[cfg(target_arch = "aarch64")]
+use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_DGRAM, SOCK_STREAM};
 use libbreenix::syscall::raw;
 use libbreenix::time;
 use libbreenix::types::Fd;
+use libbreenix::Errno;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -1891,6 +1894,89 @@ fn h_eintr_read() -> CaseResult {
     check(count(SIGUSR1) == 1, "the handler did not run")?;
     check(got != 1, &format!("a read interrupted by a handler without SA_RESTART was restarted: it returned the byte written {RESTART_END_MS} ms after the signal"))?;
     want_err("a read interrupted by a handler without SA_RESTART", got, EINTR)
+}
+
+/// A stop interrupts the wait first, and the call would be made again. The handler
+/// that runs before it is decides otherwise.
+fn h_eintr_after_stop() -> CaseResult {
+    let (r, w) = io::pipe()?;
+    let s = Shared::new()?;
+    let mut kid = Child::start(|| {
+        let _ = io::close(w);
+        if catch(SIGUSR1).is_err() { return 10; }
+        let mut buf = [0u8; 1];
+        s.set(0, read_raw(r, &mut buf) as u64);
+        i32::from(count(SIGUSR1) != 1)
+    })?;
+    io::close(r)?;
+    check(parked(kid.pid, WAIT_MS), "the reader did not block")?;
+    want_eq("stop the reader", kill(kid.pid, SIGSTOP), 0)?;
+    kid.expect_stop(SIGSTOP, "the reader")?;
+    want_eq("signal the stopped reader", kill(kid.pid, SIGUSR1), 0)?;
+    want_eq("continue the reader", kill(kid.pid, SIGCONT), 0)?;
+    let _ = time::sleep_ms(QUIET_MS);
+    // Ends a read that was wrongly made again; the other has no reader left.
+    ignore(SIGPIPE)?;
+    let _ = io::write(w, b"x");
+    kid.expect_exit(0, "the reader, whose handler runs once")?;
+    let _ = io::close(w);
+    let got = s.get(0) as i64;
+    check(got != 1, "a read stopped, then interrupted by a handler without SA_RESTART, was restarted: it returned the byte written later")?;
+    want_err("a read stopped, then interrupted by a handler without SA_RESTART", got, EINTR)
+}
+
+/// An address in a documentation network (RFC 5737) that no machine has, attached to
+/// eth0 for as long as this lives: a connect there waits for its neighbor.
+struct SilentNet(Fd);
+
+impl SilentNet {
+    const LABEL: &'static str = "eth0:sig";
+    const OWN: [u8; 4] = [192, 0, 2, 33];
+    const NOBODY: [u8; 4] = [192, 0, 2, 34];
+
+    fn attach() -> Result<SilentNet, CaseError> {
+        let net = SilentNet(socket::socket(AF_INET, SOCK_DGRAM, 0)?);
+        net.set(SIOCSIFADDR, InterfaceRequest::with_ip(Self::LABEL, Self::OWN))?;
+        net.set(SIOCSIFNETMASK, InterfaceRequest::with_ip(Self::LABEL, [255, 255, 255, 240]))?;
+        Ok(net)
+    }
+
+    fn set(&self, request: u64, mut about: InterfaceRequest) -> Result<(), libbreenix::error::Error> {
+        netdev::interface(self.0, request, &mut about)
+    }
+}
+
+impl Drop for SilentNet {
+    fn drop(&mut self) {
+        let _ = self.set(SIOCSIFFLAGS, InterfaceRequest::new(Self::LABEL));
+        let _ = io::close(self.0);
+    }
+}
+
+/// SA_RESTART makes the interrupted connect again, which goes on waiting for the
+/// connection already on its way. A handler without it then ends the wait.
+fn h_restart_connect() -> CaseResult {
+    let _net = SilentNet::attach()?;
+    catch_with(SIGUSR1, on_sig as usize as u64, SA_RESTART, 0)?;
+    catch(SIGUSR2)?;
+    let me = pid();
+    let s = Shared::new()?;
+    let mut kid = Child::start(|| {
+        if !parked(me, WAIT_MS) || kill(me, SIGUSR1) != 0 { return 10; }
+        let _ = time::sleep_ms(100);
+        s.set(0, 1);
+        if !parked(me, WAIT_MS) || kill(me, SIGUSR2) != 0 { return 11; }
+        0
+    })?;
+    let fd = socket::socket(AF_INET, SOCK_STREAM, 0)?;
+    let got = socket::connect_inet(fd, &SockAddrIn::new(SilentNet::NOBODY, 9));
+    let (restarted, waited) = (count(SIGUSR1) == 1, s.get(0) == 1);
+    kid.expect_exit(0, "the signalling child")?;
+    io::close(fd)?;
+    check(restarted, &format!("connect returned {got:?} before the SA_RESTART handler ran"))?;
+    check(waited, &format!("a connect interrupted by an SA_RESTART handler returned {got:?}, expected it to go on waiting"))?;
+    check(matches!(got, Err(libbreenix::error::Error::Os(Errno::EINTR))),
+        &format!("the restarted connect, interrupted by a handler without SA_RESTART, returned {got:?}, expected EINTR"))
 }
 
 fn h_nanosleep() -> CaseResult {
@@ -4180,6 +4266,8 @@ static SUITE: Suite = suite(
             case("mask-restored", "Returning from a handler restores the mask it interrupted, undoing the handler's sigprocmask", h_mask_restored),
             case("restart-read", "A blocking read interrupted by an SA_RESTART handler is restarted", h_restart_read),
             case("eintr-read", "A blocking read interrupted by a handler without SA_RESTART fails with EINTR", h_eintr_read),
+            case("eintr-after-stop", "A blocking read stopped, then interrupted by a handler without SA_RESTART, fails with EINTR", h_eintr_after_stop),
+            case("restart-connect", "A blocking TCP connect interrupted by an SA_RESTART handler goes on waiting for its connection", h_restart_connect),
             case("nanosleep", "A caught signal interrupts nanosleep with EINTR and the time left, even with SA_RESTART", h_nanosleep),
             case("restart-wait", "waitpid interrupted by an SA_RESTART handler is restarted", h_restart_wait),
             case("eintr-wait", "waitpid interrupted by a handler without SA_RESTART fails with EINTR", h_eintr_wait),

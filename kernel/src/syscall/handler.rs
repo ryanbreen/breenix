@@ -607,13 +607,13 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     }
 
     // Make the call again: put its number back over the result, and return to
-    // its own instruction. SYSCALL (0F 05) and INT n (CD ib) are both 2 bytes
-    // (Intel SDM vol. 2), and the frame still holds the argument registers.
-    // This comes before signal delivery, so a handler's frame resumes the
-    // call too.
+    // its own instruction. The frame still holds the argument registers. This
+    // comes before signal delivery, whose frame resumes the call too, or ends
+    // it with EINTR (`signal::types::context_under_handler`).
     if result == SyscallResult::Err(super::errno::RESTART_CALL as u64) {
         frame.set_return_value(syscall_num);
-        frame.rip = frame.rip.wrapping_sub(2);
+        frame.rip = frame.rip.wrapping_sub(crate::signal::types::CALL_BYTES);
+        super::restart_call_at(frame.rip);
     }
 
     // CRITICAL: Check for pending signals before returning to userspace

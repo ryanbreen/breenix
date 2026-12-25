@@ -56,6 +56,12 @@ struct Inner {
     /// What the options said when the socket was bound, which its place in the
     /// port table was made with. They change only for what comes after.
     claim: Claim,
+    /// The thread whose blocking connect a signal ended while this connection
+    /// was opening, which has not had the outcome. Its next blocking connect
+    /// waits for it: the same call made again under SA_RESTART, or a new one,
+    /// as on Linux, where only a nonblocking socket fails with EALREADY
+    /// (connect(2)).
+    outcome_due: Option<(u64, ConnectionId)>,
 }
 
 impl Inner {
@@ -85,6 +91,7 @@ impl TcpSock {
                 state: TcpSockState::Unbound,
                 bound: None,
                 claim: Claim::default(),
+                outcome_due: None,
             }),
         }
     }
@@ -95,7 +102,34 @@ impl TcpSock {
                 state: TcpSockState::Connected(conn),
                 bound: None,
                 claim: Claim::default(),
+                outcome_due: None,
             }),
+        }
+    }
+
+    /// Wait for `conn` to open, for a blocking connect: its outcome.
+    fn await_open(&self, sk: &Arc<Socket>, conn: ConnectionId) -> Result<(), i32> {
+        // A refused or timed-out handshake leaves its errno in SO_ERROR; the
+        // retransmission timer gives up with ETIMEDOUT. SO_SNDTIMEO bounds the
+        // wait, as on Linux, after which the connect continues in the background.
+        let result = wait_until(sk, false, sk.common.snd_deadline(), || {
+            match tcp::tcp_get_state(&conn) {
+                Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => None,
+                Some(tcp::TcpState::Closed) | None => {
+                    let error = sk.common.take_error();
+                    Some(Err(if error != 0 { error } else { errno::ECONNREFUSED }))
+                }
+                Some(_) => Some(Ok(())),
+            }
+        });
+        match result {
+            Err(errno::EAGAIN) => Err(errno::EINPROGRESS),
+            Err(error @ (errno::EINTR | errno::RESTART_CALL)) => {
+                self.inner.lock().outcome_due =
+                    crate::task::scheduler::current_thread_id().map(|tid| (tid, conn));
+                Err(error)
+            }
+            other => other,
         }
     }
 
@@ -246,6 +280,7 @@ impl TcpSock {
                 state,
                 bound: inner.bound.take(),
                 claim: inner.claim,
+                outcome_due: None,
             }),
         }
     }
@@ -475,6 +510,12 @@ impl ProtoOps for TcpSock {
                 }
                 TcpSockState::Bound { addr, port } => (addr, port, false),
                 TcpSockState::Connected(conn) => {
+                    let caller = crate::task::scheduler::current_thread_id();
+                    if !nonblock && caller.is_some_and(|tid| inner.outcome_due == Some((tid, conn))) {
+                        inner.outcome_due = None;
+                        drop(inner);
+                        return self.await_open(sk, conn);
+                    }
                     return Err(match tcp::tcp_get_state(&conn) {
                         Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => {
                             errno::EALREADY
@@ -509,23 +550,7 @@ impl ProtoOps for TcpSock {
             // already finished; the outcome is read with poll and SO_ERROR.
             return Err(errno::EINPROGRESS);
         }
-        // A refused or timed-out handshake leaves its errno in SO_ERROR; the
-        // retransmission timer gives up with ETIMEDOUT. SO_SNDTIMEO bounds the
-        // wait, as on Linux, after which the connect continues in the background.
-        let result = wait_until(sk, false, sk.common.snd_deadline(), || {
-            match tcp::tcp_get_state(&conn) {
-                Some(tcp::TcpState::SynSent | tcp::TcpState::SynReceived) => None,
-                Some(tcp::TcpState::Closed) | None => {
-                    let error = sk.common.take_error();
-                    Some(Err(if error != 0 { error } else { errno::ECONNREFUSED }))
-                }
-                Some(_) => Some(Ok(())),
-            }
-        });
-        match result {
-            Err(errno::EAGAIN) => Err(errno::EINPROGRESS),
-            other => other,
-        }
+        self.await_open(sk, conn)
     }
 
     fn sendmsg(&self, sk: &Arc<Socket>, msg: &mut SendMsg) -> Result<usize, i32> {

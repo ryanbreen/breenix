@@ -444,6 +444,10 @@ pub struct ThreadSignals {
     /// it (`Process::publish_fd_table`): what read and write look a
     /// descriptor up in without PROCESS_MANAGER (#1650).
     pub fd_table: spin::Mutex<Option<crate::ipc::fd::FdTableRef>>,
+    /// The address of the system call instruction this thread's return context
+    /// was moved back to, to make an interrupted call again, or 0
+    /// (`restart_call`). Only the thread itself reads or writes it.
+    restart_at: AtomicU64,
     /// This thread's row has ended (`Process::terminate`), and has been
     /// reaped (`Process::claim_reap`): what a PIDFD_THREAD pidfd reads
     /// without PROCESS_MANAGER.
@@ -452,6 +456,24 @@ pub struct ThreadSignals {
     /// What system call entry does for this thread before the call runs: its
     /// seccomp filters. They are the thread's own, and only it adds one.
     pub entry: crate::process::seccomp::EntryHook,
+}
+
+/// The bytes of a system call instruction: SYSCALL (0F 05) and INT n (CD ib)
+/// on x86-64 (Intel SDM vol. 2), and SVC on ARM64 (Arm ARM).
+pub const CALL_BYTES: u64 = if cfg!(target_arch = "x86_64") { 2 } else { 4 };
+
+/// Where the code under a handler installed with `flags` goes on, and what its
+/// result register holds, given its return context's `pc` and `value`. At
+/// `restart_at` (`ThreadSignals::restart_call`) that code is about to make an
+/// interrupted call again. SA_RESTART lets it; without the flag the call has
+/// failed with EINTR (POSIX.1-2024 sigaction, SA_RESTART). The action that
+/// runs decides, not the one the wait saw: another thread can have
+/// changed it since, and another signal can have come first.
+pub fn context_under_handler(restart_at: u64, flags: u64, pc: u64, value: u64) -> (u64, u64) {
+    if restart_at == 0 || restart_at != pc || flags & SA_RESTART != 0 {
+        return (pc, value);
+    }
+    (pc.wrapping_add(CALL_BYTES), (-i64::from(crate::syscall::errno::EINTR)) as u64)
 }
 
 /// Lock-free copies, which the row's `SignalState` keeps current under
@@ -728,6 +750,27 @@ impl ThreadSignals {
     pub fn restore_sent(&self, sig: u32, info: &SigInfo, process: bool) {
         let word = info.fields[0];
         let _ = self.post_sent(sig, word as u32, (word >> 32) as u32, !process);
+    }
+
+    /// The thread's return context is at `pc`, the instruction of the call it
+    /// is to make again. The hint keeps the next return to user mode from
+    /// passing the check that enters a handler or finds nothing to deliver
+    /// (`clear_quiet_return_hint`); each forgets the address.
+    #[cold]
+    pub fn restart_call(&self, pc: u64) {
+        self.restart_at.store(pc, Ordering::Relaxed);
+        self.return_work.store(true, Ordering::Release);
+    }
+
+    /// The address `restart_call` kept, for the frame of a handler that runs
+    /// before the call is made again (`context_under_handler`).
+    pub fn restart_at(&self) -> u64 {
+        self.restart_at.load(Ordering::Relaxed)
+    }
+
+    /// A handler's frame holds the outcome, or the call is about to be made.
+    pub fn restart_settled(&self) {
+        self.restart_at.store(0, Ordering::Relaxed);
     }
 
     pub fn needs_return_check(&self) -> bool {
@@ -1202,20 +1245,6 @@ impl SignalState {
         self.takeable(self.pending_set()) != 0
     }
 
-    /// Whether a restartable wait this state's next deliverable signal
-    /// interrupts is resumed (SA_RESTART): it is unless that signal will run a
-    /// handler installed without SA_RESTART. A signal not yet queued on the
-    /// row counts, since it interrupts the wait too.
-    pub fn interruption_restarts(&self) -> bool {
-        match first_to_deliver(self.takeable(self.pending_set())) {
-            Some(sig) => {
-                let action = self.get_handler(sig);
-                !action.is_handler() || action.flags & SA_RESTART != 0
-            }
-            None => true,
-        }
-    }
-
     /// The signal delivery takes next: pending on the row, neither blocked nor
     /// ignored, and first in `first_to_deliver`'s order. A timer can expire on
     /// another CPU, and a kill can be sent, after `collect_timer_signals` ran;
@@ -1280,6 +1309,7 @@ impl SignalState {
     pub fn clear_quiet_return_hint(&self) {
         if self.pending & !self.blocked() == 0 {
             self.thread.return_work.store(false, Ordering::Release);
+            self.thread.restart_settled();
         }
     }
 

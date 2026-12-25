@@ -15,6 +15,7 @@ use crate::socket::opts::{
     TCP_KEEPIDLE, TCP_KEEPINTVL,
 };
 use crate::socket::tcp::TcpSock;
+use crate::socket::wait;
 use std::sync::Arc;
 
 fn socket() -> Arc<Socket> {
@@ -236,4 +237,50 @@ fn a_stream_socket_refuses_the_datagram_options() {
     assert_eq!(set(&sk, opts::IPPROTO_IP, opts::IP_RECVERR, 1), Ok(()));
     assert_eq!(get(&sk, opts::IPPROTO_IP, opts::IP_RECVERR), 1);
     assert_eq!(set(&sk, SOL_SOCKET, opts::SO_TIMESTAMP, 1), Err(ENOPROTOOPT));
+}
+
+/// A signal ends a blocking connect whose handshake goes on. The call made
+/// again gets the outcome, whether that comes before or after, and only once.
+/// Another thread's connect, and a nonblocking one, find a connection on its way.
+#[test]
+fn a_connect_made_again_gets_the_outcome_of_the_first() {
+    use crate::errno::{EALREADY, ECONNREFUSED, EINTR, EISCONN, RESTART_CALL};
+    use crate::task::scheduler::CURRENT;
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let mut port = 55810;
+    for ended in [RESTART_CALL, EINTR] {
+        for refused in [false, true] {
+            for before in [true, false] {
+                port += 1;
+                let case = format!("ended with {ended}, refused {refused}, before {before}");
+                let sk = socket();
+                sk.ops().bind(&sk, &local(port)).unwrap();
+                wait::signal_next_wait(ended);
+                assert_eq!(sk.ops().connect(&sk, &peer, false), Err(ended), "{case}");
+                let syn = harness::take_sent(port).pop().expect("a SYN");
+                let answer = move || {
+                    let ack = syn.seq.wrapping_add(1);
+                    let flags = if refused { TcpFlags::rst_ack() } else { TcpFlags::syn_ack() };
+                    deliver(Link::Ethernet, PEER_PORT, port, 100, ack, flags);
+                };
+                assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EALREADY), "{case}");
+                CURRENT.set(9);
+                assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EALREADY), "{case}");
+                CURRENT.set(1);
+                // A second signal, while the call made again waits.
+                wait::signal_next_wait(ended);
+                assert_eq!(sk.ops().connect(&sk, &peer, false), Err(ended), "{case}");
+                if before {
+                    answer();
+                } else {
+                    wait::on_wait(answer);
+                }
+                let outcome = if refused { Err(ECONNREFUSED) } else { Ok(()) };
+                assert_eq!(sk.ops().connect(&sk, &peer, false), outcome, "{case}");
+                assert_eq!(sk.ops().connect(&sk, &peer, false), Err(EISCONN), "{case}");
+                assert!(harness::take_sent(port).iter().all(|sent| sent.flags & 2 == 0), "{case}: one SYN only");
+            }
+        }
+    }
 }

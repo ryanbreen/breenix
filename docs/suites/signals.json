@@ -231,6 +231,14 @@
           "title": "A blocking read interrupted by a handler without SA_RESTART fails with EINTR"
         },
         {
+          "id": "eintr-after-stop",
+          "title": "A blocking read stopped, then interrupted by a handler without SA_RESTART, fails with EINTR"
+        },
+        {
+          "id": "restart-connect",
+          "title": "A blocking TCP connect interrupted by an SA_RESTART handler goes on waiting for its connection"
+        },
+        {
           "id": "nanosleep",
           "title": "A caught signal interrupts nanosleep with EINTR and the time left, even with SA_RESTART"
         },
