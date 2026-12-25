@@ -218,6 +218,35 @@ pub mod memory {
     }
 }
 
+pub mod sync {
+    pub use crate::Mutex as IrqSpinLock;
+}
+// The leap second service, which nothing here starts.
+pub mod task {
+    pub mod kthread {
+        pub fn kthread_run(_: fn(), _: &str) -> Result<(), ()> {
+            unreachable!()
+        }
+    }
+}
+pub mod drivers {
+    pub mod watchdog_round {
+        pub fn wait(_: u64) -> Result<(), &'static str> {
+            unreachable!()
+        }
+    }
+}
+pub mod syscall {
+    pub mod errno {
+        pub const ENOMEM: i32 = 12;
+    }
+    pub mod sleep {
+        pub fn realtime_changed() {
+            unreachable!()
+        }
+    }
+}
+
 pub mod interrupts {
     pub fn validate_pic_irq0_unmasked() -> (bool, bool) {
         unreachable!("no PIC validation")
@@ -235,6 +264,11 @@ fn main() {
     NOW.set(CALIBRATION_EDGE + 1_407_000_000);
     time::init();
     assert_eq!(time::rtc::get_boot_wall_time(), 1_795_159_039);
+    assert_eq!(
+        time::get_real_time_ns(),
+        (1_795_159_039, 500_000_000),
+        "the time before the RTC was read must not count twice"
+    );
     let created = time::current_unix_time();
     NOW.set(NOW.get() + 1_100_000_000);
     time::timer_interrupt();

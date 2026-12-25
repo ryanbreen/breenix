@@ -53,6 +53,18 @@ fn absolute_deadlines_follow_the_adjusted_clock() {
     }
 }
 
+/// The monotonic clock starts some time before the RTC is read. That time is not
+/// part of what the RTC showed.
+#[test]
+fn the_wall_clock_starts_at_the_rtc_read() {
+    let (read, now) = (2 * SECOND, 2 * SECOND + 1_000);
+    let mut clock = Discipline::new();
+    clock.start_at(EVE as u64, read, now);
+    let wall = |at: u64| clock.base_ns + i128::from(at) + i128::from(clock.correction(at));
+    assert_eq!(wall(read), EVE * i128::from(SECOND) + i128::from(SECOND) / 2);
+    assert_eq!(wall(now + SECOND) - wall(now), i128::from(SECOND));
+}
+
 #[test]
 fn rate_changes_preserve_elapsed_correction_and_pending_slew() {
     let mut clock = Discipline::new();

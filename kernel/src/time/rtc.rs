@@ -17,6 +17,23 @@ const RTC_BINARY_FORMAT: u8 = 0x04;
 /// Unix timestamp at boot time
 static BOOT_WALL_TIME: AtomicU64 = AtomicU64::new(0);
 
+/// The monotonic time at which the RTC showed BOOT_WALL_TIME. It stays 0 for a
+/// time that the loader read, before the monotonic clock began.
+static BOOT_READ_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Keep the RTC's second, read just now.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn keep_boot_time(timestamp: u64) {
+    let (seconds, nanos) = super::get_monotonic_time_ns();
+    BOOT_READ_AT.store(seconds * 1_000_000_000 + nanos, Ordering::Relaxed);
+    BOOT_WALL_TIME.store(timestamp, Ordering::Relaxed);
+}
+
+/// The monotonic time at which the RTC showed `get_boot_wall_time`.
+pub(super) fn boot_read_at() -> u64 {
+    BOOT_READ_AT.load(Ordering::Relaxed)
+}
+
 /// Human-readable date and time
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateTime {
@@ -250,7 +267,7 @@ fn report_boot_time(timestamp: u64, source: &str) {
 pub fn init() {
     match read_rtc_time() {
         Ok(timestamp) => {
-            BOOT_WALL_TIME.store(timestamp, Ordering::Relaxed);
+            keep_boot_time(timestamp);
             let dt = DateTime::from_unix_timestamp(timestamp);
             log::info!(
                 "RTC initialized: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
@@ -350,7 +367,7 @@ pub fn init() {
     }
     match read_rtc_time() {
         Ok(timestamp) => {
-            BOOT_WALL_TIME.store(timestamp, Ordering::Relaxed);
+            keep_boot_time(timestamp);
             let dt = DateTime::from_unix_timestamp(timestamp);
             log::info!(
                 "PL031 RTC initialized: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",

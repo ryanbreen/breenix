@@ -51,6 +51,7 @@ pub fn init() {
     // Initialize PIT for periodic interrupts (channel 0)
     timer::init();
     user_clock::init();
+    start_wall();
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -62,6 +63,20 @@ pub fn init() {
 #[cfg(target_arch = "aarch64")]
 pub fn init_user_clock() {
     user_clock::init();
+    start_wall();
+}
+
+/// Start the wall clock from the RTC's second. The monotonic clock ran for some
+/// time before that second was read, and that time is not to count twice.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn start_wall() {
+    let second = rtc::get_boot_wall_time();
+    if second != 0 {
+        let _ = update_wall(|clock, now| {
+            clock.start_at(second, rtc::boot_read_at(), now);
+            Ok(())
+        });
+    }
 }
 
 /// Milliseconds since boot on the clock behind /proc/uptime. The tick clock

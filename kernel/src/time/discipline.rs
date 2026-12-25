@@ -189,6 +189,13 @@ impl Discipline {
         self.moved(now);
     }
 
+    /// Start from a clock that counts only seconds and showed `second` at the
+    /// monotonic time `read`. On average that second was half over.
+    pub fn start_at(&mut self, second: u64, read: u64, now: u64) {
+        let then = i128::from(second) * SECOND + SECOND / 2;
+        self.set(then + i128::from(now) - i128::from(read), now);
+    }
+
     /// After a step: the leap second belongs to the end of the day that it is now.
     fn moved(&mut self, now: u64) {
         self.midnight = (self.wall(now).div_euclid(SECOND * i128::from(DAY)) as i64 + 1) * DAY;
