@@ -286,29 +286,16 @@ the third-party data in them: [Wonderland's](https://github.com/ryanbreen/wonder
 [its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE), and
 [libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE).
 
-### Linux source
+### Why the GPL
 
-Linux source was read and followed for parts of the kernel. The record shows this at least
-for deferred work (January 2026), USB (February and March 2026), and interrupts,
-scheduling, wait queues, and disk, network, sound, and graphics drivers (April and May
-2026). It also names Linux routines for some changes to processes, System V IPC, and TCP
-(October 2026). An older version of Breenix ported Linux's e1000 network driver in 2020.
+I've taken a lot of different approaches in this repository, from its early days as a
+learning kernel through the fall of 2026. Plenty along the way was inspired by Linux,
+and some of it rose to the level of ports, usually unsuccessful ones, of this or that
+component. That fall I switched to "we do our own thing" mode: we build everything
+ourselves, with only public documentation as a reference. Given that heritage, it
+makes sense to stick with version 2 of the GPL here.
 
-This repository also held Linux's code itself:
-
-- A C port of Linux's USB driver, 1,689 lines long and off by default, was added to the
-  kernel on February 27, 2026, and removed on October 18.
-- Copies of 35 Linux source files were added on May 19 and 20, 2026, for reference. 29 were
-  removed on August 4, and the last 6 on November 27.
-
-All of it is still in the public history, under Linux's license and its authors' copyright.
-
-From November 25, 2025, the instructions here for AI tools said to look at how Linux does
-things, and named its source as a resource. The rule against reading Linux source came on
-November 27, 2026. Between October and December 2026, many of these parts were removed or
-written again. The record does not show that all of them were. The kernel's earlier history
-may be used under GPL-2.0-only too.
-
-Breenix was offered under MIT OR Apache-2.0 from December 25, 2026, until this license
-replaced it. That offer could not cover what was derived from Linux. For the rest, copies
-taken in that time keep those terms.
+[Wonderland](https://github.com/ryanbreen/wonderland) is different. It is an explicit
+attempt to create a new userspace under MIT OR Apache-2.0, and its [clean room
+rules](https://github.com/ryanbreen/wonderland/blob/main/CLEAN-ROOM.md) document how
+we keep that discipline.

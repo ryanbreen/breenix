@@ -97,8 +97,10 @@ is in [phil-opp/blog_os](https://github.com/phil-opp/blog_os).
 Copyright (c) 2019 Philipp Oppermann
 
 The project offers its code under MIT OR Apache-2.0, and Breenix takes it under
-MIT: [text](licenses/MIT-blog_os.txt). That license does not cover the project's
-`blog/content` folder, which holds the posts and has its own terms.
+MIT: [text](licenses/MIT-blog_os.txt). The posts are in the project's `blog/content`
+folder, whose [readme](https://github.com/phil-opp/blog_os/blob/main/blog/content/README.md)
+puts their prose under CC BY-NC 4.0, and all code examples between code fences also
+under MIT or Apache-2.0.
 
 No file here is marked as a copy. The list comes from the history of each file,
 and not from a comparison with the tutorials' code.
