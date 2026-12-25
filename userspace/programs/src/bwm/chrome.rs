@@ -375,16 +375,33 @@ fn bar_pixel(x: usize, y: usize, h: usize, tint: look::Rgb) -> Color {
     rgb(look::over(tint, look().bar_alpha, [under.r, under.g, under.b]))
 }
 
-/// Where the clock's pen starts on a screen `w` pixels wide, and the columns that are the clock's.
-/// Those have room for two digits of the hour, so they stay when 9:59 becomes 10:00. The text ends
-/// at the right, so the rest of it stays too.
-fn clock_columns(w: i32, text: &[u8], ui_font: &mut Option<CachedFont>) -> (i32, [i32; 2]) {
+/// The clock on a screen `w` pixels wide: its pieces with their pens, and the columns that are its
+/// own. Every digit has a cell as wide as the widest one, and the text ends at the right, so nothing
+/// moves when a digit changes or 9:59 becomes 10:00. The columns have room for two digits of the hour.
+fn clock_layout<'a>(w: i32, text: &'a [u8], ui_font: &mut Option<CachedFont>) -> (Vec<(i32, &'a [u8])>, [i32; 2]) {
     let size = text_size(look().label_size);
-    let hour = text.iter().position(|&b| b == b':').unwrap_or(0);
-    let widest = if hour == 0 { text.to_vec() } else { [b"00", &text[hour..]].concat() };
-    let (x0, x1) = ink(&widest, size, ui_font);
+    let mut advance = |text: &[u8]| match ui_font.as_mut() {
+        Some(font) => ttf_font::text_width_bytes(font, text, size),
+        None => (text.len() * ui().cell_w) as i32,
+    };
+    let cell = (b'0'..=b'9').map(|digit| advance(&[digit])).max().unwrap_or(0);
+    let mut pieces: Vec<(i32, &[u8])> = Vec::new();
+    // From the right: each digit alone, and what is between digits together.
+    let mut pen = 0;
+    for piece in text.chunk_by(|a, b| !a.is_ascii_digit() && !b.is_ascii_digit()).rev() {
+        let (wide, inset) = if piece[0].is_ascii_digit() { (cell, (cell - advance(piece)) / 2) } else { (advance(piece), 0) };
+        pen -= wide;
+        pieces.push((pen + inset, piece));
+    }
     let right = w - pxi(look().bar_inset);
-    (right - ink(text, size, ui_font).1, [right - (x1 - x0), right])
+    // The last piece's ink, not its advance, ends at the inset.
+    let shift = match pieces.first() {
+        Some(&(x, last)) if !last[0].is_ascii_digit() => right - x - ink(last, size, ui_font).1,
+        _ => right,
+    };
+    for piece in &mut pieces { piece.0 += shift; }
+    let short_hour = text.get(1) == Some(&b':');
+    (pieces, [pen + shift - if short_hour { cell } else { 0 }, right])
 }
 
 pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Option<CachedFont>) {
@@ -401,20 +418,16 @@ pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Op
     });
     let size = text_size(look().label_size);
     let label_y = text_top((0, edge as i32), size, ui_font);
-    let (name_x, clock_x) = (pxi(look().bar_inset) - ink(look::NAME, size, ui_font).0,
-        clock_columns(w as i32, clock_text, ui_font).0);
+    let name_x = pxi(look().bar_inset) - ink(look::NAME, size, ui_font).0;
+    let (mut texts, _) = clock_layout(w as i32, clock_text, ui_font);
+    texts.push((name_x, look::NAME));
     if let Some(font) = ui_font.as_mut() {
         let clip = fb.clip();
-        let runs = [
-            ttf_font::TextRun { bytes: look::NAME, x: name_x, y: label_y, size, fg: text_color, clip },
-            ttf_font::TextRun { bytes: clock_text, x: clock_x, y: label_y, size, fg: text_color, clip },
-        ];
+        let runs: Vec<_> = texts.into_iter()
+            .map(|(x, bytes)| ttf_font::TextRun { bytes, x, y: label_y, size, fg: text_color, clip }).collect();
         draw_runs(fb, font, &runs);
     } else {
-        draw_text_at(fb, look::NAME, name_x, label_y, text_color, None);
-        if !clock_text.is_empty() {
-            draw_text_at(fb, clock_text, clock_x, label_y, text_color, None);
-        }
+        for (x, text) in texts { draw_text_at(fb, text, x, label_y, text_color, None); }
     }
 }
 
@@ -518,7 +531,7 @@ pub(super) fn desktop_bars<'a>(windows: &[Window], clock_text: &'a [u8], ui_font
     let ui = ui();
     let bar = |r: placement::Rect| [i64::from(r.x), i64::from(r.y), r.width as i64, r.height as i64];
     let clock = core::str::from_utf8(clock_text).unwrap_or("").trim();
-    let [x0, x1] = if clock.is_empty() { [0, 0] } else { clock_columns(ui.mode.width as i32, clock_text, ui_font).1 };
+    let [x0, x1] = if clock.is_empty() { [0, 0] } else { clock_layout(ui.mode.width as i32, clock_text, ui_font).1 };
     desktop_tree::Bars {
         taskbar: bar(ui.layout.taskbar),
         clock,

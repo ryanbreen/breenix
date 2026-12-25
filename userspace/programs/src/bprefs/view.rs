@@ -614,7 +614,8 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
         }
     };
     let (now, zone) = d.local();
-    let clock = format!("{now} {zone}");
+    let (date, time) = now.split_once(' ').unwrap_or((&now, ""));
+    let time = format!("{time} {zone}");
     let button = |b: Button, label: &str, value: &str, press: &str| Row::button(b.key(), label, press).showing(value).enabled(app.available(b));
     let (now, turn) = if d.network_time { ("On", "Turn Off\u{2026}") } else { ("Off", "Turn On\u{2026}") };
     // How long a manual time lasts while one can be set, or why it cannot be.
@@ -623,7 +624,9 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
     };
     vec![
         Section::new("Clock")
-            .row(button(Button::SetTime, "Date and time", &clock, "Set\u{2026}"))
+            // A row each: the date stays where it is, and a narrow window has room for AM and PM.
+            .row(Row::value("date", "Date", date))
+            .row(button(Button::SetTime, "Time", &time, "Set\u{2026}"))
             .row(button(Button::SetZone, "Time zone", &d.zone.shown(), "Change\u{2026}"))
             // Offered to whom the helper would take it from, as the zone is.
             .row(Row::switch(HOURS, "24-hour clock", app.hours.unwrap_or(d.hours_24)).enabled(app.available(Button::SetZone)))

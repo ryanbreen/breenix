@@ -202,7 +202,7 @@ pub fn wall_time_fixed() -> CaseResult {
     let (pid, ready) = launch(&mut session, "fixed wall time")?;
     wall_observed(&mut session, pid, ready.id, Stamp::default())?;
     // Fixed session instant is 2024-01-01 00:00:00 UTC.
-    let first = taskbar(&mut session, "19:00:00 ET", None)?;
+    let first = taskbar(&mut session, "7:00:00 PM ET", None)?;
     let stamp = session.step(2000)?;
     wall_observed(&mut session, pid, ready.id, stamp)?;
     metadata(ready.id, stamp)?;
@@ -210,7 +210,7 @@ pub fn wall_time_fixed() -> CaseResult {
     // New scene work refreshes the taskbar; time alone adds no composite.
     session.launch_app(&[APP, b"wall taskbar redraw"], 0)?;
     session.wait_window("wall taskbar redraw")?;
-    taskbar(&mut session, "19:00:02 ET", Some(&first))?;
+    taskbar(&mut session, "7:00:02 PM ET", Some(&first))?;
     session.teardown()?;
     Ok(())
 }
@@ -221,7 +221,7 @@ pub fn wm_clock() -> CaseResult {
     let mut session = Session::desktop()?;
     session.launch_app(&[APP, b"repeat UI clock", b"--widgets"], 0)?;
     let ready = session.wait_window("repeat UI clock")?;
-    let first = taskbar(&mut session, "19:00:00 ET", None)?;
+    let first = taskbar(&mut session, "7:00:00 PM ET", None)?;
     let mut live = LivePointer::new(&mut session)?;
     live.watch(ready.id)?;
     live.focus(&Target::new(ready.id, "entry"))?;
@@ -253,7 +253,7 @@ pub fn wm_clock() -> CaseResult {
     drop(live);
     session.launch_app(&[APP, b"wm clock redraw"], 0)?;
     session.wait_window("wm clock redraw")?;
-    taskbar(&mut session, "19:00:02 ET", Some(&first))?;
+    taskbar(&mut session, "7:00:02 PM ET", Some(&first))?;
     session.teardown()?;
     Ok(())
 }

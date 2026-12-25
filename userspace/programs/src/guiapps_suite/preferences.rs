@@ -1140,10 +1140,17 @@ pub fn datetime_hours() -> CaseResult {
     let admin = Account::add("pfhours", TIME_PASS, true)?;
     let offset = auth_log_len();
     let mut t = launch("datetime", admin.uid()?)?;
-    t.wait_tree(|tree| datetime(tree).is_some())?;
+    // The window reads the session's settings, and the helper writes the system's: make them one file.
+    let session = format!("{}/etc/bwm.conf", t.config_root());
+    std::fs::remove_file(&session).and_then(|()| std::os::unix::fs::symlink(DESKTOP_SETTINGS, &session)).map_err(|e| format!("{session}: {e}"))?;
+    let shows = |tree: &Tree, on: bool| datetime(tree).is_some_and(|v| {
+        v["hours_24"] == on && v["shown"].as_str().is_some_and(|s| s.ends_with('M') != on)
+    });
+    t.wait_tree(|tree| shows(tree, false))?;
     tab_to(&mut t, "clock-24-hour")?;
     t.key(SPACE, &[])?;
-    t.wait_tree(|tree| tree.root.value["status"] == "24-hour clock is on")?;
+    // The status is the helper's answer; the time shown is what the window then read back.
+    t.wait_tree(|tree| tree.root.value["status"] == "24-hour clock is on" && shows(tree, true))?;
     t.finish()?;
     let settings = String::from_utf8_lossy(&read_optional(DESKTOP_SETTINGS)?.unwrap_or_default()).into_owned();
     if !settings.lines().any(|line| line == "clock.24-hour=true") {

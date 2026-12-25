@@ -13,7 +13,7 @@ class TaskbarBatch(unittest.TestCase):
         import os
         source=Path(os.environ.get('BWM_CHROME_SOURCE',ROOT/'userspace/programs/src/bwm/chrome.rs'))
         chrome = source.read_text()
-        draw = '\n'.join(item(chrome, name) for name in ['\nfn clock_columns(', 'pub(super) fn draw_taskbar(', '\nfn draw_runs(', '\nfn text_top(']).replace('pub(super)', '')
+        draw = '\n'.join(item(chrome, name) for name in ['\nfn clock_layout<', 'pub(super) fn draw_taskbar(', '\nfn draw_runs(', '\nfn text_top(']).replace('pub(super)', '')
         fixture = LOOK + r"""
 use std::collections::BTreeMap;
 type Color=u32;
@@ -33,8 +33,11 @@ fn fill_bar(f:&mut Surface,y0:usize,y1:usize,c:look::Rgb){fill_rect(f,0,y0 as i3
 fn fill_rect(f:&mut Surface,x:i32,y:i32,w:usize,h:usize,c:Color){f.submits+=1;for yy in y..y+h as i32{for xx in x..x+w as i32{f.pixels.insert((xx,yy),c);}}}
 fn glyph(f:&mut Surface,b:u8,x:i32,y:i32,c:Color){for yy in 0..8{for xx in 0..6{f.pixels.insert((x+xx,y+yy),c+(b as u32)*3+(xx as u32)%3);}}}
 fn draw_text_at(f:&mut Surface,t:&[u8],x:i32,y:i32,c:Color,_:Option<&mut CachedFont>){for(i,b)in t.iter().enumerate(){f.submits+=1;glyph(f,*b,x+8*i as i32,y,c);}}
+/// How wide a 1 is: 8 like the other digits, or less in a font whose digits differ.
+static ONE:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(8);
 mod ttf_font{
  use super::*;
+ pub fn text_width_bytes(_:&mut CachedFont,t:&[u8],_:f32)->i32{t.iter().map(|&b|if b==b'1'{ONE.load(std::sync::atomic::Ordering::Relaxed)}else{8}).sum()}
  pub struct TextRun<'a>{pub bytes:&'a[u8],pub x:i32,pub y:i32,pub size:f32,pub fg:Color,pub clip:Clip}
  pub fn draw_runs(_:&mut Surface,_:&mut CachedFont,_:&[TextRun<'_>]){panic!("the bar's text lost its LCD subpixels at scale one")}
  pub fn draw_runs_subpixel(f:&mut Surface,_:&mut CachedFont,r:&[TextRun<'_>]){f.submits+=1;for r in r{assert_eq!(r.size,look().label_size);assert_eq!((r.clip.x,r.clip.y,r.clip.w,r.clip.h),(0,0,640,480));for(i,b)in r.bytes.iter().enumerate(){glyph(f,*b,r.x+8*i as i32,r.y,r.fg);}}}
@@ -55,6 +58,11 @@ fn main(){
  assert_eq!(actual.pixels,reference.pixels,"LCD pixels and placement changed");
  assert!(actual.submits<=2,"taskbar queued {} draws before scene admission",actual.submits);
  }
+ // The hour gains a digit, and narrow digits come and go: each colon and AM stay, and so do the columns.
+ ONE.store(4,std::sync::atomic::Ordering::Relaxed);
+ let fixed=|text:&'static [u8]|{let (pieces,columns)=clock_layout(640,text,&mut Some(CachedFont));
+  (pieces.into_iter().filter(|(_,p)|!p[0].is_ascii_digit()).collect::<Vec<_>>(),columns)};
+ for text in [&b"10:00:00 AM ET"[..],b"11:11:11 AM ET",b"1:11:11 AM ET"]{assert_eq!(fixed(text),fixed(b"9:59:59 AM ET"));}
 }
 """.replace('DRAW',draw)
         with tempfile.TemporaryDirectory() as tmp:
