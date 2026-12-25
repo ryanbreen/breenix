@@ -6,9 +6,65 @@ use crate::process::credentials::ExecIdentity;
 use crate::syscall::errno::{EACCES, EINTR, EIO, EISDIR};
 #[cfg(not(test))]
 use crate::exec_elf::{Image, MappedElf, Purpose};
+#[cfg(not(test))]
+use crate::fs::{namei::Resolved, vfs::held_names::HeldName};
+#[cfg(not(test))]
+use alloc::{sync::Arc, vec::Vec};
+
+/// The file a process runs, held from exec to exit. `/proc/<pid>/exe` names
+/// it as it is called now, and opens it when it has no name left
+/// (proc_pid_exe(5)).
+#[cfg(not(test))]
+#[derive(Debug)]
+pub struct Executable {
+    pub(crate) name: Arc<HeldName>,
+    node: Arc<VNode>,
+}
+
+#[cfg(not(test))]
+impl Executable {
+    /// The file `node`, which `path`, a physical absolute pathname, found in
+    /// mount `mount`.
+    pub fn new(mount: usize, node: Arc<VNode>, path: &[u8]) -> Result<Arc<Self>, Errno> {
+        Self::named(HeldName::new(mount, node.ino, path)?, node)
+    }
+
+    fn named(name: Arc<HeldName>, node: Arc<VNode>) -> Result<Arc<Self>, Errno> {
+        Arc::try_new(Self { name, node }).map_err(|_| Errno(crate::syscall::errno::ENOMEM))
+    }
+
+    /// The program a pathname walk found. A walk through a descriptor's link
+    /// has the name the file was opened by, not the link's.
+    fn resolved(found: &Resolved<Vec<u8>>, node: &Arc<VNode>) -> Result<Arc<Self>, Errno> {
+        let opened = found.held.as_ref().and_then(|held| match &held.kind {
+            crate::ipc::fd::FdKind::RegularFile(file) => file.name.clone(),
+            _ => None,
+        });
+        match opened {
+            Some(name) => Self::named(name, node.clone()),
+            None => Self::new(found.mount().map_or(node.mount, |mount| mount.0), node.clone(), &found.path),
+        }
+    }
+
+    /// The physical absolute pathname as of the last rename.
+    pub fn path(&self) -> Result<Vec<u8>, Errno> {
+        self.name.text()
+    }
+
+    /// A read-only open of the file, as a walk through the link gives it.
+    pub(crate) fn opened(&self) -> Result<crate::ipc::fd::FileDescriptor, Errno> {
+        crate::syscall::fs::prepare_open_descriptor(
+            super::file::OpenFile::new(self.node.filesystem.clone(), self.node.clone()),
+            Some(self.name.clone()),
+            None,
+            0,
+            super::mount::hold(self.name.mount, false).ok(),
+        )
+    }
+}
 
 /// Resolve and pin an image, returning its mapped ELF (or, for exec, its
-/// `#!` line), the identity its set-ID bits confer, and its physical path.
+/// `#!` line), the identity its set-ID bits confer, and the file itself.
 /// Only the ELF headers pass through the kernel heap; segment bytes are read
 /// straight into the new image's pages while the lease below is held.
 /// Directories return EISDIR; syscall callers retain their historical EACCES.
@@ -18,8 +74,8 @@ pub fn load_image(
     cred: &Credentials,
     killed: impl Fn() -> bool,
     purpose: Purpose,
-) -> Result<(Image, ExecIdentity, alloc::vec::Vec<u8>), Errno> {
-    let ((image, interpreter), identity, path) = with_image(
+) -> Result<(Image, ExecIdentity, Arc<Executable>), Errno> {
+    let ((image, interpreter), identity, (found, node)) = with_image(
         path.as_ref(), cred, &killed, false, |size, read, source| {
             let mut header = [0; crate::exec_elf::ELF_HEADER];
             let prefix = size.min(header.len() as u64) as usize;
@@ -49,7 +105,7 @@ pub fn load_image(
         }
         (image, _) => image,
     };
-    Ok((image, identity, path))
+    Ok((image, identity, Executable::resolved(&found, &node)?))
 }
 
 #[cfg(not(test))]
@@ -63,7 +119,7 @@ fn with_image<T>(
         &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Errno>,
         Option<crate::exec_elf::Source<'s>>,
     ) -> Result<T, Errno>,
-) -> Result<(T, ExecIdentity, alloc::vec::Vec<u8>), Errno> {
+) -> Result<(T, ExecIdentity, (Resolved<Vec<u8>>, Arc<VNode>)), Errno> {
     trace(b'1');
     let resolved = crate::fs::namei::resolve_bytes(path, true).map_err(|errno| {
         trace(b'!');
@@ -107,7 +163,9 @@ fn with_image<T>(
     let source = crate::exec_elf::Source { node: &node, file: &*transfer };
     let (image, identity) = read_image(fs.as_ref(), &node, flags, cred, killed, require_read,
         |size, read| consume(size, read, Some(source)))?;
-    Ok((image, identity, resolved.path))
+    drop(_bindings);
+    drop(transfer);
+    Ok((image, identity, (resolved, node)))
 }
 
 fn image_kind(kind: NodeKind) -> Result<(), Errno> {

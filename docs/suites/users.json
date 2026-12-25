@@ -417,6 +417,10 @@
           "title": "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)"
         },
         {
+          "id": "sysfs-block",
+          "title": "Each disk and partition of /proc/partitions has its folder in /sys, reached through /sys/class/block and /sys/dev/block, and BLKRAGET and BLKBSZGET answer"
+        },
+        {
           "id": "hugepages",
           "title": "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)"
         },

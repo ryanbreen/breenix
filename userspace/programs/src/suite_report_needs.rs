@@ -12,7 +12,7 @@ use super::{
 use breenix_suite::suite::CaseResult;
 // The users suite's own per-architecture table, and libbreenix's for shmget.
 use super::nr;
-use libbreenix::syscall::nr::SHMGET;
+use libbreenix::syscall::nr::{IOCTL, SHMGET};
 
 const ENOENT: i64 = 2;
 const EBADF: i64 = 9;
@@ -151,11 +151,11 @@ pub(super) fn sysfs_cpu() -> CaseResult {
     })
 }
 
-fn mem_total_kb() -> Result<u64, String> {
-    read("/proc/meminfo")?
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:")?.trim().strip_suffix(" kB")?.parse().ok())
-        .ok_or_else(|| "no MemTotal line".to_string())
+/// One field of a /proc/meminfo reading, in kB.
+fn meminfo_kb(text: &str, name: &str) -> Result<u64, String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.trim().strip_suffix(" kB")?.parse().ok())
+        .ok_or_else(|| format!("no {name} line"))
 }
 
 /// Each memory block holding RAM has a directory named by its index; the
@@ -173,7 +173,15 @@ pub(super) fn sysfs_memory() -> CaseResult {
             .collect();
         blocks.sort();
         want(!blocks.is_empty(), "no memory blocks")?;
-        let total = mem_total_kb()? * 1024;
+        let meminfo = read("/proc/meminfo")?;
+        // free(1) and top(1) add these up: no page may stand in two of them.
+        let mut parts = 0;
+        for name in ["MemFree", "Buffers", "Cached", "Slab"] {
+            parts += meminfo_kb(&meminfo, name)?;
+        }
+        let total = meminfo_kb(&meminfo, "MemTotal")?;
+        want(parts <= total, format!("MemFree, Buffers, Cached, and Slab make {parts} kB of {total}"))?;
+        let total = total * 1024;
         want(blocks.len() as u64 * size >= total, format!("{} blocks of {size:#x} below MemTotal {total}", blocks.len()))?;
         let mut zones = Vec::new();
         for &index in &blocks {
@@ -198,6 +206,47 @@ pub(super) fn sysfs_memory() -> CaseResult {
         want(read(&format!("{first}/state"))? == "online\n", "the block is still online")?;
         become_account(A)?;
         refused("a user opening state for writing", open(&format!("{first}/state"), O_WRONLY, 0), EACCES)
+    })
+}
+
+/// The rows of /proc/partitions and the folders of /sys/class/block name the
+/// same devices, with the same numbers and sizes, and each device's
+/// read-ahead and block size answer (sysfs(5) and ioctl_blk requests of
+/// blockdev(8)).
+pub(super) fn sysfs_block() -> CaseResult {
+    /// _IO(0x12, 99), a long, and _IOR(0x12, 112, size_t), an int.
+    const BLKRAGET: u64 = 0x1263;
+    const BLKBSZGET: u64 = 0x8008_1270;
+    as_account(None, || {
+        let table = read("/proc/partitions")?;
+        let mut rows: Vec<[&str; 4]> = table.lines().skip(1)
+            .filter_map(|line| line.split_whitespace().collect::<Vec<_>>().try_into().ok()).collect();
+        want(!rows.is_empty(), "no row in /proc/partitions")?;
+        rows.sort_by_key(|row| row[3]);
+        let listed: Vec<&str> = rows.iter().map(|row| row[3]).collect();
+        want(names("/sys/class/block")? == listed, format!("/sys/class/block lists {:?}, not {listed:?}", names("/sys/class/block")))?;
+        for [major, minor, blocks, name] in rows {
+            let folder = format!("/sys/class/block/{name}");
+            let real = std::fs::canonicalize(&folder).map_err(|e| format!("{folder}: {e}"))?;
+            let number = format!("/sys/dev/block/{major}:{minor}");
+            let numbered = std::fs::canonicalize(&number).map_err(|e| format!("{number}: {e}"))?;
+            want(real == numbered && real.starts_with("/sys/devices"), format!("{folder} is {real:?}, {number} {numbered:?}"))?;
+            want(read(&format!("{folder}/dev"))? == format!("{major}:{minor}\n"), format!("{folder}/dev"))?;
+            let sectors: u64 = read(&format!("{folder}/size"))?.trim().parse().map_err(|_| format!("{folder}/size"))?;
+            want((sectors / 2).to_string() == blocks, format!("{folder}/size {sectors}, /proc/partitions {blocks}"))?;
+            let device = format!("/dev/{name}");
+            let fd = open(&device, O_CLOEXEC, 0);
+            want(fd >= 0, format!("open {device} returned {fd}"))?;
+            let (mut ahead, mut block) = (0i64, 0i32);
+            let got = [
+                sc(IOCTL, &[fd as u64, BLKRAGET, &mut ahead as *mut i64 as u64]),
+                sc(IOCTL, &[fd as u64, BLKBSZGET, &mut block as *mut i32 as u64]),
+            ];
+            close(fd);
+            want(got == [0, 0] && ahead > 0, format!("{device}: BLKRAGET and BLKBSZGET gave {got:?}, {ahead} sectors"))?;
+            want(block >= 512 && (block as u32).is_power_of_two(), format!("{device}: block size {block}"))?;
+        }
+        Ok(())
     })
 }
 

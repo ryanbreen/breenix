@@ -600,7 +600,7 @@ pub fn sys_clone_thread(
         child_process.itimers = parent.itimers.clone();
     }
     // Every task runs the image its creator runs.
-    child_process.exe_path = parent.exe_path.clone();
+    child_process.exe = parent.exe.clone();
     child_process.cmdline = parent.cmdline.clone();
     child_process.cmdline_area = parent.cmdline_area;
     // A thread is in its process's process group and session.

@@ -921,7 +921,7 @@ fn walk_in(
                     Ok(path) if !is_final || follow_final => {
                         // The root or working directory of a process is
                         // entered itself: it may have no name here.
-                        if let Some(dir) = crate::fs::procfs::follow_dir(path, own) {
+                        if let Some(dir) = crate::fs::procfs::follow_dir(path) {
                             let (dir, theirs) = dir?;
                             links += 1;
                             if links > MAX_SYMLINKS {

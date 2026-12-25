@@ -324,7 +324,7 @@ fn open_name(
 }
 
 /// Allocate the open description before any namespace or size mutation.
-fn prepare_open_descriptor(
+pub(crate) fn prepare_open_descriptor(
     open: crate::fs::vfs::file::OpenFile,
     name: Option<alloc::sync::Arc<HeldName>>,
     directory_mount: Option<usize>,
@@ -608,7 +608,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 }
             }
             if flags & O_NOFOLLOW != 0 && (crate::fs::devfs::links::lookup(path).is_some()
-                || (path.starts_with("/proc/") && crate::fs::procfs::link_owner(path).is_some()))
+                || (path.starts_with("/proc/") && crate::fs::procfs::link_owner(path).is_some())
+                || crate::fs::procfs::sysfs::link_target(path).is_some())
             {
                 return SyscallResult::Err(ELOOP as u64);
             }
@@ -1207,12 +1208,14 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                     owner: file.owner,
                 },
                 FdKind::ProcfsDirectory { inode, owner, ref path, .. } => FstatKind::ProcfsDirectory {
-                    dev: if crate::fs::procfs::sysfs::lookup(path).is_some() {
+                    // By the name alone: this holds the process manager,
+                    // and a lookup of a disk goes on to the disk table.
+                    dev: if crate::fs::procfs::sysfs::contains(path) {
                         crate::fs::procfs::sysfs::DEVICE
                     } else {
                         0xffff0004
                     },
-                    mode: crate::fs::procfs::sysfs::lookup(path).map_or(0o555, |node| node.mode() & 0o7777),
+                    mode: if path.starts_with("/sys/") { 0o755 } else { 0o555 },
                     inode: *inode,
                     owner: *owner,
                 },
@@ -2390,7 +2393,7 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
             crate::fs::devfs::links::target(resolved.virtual_path().unwrap_or(""))
                 .unwrap_or(Err(EINVAL as u64))
         }
-        Target::Virtual if resolved.path.starts_with(b"/proc/") => {
+        Target::Virtual if resolved.path.starts_with(b"/proc/") || resolved.path.starts_with(b"/sys/") => {
             crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""))
         }
         Target::Inode { mount, ino, file_type: NodeKind::Symlink } => {
@@ -2588,7 +2591,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
     };
 
     if let Some(inode) = directory_inode {
-        if (normalized.starts_with("/proc/sys") || crate::fs::procfs::sysfs::lookup(normalized).is_some())
+        if (normalized.starts_with("/proc/sys") || crate::fs::procfs::sysfs::contains(normalized))
             && flags & (3 | O_TRUNC) != O_RDONLY
         {
             return SyscallResult::Err(super::errno::EISDIR as u64);
@@ -4980,7 +4983,7 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
             FdKind::ProcfsFile(file) if matches!(file.source, crate::fs::procfs::ProcEntryType::Sysfs(_)) => {
                 mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
-            FdKind::ProcfsDirectory { ref path, .. } if crate::fs::procfs::sysfs::lookup(path).is_some() => {
+            FdKind::ProcfsDirectory { ref path, .. } if crate::fs::procfs::sysfs::contains(path) => {
                 mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
             FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => {

@@ -5458,7 +5458,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
                 .and_then(|room| {
                     manager.create_init_process_with_argv(
                         alloc::string::String::from("init_oracle_a1"),
-                        b"/sbin/init",
+                        None,
                         &image,
                         &argv,
                         room,
@@ -5511,7 +5511,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
                 .and_then(|room| {
                     manager.create_init_process_with_argv(
                         alloc::string::String::from("init_oracle_a2"),
-                        b"/sbin/init",
+                        None,
                         &image,
                         &argv,
                         room,

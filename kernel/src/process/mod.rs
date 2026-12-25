@@ -588,13 +588,13 @@ where
 /// receipt only into this function; PM is out of scope before the receipt is
 /// enqueued and before notification redemption enters scheduler/SERIAL code.
 pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
-    // SEM_UNDO adjustments are applied, and the working directory and the
-    // namespaces released, before the commit below makes the row a zombie its
-    // parent can reap.
+    // SEM_UNDO adjustments are applied, and the working directory, the
+    // namespaces, and the program's file released, before the commit below
+    // makes the row a zombie its parent can reap.
     crate::ipc::sysv::row_exit(pid);
     crate::window::row_exit(pid);
     let released = with_process_manager(|pm| {
-        pm.get_process_mut(pid).map(|process| (process.cwd.release(), process.namespaces.release()))
+        pm.get_process_mut(pid).map(|process| (process.cwd.release(), process.namespaces.release(), process.exe.take()))
     });
     drop(released);
     namespaces::kick();

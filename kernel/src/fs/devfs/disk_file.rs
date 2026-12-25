@@ -27,6 +27,11 @@ const BLKROGET: u64 = 0x125e;
 const BLKRRPART: u64 = 0x125f;
 const BLKSSZGET: u64 = 0x1268;
 const BLKGETSIZE64: u64 = 0x8008_1272;
+/// The read-ahead in units of 512 bytes, as a `long`, and the size of the
+/// blocks the node is read and written in, as an `int`: blockdev(8) --getra
+/// and --getbsz. The second is a read of a `size_t`, type 0x12, number 112.
+const BLKRAGET: u64 = 0x1263;
+const BLKBSZGET: u64 = 0x8008_1270;
 /// ioctl_list(2): `BLKPG`, with a `struct blkpg_ioctl_arg *`.
 const BLKPG: u64 = 0x1269;
 /// blkdiscard(8)'s request: `_IO(0x12, 119)` as ioctl(2) encodes it, with a
@@ -150,6 +155,9 @@ impl DiskFile {
         match request {
             BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(&*self.current()))?,
             BLKSSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
+            BLKRAGET => userptr::copy_to_user(arg as *mut i64, &((disks::READ_AHEAD / 512) as i64))?,
+            // The node has no cache of its own, so its blocks are its sectors.
+            BLKBSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
             // As an open would find the node now, not as this one found it.
             BLKROGET => {
                 let device = disks::device(self.node).ok_or(ENXIO as u64)?;

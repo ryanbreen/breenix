@@ -376,8 +376,9 @@ pub struct Process {
     /// Process name (for debugging)
     pub name: String,
 
-    /// Absolute executable pathname, shared across fork and replaced only on exec commit.
-    pub exe_path: Option<alloc::sync::Arc<alloc::vec::Vec<u8>>>,
+    /// The file the process runs, shared across fork, replaced only on exec
+    /// commit, and released at the exit. None for an image that is in no file.
+    pub exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
 
     /// The arguments of the program's exec, each ending in a NUL byte, as
     /// /proc/[pid]/cmdline reports them. Shared across fork and replaced on
@@ -633,10 +634,10 @@ impl Process {
             namespaces: super::namespaces::Namespaces::default(),
             name,
             forked_without_exec: false,
-            exe_path: None,
+            exe: None,
             cmdline: None,
             cmdline_area: None,
-            start_ms: crate::time::get_monotonic_time(),
+            start_ms: crate::time::uptime_ms(),
             state: ProcessState::Creating,
             entry_point,
             main_thread: None,

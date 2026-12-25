@@ -62,6 +62,13 @@ pub fn init_user_clock() {
     user_clock::init();
 }
 
+/// Milliseconds since boot on the clock behind /proc/uptime. The tick clock
+/// (`get_monotonic_time`) starts later, so the two do not compare.
+pub fn uptime_ms() -> u64 {
+    let (seconds, nanos) = get_monotonic_time_ns();
+    seconds * 1000 + nanos / 1_000_000
+}
+
 /// Get the current real (wall clock) time
 /// This is calculated as boot_wall_time + monotonic_time_since_boot
 pub fn get_real_time() -> DateTime {

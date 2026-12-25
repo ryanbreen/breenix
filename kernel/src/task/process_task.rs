@@ -1508,8 +1508,8 @@ impl ProcessScheduler {
         // that is anyone's working directory, and a reaped row stays resident
         // until its address space retires (when the exit queued it, at the
         // next drain), so a parent that reaps the child and then removes the
-        // directory it ran in would find it busy. The namespaces go with it.
-        // Dropped after PM.
+        // directory it ran in would find it busy. The namespaces and the
+        // program's file go with it. Dropped after PM.
         //
         // And the descriptors are closed (POSIX.1-2024 _exit, "Consequences
         // of Process Termination"): a parent whose wait has reported the exit
@@ -1519,9 +1519,12 @@ impl ProcessScheduler {
         let released = crate::process::manager()
             .as_mut()
             .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
-            .map(|(_, process)| (process.cwd.release(), process.namespaces.release(), process.take_fd_entries()));
-        if let Some((cwd, namespaces, fd_entries)) = released {
-            drop((cwd, namespaces));
+            .map(|(_, process)| {
+                let held = (process.cwd.release(), process.namespaces.release(), process.exe.take());
+                (held, process.take_fd_entries())
+            });
+        if let Some((held, fd_entries)) = released {
+            drop(held);
             close_extracted_fds(fd_entries);
         }
         crate::process::namespaces::kick();

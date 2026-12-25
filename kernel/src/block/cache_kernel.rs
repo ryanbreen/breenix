@@ -80,9 +80,10 @@ pub type SystemCache = BufferCache<KernelWait>;
 static CACHE: Once<SystemCache> = Once::new();
 static RESIDENT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// The bytes the system block cache holds now (`/proc/meminfo` Buffers).
-pub fn resident_bytes() -> usize {
-    RESIDENT_BYTES.load(Ordering::Relaxed)
+/// The bytes the buffers of every cache hold, [in slab objects, in frames].
+pub fn held_bytes() -> [usize; 2] {
+    let [slab, frames] = &super::cache::HELD;
+    [slab.load(Ordering::Relaxed), frames.load(Ordering::Relaxed)]
 }
 
 fn shrinker_count() -> usize {

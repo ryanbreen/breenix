@@ -157,7 +157,7 @@ pub(crate) struct PreparedExecImage {
     loaded_elf: crate::elf::LoadedElf,
     exec_vmas: crate::memory::vma_index::VmaIndex,
     program_name: Option<String>,
-    exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
+    exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
     cmdline: alloc::sync::Arc<Vec<u8>>,
     /// Where the argument strings lie on the new stack (`argv_area`).
     cmdline_area: (u64, u64, u64),
@@ -186,7 +186,7 @@ const FIRST_ENVIRONMENT: [&[u8]; 5] = [
 /// What a spawned child takes from its parent, prepared before the child is
 /// built so the row has it when it is inserted (E1-13).
 pub(crate) struct SpawnInherit {
-    exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
+    exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
     parent: ProcessId,
     pgid: ProcessId,
     cwd: crate::fs::namei::SharedWorkingDir,
@@ -404,6 +404,9 @@ pub(crate) struct ExecRoom {
     /// drops or by the caller after `take_closes`.
     closes: crate::ipc::fd::DeferredFdCloses,
     held: Option<HeldExecRoom>,
+    /// The program the commit replaced: its last holder lets go of the file,
+    /// which must not happen under PROCESS_MANAGER.
+    retired_exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
 }
 
 impl ExecRoom {
@@ -448,7 +451,7 @@ impl ProcessManager {
         let held = crate::process::with_process_manager(|manager| manager.hold_exec_room(pid, &prepared, &mut closes))
             .unwrap_or(Err("exec allocation failed"))
             .map_err(crate::syscall::exec::manager_errno)?;
-        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held) })
+        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held), retired_exe: None })
     }
 
     /// `prepare_exec_room` for a caller that holds PROCESS_MANAGER (the
@@ -461,7 +464,7 @@ impl ProcessManager {
     ) -> Result<ExecRoom, &'static str> {
         let mut closes = crate::ipc::fd::DeferredFdCloses::default();
         let held = self.hold_exec_room(pid, &prepared, &mut closes)?;
-        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held) })
+        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held), retired_exe: None })
     }
 
     /// The room an exec commit takes that can be refused (E1-13, #3371 review
@@ -1371,7 +1374,7 @@ impl ProcessManager {
         let copy = match inherit {
             None => None,
             Some(inherit) => {
-                process.exe_path = inherit.exe_path;
+                process.exe = inherit.exe;
                 process.parent = Some(inherit.parent);
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
@@ -1413,17 +1416,13 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating the child.
         if !crate::process::limits::fork_allowed(self, parent_pid) {
             return Err("Process limit exceeded");
         }
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "spawn allocation failed")?;
         let (inherit, cred) = {
             let parent = self
                 .processes
@@ -1437,7 +1436,7 @@ impl ProcessManager {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
-                exe_path,
+                exe,
                 parent: parent_pid,
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
@@ -1914,24 +1913,17 @@ impl ProcessManager {
         Ok(copy)
     }
 
-    /// `exe_path` is the physical absolute pathname init was read from, which
-    /// `/proc/1/exe` reports; argv[0] is passed to init as given.
+    /// `exe` is the file init was read from, which `/proc/1/exe` names; None
+    /// for an image that is in no file. argv[0] is passed to init as given.
     pub fn create_init_process_with_argv_at<'a>(
         &mut self,
         provisional_pid: ProcessId,
         name: String,
-        exe_path: &[u8],
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<InitDesignationTicket, &'static str> {
-        if !exe_path.starts_with(b"/") {
-            return Err("init executable path must be absolute");
-        }
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(exe_path.len()).map_err(|_| "init allocation failed")?;
-        owned.extend_from_slice(exe_path);
-        let exe_path = alloc::sync::Arc::try_new(owned).map_err(|_| "init allocation failed")?;
         self.build_process_with_argv_at(
             provisional_pid,
             name,
@@ -1944,14 +1936,14 @@ impl ProcessManager {
             room,
         )?;
         self.processes.live_row_mut(&provisional_pid)
-            .ok_or("init process missing")?.exe_path = Some(exe_path);
+            .ok_or("init process missing")?.exe = exe;
         self.hold_init_publication(provisional_pid)
     }
 
     pub fn create_init_process_with_argv<'a>(
         &mut self,
         name: String,
-        exe_path: &[u8],
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         room: crate::task::process_task::ReclaimRoom,
@@ -1959,7 +1951,7 @@ impl ProcessManager {
         self.create_init_process_with_argv_at(
             ProcessId::new(RESERVED_INIT_PID),
             name,
-            exe_path,
+            exe,
             image,
             argv,
             room,
@@ -1981,17 +1973,13 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating child
         if !crate::process::limits::fork_allowed(self, parent_pid) {
             return Err("Process limit exceeded");
         }
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "spawn allocation failed")?;
         let (inherit, cred) = {
             let parent = self
                 .processes
@@ -2005,7 +1993,7 @@ impl ProcessManager {
                 return Err("Parent process is exiting");
             }
             let inherit = SpawnInherit {
-                exe_path,
+                exe,
                 parent: parent_pid,
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
@@ -3536,7 +3524,7 @@ impl ProcessManager {
         let mut child_process = Process::try_fork_child(
             child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent_entry_point, parent_row, child_fds,
         ).map_err(|_| "fork allocation failed")?;
-        child_process.exe_path = parent_row.exe_path.clone();
+        child_process.exe = parent_row.exe.clone();
         child_process.cmdline = parent_row.cmdline.clone();
         child_process.cmdline_area = parent_row.cmdline_area;
         child_process.parent = Some(parent_pid);
@@ -3634,7 +3622,7 @@ impl ProcessManager {
         // (E1-13c). The boot fixtures that fork under PROCESS_MANAGER give it no
         // room, because the queue's lock is not taken under that hold.
         child_process.exit_reclaim_room = room;
-        child_process.exe_path = parent.exe_path.clone();
+        child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         child_process.parent = Some(parent_pid);
@@ -4243,7 +4231,7 @@ impl ProcessManager {
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
 
-        child_process.exe_path = parent.exe_path.clone();
+        child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
@@ -4376,7 +4364,7 @@ impl ProcessManager {
         let mut child_process = Process::try_fork_child(
             child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent.entry_point, parent, child_fds,
         ).map_err(|_| "fork allocation failed")?;
-        child_process.exe_path = parent.exe_path.clone();
+        child_process.exe = parent.exe.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         child_process.parent = Some(parent_pid);
@@ -4523,7 +4511,7 @@ impl ProcessManager {
                     .processes
                     .live_row(&parent_pid)
                     .ok_or("Parent process not found during state copy")?;
-                child_process.exe_path = parent.exe_path.clone();
+                child_process.exe = parent.exe.clone();
                 child_process.cmdline = parent.cmdline.clone();
                 child_process.cmdline_area = parent.cmdline_area;
                 super::fork::copy_process_state(parent, &mut child_process)?;
@@ -4779,7 +4767,7 @@ impl ProcessManager {
         // fork() uses the process name to reload the binary.
         // This kernel-internal API loads bytes rather than a filesystem path.
         // Do not retain the pathname of the image it replaces.
-        process.exe_path = None;
+        process.exe = None;
         process.cmdline = None;
         process.cmdline_area = None;
         process.note_exec();
@@ -5034,16 +5022,12 @@ impl ProcessManager {
         pid: ProcessId,
         image_source: impl Into<crate::exec_elf::ProcessImage<'a>>,
         program_name: Option<&str>,
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
         image: super::credentials::ExecIdentity,
         cred: super::credentials::ProcessCredentials,
     ) -> Result<PreparedExecImage, &'static str> {
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "exec allocation failed")?;
         let image_source = image_source.into();
         let interpreter_plan = image_source.interpreter_plan();
         let mut user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
@@ -5125,7 +5109,7 @@ impl ProcessManager {
             loaded_elf,
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5240,7 +5224,7 @@ impl ProcessManager {
             #[cfg(target_arch = "x86_64")]
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5277,7 +5261,7 @@ impl ProcessManager {
             log::debug!("exec_process_with_argv: Updated process name to '{}'", name);
             process.name = name;
         }
-        process.exe_path = exe_path;
+        room.retired_exe = core::mem::replace(&mut process.exe, exe);
         process.note_exec();
         process.cmdline = Some(cmdline);
         process.cmdline_area = Some(cmdline_area);
@@ -5490,7 +5474,7 @@ impl ProcessManager {
         pid: ProcessId,
         image_source: impl Into<crate::exec_elf::ProcessImage<'a>>,
         program_name: Option<&str>,
-        exe_path: Option<Vec<u8>>,
+        exe: Option<alloc::sync::Arc<crate::fs::vfs::exec::Executable>>,
         argv: &[&[u8]],
         envp: &[&[u8]],
         image: super::credentials::ExecIdentity,
@@ -5498,10 +5482,6 @@ impl ProcessManager {
     ) -> Result<PreparedExecImage, &'static str> {
         #[cfg(target_arch = "aarch64")]
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
-        let exe_path = exe_path
-            .map(alloc::sync::Arc::try_new)
-            .transpose()
-            .map_err(|_| "exec allocation failed")?;
         let image_source = image_source.into();
         let interpreter_plan = image_source.interpreter_plan();
         let mut user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
@@ -5583,7 +5563,7 @@ impl ProcessManager {
             loaded_elf,
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5697,7 +5677,7 @@ impl ProcessManager {
             loaded_elf,
             exec_vmas,
             program_name,
-            exe_path,
+            exe,
             cmdline,
             cmdline_area,
             user_stack_size,
@@ -5734,7 +5714,7 @@ impl ProcessManager {
             );
             process.name = name;
         }
-        process.exe_path = exe_path;
+        room.retired_exe = core::mem::replace(&mut process.exe, exe);
         process.note_exec();
         process.cmdline = Some(cmdline);
         process.cmdline_area = Some(cmdline_area);
@@ -6089,7 +6069,7 @@ impl ProcessManager {
         // Update the process with new program data
         // This kernel-internal API loads bytes rather than a filesystem path.
         // Do not retain the pathname of the image it replaces.
-        process.exe_path = None;
+        process.exe = None;
         process.cmdline = None;
         process.cmdline_area = None;
         process.note_exec();
