@@ -4,7 +4,7 @@ use super::constants::*;
 use crate::memory::slab::{SlabBox, SIGNAL_HANDLERS_SLAB};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering};
 
 /// Alternate signal stack configuration (matches Linux stack_t)
 ///
@@ -339,6 +339,9 @@ pub struct ThreadUsage {
     /// The thread's nice value: its user time counts as nice time above 0,
     /// and it sets the quantum a CPU gives the thread (`task::nice_quantum`).
     nice: AtomicI8,
+    /// The thread's rank (`SchedPolicy::rank`) less that of SCHED_OTHER, as the
+    /// scheduler last published it (`scheduler::publish_rank`).
+    rank: AtomicI8,
     pub idle: AtomicBool,
     pub admitted: AtomicBool,
     pub blocked_out: AtomicBool,
@@ -357,6 +360,18 @@ impl ThreadUsage {
     #[inline]
     pub fn set_nice(&self, nice: i8) {
         self.nice.store(nice, Ordering::Relaxed);
+    }
+
+    /// Where the thread stands among others: the higher goes first. Ranks are
+    /// compared under `scheduler::with_ranks_held`.
+    #[inline]
+    pub fn rank(&self) -> i8 {
+        self.rank.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_rank(&self, rank: i8) {
+        self.rank.store(rank, Ordering::Relaxed);
     }
 
     #[inline]
@@ -457,6 +472,12 @@ pub struct ThreadSignals {
     /// return check finds nothing to deliver, so until user mode runs. Only
     /// the thread itself uses it.
     sent_back: AtomicU64,
+    /// How many handlers the thread is in: those entered less those it returned
+    /// from with sigreturn. Only the thread itself uses this and `failed_calls`.
+    handlers: AtomicU32,
+    /// How many of its calls a handler made fail with EINTR, for each number of
+    /// handlers it was in, modulo the length.
+    failed_calls: [AtomicU32; 4],
 }
 
 /// The bytes of a system call instruction: SYSCALL (0F 05) and INT n (CD ib)
@@ -779,9 +800,37 @@ impl ThreadSignals {
         (end != 0 && action.flags & SA_RESTART == 0).then_some(FailedCall { end })
     }
 
-    /// User mode runs next, in a handler or where it was.
+    /// User mode runs next, where it was.
     pub fn leave_call(&self) {
         self.sent_back.store(0, Ordering::Relaxed);
+    }
+
+    /// User mode runs next, in a handler installed with `action`.
+    pub fn begin_handler(&self, action: &SignalAction) {
+        let depth = self.handlers.load(Ordering::Relaxed);
+        if self.call_failed_by(action).is_some() {
+            self.failed_calls_at(depth).fetch_add(1, Ordering::Relaxed);
+        }
+        self.handlers.store(depth.wrapping_add(1), Ordering::Relaxed);
+        self.leave_call();
+    }
+
+    /// sigreturn: user mode runs next where the last handler interrupted it.
+    pub fn end_handler(&self) {
+        self.handlers.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn failed_calls_at(&self, depth: u32) -> &AtomicU32 {
+        &self.failed_calls[depth as usize % self.failed_calls.len()]
+    }
+
+    /// Tells a call that the thread was sent back to make once more from its
+    /// other calls: it is made at the place where it was made first. Calls in a
+    /// handler that runs in between are made at another place, and so are those
+    /// after a handler that made the call fail, or that was left by a jump.
+    pub fn place(&self) -> (u32, u32) {
+        let depth = self.handlers.load(Ordering::Relaxed);
+        (depth, self.failed_calls_at(depth).load(Ordering::Relaxed))
     }
 
     pub fn needs_return_check(&self) -> bool {

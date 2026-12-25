@@ -485,6 +485,7 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     if let Some(parent_sched) = parent_process.main_thread.as_ref().map(|thread| thread.sched) {
         if let Some(thread) = child_process.main_thread.as_mut() {
             thread.sched = parent_sched.for_child();
+            crate::task::scheduler::publish_rank(thread);
         }
         if parent_sched.reset_on_fork {
             child_process.nice = child_process.nice.max(0);

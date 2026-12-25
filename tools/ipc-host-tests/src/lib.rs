@@ -635,6 +635,10 @@ pub mod task {
         pub fn set_exec_victim(marked: bool) {
             EXEC_VICTIM.with(|mark| mark.set(marked));
         }
+        pub fn share_current_thread_signals() -> Option<std::sync::Arc<crate::signal::ThreadSignals>> {
+            let usage = crate::signal::Usage { tid: super::scheduler::current_thread_id()? };
+            Some(std::sync::Arc::new(crate::signal::ThreadSignals { usage }))
+        }
     }
     pub mod scheduler {
         // Host IPC cases run synchronously; there is no guest thread to wake.
@@ -648,7 +652,10 @@ pub mod task {
         }
         std::thread_local! {
             static CURRENT: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
-            static RANKS: core::cell::RefCell<Vec<(u64, u8)>> = const { core::cell::RefCell::new(Vec::new()) };
+            static RANKS: core::cell::RefCell<Vec<(u64, i8)>> = const { core::cell::RefCell::new(Vec::new()) };
+            static NEXT_RANKS: core::cell::RefCell<Vec<(u64, i8)>> = const { core::cell::RefCell::new(Vec::new()) };
+            static HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+            static LOOKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
         }
         pub fn current_thread_id() -> Option<u64> {
             Some(CURRENT.get())
@@ -660,22 +667,37 @@ pub mod task {
             CURRENT.set(was);
             result
         }
-        /// A thread's policy, of which the host has only the rank.
-        pub struct Policy(u8);
-        impl Policy {
-            pub fn rank(&self) -> u8 {
-                self.0
-            }
-        }
-        /// Give threads scheduling ranks, higher first; the others have 1.
-        pub fn set_ranks(ranks: &[(u64, u8)]) {
+        /// Give threads scheduling ranks, higher first; the others have 0.
+        pub fn set_ranks(ranks: &[(u64, i8)]) {
             RANKS.set(ranks.to_vec());
         }
-        pub fn policies_in_use() -> bool {
-            RANKS.with_borrow(|ranks| !ranks.is_empty())
+        /// Another processor gives threads these ranks as soon as it can once
+        /// the next rank was read.
+        pub fn set_ranks_after_a_look(ranks: &[(u64, i8)]) {
+            NEXT_RANKS.set(ranks.to_vec());
         }
-        pub fn sched_policy(tid: u64) -> Option<Policy> {
-            RANKS.with_borrow(|ranks| Some(Policy(ranks.iter().find(|r| r.0 == tid).map_or(1, |r| r.1))))
+        fn let_ranks_change() {
+            let next = NEXT_RANKS.take();
+            if !next.is_empty() {
+                set_ranks(&next);
+            }
+        }
+        pub fn rank(tid: u64) -> i8 {
+            let rank = RANKS.with_borrow(|ranks| ranks.iter().find(|r| r.0 == tid).map_or(0, |r| r.1));
+            LOOKED.set(true);
+            if !HELD.get() {
+                let_ranks_change();
+            }
+            rank
+        }
+        pub fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {
+            assert!(!HELD.replace(true));
+            let result = look();
+            HELD.set(false);
+            if LOOKED.take() {
+                let_ranks_change();
+            }
+            result
         }
         /// The host's one thread is not a user thread: checks act as the kernel.
         pub fn thread_is_user(_tid: u64) -> bool {
@@ -1348,6 +1370,18 @@ pub mod memory {
     }
 }
 pub mod signal {
+    /// A thread's words, of which a message queue reads the rank.
+    pub struct ThreadSignals {
+        pub usage: Usage,
+    }
+    pub struct Usage {
+        pub tid: u64,
+    }
+    impl Usage {
+        pub fn rank(&self) -> i8 {
+            crate::task::scheduler::rank(self.tid)
+        }
+    }
     pub mod types {
         #[derive(Clone)]
         pub struct SignalTable;

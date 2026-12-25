@@ -14,7 +14,35 @@ mod syscall {
 }
 #[path = "../kernel/src/ipc/mqueue/store.rs"]
 mod store;
-use store::*;
+use std::{cell::Cell, rc::Rc};
+use store::{MessageStore as Store, *};
+
+type MessageStore = Store<Call>;
+
+/// A waiting call, whose rank and time the test changes.
+#[derive(Clone, Debug)]
+struct Call {
+    rank: Rc<Cell<i8>>,
+    over: Rc<Cell<bool>>,
+}
+
+impl Call {
+    fn new(rank: i8) -> Self {
+        Self { rank: Rc::new(Cell::new(rank)), over: Rc::default() }
+    }
+}
+
+impl Waiter for Call {
+    fn rank(&self) -> i8 {
+        self.rank.get()
+    }
+    fn timed_out(&self) -> bool {
+        self.over.get()
+    }
+    fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {
+        look()
+    }
+}
 
 const ENOENT: u64 = 2;
 const EACCES: u64 = 13;
@@ -180,8 +208,8 @@ fn a_full_queue_refuses_a_message_and_hands_it_back() {
 #[test]
 fn a_message_is_handed_to_the_receive_that_waited_longest() {
     let mut q = MessageStore::new(1);
-    let first = q.start_waiting(1).unwrap();
-    let second = q.start_waiting(2).unwrap();
+    let first = q.start_waiting(Call::new(0)).unwrap();
+    let second = q.start_waiting(Call::new(0)).unwrap();
     q.push(1, b"a".to_vec()).unwrap();
     assert_eq!(q.take_handed(second), None);
     // The second receive still waits, so another message passes a queue of
@@ -201,8 +229,8 @@ fn a_message_is_handed_to_the_receive_that_waited_longest() {
 #[test]
 fn a_receive_that_stops_waiting_is_handed_nothing() {
     let mut q = MessageStore::new(2);
-    let gave_up = q.start_waiting(1).unwrap();
-    let waits = q.start_waiting(2).unwrap();
+    let gave_up = q.start_waiting(Call::new(0)).unwrap();
+    let waits = q.start_waiting(Call::new(0)).unwrap();
     q.stop_waiting(gave_up);
     q.try_reserve_notification().unwrap();
     q.push_reserved(0, b"cookie".to_vec());
@@ -221,9 +249,9 @@ fn a_waiting_send_gets_a_place_only_when_one_is_free() {
     q.try_reserve_notification().unwrap();
     q.push(5, b"sent".to_vec()).unwrap();
     q.push_reserved(0, b"cookie".to_vec());
-    let first = q.start_sending(1, 0, b"a".to_vec(), (10, 0)).unwrap();
-    let gave_up = q.start_sending(2, 0, b"b".to_vec(), (20, 0)).unwrap();
-    let last = q.start_sending(3, 0, b"c".to_vec(), (30, 0)).unwrap();
+    let first = q.start_sending(Call::new(0), 0, b"a".to_vec(), (10, 0)).unwrap();
+    let gave_up = q.start_sending(Call::new(0), 0, b"b".to_vec(), (20, 0)).unwrap();
+    let last = q.start_sending(Call::new(0), 0, b"c".to_vec(), (30, 0)).unwrap();
     assert_eq!(q.stop_sending(gave_up), Some(b"b".to_vec()));
     q.pop().unwrap();
     assert_eq!(q.admit(), None);
@@ -238,25 +266,46 @@ fn a_waiting_send_gets_a_place_only_when_one_is_free() {
     assert_eq!((q.admissions(), q.passed()), (2, (4, 3)));
 }
 
-/// The calls in line are looked at one by one, by their tickets, since each
-/// may leave while its thread's rank is looked up.
+/// POSIX mq_receive with the Priority Scheduling option: the highest priority
+/// goes first, by what it is when the message comes, and a call that left the
+/// line is out of it.
 #[test]
-fn a_line_is_walked_past_calls_that_left_it() {
+fn the_highest_priority_in_line_goes_first() {
     let mut q = MessageStore::new(1);
-    let first = q.start_waiting(1).unwrap();
-    // A call alone in line is first whatever its rank.
-    assert_eq!(q.next_in_line(End::Receivers, None), None);
-    let second = q.start_waiting(2).unwrap();
-    let third = q.start_waiting(3).unwrap();
-    assert_eq!(q.next_in_line(End::Senders, None), None);
-    assert_eq!(q.next_in_line(End::Receivers, None), Some((first, 1)));
-    q.stop_waiting(first);
-    q.set_rank(first, 99);
-    assert_eq!(q.next_in_line(End::Receivers, Some(first)), Some((second, 2)));
-    q.set_rank(third, 7);
-    assert_eq!(q.next_in_line(End::Receivers, Some(third)), None);
-    q.push(0, b"m".to_vec()).unwrap();
-    assert_eq!(q.take_handed(third), Some((b"m".to_vec(), 0)));
+    let calls = [Call::new(0), Call::new(3), Call::new(0), Call::new(5)];
+    let [first, second, third, left] = calls.clone().map(|call| q.start_waiting(call).unwrap());
+    calls[2].rank.set(3);
+    q.stop_waiting(left);
+    for (prio, to) in [(1, second), (2, third), (3, first)] {
+        assert_eq!(q.push(prio, vec![prio as u8]), Ok(false));
+        assert_eq!(q.take_handed(to), Some((vec![prio as u8], prio)));
+    }
+}
+
+/// POSIX mq_timedreceive and mq_timedsend: a call whose time ran out before a
+/// message or a place came gets neither, whatever its priority, and also when
+/// the clock was set back before its thread ran.
+#[test]
+fn a_call_whose_time_ran_out_is_passed_over() {
+    let mut q = MessageStore::new(1);
+    let late = Call::new(9);
+    let receive = q.start_waiting(late.clone()).unwrap();
+    assert!(q.is_awaited() && !q.was_too_late(receive));
+    late.over.set(true);
+    assert_eq!(q.push(0, b"1".to_vec()), Ok(true));
+    late.over.set(false);
+    assert_eq!((q.is_awaited(), q.was_too_late(receive), q.len()), (false, true, 1));
+    q.stop_waiting(receive);
+
+    let sends = [(late.clone(), b"2"), (Call::new(0), b"3")]
+        .map(|(call, msg)| q.start_sending(call, 0, msg.to_vec(), (10, 0)).unwrap());
+    late.over.set(true);
+    q.pop().unwrap();
+    assert_eq!(q.admit(), Some(Admitted { from: (10, 0), was_empty: true }));
+    assert_eq!(sends.map(|send| (q.is_sending(send), q.was_too_late(send))), [(true, true), (false, false)]);
+    assert_eq!(q.pop(), Some((b"3".to_vec(), 0)));
+    assert_eq!(q.admit(), None);
+    assert_eq!(q.stop_sending(sends[0]), Some(b"2".to_vec()));
 }
 
 #[test]

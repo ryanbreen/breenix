@@ -15,7 +15,7 @@
 //! again, or its notification finds the waiter on the queue.
 
 use super::object::Socket;
-use crate::syscall::{check_signals_for_eintr, check_signals_for_restartable_wait, errno};
+use crate::syscall::{check_signals_for_restartable_wait, errno};
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::PrepareOutcome;
 use crate::tracing::providers::counters::{
@@ -36,10 +36,11 @@ pub fn now_ns() -> u64 {
 /// The other ends, each after a check that could not finish:
 /// - EAGAIN: the operation does not block, or `deadline_ns` has passed (POSIX
 ///   recv and send; setsockopt, SO_RCVTIMEO and SO_SNDTIMEO).
-/// - EINTR: a signal, and the wait has a deadline. signal(7) names a socket
-///   operation with a timeout among the calls that SA_RESTART never restarts.
-///   Without a deadline the signal's disposition decides between EINTR and a
-///   restart of the call.
+/// - EINTR: a signal or a job-control stop, and the wait has a deadline.
+///   signal(7) names a socket operation with a timeout among the calls that
+///   SA_RESTART never restarts, and among those that a stop can end. Without a
+///   deadline the signal's disposition decides between EINTR and a restart of
+///   the call, and a stopped process makes the call again once it continues.
 /// - ENOMEM: no memory to register on the queue.
 /// - ESRCH: the thread may not sleep.
 ///
@@ -87,14 +88,14 @@ pub fn wait_until<R>(
 ///
 /// The signal check comes before each sleep, because a signal that was
 /// already pending when the thread published itself wakes nothing. One that
-/// arrives after the check finds the thread blocked, and wakes it.
+/// arrives after the check finds the thread blocked, and wakes it. The same
+/// holds for a stop: one taken before the thread was blocked is reported to the
+/// parent when the thread is held on its way to user mode, so it has to go there.
 fn sleep_until_woken(timed: bool) -> Option<i32> {
     let mut slept = false;
     loop {
-        let interrupted =
-            if timed { check_signals_for_eintr() } else { check_signals_for_restartable_wait() };
-        if interrupted.is_some() {
-            return interrupted;
+        if let Some(error) = check_signals_for_restartable_wait() {
+            return Some(if timed { errno::EINTR } else { error });
         }
         let blocked = crate::task::scheduler::with_current(|sched| {
             sched

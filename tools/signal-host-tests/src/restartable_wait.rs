@@ -209,6 +209,46 @@ fn a_check_that_is_not_quiet_keeps_the_call() {
     assert_eq!(seen_by(&state, 0, CALL), FAILED);
 }
 
+/// A call that the thread was sent back to make once more is made at the same
+/// place, whether no handler ran in between or one with SA_RESTART did. Every
+/// other call of the thread is made at another place.
+#[test]
+fn a_call_made_once_more_is_made_at_the_same_place() {
+    let handler = |flags| SignalAction { handler: 0x1000, mask: 0, flags, restorer: 0 };
+    let state = SignalState::default();
+    let thread = &state.thread;
+    let here = thread.place();
+    thread.send_back(FAILED.0);
+    thread.leave_call();
+    assert_eq!(thread.place(), here, "after a stop");
+
+    thread.send_back(FAILED.0);
+    thread.begin_handler(&handler(SA_RESTART));
+    let inside = thread.place();
+    assert_ne!(inside, here, "in the handler");
+    // A call of the handler's that another handler makes fail.
+    thread.send_back(FAILED.0);
+    thread.begin_handler(&handler(0));
+    thread.end_handler();
+    assert_ne!(thread.place(), inside, "after the inner handler");
+    thread.end_handler();
+    assert_eq!(thread.place(), here, "after the outer one");
+
+    thread.send_back(FAILED.0);
+    thread.begin_handler(&handler(0));
+    thread.end_handler();
+    let after = thread.place();
+    assert_ne!(after, here, "after a handler that made the call fail");
+    // A handler that interrupted no call changes nothing for the next one.
+    thread.begin_handler(&handler(0));
+    thread.end_handler();
+    assert_eq!(thread.place(), after);
+    // One left by a jump: the thread is where it was only to itself.
+    thread.send_back(FAILED.0);
+    thread.begin_handler(&handler(SA_RESTART));
+    assert_ne!(thread.place(), after, "after a jump out of a handler");
+}
+
 /// A stop is left to the return path, which reports it to the parent and holds
 /// the thread. The call is then made again, whether the stop is still
 /// pending or another thread has already taken it.

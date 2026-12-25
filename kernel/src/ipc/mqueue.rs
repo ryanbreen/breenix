@@ -12,9 +12,9 @@
 //! is copied, a thread is woken, a signal is sent or PROCESS_MANAGER is
 //! taken, and no two queues' `inner` locks are held at once. The locks taken
 //! under PROCESS_MANAGER are a queue's `inner`, by `on_close`, and
-//! `MQ_USAGE`, when a queue is freed. No scheduling rank is looked up while
-//! `inner` is held, nor the calling thread, for that can take the scheduler lock,
-//! which ranks above PROCESS_MANAGER.
+//! `MQ_USAGE`, when a queue is freed. The scheduler lock, which ranks above
+//! PROCESS_MANAGER, is never taken under `inner`: what a queue asks of a waiting
+//! thread (`Caller`) needs `scheduler::with_ranks_held` alone.
 
 mod calls;
 pub mod dev;
@@ -24,7 +24,7 @@ pub use self::calls::{
     sys_mq_getsetattr, sys_mq_notify, sys_mq_open, sys_mq_timedreceive, sys_mq_timedsend, sys_mq_unlink,
 };
 
-use self::store::{End, MessageStore, MqAttr, NameTable, Refused, Sender, Usage};
+use self::store::{MessageStore, MqAttr, NameTable, Refused, Sender, Usage, Waiter};
 use super::fd::{status_flags, FdKind, FileDescriptor};
 use super::object::IpcFile;
 use super::wait::{wait_on, IpcDeadline, WaitEnd};
@@ -108,9 +108,6 @@ impl Delivery {
     fn send(mut self, event: u8, deferred: bool) {
         let Some(mut message) = self.message.take() else { return };
         message[COOKIE_LEN - 1] = event;
-        if !deferred {
-            self.queue.look_up_ranks(End::Receivers);
-        }
         let mut inner = self.queue.inner.lock();
         inner.msgs.push_reserved(0, message);
         self.queue.changed(&inner);
@@ -155,8 +152,42 @@ pub struct MqInner {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
-    pub msgs: MessageStore,
+    pub msgs: MessageStore<Caller>,
     pub notify: Option<Registration>,
+}
+
+/// A send or a receive that waits, as the threads that serve the queue see it.
+pub struct Caller {
+    /// The thread's words, which hold its rank. None for a kernel thread.
+    thread: Option<Arc<crate::signal::ThreadSignals>>,
+    deadline: IpcDeadline,
+}
+
+impl Caller {
+    /// The calling thread, which waits until `deadline`.
+    fn until(deadline: &IpcDeadline) -> Self {
+        Self { thread: crate::task::thread::share_current_thread_signals(), deadline: *deadline }
+    }
+}
+
+impl Waiter for Caller {
+    fn rank(&self) -> i8 {
+        self.thread.as_ref().map_or(0, |thread| thread.usage.rank())
+    }
+
+    fn timed_out(&self) -> bool {
+        self.deadline.reached()
+    }
+
+    fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {
+        crate::task::scheduler::with_ranks_held(look)
+    }
+}
+
+impl core::fmt::Debug for Caller {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Caller(until={:?})", self.deadline)
+    }
 }
 
 /// A message queue.
@@ -276,25 +307,6 @@ impl MessageQueue {
         self.changed_ns.store(realtime_ns(), Ordering::Relaxed);
     }
 
-    /// Bring the scheduling ranks of the threads that wait at `end` up to date,
-    /// so that the next choice among them goes by the priorities they have now
-    /// (sched_setscheduler(2) can change them while they wait). The queue's
-    /// lock is let go for each look-up (the locks are at the top of this file).
-    /// While every thread has the default policy there is nothing to look up:
-    /// all ranks are the same, and a line is in the order its calls came.
-    fn look_up_ranks(&self, end: End) {
-        if !crate::task::scheduler::policies_in_use() {
-            return;
-        }
-        let mut last = None;
-        loop {
-            let Some((ticket, tid)) = self.inner.lock().msgs.next_in_line(end, last) else { return };
-            let rank = crate::task::scheduler::sched_policy(tid).map_or(0, |policy| policy.rank());
-            self.inner.lock().msgs.set_rank(ticket, rank);
-            last = Some(ticket);
-        }
-    }
-
     /// Queue `msg`, waiting for room (POSIX mq_send, mq_timedsend). The
     /// deadline counts only when the call would wait. `sender` is the calling
     /// process's thread group ID and real user ID.
@@ -306,14 +318,9 @@ impl MessageQueue {
         deadline: &IpcDeadline,
         sender: Sender,
     ) -> Result<(), u64> {
-        let tid = crate::task::scheduler::current_thread_id().unwrap_or(0);
-        self.look_up_ranks(End::Receivers);
         let mut inner = self.inner.lock();
-        // A message that a waiting receive takes notifies no process
-        // (mq_notify(3)).
-        let notifies = inner.msgs.is_empty() && !inner.msgs.is_awaited();
         let msg = match inner.msgs.push(prio, msg) {
-            Ok(()) => {
+            Ok(notifies) => {
                 self.changed(&inner);
                 let notify = if notifies { inner.notify.take() } else { None };
                 drop(inner);
@@ -330,22 +337,21 @@ impl MessageQueue {
             return Err(EAGAIN as u64);
         }
         // From here the receive that makes room queues the message when this
-        // send is first in line (`MessageStore::admit`). A wait that timed out
-        // or was interrupted looks whether that happened before it gives up,
-        // whenever the room was made. POSIX mq_timedsend: "Under no circumstance
-        // shall the operation fail with a timeout if there is sufficient room in
-        // the queue to add the message immediately."
-        let ticket = inner.msgs.start_sending(tid, prio, msg, sender)?;
+        // send is first in line and still has time (`MessageStore::admit`). A
+        // wait that timed out or was interrupted looks whether that happened
+        // before it gives up, though the thread may run long after. POSIX
+        // mq_timedsend: the wait "shall be terminated when the specified timeout
+        // expires", so room made later is for others.
+        let ticket = inner.msgs.start_sending(Caller::until(deadline), prio, msg, sender)?;
         let mut seen = inner.msgs.admissions();
         drop(inner);
-        self.look_up_ranks(End::Senders);
         loop {
             let end = wait_on(&self.senders, deadline, || self.admissions.load(Ordering::Acquire) == seen);
             let mut inner = self.inner.lock();
             if !inner.msgs.is_sending(ticket) {
                 return Ok(());
             }
-            if let Some(errno) = gave_up(end) {
+            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket)) {
                 let unsent = inner.msgs.stop_sending(ticket);
                 drop(inner);
                 drop(unsent);
@@ -358,8 +364,6 @@ impl MessageQueue {
     /// Take the oldest message of the highest priority, waiting for one
     /// (POSIX mq_receive, mq_timedreceive).
     pub fn receive(&self, nonblock: bool, deadline: &IpcDeadline) -> Result<(Vec<u8>, u32), u64> {
-        let tid = crate::task::scheduler::current_thread_id().unwrap_or(0);
-        self.look_up_ranks(End::Senders);
         let mut inner = self.inner.lock();
         if let Some(message) = inner.msgs.pop() {
             let admitted = inner.msgs.admit();
@@ -383,10 +387,9 @@ impl MessageQueue {
         // From here a message that arrives is handed to the first receive in
         // line (`MessageStore`), so this one leaves only with its own message
         // or, when it has none, with its wait's error.
-        let ticket = inner.msgs.start_waiting(tid)?;
+        let ticket = inner.msgs.start_waiting(Caller::until(deadline))?;
         let mut seen = inner.msgs.handovers();
         drop(inner);
-        self.look_up_ranks(End::Receivers);
         loop {
             let end = wait_on(&self.receivers, deadline, || self.handovers.load(Ordering::Acquire) == seen);
             let mut inner = self.inner.lock();
@@ -394,7 +397,7 @@ impl MessageQueue {
                 self.changed(&inner);
                 return Ok(message);
             }
-            if let Some(errno) = gave_up(end) {
+            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket)) {
                 inner.msgs.stop_waiting(ticket);
                 return Err(errno);
             }
@@ -426,10 +429,11 @@ impl MessageQueue {
     }
 }
 
-/// The errno of a call whose wait ended without a wake.
-fn gave_up(end: WaitEnd) -> Option<u64> {
+/// The errno of a call whose wait ended without a wake, or that was `too_late`
+/// for what woke it (`MessageStore::was_too_late`).
+fn gave_up(end: WaitEnd, too_late: bool) -> Option<u64> {
     match end {
-        WaitEnd::Woken => None,
+        WaitEnd::Woken => too_late.then_some(ETIMEDOUT as u64),
         WaitEnd::TimedOut => Some(ETIMEDOUT as u64),
         WaitEnd::Interrupted(errno) => Some(errno),
     }
@@ -520,7 +524,7 @@ fn open(
     }
     let privileged = cred.euid == 0;
     let (maxmsg, msgsize) = store::check_attr(attr.as_ref(), privileged)?;
-    let charge = (creator.uid, MessageStore::footprint(maxmsg, msgsize));
+    let charge = (creator.uid, MessageStore::<Caller>::footprint(maxmsg, msgsize));
     MQ_USAGE.lock().charge(charge.0, charge.1, creator.limit, privileged)?;
     // From here a failure drops the queue, whose Drop releases the charge.
     let queue = MessageQueue::new(maxmsg, msgsize, mode & 0o777 & !cred.umask, cred.euid, cred.egid, charge);

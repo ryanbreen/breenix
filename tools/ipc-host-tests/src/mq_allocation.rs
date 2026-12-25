@@ -6,7 +6,7 @@ use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::mq_store::{self as store, End, MessageStore, MqAttr, NameTable, Refused, Sender, Usage};
+use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Refused, Sender, Usage, Waiter};
 use crate::process::{self, Dirs, Ids, Manager, Process};
 use crate::task::waitqueue::WaitQueue;
 use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT};
@@ -225,6 +225,32 @@ mod admission {
         assert_eq!(got, Ok((b"2".to_vec(), 9)));
     }
 
+    /// The priorities compared are those of one moment. Here both fall while a
+    /// send compares them, and the second receive's is the higher one before and
+    /// after.
+    #[test]
+    fn priorities_that_change_meanwhile_are_not_mixed() {
+        use crate::task::scheduler::{as_thread, set_ranks, set_ranks_after_a_look};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        let urgent = queue.clone();
+        *queue.receivers.asleep.lock() = Some(Box::new(move || {
+            let sender = urgent.clone();
+            *urgent.receivers.asleep.lock() = Some(Box::new(move || {
+                set_ranks(&[(1, 20), (2, 30)]);
+                set_ranks_after_a_look(&[(1, 5), (2, 10)]);
+                assert_eq!(sender.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+                assert_eq!(sender.send(b"2".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+            }));
+            let got = as_thread(2, || urgent.receive(false, &IpcDeadline::Monotonic(99)));
+            assert_eq!(got, Ok((b"1".to_vec(), 0)));
+        }));
+        let got = queue.receive(false, &IpcDeadline::Never);
+        set_ranks(&[]);
+        assert_eq!(got, Ok((b"2".to_vec(), 0)));
+    }
+
     /// POSIX mq_send: the place a receive makes goes to the send that has waited
     /// longest, though one that came later runs again first, and one that did
     /// not wait asks before either.
@@ -349,6 +375,68 @@ mod admission {
         assert_eq!(queue.send(b"m".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
         assert_eq!(TOLD.get(), 1);
         assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"m".to_vec(), 0)));
+    }
+
+    /// POSIX mq_timedsend: the wait ends when the time runs out, whenever the
+    /// thread runs next. A place made after that goes to a send that still
+    /// waits, or stays free.
+    #[test]
+    fn a_place_made_after_a_sends_deadline_is_not_for_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for another_waits in [true, false] {
+            crate::time::MONO.set(0);
+            let queue = queue(1);
+            assert_eq!(queue.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+            let others = queue.clone();
+            let receiver = queue.clone();
+            let late = move || {
+                crate::time::MONO.set(50);
+                assert_eq!(receiver.receive(true, &AT_ONCE), Ok((b"1".to_vec(), 0)));
+            };
+            *queue.senders.asleep.lock() = Some(Box::new(move || {
+                if another_waits {
+                    *others.senders.asleep.lock() = Some(Box::new(late));
+                    assert_eq!(others.send(b"3".to_vec(), 0, false, &IpcDeadline::Monotonic(99), SENDER), Ok(()));
+                } else {
+                    late();
+                }
+            }));
+            let sent = queue.send(b"2".to_vec(), 9, false, &IpcDeadline::Monotonic(50), SENDER);
+            assert_eq!(sent, Err(ETIMEDOUT as u64));
+            let left = if another_waits { Ok((b"3".to_vec(), 0)) } else { Err(EAGAIN as u64) };
+            assert_eq!(queue.receive(true, &AT_ONCE), left);
+        }
+    }
+
+    /// POSIX mq_timedreceive: the same for a message that comes after a receive's
+    /// time ran out. With no other receive it is queued, and notifies.
+    #[test]
+    fn a_message_after_a_receives_deadline_is_not_for_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for another_waits in [true, false] {
+            crate::time::MONO.set(0);
+            let queue = queue(1);
+            queue.inner.lock().notify = Some(Registration);
+            TOLD.set(0);
+            let others = queue.clone();
+            let sender = queue.clone();
+            let late = move || {
+                crate::time::MONO.set(50);
+                assert_eq!(sender.send(b"m".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+            };
+            *queue.receivers.asleep.lock() = Some(Box::new(move || {
+                if another_waits {
+                    *others.receivers.asleep.lock() = Some(Box::new(late));
+                    assert_eq!(others.receive(false, &IpcDeadline::Monotonic(99)), Ok((b"m".to_vec(), 0)));
+                } else {
+                    late();
+                }
+            }));
+            assert_eq!(queue.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
+            assert_eq!(TOLD.get(), usize::from(!another_waits));
+            let left = if another_waits { Err(EAGAIN as u64) } else { Ok((b"m".to_vec(), 0)) };
+            assert_eq!(queue.receive(true, &AT_ONCE), left);
+        }
     }
 
     /// POSIX mq_timedsend: ETIMEDOUT only when no room was made before the

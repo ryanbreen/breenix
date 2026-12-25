@@ -235,6 +235,11 @@ static mut PCI_TX_BUFFERS: [TxBuffer; PCI_TX_POOL_SIZE] = [EMPTY_PCI_TX_BUFFER; 
 static PCI_TX_SLOT_IN_FLIGHT: [AtomicBool; PCI_TX_POOL_SIZE] =
     [const { AtomicBool::new(false) }; PCI_TX_POOL_SIZE];
 static PCI_TX_AVAIL_HEAD: AtomicU16 = AtomicU16::new(0);
+/// How far the used rings have been read. Only the context that drains receive
+/// moves them (`net::process_rx_budgeted`), and any other may read them: the
+/// check after interrupts were asked for again, and the diagnostics.
+static PCI_RX_LAST_USED: AtomicU16 = AtomicU16::new(0);
+static PCI_TX_LAST_USED: AtomicU16 = AtomicU16::new(0);
 
 /// TX slots filled while the RX ring is being consumed, which this device
 /// drops if they are published then (`tx_hold`). The same lock orders each
@@ -260,8 +265,6 @@ struct NetPciState {
     tx_queue_pfn: u32,
     rx_queue_size: u16,
     tx_queue_size: u16,
-    rx_last_used_idx: u16,
-    tx_last_used_idx: u16,
 }
 
 /// Non-hot-path virtio-net queue/register diagnostics for procfs snapshots.
@@ -756,8 +759,6 @@ pub fn init() -> Result<(), &'static str> {
             tx_queue_pfn,
             rx_queue_size,
             tx_queue_size,
-            rx_last_used_idx: 0,
-            tx_last_used_idx: 0,
         });
     }
 
@@ -1041,27 +1042,27 @@ fn publish_tx_slot(slot: u16) {
 pub fn reclaim_tx_completed() -> usize {
     let mut reclaimed = 0usize;
 
+    if !is_initialized() {
+        return 0;
+    }
+    let mut last_used = PCI_TX_LAST_USED.load(Ordering::Relaxed);
     unsafe {
-        let state_ptr = &raw mut NET_PCI_STATE;
-        let Some(state) = (*state_ptr).as_mut() else {
-            return 0;
-        };
-
         let q = &raw const PCI_TX_QUEUE;
         let used_idx = read_volatile(&(*q).used.idx);
         fence(Ordering::Acquire);
 
-        while state.tx_last_used_idx != used_idx {
-            let used_slot = (state.tx_last_used_idx % VIRTQ_SIZE as u16) as usize;
+        while last_used != used_idx {
+            let used_slot = (last_used % VIRTQ_SIZE as u16) as usize;
             let elem = read_volatile(&(*q).used.ring[used_slot]);
             let slot = elem.id as usize;
             if slot < PCI_TX_POOL_SIZE {
                 release_tx_slot(slot);
                 reclaimed += 1;
             }
-            state.tx_last_used_idx = state.tx_last_used_idx.wrapping_add(1);
+            last_used = last_used.wrapping_add(1);
         }
     }
+    PCI_TX_LAST_USED.store(last_used, Ordering::Relaxed);
 
     reclaimed
 }
@@ -1069,8 +1070,8 @@ pub fn reclaim_tx_completed() -> usize {
 /// Check for received packets (non-blocking).
 pub fn receive() -> Option<&'static [u8]> {
     let state = unsafe {
-        let ptr = &raw mut NET_PCI_STATE;
-        (*ptr).as_mut()?
+        let ptr = &raw const NET_PCI_STATE;
+        (*ptr).as_ref()?
     };
 
     // Check and clear ISR status (reading clears it on legacy)
@@ -1084,18 +1085,19 @@ pub fn receive() -> Option<&'static [u8]> {
         read_volatile(&(*q).used.idx)
     };
 
-    if used_idx == state.rx_last_used_idx {
+    let last_used = PCI_RX_LAST_USED.load(Ordering::Relaxed);
+    if used_idx == last_used {
         return None;
     }
 
     let (desc_idx, packet_len) = unsafe {
         let q = &raw const PCI_RX_QUEUE;
-        let elem = &(*q).used.ring[(state.rx_last_used_idx % VIRTQ_SIZE as u16) as usize];
+        let elem = &(*q).used.ring[(last_used % VIRTQ_SIZE as u16) as usize];
         (elem.id as usize, elem.len as usize)
     };
 
     crate::tracing::providers::net_rx::count_ring_drain();
-    state.rx_last_used_idx = state.rx_last_used_idx.wrapping_add(1);
+    PCI_RX_LAST_USED.store(last_used.wrapping_add(1), Ordering::Relaxed);
 
     let hdr_size = core::mem::size_of::<VirtioNetHdr>();
     if packet_len <= hdr_size {
@@ -1171,13 +1173,9 @@ pub fn handle_interrupt() {
 fn rx_queue_sample(raced: bool) -> u64 {
     unsafe {
         let q = &raw const PCI_RX_QUEUE;
-        let state_ptr = &raw const NET_PCI_STATE;
         let used_idx = read_volatile(&(*q).used.idx) as u64;
         let avail_flags = (*q).avail.flags.load(Ordering::Relaxed) as u64;
-        let last_used = (*state_ptr)
-            .as_ref()
-            .map(|s| s.rx_last_used_idx)
-            .unwrap_or(0xffff) as u64;
+        let last_used = PCI_RX_LAST_USED.load(Ordering::Relaxed) as u64;
 
         used_idx | (last_used << 16) | (avail_flags << 32) | ((raced as u64) << 48)
     }
@@ -1197,15 +1195,13 @@ pub fn record_rx_softirq_exit_snapshot() {
     RX_SOFTIRQ_EXIT_SAMPLE.store(rx_queue_sample(false), Ordering::Relaxed);
 }
 
+/// Whether the device has returned a buffer that `receive` has not taken. Beside
+/// another context's drain this can be true for one that is being taken, which
+/// costs a run that finds nothing, but it is never false with one left behind.
 pub fn rx_used_pending() -> bool {
-    unsafe {
-        let q = &raw const PCI_RX_QUEUE;
-        let state_ptr = &raw const NET_PCI_STATE;
-        match (*state_ptr).as_ref() {
-            Some(s) => read_volatile(&(*q).used.idx) != s.rx_last_used_idx,
-            None => false,
-        }
-    }
+    // SAFETY: the queue is static, and the device alone writes the index.
+    let used_idx = unsafe { read_volatile(&raw const PCI_RX_QUEUE.used.idx) };
+    used_idx != PCI_RX_LAST_USED.load(Ordering::Relaxed)
 }
 
 /// Ask for receive interrupts again after the ring was drained. A frame that came
@@ -1254,7 +1250,7 @@ pub fn dump_rx_state() {
     crate::serial_println!(
         "[virtio-net-pci] RX diag: used_idx={} last_used={} avail_idx={} isr={:#x} msi_count={}",
         used_idx,
-        state.rx_last_used_idx,
+        PCI_RX_LAST_USED.load(Ordering::Relaxed),
         avail_idx,
         isr,
         msi_count
@@ -1285,6 +1281,7 @@ pub fn diag_snapshot() -> Option<NetPciDiagSnapshot> {
         let rx_avail_idx = read_volatile(&(*q).avail.idx);
         let rx_used_flags = read_volatile(&(*q).used.flags);
         let rx_used_idx = read_volatile(&(*q).used.idx);
+        let rx_last_used_idx = PCI_RX_LAST_USED.load(Ordering::Relaxed);
         let rx_desc0 = read_volatile(&(*q).desc[0]);
         let rx_desc1 = read_volatile(&(*q).desc[1]);
         let rx_desc2 = read_volatile(&(*q).desc[2]);
@@ -1310,8 +1307,8 @@ pub fn diag_snapshot() -> Option<NetPciDiagSnapshot> {
             rx_avail_idx,
             rx_used_flags,
             rx_used_idx,
-            rx_last_used_idx: state.rx_last_used_idx,
-            rx_posted_gap: rx_avail_idx.wrapping_sub(state.rx_last_used_idx),
+            rx_last_used_idx,
+            rx_posted_gap: rx_avail_idx.wrapping_sub(rx_last_used_idx),
             rx_desc0_addr: rx_desc0.addr,
             rx_desc0_len: rx_desc0.len,
             rx_desc0_flags: rx_desc0.flags,

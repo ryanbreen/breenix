@@ -171,6 +171,8 @@ impl Ord for Stored {
 /// `maxmsg`, so delivering one needs no memory and cannot find the queue
 /// full.
 ///
+/// `W` stands for a call that waits (`Waiter`).
+///
 /// A receive that found no message waits for one (`start_waiting`). The next
 /// message is handed to the first of the receives that wait (`Line`): it is
 /// never in the queue, and only that receive can take it (POSIX mq_receive and
@@ -180,16 +182,20 @@ impl Ord for Stored {
 /// (`start_sending`). When a place becomes free, the message of the first of
 /// the sends that wait is queued at once (`admit`), so no send that comes
 /// later can take the place before that one runs (POSIX mq_send).
+///
+/// A call whose time has run out waits no more, though its thread has yet to
+/// run and leave the line: no message and no place goes to it (POSIX
+/// mq_timedreceive and mq_timedsend).
 #[derive(Debug)]
-pub struct MessageStore {
+pub struct MessageStore<W> {
     maxmsg: usize,
     next_seq: u64,
     reserved: usize,
     heap: BinaryHeap<Stored>,
     /// The receives that wait and have been handed nothing.
-    receivers: Line<()>,
+    receivers: Line<W, ()>,
     /// The sends that wait and whose message is not queued.
-    senders: Line<Unsent>,
+    senders: Line<W, Unsent>,
     /// The messages handed over and not yet taken, each with its receive.
     handed: Vec<(Ticket, Stored)>,
     /// How many tickets, and how many messages, have been handed over.
@@ -207,11 +213,14 @@ pub struct MessageStore {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Ticket(u64);
 
-/// Which calls wait: those of mq_receive or those of mq_send.
-#[derive(Clone, Copy, Debug)]
-pub enum End {
-    Receivers,
-    Senders,
+/// What a queue needs to know of a call that waits.
+pub trait Waiter {
+    /// The scheduling rank of the call's thread now: the higher goes first.
+    fn rank(&self) -> i8;
+    /// Whether the time that the call may wait has run out.
+    fn timed_out(&self) -> bool;
+    /// Run `look` while no thread's rank changes.
+    fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R;
 }
 
 /// The calls that wait at one end of a queue, in the order they came. The
@@ -219,16 +228,17 @@ pub enum End {
 /// equals the one that has waited longest (POSIX mq_receive and mq_send, with
 /// the Priority Scheduling option).
 #[derive(Debug)]
-struct Line<T> {
-    calls: VecDeque<Waiting<T>>,
+struct Line<W, T> {
+    calls: VecDeque<Waiting<W, T>>,
 }
 
 #[derive(Debug)]
-struct Waiting<T> {
+struct Waiting<W, T> {
     ticket: Ticket,
-    tid: u64,
-    /// The thread's scheduling rank when last looked up (`set_rank`).
-    rank: u8,
+    caller: W,
+    /// Its time had run out when a message or a place came (`note_time`). It
+    /// stays so though the clock is set back.
+    over: bool,
     holds: T,
 }
 
@@ -252,21 +262,43 @@ pub struct Admitted {
     pub was_empty: bool,
 }
 
-impl<T> Line<T> {
+impl<W: Waiter, T> Line<W, T> {
     const fn new() -> Self {
         Self { calls: VecDeque::new() }
     }
 
     /// Add a call, for which the caller reserved room.
-    fn enter(&mut self, ticket: Ticket, tid: u64, holds: T) {
-        self.calls.push_back(Waiting { ticket, tid, rank: 0, holds });
+    fn enter(&mut self, ticket: Ticket, caller: W, holds: T) {
+        self.calls.push_back(Waiting { ticket, caller, over: false, holds });
     }
 
-    /// Take the first in line out of it.
-    fn take_first(&mut self) -> Option<Waiting<T>> {
-        let calls = self.calls.iter().enumerate();
-        let (at, _) = calls.reduce(|first, next| if next.1.rank > first.1.rank { next } else { first })?;
-        self.calls.remove(at)
+    /// Mark the calls whose time has run out by now. This comes once in each
+    /// operation that can take a call, so that all of it goes by one answer.
+    fn note_time(&mut self) {
+        for call in &mut self.calls {
+            call.over |= call.caller.timed_out();
+        }
+    }
+
+    /// The calls that still wait, each with its position.
+    fn waiting(&self) -> impl Iterator<Item = (usize, &Waiting<W, T>)> {
+        self.calls.iter().enumerate().filter(|(_, call)| !call.over)
+    }
+
+    /// Take the first in line out of it. The ranks compared are those of one
+    /// moment, since they can change while the calls wait (sched_setscheduler(2)).
+    fn take_first(&mut self) -> Option<Waiting<W, T>> {
+        self.waiting().next()?;
+        let first = W::with_ranks_held(|| {
+            let ranked = self.waiting().map(|(at, call)| (at, call.caller.rank()));
+            ranked.reduce(|first, next| if next.1 > first.1 { next } else { first })
+        });
+        self.calls.remove(first?.0)
+    }
+
+    /// Whether the call `ticket` names is in the line, and its time ran out.
+    fn is_over(&self, ticket: Ticket) -> bool {
+        self.find(ticket).is_some_and(|at| self.calls[at].over)
     }
 
     fn find(&self, ticket: Ticket) -> Option<usize> {
@@ -278,21 +310,9 @@ impl<T> Line<T> {
         let at = self.find(ticket)?;
         self.calls.remove(at).map(|call| call.holds)
     }
-
-    /// The oldest call that came after `ticket`, or the oldest of all.
-    fn after(&self, ticket: Option<Ticket>) -> Option<(Ticket, u64)> {
-        let at = self.calls.partition_point(|call| Some(call.ticket) <= ticket);
-        self.calls.get(at).map(|call| (call.ticket, call.tid))
-    }
-
-    fn set_rank(&mut self, ticket: Ticket, rank: u8) {
-        if let Some(at) = self.find(ticket) {
-            self.calls[at].rank = rank;
-        }
-    }
 }
 
-impl MessageStore {
+impl<W: Waiter> MessageStore<W> {
     pub const fn new(maxmsg: usize) -> Self {
         Self {
             maxmsg,
@@ -341,7 +361,7 @@ impl MessageStore {
 
     /// Whether a receive waits for a message: the next one goes to one that does.
     pub fn is_awaited(&self) -> bool {
-        !self.receivers.calls.is_empty()
+        self.receivers.waiting().next().is_some()
     }
 
     fn next_ticket(&mut self) -> Ticket {
@@ -349,40 +369,28 @@ impl MessageStore {
         Ticket(self.tickets)
     }
 
-    /// The threads that wait at `end`, one call at a time: the oldest call
-    /// after `ticket`, or the oldest of all, with its thread. None while fewer
-    /// than two wait there, since a call alone is first whatever its rank.
-    pub fn next_in_line(&self, end: End, ticket: Option<Ticket>) -> Option<(Ticket, u64)> {
-        match end {
-            End::Receivers if self.receivers.calls.len() > 1 => self.receivers.after(ticket),
-            End::Senders if self.senders.calls.len() > 1 => self.senders.after(ticket),
-            _ => None,
-        }
+    /// Whether the call `ticket` names was passed over because its time had run
+    /// out. It then has to give up.
+    pub fn was_too_late(&self, ticket: Ticket) -> bool {
+        self.receivers.is_over(ticket) || self.senders.is_over(ticket)
     }
 
-    /// Record the scheduling rank that the thread of a waiting call has now.
-    pub fn set_rank(&mut self, ticket: Ticket, rank: u8) {
-        self.receivers.set_rank(ticket, rank);
-        self.senders.set_rank(ticket, rank);
-    }
-
-    /// Enter a receive of thread `tid` that found no message and is about to
-    /// wait: ENOMEM with no memory for its place or for its message's.
-    pub fn start_waiting(&mut self, tid: u64) -> Result<Ticket, u64> {
+    /// Enter a receive that found no message and is about to wait: ENOMEM with
+    /// no memory for its place or for its message's.
+    pub fn start_waiting(&mut self, caller: W) -> Result<Ticket, u64> {
         self.receivers.calls.try_reserve(1).map_err(|_| ENOMEM as u64)?;
         self.handed.try_reserve(self.receivers.calls.len() + 1).map_err(|_| ENOMEM as u64)?;
         let ticket = self.next_ticket();
-        self.receivers.enter(ticket, tid, ());
+        self.receivers.enter(ticket, caller, ());
         Ok(ticket)
     }
 
-    /// Enter a send of thread `tid` that found the queue full and is about to
-    /// wait, with its message, which `admit` then sends: ENOMEM with no memory
-    /// for its place.
-    pub fn start_sending(&mut self, tid: u64, prio: u32, msg: Vec<u8>, from: Sender) -> Result<Ticket, u64> {
+    /// Enter a send that found the queue full and is about to wait, with its
+    /// message, which `admit` then sends: ENOMEM with no memory for its place.
+    pub fn start_sending(&mut self, caller: W, prio: u32, msg: Vec<u8>, from: Sender) -> Result<Ticket, u64> {
         self.senders.calls.try_reserve(1).map_err(|_| ENOMEM as u64)?;
         let ticket = self.next_ticket();
-        self.senders.enter(ticket, tid, Unsent { prio, msg, from });
+        self.senders.enter(ticket, caller, Unsent { prio, msg, from });
         Ok(ticket)
     }
 
@@ -402,9 +410,10 @@ impl MessageStore {
         if self.is_full() {
             return None;
         }
+        self.senders.note_time();
+        self.receivers.note_time();
         let Unsent { prio, msg, from } = self.senders.take_first()?.holds;
-        let was_empty = self.is_empty();
-        self.place(prio, msg);
+        let was_empty = self.place(prio, msg);
         self.admissions += 1;
         Some(Admitted { from, was_empty })
     }
@@ -439,11 +448,12 @@ impl MessageStore {
     }
 
     /// Hand `msg` to a waiting receive, or queue it at `prio` behind any of the
-    /// same priority.
-    pub fn push(&mut self, prio: u32, msg: Vec<u8>) -> Result<(), Refused> {
+    /// same priority. True when it was queued and the queue was empty, so that
+    /// it notifies: one that a waiting receive takes does not (mq_notify(3)).
+    pub fn push(&mut self, prio: u32, msg: Vec<u8>) -> Result<bool, Refused> {
+        self.receivers.note_time();
         if self.is_awaited() {
-            self.place(prio, msg);
-            return Ok(());
+            return Ok(self.place(prio, msg));
         }
         if self.is_full() {
             return Err(Refused::Full(msg));
@@ -451,22 +461,25 @@ impl MessageStore {
         if !self.room(1) {
             return Err(Refused::NoMemory(msg));
         }
-        self.place(prio, msg);
-        Ok(())
+        Ok(self.place(prio, msg))
     }
 
-    /// Hand over or queue `msg`, for which there is room.
-    fn place(&mut self, prio: u32, msg: Vec<u8>) {
+    /// Hand over or queue `msg`, for which there is room, after `note_time`.
+    /// True when it was queued and the queue was empty.
+    fn place(&mut self, prio: u32, msg: Vec<u8>) -> bool {
         let message = Stored { prio, seq: self.next_seq, msg };
         self.next_seq += 1;
         match self.receivers.take_first() {
             Some(receive) => {
                 self.handovers += 1;
                 self.handed.push((receive.ticket, message));
+                false
             }
             None => {
+                let first = self.heap.is_empty();
                 self.queued += 1;
                 self.heap.push(message);
+                first
             }
         }
     }
@@ -491,6 +504,7 @@ impl MessageStore {
     /// does not apply.
     pub fn push_reserved(&mut self, prio: u32, msg: Vec<u8>) {
         self.unreserve();
+        self.receivers.note_time();
         self.place(prio, msg);
     }
 

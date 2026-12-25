@@ -36,6 +36,8 @@ pub(crate) struct Machine {
     pub(crate) model: Model,
     pub(crate) now_ns: Cell<u64>,
     pub(crate) signal: Cell<bool>,
+    /// Another thread took a stop signal for the process.
+    pub(crate) stopped: Cell<bool>,
     /// The preemption levels the calling thread holds.
     pub(crate) levels: Cell<u32>,
     turns: RefCell<VecDeque<(Point, Turn)>>,
@@ -47,6 +49,7 @@ std::thread_local! {
         model: Model::with_threads(&[W, K]),
         now_ns: Cell::new(0),
         signal: Cell::new(false),
+        stopped: Cell::new(false),
         levels: Cell::new(1),
         turns: RefCell::new(VecDeque::new()),
         sleeps: Cell::new(0),
@@ -207,6 +210,24 @@ fn a_signal_ends_the_wait_pending_or_new() {
             MACHINE.with(|machine| machine.signal.set(false));
         }
     }
+}
+
+/// A stop is reported to the parent once every thread of the process is blocked
+/// or held on its way to user mode. One taken while this thread still ran wakes
+/// nothing later, so the thread must not sleep on it. With a timeout the call
+/// then fails with EINTR (signal(7), "Interruption of system calls and library
+/// functions by stop signals"), and without one it is made again.
+#[test]
+fn a_stop_taken_before_the_sleep_ends_the_wait() {
+    for (deadline, error) in [(None, RESTART), (Some(1_000), EINTR)] {
+        for point in [Point::InCheck, Point::BeforeSleep] {
+            let sk = socket();
+            plan(point, || MACHINE.with(|machine| machine.stopped.set(true)));
+            assert_eq!(wait(sk, false, deadline), (Err(error), 1), "{point:?}, {deadline:?}");
+            MACHINE.with(|machine| machine.stopped.set(false));
+        }
+    }
+    assert_eq!(sleeps(), 0);
 }
 
 #[test]

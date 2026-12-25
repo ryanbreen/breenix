@@ -1404,6 +1404,7 @@ pub fn sys_sigreturn_with_frame(frame: &mut super::handler::SyscallFrame) -> Sys
         ctx.rip
     );
 
+    note_handler_return();
     // Restore the original execution context by modifying the syscall frame
     // When the syscall returns, IRETQ will use these values
     frame.rip = ctx.rip;
@@ -1453,6 +1454,13 @@ pub fn sys_sigreturn_with_frame(frame: &mut super::handler::SyscallFrame) -> Sys
     // Return value is ignored - the original RAX was restored above
     // But return 0 to indicate success in case anything checks
     SyscallResult::Ok(0)
+}
+
+/// The calling thread returns from a handler (`ThreadSignals::place`).
+fn note_handler_return() {
+    if let Some(signals) = crate::task::thread::current_thread_signals() {
+        signals.end_handler();
+    }
 }
 
 /// rt_sigreturn found no usable signal frame: the thread gets SIGSEGV, as
@@ -2015,6 +2023,7 @@ pub fn sys_sigreturn_with_frame_aarch64(
         ctx.pc
     );
 
+    note_handler_return();
     // Restore the original execution context
     frame.elr = ctx.pc;
 

@@ -180,6 +180,19 @@ pub mod task {
         pub struct Thread {
             pub privilege: ThreadPrivilege,
         }
+        thread_local! {
+            /// `ThreadSignals::place`, as a check sets it.
+            pub static PLACE: core::cell::Cell<(u32, u32)> = const { core::cell::Cell::new((0, 0)) };
+        }
+        pub struct Signals;
+        impl Signals {
+            pub fn place(&self) -> (u32, u32) {
+                PLACE.get()
+            }
+        }
+        pub fn current_thread_signals() -> Option<&'static Signals> {
+            Some(&Signals)
+        }
     }
     pub mod scheduler {
         #[derive(Debug, PartialEq, Eq)]

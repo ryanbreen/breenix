@@ -98,17 +98,10 @@ mod syscall {
         pub const ENOMEM: i32 = 12;
     }
 
-    fn pending(error: i32) -> Option<i32> {
-        reach(Point::BeforeSleep);
-        MACHINE.with(|machine| machine.signal.get()).then_some(error)
-    }
-
-    pub fn check_signals_for_eintr() -> Option<i32> {
-        pending(errno::EINTR)
-    }
-
+    /// `check_signals_for_eintr` would not see the stop.
     pub fn check_signals_for_restartable_wait() -> Option<i32> {
-        pending(512)
+        reach(Point::BeforeSleep);
+        MACHINE.with(|machine| machine.signal.get() || machine.stopped.get()).then_some(512)
     }
 }
 
