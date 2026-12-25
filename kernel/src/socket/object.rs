@@ -199,10 +199,11 @@ fn defer_slot() -> usize {
 }
 
 /// A region in which a socket's last reference goes to the release queue
-/// rather than releasing inline: a waiter that has published its blocked
-/// state and rechecks its condition with preemption disabled
-/// (`wait::wait_until`). A release there could block or take the scheduler
-/// as a blocked thread. Open and closed on the same CPU.
+/// rather than releasing inline: poll and select looking at their sources
+/// after they published the thread blocked (`syscall::multiplex`), where a
+/// release could block or take the scheduler as a blocked thread, and
+/// loopback delivery with preemption off (`net::drain_loopback_rounds`).
+/// Open and closed on the same CPU.
 pub(crate) struct DeferRelease {
     slot: usize,
 }

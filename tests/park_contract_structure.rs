@@ -238,7 +238,6 @@ const CLASSIFIED: &[(&str, &str, &str, &str)] = &[
     ("LEVEL", "kernel/src/syscall/futex.rs", "futex_wait_until", "E2.10c: waits"),
     ("LEVEL", "kernel/src/syscall/multiplex.rs", "park", "E2.10c: waits (poll, select)"),
     ("LEVEL", "kernel/src/syscall/sleep.rs", "clock_nanosleep", "E2.10c: waits"),
-    ("LEVEL", "kernel/src/socket/wait.rs", "wait_until", "E2.10c: waits (sockets)"),
     ("LEVEL", "kernel/src/syscall/signal.rs", "sys_sigtimedwait", "E2.10e: signal syscalls"),
     ("LEVEL", "kernel/src/syscall/signal.rs", "wait_for_signal", "E2.10e: signal syscalls"),
     ("LEVEL", "kernel/src/syscall/wait.rs", "wait_for_child", "E2.10e: wait4 and waitid"),

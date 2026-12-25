@@ -20,20 +20,22 @@ impl Ext2Fs {
         .map_err(|_| "Failed to read file range")
     }
 
-    /// Bound addressing by the sector counter and LARGE_FILE feature.
+    /// The largest size a file can have here; a longer one is EFBIG. The
+    /// format sets two limits (Dave Poirier, The Second Extended File System,
+    /// "Inode Table"), and the lower one holds:
+    /// - the blocks the pointers reach: 12 from the inode itself, and one, two,
+    ///   and three levels of blocks full of pointers;
+    /// - the space `i_blocks` can count, 2 TiB in units of 512 bytes, which
+    ///   pays for the pointer blocks too. A file of `n` blocks needs at most
+    ///   `n / p` of them that point to data, `n / p²` that point to those, and
+    ///   one more above, with `p` pointers in a block.
     pub fn max_file_size(&self) -> u64 {
-        let block_size = self.superblock.block_size() as u64;
-        let fanout = block_size / 4;
-        let addressable = 12 + fanout + fanout.pow(2) + fanout.pow(3);
-        // Reserve room for pointer blocks and an external ACL block.
-        let sector_limit = u32::MAX as u64 / (block_size / 512);
-        let pointer_blocks = 3 + 2 * fanout + fanout.pow(2);
-        let limit = addressable.min(sector_limit.saturating_sub(pointer_blocks + 1)) * block_size;
-        if self.superblock.s_rev_level == 0 || self.superblock.s_feature_ro_compat & 0x2 == 0 {
-            limit.min(i32::MAX as u64)
-        } else {
-            limit
-        }
+        let size = self.superblock.block_size() as u64;
+        let p = size / 4;
+        let reached = 12 + p + p * p + p * p * p;
+        let counted = u64::from(u32::MAX) / (size / 512);
+        let pointers = counted.div_ceil(p) + counted.div_ceil(p * p) + 1;
+        reached.min(counted - pointers) * size
     }
 
     pub(super) fn resize_file_disk(

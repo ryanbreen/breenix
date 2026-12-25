@@ -1646,6 +1646,11 @@ pub fn current_thread_signals() -> Option<&'static crate::signal::ThreadSignals>
     current_cpu_thread().map(|thread| &*thread.signals)
 }
 
+/// The same, for another thread to read while the calling one sleeps.
+pub fn share_current_thread_signals() -> Option<alloc::sync::Arc<crate::signal::ThreadSignals>> {
+    current_cpu_thread().map(|thread| thread.signals.clone())
+}
+
 /// The calling thread, when system call entry has work to do for it before the
 /// call runs (`EntryHook`): one test of a per-thread word. Called with the
 /// entry's preemption level held, which pins the per-CPU read.

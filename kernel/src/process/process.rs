@@ -711,6 +711,7 @@ impl Process {
         thread.cpu_account = Some(self.cpu.clone());
         self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
+        crate::task::scheduler::publish_rank(&thread);
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
         thread.address_space = self.address_space.clone();
@@ -726,6 +727,7 @@ impl Process {
         thread.cpu_account = Some(self.cpu.clone());
         self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
+        crate::task::scheduler::publish_rank(&thread);
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
         thread.address_space = self.address_space.clone();

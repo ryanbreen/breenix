@@ -799,8 +799,10 @@ fn unix_wait_contract(unix: &str, wait: &str) -> bool {
             if nodes[i].token() == "if" {
                 if let Some(open) = (i + 1..nodes.len()).find(|j| nodes[*j].group('{').is_some()) {
                     let condition = compact(&nodes[i + 1..open]);
-                    let permit = condition == "nonblock"
-                        || condition == "deadline_ns.is_some_and(|deadline|now_ns()>=deadline)";
+                    let permit = condition.split("||").all(|cause| {
+                        cause == "nonblock"
+                            || cause == "deadline_ns.is_some_and(|deadline|now_ns()>=deadline)"
+                    });
                     if !guarded(nodes[open].group('{').unwrap(), allowed || permit) {
                         return false;
                     }
@@ -875,7 +877,7 @@ fn socket_mode_route_rejects_a_dropped_mode() {
     }
     let wait = read("kernel/src/socket/wait.rs");
     assert!(unix_wait_contract(&unix, &wait));
-    let blocking = wait.replace("if nonblock {", "if !nonblock {");
+    let blocking = wait.replace("if nonblock ||", "if !nonblock ||");
     assert_ne!(blocking, wait, "wait mutation did not apply");
     assert!(!unix_wait_contract(&unix, &blocking));
 }

@@ -478,7 +478,7 @@ pub fn plan_caught_signal_on_syscall_return(process: &mut Process) -> SignalDeli
 /// the process manager is released (`mark_group_reset`).
 fn enter_handler(process: &mut Process, sig: u32, action: &SignalAction) {
     process.signals.take(sig);
-    process.signals.thread.leave_call();
+    process.signals.thread.begin_handler(action);
     process.signals.thread.take_wait_mask();
     if action.flags & SA_RESETHAND != 0 {
         process.signals.set_handler(sig, SignalAction::default());
@@ -670,7 +670,7 @@ impl HandlerTarget for LocklessTarget<'_> {
 
     fn frame_installed(&mut self, sig: u32, action: &SignalAction) {
         use core::sync::atomic::Ordering;
-        self.signals.leave_call();
+        self.signals.begin_handler(action);
         self.signals.take_wait_mask();
         let mut mask = action.mask;
         if (action.flags & SA_NODEFER) == 0 {

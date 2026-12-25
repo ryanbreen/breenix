@@ -318,7 +318,7 @@ follows:
 | E1's 32 bytes | 32 | `state_gen`, `leaf_refs` (the PTE count), `site`, `owner` = `PageCache`, `flags`, `order` and `zone` as E1 defines them. `use: [u64; 2]` holds the LRU list's previous and next pfn while the page is on a list |
 | `cache: u64` | 8 | The owning FileCache's address. It is valid while the page is in the tree or isolated (12.3) |
 | `index: u64` | 8 | The page index in the file |
-| `pflags: AtomicU32` | 4 | `FILLING`, `FILL_FAILED` and `CANCELED` (a fill's outcome, 9.2a), `UPTODATE`, `DIRTY`, `WRITEBACK`, `REFERENCED`, `ACTIVE`, `ON_LRU`, `ISOLATED`, `ICACHE_CLEAN`, `READAHEAD` (the async trigger of 8.2), `SHARED_WRITE` (has writable shared PTEs) and `MAPPED_DIRTY` (stored through a mapping, not yet admitted to a generation, 11.2a) |
+| `pflags: AtomicU32` | 4 | `FILLING`, `FILL_FAILED` and `CANCELED` (a fill's outcome, 9.2a), `UPTODATE`, `DIRTY`, `WRITEBACK`, `USED`, `ACTIVE_LIST`, `LISTED`, `HELD`, `ICACHE_CLEAN`, `READAHEAD` (the async trigger of 8.2), `SHARED_WRITE` (has writable shared PTEs) and `MAPPED_DIRTY` (stored through a mapping, not yet admitted to a generation, 11.2a) |
 | `refs: AtomicU32` | 4 | Page references: one for the tree, one per in-flight fill or writeback, one per isolation, and one per lookup that copies or maps it. Distinct from `leaf_refs` |
 | `dirty_gen: u64` | 8 | The BreenFS generation that owns the page's dirty bytes (11.1). 0 for a clean page. For a frame whose fill failed, which is in no tree, its errno |
 
@@ -562,7 +562,7 @@ For a Native file, `read(fd, buf, n)` at offset `off`:
 
 1. Take `io` shared (7.3), read the size, and clip the request at EOF.
 2. Walk the pages that the request covers:
-   - **Uptodate, Dirty or Writeback:** take a page reference, set `REFERENCED` and copy.
+   - **Uptodate, Dirty or Writeback:** take a page reference, set `USED` and copy.
    - **Hole:** copy zeros.
    - **Absent:** claim it and the rest of the readahead window (8) as `Filling` in one `tree_lock` hold,
      then fill outside the lock. A page already claimed by someone else is waited on (4.5).
@@ -669,7 +669,7 @@ Once faults may sleep (E2.9), `read` copies from referenced cache frames straigh
 ### 8.1 Sequential detection
 
 Each open file description, and each file VMA, carries a small readahead state:
-`{ prev: u64, start: u64, size: u32, async_at: u64 }`.
+`{ prev: u64, start: u64, size: u32, trigger_page: u64 }`.
 
 - **Sequential.** A miss at index i is sequential if i = prev + 1 or i lies in the current window. Then the
   window doubles, up to `max`.
@@ -1083,16 +1083,16 @@ before any parks. So the count is charged before pages become dirty:
 
 - **Lists.** Each E1 zone (DMA32, NORMAL) has two lists of file pages, `inactive` and `active`, under one
   spin lock per zone. A list is threaded through FrameMeta's `use` words, so it needs no allocation.
-- **Insertion.** New pages enter `inactive` at its head with `REFERENCED` clear. That is the scan-resistant
+- **Insertion.** New pages enter `inactive` at its head with `USED` clear. That is the scan-resistant
   first queue of 2Q (Johnson and Shasha 1994), and the inactive queue of the BSD pageout design (McKusick et
   al. 2014, ch. 6).
-- **Reference.** A read hit, a lookup for mapping, or an accessed bit found by the scan sets `REFERENCED`.
+- **Reference.** A read hit, a lookup for mapping, or an accessed bit found by the scan sets `USED`.
   No list operation happens on a hit, so hits never take the LRU lock. <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-cache.md under ruling DEV-41(2), not a measured result. -->
 - **Inactive scan,** from the tail:
-  - `REFERENCED` → move to `active`, clearing the bit. A second reference promotes.
+  - `USED` → move to `active`, clearing the bit. A second reference promotes.
   - Otherwise the page is a reclaim candidate (12.3).
 - **Active aging.** While `inactive` is below half of `active`, the tail of `active` moves to the head of
-  `inactive` with `REFERENCED` cleared. A referenced active page is rotated once instead (second chance;
+  `inactive` with `USED` cleared. A referenced active page is rotated once instead (second chance;
   Corbató 1968).
 
 ARC (Megiddo and Modha 2003) and CLOCK-Pro (Jiang et al. 2005) adapt the split between the two lists from
@@ -1131,11 +1131,18 @@ makes per address space; before that it would mean PROCESS_MANAGER sections from
 The FileCache tree lock comes before the zone's LRU lock (section 15). So the scan does not take a tree lock
 while holding the LRU lock:
 
-1. **Isolate.** Under the LRU lock, take up to 32 candidates from the tail. The page daemon may wait for
-   the LRU lock. Direct reclaim (12.4) takes it with `try_lock` and reports no progress if it is busy,
-   since it runs inside an allocation whose caller may hold locks below it (E1 7.3's rule). For each
-   candidate, set `ISOLATED`, take a page reference and take an owner reference: the cache's address from `FrameMeta.cache`, valid because
-   the page is on a list and a FileCache empties its lists before it is freed. Release the LRU lock.
+1. **Isolate.** In one hold of the zone's LRU lock, look at up to `PAGES_PER_HOLD` pages (`reclaim_zones`,
+   `memory/lru.rs`):
+   - First the clock (`Lru::rebalance`): while `active` holds more than twice the pages of `inactive`, take the
+     page at its tail. A used page loses its mark and goes to the head of `active`, and an unused one goes to the
+     head of `inactive`.
+   - Then, with the looks that are left, the tail of `inactive` (`Lru::examine_inactive`): a used page goes to
+     the head of `active`, and an unused one leaves the list, marked `HELD`, for the batch.
+   - A page in the batch gets a reference to its frame before the lock is released, so the frame cannot be
+     freed and used again while step 2 looks at it. If the frame gives none, the page goes back to a list.
+   - `HELD` keeps a page off both lists until its scan gives it back or retires it. A truncation that removes
+     such a page from its file leaves the page's links to the scan. A use still sets `USED`, and counts when
+     the page returns.
 2. **Evict.** For each page, take its owner's `tree_lock` with `try_lock`.
    - On success, recheck the state against 12.2's table: still clean, not `Filling` or `Writeback`, no
      locked binding, and before E3-11 no binding or claim covering it. If so, remove the entry and drop
@@ -1154,7 +1161,7 @@ section 7.3). <!-- claim-lint:ok: normative requirement of docs/plans/e3-page-ca
   - Each pass also checks the dirty share of the inactive tail. When dirty pages make up more than half of
     the candidates it skipped, it asks their mounts to freeze, so the next pass finds them clean.
   - From E3-13 it also harvests accessed bits for the inactive tail's mapped pages through the reverse map,
-    clearing them as it reads them, which sets `REFERENCED`.
+    clearing them as it reads them, which sets `USED`.
 - **Direct reclaim.** E3 registers the page-cache shrinker in E1's reclaim registry (E1 7.3). Its cost order
   puts it after the slab and span shrinkers and before the block cache.
   - It runs the isolation scan over `inactive` for clean unmapped pages, with no sleeping and no I/O.
@@ -2372,8 +2379,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   allocated), because a safe `release` that accepted any source let safe code free a node to an allocator
   other than the one that allocated it; the kernel's source is the one slab cache (E3-6), which meets the type-wide rule.
 - **E3-1 review, the hit's write (12.1).** `PageLinks` gains `compare_exchange_bits`, and a hit sets
-  `REFERENCED` only through it, because a lock-free write of the whole link record restored stale links
-  over a scan's isolation; a list operation's store can still drop a racing hit's `REFERENCED`, which loses
+  `USED` only through it, because a lock-free write of the whole link record restored stale links
+  over a scan's isolation; a list operation's store can still drop a racing hit's `USED`, which loses
   one reference hint and no list change.
 - **E3-1 review, the mount's charge (11.5).** Each mount has a `MountCharge` count that `try_charge`,
   `charge_unchecked` and `release` update with the global count, and the lone part past `limit` claims it
@@ -2671,8 +2678,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-6, an observer's adoption (4.2).** An open file drops its clean pages and Holes that no binding
   covers and no claim holds (`drop_unbound_clean`), and a kept cache no VNode holds goes whole, because
   before E3-11 a bound page cannot be refilled by its fault.
-- **E3-6, REFERENCED (12.1).** A population (mmap or exec) that finds a page already resident sets
-  `REFERENCED`; the faults that then map a population's own pages do not, because before E3-11 every mapped
+- **E3-6, USED (12.1).** A population (mmap or exec) that finds a page already resident sets
+  `USED`; the faults that then map a population's own pages do not, because before E3-11 every mapped
   page is faulted once after its population, and counting that fault made every page look used twice. <!-- claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page. -->
 - **E3-6, putting pages back (12.3).** A page reclaim keeps for its state (a binding, a claim, dirty bytes,
   a page-table entry) goes back to the active list, and one whose cache's lock was busy to the inactive head,
@@ -2682,8 +2689,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `try_lock` to isolate, and stops with no progress when it is busy; it then waits for the lock to put its
   isolated pages back, because a page left isolated is lost to the lists, and the lock's holders only edit
   lists with interrupts masked. The locks are `IrqSpinLock`s.
-- **E3-6, aging (12.1).** `Lru::age_active` ages while `inactive * 2 < active`, because `inactive <
-  active / 2` rounds a one-page active list to 0 and never ages it. <!-- claim-lint:ok: kernel/src/memory/lru.rs age_active; checked by tools/breenfs-host-tests/src/mapped_writeback.rs populated_pages_survive_eviction_until_the_binding_is_published. -->
+- **E3-6, aging (12.1).** `Lru::rebalance` ages while `inactive * 2 < active`, because `inactive <
+  active / 2` rounds a one-page active list to 0 and never ages it. <!-- claim-lint:ok: kernel/src/memory/lru.rs rebalance; checked by tools/breenfs-host-tests/src/mapped_writeback.rs populated_pages_survive_eviction_until_the_binding_is_published. -->
 - **E3-6, the page daemon (12.4).** It reads the zones' pressure flags every 200 ms and reclaims back to
   `high`, rather than waiting for a wake from the allocator, because the allocator crosses `low` inside
   allocations that may not wake a thread; the allocator's slow path runs the shrinker itself. A retaining
@@ -2789,7 +2796,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-7, the readahead budget (8.2).** The windows a read queues are charged, and retired when the
   budget runs short, as E3-5's `WILLNEED` windows are, because they are hints under the same budget; a
   retired page is clean and unbound, and its next read fills it again.
-- **E3-7, REFERENCED (12.1).** A read that copies a page its own fill just read sets no `REFERENCED`,
+- **E3-7, USED (12.1).** A read that copies a page its own fill just read sets no `USED`,
   as a population's own pages do (E3-6), because that copy is the page's first use; a copy of a page
   that was already cached sets it.
 - **E3-7, the Holes a read finds.** After a read's claim ends, the Holes and poisoned pages no binding
@@ -3089,7 +3096,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `tools/kmem-host-tests/tests/waiting_reclaim_callers.rs`
   `a_waiting_pass_walks_only_the_zones_its_request_can_use`.
 - **DEV-280, the waiting walk judges active pages whatever their reference bit (12.1).** After the
-  inactive list, the walk isolates pages from the active tail (`Lru::isolate_active`) and judges each
+  inactive list, the walk isolates pages from the active tail (`Lru::take_active`) and judges each
   one even if it is referenced. The reason: a walk that only rotated a referenced clean page would end
   with that page unfreed and refuse the request with a clean page in the cache. The page daemon and
   direct reclaim keep 12.1's second chance.

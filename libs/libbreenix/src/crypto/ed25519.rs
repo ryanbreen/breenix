@@ -10,7 +10,7 @@
 //! decoding and verification handle public data only.
 
 use super::sha512::Sha512;
-use super::x25519::{fe_add, fe_from_bytes, fe_inv, fe_mul, fe_sq, fe_sub, fe_to_bytes, Fe};
+use super::x25519::{field_add, field_from_bytes, field_invert, field_mul, field_square, field_sub, field_to_bytes, FieldElement};
 
 /// The group order L = 2^252 + 27742317777372353535851937790883648493,
 /// as 32 little-endian bytes.
@@ -29,31 +29,31 @@ pub const PUBLIC_KEY_LEN: usize = 32;
 pub const SEED_LEN: usize = 32;
 pub const SIGNATURE_LEN: usize = 64;
 
-fn fe_small(value: u64) -> Fe {
-    Fe([value, 0, 0, 0, 0])
+fn fe_small(value: u64) -> FieldElement {
+    FieldElement::from_u64(value)
 }
 
-fn fe_neg(a: &Fe) -> Fe {
-    fe_sub(&Fe::zero(), a)
+fn fe_neg(a: &FieldElement) -> FieldElement {
+    field_sub(&FieldElement::zero(), a)
 }
 
-fn fe_eq(a: &Fe, b: &Fe) -> bool {
-    fe_to_bytes(a) == fe_to_bytes(b)
+fn fe_eq(a: &FieldElement, b: &FieldElement) -> bool {
+    field_to_bytes(a) == field_to_bytes(b)
 }
 
-fn fe_is_odd(a: &Fe) -> bool {
-    fe_to_bytes(a)[0] & 1 == 1
+fn fe_is_odd(a: &FieldElement) -> bool {
+    field_to_bytes(a)[0] & 1 == 1
 }
 
 /// a^e for an exponent given as little-endian bytes. Variable time: used only
 /// for constants and for decoding public points.
-fn fe_pow(a: &Fe, exponent: &[u8; 32]) -> Fe {
-    let mut result = Fe::one();
+fn fe_pow(a: &FieldElement, exponent: &[u8; 32]) -> FieldElement {
+    let mut result = FieldElement::one();
     for byte in exponent.iter().rev() {
         for bit in (0..8).rev() {
-            result = fe_sq(&result);
+            result = field_square(&result);
             if (byte >> bit) & 1 == 1 {
-                result = fe_mul(&result, a);
+                result = field_mul(&result, a);
             }
         }
     }
@@ -74,39 +74,39 @@ fn power_of_two_minus(bit: usize, minus: u8) -> [u8; 32] {
 }
 
 /// d = -121665 / 121666.
-fn curve_d() -> Fe {
-    fe_mul(&fe_neg(&fe_small(121665)), &fe_inv(&fe_small(121666)))
+fn curve_d() -> FieldElement {
+    field_mul(&fe_neg(&fe_small(121665)), &field_invert(&fe_small(121666)))
 }
 
 /// sqrt(-1) = 2^((p-1)/4).
-fn sqrt_m1() -> Fe {
+fn sqrt_m1() -> FieldElement {
     fe_pow(&fe_small(2), &power_of_two_minus(253, 5))
 }
 
 #[derive(Clone, Copy)]
 struct Point {
-    x: Fe,
-    y: Fe,
-    z: Fe,
-    t: Fe,
+    x: FieldElement,
+    y: FieldElement,
+    z: FieldElement,
+    t: FieldElement,
 }
 
 impl Point {
     fn identity() -> Self {
-        Point { x: Fe::zero(), y: Fe::one(), z: Fe::one(), t: Fe::zero() }
+        Point { x: FieldElement::zero(), y: FieldElement::one(), z: FieldElement::one(), t: FieldElement::zero() }
     }
 
     /// Point addition (section 5.1.4); the formula is complete, so it also doubles.
-    fn add(&self, other: &Point, d2: &Fe) -> Point {
-        let a = fe_mul(&fe_sub(&self.y, &self.x), &fe_sub(&other.y, &other.x));
-        let b = fe_mul(&fe_add(&self.y, &self.x), &fe_add(&other.y, &other.x));
-        let c = fe_mul(&fe_mul(&self.t, d2), &other.t);
-        let d = fe_mul(&fe_add(&self.z, &self.z), &other.z);
-        let e = fe_sub(&b, &a);
-        let f = fe_sub(&d, &c);
-        let g = fe_add(&d, &c);
-        let h = fe_add(&b, &a);
-        Point { x: fe_mul(&e, &f), y: fe_mul(&g, &h), t: fe_mul(&e, &h), z: fe_mul(&f, &g) }
+    fn add(&self, other: &Point, d2: &FieldElement) -> Point {
+        let a = field_mul(&field_sub(&self.y, &self.x), &field_sub(&other.y, &other.x));
+        let b = field_mul(&field_add(&self.y, &self.x), &field_add(&other.y, &other.x));
+        let c = field_mul(&field_mul(&self.t, d2), &other.t);
+        let d = field_mul(&field_add(&self.z, &self.z), &other.z);
+        let e = field_sub(&b, &a);
+        let f = field_sub(&d, &c);
+        let g = field_add(&d, &c);
+        let h = field_add(&b, &a);
+        Point { x: field_mul(&e, &f), y: field_mul(&g, &h), t: field_mul(&e, &h), z: field_mul(&f, &g) }
     }
 
     fn negate(&self) -> Point {
@@ -115,21 +115,18 @@ impl Point {
 
     /// Replace `self` with `other` when `choose` is 1, without branching on it.
     fn select(&mut self, other: &Point, choose: u64) {
-        let mask = 0u64.wrapping_sub(choose);
         for (mine, theirs) in [
             (&mut self.x, &other.x),
             (&mut self.y, &other.y),
             (&mut self.z, &other.z),
             (&mut self.t, &other.t),
         ] {
-            for i in 0..5 {
-                mine.0[i] ^= mask & (mine.0[i] ^ theirs.0[i]);
-            }
+            mine.select(theirs, choose);
         }
     }
 
     /// [scalar]self, for a 256-bit little-endian scalar, with a fixed operation sequence.
-    fn multiply(&self, scalar: &[u8; 32], d2: &Fe) -> Point {
+    fn multiply(&self, scalar: &[u8; 32], d2: &FieldElement) -> Point {
         let mut result = Point::identity();
         for byte in scalar.iter().rev() {
             for bit in (0..8).rev() {
@@ -143,45 +140,45 @@ impl Point {
 
     /// Encoding (section 5.1.2): y with the sign of x in the top bit.
     fn encode(&self) -> [u8; 32] {
-        let zinv = fe_inv(&self.z);
-        let x = fe_mul(&self.x, &zinv);
-        let y = fe_mul(&self.y, &zinv);
-        let mut out = fe_to_bytes(&y);
+        let zinv = field_invert(&self.z);
+        let x = field_mul(&self.x, &zinv);
+        let y = field_mul(&self.y, &zinv);
+        let mut out = field_to_bytes(&y);
         out[31] |= (fe_is_odd(&x) as u8) << 7;
         out
     }
 
     /// Decoding (section 5.1.3). Refuses a non-canonical y and points not on the curve.
-    fn decode(bytes: &[u8; 32], d: &Fe) -> Option<Point> {
+    fn decode(bytes: &[u8; 32], d: &FieldElement) -> Option<Point> {
         let sign = bytes[31] >> 7;
         let mut y_bytes = *bytes;
         y_bytes[31] &= 0x7f;
-        let y = fe_from_bytes(&y_bytes);
-        if fe_to_bytes(&y) != y_bytes {
+        let y = field_from_bytes(&y_bytes);
+        if field_to_bytes(&y) != y_bytes {
             return None;
         }
-        let y2 = fe_sq(&y);
-        let u = fe_sub(&y2, &Fe::one());
-        let v = fe_add(&fe_mul(d, &y2), &Fe::one());
-        let v3 = fe_mul(&fe_sq(&v), &v);
-        let v7 = fe_mul(&fe_sq(&v3), &v);
-        let mut x = fe_mul(&fe_mul(&u, &v3), &fe_pow(&fe_mul(&u, &v7), &power_of_two_minus(252, 3)));
-        let vx2 = fe_mul(&v, &fe_sq(&x));
+        let y2 = field_square(&y);
+        let u = field_sub(&y2, &FieldElement::one());
+        let v = field_add(&field_mul(d, &y2), &FieldElement::one());
+        let v3 = field_mul(&field_square(&v), &v);
+        let v7 = field_mul(&field_square(&v3), &v);
+        let mut x = field_mul(&field_mul(&u, &v3), &fe_pow(&field_mul(&u, &v7), &power_of_two_minus(252, 3)));
+        let vx2 = field_mul(&v, &field_square(&x));
         if !fe_eq(&vx2, &u) {
             if fe_eq(&vx2, &fe_neg(&u)) {
-                x = fe_mul(&x, &sqrt_m1());
+                x = field_mul(&x, &sqrt_m1());
             } else {
                 return None;
             }
         }
-        let zero = fe_to_bytes(&x) == [0u8; 32];
+        let zero = field_to_bytes(&x) == [0u8; 32];
         if zero && sign == 1 {
             return None;
         }
         if fe_is_odd(&x) as u8 != sign {
             x = fe_neg(&x);
         }
-        Some(Point { x, y, z: Fe::one(), t: fe_mul(&x, &y) })
+        Some(Point { x, y, z: FieldElement::one(), t: field_mul(&x, &y) })
     }
 }
 
@@ -294,7 +291,7 @@ impl SigningKey {
         let mut prefix = [0u8; 32];
         prefix.copy_from_slice(&digest[32..]);
         let d = curve_d();
-        let d2 = fe_add(&d, &d);
+        let d2 = field_add(&d, &d);
         let base = Point::decode(&BASE, &d).expect("the base point decodes");
         let public = base.multiply(&scalar, &d2).encode();
         SigningKey { seed: *seed, scalar, prefix, public }
@@ -311,7 +308,7 @@ impl SigningKey {
     /// Sign `message` (section 5.1.6).
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_LEN] {
         let d = curve_d();
-        let d2 = fe_add(&d, &d);
+        let d2 = field_add(&d, &d);
         let base = Point::decode(&BASE, &d).expect("the base point decodes");
         let r = reduce(&hash(&[&self.prefix, message]));
         let big_r = base.multiply(&r, &d2).encode();
@@ -336,7 +333,7 @@ impl Drop for SigningKey {
 /// below L, R and A must decode, and [S]B must equal R + [k]A.
 pub fn verify(public_key: &[u8; PUBLIC_KEY_LEN], message: &[u8], signature: &[u8; SIGNATURE_LEN]) -> bool {
     let d = curve_d();
-    let d2 = fe_add(&d, &d);
+    let d2 = field_add(&d, &d);
     let mut r_bytes = [0u8; 32];
     r_bytes.copy_from_slice(&signature[..32]);
     let mut s = [0u8; 32];
@@ -431,7 +428,7 @@ mod tests {
     #[test]
     fn order_times_base_is_the_identity_and_reduction_matches() {
         let d = curve_d();
-        let d2 = fe_add(&d, &d);
+        let d2 = field_add(&d, &d);
         let base = Point::decode(&BASE, &d).unwrap();
         assert_eq!(base.multiply(&L, &d2).encode(), Point::identity().encode());
         assert_eq!(base.encode(), BASE);

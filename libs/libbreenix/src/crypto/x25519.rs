@@ -1,556 +1,383 @@
-//! Curve25519 ECDHE key exchange (RFC 7748)
+//! X25519, written from RFC 7748 and its errata, and the arithmetic modulo
+//! 2^255 - 19 that `ed25519` shares. The same code as `bu-cipher` has in
+//! Wonderland, with the functions on [`FieldElement`] for `ed25519`.
 //!
-//! Pure Rust implementation of X25519 Diffie-Hellman key exchange using
-//! the Montgomery curve Curve25519. All operations are constant-time to
-//! prevent timing side-channel attacks.
-//!
-//! Field elements are in GF(2^255 - 19), represented as 5 limbs of 51 bits.
+//! No branch, index, or early exit depends on the private key or on a value
+//! that comes from it. What a loop counts, and which bit it takes, is public.
+//! The build's overflow checks are branches as well, but by the bounds below no
+//! input can make one of them fire.
+#[cfg(test)]
+mod tests;
 
-// ---------------------------------------------------------------------------
-// Field element: GF(2^255 - 19)
-// ---------------------------------------------------------------------------
+/// The bits of a limb.
+const BITS: u32 = 51;
+const MASK: u64 = (1 << BITS) - 1;
 
-/// Field element in GF(2^255-19), represented as 5 limbs of 51 bits each.
+/// An integer modulo p = 2^255 - 19. The limbs l0 to l4 stand for
 ///
-/// value = limbs[0] + limbs[1]*2^51 + limbs[2]*2^102 + limbs[3]*2^153 + limbs[4]*2^204
+/// ```text
+/// l0 + 2^51 l1 + 2^102 l2 + 2^153 l3 + 2^204 l4
+/// ```
+///
+/// A limb may be larger than 51 bits, so that sums can wait for their carries.
+/// Each function says what it takes and what it gives, in these terms:
+///
+/// - a *close* number has limbs below 2^51 + 2^25;
+/// - a *wide* number has limbs below 2^54.
+///
+/// The limb after l4 would stand for 2^255, which is 19 modulo p. So what
+/// passes the top comes back at the bottom, times 19.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Fe(pub(crate) [u64; 5]);
+struct Field([u64; 5]);
 
-/// Mask for the lower 51 bits.
-const MASK51: u64 = (1u64 << 51) - 1;
+const ZERO: Field = Field([0; 5]);
+const ONE: Field = Field([1, 0, 0, 0, 0]);
 
-/// The curve constant a24 = (A - 2) / 4 where A = 486662 for Curve25519.
-/// a24 = (486662 - 2) / 4 = 121665.
-const A24: u64 = 121665;
-
-impl Fe {
-    /// The zero element.
-    pub(crate) fn zero() -> Fe {
-        Fe([0u64; 5])
-    }
-
-    /// The one element.
-    pub(crate) fn one() -> Fe {
-        Fe([1, 0, 0, 0, 0])
-    }
+fn product(a: u64, b: u64) -> u128 {
+    u128::from(a) * u128::from(b)
 }
 
-// ---------------------------------------------------------------------------
-// Field arithmetic
-// ---------------------------------------------------------------------------
-
-/// Carry-propagate and reduce modulo 2^255 - 19.
-///
-/// After operations like addition or subtraction, limbs may exceed 51 bits.
-/// This function propagates carries from each limb to the next, and wraps
-/// overflow from limb 4 back to limb 0 multiplied by 19 (since 2^255 = 19
-/// mod p).
-fn fe_reduce(a: &Fe) -> Fe {
-    let mut h = a.0;
-
-    // First pass: propagate carries upward
-    let mut carry: u64;
-    carry = h[0] >> 51;
-    h[0] &= MASK51;
-    h[1] += carry;
-
-    carry = h[1] >> 51;
-    h[1] &= MASK51;
-    h[2] += carry;
-
-    carry = h[2] >> 51;
-    h[2] &= MASK51;
-    h[3] += carry;
-
-    carry = h[3] >> 51;
-    h[3] &= MASK51;
-    h[4] += carry;
-
-    // Wrap overflow from limb 4 back to limb 0 (2^255 = 19 mod p)
-    carry = h[4] >> 51;
-    h[4] &= MASK51;
-    h[0] += carry * 19;
-
-    // Second pass: one more carry from limb 0 in case carry*19 overflowed
-    carry = h[0] >> 51;
-    h[0] &= MASK51;
-    h[1] += carry;
-
-    Fe(h)
-}
-
-/// Field addition: a + b (mod p).
-pub(crate) fn fe_add(a: &Fe, b: &Fe) -> Fe {
-    let h = Fe([
-        a.0[0] + b.0[0],
-        a.0[1] + b.0[1],
-        a.0[2] + b.0[2],
-        a.0[3] + b.0[3],
-        a.0[4] + b.0[4],
-    ]);
-    fe_reduce(&h)
-}
-
-/// Field subtraction: a - b (mod p).
-///
-/// Uses the ref10 approach: add 2*p to `a` before subtracting `b` to
-/// guarantee every limb stays non-negative.
-///
-/// 2*p in 5-limb representation:
-///   limb 0: 2*(2^51 - 19) = 2^52 - 38 = 0xFFFFFFFFFFFDA
-///   limb i (1..4): 2*(2^51 - 1) = 2^52 - 2 = 0xFFFFFFFFFFFFE
-pub(crate) fn fe_sub(a: &Fe, b: &Fe) -> Fe {
-    let h = Fe([
-        (a.0[0] + 0xFFFFFFFFFFFDA) - b.0[0],
-        (a.0[1] + 0xFFFFFFFFFFFFE) - b.0[1],
-        (a.0[2] + 0xFFFFFFFFFFFFE) - b.0[2],
-        (a.0[3] + 0xFFFFFFFFFFFFE) - b.0[3],
-        (a.0[4] + 0xFFFFFFFFFFFFE) - b.0[4],
-    ]);
-    fe_reduce(&h)
-}
-
-/// Field multiplication: a * b (mod p).
-///
-/// Schoolbook 5x5 multiplication using u128 intermediates. The reduction
-/// uses the identity 2^255 = 19 (mod p): any overflow past limb 4 is
-/// multiplied by 19 and folded back into the lower limbs.
-pub(crate) fn fe_mul(a: &Fe, b: &Fe) -> Fe {
-    let a0 = a.0[0] as u128;
-    let a1 = a.0[1] as u128;
-    let a2 = a.0[2] as u128;
-    let a3 = a.0[3] as u128;
-    let a4 = a.0[4] as u128;
-
-    let b0 = b.0[0] as u128;
-    let b1 = b.0[1] as u128;
-    let b2 = b.0[2] as u128;
-    let b3 = b.0[3] as u128;
-    let b4 = b.0[4] as u128;
-
-    // Pre-multiply by 19 for the reduction step.
-    // When a_i * b_j lands in limb >= 5, we need to multiply by 19.
-    let b1_19 = (b.0[1] * 19) as u128;
-    let b2_19 = (b.0[2] * 19) as u128;
-    let b3_19 = (b.0[3] * 19) as u128;
-    let b4_19 = (b.0[4] * 19) as u128;
-
-    // Accumulate products for each output limb.
-    // Limb k gets contributions from a_i * b_j where (i+j) mod 5 == k,
-    // with a factor of 19 when i+j >= 5.
-    let t0 = a0 * b0 + a1 * b4_19 + a2 * b3_19 + a3 * b2_19 + a4 * b1_19;
-    let t1 = a0 * b1 + a1 * b0 + a2 * b4_19 + a3 * b3_19 + a4 * b2_19;
-    let t2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * b4_19 + a4 * b3_19;
-    let t3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * b4_19;
-    let t4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0;
-
-    // Carry propagation
-    let mut r0 = t0 as u64 & MASK51;
-    let c = (t0 >> 51) as u64;
-
-    let t1 = t1 + c as u128;
-    let mut r1 = t1 as u64 & MASK51;
-    let c = (t1 >> 51) as u64;
-
-    let t2 = t2 + c as u128;
-    let mut r2 = t2 as u64 & MASK51;
-    let c = (t2 >> 51) as u64;
-
-    let t3 = t3 + c as u128;
-    let r3 = t3 as u64 & MASK51;
-    let c = (t3 >> 51) as u64;
-
-    let t4 = t4 + c as u128;
-    let r4 = t4 as u64 & MASK51;
-    let c = (t4 >> 51) as u64;
-
-    // Wrap carry from limb 4 back to limb 0
-    r0 += c * 19;
-    let c = r0 >> 51;
-    r0 &= MASK51;
-    r1 += c;
-    let c = r1 >> 51;
-    r1 &= MASK51;
-    r2 += c;
-
-    Fe([r0, r1, r2, r3, r4])
-}
-
-/// Field squaring: a^2 (mod p).
-///
-/// Optimized version of fe_mul(a, a) that takes advantage of the symmetry
-/// in squaring: cross terms appear twice, so we double them instead of
-/// computing both i*j and j*i.
-pub(crate) fn fe_sq(a: &Fe) -> Fe {
-    let a0 = a.0[0] as u128;
-    let a1 = a.0[1] as u128;
-    let a2 = a.0[2] as u128;
-    let a3 = a.0[3] as u128;
-    let a4 = a.0[4] as u128;
-
-    // Doubled terms for cross products
-    let a0_2 = 2 * a0;
-    let a1_2 = 2 * a1;
-    let a2_2 = 2 * a2;
-
-    // Pre-multiplied by 19 for reduction (terms that wrap around)
-    let a3_19 = (a.0[3] * 19) as u128;
-    let a4_19 = (a.0[4] * 19) as u128;
-
-    // t0: a0*a0 + 2*(a1*a4 + a2*a3) * 19
-    let t0 = a0 * a0 + a1_2 * a4_19 + a2_2 * a3_19;
-    // t1: 2*a0*a1 + 2*a2*a4*19 + a3*a3*19
-    let t1 = a0_2 * a1 + a2_2 * a4_19 + a3 * a3_19;
-    // t2: 2*a0*a2 + a1*a1 + 2*a3*a4*19
-    let t2 = a0_2 * a2 + a1 * a1 + 2 * a3_19 * a4;
-    // t3: 2*a0*a3 + 2*a1*a2 + a4*a4*19
-    let t3 = a0_2 * a3 + a1_2 * a2 + a4 * a4_19;
-    // t4: 2*a0*a4 + 2*a1*a3 + a2*a2
-    let t4 = a0_2 * a4 + a1_2 * a3 + a2 * a2;
-
-    // Carry propagation (identical to fe_mul)
-    let mut r0 = t0 as u64 & MASK51;
-    let c = (t0 >> 51) as u64;
-
-    let t1 = t1 + c as u128;
-    let mut r1 = t1 as u64 & MASK51;
-    let c = (t1 >> 51) as u64;
-
-    let t2 = t2 + c as u128;
-    let mut r2 = t2 as u64 & MASK51;
-    let c = (t2 >> 51) as u64;
-
-    let t3 = t3 + c as u128;
-    let r3 = t3 as u64 & MASK51;
-    let c = (t3 >> 51) as u64;
-
-    let t4 = t4 + c as u128;
-    let r4 = t4 as u64 & MASK51;
-    let c = (t4 >> 51) as u64;
-
-    r0 += c * 19;
-    let c = r0 >> 51;
-    r0 &= MASK51;
-    r1 += c;
-    let c = r1 >> 51;
-    r1 &= MASK51;
-    r2 += c;
-
-    Fe([r0, r1, r2, r3, r4])
-}
-
-/// Repeated squaring: compute a^(2^n) by squaring n times.
-pub(crate) fn fe_sq_n(a: &Fe, n: u32) -> Fe {
-    let mut result = fe_sq(a);
-    for _ in 1..n {
-        result = fe_sq(&result);
-    }
-    result
-}
-
-/// Field inversion: a^(-1) (mod p) via Fermat's little theorem.
-///
-/// Computes a^(p-2) where p = 2^255 - 19, so p-2 = 2^255 - 21.
-///
-/// Uses the standard ref10/donna addition chain:
-///
-/// z2  = a^2
-/// z9  = z2^4 * a       => a^9
-/// z11 = z9 * z2         => a^11
-/// z_5_0 = z11^2 * z9    => a^31 = a^(2^5 - 1)
-/// z_10_0 = z_5_0^(2^5) * z_5_0   => a^(2^10 - 1)
-/// z_20_0 = z_10_0^(2^10) * z_10_0 => a^(2^20 - 1)
-/// z_40_0 = z_20_0^(2^20) * z_20_0 => a^(2^40 - 1)
-/// z_50_0 = z_40_0^(2^10) * z_10_0 => a^(2^50 - 1)
-/// z_100_0 = z_50_0^(2^50) * z_50_0 => a^(2^100 - 1)
-/// z_200_0 = z_100_0^(2^100) * z_100_0 => a^(2^200 - 1)
-/// z_250_0 = z_200_0^(2^50) * z_50_0 => a^(2^250 - 1)
-/// result = z_250_0^(2^5) * z11 => a^(2^255 - 21)
-pub(crate) fn fe_inv(a: &Fe) -> Fe {
-    let a1 = *a;
-
-    // z2 = a^2
-    let z2 = fe_sq(&a1);
-
-    // t = a^4, then a^8
-    let t = fe_sq(&z2);
-    let t = fe_sq(&t);
-
-    // z9 = a^8 * a = a^9
-    let z9 = fe_mul(&t, &a1);
-
-    // z11 = a^9 * a^2 = a^11
-    let z11 = fe_mul(&z9, &z2);
-
-    // t = a^22
-    let t = fe_sq(&z11);
-
-    // z_5_0 = a^22 * a^9 = a^31 = a^(2^5 - 1)
-    let z_5_0 = fe_mul(&t, &z9);
-
-    // z_10_0 = a^(2^10 - 1)
-    let t = fe_sq_n(&z_5_0, 5);
-    let z_10_0 = fe_mul(&t, &z_5_0);
-
-    // z_20_0 = a^(2^20 - 1)
-    let t = fe_sq_n(&z_10_0, 10);
-    let z_20_0 = fe_mul(&t, &z_10_0);
-
-    // z_40_0 = a^(2^40 - 1)
-    let t = fe_sq_n(&z_20_0, 20);
-    let z_40_0 = fe_mul(&t, &z_20_0);
-
-    // z_50_0 = a^(2^50 - 1)
-    let t = fe_sq_n(&z_40_0, 10);
-    let z_50_0 = fe_mul(&t, &z_10_0);
-
-    // z_100_0 = a^(2^100 - 1)
-    let t = fe_sq_n(&z_50_0, 50);
-    let z_100_0 = fe_mul(&t, &z_50_0);
-
-    // z_200_0 = a^(2^200 - 1)
-    let t = fe_sq_n(&z_100_0, 100);
-    let z_200_0 = fe_mul(&t, &z_100_0);
-
-    // z_250_0 = a^(2^250 - 1)
-    let t = fe_sq_n(&z_200_0, 50);
-    let z_250_0 = fe_mul(&t, &z_50_0);
-
-    // Final: a^(2^255 - 32 + 11) = a^(2^255 - 21) = a^(p-2)
-    let t = fe_sq_n(&z_250_0, 5);
-    fe_mul(&t, &z11)
-}
-
-// ---------------------------------------------------------------------------
-// Byte encoding / decoding
-// ---------------------------------------------------------------------------
-
-/// Decode 32 little-endian bytes into a field element.
-///
-/// The top bit (bit 255) is masked off per RFC 7748.
-pub(crate) fn fe_from_bytes(bytes: &[u8; 32]) -> Fe {
-    let mut s = *bytes;
-    // Mask the top bit (bit 255 = bit 7 of byte 31)
-    s[31] &= 0x7f;
-
-    // Read as a 256-bit little-endian integer split into 51-bit limbs.
-    // Each limb spans certain byte boundaries.
-    let load8 = |src: &[u8]| -> u64 {
-        let mut v = 0u64;
-        for i in 0..core::cmp::min(8, src.len()) {
-            v |= (src[i] as u64) << (8 * i);
+impl Field {
+    /// The decoding of section 5, which ignores the highest bit. The numbers
+    /// from p to 2^255 - 1 need no care here: they are close like the others,
+    /// and only `encode` has to know the least form of a number.
+    fn decode(bytes: &[u8; 32]) -> Self {
+        let mut words = [0; 4];
+        for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+            *word = chunk.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b));
         }
-        v
-    };
+        let [a, b, c, d] = words;
+        // The limbs start at the bits 0, 51, 102 = 64 + 38, 153 = 128 + 25,
+        // and 204 = 192 + 12. The last one ends at bit 254.
+        Self([
+            a & MASK,
+            (a >> 51 | b << 13) & MASK,
+            (b >> 38 | c << 26) & MASK,
+            (c >> 25 | d << 39) & MASK,
+            d >> 12 & MASK,
+        ])
+    }
 
-    let mut h = [0u64; 5];
-    h[0] = load8(&s[0..]) & MASK51;
-    h[1] = (load8(&s[6..]) >> 3) & MASK51;
-    h[2] = (load8(&s[12..]) >> 6) & MASK51;
-    h[3] = (load8(&s[19..]) >> 1) & MASK51;
-    h[4] = (load8(&s[24..]) >> 12) & MASK51;
+    /// The least form of a close number, as section 5 encodes it.
+    fn encode(self) -> [u8; 32] {
+        let mut l = self.0;
+        // The number n is below 2^255 + 2^230, and so below 2p. The least form
+        // is n - qp, where q is 1 if n >= p, and 0 otherwise. As n >= p means
+        // n + 19 >= 2^255, q is the carry out of the top limb of n + 19. Each
+        // sum here is below 2^52.
+        let q = l.iter().fold(19, |carry, limb| (limb + carry) >> BITS);
+        // n - qp is n + 19q - 2^255 q, and the last part is the carry out of
+        // the top limb, which is dropped.
+        let mut carry = 19 * q;
+        for limb in &mut l {
+            let sum = *limb + carry;
+            *limb = sum & MASK;
+            carry = sum >> BITS;
+        }
+        // The limbs have 51 bits each now, so the parts of a word do not
+        // overlap, and the highest bit of the last word is 0.
+        let words = [
+            l[0] | l[1] << 51,
+            l[1] >> 13 | l[2] << 38,
+            l[2] >> 26 | l[3] << 25,
+            l[3] >> 39 | l[4] << 12,
+        ];
+        let mut out = [0; 32];
+        for (chunk, word) in out.chunks_exact_mut(8).zip(words) {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        out
+    }
 
-    Fe(h)
+    /// The sum of two close numbers. Its limbs are below 2^52 + 2^26, so it is
+    /// wide.
+    #[inline(always)]
+    fn plus(&self, other: &Self) -> Self {
+        let (a, b) = (&self.0, &other.0);
+        Self(core::array::from_fn(|i| a[i] + b[i]))
+    }
+
+    /// The difference of two close numbers. It has 2p added, whose limbs can be
+    /// written as 2^52 - 38 and four times 2^52 - 2. Each is more than the limb
+    /// of a close number, so nothing goes below 0. The limbs of the result are
+    /// below 2^51 + 2^25 + 2^52 < 2^53, so it is wide.
+    #[inline(always)]
+    fn minus(&self, other: &Self) -> Self {
+        const TWICE: [u64; 5] = [2 * (MASK - 18), 2 * MASK, 2 * MASK, 2 * MASK, 2 * MASK];
+        let (a, b) = (&self.0, &other.0);
+        Self(core::array::from_fn(|i| a[i] + TWICE[i] - b[i]))
+    }
+
+    /// The product of two wide numbers, which is close.
+    ///
+    /// Column k has the products a_i b_j with i + j = k, and 19 times those
+    /// with i + j = k + 5, which stand for 2^255 times as much. A factor of 19
+    /// goes to b first: 19 b_j < 2^59 fits its word.
+    #[inline(always)]
+    fn times(&self, other: &Self) -> Self {
+        let [a0, a1, a2, a3, a4] = self.0;
+        let [b0, b1, b2, b3, b4] = other.0;
+        let [c1, c2, c3, c4] = [19 * b1, 19 * b2, 19 * b3, 19 * b4];
+        let m = product;
+        Self::settle([
+            m(a0, b0) + m(a1, c4) + m(a2, c3) + m(a3, c2) + m(a4, c1),
+            m(a0, b1) + m(a1, b0) + m(a2, c4) + m(a3, c3) + m(a4, c2),
+            m(a0, b2) + m(a1, b1) + m(a2, b0) + m(a3, c4) + m(a4, c3),
+            m(a0, b3) + m(a1, b2) + m(a2, b1) + m(a3, b0) + m(a4, c4),
+            m(a0, b4) + m(a1, b3) + m(a2, b2) + m(a3, b1) + m(a4, b0),
+        ])
+    }
+
+    /// The square of a wide number, which is close. The columns are those of
+    /// `times`, with equal products taken once and doubled. A factor of 2 goes
+    /// to one side, and one of 19 to the other: 2 a_i < 2^55, and
+    /// 19 a_i < 2^59.
+    #[inline(always)]
+    fn squared(&self) -> Self {
+        let [a0, a1, a2, a3, a4] = self.0;
+        let [d0, d1, d2, d3] = [2 * a0, 2 * a1, 2 * a2, 2 * a3];
+        let [c3, c4] = [19 * a3, 19 * a4];
+        let m = product;
+        Self::settle([
+            m(a0, a0) + m(d1, c4) + m(d2, c3),
+            m(d0, a1) + m(d2, c4) + m(a3, c3),
+            m(d0, a2) + m(a1, a1) + m(d3, c4),
+            m(d0, a3) + m(d1, a2) + m(a4, c4),
+            m(d0, a4) + m(d1, a3) + m(a2, a2),
+        ])
+    }
+
+    /// The carries of a product of wide numbers. The result is close.
+    ///
+    /// A product of two limbs is below 2^108. Column k has k + 1 plain ones,
+    /// and 4 - k that count 19 times. That makes at most 77, 59, 41, 23, and 5
+    /// times 2^108.
+    ///
+    /// - Every column is below 77 * 2^108 before its carry comes, and below
+    ///   2^115 with it. So every carry is below 2^64 and fits a word.
+    /// - The carry out of column 3 is below 2^64, so column 4 is below
+    ///   5 * 2^108 + 2^64, and its own carry is below 5 * 2^57 + 2^13. That
+    ///   times 19 is below 96 * 2^57, and with the 51 bits of limb 0 added it
+    ///   is still below 2^64.
+    /// - The last carry, from limb 0 to limb 1, is therefore below 2^13. Limb 1
+    ///   ends below 2^51 + 2^13, and the others below 2^51.
+    #[inline(always)]
+    fn settle(columns: [u128; 5]) -> Self {
+        let [c0, mut c1, mut c2, mut c3, mut c4] = columns;
+        let low = |column: u128| column as u64 & MASK;
+        let high = |column: u128| (column >> BITS) as u64;
+        c1 += u128::from(high(c0));
+        c2 += u128::from(high(c1));
+        c3 += u128::from(high(c2));
+        c4 += u128::from(high(c3));
+        let first = low(c0) + 19 * high(c4);
+        Self([
+            first & MASK,
+            low(c1) + (first >> BITS),
+            low(c2),
+            low(c3),
+            low(c4),
+        ])
+    }
+
+    /// A small multiple of a wide number, plus a close one. The factor is below
+    /// 2^17. The result is close.
+    ///
+    /// Each column is below 2^71 + 2^52 and the carry that comes to it. So the
+    /// carries are below 2^20 + 2, and 19 times the last one is below 2^25.
+    #[inline(always)]
+    fn scaled(&self, factor: u64, more: &Self) -> Self {
+        let mut carry = 0;
+        let mut out = [0; 5];
+        for ((out, limb), more) in out.iter_mut().zip(self.0).zip(more.0) {
+            let column = product(limb, factor) + u128::from(more + carry);
+            *out = column as u64 & MASK;
+            carry = (column >> BITS) as u64;
+        }
+        out[0] += 19 * carry;
+        Self(out)
+    }
+
+    /// The same number, close, from a wide one. Each carry is at most
+    /// 2^3, so the lowest limb ends below 2^51 + 19 * 2^4, and the others are
+    /// below 2^51.
+    #[inline(always)]
+    fn carried(&self) -> Self {
+        let mut carry = 0;
+        let mut out = self.0;
+        for limb in &mut out {
+            let sum = *limb + carry;
+            *limb = sum & MASK;
+            carry = sum >> BITS;
+        }
+        out[0] += 19 * carry;
+        Self(out)
+    }
+
+    /// The square of the square, and so on, `times` times.
+    fn squarings(&self, times: usize) -> Self {
+        (0..times).fold(*self, |n, _| n.squared())
+    }
+
+    /// n^(p - 2), which is 1 / n, and 0 for 0. It takes and gives a close
+    /// number.
+    ///
+    /// The exponent is 2^255 - 21 = 2^5 (2^250 - 1) + 11. If x is n^(2^i - 1)
+    /// and y is n^(2^j - 1), then n^(2^(i + j) - 1) is y times x after j more
+    /// squarings, which is how the run of 250 ones grows.
+    fn inverse(&self) -> Self {
+        let join = |x: &Self, j: usize, y: &Self| x.squarings(j).times(y);
+        let two = self.squared();
+        let nine = join(&two, 2, self);
+        let eleven = nine.times(&two);
+        // 31 = 2 * 11 + 9
+        let ones5 = join(&eleven, 1, &nine);
+        let ones10 = join(&ones5, 5, &ones5);
+        let ones20 = join(&ones10, 10, &ones10);
+        let ones40 = join(&ones20, 20, &ones20);
+        let ones50 = join(&ones40, 10, &ones10);
+        let ones100 = join(&ones50, 50, &ones50);
+        let ones200 = join(&ones100, 100, &ones100);
+        let ones250 = join(&ones200, 50, &ones50);
+        join(&ones250, 5, &eleven)
+    }
 }
 
-/// Fully reduce a field element and encode as 32 little-endian bytes.
-///
-/// Performs a full canonical reduction to ensure the output is in [0, p).
-pub(crate) fn fe_to_bytes(f: &Fe) -> [u8; 32] {
-    // First, reduce carries
-    let mut h = fe_reduce(f).0;
+/// Exchange two numbers if the mask is all ones, and not if it is 0.
+#[inline(always)]
+fn swap(mask: u64, a: &mut Field, b: &mut Field) {
+    for (a, b) in a.0.iter_mut().zip(&mut b.0) {
+        let change = mask & (*a ^ *b);
+        *a ^= change;
+        *b ^= change;
+    }
+}
 
-    // Fully reduce: if h >= p, subtract p.
-    // To check: add 19 to h[0]. If this causes a carry all the way
-    // through to overflow limb 4, then h >= p.
-    let mut q = (h[0] + 19) >> 51;
-    q = (h[1] + q) >> 51;
-    q = (h[2] + q) >> 51;
-    q = (h[3] + q) >> 51;
-    q = (h[4] + q) >> 51;
-    // q is now 1 if h >= p, 0 otherwise
+/// The ladder of section 5, whose names for the values these are. `u` is the
+/// close number of the point, and `by_u` multiplies a close number by it and
+/// gives a close one.
+#[inline(always)]
+fn ladder(scalar: &[u8; 32], u: Field, by_u: impl Fn(&Field) -> Field) -> [u8; 32] {
+    let mut k = *scalar;
+    k[0] &= 248;
+    k[31] = k[31] & 127 | 64;
+    // These four are close before and after every step.
+    let [mut x2, mut z2, mut x3, mut z3] = [ONE, ZERO, u, ONE];
+    let mut swapped = 0;
+    for t in (0..255).rev() {
+        let bit = u64::from(k[t / 8] >> (t % 8) & 1);
+        // Keep the mask opaque, so that the optimizer cannot make a branch of it.
+        let mask = core::hint::black_box((swapped ^ bit).wrapping_neg());
+        swap(mask, &mut x2, &mut x3);
+        swap(mask, &mut z2, &mut z3);
+        swapped = bit;
 
-    // Conditionally subtract p by adding q*19 and masking to 255 bits
-    h[0] += q * 19;
-    let c = h[0] >> 51;
-    h[0] &= MASK51;
-    h[1] += c;
-    let c = h[1] >> 51;
-    h[1] &= MASK51;
-    h[2] += c;
-    let c = h[2] >> 51;
-    h[2] &= MASK51;
-    h[3] += c;
-    let c = h[3] >> 51;
-    h[3] &= MASK51;
-    h[4] += c;
-    h[4] &= MASK51;
-
-    // Pack limbs into 32 little-endian bytes using store_limb helper.
-    // Each limb is 51 bits starting at bit offset i*51.
-    let mut out = [0u8; 32];
-    store_limb(&mut out, h[0], 0);
-    store_limb(&mut out, h[1], 51);
-    store_limb(&mut out, h[2], 102);
-    store_limb(&mut out, h[3], 153);
-    store_limb(&mut out, h[4], 204);
-
+        let (a, b) = (x2.plus(&z2), x2.minus(&z2));
+        let (c, d) = (x3.plus(&z3), x3.minus(&z3));
+        let (aa, bb) = (a.squared(), b.squared());
+        let (da, cb) = (d.times(&a), c.times(&b));
+        let e = aa.minus(&bb);
+        x3 = da.plus(&cb).squared();
+        z3 = by_u(&da.minus(&cb).squared());
+        x2 = aa.times(&bb);
+        // a24 is (486662 - 2) / 4.
+        z2 = e.times(&e.scaled(121_665, &aa));
+    }
+    // The lowest bit of k is 0, so the last step leaves nothing to exchange.
+    let mut inverse = z2.inverse();
+    let out = x2.times(&inverse).encode();
+    wipe(&mut k);
+    for own in [&mut x2, &mut z2, &mut x3, &mut z3, &mut inverse] {
+        wipe(&mut own.0);
+    }
     out
 }
 
-/// Store a 51-bit limb value into a byte array at the given bit offset.
-fn store_limb(out: &mut [u8; 32], val: u64, bit_offset: usize) {
-    let byte_start = bit_offset / 8;
-    let bit_shift = bit_offset % 8;
+/// Overwrite secret numbers with 0, which the compiler may not leave out.
+fn wipe<T: Default>(secret: &mut [T]) {
+    for part in secret {
+        // SAFETY: the reference is valid for a write, and an integer needs no
+        // drop.
+        unsafe { core::ptr::write_volatile(part, T::default()) };
+    }
+}
 
-    // The limb, shifted, can span up to 8 bytes (51 bits + 7 bit shift = 58 bits)
-    let shifted = (val as u128) << bit_shift;
-    for i in 0..8 {
-        if byte_start + i < 32 {
-            out[byte_start + i] |= (shifted >> (8 * i)) as u8;
+/// X25519 of a private key and the other side's public key. Every 32 bytes are
+/// good for either. The result is 0 for a point of small order (section 6.1),
+/// which the caller has to refuse.
+pub fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+    let u = Field::decode(point);
+    ladder(scalar, u, |n| n.times(&u))
+}
+
+/// The public key of a private key: X25519 with the base point, whose u is 9
+/// (section 4.1).
+pub fn x25519_basepoint(scalar: &[u8; 32]) -> [u8; 32] {
+    let u = Field([9, 0, 0, 0, 0]);
+    ladder(scalar, u, |n| n.scaled(9, &ZERO))
+}
+
+/// An integer modulo 2^255 - 19 for `ed25519`. It is always close, so the
+/// functions below take each other's results in any order.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldElement(Field);
+
+impl FieldElement {
+    pub(crate) fn zero() -> FieldElement {
+        FieldElement(ZERO)
+    }
+
+    pub(crate) fn one() -> FieldElement {
+        FieldElement(ONE)
+    }
+
+    pub(crate) fn from_u64(value: u64) -> FieldElement {
+        FieldElement(Field([value & MASK, value >> BITS, 0, 0, 0]))
+    }
+
+    /// Become `other` if `choose` is 1, and stay the same if it is 0, without
+    /// a branch on it.
+    pub(crate) fn select(&mut self, other: &FieldElement, choose: u64) {
+        let mask = core::hint::black_box(choose.wrapping_neg());
+        for (mine, theirs) in self.0 .0.iter_mut().zip(other.0 .0) {
+            *mine ^= mask & (*mine ^ theirs);
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Constant-time operations
-// ---------------------------------------------------------------------------
-
-/// Constant-time conditional swap.
-///
-/// If `swap` is 1, swap the values of `a` and `b`. If `swap` is 0, do nothing.
-/// The `swap` parameter MUST be 0 or 1. This function runs in constant time
-/// regardless of the value of `swap`.
-fn fe_cswap(a: &mut Fe, b: &mut Fe, swap: u64) {
-    // Expand swap to a full mask: 0 -> 0x0000..., 1 -> 0xFFFF...
-    let mask = 0u64.wrapping_sub(swap);
-    for i in 0..5 {
-        let t = mask & (a.0[i] ^ b.0[i]);
-        a.0[i] ^= t;
-        b.0[i] ^= t;
-    }
+pub(crate) fn field_add(a: &FieldElement, b: &FieldElement) -> FieldElement {
+    FieldElement(a.0.plus(&b.0).carried())
 }
 
-/// Multiply a field element by a small constant (used for a24 = 121665).
-fn fe_mul_small(a: &Fe, c: u64) -> Fe {
-    let c128 = c as u128;
-    let t0 = a.0[0] as u128 * c128;
-    let t1 = a.0[1] as u128 * c128;
-    let t2 = a.0[2] as u128 * c128;
-    let t3 = a.0[3] as u128 * c128;
-    let t4 = a.0[4] as u128 * c128;
-
-    let mut r0 = t0 as u64 & MASK51;
-    let carry = (t0 >> 51) as u64;
-
-    let t1 = t1 + carry as u128;
-    let mut r1 = t1 as u64 & MASK51;
-    let carry = (t1 >> 51) as u64;
-
-    let t2 = t2 + carry as u128;
-    let mut r2 = t2 as u64 & MASK51;
-    let carry = (t2 >> 51) as u64;
-
-    let t3 = t3 + carry as u128;
-    let r3 = t3 as u64 & MASK51;
-    let carry = (t3 >> 51) as u64;
-
-    let t4 = t4 + carry as u128;
-    let r4 = t4 as u64 & MASK51;
-    let carry = (t4 >> 51) as u64;
-
-    r0 += carry * 19;
-    let carry = r0 >> 51;
-    r0 &= MASK51;
-    r1 += carry;
-    let carry = r1 >> 51;
-    r1 &= MASK51;
-    r2 += carry;
-
-    Fe([r0, r1, r2, r3, r4])
+pub(crate) fn field_sub(a: &FieldElement, b: &FieldElement) -> FieldElement {
+    FieldElement(a.0.minus(&b.0).carried())
 }
 
-// ---------------------------------------------------------------------------
-// X25519 scalar multiplication
-// ---------------------------------------------------------------------------
-
-/// X25519 scalar multiplication (RFC 7748).
-///
-/// Computes `scalar * point` on Curve25519 using the Montgomery ladder.
-/// Both `scalar` and `point` are 32-byte little-endian encodings.
-///
-/// Returns the 32-byte little-endian encoding of the resulting x-coordinate.
-pub fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
-    // Clamp the scalar per RFC 7748
-    let mut k = *scalar;
-    k[0] &= 248;
-    k[31] &= 127;
-    k[31] |= 64;
-
-    // Decode the u-coordinate
-    let u = fe_from_bytes(point);
-
-    // Montgomery ladder
-    let x_1 = u;
-    let mut x_2 = Fe::one();
-    let mut z_2 = Fe::zero();
-    let mut x_3 = u;
-    let mut z_3 = Fe::one();
-
-    let mut swap: u64 = 0;
-
-    // Process bits from 254 down to 0 (bit 255 is always 0 after clamping)
-    for pos in (0..255).rev() {
-        let byte_idx = pos / 8;
-        let bit_idx = pos % 8;
-        let k_t = ((k[byte_idx] >> bit_idx) & 1) as u64;
-
-        swap ^= k_t;
-        fe_cswap(&mut x_2, &mut x_3, swap);
-        fe_cswap(&mut z_2, &mut z_3, swap);
-        swap = k_t;
-
-        // Montgomery ladder step (RFC 7748 differential addition + doubling)
-        let a = fe_add(&x_2, &z_2);
-        let aa = fe_sq(&a);
-        let b = fe_sub(&x_2, &z_2);
-        let bb = fe_sq(&b);
-        let e = fe_sub(&aa, &bb);
-        let c = fe_add(&x_3, &z_3);
-        let d = fe_sub(&x_3, &z_3);
-        let da = fe_mul(&d, &a);
-        let cb = fe_mul(&c, &b);
-        x_3 = fe_sq(&fe_add(&da, &cb));
-        z_3 = fe_mul(&x_1, &fe_sq(&fe_sub(&da, &cb)));
-        x_2 = fe_mul(&aa, &bb);
-        z_2 = fe_mul(&e, &fe_add(&aa, &fe_mul_small(&e, A24)));
-    }
-
-    // Final conditional swap
-    fe_cswap(&mut x_2, &mut x_3, swap);
-    fe_cswap(&mut z_2, &mut z_3, swap);
-
-    // Compute result = x_2 * z_2^(-1)
-    let result = fe_mul(&x_2, &fe_inv(&z_2));
-    fe_to_bytes(&result)
+pub(crate) fn field_mul(a: &FieldElement, b: &FieldElement) -> FieldElement {
+    FieldElement(a.0.times(&b.0))
 }
 
-/// X25519 with the standard base point (9).
-///
-/// Computes `scalar * G` where G is the Curve25519 base point with
-/// u-coordinate 9.
-pub fn x25519_basepoint(scalar: &[u8; 32]) -> [u8; 32] {
-    let mut basepoint = [0u8; 32];
-    basepoint[0] = 9;
-    x25519(scalar, &basepoint)
+pub(crate) fn field_square(a: &FieldElement) -> FieldElement {
+    FieldElement(a.0.squared())
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+/// 1 / a, and 0 for 0.
+pub(crate) fn field_invert(a: &FieldElement) -> FieldElement {
+    FieldElement(a.0.inverse())
+}
+
+/// The number of 32 bytes, the lowest first. The highest bit is ignored.
+pub(crate) fn field_from_bytes(bytes: &[u8; 32]) -> FieldElement {
+    FieldElement(Field::decode(bytes))
+}
+
+/// The least form, which is the same for equal numbers.
+pub(crate) fn field_to_bytes(a: &FieldElement) -> [u8; 32] {
+    a.0.encode()
+}
 
 #[cfg(test)]
-mod tests {
+mod field_tests {
     use super::*;
 
     /// Parse a hex string into a 32-byte array (little-endian as given).
@@ -588,57 +415,63 @@ mod tests {
             1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0,
         ];
-        let fe = fe_from_bytes(&bytes);
-        let out = fe_to_bytes(&fe);
+        let fe = field_from_bytes(&bytes);
+        let out = field_to_bytes(&fe);
         assert_eq!(bytes, out);
     }
 
     #[test]
     fn test_fe_zero_roundtrip() {
         let bytes = [0u8; 32];
-        let fe = fe_from_bytes(&bytes);
-        let out = fe_to_bytes(&fe);
+        let fe = field_from_bytes(&bytes);
+        let out = field_to_bytes(&fe);
         assert_eq!(bytes, out);
     }
 
     #[test]
     fn test_fe_add_sub() {
-        let a = Fe::one();
-        let b = Fe::one();
-        let sum = fe_add(&a, &b);
-        let diff = fe_sub(&sum, &b);
-        let out = fe_to_bytes(&diff);
-        let expected = fe_to_bytes(&a);
+        let a = FieldElement::one();
+        let b = FieldElement::one();
+        let sum = field_add(&a, &b);
+        let diff = field_sub(&sum, &b);
+        let out = field_to_bytes(&diff);
+        let expected = field_to_bytes(&a);
         assert_eq!(out, expected);
     }
 
     #[test]
     fn test_fe_mul_identity() {
         // a * 1 = a
-        let a = Fe([12345, 67890, 11111, 22222, 33333]);
-        let one = Fe::one();
-        let product = fe_mul(&a, &one);
-        assert_eq!(fe_to_bytes(&product), fe_to_bytes(&a));
+        let a = field_from_bytes(&hex_to_bytes(
+            "393000000000904908000000c0d90a000000009cad0000000050230800000000",
+        ));
+        let one = FieldElement::one();
+        let product = field_mul(&a, &one);
+        assert_eq!(field_to_bytes(&product), field_to_bytes(&a));
     }
 
     #[test]
     fn test_fe_inv() {
         // a * a^(-1) = 1
-        let a = Fe([12345, 67890, 11111, 22222, 33333]);
-        let a_inv = fe_inv(&a);
-        let product = fe_mul(&a, &a_inv);
-        let out = fe_to_bytes(&product);
-        let one = fe_to_bytes(&Fe::one());
+        let a = field_from_bytes(&hex_to_bytes(
+            "393000000000904908000000c0d90a000000009cad0000000050230800000000",
+        ));
+        let a_inv = field_invert(&a);
+        let product = field_mul(&a, &a_inv);
+        let out = field_to_bytes(&product);
+        let one = field_to_bytes(&FieldElement::one());
         assert_eq!(out, one);
     }
 
     #[test]
     fn test_fe_sq_vs_mul() {
         // a^2 should equal a * a
-        let a = Fe([12345, 67890, 11111, 22222, 33333]);
-        let sq = fe_sq(&a);
-        let mul = fe_mul(&a, &a);
-        assert_eq!(fe_to_bytes(&sq), fe_to_bytes(&mul));
+        let a = field_from_bytes(&hex_to_bytes(
+            "393000000000904908000000c0d90a000000009cad0000000050230800000000",
+        ));
+        let sq = field_square(&a);
+        let mul = field_mul(&a, &a);
+        assert_eq!(field_to_bytes(&sq), field_to_bytes(&mul));
     }
 
     #[test]
@@ -737,23 +570,5 @@ mod tests {
             bytes_to_hex(&expected),
             "RFC 7748 iterated test (1000 iterations) failed"
         );
-    }
-
-    #[test]
-    fn test_cswap_does_swap() {
-        let mut a = Fe([1, 2, 3, 4, 5]);
-        let mut b = Fe([6, 7, 8, 9, 10]);
-        fe_cswap(&mut a, &mut b, 1);
-        assert_eq!(a.0, [6, 7, 8, 9, 10]);
-        assert_eq!(b.0, [1, 2, 3, 4, 5]);
-    }
-
-    #[test]
-    fn test_cswap_no_swap() {
-        let mut a = Fe([1, 2, 3, 4, 5]);
-        let mut b = Fe([6, 7, 8, 9, 10]);
-        fe_cswap(&mut a, &mut b, 0);
-        assert_eq!(a.0, [1, 2, 3, 4, 5]);
-        assert_eq!(b.0, [6, 7, 8, 9, 10]);
     }
 }

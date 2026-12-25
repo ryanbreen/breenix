@@ -2,7 +2,7 @@
 use super::{errno::*, SyscallResult};
 use crate::fs::{
     attrs::InodeAttrs,
-    namei::{Last, Target},
+    namei::{FinalPart, Target},
     permissions::Credentials,
     vfs::{names, NewNode},
 };
@@ -53,7 +53,7 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
     if matches!(resolved.target, Target::User { .. }) {
         return SyscallResult::Err(EPERM as u64);
     }
-    if resolved.last != Last::Name || matches!(resolved.target, Target::Inode { .. }) {
+    if resolved.final_part != FinalPart::Name || matches!(resolved.target, Target::Inode { .. }) {
         return SyscallResult::Err(EEXIST as u64);
     }
     let Target::Absent { mount, .. } = resolved.target else {

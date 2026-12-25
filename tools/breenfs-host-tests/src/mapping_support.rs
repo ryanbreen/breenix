@@ -206,9 +206,9 @@ pub fn activate_inactive() {
     with_lru(zone, true, |lists| {
         let mut batch = [0u64; 64];
         while lists.inactive_len() > 0 {
-            let count = lists.scan_inactive(&mut DescLinks, batch.len(), &mut batch);
+            let count = lists.examine_inactive(&mut DescLinks, batch.len(), &mut batch);
             for &pfn in &batch[..count] {
-                lists.putback(&mut DescLinks, pfn, true).unwrap();
+                lists.give_back(&mut DescLinks, pfn, true).unwrap();
             }
         }
     });
@@ -368,7 +368,7 @@ impl Drop for CachePage {
         if desc.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
             // The allocator's free lists share the descriptor's link words
             // with the LRU lists, so a frame is freed only once it is off them.
-            assert_eq!(desc.pflags() as u8 & (lru::ON_LRU | lru::ISOLATED), 0, "a frame freed while the LRU links it");
+            assert_eq!(desc.pflags() as u8 & (lru::LISTED | lru::HELD), 0, "a frame freed while the LRU links it");
             if QUARANTINE.with(core::cell::Cell::get) {
                 // SAFETY: the last reference to a host frame; it is kept and not reused while quarantined.
                 unsafe { core::ptr::write_bytes(self.ptr(), FREED_BYTE, PAGE_SIZE as usize) };
