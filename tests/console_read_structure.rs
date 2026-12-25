@@ -189,7 +189,7 @@ fn data_signal_and_immediate_controls_remain_observable() {
         &read("kernel/src/syscall/mod.rs"),
         "check_signals_for_restartable_wait",
     ));
-    assert!(restartable.contains("true=>Some(errno::ERESTARTSYS)"));
+    assert!(restartable.contains("true=>Some(errno::RESTART_CALL)"));
     assert!(restartable.contains("false=>Some(errno::EINTR)"));
     assert!(helper.contains("queue.take_waiter(tid);queue.leave_for(tid);"));
     let handlers = compact(&read("kernel/src/syscall/handlers.rs"));

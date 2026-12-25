@@ -37,12 +37,6 @@ pub fn needs_action_on_return_to_user(process: &Process) -> bool {
         && (has_deliverable_signals(process) || process.job.stopped.is_some())
 }
 
-/// Interruptible waits use the same eligibility check as signal delivery.
-#[inline]
-pub fn has_interrupting_signals(process: &Process) -> bool {
-    process.signals.has_interrupting_signals()
-}
-
 /// Result of signal delivery
 pub enum SignalDeliveryResult {
     /// No signals were delivered

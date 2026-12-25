@@ -203,7 +203,7 @@ fn quiet_wait_query(selector: Selector, options: u32) -> Option<u64> {
 
 /// Wait for a state change `options` asks for, blocking unless WNOHANG.
 /// Ok(None) only for WNOHANG with nothing to report. A signal interrupts the
-/// wait with EINTR, or ERESTARTSYS when it is to be restarted.
+/// wait with EINTR, or RESTART_CALL when the call is to run again.
 ///
 /// A parent polling with WNOHANG asks the same question over and over, and
 /// each scan holds PROCESS_MANAGER. Every

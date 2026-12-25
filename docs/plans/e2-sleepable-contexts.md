@@ -210,7 +210,7 @@ park::wait(queue, cond, deadline, mode) -> WaitEnd
                   release the baseline (and E2.2's publication level, §3.2); switch out
   4. on every end, from step 2 on: unlink each node tagged seq, cancel the deadline, state := Running,
      restore the entry depth and the entry interrupt mask                         (B1 req. 6, 9)
-  -> WaitEnd::{Condition, Woken, Timeout, Interrupted(EINTR | ERESTARTSYS), Killed, NoMemory}
+  -> WaitEnd::{Condition, Woken, Timeout, Interrupted(EINTR | RESTART_CALL), Killed, NoMemory}
 ```
 
 - **Wait identity.** `wait_seq` is a per-thread counter, distinct from the process-manager `WaitEpoch`

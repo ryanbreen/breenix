@@ -325,8 +325,8 @@ pub struct Process {
     #[allow(dead_code)]
     pub id: ProcessId,
 
-    /// Forked and has not exec'd since (Linux's PF_FORKNOEXEC). Such a child
-    /// carries its parent's name; exit accounting still tells it apart.
+    /// Forked and has not exec'd since. Such a child carries its parent's
+    /// name; exit accounting still tells it apart.
     pub forked_without_exec: bool,
 
     /// Process group ID (for job control)
@@ -386,7 +386,7 @@ pub struct Process {
 
     /// Where exec wrote the argument strings in the process's memory: their
     /// start address, argv byte length and following environment byte length. /proc/[pid]/cmdline reads them from there,
-    /// so a program that rewrites its argv shows the new bytes, as on Linux.
+    /// so a program that rewrites its argv shows the new bytes.
     pub cmdline_area: Option<(u64, u64, u64)>,
 
     /// Milliseconds after boot at which the process was created. Exec keeps it.
@@ -1174,7 +1174,7 @@ impl Process {
 
     /// A row `clone(CLONE_THREAD)` made for a thread of another row's
     /// process. It is no process's child: it raises no SIGCHLD, no wait can
-    /// report it, and it is reaped as it exits (Linux's `exit_signal` of -1).
+    /// report it, and it is reaped as it exits.
     pub fn is_non_leader_thread(&self) -> bool {
         self.thread_group_id.is_some_and(|group| group != self.id.as_u64())
     }

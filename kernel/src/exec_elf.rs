@@ -194,7 +194,6 @@ impl Headers {
         let mut image_size = 0u64;
         let mut data_size = 0u64;
         let mut explicit_phdr = None;
-        let mut mapped_phdr = None;
         #[cfg(all(not(test), target_arch = "aarch64"))]
         let mut load_base = u64::MAX;
         for ph in table.chunks_exact(PHDR).map(ProgramHeader::parse) {
@@ -233,16 +232,6 @@ impl Headers {
             if ph.flags & 1 != 0 && (ph.address..memory_end).contains(&entry) {
                 executable_entry = true;
             }
-            if phoff >= ph.offset && table_end <= file_end {
-                let address = ph.address + (phoff - ph.offset);
-                // The x86 loader picked the first containing load and the ARM
-                // loader the last one. Normal layouts have just one.
-                if machine == EM_X86_64 {
-                    mapped_phdr = mapped_phdr.or(Some(address));
-                } else {
-                    mapped_phdr = Some(address);
-                }
-            }
             let bytes = (((ph.address % PAGE as u64) + ph.memsz + PAGE as u64 - 1)
                 / PAGE as u64) * PAGE as u64;
             image_size = image_size.checked_add(bytes).ok_or(Errno(ENOEXEC))?;
@@ -253,19 +242,17 @@ impl Headers {
             #[cfg(all(not(test), target_arch = "aarch64"))]
             { load_base = load_base.min(ph.address); }
         }
-        if !executable_entry
-            || (interpreter_path.is_some() && (mapped_phdr.is_none()
-                || (explicit_phdr.is_some() && explicit_phdr != mapped_phdr)))
-        {
+        if !executable_entry {
             return Err(Errno(ENOEXEC));
         }
+        let phdr_vaddr: u64 = todo!();
         Ok(Self {
             kind,
             machine,
             entry,
             table,
             interpreter_path,
-            phdr_vaddr: explicit_phdr.or(mapped_phdr).unwrap_or(0),
+            phdr_vaddr,
             first_page,
             segments_end: (max_end + PAGE as u64 - 1) & !(PAGE as u64 - 1),
             load_align,

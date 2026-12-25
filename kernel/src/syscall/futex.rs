@@ -25,7 +25,7 @@ use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
 #[cfg(target_arch = "x86_64")]
 use x86_64::{structures::paging::{Page, Size4KiB}, VirtAddr};
 
-/// Futex operation codes (Linux-compatible).
+/// Futex operation codes.
 const FUTEX_WAIT: u32 = 0;
 const FUTEX_WAKE: u32 = 1;
 const FUTEX_REQUEUE: u32 = 3;
@@ -42,9 +42,7 @@ const FUTEX_WAITERS: u32 = 0x8000_0000;
 const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
 /// The owner's thread ID in a priority-inheritance futex word.
 const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
-/// The longest chain of owners, each blocked on a futex the next owns, that
-/// FUTEX_LOCK_PI follows: a longer one fails with EDEADLK.
-const PI_CHAIN_MAX: usize = 1024;
+const PI_CHAIN_MAX: usize = todo!();
 /// The futex is private to the calling process: no other process maps it.
 const FUTEX_PRIVATE_FLAG: u32 = 128;
 /// FUTEX_WAIT_BITSET's absolute timeout is on CLOCK_REALTIME, not
@@ -795,7 +793,6 @@ fn futex(
 ) -> SyscallResult {
     let cmd = op & FUTEX_CMD_MASK;
     let private = op & FUTEX_PRIVATE_FLAG != 0;
-    // Only FUTEX_WAIT_BITSET takes a CLOCK_REALTIME deadline (Linux).
     if op & FUTEX_CLOCK_REALTIME != 0 && cmd != FUTEX_WAIT_BITSET {
         return SyscallResult::Err(super::errno::ENOSYS as u64);
     }

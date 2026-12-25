@@ -29,7 +29,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::process::Process;
 use crate::process::ProcessId;
 use crate::signal::constants::{NSIG, SIG_DFL};
-use crate::syscall::errno::{EINTR, ENOMEM, ERESTARTSYS, ESRCH};
+use crate::syscall::errno::{EINTR, ENOMEM, ESRCH, RESTART_CALL};
 use crate::syscall::SyscallResult;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
@@ -214,13 +214,12 @@ impl Waiters {
 }
 
 /// The errno of msgsnd and msgrcv when their wait ends with `error`: ENOMEM
-/// when the wait could not reserve its place on the queue; otherwise as
-/// Linux's ERESTARTNOHAND gives it: EINTR when a pending signal will run a
-/// handler or kill the process, whatever SA_RESTART says, and ERESTARTSYS
-/// for anything else, which the return path turns into the call made again
-/// (after a job-control stop, once the process continues). The answer rests
-/// on the pending signals, not on the stop state, which a SIGCONT's default
-/// action can clear before this runs.
+/// when the wait could not reserve its place on the queue; otherwise EINTR
+/// when a pending signal will run a handler or kill the process, whatever
+/// SA_RESTART says, and RESTART_CALL for anything else, which the return path
+/// turns into the call made again (after a job-control stop, once the process
+/// continues). The answer rests on the pending signals, not on the stop state,
+/// which a SIGCONT's default action can clear before this runs.
 pub(crate) fn interrupted_unless_handled(error: u64) -> i32 {
     if error == ENOMEM as u64 {
         return ENOMEM;
@@ -241,7 +240,7 @@ pub(crate) fn interrupted_unless_handled(error: u64) -> i32 {
     if handled {
         EINTR
     } else {
-        ERESTARTSYS
+        RESTART_CALL
     }
 }
 

@@ -1686,8 +1686,7 @@ impl ProcessManager {
 
     /// Create a new process from an ELF binary with argc/argv support (ARM64 version)
     ///
-    /// This is like `create_process` but also sets up argc/argv on the stack
-    /// following the Linux ABI convention:
+    /// This is like `create_process` but also sets up argc/argv on the stack.
     ///
     /// Stack layout at _start (from high to low addresses):
     /// - argv strings (null-terminated)
@@ -1876,7 +1875,7 @@ impl ProcessManager {
             return Err("Process page table not available for stack mapping");
         };
 
-        // Set up argc/argv/envp/auxv on the stack following Linux ABI
+        // Set up argc/argv/envp/auxv on the stack.
         // The stack is now mapped, so we can write to it via physical addresses
         process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, envp));
         let initial_sp = if let Some(ref page_table) = space.tables.table {
@@ -2394,25 +2393,12 @@ impl ProcessManager {
         ReapOutcome::Claimed(evicted)
     }
 
-    /// The credentials `pid` runs `image` with if its exec commits
-    /// (`ProcessCredentials::after_exec`). The working directory counts as
-    /// shared when a live row of another process holds it through `CLONE_FS`;
-    /// the other threads of the caller's own process end before the image
-    /// runs (`syscall::exec::kill_other_threads`).
     pub(crate) fn credentials_after_exec(
         &self,
         pid: ProcessId,
         image: super::credentials::ExecIdentity,
     ) -> Option<super::credentials::ProcessCredentials> {
-        let process = self.processes.live_row(&pid)?;
-        let group = process.thread_group_id.unwrap_or(pid.as_u64());
-        let shared_fs = self.iter_processes().any(|(other, row)| {
-            other != pid
-                && !row.is_terminated()
-                && row.thread_group_id.unwrap_or(other.as_u64()) != group
-                && row.cwd.same_as(&process.cwd)
-        });
-        Some(process.cred.after_exec(image, shared_fs))
+        todo!()
     }
 
     /// Whether another live row, a thread or a process, shares `pid`'s root
@@ -3697,10 +3683,6 @@ impl ProcessManager {
     /// fork's child table, bindings and row go to `abandoned`. The claim, whose
     /// copy has ended (`ForkCopy::copy`), goes back to the caller to drop once
     /// the child is published or abandoned.
-    ///
-    /// A parent whose group is exiting, by a group exit or a fatal signal
-    /// that arrived during the copy, gets no child, as a clone in a dying
-    /// group gets no thread (Linux's copy_process makes the same check).
     fn end_fork_copy(
         &mut self,
         fork: ForkCopy,
@@ -5005,8 +4987,7 @@ impl ProcessManager {
 
     /// Replace a process's address space with a new program (exec) with argv support
     ///
-    /// This is the extended version of exec_process that sets up argc/argv on the stack
-    /// following the Linux/FreeBSD ABI convention:
+    /// This is the extended version of exec_process that sets up argc/argv on the stack.
     ///
     /// Stack layout at _start (from high to low addresses):
     /// - argv strings (null-terminated)

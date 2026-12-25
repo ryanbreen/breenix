@@ -159,7 +159,6 @@ pub unsafe fn load_elf_kernel_space(data: &[u8]) -> Result<LoadedElf, &'static s
     let mut max_segment_end: u64 = 0;
     let mut min_load_addr: u64 = u64::MAX;
     let mut phdr_vaddr: Option<u64> = None;
-    let mut mapped_phdr_vaddr: Option<u64> = None;
 
     // Process program headers
     let ph_offset = header.phoff as usize;
@@ -198,22 +197,6 @@ pub unsafe fn load_elf_kernel_space(data: &[u8]) -> Result<LoadedElf, &'static s
             }
             load_segment(data, ph)?;
 
-            let phdr_end = header
-                .phoff
-                .checked_add(header.phnum as u64 * header.phentsize as u64)
-                .ok_or("Program header range overflow")?;
-            let file_end = ph
-                .p_offset
-                .checked_add(ph.p_filesz)
-                .ok_or("Segment file range overflow")?;
-            if header.phoff >= ph.p_offset && phdr_end <= file_end {
-                mapped_phdr_vaddr = Some(
-                    ph.p_vaddr
-                        .checked_add(header.phoff - ph.p_offset)
-                        .ok_or("Program header address overflow")?,
-                );
-            }
-
             // Track address range
             if ph.p_vaddr < min_load_addr {
                 min_load_addr = ph.p_vaddr;
@@ -250,7 +233,7 @@ pub unsafe fn load_elf_kernel_space(data: &[u8]) -> Result<LoadedElf, &'static s
         min_load_addr
     };
     // Both ARM loaders map absolute p_vaddr addresses (load bias zero).
-    let phdr_vaddr = phdr_vaddr.or(mapped_phdr_vaddr).unwrap_or(0);
+    let phdr_vaddr: u64 = todo!();
 
     crate::serial_println!(
         "[elf] Loaded: base={:#x}, end={:#x}, entry={:#x}",
@@ -342,8 +325,7 @@ use crate::memory::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4K
 
 /// Load ELF into a specific page table (for process isolation)
 ///
-/// This function loads an ARM64 ELF binary into a process's page table,
-/// using physical memory access from kernel space (Linux-style approach).
+/// This function loads an ARM64 ELF binary into a process's page table.
 /// The kernel never switches to the process page table during loading.
 ///
 /// # Arguments
@@ -372,7 +354,6 @@ pub fn load_elf_into_page_table(
     let mut max_segment_end: u64 = 0;
     let mut min_load_addr: u64 = u64::MAX;
     let mut phdr_vaddr: Option<u64> = None;
-    let mut mapped_phdr_vaddr: Option<u64> = None;
 
     // Process program headers
     let ph_offset = header.phoff as usize;
@@ -414,22 +395,6 @@ pub fn load_elf_into_page_table(
             }
             load_segment_into_page_table(data, ph, page_table)?;
 
-            let phdr_end = header
-                .phoff
-                .checked_add(header.phnum as u64 * header.phentsize as u64)
-                .ok_or("Program header range overflow")?;
-            let file_end = ph
-                .p_offset
-                .checked_add(ph.p_filesz)
-                .ok_or("Segment file range overflow")?;
-            if header.phoff >= ph.p_offset && phdr_end <= file_end {
-                mapped_phdr_vaddr = Some(
-                    ph.p_vaddr
-                        .checked_add(header.phoff - ph.p_offset)
-                        .ok_or("Program header address overflow")?,
-                );
-            }
-
             // Track address range
             if ph.p_vaddr < min_load_addr {
                 min_load_addr = ph.p_vaddr;
@@ -452,7 +417,7 @@ pub fn load_elf_into_page_table(
         min_load_addr
     };
     // Both ARM loaders map absolute p_vaddr addresses (load bias zero).
-    let phdr_vaddr = phdr_vaddr.or(mapped_phdr_vaddr).unwrap_or(0);
+    let phdr_vaddr: u64 = todo!();
 
     log::debug!(
         "[elf-arm64] Loaded: base={:#x}, end={:#x}, entry={:#x}",
@@ -550,7 +515,6 @@ fn load_segment_into_page_table(
             let file_data_start = (file_start as u64 + copy_start_in_file) as usize;
             let copy_size = (copy_end_in_file - copy_start_in_file) as usize;
 
-            // Copy data using physical memory access (Linux-style approach)
             unsafe {
                 let src = data.as_ptr().add(file_data_start);
                 let dst = phys_ptr.add(page_offset);

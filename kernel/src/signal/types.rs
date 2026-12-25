@@ -662,19 +662,6 @@ impl SignalMirror {
         first_to_deliver(self.deliverable(thread))
     }
 
-    /// Whether a restartable wait this thread's next deliverable signal
-    /// interrupts is resumed: `SignalState::interruption_restarts`. None
-    /// while the dispositions are being rewritten.
-    pub fn restarts(&self, thread: &ThreadSignals) -> Option<bool> {
-        match self.next_deliverable(thread) {
-            Some(sig) => {
-                let action = self.action(sig)?;
-                Some(!action.is_handler() || action.flags & SA_RESTART != 0)
-            }
-            None => Some(true),
-        }
-    }
-
     /// Whether a stop is in force or a stop signal is pending: what makes a
     /// wait or a return to user mode hold the thread, which reads the row.
     pub fn stop_possible(&self) -> bool {
@@ -1213,12 +1200,6 @@ impl SignalState {
     #[inline]
     pub fn has_deliverable_signals(&self) -> bool {
         self.takeable(self.pending_set()) != 0
-    }
-
-    /// Interruptible waits use the same disposition decision as delivery.
-    #[inline]
-    pub fn has_interrupting_signals(&self) -> bool {
-        self.has_deliverable_signals()
     }
 
     /// Whether a restartable wait this state's next deliverable signal

@@ -606,13 +606,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         }
     }
 
-    // A wait a signal interrupted, to be resumed (SA_RESTART): return to the
-    // 2-byte `int 0x80` with the syscall number back in RAX, so the syscall
-    // runs again after any handler. The arguments are untouched.
-    if matches!(result, SyscallResult::Err(e) if e == super::errno::ERESTARTSYS as u64) {
-        frame.rax = syscall_num;
-        frame.rip -= 2;
-    }
+    todo!("a result of RESTART_CALL");
 
     // CRITICAL: Check for pending signals before returning to userspace
     // This is required for POSIX compliance - signals must be delivered on syscall return.

@@ -736,46 +736,8 @@ pub fn check_signals_for_wait() -> Option<i32> {
     }
 }
 
-/// `check_signals_for_eintr` for a wait that SA_RESTART resumes: blocking
-/// read and write on pipes, FIFOs, sockets and terminals, wait4, accept, a
-/// blocking FIFO open and F_SETLKW. Returns Some(EINTR) when the interrupting
-/// signal will run a handler installed without SA_RESTART, and
-/// Some(ERESTARTSYS) otherwise, which the syscall return path turns into a
-/// re-execution of the syscall once any handler has run.
 pub fn check_signals_for_restartable_wait() -> Option<i32> {
-    // A deliverable signal decides it from the thread's copies of its row's
-    // signal state, without PROCESS_MANAGER; a possible stop, or a
-    // disposition being rewritten, reads the row.
-    let signals = signal_wait_signals()?;
-    if signals.mirror.interrupting(&signals) {
-        if let Some(restarts) = signals.mirror.restarts(&signals) {
-            return Some(if restarts { errno::ERESTARTSYS } else { errno::EINTR });
-        }
-    }
-    let thread_id = signal_wait_thread()?;
-
-    let manager_guard = crate::process::manager();
-    let restarts = manager_guard.as_ref().and_then(|manager| {
-        let (_pid, process) = manager.find_process_by_thread(thread_id)?;
-        if crate::signal::delivery::has_interrupting_signals(process) {
-            Some(process.signals.interruption_restarts())
-        } else if crate::signal::delivery::stop_pending_or_in_force(process) {
-            // kill takes a stop at once and reports it to the parent when no
-            // thread of the group can run. A thread on its way into this wait
-            // then found nothing pending and slept, unheld and unreported, so
-            // the parent's waitpid(WUNTRACED) never saw the stop. Leave the
-            // wait as Linux does: the return path holds the thread, which
-            // completes the report, and the call restarts after SIGCONT.
-            Some(true)
-        } else {
-            None
-        }
-    });
-    drop(manager_guard);
-    match restarts? {
-        true => Some(errno::ERESTARTSYS),
-        false => Some(errno::EINTR),
-    }
+    todo!()
 }
 
 /// Match the IDT entry alias used when the kernel is linked in low memory.

@@ -86,32 +86,6 @@ fn biased_address(address: u64, base: VirtAddr) -> Result<VirtAddr, &'static str
     user_address(address)
 }
 
-fn mapped_program_headers(
-    header: &Elf64Header,
-    ph: &Elf64ProgramHeader,
-    vaddr: u64,
-) -> Result<Option<u64>, &'static str> {
-    let size = (header.phnum as u64)
-        .checked_mul(header.phentsize as u64)
-        .ok_or("Program header overflow")?;
-    let end = header
-        .phoff
-        .checked_add(size)
-        .ok_or("Program header overflow")?;
-    let file_end = ph
-        .p_offset
-        .checked_add(ph.p_filesz)
-        .ok_or("Segment file range overflow")?;
-    if header.phoff >= ph.p_offset && end <= file_end {
-        let address = vaddr
-            .checked_add(header.phoff - ph.p_offset)
-            .ok_or("Program header address overflow")?;
-        user_address(address)?;
-        return Ok(Some(address));
-    }
-    Ok(None)
-}
-
 /// Load an ELF64 binary into memory
 pub fn load_elf(data: &[u8]) -> Result<LoadedElf, &'static str> {
     load_elf_at_base(data, VirtAddr::zero())
@@ -183,7 +157,6 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
     let mut max_segment_end = 0u64;
     // Track PT_PHDR for auxv
     let mut phdr_vaddr: Option<u64> = None;
-    let mut mapped_phdr_vaddr: Option<u64> = None;
 
     for i in 0..ph_count {
         let ph = read_program_header(data, &header, i)?;
@@ -214,7 +187,6 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
 
             // Calculate end of this segment (vaddr + memsz) considering base offset
             let vaddr = biased_address(ph.p_vaddr, base_offset)?.as_u64();
-            mapped_phdr_vaddr = mapped_phdr_vaddr.or(mapped_program_headers(&header, &ph, vaddr)?);
             let segment_end = vaddr
                 .checked_add(ph.p_memsz)
                 .ok_or("Segment address overflow")?;
@@ -230,9 +202,7 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
         .ok_or("Heap address overflow")?
         & !0xfff;
 
-    // AT_PHDR is a mapped address, not a file offset. Match the PT_LOAD
-    // containing e_phoff, including that segment's load bias and file offset.
-    let phdr_vaddr = phdr_vaddr.or(mapped_phdr_vaddr).unwrap_or(0);
+    let phdr_vaddr: u64 = todo!();
 
     // The entry point should be the header entry point directly
     // since our userspace binaries are compiled with absolute addresses
@@ -420,7 +390,6 @@ pub fn load_elf_into_page_table(
     let mut max_segment_end = 0u64;
     // Track PT_PHDR for auxv
     let mut phdr_vaddr: Option<u64> = None;
-    let mut mapped_phdr_vaddr: Option<u64> = None;
 
     // Load program segments
     for i in 0..header.phnum {
@@ -449,8 +418,6 @@ pub fn load_elf_into_page_table(
                 data_size = data_size.checked_add(bytes).ok_or("Data size overflow")?;
             }
             load_segment_into_page_table(data, &ph, page_table)?;
-            mapped_phdr_vaddr =
-                mapped_phdr_vaddr.or(mapped_program_headers(&header, &ph, ph.p_vaddr)?);
 
             // Calculate end of this segment (vaddr + memsz)
             let segment_end = ph
@@ -470,7 +437,7 @@ pub fn load_elf_into_page_table(
         & !0xfff;
 
     // This loader maps absolute p_vaddr addresses (load bias zero).
-    let phdr_vaddr = phdr_vaddr.or(mapped_phdr_vaddr).unwrap_or(0);
+    let phdr_vaddr: u64 = todo!();
 
     log::info!(
         "ELF loaded: segments end at {:#x}, heap will start at {:#x}",
@@ -492,10 +459,6 @@ pub fn load_elf_into_page_table(
 }
 
 /// Load a program segment into a specific page table
-///
-/// Linux-style approach: Never switch to process page table during ELF loading.
-/// Instead, use physical memory access to write to process pages from kernel space.
-/// This prevents page table switching crashes and follows OS-standard practices.
 fn load_segment_into_page_table(
     data: &[u8],
     ph: &Elf64ProgramHeader,
@@ -589,7 +552,6 @@ fn load_segment_into_page_table(
             let file_data_start = (file_start as u64 + copy_start_in_file) as usize;
             let copy_size = (copy_end_in_file - copy_start_in_file) as usize;
 
-            // Copy using physical memory access (Linux-style approach)
             unsafe {
                 let src = data.as_ptr().add(file_data_start);
                 let dst = phys_ptr.add(page_offset);
@@ -606,7 +568,7 @@ fn load_segment_into_page_table(
     }
 
     log::trace!(
-        "Successfully loaded segment with {} pages using Linux-style physical memory access",
+        "Successfully loaded segment with {} pages through the direct map",
         (end_addr.as_u64() - vaddr.align_down(4096u64).as_u64()) / 4096 + 1
     );
 

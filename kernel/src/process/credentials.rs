@@ -195,38 +195,8 @@ impl ProcessCredentials {
         Ok(())
     }
 
-    /// The credentials an exec of `image` leaves: its set-ID bits replace the
-    /// effective IDs, then the saved IDs take the effective ones, whether or
-    /// not any bit was set. Under no_new_privs the bits are ignored
-    /// (PR_SET_NO_NEW_PRIVS(2const)), whoever the caller is. Each exec of
-    /// both architectures takes its credentials from here
-    /// (`ProcessManager::credentials_after_exec`).
-    ///
-    /// `shared_fs` says another process shares the caller's working
-    /// directory, root directory and umask (CLONE_FS) and outlives the exec.
-    /// Unless the caller is already privileged, such an exec gains no identity:
-    /// the effective IDs fall back to the real ones. The hazard is the sharer,
-    /// which keeps the caller's identity: it could chdir or chroot the
-    /// privileged program out from under it, or change the mask its files are
-    /// created with, while the program runs with an identity the sharer lacks.
     pub fn after_exec(&self, image: ExecIdentity, shared_fs: bool) -> Self {
-        let mut new = self.clone();
-        let image = if self.no_new_privs { ExecIdentity::default() } else { image };
-        if let Some(uid) = image.uid {
-            new.euid = uid;
-        }
-        if let Some(gid) = image.gid {
-            new.egid = gid;
-        }
-        let gains = new.euid != self.uid || new.egid != self.gid;
-        if shared_fs && gains && !self.privileged() {
-            new.euid = new.uid;
-            new.egid = new.gid;
-        }
-        new.suid = new.euid;
-        new.sgid = new.egid;
-        new.inspection_blocked = new.euid != self.euid || new.egid != self.egid;
-        new
+        todo!()
     }
 
     /// Whether a program running with these credentials must start in secure
