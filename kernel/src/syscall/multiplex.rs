@@ -78,15 +78,20 @@ impl WaitSet {
                 _ => {}
             }
         }
-        if wanted & events::POLLOUT != 0 {
-            match &entry.kind {
-                FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
-                    let queue = pipe.lock().write_waiters.clone();
-                    self.add(Source::Queue(queue))?;
-                    watched = true;
-                }
-                _ => {}
+        // The write end tells of its last reader's leaving (POLLERR) whatever is
+        // asked for, and that wakes the same queue as room does.
+        match &entry.kind {
+            FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) => {
+                let queue = pipe.lock().write_waiters.clone();
+                self.add(Source::Queue(queue))?;
+                watched = true;
             }
+            FdKind::FifoReadWrite(_, pipe, _) if wanted & events::POLLOUT != 0 => {
+                let queue = pipe.lock().write_waiters.clone();
+                self.add(Source::Queue(queue))?;
+                watched = true;
+            }
+            _ => {}
         }
         match &entry.kind {
             // A socket whose protocol publishes through notify() wakes the

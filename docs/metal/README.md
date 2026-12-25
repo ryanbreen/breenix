@@ -1239,10 +1239,11 @@ oracle logs in with it: `[BSSH_PUBKEY_ORACLE:right=ok:wrong=refused:PASS]` for t
 
 After its boot checks and boot script, init supervises the services in `/etc/breenix/services`
 (format and restart policy in `libs/libbreenix/src/services.rs`; the shipped tables are
-`libs/libbreenix/src/service-tables/`). On x86 the table holds sshd, the loopback SSH check,
+`libs/libbreenix/src/service-tables/`). On x86 the table holds syslogd, sshd, the loopback SSH check,
 blogd, `ntp` (the time client) and the gettys on tty2 to tty6 and the console. The table is a
 factory file: on persistent installs init's `etc-reconcile` step installs it, replaces an unchanged
-table with the new image's, and keeps a local edit with a `.factory` sibling. A paired flash's
+table with the new image's, and keeps a local edit with a `.factory` sibling. A table that
+`bdev sync-userland` brings to a running system is installed the same way at its next boot. A paired flash's
 trial stages those changes under `/run/breenix/etc` and writes `/etc` only on the committed pair's
 boot.
 
@@ -1306,7 +1307,11 @@ A stream line over 4096 bytes is discarded through its newline and records
 `lost lines=1` with the stream and reason. init counts failed pipe-log writes and
 reports them on the next successful write. An unavailable log sink does not block
 service startup: init drains the pipes, counts discarded lines and retries the sink.
-blogd uses `/proc/kmsg-sequence`, a
+syslogd takes the messages of logger(1) and syslog(3) at `/dev/log` and writes them as
+`/etc/syslog.conf` says: those of the auth facilities to `/var/log/auth.log`, the others to
+`/var/log/syslog`. blogd rotates both files at 1 MiB and keeps four archives of each.
+blogd drains `/dev/kmsg` to learn whether the kernel logged anything, and only then, or after
+a minute, reads `/proc/kmsg-sequence`, a
 root-only snapshot carrying absolute raw-byte offsets and a hex payload, to
 append new kernel records to `kernel.log` with the same format and rotation.
 When the ring has overwritten unread bytes it records the exact missing byte
@@ -1952,9 +1957,10 @@ firmware hands over the local APIC enabled in x2APIC mode at the architectural b
 
 **Log volume.** From `Kernel entry point reached` to `[metal] kernel idle` the production kernel writes 379 log
 lines, 28,952 bytes on the wire with CR LF line ends: 2.51 s of the UART at 115200 baud, within the 5.3 s from entry
-to idle. That is within the few seconds the plan allows, so the console has no quiet level. After idle the kernel's
-dispatch census adds one line a second, about 330 bytes, 2.9% of the UART; the suites' lanes weigh that against
-their own output once a root exists. claim-lint:ok: measured on the `--ramdisk` first-light boot above.
+to idle. That is within the few seconds the plan allows, so the console has no quiet level. After idle it
+writes nothing by itself: the dispatch census reads its ledger once a second, keeps the reading in memory
+(`DISPATCH_STRANDED` in `/proc/trace/counters`), and writes a line when a thread has stayed stranded for 15 readings
+or when such a thread runs after all. claim-lint:ok: measured on the `--ramdisk` first-light boot above.
 
 
 ## First-light review repairs

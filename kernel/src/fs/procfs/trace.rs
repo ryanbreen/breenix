@@ -294,6 +294,9 @@ pub fn generate_counters() -> Result<String, i32> {
     #[cfg(target_arch = "aarch64")]
     append_net_pci_diag(&mut output)?;
 
+    #[cfg(target_arch = "x86_64")]
+    output.append_fmt(format_args!("{}\n", crate::task::dispatch_strand_census::Record))?;
+
     super::receive_counters::append_receive_counters(&mut output).map_err(oom)?;
 
     if count == 0 {
