@@ -21,10 +21,10 @@ use libbreenix::netdev::{self, InterfaceRequest, SIOCSIFADDR, SIOCSIFFLAGS, SIOC
 use libbreenix::memory::{self, MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
 use libbreenix::process::{self, ForkResult};
 use libbreenix::signal::{Sigaction, StackT};
+use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_DGRAM, SOCK_STREAM};
 use breenix_suite::suite::prerequisites;
 use breenix_suite::suite::{case, case_ms_left, category, check, fail, suite, CaseError, CaseResult, Suite};
 #[cfg(target_arch = "aarch64")]
-use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_DGRAM, SOCK_STREAM};
 use libbreenix::syscall::raw;
 use libbreenix::time;
 use libbreenix::types::Fd;
