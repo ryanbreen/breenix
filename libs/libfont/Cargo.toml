@@ -2,7 +2,7 @@
 name = "libfont"
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
 description = "TrueType font parser and anti-aliased rasterizer for Breenix"
 
 [workspace]

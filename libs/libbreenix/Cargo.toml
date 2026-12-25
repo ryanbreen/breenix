@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Ryan Breen"]
 description = "Breenix userspace system call library"
-license = "MIT OR Apache-2.0"
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
 
 # This is a standalone library, not part of the kernel workspace
 [workspace]

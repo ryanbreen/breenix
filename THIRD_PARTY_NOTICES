@@ -1,9 +1,9 @@
 # Third-party notices
 
-Breenix's own material is licensed under the MIT License (LICENSE-MIT) or the
-Apache License, Version 2.0 (LICENSE-APACHE), at your option. That does not
-replace the licenses, copyright notices, or redistribution conditions of
-third-party material, which keeps its own terms.
+Breenix's own material is licensed under the GNU General Public License, version
+2 only (LICENSE), with the permissions in EXCEPTIONS.md. Neither replaces the
+licenses, copyright notices, or redistribution conditions of third-party
+material, which keeps its own terms.
 
 This inventory records the material present on 2026-12-25. Existing component
 license files remain authoritative. Dependencies fetched by Cargo, the Rust
@@ -120,23 +120,25 @@ and not from a comparison with the tutorials' code.
 
 Each patch below changes a few lines of another project, whose source is not in
 this tree. A patch holds lines of the file it changes, and those keep that
-project's license. The lines that Breenix adds have Breenix's license.
+project's license. The lines that Breenix adds have the same license as the file
+they change, not Breenix's. So do Breenix's lines in the Rust fork that
+`rust-fork.toml` names, whose license is MIT OR Apache-2.0.
 
 | Patch | Project | Copyright | License |
 |---|---|---|---|
 | `toolchain/rust-host/k3/patches/libcxx-breenix-locale.patch` | libc++, in the [LLVM Project](https://github.com/llvm/llvm-project) | The LLVM Project's contributors | Apache-2.0 WITH LLVM-exception: [text](licenses/Apache-2.0-LLVM-exception.txt) |
 | `toolchain/rust-host/k4/patches/llvm-support-breenix.patch` | LLVM, in the [LLVM Project](https://github.com/llvm/llvm-project) | The LLVM Project's contributors | Apache-2.0 WITH LLVM-exception: [text](licenses/Apache-2.0-LLVM-exception.txt) |
 | `toolchain/rust-host/k5/patches/compiler-rt-breenix-profile.patch` | compiler-rt, in the [LLVM Project](https://github.com/llvm/llvm-project) | The LLVM Project's contributors | Apache-2.0 WITH LLVM-exception: [text](licenses/Apache-2.0-LLVM-exception.txt) |
-| `toolchain/rust-host/k5/patches/errno-0.3.12-breenix.patch` | [errno](https://github.com/lambda-fairy/rust-errno) 0.3.12 | Copyright (c) 2014 Chris Wong | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
-| `toolchain/rust-host/k5/patches/getrandom-0.2.16-breenix.patch` | [getrandom](https://github.com/rust-random/getrandom) 0.2.16 | Copyright (c) 2018-2024 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k5/patches/errno-0.3.12-breenix.patch` | [errno](https://github.com/lambda-fairy/rust-errno) 0.3.12 | Copyright (c) 2014 Chris Wong | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
+| `toolchain/rust-host/k5/patches/getrandom-0.2.16-breenix.patch` | [getrandom](https://github.com/rust-random/getrandom) 0.2.16 | Copyright (c) 2018-2024 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
 | `toolchain/rust-host/k5/patches/libloading-0.8.8-breenix.patch` | [libloading](https://github.com/nagisa/rust_libloading) 0.8.8 | Copyright © 2015, Simonas Kazlauskas | ISC: [text](licenses/libloading-ISC.txt) |
 | `toolchain/rust-host/k5/patches/nix-0.30.1-breenix.patch` | [nix](https://github.com/nix-rust/nix) 0.30.1 | Copyright (c) 2015 Carl Lerche + nix-rust Authors | MIT: [text](licenses/nix-MIT.txt) |
-| `toolchain/rust-host/k5/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](LICENSE-APACHE) |
-| `toolchain/rust-host/k7/patches/openssl-src-300.5.0+3.5.0-aarch64-breenix.patch` | [openssl-src](https://github.com/alexcrichton/openssl-src-rs) 300.5.0+3.5.0, the crate's own `src/lib.rs` and not OpenSSL | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
-| `toolchain/rust-host/k7/patches/openssl-src-300.5.0+3.5.0-breenix.patch` | [openssl-src](https://github.com/alexcrichton/openssl-src-rs) 300.5.0+3.5.0, the crate's own `src/lib.rs` and not OpenSSL | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
-| `toolchain/rust-host/k7/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](LICENSE-APACHE) |
-| `toolchain/rust-host/k7/patches/socket2-0.5.10-breenix.patch` | [socket2](https://github.com/rust-lang/socket2) 0.5.10 | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
-| `toolchain/targets/e6/std-thread-stack-min.patch` | The Rust standard library, in [Rust](https://github.com/rust-lang/rust) 1.90.0 | The Rust Project's contributors | MIT OR Apache-2.0: [Apache text](LICENSE-APACHE) |
+| `toolchain/rust-host/k5/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](licenses/Apache-2.0.txt) |
+| `toolchain/rust-host/k7/patches/openssl-src-300.5.0+3.5.0-aarch64-breenix.patch` | [openssl-src](https://github.com/alexcrichton/openssl-src-rs) 300.5.0+3.5.0, the crate's own `src/lib.rs` and not OpenSSL | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
+| `toolchain/rust-host/k7/patches/openssl-src-300.5.0+3.5.0-breenix.patch` | [openssl-src](https://github.com/alexcrichton/openssl-src-rs) 300.5.0+3.5.0, the crate's own `src/lib.rs` and not OpenSSL | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
+| `toolchain/rust-host/k7/patches/rustix-1.0.7-breenix.patch` | [rustix](https://github.com/bytecodealliance/rustix) 1.0.7 | Rustix's contributors | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: [Apache text](licenses/Apache-2.0.txt) |
+| `toolchain/rust-host/k7/patches/socket2-0.5.10-breenix.patch` | [socket2](https://github.com/rust-lang/socket2) 0.5.10 | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
+| `toolchain/targets/e6/std-thread-stack-min.patch` | The Rust standard library, in [Rust](https://github.com/rust-lang/rust) 1.90.0 | The Rust Project's contributors | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
 
 ## Embedded dependency fonts
 
@@ -193,7 +195,7 @@ compiler and MIT envytools decoder. Generated SPHs retain the Mesa MIT grant
 in `tools/kepler/compile.cpp` and `vendor/kepler/NOTICES`; their kernel consumer,
 `kernel/src/gpu/gk208/gr/shaders.rs`, retains its original MIT header. The shared
 pipeline definitions and the two new Breenix probe definitions keep the root
-MIT OR Apache-2.0 terms, as do their generated instruction bytes. The
+GPL-2.0-only terms, as do their generated instruction bytes. The
 upstream compiler/decoder sources and notices are unchanged in this unit.
 
 Paths below are relative to `vendor/kepler/`; each row identifies a checked MIT
@@ -838,7 +840,7 @@ of the compiler.
 The header is a reference input, with no linked NVIDIA driver code.
 
 The M7.5 position-based gradient definition in
-`tools/kepler/shaders/gradient.frag.tgsi` is Breenix code under MIT OR Apache-2.0.
+`tools/kepler/shaders/gradient.frag.tgsi` is Breenix code under GPL-2.0-only.
 Its committed `kernel/assets/kepler/gradient-fragment.{bin,sph,json,asm}` outputs
 use the same pinned MIT Mesa compiler, adapted `tools/kepler/compile.cpp` SPH
 logic and MIT envytools decoder listed above. The SPH keeps the Mesa MIT terms;
@@ -867,7 +869,7 @@ checker is Breenix code and does not copy a decoder or compiler implementation.
 The sources and generated outputs under `tests/fixtures/gt710_shader_controls/`
 use the already attributed `tools/kepler/compile.cpp` and vendored Mesa compiler
 and envytools decoder. Generated SPHs retain those MIT attribution terms;
-the shader definitions and code keep Breenix's MIT OR Apache-2.0 terms.
+the shader definitions and code keep Breenix's GPL-2.0-only terms.
 
 
 ## GK208B diagnostic shader program binding (M7 PR 7.3)
@@ -1373,7 +1375,7 @@ GT 710 binary32 and shape probes (milestone 8.4-u1)
 Consumers: kernel/assets/kepler/probe-int-{12..17,20..24}.{asm,bin,json,sph},
 kernel/src/gpu/gk208/gr/shaders.rs and the existing native encoder.
 The TGSI inputs are Breenix's unchanged kernel/src/gpu/virgl/profile/r12-r17
-and r20-r24 definitions, under MIT OR Apache-2.0. The generated
+and r20-r24 definitions, under GPL-2.0-only. The generated
 code, metadata and disassembly retain those terms; generated SPHs retain MIT.
 The pinned compiler and decoder are the previously inventoried MIT Mesa
 24.3.4 (769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de) and MIT envytools
@@ -1394,7 +1396,7 @@ Consumers: kernel/assets/kepler/pipeline-{coverage_spans,line,circle_fill,
 circle_outline,rounded_rect,gradient_v,triangle}.{asm,bin,json,sph},
 kernel/src/gpu/gk208/gr/shaders.rs and the retained native code upload.
 Inputs: the unchanged shared kernel/src/gpu/virgl/pipelines/{8,10..15}.tgsi,
-under MIT OR Apache-2.0, also covering generated code, metadata
+under GPL-2.0-only, also covering generated code, metadata
 and disassembly. Generated SPHs retain the MIT grant recorded above.
 
 The existing pinned MIT Mesa 24.3.4 compiler
@@ -1424,7 +1426,7 @@ f102b82381f3f11cee113d16374c87091db039d9), and Mesa nvc0_tex.c
 (MIT, pinned 769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de). Their full
 copyright and permission notices remain in both consumers' headers.
 The crossing-table packing, constants and snapshot bounds follow Breenix's
-shared VirGL encoder under MIT OR Apache-2.0. The upload in
+shared VirGL encoder under GPL-2.0-only. The upload in
 kernel/src/gpu/gk208/resource.rs reuses its existing attributed native Layout
 and VM/PRAMIN access; no additional external source or shader is imported.
 

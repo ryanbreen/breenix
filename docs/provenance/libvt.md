@@ -19,6 +19,9 @@ done in one change, recorded in "Palette replacement" and "Relicense" at the
 end of this document. libvt is now licensed under MIT OR Apache-2.0. It stays
 at `libs/libvt` until the Wonderland cut moves it.
 
+**Since then.** libvt's home is Wonderland, and `libs/libvt` here is a link to it.
+Breenix's own license is now GPL-2.0-only. libvt's is still MIT OR Apache-2.0.
+
 ## Files
 
 At 8df3b1da the crate has six tracked files:

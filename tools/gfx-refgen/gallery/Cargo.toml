@@ -2,7 +2,7 @@
 name = "gallery-render"
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "GPL-2.0-only"
 description = "Draws every Widget Gallery page on the CPU reference raster, for builders to compare against"
 publish = false
 default-run = "gallery-render"

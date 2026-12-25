@@ -2,7 +2,7 @@
 name = "sync-host-tests"
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "GPL-2.0-only"
 
 # Host checks of the kernel lock types and the lock validator (E2.6a). It
 # compiles kernel/src/sync/lock_core.rs, validator.rs and sleep_lock.rs
