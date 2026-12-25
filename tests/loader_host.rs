@@ -126,6 +126,46 @@ fn interp_handoff_auxv() {
     assert!(matches!(read(&program, 62), Err(Errno(ENOEXEC))));
 }
 
+/// PT_INTERP holds one NUL-terminated pathname and nothing else (gABI ch. 5),
+/// inside the file and at most PATH_MAX bytes long. An error from the file
+/// itself is not a format error.
+#[test]
+fn malformed_interpreter_paths_are_enoexec() {
+    let with_segment = |offset: u64, length: u64, bytes: &[u8]| {
+        let mut program = elf(2, PROGRAM_BASE, PROGRAM_ENTRY, Some(PATH));
+        program.resize(3 * PAGE as usize, 0);
+        put(&mut program, PAGE as usize, bytes);
+        put(&mut program, 64 + 8, &offset.to_le_bytes());
+        put(&mut program, 64 + 32, &length.to_le_bytes());
+        program
+    };
+    let mut longest = vec![b'a'; PAGE as usize];
+    longest[PAGE as usize - 1] = 0;
+    let headers = read(&with_segment(PAGE, PAGE, &longest), 62).unwrap();
+    assert_eq!(headers.interpreter_path(), Some(&longest[..PAGE as usize - 1]));
+    for (offset, length, bytes, what) in [
+        (PAGE, 0, &b""[..], "an empty segment"),
+        (PAGE, 1, b"\0", "an empty pathname"),
+        (PAGE, 5, b"/a\0b\0", "a NUL inside"),
+        (PAGE, 4, b"/a\0\0", "two NULs at the end"),
+        (3 * PAGE - 2, 4, b"", "a segment that ends past the file"),
+        (u64::MAX - 1, 4, b"", "an end that overflows"),
+        (PAGE, u64::MAX, b"", "a length that overflows"),
+    ] {
+        assert!(matches!(read(&with_segment(offset, length, bytes), 62), Err(Errno(ENOEXEC))), "{what}");
+    }
+    let program = with_segment(PAGE, 3, b"/a\0");
+    let refused = Headers::read(&program[..64], program.len() as u64, 62, 1 << 47, &mut |offset, dst| {
+        if offset == PAGE {
+            return Err(Errno(5));
+        }
+        let offset = offset as usize;
+        dst.copy_from_slice(&program[offset..offset + dst.len()]);
+        Ok(())
+    });
+    assert!(matches!(refused, Err(Errno(5))), "a read error passes through");
+}
+
 fn arm_elf(kind: u16, base: u64, entry: u64, path: Option<&[u8]>) -> Vec<u8> {
     let mut bytes = elf(kind, base, entry, path);
     put(&mut bytes, 18, &EM_AARCH64.to_le_bytes());
