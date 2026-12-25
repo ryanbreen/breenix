@@ -5,7 +5,7 @@
 //! - PIT: Millisecond precision (1000 Hz interrupt-driven)
 //! - RTC: Second precision (CMOS real-time clock)
 
-use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 #[cfg(target_arch = "aarch64")]
 pub mod firmware_rtc;
@@ -13,8 +13,10 @@ pub mod rtc;
 pub mod rtc_alarm;
 #[path = "../../../libs/libbreenix/src/clock_slew.rs"]
 mod slew;
+pub(crate) mod rtc_tick;
 mod discipline;
 use discipline::Discipline;
+pub(crate) use discipline::READ as ADJ_READ;
 pub(crate) use discipline::WallSample;
 pub mod time;
 pub mod timer;
@@ -154,12 +156,16 @@ static WALL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static WALL_OFFSET_SECS: AtomicI64 = AtomicI64::new(0);
 static WALL_OFFSET_NANOS: AtomicU64 = AtomicU64::new(0);
 
-const NOMINAL: i64 = timer::MS_PER_TICK as i64 * 1000;
-static FREQ: AtomicI64 = AtomicI64::new(0);
-static TICK: AtomicI64 = AtomicI64::new(NOMINAL);
 static RATE: AtomicI64 = AtomicI64::new(0);
 
-fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Result<bool, u64> {
+/// What the readers' snapshot leaves out. Only the odd half of the sequence
+/// takes it, so nothing ever waits for it. Its base counts from the boot RTC
+/// time, as the snapshot's does.
+static DISCIPLINE: crate::sync::IrqSpinLock<Discipline> = crate::sync::IrqSpinLock::new(Discipline::new());
+
+/// Run `f` on the clock at the given monotonic time, and publish what it did.
+/// After an error nothing has changed.
+fn update_wall<T>(f: impl FnOnce(&mut Discipline, u64) -> Result<T, u64>) -> Result<T, u64> {
     crate::arch_without_interrupts(|| {
         let seq = loop {
             let seq = WALL_SEQUENCE.load(Ordering::Acquire);
@@ -170,26 +176,24 @@ fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Res
         core::sync::atomic::fence(Ordering::Release);
         let (seconds, nanos) = get_monotonic_time_ns();
         let mono = seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
-        let mut clock = Discipline::new(NOMINAL);
-        clock.base_ns = i128::from(WALL_OFFSET_SECS.load(Ordering::Relaxed)) * 1_000_000_000
-            + i128::from(WALL_OFFSET_NANOS.load(Ordering::Relaxed));
-        clock.start = SLEW_START.load(Ordering::Relaxed);
-        clock.delta = SLEW_DELTA.load(Ordering::Relaxed);
-        clock.freq = FREQ.load(Ordering::Relaxed);
-        clock.tick = TICK.load(Ordering::Relaxed);
+        let mut held = DISCIPLINE.lock();
+        let mut clock = *held;
+        let boot = i128::from(rtc::get_boot_wall_time()) * 1_000_000_000;
+        clock.base_ns += boot;
         let result = f(&mut clock, mono);
-        if result == Ok(true) {
+        clock.base_ns -= boot;
+        if result.is_ok() && clock != *held {
+            *held = clock;
             let secs = clock.base_ns.div_euclid(1_000_000_000) as i64;
             let nanos = clock.base_ns.rem_euclid(1_000_000_000) as u64;
             WALL_OFFSET_SECS.store(secs, Ordering::Relaxed);
             WALL_OFFSET_NANOS.store(nanos, Ordering::Relaxed);
             SLEW_START.store(clock.start, Ordering::Relaxed);
             SLEW_DELTA.store(clock.delta, Ordering::Relaxed);
-            FREQ.store(clock.freq, Ordering::Relaxed);
-            TICK.store(clock.tick, Ordering::Relaxed);
             RATE.store(clock.rate(), Ordering::Relaxed);
             user_clock::publish_wall(secs, nanos, clock.start, clock.delta, clock.rate());
         }
+        drop(held);
         WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
         result
     })
@@ -197,17 +201,50 @@ fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Res
 
 pub fn set_real_time_ns(secs: i64, nanos: i64) {
     let _ = update_wall(|clock, mono| {
-        clock.base_ns = (i128::from(secs) - i128::from(rtc::get_boot_wall_time()))
-            * 1_000_000_000 + i128::from(nanos) - i128::from(mono);
-        clock.start = mono;
-        clock.delta = 0;
-        Ok(true)
+        clock.set(i128::from(secs) * 1_000_000_000 + i128::from(nanos), mono);
+        Ok(())
     });
 }
 
-pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<bool, u64> {
-    update_wall(|clock, now| {
-        clock.adjust(tx, root, now)?;
-        Ok(!matches!(tx[0] as u32, 0 | 0xa001))
-    })
+/// adjtimex(2) for `sys_adjtimex`: the clock's state, TIME_OK to TIME_ERROR.
+pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<i64, u64> {
+    let (state, leaps) = update_wall(|clock, now| Ok((clock.adjust(tx, root, now)?, clock.leaps())))?;
+    if leaps && !LEAP_SERVICE.swap(true, Ordering::AcqRel)
+        && crate::task::kthread::kthread_run(leap_service, "leap-second").is_err() {
+        let _ = update_wall(|clock, _| {
+            clock.leap_never();
+            LEAP_SERVICE.store(false, Ordering::Release);
+            Ok(())
+        });
+        return Err(crate::syscall::errno::ENOMEM as u64);
+    }
+    Ok(state)
+}
+
+/// Whether `leap_service` runs. It clears this in the update that finds nothing
+/// to do, so a caller that asks for a leap second after that starts it again.
+static LEAP_SERVICE: AtomicBool = AtomicBool::new(false);
+
+/// Inserts and deletes leap seconds, at the end of each UTC day for as long as
+/// STA_INS or STA_DEL is set, and ends when neither is. It looks every second,
+/// because the clock can be set or change its rate meanwhile.
+fn leap_service() {
+    loop {
+        let (stepped, left) = update_wall(|clock, now| {
+            let done = clock.leap(now);
+            if done.1.is_none() {
+                LEAP_SERVICE.store(false, Ordering::Release);
+            }
+            Ok(done)
+        }).unwrap_or((false, None));
+        if stepped {
+            crate::syscall::sleep::realtime_changed();
+        }
+        let Some(left) = left else { return };
+        // A thread always has a context here; without one the clock goes on unstepped.
+        if crate::drivers::watchdog_round::wait((left / 1_000_000 + 1).min(1000)).is_err() {
+            LEAP_SERVICE.store(false, Ordering::Release);
+            return;
+        }
+    }
 }

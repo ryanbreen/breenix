@@ -22,9 +22,10 @@
 //! makes its changes in a run of requests that do not block.
 use super::{as_account, close, cpath, open, refused, sc, try_open, want, write_fd, Checked, A, AT_FDCWD, EACCES, EPERM, O_CLOEXEC, O_WRONLY};
 use super::nr;
-use breenix_suite::suite::{fail, CaseError, CaseResult};
-use libbreenix::syscall::nr::IOCTL;
-use std::time::Instant;
+use super::suite_proc_needs::poll_in;
+use breenix_suite::suite::{fail, value, CaseError, CaseResult};
+use libbreenix::syscall::nr::{IOCTL, READ};
+use std::time::{Duration, Instant};
 
 const ENOENT: i64 = 2;
 const EIO: i64 = 5;
@@ -52,6 +53,8 @@ const RTC_RD_TIME: u64 = 0x8024_7009;
 const RTC_SET_TIME: u64 = 0x4024_700a;
 const RTC_AIE_ON: u64 = 0x7001;
 const RTC_AIE_OFF: u64 = 0x7002;
+const RTC_UIE_ON: u64 = 0x7003;
+const RTC_UIE_OFF: u64 = 0x7004;
 const RTC_ALM_SET: u64 = 0x4024_7007;
 const RTC_ALM_READ: u64 = 0x8024_7008;
 const RTC_WKALM_SET: u64 = 0x4028_700f;
@@ -346,6 +349,60 @@ pub(super) fn rtc_set_time() -> CaseResult {
     close(fd);
     report(checks, cleanup)?;
     user()
+}
+
+/// Wait for the clock's next second: how many began since the last read, and when.
+fn next_second(fd: i64) -> Result<(u64, Instant), String> {
+    let mut data = [0u64];
+    let got = sc(READ, &[fd as u64, data.as_mut_ptr() as u64, 8]);
+    let at = Instant::now();
+    // RTC_IRQF | RTC_UF in the low byte, and the count above it.
+    want(got == 8 && data[0] & 0xff == 0x90, format!("a read of /dev/rtc0 returned {got} with {:#x}", data[0]))?;
+    Ok((data[0] >> 8, at))
+}
+
+/// The update interrupt, and what a write does to the clock's second. A PC's clock is
+/// set 700 ms into a second, which delays the next one by 200 ms, and then 300 ms into
+/// that one, which takes the delay back, so its seconds end up where they were.
+pub(super) fn rtc_seconds() -> CaseResult {
+    let fd = open_rtc()?;
+    let result = (|| -> Checked {
+        let mut word = [0u64];
+        let mut read = |fd: i64| sc(READ, &[fd as u64, word.as_mut_ptr() as u64, 8]);
+        refused("a read before RTC_UIE_ON", read(fd), EINVAL)?;
+        if firmware_clock(fd) {
+            return refused("RTC_UIE_ON on a firmware clock", ioctl_none(fd, RTC_UIE_ON), EINVAL);
+        }
+        ok("RTC_UIE_ON", ioctl_none(fd, RTC_UIE_ON))?;
+        next_second(fd)?;
+        want(poll_in(fd, 100)? == 0, "the clock is readable just after its second was read")?;
+        want(poll_in(fd, 2000)? == 1, "the clock is not readable within two seconds")?;
+        let (count, _) = next_second(fd)?;
+        want(count == 1, format!("one second counts as {count}"))?;
+        let (_, first) = next_second(fd)?;
+        let second = rtc_now(fd)?;
+        let (_, next) = next_second(fd)?;
+        let took = (next - first).as_millis();
+        want((900..=1100).contains(&took), format!("a second of the clock took {took} ms"))?;
+        want(rtc_now(fd)? == second + 1, "the clock's time did not move by the second")?;
+        if cfg!(target_arch = "x86_64") {
+            std::thread::sleep(Duration::from_millis(700).saturating_sub(next.elapsed()));
+            ok("RTC_SET_TIME", rtc_set(fd, second + 1))?;
+            let (_, late) = next_second(fd)?;
+            let took = (late - next).as_millis();
+            std::thread::sleep(Duration::from_millis(300).saturating_sub(late.elapsed()));
+            ok("RTC_SET_TIME", rtc_set(fd, second + 2))?;
+            let (_, again) = next_second(fd)?;
+            let whole = (again - next).as_millis();
+            value("late", took as i64, "ms", Some((1150, 1250)));
+            want((1150..=1250).contains(&took), format!("set 700 ms into a second, the next came at {took} ms"))?;
+            want((1950..=2050).contains(&whole), format!("the clock's seconds ended {whole} ms from the start, not 2000"))?;
+        }
+        ok("RTC_UIE_OFF", ioctl_none(fd, RTC_UIE_OFF))?;
+        refused("a read after RTC_UIE_OFF", read(fd), EINVAL)
+    })();
+    close(fd);
+    result.map_err(CaseError::Fail)
 }
 
 /// Dates that do not exist are refused with EINVAL.

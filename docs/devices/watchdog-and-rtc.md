@@ -15,11 +15,11 @@ The clock's sysfs folder, the rest of K62, came with ruling DEV-670.
   `WDIOF_*` flags' meanings; the kernel's sysfs-class-watchdog ABI document for the sysfs files.
 - The kernel's sysfs-class-rtc, sysfs-dev, and sysfs-devices-power ABI documents for the clock's folder. A
   read-only look at a Linux 6.8 host's folder settled the file modes and the empty `wakealarm`.
-- rtc(4) for the alarm requests, struct rtc_time, and struct rtc_wkalrm; ctime(3) for struct tm's origins.
+- rtc(4) for the update interrupt and what a read gives, the alarm requests, struct rtc_time, and struct rtc_wkalrm; ctime(3) for struct tm's origins.
 - The request numbers, `struct watchdog_info`'s layout, and the `WDIOF_*` values are interface facts from the
   published ABI headers linux/watchdog.h and linux/rtc.h. The rust-lang libc crate (0.2.192) binds 0 of the
   10 request numbers. ioctl(2) gives the encoding.
-- The Motorola MC146818A data sheet for the PC RTC's alarm bytes (0x01, 0x03, 0x05), the don't-care code,
+- The Motorola MC146818A data sheet for the divider chain's reset, and the PC RTC's alarm bytes (0x01, 0x03, 0x05), the don't-care code,
   register B's alarm interrupt enable, and register C's alarm flag.
 - The ARM PrimeCell RTC (PL031) technical reference manual, DDI 0224, for the match, interrupt mask, raw
   interrupt status, and interrupt clear registers.
@@ -60,8 +60,20 @@ can reset the machine before `timeleft` runs out if the kernel stops completing 
 ## Setting the RTC (K79)
 
 `RTC_SET_TIME` takes a UTC struct rtc_time from 2000 to 2099. Only euid 0 may set it (EPERM), and a date that
-does not exist is EINVAL. The PC RTC keeps its data and hour modes. On ARM64 QEMU the PL031's load register is
+does not exist is EINVAL. The PC RTC keeps its data and hour modes. The write also starts its second: the
+divider chain is held in reset meanwhile, so the clock counts on half a second after the write (MC146818A), and
+a caller sets a second when half of it is over. hwclock(8) does so for a clock with the name `rtc_cmos`. On ARM64 QEMU the PL031's load register is
 written. The persistent ARM64 VMs return EIO until their firmware clocks are caught up.
+
+## A new second (RTC_UIE_ON)
+
+`RTC_UIE_ON` makes `/dev/rtc0` readable at each new second of the clock, for that open of it and what is
+duplicated from it, until `RTC_UIE_OFF`. A read(2) waits for one and gives an unsigned long, or an unsigned int to a
+shorter buffer: `RTC_IRQF | RTC_UF` in the low byte, and above it how many seconds began since the last read.
+O_NONBLOCK gives EAGAIN instead of a wait. Without `RTC_UIE_ON` a read is EINVAL, since the alarm gives nothing to
+read. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
+(`kernel/src/time/rtc_tick.rs`), and a clock that nobody waits for is not looked at. On Parallels and VMware
+both requests are EINVAL.
 
 ## The RTC alarm (K62)
 
@@ -112,7 +124,7 @@ The folder describes `/dev/rtc0`, and is there when the device is. Each file is 
 
 | File | Contents |
 |------|----------|
-| `name` | What the time is read from, a Breenix choice of names: `pc-cmos`, `pl031`, or `uefi` |
+| `name` | `rtc_cmos` for a PC's clock, the name that hwclock(8) knows it by. `pl031` and `uefi` are a Breenix choice, and say what the time is read from |
 | `dev` | The device's numbers, `254:0` |
 | `date`, `time`, `since_epoch` | The clock's time now: `YYYY-MM-DD`, `hh:mm:ss`, and seconds since the epoch |
 | `hctosys` | `1` when the system clock was set from this clock at boot, else `0` |
@@ -139,7 +151,8 @@ The folder describes `/dev/rtc0`, and is there when the device is. Each file is 
 - `tools/sysfs-host-tests`: `k63_watchdog_class_files`, `k62_rtc_class_files`, and
   `k62_rtc_class_without_a_time_an_alarm_or_a_clock`.
 - Guest cases in the users suite, selected together as `--case devtime-needs`: `proc-dev/watchdog-status`,
-  `proc-dev/rtc-set-time`, and `proc-dev/rtc-alarm`. Each case reads what it will change in the case process,
+  `proc-dev/rtc-set-time`, `proc-dev/rtc-seconds`, and
+  `proc-dev/rtc-alarm`. Each case reads what it will change in the case process,
   runs its checks in a forked child, and then puts that state back from the case process and checks the final
   state. The clock case fails if the child left the clock moved; the watchdog and alarm cases' children leave
   their last test setting for the case process to replace. The watchdog case runs only when the watchdog is

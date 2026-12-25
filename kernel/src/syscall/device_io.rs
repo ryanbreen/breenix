@@ -90,6 +90,7 @@ fn read_device(entry: &FileDescriptor, device: DeviceType, vectors: &[IoVec], le
     match device {
         DeviceType::Null => return Ok(0),
         DeviceType::Kmsg => return read_kmsg(entry, vectors, len),
+        DeviceType::Rtc => return read_rtc(entry, vectors, len),
         _ => {}
     }
     let mut bytes = regular_read::zeroed(len).map_err(|_| errno::ENOMEM as u64)?;
@@ -138,6 +139,31 @@ fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u6
         wait.park(u64::MAX, || kmsg::ready(cursor))
     })?;
     deliver(vectors, &bytes[..n])
+}
+
+/// rtc(4): the interrupts since the last read, as an unsigned long or, for a
+/// shorter buffer, an unsigned int. Without RTC_UIE_ON there is none to wait for.
+fn read_rtc(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
+    use crate::time::rtc_tick;
+    let description = entry.open_description();
+    let cursor = &description.stream_cursor;
+    if len < 4 || !rtc_tick::is_on(cursor) {
+        return Err(errno::EINVAL as u64);
+    }
+    let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
+    // The clock interrupts nothing, so wait as poll does, with a look at it at times.
+    let mut wait = super::multiplex::WaitSet::new(thread);
+    wait.watch(entry, crate::ipc::poll::events::POLLIN)?;
+    loop {
+        if let Some(count) = rtc_tick::take(cursor) {
+            let bytes = count.to_le_bytes();
+            return deliver(vectors, &bytes[..if len < 8 { 4 } else { 8 }]);
+        }
+        if entry.status_flags() & O_NONBLOCK != 0 {
+            return Err(errno::EAGAIN as u64);
+        }
+        wait.park(u64::MAX, || rtc_tick::ready(cursor))?;
+    }
 }
 
 /// Write to a device that is not a terminal.

@@ -392,8 +392,8 @@ pub fn get_boot_wall_time() -> u64 {
     BOOT_WALL_TIME.load(Ordering::Relaxed)
 }
 
-/// MC146818-compatible CMOS: SET inhibits calendar updates, then releasing SET
-/// resumes calendar updates. Preserve data format, 12/24-hour mode and NMI masking.
+/// Set the clock to `dt`, whose second it takes to be half over (`cmos::set`).
+/// The NMI mask in the index port's top bit stays as it is.
 #[cfg(target_arch = "x86_64")]
 pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
     crate::arch_without_interrupts(|| {
@@ -402,26 +402,37 @@ pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
             let mut index: Port<u8> = Port::new(RTC_ADDR_PORT);
             let mut data: Port<u8> = Port::new(RTC_DATA_PORT);
             let saved = index.read();
-            index.write((saved & 0x80) | 0x0b);
-            let status = data.read();
-            data.write(status | 0x80);
-            let encode = |n: u8| if status & 4 != 0 { n } else { (n / 10) << 4 | (n % 10) };
-            let hour = if status & 2 != 0 { encode(dt.hour) } else {
-                encode(if dt.hour % 12 == 0 { 12 } else { dt.hour % 12 })
-                    | if dt.hour >= 12 { 0x80 } else { 0 }
-            };
-            for (reg, value) in [(0, encode(dt.second)), (2, encode(dt.minute)),
-                (4, hour), (7, encode(dt.day)), (8, encode(dt.month)), (9, encode((dt.year % 100) as u8))] {
-                index.write((saved & 0x80) | reg);
-                data.write(value);
-            }
-            index.write((saved & 0x80) | 0x0b);
-            data.write(cmos::utc_status(status));
+            let calendar = [dt.second, dt.minute, dt.hour, dt.day, dt.month, (dt.year % 100) as u8];
+            cmos::set(calendar, |register, value| {
+                index.write((saved & 0x80) | register);
+                match value {
+                    Some(value) => { data.write(value); value }
+                    None => data.read(),
+                }
+            });
             index.write(saved);
         }
         *cache = None;
     });
     Ok(())
+}
+
+/// The clock's time from one look that does not wait: none while an update could be
+/// changing it, and none for a clock that is read through the firmware.
+#[cfg(target_arch = "x86_64")]
+pub fn glance() -> Option<u64> {
+    let hz = super::tsc::frequency_hz();
+    let timing = cmos::Timing { quiet: hz / 4096, budget: hz / 2 };
+    let raw = crate::arch_without_interrupts(|| {
+        let mut now = super::tsc::read_tsc_serialized;
+        cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut now, read_rtc_register)
+    })?;
+    Some(rtc_to_unix_timestamp(&decode_rtc(raw)))
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn glance() -> Option<u64> {
+    crate::platform_config::is_qemu().then(|| pl031_read(PL031_DR).into())
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -442,10 +453,12 @@ pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
 // masks each pin; no kernel source names PM1 enable or the PL031 SPI.
 // ---------------------------------------------------------------------------
 
-/// The clock's name in sysfs, a Breenix choice: what the time is read from.
+/// The clock's name in sysfs. hwclock(8) knows a PC's clock as `rtc_cmos`, and
+/// sets it half a second late, as `cmos::set` wants; the other names are a
+/// Breenix choice, and say what the time is read from.
 pub fn name() -> &'static str {
     #[cfg(target_arch = "x86_64")]
-    return "pc-cmos";
+    return "rtc_cmos";
     #[cfg(target_arch = "aarch64")]
     return if crate::platform_config::is_qemu() { "pl031" } else { "uefi" };
 }

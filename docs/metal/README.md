@@ -1397,11 +1397,14 @@ the configured LAN time source; it supplies no cryptographic authentication.
 A marker in `/run` permits a step only on the first synchronization of a boot,
 including across service restarts. Later corrections use the kernel's finite
 500 ppm slew through the native `adjtimex` single-shot ABI; monotonic time is
-unchanged. The UTC calendar is written at a seconds edge through the root-only
+unchanged. After either, the client tells the kernel how wrong the clock can be and
+that it is synchronized (`adjtimex` ADJ_MAXERROR, ADJ_ESTERROR, and ADJ_STATUS).
+The UTC calendar is written through the root-only
 RTC_SET_TIME ioctl, preserving CMOS format and 12/24-hour mode while clearing hardware daylight
-adjustment and update inhibition. This calendar write does not reset the CMOS
-divider; its phase uncertainty can approach one second. The CMOS read cache is
-invalidated after a write. ARM64 QEMU uses the PL031 load register;
+adjustment and update inhibition. The write also starts the CMOS clock's second:
+the divider is held in reset over it, so the next second comes half a second
+after the write (MC146818A), and the client writes when half of a second is over.
+The CMOS read cache is invalidated after a write. ARM64 QEMU uses the PL031 load register;
 firmware RTC writing on the persistent VMs belongs to the D6 catch-up.
 `ntp_client --status` reports live clocks and synchronization state as JSON;
 `--watch SECONDS` samples them, and root may request an administrative

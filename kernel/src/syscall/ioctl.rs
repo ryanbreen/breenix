@@ -112,6 +112,9 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         };
     }
     if matches!(kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) {
+        if matches!(request, 0x7003 | 0x7004) { // RTC_UIE_ON and RTC_UIE_OFF
+            return rtc_ticks(fd as i32, request == 0x7003);
+        }
         return rtc_ioctl(request, arg);
     }
     if matches!(kind, FdKind::Device(crate::fs::devfs::DeviceType::Seat)) {
@@ -355,6 +358,31 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
             let wake = WkAlrm { enabled: u8::from(state.enabled), pending: u8::from(state.pending), pad: [0; 2], time };
             super::userptr::copy_to_user(arg as *mut WkAlrm, &wake)
         }
+    }
+}
+
+/// Count the clock's seconds for this open of it, or stop (`time::rtc_tick`).
+/// EINVAL for a clock that is read through the firmware, which has no such interrupt.
+fn rtc_ticks(fd: i32, on: bool) -> SyscallResult {
+    use crate::time::rtc;
+    if rtc::alarm_kind().is_none() {
+        return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
+    // Read without the process manager's lock: this can wait out an update.
+    let now = match on.then(rtc::read_rtc_time).transpose() {
+        Ok(now) => now,
+        Err(_) => return SyscallResult::Err(EIO),
+    };
+    let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(EBADF); };
+    let guard = crate::process::manager();
+    let entry = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid))
+        .and_then(|(_, process)| process.fd_table.get_io(fd));
+    match entry {
+        Some(entry) => {
+            crate::time::rtc_tick::set(&entry.open_description().stream_cursor, now);
+            SyscallResult::Ok(0)
+        }
+        None => SyscallResult::Err(EBADF),
     }
 }
 

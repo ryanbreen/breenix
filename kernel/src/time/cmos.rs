@@ -120,6 +120,39 @@ pub(crate) fn utc_status(status: u8) -> u8 {
     status & !0x81
 }
 
+/// Set the calendar: [second, minute, hour, day, month, year in its century].
+/// `port` writes a register, or reads it where there is no value.
+///
+/// Register B's SET bit holds the updates off meanwhile. The divider chain,
+/// bits 6 to 4 of register A, is held in reset over the write and then set going
+/// again at 32.768 kHz, so the clock starts a second of its own here: its first
+/// update comes half a second later, and the next ones follow each second
+/// (MC146818A, "Divider Stages" and register A). So a caller sets a second when
+/// half of it is over. The data format, the hour mode, the periodic rate, and
+/// the interrupt enables stay as they are.
+pub(crate) fn set(calendar: [u8; 6], mut port: impl FnMut(u8, Option<u8>) -> u8) {
+    const DIVIDER: u8 = 0x70;
+    const RESET: u8 = 0x70;
+    const RUN: u8 = 0x20;
+    let status = port(STATUS_B, None);
+    port(STATUS_B, Some(status | 0x80));
+    let rate = port(STATUS_A, None) & !(UIP | DIVIDER);
+    port(STATUS_A, Some(rate | RESET));
+    let encode = |n: u8| if status & 0x04 != 0 { n } else { (n / 10) << 4 | (n % 10) };
+    let [second, minute, hour, day, month, year] = calendar;
+    let hour = if status & 0x02 != 0 {
+        encode(hour)
+    } else {
+        encode(if hour % 12 == 0 { 12 } else { hour % 12 }) | if hour >= 12 { 0x80 } else { 0 }
+    };
+    let bytes = [encode(second), encode(minute), hour, encode(day), encode(month), encode(year)];
+    for (register, byte) in [SECONDS, MINUTES, HOURS, DAY, MONTH, YEAR].into_iter().zip(bytes) {
+        port(register, Some(byte));
+    }
+    port(STATUS_A, Some(rate | RUN));
+    port(STATUS_B, Some(utc_status(status)));
+}
+
 /// The calendar the driver read last, and the counter just before that reading's
 /// first CMOS access. `attempt` accepts a reading only when a status A read after
 /// `sampled` found UIP clear.

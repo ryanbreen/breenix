@@ -85,7 +85,7 @@ fn machine() -> Fixture {
             status: 0,
             bootstatus: 0,
         },
-        rtc: Some(RtcFacts { name: "pc-cmos", major: 254, minor: 0, set_system_clock: true, alarm: true }),
+        rtc: Some(RtcFacts { name: "rtc_cmos", major: 254, minor: 0, set_system_clock: true, alarm: true }),
         // 2026-03-02 04:05:06 UTC, a Monday, day 60.
         rtc_time: Ok((1_772_424_306, [6, 5, 4, 2, 2, 126, 1, 60, 0])),
         rtc_wake: Ok(None),
@@ -102,7 +102,7 @@ fn k62_rtc_class_files() {
     let dir = "/sys/class/rtc/rtc0";
     assert_eq!(list(dir, &facts), ["name", "dev", "date", "time", "since_epoch", "hctosys", "wakealarm"]);
     let file = |name: &str, facts: &Fixture| read(&format!("{dir}/{name}"), facts);
-    assert_eq!(file("name", &facts), "pc-cmos\n");
+    assert_eq!(file("name", &facts), "rtc_cmos\n");
     assert_eq!(file("dev", &facts), "254:0\n");
     assert_eq!(file("date", &facts), "2026-03-02\n");
     assert_eq!(file("time", &facts), "04:05:06\n");
