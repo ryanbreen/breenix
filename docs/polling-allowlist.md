@@ -11,7 +11,7 @@ This document formalizes the **polling-elimination gate** for cases where a boun
 
 ## P15: PCI PM D3hot→D0 settle delay
 
-- **File:** `kernel/src/drivers/pci.rs:551-554` (in `Pci::set_power_state_d0()`)
+- **File:** `kernel/src/drivers/pci.rs` (in `Device::set_power_state_d0()`)
 - **Loop:** `for _ in 0..10_000_000u64 { core::hint::spin_loop(); }`
 - **Justification:** PCI spec PM 3.0 §5.4.2 requires a 10ms delay after the D3hot→D0 power-state transition before any device access. This is a hardware-settle delay (the device's internal state machine needs time to re-power), not event polling.
 - **Bounded:** 10M iterations on aarch64 = ~10ms at 1 GHz. Safe upper bound.
@@ -20,20 +20,20 @@ This document formalizes the **polling-elimination gate** for cases where a boun
 
 ## P11: VirtIO reset status handshake
 
-- **File:** `kernel/src/drivers/virtio/mod.rs:240-260` (in `VirtioDevice::init()`)
-- **Loop:** Outer `loop` polling `read_status()` until 0 with inner `for _ in 0..10000 { spin_loop }` delay; bounded by `reset_attempts >= 100`.
+- **File:** `kernel/src/drivers/virtio/mod.rs` (in `VirtioDevice::init()`)
+- **Loop:** Reads the device status until it is 0, at most `RESET_POLLS` (1,000,000) times. A device that does not get there is not used.
 - **Justification:** VirtIO spec §3.1.1 ("Driver Initialization") requires the driver to reset the device and wait for the device to indicate completion by setting `Device Status` to 0. This is a hardware handshake (the device's internal state machine takes a bounded time to clear), not event polling.
-- **Bounded:** 100 attempts × 10000 spin_loop iterations × ~1ns/iter ≈ 1ms total maximum on aarch64. Safe upper bound for a hardware reset handshake.
+- **Bounded:** By the count of reads. Each is a port access of about a microsecond, so the bound is on the order of a second.
 - **Frequency:** Once per VirtIO device at driver init (boot only).
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
 
 ## P18: Completion::wait_timeout() early-boot polling fallback
 
-- **File:** `kernel/src/task/completion.rs:415-446+` (the `else` branch in `Completion::wait_timeout()` taken when `current_thread_id()` returns `None`)
-- **Loop:** Bounded spin on `self.done.load(Acquire) == 0`, exits on `done` set OR CNTPCT deadline exceeded.
-- **Justification:** Used ONLY in early boot before the scheduler exists. The IRQ-driven wait-queue path requires `current_thread_id()` to return a thread to park; early boot has no such thread.
-- **Bounded:** CNTPCT deadline (matching the interrupt-path's deadline). The caller passes `timeout_ns` which sets the upper bound — typically milliseconds to seconds at most.
-- **Frequency:** Limited to early boot (before scheduler is up). Once Breenix's scheduler initializes, `current_thread_id()` returns `Some(tid)` and the IRQ-driven path is taken.
+- **File:** `kernel/src/task/completion.rs` (`Completion::poll_early_boot()`)
+- **Loop:** Reads `done` until it holds the expected token or the limit is reached.
+- **Justification:** Used only in early boot, by the thread that holds the early-boot I/O token (`task::park::io_context()` returns `EarlyBoot`). The scheduler does not dispatch yet, so that thread cannot park. A context that may park sleeps instead, and any other context is refused.
+- **Bounded:** By the caller's `timeout_ns`: a CNTPCT deadline on ARM64, and one iteration for each microsecond of it on x86.
+- **Frequency:** Limited to early boot, before the scheduler dispatches.
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion. Architecturally necessary fallback for pre-scheduler boot.
 
 ## P16: GICv3 redistributor wake handshake
@@ -74,34 +74,35 @@ This document formalizes the **polling-elimination gate** for cases where a boun
 - **Aggregate boundedness:** P17 and P20 no longer share one clock (#522 C5, 2026-09-07): P17's initialization watchdog (20,000ms published floor, dynamically extended -- see P17 above) and P20's test-phase budget (60,000ms, anchored at test-phase entry) are sequential and separately anchored. Their published-constant worst-case sum is 20,000 + 60,000 = 80,000ms, ten seconds inside the strict harness's 90,000ms `timeout` (`docker/qemu/run-aarch64-boot-test-strict.sh`). A gate whose condition remains false at its own 45-second local ceiling emits `cause=gate_ceiling` and a permanent gate-budget message that explicitly disclaims a per-CPU stall. One that exhausts the test-phase remainder emits `cause=phase_one_ceiling` and the analogous test-phase-budget message (renamed from `phase_one_liveness` at #522 C5; the `cause=` string itself, `phase_one_ceiling`, is unchanged). Neither matches `exit_kick_gate:.*unresponsive` or names an innocent worker CPU. Full derivation and evidence: `planning/green-program/tracing/522-C5-2026-09-07.md`.
 - **Status:** ALLOWLISTED — boot-test-only bounded cross-CPU handshake.
 
-## P12: AHCI engine + taskfile bounded register handshakes (Sites 3, 4, 5)
+## P12: AHCI register handshakes (Sites 3, 4, and 5)
 
-- **File:** `kernel/src/drivers/ahci/mod.rs:1075-1106` (Site 3: `PORT_CMD.CR` / `PORT_CMD.FR` command-engine state handshakes in `stop_cmd()` / `start_cmd()`)
-- **File:** `kernel/src/drivers/ahci/mod.rs:1119-1128` (Site 4: `wait_ready()` taskfile `BSY` / `DRQ` readiness handshake)
-- **File:** `kernel/src/drivers/ahci/mod.rs:2125-2132` (Site 5: platform IRQ probe taskfile `BSY` / `DRQ` readiness handshake)
-- **Loop:** Bounded `for` loops polling AHCI/ATA register state bits with `core::hint::spin_loop()`.
-- **Justification:** These are hardware register-state handshakes required by AHCI/ATA sequencing, not event polling for future completions. The command engine must report `CR`/`FR` clear during stop/start transitions, and the taskfile must report `BSY`/`DRQ` clear before command issue/probe. There is no scheduler-backed alternative during AHCI engine reset, initialization, and platform probe paths.
-- **Bounded:** Site 3 and Site 4 cap at 1,000,000 iterations per wait. Site 5 caps at 100,000 iterations.
-- **Frequency:** Boot/init and platform IRQ probing; Site 4 can also run before runtime command issue as a required device readiness handshake.
-- **Status:** ALLOWLISTED — first P12 batch; not subject to polling-elimination conversion.
+- **File:** `kernel/src/drivers/ahci/mod.rs`
+- **Site 3, engine and controller state:** `stop_cmd()` waits for `PORT_CMD.CR`, then for `PORT_CMD.FR`, to clear, 500 ms each. `start_cmd()` waits for `CR` to clear, at most 1,000,000 reads. `recover_stopped_port()` waits 500 ms for the port to stop, holds a COMRESET for one millisecond, and waits `AHCI_TIMEOUT_SECS` for the link. On x86, `init()` waits `AHCI_TIMEOUT_SECS` for the firmware to hand over the controller and one second for the HBA reset.
+- **Site 4, device readiness:** `wait_ready()` waits for the taskfile's `BSY` and `DRQ` to clear, up to `AHCI_TIMEOUT_SECS`.
+- **Site 5, platform interrupt probe (ARM64):** `probe_platform_irq()` waits up to two seconds for its own IDENTIFY to clear `PORT_CI`. It leaves `PORT_IS` set, to see which interrupt line the controller raises.
+- **Loop:** Reads a register with `core::hint::spin_loop()` between reads, or `wfe` in Site 5, until its bits have the wanted value or the limit is reached. Most of these use `wait_for_recovery()`.
+- **Justification:** These are register handshakes that AHCI 1.3.1 requires (10.1.2, 10.3.2, 10.4.2, and 10.6), not polling for a command that an interrupt completes. No interrupt reports that an engine stopped, that a reset ended, or that a device is ready, and Site 5 runs to find out which interrupt there is.
+- **Bounded:** By counter time, as above, except the count of reads in `start_cmd()`.
+- **Frequency:** Controller initialization, the platform interrupt probe, and the recovery of a port after a failed command or a link change. Site 4 also runs before each command is issued.
+- **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
 
-## P12-Site-2: AHCI PORT_CI completion before IRQ registration
+## P12-Site-2: AHCI command completion in early boot
 
-- **File:** `kernel/src/drivers/ahci/mod.rs`, polling branch of `wait_cmd_slot0()`.
-- **Loop:** Poll `PORT_CI` until slot 0 clears, taskfile error, or the counter deadline.
-- **Justification:** Runtime completion uses `Completion::wait_timeout()` when registered and parkable. ARM64 uses this fallback during early boot, and on a CPU whose completion poller (P12-Site-9) does not run yet; x86 IDENTIFY uses it after scheduler initialization with CPU interrupts enabled and HBA global interrupts disabled, before MSI or INTx registration.
+- **File:** `kernel/src/drivers/ahci/mod.rs`, the `EarlyBootPoll` branch of `wait_cmd_slot0_inner()`.
+- **Loop:** Poll `PORT_CI` and `PORT_IS` until slot 0 clears, an error shows, the interrupt handler retires the command, or the counter deadline passes.
+- **Justification:** A command from a thread that may park sleeps on its completion, which the interrupt or, where completions raise none, this CPU's completion poller (P12-Site-9) signals. Only the boot thread, holding the early-boot I/O token before the scheduler dispatches, polls. A command from any other context, or on a CPU without a completion source, is refused.
 - **Bounded:** `AHCI_TIMEOUT_SECS` using CNTPCT on ARM64 and calibrated TSC on x86.
-- **Frequency:** Controller initialization or when scheduler-backed completion is unavailable.
+- **Frequency:** Commands issued in early boot.
 - **Status:** ALLOWLISTED.
 
-## P12-Site-7: AHCI ISR PORT_IS/PORT_CI drain loop
+## P12-Site-7: AHCI interrupt handler's looks at a port
 
-- **File:** `kernel/src/drivers/ahci/mod.rs:2413-2466` (ISR drain loop in `handle_irq()` / AHCI interrupt handling)
-- **Loop:** Bounded `loop` drains already-observed `PORT_IS` and tracked `PORT_CI` completion state until both are stable.
-- **Justification:** This is interrupt-context stabilization, not a wait for a future external event. The loop acknowledges observed `PORT_IS`, detects completed tracked slots, then rechecks `PORT_IS`/`PORT_CI` so a waiter is not woken while the wired level interrupt remains asserted.
-- **Bounded:** `AHCI_CI_COMPLETION_LOOP_LIMIT` caps the drain at 8 iterations.
+- **File:** `kernel/src/drivers/ahci/mod.rs`, `handle_interrupt()`.
+- **Loop:** For each port with something to report, read `PORT_CI`, `PORT_IS`, and the taskfile, retire the command if it has ended, acknowledge what was read, and look again until a look finds nothing.
+- **Justification:** This is interrupt-context stabilization, not a wait for a future external event. An acknowledged event can be followed by another before the handler returns, and an event after the last look raises an interrupt of its own.
+- **Bounded:** `ISR_LOOKS` caps it at 8 looks per port.
 - **Frequency:** Runtime AHCI interrupt handling.
-- **Status:** ALLOWLISTED — interrupt-context site with deliberately minimal inline comment; not subject to polling-elimination conversion.
+- **Status:** ALLOWLISTED — interrupt-context site; not subject to polling-elimination conversion.
 
 ## P12-Site-9: AHCI completion pollers where completions raise no interrupt (ARM64)
 

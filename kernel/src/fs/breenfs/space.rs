@@ -1,8 +1,8 @@
 //! Space-tree item operations from breenfs design sections 2.4 and 2.5.
 //!
-//! Free space is chosen from `FreeIndex`, an in-memory mirror of the FREE items
-//! ordered by start and by length (the pair of by-block and by-size trees of
-//! XFS's free-space design), so allocation does not walk FREE on disk. The
+//! `FreeIndex` keeps the FREE items in memory in two orders: by start, to go on
+//! from where the last allocation ended, and by length, to find the smallest
+//! range that fits. So an allocation reads nothing of FREE from the disk. The
 //! transaction later removes the chosen range from FREE with `claim`.
 //!
 //! Released space waits in PENDING until G+2 (design 2.5). `Quarantine` keeps
