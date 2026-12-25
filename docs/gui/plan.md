@@ -983,7 +983,7 @@ running the real runner as a scoped fixture:
   save directory. Production leaves it unset and uses `/`.
 - bwm's `etc/bwm.conf` has optional `font.size` (finite 6–72 logical pixels, default 14)
   and `clock.visible` (`true` or `false`, default `true`). These control chrome text size
-  and taskbar clock text. Syntax is one `key=value` per line, a final newline, and `#`
+  and taskbar clock text. `clock.24-hour` (`true` or `false`, default `false`) is for every time the desktop shows. Syntax is one `key=value` per line, a final newline, and `#`
   comments at the start of a line. Unknown or duplicate keys and invalid font or clock values refuse
   startup; invalid display values are reported and use the default. A missing file uses the defaults; a set config root uses its own paths without a fallback to `/`.
   Hotkeys keep their existing chord/action syntax in the rooted `etc/hotkeys.conf`.

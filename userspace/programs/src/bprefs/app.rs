@@ -414,8 +414,10 @@ pub struct App {
     pub status: String,
     /// Set when the live state should be read again.
     pub reload: bool,
-    /// Set when the sheet's change should be handed to the helper.
+    /// Set when the sheet's change, or the switch's, should be handed to the helper.
     pub submit: bool,
+    /// What the 24-hour switch was turned to, until the helper has made that the setting.
+    pub hours: Option<bool>,
     /// The window's place, which a sheet stands in the middle of.
     pub window: Rect,
     /// Lists the system's compiled time zones, for the sheet that sets one. The main loop
@@ -444,6 +446,7 @@ impl App {
             status: String::new(),
             reload: false,
             submit: false,
+            hours: None,
             window: Rect::new(0, 0, 0, 0),
             zones: Vec::new,
         }
@@ -601,8 +604,16 @@ impl App {
     /// Press a button. It acts only when the pane shows it for the current selection, so a
     /// press meant for another account's card is ignored (DEV-635(2)(b)).
     pub fn press(&mut self, button: Button) {
-        if self.sheet.is_none() && self.shown(button) && self.available(button) {
+        if self.sheet.is_none() && self.hours.is_none() && self.shown(button) && self.available(button) {
             self.open(button);
+        }
+    }
+
+    /// The 24-hour switch was turned. It takes effect without a sheet, one turn at a time.
+    pub fn set_hours(&mut self, on: bool) {
+        if self.hours.is_none() {
+            self.hours = Some(on);
+            self.submit = true;
         }
     }
 
@@ -764,9 +775,9 @@ impl App {
                 (SheetKind::NetworkTime(true), "Turn On Network Time", "Up to four servers, separated by spaces; none uses the servers DHCP gives.", "Turn On")
             }
             Button::SetTime => {
-                let now = datetime.clock.get(..TIME_TEXT).unwrap_or_default();
-                fields.push(Entry::text("time", "Date and time", TIME_TEXT).filled(now.to_string()));
-                (SheetKind::Time, "Set Date & Time", "Enter the local time as YYYY-MM-DD HH:MM:SS.", "Set")
+                fields.push(Entry::text("time", "Date and time", TIME_TEXT + " AM".len()).filled(datetime.local().0));
+                let message = if datetime.hours_24 { "Enter the local time as YYYY-MM-DD HH:MM:SS." } else { "Enter the local time as YYYY-MM-DD HH:MM:SS AM or PM." };
+                (SheetKind::Time, "Set Date & Time", message, "Set")
             }
             _ => return,
         };
@@ -810,8 +821,12 @@ impl App {
         }
     }
 
-    /// The helper request for the open sheet, with the caller's password first.
+    /// The helper request for the open sheet, with the caller's password first, or for the switch,
+    /// which needs none.
     pub fn run(&self) -> Option<Run<'_>> {
+        if let Some(on) = self.hours {
+            return Some(Run { op: Op::Hours, fields: vec![b"", if on { b"24" } else { b"12" }] });
+        }
         let sheet = self.sheet.as_ref()?;
         let password = if sheet.kind == SheetKind::ChangePassword { sheet.entry("current") } else { sheet.entry("your-password") };
         let flag = |on: bool| -> &'static [u8] { if on { b"1" } else { b"0" } };
@@ -845,6 +860,14 @@ impl App {
 
     /// The helper finished: close the sheet on success, or show its answer.
     pub fn finished(&mut self, result: Result<(), String>) {
+        if let Some(on) = self.hours.take() {
+            self.status = match result {
+                Ok(()) => format!("24-hour clock is {}", if on { "on" } else { "off" }),
+                Err(error) => sentence(&error),
+            };
+            self.reload = true;
+            return;
+        }
         let Some(mut sheet) = self.sheet.take() else { return };
         match result {
             Ok(()) => {

@@ -7,9 +7,9 @@ use crate::timechange::TimeChange;
 use crate::timeconf::{self, MAX_SERVERS_TEXT};
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MAX_SECRET, MIN_NEW_SECRET};
 
-/// The eleven operations, for the argument and the usage line.
-pub const OPS: [Op; 11] =
-    [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname, Op::Zone, Op::NetworkTime, Op::Time];
+/// The twelve operations, for the argument and the usage line.
+pub const OPS: [Op; 12] =
+    [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname, Op::Zone, Op::NetworkTime, Op::Time, Op::Hours];
 /// The largest request: add-user's five fields at their limits. The network,
 /// date, and time operations' fields are shorter (an interface request is at
 /// most 24 bytes of lengths, a password, and 66 bytes of values; a
@@ -20,6 +20,14 @@ const _: () = assert!(3 * 4 + MAX_SECRET + 3 + MAX_SERVERS_TEXT <= MAX_REQUEST);
 /// The operation the helper's argument names.
 pub fn op(name: &[u8]) -> Option<Op> {
     OPS.into_iter().find(|op| op.name().as_bytes() == name)
+}
+
+impl Op {
+    /// Whether a caller other than root gives their password. How times are
+    /// written does no harm, so an administrator changes it with one press.
+    pub fn needs_password(self) -> bool {
+        self != Op::Hours
+    }
 }
 
 /// A request that passed the syntax rules. Each slice borrows the input.
@@ -36,7 +44,7 @@ pub struct Request<'a> {
     pub admin: bool,
     /// For `Interface`, `Dns`, and `Hostname`: the checked values.
     pub network: Option<Change>,
-    /// For `Zone`, `NetworkTime`, and `Time`: the checked values.
+    /// For `Zone`, `NetworkTime`, `Time`, and `Hours`: the checked values.
     pub time: Option<TimeChange>,
 }
 
@@ -168,6 +176,14 @@ pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
             request.time = Some(TimeChange::NetworkTime { on, servers });
         }
         Op::Time => request.time = Some(TimeChange::Time(timeconf::local_time(f[1])?)),
+        Op::Hours => {
+            let on = match f[1] {
+                b"24" => true,
+                b"12" => false,
+                _ => return Err("times have 12 or 24 hours"),
+            };
+            request.time = Some(TimeChange::Hours24(on));
+        }
     }
     Ok(request)
 }

@@ -9,6 +9,7 @@
 extern crate alloc;
 
 pub mod clipboard;
+pub mod clock;
 pub mod drag;
 pub mod focus;
 pub mod input;

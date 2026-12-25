@@ -546,9 +546,15 @@ choosing UTC or US Eastern time (`America/New_York`) in Preferences writes that 
 command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
 read `TZ`.
 
+A time of day has 12 hours, with AM and PM and no leading zero (`4:20:05 PM`), everywhere on the desktop.
+`clock.24-hour=true` in `/etc/bwm.conf`, the switch on Preferences' Date & Time page, gives it 24 (`16:20:05`).
+`local_time` reads that line again after half a second, so the bar's next tick shows a change. The text itself
+comes from one function, `libbui::clock::time_of_day`, which the toolkit's file browser can reach too: an app
+gives it `local_time::hours_24()`. File names, logs, and formats that programs read do not use it.
+
 An app that opens the picker or a browser does no work for this: they take the time and the zone from
-`breengel::folders::Reader`, and draw again when the local day or the zone changes. A window that draws dates
-itself, as Get Info does, draws again when `local_time::zone()` changes. The offset now does not tell two zones
+`breengel::folders::Reader`, and draw again when the local day, the zone, or the 24-hour setting changes. A window that draws dates
+itself, as Get Info does, draws again when `local_time::zone()` changes, as it does for either. The offset now does not tell two zones
 apart: New York and Lima have the same one in December, and not in July.
 
 ## 10. Font parsing

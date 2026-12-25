@@ -90,11 +90,19 @@ fn days_in(year: u32, month: u32) -> u32 {
 
 /// A local date and time as `YYYY-MM-DD HH:MM` or `YYYY-MM-DD HH:MM:SS` (a
 /// `T` may stand for the space), in the years 2000 to 2099, written back as
-/// `YYYY-MM-DD HH:MM:SS`, the form `date -s` reads in the system's zone.
+/// `YYYY-MM-DD HH:MM:SS`, the form `date -s` reads in the system's zone. With
+/// AM or PM after it, the hour is 1 to 12, in one digit or two.
 pub fn local_time(field: &[u8]) -> Result<String, &'static str> {
     const BAD: &str = "enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099";
-    let text = std::str::from_utf8(field).map_err(|_| BAD)?.trim();
-    let b = text.as_bytes();
+    let mut b = std::str::from_utf8(field).map_err(|_| BAD)?.trim().as_bytes().to_vec();
+    let half = [b"AM", b"PM"].iter().position(|half| b.len() > 2 && b[b.len() - 2..].eq_ignore_ascii_case(*half));
+    if half.is_some() {
+        b.truncate(b.len() - 2);
+        b.truncate(b.trim_ascii_end().len());
+        if b.get(12) == Some(&b':') {
+            b.insert(11, b'0');
+        }
+    }
     if !(b.len() == 16 || b.len() == TIME_TEXT) || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b' ' | b'T') || b[13] != b':' || (b.len() == TIME_TEXT && b[16] != b':') {
         return Err(BAD);
     }
@@ -107,6 +115,11 @@ pub fn local_time(field: &[u8]) -> Result<String, &'static str> {
     };
     let (year, month, day) = (number(0, 4)?, number(5, 2)?, number(8, 2)?);
     let (hour, minute) = (number(11, 2)?, number(14, 2)?);
+    let hour = match half {
+        None => hour,
+        Some(half) if (1..=12).contains(&hour) => hour % 12 + 12 * half as u32,
+        Some(_) => return Err(BAD),
+    };
     let second = if b.len() == TIME_TEXT { number(17, 2)? } else { 0 };
     if !(2000..=2099).contains(&year) || !(1..=12).contains(&month) || day == 0 || day > days_in(year, month) || hour > 23 || minute > 59 || second > 59 {
         return Err(BAD);

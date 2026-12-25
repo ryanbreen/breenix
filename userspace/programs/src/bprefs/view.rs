@@ -33,6 +33,7 @@ const PANE_LIST: &str = "panes";
 const USERS: &str = "users";
 const INTERFACES: &str = "interfaces";
 const RETRY: &str = "retry";
+const HOURS: &str = "clock-24-hour";
 
 pub struct Prefs {
     pub app: App,
@@ -74,10 +75,10 @@ impl Prefs {
         Rect::new(0, 0, self.size.0, self.size.1)
     }
 
-    /// Say `app.status`, what the change that just finished did, for a while.
-    pub fn say(&mut self, now_ms: u64) {
+    /// Say `app.status`, what the change that just finished did or why it failed, for a while.
+    pub fn say(&mut self, kind: StatusKind, now_ms: u64) {
         if !self.app.status.is_empty() {
-            self.status.show(StatusKind::Success, self.app.status.as_str(), now_ms);
+            self.status.show(kind, self.app.status.as_str(), now_ms);
         }
     }
 
@@ -139,6 +140,10 @@ impl Prefs {
     fn took(&mut self, event: FormEvent) -> bool {
         match event {
             FormEvent::Pressed(key) => self.press(&key),
+            FormEvent::Toggled(key, on) if key == HOURS => {
+                self.app.set_hours(on);
+                self.refresh();
+            }
             FormEvent::Selected(key, i) => {
                 if key == USERS { self.app.selected = i } else { self.app.iface_selected = i }
                 self.turned();
@@ -289,7 +294,7 @@ impl Prefs {
         flag(&mut children[0], Flag::Focused, self.focused() == PANE_LIST);
 
         let mut parts = self.form.tree_nodes("form", Some("prefs"), window, theme);
-        for key in [INTERFACES, RETRY] {
+        for key in [INTERFACES, RETRY, HOURS] {
             rename(&mut parts, &format!("form/{key}"), key);
         }
         // The pane's state, on the list it has or else on the form as a whole.
@@ -462,6 +467,8 @@ fn state_value(app: &App) -> Value {
         (Pane::DateTime, ..) => app.datetime().map_or(Value::Null, |d| json!({
             "error": Value::Null,
             "clock": d.clock,
+            "shown": d.local().0,
+            "hours_24": d.hours_24,
             "zone": {"name": d.zone.name(), "shown": d.zone.shown()},
             "network_time": d.network_time,
             "servers": d.servers,
@@ -606,8 +613,9 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
             format!("{}{from}", ago(d.now_ms.saturating_sub(s.last_ms) / 1000))
         }
     };
-    // The date, the time, and the zone's short name, without its offset.
-    let clock = d.clock.rsplit_once(' ').map_or(d.clock.as_str(), |(clock, _offset)| clock);
+    let (now, zone) = d.local();
+    let (date, time) = now.split_once(' ').unwrap_or((&now, ""));
+    let time = format!("{time} {zone}");
     let button = |b: Button, label: &str, value: &str, press: &str| Row::button(b.key(), label, press).showing(value).enabled(app.available(b));
     let (now, turn) = if d.network_time { ("On", "Turn Off\u{2026}") } else { ("Off", "Turn On\u{2026}") };
     // How long a manual time lasts while one can be set, or why it cannot be.
@@ -616,8 +624,12 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
     };
     vec![
         Section::new("Clock")
-            .row(button(Button::SetTime, "Date and time", clock, "Set\u{2026}"))
+            // A row each: the date stays where it is, and a narrow window has room for AM and PM.
+            .row(Row::value("date", "Date", date))
+            .row(button(Button::SetTime, "Time", &time, "Set\u{2026}"))
             .row(button(Button::SetZone, "Time zone", &d.zone.shown(), "Change\u{2026}"))
+            // Offered to whom the helper would take it from, as the zone is.
+            .row(Row::switch(HOURS, "24-hour clock", app.hours.unwrap_or(d.hours_24)).enabled(app.available(Button::SetZone)))
             .note(&lasts),
         Section::new("Network Time")
             .row(button(Button::NetworkTime, "Network time", now, turn))

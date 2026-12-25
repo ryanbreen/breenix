@@ -66,6 +66,10 @@ fn a_local_time_is_a_real_date_written_back_whole() {
     assert_eq!(timeconf::local_time(b"2031-05-06T07:08"), Ok("2031-05-06 07:08:00".into()));
     assert_eq!(timeconf::local_time(b" 2028-02-29 23:59:59 "), Ok("2028-02-29 23:59:59".into()));
     assert_eq!(timeconf::local_time(b"2000-02-29 00:00"), Ok("2000-02-29 00:00:00".into()));
+    // As the 12-hour desktop writes it.
+    assert_eq!(timeconf::local_time(b"2031-05-06 7:08:09 PM"), Ok("2031-05-06 19:08:09".into()));
+    assert_eq!(timeconf::local_time(b"2031-05-06 12:00 am"), Ok("2031-05-06 00:00:00".into()));
+    assert_eq!(timeconf::local_time(b"2031-05-06 12:59 PM"), Ok("2031-05-06 12:59:00".into()));
     for bad in [
         &b"2031-02-29 00:00"[..],
         b"2100-02-28 00:00",
@@ -79,6 +83,9 @@ fn a_local_time_is_a_real_date_written_back_whole() {
         b"2031-05-06",
         b"2031/05/06 07:08",
         b"2031-05-06 7:08:09",
+        b"2031-05-06 13:08 PM",
+        b"2031-05-06 0:08 AM",
+        b"PM",
         b"+031-05-06 07:08",
         b"@1900000000",
         b"next tuesday",

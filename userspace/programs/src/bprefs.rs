@@ -39,6 +39,7 @@ use breengel::tree::Tree;
 use breengel::job::LOOK;
 use breengel::Handled;
 use helper_client::Pending;
+use libbui::widget::status_line::StatusKind;
 use libbui::Theme;
 use libgfx::surface::Surface;
 use std::time::{Duration, Instant};
@@ -68,7 +69,7 @@ fn load(uid: u32) -> (Loaded<about::About>, Loaded<Users>) {
 
 fn load_datetime() -> Loaded<datetime::DateTime> {
     match libbreenix::time::now_monotonic() {
-        Ok(now) => loaded(datetime::read((now.as_nanos() / 1_000_000) as u64, breengel::local_time::session_zone().as_deref())),
+        Ok(now) => loaded(datetime::read((now.as_nanos() / 1_000_000) as u64, breengel::local_time::session_zone().as_deref(), breengel::local_time::read_hours_24())),
         Err(e) => Loaded::Failed(format!("monotonic clock: {e:?}")),
     }
 }
@@ -94,7 +95,7 @@ impl Preferences {
 
     /// Start the change the sheet asked for. The helper gets the fields from the sheet's own
     /// buffers, and the secrets among them are then wiped.
-    fn submit(&mut self) {
+    fn submit(&mut self, now_ms: u64) {
         let app = &mut self.prefs.app;
         app.submit = false;
         match app.run().map(|run| Pending::start(run.op, &run.fields)) {
@@ -102,8 +103,20 @@ impl Preferences {
                 self.pending = Some(running);
                 app.started();
             }
-            Some(Err(e)) => app.finished(Err(e)),
-            None => app.finished(Err("the request has the wrong fields".into())),
+            Some(Err(e)) => self.finish(Err(e), now_ms),
+            None => self.finish(Err("the request has the wrong fields".into()), now_ms),
+        }
+    }
+
+    /// The change ended.
+    fn finish(&mut self, result: Result<(), String>, now_ms: u64) {
+        let (done, switched) = (result.is_ok(), self.prefs.app.hours.is_some());
+        self.prefs.app.finished(result);
+        if done {
+            self.prefs.say(StatusKind::Success, now_ms);
+        } else if switched {
+            // A switch has no sheet to show why it did not turn.
+            self.prefs.say(StatusKind::Error, now_ms);
         }
     }
 
@@ -118,11 +131,7 @@ impl Preferences {
     fn poll(&mut self, now_ms: u64) -> bool {
         if let Some(result) = self.pending.as_mut().and_then(Pending::poll) {
             self.pending = None;
-            let done = result.is_ok();
-            self.prefs.app.finished(result);
-            if done {
-                self.prefs.say(now_ms);
-            }
+            self.finish(result, now_ms);
             return true;
         }
         if !self.follows() || self.read.elapsed() < FOLLOW {
@@ -159,7 +168,7 @@ impl App for Preferences {
             _ => false,
         };
         if self.prefs.app.submit {
-            self.submit();
+            self.submit(ui.now_ms());
             stale = true;
         }
         if self.prefs.app.reload {

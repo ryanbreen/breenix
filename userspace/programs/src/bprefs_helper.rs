@@ -10,7 +10,7 @@
 //! other account operations and the network, date, and time operations need
 //! an administrator (`rules`), and a caller other than root gives their own
 //! password, checked here with su's rules (`auth`), though sudo asks wheel for
-//! no password. The account work goes through the existing account commands;
+//! no password. Only `hours`, how the desktop writes times, asks for none. The account work goes through the existing account commands;
 //! the network work writes its file (`netconf` gives the bytes) and runs
 //! ifdown, ifup, or hostname; the date and time work points /etc/localtime at
 //! a zone, writes the network time setting and runs svc, or runs date
@@ -148,7 +148,7 @@ fn change(request: &request::Request<'_>) -> Option<rules::Change> {
         Op::RemoveUser => Some(rules::Change::Remove),
         Op::SetAdmin => Some(rules::Change::Admin(request.admin)),
         // The network, date, and time operations act on no account.
-        Op::Interface | Op::Dns | Op::Hostname | Op::Zone | Op::NetworkTime | Op::Time => None,
+        Op::Interface | Op::Dns | Op::Hostname | Op::Zone | Op::NetworkTime | Op::Time | Op::Hours => None,
     }
 }
 
@@ -219,7 +219,7 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
     let own = request.op == wire::Op::Password;
     let caller = if own { rules::own_account(caller_uid, request.login, &passwd).map_err(refuse)? } else { caller };
     let caller_text = String::from_utf8_lossy(&caller).into_owned();
-    if auth::authenticate(caller_uid, &caller_text, &target_text, request.password, op).is_err() {
+    if request.op.needs_password() && auth::authenticate(caller_uid, &caller_text, &target_text, request.password, op).is_err() {
         return Err("Authentication failure".into());
     }
     // The files may have changed while the password was checked.

@@ -22,7 +22,7 @@ impl Settings {
     pub fn parse(text: &str) -> Result<Self, String> {
         if !text.is_empty() && !text.ends_with('\n') { return Err("incomplete bwm.conf line".into()); }
         let mut value = Self::default();
-        let (mut font, mut clock, mut mode, mut scale) = (false, false, false, false);
+        let (mut font, mut clock, mut hours, mut mode, mut scale) = (false, false, false, false, false);
         for line in text.lines() {
             if line.is_empty() || line.starts_with('#') { continue; }
             let (key, data) = line.split_once('=').ok_or("bwm.conf expects key=value")?;
@@ -35,6 +35,11 @@ impl Settings {
                 "clock.visible" if !clock => {
                     value.clock_visible = match data { "true" => true, "false" => false, _ => return Err("invalid clock.visible".into()) };
                     clock = true;
+                }
+                // breengel::local_time reads this one, again and again, for each of the desktop's times.
+                "clock.24-hour" if !hours => {
+                    if !matches!(data, "true" | "false") { return Err("invalid clock.24-hour".into()); }
+                    hours = true;
                 }
                 "display.mode" if !mode => {
                     mode = true;

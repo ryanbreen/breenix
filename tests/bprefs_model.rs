@@ -592,7 +592,8 @@ fn root_applies_dhcp_dns_and_a_host_name_without_a_password() {
 fn time(uid: u32, network_time: bool) -> Prefs {
     let mut app = app_of(uid, Pane::DateTime, PASSWD, GROUP_ONE_ADMIN);
     app.replace_datetime(Loaded::Ready(datetime::DateTime {
-        clock: "2026-12-22 10:00:00 UTC +0000".into(),
+        clock: "2026-12-22 22:00:00 UTC +0000".into(),
+        hours_24: false,
         zone: datetime::Zone::Utc,
         network_time,
         servers: vec!["10.0.2.2".into(), "time.example".into()],
@@ -618,10 +619,32 @@ fn a_standard_user_is_offered_no_date_or_time_change() {
 fn a_manual_time_is_offered_only_while_network_time_is_off() {
     let mut on = time(1000, true);
     assert_eq!(on.app.time_disabled(Button::SetTime), Some(Refusal::NetworkTimeOn));
-    assert_eq!(chain(&mut on), ["panes", "set-zone", "network-time"]);
+    assert_eq!(chain(&mut on), ["panes", "set-zone", "clock-24-hour", "network-time"]);
     let mut off = time(1000, false);
     assert_eq!(off.app.time_disabled(Button::SetTime), None);
-    assert_eq!(chain(&mut off), ["panes", "set-time", "set-zone", "network-time"]);
+    assert_eq!(chain(&mut off), ["panes", "set-time", "set-zone", "clock-24-hour", "network-time"]);
+}
+
+#[test]
+fn the_24_hour_switch_asks_the_helper_without_a_sheet() {
+    let mut prefs = time(1000, true);
+    let shown = |prefs: &Prefs| node(prefs, "datetime").value["shown"].clone();
+    assert_eq!(shown(&prefs), "2026-12-22 10:00:00 PM", "12 hours unless it is set");
+    go(&mut prefs, "clock-24-hour");
+    key(&mut prefs, Key::Space);
+    assert!(prefs.app.sheet.is_none() && prefs.app.submit);
+    assert_eq!(granted(&mut prefs), (Op::Hours, fields(&[b"", b"24"])));
+    assert_eq!((prefs.app.status.as_str(), prefs.app.reload), ("24-hour clock is on", true));
+
+    let Loaded::Ready(d) = &mut prefs.app.datetime else { unreachable!() };
+    d.hours_24 = true;
+    prefs.refresh();
+    assert_eq!(shown(&prefs), "2026-12-22 22:00:00");
+    // A change that failed leaves the switch at the setting, and says why.
+    key(&mut prefs, Key::Space);
+    prefs.app.finished(Err("no space left on device".into()));
+    prefs.refresh();
+    assert_eq!((prefs.app.hours, prefs.app.status.as_str()), (None, "No space left on device."));
 }
 
 #[test]
@@ -676,12 +699,12 @@ fn root_sets_a_zone_and_a_time_without_a_password() {
     press(&mut prefs, "set-time");
     // The real-time clock keeps its own time, so the sheet says how long a manual time lasts.
     assert!(sheet(&prefs).message.ends_with(app::MANUAL_TIME_LASTS));
-    assert_eq!(sheet(&prefs).entry("time"), b"2026-12-22 10:00:00", "the clock as it is");
+    assert_eq!(sheet(&prefs).entry("time"), b"2026-12-22 10:00:00 PM", "the clock as it is");
     retype(&mut prefs, "time", "2031-02-29 07:08");
     key(&mut prefs, Key::Enter);
     assert_eq!(sheet(&prefs).dialog.error(), Some("Enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099."));
-    retype(&mut prefs, "time", "2031-03-01 07:08:09");
+    retype(&mut prefs, "time", "2031-03-01 7:08:09 PM");
     key(&mut prefs, Key::Enter);
-    assert_eq!(granted(&mut prefs), (Op::Time, fields(&[b"", b"2031-03-01 07:08:09"])));
+    assert_eq!(granted(&mut prefs), (Op::Time, fields(&[b"", b"2031-03-01 7:08:09 PM"])));
     assert_eq!(prefs.app.status, "Date and time set");
 }
