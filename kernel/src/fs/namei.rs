@@ -112,17 +112,12 @@ pub enum Target {
     User { mount: u64, node: u64, parent: Option<u64> },
 }
 
-/// The kind of the final component as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Last {
-    /// An ordinary name.
+pub enum FinalPart {
     Name,
-    /// `.`, or a pathname with no component other than `.`.
-    Dot,
-    /// `..`.
-    DotDot,
-    /// `/`, with no component at all.
-    Root,
+    SelfDir,
+    ParentDir,
+    RootDir,
 }
 
 /// The result of resolving a pathname.
@@ -133,7 +128,7 @@ pub struct Resolved<P = String> {
     /// text, bytes that are not UTF-8 read as U+FFFD (`text_path`).
     pub path: P,
     pub target: Target,
-    pub last: Last,
+    pub final_part: FinalPart,
     /// The pathname ended in `/`, or its final symlink's target did, so its
     /// final component must be a directory.
     pub trailing_slash: bool,
@@ -629,9 +624,9 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
     let raw = walk_bytes(path.as_bytes(), mode, start, cred)?;
     // A lookup's caller acts on the inode the walk found; any other caller,
     // and the creator of an absent name, acts on the final entry by name.
-    let by_name = raw.last == Last::Name
+    let by_name = raw.final_part == FinalPart::Name
         && (!matches!(mode, Mode::Lookup { .. }) || matches!(raw.target, Target::Absent { .. }));
-    Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, last: raw.last,
+    Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, final_part: raw.final_part,
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
         terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir, held:raw.held,
         entered: raw.entered, virtual_mount: raw.virtual_mount, namespace_root: raw.namespace_root })
@@ -788,11 +783,7 @@ fn walk_in(
     };
     let mut pending = Vec::new();
     push_components(&mut pending, path)?;
-    let mut last = if path.starts_with(b"/") {
-        Last::Root
-    } else {
-        Last::Dot
-    };
+    let mut final_part: FinalPart = todo!();
     let mut links = 0u32;
     // Whether the top of the stack is a directory: every component is looked
     // up in, or steps out of, one.
@@ -865,12 +856,12 @@ fn walk_in(
         entry_piece(crate::profile::WORK_UW_SEARCH, crate::profile::WORK_EW_SEARCH);
         match name.as_ref() {
             b"." => {
-                last = Last::Dot;
+                final_part = todo!();
                 // The search check already verified this directory.
                 continue;
             }
             b".." => {
-                last = Last::DotDot;
+                final_part = todo!();
                 if !is_root(&stack, &root) {
                     let parent = match current {
                         Node::User(mount, ufs_abi::payload::ROOT) => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
@@ -883,7 +874,7 @@ fn walk_in(
                 }
                 continue;
             }
-            _ => last = Last::Name,
+            _ => final_part = todo!(),
         }
         match current {
             Node::User(mount, dir) => {
@@ -900,7 +891,7 @@ fn walk_in(
                         path.extend_from_slice(&name);
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
-                            last, trailing_slash, virtual_absent: false, terminal_attrs: None,
+                            final_part, trailing_slash, virtual_absent: false, terminal_attrs: None,
                             pin: None, entry_dir: None, held:None, entered: None, virtual_mount: None, namespace_root: view.root() }));
                     }
                     Err(errno) => return Err(errno),
@@ -932,7 +923,7 @@ fn walk_in(
                             if chrooted && space != root_space { return Err(ENOENT as u64); }
                             relative_path(&stack, &root)?;
                             top_is_dir = true;
-                            last = Last::Dot;
+                            final_part = todo!();
                             continue;
                         }
                         // A magic link carries its checked snapshot across the
@@ -952,7 +943,7 @@ fn walk_in(
                                 if chrooted && space != root_space { return Err(ENOENT as u64); }
                                 relative_path(&stack, &root)?;
                                 top_is_dir = true;
-                                last = Last::Dot;
+                                final_part = todo!();
                                 continue;
                             }
                             // Stat, access, chdir and exec use this inode. Open also
@@ -970,7 +961,7 @@ fn walk_in(
                             return Ok(Some(Resolved {
                                 path: joined,
                                 target,
-                                last,
+                                final_part,
                                 trailing_slash,
                                 virtual_absent: false,
                                 terminal_attrs,
@@ -1090,7 +1081,7 @@ fn walk_in(
                     return Ok(Some(Resolved {
                         path: absent,
                         target: Target::Absent { mount, parent: dir },
-                        last,
+                        final_part,
                         trailing_slash,
                         virtual_absent,
                         terminal_attrs: None,
@@ -1137,7 +1128,7 @@ fn walk_in(
                     }
                     if pending.is_empty() {
                         // The link names `/` itself.
-                        last = Last::Root;
+                        final_part = todo!();
                     }
                     continue;
                 }
@@ -1181,8 +1172,8 @@ fn walk_in(
             // The final name's directory is the frame below it, on the same
             // filesystem unless the name is a filesystem root.
             let below = stack.len().checked_sub(2).map_or_else(|| namespace_root(&here), |i| stack[i].node);
-            let entry_dir = match (mode, last, below) {
-                (Mode::Rename | Mode::Entry, Last::Name, Node::Fs(dir_mount, dir))
+            let entry_dir = match (mode, final_part, below) {
+                (Mode::Rename | Mode::Entry, FinalPart::Name, Node::Fs(dir_mount, dir))
                     if dir_mount == mount =>
                 {
                     Some(match terminal_parent.or_else(|| stack.len().checked_sub(2).and_then(|i| stack[i].pin.clone())) {
@@ -1226,7 +1217,7 @@ fn walk_in(
     Ok(Some(Resolved {
         path,
         target,
-        last,
+        final_part,
         trailing_slash,
         virtual_absent,
         terminal_attrs,
@@ -1345,7 +1336,7 @@ fn walk_cached_prefix(
     Some(copy_bytes(path).map(|path| Resolved {
         path,
         target,
-        last: Last::Name,
+        final_part: FinalPart::Name,
         trailing_slash: false,
         virtual_absent: false,
         terminal_attrs,

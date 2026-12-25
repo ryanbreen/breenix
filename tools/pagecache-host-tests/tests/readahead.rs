@@ -25,7 +25,7 @@ fn read(ra: &mut Readahead, indices: impl IntoIterator<Item = u64>, request: u64
             let w = ra.on_miss(index, request, MAX);
             issue(w, &mut resident);
         }
-        if let Some(w) = ra.on_async_hit(index, MAX) {
+        if let Some(w) = ra.on_trigger(index, MAX) {
             issue(w, &mut resident);
         }
     }

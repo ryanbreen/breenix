@@ -1124,11 +1124,11 @@ fn lru_remove(frame: PhysFrame) {
     let pfn = frame_pfn(frame);
     let isolated = with_lru(page_zone(desc), true, |lists| {
         let bits = DescLinks.links(pfn).bits;
-        if bits & lru::ON_LRU != 0 {
+        if bits & lru::LISTED != 0 {
             let _ = lists.remove(&mut DescLinks, pfn);
         }
         desc.set_cache(0, 0);
-        bits & lru::ISOLATED != 0
+        bits & lru::HELD != 0
     })
     .unwrap_or(false);
     if !isolated {
@@ -1136,9 +1136,9 @@ fn lru_remove(frame: PhysFrame) {
     }
 }
 
-/// A lookup of a cache page for mapping sets `REFERENCED` (12.1).
+/// A lookup of a cache page for mapping sets `USED` (12.1).
 fn mark_referenced(frame: PhysFrame) {
-    lru::mark_referenced(&DescLinks, frame_pfn(frame));
+    lru::record_use(&DescLinks, frame_pfn(frame));
 }
 
 /// A page in a cache's tree: its frame, whose descriptor holds its flags.
@@ -1603,11 +1603,11 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
                 // Aging one page at a time counts what it looks at.
                 let mut looked = 0;
                 while looked < looks && lists.inactive_len() * 2 < lists.active_len() {
-                    lists.age_active(&mut DescLinks, 1);
+                    lists.rebalance(&mut DescLinks, 1);
                     looked += 1;
                 }
                 let listed = lists.inactive_len();
-                let count = lists.scan_inactive(&mut DescLinks, looks - looked, &mut batch[..room]);
+                let count = lists.examine_inactive(&mut DescLinks, looks - looked, &mut batch[..room]);
                 hold_isolated(lists, &batch[..count], &mut held);
                 (looked + listed - lists.inactive_len(), count)
             });
@@ -1637,7 +1637,7 @@ fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolate
     for (&pfn, slot) in batch.iter().zip(held) {
         *slot = Isolated::hold(frame_of(pfn)).ok();
         if slot.is_none() {
-            let _ = lists.putback(&mut DescLinks, pfn, true);
+            let _ = lists.give_back(&mut DescLinks, pfn, true);
         }
     }
 }
@@ -1677,10 +1677,10 @@ fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; PAGES_PE
                 // It left its cache here or by `lru_remove`, which leaves an
                 // isolated page's links to the scan. The frame allocator
                 // uses those words once the frame is free.
-                let _ = lists.evicted(&mut DescLinks, pfn);
+                let _ = lists.retire(&mut DescLinks, pfn);
                 desc.clear_links();
             } else {
-                let _ = lists.putback(&mut DescLinks, pfn, needed);
+                let _ = lists.give_back(&mut DescLinks, pfn, needed);
                 kept += 1;
             }
         }
@@ -1793,11 +1793,11 @@ fn walk_zone(zone: usize, want: usize) -> ReclaimReport {
             let mut held: [Option<Isolated>; PAGES_PER_HOLD] = [const { None }; PAGES_PER_HOLD];
             let (looked, isolated) = with_lru(zone, true, |lists| {
                 let (looked, count) = if active {
-                    let count = lists.isolate_active(&mut DescLinks, &mut batch[..budget]);
+                    let count = lists.take_active(&mut DescLinks, &mut batch[..budget]);
                     (count, count)
                 } else {
                     let listed = lists.inactive_len();
-                    let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
+                    let count = lists.examine_inactive(&mut DescLinks, budget, &mut batch[..budget]);
                     (listed - lists.inactive_len(), count)
                 };
                 hold_isolated(lists, &batch[..count], &mut held);
@@ -4169,7 +4169,7 @@ pub(crate) fn populate_stream(
         return populate(handle, first, count);
     }
     let end = first.saturating_add(count);
-    let at = stream.lock().async_at();
+    let at = stream.lock().trigger_page();
     let (miss, hit) = {
         let inner = handle.map.state.inner.lock();
         let last = end.min(pages(inner.mapped_size));
@@ -4291,7 +4291,7 @@ fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, 
                 if let Some(page) = node.map.state.inner.lock().pages.get(at) {
                     page.set(PAGE_NEXT_WINDOW, false);
                 }
-                stream.on_async_hit(at, max)
+                stream.on_trigger(at, max)
             }
             (None, None) => None,
         }

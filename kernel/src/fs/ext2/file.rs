@@ -380,13 +380,6 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
     // single block pointer was ever examined, so no downstream block validation
     // could have caught it. Found by the ext2 fault-injection leg's
     // corrupt-inode shape (kernel/src/fs/vfs/fault.rs).
-    //
-    // The bound is on the ALLOCATION, not on i_size. A sparse ext2 file may
-    // legitimately carry an i_size larger than the device -- Linux bounds i_size
-    // against ext2_max_size(), not against the filesystem size -- and a small
-    // ranged read of such a file is both legal and safe. What is never
-    // satisfiable is a request to materialise more bytes than the filesystem
-    // could possibly contain.
     let fs_capacity = unsafe {
         core::ptr::read_unaligned(core::ptr::addr_of!(superblock.s_blocks_count)) as u64
     }

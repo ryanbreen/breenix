@@ -82,10 +82,7 @@ const E1000_CARRIER_POLL_MS: u32 = 50;
 /// `CURRENT_PACKET_SRC_MAC` from same-CPU re-entry. On
 /// x86_64 it disables bottom halves rather than clearing IF: the hardirq handlers
 /// do not touch these tables, while e1000 hardirq handling only raises NetRx and
-/// the NetRx softirq is the sole interrupt-context table user. Drop performs the
-/// `local_bh_enable` equivalent, dispatching pending softirqs only when the
-/// complete per-CPU preempt count reaches 0, exactly as `device_irq_end` already
-/// does. On aarch64 it preserves the existing DAIF IRQ-mask semantics.
+/// the NetRx softirq is the sole interrupt-context table user.
 /// claim-lint:ok: the protected statics are enumerated from source by tests/net_lock_structure.rs
 #[must_use = "bind the guard as `let _guard = net_lock_guard();` so it remains active"]
 pub(crate) struct NetLockGuard {
@@ -128,26 +125,7 @@ pub(crate) fn net_lock_guard() -> NetLockGuard {
 impl Drop for NetLockGuard {
     #[inline(always)]
     fn drop(&mut self) {
-        #[cfg(target_arch = "x86_64")]
-        {
-            if !self.bh_disabled {
-                return;
-            }
-            crate::per_cpu::deferred_release();
-            if crate::per_cpu::context_count() == 0 && crate::per_cpu::deferred_pending() != 0 {
-                crate::task::deferred_work::run_deferred();
-            }
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            crate::arch_impl::aarch64::irq_mask_account::restoring(self.saved_daif);
-            core::arch::asm!(
-                "msr daif, {}",
-                in(reg) self.saved_daif,
-                options(nomem, nostack)
-            );
-        }
+        todo!()
     }
 }
 
@@ -859,68 +837,14 @@ pub fn dump_loopback_state() {
     }
 }
 
-/// Softirq handler for network RX processing.
-/// Called from softirq context when NetRx softirq is raised by the network IRQ path.
-///
-/// This handler drains a bounded packet budget and re-raises NetRx for more work.
-/// On x86 the receive claim itself re-raises NetRx on budget exhaustion.
-fn net_rx_softirq_handler(_softirq: DeferredKind) {
-    crate::tracing::providers::net_rx::count_softirq_entry();
-    #[cfg(target_arch = "aarch64")]
-    if net_pci::is_initialized() {
-        net_pci::record_rx_softirq_entry_snapshot();
-    }
-
-    loop {
-        let outcome = process_rx_budgeted(64);
-        if outcome == PollOutcome::BudgetExhausted {
-            crate::tracing::providers::counters::NET_RX_BUDGET_EXHAUSTED.increment();
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        if net_pci::is_initialized() {
-            match outcome {
-                PollOutcome::Drained => {
-                    if net_pci::reenable_and_check_race() {
-                        continue;
-                    }
-                }
-                PollOutcome::BudgetExhausted => {
-                    crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
-                }
-                PollOutcome::InProgress => {}
-            }
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        if !net_pci::is_initialized() && outcome == PollOutcome::BudgetExhausted {
-            crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
-        }
-
-        break;
-    }
-
-    // Loopback delivery is receive processing too, and this is the context that
-    // owns it: the enqueue raises NetRx, and device_irq_end() runs it on the way out
-    // of the next interrupt. Draining here is what makes a queued loopback
-    // packet's delivery scheduled by its own enqueue rather than by whichever
-    // unrelated thread next reaches a syscall drain site.
-    if loopback_queue_has_work() {
-        LOOPBACK_SOFTIRQ_DRAINS.fetch_add(1, Ordering::Relaxed);
-    }
-    let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Softirq);
-
-    #[cfg(target_arch = "aarch64")]
-    if net_pci::is_initialized() {
-        net_pci::record_rx_softirq_exit_snapshot();
-    }
-    crate::tracing::providers::net_rx::count_softirq_exit();
+fn receive_deferred(_softirq: DeferredKind) {
+    todo!()
 }
 
 /// Re-register the network softirq handler.
 /// This is needed after tests that override the handler for testing purposes.
 pub fn register_net_softirq() {
-    set_deferred_handler(DeferredKind::NetRx, net_rx_softirq_handler);
+    set_deferred_handler(DeferredKind::NetRx, receive_deferred);
 }
 
 /// Initialize the network stack
@@ -1187,13 +1111,6 @@ pub fn process_rx() {
     let _ = process_rx_budgeted(u32::MAX);
 }
 
-/// x86_64: set while one CPU drains the receive ring.
-///
-/// NetRx runs on whichever CPU raised it: the e1000 interrupt raises it on the
-/// CPU that takes the IRQ, and a loopback enqueue on the CPU that queued the
-/// packet. Two CPUs draining the ring at once would hand one connection's
-/// segments to TCP out of order and concurrently, so one drains at a time, as
-/// a NAPI context does on Linux.
 #[cfg(target_arch = "x86_64")]
 static X86_RX_DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 

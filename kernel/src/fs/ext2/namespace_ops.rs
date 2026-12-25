@@ -1,7 +1,7 @@
 //! Directory lookup, enumeration and namespace mutations shared with the host harness.
 use super::{
     create_node::dir_entry_type, dir, directory_io, file::read_file, add_directory_entry,
-    is_directory_empty, remove_entry, Ext2Fs, Ext2Inode, EXT2_FT_DIR, EXT2_LINK_MAX, EXT2_ROOT_INO,
+    is_directory_empty, remove_entry, Ext2Fs, Ext2Inode, EXT2_FT_DIR, MAX_LINKS, EXT2_ROOT_INO,
 };
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -139,7 +139,7 @@ impl Ext2Fs {
             return Err("Parent is not a directory");
         }
         // The new directory's `..` is another link to the parent.
-        if parent_inode.i_links_count >= EXT2_LINK_MAX {
+        if parent_inode.i_links_count >= MAX_LINKS {
             return Err("Too many links");
         }
 
@@ -314,7 +314,7 @@ impl Ext2Fs {
         if source_inode.is_dir() {
             return Err("Cannot create hard link to directory");
         }
-        if source_inode.i_links_count >= EXT2_LINK_MAX {
+        if source_inode.i_links_count >= MAX_LINKS {
             return Err("Too many links");
         }
         if new_filename.is_empty()

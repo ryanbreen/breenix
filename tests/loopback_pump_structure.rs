@@ -3774,8 +3774,8 @@ fn validate_loopback_enqueue_owns_its_delivery(source: &str) -> Result<(), Strin
         return Err("kick_loopback_delivery does not raise the NetRx softirq".to_string());
     }
 
-    let handler = function_body(source, "net_rx_softirq_handler")
-        .ok_or_else(|| "net_rx_softirq_handler is not defined".to_string())?;
+    let handler = function_body(source, "receive_deferred")
+        .ok_or_else(|| "receive_deferred is not defined".to_string())?;
     if !normalized_code(handler)
         .contains("drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Softirq)")
     {
@@ -3848,7 +3848,7 @@ fn loopback_enqueue_validator_rejects_a_missing_kick() {
 fn loopback_enqueue_validator_rejects_a_softirq_that_does_not_drain() {
     let source = repo_text("kernel/src/net/mod.rs");
     let handler =
-        function_body(&source, "net_rx_softirq_handler").expect("find the NetRx handler fixture");
+        function_body(&source, "receive_deferred").expect("find the NetRx handler fixture");
     let drain = "let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Softirq);";
     assert!(
         handler.contains(drain),

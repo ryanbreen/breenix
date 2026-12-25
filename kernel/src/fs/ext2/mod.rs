@@ -260,25 +260,8 @@ impl Ext2Fs {
         self.failed.store(true, Ordering::Release);
     }
 
-    /// Capacity and free counts for statfs. The free counts are the sums of
-    /// the group descriptors' counts, which each allocation and release posts
-    /// with its bitmap bit, as Linux ext2 reports them.
     pub fn statfs(&self) -> FsStats {
-        let (free_blocks, free_inodes) =
-            self.block_groups.iter().fold((0u64, 0u64), |(b, i), g| {
-                (
-                    b + u64::from(g.bg_free_blocks_count),
-                    i + u64::from(g.bg_free_inodes_count),
-                )
-            });
-        FsStats {
-            block_size: self.superblock.block_size() as u64,
-            blocks: u64::from(self.superblock.s_blocks_count),
-            reserved_blocks: u64::from(self.superblock.s_r_blocks_count),
-            free_blocks,
-            inodes: u64::from(self.superblock.s_inodes_count),
-            free_inodes,
-        }
+        todo!()
     }
 
     /// The superblock and group descriptors as the device holds them, read

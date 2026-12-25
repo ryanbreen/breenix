@@ -2,7 +2,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use pagecache_host_tests::lru::{mark_referenced, Links, Lru, PageLinks, ISOLATED};
+use pagecache_host_tests::lru::{record_use, Links, Lru, PageLinks, HELD};
 use pagecache_host_tests::Lcg;
 
 /// Link words for pages 0..n, as FrameMeta's `use` words hold them.
@@ -55,16 +55,16 @@ impl Cache {
 
     fn access(&mut self, page: u64) {
         if self.resident.contains(&page) {
-            mark_referenced(&self.pages, page);
+            record_use(&self.pages, page);
             return;
         }
         while self.resident.len() >= CAPACITY {
-            self.lru.age_active(&mut self.pages, 32);
+            self.lru.rebalance(&mut self.pages, 32);
             let mut batch = [0u64; 32];
-            let n = self.lru.scan_inactive(&mut self.pages, 64, &mut batch);
+            let n = self.lru.examine_inactive(&mut self.pages, 64, &mut batch);
             for &victim in &batch[..n] {
-                assert_ne!(self.pages.links(victim).bits & ISOLATED, 0);
-                self.lru.evicted(&mut self.pages, victim).unwrap();
+                assert_ne!(self.pages.links(victim).bits & HELD, 0);
+                self.lru.retire(&mut self.pages, victim).unwrap();
                 self.resident.remove(&victim);
                 self.evicted.push(victim);
             }

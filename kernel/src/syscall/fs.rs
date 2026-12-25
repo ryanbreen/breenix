@@ -1627,7 +1627,7 @@ pub fn sys_unlink(pathname: u64) -> SyscallResult {
 }
 fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EISDIR, ENOENT, EPERM};
-    use crate::fs::{errno::Errno, namei::{self, Last, Target}};
+    use crate::fs::{errno::Errno, namei::{self, FinalPart, Target}};
 
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
@@ -1682,7 +1682,7 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         return result;
     }
 
-    if resolved.last != Last::Name {
+    if resolved.final_part != FinalPart::Name {
         return SyscallResult::Err(EISDIR as u64);
     }
     match resolved.target {
@@ -1789,7 +1789,7 @@ pub fn sys_rename(oldpath: u64, newpath: u64) -> SyscallResult {
 }
 fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mode: RenameMode) -> SyscallResult {
     use super::errno::{EBUSY, EINVAL, ENOENT, EXDEV};
-    use crate::fs::{errno::Errno, namei::{Last, Target}, vfs::{names, NodeKind}};
+    use crate::fs::{errno::Errno, namei::{FinalPart, Target}, vfs::{names, NodeKind}};
 
     // rename acts on the names themselves: neither final symlink is followed.
     let old = match resolve_user_rename_at(olddirfd, oldpath) {
@@ -1818,10 +1818,10 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
     log::debug!("sys_rename: old={}, new={}", String::from_utf8_lossy(&old.path), String::from_utf8_lossy(&new.path));
 
     for operand in [&old, &new] {
-        match operand.last {
-            Last::Dot | Last::DotDot => return SyscallResult::Err(EINVAL as u64),
-            Last::Root => return SyscallResult::Err(EBUSY as u64),
-            Last::Name => {}
+        match operand.final_part {
+            FinalPart::SelfDir | FinalPart::ParentDir => return SyscallResult::Err(EINVAL as u64),
+            FinalPart::RootDir => return SyscallResult::Err(EBUSY as u64),
+            FinalPart::Name => {}
         }
     }
     if old.is_mount_point() || new.is_mount_point() { return SyscallResult::Err(EBUSY as u64); }
@@ -1937,7 +1937,7 @@ pub fn sys_rmdir(pathname: u64) -> SyscallResult {
 }
 fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EBUSY, EINVAL, ENOENT, ENOTDIR, ENOTEMPTY};
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::namei::{FinalPart, Target};
 
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut lap = crate::profile::Lap::start();
@@ -1951,11 +1951,11 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
 
     log::debug!("sys_rmdir: path={}", String::from_utf8_lossy(&resolved.path));
 
-    match resolved.last {
-        Last::Dot => return SyscallResult::Err(EINVAL as u64),
-        Last::DotDot => return SyscallResult::Err(ENOTEMPTY as u64),
-        Last::Root => return SyscallResult::Err(EBUSY as u64),
-        Last::Name => {}
+    match resolved.final_part {
+        FinalPart::SelfDir => return SyscallResult::Err(EINVAL as u64),
+        FinalPart::ParentDir => return SyscallResult::Err(ENOTEMPTY as u64),
+        FinalPart::RootDir => return SyscallResult::Err(EBUSY as u64),
+        FinalPart::Name => {}
     }
     if resolved.is_mount_point() {
         return SyscallResult::Err(EBUSY as u64);
@@ -2025,7 +2025,7 @@ pub fn sys_link(oldpath: u64, newpath: u64) -> SyscallResult {
 }
 fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> SyscallResult {
     use super::errno::{EEXIST, ENOENT, EPERM, EXDEV};
-    use crate::fs::{errno::Errno, namei::{Last, Target}, vfs::names};
+    use crate::fs::{errno::Errno, namei::{FinalPart, Target}, vfs::names};
 
     let old = match resolve_user_at(olddirfd, oldpath, false) {
         Ok(r) => r,
@@ -2055,7 +2055,7 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
     }
     match new.target {
         Target::Inode { .. } => return SyscallResult::Err(EEXIST as u64),
-        _ if new.last != Last::Name => return SyscallResult::Err(EEXIST as u64),
+        _ if new.final_part != FinalPart::Name => return SyscallResult::Err(EEXIST as u64),
         // Only a directory is created at a name ending in `/`.
         Target::Absent { .. } if new.trailing_slash => return SyscallResult::Err(ENOENT as u64),
         Target::Absent { mount: m, .. } if m == mount => {}
@@ -2141,7 +2141,7 @@ pub fn sys_mkdir(pathname: u64, mode: u32) -> SyscallResult {
 fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
     use super::errno::{EEXIST, EPERM};
     use crate::fs::{attrs::InodeAttrs, vfs::{names, NewNode}};
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::namei::{FinalPart, Target};
 
     // A final symlink, even a dangling one, is an existing name.
     let resolved = match resolve_user_create_at(dirfd, pathname) {
@@ -2152,7 +2152,7 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
 
     log::debug!("sys_mkdir: path={}, mode={:#o}", path, mode);
 
-    if resolved.last != Last::Name {
+    if resolved.final_part != FinalPart::Name {
         return SyscallResult::Err(EEXIST as u64);
     }
     match resolved.target {
@@ -2237,7 +2237,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     use super::errno::{EEXIST, EINVAL, ENOENT, EPERM};
     use crate::fs::{attrs::InodeAttrs, vfs::{names, NewNode}};
     use super::userptr::copy_path_bytes_from_user;
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::namei::{FinalPart, Target};
 
     // Copy the target from userspace; it is stored as written.
     let target_str = match copy_path_bytes_from_user(target) {
@@ -2259,7 +2259,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
     if target_str.is_empty() {
         return SyscallResult::Err(EINVAL as u64);
     }
-    if link.last != Last::Name {
+    if link.final_part != FinalPart::Name {
         return SyscallResult::Err(EEXIST as u64);
     }
     match link.target {

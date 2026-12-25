@@ -20,20 +20,8 @@ impl Ext2Fs {
         .map_err(|_| "Failed to read file range")
     }
 
-    /// Bound addressing by the sector counter and LARGE_FILE feature.
     pub fn max_file_size(&self) -> u64 {
-        let block_size = self.superblock.block_size() as u64;
-        let fanout = block_size / 4;
-        let addressable = 12 + fanout + fanout.pow(2) + fanout.pow(3);
-        // Reserve room for pointer blocks and an external ACL block.
-        let sector_limit = u32::MAX as u64 / (block_size / 512);
-        let pointer_blocks = 3 + 2 * fanout + fanout.pow(2);
-        let limit = addressable.min(sector_limit.saturating_sub(pointer_blocks + 1)) * block_size;
-        if self.superblock.s_rev_level == 0 || self.superblock.s_feature_ro_compat & 0x2 == 0 {
-            limit.min(i32::MAX as u64)
-        } else {
-            limit
-        }
+        todo!()
     }
 
     pub(super) fn resize_file_disk(

@@ -37,36 +37,8 @@ pub const EXT2_S_IXOTH: u16 = 0x0001; // Other execute
 /// Permission mask
 const EXT2_S_PERM_MASK: u16 = 0x0FFF;
 
-/// ext2 inode structure (128 bytes for rev 0, variable for rev 1+)
-///
-/// This is the on-disk representation of an inode. The structure is packed
-/// to match the exact layout on disk.
-#[repr(C, packed)]
 #[derive(Debug, Clone, Copy)]
-pub struct Ext2Inode {
-    pub i_mode: u16,        // File mode (type + permissions)
-    pub i_uid: u16,         // Owner UID
-    pub i_size: u32,        // Size in bytes (lower 32 bits)
-    pub i_atime: u32,       // Access time
-    pub i_ctime: u32,       // Creation time
-    pub i_mtime: u32,       // Modification time
-    pub i_dtime: u32,       // Deletion time
-    pub i_gid: u16,         // Group ID
-    pub i_links_count: u16, // Links count
-    pub i_blocks: u32,      // Blocks count (in 512-byte units)
-    pub i_flags: u32,       // File flags
-    pub i_osd1: u32,        // OS dependent value 1
-    pub i_block: [u32; 15], // Block pointers:
-    //   [0-11]: Direct blocks
-    //   [12]: Single indirect
-    //   [13]: Double indirect
-    //   [14]: Triple indirect
-    pub i_generation: u32, // File version (for NFS)
-    pub i_file_acl: u32,   // File ACL block
-    pub i_dir_acl: u32,    // Directory ACL / high 32 bits of size
-    pub i_faddr: u32,      // Fragment address
-    pub i_osd2: [u8; 12],  // OS dependent value 2
-}
+pub struct Ext2Inode {}
 
 /// File type enumeration
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

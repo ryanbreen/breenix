@@ -42,9 +42,6 @@ pub const F_UNLCK: i16 = 2;
 /// of the file however far it grows (`l_len == 0`).
 pub const OFFSET_MAX: i64 = i64::MAX;
 
-/// Deadlock detection follows at most this many owner-waits-for-owner edges.
-const MAX_DEADLOCK_STEPS: usize = 10;
-
 /// Most locks the table holds across all owners.
 const MAX_RECORDS: usize = 4096;
 
@@ -305,18 +302,8 @@ impl LockTable {
         Ok(removed > 0)
     }
 
-    /// Whether `owner` waiting for `blocker` closes a cycle of waiting owners.
-    fn would_deadlock(&self, owner: u64, mut blocker: u64) -> bool {
-        for _ in 0..MAX_DEADLOCK_STEPS {
-            if blocker == owner {
-                return true;
-            }
-            match self.blocked.iter().find(|b| b.owner == blocker) {
-                Some(b) => blocker = b.blocker,
-                None => return false,
-            }
-        }
-        false
+    fn would_deadlock(&self, owner: u64, blocker: u64) -> bool {
+        todo!()
     }
 
     /// The table changed in a way that may unblock a waiter. Every waiter is

@@ -1501,7 +1501,6 @@ impl ProcessPageTable {
     {
         let present =
             |entry: &PageTableEntry| !entry.is_unused() && entry.flags().contains(PageTableFlags::PRESENT);
-        let mut lowered = false;
         let mut result = Ok(());
 
         #[cfg(target_arch = "x86_64")]
@@ -1575,16 +1574,12 @@ impl ProcessPageTable {
                         }
                         entry.set_addr(entry.addr(), flags);
                         descriptor.store(descriptor_value(entry), Ordering::Relaxed);
-                        lowered = true;
                     }
                 }
             }
         }
 
-        if lowered {
-            crate::memory::tlb::flush_user_all(self.level_4_frame.start_address().as_u64());
-        }
-        result
+        todo!()
     }
 
     /// `share_user_leaves` for a block mapping, which it shares as it is: one
