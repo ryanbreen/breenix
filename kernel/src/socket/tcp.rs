@@ -250,6 +250,9 @@ impl TcpSock {
         }
     }
 
+    /// connect() to AF_UNSPEC: end the connection with a reset, or the
+    /// listening, and leave a socket that may connect again (connect(2)), at
+    /// the address bind gave it if that is still free.
     fn disconnect(&self, sk: &Socket) -> Result<(), i32> {
         let reuse = sk.common.reuseaddr();
         let mut inner = self.inner.lock();
@@ -313,6 +316,8 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
     })
 }
 
+/// SO_LINGER's wait in close (POSIX XSH 2.10.16): until the peer has
+/// acknowledged everything through our FIN, a signal, or `seconds` seconds.
 fn linger_close(sk: &Socket, conn: &ConnectionId, seconds: u32) {
     // Only a process's own close lingers: a kernel thread that dropped the
     // last reference (ktcptimerd delivering a notice) must not stall on it.
@@ -717,6 +722,22 @@ impl ProtoOps for TcpSock {
     }
 }
 
+/// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is
+/// made first, so that a failure leaves the byte to be read.
 fn recv_oob(conn: &ConnectionId, msg: &mut RecvMsg, peek: bool) -> Result<usize, i32> {
-    todo!()
+    if msg.cap == 0 {
+        return Ok(0);
+    }
+    let discard = msg.flags & MSG_TRUNC != 0;
+    if !discard && msg.data.try_reserve_exact(1).is_err() {
+        return Err(errno::ENOMEM);
+    }
+    let Some(byte) = tcp::tcp_take_urgent(conn, peek)? else {
+        return Ok(0);
+    };
+    if !discard {
+        msg.data.push(byte);
+    }
+    msg.out_flags |= MSG_OOB;
+    Ok(1)
 }

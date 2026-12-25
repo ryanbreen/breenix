@@ -247,9 +247,13 @@ pub const DEFAULT_RCVBUF: usize = 106_496;
 /// Send buffer of a connection: unacknowledged and unsent bytes together.
 pub const DEFAULT_SNDBUF: usize = 65536;
 
+/// The 2 MSL of RFC 9293 3.6.1, for segments that live 30 seconds at most.
 pub const TIME_WAIT_MS: u64 = 60_000;
+/// How long a closed socket's connection waits for a FIN the peer may never
+/// send. RFC 9293 sets no limit; without one the row would stay for good.
 const ORPHAN_FIN_WAIT2_MS: u64 = 60_000;
 
+/// SOMAXCONN, the most connections a listener holds for accept.
 const MAX_BACKLOG: usize = 4096;
 
 /// The retransmission timeout before any round trip is measured (RFC 6298 2.1).
@@ -259,8 +263,11 @@ const RTO_MIN_MS: u64 = 1_000;
 /// The timeout data transmission starts with when the handshake's own timer
 /// expired (RFC 6298 5.7).
 const RTO_AFTER_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
+/// RFC 6298 2.5 allows a ceiling of 60 seconds or more.
 const RTO_MAX_MS: u64 = 120_000;
 const RTO_GRANULARITY_MS: u64 = 1;
+/// The timeouts in a row that may pass before a connection, or one still
+/// opening, is given up (R2 of RFC 9293 3.8.3).
 pub(crate) const MAX_RETRIES: u32 = 15;
 pub(crate) const MAX_SYN_RETRIES: u32 = 6;
 
@@ -1196,6 +1203,9 @@ impl TcpConnection {
     /// A read took the first `len` bytes. One that started at the mark has gone
     /// past it, which gives up an urgent byte not yet read, as on Linux.
     fn consume_rx(&mut self, len: usize) {
+        if len > 0 {
+            RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
+        }
         self.rx_buffer.consume(len);
         match &mut self.rx_mark {
             Some(0) if len > 0 => {
@@ -1254,6 +1264,32 @@ impl TcpConnection {
             // The TCP timer retries outside the frame release path.
             note_timer_deadline(deadline);
         }
+    }
+
+    /// Whether `tcp_send_permit` would answer now rather than have the sender
+    /// wait. When it would not, the wake that ends the wait is asked for here
+    /// too, since a poller never calls it.
+    fn send_ready(&mut self) -> bool {
+        if !self.may_send_data() {
+            return false;
+        }
+        if send_frames().capacity() == 0 {
+            // It fails with ENOBUFS.
+            return true;
+        }
+        if self.tx_space() == 0 {
+            // The ACK that makes room tells the owner.
+            return false;
+        }
+        if let Some(waiting) = &mut self.tx_preparing {
+            *waiting = true;
+            return false;
+        }
+        let ready = self.has_tx_backing(send_frames().has_free());
+        if !ready {
+            self.wait_for_tx_pool();
+        }
+        ready
     }
 
     /// Bytes queued in the send buffer, sent or not.
@@ -1898,8 +1934,20 @@ impl TcpConnection {
         self.push_output();
     }
 
+    /// The peer reset the connection (RFC 9293 3.10.7.3 and 3.10.7.4): leave
+    /// the errno the application is to see, and close. A refused open is
+    /// ECONNREFUSED. After the peer's FIN the reader has its end of file, and
+    /// only a write can still fail: EPIPE. Once both ends have finished, the
+    /// reset ends nothing anyone waits for.
     fn reset_by_peer(&mut self) {
-        todo!()
+        let errno = match self.state {
+            TcpState::SynSent | TcpState::SynReceived => Some(ECONNREFUSED),
+            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 => Some(ECONNRESET),
+            TcpState::CloseWait => Some(EPIPE),
+            _ => None,
+        };
+        self.error = errno.or(self.error);
+        self.close_now();
     }
 
     /// Enter CLOSED, dropping whatever was waiting to be sent.
@@ -2053,8 +2101,116 @@ impl TcpConnection {
         self.arm_retransmit();
     }
 
+    /// The timeout after `doublings` more expiries (RFC 6298 5.5).
+    fn backed_off(&self, doublings: u32) -> u64 {
+        (self.rto_ms << doublings.min(16)).min(RTO_MAX_MS)
+    }
+
+    fn set_retransmit(&mut self, deadline: u64) {
+        self.rtx_deadline_ms = deadline;
+        note_timer_deadline(deadline);
+    }
+
+    /// The retransmission timer expired. The peer has not answered this many
+    /// tries in a row: give up (R2 of RFC 9293 3.8.3), or do again what the
+    /// timer runs for and set its next deadline.
     fn retransmit_timeout(&mut self, now: u64) {
-        todo!()
+        self.rtx_deadline_ms = 0;
+        if !self.needs_retransmit_timer() {
+            return;
+        }
+        let handshake = matches!(self.state, TcpState::SynSent | TcpState::SynReceived);
+        if self.retries >= if handshake { MAX_SYN_RETRIES } else { MAX_RETRIES } {
+            self.error = Some(ETIMEDOUT);
+            self.close_now();
+        } else if handshake {
+            self.resend_syn(now);
+        } else if self.send_window == 0 && !self.tx_buffer.is_empty() {
+            self.probe_window(now);
+        } else if self.send_unack != self.send_max {
+            self.resend_oldest();
+        } else {
+            self.retry_refused(now);
+        }
+    }
+
+    /// Send the SYN or SYN+ACK again as it was, and back off.
+    fn resend_syn(&mut self, now: u64) {
+        let sent = if self.state == TcpState::SynSent {
+            let seg = self.segment(self.send_initial, TcpFlags::syn());
+            let mut stack = [0; SYN_OPTION_CAPACITY];
+            let options = syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
+            let sent = transmit(&seg, options, [&[], &[]]);
+            if sent {
+                self.record_window(&seg);
+            }
+            sent
+        } else {
+            self.send_syn_ack()
+        };
+        if sent {
+            TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+            count_resend(Some(Resend::Timeout));
+        }
+        self.rtt_probe = None;
+        self.retries += 1;
+        self.rto_ms = self.backed_off(1);
+        self.set_retransmit(now + self.rto_ms);
+    }
+
+    /// Send the oldest byte into the peer's shut window, so that its answer
+    /// carries the window (RFC 9293 3.8.6.1). The interval between probes
+    /// doubles, but the timeout itself stays: nothing says a segment was lost.
+    fn probe_window(&mut self, now: u64) {
+        if self.send_data(0, 1) {
+            if self.tx_sent == 0 {
+                self.tx_sent = 1;
+                self.send_next = self.send_unack.wrapping_add(1);
+                if seq_lt(self.send_max, self.send_next) {
+                    self.send_max = self.send_next;
+                }
+            }
+            self.last_send_ms = now;
+        }
+        self.rtt_probe = None;
+        self.retries += 1;
+        self.probes = self.probes.saturating_add(1);
+        self.set_retransmit(now + self.backed_off(self.probes));
+    }
+
+    /// Go back to the oldest unacknowledged byte or FIN with a congestion
+    /// window of one segment and twice the timeout (RFC 6298 5.4 to 5.6,
+    /// RFC 5681 3.1). What follows goes again as ACKs open the window.
+    fn resend_oldest(&mut self) {
+        let highest_sent = self.send_max.wrapping_sub(1);
+        let flight = self.data_in_flight() as u32;
+        let first = self.retries == 0;
+        self.recovery.timeout(&mut self.cc, highest_sent, flight, u32::from(self.mss), first);
+        self.repair = None;
+        self.resend = Some(Resend::Timeout);
+        self.send_next = self.send_unack;
+        self.tx_sent = 0;
+        self.rtt_probe = None;
+        self.retries += 1;
+        self.rto_ms = self.backed_off(1);
+        self.push_output();
+        if self.send_next != self.send_unack {
+            TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+        }
+        self.arm_retransmit();
+    }
+
+    /// Nothing is outstanding, but IP output refused what was queued: try it
+    /// again. What leaves now leaves for the first time, so it is timed.
+    fn retry_refused(&mut self, now: u64) {
+        let refusals = core::mem::take(&mut self.retries);
+        self.push_output();
+        if self.tx_blocked && self.send_unack == self.send_max {
+            self.retries = refusals + 1;
+            self.set_retransmit(now + self.backed_off(self.retries));
+        } else {
+            self.arm_retransmit();
+        }
     }
 
     /// Process the acknowledgement field of a segment in a synchronized state,
@@ -2069,9 +2225,9 @@ impl TcpConnection {
         let window_was = self.send_window;
         let cwnd_was = self.cc.cwnd();
         self.take_peer_window(header);
-        if self.send_window == 0 {
-            // The peer answers while its window stays shut: it is alive, so the
-            // probes it answers do not count toward giving up.
+        if self.send_window == 0 || window_was == 0 {
+            // The peer answers while its window is shut, or by opening it: it
+            // is alive, so the probes it answers do not count toward giving up.
             self.retries = 0;
         }
         let acked = ack.wrapping_sub(self.send_unack) as usize;
@@ -2381,8 +2537,25 @@ impl TcpConnection {
         self.keepalive_deadline().is_some_and(|deadline| now >= deadline)
     }
 
+    /// Probe an idle connection with an empty segment at the last sequence
+    /// number the peer acknowledged, which it must answer with an ACK (RFC 9293
+    /// 3.8.4), or give up on a peer that left every probe unanswered.
     fn keepalive_timeout(&mut self) {
-        todo!()
+        let Some(times) = self.keepalive else {
+            return;
+        };
+        if self.keepalive_probes >= times.count {
+            self.error = Some(ETIMEDOUT);
+            self.send_reset();
+            self.close_now();
+            return;
+        }
+        let seg = self.segment(self.send_next.wrapping_sub(1), TcpFlags::ack());
+        if transmit(&seg, &[], [&[], &[]]) {
+            self.record_window(&seg);
+        }
+        self.keepalive_probes += 1;
+        self.last_probe_ms = now_ms();
     }
 
     /// The next instant a timer of this connection is due, if any runs.
@@ -3032,8 +3205,38 @@ pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(u8, usize)> {
     })
 }
 
+/// What poll reports for a connection, in the bits of `ipc::poll::events`:
+/// POLLIN when a receive would return at once and POLLOUT when a send would,
+/// with data, the end, or an error (poll(2)). None when the table no longer
+/// holds the connection.
 pub fn tcp_readiness(conn_id: &ConnectionId) -> Option<u16> {
-    todo!()
+    use crate::ipc::poll::events::*;
+    with_tcp_connections(|connections| {
+        let conn = connections.get_mut(conn_id)?;
+        let closed = conn.state == TcpState::Closed;
+        let receive_ended = conn.peer_fin || conn.recv_shutdown || closed;
+        let send_ended = conn.send_shutdown || closed;
+        let mut events = 0;
+        if conn.rx_reader == 0 && (receive_ended || !conn.rx_buffer.is_empty()) {
+            events |= POLLIN;
+        }
+        if conn.oob.is_some() {
+            events |= POLLPRI;
+        }
+        if send_ended || conn.send_ready() {
+            events |= POLLOUT;
+        }
+        if receive_ended {
+            events |= POLLRDHUP;
+            if send_ended {
+                events |= POLLHUP;
+            }
+        }
+        if conn.error.is_some() {
+            events |= POLLERR;
+        }
+        Some(events as u16)
+    })
 }
 
 /// True when a connection has finished its handshake and has not been reset:
@@ -4383,13 +4586,48 @@ pub fn tcp_recvmsg(
     })
 }
 
+/// What a receive with room for `cap` bytes finds now; it takes nothing.
+/// Fewer than `min` bytes are worth returning only when no more can join them.
+/// `resumed` says the same call has already returned some.
 fn recv_status(
     conn: &mut TcpConnection,
     cap: usize,
     min: usize,
     resumed: bool,
 ) -> Result<RecvResult, i32> {
-    todo!()
+    if conn.rx_reader != 0 {
+        // The bytes belong to another reader, whose end wakes this one.
+        return Ok(RecvResult::Empty);
+    }
+    if resumed && conn.rx_mark == Some(0) {
+        return Ok(RecvResult::Mark);
+    }
+    let ended = conn.peer_fin || conn.recv_shutdown;
+    let ready = conn.readable();
+    if ready > 0 {
+        // A read stops at the urgent mark (POSIX XSH 2.10.12), so no more
+        // joins the bytes before one.
+        let more = conn.may_receive_data()
+            && !ended
+            && conn.rx_mark.is_none_or(|before| before == 0)
+            && !conn.receive_held();
+        return Ok(if more && ready < min.min(cap) {
+            RecvResult::Empty
+        } else {
+            RecvResult::Data(ready.min(cap))
+        });
+    }
+    if ended {
+        return Ok(RecvResult::Eof);
+    }
+    if conn.state != TcpState::Closed {
+        return Ok(RecvResult::Empty);
+    }
+    if resumed {
+        // The bytes come first; the next call reports the error.
+        return Ok(RecvResult::Closed);
+    }
+    conn.error.take().map_or(Ok(RecvResult::Closed), Err)
 }
 
 pub(crate) enum ReceiveReady {
@@ -4504,8 +4742,28 @@ impl Drop for ReadLease {
     }
 }
 
+/// The urgent byte for recv(MSG_OOB), left in place by a peek. None at the
+/// end of the stream. EAGAIN while a byte the peer announced (RFC 9293 3.8.5)
+/// is on its way, and EINVAL when there is none to wait for (POSIX recv).
 pub fn tcp_take_urgent(conn_id: &ConnectionId, peek: bool) -> Result<Option<u8>, i32> {
-    todo!()
+    with_tcp_connections(|connections| {
+        let Some(conn) = connections.get_mut(conn_id) else {
+            return Ok(None);
+        };
+        if let Some(byte) = conn.oob {
+            if !peek {
+                conn.oob = None;
+            }
+            return Ok(Some(byte));
+        }
+        match conn.state {
+            _ if conn.peer_fin || conn.recv_shutdown => Ok(None),
+            TcpState::Closed => conn.error.take().map_or(Ok(None), Err),
+            TcpState::SynSent | TcpState::SynReceived => Err(ENOTCONN),
+            _ if conn.rcv_up.is_some() => Err(EAGAIN),
+            _ => Err(EINVAL),
+        }
+    })
 }
 
 /// After the reader freed receive space, tell the peer once the window has grown
@@ -4658,8 +4916,14 @@ pub fn tcp_close(conn_id: &ConnectionId) -> Result<(), &'static str> {
     tcp_close_connection(conn_id, false, false)
 }
 
+/// Whether the FIN a close sent, or has still to send, awaits the peer's
+/// acknowledgement (RFC 9293 3.3.2), which a lingering close waits for.
 pub fn tcp_close_pending(conn_id: &ConnectionId) -> bool {
-    todo!()
+    with_tcp_connections(|connections| {
+        connections.get(conn_id).is_some_and(|conn| {
+            matches!(conn.state, TcpState::FinWait1 | TcpState::Closing | TcpState::LastAck)
+        })
+    })
 }
 
 /// Check if there's a connection ready to accept

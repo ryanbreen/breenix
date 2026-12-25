@@ -2,7 +2,8 @@
 //! window. Moved from memory_common.rs, which re-exports it.
 use super::{round_down_to_page, PAGE_SIZE};
 
-/// A range munmap
+/// Choose an address for a new mapping of `length` bytes: the top of the
+/// highest gap of the mmap window that holds it. A range munmap
 /// freed is used again, so a process that maps and unmaps over and over neither
 /// runs down through its address space nor grows its page tables, which
 /// unmapping does not free. The hint records the placement. No range when no gap

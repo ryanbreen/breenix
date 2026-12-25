@@ -295,7 +295,10 @@ pub(crate) fn readahead_counts() -> [u64; 4] {
 /// running image or of a loop device's file; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
 
-pub(crate) const NEIGHBOR_PAGES: u64 = todo!();
+/// The size, in pages, of the aligned windows a fault works on: the file
+/// pages it reads together (`fault_cluster`) and the resident pages it maps
+/// together (`neighbor_window`).
+pub(crate) const NEIGHBOR_PAGES: u64 = 16;
 
 fn pages(size: u64) -> u64 {
     size.div_ceil(PAGE_SIZE)
@@ -1479,7 +1482,9 @@ impl Drop for PageMap {
     }
 }
 
-pub(crate) const RECLAIM_BATCH: usize = todo!();
+/// The most pages reclaim isolates at a time, and so the most it looks at in
+/// one hold of a zone's list lock, which masks interrupts.
+pub(crate) const RECLAIM_BATCH: usize = 32;
 
 /// What one reclaim call did (12.3, 12.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1494,7 +1499,74 @@ pub(crate) struct ReclaimReport {
     pub kept: usize,
 }
 
-struct Isolated {}
+/// Reclaim's custody of one isolated page: a reference to its frame, so the
+/// frame is not reused under the scan, and to the cache that held it, so the
+/// cache is not freed. None when the cache's last owner had already gone and
+/// its drop is on the way to the page.
+struct Isolated {
+    page: CachePage,
+    cache: Option<Arc<MapShared>>,
+}
+
+/// What reclaim found of an isolated page.
+enum Verdict {
+    /// It is out of its cache.
+    Freed,
+    /// Its state keeps it: covered, dirty, or referenced by someone else.
+    Needed,
+    /// Its cache was busy, or no longer has it.
+    Passed,
+}
+
+impl Isolated {
+    /// Take custody of `frame`, which this hold of the lists' lock isolated.
+    fn hold(frame: PhysFrame) -> Result<Self, &'static str> {
+        let page = CachePage::retain(frame)?;
+        let owner = desc(frame).cache() as *const MapShared;
+        let cache = if owner.is_null() {
+            None
+        } else {
+            // SAFETY: `PageMap::owner` made this address with `Weak::into_raw`
+            // and gives the reference back only after `lru_remove` cleared it
+            // here for each of its pages, under the lock the caller holds. It
+            // stays the map's: `ManuallyDrop` keeps this copy from ending it.
+            let owner = core::mem::ManuallyDrop::new(unsafe { Weak::from_raw(owner) });
+            owner.upgrade()
+        };
+        Ok(Self { page, cache })
+    }
+
+    /// Take the page out of its cache if nothing needs it there (12.2). The
+    /// map lock decides: bindings, claims, and new references to a cache's
+    /// frame are made under it. Called with no list lock held.
+    fn free(&self) -> Verdict {
+        let Some(cache) = &self.cache else {
+            return Verdict::Passed;
+        };
+        let Some(mut inner) = cache.inner.try_lock() else {
+            return Verdict::Passed;
+        };
+        let frame = self.page.frame;
+        let index = desc(frame).page_index();
+        let Some(page) = inner.pages.get(index).filter(|page| page.frame == frame) else {
+            return Verdict::Passed;
+        };
+        let claimed = inner.populating.iter().any(|claim| claim.first <= index && index < claim.last);
+        // The cache's reference and this scan's.
+        let unreferenced = frame_refs(frame) == 2;
+        if page.dirty() || claimed || inner.bound(index) || !unreferenced {
+            return Verdict::Needed;
+        }
+        drop(inner.pages.take(index, false));
+        cache.resident.store(!inner.pages.is_empty() || !inner.poisoned.is_empty(), Ordering::Release);
+        Verdict::Freed
+    }
+}
+
+/// The references to a cache page's frame.
+fn frame_refs(frame: PhysFrame) -> u32 {
+    super::frame_metadata::frame_refcount(frame)
+}
 
 /// Reclaim up to `target` clean, unmapped cache pages (12.2-12.4), and
 /// return what it did. The call looks at no more than `target` pages plus
@@ -1506,16 +1578,107 @@ pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
     reclaim_zones(lru_zones(), target, wait)
 }
 
+/// `reclaim` over the zones in `zones` only, highest first, as an allocation
+/// that may use any zone takes them (`zone::order`).
 pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait: bool) -> ReclaimReport {
-    todo!()
+    let mut report = ReclaimReport::default();
+    let most = target.saturating_add(RECLAIM_BATCH);
+    for zone in zones.rev() {
+        while report.freed < target && report.scanned < most {
+            let looks = RECLAIM_BATCH.min(most - report.scanned);
+            let room = RECLAIM_BATCH.min(target - report.freed);
+            let mut batch = [0u64; RECLAIM_BATCH];
+            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            let scan = with_lru(zone, wait, |lists| {
+                // Aging one page at a time counts what it looks at.
+                let mut looked = 0;
+                while looked < looks && lists.inactive_len() * 2 < lists.active_len() {
+                    lists.age_active(&mut DescLinks, 1);
+                    looked += 1;
+                }
+                let listed = lists.inactive_len();
+                let count = lists.scan_inactive(&mut DescLinks, looks - looked, &mut batch[..room]);
+                hold_isolated(lists, &batch[..count], &mut held);
+                (looked + listed - lists.inactive_len(), count)
+            });
+            let Some((looked, isolated)) = scan else {
+                RECLAIM_BUSY.fetch_add(1, Ordering::Relaxed);
+                report.busy = true;
+                return report;
+            };
+            if looked == 0 {
+                break;
+            }
+            RECLAIM_SCANNED.fetch_add(looked as u64, Ordering::Relaxed);
+            let (freed, kept) = settle_isolated(zone, &batch[..isolated], held);
+            report.scanned += looked;
+            report.isolated += isolated;
+            report.freed += freed;
+            report.kept += kept;
+        }
+    }
+    report
 }
 
+/// Take custody of the pages of `batch`, which this hold of the lists' lock
+/// isolated, for `settle_isolated` to judge without the lock. A page whose
+/// frame gives no reference goes straight back to a list.
 fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolated>]) {
-    todo!()
+    for (&pfn, slot) in batch.iter().zip(held) {
+        *slot = Isolated::hold(frame_of(pfn)).ok();
+        if slot.is_none() {
+            let _ = lists.putback(&mut DescLinks, pfn, true);
+        }
+    }
 }
 
+/// Judge the pages `hold_isolated` took and end their isolation, with no list
+/// lock held. Returns the pages freed and the pages put back. A page its
+/// cache let go meanwhile, by a truncation say, is neither.
 fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; RECLAIM_BATCH]) -> (usize, usize) {
-    todo!()
+    if batch.is_empty() {
+        return (0, 0);
+    }
+    RECLAIM_ISOLATED.fetch_add(batch.len() as u64, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::isolated(batch.len() as u64);
+    let mut freed = 0;
+    let mut needed = [false; RECLAIM_BATCH];
+    for (isolated, needed) in held.iter().zip(&mut needed) {
+        match isolated.as_ref().map(Isolated::free) {
+            Some(Verdict::Freed) => freed += 1,
+            Some(Verdict::Needed) => *needed = true,
+            Some(Verdict::Passed) | None => {}
+        }
+    }
+    RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::judged(batch.len() as u64);
+    let mut kept = 0;
+    let _ = with_lru(zone, true, |lists| {
+        for ((&pfn, isolated), &needed) in batch.iter().zip(&held).zip(&needed) {
+            if isolated.is_none() {
+                // Already back on a list.
+                kept += 1;
+                continue;
+            }
+            let desc = desc(frame_of(pfn));
+            if desc.cache() == 0 {
+                // It left its cache here or by `lru_remove`, which leaves an
+                // isolated page's links to the scan. The frame allocator
+                // uses those words once the frame is free.
+                let _ = lists.evicted(&mut DescLinks, pfn);
+                desc.clear_links();
+            } else {
+                let _ = lists.putback(&mut DescLinks, pfn, needed);
+                kept += 1;
+            }
+        }
+    });
+    // The frames go now that no list links them, and with them any cache that
+    // lost its other owners meanwhile: its drop takes the lists' lock.
+    drop(held);
+    (freed, kept)
 }
 
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
@@ -1657,7 +1820,14 @@ pub(crate) fn last_allocation_pass() -> [u64; 4] {
     core::array::from_fn(|slot| LAST_ALLOCATION_PASS[slot].load(Ordering::Relaxed))
 }
 
-static PAGE_CACHE_SHRINKER: super::kmem::Shrinker = todo!();
+/// The page cache's part of an allocation's direct reclaim (12.4). A page
+/// costs a disk read to have again, so it goes after memory that costs less.
+static PAGE_CACHE_SHRINKER: super::kmem::Shrinker = super::kmem::Shrinker::new(
+    "page-cache",
+    28,
+    || lru_lengths().as_flattened().iter().sum(),
+    |target, _| reclaim(target, false).freed,
+);
 
 const DAEMON_ABSENT: u8 = 0;
 const DAEMON_STARTING: u8 = 1;
@@ -4040,8 +4210,13 @@ pub(crate) fn populate_for_mmap(
     }
 }
 
+/// The file pages `[first, last)` to read for a fault on absent page `index`:
+/// its aligned cluster, cut to the binding's pages `[low, high)` and to the
+/// `valid` pages before EOF. `index` lies in both.
 pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64, u64) {
-    todo!()
+    let first = index - index % NEIGHBOR_PAGES;
+    let last = first.saturating_add(NEIGHBOR_PAGES);
+    (first.max(low), last.min(high).min(valid))
 }
 
 /// Fill the absent page `index` of `handle` for a fault that may park
@@ -5987,8 +6162,18 @@ pub(crate) trait AroundTable {
     fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool;
 }
 
+/// The user pages `[first, last)` around a fault at `address`: its aligned
+/// window, cut to the VMA `[start, end)` and to the `valid` file pages, the
+/// binding mapping file page `pgoff` at `va`. POSIX mmap has a reference past
+/// the page that holds EOF raise SIGBUS, so nothing is mapped there. The
+/// window is aligned to its size, a power of two that divides what one
+/// last-level table maps (2 MiB with 4 KiB pages on both architectures), so
+/// it stays inside the table that maps `address`.
 pub(crate) fn neighbor_window(address: u64, start: u64, end: u64, va: u64, pgoff: u64, valid: u64) -> (u64, u64) {
-    todo!()
+    const WINDOW: u64 = NEIGHBOR_PAGES * PAGE_SIZE;
+    let first = address - address % WINDOW;
+    let eof = va.saturating_add(valid.saturating_sub(pgoff).saturating_mul(PAGE_SIZE));
+    (first.max(start), first.saturating_add(WINDOW).min(end).min(eof))
 }
 
 /// Fault-around (docs/plans/e3-page-cache.md 9.3): after a fault at

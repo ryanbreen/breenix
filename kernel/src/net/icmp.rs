@@ -131,16 +131,42 @@ pub struct Cause {
     pub code: u8,
     pub errno: i32,
     /// A connected socket is told even without IP_RECVERR. The others may pass:
-    /// an unreachable network or host, a failed source route, and a TTL that
-    /// ran out.
+    /// an unreachable network or host, for any or for one type of service, a
+    /// failed source route, and a TTL that ran out.
     pub hard: bool,
     /// RFC 1191's next-hop MTU, when the packet was too big; otherwise 0.
     pub mtu: u32,
 }
 
 impl Cause {
+    /// The cause of an error message (types and codes of RFC 792, RFC 1122
+    /// 3.2.2.1, and RFC 1812 5.2.7.1). None for a query, a reply, a Source
+    /// Quench, which RFC 6633 has hosts ignore, a Redirect, which is the
+    /// routes' business, a lost fragment, and a code nobody has defined.
     fn of(icmp: &IcmpPacket) -> Option<Self> {
-        todo!()
+        use crate::syscall::errno::*;
+        let (errno, hard) = match (icmp.icmp_type, icmp.code) {
+            (ICMP_DEST_UNREACHABLE, 0) => (ENETUNREACH, false),
+            (ICMP_DEST_UNREACHABLE, 1) => (EHOSTUNREACH, false),
+            (ICMP_DEST_UNREACHABLE, 2) => (ENOPROTOOPT, true),
+            (ICMP_DEST_UNREACHABLE, 3) => (ECONNREFUSED, true),
+            (ICMP_DEST_UNREACHABLE, 4) => (EMSGSIZE, true),
+            (ICMP_DEST_UNREACHABLE, 5) => (EOPNOTSUPP, false),
+            (ICMP_DEST_UNREACHABLE, 6 | 9) => (ENETUNREACH, true),
+            (ICMP_DEST_UNREACHABLE, 7) => (EHOSTDOWN, true),
+            (ICMP_DEST_UNREACHABLE, 8) => (ENONET, true),
+            (ICMP_DEST_UNREACHABLE, 10 | 13..=15) => (EHOSTUNREACH, true),
+            // No route takes this type of service now; one may later.
+            (ICMP_DEST_UNREACHABLE, 11) => (ENETUNREACH, false),
+            (ICMP_DEST_UNREACHABLE, 12) => (EHOSTUNREACH, false),
+            (ICMP_TIME_EXCEEDED, 0) => (EHOSTUNREACH, false),
+            (ICMP_PARAMETER_PROBLEM, _) => (EPROTO, true),
+            _ => return None,
+        };
+        // RFC 1191 section 4 puts the MTU in the low half of the header's
+        // second word, where an echo has its sequence number.
+        let mtu = if errno == EMSGSIZE { u32::from(icmp.sequence) } else { 0 };
+        Some(Self { kind: icmp.icmp_type, code: icmp.code, errno, hard, mtu })
     }
 }
 

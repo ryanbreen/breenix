@@ -116,6 +116,10 @@ fn a_timeout_repairs_the_oldest_segment_and_marks_recover() {
     let _serial = harness::lock(2_000_000);
     let flow = warmed_flow(40002, 12);
     let base = flow.at(9);
+    // Checks that ran before may have left connections with a SYN or data
+    // unanswered. Their timers run here, outside the counts, and back off past
+    // the first expiry below.
+    tcp::run_timers();
     let timeouts_before = stat("retransmit_timeouts");
     let fast_before = stat("fast_retransmits");
     let resent_before = stat("timeout_retransmits");

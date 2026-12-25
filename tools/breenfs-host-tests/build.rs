@@ -73,6 +73,8 @@ fn main() {
         "impl Drop for PageMap",
         "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub(crate) struct ReclaimReport",
         "struct Isolated",
+        "enum Verdict",
+        "impl Isolated",
         "pub(crate) fn reclaim(",
         "pub(crate) fn reclaim_zones(",
         "pub(crate) fn page_daemon_pass(",

@@ -145,6 +145,10 @@ impl UdpSock {
         }
         Self::reserve(self, sk, ANY, 0, true)
     }
+    /// Bind to `addr` and `port`, or to a free port when it is 0, and return
+    /// the port. `automatic` is the bind a send or connect makes for a socket
+    /// that has none: it takes the port another thread has bound meanwhile,
+    /// where bind() itself fails with EINVAL (POSIX bind).
     fn reserve(
         &self,
         sk: &Arc<Socket>,
@@ -152,7 +156,39 @@ impl UdpSock {
         port: u16,
         automatic: bool,
     ) -> Result<u16, i32> {
-        todo!()
+        let reuse = sk.common.reuseaddr();
+        let group = sk.common.port_group();
+        if group.is_some() {
+            flow::prepare();
+        }
+        let start = crate::random::next_u64() as usize;
+        let owner = Arc::downgrade(sk);
+        with_registry(|registry| {
+            with_locked_masked(self, |state| {
+                if let Some((_, bound)) = state.local {
+                    return if automatic { Ok(bound) } else { Err(EINVAL) };
+                }
+                registry.ports.try_reserve(1).map_err(|_| ENOBUFS)?;
+                registry.prune();
+                let port = if port == 0 {
+                    let none = if automatic { EAGAIN } else { EADDRINUSE };
+                    registry.free_port(start).ok_or(none)?
+                } else if registry.conflicts(addr, port, reuse, group) {
+                    return Err(EADDRINUSE);
+                } else {
+                    port
+                };
+                let at = registry.range(port).end;
+                let binding = Binding { addr, port, reuse, group, owner: owner.clone() };
+                registry.ports.insert(at, binding);
+                registry.used[port as usize / 64] |= 1 << (port % 64);
+                state.local = Some((addr, port));
+                state.owner = owner;
+                state.group = group;
+                state.autobound = automatic;
+                Ok(port)
+            })
+        })
     }
     fn enqueue(
         &self,
@@ -206,9 +242,15 @@ impl Default for UdpSock {
 struct Binding {
     addr: [u8; 4],
     port: u16,
+    /// SO_REUSEADDR as it stood at the bind.
+    reuse: bool,
     group: Option<u32>,
     owner: Weak<Socket>,
 }
+/// The dynamic ports, which no service is assigned, run from here to the last
+/// port (RFC 6335 section 6).
+const FIRST_DYNAMIC_PORT: u16 = 49152;
+
 pub struct SocketRegistry {
     // Sorted by port: RX visits only this destination's bindings.
     ports: Vec<Binding>,
@@ -225,6 +267,24 @@ impl SocketRegistry {
         for b in &self.ports {
             self.used[b.port as usize / 64] |= 1 << (b.port % 64);
         }
+    }
+    /// Whether a binding of `port` keeps a new one at `addr` out: their
+    /// addresses overlap, and neither do both have SO_REUSEADDR nor are both
+    /// in one SO_REUSEPORT group (socket(7)).
+    fn conflicts(&self, addr: [u8; 4], port: u16, reuse: bool, group: Option<u32>) -> bool {
+        self.ports[self.range(port)].iter().any(|b| {
+            let overlap = b.addr == ANY || addr == ANY || b.addr == addr;
+            let shared = b.reuse && reuse || group.is_some() && b.group == group;
+            overlap && !shared
+        })
+    }
+    /// The first dynamic port no socket has, from the one `start` picks: a
+    /// random start keeps it hard to guess (RFC 6056 section 3.3.1).
+    fn free_port(&self, start: usize) -> Option<u16> {
+        let count = usize::from(u16::MAX - FIRST_DYNAMIC_PORT) + 1;
+        (0..count)
+            .map(|step| FIRST_DYNAMIC_PORT + (start.wrapping_add(step) % count) as u16)
+            .find(|port| self.used[*port as usize / 64] & (1 << (port % 64)) == 0)
     }
 }
 pub static SOCKET_REGISTRY: Mutex<SocketRegistry> = Mutex::new(SocketRegistry {

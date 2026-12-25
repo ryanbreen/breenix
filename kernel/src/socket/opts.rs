@@ -59,6 +59,7 @@ pub const IP_RECVTTL: i32 = 12;
 pub const IP_MTU_DISCOVER: i32 = 10;
 pub const IP_MTU: i32 = 14;
 const IP_PMTUDISC_WANT: u8 = 1;
+const IP_PMTUDISC_PROBE: u8 = 3;
 
 // ipv6(7), and RFC 3542 for the control messages; the libc crate's numbers.
 pub const IPPROTO_IPV6: i32 = 41;
@@ -213,16 +214,32 @@ fn unix_protocol_level(sk: &Socket, level: i32) -> bool {
     sk.family == AF_UNIX && level != SOL_SOCKET
 }
 
+/// IP_TTL's value, given as an int or one byte: 1 to 255, or -1 for the
+/// default (ip(7)).
 fn ttl_value(val: &[u8]) -> Result<u8, i32> {
-    todo!()
+    let value = match val {
+        [byte] => i32::from(*byte),
+        _ => int_value(val)?,
+    };
+    match value {
+        -1 => Ok(DEFAULT_TTL),
+        1..=255 => Ok(value as u8),
+        _ => Err(EINVAL),
+    }
 }
 
+/// IP_MTU_DISCOVER's value, one of ip(7)'s modes, given as an int or one byte.
 fn pmtudisc_value(val: &[u8]) -> Result<u8, i32> {
-    todo!()
+    let value = match val {
+        [byte] => i32::from(*byte),
+        _ => int_value(val)?,
+    };
+    u8::try_from(value).ok().filter(|&mode| mode <= IP_PMTUDISC_PROBE).ok_or(EINVAL)
 }
 
+/// An on-off IPv4 option's value, given as an int or one byte: on unless zero.
 fn flag_value(val: &[u8]) -> bool {
-    todo!()
+    val.iter().any(|&byte| byte != 0)
 }
 
 /// SO_BINDTODEVICE's value: a name up to its first NUL, where an empty one
@@ -249,8 +266,25 @@ fn doubled(value: i32, min: usize) -> usize {
     ((value as u32 as usize).min(BUF_MAX) * 2).max(min)
 }
 
+/// A struct timeval given to SO_RCVTIMEO or SO_SNDTIMEO, in nanoseconds. Zero
+/// is no timeout, and EDOM one with an impossible fraction (POSIX setsockopt).
+/// A negative time has already passed.
 fn timeout_value(val: &[u8]) -> Result<Option<u64>, i32> {
-    todo!()
+    let Some((seconds, rest)) = val.split_first_chunk::<8>() else {
+        return Err(EINVAL);
+    };
+    let Some((micros, _)) = rest.split_first_chunk::<8>() else {
+        return Err(EINVAL);
+    };
+    let (seconds, micros) = (i64::from_ne_bytes(*seconds), i64::from_ne_bytes(*micros));
+    if !(0..1_000_000).contains(&micros) {
+        return Err(EDOM);
+    }
+    if seconds < 0 {
+        return Ok(Some(0));
+    }
+    let ns = (seconds as u64).saturating_mul(NS_PER_SEC).saturating_add(micros as u64 * 1_000);
+    Ok((ns != 0).then_some(ns))
 }
 
 fn put_timeout(out: &mut OptBuf, timeout: Option<u64>) {
@@ -422,7 +456,11 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
             common.with_opts(|o| o.linger = linger);
             Ok(true)
         }
-        SO_TYPE | SO_PROTOCOL | SO_DOMAIN | SO_ERROR | SO_ACCEPTCONN | SO_PEERCRED => todo!(),
+        // socket(7) lets these only be read.
+        SO_TYPE | SO_PROTOCOL | SO_DOMAIN | SO_ERROR | SO_ACCEPTCONN | SO_PEERCRED => {
+            int_value(val)?;
+            Err(ENOPROTOOPT)
+        }
         _ => {
             int_value(val)?;
             sk.ops().setsockopt(sk, level, name, val).map(|()| false)
@@ -594,7 +632,10 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
     }
     let common = &sk.common;
     match name {
-        SO_TYPE | SO_PROTOCOL | SO_DOMAIN | SO_ERROR => todo!(),
+        SO_TYPE => out.put_int(sk.kind as i32),
+        SO_PROTOCOL => out.put_int(sk.protocol as i32),
+        SO_DOMAIN => out.put_int(sk.family as i32),
+        SO_ERROR => out.put_int(common.take_error()),
         SO_ACCEPTCONN => out.put_int(sk.ops().is_listening(sk) as i32),
         SO_REUSEADDR => out.put_int(common.reuseaddr() as i32),
         SO_BROADCAST => out.put_int(common.broadcast() as i32),
