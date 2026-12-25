@@ -220,21 +220,26 @@ impl SpaceState {
     }
 }
 
-/// A delayed reference head (after the delayed-reference design Btrfs
-/// publishes): the count changes to one allocation in this transaction fold
-/// into one head, applied to its REF once at settlement. Matching increments
-/// and releases cancel, leaving the REF unedited.
-struct Head {
-    /// The count stored in the space tree when the head opened.
-    before: u32,
-    /// The release that reaches 0 keeps the node's outgoing references.
-    children: bool,
-    /// Allocated by this transaction: claim FREE and create the REF.
-    new: Option<(Kind, Vec<u32>)>,
+/// What a transaction still has to write to SPACE for one run of blocks whose
+/// reference count it changed. The run's present count is in
+/// `Transaction::counts`; settlement compares it with `stored`, so several
+/// changes to one run cost one edit, and changes that cancel cost none.
+struct CountEdit {
+    /// The count before this transaction's first change, which its REF item
+    /// must still say at settlement. 0 for a run allocated here.
+    stored: u32,
+    /// The last release dropped a node whose own references stay counted, so
+    /// at count 0 the node becomes DEAD, for the reaper to follow them, and
+    /// not quarantined.
+    keeps_outgoing: bool,
+    /// For a run allocated here, what its REF item will hold: the kind, and
+    /// the checksums of its data blocks. It has no REF item yet, and
+    /// settlement claims its blocks from FREE.
+    allocation: Option<(Kind, Vec<u32>)>,
 }
-impl Head {
+impl CountEdit {
     fn try_clone(&self) -> Result<Self, NoMemory> {
-        let new = match &self.new {
+        let allocation = match &self.allocation {
             Some((kind, crcs)) => {
                 let mut copy = Vec::new();
                 copy.try_reserve_exact(crcs.len()).map_err(|_| NoMemory)?;
@@ -243,7 +248,7 @@ impl Head {
             }
             None => None,
         };
-        Ok(Self { before: self.before, children: self.children, new })
+        Ok(Self { stored: self.stored, keeps_outgoing: self.keeps_outgoing, allocation })
     }
 }
 
@@ -357,7 +362,7 @@ pub struct Transaction<'a, S> {
     space_allocated_blocks: u64,
     data_allocations: OrderedMap<u64, u64>,
     counts: OrderedMap<(u64, u64), u32>,
-    heads: OrderedMap<(u64, u64), Head>,
+    count_edits: OrderedMap<(u64, u64), CountEdit>,
     // Heads allocated by this transaction whose count is back to 0: their
     // settlement claims FREE and quarantines (metadata_estimate).
     released_new: u64,
@@ -389,7 +394,7 @@ pub struct Transaction<'a, S> {
     pool: Option<EditPool>,
     // Data reference changes the planned operation makes: its own
     // increments and releases and its EXTENT edits' releases. Each can open
-    // a head and a count entry (review C2).
+    // a count edit and a count entry (review C2).
     planned_counts: usize,
 }
 /// Private settlement observations and limits for one recovery candidate.
@@ -418,12 +423,12 @@ pub struct ReservationPaths {
     pub space_nodes: u64,
     /// A node an edit copies may be shared: another root or a DEAD node can
     /// reference it. The copy then takes a reference to each child or data
-    /// extent (`prepare`), up to btree::MAX_REFERENCES deferred heads.
+    /// extent (`prepare`), up to btree::MAX_REFERENCES deferred count edits.
     pub shared: bool,
 }
 impl ReservationPaths {
     /// SPACE changes owed for the references that `copies` copied nodes take
-    /// when they may be shared: one deferred head per child or data extent,
+    /// when they may be shared: one deferred count edit per child or data extent,
     /// at most btree::MAX_REFERENCES a node, each settled in at most three
     /// changes (metadata_estimate). Estimate::blocks caps the total at the
     /// whole-tree bound of design 2.8.
@@ -451,7 +456,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             space_allocated_blocks: 0,
             data_allocations: OrderedMap::new(),
             counts: OrderedMap::new(),
-            heads: OrderedMap::new(),
+            count_edits: OrderedMap::new(),
             released_new: 0,
             root_changes: VecDeque::new(),
             staged: OrderedMap::new(),
@@ -646,7 +651,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     /// Freeze as `fork` does, and also return the transaction N's preparation
     /// edits (DEV-88(3)). This transaction stays N's immutable seed: the
-    /// preparation copies its unfrozen state (heads, staged releases, ROOT
+    /// preparation copies its unfrozen state (count edits, staged releases, ROOT
     /// changes, promotion and the space state) before any map moves, and
     /// shares the frozen layer, so a refused preparation is discarded whole
     /// and `restart_copy` makes the next one from the seed.
@@ -733,7 +738,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         copy.free_delta = self.free_delta;
         copy.allocated_blocks = self.allocated_blocks;
         copy.space_allocated_blocks = self.space_allocated_blocks;
-        copy.heads = self.heads.try_clone_with(Head::try_clone).map_err(no_memory)?;
+        copy.count_edits = self.count_edits.try_clone_with(CountEdit::try_clone).map_err(no_memory)?;
         copy.released_new = self.released_new;
         copy.root_changes = root_changes;
         copy.staged = self.staged.try_clone().map_err(no_memory)?;
@@ -849,7 +854,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Blocks already allocated plus the unchanged design-2.8 bound for work
     /// still deferred to publication. Include the mounted ROOT's final update
     /// and FS edits for orphan cleanup; no unused split paths are retained.
-    /// A head settles in at most three SPACE item changes (a FREE split and
+    /// A count edit settles in at most three SPACE item changes (a FREE split and
     /// its REF, or the REF and its PENDING run); one this transaction
     /// allocated and released again settles in a FREE split and a PENDING run,
     /// so it counts twice.
@@ -865,7 +870,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let orphan_levels = orphan_count.checked_mul(3 * 4 * (u64::from(root.level) + 2))
             .ok_or(space::Error::ENOSPC)?;
         let fs_levels = orphan_fs.min(orphan_levels);
-        let deferred = (self.heads.len() as u64)
+        let deferred = (self.count_edits.len() as u64)
             .checked_add(self.released_new)
             .and_then(|n| n.checked_add(self.root_changes.len() as u64))
             .and_then(|n| n.checked_add(u64::from(self.promotion.is_some())))
@@ -972,12 +977,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if self.recovery.is_some() {
             self.base.get().memory_work(96 * 1024)?;
         }
-        // The head's CRC copy is taken before the FREE index changes.
-        let mut head_crcs = Vec::new();
-        head_crcs.try_reserve_exact(crcs.len().min(length as usize)).map_err(no_memory)?;
+        // The count edit's CRC copy is taken before the FREE index changes.
+        let mut edit_crcs = Vec::new();
+        edit_crcs.try_reserve_exact(crcs.len().min(length as usize)).map_err(no_memory)?;
         let (start, length) = if let Some(next) = self.scratch.as_mut() {
             // N+1 while N is in flight: a view-only address. Record the same
-            // custody and head as a real allocation, so reservation debt still
+            // custody and count edit as a real allocation, so reservation debt still
             // counts it; replay onto N's published view allocates.
             let start = *next;
             *next = next.checked_add(length).ok_or(Error::Invalid)?;
@@ -1018,9 +1023,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             self.space_allocated_blocks = self.space_allocated_blocks.checked_add(length).ok_or(Error::Invalid)?;
         }
         self.allocated.try_insert(start).map_err(no_memory)?;
-        head_crcs.extend_from_slice(crcs);
-        let head = Head { before: 0, children: false, new: Some((kind, head_crcs)) };
-        if self.heads.put((start, length), head).map_err(no_memory)?.is_some() {
+        edit_crcs.extend_from_slice(crcs);
+        let count_edit = CountEdit { stored: 0, keeps_outgoing: false, allocation: Some((kind, edit_crcs)) };
+        if self.count_edits.put((start, length), count_edit).map_err(no_memory)?.is_some() {
             return Err(Error::Invalid);
         }
         Ok((start, length))
@@ -1079,7 +1084,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             let before = self.count(start, length)?;
             let count = before.checked_add(1).ok_or(space::Error::EMLINK)?;
             self.counts.put((start, length), count).map_err(no_memory)?;
-            self.heads.try_get_or_insert_with((start, length), || Head { before, children: false, new: None })
+            self.count_edits.try_get_or_insert_with((start, length), || CountEdit { stored: before, keeps_outgoing: false, allocation: None })
                 .map_err(no_memory)?;
             Ok(())
         })();
@@ -1110,10 +1115,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     if let Some(undo) = &mut self.state.journal { undo.dead_added.push(start); }
                 }
             }
-            let head = self.heads.try_get_or_insert_with((start, length),
-                || Head { before, children: false, new: None }).map_err(no_memory)?;
-            head.children = children;
-            if count == 0 && head.new.is_some() {
+            let count_edit = self.count_edits.try_get_or_insert_with((start, length),
+                || CountEdit { stored: before, keeps_outgoing: false, allocation: None }).map_err(no_memory)?;
+            count_edit.keeps_outgoing = children;
+            if count == 0 && count_edit.allocation.is_some() {
                 self.released_new += 1;
             }
             Ok(())
@@ -1125,7 +1130,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     fn settled(&self) -> Result<(), Error> {
         self.publishable()?;
-        if !self.heads.is_empty() || !self.root_changes.is_empty() || !self.staged.is_empty()
+        if !self.count_edits.is_empty() || !self.root_changes.is_empty() || !self.staged.is_empty()
             || self.promotion.is_some()
         {
             return Err(Error::Invalid);
@@ -1336,7 +1341,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.result(result)
     }
     /// Room for `n` new node addresses: each adds a count, a custody entry, a
-    /// head and a node-map entry, and can split a FREE range in two. Eligible
+    /// count edit and a node-map entry, and can split a FREE range in two. Eligible
     /// PENDING is promoted now when FREE cannot supply them (`reserve_planned`).
     fn reserve_allocations(&mut self, n: usize) -> Result<(), Error> {
         if self.scratch.is_none() && !self.state.free.can_supply(4, n as u64) {
@@ -1344,7 +1349,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         self.counts.reserve_inserts(n).map_err(no_memory)?;
         self.allocated.reserve_inserts(n).map_err(no_memory)?;
-        self.heads.reserve_inserts(n).map_err(no_memory)?;
+        self.count_edits.reserve_inserts(n).map_err(no_memory)?;
         self.nodes.reserve_inserts(n).map_err(no_memory)?;
         if self.scratch.is_none() {
             self.state.free.reserve_ranges(2 * n)?;
@@ -1452,7 +1457,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         result
     }
     /// Plan an operation's own `increment` or `release` of the data
-    /// allocation at `start`: read its count now, and count the head and
+    /// allocation at `start`: read its count now, and add the count edit and
     /// count entry it can open for `reserve_planned` (review C2).
     pub fn plan_count_change(&mut self, start: u64, length: u64) -> Result<(), Error> {
         self.healthy()?;
@@ -1470,44 +1475,44 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             self.promote_eligible(u64::MAX)?;
         }
         // Room in the transaction's maps (DEV-88(1)): a new address adds a
-        // count, an allocation and a head, and can split a FREE range in two;
+        // count, an allocation and a count edit, and can split a FREE range in two;
         // each reference a copy takes or a node a change releases can open a
-        // head; each written node is a node-map entry. Counts of existing
+        // count edit; each written node is a node-map entry. Counts of existing
         // nodes are already cached by planning.
         let count = |n: u64| usize::try_from(n).map_err(|_| Error::Invalid);
-        let (addresses, heads, writes) = (count(demand.addresses)?,
+        let (addresses, count_edits, writes) = (count(demand.addresses)?,
             count(demand.addresses + demand.increments + demand.releases)?, count(demand.writes)?);
-        // A data reference change can open a head, and a count entry when
+        // A data reference change can open a count edit, and a count entry when
         // its count came from the frozen layer.
         let data = self.planned_counts;
-        let (counts, heads) = (addresses.checked_add(data).ok_or(Error::Invalid)?,
-            heads.checked_add(data).ok_or(Error::Invalid)?);
+        let (counts, count_edits) = (addresses.checked_add(data).ok_or(Error::Invalid)?,
+            count_edits.checked_add(data).ok_or(Error::Invalid)?);
         self.counts.reserve_inserts(counts).map_err(no_memory)?;
         self.allocated.reserve_inserts(addresses).map_err(no_memory)?;
-        self.heads.reserve_inserts(heads).map_err(no_memory)?;
+        self.count_edits.reserve_inserts(count_edits).map_err(no_memory)?;
         self.nodes.reserve_inserts(writes).map_err(no_memory)?;
         if self.scratch.is_none() {
             self.state.free.reserve_ranges(2 * addresses)?;
         }
         Ok(())
     }
-    /// Room for the DEAD index entry, the head and the count entry that
+    /// Room for the DEAD index entry, the count edit and the count entry that
     /// releasing a ROOT's tree can add, taken before the release (snapshot
     /// delete).
     pub fn reserve_root_release(&mut self) -> Result<(), Error> {
         self.healthy()?;
         space::index_memory(|| self.state.dead.addresses.reserve_inserts(1)).map_err(no_memory)?;
-        self.heads.reserve_inserts(1).map_err(no_memory)?;
+        self.count_edits.reserve_inserts(1).map_err(no_memory)?;
         // A count read from frozen N is not in this map: the release writes
         // a new entry (review M1).
         self.counts.reserve_inserts(1).map_err(no_memory)?;
         Ok(())
     }
-    /// Room for the head that taking a reference to a ROOT's tree opens
+    /// Room for the count edit that taking a reference to a ROOT's tree opens
     /// (snapshot create), taken before the increment.
     pub fn reserve_root_reference(&mut self) -> Result<(), Error> {
         self.healthy()?;
-        self.heads.reserve_inserts(1).map_err(no_memory)?;
+        self.count_edits.reserve_inserts(1).map_err(no_memory)?;
         Ok(())
     }
     /// The planned operation ended: drop its copies, keep the pool's buffers.
@@ -1750,8 +1755,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         Ok(space::insert_run(&mut self.staged, start, length)?)
     }
     /// Apply deferred changes to the real COW SPACE tree: the promotion, ROOT
-    /// changes, one edit per delayed reference head and the quarantine runs.
-    /// Its copies/splits add heads; edited paths remain in T, so revisiting them
+    /// changes, one edit per count edit and the quarantine runs.
+    /// Its copies/splits add count edits; edited paths remain in T, so revisiting them
     /// does not recursively copy them again (design 2.5).
     pub fn settle(&mut self) -> Result<BlockPtr, Error> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1771,7 +1776,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             let mut root = self.space_root;
             if let Some(promotion) = self.promotion.take() {
                 // First, so a range chosen from promoted space is FREE
-                // in SPACE before a head claims it.
+                // in SPACE before a count edit claims it.
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _step = crate::profile::Step::enter(crate::profile::CK_SET_PROMOTE);
                 promotion.apply(&mut EditStore { txn: self, tree: 2 }, &mut root)?;
@@ -1786,8 +1791,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                         btree::insert(&mut store, &mut root, key(id), &value.encode()?)?;
                     }
                 }
-            } else if !self.heads.is_empty() {
-                self.settle_heads(&mut root)?;
+            } else if !self.count_edits.is_empty() {
+                self.settle_count_edits(&mut root)?;
             } else if !self.staged.is_empty() {
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _step = crate::profile::Step::enter(crate::profile::CK_SET_RUNS);
@@ -1805,48 +1810,48 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             self.space_root = root;
         }
     }
-    /// Settle the next heads, up to HEAD_BATCH of them in address order, as
-    /// `apply_head` settles each (DEV-319(3)): first their FREE claims, a run
+    /// Settle the next count edits, up to COUNT_EDIT_BATCH of them in address order, as
+    /// `apply_count_edit` settles each (DEV-319(3)): first their FREE claims, a run
     /// of adjacent new allocations inside one FREE item claimed as one edit
     /// (`space::claim_all`), then their REF and
-    /// DEAD edits as one space-tree batch, one walk per leaf. Each head's
-    /// count and REF are read before the batch, as `apply_head` reads them
+    /// DEAD edits as one space-tree batch, one walk per leaf. Each count edit's
+    /// count and REF are read before the batch, as `apply_count_edit` reads them
     /// before its own edits; an edit that then changes a count opens a new
-    /// head, which a later pass settles, as after `apply_head`. Recovery,
+    /// count edit, which a later pass settles, as after `apply_count_edit`. Recovery,
     /// which bounds its space edits per walk, and a refused list take one
-    /// head at a time.
-    fn settle_heads(&mut self, root: &mut BlockPtr) -> Result<(), Error> {
-        let mut heads = Vec::new();
+    /// count edit at a time.
+    fn settle_count_edits(&mut self, root: &mut BlockPtr) -> Result<(), Error> {
+        let mut count_edits = Vec::new();
         let mut edits: Vec<(Key, Option<Vec<u8>>)> = Vec::new();
         let mut claims: Vec<(u64, u64)> = Vec::new();
         let mut quarantined: Vec<(u64, u64)> = Vec::new();
-        let listed = heads.try_reserve_exact(HEAD_BATCH).is_ok()
-            && edits.try_reserve_exact(2 * HEAD_BATCH).is_ok()
-            && claims.try_reserve_exact(HEAD_BATCH).is_ok()
-            && quarantined.try_reserve_exact(HEAD_BATCH).is_ok();
+        let listed = count_edits.try_reserve_exact(COUNT_EDIT_BATCH).is_ok()
+            && edits.try_reserve_exact(2 * COUNT_EDIT_BATCH).is_ok()
+            && claims.try_reserve_exact(COUNT_EDIT_BATCH).is_ok()
+            && quarantined.try_reserve_exact(COUNT_EDIT_BATCH).is_ok();
         if !listed || self.recovery.is_some() {
-            let (extent, head) = self.heads.pop_first().ok_or(Error::Invalid)?;
+            let (extent, count_edit) = self.count_edits.pop_first().ok_or(Error::Invalid)?;
             self.base.get().item_work(1)?;
-            return self.apply_head(root, extent, head);
+            return self.apply_count_edit(root, extent, count_edit);
         }
-        while heads.len() < HEAD_BATCH {
-            let Some(next) = self.heads.pop_first() else { break };
-            heads.push(next);
+        while count_edits.len() < COUNT_EDIT_BATCH {
+            let Some(next) = self.count_edits.pop_first() else { break };
+            count_edits.push(next);
         }
         let generation = self.generation;
-        for ((start, length), head) in heads {
+        for ((start, length), count_edit) in count_edits {
             preemption_point();
             self.base.get().item_work(1)?;
             let count = self.known_count(start, length).ok_or(Error::Invalid)?;
             let end = start.checked_add(length).ok_or(Error::Invalid)?;
-            let quarantine = match head.new {
+            let quarantine = match count_edit.allocation {
                 Some((kind, crcs)) => {
                     claims.push((start, length));
                     if count > 0 {
                         let r = Ref { refcount: count, kind: kind as u8, alloc_generation: generation, crcs };
                         edits.push((space::ref_key(start, length), Some(space::encoded_reference(length, &r)?)));
                         false
-                    } else if head.children {
+                    } else if count_edit.keeps_outgoing {
                         if kind != Kind::FsNode {
                             return Err(Error::Invalid);
                         }
@@ -1857,7 +1862,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     }
                 }
                 None => {
-                    if count == head.before {
+                    if count == count_edit.stored {
                         continue;
                     }
                     let mut r = {
@@ -1866,19 +1871,19 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                         let store = EditStore { txn: self, tree: 2 };
                         space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?
                     };
-                    if r.refcount != head.before
+                    if r.refcount != count_edit.stored
                         || (count > r.refcount && r.kind == Kind::SpaceNode as u8)
                         || (count < r.refcount && generation < r.alloc_generation)
-                        || (head.children && r.kind != Kind::FsNode as u8)
+                        || (count_edit.keeps_outgoing && r.kind != Kind::FsNode as u8)
                     {
                         return Err(Error::Invalid);
                     }
                     if count == 0 {
                         edits.push((space::ref_key(start, length), None));
-                        if head.children {
+                        if count_edit.keeps_outgoing {
                             edits.push((space::dead_key(start), Some(Vec::new())));
                         }
-                        !head.children
+                        !count_edit.keeps_outgoing
                     } else {
                         r.refcount = count;
                         edits.push((space::ref_key(start, length), Some(space::encoded_reference(length, &r)?)));
@@ -1912,11 +1917,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// One REF edit for the count changes this transaction made to an
     /// allocation, skipped when they cancel; a FREE claim for a new allocation;
     /// at 0, DEAD for a node with children, else the quarantine.
-    fn apply_head(&mut self, root: &mut BlockPtr, (start, length): (u64, u64), head: Head) -> Result<(), Error> {
+    fn apply_count_edit(&mut self, root: &mut BlockPtr, (start, length): (u64, u64), count_edit: CountEdit) -> Result<(), Error> {
         let count = self.known_count(start, length).ok_or(Error::Invalid)?;
         let generation = self.generation;
         let mut store = EditStore { txn: self, tree: 2 };
-        let quarantine = match head.new {
+        let quarantine = match count_edit.allocation {
             Some((kind, crcs)) => {
                 {
                     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1929,7 +1934,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     let r = Ref { refcount: count, kind: kind as u8, alloc_generation: generation, crcs };
                     space::put_reference(&mut store, root, start, length, &r)?;
                     false
-                } else if head.children {
+                } else if count_edit.keeps_outgoing {
                     if kind != Kind::FsNode {
                         return Err(Error::Invalid);
                     }
@@ -1940,7 +1945,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 }
             }
             None => {
-                if count == head.before {
+                if count == count_edit.stored {
                     return Ok(());
                 }
                 let mut r = {
@@ -1948,18 +1953,18 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
                     space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?
                 };
-                if r.refcount != head.before
+                if r.refcount != count_edit.stored
                     || (count > r.refcount && r.kind == Kind::SpaceNode as u8)
                     || (count < r.refcount && generation < r.alloc_generation)
-                    || (head.children && r.kind != Kind::FsNode as u8)
+                    || (count_edit.keeps_outgoing && r.kind != Kind::FsNode as u8)
                 {
                     return Err(Error::Invalid);
                 }
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
                 if count == 0 {
-                    space::drop_reference(&mut store, root, start, length, head.children)?;
-                    !head.children
+                    space::drop_reference(&mut store, root, start, length, count_edit.keeps_outgoing)?;
+                    !count_edit.keeps_outgoing
                 } else {
                     r.refcount = count;
                     space::put_reference(&mut store, root, start, length, &r)?;
@@ -2014,8 +2019,8 @@ fn node_kind(tree: u8) -> Result<Kind, Error> {
         _ => Err(Error::Invalid),
     }
 }
-/// The most heads `settle_heads` settles in one pass.
-const HEAD_BATCH: usize = 512;
+/// The most count edits `settle_count_edits` settles in one pass.
+const COUNT_EDIT_BATCH: usize = 512;
 /// Space-tree edits in ascending key order, as one B-tree batch.
 struct SpaceEdits<'a>(&'a [(Key, Option<Vec<u8>>)]);
 impl btree::Batch for SpaceEdits<'_> {
@@ -2164,8 +2169,8 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         self.txn.nodes.get(&ptr.addr).filter(|node| node.private_ptr() == ptr && Arc::strong_count(node) == 1)
     }
     // A shared node of count 1 moves without reference increments: `prepare`
-    // takes a new address (a count, an allocation and a head, and a FREE
-    // range that can split in two) and releases the old one (a head), and a
+    // takes a new address (a count, an allocation and a count edit, and a FREE
+    // range that can split in two) and releases the old one (a count edit), and a
     // merge can release the copy again (no new entry). Its count is read
     // now, as planning reads it; the rest must fit the room still reserved.
     fn prepare_move(&mut self, node: &Node) -> Result<bool, btree::Error> {
@@ -2178,7 +2183,7 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         Ok(txn.known_count(header.addr, 4) == Some(1)
             && txn.counts.reserved() >= 1
             && txn.allocated.reserved() >= 1
-            && txn.heads.reserved() >= 2
+            && txn.count_edits.reserved() >= 2
             && txn.nodes.reserved() >= 1
             && (txn.scratch.is_some()
                 || (txn.state.free.can_supply(4, 1) && txn.state.free.reserved() >= 2)))

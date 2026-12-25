@@ -62,7 +62,7 @@ pub fn relative(ts: u64) -> Result<IpcDeadline, u64> {
 }
 
 impl IpcDeadline {
-    fn reached(&self) -> bool {
+    pub(crate) fn reached(&self) -> bool {
         match *self {
             Self::Never => false,
             Self::Monotonic(at) => monotonic_ns() >= at,

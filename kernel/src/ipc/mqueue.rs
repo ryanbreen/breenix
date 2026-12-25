@@ -12,7 +12,9 @@
 //! is copied, a thread is woken, a signal is sent or PROCESS_MANAGER is
 //! taken, and no two queues' `inner` locks are held at once. The locks taken
 //! under PROCESS_MANAGER are a queue's `inner`, by `on_close`, and
-//! `MQ_USAGE`, when a queue is freed.
+//! `MQ_USAGE`, when a queue is freed. The scheduler lock, which ranks above
+//! PROCESS_MANAGER, is never taken under `inner`: what a queue asks of a waiting
+//! thread (`Caller`) needs `scheduler::with_ranks_held` alone.
 
 mod calls;
 pub mod dev;
@@ -22,7 +24,7 @@ pub use self::calls::{
     sys_mq_getsetattr, sys_mq_notify, sys_mq_open, sys_mq_timedreceive, sys_mq_timedsend, sys_mq_unlink,
 };
 
-use self::store::{MessageStore, MqAttr, NameTable, Refused, Usage};
+use self::store::{MessageStore, MqAttr, NameTable, Refused, Sender, Usage, Waiter};
 use super::fd::{status_flags, FdKind, FileDescriptor};
 use super::object::IpcFile;
 use super::wait::{wait_on, IpcDeadline, WaitEnd};
@@ -150,8 +152,42 @@ pub struct MqInner {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
-    pub msgs: MessageStore,
+    pub msgs: MessageStore<Caller>,
     pub notify: Option<Registration>,
+}
+
+/// A send or a receive that waits, as the threads that serve the queue see it.
+pub struct Caller {
+    /// The thread's words, which hold its rank. None for a kernel thread.
+    thread: Option<Arc<crate::signal::ThreadSignals>>,
+    deadline: IpcDeadline,
+}
+
+impl Caller {
+    /// The calling thread, which waits until `deadline`.
+    fn until(deadline: &IpcDeadline) -> Self {
+        Self { thread: crate::task::thread::share_current_thread_signals(), deadline: *deadline }
+    }
+}
+
+impl Waiter for Caller {
+    fn rank(&self) -> i8 {
+        self.thread.as_ref().map_or(0, |thread| thread.usage.rank())
+    }
+
+    fn timed_out(&self) -> bool {
+        self.deadline.reached()
+    }
+
+    fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {
+        crate::task::scheduler::with_ranks_held(look)
+    }
+}
+
+impl core::fmt::Debug for Caller {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Caller(until={:?})", self.deadline)
+    }
 }
 
 /// A message queue.
@@ -166,9 +202,10 @@ pub struct MessageQueue {
     /// The number of messages queued, stored under `inner` after each
     /// change, for poll.
     depth: AtomicUsize,
-    /// How many messages have been handed to waiting receives, stored under
-    /// `inner` after each one.
+    /// How many messages have been handed to waiting receives, and how many
+    /// of waiting sends have been queued, stored under `inner` after each one.
     handovers: AtomicU64,
+    admissions: AtomicU64,
     /// How many times messages were queued, and how many times they were taken
     /// from the queue, for edge-triggered epoll.
     arrivals: AtomicU64,
@@ -178,7 +215,9 @@ pub struct MessageQueue {
     changed_ns: AtomicI64,
     inner: IrqSafeMutex<MqInner>,
     /// Threads waiting for room, and threads waiting for a message. A wait
-    /// rechecks `depth` or `handovers`, which its waker stores before it wakes.
+    /// rechecks `admissions` or `handovers`, which its waker stores before it
+    /// wakes. Which of them the change was for is in `inner`, so all of them
+    /// are woken to look.
     senders: WaitQueue,
     receivers: WaitQueue,
 }
@@ -198,6 +237,7 @@ impl MessageQueue {
             linked: AtomicBool::new(true),
             depth: AtomicUsize::new(0),
             handovers: AtomicU64::new(0),
+            admissions: AtomicU64::new(0),
             arrivals: AtomicU64::new(0),
             departures: AtomicU64::new(0),
             changed_ns: AtomicI64::new(realtime_ns()),
@@ -251,15 +291,19 @@ impl MessageQueue {
 
     /// Record that `inner`'s messages changed.
     fn changed(&self, inner: &MqInner) {
-        let (was, now) = (self.depth.load(Ordering::Relaxed), inner.msgs.len());
         // The depth first (`IpcFile::changes`).
-        self.depth.store(now, Ordering::Release);
-        if now > was {
-            self.arrivals.fetch_add(1, Ordering::Release);
-        } else if now < was {
-            self.departures.fetch_add(1, Ordering::Release);
+        self.depth.store(inner.msgs.len(), Ordering::Release);
+        // Both can have moved: a place that a receive made can have gone to a
+        // waiting send at once.
+        let (queued, taken) = inner.msgs.passed();
+        for (count, now) in [(&self.arrivals, queued), (&self.departures, taken)] {
+            let new = now - count.load(Ordering::Relaxed);
+            if new != 0 {
+                count.fetch_add(new, Ordering::Release);
+            }
         }
         self.handovers.store(inner.msgs.handovers(), Ordering::Release);
+        self.admissions.store(inner.msgs.admissions(), Ordering::Release);
         self.changed_ns.store(realtime_ns(), Ordering::Relaxed);
     }
 
@@ -268,43 +312,52 @@ impl MessageQueue {
     /// process's thread group ID and real user ID.
     pub fn send(
         &self,
-        mut msg: Vec<u8>,
+        msg: Vec<u8>,
         prio: u32,
         nonblock: bool,
         deadline: &IpcDeadline,
-        sender: (u64, u32),
+        sender: Sender,
     ) -> Result<(), u64> {
-        // Why this call may not wait, or no longer. A wait that timed out or was
-        // interrupted still looks for room once before it gives up, whenever
-        // that room was made. POSIX mq_timedsend: "Under no circumstance shall
-        // the operation fail with a timeout if there is sufficient room in the
-        // queue to add the message immediately."
-        let mut ended = nonblock.then_some(EAGAIN as u64);
-        loop {
-            let mut inner = self.inner.lock();
-            // A message that a waiting receive takes notifies no process
-            // (mq_notify(3)).
-            let notifies = inner.msgs.is_empty() && !inner.msgs.is_awaited();
-            match inner.msgs.push(prio, msg) {
-                Ok(()) => {
-                    self.changed(&inner);
-                    let notify = if notifies { inner.notify.take() } else { None };
-                    drop(inner);
-                    self.receivers.notify_all();
-                    if let Some(n) = notify {
-                        notify_arrival(n, sender);
-                    }
-                    return Ok(());
+        let mut inner = self.inner.lock();
+        let msg = match inner.msgs.push(prio, msg) {
+            Ok(notifies) => {
+                self.changed(&inner);
+                let notify = if notifies { inner.notify.take() } else { None };
+                drop(inner);
+                self.receivers.notify_all();
+                if let Some(n) = notify {
+                    notify_arrival(n, sender);
                 }
-                Err(Refused::NoMemory(_)) => return Err(ENOMEM as u64),
-                Err(Refused::Full(back)) => msg = back,
+                return Ok(());
             }
-            drop(inner);
-            if let Some(errno) = ended {
+            Err(Refused::NoMemory(_)) => return Err(ENOMEM as u64),
+            Err(Refused::Full(back)) => back,
+        };
+        if nonblock {
+            return Err(EAGAIN as u64);
+        }
+        // From here the receive that makes room queues the message when this
+        // send is first in line and still has time (`MessageStore::admit`). A
+        // wait that timed out or was interrupted looks whether that happened
+        // before it gives up, though the thread may run long after. POSIX
+        // mq_timedsend: the wait "shall be terminated when the specified timeout
+        // expires", so room made later is for others.
+        let ticket = inner.msgs.start_sending(Caller::until(deadline), prio, msg, sender)?;
+        let mut seen = inner.msgs.admissions();
+        drop(inner);
+        loop {
+            let end = wait_on(&self.senders, deadline, || self.admissions.load(Ordering::Acquire) == seen);
+            let mut inner = self.inner.lock();
+            if !inner.msgs.is_sending(ticket) {
+                return Ok(());
+            }
+            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket)) {
+                let unsent = inner.msgs.stop_sending(ticket);
+                drop(inner);
+                drop(unsent);
                 return Err(errno);
             }
-            let end = wait_on(&self.senders, deadline, || self.depth.load(Ordering::Acquire) >= self.maxmsg);
-            ended = gave_up(end);
+            seen = inner.msgs.admissions();
         }
     }
 
@@ -313,31 +366,42 @@ impl MessageQueue {
     pub fn receive(&self, nonblock: bool, deadline: &IpcDeadline) -> Result<(Vec<u8>, u32), u64> {
         let mut inner = self.inner.lock();
         if let Some(message) = inner.msgs.pop() {
+            let admitted = inner.msgs.admit();
             self.changed(&inner);
+            let notify = match admitted {
+                Some(admitted) if admitted.was_empty => inner.notify.take().map(|n| (n, admitted.from)),
+                _ => None,
+            };
             drop(inner);
-            self.senders.notify_all();
+            if admitted.is_some() {
+                self.senders.notify_all();
+            }
+            if let Some((n, from)) = notify {
+                notify_arrival(n, from);
+            }
             return Ok(message);
         }
         if nonblock {
             return Err(EAGAIN as u64);
         }
-        // From here a message that arrives is handed to the receive that has
-        // waited longest (`MessageStore`), so this one leaves only with its own
-        // message or, when it has none, with its wait's error.
-        let ticket = inner.msgs.start_waiting()?;
+        // From here a message that arrives is handed to the first receive in
+        // line (`MessageStore`), so this one leaves only with its own message
+        // or, when it has none, with its wait's error.
+        let ticket = inner.msgs.start_waiting(Caller::until(deadline))?;
+        let mut seen = inner.msgs.handovers();
+        drop(inner);
         loop {
-            let seen = inner.msgs.handovers();
-            drop(inner);
             let end = wait_on(&self.receivers, deadline, || self.handovers.load(Ordering::Acquire) == seen);
-            inner = self.inner.lock();
+            let mut inner = self.inner.lock();
             if let Some(message) = inner.msgs.take_handed(ticket) {
                 self.changed(&inner);
                 return Ok(message);
             }
-            if let Some(errno) = gave_up(end) {
+            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket)) {
                 inner.msgs.stop_waiting(ticket);
                 return Err(errno);
             }
+            seen = inner.msgs.handovers();
         }
     }
 
@@ -365,10 +429,11 @@ impl MessageQueue {
     }
 }
 
-/// The errno of a call whose wait ended without a wake.
-fn gave_up(end: WaitEnd) -> Option<u64> {
+/// The errno of a call whose wait ended without a wake, or that was `too_late`
+/// for what woke it (`MessageStore::was_too_late`).
+fn gave_up(end: WaitEnd, too_late: bool) -> Option<u64> {
     match end {
-        WaitEnd::Woken => None,
+        WaitEnd::Woken => too_late.then_some(ETIMEDOUT as u64),
         WaitEnd::TimedOut => Some(ETIMEDOUT as u64),
         WaitEnd::Interrupted(errno) => Some(errno),
     }
@@ -377,7 +442,7 @@ fn gave_up(end: WaitEnd) -> Option<u64> {
 /// Tell the registered process that a message arrived on the empty queue.
 /// `sender` is the process that sent it, which the signal's siginfo names
 /// (mq_notify(3)). The registration is spent, whatever became of the process.
-fn notify_arrival(n: Registration, sender: (u64, u32)) {
+fn notify_arrival(n: Registration, sender: Sender) {
     match n.method {
         Method::Nothing => {}
         Method::Signal(signo) => {
@@ -459,7 +524,7 @@ fn open(
     }
     let privileged = cred.euid == 0;
     let (maxmsg, msgsize) = store::check_attr(attr.as_ref(), privileged)?;
-    let charge = (creator.uid, MessageStore::footprint(maxmsg, msgsize));
+    let charge = (creator.uid, MessageStore::<Caller>::footprint(maxmsg, msgsize));
     MQ_USAGE.lock().charge(charge.0, charge.1, creator.limit, privileged)?;
     // From here a failure drops the queue, whose Drop releases the charge.
     let queue = MessageQueue::new(maxmsg, msgsize, mode & 0o777 & !cred.umask, cred.euid, cred.egid, charge);

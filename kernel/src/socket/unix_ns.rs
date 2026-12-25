@@ -4,7 +4,7 @@ use super::addr::UnixName;
 use super::object::Socket;
 use crate::fs::{
     attrs::InodeAttrs,
-    namei::{Last, Target},
+    namei::{FinalPart, Target},
     permissions::Credentials,
     vfs::{mount, names, NodeKind, VNode},
 };
@@ -146,7 +146,7 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
     let cred = Credentials::current(false).map_err(|errno| errno as i32)?;
     let resolved =
         crate::fs::namei::resolve_socket_path(bytes, true, &cred).map_err(|e| e as i32)?;
-    if resolved.last != Last::Name || matches!(resolved.target, Target::Inode { .. }) {
+    if resolved.final_part != FinalPart::Name || matches!(resolved.target, Target::Inode { .. }) {
         return Err(EADDRINUSE);
     }
     let Target::Absent { mount, .. } = resolved.target else {

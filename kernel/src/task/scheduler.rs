@@ -10731,6 +10731,7 @@ pub fn update_sched_policy<E>(
                 sched.yielded = false;
                 sched.head_on_requeue = false;
                 thread.sched = sched;
+                publish_rank(thread);
                 rq::publish_policy(thread);
                 rq::choose_again(held, tid);
                 Ok(())
@@ -10753,6 +10754,7 @@ pub fn update_sched_policy<E>(
         sched.yielded = false;
         sched.head_on_requeue = false;
         thread.sched = sched;
+        publish_rank(thread);
         let here = Scheduler::current_cpu_id();
         let running = (0..MAX_CPUS).find(|&cpu| scheduler.cpu_state[cpu].current_thread == Some(tid));
         let queued = (0..MAX_CPUS).find(|&cpu| scheduler.per_cpu_queues[cpu].contains(&tid));
@@ -10785,6 +10787,7 @@ pub fn update_sched_boost(
             rq::with_thread(tid, |held, thread| {
                 let before = thread.sched.rank();
                 change(&mut thread.sched);
+                publish_rank(thread);
                 let sched = thread.sched;
                 rq::publish_policy(thread);
                 if sched.rank() != before {
@@ -10801,6 +10804,7 @@ pub fn update_sched_boost(
         let thread = scheduler.get_thread_mut(tid)?;
         let before = thread.sched.rank();
         change(&mut thread.sched);
+        publish_rank(thread);
         let sched = thread.sched;
         if sched.rank() != before {
             if sched.rank() > SchedPolicy::DEFAULT.rank() {
@@ -10839,6 +10843,25 @@ pub fn sched_policy(tid: u64) -> Option<super::thread::SchedPolicy> {
         return rq::policy(tid);
     }
     with_scheduler(|scheduler| scheduler.get_thread(tid).map(|thread| thread.sched)).flatten()
+}
+
+/// Held while a published rank changes and while ranks are compared. No other
+/// lock is taken under it, so it can be taken under any.
+static RANKS: crate::sync::IrqSpinLock<()> = crate::sync::IrqSpinLock::new(());
+
+/// Publish `thread`'s rank after a change of its policy, for readers that
+/// cannot take the scheduler's lock (`ThreadUsage::rank`).
+pub fn publish_rank(thread: &Thread) {
+    let above_default = thread.sched.rank() as i8 - SchedPolicy::DEFAULT.rank() as i8;
+    let _held = RANKS.lock();
+    thread.signals.usage.set_rank(above_default);
+}
+
+/// Run `compare` while no thread's published rank changes, so that the ranks it
+/// reads are those of one moment.
+pub fn with_ranks_held<R>(compare: impl FnOnce() -> R) -> R {
+    let _held = RANKS.lock();
+    compare()
 }
 
 /// Whether any CPU's run queue held a thread, or a pinned wake was held for

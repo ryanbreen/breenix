@@ -194,6 +194,13 @@ fn old_and_new_device_encodings_decode_to_linux_rdev() {
             assert_eq!(create_node::node_device(&inode), dev as u64);
         }
     }
+    // An image made elsewhere: a 16-bit number in the first pointer.
+    let mut inode = create_node::node_inode(0o020000, 0, 0, 0);
+    inode.i_block[0] = 0x0103;
+    assert_eq!(create_node::node_device(&inode), 0x0103);
+    // Only a device has a number.
+    let fifo = create_node::node_inode(0o010000, 0, 0, 0x0103);
+    assert_eq!(create_node::node_device(&fifo), 0);
 }
 
 #[test]

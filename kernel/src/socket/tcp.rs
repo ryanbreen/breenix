@@ -56,22 +56,33 @@ struct Inner {
     /// What the options said when the socket was bound, which its place in the
     /// port table was made with. They change only for what comes after.
     claim: Claim,
-    /// The connect that a signal ended before its outcome was known.
+    /// The connect that is to be made again for its outcome.
     interrupted: Option<InterruptedConnect>,
     /// Counts the changes of `state`.
     changes: u64,
 }
 
-/// A blocking connect that a signal ended while its connection was opening.
-/// The same call made again, by the same thread to the same peer, waits for
-/// the outcome and returns it, once: under SA_RESTART it is one call to its
-/// caller. Any other connect fails with EALREADY or EISCONN (POSIX.1-2024
-/// connect).
+/// A blocking connect that its thread was sent back to make once more while its
+/// connection was opening, because of a stop or a signal. Made again, it waits
+/// for the outcome and returns it, once: to its caller it is one call. Any
+/// other connect fails with EALREADY or EISCONN (POSIX.1-2024 connect), also
+/// one to the same peer after this one failed with EINTR.
 #[derive(Clone, Copy, PartialEq)]
 struct InterruptedConnect {
     thread: u64,
+    /// Where the thread made it (`ThreadSignals::place`).
+    place: (u32, u32),
     /// The address the call named.
     peer: ([u8; 4], u16),
+}
+
+impl InterruptedConnect {
+    /// The connect to `peer` that the calling thread makes now.
+    fn this_call(peer: ([u8; 4], u16)) -> Option<Self> {
+        let thread = crate::task::scheduler::current_thread_id()?;
+        let place = crate::task::thread::current_thread_signals()?.place();
+        Some(Self { thread, place, peer })
+    }
 }
 
 impl Inner {
@@ -140,13 +151,12 @@ impl TcpSock {
         });
         match result {
             Err(errno::EAGAIN) => Err(errno::EINPROGRESS),
-            Err(error @ (errno::EINTR | errno::RESTART_CALL)) => {
+            Err(errno::RESTART_CALL) => {
                 let mut inner = self.inner.lock();
                 if inner.changes == change {
-                    inner.interrupted = crate::task::scheduler::current_thread_id()
-                        .map(|thread| InterruptedConnect { thread, peer });
+                    inner.interrupted = InterruptedConnect::this_call(peer);
                 }
-                Err(error)
+                Err(errno::RESTART_CALL)
             }
             other => other,
         }
@@ -530,9 +540,8 @@ impl ProtoOps for TcpSock {
                 }
                 TcpSockState::Bound { addr, port } => (addr, port, false),
                 TcpSockState::Connected(conn) => {
-                    let again = crate::task::scheduler::current_thread_id()
-                        .map(|thread| InterruptedConnect { thread, peer });
-                    if !nonblock && again.is_some() && inner.interrupted == again {
+                    let this = InterruptedConnect::this_call(peer);
+                    if !nonblock && this.is_some() && inner.interrupted == this {
                         inner.interrupted = None;
                         let change = inner.changes;
                         drop(inner);

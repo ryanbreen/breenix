@@ -1501,8 +1501,8 @@ impl ProcessPageTable {
     {
         let present =
             |entry: &PageTableEntry| !entry.is_unused() && entry.flags().contains(PageTableFlags::PRESENT);
-        let mut lowered = false;
         let mut result = Ok(());
+        let mut lowered = false;
 
         #[cfg(target_arch = "x86_64")]
         let l4_range = 0..256u64;
@@ -1581,6 +1581,13 @@ impl ProcessPageTable {
             }
         }
 
+        // A CPU may go on writing through a translation it cached before the
+        // descriptor changed, until that translation is invalidated (Intel
+        // SDM volume 3, 4.10.4; Arm ARM, TLB maintenance requirements). A
+        // sibling thread's store would then reach a frame the child already
+        // shares. One flush of the whole space covers every page lowered, so
+        // its cost does not grow with the parent, and it comes after an error
+        // too, because the pages lowered before the error stay lowered.
         if lowered {
             crate::memory::tlb::flush_user_all(self.level_4_frame.start_address().as_u64());
         }

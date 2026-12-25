@@ -31,7 +31,7 @@ use super::directory_io::Write;
 use super::live_inode::FileHandle;
 use super::{
     add_directory_entry, dir_entry_type, is_directory_empty, remove_entry, update_directory_entry,
-    Ext2Fs, Ext2Inode, EXT2_FT_DIR, EXT2_LINK_MAX, EXT2_ROOT_INO,
+    Ext2Fs, Ext2Inode, EXT2_FT_DIR, MAX_LINKS, EXT2_ROOT_INO,
 };
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -188,7 +188,7 @@ impl Ext2Fs {
         let victim_is_dir = victim.as_ref().is_some_and(|(_, inode, _)| inode.is_dir());
         // The moved directory's `..` is a new link to its new parent.
         let raise_parent = source_is_dir && !same_dir;
-        if raise_parent && victim.is_none() && new_dir_inode.i_links_count >= EXT2_LINK_MAX {
+        if raise_parent && victim.is_none() && new_dir_inode.i_links_count >= MAX_LINKS {
             return Err(RenameError::TooManyLinks);
         }
 
