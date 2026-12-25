@@ -542,7 +542,7 @@ with `bu-time`, as `date` and `ls` read it, and again after 10 seconds, so a zon
 without a restart. On a system without that file it is the zone in `/etc/desktop-zone`, one `TZ` value: the
 image ships US Eastern time there, an upgrade adds the file where it is missing and keeps a changed one, and
 choosing UTC or US Eastern time (`America/New_York`) in Preferences writes that zone's value to it. Without either file the zone is UTC. When the zone comes from
-`/etc/desktop-zone` and is not UTC, bdm gives the desktop session a `TZ` with it, so `date` and `ls` agree. A
+`/etc/desktop-zone` and is not UTC, bdm, login, su, and sshd give the session a `TZ` with it, so `date` and `ls` agree. A
 command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
 read `TZ`.
 

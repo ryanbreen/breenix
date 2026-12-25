@@ -38,6 +38,31 @@ fn format_integer_extrema() {
         assert_eq!(n, s.len() as i32);
     }
 }
+/// The text is what Debian 13's printf writes in en_US.UTF-8.
+#[test]
+fn format_groups_digits_by_the_locale() {
+    unsafe {
+        let integers = c"%'d|%'15d|%'015d|%-'9d|%'.10d|%'015.10d|%'+i|%'u|%'d|%'x|%d";
+        let print = || {
+            let n = 1234567i32;
+            printed(integers, |p, k, f| snprintf(p, k, f, 1000i32, n, -n, n, n, n, n, 999i32, 0i32, n, n)).0
+        };
+        let plain = "1000|        1234567|-00000001234567|1234567  |0001234567|     0001234567|+1234567|999|0|12d687|1234567";
+        assert_eq!(print(), plain);
+        let us = crate::locale::objects::newlocale(1 << 5, c"en_US.UTF-8".as_ptr().cast(), ptr::null_mut());
+        let previous = crate::locale::objects::uselocale(us);
+        let grouped = "1,000|      1,234,567|-000001,234,567|1,234,567|0001,234,567|   0001,234,567|+1,234,567|999|0|12d687|1234567";
+        assert_eq!(print(), grouped);
+        let (s, _) = printed(c"%'f|%'015.2f|%'.0f|%'.2f|%'g|%'.10g|%'#.0f|%'.0f|%'e|%'06f", |p, n, f| {
+            let v = -1234567.891f64;
+            snprintf(p, n, f, v, v, 999.5f64, 0f64, v, v, -v, 1e20f64, v, f64::INFINITY)
+        });
+        let expected = "-1,234,567.891000|-001,234,567.89|1,000|0.00|-1.23457e+06|-1,234,567.891|1,234,568.|\
+                        100,000,000,000,000,000,000|-1.234568e+06|   inf";
+        assert_eq!(s, expected);
+        crate::locale::objects::uselocale(previous);
+    }
+}
 #[test]
 fn format_fields_and_counts() {
     unsafe {

@@ -70,7 +70,7 @@ impl Chars for CStrChars {
     }
 }
 
-/// White space in the C, POSIX and C.UTF-8 locales: space and \t \n \v \f \r.
+/// White space in each locale here: space and \t \n \v \f \r.
 pub(crate) fn is_space(c: u32) -> bool {
     c == 0x20 || (0x09..=0x0d).contains(&c)
 }

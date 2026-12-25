@@ -369,7 +369,8 @@ pub unsafe extern "C" fn strncasecmp(a: *const u8, b: *const u8, n: usize) -> i3
 }
 
 /// In the C and POSIX locales collation is byte order; in C.UTF-8 it is code point order,
-/// which UTF-8 preserves under byte comparison.
+/// which UTF-8 preserves under byte comparison. en_US.UTF-8 has code point order here too: the
+/// order of a language is in the commands, not in this library.
 #[no_mangle]
 pub unsafe extern "C" fn strcoll(a: *const u8, b: *const u8) -> i32 {
     strcmp(a, b)

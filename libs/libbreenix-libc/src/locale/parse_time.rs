@@ -1,4 +1,4 @@
-//! POSIX strptime, with the ASCII date names of our C and C.UTF-8 locales.
+//! POSIX strptime, with the ASCII date names of our C, C.UTF-8, and en_US.UTF-8 locales.
 //! Behavior references: POSIX XSH strptime and Linux man-pages strptime(3).
 use super::calendar::{self, Tm};
 use core::ptr::null_mut;
@@ -65,6 +65,7 @@ unsafe fn named(p: &mut *const u8, month: bool) -> Option<i32> {
     None
 }
 unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -> Option<()> {
+    let us = super::objects::us_time();
     let mut i = 0;
     while *fmt.add(i) != 0 {
         let c = *fmt.add(i);
@@ -105,6 +106,9 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
         }
         let digits = |default| if width == 0 { default } else { width };
         let composite: &[u8] = match c {
+            b'c' if us => b"%a %d %b %Y %r\0",
+            b'x' if us => b"%m/%d/%Y\0",
+            b'X' if us => b"%r\0",
             b'c' => b"%a %b %e %H:%M:%S %Y\0",
             b'D' | b'x' => b"%m/%d/%y\0",
             b'F' => b"%Y-%m-%d\0",
@@ -115,6 +119,15 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
         };
         if composite.len() > 1 {
             parse(p, composite.as_ptr(), t, f)?;
+            if c == b'c' && us {
+                // %c of en_US.UTF-8 ends with a zone, which can be any word.
+                while space(**p) {
+                    *p = p.add(1);
+                }
+                while **p != 0 && !space(**p) {
+                    *p = p.add(1);
+                }
+            }
             continue;
         }
         match c {

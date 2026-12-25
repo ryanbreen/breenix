@@ -154,6 +154,7 @@ pub(super) struct Spec {
     pub space: bool,
     pub alternate: bool,
     pub zero: bool,
+    pub grouped: bool,
     pub width: usize,
     pub precision: Option<usize>,
     pub argument: usize,
@@ -197,6 +198,7 @@ impl Spec {
             space: false,
             alternate: false,
             zero: false,
+            grouped: false,
             width: 0,
             precision: None,
             argument: position(fmt, i)?,
@@ -212,10 +214,8 @@ impl Spec {
                 32 => s.space = true,
                 35 => s.alternate = true,
                 48 => s.zero = true,
-                // POSIX ' (thousands grouping): LC_NUMERIC's thousands_sep is empty in
-                // every locale this library provides (C, POSIX, C.UTF-8), so the
-                // grouping inserts nothing.
-                39 => {}
+                // POSIX ' groups the digits by LC_NUMERIC. C and C.UTF-8 have no separator.
+                39 => s.grouped = crate::locale::groups_digits(),
                 _ => break,
             }
             *i += 1;

@@ -18,7 +18,8 @@ pub struct Runner {
 impl Runner {
     pub fn start(argv: &[String], timeout: Duration) -> Result<Self, Verdict> {
         let (program, args) = argv.split_first().ok_or_else(|| Verdict::ExecFailed("empty command".into()))?;
-        let child = Command::new(program).args(args)
+        // A suite has the C locale whatever the session around it has.
+        let child = Command::new(program).args(args).env("LC_ALL", "C")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .process_group(0).spawn().map_err(|error| {
                 if error.raw_os_error() == Some(2) { Verdict::ExecFailed("ENOENT".into()) }

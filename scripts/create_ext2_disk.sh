@@ -236,6 +236,7 @@ TEST_SSH_DIR="${BREENIX_TEST_SSH_KEY_DIR:-}"
 TEST_SSH_TEMP=
 MAN_STAGE=
 ZONES_STAGE=
+LOCALES_STAGE=
 if [[ -z "$TEST_SSH_DIR" ]]; then
     TEST_SSH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/breenix-test-ssh.XXXXXX")
     TEST_SSH_TEMP=$TEST_SSH_DIR
@@ -247,6 +248,9 @@ remove_image_temps() {
     if [[ -n "$ZONES_STAGE" ]]; then
         rm -rf "$ZONES_STAGE"
     fi
+    if [[ -n "$LOCALES_STAGE" ]]; then
+        rm -rf "$LOCALES_STAGE"
+    fi
     if [[ -n "$TEST_SSH_TEMP" ]]; then
         rm -rf "$TEST_SSH_TEMP"
     fi
@@ -256,6 +260,8 @@ MAN_STAGE=$(mktemp -d "$TARGET_DIR/man.XXXXXX")
 python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE" "$PROJECT_ROOT/userspace/commands/man"
 ZONES_STAGE=$(mktemp -d "$TARGET_DIR/zones.XXXXXX")
 "$SCRIPT_DIR/time-zones.sh" "$ZONES_STAGE"
+LOCALES_STAGE=$(mktemp -d "$TARGET_DIR/locales.XXXXXX")
+"$SCRIPT_DIR/locales.sh" "$LOCALES_STAGE"
 if [[ ! -f "$TEST_SSH_DIR/id_ed25519" ]]; then
     if ! command -v ssh-keygen &> /dev/null; then
         echo "Error: ssh-keygen (OpenSSH) is required to make the image's test-only SSH key"
@@ -303,6 +309,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$MAN_STAGE:/manuals:ro" \
         -v "$ZONES_STAGE:/zones:ro" \
+        -v "$LOCALES_STAGE:/locales:ro" \
         -v "$PROJECT_ROOT/userspace/programs/share/syslog.conf:/syslog.conf:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
@@ -539,7 +546,11 @@ Alt+Shift+Tab = focus_prev
 HOTKEYS
             echo "  Created /etc/hotkeys.conf"
 
-            # The time zone of the desktop without /etc/localtime (breengel::local_time): US Eastern.
+            # The locale of each session: login, su, sshd, and bdm read it.
+            mkdir -p /mnt/ext2/etc/default
+            echo "LANG=en_US.UTF-8" > /mnt/ext2/etc/default/locale
+
+            # The time zone of the desktop and of logins without /etc/localtime (breengel::local_time): US Eastern.
             echo "EST5EDT,M3.2.0,M11.1.0" > /mnt/ext2/etc/desktop-zone
 
             # What a desktop session starts after bwm (bsession; the file
@@ -595,6 +606,8 @@ INITJS
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
             cp -R /manuals/* /mnt/ext2/usr/share/man/
             cp -R /zones/* /mnt/ext2/usr/share/zoneinfo/
+            mkdir -p /mnt/ext2/usr/lib/locale
+            cp -R /locales/* /mnt/ext2/usr/lib/locale/
             cp /demos/* /mnt/ext2/usr/share/demos/
             # Image sysctl.d(5) defaults, which init applies at boot.
             install -m 0644 /sysctl.d/*.conf /mnt/ext2/usr/lib/sysctl.d/
@@ -883,7 +896,11 @@ Alt+Shift+Tab = focus_prev
 HOTKEYS
     echo "  Created /etc/hotkeys.conf"
 
-    # The time zone of the desktop without /etc/localtime (breengel::local_time): US Eastern.
+    # The locale of each session: login, su, sshd, and bdm read it.
+    mkdir -p "$MOUNT_DIR/etc/default"
+    echo "LANG=en_US.UTF-8" > "$MOUNT_DIR/etc/default/locale"
+
+    # The time zone of the desktop and of logins without /etc/localtime (breengel::local_time): US Eastern.
     echo "EST5EDT,M3.2.0,M11.1.0" > "$MOUNT_DIR/etc/desktop-zone"
 
     # What a desktop session starts after bwm (bsession; a user's
@@ -937,6 +954,8 @@ INITJS
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
     cp -R "$ZONES_STAGE"/* "$MOUNT_DIR/usr/share/zoneinfo/"
+    mkdir -p "$MOUNT_DIR/usr/lib/locale"
+    cp -R "$LOCALES_STAGE"/* "$MOUNT_DIR/usr/lib/locale/"
     cp "$PROJECT_ROOT"/userspace/commands/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
     # Image sysctl.d(5) defaults, which init applies at boot.
     install -m 0644 "$PROJECT_ROOT"/libs/libbreenix/src/sysctl.d/*.conf "$MOUNT_DIR/usr/lib/sysctl.d/"

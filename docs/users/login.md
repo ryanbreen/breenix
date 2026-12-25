@@ -111,6 +111,29 @@ write, a terminal control, fchown or fchmod through it fails with EIO; poll repo
 blocked on it returns, and close succeeds. `/dev/tty0` answers for the terminal in the foreground at each operation.
 Descriptions opened afterwards, getty's reopened line among them, are unaffected.
 
+## Locale and time zone
+
+A session writes dates, numbers, and the order of names as US English does: `/etc/default/locale` holds
+`LANG=en_US.UTF-8`, and login, su, sshd, and bdm give each session the variables of that file, a `NAME=VALUE` on each
+line, as Debian does. They take the place of what the caller or an SSH client has. sudo and runuser leave the
+caller's. `date` then writes `Fri Dec 25 04:20:05 PM EST 2026`, `sort` and `ls` order `a B c`, and `printf "%'d"` groups
+digits with commas. `ls -l` keeps 24 hours, as Debian's does.
+
+- To change it for everyone, edit the file: `LANG=C.UTF-8` gives 24 hours and code point order. For one account, set
+  `LANG` or `LC_ALL` in `~/.profile`, and for one command, `LC_ALL=C date`. The desktop's switch for 24 hours sets only
+  the desktop's own clocks.
+- init gives a service no `LANG`, so services keep the C locale, as do cron's jobs, builds, and the suites.
+- The compiled locale is `/usr/lib/locale/en_US.utf8`, which `scripts/locales.sh` makes from
+  `userspace/programs/share/locales`. C, POSIX, and C.UTF-8 are built in, and `localedef` adds others.
+- The C library has the values of `en_US.UTF-8` built in: `setlocale(LC_ALL, "")` takes it, and `strftime`, `strptime`,
+  `localeconv`, `nl_langinfo`, and the `'` flag of `printf` follow it. `strcoll` and `strxfrm` order by code point in each
+  locale, so a C program does not order text as `sort` does.
+- In a pattern such as `[a-z]`, letters go by code point. Debian's `grep`, `sed`, and `find` also take an accented letter there.
+
+`/etc/localtime` is the time zone of each program. Without it, the variables also have `TZ` with the zone in
+`/etc/desktop-zone`, when that is not UTC, so `date` in a login, over SSH, and on the desktop agree
+(`docs/gui/breengel.md` section 9.4).
+
 ## Desktop logins
 
 `/usr/sbin/bdm` is a desktop's one root process. It holds `/dev/seat0` and gives the seat to `greeter` whenever no
@@ -122,8 +145,8 @@ root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid
 the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the
 account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/null` on its input and
 `session.log` in the runtime directory (0600, opened as the account) on its output, and runs `/usr/bin/bsession`
-with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, `BREENIX_RUNTIME_DIR`, and, when the desktop's zone
-comes from `/etc/desktop-zone` and is not UTC, `TZ` with that zone (`docs/gui/breengel.md` section 9.4). bdm records the session in utmp,
+with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, `BREENIX_RUNTIME_DIR`, and the variables of
+[Locale and time zone](#locale-and-time-zone). bdm records the session in utmp,
 wtmp, and lastlog on the line `seat0`, and writes an authentication log line (`bdm[pid] ... tty=seat0`).
 
 bsession runs as the account. It starts bwm with the write end of a pipe at descriptor 3, named by

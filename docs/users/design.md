@@ -264,10 +264,10 @@ administrator's change goes through bprefs-helper:
 | `/sbin` | root 0755 | init, persistent-install; `suite-<id>` on test roots, since the manifests name that path |
 | `/usr/bin` | root 0755 | Other Breenix commands: bssh, bterm, bwm, passwd, sudo, later cc, as, ld, make |
 | `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
-| `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
+| `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort), and compiled locales in `locale/` |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
 | `/usr/share` | root 0755 | fonts, `factory/etc`, doc, `zoneinfo`, and Wonderland's text orders |
-| `/etc` | root 0755 | `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
+| `/etc` | root 0755 | `default/locale`, `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |

@@ -134,6 +134,29 @@ impl Body for Measure {
         self.add(n)
     }
 }
+/// The integer part of a number, `left` digits long, with a comma before each group of
+/// three that follows a digit.
+pub(super) struct Grouped<'a> {
+    pub body: &'a mut dyn Body,
+    pub left: usize,
+    pub started: bool,
+}
+impl Body for Grouped<'_> {
+    fn put(&mut self, b: &[u8]) -> Result<(), i32> {
+        for digit in b {
+            if self.started && self.left % 3 == 0 {
+                self.body.put(b",")?;
+            }
+            self.body.put(core::slice::from_ref(digit))?;
+            self.started = true;
+            self.left -= 1;
+        }
+        Ok(())
+    }
+    fn zeros(&mut self, n: usize) -> Result<(), i32> {
+        (0..n).try_for_each(|_| self.put(b"0"))
+    }
+}
 struct Emit<'a>(&'a mut dyn Sink);
 impl Body for Emit<'_> {
     fn put(&mut self, b: &[u8]) -> Result<(), i32> {
@@ -347,7 +370,10 @@ unsafe fn integer(
     }
     field(out, layout, &prefix[..plen], &mut |b| {
         b.zeros(zeros)?;
-        b.put(digits)
+        if !spec.grouped || base != 10 {
+            return b.put(digits);
+        }
+        Grouped { body: b, left: digits.len(), started: false }.put(digits)
     })
 }
 pub(crate) unsafe fn vformat(
@@ -415,7 +441,7 @@ pub(crate) unsafe fn vformat(
                 } else {
                     b""
                 };
-                super::float::convert(&mut out, layout, sign, v, c, precision, spec.alternate)?;
+                super::float::convert(&mut out, layout, sign, v, c, precision, spec.alternate, spec.grouped)?;
             }
             b'c' | b's' if fmt.is_wide() => {
                 let item = if c == b'c' {

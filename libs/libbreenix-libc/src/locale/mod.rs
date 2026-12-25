@@ -44,6 +44,12 @@ pub(crate) fn charset() -> Charset {
     objects::encoding()
 }
 
+/// Whether the flag ' of printf groups digits: en_US.UTF-8 has a comma before each three.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn groups_digits() -> bool {
+    objects::groups_digits()
+}
+
 pub(crate) fn encode(wc: u32, out: &mut [u8; 4]) -> Option<usize> {
     encode_charset(wc, out, charset())
 }
@@ -605,6 +611,47 @@ mod tests {
                 !parse_time::strptime(b"\x0b12\0".as_ptr(), b"\t%H\0".as_ptr(), &mut t).is_null()
             );
             assert_eq!(t.hour, 12);
+        }
+    }
+
+    /// The text is what Debian 13 writes and reads in en_US.UTF-8.
+    #[test]
+    fn en_us_times_have_twelve_hours() {
+        let mut tm = calendar::Tm {
+            sec: 5, min: 20, hour: 16, mday: 5, mon: 11, year: 126, wday: 6, yday: 338,
+            zone: c"EST".as_ptr().cast(),
+            ..Default::default()
+        };
+        unsafe {
+            let us = objects::newlocale(1 << 6, c"en_US.UTF-8".as_ptr().cast(), core::ptr::null_mut());
+            let write = |fmt: &core::ffi::CStr, tm: &calendar::Tm| {
+                let mut b = [0u8; 64];
+                let n = calendar::strftime_l(b.as_mut_ptr(), 64, fmt.as_ptr().cast(), tm, us);
+                String::from_utf8(b[..n].to_vec()).unwrap()
+            };
+            assert_eq!(write(c"%c|%x", &tm), "Sat 05 Dec 2026 04:20:05 PM EST|12/05/2026");
+            assert_eq!(write(c"%Ec|%EX|%D|%T", &tm), "Sat 05 Dec 2026 04:20:05 PM EST|04:20:05 PM|12/05/26|16:20:05");
+            let previous = objects::uselocale(us);
+            let (mut wide, fmt) = ([0u32; 64], ['%', 'c', '\0'].map(u32::from));
+            let n = calendar::wcsftime(wide.as_mut_ptr(), 64, fmt.as_ptr(), &tm);
+            let wide: String = wide[..n].iter().map(|&c| char::from_u32(c).unwrap()).collect();
+            assert_eq!(wide, "Sat 05 Dec 2026 04:20:05 PM EST");
+            let mut line = [0u8; 26];
+            calendar::asctime_r(&tm, line.as_mut_ptr());
+            assert_eq!(&line, b"Sat Dec  5 16:20:05 2026\n\0");
+            let mut read = |text: &core::ffi::CStr, fmt: &core::ffi::CStr| {
+                tm = Default::default();
+                let end = parse_time::strptime(text.as_ptr().cast(), fmt.as_ptr().cast(), &mut tm);
+                let rest = core::ffi::CStr::from_ptr(end.cast()).to_str().unwrap();
+                (rest, [tm.year, tm.mon, tm.mday, tm.hour, tm.min, tm.sec, tm.wday, tm.yday])
+            };
+            let read_time = [126, 11, 5, 16, 20, 5, 6, 338];
+            assert_eq!(read(c"Sat 05 Dec 2026 04:20:05 PM ABC x", c"%c"), (" x", read_time));
+            assert_eq!(read(c"Sat 5 Dec 2026 4:20:05 pm", c"%c"), ("", read_time));
+            assert_eq!(read(c"12/05/2026", c"%x"), ("", [126, 11, 5, 0, 0, 0, 6, 338]));
+            assert_eq!(read(c"12:20:05 AM", c"%X"), ("", [0, 0, 0, 0, 20, 5, 0, 0]));
+            objects::uselocale(previous);
+            objects::freelocale(us);
         }
     }
 }

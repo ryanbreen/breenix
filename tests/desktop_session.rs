@@ -85,13 +85,15 @@ fn a_fixture_record_others_may_write_names_nobody() {
 fn the_session_environment_is_the_login_environment_and_the_sessions_own() {
     let login = ["HOME=/home/ud", "USER=ud", "LOGNAME=ud", "SHELL=/bin/bsh", "PATH=/usr/bin:/bin:/usr/local/bin"]
         .map(String::from).to_vec();
-    assert_eq!(environment::session(login.clone(), "ud", 2004, None), [
+    assert_eq!(environment::session(login.clone(), "ud", 2004, &[]), [
         "HOME=/home/ud", "USER=ud", "LOGNAME=ud", "SHELL=/bin/bsh", "PATH=/usr/bin:/bin:/usr/local/bin",
         "MAIL=/var/mail/ud", "BREENIX_SESSION=desktop", "BREENIX_RUNTIME_DIR=/run/user/2004"]);
     let mut with_mail = login;
     with_mail.push("MAIL=/home/ud/mbox".into());
-    let environment = environment::session(with_mail, "ud", 2004, Some("EST5EDT,M3.2.0,M11.1.0"));
-    assert_eq!(environment.last().unwrap(), "TZ=EST5EDT,M3.2.0,M11.1.0", "a system with no zone file");
+    let environment = environment::session(with_mail, "ud", 2004,
+        &[("LANG", "en_US.UTF-8"), ("HOME", "/"), ("TZ", "EST5EDT,M3.2.0,M11.1.0")].map(|(name, value)| (name.into(), value.into())));
+    assert_eq!(environment[environment.len() - 2..], ["LANG=en_US.UTF-8", "TZ=EST5EDT,M3.2.0,M11.1.0"], "a system with no zone file");
+    assert!(environment.contains(&"HOME=/home/ud".to_string()) && !environment.contains(&"HOME=/".to_string()));
     assert_eq!(environment.iter().filter(|v| v.starts_with("MAIL=")).count(), 1);
     assert!(environment.contains(&"MAIL=/home/ud/mbox".to_string()));
 }

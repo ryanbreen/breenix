@@ -349,8 +349,7 @@ unsafe fn name_cmp(a: *const u8, b: *const u8) -> i32 {
     }
 }
 
-/// alphasort - order entries by name. In the C and POSIX locales, and in C.UTF-8, strcoll
-/// is byte order.
+/// alphasort - order entries by name. strcoll is byte order in each locale here.
 #[no_mangle]
 pub unsafe extern "C" fn alphasort(a: *const *const Dirent, b: *const *const Dirent) -> i32 {
     name_cmp((**a).d_name.as_ptr(), (**b).d_name.as_ptr())
