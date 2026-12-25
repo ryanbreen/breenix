@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 const PAGE: u64 = 4096;
 const BASE: u64 = 0x40_0000_0000;
-/// Fault-around's window (`FAULT_AROUND_PAGES`), aligned by address.
+/// Fault-around's window (`NEIGHBOR_PAGES`), aligned by address.
 const AROUND: u64 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -24,7 +24,6 @@ const ANY: [u8; 4] = [0; 4];
 const MSG_OOB: u32 = 1;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_MORE: u32 = 0x8000;
-const FIRST_EPHEMERAL: u16 = 49152;
 
 struct UdpCork {
     src: [u8; 4],
@@ -153,74 +152,7 @@ impl UdpSock {
         port: u16,
         automatic: bool,
     ) -> Result<u16, i32> {
-        // Any upgrades acquired under the registry survive until it is released:
-        // last-Arc Drop may unbind and must never run holding the registry.
-        let mut held = Vec::new();
-        let group = sk.common.port_group();
-        if group.is_some() {
-            flow::prepare();
-        }
-        let result = with_registry(|registry| {
-            crate::socket::udp::with_locked_masked(self, |state| {
-                if let Some((_, p)) = state.local {
-                    return if automatic { Ok(p) } else { Err(EINVAL) };
-                }
-                registry.prune();
-                let actual_port = if port == 0 {
-                    // Randomized start and odd stride visit every ephemeral port once.
-                    let random = crate::random::next_u64();
-                    let start = random as u16 & 16383;
-                    let stride = ((random >> 16) as u16 & 16383) | 1;
-                    let mut found = None;
-                    for n in 0..=16383u16 {
-                        let candidate =
-                            FIRST_EPHEMERAL + start.wrapping_add(n.wrapping_mul(stride)) % 16384;
-                        if !registry.occupied(candidate) {
-                            found = Some(candidate);
-                            break;
-                        }
-                    }
-                    found.ok_or(if automatic { EAGAIN } else { EADDRINUSE })?
-                } else {
-                    let range = registry.range(port);
-                    held.try_reserve(range.len()).map_err(|_| ENOBUFS)?;
-                    for binding in &registry.ports[range] {
-                        if !(addr == ANY || binding.addr == ANY || binding.addr == addr) {
-                            continue;
-                        }
-                        if let Some(socket) = binding.owner.upgrade() {
-                            let reusable = sk.common.reuseaddr() && socket.common.reuseaddr()
-                                || group.is_some() && group == binding.group;
-                            held.push(socket);
-                            if !reusable {
-                                return Err(EADDRINUSE);
-                            }
-                        }
-                    }
-                    port
-                };
-                registry.ports.try_reserve(1).map_err(|_| ENOBUFS)?;
-                let owner = Arc::downgrade(sk);
-                let index = registry.ports.partition_point(|b| b.port <= actual_port);
-                registry.ports.insert(
-                    index,
-                    Binding {
-                        addr,
-                        port: actual_port,
-                        group,
-                        owner: owner.clone(),
-                    },
-                );
-                registry.mark(actual_port, true);
-                state.autobound = automatic;
-                state.group = group;
-                state.local = Some((addr, actual_port));
-                state.owner = owner;
-                Ok(actual_port)
-            })
-        });
-        drop(held);
-        result
+        todo!()
     }
     fn enqueue(
         &self,
@@ -286,17 +218,6 @@ impl SocketRegistry {
     fn range(&self, port: u16) -> core::ops::Range<usize> {
         self.ports.partition_point(|b| b.port < port)
             ..self.ports.partition_point(|b| b.port <= port)
-    }
-    fn occupied(&self, port: u16) -> bool {
-        self.used[port as usize / 64] & (1 << (port % 64)) != 0
-    }
-    fn mark(&mut self, port: u16, used: bool) {
-        let mask = 1 << (port % 64);
-        if used {
-            self.used[port as usize / 64] |= mask;
-        } else {
-            self.used[port as usize / 64] &= !mask;
-        }
     }
     fn prune(&mut self) {
         self.ports.retain(|b| b.owner.strong_count() != 0);

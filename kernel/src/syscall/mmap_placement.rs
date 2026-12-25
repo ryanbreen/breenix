@@ -2,8 +2,7 @@
 //! window. Moved from memory_common.rs, which re-exports it.
 use super::{round_down_to_page, PAGE_SIZE};
 
-/// The highest page-aligned range of `length` bytes in the mmap region that no
-/// VMA overlaps, as Linux's top-down allocator places mappings. A range munmap
+/// A range munmap
 /// freed is used again, so a process that maps and unmaps over and over neither
 /// runs down through its address space nor grows its page tables, which
 /// unmapping does not free. The hint records the placement. No range when no gap

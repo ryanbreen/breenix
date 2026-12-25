@@ -250,9 +250,6 @@ impl TcpSock {
         }
     }
 
-    /// connect to AF_UNSPEC (Linux's tcp_disconnect): abort a connection, with
-    /// a reset where the peer needs one, or stop listening, and return to the
-    /// address bind() gave, or to unbound.
     fn disconnect(&self, sk: &Socket) -> Result<(), i32> {
         let reuse = sk.common.reuseaddr();
         let mut inner = self.inner.lock();
@@ -316,8 +313,6 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
     })
 }
 
-/// SO_LINGER with a positive time: wait, at most that long, for the peer to
-/// acknowledge the FIN, as Linux's tcp_close does. A signal ends the wait.
 fn linger_close(sk: &Socket, conn: &ConnectionId, seconds: u32) {
     // Only a process's own close lingers: a kernel thread that dropped the
     // last reference (ktcptimerd delivering a notice) must not stall on it.
@@ -670,7 +665,7 @@ impl ProtoOps for TcpSock {
                 }
             }
             // A connection the table has let go of is closed both ways.
-            TcpSockState::Connected(conn) => tcp::tcp_poll_events(&conn)
+            TcpSockState::Connected(conn) => tcp::tcp_readiness(&conn)
                 .unwrap_or(POLLIN | POLLOUT | POLLHUP | POLLRDHUP),
         }
     }
@@ -722,23 +717,6 @@ impl ProtoOps for TcpSock {
     }
 }
 
-/// recv(MSG_OOB): the urgent byte, flagged MSG_OOB, or MSG_TRUNC when the
-/// buffer has no room for it (it is read all the same, as on Linux).
 fn recv_oob(conn: &ConnectionId, msg: &mut RecvMsg, peek: bool) -> Result<usize, i32> {
-    let copy = msg.cap > 0 && msg.flags & MSG_TRUNC == 0;
-    if copy && msg.data.try_reserve_exact(1).is_err() {
-        return Err(errno::ENOMEM);
-    }
-    let Some(byte) = tcp::tcp_recv_oob(conn, peek)? else {
-        return Ok(0);
-    };
-    msg.out_flags |= MSG_OOB;
-    if msg.cap == 0 {
-        msg.out_flags |= MSG_TRUNC;
-        return Ok(0);
-    }
-    if copy {
-        msg.data.push(byte);
-    }
-    Ok(1)
+    todo!()
 }

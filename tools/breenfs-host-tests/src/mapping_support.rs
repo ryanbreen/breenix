@@ -755,7 +755,7 @@ impl HostBinding {
         if store.is_some() && shared {
             // As `resolve_page` marks a store fault on a shared page.
             cache.desc().bump_version();
-            cache.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
+            cache.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
             inner.pages.set_dirty(index, true);
         }
         let rec = &mut inner.bindings[slot];
@@ -781,7 +781,7 @@ impl HostBinding {
     /// maps the binding's pages from `FAULT_VA` with `prot` and is `vma_pages`
     /// long. Production chooses the frame (`absent`, `fault_frame`), the fill and its
     /// cluster (`fault_cluster`, `fill_for_fault`), the entry flags
-    /// (`entry_flags`) and fault-around (`around_window`, `map_around`);
+    /// (`entry_flags`) and fault-around (`neighbor_window`, `map_around`);
     /// `table` stands for the process's page table. Returns the entries
     /// fault-around added.
     pub fn fault(&self, table: &mut HostTable, offset: u64, prot: Protection, vma_pages: u64) -> Result<u64, HostFault> {
@@ -814,7 +814,7 @@ impl HostBinding {
                     if shared && prot.contains(Protection::WRITE) {
                         return Ok(0);
                     }
-                    let window = around_window(address, FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE, FAULT_VA, pgoff, valid);
+                    let window = neighbor_window(address, FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE, FAULT_VA, pgoff, valid);
                     let exec = prot.contains(Protection::EXEC);
                     return Ok(map_around(&mut inner, table, self.0.id, address, window, (FAULT_VA, pgoff), flags, exec));
                 }

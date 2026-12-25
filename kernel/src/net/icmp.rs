@@ -139,27 +139,8 @@ pub struct Cause {
 }
 
 impl Cause {
-    /// The cause of an error sockets are told of; other messages have no cause.
     fn of(icmp: &IcmpPacket) -> Option<Self> {
-        use crate::syscall::errno::*;
-        let (kind, code) = (icmp.icmp_type, icmp.code);
-        let (errno, hard) = match (kind, code) {
-            (ICMP_DEST_UNREACHABLE, 0 | 11) => (ENETUNREACH, false),
-            (ICMP_DEST_UNREACHABLE, 1 | 12) => (EHOSTUNREACH, false),
-            (ICMP_DEST_UNREACHABLE, 2) => (ENOPROTOOPT, true),
-            (ICMP_DEST_UNREACHABLE, 3) => (ECONNREFUSED, true),
-            (ICMP_DEST_UNREACHABLE, 4) => (EMSGSIZE, true),
-            (ICMP_DEST_UNREACHABLE, 5) => (EOPNOTSUPP, false),
-            (ICMP_DEST_UNREACHABLE, 6 | 9) => (ENETUNREACH, true),
-            (ICMP_DEST_UNREACHABLE, 7) => (EHOSTDOWN, true),
-            (ICMP_DEST_UNREACHABLE, 8) => (ENONET, true),
-            (ICMP_DEST_UNREACHABLE, 10 | 13..=15) => (EHOSTUNREACH, true),
-            (ICMP_TIME_EXCEEDED, 0) => (EHOSTUNREACH, false),
-            (ICMP_PARAMETER_PROBLEM, _) => (EPROTO, true),
-            _ => return None,
-        };
-        let too_big = (kind, code) == (ICMP_DEST_UNREACHABLE, 4);
-        Some(Self { kind, code, errno, hard, mtu: if too_big { icmp.sequence.into() } else { 0 } })
+        todo!()
     }
 }
 

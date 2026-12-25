@@ -2641,9 +2641,9 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   isolation reference stay the frame's leaf references (`CachePage`), because the frame's lifetime is
   already counted there and a second count would have to agree with it. `version` is the mapped-store
   version that today's writeback receipts compare, and `dirty_gen` holds a receipt's generation, with
-  `PG_RECEIPT` standing for a receipt of the current version, because today's per-page `gen` and
+  `PAGE_STAGED` standing for a receipt of the current version, because today's per-page `gen` and
   `written` records have to fit the descriptor until E3-8 replaces them.
-- **E3-6, DIRTY (4.3, 4.4).** `PG_DIRTY` in `pflags` is the page's state and the tree's DIRTY tag mirrors
+- **E3-6, DIRTY (4.3, 4.4).** `PAGE_DIRTY` in `pflags` is the page's state and the tree's DIRTY tag mirrors
   it (`PageMap::set_dirty`), because a scan reads the flag without the tree and writeback finds dirty pages
   through the tag.
 - **E3-6, the node source (4.3).** Tree nodes come from the kernel heap, which since E1-9 serves a
@@ -2862,15 +2862,15 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   rather than putting a new frame into the tree and revoking the old frame's entries, because then no
   mapping keeps showing the frozen bytes and no revocation is needed; the drain copies each frame under
   the same slot lock, so it reads the frozen bytes whole. A shrink's tail zeroing does the same (7.5).
-- **E3-8, the flag (4.4, 5.1).** A page a generation's map shares carries `PG_GEN` with `dirty_gen`, and
+- **E3-8, the flag (4.4, 5.1).** A page a generation's map shares carries `PAGE_IN_GENERATION` with `dirty_gen`, and
   the tree's WRITEBACK tag mirrors it, rather than `DIRTY`, because the DIRTY tag drives today's mapped
   writeback service, which would copy those pages into another generation. Dirty and Writeback are both
-  `PG_GEN` (Writeback when `dirty_gen` is a frozen or installed generation); reclaim and the clean-page
-  drops keep a `PG_GEN` page (`PageRef::dirty`), and the generation's frame reference also keeps reclaim's
+  `PAGE_IN_GENERATION` (Writeback when `dirty_gen` is a frozen or installed generation); reclaim and the clean-page
+  drops keep a `PAGE_IN_GENERATION` page (`PageRef::dirty`), and the generation's frame reference also keeps reclaim's
   reference count check from taking it.
 - **E3-8, adoption (11.2).** An install with no replay pending cleans the generation's pages after the
   install section, on the worker; with a replay pending, the stale views' drop does once `materialize`
-  has replaced the scratch view; a failed generation's pages are not cleaned. Cleaning clears `PG_GEN`
+  has replaced the scratch view; a failed generation's pages are not cleaned. Cleaning clears `PAGE_IN_GENERATION`
   where the tree still holds the generation's frame with its generation, so a page a later write took is
   left to that write's generation.
 - **E3-8, the fill's lookup (6.2).** The fill keeps the generation maps' lookup before the extents, now
@@ -2904,7 +2904,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   store into a frozen generation's frame during its drain: the drain's copy under the slot lock keeps G's
   image self-consistent (it may hold stores made after the freeze), and the page stays `DIRTY` for the
   mapped writeback, so no store is lost while the mount is healthy; on a latched mount that `DIRTY`
-  page makes fsync return EIO (the writeback errors item above). <!-- claim-lint:ok: design record of E3-8; kernel/src/memory/file_map.rs GenFrame::copy_to and adopt_generation, which clears PG_GEN only. -->
+  page makes fsync return EIO (the writeback errors item above). <!-- claim-lint:ok: design record of E3-8; kernel/src/memory/file_map.rs GenFrame::copy_to and adopt_generation, which clears PAGE_IN_GENERATION only. -->
 - **E3-8, the checks.** The stable-page crash check enumerates the selections of each of G's flush windows
   at block granularity on a recording block device, recovering each image with `recover::recover`,
   because the vfs adapter's checks also compile in `tools/vfs-host-tests`, which has no corpus harness. The
