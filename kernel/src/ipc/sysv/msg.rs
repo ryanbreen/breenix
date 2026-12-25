@@ -1,10 +1,10 @@
 //! System V message queues: msgget, msgsnd, msgrcv and msgctl.
 
 use super::state::{
-    self, try_vec, IpcIds, IpcPerm, Message, MsgQueue, Select, IPC_64, IPC_INFO, IPC_NOWAIT, IPC_RMID, IPC_SET, IPC_STAT,
+    self, try_vec, ObjectTable, IpcPerm, Message, MsgQueue, Select, IPC_64, IPC_INFO, IPC_NOWAIT, IPC_RMID, IPC_SET, IPC_STAT,
     MSGMAX, MSGMNB, MSGMNI, MSG_INFO, MSG_NOERROR, MSG_STAT, MSG_STAT_ANY, MSQID_DS_SIZE, READ, WRITE,
 };
-use super::{caller, interrupted_unless_handled, ipcperms, now, Waiters};
+use super::{caller, interrupted_unless_handled, access_granted, get_granted, now, Waiters};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
 use crate::syscall::errno::{EACCES, EAGAIN, EFAULT, EIDRM, EINVAL, ENOMEM, ENOMSG, EPERM};
@@ -18,8 +18,8 @@ pub(crate) struct Msq {
 }
 
 /// The queues of one IPC namespace.
-pub(crate) type Queues = IpcIds<Msq>;
-pub(crate) const EMPTY: Queues = IpcIds::new(MSGMNI);
+pub(crate) type Queues = ObjectTable<Msq>;
+pub(crate) const EMPTY: Queues = ObjectTable::new(MSGMNI);
 
 /// The initial namespace's.
 pub(crate) static SYSV_MSG: IrqSafeMutex<Queues> = IrqSafeMutex::new(EMPTY);
@@ -39,7 +39,7 @@ pub fn sys_msgget(key: i32, flags: u32) -> SyscallResult {
     match ids.resolve(key, flags) {
         Err(e) => err(e),
         Ok(Some(id)) => match ids.get(id) {
-            Some(entry) if !ipcperms(&entry.perm, &me.cred, state::requested(flags)) => err(EACCES),
+            Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => err(EACCES),
             _ => SyscallResult::Ok(id as u64),
         },
         Ok(None) => {
@@ -89,7 +89,7 @@ pub fn sys_msgsnd(id: i32, msgp: u64, msgsz: u64, flags: u32) -> SyscallResult {
             return err(EIDRM);
         }
         let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
-        if !ipcperms(&entry.perm, &me.cred, WRITE) {
+        if !access_granted(&entry.perm, &me.cred, WRITE) {
             return err(EACCES);
         }
         let len = msg.as_ref().map_or(0, |m| m.text.len());
@@ -118,32 +118,18 @@ pub fn sys_msgsnd(id: i32, msgp: u64, msgsz: u64, flags: u32) -> SyscallResult {
     }
 }
 
-/// msgrcv: take the message `msgtyp` names into `msgp`, at most `msgsz`
-/// bytes of text, waiting for one unless IPC_NOWAIT. The text's length.
-/// Linux's MSG_EXCEPT and MSG_COPY select as `state::select` reads them.
+/// msgrcv: take the message `msgtyp` and `flags` select (`state::select`)
+/// and store it at `msgp`, a long type and at most `msgsz` bytes of text,
+/// waiting for one unless IPC_NOWAIT; returns the length of the text stored.
 pub fn sys_msgrcv(id: i32, msgp: u64, msgsz: u64, msgtyp: i64, flags: u32) -> SyscallResult {
-    if (msgsz as i64) < 0 || id < 0 {
+    // A size that is negative as a ssize_t is EINVAL (msgop(2)).
+    if id < 0 || (msgsz as i64) < 0 {
         return err(EINVAL);
     }
     let select = match state::select(msgtyp, flags) {
         Ok(select) => select,
         Err(e) => return err(e),
     };
-    // MSG_COPY reads the buffer, up to MSGMAX bytes, before the queue is
-    // looked up, as Linux does when it prepares the copy: an unreadable
-    // buffer is EFAULT whatever the queue holds.
-    if let Select::Copy(_) = select {
-        let mut chunk = [0u8; 256];
-        let len = msgsz.min(MSGMAX as u64);
-        let mut at = 0;
-        while at < len {
-            let n = (len - at).min(chunk.len() as u64);
-            if read_user_bytes(chunk.as_mut_ptr(), msgp.wrapping_add(at), n as usize).is_err() {
-                return err(EFAULT);
-            }
-            at += n;
-        }
-    }
     let me = match caller() {
         Ok(me) => me,
         Err(e) => return err(e as i32),
@@ -156,22 +142,24 @@ pub fn sys_msgrcv(id: i32, msgp: u64, msgsz: u64, msgtyp: i64, flags: u32) -> Sy
             return err(EIDRM);
         }
         let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
-        if !ipcperms(&entry.perm, &me.cred, READ) {
+        if !access_granted(&entry.perm, &me.cred, READ) {
             return err(EACCES);
         }
+        let w = entry.obj.waiters.clone();
         match entry.obj.q.receive(select, msgsz as usize, flags & MSG_NOERROR != 0, me.pid, t) {
             Err(e) => return err(e),
             Ok(Some(msg)) => {
-                let w = entry.obj.waiters.clone();
-                w.note_change();
-                drop(ids);
-                w.wake();
+                // A copy leaves the queue as it was, with no new room.
+                if !matches!(select, Select::Copy(_)) {
+                    w.note_change();
+                    drop(ids);
+                    w.wake();
+                }
                 break msg;
             }
             Ok(None) if flags & IPC_NOWAIT != 0 => return err(ENOMSG),
             Ok(None) => {}
         }
-        let w = entry.obj.waiters.clone();
         let seen = w.seen();
         drop(ids);
         if let WaitEnd::Interrupted(e) = w.wait(seen, &IpcDeadline::Never) {
@@ -180,12 +168,12 @@ pub fn sys_msgrcv(id: i32, msgp: u64, msgsz: u64, msgtyp: i64, flags: u32) -> Sy
         slept = Some(w);
     };
     let mtype = msg.mtype.to_ne_bytes();
-    if write_user_bytes(msgp, mtype.as_ptr(), 8).is_err()
-        || write_user_bytes(msgp.wrapping_add(8), msg.text.as_ptr(), msg.text.len()).is_err()
-    {
-        return err(EFAULT);
+    let stored = write_user_bytes(msgp, mtype.as_ptr(), mtype.len())
+        .and_then(|()| write_user_bytes(msgp.wrapping_add(8), msg.text.as_ptr(), msg.text.len()));
+    match stored {
+        Ok(()) => SyscallResult::Ok(msg.text.len() as u64),
+        Err(_) => err(EFAULT),
     }
-    SyscallResult::Ok(msg.text.len() as u64)
 }
 
 /// msgctl: IPC_STAT, IPC_SET and IPC_RMID, and Linux's IPC_INFO, MSG_INFO,
@@ -211,7 +199,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                     _ => ids.at_index(id),
                 };
                 let Some((qid, entry)) = found else { return err(EINVAL) };
-                if cmd != MSG_STAT_ANY && !ipcperms(&entry.perm, &me.cred, READ) {
+                if cmd != MSG_STAT_ANY && !access_granted(&entry.perm, &me.cred, READ) {
                     return err(EACCES);
                 }
                 let result = if cmd == IPC_STAT { 0 } else { qid as u64 };

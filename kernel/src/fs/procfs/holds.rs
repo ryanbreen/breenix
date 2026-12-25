@@ -254,7 +254,7 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
         PtyMaster(_) => "/dev/ptmx",
         PtySlave(_) => "/dev/tty",
         Epoll(_) => "anon_inode:[eventpoll]",
-        ProcfsFile { .. } => "anon_inode:[proc]",
+        ProcfsFile(_) => "anon_inode:[proc]",
         Ipc(object) => {
             if let Some(disk) = object.as_any().downcast_ref::<crate::fs::devfs::disk_file::DiskFile>() {
                 return rendered(format_args!("/dev/{}", disk.device_type().name()));
@@ -287,9 +287,7 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         }
         PipeRead(p) | PipeWrite(p) => (0, 0, p.lock().inode()),
         Socket(s) => (0, 0, s.common.ino()),
-        ProcfsFile {
-            position, inode, ..
-        } => (position as u64, 0, inode),
+        ProcfsFile(f) => (f.position.load(core::sync::atomic::Ordering::Acquire) as u64, 0, f.inode),
         ProcfsDirectory {
             position, inode, ..
         } => (position, 0, inode),

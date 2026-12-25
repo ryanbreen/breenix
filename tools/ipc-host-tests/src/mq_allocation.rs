@@ -1,16 +1,18 @@
 // The syscall and queue admission are compiled from their production bodies.
-// Only scheduler/process access and the unused descriptor I/O methods are stubbed.
+// Sending and receiving are too. Only scheduler and process access, the
+// notification's delivery, and the unused descriptor I/O methods are stubbed.
 use crate::allocation::with_budget;
 use crate::fs::permissions::Credentials;
-use crate::ipc::fd::{FdKind, FileDescriptor};
+use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::mq_store::{self as store, Channel, MqAttr, NameTable, Usage};
+use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Refused, Usage};
 use crate::process::{self, Dirs, Ids, Manager, Process};
-use crate::syscall::errno::{EACCES, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH};
 use crate::task::waitqueue::WaitQueue;
+use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT};
+use crate::wait::{wait_on, IpcDeadline, WaitEnd};
 use std::sync::{
-    atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -28,13 +30,49 @@ pub fn initial() -> Ipc {
 }
 
 #[derive(Debug)]
-pub struct MqNotify;
+pub struct Registration;
 
 fn realtime_ns() -> i64 {
     0
 }
 
-// Queue I/O is outside this fixture's admission path.
+std::thread_local! {
+    static NOTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn notify_arrival(_: Registration, _: (u64, u32)) {
+    NOTIFIED.set(NOTIFIED.get() + 1);
+}
+
+/// A counter. What `COUNTED` holds runs as another thread would, right after
+/// the next addition.
+pub struct AtomicU64(std::sync::atomic::AtomicU64);
+
+std::thread_local! {
+    static COUNTED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[allow(dead_code)]
+impl AtomicU64 {
+    pub const fn new(value: u64) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(value))
+    }
+    pub fn load(&self, order: Ordering) -> u64 {
+        self.0.load(order)
+    }
+    pub fn store(&self, value: u64, order: Ordering) {
+        self.0.store(value, order);
+    }
+    pub fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+        let was = self.0.fetch_add(value, order);
+        if let Some(other) = COUNTED.take() {
+            other();
+        }
+        was
+    }
+}
+
+// The descriptor's reads and writes are outside this fixture.
 #[allow(dead_code)]
 mod admission {
     use super::*;
@@ -78,6 +116,7 @@ mod admission {
         use crate::devfs_entries::MQUEUE_DIRECTORY_INO;
         use crate::ipc::object::DirentBatch;
         use crate::syscall::fs::Stat;
+        use std::sync::atomic::AtomicU64;
 
         fn fill_directory(_: &mut Stat) {}
 
@@ -106,6 +145,117 @@ mod admission {
             unlink(name, &Credentials::current(false).unwrap()).unwrap();
             process::MANAGER.set(None);
         }
+    }
+
+    fn queue(maxmsg: usize) -> Arc<MessageQueue> {
+        MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
+        Arc::new(MessageQueue::new(maxmsg, 64, 0o600, 0, 0, (42, 0)))
+    }
+
+    const SENDER: (u64, u32) = (1, 0);
+    const AT_ONCE: IpcDeadline = IpcDeadline::Never;
+
+    /// POSIX mq_receive and mq_notify: a message that arrives on an empty
+    /// queue goes to a receive that waits there, and then notifies nobody. A
+    /// receive that comes before the waiting one has run finds an empty queue.
+    #[test]
+    fn a_message_a_receive_waited_for_goes_to_no_later_receive() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The second time, the message comes as the wait's time runs out.
+        for deadline in [IpcDeadline::Never, IpcDeadline::Monotonic(50)] {
+            crate::time::MONO.set(0);
+            let queue = queue(1);
+            queue.inner.lock().notify = Some(Registration);
+            NOTIFIED.set(0);
+            let others = queue.clone();
+            *queue.receivers.asleep.lock() = Some(Box::new(move || {
+                assert_eq!(others.send(b"first".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+                assert_eq!(others.receive(true, &AT_ONCE), Err(EAGAIN as u64));
+                // The queue is still empty, so another message fits, and it
+                // is the one that notifies.
+                assert_eq!(NOTIFIED.get(), 0);
+                assert_eq!(others.send(b"second".to_vec(), 9, true, &AT_ONCE, SENDER), Ok(()));
+                assert_eq!(NOTIFIED.get(), 1);
+            }));
+            assert_eq!(queue.receive(false, &deadline), Ok((b"first".to_vec(), 0)));
+            assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"second".to_vec(), 9)));
+        }
+    }
+
+    /// POSIX mq_receive: the message goes to the receive that has waited
+    /// longest, though one that came later runs again first.
+    #[test]
+    fn a_message_goes_to_no_receive_that_waited_less() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        let later = queue.clone();
+        *queue.receivers.asleep.lock() = Some(Box::new(move || {
+            let sender = later.clone();
+            *later.receivers.asleep.lock() = Some(Box::new(move || {
+                assert_eq!(sender.send(b"m".to_vec(), 3, true, &AT_ONCE, SENDER), Ok(()));
+            }));
+            assert_eq!(later.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
+        }));
+        assert_eq!(queue.receive(false, &IpcDeadline::Never), Ok((b"m".to_vec(), 3)));
+    }
+
+    /// An EPOLLET look reads the change counts and then the readiness, so
+    /// whoever sees a count move must find the queue as that change left it.
+    #[test]
+    fn a_change_is_counted_only_once_poll_can_see_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = queue(1);
+        let looks = Arc::new(AtomicUsize::new(0));
+        let look = |depth: usize| {
+            let (queue, looks) = (queue.clone(), looks.clone());
+            COUNTED.set(Some(Box::new(move || {
+                assert_eq!(queue.depth.load(Ordering::Acquire), depth);
+                looks.fetch_add(1, Ordering::Relaxed);
+            })));
+        };
+        look(1);
+        assert_eq!(queue.send(b"m".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        look(0);
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"m".to_vec(), 0)));
+        assert_eq!(looks.load(Ordering::Relaxed), 2);
+    }
+
+    /// POSIX mq_timedreceive: a receive that gave up waits no more, so the next
+    /// message is queued and notifies.
+    #[test]
+    fn a_message_after_a_receive_gave_up_is_queued() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        queue.inner.lock().notify = Some(Registration);
+        NOTIFIED.set(0);
+        assert_eq!(queue.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
+        assert_eq!(queue.send(b"m".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        assert_eq!(NOTIFIED.get(), 1);
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"m".to_vec(), 0)));
+    }
+
+    /// POSIX mq_timedsend: ETIMEDOUT only when no room was made before the
+    /// deadline, though the sender may run again only after it.
+    #[test]
+    fn a_send_given_room_before_its_deadline_succeeds_after_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        let changes = || (queue.arrivals.load(Ordering::Relaxed), queue.departures.load(Ordering::Relaxed));
+        assert_eq!(queue.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        let others = queue.clone();
+        *queue.senders.asleep.lock() = Some(Box::new(move || {
+            assert_eq!(others.receive(true, &AT_ONCE), Ok((b"1".to_vec(), 0)));
+        }));
+        assert_eq!(queue.send(b"2".to_vec(), 0, false, &IpcDeadline::Monotonic(50), SENDER), Ok(()));
+        assert_eq!(changes(), (2, 1));
+        assert_eq!(
+            queue.send(b"3".to_vec(), 0, false, &IpcDeadline::Monotonic(100), SENDER),
+            Err(ETIMEDOUT as u64)
+        );
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"2".to_vec(), 0)));
     }
 
     #[test]

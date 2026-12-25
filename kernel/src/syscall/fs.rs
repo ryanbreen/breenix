@@ -1195,16 +1195,16 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 FdKind::FifoRead(_, _, entry)
                 | FdKind::FifoWrite(_, _, entry)
                 | FdKind::FifoReadWrite(_, _, entry) => FstatKind::Fifo(entry.clone()),
-                FdKind::ProcfsFile { ref content, inode, owner, mode, source, .. } => FstatKind::ProcfsFile {
-                    dev: if matches!(source, crate::fs::procfs::ProcEntryType::Sysfs(_)) {
+                FdKind::ProcfsFile(file) => FstatKind::ProcfsFile {
+                    dev: if matches!(file.source, crate::fs::procfs::ProcEntryType::Sysfs(_)) {
                         crate::fs::procfs::sysfs::DEVICE
                     } else {
                         0xffff0004
                     },
-                    inode: *inode,
-                    mode: *mode,
-                    size: content.len() as i64,
-                    owner: *owner,
+                    inode: file.inode,
+                    mode: file.mode,
+                    size: file.content.len() as i64,
+                    owner: file.owner,
                 },
                 FdKind::ProcfsDirectory { inode, owner, ref path, .. } => FstatKind::ProcfsDirectory {
                     dev: if crate::fs::procfs::sysfs::lookup(path).is_some() {
@@ -2660,7 +2660,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
         Err(errno) => return SyscallResult::Err(errno.unsigned_abs() as u64),
     };
 
-    let fd_kind = FdKind::ProcfsFile {
+    let file = crate::ipc::fd::ProcfsFile {
         source: entry.entry_type,
         inode: entry.entry_type.inode(),
         mode: match attrs {
@@ -2668,8 +2668,12 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
             None => virtual_node::proc_mode(normalized),
         },
         content,
-        position: 0,
+        position: core::sync::atomic::AtomicUsize::new(0),
         owner: attrs.map_or_else(|| crate::fs::procfs::owner(path), |attrs| (attrs.uid, attrs.gid)),
+    };
+    let fd_kind = match alloc::sync::Arc::try_new(file) {
+        Ok(file) => FdKind::ProcfsFile(file),
+        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
     };
     // C2 has one probe-only writable object, using the existing descriptor I/O
     // boundary. Production kernels retain the ordinary read-only procfs path.
@@ -3942,7 +3946,7 @@ fn handle_fifo_open(
             drop(custody);
             result
         }
-        FifoOpenResult::Block(partner_opens_seen) => {
+        FifoOpenResult::Block => {
             // Need to block waiting for the other end
             // Following the TCP blocking pattern with proper HLT loop
             let mut open = Some(PendingFifoOpen {
@@ -3983,7 +3987,7 @@ fn handle_fifo_open(
             // signal, or a wake left over from an earlier wait of this thread
             // (a block-request completion buffered for it after it had
             // already seen the request finish), ends the HLT loop below with
-            // no partner yet; the open then registers again and keeps
+            // no partner yet; the open is still on its waiter list and keeps
             // waiting. It used to fail with EAGAIN in both cases while still
             // counted as a reader or writer, so the peer that opened later
             // saw a partner that would never do I/O.
@@ -4003,9 +4007,8 @@ fn handle_fifo_open(
                 // The other end might have opened between:
                 //   - when the open (or the last recheck) returned Block
                 //   - when we set thread state to Blocked
-                // If other end opened during that window, add_reader/add_writer
-                // would have tried to wake us but unblock() would have done nothing.
-                let checked = recheck_fifo_open(&entry, for_write, partner_opens_seen);
+                // A wake in that window finds nothing to unblock.
+                let checked = recheck_fifo_open(&entry, for_write);
                 if let FifoOpenResult::Error(e) = checked {
                     return fail_pending_fifo_open(thread_id, &entry, e as u64);
                 }
@@ -4028,7 +4031,7 @@ fn handle_fifo_open(
                 // see `blocking_io::wait_prepared`.
 
                 // HLT loop - wait for timer interrupt which will switch to another thread
-                // When other end opens, add_reader/add_writer will call unblock(tid)
+                // The other end's open unblocks this thread.
                 loop {
                     // Check for pending signals that should interrupt this syscall
                     if let Some(e) = crate::syscall::check_signals_for_restartable_wait() {
@@ -4093,7 +4096,7 @@ fn handle_fifo_open(
                 #[cfg(target_arch = "aarch64")]
                 {}
 
-                let checked = recheck_fifo_open(&entry, for_write, partner_opens_seen);
+                let checked = recheck_fifo_open(&entry, for_write);
                 if let FifoOpenResult::Error(e) = checked {
                     return fail_pending_fifo_open(thread_id, &entry, e as u64);
                 }
@@ -4973,13 +4976,13 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
                     .and_then(|handle| crate::fs::vfs::names::held(handle).map_err(u64::from))
                     .and_then(|(fs, node)| filesystem_statfs(node.mount, fs.as_ref(), mount_flags))
             }
-            FdKind::ProcfsFile { source: crate::fs::procfs::ProcEntryType::Sysfs(_), .. } => {
+            FdKind::ProcfsFile(file) if matches!(file.source, crate::fs::procfs::ProcEntryType::Sysfs(_)) => {
                 mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
             FdKind::ProcfsDirectory { ref path, .. } if crate::fs::procfs::sysfs::lookup(path).is_some() => {
                 mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
-            FdKind::ProcfsFile { .. } | FdKind::ProcfsDirectory { .. } => {
+            FdKind::ProcfsFile(_) | FdKind::ProcfsDirectory { .. } => {
                 mounted_virtual_statfs("/proc", 0x9fa0)
             }
             FdKind::PipeRead(_) | FdKind::PipeWrite(_) => Ok(virtual_statfs(0x50495045)),

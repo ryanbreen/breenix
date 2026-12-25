@@ -171,9 +171,24 @@ pub struct ShmObject {
     inner: IrqSafeMutex<ShmInner>,
     io_busy: AtomicBool,
     maps: AtomicUsize,
+    /// The shmat calls that have found the segment and not yet returned.
+    attaching: AtomicUsize,
     atime: AtomicI64,
     dtime: AtomicI64,
     lpid: AtomicI32,
+}
+/// A shmat in progress on an object, which holds it.
+pub(crate) struct Attaching(Arc<ShmObject>);
+impl core::ops::Deref for Attaching {
+    type Target = Arc<ShmObject>;
+    fn deref(&self) -> &Arc<ShmObject> {
+        &self.0
+    }
+}
+impl Drop for Attaching {
+    fn drop(&mut self) {
+        self.0.attaching.fetch_sub(1, Ordering::Release);
+    }
 }
 /// Serialize descriptor I/O and truncate without retaining an IRQ-masking
 /// lock across allocation, user copy or PM acquisition.
@@ -217,6 +232,7 @@ impl ShmObject {
             }),
             io_busy: AtomicBool::new(false),
             maps: AtomicUsize::new(0),
+            attaching: AtomicUsize::new(0),
             atime: AtomicI64::new(0),
             dtime: AtomicI64::new(0),
             lpid: AtomicI32::new(0),
@@ -231,6 +247,18 @@ impl ShmObject {
     }
     pub fn attachments(&self) -> usize {
         self.maps.load(Ordering::Acquire)
+    }
+    /// Announce a shmat of `object`, until the result is dropped.
+    pub(crate) fn attaching(object: Arc<Self>) -> Attaching {
+        object.attaching.fetch_add(1, Ordering::Relaxed);
+        Attaching(object)
+    }
+    /// Whether the segment is attached, or a shmat of it is in progress. A
+    /// shmat counts its mapping before it ends, so with the calls read first
+    /// one that ends between the two reads is still seen. The caller holds
+    /// the segment table's lock, which no shmat can begin without.
+    pub(crate) fn is_attached(&self) -> bool {
+        self.attaching.load(Ordering::Acquire) != 0 || self.attachments() != 0
     }
     /// System V attachment activity, including implicit detach at exec/exit.
     pub fn activity(&self) -> (i64, i64, i32) {
@@ -498,56 +526,73 @@ fn current_pid() -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MappingOrigin {
     Mmap,
-    SysV,
+    SysV(Attachment),
     /// A window interface buffer or tree page (`crate::window`): never copied by fork,
     /// its protection changed only by the window interface.
     Window,
 }
-/// Linux VM-open accounting is per VMA, including splits and fork.
+/// What one shmat made. Each VMA of it holds this, through splits and, as a
+/// child inherits the attached segments (shmop(2)), in a fork's copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// The address that shmat returned, by which shmdt names it.
+    pub address: u64,
+    /// Greater than any earlier attachment's. SHM_REMAP can put a second one
+    /// at an address where part of the first is still mapped.
+    pub number: u64,
+}
+static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(0);
+impl MappingOrigin {
+    /// A new attachment, at `address`.
+    pub fn attached(address: u64) -> Self {
+        Self::SysV(Attachment { address, number: NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed) })
+    }
+}
+/// A VMA's hold on a shared object. The object counts its holds: making one
+/// is an attach, and dropping one a detach (shmop(2)'s shm_nattch, times, and
+/// last process).
 #[derive(Debug)]
 pub struct ShmMapping {
     object: Arc<ShmObject>,
     origin: MappingOrigin,
+    /// Whether the mapping may be made writable.
     may_write: bool,
-    pid: i32,
+    /// Whether the object counts this hold; `replacement` moves the count.
     counted: bool,
     pub(crate) tree_reader: Option<Arc<crate::window::readers::Reader>>,
 }
 impl ShmMapping {
+    /// An mmap of `object` that may be made writable.
     pub fn new(object: &Arc<ShmObject>) -> Self {
-        Self::with_origin(object, MappingOrigin::SysV, true)
+        Self::with_origin(object, MappingOrigin::Mmap, true)
     }
     pub fn with_origin(object: &Arc<ShmObject>, origin: MappingOrigin, may_write: bool) -> Self {
-        Self::for_pid(object, origin, may_write, current_pid())
+        Self::attach(object, origin, may_write, None, current_pid())
     }
-    fn for_pid(object: &Arc<ShmObject>, origin: MappingOrigin, may_write: bool, pid: i32) -> Self {
+    /// The one place an attach is counted, as made by `pid`.
+    fn attach(
+        object: &Arc<ShmObject>,
+        origin: MappingOrigin,
+        may_write: bool,
+        tree_reader: Option<Arc<crate::window::readers::Reader>>,
+        pid: i32,
+    ) -> Self {
         object.maps.fetch_add(1, Ordering::AcqRel);
-        if origin == MappingOrigin::SysV {
-            object.record_activity(true, pid);
-        }
-        Self {
-            object: object.clone(),
-            origin,
-            may_write,
-            pid,
-            counted: true,
-            tree_reader: None,
-        }
+        object.record_activity(true, pid);
+        Self { object: object.clone(), origin, may_write, counted: true, tree_reader }
     }
+    /// The hold of the same mapping in a new child, `pid`.
     pub fn fork(&self, pid: i32) -> Self {
-        Self::for_pid(&self.object, self.origin, self.may_write, pid)
+        Self::attach(&self.object, self.origin, self.may_write, self.tree_reader.clone(), pid)
     }
-    /// Transfer the original VMA's lifetime to its replacement. Extra split
-    /// pieces use ordinary clone/open accounting; this row is still open.
+    /// Move this hold to the VMA that takes this one's place: neither an attach
+    /// nor a detach.
     pub fn replacement(&mut self) -> Self {
-        debug_assert!(self.counted);
-        self.counted = false;
         Self {
             object: self.object.clone(),
             origin: self.origin,
             may_write: self.may_write,
-            pid: self.pid,
-            counted: true,
+            counted: core::mem::replace(&mut self.counted, false),
             tree_reader: self.tree_reader.take(),
         }
     }
@@ -560,24 +605,25 @@ impl ShmMapping {
     pub fn origin(&self) -> MappingOrigin {
         self.origin
     }
-    pub fn matches_attachment(&self, start: u64, offset: u64, addr: u64) -> bool {
-        self.origin == MappingOrigin::SysV && start.checked_sub(offset) == Some(addr)
+    /// The attachment this VMA is part of, if shmat made it.
+    pub fn attachment(&self) -> Option<Attachment> {
+        match self.origin {
+            MappingOrigin::SysV(attachment) => Some(attachment),
+            MappingOrigin::Mmap | MappingOrigin::Window => None,
+        }
     }
 }
 impl Clone for ShmMapping {
+    /// The hold of another piece of a split mapping.
     fn clone(&self) -> Self {
-        let mut piece = Self::for_pid(&self.object, self.origin, self.may_write, self.pid);
-        piece.tree_reader = self.tree_reader.clone();
-        piece
+        self.fork(current_pid())
     }
 }
 impl Drop for ShmMapping {
     fn drop(&mut self) {
         if self.counted {
+            self.object.record_activity(false, current_pid());
             self.object.maps.fetch_sub(1, Ordering::AcqRel);
-            if self.origin == MappingOrigin::SysV {
-                self.object.record_activity(false, self.pid);
-            }
         }
     }
 }

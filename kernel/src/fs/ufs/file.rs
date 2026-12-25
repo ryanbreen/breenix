@@ -369,6 +369,9 @@ impl IpcFile for UfsFile {
     fn poll_events(&self) -> i16 {
         1 | 4
     }
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((0, 0))
+    }
     fn truncate(&self, len: u64) -> Result<(), u64> {
         if self.directory {
             return Err(EISDIR as u64);

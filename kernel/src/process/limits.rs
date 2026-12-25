@@ -44,7 +44,7 @@ fn defaults() -> [Rlimit; COUNT] {
         hard: DEFAULT_SIGPENDING,
     };
     // The bytes one real user's POSIX message queues may hold, charged when
-    // each is created (`ipc::mqueue::store::queue_bytes`).
+    // each is created (`ipc::mqueue::store::MessageStore::footprint`).
     limits[MSGQUEUE] = Rlimit {
         soft: crate::ipc::mqueue::store::DEFAULT_MSGQUEUE_BYTES,
         hard: crate::ipc::mqueue::store::DEFAULT_MSGQUEUE_BYTES,

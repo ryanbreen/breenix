@@ -242,7 +242,7 @@ pub fn sys_close(fd: i32) -> SyscallResult {
                     notifications.deliver();
                     log::debug!("sys_close: Closed FIFO write end fd={} ({})", fd, path);
                 }
-                FdKind::ProcfsFile { .. } => {
+                FdKind::ProcfsFile(_) => {
                     log::debug!("sys_close: Closed procfs file fd={}", fd);
                 }
                 FdKind::ProcfsDirectory { .. } => {
