@@ -814,7 +814,7 @@ impl HostBinding {
                     if shared && prot.contains(Protection::WRITE) {
                         return Ok(0);
                     }
-                    let window = neighbor_window(address, FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE, FAULT_VA, pgoff, valid);
+                    let window = neighbor_window(address, (FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE), (FAULT_VA, pgoff), valid);
                     let exec = prot.contains(Protection::EXEC);
                     return Ok(map_around(&mut inner, table, self.0.id, address, window, (FAULT_VA, pgoff), flags, exec));
                 }

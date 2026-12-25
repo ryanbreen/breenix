@@ -295,10 +295,15 @@ pub(crate) fn readahead_counts() -> [u64; 4] {
 /// running image or of a loop device's file; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
 
-/// The size, in pages, of the aligned windows a fault works on: the file
-/// pages it reads together (`fault_cluster`) and the resident pages it maps
-/// together (`neighbor_window`).
-pub(crate) const NEIGHBOR_PAGES: u64 = 16;
+/// The pages a fault on an absent page reads in one request: 64 KiB of the
+/// file (docs/plans/e3-page-cache.md 9.4).
+pub(crate) const CLUSTER_PAGES: u64 = 64 * 1024 / PAGE_SIZE;
+
+/// The pages of a fault-around block (docs/plans/e3-page-cache.md 9.3).
+pub(crate) const AROUND_PAGES: u64 = 16;
+// The 512 entries of a last-level page table are whole blocks, so the pages
+// around a fault are all in the table that maps the faulted page.
+const _: () = assert!(512 % AROUND_PAGES == 0);
 
 fn pages(size: u64) -> u64 {
     size.div_ceil(PAGE_SIZE)
@@ -4214,8 +4219,8 @@ pub(crate) fn populate_for_mmap(
 /// its aligned cluster, cut to the binding's pages `[low, high)` and to the
 /// `valid` pages before EOF. `index` lies in both.
 pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64, u64) {
-    let first = index - index % NEIGHBOR_PAGES;
-    let last = first.saturating_add(NEIGHBOR_PAGES);
+    let first = index - index % CLUSTER_PAGES;
+    let last = first.saturating_add(CLUSTER_PAGES);
     (first.max(low), last.min(high).min(valid))
 }
 
@@ -6162,18 +6167,25 @@ pub(crate) trait AroundTable {
     fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool;
 }
 
-/// The user pages `[first, last)` around a fault at `address`: its aligned
-/// window, cut to the VMA `[start, end)` and to the `valid` file pages, the
-/// binding mapping file page `pgoff` at `va`. POSIX mmap has a reference past
-/// the page that holds EOF raise SIGBUS, so nothing is mapped there. The
-/// window is aligned to its size, a power of two that divides what one
-/// last-level table maps (2 MiB with 4 KiB pages on both architectures), so
-/// it stays inside the table that maps `address`.
-pub(crate) fn neighbor_window(address: u64, start: u64, end: u64, va: u64, pgoff: u64, valid: u64) -> (u64, u64) {
-    const WINDOW: u64 = NEIGHBOR_PAGES * PAGE_SIZE;
-    let first = address - address % WINDOW;
-    let eof = va.saturating_add(valid.saturating_sub(pgoff).saturating_mul(PAGE_SIZE));
-    (first.max(start), first.saturating_add(WINDOW).min(end).min(eof))
+/// Where fault-around may map after a fault at `address`, as the first address
+/// and the end (docs/plans/e3-page-cache.md 9.3). From the faulted page it goes
+/// back and on to the edges of that page's block of `AROUND_PAGES`, or only to
+/// an edge of `vma` that is nearer. It also stops at the last of the file's
+/// `valid` pages, since POSIX mmap leaves a page wholly past the end of the file
+/// to SIGBUS. `vma` is a first address and an end, and holds `address`. The
+/// binding maps file page `pgoff` at `va`, at or below `vma`.
+pub(crate) fn neighbor_window(
+    address: u64,
+    vma: (u64, u64),
+    (va, pgoff): (u64, u64),
+    valid: u64,
+) -> (u64, u64) {
+    let page = address - address % PAGE_SIZE;
+    let slot = page / PAGE_SIZE % AROUND_PAGES;
+    let back = slot.min((page - vma.0) / PAGE_SIZE);
+    let in_file = valid.saturating_sub(pgoff + (page - va) / PAGE_SIZE);
+    let on = (AROUND_PAGES - slot).min((vma.1 - page) / PAGE_SIZE).min(in_file);
+    (page - back * PAGE_SIZE, page + on * PAGE_SIZE)
 }
 
 /// Fault-around (docs/plans/e3-page-cache.md 9.3): after a fault at
@@ -6434,7 +6446,7 @@ fn resolve_file_page(
         store,
         id: binding.id,
         address,
-        window: neighbor_window(address, start, end, va, pgoff, pages(mapped_size)),
+        window: neighbor_window(address, (start, end), (va, pgoff), pages(mapped_size)),
         binding_at: (va, pgoff),
         spare,
     };

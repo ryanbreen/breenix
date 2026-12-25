@@ -11,8 +11,9 @@ use crate::process::{EUID, PRIVILEGED};
 use crate::socket::addr::SockAddr;
 use crate::socket::object::{OptBuf, Socket, SocketProto};
 use crate::socket::opts::{
-    self, IPPROTO_TCP, SOL_SOCKET, SO_BINDTODEVICE, SO_KEEPALIVE, SO_REUSEPORT, TCP_KEEPCNT,
-    TCP_KEEPIDLE, TCP_KEEPINTVL,
+    self, IPPROTO_TCP, SOL_SOCKET, SO_ACCEPTCONN, SO_BINDTODEVICE, SO_DOMAIN, SO_ERROR,
+    SO_KEEPALIVE, SO_PEERCRED, SO_PROTOCOL, SO_REUSEPORT, SO_TYPE, TCP_KEEPCNT, TCP_KEEPIDLE,
+    TCP_KEEPINTVL,
 };
 use crate::socket::tcp::TcpSock;
 use std::sync::Arc;
@@ -152,6 +153,52 @@ fn a_probe_that_ip_output_refused_does_not_count() {
     assert_eq!(sk.common.peek_error(), 0);
     assert_eq!(probes(1), 1, "the reset that gives up");
     assert_eq!(sk.common.take_error(), ETIMEDOUT);
+}
+
+/// With no route to the peer, no probe leaves, and the reader still gets
+/// ETIMEDOUT: after the time all the probes take, and 100 seconds at least.
+#[test]
+fn a_peer_that_ip_output_never_reaches_is_given_up() {
+    let _clock = harness::lock(1000);
+    for (port, interval, count, wait) in [(15307, 2, 3, 100_000), (15308, 60, 3, 180_000)] {
+        let sk = socket();
+        let id = connected(&sk, port);
+        set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+        for (name, value) in [(TCP_KEEPIDLE, 5), (TCP_KEEPINTVL, interval), (TCP_KEEPCNT, count)] {
+            set(&sk, IPPROTO_TCP, name, value).unwrap();
+        }
+        harness::refuse_output(true);
+        harness::advance(5_000);
+        tcp::run_timers();
+        let mut waited = 0;
+        while sk.common.peek_error() == 0 && waited <= wait {
+            harness::advance(interval as u64 * 1_000);
+            waited += interval as u64 * 1_000;
+            tcp::run_timers();
+        }
+        harness::refuse_output(false);
+        assert_eq!((waited, sk.common.take_error()), (wait, ETIMEDOUT));
+        assert!(!matches!(tcp::tcp_get_state(&id), Some(TcpState::Established)));
+    }
+}
+
+/// socket(7)'s read-only options: what socket() was asked for, whether the
+/// socket listens, and the pending error, which one read clears.
+#[test]
+fn read_only_options_report_the_socket_and_refuse_a_value() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    let read = |name| get(&sk, SOL_SOCKET, name);
+    assert_eq!([SO_DOMAIN, SO_TYPE, SO_PROTOCOL, SO_ACCEPTCONN].map(read), [2, 1, 6, 0]);
+    sk.ops().bind(&sk, &local(15309)).unwrap();
+    sk.ops().listen(&sk, 1).unwrap();
+    assert_eq!(read(SO_ACCEPTCONN), 1);
+    sk.common.set_error(ETIMEDOUT);
+    for name in [SO_DOMAIN, SO_TYPE, SO_PROTOCOL, SO_ACCEPTCONN, SO_ERROR, SO_PEERCRED] {
+        assert_eq!(set(&sk, SOL_SOCKET, name, 1), Err(ENOPROTOOPT), "option {name}");
+        assert_eq!(opts::setsockopt(&sk, SOL_SOCKET, name, &[1]), Err(EINVAL), "option {name}");
+    }
+    assert_eq!([SO_ERROR, SO_ERROR].map(read), [ETIMEDOUT, 0]);
 }
 
 #[test]

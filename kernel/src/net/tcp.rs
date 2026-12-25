@@ -270,6 +270,10 @@ const RTO_GRANULARITY_MS: u64 = 1;
 /// opening, is given up (R2 of RFC 9293 3.8.3).
 pub(crate) const MAX_RETRIES: u32 = 15;
 pub(crate) const MAX_SYN_RETRIES: u32 = 6;
+/// The least time IP output refuses every keepalive probe before the connection
+/// is given up, so that short probe times do not end it over a link that is
+/// down for a moment: the 100 seconds RFC 9293 3.8.3 asks of R2.
+const KEEPALIVE_REFUSED_MIN_MS: u64 = 100_000;
 
 // ============================================================================
 // Timers: one kernel thread, `ktcptimerd`, sleeps until the earliest deadline of
@@ -1089,6 +1093,8 @@ pub struct TcpConnection {
     keepalive_probes: u32,
     /// When one was last tried, sent or not. None since the peer was last heard.
     last_probe_ms: Option<u64>,
+    /// When IP output refused the first of the probes it has refused in a row.
+    probes_refused_since_ms: Option<u64>,
     /// The owner has finished sending: a FIN follows the queued data.
     fin_queued: bool,
     /// The sequence number our FIN occupies, once it has been sent.
@@ -1360,6 +1366,7 @@ impl TcpConnection {
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
             last_probe_ms: None,
+            probes_refused_since_ms: None,
             fin_queued: false,
             fin_seq: None,
             fin_acked: false,
@@ -2540,23 +2547,44 @@ impl TcpConnection {
     /// Probe an idle connection with an empty segment at the last sequence
     /// number the peer acknowledged, which it must answer with an ACK (RFC 9293
     /// 3.8.4), or give up on a peer that left every probe unanswered. A probe IP
-    /// output refused asked the peer nothing, so it does not count (tcp(7)).
+    /// output refused asked the peer nothing, so it does not count (tcp(7)), but
+    /// a peer that no probe can leave for is given up as well: once output has
+    /// refused them all for as long as the full count of probes takes, and for
+    /// `KEEPALIVE_REFUSED_MIN_MS` at least.
     fn keepalive_timeout(&mut self) {
         let Some(times) = self.keepalive else {
             return;
         };
-        if self.keepalive_probes >= times.count {
+        let now = now_ms();
+        let mut give_up = self.keepalive_probes >= times.count;
+        if !give_up {
+            let seg = self.segment(self.send_next.wrapping_sub(1), TcpFlags::ack());
+            if transmit(&seg, &[], [&[], &[]]) {
+                self.record_window(&seg);
+                self.keepalive_probes += 1;
+                self.probes_refused_since_ms = None;
+            } else {
+                let since = *self.probes_refused_since_ms.get_or_insert(now);
+                let round = u64::from(times.count) * u64::from(times.interval) * 1000;
+                give_up = now - since >= round.max(KEEPALIVE_REFUSED_MIN_MS);
+            }
+        }
+        if give_up {
             self.error = Some(ETIMEDOUT);
             self.send_reset();
             self.close_now();
-            return;
+        } else {
+            self.last_probe_ms = Some(now);
         }
-        let seg = self.segment(self.send_next.wrapping_sub(1), TcpFlags::ack());
-        if transmit(&seg, &[], [&[], &[]]) {
-            self.record_window(&seg);
-            self.keepalive_probes += 1;
-        }
-        self.last_probe_ms = Some(now_ms());
+    }
+
+    /// The peer was heard, or SO_KEEPALIVE was just set: the idle time starts
+    /// now, and no probe is outstanding.
+    fn restart_keepalive(&mut self) {
+        self.last_recv_ms = now_ms();
+        self.keepalive_probes = 0;
+        self.last_probe_ms = None;
+        self.probes_refused_since_ms = None;
     }
 
     /// The next instant a timer of this connection is due, if any runs.
@@ -3183,9 +3211,7 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         conn.ttl = options.ttl;
         if options.keepalive.is_some() && conn.keepalive.is_none() {
             // Linux starts the keepalive time when the option is turned on.
-            conn.last_recv_ms = now_ms();
-            conn.keepalive_probes = 0;
-            conn.last_probe_ms = None;
+            conn.restart_keepalive();
         }
         conn.keepalive = options.keepalive;
         let flush = options.nodelay && !conn.nodelay && conn.has_output();
@@ -3766,9 +3792,7 @@ fn handle_tcp_for_connection<'a>(
         conn.send_ack();
         return;
     }
-    conn.last_recv_ms = now_ms();
-    conn.keepalive_probes = 0;
-    conn.last_probe_ms = None;
+    conn.restart_keepalive();
 
     if header.flags.rst {
         // Only a reset at exactly the next expected sequence number ends the

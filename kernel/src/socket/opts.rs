@@ -456,11 +456,9 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
             common.with_opts(|o| o.linger = linger);
             Ok(true)
         }
-        // socket(7) lets these only be read.
-        SO_TYPE | SO_PROTOCOL | SO_DOMAIN | SO_ERROR | SO_ACCEPTCONN | SO_PEERCRED => {
-            int_value(val)?;
-            Err(ENOPROTOOPT)
-        }
+        // The rest is the protocol's to take or refuse. No protocol takes an
+        // option that socket(7) calls read-only (`reported`, SO_PEERCRED), so
+        // setting one ends in ENOPROTOOPT.
         _ => {
             int_value(val)?;
             sk.ops().setsockopt(sk, level, name, val).map(|()| false)
@@ -566,6 +564,21 @@ fn set_tcp(sk: &Socket, name: i32, val: &[u8]) -> Result<bool, i32> {
     }
 }
 
+/// A SOL_SOCKET option that tells about the socket itself and that nothing
+/// sets (socket(7)): the arguments socket() made it with, whether it listens,
+/// or the error it holds, which reading takes away. None for another option.
+fn reported(sk: &Socket, name: i32) -> Option<i32> {
+    let argument = match name {
+        SO_DOMAIN => sk.family,
+        SO_TYPE => sk.kind,
+        SO_PROTOCOL => sk.protocol,
+        SO_ACCEPTCONN => return Some(i32::from(sk.ops().is_listening(sk))),
+        SO_ERROR => return Some(sk.common.take_error()),
+        _ => return None,
+    };
+    Some(i32::from(argument))
+}
+
 /// getsockopt(sk, level, name): the value, at most 16 bytes, in `out`.
 pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Result<(), i32> {
     if unix_protocol_level(sk, level) {
@@ -630,13 +643,12 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
     if level != SOL_SOCKET {
         return sk.ops().getsockopt(sk, level, name, out);
     }
+    if let Some(value) = reported(sk, name) {
+        out.put_int(value);
+        return Ok(());
+    }
     let common = &sk.common;
     match name {
-        SO_TYPE => out.put_int(sk.kind as i32),
-        SO_PROTOCOL => out.put_int(sk.protocol as i32),
-        SO_DOMAIN => out.put_int(sk.family as i32),
-        SO_ERROR => out.put_int(common.take_error()),
-        SO_ACCEPTCONN => out.put_int(sk.ops().is_listening(sk) as i32),
         SO_REUSEADDR => out.put_int(common.reuseaddr() as i32),
         SO_BROADCAST => out.put_int(common.broadcast() as i32),
         SO_KEEPALIVE => out.put_int(common.keepalive() as i32),

@@ -202,7 +202,8 @@ fn main() {
         "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
         "pub(crate) const RECLAIM_BATCH",
-        "pub(crate) const NEIGHBOR_PAGES",
+        "pub(crate) const CLUSTER_PAGES",
+        "pub(crate) const AROUND_PAGES",
         "pub(crate) struct WriteOpen(", "pub(crate) struct DiskFile(", "static DISK_FILES", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
         let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
         let end = start + source[start..].find(";\n").unwrap();
