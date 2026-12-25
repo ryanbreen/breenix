@@ -50,7 +50,7 @@ class FixtureInstall(unittest.TestCase):
                         self.assertEqual((root / fields[1]).stat().st_mode & 0o7777,
                                          int(fields[2], 8))
 
-    def test_uitest_app_uses_main_layout(self):
+    def test_uitest_app_uses_the_layout_table(self):
         with tempfile.TemporaryDirectory() as scratch:
             base = Path(scratch)
             root, binaries = base / 'root', base / 'binaries'
@@ -60,11 +60,8 @@ class FixtureInstall(unittest.TestCase):
             self.assertTrue(any(b['name'] == 'uitest-app_test' and b['path'] == 'src/uitest_app.rs'
                                 for b in cargo['bin']))
             (binaries / 'uitest-app_test.elf').write_bytes(b'app ELF')
-            layout = base / 'layout.tsv'
-            layout.write_bytes(subprocess.check_output(['git', 'show', 'origin/main:libs/libbreenix/src/layout.tsv'], cwd=ROOT))
-            self.assertEqual(layout.read_bytes(), (ROOT / 'libs/libbreenix/src/layout.tsv').read_bytes())
             result = subprocess.run(['sh', str(ROOT / 'scripts/install-layout.sh'), str(root),
-                                     str(binaries), str(layout)],
+                                     str(binaries), str(ROOT / 'libs/libbreenix/src/layout.tsv')],
                                     env=dict(os.environ, BREENIX_EXT2_OWNERS=str(base / 'owners')),
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

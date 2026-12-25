@@ -19,7 +19,7 @@ pub(crate) fn manager_errno(error: &str) -> u64 {
 
 /// No waker is registered on this queue: an exec waiting for the other threads
 /// of its process to end sleeps on it one interval at a time and checks again.
-static OTHER_THREADS_WAIT: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static OTHER_THREADS_WAIT: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 
 /// Entries of OTHER_THREADS_WAIT's list held by exec rooms
 /// (`OtherThreadsWaitRoom`). Raised only under PROCESS_MANAGER, so two
@@ -118,7 +118,7 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
         crate::task::process_task::reclaim_deferred_process_resources();
         let (sec, nsec) = crate::time::get_monotonic_time_ns();
         let at = sec.saturating_mul(1_000_000_000).saturating_add(nsec).saturating_add(INTERVAL_NS);
-        let outcome = OTHER_THREADS_WAIT.prepare_to_wait_checked(
+        let outcome = OTHER_THREADS_WAIT.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             Some(at),
             || true,

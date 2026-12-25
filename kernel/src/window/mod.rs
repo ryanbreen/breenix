@@ -30,7 +30,7 @@ use breengel_abi::errno::{EPERM, ESRCH};
 use breengel_abi::{limits, Meta, Rect};
 
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 
 use mem::Mem;
 use crate::gpu::window_targets::Target;
@@ -155,11 +155,11 @@ pub fn bounds(rects: &[Rect]) -> Rect {
 /// window's destruction.
 pub struct Waits {
     /// ACQUIRE waiting for a free buffer.
-    pub acquire: WaitQueueHead,
+    pub acquire: WaitQueue,
     /// READ_EVENTS and the event descriptor waiting for an event.
-    pub events: Arc<WaitQueueHead>,
+    pub events: Arc<WaitQueue>,
     /// COMMIT, COMMIT_NO_CHANGE and RESIZE waiting for the window's commit gate.
-    pub gate: WaitQueueHead,
+    pub gate: WaitQueue,
 }
 
 pub struct Pending {

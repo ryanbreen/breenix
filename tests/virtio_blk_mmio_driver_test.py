@@ -220,7 +220,7 @@ mod task {
         pub fn completion_source_ready(_: BlockSource, _: u32) -> bool { true }
         pub fn retry_pause() { crate::park(); }
         pub fn wait(
-            _: &crate::WaitQueueHead,
+            _: &crate::WaitQueue,
             mut done: impl FnMut() -> bool,
             _: Option<u64>,
             _: WaitMode,
@@ -238,7 +238,7 @@ mod task {
             let ready = done();
             crate::IN_WAIT_CHECK.with(|held| held.set(false));
             if crate::WAKE_OWED.with(|owed| owed.replace(false)) {
-                crate::WaitQueueHead.wake_up();
+                crate::WaitQueue.notify_all();
             }
             if ready {
                 return Ok(WaitEnd::Condition);
@@ -318,23 +318,23 @@ thread_local! {
 }
 static BEFORE_WAIT_CHECK: StdMutex<Option<fn()>> = StdMutex::new(None);
 
-pub struct WaitQueueHead;
-impl WaitQueueHead {
+pub struct WaitQueue;
+impl WaitQueue {
     pub const fn new() -> Self { Self }
-    pub fn wake_up(&self) {
+    pub fn notify_all(&self) {
         assert!(!IN_WAIT_CHECK.with(|held| held.get()),
             "a wake took the read wait queue's lock inside the check that holds it");
         *WAIT_GEN.lock().unwrap() += 1;
         WAIT_CV.notify_all();
     }
-    pub fn wake_up_one(&self) { self.wake_up() }
+    pub fn notify_one(&self) { self.notify_all() }
     /// Never spins on the queue's lock: a busy lock leaves the wake owed.
-    pub fn try_wake_up_n_from_irq(&self, _max: u32) -> u32 {
+    pub fn try_notify_from_irq(&self, _max: u32) -> u32 {
         if IN_WAIT_CHECK.with(|held| held.get()) {
             WAKE_OWED.with(|owed| owed.set(true));
             return 0;
         }
-        self.wake_up();
+        self.notify_all();
         1
     }
 }

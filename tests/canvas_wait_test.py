@@ -74,18 +74,18 @@ mod task {
         #[allow(dead_code)]
         pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
         pub fn schedule_current_wait() { unreachable!() }
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
-            pub fn prepare_to_wait_checked(
+        pub struct WaitQueue;
+        impl WaitQueue {
+            pub fn begin_wait_if(
                 &self, _: ThreadState, _: Option<u64>, condition: impl FnOnce() -> bool,
             ) -> PrepareOutcome {
                 if !condition() { return PrepareOutcome::Mismatch; }
                 crate::WAITING.with(|waiting| assert!(!waiting.replace(true)));
                 PrepareOutcome::Queued
             }
-            pub fn finish_wait(&self) {}
+            pub fn leave(&self) {}
             pub fn take_waiter(&self, tid: u64) { assert_eq!(tid, 26); }
-            pub fn finish_wait_for(&self, tid: u64) { assert_eq!(tid, 26); }
+            pub fn leave_for(&self, tid: u64) { assert_eq!(tid, 26); }
         }
     }
 }
@@ -96,9 +96,9 @@ mod time {
 mod ipc {
     pub mod pipe {
         use std::sync::Arc;
-        use crate::task::waitqueue::WaitQueueHead;
+        use crate::task::waitqueue::WaitQueue;
         pub const PIPE_BUF: usize = 4096;
-        pub struct PipeBuffer { pub write_waiters: Arc<WaitQueueHead> }
+        pub struct PipeBuffer { pub write_waiters: Arc<WaitQueue> }
         pub enum WriteAttempt { BrokenPipe, WouldBlock }
         impl PipeBuffer {
             pub fn try_write(&mut self, _: &[u8], _: bool) -> Result<usize, WriteAttempt> { unreachable!() }
@@ -107,9 +107,9 @@ mod ipc {
         }
     }
     pub mod stdin {
-        use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
-        pub static INPUT_READERS: WaitQueueHead = WaitQueueHead;
-        pub struct VtInput { pub readers: WaitQueueHead }
+        use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
+        pub static INPUT_READERS: WaitQueue = WaitQueue;
+        pub struct VtInput { pub readers: WaitQueue }
         pub fn vt_input(_: usize) -> Option<VtInput> { unreachable!() }
         pub fn read_or_prepare(_: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
             -> Result<usize, PrepareOutcome> { unreachable!() }
@@ -131,7 +131,7 @@ mod display {
     pub fn wait_until_idle() {}
 }
 
-static PASS_ENDED: task::waitqueue::WaitQueueHead = task::waitqueue::WaitQueueHead;
+static PASS_ENDED: task::waitqueue::WaitQueue = task::waitqueue::WaitQueue;
 mod syscall {
     mod errno {
         pub const ESRCH: i32 = 3;

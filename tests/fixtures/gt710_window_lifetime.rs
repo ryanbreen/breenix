@@ -337,7 +337,7 @@ mod window {
     impl Caller{pub fn current()->Result<Self,i32>{Ok(Self{tgid:7})}pub fn is_root(&self)->bool{true}}
     #[derive(Default)] pub struct Waits{pub acquire:Queue,pub events:Queue}
     #[derive(Default)] pub struct Queue;
-    impl Queue{fn wake_up(&self){}}
+    impl Queue{fn notify_all(&self){}}
     pub struct Buffer{pub mem:Arc<Target>}
     pub struct Tree{pub bytes:Vec<u8>}
     impl Tree{fn len(&self)->u64{self.bytes.len() as u64}}

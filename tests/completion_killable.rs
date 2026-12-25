@@ -14,7 +14,9 @@ fn killable_wait_checks_fatal_signal_at_each_syscall_wait_boundary() {
     let wake = inner.find("// Clear BlockedOnIO state after wake").unwrap();
     let checks: Vec<_> = inner.match_indices("wait_mode.signal_pending()").map(|(i, _)| i).collect();
     assert!(after_store < checks[0] && checks[0] < enable);
-    assert!(enable < checks[1] && checks[1] < block);
+    // In the lock hold that publishes the block, so a sender cannot come between.
+    let publish = inner.find("sched.block_current_for_io_with_timeout(").unwrap();
+    assert!(enable < block && block < checks[1] && checks[1] < publish);
     assert!(wake < checks[2]);
     assert!(inner.contains("thread.uninterruptible_io = wait_mode == WaitMode::Uninterruptible"));
     assert!(COMPLETION.contains("WaitMode::Killable => crate::syscall::fatal_signal_pending()"));

@@ -44,6 +44,11 @@ const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 /// directory, where it has a hard link for each applet. A whole sync removes both.
 const OLD_BUSYBOX: &str = "/bin/busybox";
 const OLD_CORPUS: &str = "/usr/libexec/breenix/libc/bin";
+/// The order of text in each language, which sort, ls, and the shells read when they run. It
+/// is data, so no build names it, and each sync compares it by itself.
+pub(super) const ORDERS: &str = "/usr/share/wonderland/orders";
+/// Its place in the checkout. An older Wonderland has none.
+const ORDERS_SOURCE: &str = "userland/data/collation/orders";
 
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, the
@@ -180,7 +185,8 @@ pub(super) struct Sync {
     /// The Wonderland commit of this sync's programs.
     #[serde(default)]
     pub wonderland: String,
-    /// The programs this sync is limited to. Such a sync leaves the box's commit alone.
+    /// The programs this sync is limited to, and the path of the text orders if they go too.
+    /// Such a sync leaves the box's commit alone.
     pub only: Vec<String>,
     pub changes: Vec<Change>,
 }
@@ -338,7 +344,8 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
         .collect()
 }
 
-/// The differences to install. Directories are created when missing and otherwise left alone.
+/// The differences to install. `only` holds commands, and paths of files that are none.
+/// Directories are created when missing and otherwise left alone.
 /// An old copy of a moved command goes only if it is still what a recorded sync put there.
 /// A whole sync also removes `busybox`, the names the survey found leading to BusyBox.
 pub(super) fn select(
@@ -351,9 +358,10 @@ pub(super) fn select(
     let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
     // The same names also label links in other directories, which may not exist on the box yet.
     let is = |path: &str, command: &str| {
-        path.rsplit_once('/').is_some_and(|(parent, name)| {
-            (COMMANDS.contains(&parent) || parent.starts_with(PRIVATE)) && name == command
-        })
+        path == command
+            || path.rsplit_once('/').is_some_and(|(parent, name)| {
+                (COMMANDS.contains(&parent) || parent.starts_with(PRIVATE)) && name == command
+            })
     };
     for command in only {
         if !wanted.keys().any(|path| is(path, command)) {
@@ -379,6 +387,12 @@ pub(super) fn select(
         if chosen.len() == before {
             break;
         }
+    }
+    // A new file needs the directories above it that the box lacks.
+    for path in chosen.clone() {
+        let above = Path::new(&path).ancestors().skip(1);
+        let above = above.filter_map(Path::to_str).map(str::to_owned);
+        chosen.extend(above.filter(|path| !live.contains_key(path)));
     }
     // One new file then takes those names.
     let split = if only.is_empty() {
@@ -1186,6 +1200,16 @@ pub(super) fn lay_out(
         [&script[..], &[root, programs, table]].concat()
     };
     step(source, &search_path(), Some(owners), &words)?;
+    // A commit from before the image had the text orders does not lay them out.
+    let orders = source.join(ORDERS_SOURCE);
+    if orders.is_file() {
+        let to = PathBuf::from(format!("{root}{ORDERS}"));
+        let directory = to.parent().ok_or("no directory for the text orders")?;
+        fs::create_dir_all(directory)?;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755))?;
+        fs::write(&to, fs::read(orders)?)?;
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o644))?;
+    }
     layout_tree(Path::new(root), &fs::read(owners)?)
 }
 
@@ -1265,9 +1289,62 @@ pub(super) fn sources(source: &Path, embeds: bool) -> Result<BTreeMap<String, So
     Ok(found)
 }
 
+/// The packages that a profile section of their own reaches, and that differ between two texts
+/// of a workspace's manifest. None if any other difference can reach every program.
+fn resettled<'a>(old: &'a str, new: &'a str) -> Option<BTreeSet<&'a str>> {
+    let sections = |text: &'a str| {
+        let mut found: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut header = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                header = line;
+            // Each new command is one more name in the line of members.
+            } else if !line.is_empty() && !line.starts_with('#') && !line.starts_with("members = [")
+            {
+                found.entry(header).or_default().push(line);
+            }
+        }
+        found
+    };
+    let (old, new) = (sections(old), sections(new));
+    let mut packages = BTreeSet::new();
+    for header in old.keys().chain(new.keys()) {
+        let [old, new] = [&old, &new].map(|text| text.get(header).map_or(&[][..], Vec::as_slice));
+        if old == new {
+            continue;
+        }
+        if *header == "[workspace.dependencies]" {
+            // A package that starts or stops using an entry changes its own manifest too.
+            let keys = |lines: &[&'a str], others: &[&str]| -> Option<BTreeSet<&'a str>> {
+                let only = lines.iter().filter(|line| !others.contains(line));
+                only.map(|line| Some(line.split_once('=')?.0.trim()))
+                    .collect()
+            };
+            if !keys(old, new)?.is_disjoint(&keys(new, old)?) {
+                return None;
+            }
+            continue;
+        }
+        let section = header.strip_prefix("[profile.")?.strip_suffix(']')?;
+        let (_, name) = section.split_once(".package.")?;
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
+        if !name.bytes().all(plain) {
+            return None;
+        }
+        packages.insert(name);
+    }
+    Some(packages)
+}
+
 /// The files that differ between two commits of Wonderland, and the directories with one that
-/// a program can be built from. None if every program can differ.
-fn changed_inputs(wonderland: &Path, from: &str, to: &str) -> Result<Option<BTreeSet<String>>> {
+/// a program can be built from. A package of `sources` whose settings differ is one of them.
+/// None if every program can differ.
+pub(super) fn changed_inputs(
+    wonderland: &Path,
+    from: &str,
+    to: &str,
+    sources: &BTreeMap<String, Source>,
+) -> Result<Option<BTreeSet<String>>> {
     let mut args = vec!["diff", "--name-only", "--no-renames", "-z", from, to, "--"];
     args.extend(["userland", "libs/libvt"]);
     let paths = String::from_utf8(git(wonderland, &args)?)?;
@@ -1275,16 +1352,21 @@ fn changed_inputs(wonderland: &Path, from: &str, to: &str) -> Result<Option<BTre
     let mut found = BTreeSet::new();
     for path in paths.split_terminator('\0') {
         if path == shared {
-            // Each new command is one more name in this line.
-            let settings = |commit: &str| -> Result<Vec<String>> {
-                let text =
-                    String::from_utf8(git(wonderland, &["show", &format!("{commit}:{path}")])?)?;
-                let lines = text.lines().filter(|line| !line.starts_with("members = ["));
-                Ok(lines.map(str::to_owned).collect())
+            let text = |commit: &str| -> Result<String> {
+                let text = git(wonderland, &["show", &format!("{commit}:{path}")])?;
+                Ok(String::from_utf8(text)?)
             };
-            if settings(from)? != settings(to)? {
+            let (old, new) = (text(from)?, text(to)?);
+            let Some(packages) = resettled(&old, &new) else {
                 return Ok(None);
-            }
+            };
+            // Each package has the name of its directory.
+            let named = |input: &&String| {
+                let name = input.rsplit('/').next();
+                name.is_some_and(|name| packages.contains(name))
+            };
+            let inputs = sources.values().flat_map(|program| &program.inputs);
+            found.extend(inputs.filter(named).cloned());
         }
         let tests = |part: Component<'_>| {
             ["suite", "tests"]
@@ -1318,7 +1400,7 @@ pub(super) fn changed(
              Name the commands to sync, or sync everything with --commit origin/main",
         )?;
         if !known.contains_key(from) {
-            known.insert(from, changed_inputs(&wonderland, from, commit)?);
+            known.insert(from, changed_inputs(&wonderland, from, commit, sources)?);
         }
         let differs = |changed: &BTreeSet<String>| !changed.is_disjoint(&program.inputs);
         if known[from].as_ref().is_none_or(differs) {
@@ -1405,7 +1487,7 @@ pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str
 }
 
 /// Build the userland as the image does, without the kernel or network. With named commands,
-/// build and lay out only their programs.
+/// build and lay out only their programs. The path of the text orders names nothing to build.
 pub(super) fn build(
     source: &Path,
     arch: &str,
@@ -1417,11 +1499,14 @@ pub(super) fn build(
     let at = |name: &str| files.path().join(name).display().to_string();
     let (programs, root, owners) = (at("programs"), at("root"), at("owners"));
     let mut recipe = vec!["userspace/programs/build.sh", "--arch", arch];
-    recipe.extend(only.iter().flat_map(|name| ["-p", name.as_str()]));
+    let named = only.iter().filter(|name| *name != ORDERS);
+    recipe.extend(named.flat_map(|name| ["-p", name.as_str()]));
     recipe.extend(["--stage", &programs]);
     let state = git_state(source)?;
-    step(source, &path, None, &["scripts/rust-fork.sh", "sync"])?;
-    step(source, &path, None, &recipe)?;
+    if only != [ORDERS] {
+        step(source, &path, None, &["scripts/rust-fork.sh", "sync"])?;
+        step(source, &path, None, &recipe)?;
+    }
     let whole = only.is_empty().then_some(arch);
     let tree = lay_out(source, &root, &programs, &owners, whole)?;
     // Cargo rewrites a stale lock file, so a clean tree also shows that the locks held.
@@ -1583,14 +1668,20 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             .ok()
             .filter(|name| is_commit(name));
         let kernel = kernel.unwrap_or(image.commit);
-        let current = live
-            .remote
-            .run(&["/bin/cat", &format!("{TOOLCHAIN}/CURRENT")])?;
-        let arch = toolchain_arch(toolchain_id(&String::from_utf8(current)?)?).to_owned();
-        found = Some((record, kernel, arch));
+        // One request asks for both, so the second costs a sync no round trip.
+        let orders = quote(&live.at(ORDERS));
+        let said = String::from_utf8(live.script(&format!(
+            "if [ -f {orders} ]; then sha256sum < {orders}; else echo; fi\n\
+             cat {}\n",
+            quote(&live.at(&format!("{TOOLCHAIN}/CURRENT")))
+        ))?)?;
+        let (orders, current) = said.split_once('\n').ok_or("the box said nothing")?;
+        let arch = toolchain_arch(toolchain_id(current)?).to_owned();
+        let orders = orders.split(' ').next().unwrap_or_default().to_owned();
+        found = Some((record, kernel, arch, orders));
         Ok(())
     })?;
-    let (record, kernel, arch) = found.ok_or("the box said nothing")?;
+    let (record, kernel, arch, orders) = found.ok_or("the box said nothing")?;
     if let Some(commit) = &named {
         if let Some(warning) = kernel_warning(repo, &kernel, commit) {
             eprintln!("bdev: warning: {warning}");
@@ -1629,7 +1720,19 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let placeholder = ["show", "HEAD:libs/libbreenix/Cargo.toml"];
     let placeholder = output(&source.join(WONDERLAND), &placeholder)?;
     require(repo, &placeholder, &kernel, &commit)?;
+    // A sync of some programs brings the text orders too, if the box's differ.
+    let with_orders = |mut only: Vec<String>| -> Result<Vec<String>> {
+        let file = source.join(ORDERS_SOURCE);
+        if file.is_file()
+            && format!("{:x}", Sha256::digest(fs::read(file)?)) != orders
+            && !only.iter().any(|name| name == ORDERS)
+        {
+            only.push(ORDERS.into());
+        }
+        Ok(only)
+    };
     let (sources, only, built) = if whole || !only.is_empty() {
+        let only = if whole { only } else { with_orders(only)? };
         // The build does not wait for what only the record needs.
         let (found, built) = std::thread::scope(|scope| {
             let found = scope.spawn(|| sources(&source, false).map_err(|error| error.to_string()));
@@ -1639,7 +1742,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         (found.map_err(|_| "a thread panicked")??, only, built?)
     } else {
         let sources = sources(&source, true)?;
-        let only = changed(&source, &record, &wonderland, &sources)?;
+        let only = with_orders(changed(&source, &record, &wonderland, &sources)?)?;
         if only.is_empty() {
             eprintln!("bdev: no program differs in Wonderland {wonderland}");
             report(&record, None)?;

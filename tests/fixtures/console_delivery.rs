@@ -10,7 +10,7 @@ impl<T> Lock<T> {
     fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
 }
 struct Wake;
-impl Wake { fn wake_up_deferred(&self) {} }
+impl Wake { fn notify_all_deferred(&self) {} }
 struct Input { readers: Wake }
 fn vt_input(_: usize) -> Option<Input> { None }
 fn wake_blocked_readers_try() {}

@@ -48,7 +48,7 @@ const PARK_ROUND_NS: u64 = 200_000_000;
 struct Parker {
     waiters: AtomicU32,
     #[cfg(not(test))]
-    queue: crate::task::waitqueue::WaitQueueHead,
+    queue: crate::task::waitqueue::WaitQueue,
     #[cfg(test)]
     host: HostPark,
 }
@@ -58,7 +58,7 @@ impl Parker {
         Self {
             waiters: AtomicU32::new(0),
             #[cfg(not(test))]
-            queue: crate::task::waitqueue::WaitQueueHead::new(),
+            queue: crate::task::waitqueue::WaitQueue::new(),
             #[cfg(test)]
             host: HostPark::default(),
         }
@@ -81,7 +81,7 @@ impl Parker {
     fn released_deferred(&self) {
         #[cfg(not(test))]
         if crate::task::park::should_wake(&self.waiters) {
-            self.queue.wake_up_deferred();
+            self.queue.notify_all_deferred();
         }
         #[cfg(test)]
         if self.waiters.load(Ordering::SeqCst) != 0 {
@@ -122,7 +122,7 @@ impl Parker {
         // Each registered contender rechecks: a released reader-writer lock may admit
         // several readers. The wake enters the scheduler, so a release must
         // not run under a lock the scheduler path takes (PROCESS_MANAGER).
-        self.queue.wake_up();
+        self.queue.notify_all();
     }
 
     #[cfg(test)]

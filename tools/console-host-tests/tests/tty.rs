@@ -310,14 +310,14 @@ mod syscall {
     }
 
     pub mod blocking_io {
-        use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+        use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
         use std::sync::Mutex;
 
         type Sleep = Box<dyn FnMut() -> Result<(), i32> + Send>;
         /// What happens while a caller sleeps, and how its sleep ends.
         pub static SLEEP: Mutex<Option<Sleep>> = Mutex::new(None);
 
-        pub fn wait_prepared(_: &WaitQueueHead, outcome: PrepareOutcome) -> Result<(), i32> {
+        pub fn wait_prepared(_: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
             if outcome == PrepareOutcome::Mismatch {
                 return Ok(());
             }
@@ -356,24 +356,24 @@ mod task {
         pub static ON_PREPARE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
 
         #[derive(Default)]
-        pub struct WaitQueueHead(AtomicUsize);
-        impl WaitQueueHead {
+        pub struct WaitQueue(AtomicUsize);
+        impl WaitQueue {
             pub fn new() -> Self {
                 Self::default()
             }
-            pub fn wake_up(&self) {
+            pub fn notify_all(&self) {
                 self.0.fetch_add(1, Ordering::Relaxed);
                 if let Some(action) = ON_WAKE.lock().unwrap().take() {
                     action();
                 }
             }
-            pub fn wake_up_deferred(&self) {
-                self.wake_up();
+            pub fn notify_all_deferred(&self) {
+                self.notify_all();
             }
             pub fn wakes(&self) -> usize {
                 self.0.load(Ordering::Relaxed)
             }
-            pub fn prepare_to_wait_checked(&self, _: super::thread::ThreadState, _: Option<u64>, wait: impl FnOnce() -> bool) -> PrepareOutcome {
+            pub fn begin_wait_if(&self, _: super::thread::ThreadState, _: Option<u64>, wait: impl FnOnce() -> bool) -> PrepareOutcome {
                 if let Some(check) = ON_PREPARE.lock().unwrap().take() {
                     check();
                 }
@@ -420,7 +420,7 @@ mod time {
 
 mod ipc {
     pub mod wait {
-        use crate::task::waitqueue::WaitQueueHead;
+        use crate::task::waitqueue::WaitQueue;
 
         pub enum IpcDeadline {
             Never,
@@ -431,8 +431,8 @@ mod ipc {
             TimedOut,
             Interrupted(u64),
         }
-        pub fn wait_on(queue: &WaitQueueHead, _: &IpcDeadline, wait: impl FnOnce() -> bool) -> WaitEnd {
-            let outcome = queue.prepare_to_wait_checked(crate::task::thread::ThreadState::BlockedOnIO, None, wait);
+        pub fn wait_on(queue: &WaitQueue, _: &IpcDeadline, wait: impl FnOnce() -> bool) -> WaitEnd {
+            let outcome = queue.begin_wait_if(crate::task::thread::ThreadState::BlockedOnIO, None, wait);
             match crate::syscall::blocking_io::wait_prepared(queue, outcome) {
                 Ok(()) => WaitEnd::Woken,
                 Err(error) => WaitEnd::Interrupted(error as u64),

@@ -64,35 +64,24 @@ fn bcd_to_binary(value: u8) -> u8 {
 
 #[cfg(target_arch = "x86_64")]
 fn read_rtc_raw() -> Result<RTCTime, &'static str> {
-    read_rtc_raw_with(read_rtc_register)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static str> {
-    // UIP can cover a millisecond-scale update. A count bound can expire too
-    // soon on physical CMOS, whose port accesses are much faster than KVM's.
-    let frequency = super::tsc::frequency_hz();
-    let timing = cmos::Timing {
-        quiet: frequency / 1_000_000 * 244,
-        budget: frequency / 2,
-        gap: frequency / 10_000, // 100 us between polls of an update in progress.
-        timeout: frequency / 100, // 10 ms stabilization retry window.
+    use super::tsc::read_tsc_serialized as now;
+    let hz = super::tsc::frequency_hz();
+    // 244 us, rounded down: 1/4096 s is 244.1 us.
+    let timing = cmos::Timing { quiet: hz / 4096, budget: hz / 2 };
+    // The lock and the interrupt mask last for one attempt.
+    let attempt = || {
+        crate::arch_without_interrupts(|| {
+            cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut { now }, read_rtc_register)
+        })
     };
-    let mut clock = super::tsc::read_tsc_serialized;
-    cmos::read(
-        &timing,
-        super::tsc::read_tsc_serialized,
-        || crate::arch_without_interrupts(|| cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut clock, &mut read)),
-        // With interrupts enabled; an update keeps UIP set for up to about 2 ms.
-        || {
-            let paused = super::tsc::read_tsc_serialized();
-            while super::tsc::read_tsc_serialized().wrapping_sub(paused) < timing.gap {
-                core::hint::spin_loop();
-            }
-        },
-    )
-    .map(decode_rtc)
-    .ok_or("RTC did not stabilize")
+    let pause = || {
+        let began = now();
+        // 100 us, rounded up.
+        while now().wrapping_sub(began) <= hz / 10_000 {
+            core::hint::spin_loop();
+        }
+    };
+    cmos::read(attempt, pause).map(decode_rtc).ok_or("the RTC gave no calendar")
 }
 
 #[cfg(target_arch = "x86_64")]

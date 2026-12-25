@@ -42,7 +42,7 @@ pub(super) fn retire_and_wake(number: usize) {
     VT_REVOKED[number - 1].fetch_max(at, Ordering::SeqCst);
     crate::console::kbd::reset(number);
     if let Some(input) = crate::ipc::stdin::vt_input(number - 1) {
-        input.readers.wake_up_deferred();
+        input.readers.notify_all_deferred();
     }
 }
 
@@ -53,8 +53,8 @@ pub fn revoke(terminal: &TtyRef) {
     match terminal {
         TtyRef::Pty(pair) => {
             pair.revoke(at);
-            pair.slave_readers.wake_up();
-            pair.slave_writers.wake_up();
+            pair.slave_readers.notify_all();
+            pair.slave_writers.notify_all();
         }
         TtyRef::Vt(tty) => {
             let number = tty.vt();
@@ -62,10 +62,10 @@ pub fn revoke(terminal: &TtyRef) {
                 stamp.fetch_max(at, Ordering::SeqCst);
                 crate::console::kbd::reset(number);
             }
-            tty.screen_writers.wake_up();
+            tty.screen_writers.notify_all();
             match crate::ipc::stdin::vt_input(number - 1) {
-                Some(input) => input.readers.wake_up(),
-                None => crate::ipc::stdin::INPUT_READERS.wake_up(),
+                Some(input) => input.readers.notify_all(),
+                None => crate::ipc::stdin::INPUT_READERS.notify_all(),
             }
         }
     }
