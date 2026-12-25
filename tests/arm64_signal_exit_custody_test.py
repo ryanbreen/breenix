@@ -149,7 +149,7 @@ pub mod process {
         pub id: ProcessId,
         pub thread: u64,
         pub name: String,
-        pub group_exit_code: Option<i32>,
+        pub group_end_status: Option<i32>,
         pub thread_group_id: Option<u64>,
         pub pending: Option<u32>,
     }
@@ -213,7 +213,7 @@ pub mod signal {
         pub fn fatal_exit_code(sig: u32) -> Option<i32> { Some(-(sig as i32)) }
 
         pub fn signal_death_exit_code(process: &Process, sig: u32) -> i32 {
-            match process.group_exit_code {
+            match process.group_end_status {
                 Some(code) if sig == super::constants::SIGKILL => code,
                 _ => -(sig as i32),
             }
@@ -288,7 +288,7 @@ fn run(case: Case) -> (Outcome, bool) {
             id: process::ProcessId(444),
             thread: 612,
             name: "peer".into(),
-            group_exit_code: Some(0),
+            group_end_status: Some(0),
             thread_group_id: Some(440),
             pending: Some(sig),
         },

@@ -4124,7 +4124,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
             // adoption and remove the injected kill before the exec arm.
             row.exec_owner_pending = false;
             row.signals.clear_pending(crate::signal::constants::SIGKILL);
-            row.group_exit_code = None;
+            row.group_end_status = None;
             deferred
         })
         .unwrap_or(false);

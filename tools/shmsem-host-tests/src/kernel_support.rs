@@ -41,7 +41,7 @@ pub mod process {
     }
     pub struct Signals;
     impl Signals {
-        pub fn force_signal(&mut self, _s: u32, _i: crate::signal::types::SigInfo) {}
+        pub fn raise_unavoidable(&mut self, _s: u32, _i: crate::signal::types::SigInfo) {}
     }
     pub struct Process {
         pub id: ProcessId,
