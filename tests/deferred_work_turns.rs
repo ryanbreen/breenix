@@ -119,6 +119,12 @@ mod task {
         pub struct KthreadHandle;
         pub fn kthread_run_on_cpu(_run: fn(), name: &str, cpu: usize) -> Result<KthreadHandle, ()> {
             assert_eq!((name, cpu), ("deferred/0", 0));
+            // The worker runs and parks at once, and an interrupt leaves work
+            // over before the caller has the handle.
+            crate::set_deferred_handler(crate::DeferredKind::Probe, crate::note_and_post_again);
+            crate::post_deferred(crate::DeferredKind::Probe);
+            assert!(crate::run_deferred());
+            assert_eq!((crate::POSTED.load(crate::SeqCst), crate::WAKES.load(crate::SeqCst)), (1 << 3, 0));
             Ok(KthreadHandle)
         }
         pub fn kthread_unpark(_worker: &KthreadHandle) {
@@ -136,6 +142,8 @@ use task::deferred_work::{post_deferred, run_deferred, set_deferred_handler, sta
 /// The kinds in the order in which they ran.
 static RAN: Mutex<Vec<DeferredKind>> = Mutex::new(Vec::new());
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+/// The wakes that the worker's start gave it.
+static WAKES_AT_START: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 /// Kinds an interrupt posts just as the CPU has stopped running deferred work.
 static LATE: AtomicU32 = AtomicU32::new(0);
 
@@ -159,6 +167,7 @@ fn ran(kind: DeferredKind) -> usize {
 fn start() -> std::sync::MutexGuard<'static, ()> {
     let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     start_deferred_workers();
+    WAKES_AT_START.get_or_init(|| WAKES.load(SeqCst));
     POSTED.store(0, SeqCst);
     COUNT.store(0, SeqCst);
     WAKES.store(0, SeqCst);
@@ -168,6 +177,12 @@ fn start() -> std::sync::MutexGuard<'static, ()> {
         set_deferred_handler(kind, note);
     }
     alone
+}
+
+#[test]
+fn work_left_over_while_the_worker_starts_wakes_it() {
+    let _alone = start();
+    assert_eq!(WAKES_AT_START.get(), Some(&1));
 }
 
 #[test]
