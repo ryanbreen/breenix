@@ -272,7 +272,15 @@ pub mod ipc {
         }
     }
     pub mod sleep_mutex {
-        pub type SleepMutex<T> = spin::Mutex<T>;
+        pub struct SleepMutex<T>(std::sync::Mutex<T>);
+        impl<T> SleepMutex<T> {
+            pub const fn new(value: T) -> Self {
+                Self(std::sync::Mutex::new(value))
+            }
+            pub fn enter(&self) -> Result<std::sync::MutexGuard<'_, T>, u64> {
+                Ok(self.0.lock().unwrap())
+            }
+        }
     }
     /// The initial IPC namespace, the one each of the host's processes is in.
     pub mod namespace {

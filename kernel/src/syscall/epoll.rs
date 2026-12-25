@@ -128,7 +128,8 @@ struct Found {
 
 /// The receive-side and send-side change counts EPOLLET compares. A file that
 /// keeps none is reported whenever it is ready: more often than it changes,
-/// but no change is missed.
+/// but no change is missed. A procfs file holds what its open rendered, so
+/// nothing new ever comes to it.
 fn change_counts(file: &FileDescriptor, walk: Walk) -> Option<(u64, u64)> {
     match &file.kind {
         FdKind::PipeRead(pipe)
@@ -138,6 +139,7 @@ fn change_counts(file: &FileDescriptor, walk: Walk) -> Option<(u64, u64)> {
         | FdKind::FifoReadWrite(_, pipe, _) => Some(pipe.lock().edges()),
         FdKind::Socket(socket) => Some(socket.common.edges()),
         FdKind::Ipc(object) => object.changes(),
+        FdKind::ProcfsFile(_) => Some((0, 0)),
         FdKind::Epoll(inner) => inner.changes_during(walk.below()?).map(|changes| (changes, 0)),
         _ => None,
     }
@@ -397,7 +399,9 @@ impl EpollInstance {
 
     /// A number that differs from an earlier one once a file watched here has
     /// changed, or an interest has, for an EPOLLET interest in this instance.
-    /// None when one of the files keeps no count of its changes.
+    /// None when a file that is ready keeps no count of its changes. One that is
+    /// not ready has nothing to report, so it does not hide that the others are
+    /// as they were.
     fn changes_during(&self, walk: Walk) -> Option<u64> {
         if let Some(changes) = self.walked(walk).changes {
             return changes;
@@ -405,7 +409,7 @@ impl EpollInstance {
         let mut mixed = 0u64;
         let uncounted = self.any_interest(|interest| {
             let Some(file) = interest.file.view().filter(|_| !interest.disabled) else { return false };
-            let Some((rx, tx)) = change_counts(&file, walk) else { return true };
+            let Some((rx, tx)) = change_counts(&file, walk) else { return interest.look(walk).is_some() };
             for count in [interest.gen, rx, tx] {
                 // An odd multiplier (2^64 over the golden ratio) spreads each
                 // count over the whole word before the next is mixed in.
