@@ -904,11 +904,11 @@ impl ImageTarget for KernelImage<'_, '_> {
     }
 
     fn zero(&mut self, start: u64, end: u64, flags: u32) -> Result<(), Errno> {
-        use crate::memory::vma::{MmapFlags, Vma};
+        use crate::memory::vma::{MmapFlags, RangeEnd, Vma};
         self.vmas.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let anonymous =
             MmapFlags::from_bits_truncate(MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits());
-        self.vmas.insert(Vma::new(VirtAddr::new(start), VirtAddr::new(end), protection(flags), anonymous));
+        self.vmas.insert(Vma::new(VirtAddr::new(start), RangeEnd::new(end), protection(flags), anonymous));
         Ok(())
     }
 
@@ -1055,7 +1055,7 @@ impl MappedElf {
         open: impl FnOnce(&[u8], &mut ReadInterpreter<'_>) -> Result<ExecPlan, Errno>,
     ) -> Result<Self, Errno> {
         use crate::memory::layout::{MMAP_REGION_END, MMAP_REGION_START};
-        use crate::memory::vma::{MmapFlags, Protection, Vma};
+        use crate::memory::vma::{MmapFlags, Protection, RangeEnd, Vma};
         #[cfg(target_arch = "aarch64")]
         let map_page = map_interpreted_arm_page;
         #[cfg(target_arch = "x86_64")]
@@ -1083,7 +1083,7 @@ impl MappedElf {
         for region in regions {
             vmas.insert(Vma::new(
                 VirtAddr::new(region.start),
-                VirtAddr::new(region.end),
+                RangeEnd::new(region.end),
                 Protection::from_bits_truncate(prot_bits(region.flags)),
                 flags,
             ));

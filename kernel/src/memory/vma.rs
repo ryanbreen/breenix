@@ -85,6 +85,30 @@ impl MmapFlags {
     }
 }
 
+/// The first byte after a range of user addresses. It is a number, not an
+/// address: on x86-64 the last user page ends at 0x8000_0000_0000, which is not
+/// canonical, and `VirtAddr` panics on it. The ends of user ranges are this or
+/// a plain `u64`, and no `VirtAddr` or `Page` is made of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RangeEnd(u64);
+
+impl RangeEnd {
+    pub const fn new(end: u64) -> Self {
+        Self(end)
+    }
+
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+/// The pages of `[addr, addr + length)`, for a page-aligned `addr`. None when
+/// they would pass the end of user memory.
+pub fn user_pages(addr: u64, length: u64) -> Option<core::ops::Range<u64>> {
+    let end = length.checked_next_multiple_of(4096)?.checked_add(addr)?;
+    (end <= crate::memory::layout::USER_STACK_REGION_END).then_some(addr..end)
+}
+
 /// A Virtual Memory Area represents a contiguous mapped region. Not `Clone`:
 /// a file VMA's binding is registered per address space (see
 /// `file_map::fork_vmas`).
@@ -95,8 +119,8 @@ pub struct Vma {
     pub(crate) file_offset: u64,
     /// Start address (page-aligned)
     pub start: VirtAddr,
-    /// End address (exclusive, page-aligned)
-    pub end: VirtAddr,
+    /// Its end (page-aligned)
+    pub end: RangeEnd,
     /// Memory protection flags
     pub prot: Protection,
     /// Memory mapping flags
@@ -119,7 +143,7 @@ pub struct Vma {
 
 impl Vma {
     /// Create a new VMA with the given parameters
-    pub fn new(start: VirtAddr, end: VirtAddr, prot: Protection, flags: MmapFlags) -> Self {
+    pub fn new(start: VirtAddr, end: RangeEnd, prot: Protection, flags: MmapFlags) -> Self {
         Self {
             start,
             end,
@@ -136,7 +160,7 @@ impl Vma {
     }
 
     /// `[start, end)` of this anonymous VMA, as a split leaves it.
-    pub fn piece(&self, start: VirtAddr, end: VirtAddr) -> Self {
+    pub fn piece(&self, start: VirtAddr, end: RangeEnd) -> Self {
         Self {
             file_name: self.file_name.clone(),
             file_offset: self.file_offset + start.as_u64() - self.start.as_u64(),
@@ -149,7 +173,7 @@ impl Vma {
 
     /// Rebind an existing VMA without manufacturing a close/open event.
     /// Extra pieces of a split continue to use `piece`'s normal open accounting.
-    pub fn replacement_piece(&mut self, start: VirtAddr, end: VirtAddr) -> Self {
+    pub fn replacement_piece(&mut self, start: VirtAddr, end: RangeEnd) -> Self {
         Self {
             file_name: self.file_name.clone(),
             file_offset: self.file_offset + start.as_u64() - self.start.as_u64(),
@@ -163,13 +187,13 @@ impl Vma {
     /// Check if this VMA contains the given address
     #[allow(dead_code)]
     pub fn contains(&self, addr: VirtAddr) -> bool {
-        addr >= self.start && addr < self.end
+        addr >= self.start && addr.as_u64() < self.end.as_u64()
     }
 
     /// Check if this VMA overlaps with another VMA
     #[allow(dead_code)]
     pub fn overlaps(&self, other: &Vma) -> bool {
-        self.start < other.end && other.start < self.end
+        self.start.as_u64() < other.end.as_u64() && other.start.as_u64() < self.end.as_u64()
     }
 
     /// Get the size of this VMA in bytes
@@ -187,7 +211,7 @@ mod tests {
     fn test_vma_contains() {
         let vma = Vma::new(
             VirtAddr::new(0x1000),
-            VirtAddr::new(0x2000),
+            RangeEnd::new(0x2000),
             Protection::READ,
             MmapFlags::PRIVATE,
         );
@@ -203,19 +227,19 @@ mod tests {
     fn test_vma_overlaps() {
         let vma1 = Vma::new(
             VirtAddr::new(0x1000),
-            VirtAddr::new(0x2000),
+            RangeEnd::new(0x2000),
             Protection::READ,
             MmapFlags::PRIVATE,
         );
         let vma2 = Vma::new(
             VirtAddr::new(0x1500),
-            VirtAddr::new(0x2500),
+            RangeEnd::new(0x2500),
             Protection::READ,
             MmapFlags::PRIVATE,
         );
         let vma3 = Vma::new(
             VirtAddr::new(0x3000),
-            VirtAddr::new(0x4000),
+            RangeEnd::new(0x4000),
             Protection::READ,
             MmapFlags::PRIVATE,
         );

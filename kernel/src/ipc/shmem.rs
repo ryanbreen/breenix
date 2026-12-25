@@ -178,7 +178,7 @@ fn map_range_with_reader(
         }
         let mut vma = Vma::new(
             VirtAddr::new(start),
-            VirtAddr::new(start + len),
+            crate::memory::vma::RangeEnd::new(start + len),
             prot,
             flags,
         );

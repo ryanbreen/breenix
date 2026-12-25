@@ -49,5 +49,6 @@ mod memory {
     pub mod layout {
         pub const MMAP_REGION_START: u64 = 0x10_0000;
         pub const MMAP_REGION_END: u64 = 0x1000_0000;
+        pub const USER_STACK_REGION_END: u64 = 1 << 47;
     }
 }

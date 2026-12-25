@@ -588,6 +588,7 @@ pub mod memory {
     pub mod layout {
         pub const MMAP_REGION_START: u64 = 0x100000;
         pub const MMAP_REGION_END: u64 = 0x10000000;
+        pub const USER_STACK_REGION_END: u64 = 1 << 47;
     }
     pub mod file_map {
         #[derive(Clone, Copy)]
@@ -771,7 +772,7 @@ fn vma_split_preserves_object_offset_and_counts_live_tokens() {
     let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
     let mut v = Vma::new(
         VirtAddr::new(0x100000),
-        VirtAddr::new(0x102000),
+        crate::memory::vma::RangeEnd::new(0x102000),
         Protection::READ,
         MmapFlags::SHARED,
     );
@@ -1167,7 +1168,7 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
     {
         let space = row_space(1);
         let mut p = space.write();
-        let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+        let suffix = p.vmas[0].piece(Addr::new(base + 4096), crate::memory::vma::RangeEnd::new(base + 8192));
         p.vmas[0] = suffix;
     }
     assert!(std::sync::Arc::ptr_eq(
@@ -1369,8 +1370,8 @@ fn protecting_the_second_page_of_a_none_mapping_uses_object_page_one() {
     {
         let space = row_space(1);
         let mut p = space.write();
-        let prefix = p.vmas[0].piece(Addr::new(base), Addr::new(base + 4096));
-        let mut middle = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+        let prefix = p.vmas[0].piece(Addr::new(base), crate::memory::vma::RangeEnd::new(base + 4096));
+        let mut middle = p.vmas[0].piece(Addr::new(base + 4096), crate::memory::vma::RangeEnd::new(base + 8192));
         middle.prot = Protection::READ;
         p.vmas[0] = middle;
         p.vmas.push(prefix);
@@ -1752,7 +1753,7 @@ fn protection_replacement_preserves_activity_and_split_counts_vm_opens() {
     ACTIVITY_TIME.with(|t| t.set(100));
     let mut original = Vma::new(
         Addr::new(0x100000),
-        Addr::new(0x103000),
+        crate::memory::vma::RangeEnd::new(0x103000),
         Protection::READ,
         MmapFlags::SHARED,
     );
@@ -1763,9 +1764,9 @@ fn protection_replacement_preserves_activity_and_split_counts_vm_opens() {
     assert_eq!(obj.attachments(), 1);
     assert_eq!(obj.activity(), (100, 0, 77));
     let mut original = whole;
-    let prefix = original.piece(Addr::new(0x100000), Addr::new(0x101000));
-    let suffix = original.piece(Addr::new(0x102000), Addr::new(0x103000));
-    let middle = original.replacement_piece(Addr::new(0x101000), Addr::new(0x102000));
+    let prefix = original.piece(Addr::new(0x100000), crate::memory::vma::RangeEnd::new(0x101000));
+    let suffix = original.piece(Addr::new(0x102000), crate::memory::vma::RangeEnd::new(0x103000));
+    let middle = original.replacement_piece(Addr::new(0x101000), crate::memory::vma::RangeEnd::new(0x102000));
     assert_eq!(obj.attachments(), 3);
     drop(original);
     assert_eq!(obj.attachments(), 3);
@@ -1908,8 +1909,8 @@ fn shmdt_reports_a_refused_unmap_and_a_retry_detaches_the_rest() {
         // Two VMAs, as an mprotect of its second page leaves the attachment.
         let space = row_space(1);
         let mut p = space.write();
-        let prefix = p.vmas[0].piece(Addr::new(base), Addr::new(base + 4096));
-        let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+        let prefix = p.vmas[0].piece(Addr::new(base), crate::memory::vma::RangeEnd::new(base + 4096));
+        let suffix = p.vmas[0].piece(Addr::new(base + 4096), crate::memory::vma::RangeEnd::new(base + 8192));
         p.vmas[0] = prefix;
         p.vmas.push(suffix);
     }
@@ -1939,8 +1940,8 @@ fn shmdt_takes_the_latest_of_two_attachments_at_one_address() {
             // The fixture's munmap splits nothing, so the first attachment is split here.
             let space = row_space(1);
             let mut p = space.write();
-            let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
-            let prefix = p.vmas[0].replacement_piece(Addr::new(base), Addr::new(base + 4096));
+            let suffix = p.vmas[0].piece(Addr::new(base + 4096), crate::memory::vma::RangeEnd::new(base + 8192));
+            let prefix = p.vmas[0].replacement_piece(Addr::new(base), crate::memory::vma::RangeEnd::new(base + 4096));
             p.vmas[0] = prefix;
             p.vmas.push(suffix);
         }

@@ -934,19 +934,6 @@ impl ProcessManager {
         )?;
         crate::serial_println!("manager.create_process: ProcessPageTable created");
 
-        // WORKAROUND: We'd like to clear existing userspace mappings before loading ELF
-        // but since L3 tables are shared between processes, unmapping pages affects
-        // all processes sharing that table. This causes double faults.
-        // For now, we'll skip this and let the ELF loader fail on "page already mapped"
-        // errors for the second process.
-        /*
-        page_table.clear_userspace_for_exec()
-            .map_err(|e| {
-                log::error!("Failed to clear userspace mappings: {}", e);
-                "Failed to clear userspace mappings"
-            })?;
-        */
-
         // Load the ELF binary into the process's page table
         // Use the standard userspace base address for all processes
         crate::serial_println!("manager.create_process: Loading ELF into page table");
@@ -1082,7 +1069,7 @@ impl ProcessManager {
         );
         if let Some(ref mut page_table) = space.tables.table {
             let stack_bottom = stack_top - USER_STACK_SIZE as u64;
-            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom, stack_top)
+            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom.as_u64()..stack_top.as_u64())
                 .map_err(|e| {
                     log::error!("Failed to map user stack to process page table: {}", e);
                     "Failed to map user stack in process page table"
@@ -1319,7 +1306,7 @@ impl ProcessManager {
         space.tables.stack_bottom = stack_bottom.as_u64();
 
         if let Some(ref mut page_table) = space.tables.table {
-            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom, stack_top)
+            crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom.as_u64()..stack_top.as_u64())
                 .map_err(|e| {
                     log::error!(
                         "create_process_with_argv: Failed to map user stack to process page table: {}",
@@ -1605,8 +1592,7 @@ impl ProcessManager {
         let initial_tpidr_el0 = if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(
                 page_table,
-                VirtAddr::new(user_stack_bottom),
-                VirtAddr::new(user_stack_top),
+                user_stack_bottom..user_stack_top,
             )
             .map_err(|e| {
                 crate::serial_println!(
@@ -1859,8 +1845,7 @@ impl ProcessManager {
         let initial_tpidr_el0 = if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(
                 page_table,
-                VirtAddr::new(user_stack_bottom),
-                VirtAddr::new(user_stack_top),
+                user_stack_bottom..user_stack_top,
             )
             .map_err(|e| {
                 log::error!(
@@ -4678,15 +4663,14 @@ impl ProcessManager {
         // This is necessary because entry 0 contains both kernel and user mappings
         // Typical userspace code location: USERSPACE_BASE + 1MB range
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("Failed to unmap old user code pages: {}", e);
         }
 
         // Also unmap any pages in the BSS/data area (just after code)
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("Failed to unmap old user data pages: {}", e);
         }
@@ -4697,9 +4681,7 @@ impl ProcessManager {
         {
             const STACK_SIZE: usize = 64 * 1024; // 64KB stack
             const STACK_TOP: u64 = 0x7FFF_FF01_0000;
-            let unmap_bottom = VirtAddr::new(STACK_TOP - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(STACK_TOP);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(STACK_TOP - STACK_SIZE as u64..STACK_TOP) {
                 log::warn!("Failed to unmap old stack pages: {}", e);
             }
         }
@@ -4735,8 +4717,7 @@ impl ProcessManager {
         );
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
 
         // The no-argument exec path needs the same startup ABI as argv exec,
@@ -5026,14 +5007,13 @@ impl ProcessManager {
     pub(crate) fn clear_exec_table(new_page_table: &mut ProcessPageTable) {
         // Unmap old pages
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("Failed to unmap old user code pages: {}", e);
         }
 
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("Failed to unmap old user data pages: {}", e);
         }
@@ -5042,9 +5022,7 @@ impl ProcessManager {
         {
             const STACK_SIZE: usize = 64 * 1024;
             const STACK_TOP: u64 = 0x7FFF_FF01_0000;
-            let unmap_bottom = VirtAddr::new(STACK_TOP - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(STACK_TOP);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(STACK_TOP - STACK_SIZE as u64..STACK_TOP) {
                 log::warn!("Failed to unmap old stack pages: {}", e);
             }
         }
@@ -5115,8 +5093,7 @@ impl ProcessManager {
         log::debug!("exec_process_with_argv: Mapping stack pages into new process page table");
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
 
         // Set up argc/argv/envp/auxv on the stack following the AMD64 psABI.
@@ -5486,14 +5463,13 @@ impl ProcessManager {
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
 
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("ARM64: Failed to unmap old user code pages: {}", e);
         }
 
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("ARM64: Failed to unmap old user data pages: {}", e);
         }
@@ -5502,9 +5478,7 @@ impl ProcessManager {
 
         {
             const STACK_SIZE: usize = 64 * 1024;
-            let unmap_bottom = VirtAddr::new(user_stack_top - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(user_stack_top);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(user_stack_top - STACK_SIZE as u64..user_stack_top) {
                 log::warn!("ARM64: Failed to unmap old stack pages: {}", e);
             }
         }
@@ -5580,8 +5554,7 @@ impl ProcessManager {
         );
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
         let initial_tpidr_el0 = Self::map_initial_arm64_tls(new_page_table.as_mut(), stack_top)?;
 
@@ -6024,15 +5997,14 @@ impl ProcessManager {
 
         // Unmap the old program's pages in common userspace ranges
         if let Err(e) = new_page_table.unmap_user_pages(
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE),
-            VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x100000),
+            crate::memory::layout::USERSPACE_BASE..crate::memory::layout::USERSPACE_BASE + 0x100000,
         ) {
             log::warn!("ARM64: Failed to unmap old user code pages: {}", e);
         }
 
         // Also unmap any pages in the BSS/data area (just after code)
         if let Err(e) =
-            new_page_table.unmap_user_pages(VirtAddr::new(0x10001000), VirtAddr::new(0x10010000))
+            new_page_table.unmap_user_pages(0x10001000..0x10010000)
         {
             log::warn!("ARM64: Failed to unmap old user data pages: {}", e);
         }
@@ -6042,9 +6014,7 @@ impl ProcessManager {
 
         {
             const STACK_SIZE: usize = 64 * 1024; // 64KB stack
-            let unmap_bottom = VirtAddr::new(user_stack_top - STACK_SIZE as u64);
-            let unmap_top = VirtAddr::new(user_stack_top);
-            if let Err(e) = new_page_table.unmap_user_pages(unmap_bottom, unmap_top) {
+            if let Err(e) = new_page_table.unmap_user_pages(user_stack_top - STACK_SIZE as u64..user_stack_top) {
                 log::warn!("ARM64: Failed to unmap old stack pages: {}", e);
             }
         }
@@ -6078,8 +6048,7 @@ impl ProcessManager {
         );
         crate::memory::process_memory::map_new_user_stack(
             new_page_table.as_mut(),
-            stack_bottom,
-            stack_top,
+            stack_bottom.as_u64()..stack_top.as_u64(),
         )?;
         let initial_tpidr_el0 = Self::map_initial_arm64_tls(new_page_table.as_mut(), stack_top)?;
 

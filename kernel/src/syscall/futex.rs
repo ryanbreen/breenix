@@ -696,6 +696,10 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
     if private {
         return Some((group, uaddr));
     }
+    // An exiting thread's CLONE_CHILD_CLEARTID word can be named anywhere.
+    if uaddr >= crate::memory::layout::USER_STACK_REGION_END {
+        return None;
+    }
     // A shared word's key translates through the caller's tables, under its
     // mapping lock, which a fork copying them holds exclusive, so the lookup
     // skips the copy wait (`leaf_under_mapping_lock`).
