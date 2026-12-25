@@ -95,6 +95,20 @@ pub struct DirectoryFile {
     pub(crate) mount_pin: crate::fs::vfs::mount_table::MountPin,
 }
 
+/// An open procfs file. Its position belongs to the open file description, as
+/// every file offset does (POSIX open): dup and fork share it.
+pub struct ProcfsFile {
+    pub source: crate::fs::procfs::ProcEntryType,
+    pub inode: u64,
+    pub mode: u32,
+    /// What the file held when it was opened. The frames and kmem reports hold
+    /// a boot-reserved slot until the last descriptor closes (`procfs::report`).
+    pub content: crate::fs::procfs::Content,
+    pub position: AtomicUsize,
+    /// The entry's user and group (`procfs::owner`).
+    pub owner: (u32, u32),
+}
+
 /// Types of file descriptors
 ///
 /// This unified enum supports all fd types in Breenix:
@@ -140,18 +154,8 @@ pub enum FdKind {
     FifoWrite(alloc::string::String, Arc<Mutex<super::pipe::PipeBuffer>>, Arc<Mutex<super::fifo::FifoEntry>>),
     /// Linux O_RDWR FIFO endpoint: one reader and one writer reference.
     FifoReadWrite(alloc::string::String, Arc<Mutex<super::pipe::PipeBuffer>>, Arc<Mutex<super::fifo::FifoEntry>>),
-    /// Procfs virtual file (content generated at open time, shared by reads;
-    /// the frames and kmem reports hold a boot-reserved slot until the last
-    /// descriptor on it is closed, `procfs::report`)
-    ProcfsFile {
-        source: crate::fs::procfs::ProcEntryType,
-        inode: u64,
-        mode: u32,
-        content: crate::fs::procfs::Content,
-        position: usize,
-        /// The entry's user and group (`procfs::owner`).
-        owner: (u32, u32),
-    },
+    /// Procfs virtual file (content generated at open time)
+    ProcfsFile(Arc<ProcfsFile>),
     /// Procfs directory listing (for /proc and /proc/[pid])
     ProcfsDirectory {
         path: alloc::string::String,
@@ -217,14 +221,7 @@ impl FdKind {
             Self::FifoReadWrite(_, buffer, entry) => {
                 Self::FifoReadWrite(path, buffer.clone(), entry.clone())
             }
-            Self::ProcfsFile { source, inode, mode, content, position, owner } => Self::ProcfsFile {
-                source: *source,
-                inode: *inode,
-                mode: *mode,
-                content: content.clone(),
-                position: *position,
-                owner: *owner,
-            },
+            Self::ProcfsFile(file) => Self::ProcfsFile(file.clone()),
             Self::ProcfsDirectory { position, inode, owner, .. } => Self::ProcfsDirectory {
                 path,
                 position: *position,
@@ -263,8 +260,8 @@ impl core::fmt::Debug for FdKind {
             FdKind::FifoRead(path, _, _) => write!(f, "FifoRead({})", path),
             FdKind::FifoWrite(path, _, _) => write!(f, "FifoWrite({})", path),
             FdKind::FifoReadWrite(path, _, _) => write!(f, "FifoReadWrite({})", path),
-            FdKind::ProcfsFile { content, position, .. } => {
-                write!(f, "ProcfsFile(len={}, pos={})", content.len(), position)
+            FdKind::ProcfsFile(file) => {
+                write!(f, "ProcfsFile(len={}, pos={})", file.content.len(), file.position.load(Ordering::Relaxed))
             }
             FdKind::ProcfsDirectory { path, position, .. } => {
                 write!(f, "ProcfsDirectory(path={}, pos={})", path, position)
@@ -391,7 +388,7 @@ fn inherent_access_mode(kind: &FdKind) -> u32 {
         | FdKind::Directory(_)
         | FdKind::DevfsDirectory { .. }
         | FdKind::DevptsDirectory { .. }
-        | FdKind::ProcfsFile { .. }
+        | FdKind::ProcfsFile(_)
         | FdKind::ProcfsDirectory { .. } => status_flags::O_RDONLY,
         FdKind::StdIo(_) | FdKind::PipeWrite(_) | FdKind::FifoWrite(_, _, _) => status_flags::O_WRONLY,
         _ => status_flags::O_RDWR,
@@ -609,7 +606,7 @@ impl FileDescriptor {
     pub(crate) fn allows_io(&self, write: bool) -> bool {
         let opened_for = if write { self.writable() } else { self.readable() };
         self.status_flags() & super::fd_flags::O_PATH == 0
-            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_) | FdKind::ProcfsFile { .. }))
+            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_) | FdKind::ProcfsFile(_)))
     }
 
     /// Whether the open file description was opened for reading.
@@ -681,9 +678,7 @@ enum WatchedKind {
     Device(crate::fs::devfs::DeviceType),
     /// A directory the kernel makes up, which is always ready.
     VirtualDirectory,
-    /// A procfs file's position is its descriptor's, not its description's, so
-    /// only a descriptor can say whether it is ready.
-    Procfs,
+    ProcfsFile(Weak<ProcfsFile>),
 }
 
 impl WatchedKind {
@@ -706,7 +701,7 @@ impl WatchedKind {
             FdKind::DevfsDirectory { .. } | FdKind::DevptsDirectory { .. } | FdKind::ProcfsDirectory { .. } => {
                 Self::VirtualDirectory
             }
-            FdKind::ProcfsFile { .. } => Self::Procfs,
+            FdKind::ProcfsFile(file) => Self::ProcfsFile(Arc::downgrade(file)),
         }
     }
 
@@ -730,7 +725,7 @@ impl WatchedKind {
             Self::StdIo(n) => FdKind::StdIo(*n),
             Self::Device(device) => FdKind::Device(*device),
             Self::VirtualDirectory => FdKind::DevfsDirectory { position: 0 },
-            Self::Procfs => return None,
+            Self::ProcfsFile(file) => FdKind::ProcfsFile(file.upgrade()?),
         })
     }
 }
@@ -1471,21 +1466,6 @@ impl FdTableInner {
         Ok(fd)
     }
 
-    /// The lowest descriptor number that refers to the open file description
-    /// `of`.
-    pub(crate) fn find_description(
-        &self,
-        of: &Weak<OpenFileDescription>,
-    ) -> Option<(i32, &FileDescriptor)> {
-        self.fds
-            .iter()
-            .enumerate()
-            .find_map(|(fd, entry)| match entry {
-                Some(entry) if entry.refers_to(of) => Some((fd as i32, entry)),
-                _ => None,
-            })
-    }
-
     /// Install `entry` in slot `fd`, held by `reserve_slot`. A slot that is
     /// not held is allocated as `alloc_with_entry` would. A thread exec's
     /// kill marked gives the slot back and gets EINTR
@@ -1851,7 +1831,7 @@ impl Drop for FdTableInner {
                         notifications.deliver();
                         log::debug!("FdTable::drop() - closed FIFO write fd {} ({})", i, path);
                     }
-                    FdKind::ProcfsFile { .. } => {
+                    FdKind::ProcfsFile(_) => {
                         // Procfs files are purely in-memory, nothing to clean up
                     }
                     FdKind::ProcfsDirectory { .. } => {

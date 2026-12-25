@@ -175,40 +175,41 @@ fn a_full_queue_refuses_a_message_and_hands_it_back() {
     assert_eq!(q.pop(), None);
 }
 
+/// POSIX mq_receive: when a message arrives and several receives wait, the one
+/// that has waited longest gets it, whichever of them runs first.
 #[test]
-fn a_message_is_handed_to_a_waiting_receive_and_not_queued() {
+fn a_message_is_handed_to_the_receive_that_waited_longest() {
     let mut q = MessageStore::new(1);
-    q.start_waiting().unwrap();
-    q.start_waiting().unwrap();
+    let first = q.start_waiting().unwrap();
+    let second = q.start_waiting().unwrap();
+    q.push(1, b"a".to_vec()).unwrap();
+    assert_eq!(q.take_handed(second), None);
+    // The second receive still waits, so another message passes a queue of
+    // one, and it stays empty; the third is queued.
     assert!(q.is_awaited());
-    // Two receives wait, so two messages pass a queue of one, and it stays
-    // empty; the third is queued.
-    for (msg, prio) in [("a", 1), ("b", 5), ("c", 9)] {
-        q.push(prio, msg.as_bytes().to_vec()).unwrap();
-    }
+    q.push(5, b"b".to_vec()).unwrap();
     assert!(!q.is_awaited());
-    assert_eq!((q.handed(), q.len(), q.is_full()), (2, 1, true));
+    q.push(9, b"c".to_vec()).unwrap();
+    assert_eq!((q.handovers(), q.len(), q.is_full()), (2, 1, true));
+    assert_eq!(q.take_handed(second), Some((b"b".to_vec(), 5)));
+    assert_eq!(q.take_handed(first), Some((b"a".to_vec(), 1)));
+    assert_eq!(q.take_handed(first), None);
     assert_eq!(q.pop(), Some((b"c".to_vec(), 9)));
     assert_eq!(q.pop(), None);
-    // The receive that runs first takes the higher priority.
-    assert_eq!(q.take_handed(), Some((b"b".to_vec(), 5)));
-    assert_eq!(q.take_handed(), Some((b"a".to_vec(), 1)));
-    assert_eq!(q.take_handed(), None);
-    q.push(0, b"d".to_vec()).unwrap();
-    assert_eq!((q.handed(), q.len()), (0, 1));
 }
 
 #[test]
 fn a_receive_that_stops_waiting_is_handed_nothing() {
     let mut q = MessageStore::new(2);
-    q.start_waiting().unwrap();
-    q.start_waiting().unwrap();
-    q.stop_waiting();
+    let gave_up = q.start_waiting().unwrap();
+    let waits = q.start_waiting().unwrap();
+    q.stop_waiting(gave_up);
     q.try_reserve_notification().unwrap();
     q.push_reserved(0, b"cookie".to_vec());
     q.push(0, b"sent".to_vec()).unwrap();
-    assert_eq!((q.handed(), q.len(), q.reserved()), (1, 1, 0));
-    assert_eq!(q.take_handed(), Some((b"cookie".to_vec(), 0)));
+    assert_eq!((q.handovers(), q.len(), q.reserved()), (1, 1, 0));
+    assert_eq!(q.take_handed(gave_up), None);
+    assert_eq!(q.take_handed(waits), Some((b"cookie".to_vec(), 0)));
     assert_eq!(q.pop(), Some((b"sent".to_vec(), 0)));
 }
 
@@ -268,13 +269,23 @@ fn the_name_table_lists_in_name_order() {
     assert_eq!(listed, [(b"a".to_vec(), 1), (b"b".to_vec(), 2), (b"c".to_vec(), 3)]);
 }
 
+/// getrlimit(2), RLIMIT_MSGQUEUE: a queue counts for its messages at their
+/// longest and for what the kernel keeps with each, so a queue of zero-length
+/// or one-byte messages is not free either.
 #[test]
-fn a_queue_is_charged_its_messages_and_their_bookkeeping() {
-    assert_eq!(queue_bytes(10, 8192), 10 * 8192 + 10 * 48 + 10 * 48);
-    assert_eq!(queue_bytes(65536, 1), 65536 + 65536 * 48 + 32768 * 48);
-    // The default limit holds nine queues of the default size.
-    let default = queue_bytes(10, 8192);
-    assert_eq!(DEFAULT_MSGQUEUE_BYTES / default, 9);
+fn a_queue_counts_for_all_that_it_can_hold() {
+    let kept = |maxmsg: usize, msgsize: usize| {
+        MessageStore::footprint(maxmsg, msgsize) - maxmsg as u64 * msgsize as u64
+    };
+    // A message's priority, its place in line, and where its bytes are.
+    assert!(kept(1, 1) >= 4 + 8 + 24, "{}", kept(1, 1));
+    // The same for each message, whatever its length.
+    for (maxmsg, msgsize) in [(10, 8192), (65536, 1), (65536, 16 << 20)] {
+        assert_eq!(kept(maxmsg, msgsize), maxmsg as u64 * kept(1, 1));
+    }
+    // The default limit is room for several queues of the default size.
+    let (maxmsg, msgsize) = check_attr(None, false).unwrap();
+    assert!(DEFAULT_MSGQUEUE_BYTES / MessageStore::footprint(maxmsg, msgsize) >= 8);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! reported as ENOMEM.
 
 use crate::syscall::errno::{EACCES, EINVAL, EMFILE, EMSGSIZE, ENAMETOOLONG, ENOENT, ENOMEM, ENOSPC};
-use alloc::collections::BinaryHeap;
+use alloc::collections::{BinaryHeap, VecDeque};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
@@ -82,21 +82,6 @@ pub fn check_attr(attr: Option<&MqAttr>, privileged: bool) -> Result<(usize, usi
         return Err(EINVAL as u64);
     }
     Ok((attr.mq_maxmsg as usize, attr.mq_msgsize as usize))
-}
-
-/// The size getrlimit(2) counts for each of a queue's messages, and for each
-/// priority its messages can have, beside the message bytes.
-const OVERHEAD: u64 = 48;
-
-/// What a queue is charged against its creator's RLIMIT_MSGQUEUE, by the
-/// formula getrlimit(2) gives: its messages at their longest, an overhead
-/// for each message, and an overhead for each priority in use, of which
-/// there are at most MQ_PRIO_MAX. `check_attr` bounds both arguments, so
-/// the sum fits.
-pub fn queue_bytes(maxmsg: usize, msgsize: usize) -> u64 {
-    let messages = maxmsg as u64;
-    let priorities = messages.min(u64::from(MQ_PRIO_MAX));
-    messages * msgsize as u64 + (messages + priorities) * OVERHEAD
 }
 
 /// Check a send before its message is copied in: a priority of MQ_PRIO_MAX
@@ -186,20 +171,28 @@ impl Ord for Stored {
 /// `maxmsg`, so delivering one needs no memory and cannot find the queue
 /// full.
 ///
-/// A receive that found no message waits for one (`start_waiting`). While more
-/// receives wait than messages have been handed over, the next message is
-/// handed to them: it is never in the queue, so no other receive can take it,
-/// and the queue stays empty (POSIX mq_receive and mq_notify). `handed` has
-/// room for a message for each waiting receive.
+/// A receive that found no message waits for one (`start_waiting`). The next
+/// message is handed to the receive that has waited longest: it is never in
+/// the queue, and only that receive can take it (POSIX mq_receive and
+/// mq_notify). `handed` has room for a message for each waiting receive.
 #[derive(Debug)]
 pub struct MessageStore {
     maxmsg: usize,
     next_seq: u64,
     reserved: usize,
     heap: BinaryHeap<Stored>,
-    waiting: usize,
-    handed: BinaryHeap<Stored>,
+    /// The receives that wait and have been handed nothing, longest first.
+    waiting: VecDeque<Ticket>,
+    /// The messages handed over and not yet taken, each with its receive.
+    handed: Vec<(Ticket, Stored)>,
+    /// How many tickets, and how many messages, have been handed over.
+    tickets: u64,
+    handovers: u64,
 }
+
+/// Names one waiting receive of a queue (`MessageStore::start_waiting`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket(u64);
 
 impl MessageStore {
     pub const fn new(maxmsg: usize) -> Self {
@@ -208,9 +201,20 @@ impl MessageStore {
             next_seq: 0,
             reserved: 0,
             heap: BinaryHeap::new(),
-            waiting: 0,
-            handed: BinaryHeap::new(),
+            waiting: VecDeque::new(),
+            handed: Vec::new(),
+            tickets: 0,
+            handovers: 0,
         }
+    }
+
+    /// What a queue of these attributes counts against its creator's
+    /// RLIMIT_MSGQUEUE: all that it can come to hold. getrlimit(2) adds to
+    /// the messages at their longest the bookkeeping the kernel keeps for
+    /// each, so that a queue of the shortest messages is not free. Here that
+    /// is a `Stored`. `check_attr` bounds both arguments, so the product fits.
+    pub const fn footprint(maxmsg: usize, msgsize: usize) -> u64 {
+        maxmsg as u64 * (msgsize + core::mem::size_of::<Stored>()) as u64
     }
 
     /// Make room in the heap for the queued messages, the reserved places
@@ -233,37 +237,38 @@ impl MessageStore {
         self.heap.len() >= self.maxmsg
     }
 
-    /// Whether a waiting receive has no message yet: the next one is its own.
+    /// Whether a receive waits for a message: the next one is its own.
     pub fn is_awaited(&self) -> bool {
-        self.waiting > self.handed.len()
+        !self.waiting.is_empty()
     }
 
-    /// Count a receive that found no message and is about to wait: ENOMEM
-    /// with no memory for the place its message is handed over in.
-    pub fn start_waiting(&mut self) -> Result<(), u64> {
-        let places = self.waiting + 1 - self.handed.len();
-        self.handed.try_reserve(places).map_err(|_| ENOMEM as u64)?;
-        self.waiting += 1;
-        Ok(())
+    /// Enter a receive that found no message and is about to wait: ENOMEM
+    /// with no memory for its place or for its message's.
+    pub fn start_waiting(&mut self) -> Result<Ticket, u64> {
+        self.waiting.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        self.handed.try_reserve(self.waiting.len() + 1).map_err(|_| ENOMEM as u64)?;
+        let ticket = Ticket(self.tickets);
+        self.tickets += 1;
+        self.waiting.push_back(ticket);
+        Ok(ticket)
     }
 
-    /// The messages handed to waiting receives and not yet taken.
-    pub fn handed(&self) -> usize {
-        self.handed.len()
+    /// How many messages have ever been handed to waiting receives.
+    pub fn handovers(&self) -> u64 {
+        self.handovers
     }
 
-    /// Take a handed message for a waiting receive, which then waits no more.
-    /// None leaves it waiting.
-    pub fn take_handed(&mut self) -> Option<(Vec<u8>, u32)> {
-        let taken = self.handed.pop()?;
-        self.waiting -= 1;
+    /// Take the message handed to the receive `ticket` names, which then waits
+    /// no more. None leaves it waiting.
+    pub fn take_handed(&mut self, ticket: Ticket) -> Option<(Vec<u8>, u32)> {
+        let at = self.handed.iter().position(|(to, _)| *to == ticket)?;
+        let (_, taken) = self.handed.swap_remove(at);
         Some((taken.msg, taken.prio))
     }
 
-    /// A waiting receive that `take_handed` had nothing for gives up.
-    pub fn stop_waiting(&mut self) {
-        debug_assert!(self.is_awaited());
-        self.waiting -= 1;
+    /// The receive `ticket` names, which `take_handed` had nothing for, gives up.
+    pub fn stop_waiting(&mut self, ticket: Ticket) {
+        self.waiting.retain(|waiting| *waiting != ticket);
     }
 
     /// Hand `msg` to a waiting receive, or queue it at `prio` behind any of the
@@ -285,10 +290,15 @@ impl MessageStore {
 
     /// Hand over or queue `msg`, for which there is room.
     fn place(&mut self, prio: u32, msg: Vec<u8>) {
-        let seq = self.next_seq;
+        let message = Stored { prio, seq: self.next_seq, msg };
         self.next_seq += 1;
-        let to = if self.is_awaited() { &mut self.handed } else { &mut self.heap };
-        to.push(Stored { prio, seq, msg });
+        match self.waiting.pop_front() {
+            Some(ticket) => {
+                self.handovers += 1;
+                self.handed.push((ticket, message));
+            }
+            None => self.heap.push(message),
+        }
     }
 
     /// Reserve a place for a message `push_reserved` queues later: ENOMEM

@@ -149,9 +149,13 @@ pub mod fs {
     pub mod procfs {
         pub use crate::procfs_report::Content;
         #[derive(Clone, Copy, Debug)]
-        pub enum ProcEntryType {}
+        pub enum ProcEntryType {
+            Text,
+        }
         pub fn open_entry(entry: ProcEntryType) -> Result<Content, i32> {
-            match entry {}
+            match entry {
+                ProcEntryType::Text => Content::bytes(b"text".to_vec()),
+            }
         }
     }
     pub use crate::attrs;
@@ -378,32 +382,50 @@ pub mod syscall {
     #[allow(dead_code)]
     #[path = "../../../kernel/src/syscall/staging.rs"]
     pub mod staging;
-    /// The host's one thread sleeps by moving the clock, to the rescan of a
-    /// file that wakes nobody.
+    /// The sources of a wait and the registrations on them are the production
+    /// ones. The host's one thread sleeps by letting the others run and, when
+    /// none woke it, moving the clock.
+    #[allow(dead_code)]
     pub mod multiplex {
-        use crate::{fd::FileDescriptor, task::waitqueue::WaitQueue, time::MONO};
+        use super::errno::ENOMEM;
+        use crate::fd::{FdKind, FileDescriptor};
+        use crate::ipc::poll::events;
+        use crate::pipe::PipeBuffer;
+        use crate::socket::object::{DeferRelease, Socket};
+        use crate::task::waitqueue::WaitQueue;
+        use crate::time::MONO;
+        use alloc::sync::{Arc, Weak};
+        use std::cell::Cell;
+        type Others = Cell<Option<Box<dyn FnOnce()>>>;
+        std::thread_local! {
+            /// What other threads do once the next wait has looked at its files
+            /// and has not yet gone to sleep.
+            pub static BEFORE_SLEEP: Others = const { Cell::new(None) };
+            /// What other threads do while the next wait sleeps.
+            pub static ASLEEP: Others = const { Cell::new(None) };
+        }
         pub fn now() -> u64 {
             MONO.get()
         }
         pub fn with_mask(_: u64, _: u64, call: impl FnOnce() -> Result<u64, u64>) -> Result<u64, u64> {
             call()
         }
-        pub struct WaitSet;
+        include!(concat!(env!("OUT_DIR"), "/wait_set.rs"));
         impl WaitSet {
-            pub fn new(_: u64) -> Self {
-                Self
-            }
-            pub fn watch_queue(&mut self, _: alloc::sync::Arc<WaitQueue>) -> Result<(), u64> {
-                Ok(())
-            }
-            pub fn watch(&mut self, _: &FileDescriptor, _: i16) -> Result<(), u64> {
-                Ok(())
-            }
             pub fn park(&self, deadline: u64, ready: impl FnOnce() -> bool) -> Result<(), u64> {
-                assert_ne!(deadline, u64::MAX, "no other thread wakes this one");
+                assert!(self.register());
                 if !ready() {
-                    MONO.set(deadline.min(now() + 1_000_000));
+                    BEFORE_SLEEP.take().into_iter().for_each(|others| others());
+                    if self.still_registered() {
+                        ASLEEP.take().into_iter().for_each(|others| others());
+                    }
+                    if self.still_registered() {
+                        let wake = if self.notified { deadline } else { deadline.min(now() + 1_000_000) };
+                        assert_ne!(wake, u64::MAX, "no other thread wakes this one");
+                        MONO.set(wake);
+                    }
                 }
+                self.unregister();
                 Ok(())
             }
         }
@@ -650,13 +672,31 @@ pub mod task {
             /// What other threads do while the next one to sleep here does.
             pub asleep: spin::Mutex<Option<Box<dyn FnOnce() + Send>>>,
             pub realtime_after: Cell<Option<u64>>,
+            pub waiters: spin::Mutex<Vec<u64>>,
         }
         impl WaitQueue {
             pub fn new() -> Self {
                 Self::default()
             }
-            pub fn notify_all(&self) {}
-            pub fn notify_all_deferred(&self) {}
+            pub fn notify_all(&self) {
+                self.waiters.lock().clear();
+            }
+            pub fn notify_all_deferred(&self) {
+                self.notify_all();
+            }
+            pub fn add_waiter(&self, tid: u64) -> bool {
+                let mut waiters = self.waiters.lock();
+                if !waiters.contains(&tid) {
+                    waiters.push(tid);
+                }
+                true
+            }
+            pub fn take_waiter(&self, tid: u64) {
+                self.waiters.lock().retain(|waiter| *waiter != tid);
+            }
+            pub fn contains_waiter(&self, tid: u64) -> bool {
+                self.waiters.lock().contains(&tid)
+            }
             pub fn begin_wait_if(
                 &self,
                 _state: super::thread::ThreadState,
@@ -917,7 +957,7 @@ fn fifo_abandoned_pending_open_resets_only_the_last_endpoint() {
         } else {
             fifo::open_fifo_read(&entry, false)
         };
-        assert!(matches!(result, fifo::FifoOpenResult::Block(0)));
+        assert!(matches!(result, fifo::FifoOpenResult::Block));
         let old = entry.lock().buffer.clone().unwrap();
         fifo::abandon_fifo_open(&fifo::PendingFifoOpen {
             tid: 1,
@@ -935,7 +975,7 @@ fn fifo_abandoned_pending_open_resets_only_the_last_endpoint() {
 #[test]
 fn fifo_open_partner_history_survives_a_short_lived_peer() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Block(seen) = fifo::open_fifo_read(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, false) else {
         panic!("blocking reader");
     };
     let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_write(&entry, true) else {
@@ -945,7 +985,7 @@ fn fifo_open_partner_history_survives_a_short_lived_peer() {
     fifo::close_fifo_write(&entry);
     assert!(entry.lock().buffer.is_some());
     assert!(matches!(
-        fifo::recheck_fifo_open(&entry, false, seen),
+        fifo::recheck_fifo_open(&entry, false),
         fifo::FifoOpenResult::Ready(_)
     ));
     assert_eq!(buffer.lock().read(&mut [0; 1]), Ok(0));
@@ -970,12 +1010,12 @@ fn fifo_nonblocking_writer_enxio_takes_no_reference() {
         assert!(entry.buffer.is_none());
     }
     // The refused open is no partner for a reader that opens later.
-    let fifo::FifoOpenResult::Block(seen) = fifo::open_fifo_read(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_read(&entry, false) else {
         panic!("blocking reader");
     };
     assert!(matches!(
-        fifo::recheck_fifo_open(&entry, false, seen),
-        fifo::FifoOpenResult::Block(_)
+        fifo::recheck_fifo_open(&entry, false),
+        fifo::FifoOpenResult::Block
     ));
 }
 
@@ -1110,14 +1150,14 @@ fn closing_a_duplicated_end_preserves_the_surviving_descriptors_data() {
 #[test]
 fn abandoned_writer_leaves_buffered_data_then_eof_for_the_reader() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));
-    let fifo::FifoOpenResult::Block(seen) = fifo::open_fifo_write(&entry, false) else {
+    let fifo::FifoOpenResult::Block = fifo::open_fifo_write(&entry, false) else {
         panic!("writer");
     };
     let fifo::FifoOpenResult::Ready(buffer) = fifo::open_fifo_read(&entry, true) else {
         panic!("reader");
     };
     assert!(matches!(
-        fifo::recheck_fifo_open(&entry, true, seen),
+        fifo::recheck_fifo_open(&entry, true),
         fifo::FifoOpenResult::Ready(_)
     ));
     assert_eq!(buffer.lock().write(b"held"), Ok(4));
@@ -1285,10 +1325,29 @@ pub mod socket {
             pub kind: i32,
             pub common: Common,
         }
-        pub struct Common;
+        impl Socket {
+            pub fn notifies(&self) -> bool {
+                true
+            }
+            /// A quiet connection.
+            pub fn poll(&self) -> u16 {
+                0
+            }
+        }
+        #[derive(Default)]
+        pub struct Common {
+            pub wq: crate::task::waitqueue::WaitQueue,
+        }
         impl Common {
             pub fn edges(&self) -> (u64, u64) {
-                unreachable!("no host socket")
+                (0, 0)
+            }
+        }
+        /// The host releases a socket wherever its last reference goes.
+        pub struct DeferRelease;
+        impl DeferRelease {
+            pub fn enter() -> Self {
+                Self
             }
         }
     }

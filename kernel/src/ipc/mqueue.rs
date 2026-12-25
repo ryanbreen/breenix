@@ -30,6 +30,7 @@ use crate::fs::permissions::Credentials;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
 use crate::syscall::errno::{EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ETIMEDOUT};
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -160,9 +161,9 @@ pub struct MessageQueue {
     /// The number of messages queued, stored under `inner` after each
     /// change, for poll.
     depth: AtomicUsize,
-    /// The number of messages handed to waiting receives and not yet taken,
-    /// stored under `inner` after each change.
-    handed: AtomicUsize,
+    /// How many messages have been handed to waiting receives, stored under
+    /// `inner` after each one.
+    handovers: AtomicU64,
     /// How many times messages were queued, and how many times they were taken
     /// from the queue, for edge-triggered epoll.
     arrivals: AtomicU64,
@@ -172,9 +173,9 @@ pub struct MessageQueue {
     changed_ns: AtomicI64,
     inner: IrqSafeMutex<MqInner>,
     /// Threads waiting for room, and threads waiting for a message. A wait
-    /// rechecks `depth` or `handed`, which its waker stores before it wakes.
-    senders: crate::task::waitqueue::WaitQueue,
-    receivers: crate::task::waitqueue::WaitQueue,
+    /// rechecks `depth` or `handovers`, which its waker stores before it wakes.
+    senders: WaitQueue,
+    receivers: WaitQueue,
 }
 
 fn realtime_ns() -> i64 {
@@ -191,7 +192,7 @@ impl MessageQueue {
             charge,
             linked: AtomicBool::new(true),
             depth: AtomicUsize::new(0),
-            handed: AtomicUsize::new(0),
+            handovers: AtomicU64::new(0),
             arrivals: AtomicU64::new(0),
             departures: AtomicU64::new(0),
             changed_ns: AtomicI64::new(realtime_ns()),
@@ -202,8 +203,8 @@ impl MessageQueue {
                 msgs: MessageStore::new(maxmsg),
                 notify: None,
             }),
-            senders: crate::task::waitqueue::WaitQueue::new(),
-            receivers: crate::task::waitqueue::WaitQueue::new(),
+            senders: WaitQueue::new(),
+            receivers: WaitQueue::new(),
         }
     }
 
@@ -246,15 +247,14 @@ impl MessageQueue {
     /// Record that `inner`'s messages changed.
     fn changed(&self, inner: &MqInner) {
         let (was, now) = (self.depth.load(Ordering::Relaxed), inner.msgs.len());
-        // Counted before poll can read the new depth: epoll records a count only
-        // with the readiness it read after it, so no change goes unseen.
+        // The depth first (`IpcFile::changes`).
+        self.depth.store(now, Ordering::Release);
         if now > was {
             self.arrivals.fetch_add(1, Ordering::Release);
         } else if now < was {
             self.departures.fetch_add(1, Ordering::Release);
         }
-        self.depth.store(now, Ordering::Release);
-        self.handed.store(inner.msgs.handed(), Ordering::Release);
+        self.handovers.store(inner.msgs.handovers(), Ordering::Release);
         self.changed_ns.store(realtime_ns(), Ordering::Relaxed);
     }
 
@@ -270,8 +270,10 @@ impl MessageQueue {
         sender: (u64, u32),
     ) -> Result<(), u64> {
         // Why this call may not wait, or no longer. A wait that timed out or was
-        // interrupted still looks for room once before it gives up: a receive
-        // may have made some before the deadline.
+        // interrupted still looks for room once before it gives up, whenever
+        // that room was made. POSIX mq_timedsend: "Under no circumstance shall
+        // the operation fail with a timeout if there is sufficient room in the
+        // queue to add the message immediately."
         let mut ended = nonblock.then_some(EAGAIN as u64);
         loop {
             let mut inner = self.inner.lock();
@@ -314,20 +316,21 @@ impl MessageQueue {
         if nonblock {
             return Err(EAGAIN as u64);
         }
-        // From here a message that arrives is handed to this call or to another
-        // that waits (`MessageStore`), so this one leaves only with a message
-        // or, when there is none for it, with its wait's error.
-        inner.msgs.start_waiting()?;
-        drop(inner);
+        // From here a message that arrives is handed to the receive that has
+        // waited longest (`MessageStore`), so this one leaves only with its own
+        // message or, when it has none, with its wait's error.
+        let ticket = inner.msgs.start_waiting()?;
         loop {
-            let end = wait_on(&self.receivers, deadline, || self.handed.load(Ordering::Acquire) == 0);
-            let mut inner = self.inner.lock();
-            if let Some(message) = inner.msgs.take_handed() {
+            let seen = inner.msgs.handovers();
+            drop(inner);
+            let end = wait_on(&self.receivers, deadline, || self.handovers.load(Ordering::Acquire) == seen);
+            inner = self.inner.lock();
+            if let Some(message) = inner.msgs.take_handed(ticket) {
                 self.changed(&inner);
                 return Ok(message);
             }
             if let Some(errno) = gave_up(end) {
-                inner.msgs.stop_waiting();
+                inner.msgs.stop_waiting(ticket);
                 return Err(errno);
             }
         }
@@ -451,7 +454,7 @@ fn open(
     }
     let privileged = cred.euid == 0;
     let (maxmsg, msgsize) = store::check_attr(attr.as_ref(), privileged)?;
-    let charge = (creator.uid, store::queue_bytes(maxmsg, msgsize));
+    let charge = (creator.uid, MessageStore::footprint(maxmsg, msgsize));
     MQ_USAGE.lock().charge(charge.0, charge.1, creator.limit, privileged)?;
     // From here a failure drops the queue, whose Drop releases the charge.
     let queue = MessageQueue::new(maxmsg, msgsize, mode & 0o777 & !cred.umask, cred.euid, cred.egid, charge);

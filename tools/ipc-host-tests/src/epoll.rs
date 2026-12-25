@@ -1,12 +1,12 @@
 //! The production epoll calls over production descriptors, pipes, and
 //! readiness, with one thread that a hook interrupts where another would run.
 use crate::allocation::with_budget;
-use crate::fd::{FdKind, FdTable, FileDescriptor};
+use crate::fd::{FdKind, FdTable, FileDescriptor, ProcfsFile};
 use crate::ipc::poll::{self, events::POLLIN};
 use crate::object::IpcFile;
 use crate::process::{limits::Limits, with_process_manager, Dirs, Ids, Manager, Namespaces, Process, MANAGER};
-use crate::syscall::{epoll::*, SyscallResult};
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::syscall::{epoll::*, multiplex, SyscallResult};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const ADD: i32 = 1;
@@ -192,6 +192,122 @@ fn nesting_that_loops_or_goes_too_deep_is_refused() {
         close(chain[1]);
         add(chain[5], chain[0], EPOLLIN | EDGE);
         assert_eq!(ctl(chain[5], MOD, chain[0], EPOLLIN), SyscallResult::Ok(0));
+    });
+}
+
+/// A file with nothing to read, after each look at which `poll::AFTER_LOOK` runs.
+#[derive(Debug)]
+struct Quiet;
+impl IpcFile for Quiet {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+    fn fill_stat(&self, _: &mut crate::syscall::fs::Stat) {}
+    fn changes(&self) -> Option<(u64, u64)> {
+        if let Some(other) = poll::AFTER_LOOK.take() {
+            other();
+        }
+        Some((0, 0))
+    }
+}
+
+/// Once the walk down a chain has looked at instance `at`, move the only
+/// nesting there is to below that instance, and do so again for the next.
+fn keep_ahead(chain: Arc<Vec<i32>>, at: usize, events: u32, moves: Arc<AtomicU64>) {
+    poll::AFTER_LOOK.set(Some(Box::new(move || {
+        if at + 1 == chain.len() {
+            return;
+        }
+        if at > 0 {
+            assert_eq!(ctl(chain[at - 1], DEL, chain[at], 0), SyscallResult::Ok(0));
+        }
+        add(chain[at], chain[at + 1], events);
+        moves.fetch_add(1, Ordering::Relaxed);
+        keep_ahead(chain, at + 1, events, moves);
+    })));
+}
+
+/// epoll_ctl(2) nests instances at most 5 deep, and a look goes no deeper,
+/// though other threads rearrange them ahead of it: they are never nested more
+/// than 2 deep here, and a look that followed would go down all 64.
+#[test]
+fn a_look_goes_no_deeper_than_instances_may_nest() {
+    for events in [EPOLLIN, EPOLLIN | EDGE] {
+        in_process(|| {
+            let quiet = install(FileDescriptor::new(FdKind::Ipc(Arc::new(Quiet))));
+            let chain: Vec<i32> = (0..64).map(|_| epoll()).collect();
+            chain.iter().for_each(|&epfd| add(epfd, quiet, EPOLLIN));
+            let moves = Arc::new(AtomicU64::new(0));
+            let top = entry(chain[0]);
+            keep_ahead(Arc::new(chain), 0, events, moves.clone());
+            assert_eq!(poll::poll_fd(&top, POLLIN), 0);
+            poll::AFTER_LOOK.set(None);
+            // One for each of 5 instances; EPOLLET goes down a second time, for
+            // the changes, from wherever the first left the nesting.
+            let moves = moves.load(Ordering::Relaxed);
+            assert!((5..=10).contains(&moves), "{moves}");
+        });
+    }
+}
+
+/// epoll(7): closing a file, here by another thread while epoll_wait sleeps on
+/// it, closes it at once and ends the interest.
+#[test]
+fn a_file_closed_during_a_wait_is_let_go_at_once() {
+    in_process(|| {
+        let epfd = epoll();
+        let socket = Arc::new(crate::socket::object::Socket { family: 1, kind: 1, common: Default::default() });
+        let held = Arc::downgrade(&socket);
+        let fd = install(FileDescriptor::new(FdKind::Socket(socket)));
+        add(epfd, fd, EPOLLIN);
+        let closed = held.clone();
+        multiplex::ASLEEP.set(Some(Box::new(move || {
+            assert_eq!(closed.strong_count(), 1);
+            close(fd);
+            assert_eq!(closed.strong_count(), 0);
+        })));
+        assert_eq!(wait(epfd, 8, 5), []);
+        assert_eq!(held.strong_count(), 0);
+    });
+}
+
+/// A file that becomes ready after a wait's last look at it, and before the
+/// wait sleeps, ends the wait.
+#[test]
+fn readiness_that_comes_before_the_sleep_is_not_missed() {
+    in_process(|| {
+        let (epfd, (reader, writer)) = (epoll(), pipe());
+        add(epfd, reader, EPOLLIN);
+        let write = move || {
+            let _ = writer.lock().write(b"x").unwrap();
+        };
+        multiplex::BEFORE_SLEEP.set(Some(Box::new(write)));
+        assert_eq!(wait(epfd, 8, -1), [reader as u64]);
+    });
+}
+
+/// A procfs file inside a nested instance counts like any other: it is
+/// readable until its open file description has read it all.
+#[test]
+fn a_nested_instance_reports_a_procfs_file() {
+    in_process(|| {
+        let file = Arc::new(ProcfsFile {
+            source: crate::fs::procfs::ProcEntryType::Text,
+            inode: 1,
+            mode: 0o444,
+            content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text).unwrap(),
+            position: AtomicUsize::new(0),
+            owner: (0, 0),
+        });
+        let fd = install(FileDescriptor::new(FdKind::ProcfsFile(file.clone())));
+        let (outer, inner) = (epoll(), epoll());
+        add(inner, fd, EPOLLIN);
+        add(outer, inner, EPOLLIN);
+        assert_eq!(wait(inner, 8, 0), [fd as u64]);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        file.position.store(file.content.len(), Ordering::Relaxed);
+        assert_eq!(wait(inner, 8, 0), []);
+        assert_eq!(wait(outer, 8, 0), []);
     });
 }
 

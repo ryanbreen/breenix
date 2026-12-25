@@ -208,17 +208,6 @@ fn map_range_with_reader(
     Ok(start)
 }
 
-pub fn object_at(addr: u64) -> Option<Arc<ShmObject>> {
-    let space = crate::memory::address_space::current()?;
-    let mapping = space.read();
-    let object = mapping.vmas.iter().find_map(|v| {
-        let m = v.shm.as_ref()?;
-        m.matches_attachment(v.start.as_u64(), v.shm_offset, addr)
-            .then(|| m.object().clone())
-    });
-    object
-}
-
 /// Allocate backing outside the mapping lock, then callers revalidate their
 /// VMA under it. ENOMEM is allocation failure; EAGAIN means a concurrent size
 /// transition.

@@ -55,11 +55,20 @@ fn main() {
     let events = item_range(&poll, "/// Poll event flags", "/// pollfd structure");
     let ipc = item_range(&poll, "        FdKind::Ipc(object)", "        FdKind::StdIo(n)");
     let pipes = item_range(&poll, "        FdKind::PipeRead(buffer)", "        FdKind::Socket(socket)");
+    let sockets = item_range(&poll, "        FdKind::Socket(socket)", "        FdKind::RegularFile(");
+    let procfs = item_range(&poll, "        FdKind::ProcfsFile(file)", "        FdKind::ProcfsDirectory");
     let epoll = item_range(&poll, "        FdKind::Epoll(instance)", "    }\n\n    revents\n}");
     std::fs::write(output.join("poll_files.rs"), format!(
         "{events}fn look(fd_entry: &FileDescriptor, events: i16) -> i16 {{\n    let mut revents: i16 = 0;\n    \
-         match &fd_entry.kind {{\n{ipc}{pipes}{epoll}        _ => unreachable!(),\n    }}\n    revents\n}}\n"))
+         match &fd_entry.kind {{\n{ipc}{pipes}{sockets}{procfs}{epoll}        _ => unreachable!(),\n    }}\n    revents\n}}\n"))
         .unwrap();
+
+    // What poll and epoll wait on, all but the sleep itself.
+    let source = "../../kernel/src/syscall/multiplex.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let multiplex = std::fs::read_to_string(source).unwrap();
+    let wait_set = item_range(&multiplex, "/// A source a poll-style wait sleeps on.", "    /// Sleep until a source wakes the thread");
+    std::fs::write(output.join("wait_set.rs"), format!("{wait_set}}}\n")).unwrap();
 
     // The /dev/mqueue listing, from its record kinds to the end of the file.
     let source = "../../kernel/src/ipc/mqueue/dev.rs";

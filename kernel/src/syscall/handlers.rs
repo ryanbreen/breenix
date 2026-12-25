@@ -529,18 +529,17 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         != 0,
                     opened: fd_entry.opened(),
                 },
-                FdKind::ProcfsFile {
-                    source: crate::fs::procfs::ProcEntryType::Sysctl(node), ..
-                } if node.writable() => {
-                    WriteOperation::Sysctl(*node, fd_entry.open_description())
+                FdKind::ProcfsFile(file) => {
+                    use crate::fs::procfs::ProcEntryType;
+                    match file.source {
+                        ProcEntryType::Sysctl(node) if node.writable() => {
+                            WriteOperation::Sysctl(node, fd_entry.open_description())
+                        }
+                        ProcEntryType::PidOomScoreAdj(pid) => WriteOperation::OomScoreAdj(pid),
+                        ProcEntryType::Sysfs(node) if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
+                        _ => WriteOperation::Ebadf,
+                    }
                 }
-                FdKind::ProcfsFile {
-                    source: crate::fs::procfs::ProcEntryType::PidOomScoreAdj(pid), ..
-                } => WriteOperation::OomScoreAdj(*pid),
-                FdKind::ProcfsFile {
-                    source: crate::fs::procfs::ProcEntryType::Sysfs(node), ..
-                } if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
-                FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
             }
@@ -1479,23 +1478,18 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 crate::tty::slave_read::read(hold.pair(), buf_ptr, count, is_nonblocking, opened)
             }
         }
-        FdKind::ProcfsFile {
-            ref content,
-            position,
-            ..
-        } => {
+        FdKind::ProcfsFile(file) => {
             // A root-opened configuration fd can survive a UID drop or
             // cross a Unix socket. Recheck the PCI header boundary on read.
-            let count = if process.cred.euid != 0 && matches!(fd_entry.kind,
-                FdKind::ProcfsFile { source: crate::fs::procfs::ProcEntryType::Bus(
-                    crate::fs::procfs::bus::Node::Config(..)), .. }) {
-                count.min(64usize.saturating_sub(*position) as u64)
+            let pos = file.position.load(core::sync::atomic::Ordering::Acquire);
+            let count = if process.cred.euid != 0 && matches!(file.source,
+                crate::fs::procfs::ProcEntryType::Bus(crate::fs::procfs::bus::Node::Config(..))) {
+                count.min(64usize.saturating_sub(pos) as u64)
             } else { count };
-            let content = content.clone();
-            let pos = *position;
+            let file = file.clone();
             drop(manager_guard);
             // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
-            let copied = content.read_with(pos, count as usize, |offset, chunk| {
+            let copied = file.content.read_with(pos, count as usize, |offset, chunk| {
                 copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
             });
             let to_copy = match copied {
@@ -1503,17 +1497,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 Ok(copied) => copied,
                 Err(_) => return SyscallResult::Err(14), // EFAULT
             };
-            // Update position - re-acquire the manager lock
-            let mut mg = crate::process::manager();
-            if let Some(manager) = &mut *mg {
-                if let Some((_pid, process)) = manager.find_process_by_thread_mut(thread_id) {
-                    if let Some(fd_entry) = process.fd_table.get_mut(fd as i32) {
-                        if let FdKind::ProcfsFile { position, .. } = &mut fd_entry.kind {
-                            *position += to_copy;
-                        }
-                    }
-                }
-            }
+            file.position.fetch_add(to_copy, core::sync::atomic::Ordering::AcqRel);
             SyscallResult::Ok(to_copy as u64)
         }
         FdKind::ProcfsDirectory { .. } => {

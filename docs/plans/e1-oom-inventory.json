@@ -4219,6 +4219,7 @@
    "status": "converted",
    "functions": [
     "MessageStore::place",
+    "MessageStore::start_waiting",
     "NameTable::insert",
     "Usage::charge"
    ]

@@ -588,10 +588,15 @@ impl ShmMapping {
     pub fn origin(&self) -> MappingOrigin {
         self.origin
     }
-    /// Whether a VMA at `start` that maps the object from `offset` is a piece
-    /// of the shmat attachment made at `addr`, which mapped it from 0.
-    pub fn matches_attachment(&self, start: u64, offset: u64, addr: u64) -> bool {
-        self.origin == MappingOrigin::SysV && start.checked_sub(offset) == Some(addr)
+    /// The address shmat returned for the attachment that a VMA with this hold
+    /// is part of, or None for a mapping shmat did not make. An attachment maps
+    /// its segment from the first byte, so the address follows from where any
+    /// part of it starts and what `offset` in the segment is there.
+    pub fn attached_at(&self, start: u64, offset: u64) -> Option<u64> {
+        match self.origin {
+            MappingOrigin::SysV => start.checked_sub(offset),
+            MappingOrigin::Mmap | MappingOrigin::Window => None,
+        }
     }
 }
 impl Clone for ShmMapping {

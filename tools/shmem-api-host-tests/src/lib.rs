@@ -841,6 +841,15 @@ fn growing_zeroes_bytes_written_through_a_mapping_beyond_eof() {
     }
     object::release_frame(frame);
 }
+/// The segment attached at `addr` in the current address space.
+fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
+    let space = memory::address_space::current()?;
+    let mapping = space.read();
+    mapping.vmas.iter().find_map(|vma| {
+        let hold = vma.shm.as_ref()?;
+        (hold.attached_at(vma.start.as_u64(), vma.shm_offset)? == addr).then(|| hold.object().clone())
+    })
+}
 #[test]
 fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     use object::{MappingOrigin, ShmMapping};
@@ -848,10 +857,10 @@ fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
-    assert!(!ro.matches_attachment(0x10000, 0, 0x10000));
+    assert_eq!(ro.attached_at(0x10000, 0), None);
     let sysv = ShmMapping::with_origin(&obj, MappingOrigin::SysV, false);
-    assert!(sysv.matches_attachment(0x11000, 4096, 0x10000));
-    assert!(!sysv.matches_attachment(0x11000, 4096, 0x11000));
+    assert_eq!(sysv.attached_at(0x10000, 0), Some(0x10000));
+    assert_eq!(sysv.attached_at(0x11000, 4096), Some(0x10000));
     assert!(!sysv.clone().may_write());
 }
 #[test]
@@ -1053,7 +1062,7 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
             assert_eq!(*(canonical.start_address().as_u64() as *const u8), 7);
         }
     }
-    assert!(object::object_at(private).is_none());
+    assert!(attached(private).is_none());
     object::release_frame(canonical);
     object::unlink_path("/dev/shm/private-regression");
 }
@@ -1158,10 +1167,10 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
         p.vmas[0] = suffix;
     }
     assert!(std::sync::Arc::ptr_eq(
-        &object::object_at(base).unwrap(),
+        &attached(base).unwrap(),
         &obj
     ));
-    assert!(object::object_at(base + 4096).is_none());
+    assert!(attached(base + 4096).is_none());
 }
 
 #[test]
@@ -1313,7 +1322,7 @@ fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mappi
         Err(17)
     );
     assert!(std::sync::Arc::ptr_eq(
-        &object::object_at(base).unwrap(),
+        &attached(base).unwrap(),
         &obj
     ));
 }

@@ -31,6 +31,11 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     /// read, and once room has appeared to write, for edge-triggered epoll;
     /// None makes it report the object whenever it is ready. An object that is
     /// always ready has counts that never change.
+    ///
+    /// Epoll reads the counts and then `poll_events`, and takes a count it has
+    /// recorded as reported. So a count moves only once `poll_events` can see
+    /// what it counts. Seen early, the change would be recorded without being
+    /// reported, and lost; seen late, it is at most reported twice.
     fn changes(&self) -> Option<(u64, u64)> {
         None
     }

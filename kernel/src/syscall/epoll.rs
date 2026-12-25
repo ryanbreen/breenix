@@ -87,20 +87,22 @@ impl Interest {
         self.events as u16 as i16
     }
 
-    /// What `file`, the interest's own, has to report: None when nothing is
-    /// ready, the interest is spent (EPOLLONESHOT), or by EPOLLET nothing has
-    /// changed since it was last reported. `walk` is as in `Walked`.
-    fn look(&self, file: &FileDescriptor, walk: u64) -> Option<Found> {
+    /// What the interest's file has to report: None when nothing is ready, the
+    /// file is closed, the interest is spent (EPOLLONESHOT), or by EPOLLET
+    /// nothing has changed since it was last reported. The file is held for the
+    /// look alone, so letting go of it can be what closes it.
+    fn look(&self, walk: Walk) -> Option<Found> {
         if self.disabled {
             return None;
         }
+        let file = self.file.view()?;
         // Read before the readiness, so that a change between the two is
         // still news to the next look.
-        let changes = if self.events & EPOLLET != 0 { change_counts(file, walk) } else { None };
+        let changes = if self.events & EPOLLET != 0 { change_counts(&file, walk) } else { None };
         let ready = match &file.kind {
-            FdKind::Epoll(inner) if self.events & EPOLLIN == 0 || !inner.has_events_during(walk) => 0,
+            FdKind::Epoll(inner) if self.events & EPOLLIN == 0 || !inner.has_events_during(walk.below()?) => 0,
             FdKind::Epoll(_) => EPOLLIN,
-            _ => u32::from(poll_fd(file, self.wanted()) as u16),
+            _ => u32::from(poll_fd(&file, self.wanted()) as u16),
         };
         if ready == 0 {
             return None;
@@ -126,8 +128,8 @@ struct Found {
 
 /// The receive-side and send-side change counts EPOLLET compares. A file that
 /// keeps none is reported whenever it is ready: more often than it changes,
-/// but no change is missed. `walk` is as in `Walked`.
-fn change_counts(file: &FileDescriptor, walk: u64) -> Option<(u64, u64)> {
+/// but no change is missed.
+fn change_counts(file: &FileDescriptor, walk: Walk) -> Option<(u64, u64)> {
     match &file.kind {
         FdKind::PipeRead(pipe)
         | FdKind::PipeWrite(pipe)
@@ -136,7 +138,7 @@ fn change_counts(file: &FileDescriptor, walk: u64) -> Option<(u64, u64)> {
         | FdKind::FifoReadWrite(_, pipe, _) => Some(pipe.lock().edges()),
         FdKind::Socket(socket) => Some(socket.common.edges()),
         FdKind::Ipc(object) => object.changes(),
-        FdKind::Epoll(inner) => inner.changes_during(walk).map(|changes| (changes, 0)),
+        FdKind::Epoll(inner) => inner.changes_during(walk.below()?).map(|changes| (changes, 0)),
         _ => None,
     }
 }
@@ -183,22 +185,45 @@ pub struct EpollInstance {
     level: AtomicUsize,
 }
 
+/// One pass over an instance and those nested in it, as seen from one of them.
+///
+/// It holds no lock from one instance to the next, so while other threads
+/// rearrange the nestings it can go through interests that were never all
+/// there at once. The limit `EPOLL_CTL_ADD` keeps is then no limit on it, and
+/// each instance takes kernel stack, so it counts its own way down.
+#[derive(Clone, Copy)]
+struct Walk {
+    /// The walk's number, never 0.
+    id: u64,
+    /// How many more instances deep it may go: always enough for a chain that
+    /// `NESTINGS` allows.
+    left: usize,
+}
+
+impl Walk {
+    /// A new walk, at the first instance.
+    fn new() -> Self {
+        static WALKS: AtomicU64 = AtomicU64::new(1);
+        Walk { id: WALKS.fetch_add(1, Ordering::Relaxed), left: MAX_NESTING - 1 }
+    }
+
+    /// The walk at an instance nested in this one. None past the limit, where
+    /// the way down here is no chain of nested instances, and nothing at its
+    /// end is an event of the first.
+    fn below(self) -> Option<Self> {
+        Some(Walk { left: self.left.checked_sub(1)?, ..self })
+    }
+}
+
 /// What a walk found in an instance: whether it has events, and its number
-/// from `changes_during`; None before the walk has looked. A walk is one pass
-/// over an instance and those nested in it, and it goes through each once,
-/// however many ways lead there. Another thread's walk may take the place
-/// over, which only makes this one look here again.
+/// from `changes_during`; None before the walk has looked. A walk goes through
+/// each instance once, however many ways lead there. Another thread's walk may
+/// take the place over, which only makes this one look here again.
 #[derive(Clone, Copy)]
 struct Walked {
     walk: u64,
     events: Option<bool>,
     changes: Option<Option<u64>>,
-}
-
-/// A number for a new walk, never 0.
-fn next_walk() -> u64 {
-    static WALKS: AtomicU64 = AtomicU64::new(1);
-    WALKS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// An epoll instance that watches another: `watcher` has an interest in the
@@ -348,41 +373,39 @@ impl EpollInstance {
     /// epoll descriptor readable (epoll(7)). Takes no event, and allocates
     /// nothing.
     pub(crate) fn has_events(&self) -> bool {
-        self.has_events_during(next_walk())
+        self.has_events_during(Walk::new())
     }
 
     /// What `walk` has found here so far.
-    fn walked(&self, walk: u64) -> Walked {
+    fn walked(&self, walk: Walk) -> Walked {
         let mut walked = self.walked.lock();
-        if walked.walk != walk {
-            *walked = Walked { walk, events: None, changes: None };
+        if walked.walk != walk.id {
+            *walked = Walked { walk: walk.id, events: None, changes: None };
         }
         *walked
     }
 
-    fn has_events_during(&self, walk: u64) -> bool {
+    fn has_events_during(&self, walk: Walk) -> bool {
         if let Some(events) = self.walked(walk).events {
             return events;
         }
-        let events = self.any_interest(|interest, file| interest.look(file, walk).is_some());
+        let events = self.any_interest(|interest| interest.look(walk).is_some());
         let changes = self.walked(walk).changes;
-        *self.walked.lock() = Walked { walk, events: Some(events), changes };
+        *self.walked.lock() = Walked { walk: walk.id, events: Some(events), changes };
         events
     }
 
     /// A number that differs from an earlier one once a file watched here has
     /// changed, or an interest has, for an EPOLLET interest in this instance.
     /// None when one of the files keeps no count of its changes.
-    fn changes_during(&self, walk: u64) -> Option<u64> {
+    fn changes_during(&self, walk: Walk) -> Option<u64> {
         if let Some(changes) = self.walked(walk).changes {
             return changes;
         }
         let mut mixed = 0u64;
-        let uncounted = self.any_interest(|interest, file| {
-            if interest.disabled {
-                return false;
-            }
-            let Some((rx, tx)) = change_counts(file, walk) else { return true };
+        let uncounted = self.any_interest(|interest| {
+            let Some(file) = interest.file.view().filter(|_| !interest.disabled) else { return false };
+            let Some((rx, tx)) = change_counts(&file, walk) else { return true };
             for count in [interest.gen, rx, tx] {
                 // An odd multiplier (2^64 over the golden ratio) spreads each
                 // count over the whole word before the next is mixed in.
@@ -392,13 +415,13 @@ impl EpollInstance {
         });
         let changes = (!uncounted).then_some(mixed);
         let events = self.walked(walk).events;
-        *self.walked.lock() = Walked { walk, events, changes: Some(changes) };
+        *self.walked.lock() = Walked { walk: walk.id, events, changes: Some(changes) };
         changes
     }
 
-    /// Whether `test` accepts one of the interests whose file is open. The lock
-    /// is held only to copy each, not while its file is looked at or let go.
-    fn any_interest(&self, mut test: impl FnMut(&Interest, &FileDescriptor) -> bool) -> bool {
+    /// Whether `test` accepts one of the interests. The lock is held only to
+    /// copy each, not while its file is looked at or let go.
+    fn any_interest(&self, mut test: impl FnMut(&Interest) -> bool) -> bool {
         let mut gen = 0;
         loop {
             let next = {
@@ -407,7 +430,7 @@ impl EpollInstance {
             };
             let Some(interest) = next else { return false };
             gen = interest.gen;
-            if interest.file.view().is_some_and(|file| test(&interest, &file)) {
+            if test(&interest) {
                 return true;
             }
         }
@@ -565,36 +588,13 @@ pub fn sys_epoll_pwait(
     }
 }
 
-/// The files of `interests`, in their order. An interest outlives the
-/// descriptor number it was added under while another descriptor refers to its
-/// description (epoll(7)), so any descriptor of the calling process for it
-/// serves, and when this process has none, the file as another process or a
-/// message has it open. None once it is closed.
-fn files(interests: &[Interest]) -> Result<Vec<Option<FileDescriptor>>, i32> {
-    let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
-    let guard = crate::process::manager();
-    let manager = guard.as_ref().ok_or(errno::ESRCH)?;
-    let (_, process) = manager.find_process_by_thread(tid).ok_or(errno::ESRCH)?;
-    let table = &process.fd_table;
-    let mut files = FileDescriptor::try_snapshots(interests.iter().map(|interest| {
-        let description = interest.file.description();
-        table
-            .get(interest.fd)
-            .filter(|file| file.refers_to(description))
-            .or_else(|| table.find_description(description).map(|(_, file)| file))
-    }))?;
-    drop(guard);
-    for (file, interest) in files.iter_mut().zip(interests) {
-        if file.is_none() {
-            *file = interest.file.view();
-        }
-    }
-    Ok(files)
-}
-
 /// epoll_wait(2): store up to `maxevents` events at `events_ptr`, waiting
 /// `timeout` milliseconds for the first, or without end when it is negative;
 /// returns how many there are, 0 once the time has passed.
+///
+/// The wait holds none of its files open from one look to the next, so a file
+/// closed meanwhile, by this process or another, is closed at once: its peer is
+/// told, and its interest goes (epoll(7)).
 fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64, i32> {
     let max = usize::try_from(maxevents).ok().filter(|&max| max != 0).ok_or(errno::EINVAL)?;
     let bytes = max * size_of::<EpollEvent>();
@@ -609,15 +609,12 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
     loop {
         crate::net::drain_loopback_queue();
         let (interests, newest) = epoll.copy_interests()?;
-        let files = files(&interests)?;
-        let watched = || interests.iter().zip(&files).filter_map(|(interest, file)| Some((interest, file.as_ref()?)));
-
         // One more than fits tells `report` that some are left over.
         let limit = max.saturating_add(1).min(interests.len());
         let mut found = Vec::new();
         found.try_reserve_exact(limit).map_err(|_| errno::ENOMEM)?;
-        let walk = next_walk();
-        let looked = watched().filter_map(|(interest, file)| Some((interest, interest.look(file, walk)?)));
+        let walk = Walk::new();
+        let looked = interests.iter().filter_map(|interest| Some((interest, interest.look(walk)?)));
         for ready in looked.take(limit) {
             super::staging::push_reserved(&mut found, ready);
         }
@@ -645,16 +642,14 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
         let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
         let mut waits = WaitSet::new(tid);
         waits.watch_queue(epoll.waiters.clone()).map_err(|e| e as i32)?;
-        for (interest, file) in watched().filter(|(interest, _)| !interest.disabled) {
-            waits.watch(file, interest.wanted()).map_err(|e| e as i32)?;
+        for interest in interests.iter().filter(|interest| !interest.disabled) {
+            if let Some(file) = interest.file.view() {
+                waits.watch(&file, interest.wanted()).map_err(|e| e as i32)?;
+            }
         }
-        // A nested instance waits for the rescan: a look into it can let go of
-        // a file closed meanwhile, whose release may sleep.
         let ready = || {
-            epoll.interests.lock().next_gen != newest
-                || watched()
-                    .filter(|(_, file)| !matches!(file.kind, FdKind::Epoll(_)))
-                    .any(|(interest, file)| interest.look(file, 0).is_some())
+            let walk = Walk::new();
+            epoll.interests.lock().next_gen != newest || interests.iter().any(|interest| interest.look(walk).is_some())
         };
         waits.park(deadline, ready).map_err(|e| e as i32)?;
     }

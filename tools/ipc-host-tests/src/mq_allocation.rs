@@ -8,10 +8,11 @@ use crate::ipc::object::IpcFile;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Refused, Usage};
 use crate::process::{self, Dirs, Ids, Manager, Process};
+use crate::task::waitqueue::WaitQueue;
 use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT};
 use crate::wait::{wait_on, IpcDeadline, WaitEnd};
 use std::sync::{
-    atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -41,6 +42,34 @@ std::thread_local! {
 
 fn notify_arrival(_: Registration, _: (u64, u32)) {
     NOTIFIED.set(NOTIFIED.get() + 1);
+}
+
+/// A counter. What `COUNTED` holds runs as another thread would, right after
+/// the next addition.
+pub struct AtomicU64(std::sync::atomic::AtomicU64);
+
+std::thread_local! {
+    static COUNTED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[allow(dead_code)]
+impl AtomicU64 {
+    pub const fn new(value: u64) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(value))
+    }
+    pub fn load(&self, order: Ordering) -> u64 {
+        self.0.load(order)
+    }
+    pub fn store(&self, value: u64, order: Ordering) {
+        self.0.store(value, order);
+    }
+    pub fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+        let was = self.0.fetch_add(value, order);
+        if let Some(other) = COUNTED.take() {
+            other();
+        }
+        was
+    }
 }
 
 // The descriptor's reads and writes are outside this fixture.
@@ -87,6 +116,7 @@ mod admission {
         use crate::devfs_entries::MQUEUE_DIRECTORY_INO;
         use crate::ipc::object::DirentBatch;
         use crate::syscall::fs::Stat;
+        use std::sync::atomic::AtomicU64;
 
         fn fill_directory(_: &mut Stat) {}
 
@@ -150,6 +180,45 @@ mod admission {
             assert_eq!(queue.receive(false, &deadline), Ok((b"first".to_vec(), 0)));
             assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"second".to_vec(), 9)));
         }
+    }
+
+    /// POSIX mq_receive: the message goes to the receive that has waited
+    /// longest, though one that came later runs again first.
+    #[test]
+    fn a_message_goes_to_no_receive_that_waited_less() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        let later = queue.clone();
+        *queue.receivers.asleep.lock() = Some(Box::new(move || {
+            let sender = later.clone();
+            *later.receivers.asleep.lock() = Some(Box::new(move || {
+                assert_eq!(sender.send(b"m".to_vec(), 3, true, &AT_ONCE, SENDER), Ok(()));
+            }));
+            assert_eq!(later.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
+        }));
+        assert_eq!(queue.receive(false, &IpcDeadline::Never), Ok((b"m".to_vec(), 3)));
+    }
+
+    /// An EPOLLET look reads the change counts and then the readiness, so
+    /// whoever sees a count move must find the queue as that change left it.
+    #[test]
+    fn a_change_is_counted_only_once_poll_can_see_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = queue(1);
+        let looks = Arc::new(AtomicUsize::new(0));
+        let look = |depth: usize| {
+            let (queue, looks) = (queue.clone(), looks.clone());
+            COUNTED.set(Some(Box::new(move || {
+                assert_eq!(queue.depth.load(Ordering::Acquire), depth);
+                looks.fetch_add(1, Ordering::Relaxed);
+            })));
+        };
+        look(1);
+        assert_eq!(queue.send(b"m".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        look(0);
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"m".to_vec(), 0)));
+        assert_eq!(looks.load(Ordering::Relaxed), 2);
     }
 
     /// POSIX mq_timedreceive: a receive that gave up waits no more, so the next
