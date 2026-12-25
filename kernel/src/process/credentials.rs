@@ -195,38 +195,31 @@ impl ProcessCredentials {
         Ok(())
     }
 
-    /// The credentials an exec of `image` leaves: its set-ID bits replace the
-    /// effective IDs, then the saved IDs take the effective ones, whether or
-    /// not any bit was set. Under no_new_privs the bits are ignored
-    /// (PR_SET_NO_NEW_PRIVS(2const)), whoever the caller is. Each exec of
-    /// both architectures takes its credentials from here
-    /// (`ProcessManager::credentials_after_exec`).
+    /// The credentials these become when their process executes an image that
+    /// confers `image`. `shared_fs` says that a process outside the caller's
+    /// shares its working directory, root, and umask (CLONE_FS) and outlives
+    /// the exec: it could move them under a program that trusts them.
     ///
-    /// `shared_fs` says another process shares the caller's working
-    /// directory, root directory and umask (CLONE_FS) and outlives the exec.
-    /// Unless the caller is already privileged, such an exec gains no identity:
-    /// the effective IDs fall back to the real ones. The hazard is the sharer,
-    /// which keeps the caller's identity: it could chdir or chroot the
-    /// privileged program out from under it, or change the mask its files are
-    /// created with, while the program runs with an identity the sharer lacks.
+    /// - An ID the image confers becomes the effective one, unless
+    ///   no_new_privs is set or the file-system context is shared
+    ///   (PR_SET_NO_NEW_PRIVS(2const); `docs/users/design.md`, "Set-ID exec").
+    /// - The saved IDs are then copied from the effective ones, set-ID or not.
+    ///   The real IDs and the supplementary groups stay (POSIX.1-2024 exec,
+    ///   execve(2)).
+    /// - Inspection is blocked when an effective ID changed, and open again
+    ///   after any other exec (PR_SET_DUMPABLE(2const)).
     pub fn after_exec(&self, image: ExecIdentity, shared_fs: bool) -> Self {
-        let mut new = self.clone();
-        let image = if self.no_new_privs { ExecIdentity::default() } else { image };
-        if let Some(uid) = image.uid {
-            new.euid = uid;
+        let image = if self.no_new_privs || shared_fs { ExecIdentity::default() } else { image };
+        let euid = image.uid.unwrap_or(self.euid);
+        let egid = image.gid.unwrap_or(self.egid);
+        Self {
+            euid,
+            suid: euid,
+            egid,
+            sgid: egid,
+            inspection_blocked: (euid, egid) != (self.euid, self.egid),
+            ..self.clone()
         }
-        if let Some(gid) = image.gid {
-            new.egid = gid;
-        }
-        let gains = new.euid != self.uid || new.egid != self.gid;
-        if shared_fs && gains && !self.privileged() {
-            new.euid = new.uid;
-            new.egid = new.gid;
-        }
-        new.suid = new.euid;
-        new.sgid = new.egid;
-        new.inspection_blocked = new.euid != self.euid || new.egid != self.egid;
-        new
     }
 
     /// Whether a program running with these credentials must start in secure
@@ -375,6 +368,68 @@ mod tests {
         (toggled.euid, toggled.no_new_privs) = (7, true);
         let ran = toggled.after_exec(set_id, false);
         assert_eq!((ran.uid, ran.euid, ran.suid), (5, 7, 7));
+    }
+
+    /// POSIX.1-2024 exec, "set-user-ID", for each caller (its three user and
+    /// three group IDs, equal or not, root's among them), each identity
+    /// a file can confer, and each reason to withhold it. The expected value
+    /// is worked out one field at a time from the rule for that field.
+    #[test]
+    fn exec_identity_in_every_combination() {
+        const IDS: [u32; 3] = [0, 5, 7];
+        let triples = || IDS.iter().flat_map(|&real| IDS.iter().flat_map(move |&effective| {
+            IDS.iter().map(move |&saved| [real, effective, saved])
+        }));
+        let conferred = [None, Some(0), Some(5), Some(7)];
+        let one_kind = |[real, effective, _]: [u32; 3], file: Option<u32>, withheld: bool| match file {
+            Some(id) if !withheld => [real, id, id],
+            _ => [real, effective, effective],
+        };
+        let mut checked = 0;
+        for users in triples() {
+            for groups in triples() {
+                for (uid, gid) in conferred.iter().flat_map(|&uid| conferred.iter().map(move |&gid| (uid, gid))) {
+                    for flags in 0..8 {
+                        let [no_new_privs, shared_fs, blocked] = [1, 2, 4].map(|bit| flags & bit != 0);
+                        let mut old = ProcessCredentials::root();
+                        [old.uid, old.euid, old.suid] = users;
+                        [old.gid, old.egid, old.sgid] = groups;
+                        old.groups = Arc::new(alloc::vec![8, 9]);
+                        (old.no_new_privs, old.inspection_blocked) = (no_new_privs, blocked);
+                        let new = old.after_exec(ExecIdentity { uid, gid }, shared_fs);
+
+                        let withheld = no_new_privs || shared_fs;
+                        let [new_users, new_groups] =
+                            [one_kind(users, uid, withheld), one_kind(groups, gid, withheld)];
+                        assert_eq!([new.uid, new.euid, new.suid], new_users, "{users:?} {uid:?} {flags}");
+                        assert_eq!([new.gid, new.egid, new.sgid], new_groups, "{groups:?} {gid:?} {flags}");
+                        assert!(Arc::ptr_eq(&new.groups, &old.groups));
+                        assert_eq!(new.no_new_privs, no_new_privs);
+                        assert_eq!(new.inspection_blocked, new_users[1] != users[1] || new_groups[1] != groups[1]);
+                        // getauxval(3), AT_SECURE: an effective ID that is not the real one.
+                        assert_eq!(new.secure(), new_users[1] != users[0] || new_groups[1] != groups[0]);
+                        // Privilege comes from the file or the old effective ID, never from the real or saved one.
+                        let root_file = uid == Some(0) && !withheld;
+                        assert!(!new.privileged() || root_file || old.privileged());
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 27 * 27 * 16 * 8);
+    }
+
+    #[test]
+    fn a_file_confers_only_what_its_mode_and_mount_allow() {
+        for bits in 0..8u32 {
+            let [set_uid, set_gid, group_execute] = [1, 2, 4].map(|bit| bits & bit != 0);
+            let mode = 0o705 | u32::from(set_uid) << 11 | u32::from(set_gid) << 10 | u32::from(group_execute) << 3;
+            let attrs = crate::fs::attrs::InodeAttrs::new(mode, 7, 8);
+            let identity = ExecIdentity::of(attrs, false);
+            assert_eq!(identity.uid, set_uid.then_some(7), "{mode:o}");
+            assert_eq!(identity.gid, (set_gid && group_execute).then_some(8), "{mode:o}");
+            assert!(!ExecIdentity::of(attrs, true).any(), "{mode:o} on a nosuid mount");
+        }
     }
 
     #[test]

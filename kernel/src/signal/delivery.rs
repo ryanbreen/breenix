@@ -37,12 +37,6 @@ pub fn needs_action_on_return_to_user(process: &Process) -> bool {
         && (has_deliverable_signals(process) || process.job.stopped.is_some())
 }
 
-/// Interruptible waits use the same eligibility check as signal delivery.
-#[inline]
-pub fn has_interrupting_signals(process: &Process) -> bool {
-    process.signals.has_interrupting_signals()
-}
-
 /// Result of signal delivery
 pub enum SignalDeliveryResult {
     /// No signals were delivered
@@ -77,6 +71,8 @@ pub struct FramePlan {
     alt: AltStack,
     frame_mask: u64,
     thread_id: u64,
+    /// The interrupted system call, when `action` makes it fail.
+    failed: Option<FailedCall>,
 }
 
 impl FramePlan {
@@ -100,6 +96,7 @@ fn plan_frame(process: &Process, sig: u32, action: &SignalAction) -> Option<Fram
             .wait_mask()
             .unwrap_or_else(|| process.signals.blocked()),
         thread_id: process.main_thread.as_ref()?.id,
+        failed: process.signals.thread.call_failed_by(action),
     })
 }
 
@@ -481,6 +478,7 @@ pub fn plan_caught_signal_on_syscall_return(process: &mut Process) -> SignalDeli
 /// the process manager is released (`mark_group_reset`).
 fn enter_handler(process: &mut Process, sig: u32, action: &SignalAction) {
     process.signals.take(sig);
+    process.signals.thread.leave_call();
     process.signals.thread.take_wait_mask();
     if action.flags & SA_RESETHAND != 0 {
         process.signals.set_handler(sig, SignalAction::default());
@@ -516,6 +514,8 @@ trait HandlerTarget {
     fn frame_mask(&self) -> u64;
     /// The thread the handler runs on, whose x87/SSE state the frame saves.
     fn thread_id(&self) -> Option<u64>;
+    /// The interrupted system call, when `action` makes it fail.
+    fn failed_call(&self, action: &SignalAction) -> Option<FailedCall>;
     /// Write `bytes` to the user stack at `addr`.
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError>;
     /// The frame is written: take the signal and set the handler's mask. A
@@ -548,6 +548,10 @@ impl HandlerTarget for PlanTarget<'_> {
 
     fn thread_id(&self) -> Option<u64> {
         Some(self.plan.thread_id)
+    }
+
+    fn failed_call(&self, _action: &SignalAction) -> Option<FailedCall> {
+        self.plan.failed
     }
 
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
@@ -655,6 +659,10 @@ impl HandlerTarget for LocklessTarget<'_> {
         Some(self.thread_id)
     }
 
+    fn failed_call(&self, action: &SignalAction) -> Option<FailedCall> {
+        self.signals.call_failed_by(action)
+    }
+
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
         crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len())
             .map_err(|_| PrepareWriteError::Retry)
@@ -662,6 +670,7 @@ impl HandlerTarget for LocklessTarget<'_> {
 
     fn frame_installed(&mut self, sig: u32, action: &SignalAction) {
         use core::sync::atomic::Ordering;
+        self.signals.leave_call();
         self.signals.take_wait_mask();
         let mut mask = action.mask;
         if (action.flags & SA_NODEFER) == 0 {
@@ -974,6 +983,7 @@ fn install_user_handler_x86_64(
 
     let info = target.info(sig);
     let frame_mask = target.frame_mask();
+    let (rip, rax) = FailedCall::resume(target.failed_call(action), user_return.rip, saved_regs.rax);
     let frame = SignalFrame {
         return_address: place.trampoline.unwrap_or(action.restorer),
         uc: UContext {
@@ -994,10 +1004,10 @@ fn install_user_handler_x86_64(
                 rbp: saved_regs.rbp,
                 rbx: saved_regs.rbx,
                 rdx: saved_regs.rdx,
-                rax: saved_regs.rax,
+                rax,
                 rcx: saved_regs.rcx,
                 rsp: sp,
-                rip: user_return.rip,
+                rip,
                 eflags: user_return.rflags,
                 cs: crate::gdt::user_code_selector().0,
                 gs: 0,
@@ -1127,8 +1137,9 @@ pub(crate) fn install_planned_frame(
 
     let info = plan.info;
     let blocked = plan.frame_mask;
+    let (pc, x0) = FailedCall::resume(plan.failed, saved_regs.elr, saved_regs.x0);
     let regs = [
-        saved_regs.x0,
+        x0,
         saved_regs.x1,
         saved_regs.x2,
         saved_regs.x3,
@@ -1174,7 +1185,7 @@ pub(crate) fn install_planned_frame(
                 fault_address: fault_address(sig, &info),
                 regs,
                 sp: original_sp,
-                pc: saved_regs.elr,
+                pc,
                 pstate: saved_regs.spsr,
                 _pad: 0,
                 reserved: SigContextReserved([0; 4096]),

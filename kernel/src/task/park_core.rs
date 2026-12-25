@@ -426,7 +426,7 @@ pub enum WaitMode {
 /// A pending signal the wait's mode admits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalEnd {
-    /// With the errno the caller returns (EINTR or ERESTARTSYS).
+    /// With the errno the caller returns (EINTR or RESTART_CALL).
     Interrupted(i32),
     Killed,
 }

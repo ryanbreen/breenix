@@ -147,7 +147,6 @@ fn a_signal_not_yet_collected_is_not_delivered() {
     assert!(s.thread.post_sent(SIGUSR2, 7, 0, false));
     assert_eq!(s.next_deliverable_signal(), None);
     assert!(s.has_deliverable_signals() && s.thread.needs_return_check());
-    assert!(!s.interruption_restarts(), "the handler was installed without SA_RESTART");
     s.collect_sent_signals();
     assert_eq!(s.next_deliverable_signal(), Some(SIGUSR2));
     assert_eq!(s.take(SIGUSR2).fields[0], 7, "si_pid");

@@ -2736,56 +2736,14 @@ impl ProcessPageTable {
         result
     }
 
-    /// Clear specific userspace mappings before loading a new program
-    ///
-    /// WORKAROUND: Since we share L3 tables between processes, we need to
-    /// unmap pages that might conflict with the new program.
-    #[allow(dead_code)]
-    pub fn clear_userspace_for_exec(&mut self) -> Result<(), &'static str> {
-        self.assert_not_copying();
-        log::debug!("clear_userspace_for_exec: Clearing common userspace regions");
-
-        // Clear the standard userspace regions that programs typically use
-        // This prevents "page already mapped" errors when loading ELF files
-
-        // 1. Clear code/data region (USERSPACE_BASE - USERSPACE_BASE + 64KB)
-        let code_start = VirtAddr::new(crate::memory::layout::USERSPACE_BASE);
-        let code_end = VirtAddr::new(crate::memory::layout::USERSPACE_BASE + 0x10000);
-        match self.unmap_user_pages(code_start, code_end) {
-            Ok(()) => log::debug!("Cleared code region {:#x}-{:#x}", code_start, code_end),
-            Err(e) => log::warn!("Failed to clear code region: {}", e),
-        }
-
-        // 2. Clear user stack region if it exists
-        // Use centralized stack region boundaries from layout
-        let stack_bottom = VirtAddr::new(crate::memory::layout::USER_STACK_REGION_START);
-        let stack_top = VirtAddr::new(crate::memory::layout::USER_STACK_REGION_END);
-        match self.unmap_user_pages(stack_bottom, stack_top) {
-            Ok(()) => log::debug!("Cleared stack region {:#x}-{:#x}", stack_bottom, stack_top),
-            Err(e) => log::warn!("Failed to clear stack region: {}", e),
-        }
-
-        Ok(())
-    }
-
     /// Unmap specific user pages in the address space
     /// This is more precise than clearing entire PML4 entries
-    pub fn unmap_user_pages(
-        &mut self,
-        start_addr: VirtAddr,
-        end_addr: VirtAddr,
-    ) -> Result<(), &'static str> {
+    pub fn unmap_user_pages(&mut self, range: core::ops::Range<u64>) -> Result<(), &'static str> {
         self.assert_not_copying();
-        log::debug!(
-            "Unmapping user pages from {:#x} to {:#x}",
-            start_addr.as_u64(),
-            end_addr.as_u64()
-        );
+        log::debug!("Unmapping user pages from {:#x} to {:#x}", range.start, range.end);
 
-        let start_page = Page::<Size4KiB>::containing_address(start_addr);
-        let end_page = Page::<Size4KiB>::containing_address(end_addr);
-
-        for page in Page::range_inclusive(start_page, end_page) {
+        for address in range.step_by(4096) {
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
             if self.mapper.translate_page(page).is_err() {
                 continue;
             }
@@ -3876,24 +3834,22 @@ pub unsafe fn switch_to_kernel_page_table() {
     crate::memory::tlb::load_kernel_root(crate::per_cpu::cpu_id());
 }
 
-/// Map a zeroed user stack over `[bottom, top)` of `page_table`. Each page is a
+/// Map a zeroed user stack over `range` of `page_table`. Each page is a
 /// fresh frame the table owns: `map_page` takes its leaf reference, and the
 /// table's leaf release returns it as it does the table's other user pages. A
 /// frame the table refuses goes straight back.
 pub(crate) fn map_new_user_stack(
     page_table: &mut ProcessPageTable,
-    bottom: VirtAddr,
-    top: VirtAddr,
+    range: core::ops::Range<u64>,
 ) -> Result<(), &'static str> {
-    if bottom.as_u64() >= top.as_u64() {
+    if range.is_empty() {
         return Err("Invalid stack address range: stack_bottom >= stack_top");
     }
     let offset = crate::memory::physical_memory_offset();
     let flags =
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
-    let first = Page::<Size4KiB>::containing_address(bottom);
-    let last = Page::<Size4KiB>::containing_address(top - 1u64);
-    for page in Page::range_inclusive(first, last) {
+    for address in range.step_by(4096) {
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
         let frame = crate::memory::frame_allocator::allocate_frame_for(FrameOwner::UserStacks)
             .ok_or("Failed to allocate a user stack frame")?;
         // SAFETY: the frame was just allocated and is mapped by no page table

@@ -79,20 +79,38 @@ mod fs {
             pub fn kernel() -> Self {
                 Self
             }
-            pub fn may_exec(
+            pub fn may_exec_acl(
                 &self,
                 _: super::vfs::InodeAttrs,
+                _: Option<&super::vfs::acl::Acl>,
                 _: MountFlags,
             ) -> Result<ExecIdentity, i32> {
                 Ok(ExecIdentity)
             }
-            pub fn may(&self, attrs: super::vfs::InodeAttrs, wanted: u32) -> bool {
+            pub fn may_acl(
+                &self,
+                attrs: super::vfs::InodeAttrs,
+                _: Option<&super::vfs::acl::Acl>,
+                wanted: u32,
+            ) -> bool {
                 u32::from(attrs.mode & 7) & wanted == wanted
             }
         }
     }
     pub mod vfs {
         use super::errno::Errno;
+        /// These files have no access ACL; the ACL rules have their own tests.
+        pub mod acl {
+            pub struct Acl;
+            pub fn access(
+                _: &dyn super::FileSystem,
+                _: u64,
+                _: super::InodeAttrs,
+                _: &crate::fs::permissions::Credentials,
+            ) -> Option<Acl> {
+                None
+            }
+        }
         #[derive(Default)]
         pub struct MountFlags;
         #[derive(Clone, Copy)]

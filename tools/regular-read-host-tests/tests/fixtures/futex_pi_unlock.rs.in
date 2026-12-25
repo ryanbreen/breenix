@@ -136,6 +136,36 @@ mod futex {
 
     // PI_TABLE
 
+    /// `owners` threads from 1 up, each blocked on a futex the next one owns.
+    /// The last runs, or with `cycle` is blocked on one that ME owns.
+    #[test]
+    fn a_chain_past_the_limit_is_refused_like_a_cycle() {
+        const ME: u64 = 1 << 20;
+        let attempt = |owners: u64, cycle: bool| {
+            let mut table = FutexTable::new();
+            for tid in 1..=owners {
+                if tid == owners && !cycle {
+                    break;
+                }
+                let key = (1, tid);
+                table.pi.prepare(&key).unwrap();
+                table.pi_waiting.prepare(&tid).unwrap();
+                table.pi.publish(key, PiState { owner: if tid == owners { ME } else { tid + 1 }, waiters: vec![tid] });
+                table.pi_waiting.publish(tid, key);
+            }
+            // The futex at index 0 belongs to thread 1.
+            table.pi_attempt((0, 0), 0, ME, false, Deadline::Never)
+        };
+        let limit = PI_CHAIN_MAX as u64;
+        for owners in [1, 2, limit] {
+            assert!(matches!(attempt(owners, false), PiAttempt::Blocked), "a chain of {owners}");
+        }
+        for (owners, cycle) in [(limit + 1, false), (1, true), (2, true), (limit - 1, true), (limit, true)] {
+            let refused = matches!(attempt(owners, cycle), PiAttempt::Failed(e) if e == crate::errno::EDEADLK as u64);
+            assert!(refused, "a chain of {owners}, cycle: {cycle}");
+        }
+    }
+
     #[test]
     fn pi_unlock_hands_off_with_heap_exhausted() {
         let mut table = FutexTable::new();

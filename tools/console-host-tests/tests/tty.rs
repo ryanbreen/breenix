@@ -665,10 +665,10 @@ fn background_access() {
     run_as(OTHER);
     assert_eq!(ops.map(check), [Ok(()); 3], "another session's terminal");
     run_as(JOB);
-    assert_eq!(ops.map(check), [Err(ERESTARTSYS), Ok(()), Err(ERESTARTSYS)]);
+    assert_eq!(ops.map(check), [Err(RESTART_CALL), Ok(()), Err(RESTART_CALL)]);
     assert_eq!(signals(), [(Group(JOB), SIGTTIN), (Group(JOB), SIGTTOU)]);
     set_attrs(&pair, |attrs| attrs.c_lflag |= TOSTOP);
-    assert_eq!(io::write_slave(&pair, b"x", false, 1), SyscallResult::Err(ERESTARTSYS as u64));
+    assert_eq!(io::write_slave(&pair, b"x", false, 1), SyscallResult::Err(RESTART_CALL as u64));
     assert_eq!(signals(), [(Group(JOB), SIGTTOU)]);
     for (blocked, ignored) in [(true, false), (false, true)] {
         edit(JOB, |row| row.signals = process::Signals { blocked, ignored });
@@ -688,7 +688,7 @@ fn foreground_group_requests() {
         dispatch(&terminal, side, TIOCGPGRP, &raw mut group as u64).map(|_| group)
     };
     assert_eq!([set(OTHER as i32), set(999), set(-1), set(JOB as i32)], [Err(EPERM), Err(EPERM), Err(EINVAL), Ok(0)]);
-    assert_eq!(dispatch(&terminal, Side::Slave, TIOCSPGRP, 0), Err(ERESTARTSYS), "the leader is in the background now");
+    assert_eq!(dispatch(&terminal, Side::Slave, TIOCSPGRP, 0), Err(RESTART_CALL), "the leader is in the background now");
     run_as(JOB);
     assert_eq!(dispatch(&terminal, Side::Slave, TIOCSPGRP, 0), Err(EFAULT));
     assert_eq!(get(Side::Slave), Ok(JOB as i32));
@@ -851,7 +851,7 @@ fn slave_writes_wait_for_room() {
     });
     assert_eq!(io::write_slave(&pair, &long, false, 1), SyscallResult::Ok(room as u64));
     assert_eq!((signals(), output(&pair)), (vec![(Group(LEADER), SIGTTOU)], vec![]));
-    assert_eq!(io::write_slave(&pair, b"x", false, 1), SyscallResult::Err(ERESTARTSYS as u64));
+    assert_eq!(io::write_slave(&pair, b"x", false, 1), SyscallResult::Err(RESTART_CALL as u64));
 
     // The settings and the wait are one look: nobody can change ONLCR between a
     // newline that found one free byte and the sleep for two.
