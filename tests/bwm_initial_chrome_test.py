@@ -12,6 +12,7 @@ class InitialChrome(unittest.TestCase):
   code+=item(s,'pub(super) fn compose_initial_windows(') if 'pub(super) fn compose_initial_windows(' in s else 'fn compose_initial_windows(gpu:&mut Compositor,w:&[Window],s:&Stack,f:&mut Option<CachedFont>){compose_full_redraw(gpu,w,s,b"C",f)}'
   run_rust(self,r'''
 #[derive(Clone)]struct Surface{pixels:Vec<u8>,background_copies:usize,taskbar_draws:usize}
+impl Surface{fn batch<R>(&mut self,f:impl FnOnce(&mut Surface)->R)->R{f(self)}}
 struct Compositor{desktop:Surface,background:Surface}
 struct CachedFont;struct Window{window_id:u64,chromeless:bool,start:usize,end:usize}
 struct Stack;impl Stack{fn minimized(&self,id:u64)->bool{id==3}fn focus(&self)->Option<u64>{Some(2)}}

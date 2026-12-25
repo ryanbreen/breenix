@@ -537,12 +537,14 @@ pub(super) fn redraw_all_windows(fb: &mut Surface, windows: &[Window], stack: &S
 
 fn draw_window_chrome(fb: &mut Surface, windows: &[Window], stack: &Stack,
     ui_font: &mut Option<CachedFont>) {
-    for win in ordered_windows(windows, stack) {
-        if stack.minimized(win.window_id) { continue; }
-        draw_window_frame(fb, win, stack.focus() == Some(win.window_id), ui_font);
-    }
-    draw_menu(fb, ui_font);
-    draw_appbar(fb, windows, stack, ui_font);
+    fb.batch(|fb| {
+        for win in ordered_windows(windows, stack) {
+            if stack.minimized(win.window_id) { continue; }
+            draw_window_frame(fb, win, stack.focus() == Some(win.window_id), ui_font);
+        }
+        draw_menu(fb, ui_font);
+        draw_appbar(fb, windows, stack, ui_font);
+    });
     libuitest::startup::mark("chrome-appbar-ready");
 }
 
@@ -563,7 +565,9 @@ pub(super) fn compose_initial_windows(gpu: &mut Compositor, windows: &[Window], 
 }
 
 /// Partial redraw: repaint only the dirty sub-region `(dx0, dy0)..(dx1, dy1)` of the desktop
-/// target, under a clip, with the bars and the frames that meet it.
+/// target, under a clip, with the bars and the frames that meet it. A drag does this every
+/// frame, so it is one submission however many windows are open: each one is a round trip
+/// through the device.
 pub(super) fn compose_partial_redraw(
     gpu: &mut Compositor,
     windows: &[Window],
@@ -579,23 +583,25 @@ pub(super) fn compose_partial_redraw(
     let dy1 = dy1.min(screen_h);
     if dx0 >= dx1 || dy0 >= dy1 { return; }
     fb.push_clip(Clip::new(dx0 as i32, dy0 as i32, (dx1 - dx0) as i32, (dy1 - dy0) as i32));
-    libgfx::blit::blit(fb, background, 0, 0);
-    if dy0 < px(look().taskbar_height) {
-        draw_taskbar(fb, clock, ui_font);
-    }
-    for win in ordered_windows(windows, stack) {
-        if stack.minimized(win.window_id) { continue; }
-        let (wx0, wy0, wx1, wy1) = win.bounds();
-        // The shadow, and so the bounds, may start left of or above the screen.
-        if wx1 > dx0 as i32 && wx0 < dx1 as i32 && wy1 > dy0 as i32 && wy0 < dy1 as i32
-        {
-            draw_window_frame(fb, win, stack.focus() == Some(win.window_id), ui_font);
+    fb.batch(|fb| {
+        libgfx::blit::blit(fb, background, 0, 0);
+        if dy0 < px(look().taskbar_height) {
+            draw_taskbar(fb, clock, ui_font);
         }
-    }
-    draw_menu(fb, ui_font);
-    if dy1 > screen_h - px(look().appbar_height) {
-        draw_appbar(fb, windows, stack, ui_font);
-    }
+        for win in ordered_windows(windows, stack) {
+            if stack.minimized(win.window_id) { continue; }
+            let (wx0, wy0, wx1, wy1) = win.bounds();
+            // The shadow, and so the bounds, may start left of or above the screen.
+            if wx1 > dx0 as i32 && wx0 < dx1 as i32 && wy1 > dy0 as i32 && wy0 < dy1 as i32
+            {
+                draw_window_frame(fb, win, stack.focus() == Some(win.window_id), ui_font);
+            }
+        }
+        draw_menu(fb, ui_font);
+        if dy1 > screen_h - px(look().appbar_height) {
+            draw_appbar(fb, windows, stack, ui_font);
+        }
+    });
     fb.pop_clip();
 }
 
