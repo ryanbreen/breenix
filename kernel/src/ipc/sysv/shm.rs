@@ -12,9 +12,10 @@ use super::state::{
     SHMLBA, SHMMIN, SHMMNI, SHM_DEST, SHM_EXEC, SHM_INFO, SHM_INFO_SIZE, SHMINFO_SIZE, SHM_LOCK, SHM_LOCKED,
     SHM_RDONLY, SHM_REMAP, SHM_RND, SHM_STAT, SHM_STAT_ANY, SHM_UNLOCK, WRITE,
 };
-use super::{caller, access_granted, lock_allowance, now, Caller};
-use crate::ipc::shmem::{self, ShmObject};
+use super::{caller, access_granted, get_granted, lock_allowance, now, Caller};
+use crate::ipc::shmem::{self, Attachment, ShmObject};
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::memory::address_space::SpaceMut;
 use crate::memory::vma::{Protection, Vma};
 use crate::syscall::errno::{EACCES, EEXIST, EFAULT, EINVAL, ENOMEM, EPERM};
 use crate::syscall::memory_common::PAGE_SIZE;
@@ -115,7 +116,7 @@ fn find(ids: &Segments, key: i32, size: u64, flags: u32, me: &Caller) -> Result<
     let Some(id) = ids.resolve(key, flags)? else { return Ok(None) };
     match ids.get(id) {
         Some(entry) if size > entry.obj.segsz => Err(EINVAL),
-        Some(entry) if !access_granted(&entry.perm, &me.cred, state::requested(flags)) => Err(EACCES),
+        Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => Err(EACCES),
         _ => Ok(Some(id)),
     }
 }
@@ -235,46 +236,48 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
     }
 }
 
-/// The segment `vma` maps, if it is part of the attachment made at `addr`.
-fn attached(vma: &Vma, addr: u64) -> Option<&Arc<ShmObject>> {
-    let mapping = vma.shm.as_ref()?;
-    (mapping.attached_at(vma.start.as_u64(), vma.shm_offset)? == addr).then(|| mapping.object())
+/// The hold of `vma` on a segment, if shmat made it, and which shmat did.
+fn attached(vma: &Vma) -> Option<(Attachment, &Arc<ShmObject>)> {
+    let hold = vma.shm.as_ref()?;
+    Some((hold.attachment()?, hold.object()))
 }
 
-/// shmdt(2): detach the segment attached at `addr`, or EINVAL with none there.
-/// An munmap or mprotect of part of an attachment leaves several VMAs, with
-/// room between them for other mappings, so each VMA is unmapped by itself, in
-/// the order of their addresses. The mapping lock is held throughout: no other
-/// thread's mapping can come where one was just found. If one cannot be
-/// unmapped the call fails with that errno, and another shmdt of `addr`
-/// detaches the rest.
+/// shmdt(2): detach the segment that a shmat put at `addr`, or EINVAL when no
+/// attachment has that address. None has one that is not a multiple of SHMLBA,
+/// the call's other EINVAL.
 pub fn sys_shmdt(addr: u64) -> SyscallResult {
-    if addr % SHMLBA != 0 {
-        return err(EINVAL);
-    }
     let Some(space) = crate::memory::address_space::current() else { return err(EINVAL) };
-    // Declared before the lock, so let go of after it: the last reference
-    // frees the segment.
-    let segment: Arc<ShmObject>;
-    let space = &mut space.change_current();
-    // With two segments at `addr`, which SHM_REMAP can leave, the lower one is
-    // the one attached last.
-    segment = match space.mapping.vmas.iter().find_map(|vma| attached(vma, addr)) {
-        Some(object) => object.clone(),
-        None => return err(EINVAL),
-    };
-    let mut done = addr;
-    loop {
-        let next = space.mapping.vmas.iter().find(|vma| {
-            vma.start.as_u64() >= done && attached(vma, addr).is_some_and(|object| Arc::ptr_eq(object, &segment))
-        });
-        let Some((start, end)) = next.map(|vma| (vma.start.as_u64(), vma.end.as_u64())) else {
-            return SyscallResult::Ok(0);
-        };
-        if let Err(errno) = unmap_range(space, start, end, EmptyTables::Reclaim) {
-            return SyscallResult::Err(errno);
+    let detached = detach(&mut space.change_current(), addr);
+    match detached {
+        // Dropped with the mapping lock free: the last reference frees the
+        // segment.
+        Ok(segment) => {
+            drop(segment);
+            SyscallResult::Ok(0)
         }
-        done = end;
+        Err(e) => SyscallResult::Err(e),
+    }
+}
+
+/// Unmap the latest attachment made at `addr`, and return its segment. munmap
+/// and mprotect can have left it in several VMAs with other mappings between
+/// them, so each goes by itself, until none is left. When one cannot be
+/// unmapped this fails with that errno, and the VMAs still there keep the
+/// attachment for another shmdt.
+fn detach(space: &mut SpaceMut<'_>, addr: u64) -> Result<Arc<ShmObject>, u64> {
+    let (attachment, segment) = space
+        .mapping
+        .vmas
+        .iter()
+        .filter_map(attached)
+        .filter(|(attachment, _)| attachment.address == addr)
+        .max_by_key(|(attachment, _)| attachment.number)
+        .map(|(attachment, segment)| (attachment, segment.clone()))
+        .ok_or(EINVAL as u64)?;
+    loop {
+        let part = space.mapping.vmas.iter().find(|vma| attached(vma).is_some_and(|(whose, _)| whose == attachment));
+        let Some(range) = part.map(|vma| vma.start.as_u64()..vma.end.as_u64()) else { return Ok(segment) };
+        unmap_range(space, range.start, range.end, EmptyTables::Reclaim)?;
     }
 }
 

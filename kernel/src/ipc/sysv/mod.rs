@@ -43,6 +43,12 @@ pub(crate) fn access_granted(perm: &IpcPerm, cred: &Credentials, wanted: u32) ->
     perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
 }
 
+/// Whether `cred` gets the existing object of `perm` from an xxxget with
+/// `flags`. Takes no lock.
+pub(crate) fn get_granted(perm: &IpcPerm, cred: &Credentials, flags: u32) -> bool {
+    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
+}
+
 /// The calling process's real user ID, which SHM_LOCK charges, and its
 /// RLIMIT_MEMLOCK. Takes PROCESS_MANAGER, so it is called with no table
 /// locked.

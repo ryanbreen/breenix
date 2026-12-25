@@ -4,7 +4,7 @@ use super::state::{
     self, try_vec, ObjectTable, IpcPerm, Message, MsgQueue, Select, IPC_64, IPC_INFO, IPC_NOWAIT, IPC_RMID, IPC_SET, IPC_STAT,
     MSGMAX, MSGMNB, MSGMNI, MSG_INFO, MSG_NOERROR, MSG_STAT, MSG_STAT_ANY, MSQID_DS_SIZE, READ, WRITE,
 };
-use super::{caller, interrupted_unless_handled, access_granted, now, Waiters};
+use super::{caller, interrupted_unless_handled, access_granted, get_granted, now, Waiters};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
 use crate::syscall::errno::{EACCES, EAGAIN, EFAULT, EIDRM, EINVAL, ENOMEM, ENOMSG, EPERM};
@@ -39,7 +39,7 @@ pub fn sys_msgget(key: i32, flags: u32) -> SyscallResult {
     match ids.resolve(key, flags) {
         Err(e) => err(e),
         Ok(Some(id)) => match ids.get(id) {
-            Some(entry) if !access_granted(&entry.perm, &me.cred, state::requested(flags)) => err(EACCES),
+            Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => err(EACCES),
             _ => SyscallResult::Ok(id as u64),
         },
         Ok(None) => {

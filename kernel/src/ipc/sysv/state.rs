@@ -210,6 +210,20 @@ impl IpcPerm {
         self.mode >> shift & wanted == wanted
     }
 
+    /// Whether an xxxget by a process with effective user `euid` finds this
+    /// object, or fails with EACCES: POSIX has it fail when the operation
+    /// permission that the low nine bits of `flags` specify would not be
+    /// granted. sysvipc(7) gives those bits' meanings, a read and a write bit
+    /// for each class. A bit of any class asks for its access, and the
+    /// caller's own class answers.
+    pub fn permits_get(&self, euid: u32, in_group: impl Fn(u32) -> bool, flags: u32) -> bool {
+        const READ_BITS: u32 = 0o400 | 0o040 | 0o004;
+        const WRITE_BITS: u32 = 0o200 | 0o020 | 0o002;
+        [(READ_BITS, READ), (WRITE_BITS, WRITE)]
+            .into_iter()
+            .all(|(bits, access)| flags & bits == 0 || self.permits(euid, &in_group, access))
+    }
+
     /// Whether `euid` may change or remove the object: the owner, the
     /// creator, or an effective user of 0.
     pub fn owned_by(&self, euid: u32) -> bool {
@@ -228,12 +242,6 @@ impl IpcPerm {
         self.mode = (self.mode & !0o777) | (mode & 0o777);
         Ok(())
     }
-}
-
-/// The access an xxxget of an existing object asks for: what its flags' low
-/// nine bits, read as a mode, name in any class.
-pub fn requested(flags: u32) -> u32 {
-    (flags | flags >> 3 | flags >> 6) & (READ | WRITE)
 }
 
 /// One object of a class and its permission record.

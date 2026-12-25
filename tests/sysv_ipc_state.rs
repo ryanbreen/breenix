@@ -181,8 +181,27 @@ fn permissions_follow_owner_creator_group_and_other_classes() {
     assert!(p.permits(4242, |g| g == 100, 0), "asking for nothing is always granted");
     assert!(!p.permits(4242, |g| g == 100, READ));
     assert!(p.owned_by(1000) && p.owned_by(2000) && p.owned_by(0) && !p.owned_by(4242));
-    assert_eq!(requested(0o640), 6);
-    assert_eq!(requested(IPC_CREAT | 0o004), 4);
+}
+
+/// The low nine bits of an xxxget's flags ask for reading, writing, or both,
+/// whichever class they name, and the caller's own class must grant each.
+#[test]
+fn a_get_finds_an_object_when_its_class_grants_what_the_flags_ask() {
+    let p = perm(1, 0o640);
+    let member = |g: u32| g == 100;
+    let none = |_: u32| false;
+    for flags in [0o640, 0o200, 0o020, 0o002] {
+        assert!(p.permits_get(1000, none, flags), "the owner, {flags:o}");
+        assert!(p.permits_get(0, none, flags), "root, {flags:o}");
+        assert!(!p.permits_get(4242, member, flags), "a group member, {flags:o}");
+    }
+    for flags in [0o400, 0o040, IPC_CREAT | 0o004] {
+        assert!(p.permits_get(4242, member, flags), "a group member, {flags:o}");
+        assert!(!p.permits_get(4242, none, flags), "another user, {flags:o}");
+    }
+    for flags in [0, IPC_CREAT, 0o111] {
+        assert!(p.permits_get(4242, none, flags), "nothing asked for, {flags:o}");
+    }
 }
 
 #[test]

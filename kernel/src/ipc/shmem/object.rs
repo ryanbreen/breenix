@@ -526,10 +526,27 @@ fn current_pid() -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MappingOrigin {
     Mmap,
-    SysV,
+    SysV(Attachment),
     /// A window interface buffer or tree page (`crate::window`): never copied by fork,
     /// its protection changed only by the window interface.
     Window,
+}
+/// What one shmat made. Each VMA of it holds this, through splits and, as a
+/// child inherits the attached segments (shmop(2)), in a fork's copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// The address that shmat returned, by which shmdt names it.
+    pub address: u64,
+    /// Greater than any earlier attachment's. SHM_REMAP can put a second one
+    /// at an address where part of the first is still mapped.
+    pub number: u64,
+}
+static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(0);
+impl MappingOrigin {
+    /// A new attachment, at `address`.
+    pub fn attached(address: u64) -> Self {
+        Self::SysV(Attachment { address, number: NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed) })
+    }
 }
 /// A VMA's hold on a shared object. The object counts its holds: making one
 /// is an attach, and dropping one a detach (shmop(2)'s shm_nattch, times, and
@@ -588,13 +605,10 @@ impl ShmMapping {
     pub fn origin(&self) -> MappingOrigin {
         self.origin
     }
-    /// The address shmat returned for the attachment that a VMA with this hold
-    /// is part of, or None for a mapping shmat did not make. An attachment maps
-    /// its segment from the first byte, so the address follows from where any
-    /// part of it starts and what `offset` in the segment is there.
-    pub fn attached_at(&self, start: u64, offset: u64) -> Option<u64> {
+    /// The attachment this VMA is part of, if shmat made it.
+    pub fn attachment(&self) -> Option<Attachment> {
         match self.origin {
-            MappingOrigin::SysV => start.checked_sub(offset),
+            MappingOrigin::SysV(attachment) => Some(attachment),
             MappingOrigin::Mmap | MappingOrigin::Window => None,
         }
     }

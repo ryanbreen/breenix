@@ -19,7 +19,7 @@ pub use namespace::{
 pub(crate) use namespace::{mmap_source, mmap_shm, ShmFile};
 pub(crate) use object::release_frame;
 pub(crate) use object::Frame;
-pub use object::{page_count, MappingOrigin, ShmMapping, ShmObject};
+pub use object::{page_count, Attachment, MappingOrigin, ShmMapping, ShmObject};
 #[cfg(target_arch = "x86_64")]
 use x86_64::{structures::paging::{Page, Size4KiB}, VirtAddr};
 
@@ -40,7 +40,7 @@ pub fn map_object(
         prot,
         flags,
         0,
-        MappingOrigin::SysV,
+        MappingOrigin::attached,
         prot.contains(Protection::WRITE),
     )
 }
@@ -53,7 +53,7 @@ pub fn map_window(obj: &Arc<ShmObject>, len: u64, writable: bool) -> Result<u64,
     } else {
         Protection::READ
     };
-    map_range(obj, 0, len, prot, MmapFlags::SHARED, 0, MappingOrigin::Window, writable)
+    map_range(obj, 0, len, prot, MmapFlags::SHARED, 0, |_| MappingOrigin::Window, writable)
 }
 
 /// Atomically refuse an occupied fixed address, for shmat without SHM_REMAP.
@@ -73,11 +73,12 @@ pub fn map_object_noreplace(
         prot,
         flags,
         0,
-        MappingOrigin::SysV,
+        MappingOrigin::attached,
         prot.contains(Protection::WRITE),
     )
 }
 
+/// Map `obj` from byte `offset`; `origin` gives the mapping's from its address.
 fn map_range(
     obj: &Arc<ShmObject>,
     addr: u64,
@@ -85,7 +86,7 @@ fn map_range(
     prot: Protection,
     flags: MmapFlags,
     offset: u64,
-    origin: MappingOrigin,
+    origin: fn(u64) -> MappingOrigin,
     may_write: bool,
 ) -> Result<u64, u64> {
     map_range_with_reader(obj, addr, len, prot, flags, offset, origin, may_write, None)
@@ -95,7 +96,7 @@ fn map_range(
 pub fn map_window_reader(obj: &Arc<ShmObject>, len: u64,
     reader: Arc<crate::window::readers::Reader>) -> Result<u64, u64> {
     map_range_with_reader(obj, 0, len, Protection::READ, MmapFlags::SHARED, 0,
-        MappingOrigin::Window, false, Some(reader))
+        |_| MappingOrigin::Window, false, Some(reader))
 }
 
 /// Where a mapping of `len` bytes, a whole number of pages, starts, as mmap(2)
@@ -124,7 +125,7 @@ fn place(
 
 fn map_range_with_reader(
     obj: &Arc<ShmObject>, addr: u64, len: u64, prot: Protection, flags: MmapFlags,
-    offset: u64, origin: MappingOrigin, may_write: bool,
+    offset: u64, origin: fn(u64) -> MappingOrigin, may_write: bool,
     reader: Option<Arc<crate::window::readers::Reader>>,
 ) -> Result<u64, u64> {
     if len == 0 || !memory_common::is_page_aligned(offset) {
@@ -181,7 +182,7 @@ fn map_range_with_reader(
             prot,
             flags,
         );
-        let mut mapping = ShmMapping::with_origin(obj, origin, may_write);
+        let mut mapping = ShmMapping::with_origin(obj, origin(start), may_write);
         mapping.tree_reader = reader;
         vma.shm = Some(mapping);
         vma.shm_offset = offset;

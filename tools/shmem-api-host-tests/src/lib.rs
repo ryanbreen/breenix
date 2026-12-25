@@ -847,7 +847,7 @@ fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
     let mapping = space.read();
     mapping.vmas.iter().find_map(|vma| {
         let hold = vma.shm.as_ref()?;
-        (hold.attached_at(vma.start.as_u64(), vma.shm_offset)? == addr).then(|| hold.object().clone())
+        (hold.attachment()?.address == addr).then(|| hold.object().clone())
     })
 }
 #[test]
@@ -857,10 +857,14 @@ fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
-    assert_eq!(ro.attached_at(0x10000, 0), None);
-    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::SysV, false);
-    assert_eq!(sysv.attached_at(0x10000, 0), Some(0x10000));
-    assert_eq!(sysv.attached_at(0x11000, 4096), Some(0x10000));
+    assert_eq!(ro.attachment(), None);
+    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let attachment = sysv.attachment().unwrap();
+    assert_eq!(attachment.address, 0x10000);
+    assert_eq!(sysv.clone().attachment(), Some(attachment));
+    assert_eq!(sysv.fork(78).attachment(), Some(attachment));
+    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    assert!(later.attachment().unwrap().number > attachment.number);
     assert!(!sysv.clone().may_write());
 }
 #[test]
@@ -1915,6 +1919,50 @@ fn shmdt_reports_a_refused_unmap_and_a_retry_detaches_the_rest() {
     assert_eq!(obj.attachments(), 1);
     assert_eq!(sysv::shm::sys_shmdt(base), Success(0));
     assert_eq!(obj.attachments(), 0);
+}
+
+/// shmop(2) SHM_REMAP: an attachment replaces what was mapped in its range,
+/// here the first of two pages of an earlier one at the same address. Each
+/// shmdt there detaches one attachment, the latest first, even when both are
+/// of one segment, and an address no shmat returned is EINVAL.
+#[test]
+fn shmdt_takes_the_latest_of_two_attachments_at_one_address() {
+    use memory::{vma::Protection, Addr};
+    use std::sync::Arc;
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::shm::sys_shmdt;
+    let _fixture = kernel_fixture();
+    let first = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    for second in [object::ShmObject::new(4096, 0o600, 0, 0).unwrap(), first.clone()] {
+        let base = object::map_object(&first, 0, 8192, Protection::READ, false).unwrap();
+        {
+            // The fixture's munmap splits nothing, so the first attachment is split here.
+            let space = row_space(1);
+            let mut p = space.write();
+            let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+            let prefix = p.vmas[0].replacement_piece(Addr::new(base), Addr::new(base + 4096));
+            p.vmas[0] = prefix;
+            p.vmas.push(suffix);
+        }
+        assert_eq!(object::map_object(&second, base, 4096, Protection::READ, true), Ok(base));
+        let mapped = || {
+            let space = row_space(1);
+            let p = space.read();
+            let mut starts: Vec<u64> = p.vmas.iter().map(|vma| vma.start.as_u64() - base).collect();
+            starts.sort();
+            starts
+        };
+        assert_eq!(mapped(), [0, 4096]);
+        assert_eq!(sys_shmdt(base + 4096), Failed(22));
+        assert_eq!(sys_shmdt(base + 1), Failed(22));
+        assert_eq!(sys_shmdt(base), Success(0));
+        assert_eq!(mapped(), [4096]);
+        assert!(Arc::ptr_eq(&attached(base).unwrap(), &first));
+        assert_eq!(sys_shmdt(base), Success(0));
+        assert_eq!(mapped(), [0u64; 0]);
+        assert_eq!(sys_shmdt(base), Failed(22));
+        assert_eq!((first.attachments(), second.attachments()), (0, 0));
+    }
 }
 
 /// shmget(2) IPC_EXCL: of two calls that find a key absent, one makes the

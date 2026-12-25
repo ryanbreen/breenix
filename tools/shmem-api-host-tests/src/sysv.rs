@@ -18,6 +18,10 @@ pub(crate) fn access_granted(perm: &state::IpcPerm, cred: &Credentials, wanted: 
     perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
 }
 
+pub(crate) fn get_granted(perm: &state::IpcPerm, cred: &Credentials, flags: u32) -> bool {
+    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
+}
+
 pub(crate) struct Caller {
     pub cred: Credentials,
     pub pid: i32,

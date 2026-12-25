@@ -6,7 +6,7 @@ use super::state::{
     GETVAL, GETZCNT, IPC_64, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, READ, SEMMNI, SEMMSL, SEMOPM, SEM_INFO, SEM_STAT,
     SEM_STAT_ANY, SEM_UNDO, SETALL, SETVAL, WRITE,
 };
-use super::{caller, access_granted, now, Caller, Waiters};
+use super::{caller, access_granted, get_granted, now, Caller, Waiters};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
 use crate::syscall::errno::{E2BIG, EACCES, EAGAIN, EFAULT, EFBIG, EIDRM, EINTR, EINVAL, ENOMEM, EPERM, ERANGE};
@@ -56,7 +56,7 @@ pub fn sys_semget(key: i32, nsems: i32, flags: u32) -> SyscallResult {
         Err(e) => err(e),
         Ok(Some(id)) => match table.ids.get(id) {
             Some(entry) if nsems as usize > entry.obj.set.nsems() => err(EINVAL),
-            Some(entry) if !access_granted(&entry.perm, &me.cred, state::requested(flags)) => err(EACCES),
+            Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => err(EACCES),
             _ => SyscallResult::Ok(id as u64),
         },
         Ok(None) if nsems == 0 => err(EINVAL),

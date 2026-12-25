@@ -1336,7 +1336,7 @@ fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
     let mapping = space.read();
     mapping.vmas.iter().find_map(|vma| {
         let hold = vma.shm.as_ref()?;
-        (hold.attached_at(vma.start.as_u64(), vma.shm_offset)? == addr).then(|| hold.object().clone())
+        (hold.attachment()?.address == addr).then(|| hold.object().clone())
     })
 }
 #[test]
@@ -1346,10 +1346,14 @@ fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
-    assert_eq!(ro.attached_at(0x10000, 0), None);
-    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::SysV, false);
-    assert_eq!(sysv.attached_at(0x10000, 0), Some(0x10000));
-    assert_eq!(sysv.attached_at(0x11000, 4096), Some(0x10000));
+    assert_eq!(ro.attachment(), None);
+    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let attachment = sysv.attachment().unwrap();
+    assert_eq!(attachment.address, 0x10000);
+    assert_eq!(sysv.clone().attachment(), Some(attachment));
+    assert_eq!(sysv.fork(78).attachment(), Some(attachment));
+    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    assert!(later.attachment().unwrap().number > attachment.number);
     assert!(!sysv.clone().may_write());
 }
 #[test]
