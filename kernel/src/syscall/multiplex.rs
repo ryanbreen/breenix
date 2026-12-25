@@ -204,10 +204,10 @@ impl WaitSet {
             if !blocked {
                 break;
             }
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             crate::task::scheduler::yield_current();
             crate::arch_halt_while_blocked();
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         }
         crate::task::scheduler::with_current(|s| {
             if let Some(t) = s.current_thread_mut() {

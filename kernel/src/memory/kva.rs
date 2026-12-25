@@ -291,7 +291,7 @@ fn with_window<R>(id: WindowId, f: impl FnOnce(&mut Window) -> R) -> Option<R> {
 pub(super) fn lowered(ctx: Ctx) -> Ctx {
     use kmem::Cpu;
     let cpu = kmem::KernelCpu;
-    ctx.lowered(cpu.in_interrupt(), kmem::RECLAIM.held_by(cpu.id()))
+    ctx.lowered(cpu.in_irq_context(), kmem::RECLAIM.held_by(cpu.id()))
 }
 
 /// VA for `len` bytes aligned to `align` in window `id`. A window with no

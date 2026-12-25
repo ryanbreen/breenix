@@ -25,9 +25,6 @@ mod arch_impl {
         fn current_thread_ptr() -> *const ();
     }
     pub mod current {
-        pub mod constants {
-            pub const PREEMPT_MASK: u32 = 0xff;
-        }
         pub mod percpu {
             #[cfg(target_arch = "aarch64")]
             pub use crate::Cpu as Aarch64PerCpu;
@@ -53,9 +50,10 @@ mod per_cpu {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     pub static COUNT: AtomicU32 = AtomicU32::new(0);
 
-    pub fn preempt_count() -> u32 { COUNT.load(Relaxed) }
+    pub fn context_count() -> u32 { COUNT.load(Relaxed) }
+    pub fn preemption_depth() -> u32 { COUNT.load(Relaxed) & 0xff }
     pub fn preempt_underflow_count() -> u64 { 0 }
-    pub fn preempt_enable() { assert!(COUNT.fetch_sub(1, Relaxed) > 0); }
+    pub fn preemption_release() { assert!(COUNT.fetch_sub(1, Relaxed) > 0); }
 }
 
 mod task {
@@ -81,7 +79,7 @@ fn main() {
     for count in [2, 1, 3] {
         per_cpu::COUNT.store(count, Relaxed);
         exit();
-        assert_eq!(per_cpu::preempt_count(), 0);
+        assert_eq!(per_cpu::context_count(), 0);
     }
 
     let mut lines = Vec::new();

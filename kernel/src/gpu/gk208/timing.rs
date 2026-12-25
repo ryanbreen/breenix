@@ -270,9 +270,9 @@ mod runtime {
     static DATA: spin::Mutex<Recorder> = spin::Mutex::new(Recorder::new());
     static BATCH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
     fn with<R>(f: impl FnOnce(&mut Recorder) -> R) -> R {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let result = f(&mut DATA.lock());
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         result
     }
     pub fn begin_draw(owner: u64) { if enabled() { with(|r| { r.begin_draw(owner); }); } }

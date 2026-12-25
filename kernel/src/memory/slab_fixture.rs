@@ -134,7 +134,7 @@ pub fn drain_interrupt(cpu: usize) {
     FIXTURE.drain_interrupt(cpu, &mut KernelEnv);
     if FIXTURE.acknowledged(cpu) != before {
         ACKED_ON.store(cpu as u64, Ordering::SeqCst);
-        ACKED_IN_HARDIRQ.store(crate::per_cpu_aarch64::in_hardirq(), Ordering::SeqCst);
+        ACKED_IN_HARDIRQ.store(crate::per_cpu_aarch64::in_device_irq(), Ordering::SeqCst);
         ACKED_AT_ENTRY.store(irq_entries(cpu), Ordering::SeqCst);
         ACKS.fetch_add(1, Ordering::SeqCst);
     }
@@ -285,6 +285,6 @@ pub fn test_sgi() {
     };
     RESULT.store(result, Ordering::SeqCst);
     RAN_ON.store(named_cpu().map_or(u64::MAX, |cpu| cpu as u64), Ordering::SeqCst);
-    IN_HARDIRQ.store(crate::per_cpu_aarch64::in_hardirq(), Ordering::SeqCst);
+    IN_HARDIRQ.store(crate::per_cpu_aarch64::in_device_irq(), Ordering::SeqCst);
     RAN.fetch_add(1, Ordering::SeqCst);
 }

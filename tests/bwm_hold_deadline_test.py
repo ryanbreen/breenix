@@ -58,7 +58,7 @@ mod task{
   pub fn yield_current(){}
  }
 }
-mod per_cpu{pub fn preempt_enable(){}pub fn preempt_disable(){}}
+mod per_cpu{pub fn preemption_release(){}pub fn preemption_hold(){}}
 fn arch_halt_while_blocked(){let due=DUE.with(Cell::get);NOW.with(|n|n.set(due.min(1_005_000_000)));}
 fn check_signals_for_wait()->Option<()>{None}
 mod handlers{pub fn poll_ensure_address_space(){}}

@@ -379,9 +379,9 @@ pub(crate) fn using_scratch() -> bool {
 #[cfg(not(test))]
 fn ordinary_context() -> bool {
     #[cfg(target_arch = "aarch64")]
-    return !(crate::per_cpu_aarch64::in_interrupt() || crate::per_cpu_aarch64::in_softirq());
+    return !(crate::per_cpu_aarch64::in_irq_context() || crate::per_cpu_aarch64::deferred_held());
     #[cfg(target_arch = "x86_64")]
-    return !(crate::per_cpu::in_interrupt() || crate::per_cpu::in_softirq());
+    return !(crate::per_cpu::in_irq_context() || crate::per_cpu::deferred_held());
 }
 
 #[cfg(not(test))]

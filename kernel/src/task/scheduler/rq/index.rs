@@ -10,6 +10,14 @@ use core::sync::atomic::{AtomicU8, AtomicUsize};
 /// hashes to its own slot until the IDs wrap the table; probing is linear.
 const SLOTS: usize = 4096;
 
+/// Slots that user threads never take, so that a fork bomb cannot keep the
+/// kernel from starting a thread: kernel threads are indexed without asking.
+/// Breenix runs a few dozen (an idle thread, a deferred worker, and a few
+/// helpers for each of 8 CPUs, and one for each driver and file system), so
+/// this leaves several times that. It also keeps the table from filling, which
+/// bounds the linear probe for a tid that is not there.
+const KERNEL_SLOTS: usize = 256;
+
 /// A slot's key is the tid plus one, so tid 0 (an idle thread) is a key.
 pub(super) const EMPTY: u64 = 0;
 /// A removed entry: lookups probe past it, inserts reuse it.
@@ -17,23 +25,19 @@ pub(super) const REMOVED: u64 = u64::MAX;
 /// An entry an insert is filling in: lookups probe past it.
 const CLAIMED: u64 = u64::MAX - 1;
 
-/// Slots kept for kernel threads, which are indexed without a reservation:
-/// a fork or clone is refused once only these are left (`reserve`).
-const KERNEL_RESERVE: u32 = 256;
-
 /// Slots indexed, plus those reserved for threads a fork or clone is still
 /// creating (`reserve`).
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
-/// Reserve a slot for a user thread about to be created, as Linux's
-/// `copy_process` refuses a task past `max_threads` with EAGAIN, so creating
-/// threads cannot fill the index. False when only the kernel's reserve is
-/// left. The caller gives the reservation back (`unreserve`) once the thread
-/// is indexed, or once it is not created: the slot counts twice meanwhile.
+/// Reserve a slot for a user thread about to be created. False when it may
+/// not be created. The caller gives the reservation back (`unreserve`) once
+/// the thread is indexed, or once it is not created.
 pub(crate) fn reserve() -> bool {
+    // One read-modify-write, so callers that race for the last slot do not both
+    // get it.
     TAKEN
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
-            (taken < SLOTS as u32 - KERNEL_RESERVE).then_some(taken + 1)
+            (taken < (SLOTS - KERNEL_SLOTS) as u32).then_some(taken + 1)
         })
         .is_ok()
 }

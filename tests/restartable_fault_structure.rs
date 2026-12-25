@@ -261,7 +261,7 @@ fn x86_dispatch_rearm_requests_no_reschedule() {
     assert!(arm.contains("arm_user_work_x86("), "the dispatch arm does not re-arm the continuation's interrupt");
     let scheduler = rust_code(&repo_text("kernel/src/task/scheduler.rs"));
     let rearm = body(&scheduler, "pub fn arm_user_work_x86(");
-    for request in ["RESCHED_REQUESTED", "set_need_resched"] {
+    for request in ["RESCHED_REQUESTED", "set_resched_wanted"] {
         assert!(!rearm.contains(request), "`arm_user_work_x86` requests a reschedule (`{request}`)");
     }
     assert!(rearm.contains("RETRY_VECTOR"), "`arm_user_work_x86` sends no self-interrupt");

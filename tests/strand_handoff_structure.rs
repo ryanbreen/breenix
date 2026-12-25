@@ -2917,13 +2917,16 @@ fn wakeup_placement_requires_local_dispatchability() {
     );
 
     let context_predicate = function_body(&context_switch, "can_dispatch_here");
-    assert_eq!(
-        code_occurrences(context_predicate, "PREEMPT_GUARD_MASK").len(),
-        1,
-        "aarch64 dispatchability must derive from the shared guard mask"
+    let compact_predicate: String = context_predicate
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    assert!(
+        compact_predicate.contains("context_count()==0"),
+        "aarch64 dispatchability must be the whole count at 0, holds and return window alike"
     );
     assert_eq!(
-        code_occurrences(context_predicate, "preempt_count").len(),
+        code_occurrences(context_predicate, "context_count").len(),
         1,
         "aarch64 dispatchability must be a pure per-CPU preemption-count read"
     );

@@ -596,7 +596,7 @@ impl Small for NoSmall {
 struct SimCpu;
 
 impl Cpu for SimCpu {
-    fn in_interrupt(&self) -> bool {
+    fn in_irq_context(&self) -> bool {
         false
     }
     fn id(&self) -> usize {

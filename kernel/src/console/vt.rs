@@ -1155,7 +1155,7 @@ pub(super) fn frame(terminals: &Terminals<'_>) -> Frame {
 /// keyboard input is enabled. An installed history is reused.
 pub(super) fn ensure_history(index: usize) {
     static READY: [AtomicBool; VT_COUNT] = [const { AtomicBool::new(false) }; VT_COUNT];
-    if READY[index].load(Ordering::Acquire) || crate::per_cpu::in_interrupt() {
+    if READY[index].load(Ordering::Acquire) || crate::per_cpu::in_irq_context() {
         return;
     }
     let Some((cols, installed)) = super::with_grid(|console| {

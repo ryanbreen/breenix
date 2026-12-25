@@ -6,7 +6,7 @@
 //! An ordinary sleepable caller already parks for an owned port, so a model of
 //! one would be green before E2.4. The failing case was a context: PID 1's
 //! image load from the boot continuation while `breenfs-commit` owned port 0
-//! (DEV-24: `tid=Some(1) preempt_count=2 port_owner=21`). So the checks feed
+//! (DEV-24: `tid=Some(1) context_count=2 port_owner=21`). So the checks feed
 //! the decision the contexts the boot code issues its loads from.
 
 use crate::admission::{decide, Admission};

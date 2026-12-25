@@ -224,7 +224,7 @@ pub fn masked_begin(saved_daif: u64) -> u64 {
 #[inline(never)]
 #[track_caller]
 fn masked_begin_thread() -> u64 {
-    if !crate::per_cpu::is_initialized() || crate::per_cpu::in_interrupt() {
+    if !crate::per_cpu::is_initialized() || crate::per_cpu::in_irq_context() {
         return 0;
     }
     match crate::per_cpu::current_thread() {

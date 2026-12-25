@@ -90,10 +90,10 @@ pub fn cpu(writer: &mut Writer) -> bool {
         return false;
     }
     writer.kv_dec("cpu", Cpu::cpu_id());
-    writer.kv_dec("preempt", Cpu::preempt_count() as u64);
-    writer.kv_dec("nr", Cpu::need_resched() as u64);
-    writer.kv_dec("hardirq", Cpu::in_hardirq() as u64);
-    writer.kv_dec("softirq", Cpu::in_softirq() as u64);
+    writer.kv_dec("preempt", Cpu::context_count() as u64);
+    writer.kv_dec("nr", Cpu::resched_wanted() as u64);
+    writer.kv_dec("hardirq", Cpu::in_device_irq() as u64);
+    writer.kv_dec("softirq", Cpu::deferred_held() as u64);
     writer.kv_dec("uptime_ms", crate::time::timer::get_monotonic_time());
     writer.kv_text("q", "exact");
     writer.close()

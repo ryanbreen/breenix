@@ -99,9 +99,9 @@ pub fn arch_without_interrupts<R>(f:impl FnOnce()->R)->R {
     result
 }
 mod per_cpu {
-    pub fn preempt_count()->u32 { crate::PREEMPT.load(crate::Ordering::Relaxed) }
-    pub fn preempt_disable() { crate::PREEMPT.fetch_add(1,crate::Ordering::Relaxed); }
-    pub fn preempt_enable() {
+    pub fn context_count()->u32 { crate::PREEMPT.load(crate::Ordering::Relaxed) }
+    pub fn preemption_hold() { crate::PREEMPT.fetch_add(1,crate::Ordering::Relaxed); }
+    pub fn preemption_release() {
         assert_eq!(crate::PREEMPT.fetch_sub(1,crate::Ordering::Relaxed),1);
         if crate::STAGE.load(crate::Ordering::Relaxed)==2 { crate::send_kill(); }
     }
@@ -131,8 +131,8 @@ mod task {
         pub enum ParkContext { Sleepable }
         pub fn context() -> ParkContext { ParkContext::Sleepable }
         pub fn io_context() -> Result<IoContext, ()> { Ok(IoContext::Sleepable) }
-        pub fn release_baseline() { crate::per_cpu::preempt_enable(); }
-        pub fn retake_baseline(_: ()) { crate::per_cpu::preempt_disable(); }
+        pub fn release_baseline() { crate::per_cpu::preemption_release(); }
+        pub fn retake_baseline(_: ()) { crate::per_cpu::preemption_hold(); }
     }
     #[path = "@ROOT@/kernel/src/task/completion.rs"] pub mod completion;
     pub mod thread {

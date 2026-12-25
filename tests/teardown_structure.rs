@@ -6237,10 +6237,10 @@ fn validate_sleeping_preempt_discipline(
         {
             continue;
         }
-        let enables = call_offsets(body, &mask, "preempt_enable");
-        let disables = call_offsets(body, &mask, "preempt_disable");
+        let enables = call_offsets(body, &mask, "preemption_release");
+        let disables = call_offsets(body, &mask, "preemption_hold");
         // Either preemption is enabled for the whole loop, or (#1230: the
-        // syscall's preempt_disable stays in force until the loop's signal
+        // syscall's preemption_hold stays in force until the loop's signal
         // check has run) the loop enables it around each sleep and disables
         // it again before its next check.
         let around_loop = enables.first().is_some_and(|enable| *enable < first_loop)
@@ -12218,21 +12218,18 @@ fn aarch64_exit_kick_waits_are_progress_bounded() {
     let interrupt_handoff_ready = secondary_entry
         .find("BRINGUP_STAGE_INTERRUPT_HANDOFF_READY")
         .expect("secondary interrupt-handoff-ready stage");
-    let online_flag = secondary_entry
-        .find("CPU_ONLINE[cpu_id as usize].store(true, Ordering::Release);")
-        .expect("secondary per-CPU online publication");
     let online_stage = secondary_entry
         .find("set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_ONLINE);")
         .expect("secondary online stage publication");
-    let online_count = secondary_entry
-        .find("CPUS_ONLINE.fetch_add(1, Ordering::Release);")
-        .expect("secondary online-count publication");
+    // The count is the one word that says which CPUs are online.
+    let online_count = secondary_entry.find("join();").expect("secondary online-count publication");
+    assert!(function_body(&smp, "join").contains("CPUS_ONLINE.fetch_add(1, Ordering::Release);"));
+    assert!(function_body(&smp, "is_cpu_online").contains("cpus_online()"));
     let interrupt_enable = secondary_entry
         .find("super::cpu::enable_interrupts();")
         .expect("secondary interrupt enable");
     assert!(
-        interrupt_handoff_ready < online_flag
-            && online_flag < online_stage
+        interrupt_handoff_ready < online_stage
             && online_stage < online_count
             && online_count < interrupt_enable,
         "secondary readiness and online state must be published before a pending IRQ can schedule away the bootstrap continuation"
@@ -12327,8 +12324,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     // Removing the futex wait loop's preempt enable must be rejected, proving the derived
     // sleeping-function census does not pass merely because a loop and publication call exist.
     let broken_preempt = futex
-        .replace("crate::per_cpu_aarch64::preempt_enable();", "")
-        .replace("crate::per_cpu::preempt_enable();", "");
+        .replace("crate::per_cpu_aarch64::preemption_release();", "")
+        .replace("crate::per_cpu::preemption_release();", "");
     let broken_preempt_sources = with_replaced_source(
         &sources,
         "kernel/src/syscall/futex.rs",
@@ -14656,10 +14653,10 @@ fn validate_reclaim_preempt_bracket(process_task: &str) -> Result<(), ()> {
     }
     let disable = function_body(process_task, "reclaim_preempt_disable");
     let enable = function_body(process_task, "reclaim_preempt_enable");
-    (disable.contains("crate::per_cpu_aarch64::preempt_disable()")
-        && disable.contains("crate::per_cpu::preempt_disable()")
-        && enable.contains("crate::per_cpu_aarch64::preempt_enable()")
-        && enable.contains("crate::per_cpu::preempt_enable()"))
+    (disable.contains("crate::per_cpu_aarch64::preemption_hold()")
+        && disable.contains("crate::per_cpu::preemption_hold()")
+        && enable.contains("crate::per_cpu_aarch64::preemption_release()")
+        && enable.contains("crate::per_cpu::preemption_release()"))
     .then_some(())
     .ok_or(())
 }
@@ -14680,12 +14677,12 @@ fn the_production_reclaim_claim_runs_with_preemption_disabled() {
 /// exactly one thing.
 const RECLAIM_BRACKET_FIXTURE: &str = r#"
 fn reclaim_preempt_disable() {
-    crate::per_cpu_aarch64::preempt_disable();
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
+    crate::per_cpu::preemption_hold();
 }
 fn reclaim_preempt_enable() {
-    crate::per_cpu_aarch64::preempt_enable();
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
+    crate::per_cpu::preemption_release();
 }
 fn reclaim_deferred_process_resources() {
     if reclaim_context_violation() {
@@ -14772,8 +14769,8 @@ fn reclaim_bracket_validator_rejects_a_deleted_release_enable() {
 #[test]
 fn reclaim_bracket_validator_rejects_an_interrupt_mask_in_place_of_a_preempt_bracket() {
     let mutated = RECLAIM_BRACKET_FIXTURE
-        .replace("crate::per_cpu_aarch64::preempt_disable();", "arch_without_interrupts(|| ());")
-        .replace("crate::per_cpu::preempt_disable();", "arch_without_interrupts(|| ());");
+        .replace("crate::per_cpu_aarch64::preemption_hold();", "arch_without_interrupts(|| ());")
+        .replace("crate::per_cpu::preemption_hold();", "arch_without_interrupts(|| ());");
     assert!(validate_reclaim_preempt_bracket(&mutated).is_err());
 }
 
@@ -16017,6 +16014,19 @@ fn aarch64_reclamation_stays_outside_the_masked_scheduler_window() {
     assert!(
         reclaim_calls[0] < mask_offsets[0].0,
         "idle reclamation must remain textually before the all-masked window"
+    );
+    // A dispatch restarts this loop at the top and does not save it, so a drain
+    // that a switch cut short would lose the fatal exits it had taken.
+    let code: String = loop_body.char_indices()
+        .filter(|(offset, character)| code_mask(loop_body)[*offset] && !character.is_whitespace())
+        .map(|(_, character)| character)
+        .collect();
+    assert!(
+        code.contains(concat!(
+            "crate::per_cpu_aarch64::preemption_hold();run_deferred_reclamation();",
+            "crate::per_cpu_aarch64::preemption_release();",
+        )),
+        "the idle loop must keep its CPU while it reclaims"
     );
 }
 

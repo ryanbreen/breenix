@@ -221,9 +221,9 @@ class CommitPreemption(unittest.TestCase):
         park = strip_comments((ROOT / 'kernel/src/task/park_sleep_release.rs').read_text())
         self.assertRegex(function(park, 'release_for_sleep'),
                          re.escape('let held = depth() != 0;') + r'\s*' + re.escape('if held {') + r'\s*'
-                         + re.escape('crate::per_cpu::preempt_enable();'))
+                         + re.escape('crate::per_cpu::preemption_release();'))
         self.assertRegex(function(park, 'retake_after_sleep'),
-                         re.escape('if released.0 {') + r'\s*' + re.escape('crate::per_cpu::preempt_disable();'))
+                         re.escape('if released.0 {') + r'\s*' + re.escape('crate::per_cpu::preemption_hold();'))
         # The park's own switch is the same loop, entered with the levels
         # already released (park_core::commit_loop releases, sleeps, retakes).
         self.assertIn('switch_while_blocked();', function(source, 'sleep_released'))
@@ -258,7 +258,7 @@ class CommitPreemption(unittest.TestCase):
         with self.assertRaises(AssertionError):
             assert_park_releases_count(re.sub(release, '', wait, count=1))
         with self.assertRaises(AssertionError):
-            assert_switch_keeps_count(switching.replace('halt_blocked_current();', 'crate::per_cpu::preempt_enable();'))
+            assert_switch_keeps_count(switching.replace('halt_blocked_current();', 'crate::per_cpu::preemption_release();'))
         # Ruling 488 retains the driver's existing sleepable entry contract.
         ahci = (ROOT / 'kernel/src/drivers/ahci/mod.rs').read_text()
         self.assertIn('park::wait(', function(strip_comments(ahci), 'park_for_port'))

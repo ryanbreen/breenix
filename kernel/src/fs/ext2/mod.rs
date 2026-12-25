@@ -1151,15 +1151,15 @@ impl Ext2Fs {
 // that makes a contended spin un-interruptible differs by arch, and both
 // halves matter:
 //   - On aarch64, every syscall dispatch that can contend these locks runs
-//     with `preempt_count() > 0`, which is the same counter the timer
+//     with `context_count() > 0`, which is the same counter the timer
 //     interrupt's own preemption decision gates on
-//     (`can_schedule() == (preempt_count() == 0)`) — IRQs are normally
+//     (`can_schedule() == (context_count() == 0)`) — IRQs are normally
 //     *unmasked* in an aarch64 syscall, so the timer still fires, it just
 //     declines to switch away from the spinner.
 //   - On x86, the syscall entry path (`syscall/entry.asm:29`, `cli`, no
 //     `sti` before `rust_syscall_handler`) runs the entire syscall with
 //     RFLAGS.IF = 0, so the timer interrupt cannot fire *at all* — a
-//     stronger, more direct cause than the preempt_count mechanism (which
+//     stronger, more direct cause than the context_count mechanism (which
 //     is also true on x86, but not the reason the spin cannot be preempted).
 // Either way: the moment a contended acquisition's own holder is genuinely
 // parked for block-device I/O completion (see
@@ -1331,7 +1331,7 @@ fn ext2_spin_wait_upgrade(
 // established parking-on-contention precedent in this kernel
 // (`drivers/virtio/block.rs`'s `BlockRequestGate`) and the syscall sleep
 // path's own can-sleep check (`task/completion.rs`'s
-// `syscall_sleep_path_available`), tightened to an exact `preempt_count()` of
+// `syscall_sleep_path_available`), tightened to an exact `context_count()` of
 // 1 so `schedule_current_wait()`'s unconditional enable-then-disable pairing
 // (`task/waitqueue.rs`) can neither underflow nor leave preemption wedged on
 // return. When it is not safe — no current thread, interrupt context,
@@ -1498,8 +1498,8 @@ fn ext2_record_park(lock_name: &str) {
 /// expected entry state; the primitive itself is what turns interrupts back
 /// on, at the halt, so the timer ISR can wake the thread. Every block-device
 /// read already parks this same way, from this same IF=0 syscall state, via
-/// `block_request_gate_can_sleep()` (x86: `preempt_count() > 0`, no IF
-/// check) and `syscall_sleep_path_available()` (x86: `preempt_count() > 0`,
+/// `block_request_gate_can_sleep()` (x86: `context_count() > 0`, no IF
+/// check) and `syscall_sleep_path_available()` (x86: `context_count() > 0`,
 /// no IF check) — this predicate now matches both.
 ///
 /// aarch64 syscalls are the opposite: `syscall_entry.S` unmasks DAIF before
@@ -1523,14 +1523,14 @@ fn ext2_record_park(lock_name: &str) {
 /// thread off the CPU through `can_schedule()`'s
 /// `(current_preempt == 0 && need_resched_set)` clause — the
 /// exception-cleanup and returning-to-userspace/idle clauses do not apply
-/// to a thread halted mid-syscall. That clause needs `preempt_count() == 0`
+/// to a thread halted mid-syscall. That clause needs `context_count() == 0`
 /// exactly, and the only reason it ever reaches 0 here is that
-/// `schedule_current_wait()` calls `preempt_enable()` before its halt loop,
+/// `schedule_current_wait()` calls `preemption_release()` before its halt loop,
 /// unwinding the *one* level of nesting this predicate insists on via its
 /// own `== 1` (not `>= 1` or `> 0`) check below. Weakening this check to
-/// `> 0` (admitting a caller with, say, two nested `preempt_disable()`
-/// guards) would still enter the park loop, but `preempt_enable()`'s single
-/// decrement would leave `preempt_count() == 1` on return — a park that can
+/// `> 0` (admitting a caller with, say, two nested `preemption_hold()`
+/// guards) would still enter the park loop, but `preemption_release()`'s single
+/// decrement would leave `context_count() == 1` on return — a park that can
 /// never be scheduled away by the only clause that can reach it, silently
 /// turning every round into a full `EXT2_LOCK_PARK_TIMEOUT_NS` timeout.
 /// Pinned in the structural ratchet (`tests/ext2_lock_structure.rs`).

@@ -15,7 +15,7 @@ pub(super) struct Snapshot {
     pub cr8: u8,
     pub ppr: u8,
     pub tid: u64,
-    pub preempt_count: u32,
+    pub context_count: u32,
     pub isr: [u64; 4],
     pub irr: [u64; 4],
 }
@@ -67,7 +67,7 @@ impl fmt::Display for Receipt {
             snapshot.cr8,
             snapshot.ppr,
             snapshot.tid,
-            snapshot.preempt_count,
+            snapshot.context_count,
         )?;
         // Hex integers in architectural bit order: vector 0 is the low bit.
         for (name, banks) in [("ISR256", snapshot.isr), ("IRR256", snapshot.irr)] {

@@ -147,7 +147,7 @@ struct SimCpu {
 }
 
 impl Cpu for SimCpu {
-    fn in_interrupt(&self) -> bool {
+    fn in_irq_context(&self) -> bool {
         self.interrupt
     }
 
@@ -198,7 +198,7 @@ fn cache_scan(target: usize, _ctx: ReclaimCtx) -> usize {
         return 0;
     };
     if let Some(layout) = world.scan_request.take() {
-        let result = allocate(world, Request { layout, ctx: Ctx::Normal, in_interrupt: false });
+        let result = allocate(world, Request { layout, ctx: Ctx::Normal, in_irq_context: false });
         world.scan_result.set(Some(result));
     }
     let mut freed = 0;
@@ -244,7 +244,7 @@ impl World {
 struct Request {
     layout: Layout,
     ctx: Ctx,
-    in_interrupt: bool,
+    in_irq_context: bool,
 }
 
 /// The front under test.
@@ -257,7 +257,7 @@ fn allocate(world: &'static World, request: Request) -> Result<NonNull<u8>, Allo
         reclaim: &world.reclaim,
         stats: &world.stats,
     };
-    front.allocate(request.layout, request.ctx, &SimCpu { interrupt: request.in_interrupt })
+    front.allocate(request.layout, request.ctx, &SimCpu { interrupt: request.in_irq_context })
 }
 
 fn page() -> Layout {
@@ -267,7 +267,7 @@ fn page() -> Layout {
 #[test]
 fn a_full_heap_is_relieved_by_its_shrinker_after_one_scan() {
     let world = World::full();
-    let ptr = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_interrupt: false });
+    let ptr = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_irq_context: false });
     assert!(ptr.is_ok(), "a full heap whose cache can give back enough bytes failed the request");
     assert_eq!(world.scans.get(), 1, "the request ran the shrinker exactly once");
 }
@@ -277,7 +277,7 @@ fn an_interrupt_request_never_waits_for_a_held_heap_lock() {
     let world = World::full();
     // Another CPU holds the heap lock and releases it only after three polls.
     world.main.lock.hold_elsewhere(Some(3));
-    let ptr = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_interrupt: true });
+    let ptr = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_irq_context: true });
     assert_eq!(world.main.lock.waits(), 0, "an interrupt-context request waited on the heap lock");
     assert_eq!(world.main.lock.try_locks(), 1, "an interrupt-context request makes one try_lock");
     assert_eq!(world.scans.get(), 0, "an interrupt-context request ran a shrinker");
@@ -294,7 +294,7 @@ fn an_atomic_request_the_reserve_cannot_serve_fails_without_waiting() {
     let world = World::full();
     world.main.lock.hold_elsewhere(Some(3));
     world.reserve.lock.hold_elsewhere(Some(3));
-    let result = allocate(world, Request { layout: page(), ctx: Ctx::Atomic, in_interrupt: false });
+    let result = allocate(world, Request { layout: page(), ctx: Ctx::Atomic, in_irq_context: false });
     assert_eq!(result, Err(AllocError::Refused));
     assert_eq!((world.main.lock.try_locks(), world.main.lock.waits()), (1, 0));
     assert_eq!((world.reserve.lock.try_locks(), world.reserve.lock.waits()), (1, 0));
@@ -302,7 +302,7 @@ fn an_atomic_request_the_reserve_cannot_serve_fails_without_waiting() {
     // An exhausted heap and a reserve too small for the request.
     let world = World::full();
     let big = Layout::from_size_align(RESERVE_BYTES, 8).unwrap();
-    let result = allocate(world, Request { layout: big, ctx: Ctx::Atomic, in_interrupt: false });
+    let result = allocate(world, Request { layout: big, ctx: Ctx::Atomic, in_irq_context: false });
     assert_eq!(result, Err(AllocError::NO_FRAME));
     assert_eq!(world.scans.get(), 0);
 }
@@ -310,7 +310,7 @@ fn an_atomic_request_the_reserve_cannot_serve_fails_without_waiting() {
 #[test]
 fn a_noreclaim_request_runs_no_shrinker() {
     let world = World::full();
-    let result = allocate(world, Request { layout: page(), ctx: Ctx::NoReclaim, in_interrupt: false });
+    let result = allocate(world, Request { layout: page(), ctx: Ctx::NoReclaim, in_irq_context: false });
     assert_eq!(result, Err(AllocError::NO_FRAME));
     assert_eq!(world.scans.get(), 0, "a NoReclaim request ran a shrinker");
     assert_eq!(world.reserve.lock.try_locks(), 0, "a NoReclaim request used the reserve");
@@ -320,7 +320,7 @@ fn a_noreclaim_request_runs_no_shrinker() {
 fn a_shrinker_that_allocates_gets_an_atomic_allocation_and_no_recursive_reclaim() {
     let world = World::full();
     world.scan_request.set(Some(Layout::from_size_align(HELD_BLOCK, 8).unwrap()));
-    let outer = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_interrupt: false });
+    let outer = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_irq_context: false });
     assert!(outer.is_ok(), "the outer request is met after the scan");
     let inner = world.scan_result.take().expect("the shrinker made its request");
     assert!(inner.is_ok(), "the shrinker's request is served from the reserve");
@@ -335,7 +335,7 @@ fn a_shrinker_whose_lock_is_held_is_skipped_without_waiting() {
     let world = World::full();
     // The caller itself holds the cache's lock while it allocates.
     world.cache_lock.hold_elsewhere(None);
-    let result = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_interrupt: false });
+    let result = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_irq_context: false });
     assert_eq!(result, Err(AllocError::NO_FRAME));
     assert_eq!(world.scans.get(), 1);
     assert_eq!((world.cache_lock.try_locks(), world.cache_lock.waits()), (1, 0));

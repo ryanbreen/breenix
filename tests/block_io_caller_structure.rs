@@ -11,7 +11,7 @@
 //!   secondaries are released after it. PID 1 is loaded and started by the
 //!   `init-loader` kernel thread, through the scheduler;
 //! * the testing `test-loader` holds its CPU through a `park::Braked` guard,
-//!   never a bare `preempt_disable()`.
+//!   never a bare `preemption_hold()`.
 //!
 //! The scan reads `kernel/src/main_aarch64.rs` with comments and string
 //! literals blanked, takes `kernel_main`'s body after its
@@ -311,14 +311,14 @@ fn the_init_loader_thread_loads_and_starts_pid1() {
 
 /// The testing loader keeps its CPU between binaries through `park::Braked`,
 /// which raises its baseline with its depth, so its block waits are a
-/// sleepable context. A bare `preempt_disable()` would be `LocksHeld(1)`.
+/// sleepable context. A bare `preemption_hold()` would be `LocksHeld(1)`.
 #[test]
 fn the_test_loader_holds_park_braked_and_no_bare_level() {
     let code = code_only(&source("kernel/src/main_aarch64.rs"));
     let defined = functions(&code);
     let body = defined.get("run_test_loader").map(|bodies| bodies.join("\n")).expect("run_test_loader exists");
     assert!(body.contains("park::Braked::new()"), "run_test_loader takes no park::Braked guard");
-    for bare in ["preempt_disable()", "preempt_enable()"] {
+    for bare in ["preemption_hold()", "preemption_release()"] {
         assert!(!body.contains(bare), "run_test_loader changes its level with a bare {bare}");
     }
 }
@@ -362,7 +362,7 @@ fn ahci_admission_has_no_yield_poll_and_no_level_arithmetic() {
     let defined = functions(&code);
     assert!(!defined.contains_key("relax_port_io_wait"), "the admission yield helper is still defined");
     let body = defined.get("begin_port_io").map(|bodies| bodies.join("\n")).expect("begin_port_io exists");
-    let findings: Vec<&str> = ["yield", "relax_port_io_wait", "preempt_disable", "preempt_enable", "Admission::Poll"]
+    let findings: Vec<&str> = ["yield", "relax_port_io_wait", "preemption_hold", "preemption_release", "Admission::Poll"]
         .into_iter()
         .filter(|needle| body.contains(needle))
         .collect();

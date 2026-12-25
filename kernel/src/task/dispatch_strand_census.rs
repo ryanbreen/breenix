@@ -426,7 +426,7 @@ fn census_thread_fn() {
 /// periodic form of that same block/yield/halt shape is
 /// `Scheduler::block_current_for_timer()`, the primitive `sys_nanosleep` and
 /// `test_framework::registry::sleep_current_thread_ms` use, and this is that
-/// sequence verbatim: publish the block, set `need_resched`, then halt until
+/// sequence verbatim: publish the block, set `resched_wanted`, then halt until
 /// the timer wake has moved the thread out of `BlockedOnTimer`.
 /// claim-lint:ok: the shape is `sleep_current_thread_ms` in
 /// kernel/src/test_framework/registry.rs.

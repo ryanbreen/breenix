@@ -27,7 +27,7 @@
 //!   boundary and T had not yet returned to the landing when U read it
 //!   (`preempt_window_witness`): T was switched out by the injected
 //!   interrupt, not by a later one after the window had already run on A,
-//!   such as one in a `preempt_count()` T calls after the landing, which is
+//!   such as one in a `context_count()` T calls after the landing, which is
 //!   rewound to the same window start (#3568). The switch decision may give
 //!   up a pending reschedule when A's dispatch lock is busy, so an injection
 //!   that was not switched, and whose values held, is reported as deferred
@@ -37,13 +37,13 @@
 //!   holds, so T cannot resume on B before A's word is U's.
 //!
 //! Cases (section 23.7(2)):
-//! - R1: `preempt_count()` from depth 0, interrupted before its commit
+//! - R1: `context_count()` from depth 0, interrupted before its commit
 //!   (`ldr`). It must return 0 on B.
-//! - U1: `preempt_disable` from depth 0, interrupted at the routine's entry
+//! - U1: `preemption_hold` from depth 0, interrupted at the routine's entry
 //!   and at each window boundary. T's count on B must be 1.
-//! - U2: `preempt_disable` from depth 0, interrupted after its commit. The
+//! - U2: `preemption_hold` from depth 0, interrupted after its commit. The
 //!   guard mask must refuse the switch: T stays on A with count exactly 1.
-//! - U3: `preempt_enable` from depth 1, interrupted after its commit. T must
+//! - U3: `preemption_release` from depth 1, interrupted after its commit. T must
 //!   resume on B with count 0, and the routine must return the old value 1.
 //! - R2 (DEV-278): the current-thread read `breenix_current_thread_read`
 //!   from depth 0, interrupted before its commit (`ldr`). It must return T's
@@ -51,7 +51,7 @@
 //!
 //! The update window's interior boundaries exist only where the kernel has
 //! an update routine (`percpu::preempt_update_window`). Where updates mask
-//! instead, U1 to U3 run at the entry of `preempt_disable` and after the
+//! instead, U1 to U3 run at the entry of `preemption_hold` and after the
 //! update returns, the only boundaries an interrupt can take there.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -137,9 +137,9 @@ extern "C" {
     fn preempt_window_oracle_landing();
 }
 
-/// U1's entry boundary: the kernel's own `preempt_disable`, entered as a call.
+/// U1's entry boundary: the kernel's own `preemption_hold`, entered as a call.
 extern "C" fn subject_preempt_disable() -> u32 {
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     0
 }
 
@@ -374,7 +374,7 @@ fn subject(boundary: Boundary) {
         return finish(T_NOT_ON_A);
     };
     if boundary.case == Case::U3 {
-        crate::per_cpu_aarch64::preempt_disable();
+        crate::per_cpu_aarch64::preemption_hold();
     }
 
     // SAFETY: masks IRQ and FIQ; the exception return of the injected
@@ -388,7 +388,7 @@ fn subject(boundary: Boundary) {
         // SAFETY: T ran with interrupts enabled before masking.
         unsafe { core::arch::asm!("msr daifclr, #3", options(nomem, nostack, preserves_flags)) };
         if boundary.case == Case::U3 {
-            crate::per_cpu_aarch64::preempt_enable();
+            crate::per_cpu_aarch64::preemption_release();
         }
     };
     if crate::arch_impl::aarch64::cpu::cpu_id() as usize != CPU_A {
@@ -446,10 +446,10 @@ fn subject(boundary: Boundary) {
     // 32 bits, the routines' and the subject's `w0`.
     T_RESULT.store(injection.result, Ordering::SeqCst);
     T_CPU.store(crate::task::scheduler::current_cpu() as u64, Ordering::SeqCst);
-    T_COUNT.store(crate::per_cpu_aarch64::preempt_count(), Ordering::SeqCst);
+    T_COUNT.store(crate::per_cpu_aarch64::context_count(), Ordering::SeqCst);
     T_DONE.store(true, Ordering::SeqCst);
     if matches!(boundary.case, Case::U1 | Case::U2) {
-        crate::per_cpu_aarch64::preempt_enable();
+        crate::per_cpu_aarch64::preemption_release();
     }
 }
 
@@ -474,23 +474,23 @@ fn holder_a() {
     // Read after the ELR: a T that had returned may have been switched out
     // again in a later window (`preempt_window_witness`).
     T_RETURNED_AT_READ.store(T_RETURNED.load(Ordering::SeqCst), Ordering::SeqCst);
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     U_HOLDING.store(true, Ordering::SeqCst);
     let held = spin_until(now_ns() + WAIT_NS, || T_DONE.load(Ordering::SeqCst));
     U_TIMED_OUT.store(!held, Ordering::SeqCst);
-    U_SAW.store(crate::per_cpu_aarch64::preempt_count(), Ordering::SeqCst);
-    crate::per_cpu_aarch64::preempt_enable();
+    U_SAW.store(crate::per_cpu_aarch64::context_count(), Ordering::SeqCst);
+    crate::per_cpu_aarch64::preemption_release();
 }
 
 /// V: keep T off B until U holds A.
 fn holder_b() {
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     V_HOLDING.store(true, Ordering::SeqCst);
     let held = spin_until(now_ns() + WAIT_NS, || {
         U_HOLDING.load(Ordering::SeqCst) || T_DONE.load(Ordering::SeqCst)
     });
     V_TIMED_OUT.store(!held, Ordering::SeqCst);
-    crate::per_cpu_aarch64::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
 }
 
 fn stage_text(stage: Stage) -> (&'static str, u64) {

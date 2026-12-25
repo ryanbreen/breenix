@@ -15,8 +15,8 @@ class NativePreemption(unittest.TestCase):
         # The host seam records entry and release of the guard. Check that the
         # kernel's guard pins the holder, rather than substituting a bare lock.
         panic = (ROOT / 'kernel/src/gpu/panic.rs').read_text()
-        self.assertIn('per_cpu::preempt_disable()', item(panic, 'impl Access {'))
-        self.assertIn('per_cpu::preempt_enable()', item(panic, 'impl Drop for Access {'))
+        self.assertIn('per_cpu::preemption_hold()', item(panic, 'impl Access {'))
+        self.assertIn('per_cpu::preemption_release()', item(panic, 'impl Drop for Access {'))
         run_gpu_host_test('gk208_owner_lock')
 
 

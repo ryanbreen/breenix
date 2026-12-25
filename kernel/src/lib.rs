@@ -703,7 +703,7 @@ pub fn arch_halt_while_blocked() {
     #[cfg(target_arch = "x86_64")]
     {
         if wait_state.1 && task::park::may_switch_now() {
-            task::scheduler::set_need_resched();
+            task::scheduler::set_resched_wanted();
             // SAFETY: the reschedule vector's gate is the reschedule entry,
             // which saves the 15 general-purpose registers and restores them;
             // a software interrupt enters it from here as the tick would from

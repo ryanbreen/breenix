@@ -165,7 +165,7 @@ fn run_fcntl_pm_contention_oracle_x86_once() {
     }
 }
 
-/// #812: x86's `irq_exit()` runs `do_softirq()` only at preempt_count 0, and
+/// #812: x86's `device_irq_end()` runs `run_deferred()` only at context_count 0, and
 /// the oracle's holder is preempt-disabled, so the race this oracle forces on
 /// aarch64 cannot be forced here at all. The oracle reports SKIP with that
 /// reason rather than a PASS it did not earn. Emitted from the same

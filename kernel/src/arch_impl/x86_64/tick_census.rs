@@ -80,7 +80,7 @@ pub fn start() {
 
 /// One CPU's arrival window, on a thread pinned to `cpu`.
 fn window(cpu: usize) {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     x86_64::instructions::interrupts::enable();
     let tsc_hz = super::timer::frequency_hz();
     let entries = TIMER_TICK_TOTAL.get_cpu(cpu);
@@ -94,7 +94,7 @@ fn window(cpu: usize) {
     WINDOW_ENTRIES[cpu].store(TIMER_TICK_TOTAL.get_cpu(cpu) - entries, Ordering::Relaxed);
     WINDOW_IPIS[cpu].store(TIMER_GATE_IPI_SENT.get_cpu(cpu) - ipis, Ordering::Relaxed);
     WINDOW_US[cpu].store((elapsed * 1_000_000 / tsc_hz).max(1), Ordering::Release);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 fn run() {

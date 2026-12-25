@@ -55,9 +55,9 @@ pub struct VirtioReadFailure {
     pub sector: u64,
     pub bytes: usize,
     pub thread: Option<u64>,
-    pub preempt_count: u32,
+    pub context_count: u32,
     pub kill_custody: Option<u64>,
-    pub in_interrupt: bool,
+    pub in_irq_context: bool,
     pub interrupts_enabled: bool,
     pub timer_ready: bool,
     pub gate_locked: bool,
@@ -102,7 +102,7 @@ impl fmt::Display for VirtioReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "virtio_reason={:?} virtio_stage={} virtio_device={} virtio_sector={} virtio_bytes={} virtio_thread={:?} virtio_preempt_count={} virtio_kill_custody={:?} virtio_in_interrupt={} virtio_irqs={} virtio_timer={} virtio_gate_locked={} virtio_gate_wedged={} virtio_pending_token={} virtio_completed_token={} virtio_waiter_thread={} virtio_completed_desc={} virtio_completed_status={} virtio_used_idx={} virtio_last_used_idx={} virtio_device_status={:#x}",
             self.reason, self.stage, self.device, self.sector, self.bytes, self.thread,
-            self.preempt_count, self.kill_custody, u8::from(self.in_interrupt), u8::from(self.interrupts_enabled),
+            self.context_count, self.kill_custody, u8::from(self.in_irq_context), u8::from(self.interrupts_enabled),
             u8::from(self.timer_ready), u8::from(self.gate_locked), u8::from(self.gate_wedged),
             self.pending_token, self.completed_token, self.waiter_thread, self.completed_desc, self.completed_status,
             self.used_idx, self.last_used_idx, self.device_status)

@@ -220,7 +220,7 @@ struct SimCpu {
 }
 
 impl Cpu for SimCpu {
-    fn in_interrupt(&self) -> bool {
+    fn in_irq_context(&self) -> bool {
         self.interrupt
     }
 

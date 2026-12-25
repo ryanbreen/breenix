@@ -4060,10 +4060,10 @@ fn handle_fifo_open(
                         return SyscallResult::Err(e as u64);
                     }
 
-                    crate::per_cpu::preempt_enable();
+                    crate::per_cpu::preemption_release();
                     crate::task::scheduler::yield_current();
                     crate::arch_halt_while_blocked();
-                    crate::per_cpu::preempt_disable();
+                    crate::per_cpu::preemption_hold();
 
                     // Check if we were unblocked (thread state changed from Blocked)
                     let still_blocked = crate::task::scheduler::with_current(|sched| {
