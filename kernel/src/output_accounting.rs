@@ -27,7 +27,7 @@ pub fn count(len: usize, attributed: bool) {
     let len = len as u64;
     if attributed && !PANICKING.load(Ordering::Relaxed) && crate::per_cpu::is_initialized() {
         let counted = crate::arch_without_interrupts(|| {
-            if crate::per_cpu::in_interrupt() {
+            if crate::per_cpu::in_irq_context() {
                 return false;
             }
             match crate::per_cpu::current_thread() {

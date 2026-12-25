@@ -165,7 +165,7 @@ thread_local! {
 }
 pub mod task {
     pub mod waitqueue {
-        pub struct WaitQueueHead;
+        pub struct WaitQueue;
     }
     pub mod thread {
         pub struct CpuAccount {
@@ -177,7 +177,7 @@ pub mod task {
     }
     pub mod scheduler {
         pub const MAX_CPUS: usize = 4;
-        pub fn set_need_resched() {}
+        pub fn set_resched_wanted() {}
         pub fn current_thread_id() -> Option<u64> {
             Some(crate::CURRENT.with(|c| c.get()))
         }

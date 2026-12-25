@@ -77,7 +77,7 @@ impl KillCustody { @CUSTODY@ }
 @CUSTODY_DROP@
 mod per_cpu {
     pub fn current_thread() -> Option<&'static crate::Thread> { Some(&crate::THREAD) }
-    pub fn preempt_count() -> u32 { 1 }
+    pub fn context_count() -> u32 { 1 }
 }
 use per_cpu as per_cpu_aarch64;
 mod arch_impl { pub mod aarch64 { pub mod timer_interrupt {
@@ -97,7 +97,7 @@ mod task {
         /// park_core::wait's order: the condition under the queue, then
         /// publication, which the scheduler refuses when the thread must not
         /// sleep, then the sleep.
-        pub fn wait(_: &crate::WaitQueueHead, mut done: impl FnMut() -> bool, _: Option<u64>, _: WaitMode)
+        pub fn wait(_: &crate::WaitQueue, mut done: impl FnMut() -> bool, _: Option<u64>, _: WaitMode)
             -> Result<WaitEnd, ()> {
             let mut parked = false;
             loop {
@@ -111,11 +111,11 @@ mod task {
         }
     }
 }
-struct WaitQueueHead;
-impl WaitQueueHead {
+struct WaitQueue;
+impl WaitQueue {
     const fn new() -> Self { Self }
-    fn wake_up(&self) {}
-    fn try_wake_up_n_from_irq(&self, _: u32) -> u32 { 0 }
+    fn notify_all(&self) {}
+    fn try_notify_from_irq(&self, _: u32) -> u32 { 0 }
 }
 // The model's gate is not one of REQUEST_GATES, so it has no started writes.
 const MAX_BLOCK_DEVICES: usize = 1;
@@ -140,7 +140,7 @@ fn main() {
     assert!(!THREAD.must_not_sleep(), "request ownership lost its nested custody");
     // The read is issued once only after the gate is acquired. The nested
     // guard also spans its completion wait. It changes no preemption count.
-    assert_eq!(per_cpu::preempt_count(), 1);
+    assert_eq!(per_cpu::context_count(), 1);
     drop(guard);
     assert!(THREAD.must_not_sleep(), "SIGKILL was cleared rather than deferred");
     assert_eq!(THREAD.kill_custody.load(Ordering::Acquire), KILL_PENDING | 1);

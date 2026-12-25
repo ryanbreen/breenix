@@ -8,10 +8,14 @@
 
 use core::mem::offset_of;
 use core::ptr;
-use core::sync::atomic::{compiler_fence, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use x86_64::VirtAddr;
 
 // Import HAL per-CPU operations and traits
+use crate::arch_impl::context_count::{
+    DEFERRED_HOLD_MASK, DEFERRED_HOLD_ONE, DEFERRED_RUNNING, INTERRUPT_CONTEXT, INTERRUPT_ONE, NMI,
+    PREEMPTION_MASK,
+};
 use crate::arch_impl::current::percpu as hal_percpu;
 use crate::arch_impl::PerCpuOps;
 
@@ -22,26 +26,13 @@ use crate::arch_impl::current::constants::{
     PERCPU_DISPATCH_MARK_STATE_OFFSET, PERCPU_DISPATCH_MARK_TID_OFFSET,
     PERCPU_DISPATCH_MARK_WAIT_ITERS_OFFSET,
     PERCPU_EXCEPTION_CLEANUP_CONTEXT_OFFSET, PERCPU_IDLE_THREAD_OFFSET, PERCPU_KERNEL_CR3_OFFSET,
-    PERCPU_KERNEL_STACK_TOP_OFFSET, PERCPU_NEED_RESCHED_OFFSET, PERCPU_NEXT_CR3_OFFSET,
-    PERCPU_PREEMPT_COUNT_OFFSET, PERCPU_QUANTUM_OFFSET, PERCPU_QUANTUM_TICK_OFFSET,
-    PERCPU_SAVED_PROCESS_CR3_OFFSET, PERCPU_SOFTIRQ_PENDING_OFFSET,
+    PERCPU_KERNEL_STACK_TOP_OFFSET, PERCPU_RESCHED_WANTED_OFFSET, PERCPU_NEXT_CR3_OFFSET,
+    PERCPU_CONTEXT_COUNT_OFFSET, PERCPU_QUANTUM_OFFSET, PERCPU_QUANTUM_TICK_OFFSET,
+    PERCPU_SAVED_PROCESS_CR3_OFFSET, PERCPU_DEFERRED_PENDING_OFFSET,
     PERCPU_TSS_OFFSET, PERCPU_USER_RSP_SCRATCH_OFFSET,
 };
 
-// Global tracking counters for irq_enter/irq_exit balance analysis
-static IRQ_ENTER_COUNT: AtomicU64 = AtomicU64::new(0);
-static IRQ_EXIT_COUNT: AtomicU64 = AtomicU64::new(0);
-static MAX_PREEMPT_IMBALANCE: AtomicU64 = AtomicU64::new(0);
-// Fail-closed guard for the preempt bracket (#672). preempt_disable() and
-// preempt_enable() are one protocol: an enable with no matching disable is a
-// protocol violation, not a number to wrap. The x86 HAL decrement is a bare
-// `sub dword ptr gs:[..], 1` on a u32, so before this counter existed an
-// unpaired enable wrapped preempt_count to 0xFFFFFFFF and can_schedule()'s
-// `preempt_count == 0` arms - ordinary timer preemption and yield-driven
-// scheduling - were dead for the rest of that CPU's uptime. The release-build
-// behaviour is now saturate-at-zero plus this counter; debug builds panic on
-// the spot. No logging here: preempt_enable() runs inside spinlock release and
-// on interrupt-return paths.
+/// Unpaired releases since boot.
 static PREEMPT_UNDERFLOW_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Per-CPU data structure with cache-line alignment and stable ABI
@@ -61,19 +52,11 @@ pub struct PerCpuData {
     /// Idle thread pointer (offset 24)
     pub idle_thread: *mut crate::task::thread::Thread,
 
-    /// Preempt count for kernel preemption control (offset 32) - properly aligned u32
-    /// Linux-style bit layout:
-    /// Bits 0-7:   PREEMPT count (8 bits, nested preempt_disable calls)
-    /// Bits 8-15:  SOFTIRQ count (8 bits, nested softirq handlers)
-    /// Bits 16-25: HARDIRQ count (10 bits, nested hardware interrupts)
-    /// Bit 26:     NMI flag (1 bit, in NMI context)
-    /// Bit 27:     Reserved
-    /// Bit 28:     PREEMPT_ACTIVE flag
-    /// Bits 29-31: Reserved
-    pub preempt_count: u32,
+    /// Execution-context counter (offset 32)
+    pub context_count: u32,
 
     /// Reschedule needed flag (offset 36) - u8 for compact layout
-    pub need_resched: u8,
+    pub resched_wanted: u8,
 
     /// Explicit padding to maintain alignment (offset 37-39)
     _pad: [u8; 3],
@@ -84,8 +67,8 @@ pub struct PerCpuData {
     /// TSS pointer for this CPU (offset 48)
     pub tss: *mut x86_64::structures::tss::TaskStateSegment,
 
-    /// Softirq pending bitmap (offset 56) - 32 bits for different softirq types
-    pub softirq_pending: u32,
+    /// Posted work, a bit for each kind (offset 56)
+    pub deferred_pending: u32,
 
     /// Padding to align next_cr3 (offset 60-63)
     _pad2: u32,
@@ -107,27 +90,11 @@ pub struct PerCpuData {
     /// and need to allow scheduling from kernel mode
     pub exception_cleanup_context: u8,
 
-    /// Padding to align diagnostic fields (offset 89-95)
+    /// Padding (offset 89-95)
     _pad3: [u8; 7],
 
-    // === Context Switch Diagnostics (Ultra-low overhead) ===
-    // These fields detect state corruption during context switches without
-    // adding logging overhead to the hot path. Based on seL4/Linux patterns.
-    /// Pre-switch canary (offset 96): RSP ^ CR3 | MAGIC_PRE
-    /// Set before context switch, verified after to detect corruption
-    pub switch_pre_canary: u64,
-
-    /// Post-switch canary (offset 104): RSP ^ CR3 | MAGIC_POST
-    /// Set after context switch for comparison with pre-canary
-    pub switch_post_canary: u64,
-
-    /// TSC timestamp (offset 112): rdtsc value when context switch started
-    /// Used to detect stuck transitions (timeout detection)
-    pub switch_tsc: u64,
-
-    /// Switch violation count (offset 120): Number of detected violations
-    /// Incremented atomically on canary mismatch
-    pub switch_violations: u64,
+    /// Unused (offset 96-127)
+    _unused: [u64; 4],
 
     // === Dispatch mark (#772) ===
     // The resume frame the most recent completed dispatch installed on this
@@ -135,9 +102,7 @@ pub struct PerCpuData {
     // the frame they see against this pair to count an identical-frame
     // observation -- a wait-loop revisit census since ruling R113
     // (2026-09-03) retired the proxy, not a defect
-    // census. These five words come out of the padding that already followed
-    // `switch_violations`, so the struct keeps its 192-byte size and no offset
-    // above moves.
+    // census. The struct keeps its 192-byte size.
     /// Resume RIP recorded by the last completed dispatch (offset 128)
     pub dispatch_mark_rip: u64,
 
@@ -180,49 +145,6 @@ pub struct PerCpuData {
     _pad_final: [u8; 8],
 }
 
-// Linux-style preempt_count bit layout constants
-// Matches Linux kernel's exact bit partitioning
-#[allow(dead_code)]
-const PREEMPT_BITS: u32 = 8;
-#[allow(dead_code)]
-const SOFTIRQ_BITS: u32 = 8;
-#[allow(dead_code)]
-const HARDIRQ_BITS: u32 = 10; // Linux uses 10 bits for HARDIRQ
-#[allow(dead_code)]
-const NMI_BITS: u32 = 1; // Linux uses 1 bit for NMI
-
-#[allow(dead_code)]
-const PREEMPT_SHIFT: u32 = 0;
-#[allow(dead_code)]
-const SOFTIRQ_SHIFT: u32 = PREEMPT_SHIFT + PREEMPT_BITS; // 8
-#[allow(dead_code)]
-const HARDIRQ_SHIFT: u32 = SOFTIRQ_SHIFT + SOFTIRQ_BITS; // 16
-#[allow(dead_code)]
-const NMI_SHIFT: u32 = HARDIRQ_SHIFT + HARDIRQ_BITS; // 26
-
-/// Mask of the PREEMPT nesting bits - the only field preempt_disable()/
-/// preempt_enable() move, and the field the underflow guard consults.
-const PREEMPT_MASK: u32 = ((1 << PREEMPT_BITS) - 1) << PREEMPT_SHIFT; // 0x000000FF
-#[allow(dead_code)]
-const SOFTIRQ_MASK: u32 = ((1 << SOFTIRQ_BITS) - 1) << SOFTIRQ_SHIFT; // 0x0000FF00
-#[allow(dead_code)]
-const HARDIRQ_MASK: u32 = ((1 << HARDIRQ_BITS) - 1) << HARDIRQ_SHIFT; // 0x03FF0000
-#[allow(dead_code)]
-const NMI_MASK: u32 = ((1 << NMI_BITS) - 1) << NMI_SHIFT; // 0x04000000
-
-#[allow(dead_code)]
-const PREEMPT_ACTIVE: u32 = 1 << 28;
-
-// Increment values for each nesting level
-#[allow(dead_code)]
-const PREEMPT_OFFSET: u32 = 1 << PREEMPT_SHIFT;
-#[allow(dead_code)]
-const SOFTIRQ_OFFSET: u32 = 1 << SOFTIRQ_SHIFT;
-#[allow(dead_code)]
-const HARDIRQ_OFFSET: u32 = 1 << HARDIRQ_SHIFT;
-#[allow(dead_code)]
-const NMI_OFFSET: u32 = 1 << NMI_SHIFT;
-
 // Compile-time assertions to verify HAL constants match struct layout
 // These use offset_of! to get actual offsets and compare with HAL constants
 // If any assertion fails, the HAL constant is out of sync with the struct
@@ -244,11 +166,11 @@ const _: () = assert!(
     "PERCPU_IDLE_THREAD_OFFSET mismatch with struct layout"
 );
 const _: () = assert!(
-    offset_of!(PerCpuData, preempt_count) == PERCPU_PREEMPT_COUNT_OFFSET,
+    offset_of!(PerCpuData, context_count) == PERCPU_CONTEXT_COUNT_OFFSET,
     "PERCPU_PREEMPT_COUNT_OFFSET mismatch with struct layout"
 );
 const _: () = assert!(
-    offset_of!(PerCpuData, need_resched) == PERCPU_NEED_RESCHED_OFFSET,
+    offset_of!(PerCpuData, resched_wanted) == PERCPU_RESCHED_WANTED_OFFSET,
     "PERCPU_NEED_RESCHED_OFFSET mismatch with struct layout"
 );
 const _: () = assert!(
@@ -260,8 +182,8 @@ const _: () = assert!(
     "PERCPU_TSS_OFFSET mismatch with struct layout"
 );
 const _: () = assert!(
-    offset_of!(PerCpuData, softirq_pending) == PERCPU_SOFTIRQ_PENDING_OFFSET,
-    "PERCPU_SOFTIRQ_PENDING_OFFSET mismatch with struct layout"
+    offset_of!(PerCpuData, deferred_pending) == PERCPU_DEFERRED_PENDING_OFFSET,
+    "PERCPU_DEFERRED_PENDING_OFFSET mismatch with struct layout"
 );
 const _: () = assert!(
     offset_of!(PerCpuData, next_cr3) == PERCPU_NEXT_CR3_OFFSET,
@@ -310,7 +232,7 @@ const _: () = assert!(
 
 // Alignment assertions
 const _: () = assert!(
-    PERCPU_PREEMPT_COUNT_OFFSET % 4 == 0,
+    PERCPU_CONTEXT_COUNT_OFFSET % 4 == 0,
     "preempt_count must be 4-byte aligned"
 );
 const _: () = assert!(
@@ -330,13 +252,6 @@ const _: () = assert!(
     "PerCpuData must be 192 bytes (aligned to 64)"
 );
 
-// Verify bit layout matches Linux kernel
-const _: () = assert!(PREEMPT_MASK == 0x000000FF, "PREEMPT_MASK incorrect");
-const _: () = assert!(SOFTIRQ_MASK == 0x0000FF00, "SOFTIRQ_MASK incorrect");
-const _: () = assert!(HARDIRQ_MASK == 0x03FF0000, "HARDIRQ_MASK incorrect");
-const _: () = assert!(NMI_MASK == 0x04000000, "NMI_MASK incorrect");
-const _: () = assert!(NMI_SHIFT == 26, "NMI_SHIFT must be 26 to match Linux");
-
 impl PerCpuData {
     /// Create a new per-CPU data structure
     pub const fn new(cpu_id: usize) -> Self {
@@ -345,22 +260,19 @@ impl PerCpuData {
             current_thread: ptr::null_mut(),
             kernel_stack_top: 0,
             idle_thread: ptr::null_mut(),
-            preempt_count: 0,
-            need_resched: 0,
+            context_count: 0,
+            resched_wanted: 0,
             _pad: [0; 3],
             user_rsp_scratch: 0,
             tss: ptr::null_mut(),
-            softirq_pending: 0,
+            deferred_pending: 0,
             _pad2: 0,
             next_cr3: 0,
             kernel_cr3: 0,
             saved_process_cr3: 0,
             exception_cleanup_context: 0,
             _pad3: [0; 7],
-            switch_pre_canary: 0,
-            switch_post_canary: 0,
-            switch_tsc: 0,
-            switch_violations: 0,
+            _unused: [0; 4],
             dispatch_mark_rip: 0,
             dispatch_mark_rsp: 0,
             dispatch_mark_tid: 0,
@@ -469,10 +381,10 @@ pub fn init() {
         hal_percpu::read_kernel_gs_base()
     );
 
-    // Verify preempt_count read/write cycle
-    let initial_preempt = hal_percpu::X86PerCpu::preempt_count();
-    hal_percpu::X86PerCpu::preempt_disable();
-    let after_disable = hal_percpu::X86PerCpu::preempt_count();
+    // Verify context_count read/write cycle
+    let initial_preempt = hal_percpu::X86PerCpu::context_count();
+    hal_percpu::X86PerCpu::preemption_hold();
+    let after_disable = hal_percpu::X86PerCpu::context_count();
     if after_disable != initial_preempt + 1 {
         panic!(
             "HAL verification failed: preempt_disable did not increment (expected {}, got {})",
@@ -480,8 +392,8 @@ pub fn init() {
             after_disable
         );
     }
-    hal_percpu::X86PerCpu::preempt_enable();
-    let after_enable = hal_percpu::X86PerCpu::preempt_count();
+    hal_percpu::X86PerCpu::preemption_release();
+    let after_enable = hal_percpu::X86PerCpu::context_count();
     if after_enable != initial_preempt {
         panic!(
             "HAL verification failed: preempt_enable did not restore (expected {}, got {})",
@@ -666,244 +578,137 @@ pub fn set_kernel_stack_top(stack_top: u64) {
     }
 }
 
-/// Check if we need to reschedule
-pub fn need_resched() -> bool {
-    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        // Use HAL for GS-relative access
-        hal_percpu::X86PerCpu::need_resched()
-    } else {
-        false
-    }
-}
-
-/// Set the reschedule needed flag
-pub fn set_need_resched(need: bool) {
-    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        // Use HAL for GS-relative access
-        unsafe {
-            hal_percpu::X86PerCpu::set_need_resched(need);
-        }
-    }
-}
-
-/// Check if we're executing a hardware IRQ, NMI, or softirq.
-pub fn in_interrupt() -> bool {
-    // Use HAL for interrupt context check
-
-    hal_percpu::X86PerCpu::in_interrupt()
-}
-
-/// Check if we're in hardware interrupt context
-pub fn in_hardirq() -> bool {
-    // Use HAL for hardirq context check
-
-    hal_percpu::X86PerCpu::in_hardirq()
-}
-
-/// Check if we're in softirq context
-pub fn in_softirq() -> bool {
-    // Use HAL for softirq context check
-    hal_percpu::X86PerCpu::in_softirq()
-}
-
-/// Check if we're executing a softirq rather than merely disabling bottom halves.
-pub fn in_serving_softirq() -> bool {
-    hal_percpu::X86PerCpu::in_serving_softirq()
-}
-
-/// Return the complete softirq field, including bottom-half disable nesting.
-pub fn softirq_count() -> u32 {
-    hal_percpu::X86PerCpu::softirq_count()
-}
-
-/// Check if we're in NMI context
-pub fn in_nmi() -> bool {
-    // Use HAL for NMI context check
-    hal_percpu::X86PerCpu::in_nmi()
-}
-
-/// Enter hardware IRQ context (called by interrupt handlers)
-pub fn irq_enter() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "irq_enter called before per-CPU initialization"
-    );
-
-    // Track irq_enter calls for balance analysis
-    IRQ_ENTER_COUNT.fetch_add(1, Ordering::Relaxed);
-
-    // Use HAL for atomic GS-relative increment
-    unsafe {
-        hal_percpu::X86PerCpu::irq_enter();
-    }
-
-    // LOGGING REMOVED: All logging removed to prevent serial lock deadlock
-}
-
-/// Exit hardware IRQ context
-pub fn irq_exit() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "irq_exit called before per-CPU initialization"
-    );
-
-    // Debug-only underflow check: verify we're in hardirq context before decrementing
-    #[cfg(debug_assertions)]
-    {
-        let count_before = hal_percpu::X86PerCpu::preempt_count();
-        debug_assert!(
-            (count_before & HARDIRQ_MASK) != 0,
-            "irq_exit called but HARDIRQ count is already 0 (preempt_count={:#x})",
-            count_before
-        );
-    }
-
-    // Track irq_exit calls for balance analysis
-    IRQ_EXIT_COUNT.fetch_add(1, Ordering::Relaxed);
-
-    // Check for imbalance
-    let enters = IRQ_ENTER_COUNT.load(Ordering::Relaxed);
-    let exits = IRQ_EXIT_COUNT.load(Ordering::Relaxed);
-    if enters > exits {
-        let imbalance = enters - exits;
-        MAX_PREEMPT_IMBALANCE.fetch_max(imbalance, Ordering::Relaxed);
-    }
-
-    // Use HAL for atomic GS-relative decrement
-    unsafe {
-        hal_percpu::X86PerCpu::irq_exit();
-    }
-
-    // LOGGING REMOVED: All logging removed to prevent serial lock deadlock
-
-    // A PREEMPT section may hold a handler's lock. Leave its work pending;
-    // the outermost preempt_enable() drains it after those locks are released.
-    run_pending_softirqs();
-}
-
-/// Dispatch only outside PREEMPT, hardirq, softirq/BH-disable and NMI context.
+/// Whether this CPU has been asked to reschedule.
 #[inline(always)]
-fn run_pending_softirqs() {
-    if hal_percpu::X86PerCpu::preempt_count() == 0 && softirq_pending() != 0 {
-        // preempt_enable() can run with IRQs enabled. Exclude a local IRQ or
-        // migration between the eligibility check and entering softirq context,
-        // then recheck this CPU's state after masking.
-        crate::arch_without_interrupts(|| {
-            if hal_percpu::X86PerCpu::preempt_count() == 0 && softirq_pending() != 0 {
-                do_softirq();
-            }
-        });
+pub fn resched_wanted() -> bool {
+    PER_CPU_INITIALIZED.load(Ordering::Acquire) && hal_percpu::X86PerCpu::resched_wanted()
+}
+
+/// Ask this CPU to reschedule, or withdraw the request. Nothing switches here:
+/// the next interrupt exit or system-call exit reads it.
+#[inline(always)]
+pub fn set_resched_wanted(need: bool) {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::set_resched_wanted(need);
     }
 }
 
-/// Enter NMI context (Non-Maskable Interrupt)
-pub fn nmi_enter() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "nmi_enter called before per-CPU initialization"
-    );
+/// Whether this CPU serves a device interrupt, an NMI, or deferred work: its
+/// code runs on top of a thread and may not sleep. A thread that only holds
+/// deferred work off is not in interrupt context.
+#[inline(always)]
+pub fn in_irq_context() -> bool {
+    context_count() & INTERRUPT_CONTEXT != 0
+}
 
-    // Use HAL for atomic GS-relative increment (includes compiler fences)
-    unsafe {
-        hal_percpu::X86PerCpu::nmi_enter();
+/// Whether this CPU is handling a device interrupt.
+#[inline(always)]
+pub fn in_device_irq() -> bool {
+    PER_CPU_INITIALIZED.load(Ordering::Acquire) && hal_percpu::X86PerCpu::in_device_irq()
+}
+
+/// Whether deferred work cannot start here: it runs, or a thread holds it off.
+#[inline(always)]
+pub fn deferred_held() -> bool {
+    PER_CPU_INITIALIZED.load(Ordering::Acquire) && hal_percpu::X86PerCpu::deferred_held()
+}
+
+/// Whether this CPU is running deferred work.
+#[inline(always)]
+pub fn in_deferred() -> bool {
+    context_count() & DEFERRED_RUNNING != 0
+}
+
+/// How many holds keep deferred work off this CPU.
+pub fn deferred_depth() -> u32 {
+    (context_count() & DEFERRED_HOLD_MASK) / DEFERRED_HOLD_ONE
+}
+
+/// Whether this CPU is handling an NMI.
+#[inline(always)]
+pub fn in_nmi_context() -> bool {
+    context_count() & NMI != 0
+}
+
+/// A device interrupt's handling begins. Interrupts are masked.
+#[inline(always)]
+pub fn device_irq_begin() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(INTERRUPT_ONE);
     }
 }
 
-/// Exit NMI context
-pub fn nmi_exit() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "nmi_exit called before per-CPU initialization"
-    );
-
-    // Debug-only underflow check: verify we're in NMI context before decrementing
-    #[cfg(debug_assertions)]
-    {
-        let count_before = hal_percpu::X86PerCpu::preempt_count();
-        debug_assert!(
-            (count_before & NMI_MASK) != 0,
-            "nmi_exit called but NMI count is already 0 (preempt_count={:#x})",
-            count_before
-        );
+/// A device interrupt's handling ends, with interrupts still masked. When the
+/// interrupted code held nothing, the deferred work posted on this CPU runs
+/// now. When it held a lock, which that work might want, the release of the
+/// last hold runs it.
+#[inline(always)]
+pub fn device_irq_end() {
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return;
     }
-
-    // Use HAL for atomic GS-relative decrement (includes compiler fences)
-    // NMIs never schedule
-    unsafe {
-        hal_percpu::X86PerCpu::nmi_exit();
+    hal_percpu::X86PerCpu::lower(INTERRUPT_ONE);
+    if hal_percpu::X86PerCpu::context_count() == 0 && deferred_pending() != 0 {
+        run_posted_work();
     }
 }
 
-/// Enter softirq context (software interrupt / bottom half)
-pub fn softirq_enter() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "softirq_enter called before per-CPU initialization"
-    );
+/// Run the deferred work posted on this CPU, whose count is 0. Interrupts stay
+/// masked meanwhile: the holds that x86-64 handlers take do not mask them, and
+/// an interrupt handler may want the same lock.
+#[cold]
+fn run_posted_work() {
+    crate::arch_without_interrupts(|| {
+        crate::task::deferred_work::run_deferred();
+    });
+}
 
-    // Use HAL for atomic GS-relative increment (includes compiler fences)
-    unsafe {
-        hal_percpu::X86PerCpu::softirq_enter();
+/// An NMI's handling begins.
+pub fn nmi_begin() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(NMI);
     }
 }
 
-/// Disable bottom-half execution without entering softirq execution context.
-pub fn bh_disable() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "bh_disable called before per-CPU initialization"
-    );
-    hal_percpu::X86PerCpu::bh_disable();
+/// An NMI's handling ends. It runs no deferred work: an NMI can interrupt code
+/// that masked interrupts to keep that work out.
+pub fn nmi_end() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::lower(NMI);
+    }
 }
 
-/// Re-enable bottom-half execution.
-pub fn bh_enable() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "bh_enable called before per-CPU initialization"
-    );
-
-    #[cfg(debug_assertions)]
-    {
-        let count_before = hal_percpu::X86PerCpu::preempt_count();
-        debug_assert!(
-            (count_before & SOFTIRQ_MASK) >= 2 * SOFTIRQ_OFFSET,
-            "bh_enable called but bottom halves are not disabled (preempt_count={:#x})",
-            count_before
-        );
+/// This CPU starts to run deferred work.
+#[inline(always)]
+pub fn deferred_begin() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(DEFERRED_RUNNING);
     }
-
-    hal_percpu::X86PerCpu::bh_enable();
 }
 
-/// Exit softirq context
-pub fn softirq_exit() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "softirq_exit called before per-CPU initialization"
-    );
-
-    // Debug-only underflow check: verify we're in softirq context before decrementing
-    #[cfg(debug_assertions)]
-    {
-        let count_before = hal_percpu::X86PerCpu::preempt_count();
-        debug_assert!(
-            (count_before & SOFTIRQ_OFFSET) != 0,
-            "softirq_exit called but SOFTIRQ count is already 0 (preempt_count={:#x})",
-            count_before
-        );
+/// Keep deferred work from starting on this CPU. Holds nest.
+#[inline(always)]
+pub fn deferred_hold() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::raise(DEFERRED_HOLD_ONE);
     }
+}
 
-    // Use HAL for atomic GS-relative decrement (includes compiler fences)
-    unsafe {
-        hal_percpu::X86PerCpu::softirq_exit();
+/// Give one hold on deferred work back. The caller runs what was posted
+/// meanwhile, once it has released what the hold protected (`NetLockGuard`).
+#[inline(always)]
+pub fn deferred_release() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::lower(DEFERRED_HOLD_ONE);
     }
+}
 
-    // Note: We intentionally do NOT call preempt_schedule_irq() or try_schedule() here.
-    // The need_resched flag is checked by the assembly interrupt return path,
-    // which handles both the schedule() call and the actual context switch atomically.
-    // Calling schedule() from Rust code without an immediate context switch
-    // would desync scheduler state from reality (see scheduler.rs ARCHITECTURAL CONSTRAINT).
+/// This CPU stops running deferred work.
+#[inline(always)]
+pub fn deferred_end() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::lower(DEFERRED_RUNNING);
+    }
 }
 
 /// Get the idle thread from per-CPU data
@@ -1015,226 +820,104 @@ pub fn set_user_rsp_scratch(rsp: u64) {
     }
 }
 
-/// Increment preempt count (disable kernel preemption)
-/// Only manipulates the PREEMPT bits (0-7), not interrupt counts
-/// CRITICAL: Must only be called after per_cpu::init() with interrupts disabled until then
-///
-/// NOTE on compiler fences: This function adds fences because the HAL's preempt_disable()
-/// is a minimal trait implementation without fences. In contrast, irq_enter/exit, nmi_enter/exit,
-/// and softirq_enter/exit wrappers don't add fences because their HAL implementations already
-/// include them.
-pub fn preempt_disable() {
-    // Per-CPU data must be initialized before any preemption operations
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_disable called before per-CPU initialization"
-    );
-
-    // Compiler barrier before incrementing preempt count
-    compiler_fence(Ordering::Acquire);
-
-    // Use HAL for atomic GS-relative increment
-
-    hal_percpu::X86PerCpu::preempt_disable();
-
-    // Compiler barrier after incrementing preempt count
-    compiler_fence(Ordering::Release);
-
-    // CRITICAL: Do NOT use log:: macros here as they may recursively call preempt_disable!
-}
-
-/// Decrement preempt count (enable kernel preemption)
-/// Only manipulates the PREEMPT bits (0-7), not interrupt counts
-/// May trigger scheduling if preempt count reaches 0 and not in interrupt context
-/// CRITICAL: Must only be called after per_cpu::init() with interrupts disabled until then
-pub fn preempt_enable() {
-    // Per-CPU data must be initialized before any preemption operations
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_enable called before per-CPU initialization"
-    );
-
-    // Compiler barrier before decrementing preempt count
-    compiler_fence(Ordering::Acquire);
-
-    // Fail-closed underflow guard (#672): decrementing PREEMPT bits that are
-    // already zero means some path released a brake it never took. Saturate at
-    // zero and count it rather than wrapping to 0xFFFFFFFF, which would leave
-    // this CPU with clean preemptive scheduling structurally disabled. Debug
-    // builds make it fatal; release builds post one deferred PREEMPT_FAULT
-    // receipt (E24 ledger 703) and keep the total readable via
-    // preempt_underflow_count(). Only the
-    // PREEMPT bits are consulted, matching what this function decrements - the
-    // softirq/hardirq/NMI fields have their own enter/exit wrappers.
-    // claim-lint:ok: tests/preempt_bracket_structure.rs pins this guard's shape.
-    //
-    // The check and the decrement are not one atomic read-modify-write, and they
-    // do not need to be: preempt_count is per-CPU, the PREEMPT field is moved
-    // only by paired disable/enable calls on this same CPU, and an interrupt
-    // taken in the window moves the HARDIRQ/SOFTIRQ fields and restores whatever
-    // it did to the PREEMPT field before returning. The decrement it guards was
-    // already a non-atomic `sub` on the same per-CPU word.
-    let count = hal_percpu::X86PerCpu::preempt_count();
-    if count & PREEMPT_MASK == 0 {
-        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
-        crate::task::preempt_fault::underflow(count);
-        debug_assert!(
-            false,
-            "preempt_enable() underflow: PREEMPT bits already zero (unpaired release)"
-        );
-        compiler_fence(Ordering::Release);
-        return;
+/// Keep this CPU from switching threads. Holds nest, and the thread that takes
+/// one gives it back on the same CPU, which the hold itself ensures.
+#[inline(always)]
+pub fn preemption_hold() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::preemption_hold();
     }
-
-    // Use HAL for atomic GS-relative decrement
-
-    hal_percpu::X86PerCpu::preempt_enable();
-
-    // Compiler barrier after decrementing preempt count
-    compiler_fence(Ordering::Release);
-
-    // Complete work deferred by irq_exit() inside the section just released.
-    // Nested PREEMPT and interrupt/BH-disable contexts remain excluded.
-    run_pending_softirqs();
-
-    // CRITICAL: Disable logging to prevent recursion issues
-
-    // Check if we should schedule after preempt_enable
-    // Note: We intentionally do NOT call try_schedule() or clear need_resched here.
-    // The syscall return path and timer interrupt return path both check
-    // need_resched and call check_need_resched_and_switch() which performs
-    // the actual context switch with proper register save/restore.
 }
 
-/// Release one preemption level without draining pending softirqs, for the
-/// release of a `sync::IrqSpinLock` (E2.6a). That section ran with interrupts
-/// masked, so the work `irq_exit()` defers comes from outside it, and the drain
-/// would run softirq handlers inside the caller's own masked region, where an
-/// `IrqSafeMutex` release did not run them before E2.6a. The #672 underflow
-/// guard is the same as `preempt_enable()`'s.
-pub fn preempt_enable_no_softirq() {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_enable_no_softirq called before per-CPU initialization"
-    );
-    compiler_fence(Ordering::Acquire);
-    let count = hal_percpu::X86PerCpu::preempt_count();
-    if count & PREEMPT_MASK == 0 {
-        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
-        crate::task::preempt_fault::underflow(count);
-        debug_assert!(
-            false,
-            "preempt_enable_no_softirq() underflow: PREEMPT bits already zero (unpaired release)"
-        );
-        compiler_fence(Ordering::Release);
-        return;
-    }
-    hal_percpu::X86PerCpu::preempt_enable();
-    compiler_fence(Ordering::Release);
-}
-
-/// Get current preempt count
-pub fn preempt_count() -> u32 {
-    debug_assert!(
-        PER_CPU_INITIALIZED.load(Ordering::Acquire),
-        "preempt_count called before per-CPU initialization"
-    );
-
-    // Use HAL for GS-relative access
-
-    hal_percpu::X86PerCpu::preempt_count()
-}
-
-/// Clear PREEMPT_ACTIVE bit (bit 28) from preempt_count
+/// Give one preemption hold back. The release that leaves this CPU holding
+/// nothing runs the deferred work that waited for it. A wanted reschedule
+/// waits for the next interrupt or system-call exit.
 ///
-/// This is called after a context switch completes to clear the flag that was
-/// protecting the OLD thread's syscall return path. The NEW thread is not in
-/// syscall return, so the flag should not persist.
-///
-/// Linux clears PREEMPT_ACTIVE in schedule_tail() after a context switch.
-/// We follow the same pattern here.
-pub fn clear_preempt_active() {
+/// A release without a hold leaves the count alone, and is counted and
+/// reported: a borrow would reach the fields above.
+#[inline(always)]
+pub fn preemption_release() {
     if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
         return;
     }
-
-    // Use HAL for atomic GS-relative bit clear
-    unsafe {
-        hal_percpu::X86PerCpu::clear_preempt_active();
+    let count = hal_percpu::X86PerCpu::context_count();
+    if count & PREEMPTION_MASK == 0 {
+        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+        crate::task::preempt_fault::underflow(count);
+        return;
+    }
+    hal_percpu::X86PerCpu::preemption_release();
+    if count == 1 && deferred_pending() != 0 {
+        run_posted_work();
     }
 }
 
-/// Get pending softirq bitmap
-pub fn softirq_pending() -> u32 {
+/// `preemption_release` for a lock that still has interrupts masked: it runs
+/// no deferred work. An interrupt could not have posted any since the lock
+/// masked them, and what the holder posted runs at the next interrupt's exit.
+#[inline(always)]
+pub fn preemption_release_quiet() {
+    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        return;
+    }
+    let count = hal_percpu::X86PerCpu::context_count();
+    if count & PREEMPTION_MASK == 0 {
+        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+        crate::task::preempt_fault::underflow(count);
+        return;
+    }
+    hal_percpu::X86PerCpu::preemption_release();
+}
+
+/// This CPU's context count (`arch_impl::context_count`). It is 0 when the CPU
+/// may switch threads.
+#[inline(always)]
+pub fn context_count() -> u32 {
     if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
         return 0;
     }
-
-    // Use HAL for GS-relative access
-    hal_percpu::X86PerCpu::softirq_pending()
+    hal_percpu::X86PerCpu::context_count()
 }
 
-/// Set softirq pending bit
-#[allow(dead_code)]
-pub fn raise_softirq(nr: u32) {
-    debug_assert!(nr < 32, "Invalid softirq number");
+/// How many preemption holds this CPU's counter records.
+#[inline(always)]
+pub fn preemption_depth() -> u32 {
+    context_count() & PREEMPTION_MASK
+}
 
+/// Close this CPU's return window. The caller goes on from an exit whose
+/// register restore has been given up for another return.
+#[inline(always)]
+pub fn clear_return_guard() {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        // SAFETY: the caller has abandoned the return, as above.
+        unsafe { hal_percpu::X86PerCpu::clear_return_guard() };
+    }
+}
+
+/// The deferred work posted on this CPU, a bit for each kind.
+#[inline(always)]
+pub fn deferred_pending() -> u32 {
     if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        return;
+        return 0;
     }
+    hal_percpu::X86PerCpu::deferred_pending()
+}
 
-    // Use HAL for atomic GS-relative bit set
-    unsafe {
-        hal_percpu::X86PerCpu::raise_softirq(nr);
+/// Post the deferred work of kind `nr` on this CPU.
+#[inline(always)]
+pub fn post_deferred(nr: u32) {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::post_deferred(1 << nr);
     }
 }
 
-/// Clear softirq pending bit
-pub fn clear_softirq(nr: u32) {
-    debug_assert!(nr < 32, "Invalid softirq number");
-
-    if !PER_CPU_INITIALIZED.load(Ordering::Acquire) {
-        return;
+/// Withdraw the deferred work of kind `nr` posted on this CPU.
+#[inline(always)]
+pub fn clear_deferred(nr: u32) {
+    if PER_CPU_INITIALIZED.load(Ordering::Acquire) {
+        hal_percpu::X86PerCpu::clear_deferred(1 << nr);
     }
-
-    // Use HAL for atomic GS-relative bit clear
-    unsafe {
-        hal_percpu::X86PerCpu::clear_softirq(nr);
-    }
-}
-
-/// Process pending softirqs
-/// This is called from irq_exit() when returning to non-interrupt context
-///
-/// Delegates to the softirqd subsystem if initialized, otherwise uses a
-/// basic fallback that just clears pending bits.
-pub fn do_softirq() {
-    // Don't process softirqs from nested execution or while bottom halves are disabled.
-    if in_interrupt() || in_softirq() {
-        return;
-    }
-
-    // Delegate to softirqd if initialized (has proper handler dispatch)
-    if crate::task::softirqd::is_initialized() {
-        crate::task::softirqd::do_softirq();
-        return;
-    }
-
-    // Fallback: basic implementation before softirqd is ready
-    // Just clear the pending bits without calling handlers
-    softirq_enter();
-
-    let pending = softirq_pending();
-    if pending != 0 {
-        // NOTE: No logging here - this runs in interrupt exit path
-        for nr in 0..32 {
-            if (pending & (1 << nr)) != 0 {
-                clear_softirq(nr);
-            }
-        }
-    }
-
-    softirq_exit();
 }
 
 /// Get the target CR3 for next IRETQ
@@ -1515,9 +1198,9 @@ const _: () = assert!(
     "dispatch mark states must be distinct"
 );
 
-/// Check if we can schedule (preempt_count == 0 and returning to userspace)
+/// Check if we can schedule (context_count == 0 and returning to userspace)
 pub fn can_schedule(saved_cs: u64) -> bool {
-    let current_preempt = preempt_count();
+    let current_preempt = context_count();
     let returning_to_userspace = (saved_cs & 3) == 3;
 
     // CRITICAL: Check if current_thread is set before accessing scheduler.
@@ -1555,7 +1238,7 @@ pub fn can_schedule(saved_cs: u64) -> bool {
     // BlockedOnTimer and BlockedOnIO, which meant a thread parked in
     // sys_nanosleep's or a device wait's HLT loop was never recognized as
     // blocked here. On a single CPU, with nothing else forcing a reschedule
-    // (not returning to userspace, not idle, need_resched already consumed),
+    // (not returning to userspace, not idle, resched_wanted already consumed),
     // that starved every OTHER ready thread indefinitely -- reproduced by
     // #673's init, whose infinite reap loop nanosleep()s between waitpid
     // attempts and is the first x86 production thread to ever call nanosleep
@@ -1577,28 +1260,28 @@ pub fn can_schedule(saved_cs: u64) -> bool {
     // The real reason BlockedOnIO stays out is narrower: it is the ONLY one
     // of the five states the boot thread can hold while #673's own
     // production-init brake is up (`launch_x86_production_init()`'s caller
-    // in main.rs holds `preempt_disable()` across the disk-backed ext2 read
+    // in main.rs holds `preemption_hold()` across the disk-backed ext2 read
     // that loads `/sbin/init`) -- the boot thread does not nanosleep, wait
     // on a child, or receive a signal during that read. Today the one path
     // that sets BlockedOnIO for that read
     // (`Completion::wait_timeout_uninterruptible()`, drivers/virtio/block.rs
-    // -> task/completion.rs) already calls `preempt_enable()` of its own
+    // -> task/completion.rs) already calls `preemption_release()` of its own
     // accord before setting the state and restores the brake afterward, so
     // recognizing it here would not currently defeat that specific brake --
-    // but other BlockedOnIO producers on x86 (the WaitQueueHead-based
-    // `prepare_to_wait(BlockedOnIO)` call sites in
+    // but other BlockedOnIO producers on x86 (the WaitQueue-based
+    // `begin_wait(BlockedOnIO)` call sites in
     // drivers/virtio/{block,block_mmio,sound,sound_mmio}.rs and
     // syscall/graphics.rs) make no such promise, and nothing here proves
     // every future BlockedOnIO producer will. Recognizing it unconditionally
     // would trade a proof for an observation. Leaving it out does not reopen
     // anything: it was never recognized here before #673 either. This is the
-    // documented, still-open gap between preempt_count and scheduling
+    // documented, still-open gap between context_count and scheduling
     // admission during a boot-thread disk-completion wait (#666, #508); if a
     // future device-wait starvation needs BlockedOnIO recognized here too,
     // that is a #666/#508 fix in its own right (establishing the invariant
     // across every producer first), not a side effect of this one.
     // When a thread blocks, it enters an HLT loop waiting for an interrupt.
-    // When a thread terminates, it sets need_resched and expects immediate switch.
+    // When a thread terminates, it sets resched_wanted and expects immediate switch.
     // The timer interrupt should be able to switch to another thread.
     let current_thread_blocked_or_terminated =
         crate::task::scheduler::with_current(|sched| {
@@ -1614,18 +1297,16 @@ pub fn can_schedule(saved_cs: u64) -> bool {
         })
         .unwrap_or(false);
 
-    // Check if need_resched is set - kernel threads use yield_current() which sets this flag
-    let need_resched_set = crate::task::scheduler::is_need_resched();
+    // Check if resched_wanted is set - kernel threads use yield_current() which sets this flag
+    let need_resched_set = crate::task::scheduler::is_resched_wanted();
 
-    // CRITICAL: When in exception cleanup context, allow scheduling regardless of PREEMPT_ACTIVE.
     // The exception handler has explicitly requested a reschedule after terminating a process.
-    // Without this, PREEMPT_ACTIVE (bit 28) blocks scheduling even though we need to recover.
     //
     // Also allow scheduling when the current thread is blocked or terminated - blocking syscalls
     // use HLT to wait for interrupts, and terminated threads need immediate switch.
     //
     // NEW: Allow scheduling for kernel threads (including kthreads) when they call yield_current().
-    // yield_current() sets need_resched, and we need to honor that even for kernel threads.
+    // yield_current() sets resched_wanted, and we need to honor that even for kernel threads.
     let result = in_exception_cleanup
         || current_thread_blocked_or_terminated
         || (current_preempt == 0 && (returning_to_userspace || returning_to_idle_kernel))
@@ -1643,26 +1324,7 @@ pub fn get_percpu_info() -> (u64, usize) {
     (base, size)
 }
 
-/// Get total number of irq_enter calls (for diagnostics)
-#[allow(dead_code)]
-pub fn get_irq_enter_count() -> u64 {
-    IRQ_ENTER_COUNT.load(Ordering::Relaxed)
-}
-
-/// Get total number of irq_exit calls (for diagnostics)
-#[allow(dead_code)]
-pub fn get_irq_exit_count() -> u64 {
-    IRQ_EXIT_COUNT.load(Ordering::Relaxed)
-}
-
-/// Get maximum observed preempt imbalance (enters - exits)
-/// A persistently high value may indicate missing irq_exit calls
-#[allow(dead_code)]
-pub fn get_max_preempt_imbalance() -> u64 {
-    MAX_PREEMPT_IMBALANCE.load(Ordering::Relaxed)
-}
-
-/// Number of preempt_enable() calls refused because the PREEMPT bits were
+/// Number of preemption_release() calls refused because the PREEMPT bits were
 /// already zero (#672). Any nonzero value is a bracket protocol violation:
 /// some path released a scheduling brake it never took. Emitted once per boot
 /// as `[PREEMPT_BRACKET_CENSUS:underflow=N]` from kernel_main_continue() and

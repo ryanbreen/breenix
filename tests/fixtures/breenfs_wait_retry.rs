@@ -38,16 +38,16 @@ thread_local! {
 }
 
 pub mod per_cpu {
-    pub fn preempt_count() -> u32 {
+    pub fn context_count() -> u32 {
         super::BRAKE.with(|count| count.get())
     }
-    pub fn preempt_disable() {
+    pub fn preemption_hold() {
         super::BRAKE.with(|count| count.set(count.get() + 1));
     }
-    pub fn preempt_enable() {
+    pub fn preemption_release() {
         super::BRAKE.with(|count| count.set(count.get() - 1));
     }
-    pub fn in_interrupt() -> bool {
+    pub fn in_irq_context() -> bool {
         false
     }
 }
@@ -77,14 +77,14 @@ pub fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T {
 }
 
 fn run_pending_migration() {
-    if IRQ_ENABLED.get() && per_cpu::preempt_count() == 0 {
+    if IRQ_ENABLED.get() && per_cpu::context_count() == 0 {
         if let Some(cpu) = MIGRATE_TO.take() {
             CPU.set(cpu);
         }
     }
 }
 pub fn arch_halt_with_interrupts() {
-    assert_eq!(per_cpu::preempt_count(), 0, "the owner may need this CPU");
+    assert_eq!(per_cpu::context_count(), 0, "the owner may need this CPU");
     HALTS.with(|count| count.set(count.get() + 1));
     HOLDER.with(|holder| drop(holder.borrow_mut().take()));
 }
@@ -189,7 +189,7 @@ pub mod task {
         pub fn current_thread_id() -> Option<u64> {
             Some(7)
         }
-        pub fn set_need_resched() {}
+        pub fn set_resched_wanted() {}
     }
     pub mod thread {
         pub struct KillCustody;
@@ -206,17 +206,17 @@ pub mod task {
         }
     }
     pub mod waitqueue {
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
-            pub fn wake_up_deferred(&self) {}
+            pub fn notify_all(&self) {}
+            pub fn notify_all_deferred(&self) {}
         }
     }
     pub mod park {
-        use super::waitqueue::WaitQueueHead;
+        use super::waitqueue::WaitQueue;
         use crate::{KILL_DURING_PREPARE, KILL_PENDING, PREPARES};
         use core::{
             cell::Cell,
@@ -225,7 +225,7 @@ pub mod task {
         #[path = "PARK_RELEASE_PATH"]
         mod sleep_release;
         fn depth() -> u32 {
-            crate::per_cpu::preempt_count()
+            crate::per_cpu::context_count()
         }
         pub enum WaitMode {
             Killable,
@@ -245,7 +245,7 @@ pub mod task {
             pub static REFUSAL: Cell<WaitEnd> = const { Cell::new(WaitEnd::NoMemory) };
         }
         pub fn wait(
-            _: &WaitQueueHead,
+            _: &WaitQueue,
             ready: impl FnOnce() -> bool,
             _: Option<u64>,
             _: WaitMode,
@@ -363,7 +363,7 @@ fn main() {
     let scenario = std::env::args().nth(1).unwrap();
     let inherited_brake = scenario == "worker" || scenario == "publish-refused";
     if inherited_brake {
-        per_cpu::preempt_disable();
+        per_cpu::preemption_hold();
     }
     match scenario.as_str() {
         "pm-held" => {
@@ -447,7 +447,7 @@ fn main() {
         _ => panic!("unknown scenario"),
     }
     assert_eq!(PREPARES.get(), 1);
-    assert_eq!(per_cpu::preempt_count(), u32::from(inherited_brake));
+    assert_eq!(per_cpu::context_count(), u32::from(inherited_brake));
     let should_halt = matches!(
         scenario.as_str(),
         "worker" | "foreground" | "mount" | "cache"

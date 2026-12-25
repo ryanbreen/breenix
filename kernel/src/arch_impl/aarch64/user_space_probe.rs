@@ -155,7 +155,7 @@ fn wait_until(budget_ns: u64, mut done: impl FnMut() -> bool) -> bool {
 /// this CPU's TTBR0, then terminated. Interrupts enabled, depth 0.
 fn exit_probe(thread_id: u64) -> ! {
     let root = crate::memory::address_space::current_for_fault().map_or(0, |space| space.root());
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     let _ = super::context_switch::quiesce_probe_ttbr0_for_test(thread_id, root);
     super::context_switch::schedule_terminated_from_exit(thread_id)
 }
@@ -476,7 +476,7 @@ static POINT_DEPTH: AtomicU64 = AtomicU64::new(u64::MAX);
 static POINT_PREEMPTED: AtomicBool = AtomicBool::new(false);
 /// The rival: a kernel thread pinned to the probe's CPU, parked until the
 /// point lets it go. It records the CPU it ran on, plus one.
-static RIVAL_QUEUE: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static RIVAL_QUEUE: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 static RIVAL_GO: AtomicBool = AtomicBool::new(false);
 static RIVAL_RAN_ON: AtomicU64 = AtomicU64::new(0);
 /// The syscall's return register and the thread the probe was after it.
@@ -493,7 +493,7 @@ const NR_GETPID: u64 = 172;
 const POINT_WAIT_NS: u64 = 1_000_000_000;
 
 /// The point inside the syscall: once, for the armed thread, release the
-/// rival onto this CPU's queue, set `need_resched`, and take a reschedule
+/// rival onto this CPU's queue, set `resched_wanted`, and take a reschedule
 /// SGI, as an interrupt arriving here would. A preemptible syscall is
 /// switched out to the rival there and resumes; a braked one keeps the CPU,
 /// and the rival has not run when the bounded wait ends.
@@ -510,9 +510,9 @@ pub fn syscall_point(point: SyscallPoint) {
     let depth = crate::task::park::context_inputs().depth;
     POINT_DEPTH.store(depth as u64, Ordering::SeqCst);
     RIVAL_GO.store(true, Ordering::SeqCst);
-    RIVAL_QUEUE.wake_up();
+    RIVAL_QUEUE.notify_all();
     let cpu = super::cpu::cpu_id() as u8;
-    crate::per_cpu_aarch64::set_need_resched(true);
+    crate::per_cpu_aarch64::set_resched_wanted(true);
     super::gic::send_sgi(super::constants::SGI_RESCHEDULE as u8, cpu);
     let start = crate::arch_read_timestamp();
     while RIVAL_RAN_ON.load(Ordering::SeqCst) == 0
@@ -538,7 +538,7 @@ extern "C" fn syscall_probe_entry(thread_id: u64, _pid: u64) -> ! {
     frame.spsr = 0; // EL0t, interrupts enabled
     POINT_TID.store(thread_id, Ordering::SeqCst);
     POINT_ARMED.store(SyscallPoint::GetPid as u8, Ordering::SeqCst);
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     super::syscall_entry::handle_el0_syscall(&mut frame);
     SYSCALL_X0.store(frame.x0, Ordering::SeqCst);
     SYSCALL_TID_AFTER.store(crate::task::scheduler::current_thread_id().unwrap_or(0), Ordering::SeqCst);
@@ -551,7 +551,7 @@ extern "C" fn syscall_probe_entry(thread_id: u64, _pid: u64) -> ! {
 ///
 /// A process's thread runs getpid through the real syscall body. At the
 /// named point in `sys_getpid`, after the result is computed, it releases a
-/// rival kernel thread pinned to its own CPU, sets `need_resched` and takes
+/// rival kernel thread pinned to its own CPU, sets `resched_wanted` and takes
 /// a reschedule SGI. Under the syscall brake the exit keeps the thread on its
 /// CPU and the rival cannot run until the syscall returns, so the point sees
 /// that it has not run. getpid is class a, preemptible from E2.10a: the exit
@@ -596,7 +596,7 @@ pub fn converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
         Ok(probe) => probe,
         Err(reason) => {
             RIVAL_GO.store(true, Ordering::SeqCst);
-            RIVAL_QUEUE.wake_up();
+            RIVAL_QUEUE.notify_all();
             let _ = crate::task::kthread::kthread_join(&rival);
             return TestResult::Fail(reason);
         }
@@ -607,7 +607,7 @@ pub fn converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
     // The rival is released by the point; if the probe did not reach it,
     // release it here so it can be joined.
     RIVAL_GO.store(true, Ordering::SeqCst);
-    RIVAL_QUEUE.wake_up();
+    RIVAL_QUEUE.notify_all();
     let finished = finish_probe(probe);
     if crate::task::kthread::kthread_join(&rival).is_err() {
         return TestResult::Fail("could not join the rival thread");

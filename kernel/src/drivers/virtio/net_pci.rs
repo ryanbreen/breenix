@@ -39,6 +39,10 @@ const STATUS_DRIVER: u8 = 2;
 const STATUS_DRIVER_OK: u8 = 4;
 const STATUS_FEATURES_OK: u8 = 8;
 
+/// VIRTQ_AVAIL_F_NO_INTERRUPT in the available ring's flags: the driver asks for no
+/// interrupt when a buffer is used (Virtio 1.1, 2.6.7). The device may still send one.
+const AVAIL_F_NO_INTERRUPT: u16 = 1;
+
 /// VirtIO network features
 const FEATURE_MAC: u32 = 1 << 5;
 const FEATURE_STATUS: u32 = 1 << 16;
@@ -70,12 +74,6 @@ struct VirtqDesc {
 
 const DESC_F_WRITE: u16 = 2;
 
-/// When set in avail.flags, tells the device NOT to send interrupts (MSIs)
-/// when it adds entries to the used ring. Used for NAPI-style interrupt
-/// coalescing: handler sets this to suppress MSI storm, softirq clears it
-/// after draining the used ring.
-const VRING_AVAIL_F_NO_INTERRUPT: u16 = 1;
-
 /// Legacy VirtIO queue size — must match what the device reports.
 /// Parallels reports 256; the driver can't change it on legacy transport.
 const VIRTQ_SIZE: usize = 256;
@@ -83,7 +81,8 @@ const VIRTQ_SIZE: usize = 256;
 /// Available ring
 #[repr(C)]
 struct VirtqAvail {
-    flags: u16,
+    /// The interrupt handler and the receive drain write it from different processors.
+    flags: AtomicU16,
     idx: u16,
     ring: [u16; VIRTQ_SIZE],
 }
@@ -155,7 +154,7 @@ static mut PCI_RX_QUEUE: QueueMemory = QueueMemory {
         next: 0,
     }; VIRTQ_SIZE],
     avail: VirtqAvail {
-        flags: 0,
+        flags: AtomicU16::new(0),
         idx: 0,
         ring: [0; VIRTQ_SIZE],
     },
@@ -175,7 +174,7 @@ static mut PCI_TX_QUEUE: QueueMemory = QueueMemory {
         next: 0,
     }; VIRTQ_SIZE],
     avail: VirtqAvail {
-        flags: 0,
+        flags: AtomicU16::new(0),
         idx: 0,
         ring: [0; VIRTQ_SIZE],
     },
@@ -390,7 +389,7 @@ fn log_rx_queue_activation_readback(stage: &str, bar0_virt: u64) {
     let (avail_flags, avail_idx, used_idx) = unsafe {
         let q = &raw const PCI_RX_QUEUE;
         (
-            read_volatile(&(*q).avail.flags),
+            (*q).avail.flags.load(Ordering::Relaxed),
             read_volatile(&(*q).avail.idx),
             read_volatile(&(*q).used.idx),
         )
@@ -418,7 +417,7 @@ fn log_rx_init_window(stage: &str, bar0_virt: u64) {
     let (avail_flags, avail_idx, used_flags, used_idx) = unsafe {
         let q = &raw const PCI_RX_QUEUE;
         (
-            read_volatile(&(*q).avail.flags),
+            (*q).avail.flags.load(Ordering::Relaxed),
             read_volatile(&(*q).avail.idx),
             read_volatile(&(*q).used.flags),
             read_volatile(&(*q).used.idx),
@@ -808,7 +807,7 @@ fn setup_legacy_queue(
             (*q).desc[i].next = (i + 1) as u16;
         }
         (*q).desc[VIRTQ_SIZE - 1].next = 0;
-        (*q).avail.flags = 0;
+        (*q).avail.flags.store(0, Ordering::Relaxed);
         (*q).avail.idx = 0;
         (*q).used.flags = 0;
         (*q).used.idx = 0;
@@ -915,7 +914,7 @@ fn post_rx_buffers() -> Result<(), &'static str> {
             }
         }
 
-        write_volatile(&mut (*q).avail.flags, 0);
+        (*q).avail.flags.store(0, Ordering::Relaxed);
         fence(Ordering::SeqCst);
         log_rx_init_window("before_rx_avail_idx", state.bar0_virt);
         (*q).avail.idx = 4;
@@ -1141,45 +1140,34 @@ pub fn msi_interrupt_count() -> u32 {
     NET_PCI_MSI_COUNT.load(Ordering::Relaxed)
 }
 
-/// Interrupt handler for VirtIO network PCI device (MSI-X).
+/// Ask the device for receive interrupts, or for none. The write reaches memory
+/// before any later access: turning them on is a store that a load of the used index
+/// must follow (Virtio 1.1, 2.6.7.1).
 ///
-/// Uses NAPI-style device callback suppression to prevent MSI storms:
-/// sets VRING_AVAIL_F_NO_INTERRUPT so the device stops writing MSIs to
-/// GICv2m while NetRx is scheduled.
-///
-/// Does NOT process packets directly (locks in the packet processing path
-/// could deadlock with the interrupted thread). NetRx softirq handles packet
-/// processing and completion.
-pub fn handle_interrupt() {
-    crate::tracing::providers::net_rx::count_msi();
-    NET_PCI_MSI_COUNT.fetch_add(1, Ordering::Relaxed);
-
-    // Read ISR to clear the VirtIO device's internal interrupt condition.
-    let state = &raw const NET_PCI_STATE;
-    unsafe {
-        if let Some(ref s) = *state {
-            let _isr = reg_read_u8(s.bar0_virt, REG_ISR_STATUS);
-        }
-    }
-
-    // Suppress device callbacks while NetRx is scheduled. The GIC SPI remains
-    // enabled; completion re-enables callbacks after the budgeted poll drains.
-    unsafe {
-        let q = &raw mut PCI_RX_QUEUE;
-        write_volatile(&mut (*q).avail.flags, VRING_AVAIL_F_NO_INTERRUPT);
-        fence(Ordering::SeqCst);
-    }
-
-    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
-    crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
+/// The interrupt handler can call this while another processor ends a drain. Either
+/// write may be the last: interrupts are off only between a request for none and the
+/// drain that its caller starts next, which asks for them again.
+fn set_rx_interrupts(wanted: bool) {
+    let flags = if wanted { 0 } else { AVAIL_F_NO_INTERRUPT };
+    // SAFETY: the queue is static, and this refers to its atomic flags alone.
+    unsafe { (*(&raw const PCI_RX_QUEUE)).avail.flags.store(flags, Ordering::Relaxed) };
+    fence(Ordering::SeqCst);
 }
 
-fn publish_rx_callback_flag() {
-    fence(Ordering::SeqCst);
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-    }
+/// The device's interrupt: hold off more for receive, and leave the frames to NetRx.
+/// `reenable_and_check_race` asks for them again once the ring is drained.
+pub fn handle_interrupt() {
+    // SAFETY: init sets the state before it enables the interrupt, and `bar0_virt` stays.
+    let Some(bar0_virt) = (unsafe { (*(&raw const NET_PCI_STATE)).as_ref().map(|s| s.bar0_virt) }) else {
+        return;
+    };
+    NET_PCI_MSI_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::tracing::providers::net_rx::count_msi();
+    // Reading the ISR status clears it and ends the interrupt (Virtio 1.1, 4.1.4.5).
+    let _ = reg_read_u8(bar0_virt, REG_ISR_STATUS);
+    set_rx_interrupts(false);
+    crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
+    crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
 }
 
 fn rx_queue_sample(raced: bool) -> u64 {
@@ -1187,7 +1175,7 @@ fn rx_queue_sample(raced: bool) -> u64 {
         let q = &raw const PCI_RX_QUEUE;
         let state_ptr = &raw const NET_PCI_STATE;
         let used_idx = read_volatile(&(*q).used.idx) as u64;
-        let avail_flags = read_volatile(&(*q).avail.flags) as u64;
+        let avail_flags = (*q).avail.flags.load(Ordering::Relaxed) as u64;
         let last_used = (*state_ptr)
             .as_ref()
             .map(|s| s.rx_last_used_idx)
@@ -1222,48 +1210,26 @@ pub fn rx_used_pending() -> bool {
     }
 }
 
-/// Re-enable RX callbacks and report whether work arrived during completion.
-///
-/// Called by the NetRx softirq after a budgeted poll returns Drained.
-/// Follows Linux's virtqueue_enable_cb_prepare/virtqueue_poll shape:
-/// 1. Clear VRING_AVAIL_F_NO_INTERRUPT to re-enable callbacks.
-/// 2. Publish that clear before reading used.idx.
-/// 3. If used.idx advanced beyond rx_last_used_idx, suppress callbacks again
-///    before the caller immediately drains the raced entries.
+/// Ask for receive interrupts again after the ring was drained. A frame that came
+/// before the device saw the request raises none, so the used index is read again
+/// (Virtio 1.1, 2.6.7.1). True means that one did come: interrupts are held off once
+/// more, and the caller must drain again.
 pub fn reenable_and_check_race() -> bool {
-    if NET_PCI_IRQ.load(Ordering::Relaxed) == 0 {
+    use crate::tracing::providers::net_rx;
+
+    if NET_PCI_IRQ.load(Ordering::Acquire) == 0 {
         return false;
     }
-    crate::tracing::providers::net_rx::count_rearm_check();
-
-    unsafe {
-        let q = &raw mut PCI_RX_QUEUE;
-        write_volatile(&mut (*q).avail.flags, 0);
-        publish_rx_callback_flag();
-    }
-
-    let raced = unsafe {
-        let q = &raw const PCI_RX_QUEUE;
-        let state_ptr = &raw const NET_PCI_STATE;
-        let used_idx = read_volatile(&(*q).used.idx);
-        match (*state_ptr).as_ref() {
-            Some(s) => used_idx != s.rx_last_used_idx,
-            None => false,
-        }
-    };
-
+    net_rx::count_rearm_check();
+    set_rx_interrupts(true);
+    let raced = rx_used_pending();
     if raced {
-        crate::tracing::providers::net_rx::count_rearm_race();
-        unsafe {
-            let q = &raw mut PCI_RX_QUEUE;
-            write_volatile(&mut (*q).avail.flags, VRING_AVAIL_F_NO_INTERRUPT);
-            publish_rx_callback_flag();
-        }
+        set_rx_interrupts(false);
+        net_rx::count_rearm_race();
     } else {
-        crate::tracing::providers::net_rx::count_rearm_armed();
+        net_rx::count_rearm_armed();
     }
     record_rearm_sample(raced);
-
     raced
 }
 
@@ -1316,7 +1282,7 @@ pub fn diag_snapshot() -> Option<NetPciDiagSnapshot> {
 
     unsafe {
         let q = &raw const PCI_RX_QUEUE;
-        let rx_avail_flags = read_volatile(&(*q).avail.flags);
+        let rx_avail_flags = (*q).avail.flags.load(Ordering::Relaxed);
         let rx_avail_idx = read_volatile(&(*q).avail.idx);
         let rx_used_flags = read_volatile(&(*q).used.flags);
         let rx_used_idx = read_volatile(&(*q).used.idx);

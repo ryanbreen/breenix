@@ -32,12 +32,12 @@ pub mod spin {pub struct Once<T>(std::sync::OnceLock<T>);impl<T> Once<T>{pub con
 pub mod breengel_abi {pub mod errno {pub const EPERM:i32=1;pub const ENOMEM:i32=12;pub const EINVAL:i32=22;pub const EFAULT:i32=14;}}
 // The live claim's grant is 4; grant 5 belongs to a claim that has ended.
 pub mod readers {pub fn grant_live(grant:u64)->bool{grant==4}}
-pub struct WaitQueueHead(std::sync::atomic::AtomicUsize);
-impl Default for WaitQueueHead{fn default()->Self{Self::new()}}
-impl WaitQueueHead {pub fn new()->Self{Self(std::sync::atomic::AtomicUsize::new(0))}pub fn wake_up(&self){assert!(!REGISTRY.lock().unwrap().present.busy);self.0.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}}
+pub struct WaitQueue(std::sync::atomic::AtomicUsize);
+impl Default for WaitQueue{fn default()->Self{Self::new()}}
+impl WaitQueue {pub fn new()->Self{Self(std::sync::atomic::AtomicUsize::new(0))}pub fn notify_all(&self){assert!(!REGISTRY.lock().unwrap().present.busy);self.0.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}}
 pub mod ipc {
  pub mod poll {pub mod events {pub const POLLIN:i16=1;pub const POLLHUP:i16=16;}}
- pub mod object {pub trait IpcFile {fn as_any(&self)->&dyn core::any::Any;fn fill_stat(&self,st:&mut crate::syscall::fs::Stat);fn poll_events(&self)->i16;fn poll_queue(&self)->Option<std::sync::Arc<crate::WaitQueueHead>>;fn read(&self,buf:u64,count:usize)->Result<u64,u64>;}}
+ pub mod object {pub trait IpcFile {fn as_any(&self)->&dyn core::any::Any;fn fill_stat(&self,st:&mut crate::syscall::fs::Stat);fn poll_events(&self)->i16;fn poll_queue(&self)->Option<std::sync::Arc<crate::WaitQueue>>;fn read(&self,buf:u64,count:usize)->Result<u64,u64>;}}
 }
 pub mod syscall {pub mod fs {pub struct Stat{pub st_mode:u32,pub st_nlink:u32,pub st_blksize:u32}}pub mod userptr {pub fn copy_to_user(dst:*mut u64,src:&u64)->Result<(),u64>{if dst.is_null(){Err(14)}else{unsafe{dst.write(*src)};Ok(())}}}}
 struct Present{busy:bool}impl Present{fn request_full(&mut self){}}

@@ -45,7 +45,7 @@
 //!   load in the hot loop and learn nothing extra.
 //!
 //! Neither adds a truth. The first reads `RECLAIM_DRAIN_ACTIVE` and
-//! `PerCpuData::preempt_count`; the second reads the counter behind the
+//! `PerCpuData::context_count`; the second reads the counter behind the
 //! `rescues=` field of the futex handoff oracle's marker line.
 //!
 //! ## First occurrence only
@@ -401,7 +401,7 @@ fn score_existing_markers(
 /// when nobody at all is holding one, so any bracket anywhere makes this sample
 /// inconclusive rather than clean.
 fn no_cpu_holds_a_preempt_bracket(cpus: usize) -> bool {
-    (0..cpus).all(|cpu| crate::per_cpu_aarch64::preempt_count_snapshot(cpu).unwrap_or(0) == 0)
+    (0..cpus).all(|cpu| crate::per_cpu_aarch64::context_count_snapshot(cpu).unwrap_or(0) == 0)
 }
 
 /// #653's bracket invariant, scored from a CPU that is not the one draining.

@@ -389,8 +389,8 @@ impl InitLaunch {
 /// through the unschedulable boot phase.
 #[cfg(target_arch = "aarch64")]
 fn release_boot_preempt_pin() {
-    kernel::per_cpu_aarch64::preempt_enable();
-    kernel::task::softirqd::init_online_daemons();
+    kernel::per_cpu_aarch64::preemption_release();
+    kernel::task::deferred_work::start_deferred_workers();
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1043,12 +1043,12 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
 
     // Disable preemption for the boot sequence on CPU 0.
     // The timer interrupt fires while kernel_main is running and the scheduler
-    // may try to context-switch the boot CPU to ksoftirqd. When ksoftirqd parks,
+    // may try to context-switch the boot CPU to a deferred-work worker. When that parks,
     // setup_idle_return_locked redirects CPU 0 to idle_loop_arm64, abandoning
     // the boot sequence. Preventing preemption here keeps the boot CPU on its
     // boot stack until init is ready to run.
     // Released where the boot continuation becomes CPU 0's idle loop.
-    kernel::per_cpu_aarch64::preempt_disable();
+    kernel::per_cpu_aarch64::preemption_hold();
 
     // Initialize process manager
     serial_println!("[boot] Initializing process manager...");
@@ -1076,7 +1076,7 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     kernel::test_framework::btrt::pass(kernel::test_framework::catalog::WORKQUEUE_INIT);
 
     // Initialize softirq subsystem (depends on kthread infrastructure)
-    kernel::task::softirqd::init_softirq();
+    kernel::task::deferred_work::init_deferred_work();
     kernel::net::init_loopback_pump();
     kernel::net::tcp::init_timer_thread();
     kernel::net::init_neighbor_discovery();
@@ -1576,9 +1576,6 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
             kernel::arch_impl::aarch64::smp::cpus_online()
         );
         splash::stage(Stage::SmpOnline);
-        kernel::arch_impl::aarch64::gic::init_gicr_rdist_map(
-            kernel::arch_impl::aarch64::smp::cpus_online() as usize,
-        );
     }
 
     // The SMP measurement: how many CPUs the firmware reported and how many
@@ -1602,7 +1599,7 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
         splash::stage(Stage::AllCpusOnline);
     }
 
-    kernel::task::softirqd::init_online_daemons();
+    kernel::task::deferred_work::start_deferred_workers();
     #[cfg(all(feature = "boot_tests", not(feature = "testing")))]
     kernel::task::softirq_tests::test_deferral();
 
@@ -2190,7 +2187,7 @@ fn load_test_binaries_from_ext2() {
 }
 
 /// On the boot.S path, kernel_main runs on the stack `init_scheduler` gives
-/// swapper/0, the idle/exception half of per-CPU slot 0, and linker.ld's
+/// idle/0, the idle/exception half of per-CPU slot 0, and linker.ld's
 /// `__boot_thread_stack_top` names that half's top (#3685).
 #[cfg(target_arch = "aarch64")]
 fn assert_boot_thread_stack() {
@@ -2247,7 +2244,7 @@ fn init_scheduler() {
 
     // Create the idle task (thread ID 0)
     let mut idle_task = Box::new(Thread::new(
-        String::from("swapper/0"), // Linux convention: swapper/0 is the idle task
+        String::from("idle/0"),
         idle_thread_fn,
         boot_stack_top,
         boot_stack_bottom,

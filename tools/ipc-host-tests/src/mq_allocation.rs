@@ -8,7 +8,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::mq_store::{self as store, Channel, MqAttr, NameTable, Usage};
 use crate::process::{self, Dirs, Ids, Manager, Process};
 use crate::syscall::errno::{EACCES, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     Arc,

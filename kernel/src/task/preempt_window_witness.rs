@@ -8,7 +8,7 @@
 //!
 //! The ELR alone cannot say so (#3568). The windows are the kernel's own
 //! preempt-count routines, which T runs again after its injected window
-//! returns: its record reads `preempt_count()`, and `kthread_exit` reads it
+//! returns: its record reads `context_count()`, and `kthread_exit` reads it
 //! again. When the switch decision gave the injected interrupt up, T stays on
 //! A, and an interrupt that later switches it out inside one of those calls
 //! is rewound to the window's start, the same ELR the injected switch saves.

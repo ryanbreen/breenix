@@ -26,8 +26,8 @@ mod time {
 }
 mod task {pub mod scheduler {
  pub const MAX_CPUS:usize=2;
- pub fn set_need_resched(){crate::NEED.store(true,std::sync::atomic::Ordering::Relaxed);}
- pub fn is_need_resched()->bool{crate::NEED.load(std::sync::atomic::Ordering::Relaxed)}
+ pub fn set_resched_wanted(){crate::NEED.store(true,std::sync::atomic::Ordering::Relaxed);}
+ pub fn is_resched_wanted()->bool{crate::NEED.load(std::sync::atomic::Ordering::Relaxed)}
  pub fn retry_after_interrupts_x86(){crate::IPIS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);crate::NEED.store(false,std::sync::atomic::Ordering::Relaxed);}
 }}
 mod interrupts {pub mod timer {pub fn timer_interrupt_handler(_:u8,ipi:u8){crate::TICKS.fetch_add(u32::from(ipi==0),std::sync::atomic::Ordering::Relaxed);if ipi==0{crate::NEED.store(true,std::sync::atomic::Ordering::Relaxed);}}}}

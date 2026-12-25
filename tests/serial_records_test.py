@@ -37,10 +37,10 @@ mod time {
     pub fn get_monotonic_time() -> u64 { super::CLOCK.load(std::sync::atomic::Ordering::Relaxed) }
 }
 mod per_cpu {
-    pub fn preempt_disable() {}
-    pub fn preempt_enable() {}
+    pub fn preemption_hold() {}
+    pub fn preemption_release() {}
     pub fn is_initialized() -> bool { true }
-    pub fn in_interrupt() -> bool { super::IN_IRQ.load(std::sync::atomic::Ordering::Relaxed) }
+    pub fn in_irq_context() -> bool { super::IN_IRQ.load(std::sync::atomic::Ordering::Relaxed) }
     pub fn current_thread_id_lock_free() -> Option<u64> { Some(super::TID.load(std::sync::atomic::Ordering::Relaxed)) }
 }
 mod task { pub mod scheduler {

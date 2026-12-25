@@ -987,7 +987,7 @@ The builder resolved these details against the code. Each has one sentence of re
 ### E2.4x: x86 boot storage off the idle continuation (ruling DEV-48)
 
 A DEV-48 addition, on the model of E1-2x (DEV-42). E2.4's design-fit stop (ledger, 12:34 AM ET on
-2026-11-28) found that x86's boot continuation, swapper/0 and so CPU 0's idle thread, read storage after
+2026-11-28) found that x86's boot continuation, idle/0 and so CPU 0's idle thread, read storage after
 `start_application_processors` had the APs dispatching (`kernel/src/main.rs:610` onward on 5aa428fc). Under
 E2.4 as designed those reads would get `NotSleepable`, and the R240 would not mount its root. E2.4x
 goes first, and E2.4 then follows as designed.

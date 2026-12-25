@@ -151,7 +151,7 @@ mod accounting {
             // A nested exception can return with DAIF.I clear while the
             // outer IRQ still holds the timer active. Restores within that
             // handler must not publish host-starvation evidence either.
-            let since = if crate::per_cpu_aarch64::in_interrupt() {
+            let since = if crate::per_cpu_aarch64::in_irq_context() {
                 0
             } else {
                 now()

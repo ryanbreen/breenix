@@ -151,12 +151,12 @@ pub mod process {
 /// No scheduler runs here: a block returns at once, and wakes find no thread.
 pub mod task {
     pub mod waitqueue {
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
+            pub fn notify_all(&self) {}
         }
     }
 
@@ -166,7 +166,7 @@ pub mod task {
         }
     }
 
-    pub mod softirqd {
+    pub mod deferred_work {
         pub fn current_cpu() -> usize {
             0
         }
@@ -328,7 +328,7 @@ pub mod sync {
 pub mod socket;
 
 pub mod per_cpu {
-    pub fn in_interrupt() -> bool {
+    pub fn in_irq_context() -> bool {
         false
     }
 }

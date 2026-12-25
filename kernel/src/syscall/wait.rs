@@ -281,10 +281,10 @@ fn wait_for_child(mut selector: Selector, options: u32) -> Result<Option<Found>,
                 done => done,
             };
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
 }
 

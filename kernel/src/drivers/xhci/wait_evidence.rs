@@ -28,7 +28,7 @@ static OUTPUT: [crate::log_notice::Record; SLOTS + 1] =
 pub(super) fn irq(waiter: u64) {
     IRQ_WAITER.store(waiter, Ordering::Relaxed);
     IRQ_CPU.store(crate::task::scheduler::current_cpu() as u64, Ordering::Relaxed);
-    IRQ_PREEMPT.store(crate::per_cpu::preempt_count() as u64, Ordering::Relaxed);
+    IRQ_PREEMPT.store(crate::per_cpu::context_count() as u64, Ordering::Relaxed);
     IRQ.fetch_add(1, Ordering::Release);
 }
 pub(super) fn wake() { WAKES.fetch_add(1, Ordering::Relaxed); }
@@ -45,7 +45,7 @@ pub(super) fn begin(wanted: u64, kind: u32, command: u32, deadline: u64, irq: u6
 pub(super) fn blocked(deadline: u64) {
     DEADLINE.store(deadline, Ordering::Relaxed);
     WORKER_CPU.store(crate::task::scheduler::current_cpu() as u64, Ordering::Relaxed);
-    WORKER_PREEMPT.store(crate::per_cpu::preempt_count() as u64, Ordering::Relaxed);
+    WORKER_PREEMPT.store(crate::per_cpu::context_count() as u64, Ordering::Relaxed);
     PHASE.store(2, Ordering::Release);
 }
 pub(super) fn returned(work: bool) { PHASE.store(if work { 3 } else { 4 }, Ordering::Release); }

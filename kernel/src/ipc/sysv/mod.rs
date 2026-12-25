@@ -31,7 +31,7 @@ use crate::process::ProcessId;
 use crate::signal::constants::{NSIG, SIG_DFL};
 use crate::syscall::errno::{EINTR, ENOMEM, ERESTARTSYS};
 use crate::syscall::SyscallResult;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -97,7 +97,7 @@ pub(crate) fn now() -> i64 {
 /// What a process sleeping on an object waits for: any change to the
 /// object, or its removal.
 pub(crate) struct Waiters {
-    queue: WaitQueueHead,
+    queue: WaitQueue,
     changes: AtomicU64,
     removed: AtomicBool,
     /// A change made under PROCESS_MANAGER that these sleepers have not
@@ -119,7 +119,7 @@ impl Waiters {
     /// A new object's sleepers, or ENOMEM.
     pub fn new() -> Result<Arc<Waiters>, i32> {
         Arc::try_new(Waiters {
-            queue: WaitQueueHead::new(),
+            queue: WaitQueue::new(),
             changes: AtomicU64::new(0),
             removed: AtomicBool::new(false),
             wake_owed: AtomicBool::new(false),
@@ -160,7 +160,7 @@ impl Waiters {
 
     /// Wake every sleeper. Called with no table locked.
     pub fn wake(&self) {
-        self.queue.wake_up();
+        self.queue.notify_all();
     }
 
     /// Owe the sleepers a wake, for a caller that holds PROCESS_MANAGER and

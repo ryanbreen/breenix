@@ -81,19 +81,19 @@ impl ParkHooks for One {
         BLOCKED.store(false, Ordering::SeqCst);
     }
 }
-struct WaitQueueHead(event_queue::EventQueue);
-impl WaitQueueHead {
-    fn wake_up_deferred(&self) { self.0.wake_all_deferred(&One); }
+struct WaitQueue(event_queue::EventQueue);
+impl WaitQueue {
+    fn notify_all_deferred(&self) { self.0.wake_all_deferred(&One); }
 }
 mod task {
     pub mod park {
         pub use crate::park_core::WaitMode;
         use crate::park_core::{ParkError, WaitEnd};
-        pub fn wait(queue: &crate::WaitQueueHead, done: impl FnMut() -> bool, deadline: Option<u64>, mode: WaitMode,
+        pub fn wait(queue: &crate::WaitQueue, done: impl FnMut() -> bool, deadline: Option<u64>, mode: WaitMode,
         ) -> Result<WaitEnd, ParkError> { crate::park_core::wait(&crate::One, 0, &queue.0, done, deadline, mode) }
     }
 }
-static WORK: WaitQueueHead = WaitQueueHead(event_queue::EventQueue::new());
+static WORK: WaitQueue = WaitQueue(event_queue::EventQueue::new());
 static RESTORE: AtomicBool = AtomicBool::new(false);
 static RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
 static HANDOFF: AtomicBool = AtomicBool::new(true);

@@ -981,7 +981,7 @@ impl Process {
                         // context_switch.rs:1400, manager.rs's
                         // exit_process_locked, and both
                         // signal/delivery.rs default-action arms -- so a
-                        // direct wake_up() would risk acquiring SCHEDULER
+                        // direct notify_all() would risk acquiring SCHEDULER
                         // (Level 1) while PM (Level 2) is held, which this
                         // file's "Lock Ordering Discipline" note
                         // (scheduler.rs) forbids. deliver_deferred() instead
@@ -1056,7 +1056,7 @@ impl Process {
                         // context_switch.rs:1400, manager.rs's
                         // exit_process_locked, and both
                         // signal/delivery.rs default-action arms -- so a
-                        // direct wake_up() would risk acquiring SCHEDULER
+                        // direct notify_all() would risk acquiring SCHEDULER
                         // (Level 1) while PM (Level 2) is held, which this
                         // file's "Lock Ordering Discipline" note
                         // (scheduler.rs) forbids. deliver_deferred() instead

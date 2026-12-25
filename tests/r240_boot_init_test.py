@@ -40,11 +40,11 @@ class BootInitTest(unittest.TestCase):
         handoff = re.search(r"release_x86_boot_storage\(\);", boot)
         self.assertIsNotNone(handoff, "boot releases the loader's program phase")
         self.assertLess(handoff.end(), boot.index("CHECKPOINT B: scheduler has_runnable_threads"))
-        self.assertEqual(boot[handoff.end():].count("kernel::per_cpu::preempt_enable();"), 2)
+        self.assertEqual(boot[handoff.end():].count("kernel::per_cpu::preemption_release();"), 2)
         loader = source.split("fn run_x86_production_init() {", 1)[1].split("\n}", 1)[0]
         self.assertIn("let mut image = read_x86_production_init();", loader)
         self.assertIn("image = read_default_x86_init();", loader)
-        self.assertNotIn("preempt_disable()", loader)
+        self.assertNotIn("preemption_hold()", loader)
         self.assertNotIn("without_interrupts", loader,
                          "process construction must allow concurrent frame allocation")
 

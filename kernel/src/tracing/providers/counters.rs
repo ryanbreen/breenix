@@ -254,7 +254,7 @@ pub static RECV_WAIT_STILL_BLOCKED_FALSE: TraceCounter = TraceCounter::new(
 // the defect today and asks for a separate report-only census there rather
 // than a silent extension.
 
-/// An identical-frame preemption was observed at the `need_resched` gate:
+/// An identical-frame preemption was observed at the `resched_wanted` gate:
 /// a REVISIT census, not a defect census.
 ///
 /// Incremented in `check_need_resched_and_switch` when the frame the interrupt
@@ -345,11 +345,11 @@ pub static DISPATCH_KERNEL_RESTORE_TOTAL: TraceCounter = TraceCounter::new(
 // * `_MANDATORY` names the gate that admits the switch because the current
 //   thread is blocked or terminated -- a switch the scheduler must perform,
 //   and the arm that carries the great majority of the identical-frame saves.
-//   `_PREEMPT` names the `need_resched` arm, where the thread was running and
+//   `_PREEMPT` names the `resched_wanted` arm, where the thread was running and
 //   the switch is discretionary. The split is read off the same boolean the
 //   gate itself computes, not a second predicate.
 
-/// Userspace-frame saves admitted by the `need_resched` arm.
+/// Userspace-frame saves admitted by the `resched_wanted` arm.
 ///
 /// GDB: `print DISPATCH_SAVE_REASON_USER_PREEMPT`
 #[no_mangle]
@@ -367,7 +367,7 @@ pub static DISPATCH_SAVE_REASON_USER_MANDATORY: TraceCounter = TraceCounter::new
     "userspace context save, blocked/terminated arm (#772)",
 );
 
-/// Blocked-in-syscall kernel-frame saves admitted by the `need_resched` arm.
+/// Blocked-in-syscall kernel-frame saves admitted by the `resched_wanted` arm.
 ///
 /// This is the save side of the identical-RIP/RSP proxy, on the arm the
 /// refusal guards.
@@ -392,7 +392,7 @@ pub static DISPATCH_SAVE_REASON_KERNEL_BLOCKED_MANDATORY: TraceCounter = TraceCo
     "blocked-in-syscall kernel context save, blocked/terminated arm (#772)",
 );
 
-/// Pure-kthread saves admitted by the `need_resched` arm.
+/// Pure-kthread saves admitted by the `resched_wanted` arm.
 ///
 /// GDB: `print DISPATCH_SAVE_REASON_KTHREAD_PREEMPT`
 #[no_mangle]
@@ -511,7 +511,7 @@ pub static DISPATCH_SWITCH_IDLE_REDIRECT: TraceCounter = TraceCounter::new(
 // 13 switch_to_idle() call sites on x86 plus 4 abort_dispatch_and_resume().
 /// One further site does the same and is NOT instrumented:
 /// `kernel/src/syscall/handler.rs:689`, which on
-/// `SignalDeliveryResult::Terminated` calls `set_need_resched()` then
+/// `SignalDeliveryResult::Terminated` calls `set_resched_wanted()` then
 /// `switch_to_idle()` on the syscall vector. `syscall/handler.rs` is a Tier-1
 /// file, so it is deliberately left alone (round-2 review, m3). The census is
 /// therefore 17 abandon sites, 16 of them instrumented -- 13 `switch_to_idle()`
@@ -528,13 +528,7 @@ pub static DISPATCH_EXC_IDLE_REDIRECT: TraceCounter = TraceCounter::new(
     "exception handler redirected a thread to idle (#772)",
 );
 
-/// Interrupt-return calls that returned at the `PREEMPT_ACTIVE` gate.
-///
-/// `kernel/src/syscall/entry.asm` makes its syscall-return
-/// `call check_need_resched_and_switch` before it sets `PREEMPT_ACTIVE`
-/// (bit 28 of `gs:[32]`), and keeps interrupts masked until it clears the bit
-/// again, so no call is expected to return at this gate. This counter is what
-/// makes the claim measurable rather than merely read off the assembly.
+/// Interrupt-return calls that returned because a return window was open.
 ///
 /// GDB: `print DISPATCH_GATE_PREEMPT_ACTIVE`
 #[no_mangle]
@@ -705,7 +699,7 @@ pub static DISPATCH_NOPROGRESS_ITERS_UNKNOWN: TraceCounter = TraceCounter::new(
     "identical-frame saves, park count unattributable (#772 R113)",
 );
 
-/// Revisit: userspace save, need_resched arm (#772 R113)
+/// Revisit: userspace save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_REVISIT_USER_PREEMPT`
 #[no_mangle]
@@ -714,7 +708,7 @@ pub static DISPATCH_NOPROGRESS_REVISIT_USER_PREEMPT: TraceCounter = TraceCounter
     "revisit: userspace save, need_resched arm (#772 R113)",
 );
 
-/// Zero-iteration: userspace save, need_resched arm (#772 R113)
+/// Zero-iteration: userspace save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_ZERO_ITER_USER_PREEMPT`
 #[no_mangle]
@@ -723,7 +717,7 @@ pub static DISPATCH_NOPROGRESS_ZERO_ITER_USER_PREEMPT: TraceCounter = TraceCount
     "zero-iteration: userspace save, need_resched arm (#772 R113)",
 );
 
-/// Unattributable: userspace save, need_resched arm (#772 R113)
+/// Unattributable: userspace save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_ITERS_UNKNOWN_USER_PREEMPT`
 #[no_mangle]
@@ -759,7 +753,7 @@ pub static DISPATCH_NOPROGRESS_ITERS_UNKNOWN_USER_MANDATORY: TraceCounter = Trac
     "unattributable: userspace save, blocked/terminated arm (#772 R113)",
 );
 
-/// Revisit: blocked-in-syscall save, need_resched arm (#772 R113)
+/// Revisit: blocked-in-syscall save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_REVISIT_KERNEL_BLOCKED_PREEMPT`
 #[no_mangle]
@@ -768,7 +762,7 @@ pub static DISPATCH_NOPROGRESS_REVISIT_KERNEL_BLOCKED_PREEMPT: TraceCounter = Tr
     "revisit: blocked-in-syscall save, need_resched arm (#772 R113)",
 );
 
-/// Zero-iteration: blocked-in-syscall save, need_resched arm (#772 R113)
+/// Zero-iteration: blocked-in-syscall save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_ZERO_ITER_KERNEL_BLOCKED_PREEMPT`
 #[no_mangle]
@@ -777,7 +771,7 @@ pub static DISPATCH_NOPROGRESS_ZERO_ITER_KERNEL_BLOCKED_PREEMPT: TraceCounter = 
     "zero-iteration: blocked-in-syscall save, need_resched arm (#772 R113)",
 );
 
-/// Unattributable: blocked-in-syscall save, need_resched arm (#772 R113)
+/// Unattributable: blocked-in-syscall save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_ITERS_UNKNOWN_KERNEL_BLOCKED_PREEMPT`
 #[no_mangle]
@@ -815,7 +809,7 @@ pub static DISPATCH_NOPROGRESS_ITERS_UNKNOWN_KERNEL_BLOCKED_MANDATORY: TraceCoun
         "unattributable: blocked-in-syscall save, blocked/terminated arm (#772 R113)",
     );
 
-/// Revisit: kthread save, need_resched arm (#772 R113)
+/// Revisit: kthread save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_REVISIT_KTHREAD_PREEMPT`
 #[no_mangle]
@@ -824,7 +818,7 @@ pub static DISPATCH_NOPROGRESS_REVISIT_KTHREAD_PREEMPT: TraceCounter = TraceCoun
     "revisit: kthread save, need_resched arm (#772 R113)",
 );
 
-/// Zero-iteration: kthread save, need_resched arm (#772 R113)
+/// Zero-iteration: kthread save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_ZERO_ITER_KTHREAD_PREEMPT`
 #[no_mangle]
@@ -833,7 +827,7 @@ pub static DISPATCH_NOPROGRESS_ZERO_ITER_KTHREAD_PREEMPT: TraceCounter = TraceCo
     "zero-iteration: kthread save, need_resched arm (#772 R113)",
 );
 
-/// Unattributable: kthread save, need_resched arm (#772 R113)
+/// Unattributable: kthread save, resched_wanted arm (#772 R113)
 ///
 /// GDB: `print DISPATCH_NOPROGRESS_ITERS_UNKNOWN_KTHREAD_PREEMPT`
 #[no_mangle]

@@ -11,7 +11,7 @@ use crate::ipc::fd::{FdKind, FileDescriptor, OpenFileDescription};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::{errno, SyscallResult};
 use crate::task::thread::ThreadState;
-use crate::task::waitqueue::{schedule_current_wait, PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{schedule_current_wait, PrepareOutcome, WaitQueue};
 
 const LOCK_SH: i32 = 1;
 const LOCK_EX: i32 = 2;
@@ -66,7 +66,7 @@ static DEFERRED: IrqSafeMutex<Option<Arc<FileLocks>>> = IrqSafeMutex::new(None);
 
 pub(crate) struct FileLocks {
     table: Mutex<LockTable<OpenFileDescription>>,
-    waiters: WaitQueueHead,
+    waiters: WaitQueue,
     registered: bool,
     deferred_next: Mutex<Option<Arc<FileLocks>>>,
     deferred_queued: AtomicBool,
@@ -76,7 +76,7 @@ impl FileLocks {
     fn new() -> Result<Arc<Self>, i32> {
         Arc::try_new(Self {
             table: Mutex::new(LockTable::new()),
-            waiters: WaitQueueHead::new(),
+            waiters: WaitQueue::new(),
             registered: false,
             deferred_next: Mutex::new(None),
             deferred_queued: AtomicBool::new(false),
@@ -120,11 +120,11 @@ impl FileLocks {
             drop(description);
             match attempt? {
                 Attempt::Acquired => return Ok(()),
-                Attempt::Released => self.waiters.wake_up(),
+                Attempt::Released => self.waiters.notify_all(),
                 Attempt::Blocked => {
                     // Release changes the table before waking. Recheck it
                     // under the queue lock so a release cannot miss this wait.
-                    let outcome = self.waiters.prepare_to_wait_checked(
+                    let outcome = self.waiters.begin_wait_if(
                         ThreadState::BlockedOnIO,
                         None,
                         || self.with_table(|table| table.should_wait(owner, mode)),
@@ -140,7 +140,7 @@ impl FileLocks {
                         schedule_current_wait();
                         signal = crate::syscall::check_signals_for_wait();
                     }
-                    self.waiters.finish_wait();
+                    self.waiters.leave();
                     if let Some(error) = signal {
                         return Err(error);
                     }
@@ -151,7 +151,7 @@ impl FileLocks {
 
     fn unlock(&self, owner: *const OpenFileDescription) {
         if self.with_table(|table| table.unlock(owner)) {
-            self.waiters.wake_up();
+            self.waiters.notify_all();
         }
     }
 
@@ -165,7 +165,7 @@ impl FileLocks {
         // Defer the wake itself in that case, like the socket and UFS drains.
         if crate::process::process_manager_held_on_current_cpu()
             || crate::tracing::providers::teardown::scheduler_scope_active()
-            || crate::per_cpu::in_interrupt()
+            || crate::per_cpu::in_irq_context()
         {
             let mut head = DEFERRED.lock();
             if !self.deferred_queued.swap(true, Ordering::AcqRel) {
@@ -173,7 +173,7 @@ impl FileLocks {
                 *head = Some(self.clone());
             }
         } else {
-            self.waiters.wake_up();
+            self.waiters.notify_all();
         }
     }
 }
@@ -233,7 +233,7 @@ pub(crate) fn wake_deferred() {
     while let Some(file) = next {
         next = crate::arch_without_interrupts(|| file.deferred_next.lock().take());
         file.deferred_queued.store(false, Ordering::Release);
-        file.waiters.wake_up();
+        file.waiters.notify_all();
     }
 }
 

@@ -928,10 +928,10 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
                 break result;
             }
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     };
     finish_wait(me);
     result
@@ -1115,10 +1115,10 @@ fn futex_wait_until(
                 break result;
             }
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     };
     finish_wait(thread_id);
     result
@@ -1501,10 +1501,10 @@ fn futex_wait(
                     }
                 }
 
-                crate::per_cpu::preempt_enable();
+                crate::per_cpu::preemption_release();
                 crate::task::scheduler::yield_current();
                 crate::arch_halt_while_blocked();
-                crate::per_cpu::preempt_disable();
+                crate::per_cpu::preemption_hold();
             }
 
             let removed_by_me = with_table(|table| table.remove(thread_id));

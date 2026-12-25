@@ -49,16 +49,16 @@ pub fn wait_until<R>(
             return Err(EAGAIN);
         }
 
-        let outcome = queue.prepare_to_wait_checked(ThreadState::BlockedOnIO, deadline_ns, || {
+        let outcome = queue.begin_wait_if(ThreadState::BlockedOnIO, deadline_ns, || {
             sk.common.seq() == seq
         });
         match outcome {
             PrepareOutcome::Mismatch => {
-                queue.finish_wait();
+                queue.leave();
                 continue;
             }
             PrepareOutcome::PublishFailed => {
-                queue.finish_wait();
+                queue.leave();
                 return Err(ESRCH);
             }
             PrepareOutcome::OutOfMemory => return Err(ENOMEM),
@@ -75,7 +75,7 @@ pub fn wait_until<R>(
         };
         if let Some(result) = second {
             queue.take_waiter(tid);
-            queue.finish_wait_for(tid);
+            queue.leave_for(tid);
             return result;
         }
 
@@ -110,14 +110,14 @@ pub fn wait_until<R>(
                 );
                 break None;
             }
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             crate::task::scheduler::yield_current();
             crate::arch_halt_while_blocked();
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         };
 
         queue.take_waiter(tid);
-        queue.finish_wait_for(tid);
+        queue.leave_for(tid);
         if let Some(error) = interrupted {
             return Err(error);
         }

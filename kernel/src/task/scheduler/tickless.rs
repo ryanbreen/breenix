@@ -77,7 +77,7 @@ pub(crate) fn stop(cpu: usize) -> bool {
         return false;
     }
     let work = work_waiting()
-        || crate::per_cpu_aarch64::softirq_pending() != 0
+        || crate::per_cpu_aarch64::deferred_pending() != 0
         || context_switch::deferred_requeue_waiting(cpu);
     let deadline = rq::next_deadline(cpu).min(SIGNAL_TIMERS_NEXT.load(Ordering::Acquire));
     let now = crate::signal::monotonic_nanos();

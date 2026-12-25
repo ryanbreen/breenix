@@ -86,12 +86,12 @@ pub mod timer_wake_oracle;
 
 // Kernel threads and workqueues - work on both x86_64 and aarch64
 // Uses architecture-independent types and conditional interrupt control
+pub mod deferred_work;
 pub mod kthread;
 #[cfg(feature = "testing")]
 pub mod kthread_tests;
 #[cfg(any(feature = "testing", feature = "boot_tests"))]
 pub mod softirq_tests;
-pub mod softirqd;
 pub mod workqueue;
 #[cfg(feature = "testing")]
 pub mod workqueue_tests;
@@ -126,10 +126,10 @@ pub use workqueue::{
     WorkqueueFlags,
 };
 
-// Re-export softirqd public API for kernel-wide use
+// Re-export deferred_work public API for kernel-wide use
 #[allow(unused_imports)]
-pub use softirqd::{
-    init_softirq, raise_softirq, register_softirq_handler, SoftirqHandler, SoftirqType,
+pub use deferred_work::{
+    init_deferred_work, post_deferred, set_deferred_handler, DeferredHandler, DeferredKind,
 };
 
 #[allow(dead_code)] // Used in kernel_main_continue (conditionally compiled)

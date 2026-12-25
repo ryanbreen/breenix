@@ -205,11 +205,11 @@ use gpu::window_targets::Target;
 struct Lock<T>(Mutex<T>);
 impl<T> Lock<T>{fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
 #[derive(Default)] struct Queue;
-impl Queue{fn wake_up(&self){}}
+impl Queue{fn notify_all(&self){}}
 mod window {
     use crate::*;
     use breengel_abi::{limits,Meta,errno::{ENOENT,EPERM}};
-    type WaitQueueHead=Queue;
+    type WaitQueue=Queue;
     #[derive(Default)] pub struct Caller;
     // WINDOW_RECORDS
     pub struct Window{pub id:u64,pub buffers:Vec<Buffer>,pub tree_pins:[u32;3],pub tree:Arc<mem::Mem>,pub tree_addr:u64,pub tree_kib:u32,

@@ -1,6 +1,6 @@
 //! Task-context exclusion for operations that can block on I/O.
 use super::wait::{wait_on, IpcDeadline, WaitEnd};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) struct SleepMutex<T> {
     busy: AtomicBool,
-    waiters: WaitQueueHead,
+    waiters: WaitQueue,
     value: UnsafeCell<T>,
 }
 
@@ -25,7 +25,7 @@ impl<T> SleepMutex<T> {
     pub(crate) const fn new(value: T) -> Self {
         Self {
             busy: AtomicBool::new(false),
-            waiters: WaitQueueHead::new(),
+            waiters: WaitQueue::new(),
             value: UnsafeCell::new(value),
         }
     }
@@ -72,6 +72,6 @@ impl<T> DerefMut for SleepGuard<'_, T> {
 impl<T> Drop for SleepGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.busy.store(false, Ordering::Release);
-        self.lock.waiters.wake_up();
+        self.lock.waiters.notify_all();
     }
 }

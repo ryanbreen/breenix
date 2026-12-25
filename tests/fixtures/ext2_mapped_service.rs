@@ -27,17 +27,17 @@ mod task {
         // writeback.rs matches the other outcomes; the stand-in returns one.
         #[allow(dead_code)]
         pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self { Self }
-            pub fn wake_up_deferred(&self) {}
+            pub fn notify_all_deferred(&self) {}
             /// A timed pause returns at once; the untimed idle wait ends the run.
-            pub fn prepare_to_wait_checked(&self, _state: ThreadState, deadline: Option<u64>,
+            pub fn begin_wait_if(&self, _state: ThreadState, deadline: Option<u64>,
                                            _condition: impl FnOnce() -> bool) -> PrepareOutcome {
                 if deadline.is_none() { std::panic::panic_any(crate::IDLE); }
                 PrepareOutcome::Mismatch
             }
-            pub fn finish_wait(&self) {}
+            pub fn leave(&self) {}
         }
         pub fn schedule_current_wait() {}
     }

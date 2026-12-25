@@ -1,6 +1,6 @@
 //! Failure-only preemption receipts (E24 ledger 703).
 //!
-//! An unpaired `preempt_enable()`, or a kernel thread that reaches
+//! An unpaired `preemption_release()`, or a kernel thread that reaches
 //! `kthread_exit` with a level still held, posts one line to the log notice
 //! list, which the thread-context drain writes out. Posting masks interrupts
 //! to keep the current thread's identity stable through publication. It
@@ -18,7 +18,7 @@ use crate::log_notice::Record;
 
 static UNDERFLOW: Record = Record::new();
 
-/// `preempt_enable()` found no PREEMPT level to release. The caller has
+/// `preemption_release()` found no PREEMPT level to release. The caller has
 /// already added this release to the underflow total.
 #[cold]
 pub(crate) fn underflow(count: u32) {

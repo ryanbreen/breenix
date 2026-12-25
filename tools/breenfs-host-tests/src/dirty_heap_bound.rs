@@ -527,7 +527,7 @@ fn cpu_bound_commit_yields_at_its_next_point() {
     assert_eq!(context::count(), 1, "I/O entry brake was not restored");
     super::super::preempt::preemption_point();
     assert_eq!(context::yields(), 1, "a cleared request caused another yield");
-    context::preempt_enable();
+    context::preemption_release();
 }
 
 // DEV-357(4)(a): the path cache's sets are `'static`, so an unmount cannot

@@ -2,14 +2,15 @@
 //! current context may sleep is decided in one place, `kernel/src/task/park*`.
 //!
 //! Before E2.2, each blocking primitive guessed from the preemption depth
-//! whether its caller could sleep (`preempt_count() == 1` meant "a syscall",
+//! whether its caller could sleep (`context_count() == 1` meant "a syscall",
 //! `<= 1` meant "a syscall or a worker", `> 0` meant "holds a level I may
 //! release"), and each one that parked from depth 0 first added a level so
 //! that the sleep could remove one. These rules are censuses of the whole
 //! kernel source, not lists of known names:
 //!
 //! * DEPTH: the comparisons of the preemption depth with 0 or 1, and the
-//!   test of it against `PREEMPT_MASK`, outside the park module and the
+//!   test of it against `PREEMPTION_MASK`, and the calls of
+//!   `preemption_depth()`, outside the park module and the
 //!   per-CPU count's own implementation. Each one must be classified below as
 //!   not deciding whether to sleep, or as owned by a named later E2 PR. An
 //!   unclassified comparison fails, and so does a classification that no
@@ -126,12 +127,12 @@ fn enclosing(fns: &[(String, usize, usize)], pos: usize) -> String {
         .unwrap_or_else(|| "<file scope>".to_string())
 }
 
-/// Whether the text right after a `preempt_count()` call compares it with 0
-/// or 1, or tests it against `PREEMPT_MASK`.
+/// Whether the text right after a `context_count()` call compares it with 0
+/// or 1, or tests it against `PREEMPTION_MASK`.
 fn compares_depth(after: &str) -> bool {
     let tail: String = after.chars().take(90).collect();
     let tail = tail.split([';', '{', '\n']).next().unwrap_or("").replace(' ', "");
-    if tail.contains("PREEMPT_MASK") {
+    if tail.contains("PREEMPTION_MASK") {
         return true;
     }
     let ops = ["==0", "==1", "!=0", "!=1", "<=1", ">0", ">=1", "<1"];
@@ -144,8 +145,8 @@ fn compares_depth(after: &str) -> bool {
 }
 
 const SLEEP_CALLS: [&str; 9] = [
-    "prepare_to_wait(",
-    "prepare_to_wait_checked(",
+    "begin_wait(",
+    "begin_wait_if(",
     "schedule_current_wait(",
     "block_current_for_io(",
     "block_current_for_io_with_timeout(",
@@ -174,12 +175,15 @@ fn census(root: &Path) -> Vec<Site> {
         let code = strip_comments(&fs::read_to_string(&path).unwrap());
         let fns = functions(&code);
         let mut at = 0;
-        while let Some(off) = code[at..].find("preempt_count()") {
+        while let Some(off) = code[at..].find("context_count()") {
             let pos = at + off;
-            at = pos + "preempt_count()".len();
+            at = pos + "context_count()".len();
             if compares_depth(&code[at..]) {
                 sites.push(Site { rule: "DEPTH", file: rel.clone(), function: enclosing(&fns, pos) });
             }
+        }
+        for (pos, _) in code.match_indices("preemption_depth()") {
+            sites.push(Site { rule: "DEPTH", file: rel.clone(), function: enclosing(&fns, pos) });
         }
         for (name, open, end) in &fns {
             let body = &code[*open..=*end];
@@ -196,7 +200,7 @@ fn census(root: &Path) -> Vec<Site> {
                 }
                 false
             };
-            let changes_level = own("preempt_disable()") || own("preempt_enable()");
+            let changes_level = own("preemption_hold()") || own("preemption_release()");
             let sleeps = SLEEP_CALLS.iter().any(|call| own(&format!(".{call}")) || own(&format!("::{call}")) || own(&format!(" {call}")) || own(&format!("\t{call}")));
             if changes_level && sleeps {
                 sites.push(Site { rule: "LEVEL", file: rel.clone(), function: name.clone() });
@@ -216,7 +220,12 @@ const CLASSIFIED: &[(&str, &str, &str, &str)] = &[
     ("DEPTH", "kernel/src/serial.rs", "_log_print", "serial back-pressure: busy-waits for log room, never parks"),
     ("DEPTH", "kernel/src/net/mod.rs", "drop", "runs pending softirqs on the last release, as per_cpu does"),
     ("DEPTH", "kernel/src/task/scheduler.rs", "note_x86_interrupt_return", "diagnostic: records a dispatchable return tick"),
-    ("DEPTH", "kernel/src/task/softirqd.rs", "init_online_daemons", "boot order: CPU 0 is still pinned by kernel_main"),
+    ("DEPTH", "kernel/src/task/kthread.rs", "release_held_preemption", "thread exit: counts the leaked levels to release"),
+    ("DEPTH", "kernel/src/task/deferred_work.rs", "start_deferred_workers", "boot order: CPU 0 is still pinned by kernel_main"),
+    ("DEPTH", "kernel/src/task/deferred_work.rs", "may_run", "whether deferred work may start in this context, as per_cpu decides at a release"),
+    ("DEPTH", "kernel/src/task/scheduler.rs", "hold", "idle reclamation oracle: checks that its own bracket is the only hold"),
+    ("DEPTH", "kernel/src/arch_impl/aarch64/context_switch.rs", "switch_barred_at_entry", "exception exit: an open return window keeps this CPU's thread"),
+    ("DEPTH", "kernel/src/arch_impl/aarch64/context_switch.rs", "switch_barred_after_requeue", "exception exit: a held count keeps this CPU's thread"),
     ("DEPTH", "kernel/src/arch_impl/aarch64/context_switch.rs", "can_dispatch_here", "the scheduler's own dispatch gate on depth; the exit's decision about the thread is park_core::exit_switch (E2.3)"),
     // Syscall waits that release the syscall's level by hand. Each syscall
     // class moves onto park::wait when E2.10 makes it preemptible (design
@@ -275,8 +284,8 @@ const PUBLISH_CALLS: [&str; 9] = [
     "block_current_for_signal(",
     "block_current_for_signal_with_context(",
     "block_current_for_child_exit(",
-    "prepare_to_wait(",
-    "prepare_to_wait_checked(",
+    "begin_wait(",
+    "begin_wait_if(",
 ];
 
 /// The ways a thread halts or WFIs as the current thread: it keeps its CPU
@@ -393,7 +402,7 @@ fn every_halt_classification_still_matches_a_site() {
 /// (`park::sleepable_braked`) and otherwise poll the CPU until their deadline.
 const COMPLETION_WAITS: [&str; 3] = [".wait_timeout(", ".wait_timeout_uninterruptible(", ".wait_for_completion("];
 
-/// Functions that take a bare `preempt_disable()` and then wait on a
+/// Functions that take a bare `preemption_hold()` and then wait on a
 /// `Completion`: a kernel thread faking a syscall's brake to select the
 /// sleeping wait. Since E2.2 that level is `LocksHeld(1)` at baseline 0, so the
 /// wait polls its CPU for its whole timeout instead of sleeping; a kernel
@@ -411,7 +420,7 @@ fn bare_brake_census(root: &Path) -> Vec<Site> {
         let code = strip_comments(&fs::read_to_string(&path).unwrap());
         let fns = functions(&code);
         for (name, open, end) in &fns {
-            let brakes = own_calls(&code, &fns, *open, *end, "preempt_disable()");
+            let brakes = own_calls(&code, &fns, *open, *end, "preemption_hold()");
             let first_brake = brakes.iter().min();
             let waits_after = COMPLETION_WAITS
                 .iter()
@@ -429,13 +438,13 @@ fn bare_brake_census(root: &Path) -> Vec<Site> {
 }
 
 /// A kernel thread that waits on a `Completion` as a syscall does holds a
-/// `park::Braked` guard, not a bare `preempt_disable()`.
+/// `park::Braked` guard, not a bare `preemption_hold()`.
 #[test]
 fn no_kernel_thread_fakes_a_brake_for_a_completion_wait() {
     let sites = bare_brake_census(&repo_root());
     assert!(
         sites.is_empty(),
-        "bare preempt_disable() before a Completion wait (hold park::Braked instead):\n{}",
+        "bare preemption_hold() before a Completion wait (hold park::Braked instead):\n{}",
         sites.iter().map(|s| format!("  {}::{}", s.file, s.function)).collect::<Vec<_>>().join("\n")
     );
 }
@@ -498,15 +507,15 @@ fn retry_pause_records_a_caller_it_cannot_switch_from() {
 
 #[test]
 fn the_brake_census_sees_each_shape() {
-    let code = "fn a() { crate::per_cpu::preempt_disable(); let _ = k.wait_timeout_uninterruptible(1, 2); }\n\
+    let code = "fn a() { crate::per_cpu::preemption_hold(); let _ = k.wait_timeout_uninterruptible(1, 2); }\n\
                 fn b() { let _g = crate::task::park::Braked::new(); let _ = k.wait_timeout_uninterruptible(1, 2); }\n\
-                fn c() { let _ = k.wait_timeout(1, 2); preempt_disable(); }\n\
-                fn d() { preempt_disable(); c.wait_for_completion(); }\n";
+                fn c() { let _ = k.wait_timeout(1, 2); preemption_hold(); }\n\
+                fn d() { preemption_hold(); c.wait_for_completion(); }\n";
     let fns = functions(code);
     let hits: Vec<_> = fns
         .iter()
         .filter(|(_, open, end)| {
-            let first_brake = own_calls(code, &fns, *open, *end, "preempt_disable()").into_iter().min();
+            let first_brake = own_calls(code, &fns, *open, *end, "preemption_hold()").into_iter().min();
             COMPLETION_WAITS
                 .iter()
                 .flat_map(|wait| own_calls(code, &fns, *open, *end, &wait[1..]))
@@ -548,7 +557,7 @@ fn each_halt_as_current_records_a_non_preemptible_caller() {
 fn the_halt_census_sees_each_shape() {
     let code = "fn a() { s.block_current_for_timer(t); loop { crate::arch_halt_with_interrupts(); } }\n\
                 fn b() { s.block_current(); x86_64::instructions::interrupts::enable_and_hlt(); }\n\
-                fn c() { q.prepare_to_wait_checked(s, d, || true); asm!(\"wfi\"); }\n\
+                fn c() { q.begin_wait_if(s, d, || true); asm!(\"wfi\"); }\n\
                 fn d() { s.block_current_for_timer(t); crate::arch_halt_while_blocked(); }\n\
                 fn e() { crate::arch_halt_with_interrupts(); }\n\
                 fn f() { s.block_current(); fn g() { crate::arch_halt_with_interrupts(); } }\n\
@@ -568,21 +577,21 @@ fn the_halt_census_sees_each_shape() {
 
 #[test]
 fn the_census_sees_each_shape() {
-    let code = "fn a() { if preempt_count() <= 1 { } }\nfn b() { let x = cpu::preempt_count() & PREEMPT_MASK != 0; }\n\
-                fn c() { preempt_disable(); q.prepare_to_wait_checked(s, d, || true); }\n\
-                fn d() { if preempt_count() == 0x10 {} let y = preempt_count() == 10; }\n";
+    let code = "fn a() { if context_count() <= 1 { } }\nfn b() { let x = cpu::context_count() & PREEMPTION_MASK != 0; }\n\
+                fn c() { preemption_hold(); q.begin_wait_if(s, d, || true); }\n\
+                fn d() { if context_count() == 0x10 {} let y = context_count() == 10; }\n";
     let fns = functions(code);
     let mut hits = Vec::new();
     let mut at = 0;
-    while let Some(off) = code[at..].find("preempt_count()") {
+    while let Some(off) = code[at..].find("context_count()") {
         let pos = at + off;
-        at = pos + "preempt_count()".len();
+        at = pos + "context_count()".len();
         if compares_depth(&code[at..]) {
             hits.push(enclosing(&fns, pos));
         }
     }
-    assert_eq!(hits, ["a", "b"], "a depth comparison with 0/1 or PREEMPT_MASK is found, other values are not");
+    assert_eq!(hits, ["a", "b"], "a depth comparison with 0/1 or PREEMPTION_MASK is found, other values are not");
     let (_, open, end) = fns.iter().find(|(n, _, _)| n == "c").unwrap();
     let body = &code[*open..=*end];
-    assert!(body.contains("preempt_disable()") && body.contains(".prepare_to_wait_checked("));
+    assert!(body.contains("preemption_hold()") && body.contains(".begin_wait_if("));
 }

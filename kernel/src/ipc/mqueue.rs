@@ -47,7 +47,7 @@ use crate::fs::permissions::Credentials;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
 use crate::syscall::errno::{EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ETIMEDOUT};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -191,8 +191,8 @@ pub struct MessageQueue {
     /// st_atime, st_mtime and st_ctime.
     changed_ns: AtomicI64,
     inner: IrqSafeMutex<MqInner>,
-    receivers: WaitQueueHead,
-    senders: WaitQueueHead,
+    receivers: WaitQueue,
+    senders: WaitQueue,
 }
 
 /// Which of a queue's wait lists.
@@ -241,8 +241,8 @@ impl MessageQueue {
                 gid,
                 chan: Channel::new(maxmsg),
             }),
-            receivers: WaitQueueHead::new(),
-            senders: WaitQueueHead::new(),
+            receivers: WaitQueue::new(),
+            senders: WaitQueue::new(),
         }
     }
 
@@ -291,10 +291,10 @@ impl MessageQueue {
     /// Wake the waiters `served` (receivers, senders) says were completed.
     fn wake(&self, served: (bool, bool)) {
         if served.0 {
-            self.receivers.wake_up();
+            self.receivers.notify_all();
         }
         if served.1 {
-            self.senders.wake_up();
+            self.senders.notify_all();
         }
     }
 
@@ -328,7 +328,7 @@ impl MessageQueue {
                 self.events.fetch_add(1, Ordering::Release);
                 self.touched(&inner);
                 drop(inner);
-                self.receivers.wake_up();
+                self.receivers.notify_all();
                 return Ok(());
             }
             Sent::Queued { notify, served } => {
@@ -394,7 +394,7 @@ impl MessageQueue {
     /// taken as completed, whatever ended it.
     fn wait_done(
         &self,
-        q: &WaitQueueHead,
+        q: &WaitQueue,
         deadline: &IpcDeadline,
         tid: u64,
         side: Side,
@@ -473,9 +473,9 @@ fn removed_without_notifying(n: MqNotify, deferred: bool) {
     if let NotifyKind::Thread(delivery) = n.kind {
         let channel = delivery.send(NOTIFY_REMOVED);
         if deferred {
-            channel.receivers.wake_up_deferred();
+            channel.receivers.notify_all_deferred();
         } else {
-            channel.receivers.wake_up();
+            channel.receivers.notify_all();
         }
     }
 }
@@ -506,7 +506,7 @@ fn notify_owner(n: MqNotify, sender: (u64, u32)) {
             })
             .flatten();
             if let Some(channel) = channel {
-                channel.receivers.wake_up();
+                channel.receivers.notify_all();
             }
         }
     }

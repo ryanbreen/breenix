@@ -4,14 +4,14 @@
 //! Characters from the keyboard interrupt handler are pushed here,
 //! and userspace processes can read from it via the read() syscall.
 
-use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use alloc::collections::VecDeque;
 #[cfg(target_arch = "aarch64")]
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 use spin::Mutex;
 
 /// Console/Tty readers share the live input ring, but not the legacy stdin registry.
-pub(crate) static INPUT_READERS: WaitQueueHead = WaitQueueHead::new();
+pub(crate) static INPUT_READERS: WaitQueue = WaitQueue::new();
 
 /// Default stdin buffer size
 pub const STDIN_BUF_SIZE: usize = 4096;
@@ -115,7 +115,7 @@ impl StdinBufferLock {
             let pushed = buffer.push_byte(byte);
             debug_assert!(pushed);
             received = true;
-            INPUT_READERS.wake_up_deferred();
+            INPUT_READERS.notify_all_deferred();
         }
         // No room: retain the FIFO and its pending RX/timeout indication. The
         // next reader (or flush) rearms RX after releasing the ring.
@@ -313,7 +313,7 @@ pub(crate) use contention_test::run as test_serial_contention;
 pub fn push_byte(byte: u8) {
     let mut buffer = STDIN_BUFFER.lock();
     if buffer.push_byte(byte) {
-        INPUT_READERS.wake_up_deferred();
+        INPUT_READERS.notify_all_deferred();
         // Echo character to serial output for now
         crate::serial::write_byte(crate::serial::Writer::Tty, byte);
 
@@ -336,7 +336,7 @@ pub fn push_byte_from_irq(byte: u8) -> bool {
     // Try to acquire the buffer lock - don't block in interrupt context
     if let Some(mut buffer) = STDIN_BUFFER.try_lock() {
         if buffer.push_byte(byte) {
-            INPUT_READERS.wake_up_deferred();
+            INPUT_READERS.notify_all_deferred();
             drop(buffer);
 
             // Try to wake blocked readers (may fail if scheduler lock is held)
@@ -352,7 +352,7 @@ pub fn push_byte_from_irq(byte: u8) -> bool {
 pub(crate) fn admit(num: usize, discipline: &mut crate::tty::LineDiscipline) -> Option<bool> {
     if let Some(input) = vt_input(num) {
         // Numbered terminals read the discipline directly.
-        input.readers.wake_up_deferred();
+        input.readers.notify_all_deferred();
         return Some(true);
     }
     let mut buffer = STDIN_BUFFER.try_lock()?;
@@ -386,7 +386,7 @@ pub(crate) fn admit(num: usize, discipline: &mut crate::tty::LineDiscipline) -> 
         }
         moved = true;
     }
-    if moved { INPUT_READERS.wake_up_deferred(); }
+    if moved { INPUT_READERS.notify_all_deferred(); }
     drop(buffer);
     if moved { wake_blocked_readers_try(); }
     Some(moved)
@@ -419,7 +419,7 @@ fn wake_blocked_readers_try() {
     }
 
     // Trigger reschedule so the woken thread runs soon
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Wake blocked readers on ARM64 (non-blocking version for interrupt context)
@@ -445,7 +445,7 @@ fn wake_blocked_readers_try() {
     });
 
     // Trigger reschedule so the woken thread runs soon
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Read bytes from stdin buffer
@@ -515,7 +515,7 @@ fn wake_blocked_readers() {
     }
 
     // Trigger reschedule to let woken threads run
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Wake blocked readers on ARM64
@@ -539,7 +539,7 @@ fn wake_blocked_readers() {
     });
 
     // Trigger reschedule to let woken threads run
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Get the number of bytes available in the stdin buffer
@@ -600,7 +600,7 @@ pub(crate) fn read_or_prepare(
             return Err(PrepareOutcome::Mismatch);
         }
         let waiting = buffer.available();
-        Err(INPUT_READERS.prepare_to_wait_checked(
+        Err(INPUT_READERS.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             read.deadline,
             || buffer.is_empty() && live() || (waiting > 0 && buffer.available() == waiting && live()),
@@ -620,13 +620,13 @@ pub(crate) fn input_witness(tid: u64) -> (bool, usize) {
 /// The wait queue is stable across deallocation. The input bytes live only
 /// in the allocated terminal's line discipline (console contract 1.1).
 pub(crate) struct VtInput {
-    pub(crate) readers: WaitQueueHead,
+    pub(crate) readers: WaitQueue,
     number: usize,
 }
 
 impl VtInput {
     const fn new(number: usize) -> Self {
-        Self { readers: WaitQueueHead::new(), number }
+        Self { readers: WaitQueue::new(), number }
     }
 
     pub(crate) fn read_or_prepare(&self, buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn() -> bool,
@@ -641,7 +641,7 @@ impl VtInput {
             return Ok(d.read(buf).unwrap_or(0));
         }
         if is_nonblocking { return Err(PrepareOutcome::Mismatch); }
-        Err(self.readers.prepare_to_wait_checked(
+        Err(self.readers.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO, read.deadline, live,
         ))
     }

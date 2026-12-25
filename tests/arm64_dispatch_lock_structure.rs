@@ -54,7 +54,7 @@ fn idle_rechecks_the_queue_before_waiting() {
 
     let gate = function(SWITCH, "idle_gate_state");
     assert!(
-        gate.contains("is_need_resched()"),
+        gate.contains("is_resched_wanted()"),
         "idle lost the reschedule flag"
     );
     assert!(

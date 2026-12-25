@@ -255,7 +255,7 @@ class MountLockMechanism(unittest.TestCase):
                          r'self\.parker\.park\(\s*\|\|\s*!self\.held\.load\(Ordering::SeqCst\)\s*,',
                          'the enqueue must recheck the lock under the queue lock')
         for source in (self.lock, self.sleep):
-            self.assertNotRegex(source, r'\.prepare_to_wait\(', 'untimed prepare_to_wait')
+            self.assertNotRegex(source, r'\.begin_wait\(', 'untimed begin_wait')
             self.assertNotIn('fn can_sleep', source, 'the park contract decides, not a private predicate')
         # The release can miss a contender only if the announce precedes the
         # recheck on the contender's side.

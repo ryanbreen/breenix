@@ -36,7 +36,7 @@
 
 use super::event_queue::EventQueue;
 use super::park_core::{self, CompletionSources, ContextInputs, BLOCK_COMPLETION_SOURCES, EarlyBootIo, ParkHooks, SignalEnd, WaitWord};
-use super::waitqueue::{KernelHooks, WaitQueueHead};
+use super::waitqueue::{KernelHooks, WaitQueue};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub use super::park_core::{
@@ -82,7 +82,7 @@ fn current_thread() -> Option<&'static super::thread::Thread> {
 }
 
 fn depth() -> u32 {
-    crate::per_cpu::preempt_count() & crate::arch_impl::current::constants::PREEMPT_MASK
+    crate::per_cpu::preemption_depth()
 }
 
 fn baseline() -> u32 {
@@ -204,9 +204,9 @@ pub fn context() -> ParkContext {
 /// (AHCI admission, `drivers::ahci::admission`).
 pub fn context_inputs() -> ContextInputs {
     let mut inputs = ContextInputs {
-        hardirq: crate::per_cpu::in_hardirq(),
-        softirq: crate::per_cpu::in_softirq(),
-        nmi: crate::per_cpu::in_nmi(),
+        hardirq: crate::per_cpu::in_device_irq(),
+        softirq: crate::per_cpu::deferred_held(),
+        nmi: crate::per_cpu::in_nmi_context(),
         ..ContextInputs::default()
     };
     // Interrupt context first: the reads below take scheduler locks, which
@@ -237,7 +237,7 @@ pub fn context_inputs() -> ContextInputs {
 /// since a fault may interrupt anything; the wait's own admission
 /// (`context`) makes the full decision before it publishes.
 pub(crate) fn fault_may_park() -> bool {
-    !(crate::per_cpu::in_hardirq() || crate::per_cpu::in_softirq() || crate::per_cpu::in_nmi())
+    !(crate::per_cpu::in_device_irq() || crate::per_cpu::deferred_held() || crate::per_cpu::in_nmi_context())
         && current_thread().is_some()
         && depth() == baseline()
 }
@@ -274,7 +274,7 @@ pub fn require_sleepable() -> Result<(), ParkError> {
 pub(crate) fn may_switch_now() -> bool {
     // The whole count, interrupt-context fields included, as the halt tested
     // before E2.2: a waiter inside hard or soft IRQ context keeps its CPU.
-    crate::per_cpu::preempt_count() == 0
+    crate::per_cpu::context_count() == 0
 }
 
 /// A waiter published blocked that may not switch away is about to halt as
@@ -392,9 +392,9 @@ pub fn without_braked<R>(f: impl FnOnce() -> R) -> R {
     let base = baseline();
     debug_assert!(base >= 1 && depth() >= 1, "without_braked outside a Braked section");
     HOOKS.set_baseline(base.saturating_sub(1));
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     let result = f();
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     HOOKS.set_baseline(base);
     result
 }
@@ -406,7 +406,7 @@ pub fn without_braked<R>(f: impl FnOnce() -> R) -> R {
 /// the thread does not publish. A wake is a hint; recheck the condition.
 #[track_caller]
 pub fn wait(
-    queue: &WaitQueueHead,
+    queue: &WaitQueue,
     done: impl FnMut() -> bool,
     deadline_ns: Option<u64>,
     mode: WaitMode,
@@ -422,7 +422,7 @@ pub const WAIT_ANY_MAX: usize = 8;
 /// Wait on up to [`WAIT_ANY_MAX`] queues at once, with one wait sequence.
 #[track_caller]
 pub fn wait_any(
-    queues: &[&WaitQueueHead],
+    queues: &[&WaitQueue],
     done: impl FnMut() -> bool,
     deadline_ns: Option<u64>,
     mode: WaitMode,
@@ -485,9 +485,9 @@ pub(crate) fn exit_thread(thread: &super::thread::Thread) -> ExitThread {
 /// The interrupt exit's decision for `thread`, the thread it interrupted
 /// (`park_core::exit_switch`), without acting on it: for the ARM64 exit's
 /// lock-free check, which asks only whether the thread must be switched out.
-pub(crate) fn exit_switch_for(thread: &super::thread::Thread, need_resched: bool) -> ExitSwitch {
+pub(crate) fn exit_switch_for(thread: &super::thread::Thread, resched_wanted: bool) -> ExitSwitch {
     let seen = exit_thread(thread);
-    let exit = park_core::exit_switch(seen, need_resched);
+    let exit = park_core::exit_switch(seen, resched_wanted);
     #[cfg(feature = "boot_tests")]
     exit_probe::saw_exit(thread.id, seen, exit);
     exit
@@ -501,8 +501,8 @@ pub(crate) fn exit_switch_for(thread: &super::thread::Thread, need_resched: bool
 /// `Parking`, so a wake still ends the wait; when the wait's switch finds it
 /// running, it returns at once and the wait publishes again
 /// (`park_core::wait`).
-pub(crate) fn apply_exit_switch(thread: &mut super::thread::Thread, need_resched: bool) -> ExitSwitch {
-    let exit = exit_switch_for(thread, need_resched);
+pub(crate) fn apply_exit_switch(thread: &mut super::thread::Thread, resched_wanted: bool) -> ExitSwitch {
+    let exit = exit_switch_for(thread, resched_wanted);
     if exit == ExitSwitch::Requeue {
         // What ending a wait does to the scheduler state (`end_wait`); the
         // deadline's timer entry is no longer live without `wake_time_ns`.
@@ -599,7 +599,7 @@ pub(crate) mod exit_probe {
         }
         #[cfg(target_arch = "x86_64")]
         {
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             // SAFETY: the reschedule vector's gate saves and restores the
             // general-purpose registers, as for `arch_halt_while_blocked`.
             unsafe {
@@ -629,7 +629,7 @@ pub(crate) struct BaselineRelease(u32);
 pub(crate) fn release_baseline() -> BaselineRelease {
     let levels = baseline();
     for _ in 0..levels {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
     BaselineRelease(levels)
 }
@@ -637,7 +637,7 @@ pub(crate) fn release_baseline() -> BaselineRelease {
 /// Take back what [`release_baseline`] released.
 pub(crate) fn retake_baseline(released: BaselineRelease) {
     for _ in 0..released.0 {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
 }
 
@@ -670,7 +670,7 @@ pub fn with_baseline_released<R>(f: impl FnOnce() -> R) -> R {
 /// caller's site (design §3.5).
 #[track_caller]
 pub(crate) fn retry_pause() {
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
     let released = release_for_sleep();
     if !may_switch_now() {
         halt_as_current();
@@ -709,11 +709,11 @@ impl ParkHooks for KernelHooks {
     }
 
     fn raise(&self) {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
 
     fn lower(&self) {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 
     fn irqs_enabled(&self) -> bool {

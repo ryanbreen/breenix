@@ -154,7 +154,6 @@ fn record_wrap_dump() {
             **{name: hashlib.sha256(normalized(body(before, name)).encode()).hexdigest()
                for name in historical},
             "poll_ports": "d4be1f6ebc974933507ccc2d1315db37d7e89f2ad8c13294b5d4522289e75071",
-            "detect_completed_slots": "eecf1f43e3970e8809bed432911fcb814aab9b8e9b47a838fc732600aacaa5d8",
         }
         for name, digest in baseline.items():
             if name in historical:

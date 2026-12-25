@@ -168,7 +168,7 @@ fn request(flag: &AtomicBool) {
 /// serial login when USB input is unavailable.
 pub fn wait_console_ready() -> bool {
     // A braked level selects the completion's sleeping wait on the
-    // console-start kernel thread (park::Braked); a bare preempt_disable()
+    // console-start kernel thread (park::Braked); a bare preemption_hold()
     // would make it spin that CPU for up to a minute.
     let braked = crate::task::park::Braked::new();
     let completed = CONSOLE_READY.wait_timeout_uninterruptible(1, 60 * SECOND);
@@ -227,14 +227,14 @@ pub fn handle_interrupt() {
     wait_evidence::irq(tid);
     if tid != 0 {
         // A persistent per-CPU bit cannot overflow the shared ISR TID queue.
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::IrqPoll);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::UsbWake);
     }
 }
 
 /// The IRQ-exit softirq callback runs outside hard IRQ context. Wake through
 /// the scheduler's owner-queue path, which retains a busy-owner wake, rather
 /// than the bounded ISR TID buffer. No hardware polling occurs here.
-fn deferred_wake(_: crate::task::softirqd::SoftirqType) {
+fn deferred_wake(_: crate::task::deferred_work::DeferredKind) {
     wait_evidence::wake();
     let tid = WORK.waiter();
     if tid != 0 && WORK.pending() {
@@ -495,8 +495,8 @@ pub fn init() {
         return;
     }
     if let Some(device) = pci::find_by_class(pci::DeviceClass::SerialBus, 3, 0x30) {
-        crate::task::softirqd::register_softirq_handler(
-            crate::task::softirqd::SoftirqType::IrqPoll,
+        crate::task::deferred_work::set_deferred_handler(
+            crate::task::deferred_work::DeferredKind::UsbWake,
             deferred_wake,
         );
         STATE.store(STATE_ENUMERATING, Ordering::Release);

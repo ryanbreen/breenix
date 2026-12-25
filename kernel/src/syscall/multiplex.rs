@@ -7,7 +7,7 @@ use crate::ipc::{
     poll::{self, events, PollFd},
 };
 use crate::socket::object::Socket;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -31,7 +31,7 @@ enum Source {
     /// A socket whose protocol publishes through `notify`.
     Socket(Arc<Socket>),
     /// A wait queue: a pipe's writers, an epoll instance's waiters.
-    Queue(Arc<WaitQueueHead>),
+    Queue(Arc<WaitQueue>),
 }
 
 /// The sources one poll, select or epoll wait sleeps on. A descriptor with
@@ -98,7 +98,7 @@ impl WaitSet {
     }
 
     /// Sleep on `queue` as well.
-    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueueHead>) -> Result<(), u64> {
+    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueue>) -> Result<(), u64> {
         self.add(Source::Queue(queue))
     }
 
@@ -184,10 +184,10 @@ impl WaitSet {
             if !blocked {
                 break;
             }
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             crate::task::scheduler::yield_current();
             crate::arch_halt_while_blocked();
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         }
         crate::task::scheduler::with_current(|s| {
             if let Some(t) = s.current_thread_mut() {

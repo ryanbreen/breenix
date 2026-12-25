@@ -122,7 +122,7 @@ mod task {
         pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
     }
     pub mod waitqueue {
-        pub use crate::{block_wait_host::KernelHooks, WaitQueueHead};
+        pub use crate::{block_wait_host::KernelHooks, WaitQueue};
     }
     pub mod completion {
         pub use crate::Completion;
@@ -131,7 +131,7 @@ mod task {
         pub use crate::block_wait_host::Arrival;
         pub fn release_baseline() {}
         pub fn retake_baseline(_: ()) {}
-        use crate::{Ordering, WaitQueueHead, CAN_SLEEP, REFUSE_WAITER_ALLOCATION};
+        use crate::{Ordering, WaitQueue, CAN_SLEEP, REFUSE_WAITER_ALLOCATION};
         #[derive(PartialEq, Eq, Clone, Copy)]
         pub enum IoContext {
             Sleepable,
@@ -159,7 +159,7 @@ mod task {
             true
         }
         pub fn wait(
-            _: &WaitQueueHead,
+            _: &WaitQueue,
             mut admit: impl FnMut() -> bool,
             _: Option<u64>,
             _: WaitMode,
@@ -193,12 +193,12 @@ fn run_park_hook() {
     let hook = PARK_HOOK.lock().unwrap().expect("unexpected park");
     hook();
 }
-pub struct WaitQueueHead;
-impl WaitQueueHead {
+pub struct WaitQueue;
+impl WaitQueue {
     pub const fn new() -> Self {
         Self
     }
-    pub fn wake_up(&self) {}
+    pub fn notify_all(&self) {}
 }
 
 /// Completions are delivered by running the device and its interrupt

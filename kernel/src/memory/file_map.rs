@@ -82,7 +82,7 @@ use crate::memory::{
 use crate::process::{Process, ProcessId};
 use crate::task::thread::ThreadState;
 use crate::sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::vec::Vec;
 use super::vma_index::{VmaId, VmaIndex};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -332,7 +332,7 @@ struct MapShared {
     /// Exec copies exclude new mmap publication without holding the page-map lock.
     binding_gate: spin::RwLock<()>,
     /// Threads sleeping until `binding_gate` is released.
-    binding_waiters: WaitQueueHead,
+    binding_waiters: WaitQueue,
     eviction_pending: AtomicBool,
     resident: AtomicBool,
     dirty: AtomicBool,
@@ -372,7 +372,7 @@ enum GateHold<'a> {
 /// threads sleeping for it.
 pub(crate) struct MapBindingGate<'a> {
     held: Option<GateHold<'a>>,
-    binding_waiters: &'a WaitQueueHead,
+    binding_waiters: &'a WaitQueue,
 }
 
 impl Drop for MapBindingGate<'_> {
@@ -382,7 +382,7 @@ impl Drop for MapBindingGate<'_> {
             Some(GateHold::Shared(guard)) => drop(guard),
             None => {}
         }
-        self.binding_waiters.wake_up();
+        self.binding_waiters.notify_all();
     }
 }
 
@@ -1833,7 +1833,7 @@ const DAEMON_ABSENT: u8 = 0;
 const DAEMON_STARTING: u8 = 1;
 const DAEMON_RUNNING: u8 = 2;
 static PAGE_DAEMON: AtomicU8 = AtomicU8::new(DAEMON_ABSENT);
-static PAGE_DAEMON_WAKE: WaitQueueHead = WaitQueueHead::new();
+static PAGE_DAEMON_WAKE: WaitQueue = WaitQueue::new();
 static PAGE_DAEMON_PASSES: AtomicU64 = AtomicU64::new(0);
 
 /// The page daemon's passes (`daemon_passes` in `/proc/breenix/pagecache`).
@@ -2438,7 +2438,7 @@ impl MapState {
                     stale_view: false,
                 }),
                 binding_gate: spin::RwLock::new(()),
-                binding_waiters: WaitQueueHead::new(),
+                binding_waiters: WaitQueue::new(),
                 eviction_pending: AtomicBool::new(false),
                 resident: AtomicBool::new(false),
                 dirty: AtomicBool::new(false),
@@ -2606,7 +2606,7 @@ impl MapState {
         };
         let mut held = try_hold();
         while held.is_none() {
-            let outcome = shared.binding_waiters.prepare_to_wait_checked(
+            let outcome = shared.binding_waiters.begin_wait_if(
                 ThreadState::BlockedOnIO,
                 None,
                 || {
@@ -5209,11 +5209,11 @@ fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
 }
 
 /// The worker parks here while its queue is empty.
-static READAHEAD_WORK: WaitQueueHead = WaitQueueHead::new();
+static READAHEAD_WORK: WaitQueue = WaitQueue::new();
 /// Demands waiting on windows' claims park here: one channel for the pages
 /// until E3-6 hashes pages to channels (4.5). Each waiter rechecks its own
 /// claims, so a wake for another page costs a spurious wakeup only.
-static WINDOW_WAITERS: WaitQueueHead = WaitQueueHead::new();
+static WINDOW_WAITERS: WaitQueue = WaitQueue::new();
 
 const WORKER_ABSENT: u8 = 0;
 const WORKER_STARTING: u8 = 1;
@@ -5276,11 +5276,11 @@ fn readahead_worker() {
 }
 
 fn wake_readahead_worker() {
-    READAHEAD_WORK.wake_up();
+    READAHEAD_WORK.notify_all();
 }
 
 fn wake_window_waiters() {
-    WINDOW_WAITERS.wake_up();
+    WINDOW_WAITERS.notify_all();
 }
 
 /// Free frames and free kernel-heap bytes now, as `/proc/meminfo` counts

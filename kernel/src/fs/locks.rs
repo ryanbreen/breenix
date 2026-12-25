@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::syscall::errno;
 use crate::task::thread::ThreadState;
-use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 
 /// `l_type` values of `struct flock`.
 pub const F_RDLCK: i16 = 0;
@@ -333,7 +333,7 @@ static TABLE: spin::Mutex<LockTable> = spin::Mutex::new(LockTable {
 });
 
 /// Threads sleeping in `F_SETLKW`. Every release wakes them all; each re-checks.
-static WAITERS: WaitQueueHead = WaitQueueHead::new();
+static WAITERS: WaitQueue = WaitQueue::new();
 
 fn with_table<R>(f: impl FnOnce(&mut LockTable) -> R) -> R {
     crate::arch_without_interrupts(|| f(&mut TABLE.lock()))
@@ -359,9 +359,9 @@ fn wake_waiters() {
         return;
     }
     if crate::process::process_manager_held_on_current_cpu() {
-        WAITERS.wake_up_deferred();
+        WAITERS.notify_all_deferred();
     } else {
-        WAITERS.wake_up();
+        WAITERS.notify_all();
     }
 }
 
@@ -429,7 +429,7 @@ pub fn set(
                         owner,
                         blocker: c.owner,
                     });
-                    Ok(Step::Wait(WAITERS.prepare_to_wait_checked(
+                    Ok(Step::Wait(WAITERS.begin_wait_if(
                         ThreadState::BlockedOnIO,
                         None,
                         || true,

@@ -121,7 +121,7 @@ use gpu_abi::{self as abi, readback_reason, capability, fence_status, format, ki
 
 use crate::syscall::SyscallResult;
 use crate::tracing::providers::gpu::{gauge, GpuPath, GPU_CONTEXTS, GPU_RESOURCES};
-use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use dma::{Pages, WordBuf, PAGE};
 use dev::{Device, Done, Reap, Request, Tag};
 use virgl::{encode, wire};
@@ -164,7 +164,7 @@ static NATIVE_STARTING: AtomicBool = AtomicBool::new(false);
 /// Counts interrupts and the state changes waiters wait for; a waiter sleeps only while it
 /// is unchanged.
 static EVENTS: AtomicU64 = AtomicU64::new(0);
-static WAITERS: WaitQueueHead = WaitQueueHead::new();
+static WAITERS: WaitQueue = WaitQueue::new();
 /// Counts sends, queued progress transfers and native worker handoffs. `kgpu`
 /// blocks only while it is unchanged since kgpu chose its deadline: a send made after that
 /// would otherwise wait for that deadline, because an SVGA3 device raises no interrupt and
@@ -194,7 +194,7 @@ fn now_ns() -> u64 {
 }
 
 fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let (r, kick) = {
         let mut core = panic::lock(&CORE);
         let r = core.as_mut().map(f);
@@ -219,7 +219,7 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
         ring_doorbell();
         RUNG.fetch_max(made, Ordering::AcqRel);
     }
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     #[cfg(target_arch = "x86_64")]
     let (r, mut retired_pins) = r;
     // A pin's last Target can re-enter resource retirement. Drop it with neither
@@ -260,11 +260,11 @@ pub(crate) fn write_ownership_census(
     text: &mut dyn core::fmt::Write,
     scratch: &mut crate::fs::procfs::report::Scratch<'_>,
 ) -> core::fmt::Result {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let capacity = panic::lock(&CORE).as_ref().map_or(0, |c| c.resources.len().min(CENSUS_ROWS));
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     let mut rows = scratch.rows(capacity);
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let counts = {
         let core = panic::lock(&CORE);
         core.as_ref().map(|c| {
@@ -289,7 +289,7 @@ pub(crate) fn write_ownership_census(
             (c.resources.len(), c.contexts.len(), c.procs.len(), c.subs.len(), c.syncs.len(), c.canvas.len())
         })
     };
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     let rows = rows.as_slice();
     writeln!(text, "gpu-core counts={counts:?} omitted={}",
         counts.map_or(0, |c| c.0.saturating_sub(rows.len())))?;
@@ -2460,13 +2460,13 @@ fn publish_event_wait(seen: u64, wake: Option<u64>, fine: bool) -> Result<bool, 
     }
     let published = crate::task::scheduler::with_scheduler(|sched| sched.block_current_for_io_with_timeout(wake)).unwrap_or(false);
     if !published {
-        WAITERS.finish_wait_for(tid);
+        WAITERS.leave_for(tid);
         return Err(crate::syscall::errno::ESRCH);
     }
     // A refused fine arm leaves the published coarse scheduler timeout intact.
     if fine { if let Some(at) = wake { crate::time::wakeup::arm(at); } }
     if EVENTS.load(Ordering::Acquire) != seen {
-        WAITERS.finish_wait_for(tid);
+        WAITERS.leave_for(tid);
         return Ok(false);
     }
     Ok(true)
@@ -2770,7 +2770,7 @@ fn signal(status: u8) {
         CONFIG_CHANGED.store(true, Ordering::Release);
     }
     EVENTS.fetch_add(1, Ordering::AcqRel);
-    WAITERS.try_wake_up_n_from_irq(limits::IN_FLIGHT as u32);
+    WAITERS.try_notify_from_irq(limits::IN_FLIGHT as u32);
     let tid = REAPER.load(Ordering::Acquire);
     if tid != 0 {
         crate::task::scheduler::wake_thread_any_context(tid);

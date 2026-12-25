@@ -153,39 +153,23 @@ pub trait PerCpuOps {
     #[track_caller]
     unsafe fn set_kernel_stack_top(addr: u64);
 
-    /// Get the current preemption count.
-    fn preempt_count() -> u32;
+    /// This CPU's context count (`arch_impl::context_count`): 0 when it may
+    /// switch threads.
+    fn context_count() -> u32;
 
-    /// Disable preemption (increment preempt count).
-    fn preempt_disable();
+    /// Take one preemption hold.
+    fn preemption_hold();
 
-    /// Enable preemption (decrement preempt count).
-    ///
-    /// May trigger rescheduling if count reaches zero and reschedule is needed.
-    fn preempt_enable();
+    /// Give one preemption hold back.
+    fn preemption_release();
 
-    /// Disable bottom-half execution without claiming softirq execution context.
-    fn bh_disable();
+    /// Whether this CPU runs deferred work or holds it off.
+    fn deferred_held() -> bool;
 
-    /// Re-enable bottom-half execution.
-    fn bh_enable();
+    /// Whether this CPU is handling a device interrupt.
+    fn in_device_irq() -> bool;
 
-    /// Check if currently executing a hardware interrupt, NMI, or softirq.
-    fn in_interrupt() -> bool;
-
-    /// Check if currently executing a softirq (not merely bottom-half disabled).
-    fn in_serving_softirq() -> bool;
-
-    /// Return the complete softirq field, including bottom-half disables.
-    fn softirq_count() -> u32;
-
-    /// Check if softirq execution or bottom-half disable nesting is active.
-    fn in_softirq() -> bool;
-
-    /// Check if currently in hard IRQ context.
-    fn in_hardirq() -> bool;
-
-    /// Check if scheduling is allowed (preempt count is zero).
+    /// Check if scheduling is allowed.
     fn can_schedule() -> bool;
 }
 
