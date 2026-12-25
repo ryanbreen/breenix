@@ -6,5 +6,6 @@ Maintain group access and protected group records.
   -M, --members LIST  Replace the comma-separated members.
   -r, --remove-password  Permit members only.
   -R, --restrict  Lock the group password.
+      --version  Print the program version.
   -h, --help  Show usage.
   -Q, --root DIR  Use an offline account tree owned by the caller.

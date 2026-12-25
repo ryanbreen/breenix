@@ -10,7 +10,8 @@ Change a password or inspect its status.
   -x, --maxdays DAYS  Set the maximum age.
   -i, --inactive DAYS  Set the grace period.
   -w, --warndays DAYS  Set the warning interval.
-  -q, --quiet  Omit the success message.
+  -q, --quiet  Omit the message after a change of the other fields.
   -P, --prefix DIR  Read and update account files below DIR.
+      --version  Print the program version.
   -h, --help  Show usage.
   -R, --root DIR  Use an offline account tree owned by the caller.

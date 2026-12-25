@@ -1,8 +1,13 @@
 Usage: groupadd [OPTIONS] GROUP
 Allocate a group.
-  -g, --gid ID  Select an unused group ID.
+  -g, --gid ID  Select the group ID.
   -r, --system  Allocate in the system ID range.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
   -f, --force  Accept an existing name or allocate if the ID is taken.
+  -o, --non-unique  Accept a group ID that is in use, with -g.
+  -p, --password HASH  Set the password field.
+  -K, --key KEY=VALUE  Replace a setting of login.defs.
+  -U, --users LIST  Set the comma-separated members.
+      --version  Print the program version.
   -h, --help  Show usage.

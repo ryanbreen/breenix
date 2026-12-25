@@ -4,4 +4,6 @@ Remove an account and its memberships.
   -f, --force  Allow removal despite running processes.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+  -Z, --selinux-user  Refused: there is no SELinux.
+      --version  Print the program version.
   -h, --help  Show usage.

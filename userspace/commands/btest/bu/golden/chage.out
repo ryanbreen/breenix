@@ -10,4 +10,5 @@ Display or set account aging dates.
   -W, --warndays N  Set the expiration warning interval.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
