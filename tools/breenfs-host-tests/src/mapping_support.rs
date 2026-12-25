@@ -647,16 +647,21 @@ pub struct ProcessId;
 impl ProcessId {
     pub fn new(_: u64) -> Self { Self }
 }
+/// The first byte after a mapping.
+pub struct RangeEnd(u64);
+impl RangeEnd {
+    pub fn new(end: u64) -> Self { Self(end) }
+}
 /// A VMA, and the binding that maps its file pages.
 pub struct Vma {
     pub start: VirtAddr,
-    pub end: VirtAddr,
+    pub end: RangeEnd,
     pub prot: Protection,
     pub flags: MmapFlags,
     pub backing: Option<HostBinding>,
 }
 impl Vma {
-    pub fn new(start: VirtAddr, end: VirtAddr, prot: Protection, flags: MmapFlags) -> Self {
+    pub fn new(start: VirtAddr, end: RangeEnd, prot: Protection, flags: MmapFlags) -> Self {
         Self { start, end, prot, flags, backing: None }
     }
     pub fn size(&self) -> u64 { self.end.0 - self.start.0 }
