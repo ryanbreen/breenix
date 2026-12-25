@@ -28,6 +28,9 @@ class VirtioReadCause(unittest.TestCase):
         start = block(wrapper, wrapper.index('fn start_write(', arm))
         errors = (ROOT / 'kernel/src/block/mod.rs').read_text()
         enum = '#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n' + block(errors, errors.index('pub enum BlockError'))
+        enum += '\n' + block(errors, errors.index("impl From<&'static str> for BlockError"))
+        write_block = block(wrapper, wrapper.index('fn write_block(', arm))
+        finish = block(wrapper, wrapper.index('fn finish_write(', arm))
         detail = ROOT / 'kernel/src/block/read_failure.rs'
         if detail.exists():
             types = f'#[path = "{detail}"] pub mod read_failure;\nuse read_failure::VirtioReadFailure;'
@@ -55,15 +58,32 @@ pub mod task {{ pub mod usage {{
         counter.fetch_add(bytes, crate::Relaxed);
     }}
 }} }}
-mod block {{ pub type WriteTicket = (); }}
+mod block {{ pub struct WriteTicket {{ pub bytes: usize }} }}
+mod stats {{ pub fn finish_started(_: Option<&'static crate::Stats>, _: usize, _: bool) {{}} }}
+// The sectors whose write a kill ends at its wait, and the disk fails.
+const KILLED: u64 = 7;
+const FAILED: u64 = 8;
 mod block_driver {{
     {"use super::VirtioReadFailure;" if detail.exists() else ""}
     pub fn read_sectors(_: usize, sector: u64, _: &mut [u8]) -> Result<(), {error_type}> {{
         if sector == 0 {{ Ok(()) }} else {{ Err({failure}) }}
     }}
-    pub fn write_sectors(_: usize, _: u64, _: &[u8]) -> Result<(), ()> {{ Ok(()) }}
-    pub fn start_write(_: usize, sector: u64, _: &[u8]) -> Result<Option<()>, ()> {{
-        Ok((sector == 0).then_some(()))
+    pub fn write_sectors(_: usize, sector: u64, _: &[u8]) -> Result<(), &'static str> {{
+        match sector {{
+            crate::KILLED => Err(crate::read_failure::KILLED_ERROR),
+            crate::FAILED => Err("Device returned error status"),
+            _ => Ok(()),
+        }}
+    }}
+    pub fn write_sector(device: usize, sector: u64, bytes: &[u8; 512]) -> Result<(), &'static str> {{
+        write_sectors(device, sector, bytes)
+    }}
+    pub fn start_write(device: usize, sector: u64, bytes: &[u8]) -> Result<Option<crate::block::WriteTicket>, &'static str> {{
+        write_sectors(device, sector, bytes)?;
+        Ok((sector == 0).then_some(crate::block::WriteTicket {{ bytes: bytes.len() }}))
+    }}
+    pub fn finish_write(_: usize, _: crate::block::WriteTicket) -> Result<(), &'static str> {{
+        Err("Device returned error status")
     }}
 }}
 // The disk counters behind /proc/diskstats are not what this probe is about.
@@ -80,7 +100,9 @@ impl VirtioBlockWrapper {{
     fn num_blocks(&self) -> u64 {{ 1_000_000 }}
     {method}
     {write}
+    {write_block}
     {start}
+    {finish}
 }}
 fn main() {{
     let wrapper = VirtioBlockWrapper {{ block_size: 512, device_index: 0, stats: None }};
@@ -93,7 +115,15 @@ fn main() {{
     assert!(wrapper.start_write(1, &[0; 512]).unwrap().is_none());
     // None means the driver completed the write synchronously.
     assert_eq!(OUTPUT.load(Relaxed), 2560);
-    assert!(wrapper.start_write(0, &[0; 512]).unwrap().is_some());
+    let ticket = wrapper.start_write(0, &[0; 512]).unwrap().unwrap();
+    assert_eq!(OUTPUT.load(Relaxed), 3072);
+    // A write that a kill ended is no failure of the disk.
+    for (sector, error) in [(KILLED, BlockError::KillClaimed), (FAILED, BlockError::IoError)] {{
+        assert_eq!(wrapper.write_block(sector, &[0; 512]), Err(error));
+        assert_eq!(wrapper.write_blocks(sector, 1, &[0; 512]), Err(error));
+        assert_eq!(wrapper.start_write(sector, &[0; 512]).err(), Some(error));
+    }}
+    assert_eq!(wrapper.finish_write(ticket), Err(BlockError::IoError));
     assert_eq!(OUTPUT.load(Relaxed), 3072);
     let actual = format!("{{error:?}}");
     for expected in ["{REASON}", "gate-cannot-sleep", "context_count: 0",

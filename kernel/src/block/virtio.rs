@@ -271,7 +271,7 @@ impl BlockDevice for VirtioBlockWrapper {
         sector_buf.copy_from_slice(&buf[..512]);
         let request = Request::begin(self.stats, Kind::Write);
         block_driver::write_sector(self.device_index, block_num, &sector_buf)
-            .map_err(|_| BlockError::IoError)?;
+            .map_err(BlockError::from)?;
         request.completed(self.block_size);
         crate::task::usage::io(true, self.block_size);
         Ok(())
@@ -288,7 +288,7 @@ impl BlockDevice for VirtioBlockWrapper {
         }
         let request = Request::begin(self.stats, Kind::Write);
         block_driver::write_sectors(self.device_index, start_block, &buf[..bytes])
-            .map_err(|_| BlockError::IoError)?;
+            .map_err(BlockError::from)?;
         request.completed(bytes);
         crate::task::usage::io(true, bytes);
         Ok(())
@@ -309,7 +309,7 @@ impl BlockDevice for VirtioBlockWrapper {
             return Err(BlockError::OutOfBounds);
         }
         let request = Request::begin(self.stats, Kind::Write);
-        let ticket = block_driver::start_write(self.device_index, start_block, buf).map_err(|_| BlockError::IoError)?;
+        let ticket = block_driver::start_write(self.device_index, start_block, buf).map_err(BlockError::from)?;
         if ticket.is_some() { request.started() } else { request.completed(buf.len()) }
         crate::task::usage::io(true, buf.len());
         Ok(ticket)
@@ -317,7 +317,7 @@ impl BlockDevice for VirtioBlockWrapper {
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
         let bytes = ticket.bytes;
-        let result = block_driver::finish_write(self.device_index, ticket).map_err(|_| BlockError::IoError);
+        let result = block_driver::finish_write(self.device_index, ticket).map_err(BlockError::from);
         stats::finish_started(self.stats, bytes, result.is_ok());
         result
     }

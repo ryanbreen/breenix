@@ -25,6 +25,9 @@ could wait indefinitely.
   oldest blocked writer. A stopped queue wakes its waiters so they can
   return the device error. The VirtIO interrupt paths defer the wake to the
   lock holder if their try-lock fails.
+- A waiter that a release did not choose stays linked. A kill that may not
+  end its wait still wakes it, and it publishes itself blocked again under
+  the list lock, at the same place.
 - The waiter unlinks before returning to the driver's admission check.
   Kill custody protects the stack until cleanup, and a selected waiter
   that is canceled passes the wake to the next writer.
@@ -71,8 +74,8 @@ thread while it slept with a mount's lock or a disk's queue
 - AHCI rechecks the five-second write-admission deadline on wake and passes
   on the wake if it times out with the port free. Expiry alone does not wake
   the writer because registering a scheduler deadline can grow the timer
-  heap. A blocked writer therefore depends on an owner release or another
-  scheduler wake to report expiry.
+  heap. A blocked writer therefore depends on an owner release to report
+  expiry.
 - VirtIO broadcasts to range waiters on a range release because a single
   release can make multiple disjoint requests eligible. The separate
   chain queue wakes one writer per slot.
@@ -115,6 +118,10 @@ a case instead of falling back to a retry.
 - Each driver has a case for a killed writer: inside a section it sleeps at
   the held range, the chain, the gate, or the port, and its write completes.
   Outside one it leaves with the kill's error.
+- The AHCI model also has a killed commit's writer between two commands of
+  three seconds each, with a plain writer behind it. It gets the port after
+  the first. When the kill sent it to the tail, it got the port after the
+  second, past the five-second deadline.
 
 Deleting any one of these wakes makes a case fail:
 
