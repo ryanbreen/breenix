@@ -41,6 +41,6 @@ GK110 emulator and does not establish rendered pixel or hardware execution
 results.
 
 The control definitions and generated shader code are Breenix code under the
-root MIT OR Apache-2.0 terms. The SPH generation and host tools
+root GPL-2.0-only terms. The SPH generation and host tools
 retain their MIT notices in `tools/kepler/compile.cpp` and `vendor/kepler/NOTICES`;
 the root `THIRD_PARTY_NOTICES` lists the upstream sources and consumers.

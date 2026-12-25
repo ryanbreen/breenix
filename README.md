@@ -265,10 +265,30 @@ commit its commands need, so when work changes both, land Breenix's part first.
 
 ## License
 
-Licensed under either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache
-License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
-Third-party parts keep their own terms, which [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists.
-Wonderland and libvt have the same two licenses, and their notices list the
-third-party data in them: [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE),
+Copyright (C) 2015-2026 Ryan Breen. Breenix is licensed under the GNU General Public
+License, version 2 only ([LICENSE](LICENSE)). Third-party parts keep their own terms,
+which [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists.
+
+A program for Breenix may have any license. [EXCEPTIONS.md](EXCEPTIONS.md) says that
+system calls do not make a program a derived work, permits linking with the libraries
+that programs use, and leaves the SDK's templates free of terms.
+
+Wonderland and libvt have their own license, MIT OR Apache-2.0, and their notices list
+the third-party data in them: [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE),
 [its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE), and
 [libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE).
+
+### Linux source
+
+Linux source was read and followed for parts of the kernel. The record shows this at least
+for deferred work (January 2026), USB (February and March 2026), and interrupts,
+scheduling, wait queues, and disk, network, sound, and graphics drivers (April and May
+2026). It also names Linux routines for some changes to processes, System V IPC, and TCP
+(October 2026). An older version of Breenix ported Linux's e1000 network driver in 2020.
+
+The rule against reading Linux source came on November 27, 2026. In December 2026, some
+of these parts were written again from public documents. The kernel's earlier history may
+be used under GPL-2.0-only too.
+
+Breenix was offered under MIT OR Apache-2.0 for a few hours on December 25, 2026. This
+license corrects that.

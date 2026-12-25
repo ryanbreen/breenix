@@ -47,6 +47,14 @@ x86-64 Rust uses soft-float, so its separate libc archive lives inside its Rust
 sysroot. Linking C objects into an x86-64 Rust application is unsupported because
 the float ABIs differ.
 
+## License of your programs
+
+Breenix is under GPL-2.0-only, and a program that you build with this SDK may have
+any license. [EXCEPTIONS.md](https://github.com/ryanbreen/breenix/blob/main/EXCEPTIONS.md)
+has the permissions for system calls and for linking with Breenix's libraries, C
+headers, and start files. The files that `breenix-new` copies into a project have no
+terms.
+
 ## Project tools
 
 `breenix-new --list` prints `c rust rust-no-std`. `breenix-new TEMPLATE DIR`

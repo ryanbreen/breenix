@@ -2,6 +2,6 @@
 name = "breengel-cpu-render-planted"
 version = "0.0.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "GPL-2.0-only"
 publish = false
 [workspace]
