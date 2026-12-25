@@ -170,10 +170,12 @@ impl AdmissionWait {
                 hooks.set_irqs(false);
                 park::retake_baseline(released);
             }
-            resume = blocked && !request.kill_ends_wait();
             let selected = {
                 let mut waiters = self.waiters.lock();
                 let selected = !waiter.linked.get();
+                // Look for the kill after the selection: one that came before
+                // a release chose this waiter ends its wait.
+                resume = blocked && !request.kill_ends_wait();
                 // A waiter that is awake and still linked was not chosen: a
                 // kill that may not end its wait woke it. It publishes itself
                 // again under the lock, at the place it has, so the next

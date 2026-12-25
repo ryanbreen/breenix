@@ -162,6 +162,7 @@ impl Thread {
     fn id(&self) -> u64 { self.id }
     fn charge_cpu(&mut self, _now: u64) {}
     fn stop_timer_cpu(&mut self) {}
+    fn block_timer_cpu(&mut self) {}
     fn publish_wait(&mut self, _pc: u64, _queue: u64) {}
 }
 

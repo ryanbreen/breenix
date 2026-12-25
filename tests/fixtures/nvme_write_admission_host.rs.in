@@ -11,7 +11,10 @@ mod sync {
     pub struct IrqSpinLock<T>(std::sync::Mutex<T>);
     impl<T> IrqSpinLock<T> {
         pub const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
-        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+            crate::block_wait_host::about_to_lock();
+            self.0.lock().unwrap()
+        }
         pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> { self.0.try_lock().ok() }
     }
 }
@@ -207,7 +210,18 @@ fn main() {
     let commit = std::env::args().nth(1).as_deref() == Some("killed-commit");
     let section = commit.then(|| task::thread::KillCustody::try_enter().unwrap());
     let write = || controller.write_sectors(u64::from(SECTOR), &PAYLOAD);
-    let result = if killed {
+    let result = if std::env::args().nth(1).as_deref() == Some("killed-then-chosen") {
+        // Another wake, then the kill, and then the gate's release, all before
+        // the writer looks at its queue again.
+        let woken = || {
+            block_wait_host::wake_current_apart();
+            block_wait_host::before_next_lock(|| {
+                block_wait_host::kill_current();
+                drop(OWNER.lock().unwrap().take().expect("one busy admission"));
+            });
+        };
+        block_wait_host::during_sleep(woken, write)
+    } else if killed {
         block_wait_host::during_sleep(block_wait_host::cancel_current, write)
     } else {
         write()

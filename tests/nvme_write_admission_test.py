@@ -67,7 +67,7 @@ class NvmeWriteAdmission(unittest.TestCase):
                 check=True, timeout=120,
             )
             # A killed writer leaves the queue, unless a commit's section holds it.
-            for case in ("release", "wedge", "killed", "killed-commit"):
+            for case in ("release", "wedge", "killed", "killed-then-chosen", "killed-commit"):
                 with self.subTest(case=case):
                     result = subprocess.run([str(model), case], capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
