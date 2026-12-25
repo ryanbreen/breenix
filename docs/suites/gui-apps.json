@@ -292,6 +292,7 @@
         { "id": "network-refused", "title": "A standard user's network change and malformed values are refused before any change" },
         { "id": "datetime-pane", "title": "Date & Time shows the clock, the zone, the network time setting, and the time client's service" },
         { "id": "datetime-zone", "title": "A zone change shows in date, UTC removes the zone link, and a missing or foreign zone is refused" },
+        { "id": "datetime-hours", "title": "An administrator's 24-hour switch writes the desktop's setting without a password" },
         { "id": "network-time", "title": "Turning network time off stops the time client, which then declines to run; turning it on starts it with the listed servers" },
         { "id": "manual-time", "title": "A manual time is refused while network time is on and applies when it is off" },
         { "id": "datetime-refused", "title": "A standard user's date and time change and malformed values are refused before any change" }

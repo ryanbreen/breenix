@@ -167,7 +167,7 @@ without a shadow line cannot log in.
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
 | `sudo [options] [cmd]` | `/usr/bin`, 4755 root | The policy below. |
-| `bprefs-helper OPERATION` | `/usr/libexec/breenix`, 4755 root | Preferences' account, network, and date and time changes, from a fixed list of operations (`password`, `set-password`, `add-user`, `remove-user`, `set-admin`, `interface`, `dns`, `hostname`, `zone`, `network-time`, and `time`), with the operands and the caller's own password on standard input. Changing your own password is open to each account; the other ten operations need wheel. The caller's password is checked under su's rules, and the helper runs useradd, userdel, usermod, gpasswd, chpasswd, ifdown, ifup, hostname, svc, and date with an argument vector and a cleared environment. It changes only accounts with uids 1000 to 65533, and refuses to remove the caller, or to remove or demote the last wheel member. The network operations write `/etc/network/interfaces`, `/etc/resolv.conf`, or `/etc/hostname` from checked values (see "Network settings" below), and the date and time operations `/etc/localtime`, `/etc/breenix/network-time`, or `/etc/breenix/sntp-servers` (see "Date and time settings" below). [bprefs-helper(8)](../../userspace/commands/man/man8/bprefs-helper.8). |
+| `bprefs-helper OPERATION` | `/usr/libexec/breenix`, 4755 root | Preferences' account, network, and date and time changes, from a fixed list of operations (`password`, `set-password`, `add-user`, `remove-user`, `set-admin`, `interface`, `dns`, `hostname`, `zone`, `network-time`, `time`, and `hours`), with the operands and the caller's own password on standard input. Changing your own password is open to each account; the other eleven operations need wheel, and `hours`, how the desktop writes times, needs no password. The caller's password is checked under su's rules, and the helper runs useradd, userdel, usermod, gpasswd, chpasswd, ifdown, ifup, hostname, svc, and date with an argument vector and a cleared environment. It changes only accounts with uids 1000 to 65533, and refuses to remove the caller, or to remove or demote the last wheel member. The network operations write `/etc/network/interfaces`, `/etc/resolv.conf`, or `/etc/hostname` from checked values (see "Network settings" below), and the date and time operations `/etc/localtime`, `/etc/breenix/network-time`, or `/etc/breenix/sntp-servers` (see "Date and time settings" below). [bprefs-helper(8)](../../userspace/commands/man/man8/bprefs-helper.8). |
 | `write user [tty]` | `/usr/bin`, 2755 root:tty | Send a message to a login terminal that permits messages. |
 | `wall [-n] [message or file]` | `/usr/bin`, 2755 root:tty | Broadcast to writable login terminals. A non-root caller cannot read a file using the installed tty privilege. |
 
@@ -230,8 +230,8 @@ exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and pr
 `[init] network settings:` line for each. Without those files the kernel's own boot configuration stands.
 `init network-settings` runs the same step as a child. <!-- claim-lint:ok: userspace/programs/src/init_network.rs and the gui-apps preferences/network-settings case. -->
 
-**Date and time settings.** Preferences' Date & Time pane shows the date, the time, and the zone's short name as
-`date` prints them in the zone the desktop shows, that zone (the one `/etc/localtime` links to, or without that
+**Date and time settings.** Preferences' Date & Time pane shows the date, the time, and the zone's short name that
+`date` gives in the zone the desktop shows, that zone (the one `/etc/localtime` links to, or without that
 file the one in `/etc/desktop-zone`: `docs/gui/breengel.md` section 9.4), whether network time is on, the
 servers `/etc/breenix/sntp-servers` lists, the `ntp` service's state from `/run/breenix/services`, and the time client's
 last synchronization from `/run/breenix/ntp-state`. It reads them again each second while it shows. An
@@ -248,10 +248,13 @@ administrator's change goes through bprefs-helper:
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
   get back what they held. ntp_client reads the flag when it starts and, when it says `off`, exits 0 without
   synchronizing, so the service stays down across boots.
-- `time YYYY-MM-DD HH:MM:SS` runs `date -s` with the local time in the zone shown, between 2000 and 2099, and removes
+- `time YYYY-MM-DD HH:MM:SS`, or the time with AM or PM after it, runs `date -s` with the local time in the zone shown, between 2000 and 2099, and removes
   `/run/breenix/ntp-stepped` so the next synchronization steps the clock back rather than slewing. The helper
   refuses it while network time is on. `date -s` sets the system clock only, so a manual time lasts until the next
   boot, and the pane and its sheet say so. <!-- claim-lint:ok: tests/bprefs_timeconf.rs, tests/bprefs_helper_request.rs, and the gui-apps preferences datetime cases. -->
+- `hours 12|24` writes `clock.24-hour` in `/etc/bwm.conf` and keeps the other lines. It is the switch on the pane, and
+  sets how the whole desktop and the login screen write times. It takes no password, but the caller must be an
+  administrator.
 
 ## 4. The standard filesystem layout
 

@@ -145,10 +145,9 @@ fn release(model: &mut Model, target: Target) -> Option<Vec<u8>> {
     }
 }
 
-/// The time to the minute, as "HH:MM ET".
+/// The time to the minute, as "4:20 PM ET".
 fn minute() -> String {
-    let text = breengel::local_time::clock((libbreenix::ui_clock::wall_ns() / 1_000_000_000) as i64);
-    format!("{}{}", &text[..5], &text[8..])
+    breengel::local_time::minute((libbreenix::ui_clock::wall_ns() / 1_000_000_000) as i64)
 }
 
 /// The mark, drawn once: each frame copies it.

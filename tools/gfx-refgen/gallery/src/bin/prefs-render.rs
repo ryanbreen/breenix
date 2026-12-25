@@ -28,6 +28,7 @@ mod wire;
 
 use app::{App, Button, Loaded, Pane, Users};
 use libbui::ttf_font::{CachedFont, Font};
+use libbui::widget::status_line::StatusKind;
 use libbui::{png, surface::Surface, text, InputState, Key, KeyInput, Theme};
 use view::{Prefs, WINDOW};
 
@@ -61,7 +62,8 @@ fn prefs(uid: u32, pane: Pane) -> Prefs {
         hostname: "reading-room".into(),
     }));
     app.replace_datetime(Loaded::Ready(datetime::DateTime {
-        clock: "2026-12-23 09:41:07 EST -0500".into(),
+        clock: "2026-12-23 22:41:07 EST -0500".into(),
+        hours_24: false,
         zone: datetime::zone_of(None, Some("EST5EDT,M3.2.0,M11.1.0")),
         network_time: uid == 1000,
         servers: vec!["time.example".into()],
@@ -112,7 +114,7 @@ fn main() {
     save("users", &mut users, WINDOW);
     users.app.selected = 1;
     users.app.status = "Password set for robin".into();
-    users.say(0);
+    users.say(StatusKind::Success, 0);
     users.key(&KeyInput::new(Key::Tab));
     save("users-other", &mut users, WINDOW);
     users.key(&KeyInput::new(Key::Tab));
@@ -130,6 +132,7 @@ fn main() {
     let mut failed = prefs(1000, Pane::Network);
     failed.app.replace_network(Loaded::Failed("/usr/bin/ip: No such file or directory (os error 2)".into()));
     save("failed", &mut failed, WINDOW);
+    save("datetime-short", &mut prefs(1000, Pane::DateTime), (600, 300));
     let mut short = prefs(1000, Pane::Network);
     save("short", &mut short, (600, 300));
     short.key(&KeyInput::new(Key::Tab));

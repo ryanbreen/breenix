@@ -70,7 +70,7 @@ impl FolderSource for Reader {
     }
 
     fn clock(&self) -> Option<Clock> {
-        Some(Clock { now: local_time::now(), zone: local_time::zone(), offset: local_time::offset })
+        Some(Clock { now: local_time::now(), zone: local_time::zone(), offset: local_time::offset, hours_24: local_time::hours_24() })
     }
 }
 

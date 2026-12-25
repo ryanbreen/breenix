@@ -100,6 +100,8 @@ pub struct Clock {
     pub zone: u64,
     /// The zone's seconds east of UTC at any time.
     pub offset: fn(i64) -> i64,
+    /// Whether times are written with 24 hours. `zone` is another number once this changes.
+    pub hours_24: bool,
 }
 
 /// A sidebar place's icon.
@@ -313,7 +315,7 @@ impl FileBrowser {
             rename: None,
             filter: None,
             focused: true,
-            clock: Clock { now: 0, zone: 0, offset: |_| 0 },
+            clock: Clock { now: 0, zone: 0, offset: |_| 0, hours_24: false },
             day: 0,
             redraw: true,
             bar_room: (0, 0),

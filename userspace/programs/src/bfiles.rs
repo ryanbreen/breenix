@@ -289,7 +289,7 @@ fn run_info(path: &Path) -> Result<(), String> {
         if info.poll() {
             redraw = true;
         }
-        // The dates shown are of any season, so any new zone can change them.
+        // The dates shown are of any season, so any new zone can change them, as the 24-hour setting does.
         if zone != local_time::zone() {
             zone = local_time::zone();
             redraw = true;
@@ -299,7 +299,7 @@ fn run_info(path: &Path) -> Result<(), String> {
             let b = [0, 0, i64::from(win.width()), i64::from(win.height())];
             let name = Node { key: "name".into(), parent: Some("root".into()), role: Role::Label, name: info.name(), value: serde_json::json!({"kind": info.kind, "size": info.size_line(), "mode": format!("{:o}", info.mode & 0o7777), "owner": info.owner, "group": info.group}), bounds: b, clip: b, flags: vec![Flag::Visible] };
             let tree = Tree { root: root(&title, &win), children: vec![name] };
-            if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, local_time::offset, Theme::active())) {
+            if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, local_time::offset, local_time::hours_24(), Theme::active())) {
                 eprintln!("bfiles: presentation refused: {e}");
             }
         }

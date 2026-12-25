@@ -204,6 +204,10 @@ fn time_operations_carry_checked_values() {
         time_change(Op::Time, &[b"pw", b"2031-05-06 07:08"]),
         (Some(TimeChange::Time("2031-05-06 07:08:00".into())), b"2031-05-06T07:08:00".to_vec())
     );
+    assert_eq!(time_change(Op::Hours, &[b"", b"24"]), (Some(TimeChange::Hours24(true)), b"24".to_vec()));
+    assert_eq!(parse(Op::Hours, &encode(&[b"", b"13"])).err(), Some("times have 12 or 24 hours"));
+    assert!(Op::Hours.needs_admin() && !Op::Hours.needs_password(), "one press, by an administrator");
+    assert!(OPS.iter().all(|&op| op.needs_password() || op == Op::Hours));
 }
 
 #[test]

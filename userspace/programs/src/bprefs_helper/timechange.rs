@@ -14,6 +14,8 @@ pub enum TimeChange {
     NetworkTime { on: bool, servers: Vec<String> },
     /// Set the clock to a local date and time, `YYYY-MM-DD HH:MM:SS`.
     Time(String),
+    /// Write the desktop's times with 24 hours, or with 12.
+    Hours24(bool),
 }
 
 impl TimeChange {
@@ -24,6 +26,7 @@ impl TimeChange {
             TimeChange::NetworkTime { on: true, .. } => "on".into(),
             TimeChange::NetworkTime { on: false, .. } => "off".into(),
             TimeChange::Time(text) => text.replace(' ', "T"),
+            TimeChange::Hours24(on) => if *on { "24" } else { "12" }.into(),
         }
     }
 }

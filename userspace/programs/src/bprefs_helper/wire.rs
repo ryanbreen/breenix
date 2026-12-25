@@ -45,8 +45,10 @@ pub enum Op {
     /// separated by spaces]; the servers are empty to turn it off.
     NetworkTime,
     /// Set the clock while network time is off: [password, local date and
-    /// time as YYYY-MM-DD HH:MM:SS].
+    /// time as YYYY-MM-DD HH:MM:SS, or with AM or PM after it].
     Time,
+    /// Write the desktop's times with 12 hours or 24: ["", "12" or "24"].
+    Hours,
 }
 
 impl Op {
@@ -63,6 +65,7 @@ impl Op {
             Op::Zone => "zone",
             Op::NetworkTime => "network-time",
             Op::Time => "time",
+            Op::Hours => "hours",
         }
     }
     /// How many fields the operation takes, the caller's password included.
@@ -79,6 +82,7 @@ impl Op {
             Op::Zone => 2,
             Op::NetworkTime => 3,
             Op::Time => 2,
+            Op::Hours => 2,
         }
     }
     /// Whether only an administrator may ask for it. Changing your own

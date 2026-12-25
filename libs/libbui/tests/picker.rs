@@ -31,7 +31,7 @@ impl FolderSource for Disk {
         Some((path, listing))
     }
     fn clock(&self) -> Option<Clock> {
-        Some(Clock { now: self.now?, zone: self.zone, offset: |_| -5 * 3600 })
+        Some(Clock { now: self.now?, zone: self.zone, offset: |_| -5 * 3600, hours_24: false })
     }
 }
 

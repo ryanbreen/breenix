@@ -110,14 +110,14 @@ fn settle(p: &mut FilePicker) {
 
 fn open(r: Rect, start: &[u8], theme: &Theme) -> FilePicker {
     let mut p = FilePicker::open(r, places(), HOME, start, images(), theme);
-    p.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0 });
+    p.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0, hours_24: false });
     settle(&mut p);
     p
 }
 
 fn save(r: Rect, name: &str, theme: &Theme) -> FilePicker {
     let mut p = FilePicker::save(r, "Save As", places(), HOME, HOME, image_kinds(), name.as_bytes(), theme);
-    p.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0 });
+    p.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0, hours_24: false });
     settle(&mut p);
     p
 }

@@ -5,6 +5,9 @@
 //! file it is the one `/etc/desktop-zone` holds, as a `TZ` value: images ship US Eastern time there,
 //! and Preferences writes UTC there when UTC is chosen. Without either file it is UTC. A `TZ` in an
 //! app's environment does not count here, so the windows and the bar show the same time.
+//!
+//! Times of day have 12 hours, with AM and PM, unless `clock.24-hour=true` is in bwm.conf, where the
+//! desktop keeps its settings. Preferences sets it for the whole desktop, the login screen included.
 
 use std::io;
 use std::path::Path;
@@ -17,6 +20,11 @@ const SYSTEM_ZONE: &str = "/etc/localtime";
 const DESKTOP_ZONE: &str = "/etc/desktop-zone";
 /// How long a zone is used before the files are read again, so a new one shows without a restart.
 const KEEP: Duration = Duration::from_secs(10);
+/// The same for the 24-hour setting: less than the bar's second, so its next tick shows a change.
+const KEEP_HOURS: Duration = Duration::from_millis(500);
+/// The desktop's settings, under the configuration's root.
+const SETTINGS: &str = "etc/bwm.conf";
+const HOURS_24: &str = "clock.24-hour=";
 
 /// What names the zone.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,17 +67,28 @@ impl Source {
     }
 }
 
-/// The zone in use, when its source was read, and how many other zones came before it.
+/// The zone and the 24-hour setting in use, when each was read, and how many others came before.
 struct Kept {
     read: Instant,
     source: Source,
     zone: Zone,
+    hours_read: Instant,
+    hours_24: bool,
     changes: u64,
 }
 
 impl Kept {
-    fn new(source: Source) -> Self {
-        Self { read: Instant::now(), zone: source.zone(), source, changes: 0 }
+    fn new(source: Source, hours_24: bool) -> Self {
+        let now = Instant::now();
+        Self { read: now, zone: source.zone(), source, hours_read: now, hours_24, changes: 0 }
+    }
+
+    fn renew_hours(&mut self, hours_24: bool) {
+        self.hours_read = Instant::now();
+        if hours_24 != self.hours_24 {
+            self.hours_24 = hours_24;
+            self.changes += 1;
+        }
     }
 
     fn renew(&mut self, source: Source) {
@@ -85,9 +104,12 @@ static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
 fn with_kept<T>(take: impl FnOnce(&Kept) -> T) -> T {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = kept.get_or_insert_with(|| Kept::new(Source::installed()));
+    let kept = kept.get_or_insert_with(|| Kept::new(Source::installed(), read_hours_24()));
     if kept.read.elapsed() >= KEEP {
         kept.renew(Source::installed());
+    }
+    if kept.hours_read.elapsed() >= KEEP_HOURS {
+        kept.renew_hours(read_hours_24());
     }
     take(kept)
 }
@@ -104,10 +126,35 @@ fn offset_in(zone: &Zone, secs: i64) -> i64 {
     if text.starts_with('-') { -east } else { east }
 }
 
-fn clock_in(zone: &Zone, secs: i64) -> String {
+fn clock_in(zone: &Zone, secs: i64, seconds: bool, hours_24: bool) -> String {
     let label = written(zone, secs, "%Z");
     let label = if matches!(label.as_str(), "EST" | "EDT") { "ET" } else { &label };
-    format!("{} {label}", written(zone, secs, "%H:%M:%S"))
+    let second = (secs + offset_in(zone, secs)).rem_euclid(86_400);
+    format!("{} {label}", libbui::clock::time_of_day(second, seconds, hours_24))
+}
+
+/// Whether `settings`, bwm.conf's text, asks for 24 hours.
+fn asks_24(settings: &str) -> bool {
+    settings.lines().any(|line| line.strip_prefix(HOURS_24) == Some("true"))
+}
+
+/// bwm.conf's text with the 24-hour setting on or off, and its other lines as they were.
+pub fn with_hours_24(settings: &str, on: bool) -> String {
+    let mut text: String = settings.split_inclusive('\n').filter(|line| !line.starts_with(HOURS_24)).collect();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text + &format!("{HOURS_24}{on}\n")
+}
+
+/// Whether the desktop's times have 24 hours, read now.
+pub fn read_hours_24() -> bool {
+    std::fs::read_to_string(crate::font::config_file(SETTINGS)).is_ok_and(|text| asks_24(&text))
+}
+
+/// The same, read at most half a second ago: for what is drawn often.
+pub fn hours_24() -> bool {
+    with_kept(|kept| kept.hours_24)
 }
 
 /// Seconds east of UTC at `secs` after the epoch. A date in July and one in December can differ.
@@ -115,13 +162,18 @@ pub fn offset(secs: i64) -> i64 {
     with_kept(|kept| offset_in(&kept.zone, secs))
 }
 
-/// `secs` after the epoch as a clock shows it: `15:42:07 ET`.
+/// `secs` after the epoch as a clock shows it: `3:42:07 PM ET`, or `15:42:07 ET` with 24 hours.
 pub fn clock(secs: i64) -> String {
-    with_kept(|kept| clock_in(&kept.zone, secs))
+    with_kept(|kept| clock_in(&kept.zone, secs, true, kept.hours_24))
 }
 
-/// Another number once the zone is another, even one with the same offset now: a window that shows
-/// dates draws them again then.
+/// The same to the minute: `3:42 PM ET`.
+pub fn minute(secs: i64) -> String {
+    with_kept(|kept| clock_in(&kept.zone, secs, false, kept.hours_24))
+}
+
+/// Another number once the zone is another, even one with the same offset now, or the 24-hour
+/// setting is: a window that shows dates draws them again then.
 pub fn zone() -> u64 {
     with_kept(|kept| kept.changes)
 }
@@ -164,9 +216,28 @@ mod tests {
     #[test]
     fn the_system_s_zone_sets_the_clock_and_the_offset_of_each_date() {
         let paris = Source::System(compiled("CET-1CEST,M3.5.0,M10.5.0/3")).zone();
-        assert_eq!((clock_in(&paris, JANUARY), clock_in(&paris, JULY)), ("13:00:00 CET".into(), "14:00:00 CEST".into()));
+        let clocks = |hours_24| (clock_in(&paris, JANUARY, true, hours_24), clock_in(&paris, JULY, false, hours_24));
+        assert_eq!(clocks(false), ("1:00:00 PM CET".into(), "2:00 PM CEST".into()));
+        assert_eq!(clocks(true), ("13:00:00 CET".into(), "14:00 CEST".into()));
         assert_eq!((offset_in(&paris, JANUARY), offset_in(&paris, JULY)), (3600, 7200));
         assert_eq!(offset_in(&Source::System(compiled("NST3:30")).zone(), JANUARY), -(3 * 3600 + 1800));
+    }
+
+    #[test]
+    fn the_24_hour_setting_reads_back_and_keeps_the_other_lines() {
+        assert!(!asks_24("") && !asks_24("clock.visible=true\n"), "12 hours unless it is set");
+        let on = with_hours_24("# mine\nclock.visible=false", true);
+        assert_eq!(on, "# mine\nclock.visible=false\nclock.24-hour=true\n");
+        let off = with_hours_24(&on, false);
+        assert_eq!((asks_24(&on), asks_24(&off)), (true, false));
+        assert_eq!(off, "# mine\nclock.visible=false\nclock.24-hour=false\n");
+
+        // Files draws its dates again when `zone()` changes.
+        let mut kept = Kept::new(Source::Desktop(String::new()), false);
+        for (hours_24, changes) in [(false, 0), (true, 1), (true, 1)] {
+            kept.renew_hours(hours_24);
+            assert_eq!((kept.hours_24, kept.changes), (hours_24, changes));
+        }
     }
 
     /// A system through its zones: as installed, with UTC chosen in Preferences, with a zone chosen,
@@ -178,18 +249,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (system, desktop) = (dir.join("localtime"), dir.join("desktop-zone"));
-        let clocks = |zone: &Zone| (clock_in(zone, JANUARY), clock_in(zone, JULY));
+        let clocks = |zone: &Zone| (clock_in(zone, JANUARY, true, false), clock_in(zone, JULY, true, false));
 
         std::fs::write(&desktop, format!("{EASTERN}\n")).unwrap();
-        let mut kept = Kept::new(Source::read(&system, &desktop));
-        assert_eq!(clocks(&kept.zone), ("07:00:00 ET".into(), "08:00:00 ET".into()));
+        let mut kept = Kept::new(Source::read(&system, &desktop), false);
+        assert_eq!(clocks(&kept.zone), ("7:00:00 AM ET".into(), "8:00:00 AM ET".into()));
         assert_eq!(Source::read(&system, &desktop).session().as_deref(), Some(EASTERN));
         kept.renew(Source::read(&system, &desktop));
         assert_eq!(kept.changes, 0, "the same zone, read again");
 
         std::fs::write(&desktop, "UTC\n").unwrap();
         kept.renew(Source::read(&system, &desktop));
-        assert_eq!(clocks(&kept.zone), ("12:00:00 UTC".into(), "12:00:00 UTC".into()));
+        assert_eq!(clocks(&kept.zone), ("12:00:00 PM UTC".into(), "12:00:00 PM UTC".into()));
         assert_eq!((kept.changes, Source::read(&system, &desktop).session()), (1, None));
 
         // Lima has Eastern's offset in January and not in July.

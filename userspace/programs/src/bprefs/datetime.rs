@@ -15,7 +15,7 @@ const SERVICES: &str = "/run/breenix/services";
 const NTP_STATE: &str = "/run/breenix/ntp-state";
 /// The time client's service in init's table.
 const NTP_SERVICE: &str = "ntp";
-/// The clock as the pane shows it: date, time, the zone's abbreviation, and
+/// The clock as the pane reads it: date, time, the zone's abbreviation, and
 /// its offset from UTC.
 const CLOCK_FORMAT: &str = "+%Y-%m-%d %H:%M:%S %Z %z";
 
@@ -94,7 +94,10 @@ pub struct Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DateTime {
+    /// As `CLOCK_FORMAT` gives it. The pane shows `local`.
     pub clock: String,
+    /// Whether the desktop writes times with 24 hours.
+    pub hours_24: bool,
     pub zone: Zone,
     pub network_time: bool,
     /// The site's time servers; an empty list means the servers DHCP gives.
@@ -105,6 +108,16 @@ pub struct DateTime {
     pub sync: Option<Sync>,
     /// The monotonic clock at the read, in milliseconds.
     pub now_ms: u64,
+}
+
+impl DateTime {
+    /// The date and the time of day as the desktop writes them, and the zone's short name.
+    pub fn local(&self) -> (String, &str) {
+        let mut words = self.clock.split(' ');
+        let (date, time, zone) = (words.next().unwrap_or(""), words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let second = time.split(':').fold(0, |sum, part| sum * 60 + part.parse::<i64>().unwrap_or(0));
+        (format!("{date} {}", libbui::clock::time_of_day(second, true, self.hours_24)), zone)
+    }
 }
 
 /// The servers the time client reads from the site file: each word of each
@@ -199,8 +212,9 @@ fn clock(desktop: Option<&str>) -> Result<String, String> {
 }
 
 /// Read the live state; `now_ms` is the monotonic clock now, and `desktop` is
-/// `breengel::local_time::session_zone`, read now.
-pub fn read(now_ms: u64, desktop: Option<&str>) -> Result<DateTime, String> {
+/// `breengel::local_time::session_zone`, and `hours_24` its `read_hours_24`,
+/// both read now.
+pub fn read(now_ms: u64, desktop: Option<&str>, hours_24: bool) -> Result<DateTime, String> {
     let clock = clock(desktop)?;
     let zone = match std::fs::read_link(timeconf::LOCALTIME) {
         Ok(target) => zone_of(Some(&target.to_string_lossy()), None),
@@ -212,5 +226,5 @@ pub fn read(now_ms: u64, desktop: Option<&str>) -> Result<DateTime, String> {
     let servers = listed_servers(&optional(timeconf::SNTP_SERVERS)?.unwrap_or_default());
     let service = optional(SERVICES)?.and_then(|text| parse_service(&String::from_utf8_lossy(&text), NTP_SERVICE));
     let sync = optional(NTP_STATE)?.and_then(|text| parse_sync(&String::from_utf8_lossy(&text)));
-    Ok(DateTime { clock, zone, network_time: network_time::is_on(), servers, service, sync, now_ms })
+    Ok(DateTime { clock, hours_24, zone, network_time: network_time::is_on(), servers, service, sync, now_ms })
 }

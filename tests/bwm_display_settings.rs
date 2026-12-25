@@ -14,6 +14,7 @@ fn display_settings_parse_with_nonfatal_warnings() {
     assert_eq!(valid.display_scale, Some(2));
     assert_eq!(valid.font_size, 12.0);
     assert!(!valid.clock_visible);
+    assert_eq!(Settings::parse("clock.24-hour=true\n"), Ok(Settings::default()), "breengel::local_time reads it");
     assert!(valid.warnings.is_empty());
     assert_eq!(Settings::parse("display.scale=1\n").unwrap().display_scale, Some(1));
     assert_eq!(defaults.look, None);
@@ -31,7 +32,7 @@ fn display_settings_parse_with_nonfatal_warnings() {
         assert_eq!(parsed.warnings.len(), 1, "{data:?}");
         assert!(parsed.warnings[0].contains("display.scale"));
     }
-    for bad in ["display.mode=bad\ndisplay.mode=1024x768\n", "display.scale=3\ndisplay.scale=1\n", "unknown=1\n", "clock.visible=yes\n", "font.size=NaN\n"] {
+    for bad in ["display.mode=bad\ndisplay.mode=1024x768\n", "display.scale=3\ndisplay.scale=1\n", "unknown=1\n", "clock.visible=yes\n", "clock.24-hour=on\n", "font.size=NaN\n"] {
         assert!(Settings::parse(bad).is_err(), "{bad:?}");
     }
 }

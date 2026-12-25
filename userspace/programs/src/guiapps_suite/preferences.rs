@@ -886,6 +886,7 @@ pub fn network_refused() -> CaseResult {
 
 const LOCALTIME: &str = "/etc/localtime";
 const DESKTOP_ZONE: &str = "/etc/desktop-zone";
+const DESKTOP_SETTINGS: &str = "/etc/bwm.conf";
 const ZONEINFO: &str = "/usr/share/zoneinfo";
 const SNTP_SERVERS: &str = "/etc/breenix/sntp-servers";
 const SERVICES: &str = "/run/breenix/services";
@@ -999,6 +1000,7 @@ impl Localtime {
 struct TimeBack {
     localtime: Localtime,
     desktop_zone: Option<Vec<u8>>,
+    desktop_settings: Option<Vec<u8>>,
     flag: Option<Vec<u8>>,
     servers_file: Option<Vec<u8>>,
     servers: Vec<String>,
@@ -1014,6 +1016,7 @@ impl TimeBack {
         Ok(TimeBack {
             localtime: Localtime::read()?,
             desktop_zone: read_optional(DESKTOP_ZONE)?,
+            desktop_settings: read_optional(DESKTOP_SETTINGS)?,
             flag: read_optional(crate::network_time::FLAG)?,
             servers_file: read_optional(SNTP_SERVERS)?,
             servers: time_servers()?,
@@ -1059,6 +1062,7 @@ impl Drop for TimeBack {
         }
         self.localtime.put_back();
         restore(DESKTOP_ZONE, &self.desktop_zone);
+        restore(DESKTOP_SETTINGS, &self.desktop_settings);
         for path in self.zone_files.iter().rev() {
             let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
         }
@@ -1128,6 +1132,24 @@ fn pick_zone(t: &mut App, zone: &str) -> Result<(), String> {
     }
     t.key(ENTER, &[])?;
     t.wait_tree(|tree| node(tree, "sheet").is_some_and(|v| v["fields"][0]["text"] == zone)).map(drop)
+}
+
+/// An administrator turns the 24-hour clock on with one press and no password.
+pub fn datetime_hours() -> CaseResult {
+    let _back = TimeBack::save()?;
+    let admin = Account::add("pfhours", TIME_PASS, true)?;
+    let offset = auth_log_len();
+    let mut t = launch("datetime", admin.uid()?)?;
+    t.wait_tree(|tree| datetime(tree).is_some())?;
+    tab_to(&mut t, "clock-24-hour")?;
+    t.key(SPACE, &[])?;
+    t.wait_tree(|tree| tree.root.value["status"] == "24-hour clock is on")?;
+    t.finish()?;
+    let settings = String::from_utf8_lossy(&read_optional(DESKTOP_SETTINGS)?.unwrap_or_default()).into_owned();
+    if !settings.lines().any(|line| line == "clock.24-hour=true") {
+        return Err(format!("the 24-hour clock is not in {DESKTOP_SETTINGS}: {settings:?}").into());
+    }
+    Ok(logged(&helper_lines(offset)?, "pfhours", "24", "ok", "hours")?)
 }
 
 pub fn datetime_zone() -> CaseResult {

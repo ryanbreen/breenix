@@ -30,8 +30,22 @@ name = "breengel-abi"
 version = "0.1.0"
 
 [[package]]
+name = "bu-locale"
+version = "0.1.0"
+
+[[package]]
+name = "bu-nls"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
+
+[[package]]
 name = "bu-time"
 version = "0.1.0"
+dependencies = [
+ "bu-nls",
+]
 
 [[package]]
 name = "gpu-abi"

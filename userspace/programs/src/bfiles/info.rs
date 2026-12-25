@@ -214,17 +214,15 @@ pub fn access(bits: u32) -> &'static str {
 }
 
 /// A date as Get Info shows it: "Tuesday, December 22, 2026 at 3:42 PM" (`offset` gives the
-/// seconds east of UTC at a time).
-pub fn long_date(secs: i64, offset: fn(i64) -> i64) -> String {
+/// seconds east of UTC at a time), or with `hours_24` "at 15:42".
+pub fn long_date(secs: i64, offset: fn(i64) -> i64, hours_24: bool) -> String {
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let local = secs + offset(secs);
     let days = local.div_euclid(86_400);
     let (y, m, d) = civil(days);
-    let s = local.rem_euclid(86_400);
-    let (h, min) = (s / 3600, s / 60 % 60);
-    let (h12, half) = (if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
-    format!("{}, {} {d}, {y} at {h12}:{min:02} {half}", DAYS[(days + 4).rem_euclid(7) as usize], MONTHS[m as usize - 1])
+    let time = libbui::clock::time_of_day(local.rem_euclid(86_400), false, hours_24);
+    format!("{}, {} {d}, {y} at {time}", DAYS[(days + 4).rem_euclid(7) as usize], MONTHS[m as usize - 1])
 }
 
 /// The Get Info window's logical width.
@@ -244,7 +242,7 @@ pub fn height(info: &Info, theme: &Theme) -> i32 {
 }
 
 /// Draw `info` filling a `WIDTH` by `height(info)` logical window.
-pub fn draw(fb: &mut Surface, info: &Info, offset: fn(i64) -> i64, theme: &Theme) {
+pub fn draw(fb: &mut Surface, info: &Info, offset: fn(i64) -> i64, hours_24: bool, theme: &Theme) {
     let t = theme;
     let (w, h) = (logical(fb.width(), fb.ui_scale()), logical(fb.height(), fb.ui_scale()));
     shapes::fill_rect(fb, 0, 0, w, h, t.panel_bg);
@@ -283,7 +281,7 @@ pub fn draw(fb: &mut Surface, info: &Info, offset: fn(i64) -> i64, theme: &Theme
         row(fb, &mut y, "Problem", e);
         return;
     }
-    let date = |s: Option<i64>| s.map_or_else(|| "\u{2014}".to_string(), |s| long_date(s, offset));
+    let date = |s: Option<i64>| s.map_or_else(|| "\u{2014}".to_string(), |s| long_date(s, offset, hours_24));
     row(fb, &mut y, "Kind", &info.kind);
     row(fb, &mut y, "Size", &info.size_line());
     let place = info.path.parent().map_or_else(|| "/".to_string(), |p| p.to_string_lossy().into_owned());

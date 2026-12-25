@@ -375,11 +375,16 @@ fn bar_pixel(x: usize, y: usize, h: usize, tint: look::Rgb) -> Color {
     rgb(look::over(tint, look().bar_alpha, [under.r, under.g, under.b]))
 }
 
-/// Where the clock's pen starts on a screen `w` pixels wide, and the columns its ink covers.
+/// Where the clock's pen starts on a screen `w` pixels wide, and the columns that are the clock's.
+/// Those have room for two digits of the hour, so they stay when 9:59 becomes 10:00. The text ends
+/// at the right, so the rest of it stays too.
 fn clock_columns(w: i32, text: &[u8], ui_font: &mut Option<CachedFont>) -> (i32, [i32; 2]) {
-    let (x0, x1) = ink(text, text_size(look().label_size), ui_font);
-    let pen = w - pxi(look().bar_inset) - x1;
-    (pen, [pen + x0, pen + x1])
+    let size = text_size(look().label_size);
+    let hour = text.iter().position(|&b| b == b':').unwrap_or(0);
+    let widest = if hour == 0 { text.to_vec() } else { [b"00", &text[hour..]].concat() };
+    let (x0, x1) = ink(&widest, size, ui_font);
+    let right = w - pxi(look().bar_inset);
+    (right - ink(text, size, ui_font).1, [right - (x1 - x0), right])
 }
 
 pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Option<CachedFont>) {
