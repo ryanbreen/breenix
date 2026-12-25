@@ -1,7 +1,7 @@
 //! Update a box's userland in place, from a Breenix commit and a Wonderland one. The programs
 //! are built and laid out in a directory on the Mac, a whole userland by the image's own recipe
-//! up to where that makes the image. The files and links that differ from the box's /bin, /sbin and
-//! /usr are renamed into the running root. The kernel keeps running, so a sync warns when
+//! up to where that makes the image. The files and links that differ from the box's /bin, /sbin,
+//! /usr, and /lib are renamed into the running root. The kernel keeps running, so a sync warns when
 //! its Breenix commit changes the kernel's inputs.
 
 use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Metadata};
@@ -50,9 +50,13 @@ pub(super) const ORDERS: &str = "/usr/share/wonderland/orders";
 /// Its place in the checkout. An older Wonderland has none.
 const ORDERS_SOURCE: &str = "userland/data/collation/orders";
 
+/// The shared C library and the loader that maps it. Programs of the box's own compiler use
+/// them. A sync of the whole userland builds both, and one of these names builds them alone.
+pub(super) const LIBRARIES: [&str; 2] = ["/lib/libc.so", "/lib/ld-breenix.so"];
+
 /// What the boot image holds besides the userland: the kernel, the files it compiles
-/// from outside kernel/, its linker and assembler, the x86 boot configuration, the
-/// R240's boot manager, and the toolchain runtime in /lib. A test compares the list with the kernel's sources.
+/// from outside kernel/, its linker and assembler, the x86 boot configuration, and the
+/// R240's boot manager. A test compares the list with the kernel's sources.
 pub(super) const IMAGE_INPUTS: [&str; 30] = [
     "kernel",
     "libs/arm64-boot-contract",
@@ -218,6 +222,14 @@ pub(super) struct Record {
     #[serde(default)]
     pub programs: BTreeMap<String, Program>,
     pub syncs: Vec<Sync>,
+}
+
+/// A process that still runs files which are no longer at their names.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct Outdated {
+    pub pid: u32,
+    pub name: String,
+    pub files: Vec<String>,
 }
 
 /// What a program on the box was built from.
@@ -644,6 +656,45 @@ impl Live<'_> {
             .stdin(file)
             .output()?;
         checked(output, &format!("upload {path}")).map(drop)
+    }
+
+    /// The running programs that hold a file which the box has replaced or removed, as the
+    /// executable mappings of each process name it: the program itself, or a library.
+    pub fn outdated(&self) -> Result<Vec<Outdated>> {
+        let processes = quote(&self.at("/proc"));
+        // A process can end during the reading.
+        let listing = self.script(&format!(
+            "set +f\ngrep -H '^[^ ]* ..x. .* (deleted)$' {processes}/[0-9]*/maps 2> /dev/null || :\n\
+             grep -H '' {processes}/[0-9]*/comm 2> /dev/null || :\nset -f\n"
+        ))?;
+        let (mut files, mut names) = (BTreeSet::new(), BTreeMap::new());
+        for line in lines(&listing) {
+            let row = line
+                .strip_prefix(&self.at("/proc/"))
+                .and_then(|row| row.split_once('/'));
+            let Some((pid, row)) = row else {
+                return Err(format!("unexpected process line {line:?}").into());
+            };
+            let pid: u32 = pid.parse()?;
+            if let Some(name) = row.strip_prefix("comm:") {
+                names.insert(pid, name.to_owned());
+            } else if let Some((_, file)) = row.split_once(" /") {
+                let file = file.strip_suffix(" (deleted)").unwrap_or(file);
+                files.insert((pid, format!("/{file}")));
+            }
+        }
+        let mut found: Vec<Outdated> = Vec::new();
+        for (pid, file) in files {
+            match found.last_mut().filter(|last| last.pid == pid) {
+                Some(last) => last.files.push(file),
+                None => found.push(Outdated {
+                    pid,
+                    name: names.get(&pid).cloned().unwrap_or_default(),
+                    files: vec![file],
+                }),
+            }
+        }
+        Ok(found)
     }
 
     /// What is at each of `paths`. One process reads many files, because a process for each
@@ -1106,6 +1157,7 @@ pub(super) fn layout_tree(root: &Path, owners: &[u8]) -> Result<Tree> {
     let mut files = Vec::new();
     let mut tree = Tree::new();
     let mut pending: Vec<_> = ROOTS.map(|path| root.join(&path[1..])).into();
+    pending.extend(Some(root.join("lib")).filter(|path| path.exists()));
     while let Some(file) = pending.pop() {
         let name = file
             .strip_prefix(root)?
@@ -1170,6 +1222,7 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("BREENIX_RUST_FORK_LIBRARY")
+        .env_remove("BREENIX_KD_BUILD_DIR")
         .envs(owners.map(|owners| ("BREENIX_EXT2_OWNERS", owners)))
         .stdin(Stdio::null())
         .stdout(io::stderr())
@@ -1181,7 +1234,8 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
 }
 
 /// Lay out the programs in `programs` under `root`, and list their owners in `owners`. With
-/// `whole`, the architecture, the other files of an image go there too.
+/// `whole`, the architecture, the other files of an image go there too. A directory `lib` in
+/// `programs` becomes /lib.
 pub(super) fn lay_out(
     source: &Path,
     root: &str,
@@ -1210,7 +1264,33 @@ pub(super) fn lay_out(
         fs::write(&to, fs::read(orders)?)?;
         fs::set_permissions(&to, fs::Permissions::from_mode(0o644))?;
     }
+    let libraries = Path::new(programs).join("lib");
+    if libraries.is_dir() {
+        fs::rename(libraries, Path::new(root).join("lib"))?;
+    }
     layout_tree(Path::new(root), &fs::read(owners)?)
+}
+
+/// Build the shared C library and the loader, and put them in `to`, which is new.
+fn libraries(source: &Path, path: &OsString, arch: &str, to: &Path) -> Result<()> {
+    let recipe = "userspace/programs/build.sh";
+    for part in ["--kd-libc", "--kd-loader"] {
+        step(source, path, None, &[recipe, "--arch", arch, part])?;
+    }
+    let mut built = source.join("userspace/programs/target/kd");
+    if arch != "x86_64" {
+        built.push(arch);
+    }
+    let whole = fs::Permissions::from_mode(0o755);
+    fs::create_dir_all(to)?;
+    fs::set_permissions(to, whole.clone())?;
+    for library in LIBRARIES {
+        let name = Path::new(library).file_name().ok_or("no library name")?;
+        let new = to.join(name);
+        fs::write(&new, fs::read(built.join(name))?)?;
+        fs::set_permissions(&new, whole.clone())?;
+    }
+    Ok(())
 }
 
 /// The files outside `directory` that its Rust sources name by a path from their own place, as
@@ -1487,7 +1567,8 @@ pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str
 }
 
 /// Build the userland as the image does, without the kernel or network. With named commands,
-/// build and lay out only their programs. The path of the text orders names nothing to build.
+/// build and lay out only their programs. The path of the text orders names nothing to build,
+/// and the path of a library both of them.
 pub(super) fn build(
     source: &Path,
     arch: &str,
@@ -1499,13 +1580,22 @@ pub(super) fn build(
     let at = |name: &str| files.path().join(name).display().to_string();
     let (programs, root, owners) = (at("programs"), at("root"), at("owners"));
     let mut recipe = vec!["userspace/programs/build.sh", "--arch", arch];
-    let named = only.iter().filter(|name| *name != ORDERS);
-    recipe.extend(named.flat_map(|name| ["-p", name.as_str()]));
+    let library = |name: &String| LIBRARIES.contains(&name.as_str());
+    let named: Vec<_> = only
+        .iter()
+        .filter(|name| *name != ORDERS && !library(name))
+        .collect();
+    recipe.extend(named.iter().flat_map(|name| ["-p", name.as_str()]));
     recipe.extend(["--stage", &programs]);
     let state = git_state(source)?;
     if only != [ORDERS] {
         step(source, &path, None, &["scripts/rust-fork.sh", "sync"])?;
+    }
+    if only.is_empty() || !named.is_empty() {
         step(source, &path, None, &recipe)?;
+    }
+    if only.is_empty() || only.iter().any(library) {
+        libraries(source, &path, arch, &Path::new(&programs).join("lib"))?;
     }
     let whole = only.is_empty().then_some(arch);
     let tree = lay_out(source, &root, &programs, &owners, whole)?;
@@ -1514,11 +1604,11 @@ pub(super) fn build(
         return Err("the build changed its sources".into());
     }
     // The changes name files under this directory.
-    for directory in ROOTS {
-        fs::rename(
-            format!("{root}{directory}"),
-            files.path().join(&directory[1..]),
-        )?;
+    for directory in ROOTS.into_iter().chain(["/lib"]) {
+        let built = PathBuf::from(format!("{root}{directory}"));
+        if directory != "/lib" || built.exists() {
+            fs::rename(built, files.path().join(&directory[1..]))?;
+        }
     }
     Ok((files, tree))
 }
@@ -1630,7 +1720,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         Action::Status => {
             return on_box(&mut |live, image| {
                 let (record, pending) = live.record(&image)?;
-                print(&status(&record, pending))
+                print(&status(&record, pending, &live.outdated()?))
             });
         }
         Action::Sync {
@@ -1816,6 +1906,10 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let record = installed.map_err(|error| {
             format!("{error}\nrun sync-userland again; it installs what still differs")
         })?;
+        for Outdated { pid, name, files } in live.outdated()? {
+            let files = files.join(", ");
+            eprintln!("bdev: {name} (process {pid}) still runs the old {files}");
+        }
         report(&record, record.syncs.last())
     })
 }
@@ -1845,8 +1939,9 @@ fn report(record: &Record, sync: Option<&Sync>) -> Result<()> {
     print(&summary)
 }
 
-/// The last complete sync with its commit, and the sync that stopped partway, if one did.
-pub(super) fn status(record: &Record, pending: bool) -> serde_json::Value {
+/// The last complete sync with its commit, the sync that stopped partway, if one did, and
+/// the processes that run an old file.
+pub(super) fn status(record: &Record, pending: bool, outdated: &[Outdated]) -> serde_json::Value {
     let mut done = record.syncs.iter().rev();
     let interrupted = if pending { done.next() } else { None };
     serde_json::json!({
@@ -1856,6 +1951,7 @@ pub(super) fn status(record: &Record, pending: bool) -> serde_json::Value {
         "programs": record.programs,
         "sync": done.next(),
         "interrupted": interrupted,
+        "outdated": outdated,
     })
 }
 

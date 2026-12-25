@@ -156,8 +156,13 @@ involved: these syncs build with the libbreenix of the Breenix commit that the b
 userland is already at.
 
 `--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
-with Breenix's own programs. With names, it builds only those from that commit. A whole
+with Breenix's own programs, and the shared C library and its loader, `/lib/libc.so` and
+`/lib/ld-breenix.so`, built from that commit. With names, it builds only those from that
+commit; the path of either library names both. A whole
 userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
+
+At its end a sync names each process that still runs a replaced file, a program or a
+library, and `--status` lists them under `outdated`. Restart those to use the new files.
 
 Wonderland names the oldest Breenix it needs, in `libs/libbreenix/Cargo.toml`. The sync
 stops, before it builds, if the box's kernel or the libbreenix to build with is older.
@@ -186,7 +191,8 @@ Serialize these runs with other users of the box, as for `sync`.
    as a lock file. Builds for the two processors run side by side. One for the same processor waits,
    and can start while this sync's files go to the box.
 4. It compares the metadata and SHA-256 of each file with what the box has at its path, and
-   prints `ADD`, `REPLACE`, or `REMOVE` for each difference in `/bin`, `/sbin`, and `/usr`.
+   prints `ADD`, `REPLACE`, or `REMOVE` for each difference in `/bin`, `/sbin`, `/usr`, and
+   `/lib`.
 5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
    root alone and on the same mount as the programs. To show that each directory it
    changes can take files from there, it links a test file into it and removes the link.

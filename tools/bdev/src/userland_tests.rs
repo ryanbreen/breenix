@@ -1134,6 +1134,83 @@ fn the_text_orders_go_without_a_build_and_by_themselves() {
 }
 
 #[test]
+fn the_shared_library_is_replaced_whole_and_its_old_users_are_named() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let layout = "mkdir -p \"$1/bin\" \"$1/sbin\" \"$1/usr\"\n: > \"$BREENIX_EXT2_OWNERS\"\n";
+    let recipe = "#!/bin/sh\nset -e\nkd=userspace/programs/target/kd/aarch64\nmkdir -p $kd\n\
+                  case $3 in\n--kd-libc) echo new libc > $kd/libc.so ;;\n\
+                  --kd-loader) echo new loader > $kd/ld-breenix.so ;;\n*) exit 1 ;;\nesac\n";
+    let head = commit(
+        repo,
+        &[
+            (".gitignore", "target\n"),
+            ("scripts/rust-fork.sh", "#!/bin/sh\n"),
+            ("scripts/install-layout.sh", layout),
+            ("userspace/programs/build.sh", recipe),
+        ],
+    );
+    git(repo, &["config", "core.fileMode", "false"]).unwrap();
+    git(repo, &["update-ref", "refs/remotes/origin/main", &head]).unwrap();
+    for script in ["scripts/rust-fork.sh", "userspace/programs/build.sh"] {
+        fs::set_permissions(repo.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let only = LIBRARIES.map(str::to_owned);
+    let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
+
+    let fixture = Fixture::new();
+    for entry in wanted.values_mut() {
+        if let Node::File { uid, gid, .. } | Node::Dir { uid, gid, .. } = &mut entry.node {
+            (*uid, *gid) = (fixture.uid, fixture.gid);
+        }
+    }
+    fs::create_dir(fixture.path("box/lib")).unwrap();
+    fixture.installed("lib/libc.so", "old");
+    let mut running = fs::File::open(fixture.path("box/lib/libc.so")).unwrap();
+    let process = |pid: u32, name: &str, maps: &str| {
+        let directory = fixture.path(&format!("box/proc/{pid}"));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("comm"), format!("{name}\n")).unwrap();
+        fs::write(directory.join("maps"), maps).unwrap();
+    };
+    process(
+        12,
+        "sshd",
+        "10000-20000 r-xp 00000000 00:01 7          /usr/sbin/sshd (deleted)\n\
+         20000-30000 rw-p 00000000 00:01 7          /usr/sbin/sshd (deleted)\n\
+         30000-40000 r-xp 00000000 00:01 8          /lib/libc.so (deleted)\n",
+    );
+    process(
+        3,
+        "less",
+        "10000-20000 r-xp 00000000 00:01 9          /usr/bin/less\n\
+         20000-30000 rw-p 00000000 00:01 5          /tmp/scratch (deleted)\n",
+    );
+    fixture.with(|live| {
+        let (found, busybox) = live.survey(&wanted, &only).unwrap();
+        let changes = select(&wanted, &found, &busybox, &only, &Tree::new()).unwrap();
+        let paths: Vec<_> = changes.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(paths, ["/lib/ld-breenix.so", "/lib/libc.so"]);
+        let next = sync("next", "base", &LIBRARIES, changes);
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(record, next, built.path(), BTreeMap::new())
+            .unwrap();
+        let text = fs::read_to_string(fixture.path("box/lib/libc.so")).unwrap();
+        assert_eq!(text, "new libc\n");
+        let mut old = String::new();
+        std::io::Read::read_to_string(&mut running, &mut old).unwrap();
+        assert_eq!(old, "old");
+        let sshd = Outdated {
+            pid: 12,
+            name: "sshd".into(),
+            files: ["/lib/libc.so", "/usr/sbin/sshd"].map(str::to_owned).into(),
+        };
+        assert_eq!(live.outdated().unwrap(), [sshd]);
+    });
+}
+
+#[test]
 fn a_local_command_with_a_shipped_name_stays() {
     let fixture = Fixture::new();
     fixture.installed("bin/cat", "cat");
@@ -1397,7 +1474,7 @@ fn a_sync_that_stopped_is_finished_by_the_next_one() {
             |commit: &str, time: u64, wanted: &Tree| sync_to(&fixture, live, commit, time, wanted);
         let shown = || {
             let (record, stopped) = live.record(&image("base")).unwrap();
-            status(&record, stopped)
+            status(&record, stopped, &[])
         };
         install("first", 1, &first).unwrap();
         let original = fixture.contents();
