@@ -424,8 +424,10 @@ pub fn release_cpu(cpu_id: usize) -> i64 {
         // Preserve the established conduit order on every bounded attempt:
         // HVC64 first, then HVC32. SMC remains deliberately excluded: an EL1
         // guest has no EL3 conduit, so SMC would trap to EL2 and may fault.
+        // The 32-bit call has no room for Aff3 (PSCI, section 5.1.4), without which
+        // it could start another CPU.
         let hvc64_ret = psci_cpu_on(target_mpidr, entry_phys, context_id);
-        let hvc32_ret = if psci_cpu_on_was_accepted(hvc64_ret) {
+        let hvc32_ret = if psci_cpu_on_was_accepted(hvc64_ret) || target_mpidr >> 32 != 0 {
             None
         } else {
             crate::serial_println!(
