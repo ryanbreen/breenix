@@ -346,7 +346,7 @@ mod window {
     pub struct Present{pub shown:()}
     pub struct State;
     impl State{fn uncover(&mut self,_:()){}}
-    #[derive(Clone,Copy)] pub struct Claim{pub holder:u64}
+    #[derive(Clone,Copy)] pub struct Claim{pub holder:u64,pub grant:u64}
     // REMNANT
     pub struct Registry{pub windows:BTreeMap<u64,Window>,pub remnants:Rows<u64,Remnant>,pub claim:Option<Claim>,pub present:State}
     impl Registry{
@@ -358,6 +358,7 @@ mod window {
     mod who{use super::Caller;pub fn owner(o:bool,_:bool,_:&Caller)->bool{o}}
     pub mod mem{
         pub use super::Tree as Mem;
+        pub fn revoke_claim(_:u64){panic!("no process here holds the compositor claim")}
         pub fn unmap(tree:&Mem,_:u64){
             let space=crate::space_of(7).unwrap();
             let mapping=space.write();

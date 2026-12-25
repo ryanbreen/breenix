@@ -1,12 +1,34 @@
-Usage: blockdev COMMAND ... DEVICE ... | --report [DEVICE ...]
-  --getsize64      Print capacity in bytes
-  --getsz          Print capacity in 512-byte units
-  --getss          Print logical sector size
-  --getbsz         Print kernel block size
-  --getra          Print read-ahead in sectors
-  --getro          Print the read-only flag
-  --setro          Request read-only access
-  --rereadpt       Refresh the partition table
-  --report         Show geometry and flags
+Usage: blockdev [-v|-q] COMMAND ... DEVICE ...
+       blockdev --report [DEVICE ...]
+       blockdev -h|-V
+Ask the kernel about block devices, or change their settings.
+  -q               Print only values, as without -v
+  -v               Say what each value is, and what each change came to
+  --report         Show the settings of the devices in a table
   -h, --help       Show this guide
   -V, --version    Show the version
+
+Commands:
+  --getsz          Size in units of 512 bytes, also of a plain file
+  --getsize64      Size in bytes
+  --getsize        Size in units of 512 bytes, in an older way
+  --getss          Bytes in a logical sector
+  --getpbsz        Bytes in a physical sector
+  --getbsz         Bytes in a block of the kernel's cache
+  --setbsz BYTES   Set that for as long as this command has the device open
+  --getra          Sectors that are read ahead
+  --setra SECTORS  Set that
+  --getfra         The same for a file system
+  --setfra SECTORS Set that
+  --getro          1 when the device is read-only, and otherwise 0
+  --setro          Make the device read-only
+  --setrw          Make it writable again
+  --getiomin       Bytes of the smallest good request
+  --getioopt       Bytes of the best request, or 0
+  --getalignoff    Bytes that the alignment is off by
+  --getmaxsect     Sectors in the largest request
+  --getdiscardzeroes  1 when discarded blocks read as zeros
+  --getdiskseq     Number of this disk among all since the start
+  --getzonesz      Sectors in a zone, or 0
+  --flushbufs      Write out and drop what is cached
+  --rereadpt       Read the partition table again

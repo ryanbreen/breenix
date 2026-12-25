@@ -1,14 +1,43 @@
 Usage: lsblk [OPTIONS] [DEVICE ...]
-List disks and partitions.
-  -f, --fs          Show filesystem identity, usage, and mount points
-  -o, --output LIST  Select NAME,MAJ:MIN,RM,SIZE,RO,TYPE,MOUNTPOINT,MOUNTPOINTS,FSTYPE,FSVER,LABEL,UUID,FSAVAIL,FSUSE%,PATH,KNAME,PKNAME
-  -p, --paths       Prefix names with /dev/
-  -n, --noheadings  Hide the column labels
-  -l, --list        Print a flat list
-  -b, --bytes       Show sizes in bytes
-  -r, --raw         Escape separators and omit alignment
-  -d, --nodeps      Omit dependent devices
-  -i, --ascii       Use ASCII tree branches
-  --sysroot DIR     Read an alternate system tree
-  -h, --help       Show this guide
-  -V, --version    Show the version
+List disks, partitions, and the devices built on them.
+  -A, --noempty        Leave out devices without a size
+  -a, --all            Show RAM disks and unused loop devices too
+  -b, --bytes          Show sizes in bytes
+      --ct NAME[:COLUMN[:FUNCTION]]
+                       Print a count, sum, min, or max below the table
+      --ct-filter EXPR Count only the devices that match, in what follows
+  -D, --discard        Show discard capabilities
+  -d, --nodeps         Omit dependent devices
+  -E, --dedup COLUMN   Show only the first device with each value
+  -e, --exclude LIST   Leave out these major numbers instead of RAM disks
+  -f, --fs             Show filesystem identity, usage, and mount points
+  -H, --list-columns   List the columns
+      --highlight EXPR Color the devices that match
+  -I, --include LIST   Show only these major numbers
+  -i, --ascii          Use ASCII tree branches
+  -J, --json           Print JSON
+  -l, --list           Print a flat list
+  -M, --merge          Show a device on several others once, below them all
+  -m, --perms          Show owners and permissions
+  -N, --nvme           Show NVMe disks
+  -n, --noheadings     Hide the column labels
+  -O, --output-all     Show every column
+  -o, --output LIST    Select columns, or add them after a +
+  -P, --pairs          Print KEY="value" pairs
+  -p, --paths          Prefix names with /dev/
+      --properties-by LIST
+                       Where to look for a file system: file, udev, blkid, none
+  -Q, --filter EXPR    Show only the devices that match
+  -r, --raw            Escape separators and omit alignment
+  -S, --scsi           Show SCSI disks
+  -s, --inverse        Show what each device is built on
+  -T, --tree[=COLUMN]  Print a tree, drawn in this column
+  -t, --topology       Show I/O limits and schedulers
+  -v, --virtio         Show virtio disks
+  -w, --width N        Fit the table into N characters
+  -x, --sort COLUMN    Sort by a column
+  -y, --shell          Use column names that a shell takes as variables
+  -z, --zoned          Show zones
+      --sysroot DIR    Read an alternate system tree
+  -h, --help           Show this guide
+  -V, --version        Show the version

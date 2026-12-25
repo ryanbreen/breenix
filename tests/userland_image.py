@@ -13,21 +13,6 @@ TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import WORKSPACES, metadata, programs
 
-# Keep these destinations independent of layout.tsv's /usr/bin fallback.
-DESTINATIONS = dict.fromkeys("""
-    arch basename bc cat chgrp chmod chown cksum cmp comm cp cut date dc dd df diff
-    dirname du echo egrep env expand expr false fgrep find fold grep groups head
-    hexdump id install link ln logname ls md5sum mkdir mkfifo mknod mktemp mv nl
-    nproc od paste patch printf pwd readlink realpath rev rm rmdir sed seq sha1sum
-    sha256sum sha512sum shuf sleep sort split stat sync tac tail tee test touch tr
-    tree true truncate tty uname unexpand uniq unlink wc which whoami xargs
-    awk bunzip2 bzcat bzip2 chrt dmesg ed fuser hostname hwclock ipcrm ipcs kill
-    lscpu lsof more nice pidof pmap ps pwdx renice stty tar taskset top vi watch
-    last lastb lastlog mesg nologin pinky users utmpdump w who
-""".split(), 'bin')
-DESTINATIONS.update(dict.fromkeys(('crond', 'klogd', 'start-stop-daemon', 'syslogd'), 'usr/sbin'))
-DESTINATIONS.update(bracket='usr/libexec/breenix', sshd='usr/sbin',
-                    setconsole='usr/sbin', setlogcons='usr/sbin')
 BU = Path('usr/libexec/breenix/bu')
 
 
@@ -44,9 +29,13 @@ def expected():
                    for target in package['targets']):
             continue
         name = package['name']
-        if not any(fnmatchcase(name, row[1]) for row in rules):
+        if name == 'init':
+            continue  # PID 1 holds this command's library (scripts/userland_programs.py).
+        # The first row whose pattern matches a program places it.
+        destination = next((row[2] for row in rules if fnmatchcase(name, row[1])), None)
+        if destination is None:
             raise SystemExit(f'missing layout row for {name}')
-        yield name, Path(DESTINATIONS.get(name, 'usr/bin')) / name
+        yield name, Path(destination) / name
     yield 'bu', BU / 'bu'
 
 
@@ -59,7 +48,8 @@ def recipe(work, arch):
     # Run the selection, build loop and staging list without compiling a guest.
     source = (PROGRAMS / 'build.sh').read_text()
     driver = work / 'recipe.sh'
-    driver.write_text('set -e\n' +
+    driver.write_text('set -e\n'
+                      'WHOLE_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py")"\nBUILD_PLAN="$WHOLE_PLAN"\n' +
                       source[source.index('# Ordinary seeds'):source.index('# Step 2: Build all')] +
                       'build_programs() { :; }\n'
                       'build_packages() { shift 2; for name; do touch "$TESTS_DIR/$name.built"; done; }\n' +

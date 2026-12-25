@@ -1,17 +1,55 @@
 Usage: findmnt [OPTIONS] [SOURCE | TARGET]
+       findmnt [OPTIONS] SOURCE TARGET
 Display the mount tree or selected records.
-  -t, --types LIST    Include types, or exclude with a leading no
-  -T, --target PATH   Find the filesystem containing PATH
+Where to look:
+  -k, --kernel         Read what the kernel has mounted, as without this
+  -m, --mtab           The same, as a list
+  -N, --task ID        Read what process ID has mounted
+  -s, --fstab          Read /etc/fstab
+  -F, --tab-file FILE  Read a mount table or an fstab from FILE
+Which ones:
+  -t, --types LIST     Include types, or exclude with a leading no
+  -O, --options LIST   Those with all these options, or without them after no
+  -S, --source NAME    Match the source, a device number, or a tag such as LABEL=
+  -T, --target PATH    Find the file system containing PATH
   -M, --mountpoint DIR  Match a mount point exactly
-  -S, --source NAME   Match the mount source
-  -F, --tab-file FILE  Read a mount table from FILE
-  -s, --fstab         Read the filesystem configuration
-  -k, --kernel        Read kernel mount records
-  -o, --output LIST   Choose TARGET,SOURCE,FSTYPE,OPTIONS,ID,PARENT,MAJ:MIN,FSROOT,PROPAGATION,VFS-OPTIONS,FS-OPTIONS
-  -l, --list          Omit tree branches
-  -a, --ascii         Draw branches in ASCII
-  -n, --noheadings    Omit the heading row
-  -r, --raw           Escape field separators
-  -f, --first-only    Stop at the first match
+      --id NUMBER      Match the number of the mount
+      --real           Leave out the file systems that have no storage
+      --pseudo         Show only those
+      --shadowed       Show only what another mount covers
+  -U, --uniq           Show only the last one of a mount point
+  -Q, --filter EXPR    Those for which an expression holds
+  -i, --invert         Show those that do not match
+  -A, --all            Leave out none with -D
+  -d, --direction WORD  Look forward or backward
+  -f, --first-only     Stop at the first match
+  -R, --submounts      Show all that is mounted below as well
+  -C, --nocanonicalize  Compare paths as they are given
+What to do with them:
+  -p, --poll[=LIST]    Wait, and show each mount, umount, remount, and move
+  -w, --timeout MSEC   Stop waiting when nothing changed for so long
+  -x, --verify         Look for mistakes in fstab
+      --verbose        With --verify, show what is right as well
+What to show:
+  -o, --output LIST    Choose columns, or add them after a +
+      --output-all     Show every column
+  -H, --list-columns   List the columns
+  -D, --df             Show the columns of df
+  -I, --dfi            Show the columns of df -i
+  -b, --bytes          Show sizes as bytes
+  -c, --canonicalize   Resolve the links in paths
+  -e, --evaluate       Show the device for a tag
+  -v, --nofsroot       Leave out the directory after a source
+      --vfs-all        Show each option of the mount in VFS-OPTIONS
+  -u, --notruncate     Show whole lines, which this findmnt always does
+How to show it:
+      --tree           Draw a tree
+  -l, --list           Omit tree branches
+  -a, --ascii          Draw branches in ASCII
+  -J, --json           Print JSON
+  -P, --pairs          Print NAME="value" pairs
+  -r, --raw            Escape field separators
+  -y, --shell          Use names that a shell can take for columns
+  -n, --noheadings     Omit the heading row
   -h, --help       Show this guide
   -V, --version    Show the version

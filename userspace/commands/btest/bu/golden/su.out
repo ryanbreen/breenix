@@ -20,4 +20,5 @@ Run a shell as USER, or as root when no USER is given.
   -h, --help                   show this help and exit
   -V, --version                show version information and exit
 
-ARGUMENTs go to the shell. A caller other than root needs USER's password.
+ARGUMENTs go to the shell. A caller other than root needs USER's password, which
+su reads from standard input.

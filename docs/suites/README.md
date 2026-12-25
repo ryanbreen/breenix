@@ -65,7 +65,8 @@ guidance of at most 300 characters each. `expect` describes only the judged pict
 These are documentation for screen review; the suite runner and scorers do not read
 them. Other unknown case keys remain invalid. The exporter resolves the checkpoint
 to one `expect` sentence and records the documentation commit, without changing the
-candidate's evidence identity or PNGs.
+candidate's evidence identity or PNGs. An optional `contract_section` names the
+section of a document that the picture is judged by, for the exporter.
 
 Coordinates start at the picture's top left; rectangle end coordinates are exclusive.
 An intent picture excludes its checkerboard and white border. Small GPU viewing

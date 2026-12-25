@@ -1,1 +1,1 @@
-lsof: WARNING: absent: The requested file or directory does not exist (os error 2)
+lsof: status error on absent: No such file or directory

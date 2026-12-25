@@ -71,6 +71,9 @@ class ResolverImageTests(unittest.TestCase):
             # The Docker fixture only records argv, so its output has no filesystem to inspect.
             (repo / 'scripts/check-layout.py').write_text('# layout is exercised by the disk read-back case\n')
             (repo / 'scripts/userspace-manifest.py').write_text('# fixture: manifest verified\n')
+            # The image's manual pages are Wonderland's and Breenix's own.
+            (repo / 'userland').symlink_to(ROOT / 'userland', target_is_directory=True)
+            shutil.copytree(ROOT / 'userspace/commands/man', repo / 'userspace/commands/man')
             binaries = repo / 'userspace/programs/aarch64'
             capture = repo / 'docker-args.json'
             docker = repo / 'stubs/docker'

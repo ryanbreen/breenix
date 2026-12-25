@@ -40,17 +40,23 @@ impl BlockDevice for Disk {
     fn flush(&self) -> Result<(), BlockError> { self.io.lock().unwrap().flushes += 1; Ok(()) }
 }
 struct Source { parts: Vec<Vec<u8>>, bytes: Option<Vec<u8>> }
-fn sources(root: &Path, relative: &Path, out: &mut Vec<Source>) {
-    use std::os::unix::ffi::OsStrExt;
-    let path = root.join(relative);
-    let directory = path.is_dir();
-    out.push(Source { parts: relative.components().map(|p| p.as_os_str().as_bytes().to_vec()).collect(),
-        bytes: (!directory).then(|| std::fs::read(&path).unwrap()) });
-    if directory {
-        let mut children = std::fs::read_dir(path).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
-        children.sort();
-        for name in children { sources(root, &relative.join(name), out); }
+/// The files that git tracks under testdata/, and their directories, each after
+/// its parent. An image build also leaves an x86-64 disk image there, far
+/// larger than this test's disk.
+fn sources(root: &Path) -> Vec<Source> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let listed = std::process::Command::new("git").args(["ls-files", "-z"]).current_dir(root).output().unwrap();
+    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    let mut paths = std::collections::BTreeSet::new();
+    for name in listed.stdout.split(|&b| b == 0).filter(|name| !name.is_empty()) {
+        let path = PathBuf::from(std::ffi::OsString::from_vec(name.to_vec()));
+        paths.extend(path.ancestors().map(Path::to_path_buf));
     }
+    paths.into_iter().map(|relative| {
+        let path = root.join(&relative);
+        Source { parts: relative.components().map(|p| p.as_os_str().as_bytes().to_vec()).collect(),
+            bytes: (!path.is_dir()).then(|| std::fs::read(&path).unwrap()) }
+    }).collect()
 }
 fn resolve(fs: &dyn FileSystem, path: &[Vec<u8>]) -> Arc<VNode> {
     let mut node = fs.open(fs.root().unwrap()).unwrap();
@@ -81,8 +87,8 @@ fn testdata_root_cost_is_linear_and_unmount_releases_pages() {
 }
 fn root_cost() {
     let start = Instant::now();
-    let mut source = Vec::new();
-    sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata"), Path::new(""), &mut source);
+    let source = sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata"));
+    assert!(source.iter().filter(|row| row.bytes.is_some()).count() > 1, "testdata/ has no files");
     let disk = Arc::new(Disk { bytes: Mutex::new(vec![0; 64 * 1024 * 1024]), io: Mutex::new(Io::default()) });
     let sb = Superblock { fs_uuid: [0xf; 16], generation: 1, slot: 1, total_blocks: 16384,
         global_reserve: 4096, next_root_id: 2, dirhash_key: [0x15; 16], ..Superblock::default() };

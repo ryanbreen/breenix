@@ -5205,6 +5205,17 @@
    "reason": "try_new and try_fork_child build every shared field fallibly; add_child and cmdline_of push into room reserved first. push_vma moved to memory/address_space.rs with E2.8 (Mapping::push_vma)."
   },
   {
+   "file": "kernel/src/process/seccomp.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM from seccomp and prctl",
+   "rollback": "before the thread holds the filter",
+   "functions": [
+    "Compiler::push"
+   ],
+   "status": "converted",
+   "reason": "Compiler::new reserves a place for each instruction of the program, and push refuses one more."
+  },
+  {
    "file": "kernel/src/proof/quiesce.rs",
    "owner": "test",
    "error": "outside the runtime rule: built only with a test feature",
@@ -5351,6 +5362,7 @@
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "SignalState::accept_moved",
+    "SignalState::enqueue",
     "SignalState::queue_ordinary_pending",
     "SignalState::queue_timer_signal",
     "SignalState::try_generate"
@@ -5899,6 +5911,17 @@
     "read"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/syscall/seccomp.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM from seccomp and prctl",
+   "rollback": "before the thread holds the filter",
+   "functions": [
+    "install"
+   ],
+   "status": "converted",
+   "reason": "Its push is Compiler::push, which allocates nothing."
   },
   {
    "file": "kernel/src/syscall/signal.rs",

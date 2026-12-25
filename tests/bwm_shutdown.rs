@@ -106,12 +106,13 @@ fn a_spawned_app_gets_the_session_and_default_signals_on_both_spawn_paths() {
             "@SPAWN_INHERIT@",
             &item(&manager, "struct SpawnInherit {")
                 .replace("super::limits::", "crate::process::limits::")
+                .replace("super::namespaces::", "crate::process::namespaces::")
                 .replace("super::seccomp::", "crate::process::seccomp::"),
         )
         .replace("@PRIORITIES@", &item(&manager, "fn finish_build(").lines()
             .filter(|line| line.contains(" = inherit.nice;") || line.contains(" = inherit.ioprio;")
                 || line.contains(" = inherit.oom_score_adj;") || line.contains(" = inherit.persona;")
-                || line.contains(" = inherit.login_tag;") || line.contains("(inherit.seccomp);"))
+                || line.contains(" = inherit.login_tag;") || line.contains(" = inherit.namespaces;") || line.contains("(inherit.seccomp);"))
             .collect::<Vec<_>>().join("\n"))
         .replace("@ADD_CHILD@", &item(&process, "pub fn add_child("))
         .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))
