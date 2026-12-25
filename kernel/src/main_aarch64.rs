@@ -1576,9 +1576,6 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
             kernel::arch_impl::aarch64::smp::cpus_online()
         );
         splash::stage(Stage::SmpOnline);
-        kernel::arch_impl::aarch64::gic::init_gicr_rdist_map(
-            kernel::arch_impl::aarch64::smp::cpus_online() as usize,
-        );
     }
 
     // The SMP measurement: how many CPUs the firmware reported and how many

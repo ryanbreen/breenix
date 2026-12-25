@@ -45,7 +45,7 @@ ITEMS = "\n".join([
     *(block(GIC, head) for head in (
         "pub fn acknowledge_irq(", "pub fn priority_drop_irq(", "pub fn deactivate_irq(", "fn write_gicv3_eoir(",
         "pub fn init_cpu_interface_secondary(", "fn init_gicv3_redistributor(", "fn expected_gicr_affinity_for_cpu(",
-        "fn gicr_rd_base_for_cpu(", "pub fn init_gicr_rdist_map(")),
+        "fn gicr_rd_base_for_cpu(", "fn find_own_redistributor(")),
     re.search(r"^static GICR_RD_BASES:.*?\];$", GIC, re.M | re.S).group(),
     *re.findall(r"^(?:pub )?const (?:GICC_IAR|GICC_EOIR|GICC_PMR|GICC_BPR|GICC_CTLR|MAX_VALID_IRQ|GICR_WAKER\w*|GICR_WAKE_READS|"
                 r"GICR_TYPER\w*|GICR_FRAME_SIZE|GICR_SGI_OFFSET|GICR_IGROUPR0|GICR_ISENABLER0|GICR_ICENABLER0|GICR_IPRIORITYR0):[^;]*;", GIC, re.M),
@@ -142,12 +142,11 @@ mod gic {
         static OWN: Cell<usize> = const { Cell::new(0) };
     }
     fn own_base() -> usize { RD_BASE + OWN.get() * GICR_FRAME_SIZE }
-    /// Find the redistributors again, now in this order.
+    /// The redistributors are in this order now, and none is found yet.
     fn redistributors(order: &[u32], size: usize) {
         ORDER.with(|now| *now.borrow_mut() = order.to_vec());
         platform_config::SIZE.store(size, Ordering::Relaxed);
         GICR_RD_BASES.iter().for_each(|base| base.store(0, Ordering::Relaxed));
-        init_gicr_rdist_map(GICR_RDIST_SLOTS);
     }
     fn asleep(reads: u32) {
         WAKER.set(GICR_WAKER_PROCESSOR_SLEEP | GICR_WAKER_CHILDREN_ASLEEP);
@@ -162,16 +161,15 @@ mod gic {
     fn default_irq_priority() -> u8 { 0xA0 }
     fn get_cpu_id_from_mpidr() -> usize { CPU.get() }
     fn init_gicv3_cpu_interface(boot_cpu: bool) { assert!(!boot_cpu); log(Did::Interface); }
+    fn gicr_typer(base: usize) -> u64 {
+        let place = (base - RD_BASE) / GICR_FRAME_SIZE;
+        ORDER.with(|order| {
+            let order = order.borrow();
+            assert!(place < order.len(), "read past the last redistributor");
+            (order[place] as u64) << 32 | if place + 1 == order.len() { GICR_TYPER_LAST } else { 0 }
+        })
+    }
     fn gicr_read_at_rd_base(base: usize, offset: usize) -> u32 {
-        if offset == GICR_TYPER || offset == GICR_TYPER_AFFINITY {
-            let place = (base - RD_BASE) / GICR_FRAME_SIZE;
-            return ORDER.with(|order| {
-                let order = order.borrow();
-                assert!(place < order.len(), "read past the last redistributor");
-                if offset == GICR_TYPER_AFFINITY { order[place] }
-                else if place + 1 == order.len() { GICR_TYPER_LAST } else { 0 }
-            });
-        }
         assert_eq!((base, offset), (own_base(), GICR_WAKER), "another CPU's redistributor");
         if WAKER.get() & GICR_WAKER_PROCESSOR_SLEEP == 0 {
             if SLEEPS.get() == 0 {

@@ -634,7 +634,6 @@ impl InterruptController for Gicv2 {
                 // idempotent (guarded by GICR_PROBED), so calling it again
                 // inside init_gicv3_redistributor(0) is a no-op.
                 probe_and_validate_gicr();
-                init_gicr_rdist_map(GICR_RDIST_SLOTS);
                 init_gicv3_distributor();
                 if !init_gicv3_redistributor(0) {
                     panic!("no interrupt can reach the boot CPU: its GIC redistributor is missing or asleep");
@@ -1362,14 +1361,13 @@ const GICR_WAKER: usize = 0x014;
 const GICR_WAKER_PROCESSOR_SLEEP: u32 = 1 << 1;
 /// GICR_WAKER.ChildrenAsleep: the interface to the CPU is quiet.
 const GICR_WAKER_CHILDREN_ASLEEP: u32 = 1 << 2;
-/// GICR_TYPER, a 64-bit register: its lower word, and its upper word, which is
-/// the affinity of the CPU served.
+/// GICR_TYPER, a 64-bit register, whose upper word is the affinity of the CPU
+/// served.
 const GICR_TYPER: usize = 0x008;
-const GICR_TYPER_AFFINITY: usize = 0x00c;
 /// GICR_TYPER.VLPIS: the redistributor handles virtual LPIs.
-const GICR_TYPER_VLPIS: u32 = 1 << 1;
+const GICR_TYPER_VLPIS: u64 = 1 << 1;
 /// GICR_TYPER.Last: no redistributor follows in this region.
-const GICR_TYPER_LAST: u32 = 1 << 4;
+const GICR_TYPER_LAST: u64 = 1 << 4;
 /// GICR SGI_base registers (at GICR_SGI_OFFSET from RD_base)
 const GICR_IGROUPR0: usize = 0x080;
 const GICR_ISENABLER0: usize = 0x100;
@@ -1446,10 +1444,18 @@ fn gicr_write_at_rd_base(rd_base_phys: usize, offset: usize, value: u32) {
     }
 }
 
+/// GICR_TYPER of the redistributor at `rd_base_phys`, in one read of 64 bits:
+/// Apple's hypervisor answers a read of either half with 0.
+fn gicr_typer(rd_base_phys: usize) -> u64 {
+    // SAFETY: `find_own_redistributor` stays in the redistributors' region, which
+    // is mapped as device memory, and the register is there in each of them.
+    unsafe { super::mmio::read64((GIC_HHDM + rd_base_phys + GICR_TYPER) as *const u64) }
+}
+
 /// Each CPU's redistributor, by its RD_base frame's physical address; 0 for one
-/// that was not found. Written by `init_gicr_rdist_map` before the other CPUs
-/// start, and the only source of these addresses: one worked out from the CPU's
-/// number could be another CPU's, which answers in the same way.
+/// that was not found. Written by each CPU as it starts (`find_own_redistributor`),
+/// and the only source of these addresses: one worked out from the CPU's number
+/// could be another CPU's, which answers in the same way.
 static GICR_RD_BASES: [AtomicUsize; GICR_RDIST_SLOTS] =
     [const { AtomicUsize::new(0) }; GICR_RDIST_SLOTS];
 
@@ -1466,48 +1472,57 @@ fn gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
 /// too, and what the caller puts in place of 0 is the same for it.
 fn mapped_gicr_affinity(cpu_id: usize) -> u64 {
     match gicr_rd_base_for_cpu(cpu_id) {
-        // GICR_TYPER's upper word is the affinity. All but Aff3 are where
-        // GICD_IROUTER has them, and Aff3 is 0 on every CPU Breenix numbers.
-        Some(rd_base) => gicr_read_at_rd_base(rd_base, GICR_TYPER_AFFINITY) as u64,
+        // It was found by this affinity. All but Aff3 are where GICD_IROUTER has
+        // them, and Aff3 is 0 on every CPU Breenix numbers.
+        Some(_) => expected_gicr_affinity_for_cpu(cpu_id) as u64,
         None => 0,
     }
 }
 
-/// Find the redistributors of CPUs 0 to `max_cpus` - 1. Runs on the boot CPU,
-/// before another one starts, and may run again.
+/// Find and record the redistributor of the CPU that this runs on, `cpu_id`.
 ///
 /// Redistributors follow each other in memory, in an order that need not be
 /// that of the CPUs, so each is known by the affinity in its GICR_TYPER. One
 /// has two 64 KB frames, and two more if it handles virtual LPIs, and the last
 /// of a region says that it is (Arm IHI 0069, "GICR_TYPER, Redistributor Type
 /// Register").
-pub fn init_gicr_rdist_map(max_cpus: usize) {
+fn find_own_redistributor(cpu_id: usize) -> Option<usize> {
     if !GICR_VALID.load(Ordering::Acquire) {
-        return;
+        return None;
     }
-    let max_cpus = max_cpus.min(GICR_RDIST_SLOTS);
     let start = crate::platform_config::gicr_base_phys() as usize;
     let size = crate::platform_config::gicr_size() as usize;
-    let mut rd_base = start;
     // A region whose last redistributor does not say so ends with its reported
     // size, or without one after as many as Breenix can use. Where it is larger
     // than its redistributors, the rest may read as 0, which is CPU 0's affinity
     // too, so the first that matches is the CPU's.
     let most = if size != 0 { size / GICR_FRAME_SIZE } else { GICR_RDIST_SLOTS };
-    for _ in 0..most {
+    let mut seen = [0; GICR_RDIST_SLOTS];
+    let mut rd_base = start;
+    for place in 0..most {
         if size != 0 && rd_base + GICR_FRAME_SIZE > start + size {
             break;
         }
-        let kind = gicr_read_at_rd_base(rd_base, GICR_TYPER);
-        let affinity = gicr_read_at_rd_base(rd_base, GICR_TYPER_AFFINITY);
-        if let Some(cpu) = (0..max_cpus).find(|&cpu| expected_gicr_affinity_for_cpu(cpu) == affinity) {
-            let _ = GICR_RD_BASES[cpu].compare_exchange(0, rd_base, Ordering::AcqRel, Ordering::Acquire);
+        let typer = gicr_typer(rd_base);
+        if (typer >> 32) as u32 == expected_gicr_affinity_for_cpu(cpu_id) {
+            GICR_RD_BASES.get(cpu_id)?.store(rd_base, Ordering::Release);
+            crate::serial_println!("[gic] CPU {}: redistributor {} at {:#x}", cpu_id, place, rd_base);
+            return Some(rd_base);
         }
-        if kind & GICR_TYPER_LAST != 0 {
+        if let Some(entry) = seen.get_mut(place) {
+            *entry = typer;
+        }
+        if typer & GICR_TYPER_LAST != 0 {
             break;
         }
-        rd_base += if kind & GICR_TYPER_VLPIS != 0 { 2 * GICR_FRAME_SIZE } else { GICR_FRAME_SIZE };
+        rd_base += if typer & GICR_TYPER_VLPIS != 0 { 2 * GICR_FRAME_SIZE } else { GICR_FRAME_SIZE };
     }
+    crate::serial_println!(
+        "[gic] CPU {}: no redistributor has its affinity. GICR_TYPER of the first ones: {:x?}",
+        cpu_id,
+        seen
+    );
+    None
 }
 
 /// Initialize GICv3 Distributor (GICD).
@@ -1585,8 +1600,7 @@ fn init_gicv3_distributor() {
 /// False when no redistributor names the CPU, or the one that does stays asleep.
 /// Either way no interrupt reaches the CPU, and nothing more is set up.
 fn init_gicv3_redistributor(cpu_id: usize) -> bool {
-    let Some(rd_base) = gicr_rd_base_for_cpu(cpu_id) else {
-        crate::serial_println!("[gic] CPU {}: no redistributor", cpu_id);
+    let Some(rd_base) = find_own_redistributor(cpu_id) else {
         return false;
     };
 
