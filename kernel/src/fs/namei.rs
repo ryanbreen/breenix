@@ -112,11 +112,21 @@ pub enum Target {
     User { mount: u64, node: u64, parent: Option<u64> },
 }
 
+/// What the last component of a pathname was, once the links it ends in have
+/// been expanded. Only a `Name` is an entry of a directory that a caller can
+/// create, remove, or rename; POSIX gives the others errors of their own
+/// (rmdir and rename: EINVAL for a final dot).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinalPart {
+    /// An ordinary name, looked up in the directory before it.
     Name,
+    /// `.`, or a link of procfs that leads to a directory itself rather than
+    /// to a pathname: the walk stands in the directory, and looked up no name
+    /// to get there.
     SelfDir,
+    /// `..`.
     ParentDir,
+    /// No component at all: `/`, or a link whose target is `/`.
     RootDir,
 }
 
@@ -783,7 +793,8 @@ fn walk_in(
     };
     let mut pending = Vec::new();
     push_components(&mut pending, path)?;
-    let mut final_part: FinalPart = todo!();
+    // Each component replaces it, so a pathname without one keeps this.
+    let mut final_part = FinalPart::RootDir;
     let mut links = 0u32;
     // Whether the top of the stack is a directory: every component is looked
     // up in, or steps out of, one.
@@ -856,12 +867,12 @@ fn walk_in(
         entry_piece(crate::profile::WORK_UW_SEARCH, crate::profile::WORK_EW_SEARCH);
         match name.as_ref() {
             b"." => {
-                final_part = todo!();
+                final_part = FinalPart::SelfDir;
                 // The search check already verified this directory.
                 continue;
             }
             b".." => {
-                final_part = todo!();
+                final_part = FinalPart::ParentDir;
                 if !is_root(&stack, &root) {
                     let parent = match current {
                         Node::User(mount, ufs_abi::payload::ROOT) => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
@@ -874,7 +885,7 @@ fn walk_in(
                 }
                 continue;
             }
-            _ => final_part = todo!(),
+            _ => final_part = FinalPart::Name,
         }
         match current {
             Node::User(mount, dir) => {
@@ -923,7 +934,7 @@ fn walk_in(
                             if chrooted && space != root_space { return Err(ENOENT as u64); }
                             relative_path(&stack, &root)?;
                             top_is_dir = true;
-                            final_part = todo!();
+                            final_part = FinalPart::SelfDir;
                             continue;
                         }
                         // A magic link carries its checked snapshot across the
@@ -943,7 +954,7 @@ fn walk_in(
                                 if chrooted && space != root_space { return Err(ENOENT as u64); }
                                 relative_path(&stack, &root)?;
                                 top_is_dir = true;
-                                final_part = todo!();
+                                final_part = FinalPart::SelfDir;
                                 continue;
                             }
                             // Stat, access, chdir and exec use this inode. Open also
@@ -1128,7 +1139,7 @@ fn walk_in(
                     }
                     if pending.is_empty() {
                         // The link names `/` itself.
-                        final_part = todo!();
+                        final_part = FinalPart::RootDir;
                     }
                     continue;
                 }

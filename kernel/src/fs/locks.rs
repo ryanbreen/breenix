@@ -302,8 +302,38 @@ impl LockTable {
         Ok(removed > 0)
     }
 
-    fn would_deadlock(&self, owner: u64, blocker: u64) -> bool {
-        todo!()
+    /// Whether `owner` going to sleep until `blocker` releases a lock would
+    /// close a circle of owners that each wait for the next (POSIX fcntl,
+    /// EDEADLK): whether `owner` is reached from `blocker` over the owners
+    /// that sleep now.
+    ///
+    /// Several threads of an owner can each wait for someone else, so an owner
+    /// can lead to more than one other and the search has to follow them all.
+    /// It allocates nothing: it reorders `blocked`, whose order means nothing.
+    /// The entries before `found` belong to owners reached so far, and those
+    /// before `followed` have had their own blocker looked up. Each entry is
+    /// moved forward and followed at most once, so the search ends, circles in
+    /// the table or not, after at most `blocked.len()` passes over the rest.
+    fn would_deadlock(&mut self, owner: u64, blocker: u64) -> bool {
+        let mut found = 0;
+        let mut followed = 0;
+        let mut reached = blocker;
+        loop {
+            if reached == owner {
+                return true;
+            }
+            for at in found..self.blocked.len() {
+                if self.blocked[at].owner == reached {
+                    self.blocked.swap(found, at);
+                    found += 1;
+                }
+            }
+            if followed == found {
+                return false;
+            }
+            reached = self.blocked[followed].blocker;
+            followed += 1;
+        }
     }
 
     /// The table changed in a way that may unblock a waiter. Every waiter is

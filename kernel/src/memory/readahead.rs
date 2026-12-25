@@ -2,6 +2,15 @@
 //!
 //! Each open file description, and each file VMA, carries a [`Readahead`].
 //!
+//! A read that misses asks for a window ([`Readahead::on_miss`]): the pages it
+//! needs and some after them. While the misses follow each other, the window
+//! doubles, up to the largest request the device takes, so a stream soon reads
+//! in large requests (McVoy and Kleiman 1991, on clustering), and a read
+//! somewhere else costs only a small one. The first page of a window that the
+//! read did not ask for is its trigger. When the stream gets there, the next
+//! window is requested ([`Readahead::on_trigger`]) while the reader still has
+//! the rest of this one, so it need not wait for the disk.
+//!
 //! The window on each path is clipped to `max` by [`clip`], and a demanded
 //! request larger than `max` is filled in successive windows of at most `max`.
 //!
@@ -11,7 +20,14 @@
 /// RAM ceiling.
 pub const CAP_PAGES: u32 = 512;
 
-pub const NO_TRIGGER: u64 = todo!();
+/// The trigger of a window whose use asks for no other. It is no page of a
+/// file: a byte offset has 64 bits, and a page number fewer.
+pub const NO_TRIGGER: u64 = u64::MAX;
+
+/// The least window of a read that does not follow the one before it: 16 KiB
+/// of 4 KiB pages, which costs a disk little more than one page does. A tuning
+/// constant.
+const SMALL_WINDOW: u32 = 4;
 
 /// The largest window: the device's maximum transfer times its queue depth,
 /// at most [`CAP_PAGES`], halved while a zone's pressure flag is set, and at
@@ -31,49 +47,96 @@ pub fn clip(pages: u64, max: u32) -> u32 {
     pages.min(u64::from(max.max(1))) as u32
 }
 
-/// An access-pattern hint (`POSIX_FADV_*`, `MADV_*`).
+/// How the application says it will read (POSIX `posix_fadvise`, madvise(2)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hint {
+    /// No advice (`NORMAL`): the window follows what the reads do.
     Normal,
+    /// From lower offsets to higher (`SEQUENTIAL`): each window is the largest.
     Sequential,
+    /// In random order (`RANDOM`): read what is asked for and nothing else.
     Random,
 }
 
+/// Pages to read from the disk together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
     pub start: u64,
     pub size: u32,
+    /// The page whose first use asks for the next window, or [`NO_TRIGGER`].
     pub trigger: u64,
 }
 
 impl Window {
+    /// The page after the window's last.
     pub fn end(&self) -> u64 {
-        todo!()
+        self.start.saturating_add(u64::from(self.size))
     }
 }
 
+/// One reader's position: the last window it was given, and its hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Readahead {}
+pub struct Readahead {
+    last: Window,
+    hint: Hint,
+}
 
 impl Readahead {
+    /// A reader at the start of its file. Its last window is empty and ends
+    /// at page 0, so a first read there counts as the next of a stream.
     pub const fn new() -> Readahead {
-        todo!()
+        Readahead {
+            last: Window { start: 0, size: 0, trigger: NO_TRIGGER },
+            hint: Hint::Normal,
+        }
     }
 
+    /// Take the application's advice for the windows from now on.
     pub fn set_hint(&mut self, hint: Hint) {
-        todo!()
+        self.hint = hint;
     }
 
+    /// The page whose first use asks for the next window, or [`NO_TRIGGER`].
     pub const fn trigger_page(&self) -> u64 {
-        todo!()
+        self.last.trigger
     }
 
+    /// The window for a read that needs `request` pages from `index` and found
+    /// page `index` absent. It starts at `index`. If it is shorter than
+    /// `request`, which only `max` causes, the read misses again at its end.
     pub fn on_miss(&mut self, index: u64, request: u64, max: u32) -> Window {
-        todo!()
+        let needed = clip(request.max(1), max);
+        // In the last window: its pages have not come yet, or are gone again.
+        // At its end: the reader has used them all.
+        let follows = self.last.start <= index && index <= self.last.end();
+        let size = match self.hint {
+            Hint::Random => needed,
+            Hint::Sequential => clip(u64::MAX, max),
+            Hint::Normal if follows => clip(2 * u64::from(self.last.size.max(needed)), max),
+            Hint::Normal => clip(u64::from(SMALL_WINDOW.max(needed)), max),
+        };
+        self.last = Window {
+            start: index,
+            size,
+            trigger: if size > needed { index.saturating_add(u64::from(needed)) } else { NO_TRIGGER },
+        };
+        self.last
     }
 
+    /// The window to read ahead when the reader gets to page `index`: the one
+    /// after the last window, if `index` is its trigger. Its own trigger is
+    /// its first page, so the reader stays a whole window behind the disk.
     pub fn on_trigger(&mut self, index: u64, max: u32) -> Option<Window> {
-        todo!()
+        if index != self.last.trigger || index == NO_TRIGGER || self.hint == Hint::Random {
+            return None;
+        }
+        let start = self.last.end();
+        let size = match self.hint {
+            Hint::Sequential => clip(u64::MAX, max),
+            _ => clip(2 * u64::from(self.last.size), max),
+        };
+        self.last = Window { start, size, trigger: start };
+        Some(self.last)
     }
 }
 

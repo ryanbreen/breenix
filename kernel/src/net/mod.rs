@@ -125,14 +125,47 @@ pub(crate) fn net_lock_guard() -> NetLockGuard {
 impl Drop for NetLockGuard {
     #[inline(always)]
     fn drop(&mut self) {
-        todo!()
+        #[cfg(target_arch = "x86_64")]
+        if self.bh_disabled {
+            crate::per_cpu::deferred_release();
+            // An interrupt that came during the hold left its work to this
+            // release. While the CPU still holds something, which may be a lock
+            // that work wants, the release of the last hold runs it instead.
+            if crate::per_cpu::context_count() == 0 && crate::per_cpu::deferred_pending() != 0 {
+                run_work_left_by_interrupts();
+            }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::arch_impl::aarch64::irq_mask_account::restoring(self.saved_daif);
+            // SAFETY: writes back the interrupt masks that the guard found. The
+            // compiler may not move the memory accesses of the guarded code
+            // past it, so the block does not claim `nomem`.
+            unsafe { core::arch::asm!("msr daif, {}", in(reg) self.saved_daif, options(nostack, preserves_flags)) };
+        }
     }
+}
+
+/// Run the deferred work posted on this CPU, which holds nothing. As at the
+/// other releases (`per_cpu`), interrupts stay masked meanwhile: a handler
+/// takes the locks of that work, and they do not mask interrupts.
+#[cfg(target_arch = "x86_64")]
+#[cold]
+fn run_work_left_by_interrupts() {
+    crate::arch_without_interrupts(|| {
+        crate::task::deferred_work::run_deferred();
+    });
 }
 
 /// Re-entrancy guard for process_rx() on aarch64. Prevents nested RX drains
 /// when interrupt-driven NetRx preempts another RX processing context.
 #[cfg(target_arch = "aarch64")]
 static RX_PROCESSING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// ARM64: a drain was asked for since the present one began. Who asks sets it
+/// before it tries `RX_PROCESSING`, and who drains reads it after it has let go,
+/// so one of the two always sees the other, and no frame waits for the next
+/// interrupt.
 #[cfg(target_arch = "aarch64")]
 static RX_PENDING_WHILE_PROCESSING: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -837,8 +870,58 @@ pub fn dump_loopback_state() {
     }
 }
 
+/// The frames one run of `receive_deferred` takes from the device. The kinds of
+/// deferred work share a CPU, so a run ends after this many and posts another.
+/// `deferred_work::TURNS` runs of it empty a full receive queue.
+const RX_FRAMES_PER_RUN: u32 = 64;
+
+/// The deferred work of `DeferredKind::NetRx`: take what the device received,
+/// then deliver what this host sent to itself, which the frames may have added
+/// to.
+///
+/// It can run on two CPUs at once. Only one of them then drains the device, and
+/// one delivers loopback packets, and each looks again after it has let go for
+/// what the other was called for.
 fn receive_deferred(_softirq: DeferredKind) {
-    todo!()
+    use crate::tracing::providers::{counters::NET_RX_BUDGET_EXHAUSTED, net_rx};
+
+    net_rx::count_softirq_entry();
+    #[cfg(target_arch = "aarch64")]
+    let pci = net_pci::is_initialized();
+    #[cfg(target_arch = "aarch64")]
+    if pci {
+        net_pci::record_rx_softirq_entry_snapshot();
+    }
+
+    match process_rx_budgeted(RX_FRAMES_PER_RUN) {
+        PollOutcome::BudgetExhausted => {
+            NET_RX_BUDGET_EXHAUSTED.increment();
+            crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
+        }
+        // The PCI device's interrupt turned further ones off until the ring is
+        // empty. A frame that came before they were on again raises none
+        // (Virtio 1.2, 2.7.7.1 and 2.7.14), so it needs another run.
+        #[cfg(target_arch = "aarch64")]
+        PollOutcome::Drained if pci && net_pci::reenable_and_check_race() => {
+            crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
+        }
+        // The context that drains now does so again for this request.
+        PollOutcome::Drained | PollOutcome::InProgress => {}
+    }
+
+    if loopback_queue_has_work() {
+        LOOPBACK_SOFTIRQ_DRAINS.fetch_add(1, Ordering::Relaxed);
+    }
+    // Also with an empty queue: the call sends the segments that TCP put off
+    // while it handled the frames above. It posts another run if it leaves
+    // packets.
+    let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Softirq);
+
+    #[cfg(target_arch = "aarch64")]
+    if pci {
+        net_pci::record_rx_softirq_exit_snapshot();
+    }
+    net_rx::count_softirq_exit();
 }
 
 /// Re-register the network softirq handler.
@@ -1111,6 +1194,8 @@ pub fn process_rx() {
     let _ = process_rx_budgeted(u32::MAX);
 }
 
+/// x86_64: a context is draining the receive ring. One at a time does, so that
+/// the stack gets the frames in the order in which they came.
 #[cfg(target_arch = "x86_64")]
 static X86_RX_DRAINING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -1234,19 +1319,23 @@ pub(crate) fn hold_rx_drain_for_test() -> RxDrainHold {
 }
 
 /// Process incoming packets up to `budget` frames.
+///
+/// Returns `InProgress` when another context is draining, which schedules
+/// NetRx for this request once it is done.
 #[cfg(target_arch = "aarch64")]
 pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
     // Re-entrancy guard: if MSI-X -> softirq -> process_rx preempts another RX
     // drain, skip this nested call.
     use core::sync::atomic::Ordering;
+    RX_PENDING_WHILE_PROCESSING.store(true, Ordering::SeqCst);
     if RX_PROCESSING
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        RX_PENDING_WHILE_PROCESSING.store(true, Ordering::Release);
         crate::tracing::providers::net_rx::count_reentrant_skip();
         return PollOutcome::InProgress;
     }
+    RX_PENDING_WHILE_PROCESSING.store(false, Ordering::SeqCst);
 
     reclaim_driver_tx_completed();
 
@@ -1323,7 +1412,10 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
     // This avoids re-enabling from multiple code paths.
 
     crate::tracing::providers::net_rx::count_guard_release();
-    RX_PROCESSING.store(false, Ordering::Release);
+    RX_PROCESSING.store(false, Ordering::SeqCst);
+    if RX_PENDING_WHILE_PROCESSING.load(Ordering::SeqCst) {
+        crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
+    }
     outcome
 }
 

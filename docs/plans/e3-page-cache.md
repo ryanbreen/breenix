@@ -1131,7 +1131,18 @@ makes per address space; before that it would mean PROCESS_MANAGER sections from
 The FileCache tree lock comes before the zone's LRU lock (section 15). So the scan does not take a tree lock
 while holding the LRU lock:
 
-1. **Isolate.**
+1. **Isolate.** In one hold of the zone's LRU lock, look at up to `PAGES_PER_HOLD` pages (`reclaim_zones`,
+   `memory/lru.rs`):
+   - First the clock (`Lru::rebalance`): while `active` holds more than twice the pages of `inactive`, take the
+     page at its tail. A used page loses its mark and goes to the head of `active`, and an unused one goes to the
+     head of `inactive`.
+   - Then, with the looks that are left, the tail of `inactive` (`Lru::examine_inactive`): a used page goes to
+     the head of `active`, and an unused one leaves the list, marked `HELD`, for the batch.
+   - A page in the batch gets a reference to its frame before the lock is released, so the frame cannot be
+     freed and used again while step 2 looks at it. If the frame gives none, the page goes back to a list.
+   - `HELD` keeps a page off both lists until its scan gives it back or retires it. A truncation that removes
+     such a page from its file leaves the page's links to the scan. A use still sets `USED`, and counts when
+     the page returns.
 2. **Evict.** For each page, take its owner's `tree_lock` with `try_lock`.
    - On success, recheck the state against 12.2's table: still clean, not `Filling` or `Writeback`, no
      locked binding, and before E3-11 no binding or claim covering it. If so, remove the entry and drop

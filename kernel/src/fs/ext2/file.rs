@@ -394,6 +394,8 @@ pub fn read_file_range<B: BlockDevice + ?Sized>(
     if actual_length == 0 {
         return Ok(Vec::new());
     }
+    // Checked after the clamp to EOF, so it refuses only what would be
+    // allocated: a large `length` on a small file is an ordinary read.
     if actual_length as u64 > fs_capacity {
         return Err(BlockError::IoError);
     }

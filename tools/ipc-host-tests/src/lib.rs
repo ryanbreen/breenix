@@ -646,8 +646,36 @@ pub mod task {
         pub fn with_scheduler<R>(f: impl FnOnce(&mut Scheduler) -> R) -> Option<R> {
             Some(f(&mut Scheduler))
         }
+        std::thread_local! {
+            static CURRENT: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
+            static RANKS: core::cell::RefCell<Vec<(u64, u8)>> = const { core::cell::RefCell::new(Vec::new()) };
+        }
         pub fn current_thread_id() -> Option<u64> {
-            Some(1)
+            Some(CURRENT.get())
+        }
+        /// Run `f` as thread `tid`.
+        pub fn as_thread<R>(tid: u64, f: impl FnOnce() -> R) -> R {
+            let was = CURRENT.replace(tid);
+            let result = f();
+            CURRENT.set(was);
+            result
+        }
+        /// A thread's policy, of which the host has only the rank.
+        pub struct Policy(u8);
+        impl Policy {
+            pub fn rank(&self) -> u8 {
+                self.0
+            }
+        }
+        /// Give threads scheduling ranks, higher first; the others have 1.
+        pub fn set_ranks(ranks: &[(u64, u8)]) {
+            RANKS.set(ranks.to_vec());
+        }
+        pub fn policies_in_use() -> bool {
+            RANKS.with_borrow(|ranks| !ranks.is_empty())
+        }
+        pub fn sched_policy(tid: u64) -> Option<Policy> {
+            RANKS.with_borrow(|ranks| Some(Policy(ranks.iter().find(|r| r.0 == tid).map_or(1, |r| r.1))))
         }
         /// The host's one thread is not a user thread: checks act as the kernel.
         pub fn thread_is_user(_tid: u64) -> bool {

@@ -10849,6 +10849,13 @@ pub fn sched_policy(tid: u64) -> Option<super::thread::SchedPolicy> {
     with_scheduler(|scheduler| scheduler.get_thread(tid).map(|thread| thread.sched)).flatten()
 }
 
+/// Whether some thread has had a policy, or inherited a rank, other than the
+/// default. Until then `SchedPolicy::rank` is the same for each user thread.
+/// Read without a lock.
+pub fn policies_in_use() -> bool {
+    POLICIES_IN_USE.load(Ordering::Acquire)
+}
+
 /// Whether any CPU's run queue held a thread, or a pinned wake was held for
 /// its home CPU, when the scheduler lock was last released. Read without the
 /// lock. A thread queued after the read is placed with its own reschedule

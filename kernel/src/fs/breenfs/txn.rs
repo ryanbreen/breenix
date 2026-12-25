@@ -220,9 +220,21 @@ impl SpaceState {
     }
 }
 
+/// What a transaction still has to write to SPACE for one run of blocks whose
+/// reference count it changed. The run's present count is in
+/// `Transaction::counts`; settlement compares it with `stored`, so several
+/// changes to one run cost one edit, and changes that cancel cost none.
 struct CountEdit {
+    /// The count before this transaction's first change, which its REF item
+    /// must still say at settlement. 0 for a run allocated here.
     stored: u32,
+    /// The last release dropped a node whose own references stay counted, so
+    /// at count 0 the node becomes DEAD, for the reaper to follow them, and
+    /// not quarantined.
     keeps_outgoing: bool,
+    /// For a run allocated here, what its REF item will hold: the kind, and
+    /// the checksums of its data blocks. It has no REF item yet, and
+    /// settlement claims its blocks from FREE.
     allocation: Option<(Kind, Vec<u32>)>,
 }
 impl CountEdit {

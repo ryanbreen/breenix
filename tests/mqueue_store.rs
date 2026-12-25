@@ -180,8 +180,8 @@ fn a_full_queue_refuses_a_message_and_hands_it_back() {
 #[test]
 fn a_message_is_handed_to_the_receive_that_waited_longest() {
     let mut q = MessageStore::new(1);
-    let first = q.start_waiting().unwrap();
-    let second = q.start_waiting().unwrap();
+    let first = q.start_waiting(1).unwrap();
+    let second = q.start_waiting(2).unwrap();
     q.push(1, b"a".to_vec()).unwrap();
     assert_eq!(q.take_handed(second), None);
     // The second receive still waits, so another message passes a queue of
@@ -201,8 +201,8 @@ fn a_message_is_handed_to_the_receive_that_waited_longest() {
 #[test]
 fn a_receive_that_stops_waiting_is_handed_nothing() {
     let mut q = MessageStore::new(2);
-    let gave_up = q.start_waiting().unwrap();
-    let waits = q.start_waiting().unwrap();
+    let gave_up = q.start_waiting(1).unwrap();
+    let waits = q.start_waiting(2).unwrap();
     q.stop_waiting(gave_up);
     q.try_reserve_notification().unwrap();
     q.push_reserved(0, b"cookie".to_vec());
@@ -211,6 +211,52 @@ fn a_receive_that_stops_waiting_is_handed_nothing() {
     assert_eq!(q.take_handed(gave_up), None);
     assert_eq!(q.take_handed(waits), Some((b"cookie".to_vec(), 0)));
     assert_eq!(q.pop(), Some((b"sent".to_vec(), 0)));
+}
+
+/// POSIX mq_send, and `MessageStore`'s reserved places: a notification can
+/// fill the queue past `maxmsg`, and then a message taken makes no place.
+#[test]
+fn a_waiting_send_gets_a_place_only_when_one_is_free() {
+    let mut q = MessageStore::new(1);
+    q.try_reserve_notification().unwrap();
+    q.push(5, b"sent".to_vec()).unwrap();
+    q.push_reserved(0, b"cookie".to_vec());
+    let first = q.start_sending(1, 0, b"a".to_vec(), (10, 0)).unwrap();
+    let gave_up = q.start_sending(2, 0, b"b".to_vec(), (20, 0)).unwrap();
+    let last = q.start_sending(3, 0, b"c".to_vec(), (30, 0)).unwrap();
+    assert_eq!(q.stop_sending(gave_up), Some(b"b".to_vec()));
+    q.pop().unwrap();
+    assert_eq!(q.admit(), None);
+    q.pop().unwrap();
+    assert_eq!(q.admit(), Some(Admitted { from: (10, 0), was_empty: true }));
+    assert_eq!((q.is_sending(first), q.is_sending(last), q.len()), (false, true, 1));
+    assert_eq!(q.stop_sending(first), None);
+    // Room for one of them only, however often it is asked.
+    assert_eq!(q.admit(), None);
+    assert_eq!(q.pop(), Some((b"a".to_vec(), 0)));
+    assert_eq!(q.admit(), Some(Admitted { from: (30, 0), was_empty: true }));
+    assert_eq!((q.admissions(), q.passed()), (2, (4, 3)));
+}
+
+/// The calls in line are looked at one by one, by their tickets, since each
+/// may leave while its thread's rank is looked up.
+#[test]
+fn a_line_is_walked_past_calls_that_left_it() {
+    let mut q = MessageStore::new(1);
+    let first = q.start_waiting(1).unwrap();
+    // A call alone in line is first whatever its rank.
+    assert_eq!(q.next_in_line(End::Receivers, None), None);
+    let second = q.start_waiting(2).unwrap();
+    let third = q.start_waiting(3).unwrap();
+    assert_eq!(q.next_in_line(End::Senders, None), None);
+    assert_eq!(q.next_in_line(End::Receivers, None), Some((first, 1)));
+    q.stop_waiting(first);
+    q.set_rank(first, 99);
+    assert_eq!(q.next_in_line(End::Receivers, Some(first)), Some((second, 2)));
+    q.set_rank(third, 7);
+    assert_eq!(q.next_in_line(End::Receivers, Some(third)), None);
+    q.push(0, b"m".to_vec()).unwrap();
+    assert_eq!(q.take_handed(third), Some((b"m".to_vec(), 0)));
 }
 
 #[test]

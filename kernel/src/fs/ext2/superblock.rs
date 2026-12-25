@@ -15,10 +15,63 @@ const SUPERBLOCK_OFFSET: usize = 1024;
 /// `s_state` bit: errors were detected, so the filesystem needs checking.
 pub const EXT2_ERROR_FS: u16 = 2;
 
-pub const MAX_LINKS: u16 = todo!();
+/// Most names one inode may have, which pathconf(3) reports as `_PC_LINK_MAX`
+/// (`libbreenix-libc`, `conf.rs`). The count on disk has 16 bits, so this
+/// leaves it room.
+pub const MAX_LINKS: u16 = 32_000;
 
+/// The superblock as it lies on the disk, 1024 bytes, little-endian (Dave
+/// Poirier, The Second Extended File System, "Superblock Structure").
+///
+/// The fields the kernel uses have the document's names. It writes the other
+/// bytes back as it read them, so they are kept together under a name that
+/// says what they hold.
+#[repr(C, packed)]
 #[derive(Debug, Clone, Copy)]
-pub struct Ext2Superblock {}
+pub struct Ext2Superblock {
+    /// Inodes in the filesystem, used and free, over all groups.
+    pub s_inodes_count: u32,
+    /// Blocks in the filesystem, used, free, and reserved.
+    pub s_blocks_count: u32,
+    /// Blocks set aside for the superuser.
+    pub s_r_blocks_count: u32,
+    /// Blocks no file and no table uses, the reserved ones included.
+    pub s_free_blocks_count: u32,
+    pub s_free_inodes_count: u32,
+    /// The block that holds the superblock: 1 with 1024-byte blocks, else 0.
+    pub s_first_data_block: u32,
+    /// The block size is 1024 shifted left by this.
+    pub s_log_block_size: u32,
+    /// The size of a fragment, in the same form. Fragments were never used.
+    pub fragment_size: u32,
+    pub s_blocks_per_group: u32,
+    pub fragments_per_group: u32,
+    pub s_inodes_per_group: u32,
+    /// Bytes 44 to 55: when it was last mounted and written, how often it was
+    /// mounted since its last check, and after how many mounts to check it.
+    pub mount_history: [u8; 12],
+    /// `EXT2_SUPER_MAGIC`.
+    pub s_magic: u16,
+    /// Bit 0 set after a clean unmount, bit 1 (`EXT2_ERROR_FS`) after errors.
+    pub s_state: u16,
+    /// Bytes 60 to 75: what to do about an error, the minor revision, when it
+    /// was last checked and how often to, and the system that made it.
+    pub check_policy: [u8; 16],
+    /// 0 for the first format, whose inode size and first free inode are
+    /// fixed, and 1 for the one with the two fields below.
+    pub s_rev_level: u32,
+    /// Bytes 80 to 83: the user and the group the reserved blocks are for.
+    pub reserved_blocks_owner: [u16; 2],
+    /// The first inode a file may have. Those before it are for the system.
+    pub s_first_ino: u32,
+    /// Bytes from one inode to the next in the tables.
+    pub s_inode_size: u16,
+    /// Bytes 90 to 1023: which group this copy is in, the feature bits, the
+    /// identifier and the label, and what later features put here.
+    pub other_features: [u8; 934],
+}
+
+const _: () = assert!(mem::size_of::<Ext2Superblock>() == 1024);
 
 impl Ext2Superblock {
     /// Read superblock from block device (always at offset 1024)

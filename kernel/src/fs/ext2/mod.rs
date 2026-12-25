@@ -260,8 +260,24 @@ impl Ext2Fs {
         self.failed.store(true, Ordering::Release);
     }
 
+    /// The filesystem's size and what is free in it (statfs(2)). The free
+    /// counts are the groups' own, which every allocation and every release
+    /// changes as it happens; the superblock's total follows some of them
+    /// only at the end of the operation.
     pub fn statfs(&self) -> FsStats {
-        todo!()
+        let (mut free_blocks, mut free_inodes) = (0, 0);
+        for group in &self.block_groups {
+            free_blocks += u64::from(group.bg_free_blocks_count);
+            free_inodes += u64::from(group.bg_free_inodes_count);
+        }
+        FsStats {
+            block_size: self.superblock.block_size() as u64,
+            blocks: u64::from(self.superblock.s_blocks_count),
+            reserved_blocks: u64::from(self.superblock.s_r_blocks_count),
+            free_blocks,
+            inodes: u64::from(self.superblock.s_inodes_count),
+            free_inodes,
+        }
     }
 
     /// The superblock and group descriptors as the device holds them, read

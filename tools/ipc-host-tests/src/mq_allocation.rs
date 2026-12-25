@@ -6,7 +6,7 @@ use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Refused, Usage};
+use crate::mq_store::{self as store, End, MessageStore, MqAttr, NameTable, Refused, Sender, Usage};
 use crate::process::{self, Dirs, Ids, Manager, Process};
 use crate::task::waitqueue::WaitQueue;
 use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT};
@@ -198,6 +198,103 @@ mod admission {
             assert_eq!(later.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
         }));
         assert_eq!(queue.receive(false, &IpcDeadline::Never), Ok((b"m".to_vec(), 3)));
+    }
+
+    /// POSIX mq_receive: of the receives that wait, the message goes to the one
+    /// whose thread has the highest priority, though another waited longer, and
+    /// though the priority was given while it waited.
+    #[test]
+    fn a_message_goes_to_the_waiting_receive_of_the_highest_priority() {
+        use crate::task::scheduler::{as_thread, set_ranks};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        let urgent = queue.clone();
+        *queue.receivers.asleep.lock() = Some(Box::new(move || {
+            let sender = urgent.clone();
+            *urgent.receivers.asleep.lock() = Some(Box::new(move || {
+                set_ranks(&[(2, 50)]);
+                assert_eq!(sender.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+                assert_eq!(sender.send(b"2".to_vec(), 9, true, &AT_ONCE, SENDER), Ok(()));
+            }));
+            let got = as_thread(2, || urgent.receive(false, &IpcDeadline::Monotonic(50)));
+            assert_eq!(got, Ok((b"1".to_vec(), 0)));
+        }));
+        let got = queue.receive(false, &IpcDeadline::Never);
+        set_ranks(&[]);
+        assert_eq!(got, Ok((b"2".to_vec(), 9)));
+    }
+
+    /// POSIX mq_send: the place a receive makes goes to the send that has waited
+    /// longest, though one that came later runs again first, and one that did
+    /// not wait asks before either.
+    #[test]
+    fn a_place_goes_to_no_send_that_waited_less() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        assert_eq!(queue.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        let later = queue.clone();
+        *queue.senders.asleep.lock() = Some(Box::new(move || {
+            let others = later.clone();
+            *later.senders.asleep.lock() = Some(Box::new(move || {
+                assert_eq!(others.receive(true, &AT_ONCE), Ok((b"1".to_vec(), 0)));
+                assert_eq!(others.send(b"4".to_vec(), 0, true, &AT_ONCE, SENDER), Err(EAGAIN as u64));
+            }));
+            let sent = later.send(b"3".to_vec(), 0, false, &IpcDeadline::Monotonic(50), SENDER);
+            assert_eq!(sent, Err(ETIMEDOUT as u64));
+        }));
+        assert_eq!(queue.send(b"2".to_vec(), 0, false, &IpcDeadline::Never, SENDER), Ok(()));
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"2".to_vec(), 0)));
+        assert_eq!(queue.receive(true, &AT_ONCE), Err(EAGAIN as u64));
+    }
+
+    /// POSIX mq_send: of the sends that wait, the place goes to the one whose
+    /// thread has the highest priority. The message's own priority is another
+    /// matter: it orders the messages once they are queued.
+    #[test]
+    fn a_place_goes_to_the_waiting_send_of_the_highest_priority() {
+        use crate::task::scheduler::{as_thread, set_ranks};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        assert_eq!(queue.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        let urgent = queue.clone();
+        *queue.senders.asleep.lock() = Some(Box::new(move || {
+            let others = urgent.clone();
+            *urgent.senders.asleep.lock() = Some(Box::new(move || {
+                set_ranks(&[(2, 50)]);
+                assert_eq!(others.receive(true, &AT_ONCE), Ok((b"1".to_vec(), 0)));
+            }));
+            let sent = as_thread(2, || urgent.send(b"3".to_vec(), 0, false, &IpcDeadline::Never, SENDER));
+            assert_eq!(sent, Ok(()));
+        }));
+        let sent = queue.send(b"2".to_vec(), 9, false, &IpcDeadline::Monotonic(50), SENDER);
+        set_ranks(&[]);
+        assert_eq!(sent, Err(ETIMEDOUT as u64));
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"3".to_vec(), 0)));
+        assert_eq!(queue.receive(true, &AT_ONCE), Err(EAGAIN as u64));
+    }
+
+    /// mq_notify(3): a waiting send's message that a receive lets in arrives on
+    /// an empty queue when there was no other, and notifies. Both changes count
+    /// for epoll, though the queue is as long as before.
+    #[test]
+    fn a_message_let_in_by_a_receive_notifies_as_any_other() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        assert_eq!(queue.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        queue.inner.lock().notify = Some(Registration);
+        TOLD.set(0);
+        let others = queue.clone();
+        *queue.senders.asleep.lock() = Some(Box::new(move || {
+            assert_eq!(others.receive(true, &AT_ONCE), Ok((b"1".to_vec(), 0)));
+        }));
+        assert_eq!(queue.send(b"2".to_vec(), 0, false, &IpcDeadline::Never, SENDER), Ok(()));
+        assert_eq!(TOLD.get(), 1);
+        let changes = (queue.arrivals.load(Ordering::Relaxed), queue.departures.load(Ordering::Relaxed));
+        assert_eq!((changes, queue.depth.load(Ordering::Relaxed)), ((2, 1), 1));
     }
 
     /// mq_receive(3): a buffer of mq_msgsize bytes is enough for each message, so

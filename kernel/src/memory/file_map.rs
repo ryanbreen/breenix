@@ -1600,12 +1600,7 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
             let mut batch = [0u64; PAGES_PER_HOLD];
             let mut held: [Option<Isolated>; PAGES_PER_HOLD] = [const { None }; PAGES_PER_HOLD];
             let scan = with_lru(zone, wait, |lists| {
-                // Aging one page at a time counts what it looks at.
-                let mut looked = 0;
-                while looked < looks && lists.inactive_len() * 2 < lists.active_len() {
-                    lists.rebalance(&mut DescLinks, 1);
-                    looked += 1;
-                }
+                let looked = lists.rebalance(&mut DescLinks, looks);
                 let listed = lists.inactive_len();
                 let count = lists.examine_inactive(&mut DescLinks, looks - looked, &mut batch[..room]);
                 hold_isolated(lists, &batch[..count], &mut held);

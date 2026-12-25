@@ -20,8 +20,22 @@ impl Ext2Fs {
         .map_err(|_| "Failed to read file range")
     }
 
+    /// The largest size a file can have here; a longer one is EFBIG. The
+    /// format sets two limits (Dave Poirier, The Second Extended File System,
+    /// "Inode Table"), and the lower one holds:
+    /// - the blocks the pointers reach: 12 from the inode itself, and one, two,
+    ///   and three levels of blocks full of pointers;
+    /// - the space `i_blocks` can count, 2 TiB in units of 512 bytes, which
+    ///   pays for the pointer blocks too. A file of `n` blocks needs at most
+    ///   `n / p` of them that point to data, `n / p²` that point to those, and
+    ///   one more above, with `p` pointers in a block.
     pub fn max_file_size(&self) -> u64 {
-        todo!()
+        let size = self.superblock.block_size() as u64;
+        let p = size / 4;
+        let reached = 12 + p + p * p + p * p * p;
+        let counted = u64::from(u32::MAX) / (size / 512);
+        let pointers = counted.div_ceil(p) + counted.div_ceil(p * p) + 1;
+        reached.min(counted - pointers) * size
     }
 
     pub(super) fn resize_file_disk(
