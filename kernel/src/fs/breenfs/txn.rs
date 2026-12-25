@@ -7,7 +7,7 @@
 use super::preempt::preemption_point;
 use super::{
     btree::{self, EditPool, Node, NodeStore, Planned},
-    format::{self, BlockPtr, Extent, Free, Key, NodeHeader, Root},
+    format::{self, BlockPtr, Extent, Free, Key, NodeHeader, Ref, Root},
     ordered::{NoMemory, OrderedMap, OrderedSet},
     reserve::Estimate,
     space::{self, Kind},
@@ -74,6 +74,10 @@ impl From<format::Error> for Error {
 fn no_memory<T>(_: T) -> Error {
     Error::Tree(btree::Error::allocation(0))
 }
+
+/// The count edits one pass of settlement takes, and so the most runs whose
+/// REFs it holds in memory: at most 1 KiB of checksums each (design 2.4).
+const COUNT_EDITS_PER_PASS: usize = 512;
 
 /// Fixed transaction budget from the snapshot deletion contract.
 pub const REAP_PER_COMMIT: usize = 16;
@@ -1754,6 +1758,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         Ok(space::insert_run(&mut self.staged, start, length)?)
     }
+    /// Bring SPACE up to date with this transaction's counts, allocations,
+    /// releases, promotion and ROOT changes (design 2.5, commit step 1), and
+    /// return its root for the commit. Everything it writes is a private node:
+    /// until a superblock names the new root, a crash finds the last
+    /// commit's tree, whose blocks this transaction has not reused.
     pub fn settle(&mut self) -> Result<BlockPtr, Error> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _step = crate::profile::Step::enter(crate::profile::CK_SETTLE);
@@ -1806,8 +1815,83 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             self.space_root = root;
         }
     }
+    /// Write the lowest-addressed `COUNT_EDITS_PER_PASS` count edits to SPACE.
+    ///
+    /// Copying a SPACE node to edit it releases one node and allocates another
+    /// (Rodeh 2008, reference-counted shadowing), so a pass opens new count
+    /// edits while it works. An edit is therefore taken out of `count_edits`
+    /// with the count its run has at that moment, and that count is what the
+    /// pass writes. A later change of the same run opens a new edit whose
+    /// `stored` is the count written here. The passes end because a
+    /// transaction copies each node at most once.
     fn settle_count_edits(&mut self, root: &mut BlockPtr) -> Result<(), Error> {
-        todo!()
+        struct Run {
+            start: u64,
+            length: u64,
+            count: u32,
+            edit: CountEdit,
+        }
+        let taken = self.count_edits.len().min(COUNT_EDITS_PER_PASS);
+        let mut runs: Vec<Run> = Vec::new();
+        runs.try_reserve(taken).map_err(no_memory)?;
+        for _ in 0..taken {
+            preemption_point();
+            let Some(((start, length), edit)) = self.count_edits.pop_first() else { break };
+            self.base.get().item_work(1)?;
+            let count = self.known_count(start, length).ok_or(Error::Invalid)?;
+            if edit.allocation.is_some() || count != edit.stored {
+                runs.push(Run { start, length, count, edit });
+            }
+        }
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_SET_CLAIM);
+            let claims = runs.iter().filter(|run| run.edit.allocation.is_some())
+                .map(|run| (run.start, run.length));
+            space::claim_all(&mut EditStore { txn: self, tree: 2 }, root, claims)?;
+        }
+        let mut changes = space::ReferenceChanges::with_room(runs.len()).map_err(no_memory)?;
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
+            for Run { start, length, count, edit } in runs {
+                preemption_point();
+                let allocated = edit.allocation.is_some();
+                let reference = match edit.allocation {
+                    Some((kind, crcs)) => Ref {
+                        refcount: count, kind: kind as u8, alloc_generation: self.generation, crcs,
+                    },
+                    None => {
+                        let stored = space::reference(&self.view(), *root, start, length)?
+                            .ok_or(Error::Invalid)?;
+                        if stored.refcount != edit.stored
+                            || (count < edit.stored && stored.alloc_generation > self.generation)
+                        {
+                            return Err(Error::Invalid);
+                        }
+                        // `put` refuses a second reference to a SPACE node.
+                        Ref { refcount: count, ..stored }
+                    }
+                };
+                if count != 0 {
+                    changes.put(start, length, &reference)?;
+                    continue;
+                }
+                if !allocated {
+                    changes.remove(start, length)?;
+                }
+                if !edit.keeps_outgoing {
+                    self.stage(start, length)?;
+                } else if reference.kind == Kind::FsNode as u8 {
+                    changes.mark_dead(start)?;
+                } else {
+                    return Err(Error::Invalid);
+                }
+            }
+        }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
+        Ok(changes.apply(&mut EditStore { txn: self, tree: 2 }, root)?)
     }
     /// Host oracle after each settlement: the FREE index equals the FREE
     /// items, and each quarantine run this mount wrote is stored as such.

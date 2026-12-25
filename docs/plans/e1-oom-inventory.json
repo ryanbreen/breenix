@@ -1441,6 +1441,28 @@
    "reason": "The undo push uses room reserve_ranges took: three undo entries per range. insert reserves one range and makes at most two takes and one put, remove reserves two and makes one take and two puts, and rollback replays with the journal taken out, so it pushes nothing."
   },
   {
+   "file": "kernel/src/fs/breenfs/space.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: an allocation-class tree error",
+   "rollback": "before the batch edits the tree: the refusal fails the open transaction, which the caller discards",
+   "functions": [
+    "ReferenceChanges::add"
+   ],
+   "status": "converted",
+   "reason": "The push follows try_reserve(1) in the same function; with_room normally took the room before."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: an allocation-class tree error",
+   "rollback": "the refusal comes before a count edit leaves count_edits; the transaction fails, and a preparation restarts from its seed (DEV-88(3))",
+   "functions": [
+    "Transaction::settle_count_edits"
+   ],
+   "status": "converted",
+   "reason": "Both lists reserve one pass of count edits (COUNT_EDITS_PER_PASS at most) before the loop that pushes to them."
+  },
+  {
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
@@ -1481,11 +1503,11 @@
    "error": "ENOMEM: a btree/txn/commit read or copy failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
    "rollback": "fork_restartable copies the unfrozen state before any map moves, so a refusal leaves N open; restart_copy's refusal leaves N parked and unchanged",
    "functions": [
-    "Head::try_clone",
+    "CountEdit::try_clone",
     "Transaction::copy_unfrozen"
    ],
    "status": "converted",
-   "reason": "E1-15b (DEV-88(3)): the restartable preparation's copy of N's heads, ROOT changes, promotion and space state."
+   "reason": "E1-15b (DEV-88(3)): the restartable preparation's copy of N's count edits, ROOT changes, promotion and space state."
   },
   {
    "file": "kernel/src/fs/breenfs/txn.rs",
