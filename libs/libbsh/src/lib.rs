@@ -2426,6 +2426,9 @@ fn posix_command(command: &[u8]) -> bool {
 /// Replace bsh with `/bin/sh -c COMMAND`, the command unchanged, so the
 /// shell's status, signals and standard streams are the command's own.
 fn exec_posix_shell(command: &[u8]) -> ! {
+    // Rust's runtime ignored it before main, and exec would pass that on.
+    let dfl = libbreenix::signal::Sigaction::default_action();
+    let _ = libbreenix::signal::sigaction(libbreenix::signal::SIGPIPE, Some(&dfl), None);
     let command = [command, b"\0"].concat();
     let argv = [b"sh\0".as_ptr(), b"-c\0".as_ptr(), command.as_ptr(), core::ptr::null()];
     let error = match libbreenix::process::execv(b"/bin/sh\0", argv.as_ptr()) {

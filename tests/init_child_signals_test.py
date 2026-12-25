@@ -71,8 +71,11 @@ fn main() {
             self.assertIn('SIGPIPE])', item(source, 'fn default_job_signals('))
             for call in re.finditer(r'\bprocess::execv\(|\bexecv\(', source):
                 before = source[:call.start()]
-                child = before[before.rindex('ForkResult::Child'):]
-                self.assertIn('default_job_signals();', child, f'{path.name} at {before.count(chr(10)) + 1}')
+                if 'ForkResult::Child' in (child := before[before.rindex('\nfn '):]):
+                    child = child[child.rindex('ForkResult::Child'):]
+                # bsh -c becomes sh without a fork, and takes only its own change back.
+                self.assertRegex(child, r'default_job_signals\(\);|SIGPIPE, Some\(&dfl\)',
+                                 f'{path.name} at {before.count(chr(10)) + 1}')
 
 
 if __name__ == '__main__':
