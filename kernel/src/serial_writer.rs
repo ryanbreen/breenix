@@ -79,11 +79,11 @@ pub fn wrote(writer: Writer, byte: u8) {
 /// next waiter on its CPU spinning for good: x86-64 syscalls run with
 /// interrupts masked, so nothing would switch the holder back in.
 pub fn exclusive<R>(write: impl FnOnce() -> R) -> R {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let turn = EXCLUSIVE.lock();
     let result = write();
     drop(turn);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     result
 }
 

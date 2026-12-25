@@ -1274,7 +1274,7 @@ fn wake_owned(local: &mut Held, mut source: Option<&mut Held>, tid: u64, kind: W
         }
     }
     if let Wake::Io { .. } = kind {
-        super::set_need_resched();
+        super::set_resched_wanted();
     }
     UnblockOutcome::Transitioned
 }
@@ -1741,7 +1741,7 @@ pub(super) fn schedule(local: &mut Held) -> Option<(u64, u64)> {
         if pump != 0 {
             match wake(local, pump, Wake::Generic) {
                 Woken::Done(UnblockOutcome::Transitioned) => crate::net::record_loopback_pump_rearm_from_sched(),
-                Woken::Busy => super::set_need_resched(),
+                Woken::Busy => super::set_resched_wanted(),
                 Woken::Done(_) => {}
             }
         }
@@ -1878,7 +1878,7 @@ pub(super) fn schedule(local: &mut Held) -> Option<(u64, u64)> {
         }
         local.enqueue(next, false);
         next = idle;
-        crate::per_cpu::set_need_resched(true);
+        crate::per_cpu::set_resched_wanted(true);
     }
 
     let old = current.unwrap_or(idle);
@@ -2248,7 +2248,7 @@ fn notify_owned(local: &mut Held, mut source: Option<&mut Held>, tid: u64, notic
         }
         (Notice::Signal, (ThreadState::BlockedOnSignal, _)) => {
             mark_ready_and_place(local, source.as_deref_mut(), tid, &super::WAKE_SITE_SIGNAL, super::READY_SITE_SIGNAL);
-            super::set_need_resched();
+            super::set_resched_wanted();
             expedite(local, source, tid);
         }
         (Notice::Signal, _) => expedite(local, source, tid),
@@ -2260,7 +2260,7 @@ fn notify_owned(local: &mut Held, mut source: Option<&mut Held>, tid: u64, notic
                 &super::WAKE_SITE_CHILD_EXIT,
                 super::READY_SITE_CHILD_EXIT,
             );
-            super::set_need_resched();
+            super::set_resched_wanted();
         }
         (Notice::ChildExit, _) => {}
     }
@@ -2340,7 +2340,7 @@ fn expedite(local: &mut Held, source: Option<&mut Held>, tid: u64) {
         held.state().promoted_wake = Some(tid);
     }
     if cpu == me {
-        super::set_need_resched();
+        super::set_resched_wanted();
     } else {
         request_resched(cpu);
     }
@@ -2992,7 +2992,7 @@ pub(super) fn live() -> bool {
 pub(super) fn choose_again(held: &mut Held, tid: u64) {
     if held.state().current_thread == Some(tid) || held.queue().contains(&tid) {
         if held.cpu == super::current_cpu_id_raw() {
-            super::set_need_resched();
+            super::set_resched_wanted();
         } else {
             request_resched(held.cpu);
         }
@@ -3017,7 +3017,7 @@ pub(super) fn repin(held: &mut Held, tid: u64) {
     if current {
         if pin.is_some_and(|pin| pin.cpu != cpu) {
             if cpu == super::current_cpu_id_raw() {
-                super::set_need_resched();
+                super::set_resched_wanted();
             } else {
                 request_resched(cpu);
             }

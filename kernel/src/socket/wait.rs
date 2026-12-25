@@ -110,10 +110,10 @@ pub fn wait_until<R>(
                 );
                 break None;
             }
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             crate::task::scheduler::yield_current();
             crate::arch_halt_while_blocked();
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         };
 
         queue.take_waiter(tid);

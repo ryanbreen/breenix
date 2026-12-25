@@ -973,7 +973,7 @@ impl TtyDevice {
     fn drain_echo(&self) {
         // IRQ input only enqueues console echo. The terminal worker handles
         // serial backpressure and older fragments from thread context.
-        if self.is_console() && crate::per_cpu::in_interrupt() { return; }
+        if self.is_console() && crate::per_cpu::in_irq_context() { return; }
         if self.transmission_stopped() { return; }
         let drain = || self.pending_echo.drain(|| !self.transmission_stopped(), |bytes| self.emit_echo_sinks(bytes));
         // Acquire assembly before consuming echo, so contention retains its
@@ -1243,7 +1243,7 @@ impl TtyDevice {
             }
 
             // Trigger reschedule so the woken thread runs soon
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
         }
     }
 }

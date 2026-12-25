@@ -36,10 +36,10 @@ mod time { pub mod timer {
 mod arch_impl {
     pub trait PerCpuOps {
         fn cpu_id() -> u64;
-        fn preempt_count() -> u32 { 65537 }
-        fn need_resched() -> bool { true }
-        fn in_hardirq() -> bool { true }
-        fn in_softirq() -> bool { false }
+        fn context_count() -> u32 { 65537 }
+        fn resched_wanted() -> bool { true }
+        fn in_device_irq() -> bool { true }
+        fn deferred_held() -> bool { false }
     }
     pub mod current { pub mod percpu {
         #[cfg(target_arch = "x86_64")]

@@ -198,7 +198,7 @@ fn online_cpus() -> usize {
     MAX_CPUS
 }
 
-fn set_need_resched() {
+fn set_resched_wanted() {
     post_resched_arm64(current_cpu_id_raw());
 }
 

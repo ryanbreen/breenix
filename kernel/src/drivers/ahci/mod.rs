@@ -587,13 +587,13 @@ impl ReadRequest {
         // Pre-issue requests have no hardware token. Give each failed read
         // its own identifier without touching the command counter.
         let token = NEXT_READ_REQUEST.fetch_add(1, Ordering::Relaxed);
-        let (tid, preempt_count, fatal) = crate::arch_without_interrupts(|| {
+        let (tid, context_count, fatal) = crate::arch_without_interrupts(|| {
             let tid = io_cpu::current_thread().map(|thread| thread.id);
             let fatal = crate::task::thread::current_kill_pending() || crate::syscall::fatal_signal_pending();
-            (tid, io_cpu::preempt_count(), fatal || error == AhciReadError::Interrupted)
+            (tid, io_cpu::context_count(), fatal || error == AhciReadError::Interrupted)
         });
         READ_FAILURES[self.port].post_again(format_args!(
-            "AHCI_READ_FAILURE phase={} error={error:?} tid={tid:?} preempt_count={preempt_count} fatal_signal_pending={fatal} port={} port_owner={owner} sector={} token={token} command_token={command_token:?}",
+            "AHCI_READ_FAILURE phase={} error={error:?} tid={tid:?} preempt_count={context_count} fatal_signal_pending={fatal} port={} port_owner={owner} sector={} token={token} command_token={command_token:?}",
             error.phase(), self.port, self.sector,
         ));
         BlockError::AhciRead(error)
@@ -679,6 +679,9 @@ const PXIS_PSS: u32 = 1 << 1; // PIO Setup FIS: a PIO data-in command (IDENTIFY)
 const PXIS_UFS: u32 = 1 << 4; // Unknown FIS
 const PXIS_PCS: u32 = 1 << 6; // Port connect change (COMINIT)
 const PXIS_PRCS: u32 = 1 << 22; // PhyRdy change
+/// PxSERR.DIAG.N and DIAG.X, the sources of PxIS.PRCS and PCS (AHCI 1.3.1, 3.3.5).
+const PXSERR_DIAG_N: u32 = 1 << 16;
+const PXSERR_DIAG_X: u32 = 1 << 26;
 const PXIS_OFS: u32 = 1 << 24; // Overflow: more data than the PRD table holds
 const PXIS_IFS: u32 = 1 << 27; // Interface fatal error
 const PXIS_HBDS: u32 = 1 << 28; // Host bus data error
@@ -960,6 +963,17 @@ fn ack_port_interrupt(abar: u64, port: usize, port_is: u32) {
     }
 }
 
+/// Clear PxSERR. That clears PxIS.PCS and PRCS too, so a link change is noted from
+/// the value that is cleared: an earlier reading of PxIS may not have it. The caller
+/// holds `PORT_POLL`.
+fn clear_port_errors(abar: u64, port: usize) {
+    let serr = port_read(abar, port, PORT_SERR);
+    if serr & (PXSERR_DIAG_N | PXSERR_DIAG_X) != 0 {
+        PORT_LINK_CHANGED[port].store(true, Ordering::Release);
+    }
+    port_write(abar, port, PORT_SERR, serr);
+}
+
 /// Preserve the interrupt status and the device's task-file error before W1C.
 fn save_command_errors(port: usize, port_is: u32, tfd: u32) {
     PORT_ACKED_ERRORS[port].fetch_or(port_is & PXIS_ERRORS, Ordering::Relaxed);
@@ -1059,8 +1073,10 @@ fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'stati
         }
         if needs_reset || !stopped || !link_ready(abar, port) {
             let control = port_read(abar, port, PORT_SCTL) & !SCTL_DET_MASK;
-            let serr = port_read(abar, port, PORT_SERR);
-            port_write(abar, port, PORT_SERR, serr);
+            {
+                let _status_guard = PORT_POLL[port].lock();
+                clear_port_errors(abar, port);
+            }
             port_write(abar, port, PORT_SCTL, control | SCTL_DET_COMRESET);
             let _ = port_read(abar, port, PORT_SCTL);
             wait_for_recovery(freq.div_ceil(1000), || false);
@@ -1080,10 +1096,8 @@ fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'stati
         PORT_RECOVERY[port].store(PORT_OFFLINE, Ordering::Release);
         return Err("AHCI: port lost quiescence before restart");
     }
-    // PxSERR holds the sources of PCS and PRCS (3.3.5), so read them before it is cleared.
     let port_is = port_read(abar, port, PORT_IS);
-    let serr = port_read(abar, port, PORT_SERR);
-    port_write(abar, port, PORT_SERR, serr);
+    clear_port_errors(abar, port);
     ack_port_interrupt(abar, port, port_is);
     if !reset && PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
         // Only the reset path identifies the disk. The port's next owner takes it.

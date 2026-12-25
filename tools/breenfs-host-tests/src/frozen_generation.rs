@@ -296,7 +296,7 @@ fn frozen_generation_keeps_foreground_progress_and_atomic_recovery() {
     })));
     assert!(fs.commit_generation_up_to(0, generation, true).unwrap());
     context::observer(None);
-    context::preempt_enable();
+    context::preemption_release();
     let mut o = observed.borrow_mut();
     o.cuts.insert(2, ("mid-write", disk.mid_write.lock().unwrap().take().unwrap()));
     o.cuts.push(("after-install", disk.image()));

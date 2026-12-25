@@ -412,7 +412,7 @@ CENSUS_WIDEN_ORACLE_LITERAL='[CENSUS_WIDEN_ORACLE:x86:arm=none:reason=uniprocess
 # line keeps the emitter alive on this arch -- deleting the oracle would
 # otherwise leave this gate green.
 FCNTL_PM_CONTENTION_ORACLE_LITERAL='[FCNTL_PM_CONTENTION_ORACLE:x86:arm=none:reason=uniprocessor_no_pm_contention_peer:online_cpus=1:SKIP]'
-# #812. x86's irq_exit() runs do_softirq() only at preempt_count 0 and the
+# #812. x86's device_irq_end() runs run_deferred() only at context_count 0 and the
 # oracle's holder is preempt-disabled, so the aarch64 race has no way to fire
 # here; the oracle says so in its own marker rather than printing a PASS it did
 # not earn. Pinning the SKIP line keeps the emitter alive on this arch --

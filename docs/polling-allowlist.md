@@ -30,17 +30,6 @@ This document formalizes the **Linux-rigor polling-elimination gate** for cases 
 - **Frequency:** Once per VirtIO device at driver init (boot only).
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
 
-## P16: GICR_WAKER ProcessorSleep / ChildrenAsleep handshake
-
-- **File:** `kernel/src/arch_impl/aarch64/gic.rs:1418-1424` (in `init_gicv3_redistributor()`)
-- **Loop:** Bounded `for _ in 0..10_000` polling `GICR_WAKER` for `ChildrenAsleep` (bit[2]) to clear.
-- **Justification:** GICv3 spec requires the driver to clear `ProcessorSleep` (bit[1]) and then wait for `ChildrenAsleep` (bit[2]) to clear before the redistributor is usable. This is a CPU-management handshake (the GIC's internal state machine takes bounded time to wake), NOT event polling.
-- **Linux precedent:** `drivers/irqchip/irq-gic-v3.c::gic_redist_wait_for_rwp()` polls `GICR_CTLR.RWP` and `GICR_WAKER.ChildrenAsleep` with `cpu_relax()` in equivalent bounded loops. Breenix's `spin_loop` is functionally equivalent.
-- **Bounded:** 10,000 iterations × ~1ns/iter ≈ 10µs maximum on aarch64. Safe upper bound for a per-CPU GIC redistributor wake handshake.
-- **Frequency:** Once per CPU at boot (`init_gicv3_redistributor` is called per-CPU).
-- **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
-- **Note:** Location is in a Tier-2 file (`gic.rs`). The inline comment is placed BEFORE the GICR_WAKER spin, OUTSIDE the gold-master SGI enable block (which is later in the same function at the `GICR_ISENABLER0` write). Gold-master constraint preserved.
-
 ## P18: Completion::wait_timeout() early-boot polling fallback
 
 - **File:** `kernel/src/task/completion.rs:415-446+` (the `else` branch in `Completion::wait_timeout()` taken when `current_thread_id()` returns `None`)
@@ -50,6 +39,16 @@ This document formalizes the **Linux-rigor polling-elimination gate** for cases 
 - **Bounded:** CNTPCT deadline (matching the interrupt-path's deadline). The caller passes `timeout_ns` which sets the upper bound — typically milliseconds to seconds at most.
 - **Frequency:** Limited to early boot (before scheduler is up). Once Breenix's scheduler initializes, `current_thread_id()` returns `Some(tid)` and the IRQ-driven path is taken.
 - **Status:** ALLOWLISTED — not subject to polling-elimination conversion. Architecturally necessary fallback for pre-scheduler boot.
+
+## P16: GICv3 redistributor wake handshake
+
+- **File:** `kernel/src/arch_impl/aarch64/gic.rs` (in `init_gicv3_redistributor()`)
+- **Loop:** Reads `GICR_WAKER` until `ChildrenAsleep` is 0, at most `GICR_WAKE_READS` (100,000) times.
+- **Justification:** Arm IHI 0069, "GICR_WAKER, Redistributor Wake Register": after software clears `ProcessorSleep`, the redistributor forwards no interrupt to the CPU until `ChildrenAsleep` reads as 0. It is a register handshake, and it cannot be interrupt-driven, because it is what makes interrupts arrive.
+- **Precedent:** The architecture specifies this poll and gives no other notification.
+- **Bounded:** By the count of reads. When it is reached, a secondary CPU logs it and stays offline, and the boot CPU panics, because no interrupt could reach it.
+- **Frequency:** Once per CPU as it comes up (boot only).
+- **Status:** ALLOWLISTED — not subject to polling-elimination conversion.
 
 ## P17: SMP secondary CPU online wait
 

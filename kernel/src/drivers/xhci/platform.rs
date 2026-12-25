@@ -59,13 +59,13 @@ pub(super) fn interrupt_delivery_snapshot(device: &pci::Device, emit: impl FnOnc
     let credit = target.map(|cpu| smp::credited_to_tick(cpu));
     let (irr, isr) = apic::vector_pending_state(data as u8);
     emit(format_args!("cpu={} apic={} if={} preempt={} msi_control={control:#x} address={address:#x} data={data:#x} mask={mask:#x} target_cpu={target:?} tick={now} target_credit={credit:?} local_irr={irr} local_isr={isr}",
-        crate::task::scheduler::current_cpu(), apic::id(), crate::arch_interrupts_enabled(), crate::per_cpu::preempt_count()));
+        crate::task::scheduler::current_cpu(), apic::id(), crate::arch_interrupts_enabled(), crate::per_cpu::context_count()));
 }
 
 #[cfg(target_arch = "aarch64")]
 pub(super) fn interrupt_delivery_snapshot(device: &pci::Device, emit: impl FnOnce(core::fmt::Arguments<'_>)) {
     emit(format_args!("cpu={} if={} preempt={} spi={:?} msi={:?} msix={:?} tick={}",
-        crate::task::scheduler::current_cpu(), crate::arch_interrupts_enabled(), crate::per_cpu::preempt_count(),
+        crate::task::scheduler::current_cpu(), crate::arch_interrupts_enabled(), crate::per_cpu::context_count(),
         get_irq(), device.find_msi_capability(), device.find_msix_capability(), crate::time::get_ticks()));
 }
 

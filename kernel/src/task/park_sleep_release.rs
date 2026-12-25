@@ -12,7 +12,7 @@ pub(crate) struct SleepRelease(bool);
 pub(crate) fn release_for_sleep() -> SleepRelease {
     let held = depth() != 0;
     if held {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
     SleepRelease(held)
 }
@@ -20,6 +20,6 @@ pub(crate) fn release_for_sleep() -> SleepRelease {
 /// Take back what [`release_for_sleep`] released.
 pub(crate) fn retake_after_sleep(released: SleepRelease) {
     if released.0 {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
 }

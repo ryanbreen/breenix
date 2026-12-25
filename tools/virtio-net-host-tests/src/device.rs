@@ -244,7 +244,7 @@ pub fn note_irq_enabled(irq: u8) {
     with(|d| d.irq_enabled = Some(irq));
 }
 
-pub fn note_softirq(_kind: crate::task::softirqd::SoftirqType) {
+pub fn note_softirq(_kind: crate::task::deferred_work::DeferredKind) {
     with(|d| d.softirqs += 1);
 }
 

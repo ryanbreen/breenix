@@ -1,6 +1,6 @@
 //! The per-file binding gate is taken inside exec and mmap system calls, which
 //! run with preemption disabled on both architectures. `yield_current` there
-//! only sets need_resched, so a retry loop around it keeps the CPU
+//! only sets resched_wanted, so a retry loop around it keeps the CPU
 //! (kernel/src/task/scheduler.rs yield_current). When an exec holding the gate
 //! blocks on disk I/O and all of the CPUs are retrying, the woken holder gets
 //! no CPU back (ARM 25.11d2 acceptance: 4 of 4 CPUs in

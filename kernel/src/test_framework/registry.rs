@@ -1400,14 +1400,14 @@ fn test_timer_delay() -> TestResult {
 
         impl TimerDelayPreemptGuard {
             fn enter() -> Self {
-                crate::per_cpu_aarch64::preempt_disable();
+                crate::per_cpu_aarch64::preemption_hold();
                 Self
             }
         }
 
         impl Drop for TimerDelayPreemptGuard {
             fn drop(&mut self) {
-                crate::per_cpu_aarch64::preempt_enable();
+                crate::per_cpu_aarch64::preemption_release();
             }
         }
 
@@ -3534,21 +3534,21 @@ pub fn run_x86_loopback_gates() {
 ///
 /// It will FAIL if ARM64 NetRx softirq registration is removed or becomes a no-op.
 fn test_arm64_net_softirq_registration() -> TestResult {
-    use crate::task::softirqd::{raise_softirq, register_softirq_handler, SoftirqType};
+    use crate::task::deferred_work::{post_deferred, set_deferred_handler, DeferredKind};
     use core::sync::atomic::{AtomicU32, Ordering};
 
     const SENTINEL: u32 = 0x5A5A_5A5A;
     static HANDLER_STATE: AtomicU32 = AtomicU32::new(0);
 
-    fn test_handler(_softirq: SoftirqType) {
+    fn test_handler(_softirq: DeferredKind) {
         HANDLER_STATE.store(SENTINEL, Ordering::SeqCst);
     }
 
     // Step 1: Verify softirq dispatch invokes our test handler
     HANDLER_STATE.store(0, Ordering::SeqCst);
-    register_softirq_handler(SoftirqType::NetRx, test_handler);
-    raise_softirq(SoftirqType::NetRx);
-    crate::task::softirqd::do_softirq();
+    set_deferred_handler(DeferredKind::NetRx, test_handler);
+    post_deferred(DeferredKind::NetRx);
+    crate::task::deferred_work::run_deferred();
 
     if HANDLER_STATE.load(Ordering::SeqCst) != SENTINEL {
         // Restore the real handler before failing
@@ -3559,8 +3559,8 @@ fn test_arm64_net_softirq_registration() -> TestResult {
     // Step 2: Re-register the real NetRx handler and ensure it replaces ours
     HANDLER_STATE.store(0, Ordering::SeqCst);
     crate::net::register_net_softirq();
-    raise_softirq(SoftirqType::NetRx);
-    crate::task::softirqd::do_softirq();
+    post_deferred(DeferredKind::NetRx);
+    crate::task::deferred_work::run_deferred();
 
     if HANDLER_STATE.load(Ordering::SeqCst) != 0 {
         crate::net::register_net_softirq();
@@ -3574,13 +3574,13 @@ fn test_arm64_net_softirq_registration() -> TestResult {
 fn net_lock_guard_masks_interrupt_source() -> TestResult {
     #[cfg(target_arch = "x86_64")]
     {
-        use crate::task::softirqd::{raise_softirq, register_softirq_handler, SoftirqType};
+        use crate::task::deferred_work::{post_deferred, set_deferred_handler, DeferredKind};
         use core::sync::atomic::{AtomicU32, Ordering};
 
         const SENTINEL: u32 = 0x4E45_544C;
         static HANDLER_STATE: AtomicU32 = AtomicU32::new(0);
 
-        fn test_handler(_softirq: SoftirqType) {
+        fn test_handler(_softirq: DeferredKind) {
             HANDLER_STATE.store(SENTINEL, Ordering::SeqCst);
         }
 
@@ -3595,65 +3595,65 @@ fn net_lock_guard_masks_interrupt_source() -> TestResult {
         if !crate::per_cpu::is_initialized() {
             return TestResult::Fail("per-CPU state is not initialized");
         }
-        if crate::per_cpu::in_interrupt() {
+        if crate::per_cpu::in_irq_context() {
             return TestResult::Fail("net lock guard test started in interrupt context");
         }
-        if crate::per_cpu::in_softirq() {
+        if crate::per_cpu::deferred_held() {
             return TestResult::Fail("net lock guard test started with bottom halves disabled");
         }
-        if crate::per_cpu::in_serving_softirq() {
+        if crate::per_cpu::in_deferred() {
             return TestResult::Fail("net lock guard test started while serving softirq");
         }
 
-        let initial_preempt_count = crate::per_cpu::preempt_count();
-        let net_rx_bit = 1u32 << SoftirqType::NetRx.as_nr();
+        let initial_preempt_count = crate::per_cpu::context_count();
+        let net_rx_bit = 1u32 << DeferredKind::NetRx.as_nr();
         let guard = crate::net::net_lock_guard();
-        if !crate::per_cpu::in_softirq() {
+        if !crate::per_cpu::deferred_held() {
             return TestResult::Fail("NetLockGuard did not enter bottom-half exclusion");
         }
-        if crate::per_cpu::in_interrupt() {
+        if crate::per_cpu::in_irq_context() {
             return TestResult::Fail("NetLockGuard falsely entered interrupt execution context");
         }
-        if crate::per_cpu::in_serving_softirq() {
+        if crate::per_cpu::in_deferred() {
             return TestResult::Fail("NetLockGuard falsely entered softirq execution context");
         }
 
         let _handler_restore = NetSoftirqHandlerRestore;
         HANDLER_STATE.store(0, Ordering::SeqCst);
-        register_softirq_handler(SoftirqType::NetRx, test_handler);
+        set_deferred_handler(DeferredKind::NetRx, test_handler);
 
-        raise_softirq(SoftirqType::NetRx);
-        if crate::task::softirqd::do_softirq() {
+        post_deferred(DeferredKind::NetRx);
+        if crate::task::deferred_work::run_deferred() {
             return TestResult::Fail("softirq dispatch ran while NetLockGuard was held");
         }
         if HANDLER_STATE.load(Ordering::SeqCst) != 0 {
             return TestResult::Fail("NetRx handler ran while NetLockGuard was held");
         }
-        if crate::per_cpu::softirq_pending() & net_rx_bit == 0 {
+        if crate::per_cpu::deferred_pending() & net_rx_bit == 0 {
             return TestResult::Fail("NetRx pending bit was lost while NetLockGuard was held");
         }
 
         drop(guard);
         if initial_preempt_count != 0 {
-            crate::task::softirqd::do_softirq();
+            crate::task::deferred_work::run_deferred();
         }
 
         if HANDLER_STATE.load(Ordering::SeqCst) != SENTINEL {
             return TestResult::Fail("deferred NetRx work was not serviced after guard drop");
         }
-        if crate::per_cpu::softirq_pending() & net_rx_bit != 0 {
+        if crate::per_cpu::deferred_pending() & net_rx_bit != 0 {
             return TestResult::Fail("NetRx pending bit remained set after guard drop");
         }
-        if crate::per_cpu::in_softirq() {
+        if crate::per_cpu::deferred_held() {
             return TestResult::Fail("bottom-half exclusion remained active after guard drop");
         }
-        if crate::per_cpu::in_interrupt() {
+        if crate::per_cpu::in_irq_context() {
             return TestResult::Fail("interrupt execution context remained after guard drop");
         }
-        if crate::per_cpu::in_serving_softirq() {
+        if crate::per_cpu::in_deferred() {
             return TestResult::Fail("softirq execution context remained after guard drop");
         }
-        if crate::per_cpu::preempt_count() != initial_preempt_count {
+        if crate::per_cpu::context_count() != initial_preempt_count {
             return TestResult::Fail("NetLockGuard did not restore the preempt count");
         }
 
@@ -4073,14 +4073,14 @@ fn test_timer_interrupt_running() -> TestResult {
 
         impl TimerLivenessPreemptGuard {
             fn enter() -> Self {
-                crate::per_cpu_aarch64::preempt_disable();
+                crate::per_cpu_aarch64::preemption_hold();
                 Self
             }
         }
 
         impl Drop for TimerLivenessPreemptGuard {
             fn drop(&mut self) {
-                crate::per_cpu_aarch64::preempt_enable();
+                crate::per_cpu_aarch64::preemption_release();
             }
         }
 
@@ -4349,7 +4349,7 @@ fn test_timer_interrupt_running() -> TestResult {
 
         let measure = |attempt: u32| -> LivenessRecord {
             // Pins this thread to one CPU for the whole measurement while
-            // leaving IRQs live: preempt_disable() gates dispatch through
+            // leaving IRQs live: preemption_hold() gates dispatch through
             // can_dispatch_here(), so the CPU whose tick counter is asserted is
             // the CPU that executed the window.
             let _preempt_guard = TimerLivenessPreemptGuard::enter();
@@ -5194,7 +5194,7 @@ impl TestOracleDriverPin {
         // Protect the per-CPU pointer lookup as well as the increment. Restore
         // IRQs immediately; peer selection and spawn run only preempt-pinned.
         crate::arch_impl::aarch64::cpu::without_interrupts(|| {
-            crate::per_cpu::preempt_disable();
+            crate::per_cpu::preemption_hold();
         });
         Self(core::marker::PhantomData)
     }
@@ -5203,7 +5203,7 @@ impl TestOracleDriverPin {
 #[cfg(target_arch = "aarch64")]
 impl Drop for TestOracleDriverPin {
     fn drop(&mut self) {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 }
 
@@ -5419,10 +5419,10 @@ fn test_fcntl_pm_contention_oracle() -> TestResult {
 // ---------------------------------------------------------------------------
 //
 // The defect: on aarch64 a syscall body runs IRQ-unmasked and preempt-disabled
-// (syscall_entry.S's `msr daifclr, #0x3`, syscall_entry.rs's preempt_disable),
+// (syscall_entry.S's `msr daifclr, #0x3`, syscall_entry.rs's preemption_hold),
 // and crate::process::try_manager() used to change no interrupt state at all.
 // A holder could therefore take an IRQ, and that IRQ's exit path runs
-// do_softirq() unconditionally (exception.rs, after irq_exit()); the NetRx
+// run_deferred() unconditionally (exception.rs, after device_irq_end()); the NetRx
 // softirq reaches net/udp.rs's handle_udp, which acquires the same
 // PROCESS_MANAGER through the BLOCKING with_process_manager. spin::Mutex is
 // not reentrant, so the CPU spins for a lock it already owns.
@@ -5625,7 +5625,7 @@ fn udp_lock_holder_body(
         AtomicOrdering::Release,
     );
 
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     crate::socket::udp::with_locked_masked(udp_of(&socket), |_locked| {
         UDP_LOCK_CPU.store(
@@ -5669,8 +5669,8 @@ fn udp_lock_holder_body(
         }
 
         UDP_LOCK_NETRX_PENDING.store(
-            u64::from(crate::task::softirqd::softirq_pending(
-                crate::task::softirqd::SoftirqType::NetRx,
+            u64::from(crate::task::deferred_work::deferred_pending(
+                crate::task::deferred_work::DeferredKind::NetRx,
             )),
             AtomicOrdering::Relaxed,
         );
@@ -5678,7 +5678,7 @@ fn udp_lock_holder_body(
         UDP_LOCK_ACTIVE.store(false, AtomicOrdering::Release);
     });
 
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     UDP_LOCK_DONE.store(true, AtomicOrdering::Release);
 }
 
@@ -5848,7 +5848,7 @@ pub fn run_udp_lock_oracle() -> bool {
     #[cfg(not(target_arch = "aarch64"))]
     {
         // Same gate #812 documented for the same reason, applied to this
-        // lock: per_cpu::irq_exit() runs do_softirq() only at preempt_count 0,
+        // lock: per_cpu::device_irq_end() runs run_deferred() only at context_count 0,
         // and this oracle's holder is preempt-disabled by construction (see
         // udp_lock_holder_body), so the NetRx softirq cannot land on top of
         // the hold and the race has no way to fire on x86_64.
@@ -5966,7 +5966,7 @@ fn udp_ports_lock_holder_body() {
         u64::from(crate::arch_interrupts_enabled()),
         AtomicOrdering::Release,
     );
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     crate::socket::udp::with_ports_masked(|| {
         UDP_PORTS_LOCK_CPU.store(
             crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id(),
@@ -5984,7 +5984,7 @@ fn udp_ports_lock_holder_body() {
         UDP_PORTS_LOCK_MEASURED_US.store(irq_hold_elapsed_us(held_from), AtomicOrdering::Relaxed);
         UDP_PORTS_LOCK_ACTIVE.store(false, AtomicOrdering::Release);
     });
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     UDP_PORTS_LOCK_DONE.store(true, AtomicOrdering::Release);
 }
 
@@ -6092,13 +6092,13 @@ pub fn run_udp_ports_lock_oracle() -> bool {
                         // margin, when this thread may migrate onto the former
                         // holder CPU. Keep IRQs enabled; only prevent migration
                         // across the flag/CPU snapshot itself.
-                        crate::per_cpu::preempt_disable();
+                        crate::per_cpu::preemption_hold();
                         if driver_cpu == u64::MAX
                             && UDP_PORTS_LOCK_ACTIVE.load(AtomicOrdering::Acquire)
                         {
                             driver_cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id();
                         }
-                        crate::per_cpu::preempt_enable();
+                        crate::per_cpu::preemption_release();
                         next_send_us = elapsed.saturating_add(UDP_PORTS_LOCK_SEND_INTERVAL_US);
                         if crate::net::send_ipv4(
                             [127, 0, 0, 1],
@@ -6267,7 +6267,7 @@ fn irq_hold_holder_body(packet: alloc::vec::Vec<u8>) {
         AtomicOrdering::Release,
     );
 
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     let acquire_start = crate::tracing::trace_timestamp();
     let guard = loop {
@@ -6275,7 +6275,7 @@ fn irq_hold_holder_body(packet: alloc::vec::Vec<u8>) {
             break guard;
         }
         if irq_hold_elapsed_us(acquire_start) > IRQ_HOLD_ACQUIRE_US {
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
             IRQ_HOLD_DONE.store(true, AtomicOrdering::Release);
             return;
         }
@@ -6324,8 +6324,8 @@ fn irq_hold_holder_body(packet: alloc::vec::Vec<u8>) {
     }
 
     IRQ_HOLD_NETRX_PENDING.store(
-        u64::from(crate::task::softirqd::softirq_pending(
-            crate::task::softirqd::SoftirqType::NetRx,
+        u64::from(crate::task::deferred_work::deferred_pending(
+            crate::task::deferred_work::DeferredKind::NetRx,
         )),
         AtomicOrdering::Relaxed,
     );
@@ -6333,7 +6333,7 @@ fn irq_hold_holder_body(packet: alloc::vec::Vec<u8>) {
     IRQ_HOLD_ACTIVE.store(false, AtomicOrdering::Release);
 
     drop(guard);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     IRQ_HOLD_DONE.store(true, AtomicOrdering::Release);
 }
 
@@ -6579,7 +6579,7 @@ pub fn run_irq_hold_oracle() -> bool {
     #[cfg(not(target_arch = "aarch64"))]
     {
         // x86_64 closes this window on the softirq side rather than the holder
-        // side: per_cpu::irq_exit() runs do_softirq() only at preempt_count 0,
+        // side: per_cpu::device_irq_end() runs run_deferred() only at context_count 0,
         // and this oracle's holder is preempt-disabled by construction, so the
         // NetRx softirq cannot run on top of the hold and the race has no way
         // to fire. SKIP discloses that; it is deliberately not a passing
@@ -6713,7 +6713,7 @@ struct TtyIrqPmConsoleSave {
 /// a same-CPU wedge, the thing this arm measures.
 #[cfg(target_arch = "aarch64")]
 fn tty_irq_pm_holder_body() {
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 
     let guard = crate::process::manager();
     TTY_IRQ_PM_HOLD_CPU.store(
@@ -6740,7 +6740,7 @@ fn tty_irq_pm_holder_body() {
     }
 
     drop(guard);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     TTY_IRQ_PM_HOLD_DONE.store(true, AtomicOrdering::Release);
 }
 
@@ -6780,11 +6780,11 @@ fn tty_irq_pm_inject(byte: u8) -> (u64, u64, u64, u64) {
     // Preemption off for the measured region: the scope the detector reads is
     // per CPU and is released on the slot it was taken on, so a thread that
     // migrated mid-injection would be measured against the wrong CPU.
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let start = tty_irq_pm_now_us();
     let processed = crate::tty::push_char_nonblock(byte);
     let entry_us = tty_irq_pm_now_us().wrapping_sub(start);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 
     (
         u64::from(processed),
@@ -6859,7 +6859,7 @@ pub fn run_tty_irq_pm_oracle() -> bool {
         };
 
         // Pin selection through injection: the selected peer must stay remote.
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let peer = live_peer_cpu_for_test();
         let peer = match peer {
             Some(0) => live_peer_cpu_for_test_excluding_cpu0().or(peer),
@@ -6906,7 +6906,7 @@ pub fn run_tty_irq_pm_oracle() -> bool {
                 TTY_IRQ_PM_HOLD_RELEASE.store(true, AtomicOrdering::Release);
             });
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         if let Some(handle) = handle {
             release_cpu_affine_thread_for_test(handle.tid());
             let join_start = tty_irq_pm_now_us();
@@ -7162,7 +7162,7 @@ fn tty_irq_fg_holder_body() {
         return;
     };
 
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     tty.hold_foreground_pgrp_for_test(&mut || {
         TTY_IRQ_FG_HOLD_CPU.store(
             crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id(),
@@ -7189,7 +7189,7 @@ fn tty_irq_fg_holder_body() {
             core::hint::spin_loop();
         }
     });
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
     TTY_IRQ_FG_HOLD_DONE.store(true, AtomicOrdering::Release);
 }
 
@@ -7207,11 +7207,11 @@ fn tty_irq_fg_inject(byte: u8) -> (u64, u64, u64, u64, u64, u64) {
     // Preemption off for the measured region: the detector's scope is per CPU
     // and is released on the slot it was taken on, so a thread that migrated
     // mid-injection would be measured against the wrong CPU.
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     let start = tty_irq_pm_now_us();
     let processed = crate::tty::push_char_nonblock(byte);
     let entry_us = tty_irq_pm_now_us().wrapping_sub(start);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 
     let (calls_after, _, _) = crate::tty::driver::tty_irq_fg_signal_census();
     (
@@ -7343,7 +7343,7 @@ pub fn run_tty_irq_fg_oracle() -> bool {
         };
 
         // Pin selection through injection: the selected peer must stay remote.
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let peer = live_peer_cpu_for_test();
         let peer = match peer {
             Some(0) => live_peer_cpu_for_test_excluding_cpu0().or(peer),
@@ -7393,7 +7393,7 @@ pub fn run_tty_irq_fg_oracle() -> bool {
                 TTY_IRQ_FG_HOLD_RELEASE.store(true, AtomicOrdering::Release);
             });
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         if let Some(handle) = handle {
             release_cpu_affine_thread_for_test(handle.tid());
             let join_start = tty_irq_pm_now_us();
@@ -7935,7 +7935,7 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
         // the registration published the waiter blocked switches it out as
         // asleep (`park::exit_thread` sees `BlockedOnIo` with an idle wait
         // word), before it says it is queued.
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let deadline = monotonic_now_ns().saturating_add(OWED_WAKE_WAITER_DEADLINE_NS);
         DEADLINE.store(deadline, Ordering::SeqCst);
         let outcome = QUEUE.begin_wait_if(ThreadState::BlockedOnIO, Some(deadline), || {
@@ -7947,7 +7947,7 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
             crate::task::waitqueue::schedule_current_wait();
         }
         QUEUE.leave();
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         ENDED_AT.store(monotonic_now_ns().max(1), Ordering::SeqCst);
     };
     let handle = match crate::task::kthread::kthread_run(waiter, "owed_wake_waiter") {
@@ -7979,9 +7979,9 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
     let raised_at = monotonic_now_ns();
     let outcome = QUEUE.begin_wait_if(ThreadState::BlockedOnIO, None, || {
         RAISED.store(true, Ordering::SeqCst);
-        crate::per_cpu::irq_enter();
+        crate::per_cpu::device_irq_begin();
         irq_woke = QUEUE.try_notify_from_irq(1);
-        crate::per_cpu::irq_exit();
+        crate::per_cpu::device_irq_end();
         false
     });
     QUEUE.leave();
@@ -9122,14 +9122,14 @@ fn test_telnetd_dependencies_aarch64() -> TestResult {
 /// Verify softirq mechanism works on ARM64.
 ///
 /// **RIGOROUS TEST**: This test verifies that the softirq infrastructure
-/// (raise_softirq, clear_softirq, softirq_pending) is functional on ARM64.
+/// (post_deferred, clear_deferred, deferred_pending) is functional on ARM64.
 /// It will FAIL if the per-CPU softirq operations are stubbed out.
 ///
 /// The test:
 /// 1. Verifies per-CPU data is initialized
 /// 2. Raises a softirq and checks the pending bitmap
 /// 3. Clears the softirq and verifies it was cleared
-/// 4. Exercises softirq_enter/softirq_exit context tracking
+/// 4. Exercises deferred_begin/deferred_end context tracking
 #[cfg(target_arch = "aarch64")]
 fn test_softirq_aarch64() -> TestResult {
     use crate::per_cpu_aarch64;
@@ -9144,49 +9144,49 @@ fn test_softirq_aarch64() -> TestResult {
     const TEST_SOFTIRQ: u32 = 5;
 
     // Get initial pending state (captured for debugging, not actively compared)
-    let _initial_pending = per_cpu_aarch64::softirq_pending();
+    let _initial_pending = per_cpu_aarch64::deferred_pending();
 
     // Raise the test softirq
-    per_cpu_aarch64::raise_softirq(TEST_SOFTIRQ);
+    per_cpu_aarch64::post_deferred(TEST_SOFTIRQ);
 
     // Verify it's pending
-    let after_raise = per_cpu_aarch64::softirq_pending();
+    let after_raise = per_cpu_aarch64::deferred_pending();
     if (after_raise & (1 << TEST_SOFTIRQ)) == 0 {
         return TestResult::Fail("raise_softirq did not set pending bit on ARM64");
     }
 
     // Clear the softirq
-    per_cpu_aarch64::clear_softirq(TEST_SOFTIRQ);
+    per_cpu_aarch64::clear_deferred(TEST_SOFTIRQ);
 
     // Verify it's cleared
-    let after_clear = per_cpu_aarch64::softirq_pending();
+    let after_clear = per_cpu_aarch64::deferred_pending();
     if (after_clear & (1 << TEST_SOFTIRQ)) != 0 {
         return TestResult::Fail("clear_softirq did not clear pending bit on ARM64");
     }
 
-    // Step 3: Test context tracking (softirq_enter/exit)
-    // This verifies the preempt_count manipulation works
-    let was_in_softirq = per_cpu_aarch64::in_softirq();
+    // Step 3: Test context tracking (deferred_begin/exit)
+    // This verifies the context_count manipulation works
+    let was_in_softirq = per_cpu_aarch64::deferred_held();
     if was_in_softirq {
         // Already in softirq context - unexpected but not fatal
         log::warn!("test_softirq_aarch64: already in softirq context");
     }
 
-    per_cpu_aarch64::softirq_enter();
+    per_cpu_aarch64::deferred_begin();
 
-    if !per_cpu_aarch64::in_softirq() {
-        per_cpu_aarch64::softirq_exit();
+    if !per_cpu_aarch64::deferred_held() {
+        per_cpu_aarch64::deferred_end();
         return TestResult::Fail("softirq_enter did not set softirq context on ARM64");
     }
 
-    per_cpu_aarch64::softirq_exit();
+    per_cpu_aarch64::deferred_end();
 
-    if per_cpu_aarch64::in_softirq() && !was_in_softirq {
+    if per_cpu_aarch64::deferred_held() && !was_in_softirq {
         return TestResult::Fail("softirq_exit did not clear softirq context on ARM64");
     }
 
     // Restore initial state (clear any softirqs we might have left pending)
-    per_cpu_aarch64::clear_softirq(TEST_SOFTIRQ);
+    per_cpu_aarch64::clear_deferred(TEST_SOFTIRQ);
 
     TestResult::Pass
 }

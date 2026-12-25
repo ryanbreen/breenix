@@ -165,7 +165,7 @@ impl FileLocks {
         // Defer the wake itself in that case, like the socket and UFS drains.
         if crate::process::process_manager_held_on_current_cpu()
             || crate::tracing::providers::teardown::scheduler_scope_active()
-            || crate::per_cpu::in_interrupt()
+            || crate::per_cpu::in_irq_context()
         {
             let mut head = DEFERRED.lock();
             if !self.deferred_queued.swap(true, Ordering::AcqRel) {

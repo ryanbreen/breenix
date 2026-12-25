@@ -148,11 +148,11 @@ pub const PERCPU_KERNEL_STACK_TOP_OFFSET: usize = 16;
 /// Offset of idle_thread pointer in PerCpuData.
 pub const PERCPU_IDLE_THREAD_OFFSET: usize = 24;
 
-/// Offset of preempt_count in PerCpuData.
-pub const PERCPU_PREEMPT_COUNT_OFFSET: usize = 32;
+/// Offset of context_count in PerCpuData.
+pub const PERCPU_CONTEXT_COUNT_OFFSET: usize = 32;
 
-/// Offset of need_resched flag in PerCpuData.
-pub const PERCPU_NEED_RESCHED_OFFSET: usize = 36;
+/// Offset of resched_wanted flag in PerCpuData.
+pub const PERCPU_RESCHED_WANTED_OFFSET: usize = 36;
 
 /// Offset of user_rsp_scratch in PerCpuData.
 pub const PERCPU_USER_RSP_SCRATCH_OFFSET: usize = 40;
@@ -160,8 +160,8 @@ pub const PERCPU_USER_RSP_SCRATCH_OFFSET: usize = 40;
 /// Offset of TSS pointer in PerCpuData.
 pub const PERCPU_TSS_OFFSET: usize = 48;
 
-/// Offset of softirq_pending in PerCpuData.
-pub const PERCPU_SOFTIRQ_PENDING_OFFSET: usize = 56;
+/// Offset of deferred_pending in PerCpuData.
+pub const PERCPU_DEFERRED_PENDING_OFFSET: usize = 56;
 
 /// Offset of next_cr3 in PerCpuData.
 pub const PERCPU_NEXT_CR3_OFFSET: usize = 64;
@@ -186,9 +186,8 @@ pub const PERCPU_EXCEPTION_CLEANUP_CONTEXT_OFFSET: usize = 88;
 // see against this pair, so an identical-frame observation can be counted
 // (#772's revisit census), and the save sites compare the park count so
 // an identical frame can be split into a wait-loop revisit and a dispatch that
-// retired no instructions. These five words occupy the
-// padding that already followed `switch_violations`, so `PerCpuData` keeps
-// its 192-byte size and the 13 offsets defined above are unchanged. There is
+// retired no instructions. `PerCpuData` keeps
+// its 192-byte size. There is
 // one `offset_of!` compile-time assertion per offset in `kernel/src/per_cpu.rs`,
 // including the 5 added below.
 
@@ -237,47 +236,6 @@ pub const DISPATCH_MARK_INVALID: u64 = 0;
 /// the refusal, and with it the `DISPATCH_MARK_REFUSAL_SPENT` state that
 /// recorded a spent one-shot. The mark is now read-only census input.
 pub const DISPATCH_MARK_VALID: u64 = 1;
-
-// ============================================================================
-// Preempt Count Bit Layout (Linux-compatible)
-// ============================================================================
-
-/// Shift for PREEMPT field (bits 0-7).
-pub const PREEMPT_SHIFT: u32 = 0;
-
-/// Shift for SOFTIRQ field (bits 8-15).
-pub const SOFTIRQ_SHIFT: u32 = 8;
-
-/// Shift for HARDIRQ field (bits 16-25).
-pub const HARDIRQ_SHIFT: u32 = 16;
-
-/// Shift for NMI field (bit 26 only - Linux uses 1 bit for NMI).
-pub const NMI_SHIFT: u32 = 26;
-
-/// Bit position for PREEMPT_ACTIVE flag.
-pub const PREEMPT_ACTIVE_BIT: u32 = 28;
-
-/// Mask for PREEMPT field.
-pub const PREEMPT_MASK: u32 = 0xFF;
-
-/// Mask for SOFTIRQ field.
-pub const SOFTIRQ_MASK: u32 = 0xFF << SOFTIRQ_SHIFT;
-
-/// One softirq-execution nesting level. The low bit distinguishes execution
-/// from bottom-half disable nesting.
-pub const SOFTIRQ_OFFSET: u32 = 1 << SOFTIRQ_SHIFT;
-
-/// One bottom-half disable nesting level.
-pub const SOFTIRQ_DISABLE_OFFSET: u32 = 2 * SOFTIRQ_OFFSET;
-
-/// Mask for HARDIRQ field.
-pub const HARDIRQ_MASK: u32 = 0x3FF << HARDIRQ_SHIFT;
-
-/// Mask for NMI field (1 bit only, matching Linux kernel).
-pub const NMI_MASK: u32 = 0x1 << NMI_SHIFT;
-
-/// PREEMPT_ACTIVE flag value.
-pub const PREEMPT_ACTIVE: u32 = 1 << PREEMPT_ACTIVE_BIT;
 
 // ============================================================================
 // MSR (Model Specific Register) Numbers

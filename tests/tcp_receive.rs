@@ -34,8 +34,8 @@ pub mod process {
     }
 }
 pub mod per_cpu {
-    pub fn preempt_disable() {}
-    pub fn preempt_enable() {}
+    pub fn preemption_hold() {}
+    pub fn preemption_release() {}
 }
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()

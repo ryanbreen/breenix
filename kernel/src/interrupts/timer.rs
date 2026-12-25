@@ -12,7 +12,7 @@
 //! This handler is MINIMAL - it does the absolute minimum work required in interrupt context:
 //! 1. Updates the global timer tick count (via crate::time::timer_interrupt)
 //! 2. Decrements this CPU's time quantum
-//! 3. Sets need_resched flag if quantum expired, or on every tick while idle
+//! 3. Sets resched_wanted flag if quantum expired, or on every tick while idle
 //! 4. Returns (EOI is sent in assembly just before IRETQ)
 //!
 //! DESIGN RATIONALE:
@@ -22,7 +22,7 @@
 //! - All complex logic deferred to: bottom-half handlers, separate diagnostic threads,
 //!   or userspace monitoring tools
 //!
-//! All context switching happens on the interrupt return path via irq_exit().
+//! All context switching happens on the interrupt return path via device_irq_end().
 
 #![cfg(target_arch = "x86_64")]
 
@@ -37,8 +37,8 @@ const TIME_QUANTUM: u32 = 10;
 /// @param from_userspace: 1 if interrupted userspace, 0 if interrupted kernel (unused)
 #[no_mangle]
 pub extern "C" fn timer_interrupt_handler(_from_userspace: u8, reschedule_ipi: u8) {
-    // Enter hardware IRQ context (increments HARDIRQ count)
-    crate::per_cpu::irq_enter();
+    // Enter hardware IRQ context
+    crate::per_cpu::device_irq_begin();
 
     crate::time::timer_interrupt();
     let now = crate::time::get_ticks();
@@ -61,7 +61,7 @@ pub extern "C" fn timer_interrupt_handler(_from_userspace: u8, reschedule_ipi: u
     let remaining =
         crate::per_cpu::quantum().saturating_sub(elapsed_ticks.min(u32::MAX as u64) as u32);
     if remaining == 0 {
-        scheduler::set_need_resched();
+        scheduler::set_resched_wanted();
         crate::per_cpu::set_quantum(TIME_QUANTUM); // Reset for next thread
     } else {
         crate::per_cpu::set_quantum(remaining);
@@ -74,7 +74,7 @@ pub extern "C" fn timer_interrupt_handler(_from_userspace: u8, reschedule_ipi: u
     // due, without waiting for its quantum. The predicate reads one atomic
     // deadline and the counter; all expiry work stays in the scheduler.
     if crate::per_cpu::running_idle_thread() || scheduler::timer_deadline_due() {
-        scheduler::set_need_resched();
+        scheduler::set_resched_wanted();
     }
 
     // CRITICAL: EOI is sent by send_timer_eoi() called from timer_entry.asm
@@ -82,8 +82,8 @@ pub extern "C" fn timer_interrupt_handler(_from_userspace: u8, reschedule_ipi: u
     // allows the PIC to queue another timer interrupt during context switch
     // processing, which fires immediately when IRETQ re-enables interrupts.
 
-    // Exit hardware IRQ context (decrements HARDIRQ count and may trigger context switch)
-    crate::per_cpu::irq_exit();
+    // Exit hardware IRQ context
+    crate::per_cpu::device_irq_end();
 }
 
 /// Reset this CPU's quantum counter (its per-CPU init starts it full)

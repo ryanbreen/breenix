@@ -57,11 +57,11 @@ fn interrupt() {
         crate::interrupts::timer::timer_interrupt_handler(0, u8::from(!tick));
     }
     if wake {
-        crate::task::scheduler::set_need_resched();
+        crate::task::scheduler::set_resched_wanted();
     }
     // This gate has no assembly scheduling epilogue. Hand both fine wakes
     // and regular-tick reschedules to the existing retry return path.
-    if crate::task::scheduler::is_need_resched() {
+    if crate::task::scheduler::is_resched_wanted() {
         crate::task::scheduler::retry_after_interrupts_x86();
     }
 }

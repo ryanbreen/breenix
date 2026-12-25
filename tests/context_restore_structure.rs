@@ -1028,7 +1028,7 @@ fn validate_dispatch_takes_no_process_manager(source: &str) -> Result<(), String
         &compact_busy,
         &[
             "scheduler::abort_dispatch_and_resume(thread_id,resume_thread_id);",
-            "scheduler::set_need_resched();",
+            "scheduler::set_resched_wanted();",
             "scheduler::retry_after_interrupts_x86();",
         ],
         "a busy lock does not roll the switch back and retry it",
@@ -1332,7 +1332,7 @@ fn validate_first_userspace_entry_source(source: &str) -> Result<(), String> {
     let normalized_abort = normalized_code(aborted_arm);
     for required in [
         "scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);",
-        "scheduler::set_need_resched();",
+        "scheduler::set_resched_wanted();",
     ] {
         if !normalized_abort.contains(required) {
             return Err(format!("Aborted arm is missing {required}"));
@@ -1458,7 +1458,7 @@ fn validate_refused_user_dispatch_recovers(source: &str) -> Result<(), String> {
     ordered_in(
         &normalized_code(unpublished).replace(' ', ""),
         &[
-            "scheduler::set_need_resched();",
+            "scheduler::set_resched_wanted();",
             "setup_idle_return(interrupt_frame);",
             "scheduler::switch_to_idle();",
             "scheduler::requeue_refused_dispatch(thread_id);",
@@ -1472,7 +1472,7 @@ fn validate_refused_user_dispatch_recovers(source: &str) -> Result<(), String> {
         &normalized_code(no_root).replace(' ', ""),
         &[
             "scheduler::with_thread_mut(thread_id,|thread|thread.set_terminated());",
-            "scheduler::set_need_resched();",
+            "scheduler::set_resched_wanted();",
             "setup_idle_return(interrupt_frame);",
             "scheduler::switch_to_idle();",
             "crate::memory::process_memory::switch_to_kernel_page_table();",
@@ -1899,7 +1899,7 @@ fn first_run_logging_validator_rejects_aborted_arm_logging() {
                     FirstUserspaceEntry::Aborted(reason) => {
                         log::info!("First run aborted: {}", reason);
                         scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
-                        scheduler::set_need_resched();
+                        scheduler::set_resched_wanted();
                     }
                 }
             }
@@ -1928,7 +1928,7 @@ fn first_run_logging_validator_rejects_setup_prologue_logging() {
                     FirstUserspaceEntry::Aborted(reason) => {
                         raw_serial_str(reason);
                         scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
-                        scheduler::set_need_resched();
+                        scheduler::set_resched_wanted();
                     }
                 }
             }
@@ -1998,7 +1998,7 @@ fn first_userspace_entry_validator_rejects_idle_abort_recovery() {
                 FirstUserspaceEntry::Aborted(_) => {
                     scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
                     setup_idle_return(interrupt_frame);
-                    scheduler::set_need_resched();
+                    scheduler::set_resched_wanted();
                 }
             }
         }
@@ -6319,7 +6319,7 @@ fn fatal_scheduler_census_m_f_rejects_broken_fatal_callee_derivation() {
 // PR-B stage 2 — per-CPU stack custody, tid-0 retirement, masked reclaim drop
 //
 // Five structural ratchets. Each censuses a shape DERIVED from the code — the
-// function that emits the refusal record, the files that name `swapper/0`, the
+// function that emits the refusal record, the files that name `idle/0`, the
 // pure SPSR-mode predicate — rather than a literal list of names or a line
 // number, so moving or renaming the subject is free and removing it is not.
 // =============================================================================
@@ -6531,15 +6531,15 @@ fn zero_assigned_to_id_field(source: &str, mask: &[bool]) -> Vec<usize> {
         .collect()
 }
 
-/// RATCHET 2 — no `swapper/0` file hands a live thread the id 0.
+/// RATCHET 2 — no `idle/0` file hands a live thread the id 0.
 ///
-/// The file set is derived from the `swapper/0` literal, so the rule follows
+/// The file set is derived from the `idle/0` literal, so the rule follows
 /// the boot idle task wherever it is defined.
 #[test]
-fn swapper_files_do_not_assign_thread_id_zero() {
+fn idle_files_do_not_assign_thread_id_zero() {
     let mut named_files: Vec<(String, String)> = Vec::new();
     for (path, source) in rust_sources_below("kernel/src") {
-        if !source.contains("swapper/0") {
+        if !source.contains("idle/0") {
             continue;
         }
         let relative = path
@@ -6551,7 +6551,7 @@ fn swapper_files_do_not_assign_thread_id_zero() {
     }
     assert!(
         !named_files.is_empty(),
-        "no file below kernel/src contains the literal `swapper/0`; the file census is vacuous"
+        "no file below kernel/src contains the literal `idle/0`; the file census is vacuous"
     );
 
     let mut offenders: Vec<String> = Vec::new();
@@ -6565,7 +6565,7 @@ fn swapper_files_do_not_assign_thread_id_zero() {
     assert!(
         offenders.is_empty(),
         "0 is the no-thread sentinel and must never be assigned to a live thread's id, but these \
-         `swapper/0` files do it: {offenders:?} (files censused: {:?})",
+         `idle/0` files do it: {offenders:?} (files censused: {:?})",
         named_files
             .iter()
             .map(|(relative, _)| relative.as_str())
@@ -7197,7 +7197,7 @@ fn ret_dispatch_restores_a_staged_copy_taken_under_the_scheduler_lock() {
          be read from the live row under the lock instead"
     );
 
-    let calls = invocation_offsets(&source, &mask, "aarch64_ret_to_kernel_context");
+    let calls = invocation_offsets(&source, &mask, "aarch64_resume_kernel_thread");
     assert_eq!(
         calls.len(),
         2,
@@ -7219,7 +7219,7 @@ fn ret_dispatch_sites_record_an_r_path_dispatch_row() {
     let source = repo_text(CONTEXT_SWITCH_PATH);
     let mask = code_mask(&source);
 
-    let ret_calls = invocation_offsets(&source, &mask, "aarch64_ret_to_kernel_context");
+    let ret_calls = invocation_offsets(&source, &mask, "aarch64_resume_kernel_thread");
     // `code_mask` blanks char literals, so the row marker is found in the raw
     // text; `b'R',` occurs nowhere else in this file.
     let r_rows: Vec<usize> = source.match_indices("b'R',").map(|(at, _)| at).collect();

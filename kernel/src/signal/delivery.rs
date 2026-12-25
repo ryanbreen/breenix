@@ -181,7 +181,7 @@ pub fn deliver_pending_signals(process: &mut Process) -> SignalDeliveryResult {
     // can be held off user mode (`take_stop_locked`), not here: the next
     // scheduling point does that.
     if stop_pending_or_in_force(process) {
-        crate::task::scheduler::set_need_resched();
+        crate::task::scheduler::set_resched_wanted();
         return SignalDeliveryResult::NoAction;
     }
     // Process all deliverable signals in a loop (avoids unbounded recursion)
@@ -194,7 +194,7 @@ pub fn deliver_pending_signals(process: &mut Process) -> SignalDeliveryResult {
 
         // A stop found behind ignored signals is left the same way.
         if is_default_stop(process, sig) {
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             return SignalDeliveryResult::NoAction;
         }
 
@@ -262,7 +262,7 @@ pub fn deliver_pending_signals(process: &mut Process) -> SignalDeliveryResult {
     // can be held off user mode (`take_stop_locked`), not here: the next
     // scheduling point does that.
     if stop_pending_or_in_force(process) {
-        crate::task::scheduler::set_need_resched();
+        crate::task::scheduler::set_resched_wanted();
         return SignalDeliveryResult::NoAction;
     }
     // Process all deliverable signals in a loop (avoids unbounded recursion)
@@ -275,7 +275,7 @@ pub fn deliver_pending_signals(process: &mut Process) -> SignalDeliveryResult {
 
         // A stop found behind ignored signals is left the same way.
         if is_default_stop(process, sig) {
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             return SignalDeliveryResult::NoAction;
         }
 
@@ -455,7 +455,7 @@ pub fn plan_caught_signal_on_syscall_return(process: &mut Process) -> SignalDeli
                 // sigsuspend mask, and the next scheduling point holds the
                 // thread; the caller has already held it for any other stop.
                 if matches!(default_action(sig), SignalDefaultAction::Stop) {
-                    crate::task::scheduler::set_need_resched();
+                    crate::task::scheduler::set_resched_wanted();
                 }
                 return SignalDeliveryResult::NoAction;
             }
@@ -1541,7 +1541,7 @@ pub fn continue_thread_group_locked(manager: &mut ProcessManager, pid: ProcessId
     if !was_stopped {
         return;
     }
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
     let leader = ProcessId::new(group);
     let Some(row) = manager.get_process_mut(leader) else {
         return;
@@ -1657,7 +1657,7 @@ pub fn hold_stopped_thread_on_interrupt_return_or_busy(thread_id: u64) -> Option
 /// pending. A thread the kill path terminated, or whose row has been reaped,
 /// never returns to user mode: it waits for the scheduler to switch away.
 /// Called with no process-manager lock held and with the syscall's
-/// preempt_disable() in force, which it is again on return.
+/// preemption_hold() in force, which it is again on return.
 pub fn hold_stopped_thread_on_syscall_return() {
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
         return;
@@ -1692,10 +1692,10 @@ pub fn hold_stopped_thread_on_syscall_return() {
         .flatten();
         match held {
             Some(true) => {
-                crate::per_cpu::preempt_enable();
+                crate::per_cpu::preemption_release();
                 crate::task::scheduler::yield_current();
                 crate::arch_halt_while_blocked();
-                crate::per_cpu::preempt_disable();
+                crate::per_cpu::preemption_hold();
             }
             Some(false) => break,
             // The row is gone: the process has exited under the thread.
@@ -1726,8 +1726,8 @@ pub(crate) fn abandon_syscall_return() -> ! {
             thread.set_terminated();
         }
     });
-    crate::task::scheduler::set_need_resched();
-    crate::per_cpu::preempt_enable();
+    crate::task::scheduler::set_resched_wanted();
+    crate::per_cpu::preemption_release();
     loop {
         crate::arch_halt_with_interrupts();
     }
@@ -1987,13 +1987,11 @@ pub fn exit_if_killed_on_syscall_return() {
 /// through the exit path `sys_exit` uses, which closes descriptors and tells
 /// the parent outside the process-manager lock; the rest of the thread group
 /// dies with the same status. The thread then waits, preemptible, for the
-/// scheduler to switch away: the syscall return path cannot switch threads
-/// itself (entry.asm sets PREEMPT_ACTIVE before its reschedule check), and
-/// returning would run Ring 3 code after the process died. The thread is never
+/// scheduler to switch away: returning would run Ring 3 code after the process died. The thread is never
 /// resumed.
 ///
 /// Called with no process-manager lock held and with the syscall's single
-/// preempt_disable() still in force.
+/// preemption_hold() still in force.
 #[cfg(target_arch = "x86_64")]
 pub fn exit_by_signal_on_syscall_return(sig: u32) -> ! {
     let exit_code = crate::task::scheduler::current_thread_id()
@@ -2037,8 +2035,8 @@ fn exit_on_syscall_return(exit_code: i32) -> ! {
             thread.set_terminated();
         }
     });
-    crate::task::scheduler::set_need_resched();
-    crate::per_cpu::preempt_enable();
+    crate::task::scheduler::set_resched_wanted();
+    crate::per_cpu::preemption_release();
     loop {
         crate::arch_halt_with_interrupts();
     }

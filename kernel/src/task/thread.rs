@@ -1044,7 +1044,7 @@ pub struct Thread {
 /// accepting wakeups.
 ///
 /// * `per_cpu_worker` -- the thread services state that lives in that CPU's
-///   per-CPU block (`ksoftirqd/N` and its pending-softirq bitmap). Running it
+///   per-CPU block (`deferred/N` and its word of posted work). Running it
 ///   anywhere else reads the wrong bitmap, so migrating it is not a legal
 ///   disposition; if its home CPU is offline or stalled it stays parked until
 ///   the home CPU comes back. Linux parks per-CPU kthreads on CPU-down for the
@@ -1484,7 +1484,7 @@ impl KillCustody {
     /// mode has not started the syscall and has opened no section. It waits,
     /// preemptible, for the termination to switch it away, or for the claim to
     /// be withdrawn (`park_core::enter_syscall`). Called with the syscall's
-    /// preempt_disable() in force; returns at `class`'s depth, which is also
+    /// preemption_hold() in force; returns at `class`'s depth, which is also
     /// the thread's park baseline until the return path
     /// ([`syscall_return_braked`]): the entry's level is kept for a braked
     /// syscall and released for a preemptible one (design §4.4).
@@ -1496,7 +1496,7 @@ impl KillCustody {
         // through it, not through this CPU's data.
         let Some(thread) = current_cpu_thread() else {
             if class == crate::syscall::class::SyscallClass::Preemptible {
-                crate::per_cpu::preempt_enable();
+                crate::per_cpu::preemption_release();
             }
             return KillCustody(None);
         };

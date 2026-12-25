@@ -32,7 +32,7 @@ mod task { pub mod thread {
     pub struct TrapTime;
     impl TrapTime { pub fn enter(_: bool) -> Self { Self } }
 } }
-mod per_cpu { pub fn irq_enter() {} pub fn irq_exit() {} }
+mod per_cpu { pub fn device_irq_begin() {} pub fn device_irq_end() {} }
 mod x86_64 { pub mod instructions { pub mod port {
     pub struct Port<T>(u16, std::marker::PhantomData<T>);
     impl Port<u8> {

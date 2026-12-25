@@ -212,7 +212,7 @@ mod per_cpu {
     pub fn is_initialized() -> bool {
         true
     }
-    pub fn in_interrupt() -> bool {
+    pub fn in_irq_context() -> bool {
         false
     }
 }

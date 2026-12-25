@@ -274,7 +274,7 @@ pub(crate) fn kill_process_now(victim: ProcessId, exit_code: i32, claimed: Optio
     let batch = crate::task::scheduler::GroupBatchId::for_single_victim(victim.as_u64());
     crate::task::scheduler::Scheduler::send_exit_expedite_sgi(victim.as_u64(), batch);
     let _ = crate::process::exit_process_and_retire(victim, exit_code);
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 }
 
 /// Publish SIGKILL on `victim`, claim its threads, and withdraw the
@@ -733,7 +733,7 @@ fn send_signal(target: ProcessId, sig: u32, sender: Sender, info: SigInfo, to: R
             // Wake up process if blocked (so it can receive the signal)
             if matches!(process.state, crate::process::ProcessState::Blocked) {
                 process.set_ready();
-                crate::task::scheduler::set_need_resched();
+                crate::task::scheduler::set_resched_wanted();
             }
 
             // Also wake up the thread if it's blocked on a signal (pause() syscall)
@@ -1311,10 +1311,10 @@ fn wait_for_signal(thread_id: u64) {
         if eligible {
             break;
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     }
     finish_signal_wait(thread_id);
 }
@@ -2357,10 +2357,10 @@ pub fn sys_sigtimedwait(set_ptr: u64, info_ptr: u64, timeout_ptr: u64, size: u64
         {
             break SyscallResult::Err(11);
         }
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         crate::task::scheduler::yield_current();
         crate::arch_halt_while_blocked();
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
     };
     finish_signal_wait(tid);
     result

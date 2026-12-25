@@ -1167,7 +1167,7 @@ pub fn handle_interrupt() {
     let _ = reg_read_u8(bar0_virt, REG_ISR_STATUS);
     set_rx_interrupts(false);
     crate::tracing::providers::counters::NET_PCI_IRQ_RAISED_NETRX.increment();
-    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+    crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
 }
 
 fn rx_queue_sample(raced: bool) -> u64 {

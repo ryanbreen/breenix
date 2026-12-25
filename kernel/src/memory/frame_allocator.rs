@@ -334,7 +334,7 @@ fn drain_page_caches() -> usize {
 fn frame_ctx() -> Ctx {
     let cpu = super::kmem::KernelCpu;
     use super::kmem_core::Cpu;
-    Ctx::Normal.lowered(cpu.in_interrupt(), super::kmem::RECLAIM.held_by(cpu.id()))
+    Ctx::Normal.lowered(cpu.in_irq_context(), super::kmem::RECLAIM.held_by(cpu.id()))
 }
 
 /// The waiting step (E1 7.2 step 4b, E3 plan 12.4) of a request for
@@ -405,7 +405,7 @@ pub(crate) fn usable_by(limit: Want, pfn: u64) -> bool {
 pub(crate) fn may_wait_for_reclaim(ctx: Ctx) -> bool {
     let cpu = super::kmem::KernelCpu;
     use super::kmem_core::Cpu;
-    ctx.lowered(cpu.in_interrupt(), super::kmem::RECLAIM.held_by(cpu.id())).may_shrink()
+    ctx.lowered(cpu.in_irq_context(), super::kmem::RECLAIM.held_by(cpu.id())).may_shrink()
         && crate::arch_interrupts_enabled()
 }
 

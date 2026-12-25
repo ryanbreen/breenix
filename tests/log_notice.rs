@@ -163,7 +163,7 @@ fn ahci_msi_timeout_reports_destination_state_in_one_line() {
             cr8: 0xf,
             ppr: 0xf0,
             tid: u64::MAX,
-            preempt_count: u32::MAX,
+            context_count: u32::MAX,
             isr: [1, 0, 0, 1 << 63],
             irr: [0, 1 << 18, 0xab, 0],
         })),

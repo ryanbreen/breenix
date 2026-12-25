@@ -13,10 +13,10 @@
 
 #![allow(dead_code)] // HAL module - complete API for x86_64 per-CPU operations
 
+use crate::arch_impl::context_count as layout;
 use crate::arch_impl::traits::PerCpuOps;
 use crate::arch_impl::x86_64::constants::*;
 use core::arch::asm;
-use core::sync::atomic::{compiler_fence, Ordering};
 
 /// x86_64 per-CPU operations implementation.
 pub struct X86PerCpu;
@@ -88,13 +88,14 @@ impl PerCpuOps for X86PerCpu {
     }
 
     #[inline(always)]
-    fn preempt_count() -> u32 {
+    fn context_count() -> u32 {
         let count: u32;
+        // SAFETY: reads this CPU's own word.
         unsafe {
             asm!(
                 "mov {:e}, gs:[{offset}]",
                 out(reg) count,
-                offset = const PERCPU_PREEMPT_COUNT_OFFSET,
+                offset = const PERCPU_CONTEXT_COUNT_OFFSET,
                 options(nostack, preserves_flags, readonly)
             );
         }
@@ -102,120 +103,157 @@ impl PerCpuOps for X86PerCpu {
     }
 
     #[inline(always)]
-    fn preempt_disable() {
-        unsafe {
-            asm!(
-                "add dword ptr gs:[{offset}], 1",
-                offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-                options(nostack, preserves_flags)
-            );
-        }
+    fn preemption_hold() {
+        Self::raise(layout::PREEMPTION_ONE);
     }
 
     #[inline(always)]
-    fn preempt_enable() {
-        unsafe {
-            asm!(
-                "sub dword ptr gs:[{offset}], 1",
-                offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-                options(nostack, preserves_flags)
-            );
-        }
-        // Note: The full preempt_enable() in per_cpu.rs also checks
-        // need_resched and potentially triggers rescheduling.
-        // This is the minimal version for the trait.
+    fn preemption_release() {
+        Self::lower(layout::PREEMPTION_ONE);
     }
 
     #[inline(always)]
-    fn bh_disable() {
-        compiler_fence(Ordering::Acquire);
-        unsafe {
-            asm!(
-                "add dword ptr gs:[{offset}], {inc}",
-                offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-                inc = const SOFTIRQ_DISABLE_OFFSET,
-                options(nostack, preserves_flags)
-            );
-        }
-        compiler_fence(Ordering::Release);
+    fn deferred_held() -> bool {
+        Self::context_count() & (layout::DEFERRED_RUNNING | layout::DEFERRED_HOLD_MASK) != 0
     }
 
     #[inline(always)]
-    fn bh_enable() {
-        compiler_fence(Ordering::Acquire);
-        unsafe {
-            asm!(
-                "sub dword ptr gs:[{offset}], {dec}",
-                offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-                dec = const SOFTIRQ_DISABLE_OFFSET,
-                options(nostack, preserves_flags)
-            );
-        }
-        compiler_fence(Ordering::Release);
-    }
-
-    #[inline(always)]
-    fn in_interrupt() -> bool {
-        let count = Self::preempt_count();
-        (count & (HARDIRQ_MASK | NMI_MASK)) != 0 || (count & SOFTIRQ_OFFSET) != 0
-    }
-
-    #[inline(always)]
-    fn in_serving_softirq() -> bool {
-        (Self::preempt_count() & SOFTIRQ_OFFSET) != 0
-    }
-
-    #[inline(always)]
-    fn softirq_count() -> u32 {
-        Self::preempt_count() & SOFTIRQ_MASK
-    }
-
-    #[inline(always)]
-    fn in_softirq() -> bool {
-        Self::softirq_count() != 0
-    }
-
-    #[inline(always)]
-    fn in_hardirq() -> bool {
-        let count = Self::preempt_count();
-        (count & HARDIRQ_MASK) != 0
+    fn in_device_irq() -> bool {
+        Self::context_count() & layout::INTERRUPT_MASK != 0
     }
 
     #[inline(always)]
     fn can_schedule() -> bool {
-        // Can schedule if preempt count is 0 (no preemption disable, not in interrupt)
-        Self::preempt_count() == 0
+        Self::context_count() == 0
     }
 }
 
 // Additional x86-specific per-CPU helpers
 
 impl X86PerCpu {
-    /// Get the need_resched flag.
+    /// Add `amount` to this CPU's context count.
+    ///
+    /// One instruction addressed through GS: an interrupt comes before it or
+    /// after it, and a thread switched out around it changes the count of the
+    /// CPU it runs on (Intel SDM volume 3, "Interrupt and Exception
+    /// Handling": events are taken on instruction boundaries). No other CPU
+    /// writes the word, so it needs no LOCK. It is a compiler barrier too, so
+    /// the section a hold protects stays inside it.
     #[inline(always)]
-    pub fn need_resched() -> bool {
-        let flag: u8;
+    pub fn raise(amount: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "add dword ptr gs:[{offset}], {:e}",
+                in(reg) amount,
+                offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+                options(nostack)
+            );
+        }
+    }
+
+    /// Take `amount` off this CPU's context count, as `raise` adds it.
+    #[inline(always)]
+    pub fn lower(amount: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "sub dword ptr gs:[{offset}], {:e}",
+                in(reg) amount,
+                offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+                options(nostack)
+            );
+        }
+    }
+
+    /// Close the return window: this CPU abandons the return that opened it.
+    ///
+    /// # Safety
+    ///
+    /// The return that opened the window must not go on.
+    #[inline(always)]
+    pub unsafe fn clear_return_guard() {
+        asm!(
+            "and dword ptr gs:[{offset}], {keep:e}",
+            keep = in(reg) !layout::RETURN_WINDOW,
+            offset = const PERCPU_CONTEXT_COUNT_OFFSET,
+            options(nostack)
+        );
+    }
+
+    /// Whether this CPU has been asked to reschedule.
+    #[inline(always)]
+    pub fn resched_wanted() -> bool {
+        let wanted: u8;
+        // SAFETY: reads this CPU's own byte.
         unsafe {
             asm!(
                 "mov {}, gs:[{offset}]",
-                out(reg_byte) flag,
-                offset = const PERCPU_NEED_RESCHED_OFFSET,
+                out(reg_byte) wanted,
+                offset = const PERCPU_RESCHED_WANTED_OFFSET,
                 options(nostack, preserves_flags, readonly)
             );
         }
-        flag != 0
+        wanted != 0
     }
 
-    /// Set the need_resched flag.
+    /// Ask this CPU to reschedule, or withdraw the request.
     #[inline(always)]
-    pub unsafe fn set_need_resched(need: bool) {
-        let val: u8 = if need { 1 } else { 0 };
-        asm!(
-            "mov gs:[{offset}], {}",
-            in(reg_byte) val,
-            offset = const PERCPU_NEED_RESCHED_OFFSET,
-            options(nostack, preserves_flags)
-        );
+    pub fn set_resched_wanted(wanted: bool) {
+        // SAFETY: writes this CPU's own byte.
+        unsafe {
+            asm!(
+                "mov gs:[{offset}], {}",
+                in(reg_byte) wanted as u8,
+                offset = const PERCPU_RESCHED_WANTED_OFFSET,
+                options(nostack, preserves_flags)
+            );
+        }
+    }
+
+    /// The deferred work posted on this CPU, a bit for each kind.
+    #[inline(always)]
+    pub fn deferred_pending() -> u32 {
+        let pending: u32;
+        // SAFETY: reads this CPU's own word.
+        unsafe {
+            asm!(
+                "mov {:e}, gs:[{offset}]",
+                out(reg) pending,
+                offset = const PERCPU_DEFERRED_PENDING_OFFSET,
+                options(nostack, preserves_flags, readonly)
+            );
+        }
+        pending
+    }
+
+    /// Add `bits` to the deferred work posted on this CPU, in one instruction
+    /// as `raise` does.
+    #[inline(always)]
+    pub fn post_deferred(bits: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "or dword ptr gs:[{offset}], {:e}",
+                in(reg) bits,
+                offset = const PERCPU_DEFERRED_PENDING_OFFSET,
+                options(nostack)
+            );
+        }
+    }
+
+    /// Remove `bits` from the deferred work posted on this CPU.
+    #[inline(always)]
+    pub fn clear_deferred(bits: u32) {
+        // SAFETY: changes only this CPU's own word.
+        unsafe {
+            asm!(
+                "and dword ptr gs:[{offset}], {:e}",
+                in(reg) !bits,
+                offset = const PERCPU_DEFERRED_PENDING_OFFSET,
+                options(nostack)
+            );
+        }
     }
 
     /// Get the next_cr3 value (for context switching).
@@ -283,62 +321,6 @@ impl X86PerCpu {
             );
         }
         cr3
-    }
-
-    /// Enter hard IRQ context (increment HARDIRQ count).
-    #[inline(always)]
-    pub unsafe fn irq_enter() {
-        // Compiler barrier before incrementing - ensures all prior operations complete
-        // before we mark ourselves as being in interrupt context
-        compiler_fence(Ordering::Acquire);
-        asm!(
-            "add dword ptr gs:[{offset}], {inc}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            inc = const (1 << HARDIRQ_SHIFT),
-            options(nostack, preserves_flags)
-        );
-        // Compiler barrier after incrementing - ensures the context transition is
-        // visible before any interrupt handling code runs
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Exit hard IRQ context (decrement HARDIRQ count).
-    #[inline(always)]
-    pub unsafe fn irq_exit() {
-        // Compiler barrier before decrementing - ensures all interrupt handling
-        // operations complete before we exit interrupt context
-        compiler_fence(Ordering::Acquire);
-        asm!(
-            "sub dword ptr gs:[{offset}], {dec}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            dec = const (1 << HARDIRQ_SHIFT),
-            options(nostack, preserves_flags)
-        );
-        // Compiler barrier after decrementing - ensures the context transition is
-        // visible before we potentially reschedule or return to interrupted code
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Set the PREEMPT_ACTIVE flag.
-    #[inline(always)]
-    pub unsafe fn set_preempt_active() {
-        asm!(
-            "or dword ptr gs:[{offset}], {flag}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            flag = const PREEMPT_ACTIVE,
-            options(nostack, preserves_flags)
-        );
-    }
-
-    /// Clear the PREEMPT_ACTIVE flag.
-    #[inline(always)]
-    pub unsafe fn clear_preempt_active() {
-        asm!(
-            "and dword ptr gs:[{offset}], {mask}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            mask = const (!PREEMPT_ACTIVE),
-            options(nostack, preserves_flags)
-        );
     }
 
     /// Get the idle thread pointer.
@@ -415,47 +397,6 @@ impl X86PerCpu {
             "mov gs:[{offset}], {}",
             in(reg) rsp,
             offset = const PERCPU_USER_RSP_SCRATCH_OFFSET,
-            options(nostack, preserves_flags)
-        );
-    }
-
-    /// Get the softirq pending bitmap.
-    #[inline(always)]
-    pub fn softirq_pending() -> u32 {
-        let pending: u32;
-        unsafe {
-            asm!(
-                "mov {:e}, gs:[{offset}]",
-                out(reg) pending,
-                offset = const PERCPU_SOFTIRQ_PENDING_OFFSET,
-                options(nostack, preserves_flags, readonly)
-            );
-        }
-        pending
-    }
-
-    /// Set a softirq pending bit.
-    #[inline(always)]
-    pub unsafe fn raise_softirq(nr: u32) {
-        debug_assert!(nr < 32, "Invalid softirq number");
-        let bit = 1u32 << nr;
-        asm!(
-            "or dword ptr gs:[{offset}], {:e}",
-            in(reg) bit,
-            offset = const PERCPU_SOFTIRQ_PENDING_OFFSET,
-            options(nostack, preserves_flags)
-        );
-    }
-
-    /// Clear a softirq pending bit.
-    #[inline(always)]
-    pub unsafe fn clear_softirq(nr: u32) {
-        debug_assert!(nr < 32, "Invalid softirq number");
-        let mask = !(1u32 << nr);
-        asm!(
-            "and dword ptr gs:[{offset}], {:e}",
-            in(reg) mask,
-            offset = const PERCPU_SOFTIRQ_PENDING_OFFSET,
             options(nostack, preserves_flags)
         );
     }
@@ -681,65 +622,6 @@ impl X86PerCpu {
             options(nostack, preserves_flags)
         );
     }
-
-    /// Enter softirq context.
-    #[inline(always)]
-    pub unsafe fn softirq_enter() {
-        compiler_fence(Ordering::Acquire);
-        asm!(
-            "add dword ptr gs:[{offset}], {inc}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            inc = const SOFTIRQ_OFFSET,
-            options(nostack, preserves_flags)
-        );
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Exit softirq context.
-    #[inline(always)]
-    pub unsafe fn softirq_exit() {
-        compiler_fence(Ordering::Acquire);
-        asm!(
-            "sub dword ptr gs:[{offset}], {dec}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            dec = const SOFTIRQ_OFFSET,
-            options(nostack, preserves_flags)
-        );
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Enter NMI context.
-    #[inline(always)]
-    pub unsafe fn nmi_enter() {
-        compiler_fence(Ordering::Acquire);
-        asm!(
-            "add dword ptr gs:[{offset}], {inc}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            inc = const (1 << NMI_SHIFT),
-            options(nostack, preserves_flags)
-        );
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Exit NMI context.
-    #[inline(always)]
-    pub unsafe fn nmi_exit() {
-        compiler_fence(Ordering::Acquire);
-        asm!(
-            "sub dword ptr gs:[{offset}], {dec}",
-            offset = const PERCPU_PREEMPT_COUNT_OFFSET,
-            dec = const (1 << NMI_SHIFT),
-            options(nostack, preserves_flags)
-        );
-        compiler_fence(Ordering::Release);
-    }
-
-    /// Check if in NMI context.
-    #[inline(always)]
-    pub fn in_nmi() -> bool {
-        let count = Self::preempt_count();
-        (count & NMI_MASK) != 0
-    }
 }
 
 // GS base register operations (x86_64-specific)
@@ -852,7 +734,7 @@ pub mod msr {
 impl X86PerCpu {
     /// Get preempt count from the trait.
     #[inline(always)]
-    pub fn preempt_count() -> u32 {
-        <Self as PerCpuOps>::preempt_count()
+    pub fn context_count() -> u32 {
+        <Self as PerCpuOps>::context_count()
     }
 }

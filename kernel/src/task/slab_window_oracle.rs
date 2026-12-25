@@ -755,7 +755,7 @@ fn reader_a() {
 
 /// V (Migrate): keep T off B until U has read its ELR.
 fn holder_b() {
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     V_HOLDING.store(true, Ordering::SeqCst);
     // A hold that ends on U's read or on T's record leaves B to T only
     // after the read, or after T's window ran off B: only a hold that ran
@@ -763,7 +763,7 @@ fn holder_b() {
     if !spin_until(now_ns() + WAIT_NS, || U_READ.load(Ordering::SeqCst) || T_DONE.load(Ordering::SeqCst)) {
         V_RELEASED.store(true, Ordering::SeqCst);
     }
-    crate::per_cpu_aarch64::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
 }
 
 /// W (Preempt): runnable on A until T is switched out, then read T's saved
@@ -782,11 +782,11 @@ fn worker_a() {
     // The read and the action are one stretch T cannot run inside: a switch
     // to T between them would let T's window run first while the saved ELR
     // says W went first.
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     read_switched_elr();
     W_RESULT.store(slab_fixture::take(true).map_or(0, |o| o.as_ptr() as u64), Ordering::SeqCst);
     W_RAN.store(true, Ordering::SeqCst);
-    crate::per_cpu_aarch64::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
 }
 
 /// R (Drain): on B, once T is masked on A, ask A to drain through the

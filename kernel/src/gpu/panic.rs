@@ -98,7 +98,7 @@ impl Access {
         if !crate::per_cpu::is_initialized() {
             return Self(None);
         }
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let cpu = arch::cpu_id();
         USERS[cpu].fetch_add(1, Ordering::SeqCst);
         if TERMINAL.load(Ordering::SeqCst) {
@@ -116,7 +116,7 @@ pub(crate) fn abandon_accesses() {
     let cpu = arch::cpu_id();
     let count = USERS[cpu].swap(0, Ordering::SeqCst);
     for _ in 0..count {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 }
 
@@ -124,7 +124,7 @@ impl Drop for Access {
     fn drop(&mut self) {
         if let Some(cpu) = self.0 {
             USERS[cpu].fetch_sub(1, Ordering::SeqCst);
-            crate::per_cpu::preempt_enable();
+            crate::per_cpu::preemption_release();
         }
     }
 }

@@ -50,7 +50,7 @@ fn main() {
         fixture = fixture[:fixture.index('fn main()')] + r'''
 fn main() {
     window::init();
-    per_cpu::preempt_disable(); per_cpu::preempt_enable();
+    per_cpu::preemption_hold(); per_cpu::preemption_release();
     window::count_damage_rects(0); window::count_buffer_alloc();
     window::record_irq_masked(1); window::reset_irq_masked();
     CLOCK.store(5_700_000, Ordering::Relaxed);
