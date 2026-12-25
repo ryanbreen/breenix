@@ -105,9 +105,9 @@ impl Delivery {
         self.queue.changed(&inner);
         drop(inner);
         if deferred {
-            self.queue.receivers.wake_up_deferred();
+            self.queue.receivers.notify_all_deferred();
         } else {
-            self.queue.receivers.wake_up();
+            self.queue.receivers.notify_all();
         }
     }
 }
@@ -173,8 +173,8 @@ pub struct MessageQueue {
     inner: IrqSafeMutex<MqInner>,
     /// Threads waiting for room, and threads waiting for a message. A wait
     /// rechecks `depth` or `handed`, which its waker stores before it wakes.
-    senders: crate::task::waitqueue::WaitQueueHead,
-    receivers: crate::task::waitqueue::WaitQueueHead,
+    senders: crate::task::waitqueue::WaitQueue,
+    receivers: crate::task::waitqueue::WaitQueue,
 }
 
 fn realtime_ns() -> i64 {
@@ -202,8 +202,8 @@ impl MessageQueue {
                 msgs: MessageStore::new(maxmsg),
                 notify: None,
             }),
-            senders: crate::task::waitqueue::WaitQueueHead::new(),
-            receivers: crate::task::waitqueue::WaitQueueHead::new(),
+            senders: crate::task::waitqueue::WaitQueue::new(),
+            receivers: crate::task::waitqueue::WaitQueue::new(),
         }
     }
 
@@ -283,7 +283,7 @@ impl MessageQueue {
                     self.changed(&inner);
                     let notify = if notifies { inner.notify.take() } else { None };
                     drop(inner);
-                    self.receivers.wake_up();
+                    self.receivers.notify_all();
                     if let Some(n) = notify {
                         notify_arrival(n, sender);
                     }
@@ -308,7 +308,7 @@ impl MessageQueue {
         if let Some(message) = inner.msgs.pop() {
             self.changed(&inner);
             drop(inner);
-            self.senders.wake_up();
+            self.senders.notify_all();
             return Ok(message);
         }
         if nonblock {

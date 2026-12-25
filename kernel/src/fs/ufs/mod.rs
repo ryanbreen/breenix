@@ -16,7 +16,7 @@ use crate::fs::vfs::{mount_ops, mount_request};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::syscall::{errno::*, userptr, SyscallResult};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -46,8 +46,8 @@ struct Release {
 pub struct Mount {
     pub id: u64,
     state: Mutex<State>,
-    readers: Arc<WaitQueueHead>,
-    callers: WaitQueueHead,
+    readers: Arc<WaitQueue>,
+    callers: WaitQueue,
     deferred_next: Mutex<Option<Arc<Mount>>>,
     deferred_queued: AtomicBool,
     mutations: Mutex<node_gates::NodeGates<file::Gate>>,
@@ -102,8 +102,8 @@ impl Mount {
         }
     }
     fn wake(&self) {
-        self.callers.wake_up();
-        self.readers.wake_up();
+        self.callers.notify_all();
+        self.readers.notify_all();
     }
 }
 
@@ -194,7 +194,7 @@ pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
 /// An unbound open description, bound at most once by mount(2).
 pub struct Endpoint {
     binding: Mutex<Option<Arc<Mount>>>,
-    readers: Arc<WaitQueueHead>,
+    readers: Arc<WaitQueue>,
     read_serial: file::Gate,
 }
 
@@ -206,7 +206,7 @@ impl core::fmt::Debug for Endpoint {
 
 impl Endpoint {
     pub fn open() -> Result<Arc<Self>, u64> {
-        let readers = Arc::try_new(WaitQueueHead::new()).map_err(|_| ENOMEM as u64)?;
+        let readers = Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM as u64)?;
         Arc::try_new(Self {
             binding: Mutex::new(None),
             readers,
@@ -270,7 +270,7 @@ impl Endpoint {
                     snapshot[..8].copy_from_slice(&id.to_le_bytes());
                     Ok(Some((id, snapshot)))
                 })();
-                mount.callers.wake_up();
+                mount.callers.notify_all();
                 if let Some((id, bytes)) = record? {
                     deliver(&bytes)?;
                     mount.state.lock().requests.mark_sent(id);
@@ -311,7 +311,7 @@ impl IpcFile for Endpoint {
     fn statfs_magic(&self) -> u64 {
         ufs_abi::payload::MAGIC as u64
     }
-    fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> {
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
         Some(self.readers.clone())
     }
     fn poll_events(&self) -> i16 {
@@ -472,7 +472,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
             releases: None,
         }),
         readers: endpoint.readers.clone(),
-        callers: WaitQueueHead::new(),
+        callers: WaitQueue::new(),
         deferred_next: Mutex::new(None),
         deferred_queued: AtomicBool::new(false),
         mutations: Mutex::new(node_gates::NodeGates::new()),
@@ -483,7 +483,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     *binding = Some(mount);
     drop(mounts);
     drop(binding);
-    endpoint.readers.wake_up();
+    endpoint.readers.notify_all();
     Ok(())
 }
 

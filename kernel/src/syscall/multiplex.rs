@@ -7,7 +7,7 @@ use crate::ipc::{
     poll::{self, events, PollFd},
 };
 use crate::socket::object::Socket;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -32,7 +32,7 @@ enum Source {
     /// A socket whose protocol publishes through `notify`.
     Socket(Arc<Socket>),
     /// A wait queue: a pipe's writers, an epoll instance's waiters.
-    Queue(Arc<WaitQueueHead>),
+    Queue(Arc<WaitQueue>),
 }
 
 /// The sources one poll, select or epoll wait sleeps on. A descriptor with
@@ -99,7 +99,7 @@ impl WaitSet {
     }
 
     /// Sleep on `queue` as well.
-    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueueHead>) -> Result<(), u64> {
+    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueue>) -> Result<(), u64> {
         self.add(Source::Queue(queue))
     }
 

@@ -35,7 +35,7 @@ class OverdueRetirement(unittest.TestCase):
         self.assertTrue("fn retire_overdue_commands(" in source,
                         "the driver has no deadline that runs without the command's waiter")
         constants = re.findall(
-            r"(?m)^const (?:HBA_IS|PORT_(?:CI|IS|IE|TFD|SERR)|PORT_(?:IRQ|TFD)_[A-Z0-9_]+|"
+            r"(?m)^const (?:HBA_IS|PORT_(?:CI|IS|IE|TFD|SERR)|(?:PXIS|PXIE|PORT_TFD)_[A-Z0-9_]+|"
             r"AHCI_TIMEOUT_SECS|OVERDUE_GRACE_NS|OWNER_STALL_NS): [^=]+=[^;]+;",
             source,
         )

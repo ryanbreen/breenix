@@ -1585,8 +1585,8 @@ pub fn can_schedule(saved_cs: u64) -> bool {
     // -> task/completion.rs) already calls `preempt_enable()` of its own
     // accord before setting the state and restores the brake afterward, so
     // recognizing it here would not currently defeat that specific brake --
-    // but other BlockedOnIO producers on x86 (the WaitQueueHead-based
-    // `prepare_to_wait(BlockedOnIO)` call sites in
+    // but other BlockedOnIO producers on x86 (the WaitQueue-based
+    // `begin_wait(BlockedOnIO)` call sites in
     // drivers/virtio/{block,block_mmio,sound,sound_mmio}.rs and
     // syscall/graphics.rs) make no such promise, and nothing here proves
     // every future BlockedOnIO producer will. Recognizing it unconditionally

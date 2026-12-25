@@ -146,7 +146,10 @@ bdev --host arm64-dev sync-userland --status
 
 The first is the daily step: the named commands, from Wonderland's `main`. The second
 takes every program that a change in Wonderland since the box's own commits can reach,
-through a crate it uses or a file it embeds.
+through a crate it uses or a file it embeds. In the manifest of Wonderland's workspace, a
+profile section for one package counts as a change of that package. The list of members and
+a new or removed entry of `[workspace.dependencies]` count for nothing, because the packages
+that they concern change too. Any other change there takes every program.
 `--wonderland` is another branch or commit, or the path of a checkout, whose commit it
 takes. Commit first, because the box records what it runs. No commit in Breenix is
 involved: these syncs build with the libbreenix of the Breenix commit that the box's
@@ -197,6 +200,11 @@ Serialize these runs with other users of the box, as for `sync`.
 
 A sync that stops partway needs no repair. Run it again: it installs what still differs,
 and first removes the directory of the one that stopped.
+
+The order of text in each language, `/usr/share/wonderland/orders`, is data that commands read
+when they run. Any sync brings it when the box's differs from the file in that Wonderland commit,
+and names it in the sync's `only` beside the commands. If nothing else differs, it goes without a
+build. A Wonderland commit without the file leaves the box's alone.
 
 If a named command is a link, the file it runs is installed too, and so is each symbolic link
 to that file. The box's Breenix commit then stays the same. A command with several hard links

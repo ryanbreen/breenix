@@ -102,7 +102,7 @@ if [ -f "$binaries/setarch.elf" ]; then
 fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
-for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 mkfs-ext3 mkfs-ext4 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
+for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 mkfs-ext3 mkfs-ext4 fsck-ext2 fsck-ext3 fsck-ext4 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
     if [ -f "$root/usr/sbin/$name" ]; then
         ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi

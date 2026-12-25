@@ -62,7 +62,7 @@ struct BlockRequestGate {
     wedged: AtomicBool,
     ranges: Mutex<RangeTable<MAX_ADMITTED>>,
     /// Callers waiting for a range or for a chain slot.
-    waiters: crate::task::waitqueue::WaitQueueHead,
+    waiters: crate::task::waitqueue::WaitQueue,
     write_ranges: AdmissionWait,
     write_chains: AdmissionWait,
 }
@@ -86,7 +86,7 @@ impl BlockRequestGate {
         Self {
             wedged: AtomicBool::new(false),
             ranges: Mutex::new(RangeTable::new()),
-            waiters: crate::task::waitqueue::WaitQueueHead::new(),
+            waiters: crate::task::waitqueue::WaitQueue::new(),
             write_ranges: AdmissionWait::new(),
             write_chains: AdmissionWait::new(),
         }
@@ -136,7 +136,7 @@ impl BlockRequestGate {
             // A flush that gave up: requests waiting behind it go ahead.
             x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
             self.write_ranges.wake_all();
-            self.waiters.wake_up();
+            self.waiters.notify_all();
         }
         entry.map(|(entry, io)| BlockRequestGuard { gate: self, entry, release_on_drop: true, io })
     }
@@ -191,7 +191,7 @@ impl BlockRequestGate {
         x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().release(entry));
         // One range can unblock several disjoint requests or a flush.
         self.write_ranges.wake_all();
-        self.waiters.wake_up();
+        self.waiters.notify_all();
     }
 }
 
@@ -203,7 +203,7 @@ impl BlockRequestGuard<'_> {
         self.gate.wedged.store(true, Ordering::Release);
         self.gate.write_ranges.wake_all();
         self.gate.write_chains.wake_all();
-        self.gate.waiters.wake_up();
+        self.gate.waiters.notify_all();
     }
 }
 
@@ -881,7 +881,7 @@ impl VirtioBlockDevice {
                     Err(Some(SubmitError::Stopped)) => failure = Some(WEDGED_ERROR),
                     Err(Some(_)) => {
                         self.request_gate.write_chains.wake_one();
-                        self.request_gate.waiters.wake_up();
+                        self.request_gate.waiters.notify_all();
                         failure = Some("Block request does not fit its chain");
                     }
                 }
@@ -944,7 +944,7 @@ impl VirtioBlockDevice {
                 }
             }
             self.request_gate.write_chains.wake_one();
-            self.request_gate.waiters.wake_up();
+            self.request_gate.waiters.notify_all();
         }
         if failure.is_none() && kind == request_type::FLUSH {
             self.writes_pending.store(false, Ordering::Release);
@@ -1052,7 +1052,7 @@ impl VirtioBlockDevice {
             self.request_gate.wedged.store(true, Ordering::Release);
             self.request_gate.write_ranges.wake_all_from_irq();
             self.request_gate.write_chains.wake_all_from_irq();
-            self.request_gate.waiters.wake_up();
+            self.request_gate.waiters.notify_all();
         }
 
         true

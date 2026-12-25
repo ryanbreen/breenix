@@ -1576,7 +1576,7 @@ impl super::park_core::CustodyHooks for EntryCustody {
 
 /// Threads a kill claimed at syscall entry, waiting for the claim's
 /// withdrawal (`park_core::enter_syscall`).
-static KILL_CLAIM_WITHDRAWN: super::waitqueue::WaitQueueHead = super::waitqueue::WaitQueueHead::new();
+static KILL_CLAIM_WITHDRAWN: super::waitqueue::WaitQueue = super::waitqueue::WaitQueue::new();
 
 /// Wake the threads waiting at syscall entry for a claim's withdrawal, after
 /// the code that withdrew claims (`Thread::release_kill_claim`) has done so.
@@ -1587,7 +1587,7 @@ static KILL_CLAIM_WITHDRAWN: super::waitqueue::WaitQueueHead = super::waitqueue:
 /// clears it; thread IDs come from a counter that only increases
 /// (`NEXT_THREAD_ID`), so that wake finds no live thread with its ID.
 pub(crate) fn wake_kill_claim_waiters() {
-    KILL_CLAIM_WITHDRAWN.wake_up_deferred();
+    KILL_CLAIM_WITHDRAWN.notify_all_deferred();
 }
 
 /// Charge the calling thread's CPU time to user mode from here on, if it was

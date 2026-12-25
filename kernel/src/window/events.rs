@@ -4,7 +4,7 @@ use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use breengel_abi::{event_kind, limits, Plain, WindowEvent};
 
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 
 /// A window's event ring. A full ring keeps what it holds and counts what it could not
 /// queue; the count is delivered as an `Overflow` event after the kept events and before
@@ -146,7 +146,7 @@ pub fn writable(event: &WindowEvent) -> bool {
 /// window has an event queued, hung up once the window is destroyed.
 pub struct EventFile {
     window: u64,
-    queue: Arc<WaitQueueHead>,
+    queue: Arc<WaitQueue>,
 }
 
 impl core::fmt::Debug for EventFile {
@@ -156,7 +156,7 @@ impl core::fmt::Debug for EventFile {
 }
 
 impl EventFile {
-    pub fn new(window: u64, queue: Arc<WaitQueueHead>) -> EventFile {
+    pub fn new(window: u64, queue: Arc<WaitQueue>) -> EventFile {
         EventFile { window, queue }
     }
 }
@@ -165,7 +165,7 @@ impl EventFile {
 /// epoll while the scene has changed since it was made or last read; a read of at least 8
 /// bytes returns the count of changes as a `u64` and marks them read.
 pub struct SceneFile {
-    queue: Arc<WaitQueueHead>,
+    queue: Arc<WaitQueue>,
     /// The change count when it was made or last read.
     read: core::sync::atomic::AtomicU64,
 }
@@ -177,7 +177,7 @@ impl core::fmt::Debug for SceneFile {
 }
 
 impl SceneFile {
-    pub fn new(queue: Arc<WaitQueueHead>) -> SceneFile {
+    pub fn new(queue: Arc<WaitQueue>) -> SceneFile {
         let read = core::sync::atomic::AtomicU64::new(super::REGISTRY.lock().present.changes);
         SceneFile { queue, read }
     }
@@ -202,7 +202,7 @@ impl crate::ipc::object::IpcFile for SceneFile {
         }
     }
 
-    fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> {
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
         Some(self.queue.clone())
     }
 
@@ -243,7 +243,7 @@ impl crate::ipc::object::IpcFile for EventFile {
         }
     }
 
-    fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> {
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
         Some(self.queue.clone())
     }
 
@@ -256,15 +256,15 @@ impl crate::ipc::object::IpcFile for EventFile {
 
 /// Observer notifications when a composite's reservation is released or a claim ends.
 static COMPLETIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-static COMPLETION_QUEUE: spin::Once<Arc<WaitQueueHead>> = spin::Once::new();
+static COMPLETION_QUEUE: spin::Once<Arc<WaitQueue>> = spin::Once::new();
 
 pub fn completed() {
     COMPLETIONS.fetch_add(1, core::sync::atomic::Ordering::Release);
-    if let Some(queue) = COMPLETION_QUEUE.get() { queue.wake_up(); }
+    if let Some(queue) = COMPLETION_QUEUE.get() { queue.notify_all(); }
 }
 
 pub struct PresentationFile {
-    queue: Arc<WaitQueueHead>,
+    queue: Arc<WaitQueue>,
     read: core::sync::atomic::AtomicU64,
     /// The compositor claim it was opened through, or 0 when root opened it. Checked on each
     /// use: once that claim ends, a read is refused and poll reports a hang-up.
@@ -278,7 +278,7 @@ impl core::fmt::Debug for PresentationFile {
 impl PresentationFile {
     pub fn new(grant: u64) -> Result<Self, i32> {
         let queue = if let Some(queue) = COMPLETION_QUEUE.get() { queue.clone() } else {
-            let queue = Arc::try_new(WaitQueueHead::new()).map_err(|_| breengel_abi::errno::ENOMEM)?;
+            let queue = Arc::try_new(WaitQueue::new()).map_err(|_| breengel_abi::errno::ENOMEM)?;
             COMPLETION_QUEUE.call_once(|| queue).clone()
         };
         Ok(Self { queue, read: core::sync::atomic::AtomicU64::new(
@@ -307,7 +307,7 @@ impl crate::ipc::object::IpcFile for PresentationFile {
             crate::ipc::poll::events::POLLIN
         } else { 0 }
     }
-    fn poll_queue(&self) -> Option<Arc<WaitQueueHead>> { Some(self.queue.clone()) }
+    fn poll_queue(&self) -> Option<Arc<WaitQueue>> { Some(self.queue.clone()) }
     /// The end of the claim is a completion too.
     fn changes(&self) -> Option<(u64, u64)> {
         Some((COMPLETIONS.load(core::sync::atomic::Ordering::Acquire), 0))

@@ -146,7 +146,7 @@ thread_local! {
 }
 pub mod task {
     pub mod waitqueue {
-        pub enum WaitQueueHead {}
+        pub enum WaitQueue {}
     }
     pub mod thread {
         pub struct CpuAccount {

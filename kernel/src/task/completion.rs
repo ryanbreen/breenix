@@ -15,11 +15,7 @@
 //!
 //! The waiter's done-check and `block_current_for_io()` execute under a single
 //! `with_current()` call. The waiter checks `done` again after that call and
-//! after each wake. A waiter that sees `done` clears `waiter`, so `complete()` may
-//! read 0 and publish no wake; every exit therefore goes through
-//! `finish_wait_current()`, which takes back a published `BlockedOnIO` under
-//! the scheduler lock. A pending wake applied after that finds the thread
-//! running and does nothing.
+//! after each wake.
 //!
 //! # Caller contract
 //!
@@ -59,6 +55,7 @@
 //! MY_COMP.complete(TOKEN);
 //! ```
 
+use super::thread::ThreadState;
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 
 /// POSIX EINTR errno value.
@@ -118,26 +115,18 @@ fn trace_wait_timeout_stage(stage: u16) {
     );
 }
 
-/// End the current thread's wait: clear `blocked_in_syscall` and take back the
-/// `BlockedOnIO` state the wait published, as Linux's `finish_wait` sets
-/// `TASK_RUNNING`.
-///
-/// A waiter that sees `done` after publishing that state returns still running
-/// with it published, and no wake need be on its way to clear it: `complete()`
-/// reads `waiter` after storing `done`, and finds 0 once the waiter, having seen
-/// `done`, has cleared it. Left published, the state switched the thread out at
-/// its next scheduling point and kept it off every CPU until the wait's timer
-/// entry expired, a whole one-second block-device slice later (#1244). A wake
-/// that does arrive later finds the thread running and does nothing.
-#[inline]
-fn finish_wait_current() {
+/// Return the current thread to running after a wait, however the wait ended.
+/// A wake leaves it Ready, or it can still be published blocked: the device was
+/// done before the switch, or a signal or the deadline ended the wait. No wake
+/// would undo that publication, so the waiter does.
+fn end_current_wait() {
     crate::task::scheduler::with_current(|sched| {
         if let Some(thread) = sched.current_thread_mut() {
             thread.blocked_in_syscall = false;
             thread.uninterruptible_io = false;
-            if thread.state == crate::task::thread::ThreadState::BlockedOnIO {
+            thread.wake_time_ns = None;
+            if matches!(thread.state, ThreadState::BlockedOnIO | ThreadState::Ready) {
                 thread.set_running();
-                thread.wake_time_ns = None;
             }
         }
     });
@@ -148,19 +137,23 @@ fn finish_wait_current() {
 /// success.
 pub const NOT_SLEEPABLE: i32 = 5;
 
+/// Which pending signals end a wait early.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WaitMode {
+    /// Any signal that interrupts a system call (POSIX.1-2017, XSH 2.4.4).
     Interruptible,
-    Uninterruptible,
+    /// SIGKILL only.
     Killable,
+    /// None: the hardware owns the caller's buffers until it is done.
+    Uninterruptible,
 }
 
 impl WaitMode {
     fn signal_pending(self) -> bool {
         match self {
             WaitMode::Interruptible => crate::syscall::check_signals_for_eintr().is_some(),
-            WaitMode::Uninterruptible => false,
             WaitMode::Killable => crate::syscall::fatal_signal_pending(),
+            WaitMode::Uninterruptible => false,
         }
     }
 }
@@ -219,26 +212,17 @@ impl Completion {
         self.waiter.load(Ordering::Acquire)
     }
 
-    /// Wait for completion with a wall-clock timeout.
+    /// Wait until `complete(expected_token)`, for at most `timeout_ns`.
     ///
-    /// Sleeps the current thread until:
-    /// - `complete(expected_token)` is called  → returns `Ok(true)`
-    /// - `timeout_ns` elapses   → returns `Ok(false)`
-    /// - A signal arrives        → returns `Err(EINTR)`
-    ///
-    /// `timeout_ns` is a duration in nanoseconds (not an absolute deadline).
-    /// Internally converted to a CNTPCT_EL0 deadline on AArch64.
-    ///
-    /// Early boot, before the scheduler dispatches, polls instead; a context
-    /// that may not park returns `Err(NOT_SLEEPABLE)` after its receipt.
+    /// `Ok(true)` when it completed, `Ok(false)` when the time ran out,
+    /// `Err(EINTR)` when a signal that interrupts a system call is pending, and
+    /// `Err(NOT_SLEEPABLE)` in a context that may neither park nor poll.
     pub fn wait_timeout(&self, expected_token: u32, timeout_ns: u64) -> Result<bool, i32> {
         self.wait_timeout_inner(expected_token, timeout_ns, WaitMode::Interruptible)
     }
 
-    /// Wait for completion without returning early for pending signals.
-    ///
-    /// Hardware commands that have already been issued must use this form when
-    /// abandoning the wait would leave shared device slots or DMA buffers live.
+    /// `wait_timeout` that no signal ends, for a command whose buffers the
+    /// hardware may still write.
     pub fn wait_timeout_uninterruptible(
         &self,
         expected_token: u32,
@@ -247,7 +231,8 @@ impl Completion {
         self.wait_timeout_inner(expected_token, timeout_ns, WaitMode::Uninterruptible)
     }
 
-    /// The AHCI recorder observes wait boundaries without supplying a decision.
+    /// `wait_timeout_uninterruptible` that reports each stage to `observe`. The
+    /// observer runs under the scheduler lock at `Park`, and decides nothing.
     pub(crate) fn wait_timeout_uninterruptible_observed(
         &self,
         expected_token: u32,
@@ -257,7 +242,7 @@ impl Completion {
         self.wait_timeout_inner_observed(expected_token, timeout_ns, WaitMode::Uninterruptible, observe)
     }
 
-    /// Wait for completion, returning early only for a pending SIGKILL.
+    /// `wait_timeout` that only a pending SIGKILL ends early.
     pub fn wait_timeout_killable(
         &self,
         expected_token: u32,
@@ -288,7 +273,7 @@ impl Completion {
         // Nothing waits, so no context is refused for it.
         if self.done.load(Ordering::Acquire) == expected_token {
             if crate::task::park::context() == ParkContext::Sleepable {
-                finish_wait_current();
+                end_current_wait();
             }
             return Ok(true);
         }
@@ -313,11 +298,8 @@ impl Completion {
     ///
     /// Race safety: complete(token) publishes done without the scheduler lock
     /// and publishes a wake only if it reads a nonzero waiter. If done lands
-    /// after the locked done-check, the unlocked recheck sees it; the waiter
-    /// is then cleared, so the ISR may publish no wake, and
-    /// finish_wait_current() returns the still-published BlockedOnIO to
-    /// Running before the wait returns. Otherwise the ISR read our tid and its
-    /// pending wake ends the halt or the switch.
+    /// after the locked done-check, the unlocked recheck sees it. Otherwise the
+    /// ISR read our tid and its pending wake ends the halt or the switch.
     fn sleep(
         &self,
         expected_token: u32,
@@ -341,13 +323,13 @@ impl Completion {
         // Fast check after waiter store — ISR may have fired already.
         if self.done.load(Ordering::Acquire) == expected_token {
             self.waiter.store(0, Ordering::Release);
-            finish_wait_current();
+            end_current_wait();
             return Ok(true);
         }
 
         if wait_mode.signal_pending() {
             self.waiter.store(0, Ordering::Release);
-            finish_wait_current();
+            end_current_wait();
             return Err(EINTR);
         }
 
@@ -357,19 +339,19 @@ impl Completion {
         let released = crate::task::park::release_baseline();
 
         loop {
-            if wait_mode.signal_pending() {
-                self.waiter.store(0, Ordering::Release);
-                finish_wait_current();
-                crate::task::park::retake_baseline(released);
-                return Err(EINTR);
-            }
-
             // Atomic check-and-block: under the scheduler lock, either the
-            // ISR already set done=expected_token (don't block) or we call
-            // block_current_for_io() (sets state=BlockedOnIO).
+            // ISR already set done=expected_token, or a signal the mode admits
+            // is pending (don't block for either), or we call
+            // block_current_for_io() (sets state=BlockedOnIO). A signal's
+            // sender records it before it takes this lock to wake us, so it is
+            // seen here or its wake finds us blocked.
+            let mut interrupted = false;
             let already_done = crate::task::scheduler::with_current(|sched| {
                 if self.done.load(Ordering::Acquire) == expected_token {
                     true
+                } else if wait_mode.signal_pending() {
+                    interrupted = true;
+                    false
                 } else {
                     if let Some(thread) = sched.current_thread_mut() {
                         thread.uninterruptible_io = wait_mode == WaitMode::Uninterruptible;
@@ -384,9 +366,15 @@ impl Completion {
             observe(WaitStage::Recheck);
             if already_done || self.done.load(Ordering::Acquire) == expected_token {
                 self.waiter.store(0, Ordering::Release);
-                finish_wait_current();
+                end_current_wait();
                 crate::task::park::retake_baseline(released);
                 return Ok(true);
+            }
+            if interrupted {
+                self.waiter.store(0, Ordering::Release);
+                end_current_wait();
+                crate::task::park::retake_baseline(released);
+                return Err(EINTR);
             }
 
             // Switch away until the ISR's complete() -> unblock_for_io()
@@ -417,7 +405,7 @@ impl Completion {
 
             observe(WaitStage::Wake);
             // Clear BlockedOnIO state after wake (could be timer or ISR).
-            finish_wait_current();
+            end_current_wait();
 
             #[cfg(target_arch = "aarch64")]
             trace_wait_timeout_stage(2);

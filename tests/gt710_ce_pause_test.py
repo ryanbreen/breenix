@@ -80,10 +80,10 @@ mod task {
         use super::thread::ThreadState;
         use crate::*;
         pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self { Self }
-            pub fn prepare_to_wait_checked(&self, state: ThreadState, wake: Option<u64>, check: impl FnOnce() -> bool) -> PrepareOutcome {
+            pub fn begin_wait_if(&self, state: ThreadState, wake: Option<u64>, check: impl FnOnce() -> bool) -> PrepareOutcome {
                 assert!(state == ThreadState::BlockedOnIO && check());
                 assert_eq!(wake, Some(1_010_000_000));
                 PUBLISHED_AT.store(COUNT.load(SeqCst), SeqCst);
@@ -98,9 +98,9 @@ mod task {
                     }
                 }
             }
-            pub fn finish_wait(&self) { CLEANUPS.fetch_add(1, SeqCst); }
+            pub fn leave(&self) { CLEANUPS.fetch_add(1, SeqCst); }
             pub fn take_waiter(&self, tid: u64) { assert_eq!(tid, 7); }
-            pub fn finish_wait_for(&self, tid: u64) {
+            pub fn leave_for(&self, tid: u64) {
                 assert_eq!(tid, 7);
                 assert!(COUNT.load(SeqCst) > 0, "cleanup must retain PREEMPT");
                 BLOCKED.store(false, SeqCst);
@@ -118,7 +118,7 @@ mod syscall {
     pub mod errno { pub const ESRCH: i32 = 3; pub const ENOMEM: i32 = 12; }
     pub mod blocking_io {
         use super::errno;
-        use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueueHead}};
+        use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueue}};
         // WAIT_PREPARED
     }
 }

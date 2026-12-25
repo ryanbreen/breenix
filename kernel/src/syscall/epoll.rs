@@ -18,7 +18,7 @@ use super::multiplex::{now, with_mask, WaitSet};
 use super::SyscallResult;
 use crate::ipc::fd::{flags, FdKind, FileDescriptor, OpenFileDescription, WatchedFile};
 use crate::ipc::poll::poll_fd;
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 
 // =============================================================================
 // epoll constants (matching Linux ABI)
@@ -177,7 +177,7 @@ impl Interests {
 pub struct EpollInstance {
     interests: Mutex<Interests>,
     /// Threads in epoll_wait; EPOLL_CTL_ADD and MOD wake them.
-    waiters: Arc<WaitQueueHead>,
+    waiters: Arc<WaitQueue>,
     walked: Mutex<Walked>,
     /// The instance's place in the chains of `NESTINGS`, under its lock.
     level: AtomicUsize,
@@ -246,7 +246,7 @@ fn nests_too_deep(nestings: &[Nesting], watcher: &Arc<EpollInstance>, inner: &Ar
 
 impl EpollInstance {
     fn new() -> Result<Arc<Self>, i32> {
-        let waiters = Arc::try_new(WaitQueueHead::new()).map_err(|_| errno::ENOMEM)?;
+        let waiters = Arc::try_new(WaitQueue::new()).map_err(|_| errno::ENOMEM)?;
         Arc::try_new(EpollInstance {
             interests: Mutex::new(Interests {
                 entries: Vec::new(),
@@ -540,7 +540,7 @@ pub fn sys_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u64) -> SyscallResu
         drop(file);
         if op != EPOLL_CTL_DEL {
             // A waiter re-reads the interests, and reports one already ready.
-            epoll.waiters.wake_up();
+            epoll.waiters.notify_all();
         }
         Ok(0)
     })())

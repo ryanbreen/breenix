@@ -27,7 +27,7 @@ pub fn read_master(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: b
                 drop(ring);
                 // They made room, also when their copy faults.
                 pair.drain_echo();
-                pair.slave_writers.wake_up();
+                pair.slave_writers.notify_all();
                 return match copy_read(buf_ptr, &output[..taken]) {
                     Ok(n) => SyscallResult::Ok(n as u64),
                     Err(e) => SyscallResult::Err(e as u64),
@@ -42,7 +42,7 @@ pub fn read_master(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: b
                 return SyscallResult::Err(EAGAIN as u64);
             }
             pair.master_readers
-                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+                .begin_wait_if(ThreadState::BlockedOnIO, None, || {
                     ring.is_empty() && !pair.has_slave_hung_up()
                 })
         };
@@ -83,7 +83,7 @@ pub fn write_master(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool) -> Sysc
         let outcome = {
             let ldisc = pair.ldisc.lock();
             pair.master_writers
-                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+                .begin_wait_if(ThreadState::BlockedOnIO, None, || {
                     (!ldisc.input_room() || pair.master_output_stopped()) && !pair.has_slave_hung_up()
                 })
         };
@@ -125,7 +125,7 @@ pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: 
                     drop(ring);
                     drop(ldisc);
                     done += written;
-                    pair.master_readers.wake_up();
+                    pair.master_readers.notify_all();
                     continue;
                 }
             }
@@ -135,7 +135,7 @@ pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: 
             // A translated newline goes in whole.
             let needed = if onlcr && data[done] == b'\n' { 2 } else { 1 };
             pair.slave_writers
-                .prepare_to_wait_checked(ThreadState::BlockedOnIO, None, || {
+                .begin_wait_if(ThreadState::BlockedOnIO, None, || {
                     (pair.output_stopped() || ring.space() < needed) && !gone()
                 })
         };

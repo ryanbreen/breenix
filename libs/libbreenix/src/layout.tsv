@@ -95,6 +95,7 @@ bin bc bin 0755 0
 bin dc bin 0755 0
 bin expr bin 0755 0
 bin seq bin 0755 0
+bin yes usr/bin 0755 0
 bin od bin 0755 0
 bin hexdump bin 0755 0
 bin hd usr/bin 0755 0
@@ -366,9 +367,12 @@ bin iptunnel usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
+bin scriptlive usr/bin 0755 0
 bin ed bin 0755 0
 bin ex usr/bin 0755 0
 bin vi bin 0755 0
+bin rnano usr/bin 0755 0
+bin nano usr/bin 0755 0
 bin view usr/bin 0755 0
 bin man usr/bin 0755 0
 bin less usr/bin 0755 0
@@ -391,6 +395,7 @@ bin arp usr/sbin 0755 0
 bin ifconfig usr/sbin 0755 0
 bin ifdown usr/sbin 0755 0
 bin ifup usr/sbin 0755 0
+bin ifquery usr/sbin 0755 0
 bin ip usr/bin 0755 0
 bin netstat usr/bin 0755 0
 bin route usr/sbin 0755 0
@@ -425,6 +430,7 @@ bin grep bin 0755 0
 bin egrep bin 0755 0
 bin fgrep bin 0755 0
 bin col usr/bin 0755 0
+bin colcrt usr/bin 0755 0
 bin colrm usr/bin 0755 0
 bin factor usr/bin 0755 0
 bin gzexe usr/bin 0755 0
@@ -436,6 +442,8 @@ bin blockdev usr/sbin 0755 0
 bin findfs usr/sbin 0755 0
 bin findmnt usr/bin 0755 0
 bin fsck-ext2 usr/sbin 0755 0
+bin fsck-ext3 usr/sbin 0755 0
+bin fsck-ext4 usr/sbin 0755 0
 bin lsblk usr/bin 0755 0
 bin partprobe usr/sbin 0755 0
 bin dosfsck usr/sbin 0755 0
@@ -552,7 +560,15 @@ bin vdir usr/bin 0755 0
 bin which bin 0755 0
 bin getconf usr/bin 0755 0
 bin tput usr/bin 0755 0
+bin toe usr/bin 0755 0
+bin tic usr/bin 0755 0
+bin infotocap usr/bin 0755 0
+bin infocmp usr/bin 0755 0
+bin captoinfo usr/bin 0755 0
+bin tabs usr/bin 0755 0
+bin clear usr/bin 0755 0
 bin tset usr/bin 0755 0
+bin reset usr/bin 0755 0
 bin bsh bin 0755 0
 bin getty bin 0755 0
 bin agetty sbin 0755 0
@@ -590,6 +606,7 @@ bin deluser usr/sbin 0755 0
 bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin sudoedit usr/bin 4755 0
+bin sudoreplay usr/bin 0755 0
 bin crontab usr/bin 4755 0
 bin logrotate usr/sbin 0755 0
 bin anacron usr/sbin 0755 0

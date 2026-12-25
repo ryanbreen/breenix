@@ -49,7 +49,8 @@ class BreengelImageTests(unittest.TestCase):
                                    ("/breengel-data", "BREENGEL_DATA"),
                                    ("/breengel-frames", "BREENGEL_FRAMES"),
                                    ("/install-ui-references.sh", "INSTALL_UI_REFERENCES"),
-                                   ("/suite-frames", "SUITE_FRAMES")):
+                                   ("/suite-frames", "SUITE_FRAMES"),
+                                   ("/text-orders", "TEXT_ORDERS")):
                 value = '"$PROJECT_ROOT/fonts"' if variable == "PROJECT_ROOT/fonts" else f'"${variable}"'
                 if index == 0:
                     population = re.sub(r"(?<![\w/])" + re.escape(path), lambda match: value, population)
@@ -63,6 +64,11 @@ class BreengelImageTests(unittest.TestCase):
                         (root / "etc" / name).touch()
                     for program in PROGRAMS:
                         (binaries / f"{program}.elf").write_bytes(program.encode())
+                    # An older Wonderland, here x86's, has no text orders.
+                    orders = directory / "text-orders"
+                    if arch == "aarch64":
+                        orders.write_text("orders")
+                        orders.chmod(0o600)
                     # Ownership is outside this content check; copy, move,
                     # placement and mode operations remain real.
                     chown = stubs / "chown"
@@ -74,10 +80,16 @@ class BreengelImageTests(unittest.TestCase):
                                BREENGEL_FRAMES=str(ROOT / "docs/suites/frames/breengel"),
                                INSTALL_UI_REFERENCES=str(ROOT / "scripts/install-ui-references.sh"),
                                SUITE_FRAMES=str(ROOT / "docs/suites/frames"),
+                               TEXT_ORDERS=str(orders),
                                PATH=str(stubs) + os.pathsep + os.environ["PATH"])
                     subprocess.run(["/bin/bash", "-e", "-c", population],
                                    env=env, capture_output=True, text=True, check=True)
                     self.check_payload(root, "usr/local/test/share/breengel")
+                    installed = root / "usr/share/wonderland/orders"
+                    self.assertEqual(installed.exists(), arch == "aarch64")
+                    if installed.exists():
+                        self.assertEqual(installed.read_text(), "orders")
+                        self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
                     subprocess.run(["/bin/sh", str(ROOT / "scripts/install-layout.sh"),
                                     str(root), str(binaries), str(ROOT / "libs/libbreenix/src/layout.tsv")],
                                    env=env, capture_output=True, text=True, check=True)
