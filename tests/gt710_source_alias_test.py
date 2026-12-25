@@ -86,7 +86,7 @@ class SourceAliases(unittest.TestCase):
         # happen after the lock scope, outside retire_if_done's locked caller.
         locking = item(core, 'fn with_core<R>')
         self.assertIn('core.as_mut().and_then(|c| c.retired_pins.take())', locking)
-        self.assertLess(locking.index('crate::per_cpu::preempt_enable();'), locking.index('drop(batch)'))
+        self.assertLess(locking.index('crate::per_cpu::preemption_release();'), locking.index('drop(batch)'))
 
 
 if __name__ == '__main__':

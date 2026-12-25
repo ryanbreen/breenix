@@ -27,22 +27,22 @@ thread_local! {
 }
 
 fn arch_halt_while_blocked() {
-    PARK_COUNT.with(|count| assert!(count.replace(Some(per_cpu::preempt_count())).is_none()));
+    PARK_COUNT.with(|count| assert!(count.replace(Some(per_cpu::context_count())).is_none()));
     PRESENTING.store(false, Ordering::SeqCst);
     WAITING.with(|waiting| waiting.set(false));
 }
 
 mod per_cpu {
     thread_local! { static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
-    pub fn preempt_count() -> u32 { COUNT.get() }
-    pub fn preempt_disable() { COUNT.set(COUNT.get() + 1); }
-    pub fn preempt_enable() { COUNT.set(COUNT.get().checked_sub(1).expect("preemption underflow")); }
+    pub fn context_count() -> u32 { COUNT.get() }
+    pub fn preemption_hold() { COUNT.set(COUNT.get() + 1); }
+    pub fn preemption_release() { COUNT.set(COUNT.get().checked_sub(1).expect("preemption underflow")); }
 }
 
 mod task {
     pub mod park {
         pub fn sleepable_braked() -> bool { unreachable!() }
-        fn depth() -> u32 { crate::per_cpu::preempt_count() }
+        fn depth() -> u32 { crate::per_cpu::context_count() }
         #[path = "@ROOT@/kernel/src/task/park_sleep_release.rs"]
         mod sleep_release;
         pub(crate) use sleep_release::{release_for_sleep, retake_after_sleep};
@@ -156,22 +156,22 @@ use canvas::wait_until_not_presenting;
 fn busy_wait(entry_count: u32) {
     PRESENTING.store(true, Ordering::SeqCst);
     wait_until_not_presenting();
-    let observed = per_cpu::preempt_count();
+    let observed = per_cpu::context_count();
     assert_eq!(observed, entry_count, "canvas wait must preserve the caller's preempt count");
     assert_eq!(PARK_COUNT.with(Cell::take), Some(entry_count.saturating_sub(1)));
 }
 
 fn main() {
     wait_until_not_presenting();
-    assert_eq!(per_cpu::preempt_count(), 0);
+    assert_eq!(per_cpu::context_count(), 0);
     assert_eq!(PARK_COUNT.with(Cell::get), None);
 
-    per_cpu::preempt_disable();
+    per_cpu::preemption_hold();
     busy_wait(1);
-    per_cpu::preempt_disable();
+    per_cpu::preemption_hold();
     busy_wait(2);
-    per_cpu::preempt_enable();
-    per_cpu::preempt_enable();
+    per_cpu::preemption_release();
+    per_cpu::preemption_release();
 
     busy_wait(0);
 }

@@ -1364,7 +1364,7 @@ fn sleep_ms(ms: u64) {
     // as the ARM64 render thread does (`graphics::render_task`, #1177).
     #[cfg(target_arch = "aarch64")]
     loop {
-        let _ = scheduler::check_and_clear_need_resched();
+        let _ = scheduler::take_resched_wanted();
         scheduler::schedule();
         if scheduler::thread_state(tid) != Some(ThreadState::BlockedOnTimer) {
             break;

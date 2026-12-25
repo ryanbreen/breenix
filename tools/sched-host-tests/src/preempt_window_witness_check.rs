@@ -1,10 +1,10 @@
 //! #3568: `preempt_window_oracle` must not take a switch T's own later
-//! `preempt_count()` made for the switch its injected interrupt made.
+//! `context_count()` made for the switch its injected interrupt made.
 //!
 //! The oracle injects into `breenix_preempt_read`, the routine
-//! `preempt_count()` calls. When the switch decision gives the injected
+//! `context_count()` calls. When the switch decision gives the injected
 //! interrupt up (CPU A's run-queue lock busy), T stays on A, runs the read and
-//! returns to the landing. Its record then calls `preempt_count()`, and
+//! returns to the landing. Its record then calls `context_count()`, and
 //! `kthread_exit` calls it again. An interrupt that switches T out in either
 //! call is rewound to the window's start (`restart_point`), which is the ELR
 //! the injected switch saves. U reads that ELR, the case is judged
@@ -42,7 +42,7 @@ fn windows() -> [Window; 2] {
 
 #[test]
 fn a_switch_after_t_returned_is_not_the_injected_switch() {
-    // The interrupt that switched T out in a later `preempt_count()` can be
+    // The interrupt that switched T out in a later `context_count()` can be
     // taken at any of the read window's 3 instructions.
     for k in 0..=2 {
         let read = Read {

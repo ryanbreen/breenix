@@ -44,7 +44,7 @@ const PROBE_ROOT_CACHED_CLEAR: u64 = 1 << 3;
 
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 extern "C" fn creating_dispatch_probe_entry(thread_id: u64, root: u64) -> ! {
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     PROBE_DISPATCHED.store(true, Ordering::Release);
     let (hardware_clear, shadow_clear, cached_clear) =
         crate::arch_impl::aarch64::context_switch::quiesce_probe_ttbr0_for_test(thread_id, root);
@@ -9001,14 +9001,14 @@ pub fn exit_kick_protocol_gate_test() -> crate::test_framework::registry::TestRe
 
     impl StormSpawnPreemptGuard {
         fn enter() -> Self {
-            crate::per_cpu_aarch64::preempt_disable();
+            crate::per_cpu_aarch64::preemption_hold();
             Self
         }
     }
 
     impl Drop for StormSpawnPreemptGuard {
         fn drop(&mut self) {
-            crate::per_cpu_aarch64::preempt_enable();
+            crate::per_cpu_aarch64::preemption_release();
         }
     }
 
@@ -9984,7 +9984,7 @@ pub fn exit_kick_worker_window_isolation_test() -> crate::test_framework::regist
     struct SpawnPreemptGuard;
     impl Drop for SpawnPreemptGuard {
         fn drop(&mut self) {
-            crate::per_cpu_aarch64::preempt_enable();
+            crate::per_cpu_aarch64::preemption_release();
         }
     }
 
@@ -10048,7 +10048,7 @@ pub fn exit_kick_worker_window_isolation_test() -> crate::test_framework::regist
         });
         let abort_guard = StormAbortGuard(Arc::clone(&accounting));
         let mut handles = Vec::new();
-        crate::per_cpu_aarch64::preempt_disable();
+        crate::per_cpu_aarch64::preemption_hold();
         let spawn_guard = SpawnPreemptGuard;
         let mut spawn_failed = false;
         for target in 0..3 {

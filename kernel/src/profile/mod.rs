@@ -457,7 +457,7 @@ const SF_SLOTS: usize = SF_FB + 12;
 const WORK_SLOTS: usize = WORK_SF + SF_SLOTS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
-/// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
+/// read around a syscall (`SyscallScope`): preemption_hold calls, IRQ-mask
 /// stretches opened, user copies and their bytes, mount-table and
 /// process-manager lock acquisitions, name and attribute cache probes, heap
 /// allocations, and kernel lock acquisitions (`sync`).
@@ -2194,7 +2194,7 @@ fn reset_state() {
 }
 
 /// Time the unit costs the per-call tallies are read against, on this CPU in
-/// this guest: a preempt_disable/preempt_enable pair, an IRQ mask and restore
+/// this guest: a preemption_hold/preemption_release pair, an IRQ mask and restore
 /// as `update_preempt_count` does it, a kernel `SpinLock` acquire and release,
 /// a counter read, and the mount-table lookups a cache-only stat makes. Each
 /// is the fastest of eight rounds of `CAL_ROUND`, so a round an interrupt
@@ -2215,8 +2215,8 @@ fn calibrate() {
             .unwrap_or(0)
     };
     let preempt = fastest(&|| {
-        crate::per_cpu::preempt_disable();
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_hold();
+        crate::per_cpu::preemption_release();
     });
     let mask = fastest(&|| {
         let daif: u64;

@@ -1368,7 +1368,7 @@ pub fn handle_interrupt() {
         }
     }
 
-    crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+    crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
 }
 
 /// Test the network device

@@ -480,9 +480,9 @@ fn an_interrupt_exit_leaves_a_published_uncommitted_wait_runnable() {
 #[test]
 fn an_interrupt_exit_switches_out_what_may_not_run() {
     use ExitThread::*;
-    for need_resched in [false, true] {
+    for resched_wanted in [false, true] {
         for thread in [BlockedOnIo(Phase::Parked), BlockedOnIo(Phase::Idle), BlockedOnIo(Phase::Runnable(Arrival::Woken)), Blocked, Terminated] {
-            assert_eq!(exit_switch(thread, need_resched), ExitSwitch::SwitchOut, "{thread:?}, need_resched {need_resched}");
+            assert_eq!(exit_switch(thread, resched_wanted), ExitSwitch::SwitchOut, "{thread:?}, resched_wanted {resched_wanted}");
         }
     }
     assert_eq!(exit_switch(Runnable, true), ExitSwitch::Preempt);

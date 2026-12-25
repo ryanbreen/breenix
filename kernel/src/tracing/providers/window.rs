@@ -54,14 +54,14 @@ pub fn init() {
 pub fn count_composite(pixels: u64, presented_ns: u64) {
     // scene::finish serializes publishers under the window registry. Keep a
     // publisher runnable while readers wait for its even version.
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
     COMPOSITE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     fence(Ordering::Release);
     COMPOSITE_LAST_NS.store(presented_ns, Ordering::Relaxed);
     WINDOW_COMPOSITES.increment();
     WINDOW_COMPOSITE_PIXELS.add(pixels);
     COMPOSITE_SEQUENCE.fetch_add(1, Ordering::Release);
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 /// G33: one completed event, independent of the procfs reader's latency.

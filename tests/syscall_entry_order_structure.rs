@@ -136,7 +136,7 @@ fn enables(text: &str) -> Vec<usize> {
 /// The ENTRY rule over the text of `rust_syscall_handler`.
 fn entry_order(handler: &str) -> Result<(), String> {
     let body = fn_body(handler, "rust_syscall_handler");
-    let brake = first(body, "preempt_disable()");
+    let brake = first(body, "preemption_hold()");
     let refusal = first(body, "if !frame.is_from_userspace()");
     let custody = first(body, "KillCustody::enter_syscall");
     let dispatch = first(body, "Some(SyscallNumber::Exit)");

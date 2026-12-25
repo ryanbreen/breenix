@@ -24,7 +24,7 @@ use crate::task::kthread;
 #[cfg(target_arch = "aarch64")]
 use crate::task::scheduler;
 #[cfg(target_arch = "aarch64")]
-use crate::task::softirqd::{raise_softirq, SoftirqType};
+use crate::task::deferred_work::{post_deferred, DeferredKind};
 
 static RX_POLL_TID: AtomicU64 = AtomicU64::new(0);
 
@@ -69,7 +69,7 @@ fn dhcp_worker_fn() {
 fn rx_poll_fn() {
     loop {
         if e1000::can_receive() {
-            raise_softirq(SoftirqType::NetRx);
+            post_deferred(DeferredKind::NetRx);
         }
         if let Some(mac) = super::get_mac_address() {
             super::dhcp::maintain(mac, e1000::link_up());

@@ -6,11 +6,11 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 mod task {
-    pub mod softirqd {
+    pub mod deferred_work {
         use std::cell::Cell;
         thread_local! { pub static RAISED: Cell<u32> = const { Cell::new(0) }; }
-        pub enum SoftirqType { NetRx }
-        pub fn raise_softirq(_: SoftirqType) { RAISED.with(|count| count.set(count.get() + 1)); }
+        pub enum DeferredKind { NetRx }
+        pub fn post_deferred(_: DeferredKind) { RAISED.with(|count| count.set(count.get() + 1)); }
     }
 }
 
@@ -69,9 +69,9 @@ fn budget_limits_delivered_frames() {
 
 #[test]
 fn exhaustion_schedules_another_receive() {
-    use task::softirqd::{raise_softirq, SoftirqType, RAISED};
-    let _raise: fn(SoftirqType) = raise_softirq;
-    let _ = SoftirqType::NetRx;
+    use task::deferred_work::{post_deferred, DeferredKind, RAISED};
+    let _raise: fn(DeferredKind) = post_deferred;
+    let _ = DeferredKind::NetRx;
     let requested = AtomicBool::new(false);
     let draining = AtomicBool::new(false);
     let queued = Cell::new(65);

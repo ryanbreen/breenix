@@ -504,22 +504,22 @@ static BOOT_INJECTED_NESTED_REFUSALS: AtomicU64 = AtomicU64::new(0);
 #[inline]
 fn reclaim_preempt_disable() {
     #[cfg(target_arch = "aarch64")]
-    crate::per_cpu_aarch64::preempt_disable();
+    crate::per_cpu_aarch64::preemption_hold();
     #[cfg(not(target_arch = "aarch64"))]
-    crate::per_cpu::preempt_disable();
+    crate::per_cpu::preemption_hold();
 }
 
 /// Re-enable preemption at the end of the production drain's claim window.
 ///
-/// Neither arch's `preempt_enable` schedules of its own accord, so a
-/// `need_resched` raised during the pass is honoured at the next interrupt
+/// Neither arch's `preemption_release` schedules of its own accord, so a
+/// `resched_wanted` raised during the pass is honoured at the next interrupt
 /// return rather than here.
 #[inline]
 fn reclaim_preempt_enable() {
     #[cfg(target_arch = "aarch64")]
-    crate::per_cpu_aarch64::preempt_enable();
+    crate::per_cpu_aarch64::preemption_release();
     #[cfg(not(target_arch = "aarch64"))]
-    crate::per_cpu::preempt_enable();
+    crate::per_cpu::preemption_release();
 }
 
 #[cfg(feature = "boot_tests")]
@@ -2613,7 +2613,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                         PRODUCTION_PASS_SELECTION_CAP
                     };
                     if production_selections >= cap
-                        || (!pressured && scheduler::is_need_resched())
+                        || (!pressured && scheduler::is_resched_wanted())
                     {
                         crate::trace_count!(
                             crate::tracing::providers::teardown::RECLAIM_PASS_SELECTION_CAPPED

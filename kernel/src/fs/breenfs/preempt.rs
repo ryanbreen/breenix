@@ -9,10 +9,10 @@ pub(super) fn preemption_point() {
     #[cfg(test)]
     context::point();
     #[cfg(any(target_os = "none", target_os = "breenix", test))]
-    if context::need_resched() && context::can_yield() {
-        context::preempt_enable();
+    if context::resched_wanted() && context::can_yield() {
+        context::preemption_release();
         context::schedule();
-        context::preempt_disable();
+        context::preemption_hold();
     }
 }
 
@@ -31,9 +31,9 @@ mod context {
         // x86 syscalls mask IRQs and keep their CPU here.
         crate::arch_interrupts_enabled() && crate::task::park::sleepable_braked()
     }
-    pub fn need_resched() -> bool { cpu::need_resched() }
-    pub fn preempt_enable() { cpu::preempt_enable(); }
-    pub fn preempt_disable() { cpu::preempt_disable(); }
+    pub fn resched_wanted() -> bool { cpu::resched_wanted() }
+    pub fn preemption_release() { cpu::preemption_release(); }
+    pub fn preemption_hold() { cpu::preemption_hold(); }
     pub fn schedule() {
         #[cfg(target_arch = "aarch64")]
         crate::arch_impl::aarch64::context_switch::schedule_from_kernel();
@@ -100,9 +100,9 @@ pub mod context {
     }
     pub fn first_yield() -> u32 { FIRST_YIELD.with(Cell::get) }
     pub fn can_yield() -> bool { COUNT.with(|n| n.get() == 1) }
-    pub fn need_resched() -> bool { NEED.with(Cell::get) }
-    pub fn preempt_enable() { COUNT.with(|n| n.set(n.get() - 1)); }
-    pub fn preempt_disable() { COUNT.with(|n| n.set(n.get() + 1)); }
+    pub fn resched_wanted() -> bool { NEED.with(Cell::get) }
+    pub fn preemption_release() { COUNT.with(|n| n.set(n.get() - 1)); }
+    pub fn preemption_hold() { COUNT.with(|n| n.set(n.get() + 1)); }
     pub fn schedule() {
         assert_eq!(count(), 0, "scheduler entered with the I/O brake held");
         observe(Event::Yield);

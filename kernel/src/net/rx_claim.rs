@@ -44,7 +44,7 @@ pub fn drain(
 
         draining.store(false, SeqCst);
         if remaining == 0 {
-            crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+            crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
             return PollOutcome::BudgetExhausted;
         }
         if !requested.load(SeqCst) {

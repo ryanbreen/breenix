@@ -177,7 +177,7 @@ pub fn apply(vector: &DrawVector) {
         // structurally bounded to zero. Not observed to cause a stack overflow across this
         // rung's boot batteries; noted here rather than asserted safe by construction.
         Action::ForceResched => {
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             crate::task::scheduler::schedule();
         }
         Action::TimerSqueeze => {

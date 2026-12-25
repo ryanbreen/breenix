@@ -96,7 +96,7 @@ fn store(cpu: usize, sequence: u64, pc: u64, interrupts: bool, caller: bool) {
             name[..len].copy_from_slice(&bytes[..len]);
             (&raw const (*current).id).read_volatile()
         };
-        (tid, (&raw const (*data).preempt_count).read_volatile())
+        (tid, (&raw const (*data).context_count).read_volatile())
     };
     let (schedule_tick, queue_len, pinned_holds) = scheduler::cpu_progress_queue(cpu);
     let flags = u64::from(preempt) | (u64::from(interrupts) << 32) | (u64::from(caller) << 33);

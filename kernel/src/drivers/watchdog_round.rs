@@ -47,7 +47,7 @@ pub fn wait(ms: u64) -> Result<(), &'static str> {
         crate::arch_halt_with_interrupts();
         #[cfg(target_arch = "aarch64")]
         {
-            let _ = scheduler::check_and_clear_need_resched();
+            let _ = scheduler::take_resched_wanted();
             scheduler::schedule();
         }
         match scheduler::thread_state(tid) {

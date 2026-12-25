@@ -39,8 +39,8 @@ fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 mod per_cpu {
-    pub fn preempt_disable() {}
-    pub fn preempt_enable() {}
+    pub fn preemption_hold() {}
+    pub fn preemption_release() {}
 }
 mod task {
     pub mod scheduler {

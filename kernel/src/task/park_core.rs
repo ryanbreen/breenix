@@ -741,10 +741,10 @@ pub enum ExitSwitch {
 /// off the run queues. A wait word in any other phase keeps the rule that
 /// came before E2.3: `Parked` has committed, `Idle` is a wait not on
 /// [`wait`], and an ended word's scheduler wake follows its arrival.
-pub const fn exit_switch(thread: ExitThread, need_resched: bool) -> ExitSwitch {
+pub const fn exit_switch(thread: ExitThread, resched_wanted: bool) -> ExitSwitch {
     match thread {
-        ExitThread::Runnable if need_resched => ExitSwitch::Preempt,
-        ExitThread::BlockedOnIo(Phase::Parking) if need_resched => ExitSwitch::Requeue,
+        ExitThread::Runnable if resched_wanted => ExitSwitch::Preempt,
+        ExitThread::BlockedOnIo(Phase::Parking) if resched_wanted => ExitSwitch::Requeue,
         ExitThread::Runnable | ExitThread::BlockedOnIo(Phase::Parking) => ExitSwitch::Resume,
         ExitThread::BlockedOnIo(_) | ExitThread::Blocked | ExitThread::Terminated => ExitSwitch::SwitchOut,
     }

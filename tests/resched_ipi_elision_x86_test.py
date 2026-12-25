@@ -170,7 +170,7 @@ def idle_loop_order():
     poll = loop.find("idle_poll_for_work(")
     mask = loop.find("interrupts::disable()", poll)
     asleep = loop.find("idle_mark_asleep(", mask)
-    gate = loop.find("if crate::task::scheduler::is_need_resched()", asleep)
+    gate = loop.find("if crate::task::scheduler::is_resched_wanted()", asleep)
     requested = loop.find("resched_requested_here()", gate)
     queued = loop.find("has_queued_work_here()", gate)
     halt = loop.find("enable_and_hlt()", gate)
@@ -209,7 +209,7 @@ thread_local! {
 fn current_cpu_id_raw() -> usize { CPU.with(Cell::get) }
 mod rq { pub fn idle_published(cpu: usize) -> bool { cpu == 1 } }
 /// The local flag and the IRQ inbox: neither is written by a remote enqueue.
-fn is_need_resched() -> bool { false }
+fn is_resched_wanted() -> bool { false }
 fn send_reschedule_vector_x86(_target: usize) { SENT.store(true, Ordering::SeqCst); }
 fn write_notices() {}
 #[allow(dead_code)]

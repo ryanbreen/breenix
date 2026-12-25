@@ -25,7 +25,7 @@ L2_BLOCK_SIZE    = 2M;
 /* CPU 0's kernel_main stack on QEMU: the idle/exception half of per-CPU stack
  * slot 0 (constants.rs percpu_kernel_stack_top(0) and
  * percpu_kernel_stack_bottom(0), RAM at 0x4000_0000), the stack init_idle
- * gives swapper/0. Its lowest 32 bytes hold the custody canary, record and
+ * gives idle/0. Its lowest 32 bytes hold the custody canary, record and
  * sentinel (percpu_custody RESERVED_HALF_BOTTOM_BYTES). kernel_main used to
  * run on the 64 KiB .bss.boot stack directly above the boot page tables,
  * while its deepest direct-call path (the BreenFS mount's journal replay) is

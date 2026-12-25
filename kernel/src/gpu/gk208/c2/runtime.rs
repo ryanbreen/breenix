@@ -80,9 +80,9 @@ impl Access for Io {
 }
 impl observe::CounterAccess for Io {
     fn endpoint_scope<R>(&mut self, f:impl FnOnce(&mut Self)->R)->R {
-        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preemption_hold();
         let result=crate::arch_without_interrupts(|| f(self));
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
         result
     }
     fn record(&mut self,stage:&str,raw:&[(u32,u32)]) {

@@ -353,6 +353,6 @@ pub fn handle_interrupt(irq: u8) {
     // Write-one-to-clear: acknowledge exactly what was read.
     outw(isr, status);
     if status & INT_RX != 0 {
-        crate::task::softirqd::raise_softirq(crate::task::softirqd::SoftirqType::NetRx);
+        crate::task::deferred_work::post_deferred(crate::task::deferred_work::DeferredKind::NetRx);
     }
 }

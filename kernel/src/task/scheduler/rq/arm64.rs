@@ -108,7 +108,7 @@ impl Dispatch {
     }
 
     pub(crate) fn set_need_resched_inner(&self) {
-        scheduler::set_need_resched();
+        scheduler::set_resched_wanted();
     }
 
     pub(crate) fn resolve_pending_next_locked(&mut self) {
@@ -135,7 +135,7 @@ impl Dispatch {
                     thread.set_ready();
                     self.state().pending_next = None;
                     self.requeue_thread_after_save(tid);
-                    scheduler::set_need_resched();
+                    scheduler::set_resched_wanted();
                     #[cfg(feature = "boot_tests")]
                     crate::task::strand_oracle::note_pending_next_resolved(tid);
                 }
@@ -374,7 +374,7 @@ impl Dispatch {
         let next = chosen.unwrap_or(idle);
         #[cfg(feature = "boot_tests")]
         if withheld && old == idle && next == idle {
-            scheduler::set_need_resched();
+            scheduler::set_resched_wanted();
         }
         let current_can_stay = requeue
             && !pinned_away

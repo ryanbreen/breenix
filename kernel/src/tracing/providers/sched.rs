@@ -245,7 +245,7 @@ pub const DISPATCH_ABANDON: u16 = ((PROVIDER_ID as u16) << 8) | (PROBE_DISPATCH_
 ///   planning/green-program/sockets/772-DIAG-2026-09-03.md measured this
 ///   arm at 84.7-97.6% of the kernel-blocked identical-frame saves.
 /// * `*Preempt` -- the current thread was neither blocked nor terminated, so
-///   gate 4 admitted on `need_resched` and the switch is discretionary.
+///   gate 4 admitted on `resched_wanted` and the switch is discretionary.
 ///
 /// The two are read off the same boolean gate 4 computes, so the split is that
 /// gate's own boundary and not a second predicate.
@@ -253,21 +253,21 @@ pub const DISPATCH_ABANDON: u16 = ((PROVIDER_ID as u16) << 8) | (PROBE_DISPATCH_
 #[repr(u8)]
 pub enum DispatchSaveReason {
     /// Userspace frame saved by `save_current_thread_context_with_guard`,
-    /// admitted on `need_resched`.
+    /// admitted on `resched_wanted`.
     UserPreempt = 0,
     /// Userspace frame saved by `save_current_thread_context_with_guard`,
     /// admitted because the current thread is blocked or terminated.
     UserMandatory = 1,
     /// Blocked-in-syscall kernel frame saved by
     /// `save_kernel_context_with_guard` -- the save side of the #772 proxy --
-    /// admitted on `need_resched`.
+    /// admitted on `resched_wanted`.
     KernelBlockedPreempt = 2,
     /// Blocked-in-syscall kernel frame saved by
     /// `save_kernel_context_with_guard`, admitted because the current thread is
     /// blocked or terminated.
     KernelBlockedMandatory = 3,
     /// Pure kernel thread frame saved by `save_kthread_context`, admitted on
-    /// `need_resched`.
+    /// `resched_wanted`.
     KthreadPreempt = 4,
     /// Pure kernel thread frame saved by `save_kthread_context`, admitted
     /// because the current thread is blocked or terminated.
@@ -470,7 +470,7 @@ pub enum DispatchAbandonSite {
     ExceptionGeneralProtection = 13,
     /// `deliver_signals_on_user_return`, for a return with no switch: a
     /// signal terminated the process on an interrupt-return arm that performed
-    /// no switch -- gate 4's `!need_resched && !blocked` return, which calls
+    /// no switch -- gate 4's `!resched_wanted && !blocked` return, which calls
     /// the same helper.
     IdleSignalTerminatedOnReturn = 14,
     /// `deliver_signals_on_user_return`, for a return with no switch: the

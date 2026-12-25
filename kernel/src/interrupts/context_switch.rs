@@ -6,6 +6,7 @@
 
 #![cfg(target_arch = "x86_64")]
 
+use crate::arch_impl::context_count::RETURN_WINDOW;
 use crate::task::process_context::{
     is_kernel_code_selector, restore_userspace_context, RestoreError,
     SavedRegisters,
@@ -157,6 +158,31 @@ impl Drop for ReturnUserTime {
     }
 }
 
+/// Whether this interrupt return must not switch threads. A wanted reschedule
+/// stays wanted, for the exit after the one that is barred.
+///
+/// It is stricter than `can_schedule`, which lets a blocked or terminated
+/// thread go whatever the count says:
+///
+/// * In an open return window, the interrupted code is the entry stub, half way
+///   through loading a user's registers. A switch would save that mixture as
+///   the thread's state.
+/// * A return into the kernel with anything held goes back to the holder. It
+///   may have marked its thread blocked under a lock that the next thread
+///   would spin on, on this same CPU.
+///
+/// A return to user mode is past every hold, so there the count has nothing to
+/// add to what `can_schedule` read from it.
+#[inline]
+fn switch_barred(from_userspace: bool) -> bool {
+    let count = crate::per_cpu::context_count();
+    if count & RETURN_WINDOW != 0 {
+        crate::trace_count!(DISPATCH_GATE_PREEMPT_ACTIVE);
+        return true;
+    }
+    !from_userspace && count != 0
+}
+
 /// Check if rescheduling is needed and perform context switch if necessary
 ///
 /// This is called from the assembly interrupt return path and is the
@@ -181,7 +207,6 @@ pub extern "C" fn check_need_resched_and_switch(
     // CPU, so the CPU is off that switch's outgoing stack; it also takes any
     // reschedule another CPU asked of it.
     crate::task::scheduler::note_x86_interrupt_return(crate::per_cpu::cpu_id());
-    // CRITICAL: Only schedule when returning to userspace with preempt_count == 0
     if !crate::per_cpu::can_schedule(interrupt_frame.code_segment.0 as u64) {
         return;
     }
@@ -193,50 +218,7 @@ pub extern "C" fn check_need_resched_and_switch(
     // only when switching away.
     let from_userspace = (interrupt_frame.code_segment.0 & 3) == 3;
 
-    // CRITICAL: Check if preemption is enabled before attempting context switch.
-    // Syscalls call preempt_disable() at entry, so if preempt_count > 0, we must NOT
-    // switch away. The bits 0-27 hold the actual count, bit 28 is PREEMPT_ACTIVE.
-    let preempt_count = crate::per_cpu::preempt_count();
-    let preempt_count_value = preempt_count & 0x0FFFFFFF; // Mask out PREEMPT_ACTIVE bit
-    if preempt_count_value > 0 && !from_userspace {
-        // Preemption disabled while in kernel - don't context switch.
-        // The thread is executing a syscall or other non-preemptible kernel code.
-        // Leave need_resched set so we try again after preempt_enable().
-        return;
-    }
-
-    // CRITICAL FIX: Check PREEMPT_ACTIVE early, BEFORE calling schedule().
-    // PREEMPT_ACTIVE (bit 28) is set in syscall/entry.asm during syscall return
-    // to protect the register restoration sequence. If set, we're in the middle
-    // of returning from a syscall and must NOT attempt a context switch.
-    //
-    // Previously, this check happened AFTER schedule() was called, which mutated
-    // the scheduler's current_thread state. Then the early return left the
-    // scheduler thinking the idle thread was running when actually the userspace
-    // thread was still active. This caused the entire scheduler to become stuck.
-    //
-    // The fix: Check preempt_active BEFORE schedule() to avoid state corruption.
-    let preempt_count = crate::per_cpu::preempt_count();
-    let preempt_active = (preempt_count & 0x10000000) != 0; // Bit 28
-
-    if preempt_active {
-        // PREEMPT_ACTIVE is set during syscall return while registers are being restored.
-        // We must NOT context switch during this critical window, regardless of whether
-        // the interrupt frame shows userspace or kernel CS.
-        //
-        // Previously this only checked `from_userspace && preempt_active`, which missed
-        // the case where we're in kernel mode (CS=0x08) but PREEMPT_ACTIVE is set because
-        // we're in the middle of setting up the interrupt frame for userspace return.
-        // In that case, doing a context switch would corrupt partially-restored registers.
-        //
-        // NOTE: No logging here - we're in IRQ context and logging can deadlock.
-        //
-        // #772 diagnostics: `kernel/src/syscall/entry.asm` makes its
-        // reschedule call before it sets PREEMPT_ACTIVE and masks interrupts
-        // until the bit is clear again, so no call should return here.
-        // Counting the exits makes that measurable rather than only readable
-        // off the assembly.
-        crate::trace_count!(DISPATCH_GATE_PREEMPT_ACTIVE);
+    if switch_barred(from_userspace) {
         return;
     }
 
@@ -246,55 +228,23 @@ pub extern "C" fn check_need_resched_and_switch(
     // per_cpu::can_schedule()'s deliberately narrower four-variant set
     // (per_cpu.rs's own comment on that narrowing names the reason).
     //
-    // Recognizing BlockedOnIO here is safe for a reason specific to THIS
-    // site, not a blanket claim about the state itself (#673 review, MA2):
-    // this check runs strictly AFTER the `preempt_count_value > 0 &&
-    // !from_userspace` early return above, so by the time we reach it,
-    // either preempt_count is already zero or we entered from userspace --
-    // never mid-brake. Every x86 producer of BlockedOnIO (the
-    // WaitQueue-based `begin_wait(BlockedOnIO)` sites in
-    // drivers/virtio/{block,block_mmio,sound,sound_mmio}.rs and
-    // syscall/graphics.rs, and the scheduler-internal
-    // `block_current_for_io_with_timeout()` the Completion-based device
-    // waits use, task/scheduler.rs) sets the state only immediately before
-    // handing off to the scheduler (`schedule_current_wait()` or an inline
-    // `schedule()` call), so a thread is never observably BlockedOnIO while
-    // still holding a brake it needs this check to respect. That includes
-    // #673's own production-init brake:
-    // `Completion::wait_timeout_uninterruptible()` (task/completion.rs, used
-    // by the ext2 read's `wait_for_completion()`, drivers/virtio/block.rs)
-    // explicitly calls `preempt_enable()` before setting BlockedOnIO and
-    // restores the brake afterward, so this site seeing BlockedOnIO here
-    // never coincides with the brake being up. This half of the widening
-    // ships in every x86 profile, `boot_tests`/`testing` included, not only
-    // the shipped production one.
-    //
-    // per_cpu::can_schedule() (M5) narrows differently: it is called from
-    // the timer interrupt with no equivalent preceding preempt-count gate of
-    // its own, so it cannot rely on the same "never mid-brake" argument --
-    // see its own comment for why BlockedOnIO stays out there (#666, #508,
-    // the still-open gap between preempt_count and scheduling admission
-    // during a boot-thread disk-completion wait). The two sites are not
-    // inconsistent: each recognizes the family that is provably safe for
-    // where it sits.
-    //
     // The decision is `task::park::apply_exit_switch`, the one the ARM64 exit
-    // makes too (E2.3, design §3.5). It reads need_resched, so the flag is
+    // makes too (E2.3, design §3.5). It reads resched_wanted, so the flag is
     // taken first. A wait on `task::park` publishes BlockedOnIO before its
     // signal and deadline checks and its commit, at its baseline; until it
     // commits it is runnable, so the decision returns it to running and the
     // switch below requeues it instead of switching it out.
     //
     // Check if reschedule is needed
-    // CRITICAL: If current thread is blocked/terminated, we MUST schedule regardless of need_resched.
+    // CRITICAL: If current thread is blocked/terminated, we MUST schedule regardless of resched_wanted.
     // A blocked thread cannot continue running - we must switch to another thread.
-    let need_resched = scheduler::check_and_clear_need_resched();
+    let resched_wanted = scheduler::take_resched_wanted();
     let mut current_thread_blocked_or_terminated =
-        scheduler::current_thread_exit_switch(need_resched) == crate::task::park::ExitSwitch::SwitchOut;
+        scheduler::current_thread_exit_switch(resched_wanted) == crate::task::park::ExitSwitch::SwitchOut;
 
     // A stopped process's thread is held off Ring 3 here, before the switch
     // decision, so the mandatory switch below saves its user context for
-    // SIGCONT to resume. Signal delivery arms need_resched for it, so the
+    // SIGCONT to resume. Signal delivery arms resched_wanted for it, so the
     // ordinary tick, with no reschedule pending, does not pay for the check.
     // A process manager busy on another CPU is retried by self-IPI, taken at
     // the first instruction boundary in Ring 3, rather than left to the
@@ -305,7 +255,7 @@ pub extern "C" fn check_need_resched_and_switch(
     // copies of its row's signal state say whether there is one, so any
     // other switch does not wait for that lock.
     if from_userspace
-        && need_resched
+        && resched_wanted
         && !current_thread_blocked_or_terminated
         && crate::per_cpu::current_thread().is_some_and(|thread| thread.signals.mirror.stop_possible())
     {
@@ -315,14 +265,14 @@ pub extern "C" fn check_need_resched_and_switch(
             ) {
                 Some(held) => current_thread_blocked_or_terminated = held,
                 None => {
-                    scheduler::set_need_resched();
+                    scheduler::set_resched_wanted();
                     scheduler::retry_after_interrupts_x86();
                     return;
                 }
             }
         }
     }
-    if !need_resched && !current_thread_blocked_or_terminated {
+    if !resched_wanted && !current_thread_blocked_or_terminated {
         // No reschedule needed, but check for pending signals before returning to userspace
         if from_userspace {
             check_and_deliver_signals_for_current_thread(saved_regs, interrupt_frame);
@@ -335,7 +285,7 @@ pub extern "C" fn check_need_resched_and_switch(
     // installed for this same thread.
     //
     // This used to be a refusal: candidate A spent a one-shot per dispatch,
-    // re-armed `need_resched` and returned to the thread. R115 removed that arm.
+    // re-armed `resched_wanted` and returned to the thread. R115 removed that arm.
     // Ruling R113 (2026-09-03) retired the proxy, because
     // planning/green-program/sockets/772-DIAG-2026-09-03.md symbolised the
     // two addresses this population sits on as the wait loop's own park points
@@ -466,10 +416,6 @@ pub extern "C" fn check_need_resched_and_switch(
         // Save current thread's context if coming from userspace
         // CRITICAL: If save fails, we MUST NOT switch contexts!
         // Switching without saving would cause the process to return to stale RIP (entry point)
-        //
-        // NOTE: PREEMPT_ACTIVE check was moved earlier in this function (before schedule() call)
-        // to prevent scheduler state corruption. If we reach here from userspace, we know
-        // preempt_active is false (otherwise we would have returned early).
 
         // Check if current thread is blocked in syscall (pause/waitpid)
         let (blocked_in_syscall, old_thread_is_user, old_thread_terminated) =
@@ -484,7 +430,7 @@ pub extern "C" fn check_need_resched_and_switch(
 
         // #772 diagnostics: which gate admitted this switch. The blocked or
         // terminated arm is the mandatory switch the refusal is conjoined out
-        // of; anything else got here on `need_resched`. This is the same
+        // of; anything else got here on `resched_wanted`. This is the same
         // boolean the refusal itself tests, so the split is exactly the
         // refusal's visibility boundary.
         let save_mandatory = current_thread_blocked_or_terminated;
@@ -507,7 +453,7 @@ pub extern "C" fn check_need_resched_and_switch(
                 // Roll back the committed switch and re-arm rescheduling.
                 scheduler::abort_dispatch_and_resume(new_thread_id, old_thread_id);
                 trace_dispatch_abandon(DispatchAbandonSite::RollbackSaveFailed);
-                scheduler::set_need_resched();
+                scheduler::set_resched_wanted();
                 return;
             }
         } else if !from_userspace && (blocked_in_syscall || old_thread_is_user) {
@@ -583,18 +529,6 @@ pub extern "C" fn check_need_resched_and_switch(
         }
 
         // NOTE: Don't log here - this is on the hot path and can affect timing
-
-        // CRITICAL: Clear PREEMPT_ACTIVE after context switch completes
-        // PREEMPT_ACTIVE (bit 28) is set in syscall/entry.asm to protect register
-        // restoration during syscall return. When we switch to a different thread,
-        // that flag should NOT persist - the NEW thread is not in syscall return.
-        //
-        // Without this, PREEMPT_ACTIVE would carry over to the new thread, causing:
-        // 1. can_schedule() to return false (blocks scheduling)
-        // 2. Exception handlers to need the bypass workaround
-        //
-        // Linux clears this in schedule_tail() after context switch.
-        crate::per_cpu::clear_preempt_active();
 
         // Reset the timer quantum for the new thread: its own, which its
         // nice value sets (`Thread::quantum_ticks`).
@@ -821,7 +755,7 @@ fn switch_to_thread(
         if crate::tls::switch_tls(thread_id).is_err() {
             scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
             trace_dispatch_abandon(DispatchAbandonSite::RollbackTls);
-            scheduler::set_need_resched();
+            scheduler::set_resched_wanted();
             return;
         }
     }
@@ -950,11 +884,11 @@ fn refuse_user_dispatch(
         RootRefusal::ManagerBusy => {
             scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
             trace_dispatch_abandon(DispatchAbandonSite::RollbackRootLock);
-            scheduler::set_need_resched();
+            scheduler::set_resched_wanted();
             scheduler::retry_after_interrupts_x86();
         }
         RootRefusal::Unpublished => {
-            scheduler::set_need_resched();
+            scheduler::set_resched_wanted();
             setup_idle_return(interrupt_frame);
             scheduler::switch_to_idle();
             trace_dispatch_abandon(if in_kernel {
@@ -969,7 +903,7 @@ fn refuse_user_dispatch(
         }
         RootRefusal::NoRoot => {
             scheduler::with_thread_mut(thread_id, |thread| thread.set_terminated());
-            scheduler::set_need_resched();
+            scheduler::set_resched_wanted();
             setup_idle_return(interrupt_frame);
             scheduler::switch_to_idle();
             trace_dispatch_abandon(if in_kernel {
@@ -1117,12 +1051,7 @@ pub(crate) fn setup_idle_return(interrupt_frame: &mut InterruptStackFrame) {
         crate::per_cpu::set_saved_process_cr3(0);
         crate::per_cpu::set_next_cr3(0);
 
-        // CRITICAL FIX: Clear PREEMPT_ACTIVE when switching to idle!
-        // PREEMPT_ACTIVE (bit 28) is set during syscall return to protect register
-        // restoration. When we switch to the idle thread, we MUST clear it - otherwise
-        // can_schedule() will return false and block all future scheduling attempts,
-        // leaving the system stuck in the idle loop unable to switch to ready threads.
-        crate::per_cpu::clear_preempt_active();
+        crate::per_cpu::clear_return_guard();
     }
     log::trace!("Set up return to idle loop");
 }
@@ -1248,7 +1177,7 @@ fn restore_userspace_thread_context(
                 }
                 scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
                 trace_dispatch_abandon(DispatchAbandonSite::RollbackFirstEntry);
-                scheduler::set_need_resched();
+                scheduler::set_resched_wanted();
             }
         }
         return;
@@ -1314,7 +1243,7 @@ fn restore_userspace_thread_context(
             // the IRETQ #GP.
             let _ = crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
             crate::task::scheduler::terminate_thread(thread_id);
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             setup_idle_return(interrupt_frame);
             crate::task::scheduler::switch_to_idle();
             trace_dispatch_abandon(DispatchAbandonSite::IdleRestoreError);
@@ -1529,7 +1458,7 @@ pub fn idle_loop() -> ! {
         // progress or work waits for this CPU: one pass a wake drained a large
         // exited space at 16 leaves per 5 ms tick (DEV-359(3)(b)).
         crate::task::process_task::reclaim_while_idle(|| {
-            crate::task::scheduler::is_need_resched()
+            crate::task::scheduler::is_resched_wanted()
                 || crate::task::scheduler::resched_requested_here()
                 || crate::task::scheduler::queued_here_published()
         });
@@ -1554,7 +1483,7 @@ pub fn idle_loop() -> ! {
         // awake, so a thread queued here was not sent the interrupt that would
         // have ended the drain (`scheduler::resched_elided_x86`).
         crate::serial::drain_log_while(|| {
-            !crate::task::scheduler::is_need_resched() && !crate::task::scheduler::resched_requested_here()
+            !crate::task::scheduler::is_resched_wanted() && !crate::task::scheduler::resched_requested_here()
         });
         // With interrupts enabled, poll the lock-free signs of work for a
         // while before halting: a request posted here, a wake inbox entry or
@@ -1562,7 +1491,7 @@ pub fn idle_loop() -> ! {
         if poll {
             poll = false;
             crate::task::scheduler::idle_poll_for_work(cpu, || {
-                crate::task::scheduler::is_need_resched()
+                crate::task::scheduler::is_resched_wanted()
                     || crate::task::scheduler::resched_requested_here()
                     || crate::task::scheduler::queued_here_published()
             });
@@ -1584,11 +1513,11 @@ pub fn idle_loop() -> ! {
         // the next interrupt's return.
         x86_64::instructions::interrupts::disable();
         crate::task::scheduler::idle_mark_asleep(cpu);
-        if crate::task::scheduler::is_need_resched()
+        if crate::task::scheduler::is_resched_wanted()
             || crate::task::scheduler::resched_requested_here()
             || crate::task::scheduler::has_queued_work_here()
         {
-            crate::task::scheduler::set_need_resched();
+            crate::task::scheduler::set_resched_wanted();
             // SAFETY: the reschedule vector's gate is the reschedule entry,
             // which saves the 15 general-purpose registers and restores them;
             // it returns here with interrupts masked, as they are now.

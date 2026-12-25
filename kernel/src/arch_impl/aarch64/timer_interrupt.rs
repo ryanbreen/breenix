@@ -11,8 +11,8 @@
 //! 1. Timer fires (IRQ 27 = virtual timer PPI)
 //! 2. GIC routes interrupt to handle_irq()
 //! 3. handle_irq() calls timer_interrupt_handler()
-//! 4. Handler updates time, checks quantum, sets need_resched
-//! 5. On exception return, check need_resched and perform context switch if needed
+//! 4. Handler updates time, checks quantum, sets resched_wanted
+//! 5. On exception return, check resched_wanted and perform context switch if needed
 
 use crate::task::scheduler;
 use super::exception_frame::Aarch64ExceptionFrame;
@@ -166,7 +166,7 @@ pub static TIMER_TICK_DAIF: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// If CPU 0 stops receiving interrupts, its count will stall while others advance.
 pub static TIMER_TICK_COUNT: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
-/// Per-CPU idle loop iteration counter, incremented before each WFI.
+/// Per-CPU idle loop iteration counter, incremented once per pass.
 /// If CPU 0 stops receiving timer interrupts but this counter advances,
 /// it means CPU 0 IS in the idle loop and WFI returns (probably due to
 /// non-timer interrupts) but the timer interrupt is not being delivered.
@@ -186,12 +186,12 @@ pub static TIMER_TICK_HW_COUNT: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8
 /// Bit 0: ENABLE, Bit 1: IMASK, Bit 2: ISTATUS.
 pub static TIMER_TICK_CNTV_CTL: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
-/// CPU 0's CNTV_CVAL_EL0 after the last arm_timer call.
+/// CPU 0's CNTV_CVAL_EL0 at the last timer tick.
 /// This is the absolute compare value — the counter value at which the timer
 /// should fire next. If CNTVCT > CVAL, the timer has expired.
 pub static CPU0_LAST_CVAL: AtomicU64 = AtomicU64::new(0);
 
-/// CPU 0's CNTVCT_EL0 immediately after arm_timer set the new CVAL.
+/// CPU 0's CNTVCT_EL0 read beside CPU0_LAST_CVAL.
 /// Comparing CVAL - CNTVCT_AT_ARM should yield ~TICKS_PER_INTERRUPT (24000).
 pub static CPU0_LAST_CNTVCT: AtomicU64 = AtomicU64::new(0);
 
@@ -476,28 +476,7 @@ pub fn init() {
         }
     } else {
         // Non-VMware (Parallels, QEMU): use the selected timer only.
-        //
-        // CRITICAL: Set IMASK=1 before the first arm to establish HVF vtimer protocol.
-        // On Apple HVF, the VMM tracks whether the guest has acknowledged timer
-        // interrupts via the IMASK bit in CNTV_CTL. Linux's clockevents init always
-        // writes CTL with IMASK set (shutdown state) before the first set_next_event.
-        // Without this, HVF may not properly initialize vtimer tracking for this CPU,
-        // causing PPI 27 to stop being delivered after a few ticks.
-        if crate::platform_config::use_physical_timer() {
-            unsafe {
-                // Write ENABLE=1, IMASK=1 — tells HVF "guest is managing the timer"
-                core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-                core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-            }
-        } else {
-            unsafe {
-                // Write ENABLE=1, IMASK=1 — tells HVF "guest is managing the timer"
-                core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-                core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-            }
-        }
-
-        // Now arm: writes CVAL (future) + CTL=1 (ENABLE=1, IMASK=0) — unmasks
+        prepare_first_arm();
         arm_timer(ticks_per_interrupt);
         let irq = timer_irq();
         gic::Gicv2::enable_irq(irq as u8);
@@ -598,47 +577,68 @@ fn fine_deadline_due(cpu: usize) -> bool {
     next <= crate::signal::monotonic_nanos()
 }
 
-/// Arm the timer to fire after `ticks` counter increments from now.
-///
-/// Uses CVAL (absolute compare value) instead of TVAL, and never disables the
-/// timer (ENABLE stays 1 at all times). The re-arm sequence is:
-///   1. Read current counter (CNTVCT or CNTPCT)
-///   2. Write CVAL = counter + ticks (future deadline)
-///   3. Write CTL = 1 (ENABLE=1, IMASK=0) — unmasks the timer
-///
-/// This matches Linux's `set_next_event` pattern. The caller (timer interrupt
-/// handler) sets IMASK=1 at handler entry to acknowledge the interrupt to the
-/// hypervisor's vtimer masking logic, then this function clears IMASK when the
-/// new deadline is safely in the future (ISTATUS=0).
-
+/// Arm the timer to interrupt `ticks` counts from now, or sooner for a fine
+/// deadline.
 fn arm_timer(ticks: u64) {
-    let ticks = fine_interval(ticks, false);
+    start_timer(fine_interval(ticks, false));
+}
+
+/// Set the timer that this platform uses to interrupt in `ticks` counts. Its
+/// output is a level that stays high while the counter has reached the compare
+/// value (Arm DDI 0487, "Operation of the CompareValue views of the timers"), so
+/// this also ends an interrupt that it raised.
+fn start_timer(ticks: u64) {
     if crate::platform_config::use_physical_timer() {
-        unsafe {
-            // Read current physical counter
-            let cnt: u64;
-            core::arch::asm!("mrs {}, cntpct_el0", out(reg) cnt, options(nomem, nostack));
-            // Write absolute compare value
-            let cval = cnt.wrapping_add(ticks);
-            core::arch::asm!("msr cntp_cval_el0, {}", in(reg) cval, options(nomem, nostack));
-            // Enable and unmask: ENABLE=1, IMASK=0 → CTL=1
-            core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
+        start_physical_timer(ticks);
+        super::irq_mask_account::armed(ticks);
     } else {
-        unsafe {
-            // Read current virtual counter
-            let cnt: u64;
-            core::arch::asm!("mrs {}, cntvct_el0", out(reg) cnt, options(nomem, nostack));
-            // Write absolute compare value (matches Linux's set_next_event)
-            let cval = cnt.wrapping_add(ticks);
-            core::arch::asm!("msr cntv_cval_el0, {}", in(reg) cval, options(nomem, nostack));
-            // Enable and unmask: ENABLE=1, IMASK=0 → CTL=1
-            core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
+        // The countdown it writes is a signed 32-bit value: a longer time
+        // would be read as one that has passed.
+        super::timer::arm_timer(ticks.min(i32::MAX as u64));
     }
-    super::irq_mask_account::armed(ticks);
+}
+
+/// The physical timer's part of `start_timer`, by its compare value.
+fn start_physical_timer(ticks: u64) {
+    // SAFETY: this CPU's own timer registers. ENABLE=1, IMASK=0.
+    unsafe {
+        let now: u64;
+        core::arch::asm!("isb", "mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack));
+        core::arch::asm!("msr cntp_cval_el0, {}", in(reg) now.saturating_add(ticks), options(nomem, nostack));
+        core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
+    }
+}
+
+/// Ready this CPU's timer for its first arm: turn it off. Its registers' reset
+/// values are unknown, and a stale compare value would interrupt at once.
+fn prepare_first_arm() {
+    // SAFETY: this CPU's own timer registers. ENABLE=0.
+    unsafe {
+        if crate::platform_config::use_physical_timer() {
+            core::arch::asm!("msr cntp_ctl_el0, xzr", options(nomem, nostack));
+        }
+        core::arch::asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack));
+    }
+}
+
+/// The timer interrupt's own acknowledge and next arm. Moving the compare value
+/// past the counter lowers the timer's output, and that is the acknowledge. It
+/// counts from now and not from the last deadline: ticks that a late interrupt
+/// missed are made up by the global tick, which follows the counter.
+fn acknowledge_and_rearm() {
+    let ticks = fine_interval(TICKS_PER_INTERRUPT.load(Ordering::Relaxed), true);
+    if crate::platform_config::is_vmware() {
+        arm_both_timers(ticks);
+    } else {
+        start_timer(ticks);
+    }
+}
+
+/// Arm the virtual and the physical timer. VMware delivers one of the two, and
+/// both are enabled there.
+fn arm_both_timers(ticks: u64) {
+    super::timer::arm_timer(ticks.min(i32::MAX as u64));
+    start_physical_timer(ticks);
 }
 
 /// The idle loop, with interrupts masked, waits next with its tick stopped:
@@ -664,14 +664,10 @@ pub fn arm_idle_wait(from: u64, ns: u64, ahead: impl FnOnce(u64, u64) -> u64) ->
     due
 }
 
-/// Have this CPU's virtual timer interrupt no more until it is armed again: the
-/// state it is in before its first arm (`init`).
+/// Have this CPU's virtual timer raise no interrupt.
 fn turn_virtual_timer_off() {
-    // SAFETY: writes this CPU's own timer register. ENABLE=1, IMASK=1.
-    unsafe {
-        core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-        core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-    }
+    // SAFETY: this CPU's own timer register. ENABLE=0.
+    unsafe { core::arch::asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack)) };
 }
 
 /// Have this CPU's virtual timer interrupt at `compare`, or now if it has passed.
@@ -760,7 +756,7 @@ fn trace_kernel_resume_timer_irq(frame: &Aarch64ExceptionFrame, kind: u16) {
 /// 2. CPU 0 only: updates global wall clock time
 /// 3. CPU 0 only: polls keyboard input
 /// 4. All CPUs: decrements per-CPU time quantum
-/// 5. CPU 0 only: sets need_resched if quantum expired (Phase 2: only CPU 0 schedules)
+/// 5. CPU 0 only: sets resched_wanted if quantum expired (Phase 2: only CPU 0 schedules)
 #[no_mangle]
 pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     // Fatal takeover ends peer scheduling once their device accesses have drained.
@@ -830,81 +826,9 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
         }
     }
 
-    // Mask the timer interrupt at the source (set IMASK=1, keep ENABLE=1).
-    // This de-asserts the PPI line, which signals the hypervisor (Parallels/HVF)
-    // that the guest has acknowledged the interrupt. Without this, the HVF
-    // vtimer stays permanently masked because it never sees the guest acknowledge.
-    // Linux does the same: arch_timer_handler_virt sets IMASK before calling
-    // the clockevents handler.
-    //
-    // For VMware: write to BOTH virtual and physical timer CTLs (matching the
-    // existing dual-write pattern since we don't know which timer fires).
-    // For QEMU/Parallels: write to virtual timer only.
-    if crate::platform_config::is_vmware() {
-        unsafe {
-            // CTL = ENABLE(1) | IMASK(1<<1) = 0b11 = 3
-            core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-            core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-    } else {
-        unsafe {
-            // CTL = ENABLE(1) | IMASK(1<<1) = 0b11 = 3
-            core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-    }
+    acknowledge_and_rearm();
 
-    // arm_timer at the TOP of the handler — unconditional re-arm before any
-    // handler work, to prevent IMASK death if the handler hangs.
-    //
-    // Added in PR #336 after review; original fix in commit e4e16b68
-    // (2026-03-29): "move arm_timer to top of handler — prevents IMASK death
-    // when handler work hangs".
-    //
-    // Invariant: after the IMASK=1 write above (which tells HVF the guest is
-    // acknowledging the interrupt), the very next thing is an unconditional
-    // re-arm that clears IMASK and sets a future CVAL. This MUST happen
-    // BEFORE any potentially-blocking handler work (keyboard poll, USB XHCI
-    // poll, scheduler bookkeeping). If the handler later hangs on a lock,
-    // the timer is already re-armed with IMASK=0 so the CPU's vtimer keeps
-    // ticking instead of dying permanently.
-    //
-    // So keep the re-arm here: don't move it later in the handler ("just a
-    // quick poll first, then arm" has been tried and regresses to
-    // IMASK-death), don't gate it on any condition (every timer-handler entry
-    // re-arms, unconditionally, even if the previous arm happened 1µs ago),
-    // and don't replace the direct CNTV_CTL=1 + CVAL write with an arm
-    // function that could take a lock.
-    //
-    // Diagnostic proof of the IMASK-death class is in the e4e16b68 commit
-    // message: `timer_ctl[0]=0x7 (ENABLE=1, IMASK=1, ISTATUS=1)` on a dead
-    // CPU0 before the fix. See also planning/cpu0-user-guard-autopsy
-    // for the broader CPU0-liveness story.
-    let ticks = fine_interval(TICKS_PER_INTERRUPT.load(Ordering::Relaxed), true);
-    if crate::platform_config::is_vmware() {
-        // VMware: re-arm both timers using CVAL (absolute compare value)
-        unsafe {
-            let vcnt: u64;
-            core::arch::asm!("mrs {}, cntvct_el0", out(reg) vcnt, options(nomem, nostack));
-            let vcval = vcnt.wrapping_add(ticks);
-            core::arch::asm!("msr cntv_cval_el0, {}", in(reg) vcval, options(nomem, nostack));
-            core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
-            let pcnt: u64;
-            core::arch::asm!("mrs {}, cntpct_el0", out(reg) pcnt, options(nomem, nostack));
-            let pcval = pcnt.wrapping_add(ticks);
-            core::arch::asm!("msr cntp_cval_el0, {}", in(reg) pcval, options(nomem, nostack));
-            core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-        super::irq_mask_account::armed(ticks);
-    } else {
-        arm_timer(ticks);
-    }
-    // ═══════════════════════════════════════════════════════════════════════
-
-    // Snapshot CNTV_CTL_EL0 for this CPU — captures the timer hardware state
-    // after re-arm. Should show CTL=1 (ENABLE=1, IMASK=0) or CTL=5 if ISTATUS.
+    // Snapshot CNTV_CTL_EL0 for this CPU.
     let cntv_ctl: u64;
     unsafe {
         core::arch::asm!("mrs {}, cntv_ctl_el0", out(reg) cntv_ctl, options(nomem, nostack));
@@ -914,7 +838,7 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     }
 
     // CPU 0 only: snapshot the absolute timer deadline (CVAL) and the current
-    // counter (CNTVCT) right after arm_timer set the new CVAL.  At timeout
+    // counter (CNTVCT).  At timeout
     // diagnosis time we compare these with the then-current CNTVCT to determine
     // whether CVAL is sane (cntvct_at_arm + 24000) and whether the timer has
     // long since expired (delta >> 0) or is impossibly in the future.
@@ -1027,7 +951,7 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
         .saturating_sub(elapsed_ticks.min(u32::MAX as u64) as u32);
     if remaining == 0 {
         // Quantum expired - request reschedule (all CPUs participate)
-        scheduler::set_need_resched();
+        scheduler::set_resched_wanted();
         CURRENT_QUANTUM[quantum_idx].store(TIME_QUANTUM, Ordering::Relaxed);
     } else {
         CURRENT_QUANTUM[quantum_idx].store(remaining, Ordering::Relaxed);
@@ -1042,7 +966,7 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     // A busy CPU discovers expired timers on the next available IRQ too;
     // expiry and recipient selection remain outside this handler.
     if scheduler::is_cpu_idle(cpu_id) || scheduler::timer_deadline_due() {
-        scheduler::set_need_resched();
+        scheduler::set_resched_wanted();
     }
     // This CPU's tick is on; those of idle CPUs may be off.
     scheduler::tickless::wake_for_work(cpu_id);
@@ -1486,25 +1410,7 @@ pub fn rearm_timer() {
         if tick_pending(vctl, vcval, vnow, ticks) && tick_pending(pctl, pcval, pnow, ticks) {
             return;
         }
-        // VMware: re-arm both timers using CVAL (absolute compare value).
-        // No IMASK dance needed here — rearm_timer is called from context switch
-        // paths, not from interrupt handlers, so there's no pending interrupt to ack.
-        unsafe {
-            // Virtual timer
-            let vcnt: u64;
-            core::arch::asm!("mrs {}, cntvct_el0", out(reg) vcnt, options(nomem, nostack));
-            let vcval = vcnt.wrapping_add(ticks);
-            core::arch::asm!("msr cntv_cval_el0, {}", in(reg) vcval, options(nomem, nostack));
-            core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
-            // Physical timer
-            let pcnt: u64;
-            core::arch::asm!("mrs {}, cntpct_el0", out(reg) pcnt, options(nomem, nostack));
-            let pcval = pcnt.wrapping_add(ticks);
-            core::arch::asm!("msr cntp_cval_el0, {}", in(reg) pcval, options(nomem, nostack));
-            core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-        super::irq_mask_account::armed(ticks);
+        arm_both_timers(ticks);
     } else if !tick_pending(vctl, vcval, vnow, ticks) {
         arm_timer(ticks);
     }
@@ -1522,37 +1428,23 @@ pub fn reset_quantum_call_count_reset() {
     RESET_QUANTUM_CALL_COUNT.store(0, Ordering::SeqCst);
 }
 
-/// Initialize the timer on a secondary CPU.
-///
-/// Each CPU has its own virtual timer (PPI 27 is per-CPU). The distributor
-/// does not need re-configuration for PPIs. We just arm the timer and enable
-/// the interrupt in this CPU's GIC interface.
+/// Start the timer of a CPU other than the boot CPU, on that CPU, with
+/// interrupts masked. The boot CPU has set the interval.
 pub fn init_secondary() {
-    super::timer::grant_el0_virtual_counter();
-    // CRITICAL: Set IMASK=1 before the first arm to establish HVF vtimer protocol.
-    // Same rationale as init() — HVF needs to see the IMASK transition to properly
-    // track vtimer state for this secondary CPU.
-    if crate::platform_config::use_physical_timer() {
-        unsafe {
-            core::arch::asm!("msr cntp_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-    } else {
-        unsafe {
-            core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
-            core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
-        }
-    }
-
-    // Arm the timer with the same interval as CPU 0
-    let ticks = TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
-    arm_timer(ticks);
-
-    // Enable the timer PPI in the GIC for this CPU.
-    // PPIs are per-CPU, but ISENABLER0 (IRQs 0-31) is banked per-CPU,
-    // so writing to it from this CPU enables it for this CPU.
+    use crate::arch_impl::aarch64::gic::Gicv2;
     use crate::arch_impl::traits::InterruptController;
-    crate::arch_impl::aarch64::gic::Gicv2::enable_irq(timer_irq() as u8);
+
+    super::timer::grant_el0_virtual_counter();
+    prepare_first_arm();
+    let ticks = TICKS_PER_INTERRUPT.load(Ordering::Acquire);
+    if crate::platform_config::is_vmware() {
+        arm_both_timers(fine_interval(ticks, false));
+        Gicv2::enable_irq(VIRT_TIMER_IRQ as u8);
+        Gicv2::enable_irq(PHYS_TIMER_IRQ as u8);
+    } else {
+        arm_timer(ticks);
+        Gicv2::enable_irq(timer_irq() as u8);
+    }
 }
 
 /// Check if the timer is initialized

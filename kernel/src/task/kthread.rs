@@ -276,7 +276,7 @@ pub fn kthread_park_if(should_park: impl FnOnce() -> bool) {
             break;
         }
 
-        // Set need_resched so context switch happens
+        // Set resched_wanted so context switch happens
         scheduler::yield_current();
 
         // HLT/WFI waits for the next interrupt (timer) which will perform the actual context switch
@@ -298,11 +298,11 @@ pub fn kthread_unpark(handle: &KthreadHandle) {
         handle.inner.parked.store(false, Ordering::Release);
         sched.unblock(handle.inner.tid);
     });
-    // CRITICAL: Set need_resched to ensure a context switch happens soon.
+    // CRITICAL: Set resched_wanted to ensure a context switch happens soon.
     // Without this, the unparked thread won't run until the current thread's
     // quantum expires (up to 50ms). This matches spawn()'s behavior of setting
-    // need_resched after adding a thread to ready_queue.
-    scheduler::set_need_resched();
+    // resched_wanted after adding a thread to ready_queue.
+    scheduler::set_resched_wanted();
 }
 
 /// Test-only, non-blocking probe of whether a kthread has exited.
@@ -385,7 +385,7 @@ pub fn kthread_exit(code: i32) -> ! {
         });
         #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
         crate::tracing::providers::teardown::record_kthread_exit_stage_for_test(handle.inner.tid);
-        scheduler::set_need_resched();
+        scheduler::set_resched_wanted();
 
         // Set exited LAST — after all lock-protected cleanup is done.
         // Use SeqCst to provide a total order with kthread_join()'s acquire load.
@@ -410,8 +410,8 @@ pub fn kthread_exit(code: i32) -> ! {
 /// balanced one does. Whatever the leaked level's owner held stays held either
 /// way; only the CPU is recovered.
 fn release_held_preemption() {
-    let count = crate::per_cpu::preempt_count();
-    let held = count & crate::arch_impl::current::constants::PREEMPT_MASK;
+    let count = crate::per_cpu::context_count();
+    let held = crate::per_cpu::preemption_depth();
     if held == 0 {
         return;
     }
@@ -423,7 +423,7 @@ fn release_held_preemption() {
         crate::per_cpu::preempt_underflow_count(),
     );
     for _ in 0..held {
-        crate::per_cpu::preempt_enable();
+        crate::per_cpu::preemption_release();
     }
 }
 

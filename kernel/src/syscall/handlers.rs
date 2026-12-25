@@ -183,9 +183,9 @@ pub fn end_thread(exit_code: i32) -> SyscallResult {
         log::error!("sys_exit: No current thread in scheduler");
     }
 
-    // Force an immediate reschedule by setting the need_resched flag
+    // Force an immediate reschedule by setting the resched_wanted flag
     // This ensures the terminated thread won't continue executing
-    crate::task::scheduler::set_need_resched();
+    crate::task::scheduler::set_resched_wanted();
 
     // The terminated thread should never run again
     // The reschedule will happen when we return from the syscall
@@ -951,10 +951,10 @@ fn read_pipe(
                         return SyscallResult::Err(e as u64);
                     }
 
-                    crate::per_cpu::preempt_enable();
+                    crate::per_cpu::preemption_release();
                     crate::task::scheduler::yield_current();
                     crate::arch_halt_while_blocked();
-                    crate::per_cpu::preempt_disable();
+                    crate::per_cpu::preemption_hold();
 
                     let still_blocked = crate::task::scheduler::with_current(|sched| {
                         if let Some(thread) = sched.current_thread_mut() {
@@ -1272,10 +1272,10 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                                 return SyscallResult::Err(e as u64);
                             }
 
-                            crate::per_cpu::preempt_enable();
+                            crate::per_cpu::preemption_release();
                             crate::task::scheduler::yield_current();
                             crate::arch_halt_while_blocked();
-                            crate::per_cpu::preempt_disable();
+                            crate::per_cpu::preemption_hold();
 
                             let still_blocked = crate::task::scheduler::with_current(|sched| {
                                 if let Some(thread) = sched.current_thread_mut() {
@@ -1624,7 +1624,7 @@ pub fn sys_clone_fork_with_frame(
 /// (`process/mod.rs`'s `#[cfg(not(target_arch = "aarch64"))] manager()` arm).
 ///
 /// Timer dispatch uses non-blocking process-manager acquisition and re-arms
-/// need_resched when the lock is held. Fault handlers also use try_manager,
+/// resched_wanted when the lock is held. Fault handlers also use try_manager,
 /// except the user page-fault and GPF termination arms. Those blocking arms
 /// cannot be reached by a kernel-mode fork on the same CPU; on another CPU
 /// the runnable fork holder can release the lock. See interrupts.rs and
@@ -2826,17 +2826,17 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
     //     not "no asynchronous waiter for PM exists": `net/udp.rs`'s
     //     `handle_udp` takes the blocking `with_process_manager()`, and
     //     it is reached from `net/mod.rs`'s `net_rx_softirq_handler`, which
-    //     `task::softirqd::do_softirq()` runs at IRQ exit on both architectures
+    //     `task::deferred_work::run_deferred()` runs at IRQ exit on both architectures
     //     (`arch_impl/aarch64/exception.rs`'s `handle_irq`, `per_cpu.rs`'s
-    //     `irq_exit`). What makes waiting here safe is narrower: no bottom half
+    //     `device_irq_end`). What makes waiting here safe is narrower: no bottom half
     //     can run on THIS CPU while this frame awaits or owns the lock.
     //     - aarch64: `manager()` executes `msr daifset, #0xf` before it takes
     //       the mutex and restores DAIF only in `Drop` (`process/mod.rs`), so no
     //       IRQ -- hence no softirq -- is taken across the wait or the hold.
     //     - x86_64: `manager()` masks no interrupt state, but `rust_syscall_handler`
-    //       brackets the whole syscall in `preempt_disable`/`preempt_enable`
-    //       (`syscall/handler.rs`), and `per_cpu::irq_exit()` runs
-    //       `do_softirq()` only when `preempt_count() == 0`.
+    //       brackets the whole syscall in `preemption_hold`/`preemption_release`
+    //       (`syscall/handler.rs`), and `per_cpu::device_irq_end()` runs
+    //       `run_deferred()` only when `context_count() == 0`.
     //     A peer CPU's softirq that blocks on PM waits this window out; the wait
     //     is one-directional, so it cannot close a cycle: 0 of the 2 operations
     //     inside this window (the process lookup and the `fd_table` mutation)

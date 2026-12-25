@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "kernel/src/drivers/ahci/mod.rs"
 FIXTURE = ROOT / "tests/fixtures/ahci_recovery_model.rs"
 
-FUNCTIONS = ("ack_port_interrupt", "port_quiescent", "link_ready", "wait_for_recovery", "ensure_port_ready",
+FUNCTIONS = ("ack_port_interrupt", "clear_port_errors", "port_quiescent", "link_ready", "wait_for_recovery", "ensure_port_ready",
              "recover_stopped_port", "recover_failed_command", "admit_command")
 
 
@@ -29,7 +29,7 @@ class Recovery(unittest.TestCase):
         constants = re.findall(
             r"(?m)^const (?:HBA_IS|PORT_(?:IS|IE|CMD|TFD|SSTS|SCTL|SERR|SACT|CI)|"
             r"PORT_(?:READY|STOPPING|RESET_REQUIRED|OFFLINE|RECOVERY_QUEUED)|"
-            r"(?:PXIS|PXIE|PORT_TFD|PORT_CMD|SSTS|SCTL)_[A-Z0-9_]+|AHCI_TIMEOUT_SECS): [^=]+=[^;]+;",
+            r"(?:PXIS|PXIE|PXSERR|PORT_TFD|PORT_CMD|SSTS|SCTL)_[A-Z0-9_]+|AHCI_TIMEOUT_SECS): [^=]+=[^;]+;",
             source,
         )
         port = "impl Port {\n" + function(source, "stop_cmd") + "\n}"
