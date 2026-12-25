@@ -75,8 +75,12 @@ pub fn load_image(
     killed: impl Fn() -> bool,
     purpose: Purpose,
 ) -> Result<(Image, ExecIdentity, Arc<Executable>), Errno> {
-    let ((image, interpreter), identity, (found, node)) = with_image(
-        path.as_ref(), cred, &killed, false, |size, read, source| {
+    let program = Program::find(path.as_ref())?;
+    // Named before its own and its interpreter's bytes are read, which can take
+    // long: a rename from here on moves the name.
+    let exe = Executable::resolved(&program.resolved, &program.node)?;
+    let ((image, interpreter), identity) = with_image(
+        program, cred, &killed, false, |size, read, source| {
             let mut header = [0; crate::exec_elf::ELF_HEADER];
             let prefix = size.min(header.len() as u64) as usize;
             read(0, &mut header[..prefix])?;
@@ -100,17 +104,53 @@ pub fn load_image(
                     return Err(Errno(EACCES));
                 }
                 // The program supplies the path and set-ID identity.
-                with_image(interp, cred, &killed, true, consume).map(|(plan, _, _)| plan)
+                with_image(Program::find(interp)?, cred, &killed, true, consume).map(|(plan, _)| plan)
             })?)
         }
         (image, _) => image,
     };
-    Ok((image, identity, Executable::resolved(&found, &node)?))
+    Ok((image, identity, exe))
+}
+
+/// What a pathname walk found, to be read as an image.
+#[cfg(not(test))]
+struct Program {
+    resolved: Resolved<Vec<u8>>,
+    fs: Arc<dyn FileSystem>,
+    node: Arc<VNode>,
+}
+
+#[cfg(not(test))]
+impl Program {
+    fn find(path: &[u8]) -> Result<Self, Errno> {
+        trace(b'1');
+        let resolved = crate::fs::namei::resolve_bytes(path, true).map_err(|errno| {
+            trace(b'!');
+            Errno(errno as i32)
+        })?;
+        match resolved.target {
+            crate::fs::namei::Target::Inode { .. } => {}
+            crate::fs::namei::Target::Absent { .. } => {
+                trace(b'!');
+                return Err(Errno(crate::syscall::errno::ENOENT));
+            }
+            crate::fs::namei::Target::Virtual | crate::fs::namei::Target::User { .. } => {
+                trace(b'!');
+                return Err(Errno(EACCES));
+            }
+        }
+        trace(b'2');
+        let (fs, node) = super::names::target(&resolved).map_err(|errno| {
+            trace(b'@');
+            errno
+        })?;
+        Ok(Self { resolved, fs, node })
+    }
 }
 
 #[cfg(not(test))]
 fn with_image<T>(
-    path: &[u8],
+    Program { resolved, fs, node }: Program,
     cred: &Credentials,
     killed: impl Fn() -> bool,
     require_read: bool,
@@ -119,28 +159,7 @@ fn with_image<T>(
         &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Errno>,
         Option<crate::exec_elf::Source<'s>>,
     ) -> Result<T, Errno>,
-) -> Result<(T, ExecIdentity, (Resolved<Vec<u8>>, Arc<VNode>)), Errno> {
-    trace(b'1');
-    let resolved = crate::fs::namei::resolve_bytes(path, true).map_err(|errno| {
-        trace(b'!');
-        Errno(errno as i32)
-    })?;
-    match resolved.target {
-        crate::fs::namei::Target::Inode { .. } => {}
-        crate::fs::namei::Target::Absent { .. } => {
-            trace(b'!');
-            return Err(Errno(crate::syscall::errno::ENOENT));
-        }
-        crate::fs::namei::Target::Virtual | crate::fs::namei::Target::User { .. } => {
-            trace(b'!');
-            return Err(Errno(EACCES));
-        }
-    }
-    trace(b'2');
-    let (fs, node) = super::names::target(&resolved).map_err(|errno| {
-        trace(b'@');
-        errno
-    })?;
+) -> Result<(T, ExecIdentity), Errno> {
     trace(b'3');
     trace(b'4');
     // Refuse directories before acquiring the regular-file transfer lease.
@@ -165,7 +184,7 @@ fn with_image<T>(
         |size, read| consume(size, read, Some(source)))?;
     drop(_bindings);
     drop(transfer);
-    Ok((image, identity, (resolved, node)))
+    Ok((image, identity))
 }
 
 fn image_kind(kind: NodeKind) -> Result<(), Errno> {
