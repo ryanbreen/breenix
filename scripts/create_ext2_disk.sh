@@ -149,6 +149,9 @@ echo "  Output: ${ROOT_DIR:-$SEED_FILE}"
 BREENGEL_DATA="$PROJECT_ROOT/testdata/breengel"
 BREENGEL_FRAMES="$PROJECT_ROOT/docs/suites/frames/breengel"
 UITEST_FRAMES="$PROJECT_ROOT/docs/suites/frames/ui-testing"
+# The order of text in each language, which sort, ls, and the shells read. An older
+# Wonderland has none.
+TEXT_ORDERS="$PROJECT_ROOT/userland/data/collation/orders"
 
 # --- #850: refuse a --size too small for the real payload -----------------
 #
@@ -278,6 +281,8 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
     BREENGEL_MOUNTS=()
     [[ -d "$BREENGEL_DATA" ]] && BREENGEL_MOUNTS+=(-v "$BREENGEL_DATA:/breengel-data:ro")
     [[ -d "$BREENGEL_FRAMES" ]] && BREENGEL_MOUNTS+=(-v "$BREENGEL_FRAMES:/breengel-frames:ro")
+    ORDERS_MOUNT=()
+    [[ ! -f "$TEXT_ORDERS" ]] || ORDERS_MOUNT=(-v "$TEXT_ORDERS:/text-orders:ro")
 
     docker run --rm --privileged \
         -v "$TARGET_DIR:/work" \
@@ -288,6 +293,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$PROJECT_ROOT/docs/suites/frames:/suite-frames:ro" \
         -v "$SCRIPT_DIR/install-ui-references.sh:/install-ui-references.sh:ro" \
         "${BREENGEL_MOUNTS[@]}" \
+        "${ORDERS_MOUNT[@]}" \
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$MAN_STAGE:/manuals:ro" \
         -v "$PROJECT_ROOT/userspace/commands/demos/scripts:/demos:ro" \
@@ -470,6 +476,11 @@ EOF
                 fi
             done
             echo "  Installed $font_count fonts in /usr/share/fonts"
+
+            if [ -f /text-orders ]; then
+                mkdir -p /mnt/ext2/usr/share/wonderland
+                install -m 0644 /text-orders /mnt/ext2/usr/share/wonderland/orders
+            fi
 
             sh /install-ui-references.sh /suite-frames /mnt/ext2
 
@@ -819,6 +830,10 @@ EOF
     cp "$PROJECT_ROOT/userspace/programs/share/applications/catalog" "$MOUNT_DIR/usr/share/applications/catalog"
     mkdir -p "$MOUNT_DIR/usr/share/bcheck"
     cp "$PROJECT_ROOT/userspace/programs/share/bcheck/catalog" "$MOUNT_DIR/usr/share/bcheck/catalog"
+    if [ -f "$TEXT_ORDERS" ]; then
+        mkdir -p "$MOUNT_DIR/usr/share/wonderland"
+        install -m 0644 "$TEXT_ORDERS" "$MOUNT_DIR/usr/share/wonderland/orders"
+    fi
 
     # Create default system font configuration
     cat > "$MOUNT_DIR/etc/fonts.conf" << FONTSCONF

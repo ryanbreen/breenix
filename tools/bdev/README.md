@@ -201,6 +201,11 @@ Serialize these runs with other users of the box, as for `sync`.
 A sync that stops partway needs no repair. Run it again: it installs what still differs,
 and first removes the directory of the one that stopped.
 
+The order of text in each language, `/usr/share/wonderland/orders`, is data that commands read
+when they run. Any sync brings it when the box's differs from the file in that Wonderland commit,
+and names it in the sync's `only` beside the commands. If nothing else differs, it goes without a
+build. A Wonderland commit without the file leaves the box's alone.
+
 If a named command is a link, the file it runs is installed too, and so is each symbolic link
 to that file. The box's Breenix commit then stays the same. A command with several hard links
 keeps the old file under the others. The next whole sync makes them one file again. Manual
