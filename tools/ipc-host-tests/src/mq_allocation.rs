@@ -37,11 +37,11 @@ fn realtime_ns() -> i64 {
 }
 
 std::thread_local! {
-    static NOTIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn notify_arrival(_: Registration, _: (u64, u32)) {
-    NOTIFIED.set(NOTIFIED.get() + 1);
+    TOLD.set(TOLD.get() + 1);
 }
 
 /// A counter. What `COUNTED` holds runs as another thread would, right after
@@ -166,16 +166,16 @@ mod admission {
             crate::time::MONO.set(0);
             let queue = queue(1);
             queue.inner.lock().notify = Some(Registration);
-            NOTIFIED.set(0);
+            TOLD.set(0);
             let others = queue.clone();
             *queue.receivers.asleep.lock() = Some(Box::new(move || {
                 assert_eq!(others.send(b"first".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
                 assert_eq!(others.receive(true, &AT_ONCE), Err(EAGAIN as u64));
                 // The queue is still empty, so another message fits, and it
                 // is the one that notifies.
-                assert_eq!(NOTIFIED.get(), 0);
+                assert_eq!(TOLD.get(), 0);
                 assert_eq!(others.send(b"second".to_vec(), 9, true, &AT_ONCE, SENDER), Ok(()));
-                assert_eq!(NOTIFIED.get(), 1);
+                assert_eq!(TOLD.get(), 1);
             }));
             assert_eq!(queue.receive(false, &deadline), Ok((b"first".to_vec(), 0)));
             assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"second".to_vec(), 9)));
@@ -198,6 +198,24 @@ mod admission {
             assert_eq!(later.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
         }));
         assert_eq!(queue.receive(false, &IpcDeadline::Never), Ok((b"m".to_vec(), 3)));
+    }
+
+    /// mq_receive(3): a buffer of mq_msgsize bytes is enough for each message, so
+    /// a queue of shorter messages takes no SIGEV_THREAD cookie.
+    #[test]
+    fn a_cookie_goes_only_to_a_queue_whose_messages_can_hold_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let cookie = [7; COOKIE_LEN];
+        for msgsize in [1, COOKIE_LEN - 1] {
+            MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
+            let short = Arc::new(MessageQueue::new(1, msgsize, 0o600, 0, 0, (42, 0)));
+            assert_eq!(Delivery::new(short, &cookie).err(), Some(EINVAL as u64));
+        }
+        MQ_USAGE.lock().charge(42, 0, u64::MAX, true).unwrap();
+        let queue = Arc::new(MessageQueue::new(1, COOKIE_LEN, 0o600, 0, 0, (42, 0)));
+        Delivery::new(queue.clone(), &cookie).unwrap().send(NOTIFIED, false);
+        let (message, _) = queue.receive(true, &AT_ONCE).unwrap();
+        assert_eq!(message, [&cookie[..COOKIE_LEN - 1], &[NOTIFIED]].concat());
     }
 
     /// An EPOLLET look reads the change counts and then the readiness, so
@@ -229,10 +247,10 @@ mod admission {
         crate::time::MONO.set(0);
         let queue = queue(1);
         queue.inner.lock().notify = Some(Registration);
-        NOTIFIED.set(0);
+        TOLD.set(0);
         assert_eq!(queue.receive(false, &IpcDeadline::Monotonic(50)), Err(ETIMEDOUT as u64));
         assert_eq!(queue.send(b"m".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
-        assert_eq!(NOTIFIED.get(), 1);
+        assert_eq!(TOLD.get(), 1);
         assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"m".to_vec(), 0)));
     }
 

@@ -5,7 +5,7 @@ use crate::fd::{FdKind, FdTable, FileDescriptor, ProcfsFile};
 use crate::ipc::poll::{self, events::POLLIN};
 use crate::object::IpcFile;
 use crate::process::{limits::Limits, with_process_manager, Dirs, Ids, Manager, Namespaces, Process, MANAGER};
-use crate::syscall::{epoll::*, multiplex, SyscallResult};
+use crate::syscall::{epoll::*, multiplex, userptr::UNMAPPED, SyscallResult};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -416,6 +416,24 @@ fn a_wait_whose_event_was_taken_reports_the_next_one_ready() {
         assert_eq!(all, readers);
         assert_eq!(wait(epfd, 1, 0), []);
     });
+}
+
+/// epoll_wait(2) that cannot store its events (EFAULT) uses none of them up: the
+/// next call reports them, an edge-triggered and a one-shot interest too.
+#[test]
+fn events_that_could_not_be_stored_are_reported_by_the_next_wait() {
+    for once in [EDGE, ONE_SHOT] {
+        in_process(|| {
+            let (epfd, (reader, writer)) = (epoll(), pipe());
+            assert_eq!(writer.lock().write(b"x"), Ok(1));
+            add(epfd, reader, EPOLLIN | once);
+            for _ in 0..2 {
+                assert_eq!(sys_epoll_pwait(epfd, UNMAPPED, 1, 0, 0, 0), SyscallResult::Err(14));
+            }
+            assert_eq!(wait(epfd, 8, 0), [reader as u64]);
+            assert_eq!(wait(epfd, 8, 0), []);
+        });
+    }
 }
 
 /// Calls with room for one event go round all of the ready files.

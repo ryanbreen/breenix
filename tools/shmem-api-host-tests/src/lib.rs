@@ -1318,6 +1318,15 @@ fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mappi
     ACTIVITY_TIME.with(|t| t.set(102));
     drop(cloned);
     assert_eq!(obj.activity(), (101, 102, 77));
+    // The hold of child 78 goes in a teardown that this process, 77, runs, and a
+    // split of it is still 78's.
+    let mut child = mapping.fork(78);
+    let (piece, moved) = (child.clone(), child.replacement());
+    drop((child, piece));
+    obj.detached_by_caller();
+    assert_eq!(obj.activity().2, 77);
+    drop(moved);
+    assert_eq!(obj.activity().2, 78);
     drop(mapping);
     let base = object::map_object_noreplace(&obj, 0x100000, 8192, Protection::READ).unwrap();
     let other = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
@@ -1329,6 +1338,28 @@ fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mappi
         &attached(base).unwrap(),
         &obj
     ));
+}
+
+/// mmap(2): MAP_32BIT puts a mapping into the first 2 gigabytes, on x86-64 alone,
+/// and is ignored with a fixed address. No mapping can lie there, so it fails.
+#[test]
+fn a_mapping_for_the_first_2_gigabytes_never_lands_above_them() {
+    const MAP_32BIT: u32 = 0x40;
+    let _lock = kernel_fixture();
+    let file = ipc_file(fd_number(object::open_path("/dev/shm/first-2-gb", 0xc2, 0o600, None)));
+    file.truncate(8192).unwrap();
+    let map = |addr, flags| {
+        let flags = memory::vma::MmapFlags::from_bits_truncate(flags);
+        object::mmap_shm(file.clone(), addr, 4096, memory::vma::Protection::READ, flags, 0)
+    };
+    let syscall::SyscallResult::Ok(free) = map(0, 1) else { panic!("no mapping") };
+    let hint = free - 4096;
+    for addr in [0, hint] {
+        let at = map(addr, 1 | MAP_32BIT);
+        assert_eq!(at == syscall::SyscallResult::Err(12), cfg!(target_arch = "x86_64"), "{at:?}");
+    }
+    // MAP_FIXED.
+    assert_eq!(map(free, 0x11 | MAP_32BIT), syscall::SyscallResult::Ok(free));
 }
 
 thread_local! {

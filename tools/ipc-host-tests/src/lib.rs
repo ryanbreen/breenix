@@ -465,8 +465,10 @@ pub mod syscall {
             }
             Ok(unsafe { ptr.read_unaligned() })
         }
+        /// An address in the user range with no memory behind it.
+        pub const UNMAPPED: u64 = 8;
         pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
-            if dst == 0 {
+            if dst == 0 || dst == UNMAPPED {
                 return Err(super::errno::EFAULT as u64);
             }
             unsafe { core::ptr::copy_nonoverlapping(src, dst as *mut u8, len) };

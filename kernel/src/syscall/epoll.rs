@@ -171,6 +171,13 @@ impl Interests {
             .position(|entry| entry.fd == fd && file.refers_to(entry.file.description()))
     }
 
+    /// The interest of generation `gen`, which names one interest: ADD and MOD each
+    /// take a new one.
+    fn named(&mut self, gen: u64) -> Option<&mut Interest> {
+        let at = self.entries.binary_search_by_key(&gen, |entry| entry.gen).ok()?;
+        self.entries.get_mut(at)
+    }
+
     /// Where the first interest newer than generation `gen` is, or would be.
     fn after(&self, gen: u64) -> usize {
         self.entries.partition_point(|entry| entry.gen <= gen)
@@ -441,8 +448,8 @@ impl EpollInstance {
     }
 
     /// A copy of the interests, to look at with no lock held, and the newest
-    /// generation, which an ADD or MOD changes. It starts after the interest
-    /// `report` left off at.
+    /// generation, which an ADD, a MOD, or `give_back` changes. It starts after
+    /// the interest `report` left off at.
     fn copy_interests(&self) -> Result<(Vec<Interest>, u64), i32> {
         let mut interests = self.interests.lock();
         interests.prune();
@@ -456,20 +463,18 @@ impl EpollInstance {
     }
 
     /// Settle what `found` reports and append it to `out`, which has room. An
-    /// interest modified or removed since it was copied is passed over, and so
-    /// is one that another epoll_wait has reported meanwhile and that reports
+    /// interest modified or removed since it was copied leaves `found`, and so
+    /// does one that another epoll_wait has reported meanwhile and that reports
     /// once (EPOLLET, EPOLLONESHOT). With `more` ready than reported, the next
     /// call starts after the last one here, so that successive calls go round
     /// all of them (epoll_wait(2)).
-    fn report(&self, found: &[(&Interest, Found)], more: bool, out: &mut Vec<u8>) {
+    fn report(&self, found: &mut Vec<(&Interest, Found)>, more: bool, out: &mut Vec<u8>) {
         let mut interests = self.interests.lock();
         let mut last = None;
-        for (copy, found) in found {
-            // A generation names one interest: ADD and MOD each take a new one.
-            let Ok(at) = interests.entries.binary_search_by_key(&copy.gen, |entry| entry.gen) else { continue };
-            let entry = &mut interests.entries[at];
+        found.retain(|(copy, found)| {
+            let Some(entry) = interests.named(copy.gen) else { return false };
             if entry.disabled || (entry.last_rx, entry.last_tx) != (copy.last_rx, copy.last_tx) {
-                continue;
+                return false;
             }
             if let Some((rx, tx)) = found.changes {
                 (entry.last_rx, entry.last_tx) = (rx, tx);
@@ -477,10 +482,30 @@ impl EpollInstance {
             entry.disabled = entry.events & EPOLLONESHOT != 0;
             super::staging::append_bytes(out, &EpollEvent { events: found.ready, data: entry.data }.to_bytes());
             last = Some(copy.gen);
-        }
+            true
+        });
         if let (true, Some(gen)) = (more, last) {
             interests.reported = gen;
         }
+    }
+
+    /// Take back `report`'s settling of `found`, whose events could not be stored
+    /// for the caller, so that the next epoll_wait reports them. One whose file
+    /// has changed and been reported since stays settled by that later report.
+    fn give_back(&self, found: &[(&Interest, Found)]) {
+        let mut interests = self.interests.lock();
+        for (copy, found) in found {
+            let Some(entry) = interests.named(copy.gen) else { continue };
+            if found.changes.is_none_or(|changes| changes == (entry.last_rx, entry.last_tx)) {
+                (entry.last_rx, entry.last_tx) = (copy.last_rx, copy.last_tx);
+                entry.disabled = false;
+            }
+        }
+        // Another thread's wait may have found them settled and gone to sleep. A
+        // new generation has it copy the interests again.
+        interests.next_gen();
+        drop(interests);
+        self.waiters.notify_all();
     }
 }
 
@@ -627,9 +652,12 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
         if !found.is_empty() {
             let mut out = Vec::new();
             out.try_reserve_exact(found.len() * size_of::<EpollEvent>()).map_err(|_| errno::ENOMEM)?;
-            epoll.report(&found, more, &mut out);
+            epoll.report(&mut found, more, &mut out);
             if !out.is_empty() {
-                super::userptr::write_user_bytes(events_ptr, out.as_ptr(), out.len()).map_err(|e| e as i32)?;
+                super::userptr::write_user_bytes(events_ptr, out.as_ptr(), out.len()).map_err(|e| {
+                    epoll.give_back(&found);
+                    e as i32
+                })?;
                 return Ok((out.len() / size_of::<EpollEvent>()) as u64);
             }
             // Other calls reported all of these, or changed them, meanwhile.

@@ -139,7 +139,9 @@ pub fn sys_mmap(
         log::warn!("sys_mmap: fd must be -1 for MAP_ANONYMOUS");
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     }
-
+    if flags.wants_first_2_gb() {
+        return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+    }
 
     // The address space this thread runs on, without PROCESS_MANAGER (E2.8).
     let Some(address_space) = crate::memory::address_space::current() else {
