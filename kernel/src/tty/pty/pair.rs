@@ -1,6 +1,6 @@
 //! PTY pair (master/slave) implementation
 
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use crate::tty::ctty::TermCtl;
 use crate::tty::termios::{Termios, NOFLSH, VSTART, VSTOP};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -163,17 +163,17 @@ pub struct PtyPair {
     pub ctl: spin::Mutex<TermCtl>,
 
     /// Threads blocked reading the master (waiting for slave output)
-    pub master_readers: WaitQueueHead,
+    pub master_readers: WaitQueue,
 
     /// Threads blocked reading the slave (waiting for master input)
-    pub slave_readers: WaitQueueHead,
+    pub slave_readers: WaitQueue,
 
     /// Threads blocked writing the slave (waiting for space in slave_to_master)
-    pub slave_writers: WaitQueueHead,
+    pub slave_writers: WaitQueue,
 
     /// Threads blocked writing the master (waiting for room in the slave's
     /// input queue, `line_discipline::MAX_INPUT`)
-    pub master_writers: WaitQueueHead,
+    pub master_writers: WaitQueue,
 }
 
 impl PtyPair {
@@ -201,10 +201,10 @@ impl PtyPair {
             master_output_stopped: AtomicBool::new(false),
             slave_metadata: spin::Mutex::new((uid, gid, SLAVE_MODE)),
             ctl: spin::Mutex::new(TermCtl::new()),
-            master_readers: WaitQueueHead::new(),
-            slave_readers: WaitQueueHead::new(),
-            slave_writers: WaitQueueHead::new(),
-            master_writers: WaitQueueHead::new(),
+            master_readers: WaitQueue::new(),
+            slave_readers: WaitQueue::new(),
+            slave_writers: WaitQueue::new(),
+            master_writers: WaitQueue::new(),
         })
     }
 
@@ -276,8 +276,8 @@ impl PtyPair {
     pub fn slave_close(&self) -> bool {
         let old = self.slave_refcount.fetch_sub(1, Ordering::SeqCst);
         if old == 1 {
-            self.master_readers.wake_up_deferred();
-            self.master_writers.wake_up_deferred();
+            self.master_readers.notify_all_deferred();
+            self.master_writers.notify_all_deferred();
             true
         } else {
             false
@@ -293,8 +293,8 @@ impl PtyPair {
     /// Wake the slave side after the master closed. Deferred wakes, for the
     /// same reason as `slave_close`.
     pub(super) fn wake_slave_side(&self) {
-        self.slave_readers.wake_up_deferred();
-        self.slave_writers.wake_up_deferred();
+        self.slave_readers.notify_all_deferred();
+        self.slave_writers.notify_all_deferred();
     }
 
     /// Record a revocation of the slave at open-clock value `at`.
@@ -330,7 +330,7 @@ impl PtyPair {
         self.output_stopped.store(stopped, Ordering::SeqCst);
         if !stopped {
             self.drain_echo();
-            self.slave_writers.wake_up();
+            self.slave_writers.notify_all();
         }
     }
 
@@ -343,7 +343,7 @@ impl PtyPair {
         out.clear();
         drop(out);
         drop(echo);
-        self.slave_writers.wake_up();
+        self.slave_writers.notify_all();
     }
 
     /// True while slave output is suspended.
@@ -358,7 +358,7 @@ impl PtyPair {
         let stopped = ld.flow_stopped();
         self.input_flow_stopped.store(stopped, Ordering::SeqCst);
         drop(ld);
-        if !stopped { self.drain_echo(); self.slave_writers.wake_up(); }
+        if !stopped { self.drain_echo(); self.slave_writers.notify_all(); }
     }
 
     /// Move waiting echo to the master, as far as there is room, unless output
@@ -373,7 +373,7 @@ impl PtyPair {
             echo.move_to(&mut out)
         };
         if moved > 0 {
-            self.master_readers.wake_up();
+            self.master_readers.notify_all();
         }
     }
 
@@ -382,7 +382,7 @@ impl PtyPair {
     pub fn set_master_output_stopped(&self, stopped: bool) {
         self.master_output_stopped.store(stopped, Ordering::SeqCst);
         if !stopped {
-            self.master_writers.wake_up();
+            self.master_writers.notify_all();
         }
     }
 
@@ -441,10 +441,10 @@ impl PtyPair {
         // Publishes a START or STOP, sends the echo, and wakes slave writers.
         self.update_input_flow();
         if readable {
-            self.slave_readers.wake_up();
+            self.slave_readers.notify_all();
         }
         if room_made {
-            self.master_writers.wake_up();
+            self.master_writers.notify_all();
         }
         if let Some((group, sig)) = signal {
             crate::syscall::signal::signal_pgrp_from_kernel(group, sig);
@@ -466,7 +466,7 @@ impl PtyPair {
         }
         let sent = self.slave_to_master.lock().write(&[c]);
         if sent > 0 {
-            self.master_readers.wake_up();
+            self.master_readers.notify_all();
         }
     }
 
@@ -484,7 +484,7 @@ impl PtyPair {
             return Err(EAGAIN);
         }
         self.drain_echo();
-        self.slave_writers.wake_up();
+        self.slave_writers.notify_all();
         Ok(n)
     }
 

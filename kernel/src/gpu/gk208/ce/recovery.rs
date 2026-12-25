@@ -209,8 +209,8 @@ fn rejected(
     Ok(true)
 }
 fn pause() -> Result<(), &'static str> {
-    use crate::task::{thread::ThreadState, waitqueue::WaitQueueHead};
-    static POLL: WaitQueueHead = WaitQueueHead::new();
+    use crate::task::{thread::ThreadState, waitqueue::WaitQueue};
+    static POLL: WaitQueue = WaitQueue::new();
     let (s, n) = crate::time::timer::get_monotonic_time_ns();
     let wake = s
         .saturating_mul(1_000_000_000)
@@ -220,7 +220,7 @@ fn pause() -> Result<(), &'static str> {
     // The recovery kthread has no syscall-entry bracket to supply it, so it
     // takes a syscall's shape (`task::park::braked_for_prepared_wait`).
     let braked = crate::task::park::braked_for_prepared_wait();
-    let outcome = POLL.prepare_to_wait_checked(ThreadState::BlockedOnIO, Some(wake), || true);
+    let outcome = POLL.begin_wait_if(ThreadState::BlockedOnIO, Some(wake), || true);
     let result = crate::syscall::blocking_io::wait_prepared(&POLL, outcome);
     drop(braked);
     result.map_err(|_| "native recovery worker wait failed")

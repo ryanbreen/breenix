@@ -81,7 +81,7 @@ mod gk208 {
         static RECOVERY_RESULT:Mutex<Option<Result<String,&'static str>>>=Mutex::new(None);
         static RECOVERY_READY:AtomicBool=AtomicBool::new(false);
         struct Waiters;
-        impl Waiters {fn wake_up(&self){assert!(RECOVERY_READY.load(Ordering::Acquire));}}
+        impl Waiters {fn notify_all(&self){assert!(RECOVERY_READY.load(Ordering::Acquire));}}
         static RECOVERY_WAITERS:Waiters=Waiters;
         mod recovery {
             pub fn probe(_: &mut super::Session)->Result<String,&'static str> {

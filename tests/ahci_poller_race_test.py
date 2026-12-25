@@ -24,7 +24,7 @@ class Regression(unittest.TestCase):
     def test_race(self):
         source = (ROOT / "kernel/src/drivers/ahci/mod.rs").read_text()
         functions = "\n".join(function(source, name) for name in ("slot0_can_retire", "poll_ports", "trace_command_event", "trace_retirement"))
-        constants = "\n".join(re.findall(r"const PORT_(?:IRQ|TFD)_[\s\S]*?;", source))
+        constants = "\n".join(re.findall(r"const (?:PXIS|PXIE|PORT_TFD)_[\s\S]*?;", source))
         harness = r'''
 
 use std::sync::{Mutex, MutexGuard, atomic::{AtomicU32, AtomicBool, Ordering}, mpsc};

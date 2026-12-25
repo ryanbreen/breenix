@@ -28,7 +28,7 @@ static NEXT_RESTORE: AtomicU64 = AtomicU64::new(0);
 const DRAW_INTERVAL_NS: u64 = 250_000_000;
 /// Where the render thread waits for `pump`'s next work.
 #[cfg(target_arch = "aarch64")]
-static WORK: WaitQueueHead = WaitQueueHead::new();
+static WORK: WaitQueue = WaitQueue::new();
 
 /// Initial console preparation owns persistent DMA buffers even on a device without
 /// a panic queue. It is over once preparation succeeds or its bounded attempts end.
@@ -149,7 +149,7 @@ pub(super) fn handed_off() {
 /// scheduler lock, since callers may hold the core's lock.
 #[cfg(target_arch = "aarch64")]
 fn wake_render_thread() {
-    WORK.wake_up_deferred();
+    WORK.notify_all_deferred();
 }
 
 /// Block the render thread until `pump` has something to do: a restore asked for, the first

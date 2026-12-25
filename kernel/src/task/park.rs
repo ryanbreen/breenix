@@ -36,7 +36,7 @@
 
 use super::event_queue::EventQueue;
 use super::park_core::{self, CompletionSources, ContextInputs, BLOCK_COMPLETION_SOURCES, EarlyBootIo, ParkHooks, SignalEnd, WaitWord};
-use super::waitqueue::{KernelHooks, WaitQueueHead};
+use super::waitqueue::{KernelHooks, WaitQueue};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub use super::park_core::{
@@ -406,7 +406,7 @@ pub fn without_braked<R>(f: impl FnOnce() -> R) -> R {
 /// the thread does not publish. A wake is a hint; recheck the condition.
 #[track_caller]
 pub fn wait(
-    queue: &WaitQueueHead,
+    queue: &WaitQueue,
     done: impl FnMut() -> bool,
     deadline_ns: Option<u64>,
     mode: WaitMode,
@@ -422,7 +422,7 @@ pub const WAIT_ANY_MAX: usize = 8;
 /// Wait on up to [`WAIT_ANY_MAX`] queues at once, with one wait sequence.
 #[track_caller]
 pub fn wait_any(
-    queues: &[&WaitQueueHead],
+    queues: &[&WaitQueue],
     done: impl FnMut() -> bool,
     deadline_ns: Option<u64>,
     mode: WaitMode,

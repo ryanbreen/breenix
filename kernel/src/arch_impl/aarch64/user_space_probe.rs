@@ -476,7 +476,7 @@ static POINT_DEPTH: AtomicU64 = AtomicU64::new(u64::MAX);
 static POINT_PREEMPTED: AtomicBool = AtomicBool::new(false);
 /// The rival: a kernel thread pinned to the probe's CPU, parked until the
 /// point lets it go. It records the CPU it ran on, plus one.
-static RIVAL_QUEUE: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static RIVAL_QUEUE: crate::task::waitqueue::WaitQueue = crate::task::waitqueue::WaitQueue::new();
 static RIVAL_GO: AtomicBool = AtomicBool::new(false);
 static RIVAL_RAN_ON: AtomicU64 = AtomicU64::new(0);
 /// The syscall's return register and the thread the probe was after it.
@@ -510,7 +510,7 @@ pub fn syscall_point(point: SyscallPoint) {
     let depth = crate::task::park::context_inputs().depth;
     POINT_DEPTH.store(depth as u64, Ordering::SeqCst);
     RIVAL_GO.store(true, Ordering::SeqCst);
-    RIVAL_QUEUE.wake_up();
+    RIVAL_QUEUE.notify_all();
     let cpu = super::cpu::cpu_id() as u8;
     crate::per_cpu_aarch64::set_resched_wanted(true);
     super::gic::send_sgi(super::constants::SGI_RESCHEDULE as u8, cpu);
@@ -596,7 +596,7 @@ pub fn converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
         Ok(probe) => probe,
         Err(reason) => {
             RIVAL_GO.store(true, Ordering::SeqCst);
-            RIVAL_QUEUE.wake_up();
+            RIVAL_QUEUE.notify_all();
             let _ = crate::task::kthread::kthread_join(&rival);
             return TestResult::Fail(reason);
         }
@@ -607,7 +607,7 @@ pub fn converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
     // The rival is released by the point; if the probe did not reach it,
     // release it here so it can be joined.
     RIVAL_GO.store(true, Ordering::SeqCst);
-    RIVAL_QUEUE.wake_up();
+    RIVAL_QUEUE.notify_all();
     let finished = finish_probe(probe);
     if crate::task::kthread::kthread_join(&rival).is_err() {
         return TestResult::Fail("could not join the rival thread");

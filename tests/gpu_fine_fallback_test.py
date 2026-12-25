@@ -9,7 +9,7 @@ fixture=r'''
 use std::sync::atomic::{AtomicU64,Ordering};
 static EVENTS:AtomicU64=AtomicU64::new(0);
 struct Waiters;
-impl Waiters {fn add_waiter(&self,_:u64)->bool{true} fn finish_wait_for(&self,_:u64){}}
+impl Waiters {fn add_waiter(&self,_:u64)->bool{true} fn leave_for(&self,_:u64){}}
 static WAITERS:Waiters=Waiters;
 enum PrepareOutcome {Queued}
 mod time {pub mod wakeup {pub fn arm(_:u64)->bool{false}}}

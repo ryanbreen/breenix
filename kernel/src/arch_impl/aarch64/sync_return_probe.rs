@@ -16,7 +16,7 @@
 //! * [`MASKED`]: the exception is taken with DAIF.I and DAIF.F set, and the
 //!   probe returns at once.
 use crate::task::park::{self, WaitEnd, WaitMode};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The `brk` immediate of the sleeping case.
@@ -24,7 +24,7 @@ pub(crate) const PARK: u32 = 0xE29;
 /// The `brk` immediate of the masked case.
 pub(crate) const MASKED: u32 = 0xE2A;
 
-static QUEUE: WaitQueueHead = WaitQueueHead::new();
+static QUEUE: WaitQueue = WaitQueue::new();
 static PARKED: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
 /// 0 not ended, 1 woken or condition, 2 another end, 3 refused.
@@ -127,7 +127,7 @@ pub fn slept_el1_exception_resumes_on_its_own_stack() -> crate::test_framework::
     }
     let parked = PARKED.load(Ordering::SeqCst);
     RELEASE.store(true, Ordering::SeqCst);
-    QUEUE.wake_up();
+    QUEUE.notify_all();
     if crate::task::kthread::kthread_join(&handle).is_err() {
         return TestResult::Fail("could not join the probe thread");
     }

@@ -366,7 +366,7 @@ pub struct TtyDevice {
     adopt_pending: AtomicBool,
 
     // Interruptible flow-control wait for a routed screen (contract 1.2).
-    pub(super) screen_writers: crate::task::waitqueue::WaitQueueHead,
+    pub(super) screen_writers: crate::task::waitqueue::WaitQueue,
     output_stopped: AtomicBool,
     input_flow_stopped: AtomicBool,
     pending_echo: super::echo_ring::EchoRing,
@@ -406,7 +406,7 @@ impl TtyDevice {
             foreground_pgrp: Mutex::new(None),
             session: Mutex::new(None),
             adopt_pending: AtomicBool::new(false),
-            screen_writers: crate::task::waitqueue::WaitQueueHead::new(),
+            screen_writers: crate::task::waitqueue::WaitQueue::new(),
             output_stopped: AtomicBool::new(false),
             input_flow_stopped: AtomicBool::new(false),
             pending_echo: super::echo_ring::EchoRing::new(),
@@ -461,7 +461,7 @@ impl TtyDevice {
 
     fn input_flow(&self, stopped: bool) {
         let was_stopped = self.input_flow_stopped.swap(stopped, Ordering::AcqRel);
-        if was_stopped && !stopped { self.screen_writers.wake_up_deferred(); }
+        if was_stopped && !stopped { self.screen_writers.notify_all_deferred(); }
         self.publish_serial_flow();
     }
 
@@ -664,8 +664,8 @@ impl TtyDevice {
         if self.is_console() { self.transfer_input(&mut d); }
         drop(d);
         match crate::ipc::stdin::vt_input(self.num as usize) {
-            Some(input) => input.readers.wake_up(),
-            None => crate::ipc::stdin::INPUT_READERS.wake_up(),
+            Some(input) => input.readers.notify_all(),
+            None => crate::ipc::stdin::INPUT_READERS.notify_all(),
         }
     }
 
@@ -911,7 +911,7 @@ impl TtyDevice {
         self.output_stopped.store(stopped, Ordering::Release);
         self.publish_serial_flow();
         if !stopped {
-            self.screen_writers.wake_up();
+            self.screen_writers.notify_all();
             self.drain_echo();
         }
     }
@@ -1007,7 +1007,7 @@ impl TtyDevice {
         while self.transmission_stopped() {
             if revoked() { return Err(EIO); }
             if nonblocking { return Err(EAGAIN); }
-            let outcome = self.screen_writers.prepare_to_wait_checked(
+            let outcome = self.screen_writers.begin_wait_if(
                 crate::task::thread::ThreadState::BlockedOnIO, None,
                 || self.transmission_stopped() && !revoked(),
             );

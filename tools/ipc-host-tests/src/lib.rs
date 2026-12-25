@@ -390,8 +390,8 @@ pub mod syscall {
         }
     }
     pub mod blocking_io {
-        use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
-        pub fn wait_prepared(q: &WaitQueueHead, outcome: PrepareOutcome) -> Result<(), i32> {
+        use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
+        pub fn wait_prepared(q: &WaitQueue, outcome: PrepareOutcome) -> Result<(), i32> {
             if outcome == PrepareOutcome::Queued {
                 q.resume();
             }
@@ -589,19 +589,19 @@ pub mod task {
             Queued,
         }
         #[derive(Default)]
-        pub struct WaitQueueHead {
+        pub struct WaitQueue {
             pub interrupted: Cell<bool>,
             pub error: Cell<i32>,
             pub wake: Cell<Option<u64>>,
             pub realtime_after: Cell<Option<u64>>,
         }
-        impl WaitQueueHead {
+        impl WaitQueue {
             pub fn new() -> Self {
                 Self::default()
             }
-            pub fn wake_up(&self) {}
-            pub fn wake_up_deferred(&self) {}
-            pub fn prepare_to_wait_checked(
+            pub fn notify_all(&self) {}
+            pub fn notify_all_deferred(&self) {}
+            pub fn begin_wait_if(
                 &self,
                 _state: super::thread::ThreadState,
                 wake: Option<u64>,
@@ -683,7 +683,7 @@ fn sysv_dispatch_routes_each_call_with_linux_argument_types() {
 #[test]
 fn deadline_waits_distinguish_readiness_timeout_and_interrupt() {
     use wait::{IpcDeadline, WaitEnd};
-    let q = task::waitqueue::WaitQueueHead::new();
+    let q = task::waitqueue::WaitQueue::new();
     time::MONO.set(20);
     assert_eq!(
         wait::wait_on(&q, &IpcDeadline::Monotonic(10), || false),
@@ -774,7 +774,7 @@ pub mod dir_entries;
 pub mod fd_flags;
 #[test]
 fn interrupted_wait_preserves_the_original_restart_or_exit_errno() {
-    let q = task::waitqueue::WaitQueueHead::new();
+    let q = task::waitqueue::WaitQueue::new();
     q.interrupted.set(true);
     for error in [4, 512, 3, 12] {
         q.error.set(error);

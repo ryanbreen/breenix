@@ -165,7 +165,7 @@ thread_local! {
 }
 pub mod task {
     pub mod waitqueue {
-        pub struct WaitQueueHead;
+        pub struct WaitQueue;
     }
     pub mod thread {
         pub struct CpuAccount {

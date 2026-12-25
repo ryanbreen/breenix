@@ -7,13 +7,13 @@ pub(super) fn wait_until_not_presenting() {
     while busy() {
         let (seconds, nanos) = crate::time::get_monotonic_time_ns();
         let recheck = seconds * 1_000_000_000 + nanos + 1_000_000;
-        let outcome = PASS_ENDED.prepare_to_wait_checked(
+        let outcome = PASS_ENDED.begin_wait_if(
             crate::task::thread::ThreadState::BlockedOnIO,
             Some(recheck),
             busy,
         );
         if outcome == PrepareOutcome::Mismatch {
-            PASS_ENDED.finish_wait();
+            PASS_ENDED.leave();
             continue;
         }
         if crate::syscall::blocking_io::wait_prepared(&PASS_ENDED, outcome).is_err() {

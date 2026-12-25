@@ -22,13 +22,13 @@ mod kernel {
     use crate::syscall::errno::ENOMEM;
     use crate::task::{
         park::{self, WaitMode},
-        waitqueue::WaitQueueHead,
+        waitqueue::WaitQueue,
     };
     use alloc::{sync::Weak, vec::Vec};
     use core::sync::atomic::{AtomicBool, Ordering};
 
     static PENDING: AtomicBool = AtomicBool::new(false);
-    static WORK: WaitQueueHead = WaitQueueHead::new();
+    static WORK: WaitQueue = WaitQueue::new();
     static MOUNTED: spin::Once<SleepLock<Vec<Weak<Tmpfs>>>> = spin::Once::new();
 
     /// How long a pass that ran out of memory waits before the next.
@@ -38,7 +38,7 @@ mod kernel {
     /// lock, so the wake goes through the deferred path.
     pub fn request() {
         PENDING.store(true, Ordering::Release);
-        WORK.wake_up_deferred();
+        WORK.notify_all_deferred();
     }
 
     pub fn register(fs: &Arc<Tmpfs>) -> Result<(), Errno> {

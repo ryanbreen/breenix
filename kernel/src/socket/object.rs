@@ -27,7 +27,7 @@ use super::unix::UnixSock;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::net::interface::Link;
 use crate::syscall::errno::{EBADF, ENOMEM, ENOPROTOOPT, ENOTSOCK, EOPNOTSUPP, ESRCH};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 
 /// A socket: its identity, the state every protocol shares, and the protocol.
 pub struct Socket {
@@ -491,7 +491,7 @@ pub struct SocketCommon {
     pub(crate) uid: u32,
     released: AtomicBool,
     stash: spin::Mutex<Stash>,
-    pub wq: WaitQueueHead,
+    pub wq: WaitQueue,
 }
 
 impl SocketCommon {
@@ -519,7 +519,7 @@ impl SocketCommon {
                 data: Vec::new(),
                 rights: Vec::new(),
             }),
-            wq: WaitQueueHead::new(),
+            wq: WaitQueue::new(),
         }
     }
 
@@ -649,7 +649,7 @@ impl SocketCommon {
         self.rx_seq.fetch_add(1, Ordering::AcqRel);
         self.tx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.wake_up();
+        self.wq.notify_all();
     }
 
     /// `notify` for a change on the receive side only (data, a FIN, a queued
@@ -658,7 +658,7 @@ impl SocketCommon {
     pub fn notify_readable(&self) {
         self.rx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.wake_up();
+        self.wq.notify_all();
     }
 
     /// `notify` for send space freed: an edge-triggered epoll watching only
@@ -666,7 +666,7 @@ impl SocketCommon {
     pub fn notify_writable(&self) {
         self.tx_seq.fetch_add(1, Ordering::AcqRel);
         self.seq.fetch_add(1, Ordering::AcqRel);
-        self.wq.wake_up();
+        self.wq.notify_all();
     }
 
     /// The receive-side and send-side change counts, for edge-triggered

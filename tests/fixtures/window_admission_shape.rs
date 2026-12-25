@@ -17,5 +17,5 @@ pub fn verify() {
             || predicate == "{letaccepted=w.ring.try_push(*e);ifaccepted{super::pipeline::record(3,wr.id,0,e.serial);}accepted}",
         "write_events does not stop at the first refused event: {predicate}"
     );
-    assert!(compact.ends_with("waits.events.wake_up();Ok(queuedasu64)"));
+    assert!(compact.ends_with("waits.events.notify_all();Ok(queuedasu64)"));
 }

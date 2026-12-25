@@ -26,8 +26,8 @@
 //!   3. `Ext2ReadGuard`/`Ext2WriteGuard::drop` release the inner guard
 //!      before waking waiters — `EXT2_STATE` released before `WAITQUEUE`
 //!      is touched (C9).
-//!   4. The acquisition paths use only `prepare_to_wait_checked`, never the
-//!      untimed `prepare_to_wait` (C6).
+//!   4. The acquisition paths use only `begin_wait_if`, never the
+//!      untimed `begin_wait` (C6).
 //!   5. `is_mounted`/`is_home_mounted`/`home_mount_id` are routed through
 //!      the park-capable accessors, not a raw `ROOT_EXT2`/`HOME_EXT2`
 //!      `.read()` (review finding M1).
@@ -35,7 +35,7 @@
 //! Added by the closure round to fix a blocking/major left open by the
 //! round-2 review (`fix2-review.md`):
 //!   6. `ext2_acquire` and `ext2_acquire_write` EACH individually call
-//!      `prepare_to_wait_checked` — not merely somewhere in their combined
+//!      `begin_wait_if` — not merely somewhere in their combined
 //!      bodies. Closes the M3 blind spot where deleting one function's
 //!      entire park loop (keeping its can-sleep gate and spin fallback)
 //!      still passed property 4 above because the *other* function's call
@@ -457,19 +457,19 @@ fn validate_release_before_wake(drop_body: &str) -> Result<(), String> {
         .into_iter()
         .next()
         .ok_or_else(|| "missing `self.inner = None` release in Drop".to_string())?;
-    // A substring match on "wake_up" (not an identifier-bounded match) so
-    // this covers both the broadcast wake_up() and the single-waiter
-    // wake_up_one() the read side uses (review finding m1) -- either call
+    // A substring match on "notify_" (not an identifier-bounded match) so
+    // this covers both the broadcast notify_all() and the single-waiter
+    // notify_one() the read side uses (review finding m1) -- either call
     // is a real wake, and both must come after the release.
-    let wake = code_offsets(drop_body, &mask, "wake_up")
+    let wake = code_offsets(drop_body, &mask, "notify_")
         .into_iter()
         .next()
-        .ok_or_else(|| "missing a wake_up()/wake_up_one() call in Drop".to_string())?;
+        .ok_or_else(|| "missing a notify_all()/notify_one() call in Drop".to_string())?;
     if release < wake {
         Ok(())
     } else {
         Err(
-            "wake_up() is reachable before `self.inner = None` releases the guard — a parked \
+            "notify_all() is reachable before `self.inner = None` releases the guard — a parked \
              waiter could observe EXT2_STATE held across the wake (C9's \
              EXT2_STATE -> WAITQUEUE -> SCHEDULER order)"
                 .to_string(),
@@ -477,25 +477,25 @@ fn validate_release_before_wake(drop_body: &str) -> Result<(), String> {
     }
 }
 
-/// C6: only the timed, condition-checked `prepare_to_wait_checked` may be
-/// used; the untimed `prepare_to_wait` is a lost-wake permanent hang on a
+/// C6: only the timed, condition-checked `begin_wait_if` may be
+/// used; the untimed `begin_wait` is a lost-wake permanent hang on a
 /// brand-new lock in a kernel with this project's own lost-wake history
 /// (#584/#586/#589).
 fn validate_checked_wait_used_exclusively(body: &str) -> Result<(), String> {
     let mask = code_mask(body);
-    if identifier_offsets(body, &mask, "prepare_to_wait_checked").is_empty() {
-        return Err("prepare_to_wait_checked() is never called".to_string());
+    if identifier_offsets(body, &mask, "begin_wait_if").is_empty() {
+        return Err("begin_wait_if() is never called".to_string());
     }
     // `identifier_offsets` requires both boundaries to be non-identifier
-    // bytes, so a needle of "prepare_to_wait" does NOT match inside
-    // "prepare_to_wait_checked" (the character following the needle there
+    // bytes, so a needle of "begin_wait" does NOT match inside
+    // "begin_wait_if" (the character following the needle there
     // is '_', an identifier byte) -- only a genuinely bare call matches.
-    let bare = identifier_offsets(body, &mask, "prepare_to_wait");
+    let bare = identifier_offsets(body, &mask, "begin_wait");
     if bare.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "{} bare prepare_to_wait() call(s) alongside prepare_to_wait_checked() — only the \
+            "{} bare begin_wait() call(s) alongside begin_wait_if() — only the \
              checked, timed variant may be used (C6, no untimed park)",
             bare.len()
         ))
@@ -523,13 +523,13 @@ fn validate_routed_through_accessor(body: &str, accessor_call: &str) -> Result<(
 }
 
 /// Closure-round property 6 (closes M3 blind spot 1): a single park-capable
-/// function must itself call `prepare_to_wait_checked` — checked per
+/// function must itself call `begin_wait_if` — checked per
 /// function, not on a combined body where a sibling function's call could
 /// paper over this one's park loop having been deleted entirely.
 fn validate_calls_checked_wait_itself(body: &str) -> Result<(), String> {
     let mask = code_mask(body);
-    if identifier_offsets(body, &mask, "prepare_to_wait_checked").is_empty() {
-        return Err("does not itself call prepare_to_wait_checked".to_string());
+    if identifier_offsets(body, &mask, "begin_wait_if").is_empty() {
+        return Err("does not itself call begin_wait_if".to_string());
     }
     Ok(())
 }
@@ -925,29 +925,29 @@ fn negative_masked_context_admitted_is_rejected() {
 
 #[test]
 fn negative_wake_before_release_is_rejected() {
-    let mutated = "fn drop(&mut self) {\n    self.waiters.wake_up();\n    self.inner = None;\n}";
+    let mutated = "fn drop(&mut self) {\n    self.waiters.notify_all();\n    self.inner = None;\n}";
     let err = validate_release_before_wake(mutated).unwrap_err();
-    assert!(err.contains("wake_up"), "unexpected message: {err}");
+    assert!(err.contains("notify_all"), "unexpected message: {err}");
 }
 
 #[test]
 fn negative_missing_release_in_drop_is_rejected() {
-    let mutated = "fn drop(&mut self) {\n    self.waiters.wake_up();\n}";
+    let mutated = "fn drop(&mut self) {\n    self.waiters.notify_all();\n}";
     let err = validate_release_before_wake(mutated).unwrap_err();
     assert!(err.contains("self.inner = None"), "unexpected message: {err}");
 }
 
 #[test]
-fn negative_bare_prepare_to_wait_is_rejected() {
-    let mutated = "{ waiters.prepare_to_wait_checked(state, None, cond); \
-                     waiters.prepare_to_wait(state); }";
+fn negative_bare_begin_wait_is_rejected() {
+    let mutated = "{ waiters.begin_wait_if(state, None, cond); \
+                     waiters.begin_wait(state); }";
     let err = validate_checked_wait_used_exclusively(mutated).unwrap_err();
-    assert!(err.contains("bare prepare_to_wait"), "unexpected message: {err}");
+    assert!(err.contains("bare begin_wait"), "unexpected message: {err}");
 }
 
 #[test]
 fn negative_never_using_checked_wait_is_rejected() {
-    let mutated = "{ waiters.prepare_to_wait(state); }";
+    let mutated = "{ waiters.begin_wait(state); }";
     let err = validate_checked_wait_used_exclusively(mutated).unwrap_err();
     assert!(err.contains("never called"), "unexpected message: {err}");
 }
@@ -981,7 +981,7 @@ fn negative_park_loop_deleted_from_one_function_is_rejected() {
     // (validate_park_capable_with_spin_fallback) does not catch this —
     // both identifiers it checks for are still present — but property 6
     // does, because ext2_acquire itself no longer calls
-    // prepare_to_wait_checked.
+    // begin_wait_if.
     let regressed = r#"
 fn ext2_acquire<T>() -> T {
     if ext2_lock_can_sleep() {

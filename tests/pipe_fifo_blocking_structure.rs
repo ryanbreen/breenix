@@ -60,9 +60,8 @@ fn no_pm_at_cleanup(nodes: &[Node], inherited: &BTreeSet<String>) -> Result<usiz
             // The single-descriptor close close_extracted_fds runs per entry;
             // dup_to closes its overwritten descriptor through it.
             "close_extracted_fd",
-            "wake_up",
-            "wake_up_one",
-            "wake_up_n",
+            "notify_all",
+            "notify_one",
         ]
         .contains(&nodes[i].token())
             && nodes.get(i + 1).and_then(|n| n.group('(')).is_some()
@@ -101,14 +100,14 @@ fn new_writer_close_notifications_are_owned_and_deferred() {
     for close in ["close_read", "close_write"] {
         let body = function(&pipe, close);
         assert!(contains(&body, "CloseNotifications{"));
-        assert!(!contains(&body, "wake_up("));
-        assert!(!contains(&body, "wake_up_one("));
+        assert!(!contains(&body, "notify_all("));
+        assert!(!contains(&body, "notify_one("));
         assert!(!contains(&body, "with_scheduler("));
     }
     let close = compact(&function(&pipe, "close_read"));
     assert!(close.contains("self.readers==1") && close.contains("self.readers-=1"));
     assert!(close.contains("writers:last_reader.then(||self.write_waiters.clone())"));
-    assert!(contains(&function(&pipe, "deliver"), "queue.wake_up()"));
+    assert!(contains(&function(&pipe, "deliver"), "queue.notify_all()"));
     let fifo = read("kernel/src/ipc/fifo.rs");
     for close in ["remove_reader", "remove_writer"] {
         let body = function(&fifo, close);
@@ -133,18 +132,18 @@ fn new_writer_close_notifications_are_owned_and_deferred() {
 
 fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
     let tokens = compact(&lex(pipe));
-    if !tokens.contains("write_waiters:Arc<WaitQueueHead>")
-        || !tokens.contains("write_waiters:Arc::try_new(WaitQueueHead::new()).map_err(|_|12)?")
+    if !tokens.contains("write_waiters:Arc<WaitQueue>")
+        || !tokens.contains("write_waiters:Arc::try_new(WaitQueue::new()).map_err(|_|12)?")
     {
         return Err("writer queue");
     }
     let read = compact(&function(pipe, "read"));
-    if !read.contains("ifread>0{self.write_waiters.wake_up();}") {
+    if !read.contains("ifread>0{self.write_waiters.notify_all();}") {
         return Err("drain wake");
     }
     let close = compact(&function(pipe, "close_read"));
     if !close.contains("writers:last_reader.then(||self.write_waiters.clone())")
-        || !contains(&function(pipe, "deliver"), "queue.wake_up()")
+        || !contains(&function(pipe, "deliver"), "queue.notify_all()")
     {
         return Err("close wake");
     }
@@ -186,19 +185,19 @@ fn queue_wake_copy_and_threshold_mutations_are_detected() {
     let pipe = read("kernel/src/ipc/pipe.rs");
     let helper = read("kernel/src/syscall/blocking_io.rs");
     for (from, to, expected) in [
-        ("pub write_waiters: Arc<WaitQueueHead>,", "", "writer queue"),
+        ("pub write_waiters: Arc<WaitQueue>,", "", "writer queue"),
         (
-            "write_waiters: Arc::try_new(WaitQueueHead::new()).map_err(|_| 12)?,",
+            "write_waiters: Arc::try_new(WaitQueue::new()).map_err(|_| 12)?,",
             "",
             "writer queue",
         ),
-        ("self.write_waiters.wake_up();", "", "drain wake"),
+        ("self.write_waiters.notify_all();", "", "drain wake"),
         (
             "writers: last_reader.then(|| self.write_waiters.clone()),",
             "writers: None,",
             "close wake",
         ),
-        ("queue.wake_up();", "", "close wake"),
+        ("queue.notify_all();", "", "close wake"),
         (
             "self.buffer[self.write_pos] = buf[written];",
             "",
@@ -271,11 +270,11 @@ fn prepared_sleep_owns_no_guard_and_cleans_up_eintr() {
     assert!(body.find("check_signals_for_restartable_wait()").unwrap() < state_check);
     assert!(body.contains("ThreadState::BlockedOnIO"));
     assert!(body.find("retake_after_sleep(released)").unwrap() < body.find("take_waiter(").unwrap());
-    assert!(body.rfind("finish_wait_for(tid)").unwrap() < body.rfind("Some(error)=>Err(error)").unwrap());
+    assert!(body.rfind("leave_for(tid)").unwrap() < body.rfind("Some(error)=>Err(error)").unwrap());
     assert!(body.contains("ifletSome(error)=crate::syscall::check_signals_for_restartable_wait(){breakSome(error);}"));
-    assert!(body.contains("PrepareOutcome::Mismatch=>{queue.finish_wait();returnOk(());}"));
+    assert!(body.contains("PrepareOutcome::Mismatch=>{queue.leave();returnOk(());}"));
     assert!(body
-        .contains("PrepareOutcome::PublishFailed=>{queue.finish_wait();returnErr(errno::ESRCH);}"));
+        .contains("PrepareOutcome::PublishFailed=>{queue.leave();returnErr(errno::ESRCH);}"));
     assert!(!body.contains("target_arch") && !body.contains("timeout"));
     let adapter = &defs["write_pipe"].body;
     // Publication must be inside a lexical object scope which ends before the
@@ -306,7 +305,7 @@ fn prepared_sleep_owns_no_guard_and_cleans_up_eintr() {
     let mut count = 0;
     check_scope(adapter, sleep[0].0, false, &mut count);
     assert_eq!(count, 1);
-    assert!(contains(adapter, "prepare_to_wait_checked(ThreadState::BlockedOnIO,None,||{pipe.has_readers()&&!pipe.has_write_space(required)})"));
+    assert!(contains(adapter, "begin_wait_if(ThreadState::BlockedOnIO,None,||{pipe.has_readers()&&!pipe.has_write_space(required)})"));
 }
 
 fn all_function_bodies(nodes: &[Node], out: &mut Vec<(String, Vec<Node>)>) {
@@ -608,16 +607,16 @@ fn close_call_census_requires_delivery_or_the_documented_fault_carveout() {
 /// SCHEDULER (Level 1) while holding PROCESS_MANAGER (Level 2). This checks
 /// the mechanism itself, independent of the census above, and the four
 /// mutations below (`deferred_delivery_never_touches_the_scheduler_lock`)
-/// redden it: wake_up_deferred() forwards to the event queue's deferred wake,
+/// redden it: notify_all_deferred() forwards to the event queue's deferred wake,
 /// whose only wake is the lock-free inbox hook, which the kernel binding
 /// implements with the isr_unblock_for_io() buffer; and deliver_deferred()
-/// routes to it rather than the ordinary, scheduler-lock-acquiring wake_up().
+/// routes to it rather than the ordinary, scheduler-lock-acquiring notify_all().
 fn deferred_delivery_uses_lock_free_wake(
     waitqueue: &str,
     queue: &str,
     pipe: &str,
 ) -> Result<(), &'static str> {
-    let binding = compact(&function(waitqueue, "wake_up_deferred"));
+    let binding = compact(&function(waitqueue, "notify_all_deferred"));
     let deferred = compact(&function(queue, "wake_all_deferred"));
     let inbox = compact(&function(waitqueue, "wake_from_interrupt"));
     if !binding.contains("self.queue.wake_all_deferred(&KernelHooks)")
@@ -637,11 +636,11 @@ fn deferred_delivery_uses_lock_free_wake(
     }
     if !contains(
         &function(pipe, "deliver_deferred"),
-        "queue.wake_up_deferred()",
+        "queue.notify_all_deferred()",
     ) {
         return Err("deliver_deferred does not route to the deferred wake");
     }
-    if contains(&function(pipe, "deliver_deferred"), "queue.wake_up()") {
+    if contains(&function(pipe, "deliver_deferred"), "queue.notify_all()") {
         return Err("deliver_deferred falls back to the scheduler-lock wake");
     }
     Ok(())
@@ -654,7 +653,7 @@ fn deferred_delivery_never_touches_the_scheduler_lock() {
     let pipe = read("kernel/src/ipc/pipe.rs");
     deferred_delivery_uses_lock_free_wake(&waitqueue, &queue, &pipe).unwrap();
 
-    let mutated_pipe = pipe.replace("queue.wake_up_deferred();", "queue.wake_up();");
+    let mutated_pipe = pipe.replace("queue.notify_all_deferred();", "queue.notify_all();");
     assert_ne!(mutated_pipe, pipe, "mutation must change a real call site");
     assert_eq!(
         deferred_delivery_uses_lock_free_wake(&waitqueue, &queue, &mutated_pipe),
@@ -942,12 +941,12 @@ fn observation_seam_is_boot_only_and_queries_do_not_wake() {
     assert!(gated(&pipe, "pub(crate) fn observe_pipe_writer("));
     let observe = compact(&function(&pipe, "observe_pipe_writer"));
     for forbidden in [
-        "wake_up(",
-        "prepare_to_wait",
+        "notify_all(",
+        "begin_wait",
         "try_write(",
         "yield_current(",
         "arch_halt",
-        "finish_wait(",
+        "leave(",
     ] {
         assert!(
             !query.contains(forbidden) && !observe.contains(forbidden),
@@ -1009,12 +1008,12 @@ fn writev_aggregate_atomicity_rejects_per_iovec_mutation() {
 
 fn retained_wait_identity(source: &str, waitqueue: &str, queue: &str) -> bool {
     let body = compact(&function(source, "wait_prepared"));
-    let finish = compact(&function(waitqueue, "finish_wait_for"));
+    let finish = compact(&function(waitqueue, "leave_for"));
     let finish_for = compact(&function(queue, "finish_for"));
     let end_wait = compact(&function(waitqueue, "end_wait"));
     body.matches("current_thread_id()").count() == 1
         && body.find("let tid=".replace(' ', "").as_str()) < body.find("release_for_sleep()")
-        && body.contains("queue.take_waiter(tid);queue.finish_wait_for(tid);")
+        && body.contains("queue.take_waiter(tid);queue.leave_for(tid);")
         && finish.contains("self.queue.finish_for(&KernelHooks,tid)")
         && finish_for.contains("Self::unregister(locked.list(),tid)")
         && finish_for.contains("hooks.end_wait(tid)")
@@ -1031,7 +1030,7 @@ fn prepared_wait_retains_identity_for_both_cleanup_operations() {
     let mutation = source.replace("queue.take_waiter(tid);", "if let Some(tid) = crate::task::scheduler::current_thread_id() { queue.take_waiter(tid); }");
     assert_ne!(mutation, source);
     assert!(!retained_wait_identity(&mutation, &waitqueue, &queue));
-    let mutation = source.replace("queue.finish_wait_for(tid);", "queue.finish_wait();");
+    let mutation = source.replace("queue.leave_for(tid);", "queue.leave();");
     assert!(!retained_wait_identity(&mutation, &waitqueue, &queue));
     // The event queue's finish must end the named thread's wait, not the
     // current thread's.

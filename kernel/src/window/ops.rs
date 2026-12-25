@@ -16,7 +16,7 @@ use breengel_abi::{
 };
 
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
-use crate::task::waitqueue::WaitQueueHead;
+use crate::task::waitqueue::WaitQueue;
 
 use super::events::{kernel_event, now_ns, writable, Ring};
 use super::mem::{self, Mem};
@@ -36,7 +36,7 @@ fn deadline(timeout_ns: u64) -> IpcDeadline {
 
 /// Wait on `queue` while `pending` holds, until `deadline`. EINTR for a signal (whether or not
 /// its handler restarts calls), ETIMEDOUT at the deadline.
-fn wait(queue: &WaitQueueHead, deadline: &IpcDeadline, pending: impl FnOnce() -> bool) -> Result<(), i32> {
+fn wait(queue: &WaitQueue, deadline: &IpcDeadline, pending: impl FnOnce() -> bool) -> Result<(), i32> {
     match wait_on(queue, deadline, pending) {
         WaitEnd::Woken => Ok(()),
         WaitEnd::TimedOut => Err(ETIMEDOUT),
@@ -65,7 +65,7 @@ pub fn unpin(window: u64, uid: u64) {
         }
     };
     if let Some(waits) = waits {
-        waits.acquire.wake_up();
+        waits.acquire.notify_all();
     }
 }
 
@@ -157,9 +157,9 @@ pub fn create(caller: &Caller, a: &mut Create) -> Result<u64, i32> {
     }
     let ring = Ring::new().ok_or(ENOMEM)?;
     let waits = Arc::try_new(Waits {
-        acquire: WaitQueueHead::new(),
-        events: Arc::try_new(WaitQueueHead::new()).map_err(|_| ENOMEM)?,
-        gate: WaitQueueHead::new(),
+        acquire: WaitQueue::new(),
+        events: Arc::try_new(WaitQueue::new()).map_err(|_| ENOMEM)?,
+        gate: WaitQueue::new(),
     })
     .map_err(|_| ENOMEM)?;
     let count = a.buffers as usize;
@@ -282,8 +282,8 @@ pub fn destroy(caller: &Caller, id: u64) -> Result<u64, i32> {
         w
     };
     unmap_all(&w.buffers, Some((&w.tree, w.tree_addr)));
-    w.waits.acquire.wake_up();
-    w.waits.events.wake_up();
+    w.waits.acquire.notify_all();
+    w.waits.events.notify_all();
     // A buffer no capture still copies is freed before DESTROY returns.
     release_targets(core::mem::take(&mut w.buffers))?;
     Ok(0)
@@ -428,7 +428,7 @@ fn since(w: &Window, base: u64) -> Result<Damage, i32> {
 /// A pause inside the replay copy (`acquire-stall`), a capture copy (`capture-stall`) or a
 /// composite (`composite-stall`): until
 /// `release-stall` fires, a signal arrives or 1 s has passed.
-static STALL: WaitQueueHead = WaitQueueHead::new();
+static STALL: WaitQueue = WaitQueue::new();
 
 pub(super) fn stall() {
     use breengel_abi::tc_point::RELEASE_STALL;
@@ -549,7 +549,7 @@ pub fn acquire(caller: &Caller, a: &mut Acquire) -> Result<u64, i32> {
     };
     if let Err(e) = writable {
         if let Some(waits) = waits {
-            waits.acquire.wake_up();
+            waits.acquire.notify_all();
         }
         return Err(e);
     }
@@ -598,7 +598,7 @@ pub fn unacquire_index(window: u64, index: u32) {
         }
         w.waits.clone()
     };
-    waits.acquire.wake_up();
+    waits.acquire.notify_all();
 }
 
 /// A window's commit gate, held (`Window::gate`) until dropped.
@@ -634,7 +634,7 @@ impl Drop for Gate {
         if let Some(w) = REGISTRY.lock().windows.get_mut(&self.window) {
             w.gate = false;
         }
-        self.waits.gate.wake_up();
+        self.waits.gate.notify_all();
     }
 }
 
@@ -821,8 +821,8 @@ pub fn publish_ready() {
         };
         if let Some(waits) = publish() {
             decided = true;
-            waits.gate.wake_up();
-            waits.acquire.wake_up();
+            waits.gate.notify_all();
+            waits.acquire.notify_all();
         }
         for (uid, target) in draining.into_iter().flatten() {
             if !target.idle() { continue; }
@@ -835,7 +835,7 @@ pub fn publish_ready() {
                 }
                 w.waits.clone()
             };
-            waits.acquire.wake_up();
+            waits.acquire.notify_all();
         }
     }
     if decided {
@@ -925,7 +925,7 @@ impl Drop for TreePin {
             (w.tree_pins[self.slot] == 0).then(|| w.waits.clone())
         };
         if let Some(waits) = waits {
-            waits.acquire.wake_up();
+            waits.acquire.notify_all();
         }
     }
 }
@@ -1125,8 +1125,8 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
         break (old, waits);
     };
     unmap_all(&old, None);
-    waits.acquire.wake_up();
-    waits.events.wake_up();
+    waits.acquire.notify_all();
+    waits.events.notify_all();
     release_targets(old)?;
     Ok(0)
 }
@@ -1143,7 +1143,7 @@ fn tell(id: u64, fill: impl FnOnce(&mut WindowEvent)) {
         w.ring.push(ev);
         w.waits.clone()
     };
-    waits.events.wake_up();
+    waits.events.notify_all();
 }
 
 /// `READ_EVENTS`: the owner takes up to `capacity` events, waiting for one when asked. A wait
@@ -1211,7 +1211,7 @@ pub fn read_events(caller: &Caller, r: &mut ReadEvents, out_arg: u64) -> Result<
 fn claim_ended(windows: Vec<Arc<Waits>>) {
     super::events::completed();
     for waits in windows {
-        waits.events.wake_up();
+        waits.events.notify_all();
     }
 }
 
@@ -1314,7 +1314,7 @@ pub fn write_events(caller: &Caller, wr: &WriteEvents) -> Result<u64, i32> {
         }).count();
         (queued, w.waits.clone())
     };
-    waits.events.wake_up();
+    waits.events.notify_all();
     Ok(queued as u64)
 }
 
@@ -1501,7 +1501,7 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
         woken
     };
     for waits in woken {
-        waits.events.wake_up();
+        waits.events.notify_all();
     }
     // Metadata authority and notifications do not depend on a renderer cache allocation.
     let _ = crate::gpu::prepare_window_renderer_for(caller.tgid, true, required);
@@ -1694,8 +1694,8 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
         }
     }
     for w in gone.iter().flatten() {
-        w.waits.acquire.wake_up();
-        w.waits.events.wake_up();
+        w.waits.acquire.notify_all();
+        w.waits.events.notify_all();
     }
     // A process sharing the holder's address space outside its thread group keeps that space
     // after the holder exits or execs.

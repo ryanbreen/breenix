@@ -2,7 +2,7 @@
 //! only a spent guard budget or an I/O failure needs a timed retry.
 
 use crate::task::thread::ThreadState;
-use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+use crate::task::waitqueue::{PrepareOutcome, WaitQueue};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 static PENDING: AtomicBool = AtomicBool::new(false);
@@ -11,14 +11,14 @@ static ORPHANS: AtomicBool = AtomicBool::new(false);
 /// close need not flush; quarantined allocations remain unavailable until
 /// the finalizer's shared pointer-detachment barrier succeeds.
 const ORPHAN_COMMIT_NS: u64 = 50_000_000;
-static WORK: WaitQueueHead = WaitQueueHead::new();
+static WORK: WaitQueue = WaitQueue::new();
 
 /// Publish before waking. Handle drops can run under the process manager, so
 /// deliver the wake through the deferred I/O path rather than locking the
 /// scheduler inline. No filesystem guard or disk I/O belongs in this path.
 pub(super) fn request() {
     PENDING.store(true, Ordering::Release);
-    WORK.wake_up_deferred();
+    WORK.notify_all_deferred();
 }
 
 pub(super) fn request_orphan() {
@@ -33,8 +33,8 @@ pub fn init() -> Result<(), &'static str> {
         .map_err(|_| "Failed to start ext2 finalization service"))
 }
 
-fn wait(waiters: &WaitQueueHead, deadline: Option<u64>, condition: impl FnOnce() -> bool) {
-    match waiters.prepare_to_wait_checked(ThreadState::BlockedOnIO, deadline, condition) {
+fn wait(waiters: &WaitQueue, deadline: Option<u64>, condition: impl FnOnce() -> bool) {
+    match waiters.begin_wait_if(ThreadState::BlockedOnIO, deadline, condition) {
         PrepareOutcome::Mismatch => return,
         PrepareOutcome::PublishFailed => panic!("Ext2 wait could not publish its scheduler thread"),
         PrepareOutcome::OutOfMemory => { crate::task::scheduler::yield_current(); return; }
@@ -43,12 +43,12 @@ fn wait(waiters: &WaitQueueHead, deadline: Option<u64>, condition: impl FnOnce()
     #[cfg(target_arch = "x86_64")]
     crate::task::scheduler::yield_current();
     crate::task::waitqueue::schedule_current_wait();
-    waiters.finish_wait();
+    waiters.leave();
 }
 
 /// The service releases its filesystem guard before giving a writer a turn.
 pub(super) fn pause(nanoseconds: u64) {
-    let waiters = WaitQueueHead::new();
+    let waiters = WaitQueue::new();
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
     let deadline = (seconds as u64)
         .saturating_mul(1_000_000_000)

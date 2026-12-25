@@ -97,7 +97,7 @@ mod task {
         /// park_core::wait's order: the condition under the queue, then
         /// publication, which the scheduler refuses when the thread must not
         /// sleep, then the sleep.
-        pub fn wait(_: &crate::WaitQueueHead, mut done: impl FnMut() -> bool, _: Option<u64>, _: WaitMode)
+        pub fn wait(_: &crate::WaitQueue, mut done: impl FnMut() -> bool, _: Option<u64>, _: WaitMode)
             -> Result<WaitEnd, ()> {
             let mut parked = false;
             loop {
@@ -111,11 +111,11 @@ mod task {
         }
     }
 }
-struct WaitQueueHead;
-impl WaitQueueHead {
+struct WaitQueue;
+impl WaitQueue {
     const fn new() -> Self { Self }
-    fn wake_up(&self) {}
-    fn try_wake_up_n_from_irq(&self, _: u32) -> u32 { 0 }
+    fn notify_all(&self) {}
+    fn try_notify_from_irq(&self, _: u32) -> u32 { 0 }
 }
 // The model's gate is not one of REQUEST_GATES, so it has no started writes.
 const MAX_BLOCK_DEVICES: usize = 1;

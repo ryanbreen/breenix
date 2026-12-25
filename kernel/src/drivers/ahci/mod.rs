@@ -187,7 +187,6 @@ fn dma_cache_invalidate(_ptr: *const u8, _len: usize) {}
 const IDENTIFY_BYTES: usize = 512;
 const DMA_BUFFER_BYTES: usize = 64 * 1024;
 
-/// Command timeout in seconds (matches Linux ata_internal_cmd_timeout).
 const AHCI_TIMEOUT_SECS: u64 = 5;
 
 #[cfg(target_arch = "aarch64")]
@@ -268,8 +267,6 @@ pub fn ahci_irq() -> u32 {
 }
 
 /// Whether the AHCI IRQ is edge-triggered (MSI) or level-triggered (wired).
-/// For edge-triggered, the ISR must clear the SPI pending bit.
-/// For level-triggered, clearing PORT_IS de-asserts the line; no SPI clear needed.
 static AHCI_IRQ_EDGE: AtomicBool = AtomicBool::new(true);
 
 /// Completion records for the command slots tracked by the driver.
@@ -309,6 +306,11 @@ static PORT_ACKED_ERRORS: [AlignedAtomicU32; MAX_PORTS] =
 static PORT_ACKED_TFD: [AlignedAtomicU32; MAX_PORTS] =
     [const { AlignedAtomicU32::new(0) }; MAX_PORTS];
 
+/// The port's link was lost or remade since the last IDENTIFY was issued, so another
+/// disk may be attached. Until an IDENTIFY answers, no other command is issued.
+/// Written under `PORT_POLL`.
+static PORT_LINK_CHANGED: [AtomicBool; MAX_PORTS] = [const { AtomicBool::new(false) }; MAX_PORTS];
+
 const PORT_READY: u8 = 0;
 const PORT_STOPPING: u8 = 1;
 const PORT_RESET_REQUIRED: u8 = 2;
@@ -341,7 +343,7 @@ static AHCI_ISR_COMPLETE_HIT: [AlignedAtomicU32; MAX_PORTS] =
 static AHCI_ISR_LAST_PMR: AtomicU64 = AtomicU64::new(0);
 /// PORT_IS value seen by the ISR for port 1 (last invocation that saw port 1 active).
 static AHCI_LAST_ISR_PORT1_IS: AtomicU32 = AtomicU32::new(0);
-/// cmd_num swapped from PORT_ACTIVE_CMD_NUM[1] (last ISR invocation for port 1).
+/// Command number the ISR last retired on port 1.
 static AHCI_LAST_ISR_PORT1_CMD_NUM: AtomicU32 = AtomicU32::new(0);
 /// ELR_EL1 captured at AHCI ISR entry — the PC that was interrupted by the AHCI IRQ.
 /// Shows what CPU 0 was doing when the AHCI SPI fired.
@@ -410,8 +412,8 @@ fn io_tid() -> Option<u64> {
 // A syscall holds the preemption brake. Spinning on an owner that sleeps for
 // I/O prevents that owner from ever running to retire its request once every
 // CPU is held by a spinning contender.
-static PORT_IO_WAITERS: [crate::task::waitqueue::WaitQueueHead; MAX_PORTS] =
-    [const { crate::task::waitqueue::WaitQueueHead::new() }; MAX_PORTS];
+static PORT_IO_WAITERS: [crate::task::waitqueue::WaitQueue; MAX_PORTS] =
+    [const { crate::task::waitqueue::WaitQueue::new() }; MAX_PORTS];
 
 static PORT_WRITE_WAITERS: [AdmissionWait; MAX_PORTS] =
     [const { AdmissionWait::new() }; MAX_PORTS];
@@ -476,7 +478,9 @@ fn begin_port_io(
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         PORT_OWNED_SINCE_NS[port].store(secs * 1_000_000_000 + nanos, Ordering::Release);
         PORT_IO_OWNER[port].store(io_tid().unwrap_or(OWNER_WITHOUT_TID), Ordering::Release);
-        if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY {
+        if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY
+            && !PORT_LINK_CHANGED[port].load(Ordering::Acquire)
+        {
             return Ok((guard, io));
         }
         // Keep logical ownership without holding a lock during recovery.
@@ -548,7 +552,7 @@ fn end_port_io(port: usize, port_guard: PortIoGuard) {
     PORT_IO_OWNER[port].store(0, Ordering::Release);
     drop(port_guard);
     PORT_WRITE_WAITERS[port].wake_one();
-    PORT_IO_WAITERS[port].wake_up_one();
+    PORT_IO_WAITERS[port].notify_one();
 }
 
 fn write_admission_error((error, _): (AhciReadError, u64)) -> BlockError {
@@ -669,45 +673,30 @@ const PORT_TFD_DF: u32 = 1 << 5; // Device fault
 const PORT_TFD_DRQ: u32 = 1 << 3; // Data Request
 const PORT_TFD_ERR: u32 = 1; // Task file error
 
-/// PxIS interrupt status bits (AHCI 1.3.1, section 3.3.5)
-const PORT_IRQ_D2H_REG_FIS: u32 = 1 << 0; // D2H Register FIS received (command complete)
-const PORT_IRQ_PIO_FIS: u32 = 1 << 1; // PIO Setup FIS received
-const PORT_IRQ_DMA_FIS: u32 = 1 << 2; // DMA Setup FIS received
-const PORT_IRQ_SDB_FIS: u32 = 1 << 3; // Set Device Bits FIS received
-const PORT_IRQ_UNK_FIS: u32 = 1 << 4; // Unknown FIS received
-const PORT_IRQ_SG_DONE: u32 = 1 << 5; // Descriptor processed
-const PORT_IRQ_CONNECT: u32 = 1 << 6; // Port connect change
-const PORT_IRQ_DMPS: u32 = 1 << 7; // Device mechanical presence
-const PORT_IRQ_PHYRDY: u32 = 1 << 22; // PhyRdy changed
-const PORT_IRQ_BAD_PMP: u32 = 1 << 23; // Bad PMP status
-const PORT_IRQ_OVERFLOW: u32 = 1 << 24; // Overflow status
-const PORT_IRQ_IF_NONFATAL: u32 = 1 << 26; // Interface non-fatal error
-const PORT_IRQ_IF_ERR: u32 = 1 << 27; // Interface fatal error
-const PORT_IRQ_HBUS_DATA_ERR: u32 = 1 << 28; // Host bus data error
-const PORT_IRQ_HBUS_ERR: u32 = 1 << 29; // Host bus fatal error
-const PORT_IRQ_TF_ERR: u32 = 1 << 30; // Task file error (TFES)
-const PORT_IRQ_FREEZE: u32 = PORT_IRQ_HBUS_ERR
-    | PORT_IRQ_IF_ERR
-    | PORT_IRQ_CONNECT
-    | PORT_IRQ_PHYRDY
-    | PORT_IRQ_UNK_FIS
-    | PORT_IRQ_BAD_PMP;
-const PORT_IRQ_ERROR: u32 = PORT_IRQ_FREEZE
-    | PORT_IRQ_TF_ERR
-    | PORT_IRQ_HBUS_DATA_ERR
-    | PORT_IRQ_IF_NONFATAL
-    | PORT_IRQ_OVERFLOW;
-
-/// FIS interrupts that identify a candidate for command retirement. PxCI
-/// determines whether a non-queued command has actually completed.
-const PORT_IRQ_COMPLETE: u32 = PORT_IRQ_D2H_REG_FIS | PORT_IRQ_PIO_FIS | PORT_IRQ_SDB_FIS;
-const PORT_IRQ_ENABLE: u32 = PORT_IRQ_COMPLETE | PORT_IRQ_ERROR;
+/// PxIS bits by their names in AHCI 1.3.1, section 3.3.5.
+const PXIS_DHRS: u32 = 1 << 0; // Device to Host Register FIS: a DMA or non-data command ended
+const PXIS_PSS: u32 = 1 << 1; // PIO Setup FIS: a PIO data-in command (IDENTIFY) ended
+const PXIS_UFS: u32 = 1 << 4; // Unknown FIS
+const PXIS_PCS: u32 = 1 << 6; // Port connect change (COMINIT)
+const PXIS_PRCS: u32 = 1 << 22; // PhyRdy change
+const PXIS_OFS: u32 = 1 << 24; // Overflow: more data than the PRD table holds
+const PXIS_IFS: u32 = 1 << 27; // Interface fatal error
+const PXIS_HBDS: u32 = 1 << 28; // Host bus data error
+const PXIS_HBFS: u32 = 1 << 29; // Host bus fatal error
+const PXIS_TFES: u32 = 1 << 30; // Task file error
+/// A failed command (6.1 and 6.2.2.1) or a lost link (6.2.2.3 and 7.3). The HBA
+/// goes on by itself after an unknown FIS and a non-fatal interface error.
+const PXIS_ERRORS: u32 = PXIS_TFES | PXIS_HBFS | PXIS_HBDS | PXIS_IFS | PXIS_OFS | PXIS_PCS | PXIS_PRCS;
+/// PxIE has PxIS's layout (3.3.6).
+const PXIE_ENABLED: u32 = PXIS_DHRS | PXIS_PSS | PXIS_ERRORS;
 
 /// SATA Status (SSTS) - device detection
 const SSTS_DET_MASK: u32 = 0x0F;
 /// PxSCTL.DET: 1 performs interface initialization (COMRESET), 0 ends it (AHCI 1.3.1, 3.3.11).
 const SCTL_DET_MASK: u32 = 0x0F;
 const SCTL_DET_COMRESET: u32 = 0x01;
+/// PxSCTL.IPM: 3 refuses the Partial and Slumber link power states.
+const SCTL_IPM_NO_LOW_POWER: u32 = 0x03 << 8;
 const SSTS_DET_PRESENT: u32 = 0x03; // Device detected, Phy communication established
 
 /// Device signatures
@@ -920,29 +909,6 @@ fn hba_write(abar: u64, offset: usize, value: u32) {
     unsafe { core::ptr::write_volatile((abar + offset as u64) as *mut u32, value) }
 }
 
-/// MMIO read with post-load barrier (ARM64 readl semantics).
-/// Use at completion checkpoints, not in hot polling loops.
-#[inline]
-#[cfg(target_arch = "aarch64")]
-fn hba_read_barrier(abar: u64, offset: usize) -> u32 {
-    let val = unsafe { core::ptr::read_volatile((abar + offset as u64) as *const u32) };
-    unsafe {
-        core::arch::asm!("dsb ld", options(nostack, preserves_flags));
-    }
-    val
-}
-
-/// MMIO write with pre-store barrier (ARM64 writel semantics).
-/// Use when Normal memory stores must be visible before the MMIO write.
-#[inline]
-#[cfg(target_arch = "aarch64")]
-fn hba_write_barrier(abar: u64, offset: usize, value: u32) {
-    unsafe {
-        core::arch::asm!("dsb st", options(nostack, preserves_flags));
-    }
-    unsafe { core::ptr::write_volatile((abar + offset as u64) as *mut u32, value) }
-}
-
 #[inline]
 fn port_base(abar: u64, port: usize) -> u64 {
     abar + 0x100 + (port as u64) * PORT_REG_SIZE as u64
@@ -958,7 +924,8 @@ fn port_write(abar: u64, port: usize, offset: usize, value: u32) {
     hba_write(port_base(abar, port), offset, value)
 }
 
-/// Acknowledge a port interrupt with the ordering AHCI expects.
+/// Acknowledge a port interrupt with the ordering AHCI expects. A link change is
+/// noted first, whether or not a command is running: its status is gone afterwards.
 ///
 /// `PORT_IS` must be cleared before the matching `HBA_IS` bit. On ARM64 we
 /// also need those MMIO writes to drain before returning, otherwise a
@@ -966,11 +933,14 @@ fn port_write(abar: u64, port: usize, offset: usize, value: u32) {
 /// issue or EOI window and collapse a later completion interrupt.
 #[inline]
 fn ack_port_interrupt(abar: u64, port: usize, port_is: u32) {
+    if port_is & (PXIS_PCS | PXIS_PRCS) != 0 {
+        PORT_LINK_CHANGED[port].store(true, Ordering::Release);
+    }
     if port_is != 0 {
         // PxIS.PCS, PRCS and UFS are cleared through their PxSERR sources.
-        let serr = ((port_is & PORT_IRQ_CONNECT != 0) as u32) << 26
-            | ((port_is & PORT_IRQ_UNK_FIS != 0) as u32) << 25
-            | ((port_is & PORT_IRQ_PHYRDY != 0) as u32) << 16;
+        let serr = ((port_is & PXIS_PCS != 0) as u32) << 26
+            | ((port_is & PXIS_UFS != 0) as u32) << 25
+            | ((port_is & PXIS_PRCS != 0) as u32) << 16;
         if serr != 0 {
             port_write(abar, port, PORT_SERR, serr);
         }
@@ -992,7 +962,7 @@ fn ack_port_interrupt(abar: u64, port: usize, port_is: u32) {
 
 /// Preserve the interrupt status and the device's task-file error before W1C.
 fn save_command_errors(port: usize, port_is: u32, tfd: u32) {
-    PORT_ACKED_ERRORS[port].fetch_or(port_is & PORT_IRQ_ERROR, Ordering::Relaxed);
+    PORT_ACKED_ERRORS[port].fetch_or(port_is & PXIS_ERRORS, Ordering::Relaxed);
     if tfd & (PORT_TFD_ERR | PORT_TFD_DF) != 0 {
         PORT_ACKED_TFD[port].store(tfd, Ordering::Relaxed);
     }
@@ -1016,7 +986,7 @@ struct CommandReceipt {
 
 impl CommandReceipt {
     fn validate(&self) -> Result<(), &'static str> {
-        if self.port_is & PORT_IRQ_ERROR != 0 || self.tfd & (PORT_TFD_ERR | PORT_TFD_DF) != 0 {
+        if self.port_is & PXIS_ERRORS != 0 || self.tfd & (PORT_TFD_ERR | PORT_TFD_DF) != 0 {
             return Err("AHCI: command error status");
         }
         if self.ci & 1 != 0 || self.tfd & (PORT_TFD_BSY | PORT_TFD_DRQ) != 0 {
@@ -1052,9 +1022,14 @@ fn wait_for_recovery(ticks: u64, ready: impl Fn() -> bool) -> bool {
     }
 }
 
-/// Called before DMA setup while the caller owns the port.
+/// Called before DMA setup while the caller owns the port. An idle port whose link
+/// changed is stopped and reset, and its disk identified, as after a failed command.
 #[cold]
 fn ensure_port_ready(abar: u64, port: usize) -> Result<(), &'static str> {
+    if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY && PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
+        crate::serial_println!("[ahci] Port {}: the link changed; identifying its disk again", port);
+        recover_failed_command(abar, port, true);
+    }
     match PORT_RECOVERY[port].load(Ordering::Acquire) {
         PORT_READY => Ok(()),
         PORT_OFFLINE => Err("AHCI: port offline after failed recovery"),
@@ -1069,7 +1044,7 @@ fn ensure_port_ready(abar: u64, port: usize) -> Result<(), &'static str> {
 fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'static str> {
     let ready = || port_quiescent(abar, port) && link_ready(abar, port);
     let mut reset = false;
-    let needs_reset = state == PORT_RESET_REQUIRED;
+    let needs_reset = state == PORT_RESET_REQUIRED || PORT_LINK_CHANGED[port].load(Ordering::Acquire);
     if !crate::arch_interrupts_enabled() {
         if needs_reset || !ready() {
             return Err("AHCI: port recovery pending");
@@ -1105,13 +1080,20 @@ fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'stati
         PORT_RECOVERY[port].store(PORT_OFFLINE, Ordering::Release);
         return Err("AHCI: port lost quiescence before restart");
     }
+    // PxSERR holds the sources of PCS and PRCS (3.3.5), so read them before it is cleared.
+    let port_is = port_read(abar, port, PORT_IS);
     let serr = port_read(abar, port, PORT_SERR);
     port_write(abar, port, PORT_SERR, serr);
-    ack_port_interrupt(abar, port, port_read(abar, port, PORT_IS));
+    ack_port_interrupt(abar, port, port_is);
+    if !reset && PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
+        // Only the reset path identifies the disk. The port's next owner takes it.
+        PORT_RECOVERY[port].store(PORT_RESET_REQUIRED, Ordering::Release);
+        return Err("AHCI: link changed during recovery");
+    }
     let cmd = port_read(abar, port, PORT_CMD);
     port_write(abar, port, PORT_CMD, cmd | PORT_CMD_ST);
     drop(_status_guard);
-    port_write(abar, port, PORT_IE, PORT_IRQ_ENABLE);
+    port_write(abar, port, PORT_IE, PXIE_ENABLED);
     if reset {
         if let Err(error) = revalidate_after_reset(abar, port) {
             // Quarantine this attachment. A failed IDENTIFY may still own DMA.
@@ -1203,6 +1185,19 @@ fn defer_port_recovery(abar: u64, port: usize, state: u8) {
     }
 }
 
+/// Whether `port` may be given a command. The caller holds `PORT_POLL` and has
+/// acknowledged the port's status. An IDENTIFY asks which disk is attached, so it
+/// settles an earlier link change; any other command is meant for the disk identified
+/// before.
+fn admit_command(port: usize, identifies: bool) -> Result<(), &'static str> {
+    if identifies {
+        PORT_LINK_CHANGED[port].store(false, Ordering::Release);
+    } else if PORT_LINK_CHANGED[port].load(Ordering::Acquire) {
+        return Err("AHCI: link changed before the command");
+    }
+    Ok(())
+}
+
 // =============================================================================
 // Command Token + Wait
 // =============================================================================
@@ -1261,7 +1256,7 @@ fn resolve_wait_timeout(abar: u64, port: usize, cmd_num: u32) -> Result<(), &'st
         let armed = PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & 1 != 0;
         let recovered = (armed || done)
             && regs.ci & 1 == 0
-            && (regs.port_is | regs.acked_errors) & PORT_IRQ_ERROR == 0
+            && (regs.port_is | regs.acked_errors) & PXIS_ERRORS == 0
             && regs.tfd & (PORT_TFD_BSY | PORT_TFD_DF | PORT_TFD_DRQ | PORT_TFD_ERR) == 0
             && PORT_ACKED_TFD[port].load(Ordering::Relaxed) == 0
             && port_read(abar, port, PORT_CMD) & PORT_CMD_ST != 0;
@@ -1510,10 +1505,7 @@ fn completion_ready_here() -> bool {
 ///
 /// The token's `WaitBy` selects the wait:
 ///
-/// SLEEP (`Interrupt` or `Poller`): `Completion::wait_timeout()` puts the
-///   thread into `BlockedOnIO` state while the scheduler runs other threads.
-///   The ISR, or this CPU's completion poller, calls `complete()` →
-///   `unblock_for_io()` to wake us.
+/// SLEEP (`Interrupt` or `Poller`): the thread sleeps until the command ends.
 ///
 /// EARLY BOOT (`EarlyBootPoll`): the boot thread, holding the early-boot
 ///   I/O token, polls PxCI and PxIS (AHCI 1.3.1) against a deadline and arms
@@ -1527,7 +1519,7 @@ fn wait_cmd_slot0(token: CmdToken) -> Result<(), &'static str> {
     }
     let receipt = command_receipt(abar, port);
     if let Err(error) = receipt.validate() {
-        recover_failed_command(abar, port, receipt.ci & 1 != 0 && receipt.port_is & PORT_IRQ_ERROR == 0);
+        recover_failed_command(abar, port, receipt.ci & 1 != 0 && receipt.port_is & PXIS_ERRORS == 0);
         return Err(error);
     }
     if read_prdbc(token.dma_index)? != token.expected_bytes {
@@ -1570,23 +1562,19 @@ fn wait_cmd_slot0_inner(token: &CmdToken) -> Result<(), &'static str> {
     let cmd_num = token.cmd_num;
 
     if token.wait_by != WaitBy::EarlyBootPoll {
-        // ============================================================
-        // SCHEDULER SLEEP PATH (normal operation, timer running)
-        //
-        // No lock is held here.  Completion::wait_timeout() atomically
-        // checks done and calls block_current_for_io() under the scheduler
-        // lock, preventing a race with complete() from the ISR.
-        // ============================================================
-        const TIMEOUT_NS: u64 = 5_000_000_000; // 5 s — Linux default
         if token.wait_by == WaitBy::Poller {
             kick_poller();
         }
-        let wait_result =
-            AHCI_COMPLETIONS[port][0].wait_timeout_uninterruptible_observed(cmd_num, TIMEOUT_NS, |stage| trace_wait_event(port, cmd_num, stage));
-        match wait_result {
-            Ok(true) => return Ok(()),
-            Ok(false) => return resolve_wait_timeout(abar, port, cmd_num),
-            Err(_) => return Err("AHCI: command wait failed"),
+        // The HBA owns the buffers until the command ends, so no signal ends
+        // this wait.
+        match AHCI_COMPLETIONS[port][0].wait_timeout_uninterruptible_observed(
+            cmd_num,
+            AHCI_TIMEOUT_SECS * 1_000_000_000,
+            |stage| trace_wait_event(port, cmd_num, stage),
+        ) {
+            Ok(true) => Ok(()),
+            Ok(false) => resolve_wait_timeout(abar, port, cmd_num),
+            Err(_) => Err("AHCI: command wait refused"),
         }
     } else {
         // Only early boot polls since E2.4, so a poll with the interrupt
@@ -1604,7 +1592,7 @@ fn wait_cmd_slot0_inner(token: &CmdToken) -> Result<(), &'static str> {
         loop {
             let ci = port_read(abar, port, PORT_CI);
             let is = port_read(abar, port, PORT_IS);
-            if ci & 1 == 0 || is & PORT_IRQ_ERROR != 0
+            if ci & 1 == 0 || is & PXIS_ERRORS != 0
                 || PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & 1 == 0
             {
                 let _status_guard = PORT_POLL[port].lock();
@@ -2048,11 +2036,9 @@ impl AhciController {
             #[cfg(target_arch = "x86_64")]
             {
                 // Quiesce even empty and unsupported ports before exposing RAM to DMA.
-                controller.stop_cmd(port_num);
+                let stopped = controller.stop_cmd(port_num);
                 port_write(abar_virt, port_num, PORT_IE, 0);
-                if port_read(abar_virt, port_num, PORT_CMD) & (PORT_CMD_CR | PORT_CMD_FR) != 0 {
-                    return Err("AHCI: firmware port engine did not stop");
-                }
+                stopped?;
             }
             if dma_index >= MAX_DMA_PORTS {
                 crate::serial_println!(
@@ -2089,6 +2075,15 @@ impl AhciController {
 
         for completion in &AHCI_COMPLETIONS[port_num] {
             completion.reset();
+        }
+
+        // Stop both engines before giving them new addresses. The HBA may use the old
+        // ones while either runs (AHCI 1.3.1, 3.3.1 and 3.3.3), so a port that does not
+        // stop keeps them and is not attached.
+        if let Err(error) = self.stop_cmd(port_num) {
+            port_write(abar, port_num, PORT_IE, 0);
+            crate::serial_println!("[ahci] Port {} not attached: {}", port_num, error);
+            return None;
         }
 
         #[cfg(target_arch = "x86_64")]
@@ -2128,8 +2123,10 @@ impl AhciController {
             PORT_DMA.lock()[dma_index] = Some(unsafe { &mut *(virt as *mut PortDmaMem) });
         }
 
-        // Stop command engine before reconfiguring
-        self.stop_cmd(port_num);
+        // Keep the link out of its low-power states: entering or leaving one
+        // sets PxIS.PRCS, which here means a lost link (AHCI 1.3.1, 7.3.1.1).
+        let sctl = port_read(abar, port_num, PORT_SCTL);
+        port_write(abar, port_num, PORT_SCTL, sctl | SCTL_IPM_NO_LOW_POWER);
 
         // Compute DMA physical address from the PORT_DMA reference (not &raw const DMA_STORAGE).
         // The PORT_DMA reference was set up once during init_common. Translate
@@ -2164,7 +2161,7 @@ impl AhciController {
         port_write(abar, port_num, PORT_IS, 0xFFFF_FFFF);
         port_write(abar, port_num, PORT_SERR, 0xFFFF_FFFF);
 
-        port_write(abar, port_num, PORT_IE, PORT_IRQ_ENABLE);
+        port_write(abar, port_num, PORT_IE, PXIE_ENABLED);
 
         // Start command engine
         self.start_cmd(port_num);
@@ -2212,38 +2209,24 @@ impl AhciController {
         })
     }
 
-    /// Stop the command engine for a port.
-    fn stop_cmd(&self, port: usize) {
+    /// Stop the command engine, then FIS reception, each with the 500 ms the
+    /// specification allows it (AHCI 1.3.1, 10.1.2 step 3). FRE may not be
+    /// cleared while the command engine runs (10.3.2), so an engine that does
+    /// not stop keeps it. After an error the HBA may still use the port's memory.
+    fn stop_cmd(&self, port: usize) -> Result<(), &'static str> {
         let abar = self.abar_virt;
-        let mut cmd = port_read(abar, port, PORT_CMD);
-
-        // Clear ST (Start)
-        cmd &= !PORT_CMD_ST;
-        port_write(abar, port, PORT_CMD, cmd);
-
-        // P12 allowlist: bounded AHCI engine register handshake.
-        // Linux: ahci_stop_engine() uses ata_wait_register() in libahci.c.
-        // Cap: 1,000,000 iterations; applies to CR/FR engine waits here.
-        // Wait for CR (Command List Running) to clear
-        for _ in 0..1_000_000 {
-            if (port_read(abar, port, PORT_CMD) & PORT_CMD_CR) == 0 {
-                break;
+        let (_, freq) = read_cntpct_and_freq();
+        for (enable, running, error) in [
+            (PORT_CMD_ST, PORT_CMD_CR, "AHCI: command engine did not stop"),
+            (PORT_CMD_FRE, PORT_CMD_FR, "AHCI: FIS reception did not stop"),
+        ] {
+            let cmd = port_read(abar, port, PORT_CMD);
+            port_write(abar, port, PORT_CMD, cmd & !enable);
+            if !wait_for_recovery(freq.div_ceil(2), || port_read(abar, port, PORT_CMD) & running == 0) {
+                return Err(error);
             }
-            core::hint::spin_loop();
         }
-
-        // Clear FRE (FIS Receive Enable)
-        cmd = port_read(abar, port, PORT_CMD);
-        cmd &= !PORT_CMD_FRE;
-        port_write(abar, port, PORT_CMD, cmd);
-
-        // Wait for FR (FIS Receive Running) to clear
-        for _ in 0..1_000_000 {
-            if (port_read(abar, port, PORT_CMD) & PORT_CMD_FR) == 0 {
-                break;
-            }
-            core::hint::spin_loop();
-        }
+        Ok(())
     }
 
     /// Start the command engine for a port.
@@ -2267,20 +2250,16 @@ impl AhciController {
         port_write(abar, port, PORT_CMD, cmd);
     }
 
-    /// Wait for port to be not busy.
+    /// Wait until the device is neither busy nor asking for data, without
+    /// sleeping: the caller may hold the port's lock.
     fn wait_ready(&self, port: usize) -> Result<(), &'static str> {
-        let abar = self.abar_virt;
-        // P12 allowlist: bounded ATA taskfile readiness handshake.
-        // Linux: ata_wait_after_reset()/ata_wait_ready() in libata-core.c.
-        // Cap: 1,000,000 iterations before reporting port busy timeout.
-        for _ in 0..1_000_000 {
-            let tfd = port_read(abar, port, PORT_TFD);
-            if (tfd & (PORT_TFD_BSY | PORT_TFD_DRQ)) == 0 {
-                return Ok(());
-            }
-            core::hint::spin_loop();
+        let (_, freq) = read_cntpct_and_freq();
+        let idle = || port_read(self.abar_virt, port, PORT_TFD) & (PORT_TFD_BSY | PORT_TFD_DRQ) == 0;
+        if wait_for_recovery(freq.saturating_mul(AHCI_TIMEOUT_SECS), idle) {
+            Ok(())
+        } else {
+            Err("AHCI: device stayed busy")
         }
-        Err("AHCI: port busy timeout")
     }
 
     /// Prepare slot 0 and write PORT_CI = 1; return a token for the caller
@@ -2291,8 +2270,9 @@ impl AhciController {
     ///
     /// # Preconditions
     /// DMA structures must be fully set up and cache-cleaned before calling.
+    /// `identifies` is for IDENTIFY DEVICE alone (`admit_command`).
     fn setup_cmd_slot0(
-        &self, port: usize, dma_index: usize, expected_bytes: u32, io: IoContext,
+        &self, port: usize, dma_index: usize, expected_bytes: u32, io: IoContext, identifies: bool,
     ) -> Result<CmdToken, &'static str> {
         let abar = self.abar_virt;
         if port_read(abar, port, PORT_CMD) & PORT_CMD_ST == 0 {
@@ -2318,6 +2298,13 @@ impl AhciController {
         let status_guard = PORT_POLL[port].lock();
         let stale_is = port_read(abar, port, PORT_IS);
         ack_port_interrupt(abar, port, stale_is);
+        if let Err(error) = admit_command(port, identifies) {
+            drop(status_guard);
+            if has_irq {
+                port_write(abar, port, PORT_IE, PXIE_ENABLED);
+            }
+            return Err(error);
+        }
         AHCI_COMPLETIONS[port][0].reset();
         PORT_ACKED_ERRORS[port].store(0, Ordering::Relaxed);
         PORT_ACKED_TFD[port].store(0, Ordering::Relaxed);
@@ -2358,7 +2345,7 @@ impl AhciController {
             port_read(abar, port, PORT_TFD), 0);
         drop(status_guard);
         if has_irq {
-            port_write(abar, port, PORT_IE, PORT_IRQ_ENABLE);
+            port_write(abar, port, PORT_IE, PXIE_ENABLED);
         }
         Ok(CmdToken {
             port,
@@ -2901,7 +2888,7 @@ impl AhciController {
 
         drop(dma_lock);
 
-        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, io)
+        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, io, true)
     }
 
     /// Set up a multi-sector read DMA command and issue PORT_CI.
@@ -2973,7 +2960,7 @@ impl AhciController {
             dma_cache_clean(dma_ptr, core::mem::size_of::<PortDmaMem>());
         } // DMA lock released
 
-        let token = self.setup_cmd_slot0(port, dma_index, byte_count as u32, io)
+        let token = self.setup_cmd_slot0(port, dma_index, byte_count as u32, io, false)
             .map_err(AhciReadError::Issue)?;
         Ok((token, byte_count))
     }
@@ -3038,7 +3025,7 @@ impl AhciController {
             dma_cache_clean(dma_ptr, core::mem::size_of::<PortDmaMem>());
         } // DMA lock released
 
-        self.setup_cmd_slot0(port, dma_index, buffer.len() as u32, io)
+        self.setup_cmd_slot0(port, dma_index, buffer.len() as u32, io, false)
     }
 
     /// Set up a FLUSH CACHE EXT command and issue PORT_CI.
@@ -3071,7 +3058,7 @@ impl AhciController {
             dma_cache_clean(dma_ptr, core::mem::size_of::<PortDmaMem>());
         } // DMA lock released
 
-        self.setup_cmd_slot0(port, dma_index, 0, io)
+        self.setup_cmd_slot0(port, dma_index, 0, io, false)
     }
 }
 
@@ -3267,19 +3254,10 @@ fn probe_platform_irq(ctrl: &AhciController) {
     }
 
     // Ensure the port is clean before probing.
-    ack_port_interrupt(abar, port_num, 0xFFFF_FFFF);
+    ack_port_interrupt(abar, port_num, port_read(abar, port_num, PORT_IS));
 
-    // P12 allowlist: bounded ATA taskfile readiness handshake.
-    // Linux: ata_wait_after_reset()/ata_wait_ready() in libata-core.c.
-    // Cap: 100,000 iterations during platform IRQ probe.
-    // Wait for port ready.
-    for _ in 0..100_000 {
-        let tfd = port_read(abar, port_num, PORT_TFD);
-        if (tfd & (PORT_TFD_BSY | PORT_TFD_DRQ)) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
-    }
+    // A device still busy fails the IDENTIFY below, which has its own limit.
+    let _ = ctrl.wait_ready(port_num);
 
     // Set up an IDENTIFY DEVICE command (same as identify_device but we
     // handle completion manually to preserve PORT_IS).
@@ -3432,283 +3410,136 @@ fn probe_platform_irq(ctrl: &AhciController) {
     );
 }
 
-/// AHCI interrupt handler — called from the IRQ dispatch in `exception.rs`.
-///
-/// Reads HBA_IS to identify which port(s) fired, acknowledges the sampled
-/// PORT_IS, then derives completions from the per-port active-slot mask and
-/// PORT_CI until the port is stable.
-///
-/// Handles both PCI MSI/MSI-X edge-triggered delivery and platform wired,
-/// level-triggered IRQs. AHCI_IRQ_EDGE selects whether the ISR can trust
-/// HBA_IS alone or must also scan PORT_IS for all ports.
-///
-/// This function must be lock-free and allocation-free (called from IRQ context).
-const AHCI_CI_COMPLETION_LOOP_LIMIT: u32 = 8;
-const AHCI_TRACKED_SLOT_MASK: u32 = (1u32 << AHCI_MAX_CONCURRENT) - 1;
+/// One bit for each command slot the driver tracks.
+const AHCI_TRACKED_SLOT_MASK: u32 = (1 << AHCI_MAX_CONCURRENT) - 1;
 
-#[inline]
+/// Whether these samples show that slot 0's command has ended. A command that
+/// ends well leaves the device idle in PxTFD, and then the HBA clears its PxCI
+/// bit (AHCI 1.3.1, 5.3.8 and 5.3.9). One that fails leaves PxCI set and an
+/// error in PxIS (6.2.2.1). PxTFD.STS.ERR alone may be the last command's.
 fn slot0_can_retire(ci: u32, port_is: u32, tfd: u32) -> bool {
-    ci & 1 == 0
-        || port_is & PORT_IRQ_ERROR != 0
-        || (port_is & PORT_IRQ_COMPLETE != 0 && tfd & (PORT_TFD_ERR | PORT_TFD_DF) != 0)
+    let idle = tfd & (PORT_TFD_BSY | PORT_TFD_DRQ) == 0;
+    (ci & 1 == 0 && idle) || port_is & PXIS_ERRORS != 0
 }
 
-#[inline]
-fn detect_completed_slots(active: u32, ci_after: u32, port_is: u32) -> u32 {
-    let active = active & AHCI_TRACKED_SLOT_MASK;
-
-    // Require a hardware completion IRQ signal before declaring any slot done.
-    // Without this gate, `active & !ci_after` is ambiguous during the
-    // submission window between `PORT_ACTIVE_MASK |= 1` and `port_write(PORT_CI, 1)`:
-    // a concurrent or stale ISR can read active=1, CI=0 and falsely conclude
-    // the command already completed — stealing the cmd_num and clearing the
-    // active bit before hardware is even kicked. The real completion IRQ then
-    // finds active=0 and gets dropped, leaving the waiter blocked forever
-    // (manifests as `cmd#=N+1, last_port1_cmd_num=N, CI=0, IS=1` at timeout).
-    if (port_is & (PORT_IRQ_COMPLETE | PORT_IRQ_ERROR)) == 0 {
-        return 0;
+/// Record what the interrupt interrupted, for the timeout report.
+#[cfg(target_arch = "aarch64")]
+fn record_interrupted_context() {
+    let (mpidr, elr, spsr): (u64, u64, u64);
+    // SAFETY: these registers are readable at EL1, and reading them changes nothing.
+    unsafe {
+        core::arch::asm!(
+            "mrs {}, mpidr_el1",
+            "mrs {}, elr_el1",
+            "mrs {}, spsr_el1",
+            out(reg) mpidr, out(reg) elr, out(reg) spsr,
+            options(nomem, nostack, preserves_flags),
+        );
     }
-
-    let mut completed = active & !ci_after;
-
-    if completed == 0 && active.count_ones() == 1 {
-        // Some HBAs raise the completion/error interrupt before PORT_CI is
-        // observed cleared. With exactly one active slot and the completion
-        // IRQ signal already gated above, the interrupt still identifies the
-        // finished command unambiguously.
-        completed = active;
-    }
-
-    completed
-}
-
-pub fn handle_interrupt() {
-    #[cfg(target_arch = "aarch64")]
-    use crate::arch_impl::aarch64::gic;
-
-    let irq = AHCI_IRQ.load(Ordering::Relaxed);
-    if irq == 0 {
-        return;
-    }
-
-    let abar = AHCI_ABAR.load(Ordering::Relaxed);
-    if abar == 0 {
-        return;
-    }
-
-    let _count = AHCI_ISR_COUNT.fetch_add(1, Ordering::Relaxed);
-
-    // Snapshot hardware MPIDR Aff0 to verify which physical CPU runs the ISR.
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mpidr: u64;
-        unsafe {
-            core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
-        }
-        AHCI_ISR_LAST_MPIDR.store(mpidr & 0xFF, Ordering::Relaxed);
-    }
-
-    // Snapshot the priority mask on CPUs with a GIC system-register interface.
-    #[cfg(target_arch = "aarch64")]
-    if let Some(interface) = gic::system_register_cpu_interface() {
+    AHCI_ISR_LAST_MPIDR.store(mpidr & 0xFF, Ordering::Relaxed);
+    AHCI_ISR_LAST_ELR.store(elr, Ordering::Relaxed);
+    AHCI_ISR_LAST_SPSR.store(spsr, Ordering::Relaxed);
+    if let Some(interface) = crate::arch_impl::aarch64::gic::system_register_cpu_interface() {
         AHCI_ISR_LAST_PMR.store(interface.priority_mask(), Ordering::Relaxed);
     }
+}
 
-    // Capture ELR_EL1 and SPSR_EL1 — the interrupted PC and saved PSTATE.
-    // These show what CPU 0 was doing when the AHCI ISR fired.
+/// How often one interrupt looks at a port. A port runs one command, so its
+/// completion, a late link change, and the look that finds nothing more take
+/// three. The bound is for a port whose status never settles.
+const ISR_LOOKS: usize = 8;
+
+/// Serve the controller's interrupt (AHCI 1.3.1, 5.5.3 and 10.7.2).
+///
+/// Every acknowledgement is followed by another look at the port. An event
+/// after the last look sets the port's bit in IS again, and so raises an
+/// interrupt of its own: IS is clear by then.
+pub fn handle_interrupt() {
+    let irq = AHCI_IRQ.load(Ordering::Acquire);
+    let abar = AHCI_ABAR.load(Ordering::Acquire);
+    if irq == 0 || abar == 0 {
+        return;
+    }
+    AHCI_ISR_COUNT.fetch_add(1, Ordering::Relaxed);
+    let by_message = AHCI_IRQ_EDGE.load(Ordering::Relaxed);
     #[cfg(target_arch = "aarch64")]
     {
-        let elr: u64;
-        let spsr: u64;
-        unsafe {
-            core::arch::asm!("mrs {}, elr_el1", out(reg) elr, options(nomem, nostack));
-            core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr, options(nomem, nostack));
+        record_interrupted_context();
+        if by_message {
+            // Before the status is read: a message after this is new.
+            crate::arch_impl::aarch64::gic::clear_spi_pending(irq);
+            // SAFETY: a barrier.
+            unsafe {
+                core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+            }
         }
-        AHCI_ISR_LAST_ELR.store(elr, Ordering::Relaxed);
-        AHCI_ISR_LAST_SPSR.store(spsr, Ordering::Relaxed);
-    }
-
-    // Read the global interrupt status.
-    let hba_is = hba_read(abar, HBA_IS);
-
-    // For wired level-triggered interrupts, also check PORT_IS directly.
-    // Parallels' platform AHCI may not always set HBA_IS for every completion
-    // when using wired interrupts (vs MSI where each message sets HBA_IS).
-    #[cfg(target_arch = "aarch64")]
-    let check_all = !AHCI_IRQ_EDGE.load(Ordering::Relaxed);
-    #[cfg(target_arch = "x86_64")]
-    let check_all = false;
-
-    if hba_is == 0 && !check_all {
-        return;
     }
 
     let implemented = AHCI_PORTS_IMPLEMENTED.load(Ordering::Relaxed);
+    let hba_is = hba_read(abar, HBA_IS);
     for port in 0..MAX_PORTS {
-        if (implemented & (1 << port)) == 0 {
+        if implemented & (1 << port) == 0 {
             continue;
         }
-        // For MSI: only check ports with HBA_IS bits set.
-        // For wired: check all ports (the HBA_IS may not be set).
-        if !check_all && (hba_is & (1 << port)) == 0 {
+        let mut reported = hba_is & (1 << port) != 0;
+        // Each message follows a bit set in IS. A wired line is shared and
+        // stays asserted, so each port's own status decides there.
+        if !reported && (by_message || port_read(abar, port, PORT_IS) == 0) {
             continue;
         }
+        // A holder has the port in hand: it is retiring the command, or it is
+        // issuing one with PxIE clear, which latches the completion.
         let Some(_status_guard) = PORT_POLL[port].try_lock() else {
             continue;
         };
-        let mut is = port_read(abar, port, PORT_IS);
-        let ci_entry = port_read(abar, port, PORT_CI);
-        let active_entry = PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & AHCI_TRACKED_SLOT_MASK;
-        trace_command_event(port, PORT_ACTIVE_CMD_NUM[port].load(Ordering::Relaxed), 0,
-            EventKind::IsrEntry, ci_entry, is, 0, hba_is);
-        if is == 0 && (active_entry & !ci_entry) == 0 {
-            // Parallels can leave the global status latched after PORT_IS
-            // clears. Acknowledge it even without a slot completion, or the
-            // wired interrupt retriggers indefinitely and starves the caller.
-            if (hba_is & (1 << port)) != 0 {
-                ack_port_interrupt(abar, port, 0);
-                AHCI_ISR_STALE_ACK[port].fetch_add(1, Ordering::Relaxed);
-                // A completion can race the global W1C acknowledgement. Drain
-                // fresh port status and CI before deciding there is no work,
-                // just as the normal completion loop does after its ack.
-                is = port_read(abar, port, PORT_IS);
-                let ci_after_ack = port_read(abar, port, PORT_CI);
-                let active_after_ack =
-                    PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & AHCI_TRACKED_SLOT_MASK;
-                if is == 0 && (active_after_ack & !ci_after_ack) == 0 {
-                    continue;
-                }
-            } else {
-                continue;
-            }
-        }
-        if is != 0 {
-            AHCI_ISR_PORT_HIT[port].fetch_add(1, Ordering::Relaxed);
-        }
-        if port == 1 {
-            AHCI_LAST_ISR_PORT1_IS.store(is, Ordering::Relaxed);
-        }
-
-        let mut loop_iterations = 0u32;
-        let mut observed_is = 0;
-        // Slot 0 is the only issued slot today. Defer the wake until after
-        // PORT_IS has been acknowledged and the CI drain loop is stable, so the
-        // woken thread cannot issue the next command while this interrupt line
-        // is still asserted.
-        let mut pending_cmd_num = 0u32;
-        let mut pending_waiter_tid = 0u64;
-        let mut is_after_clear: u32;
-        let mut ci_after_clear: u32;
-
-        // ALLOWLIST: P12-Site-7 ISR drain capped at AHCI_CI_COMPLETION_LOOP_LIMIT.
-        // Linux: libahci.c::ahci_port_intr; see docs/polling-allowlist.md.
-        loop {
-            loop_iterations += 1;
-
+        let mut finished = 0;
+        for _ in 0..ISR_LOOKS {
+            // PxTFD last: it is final once PxCI is clear or PxIS shows an error.
             let ci = port_read(abar, port, PORT_CI);
-            let sampled_is = is | port_read(abar, port, PORT_IS);
-            observed_is |= sampled_is;
+            let port_is = port_read(abar, port, PORT_IS);
             let tfd = port_read(abar, port, PORT_TFD);
-            let active_mask =
-                PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & AHCI_TRACKED_SLOT_MASK;
-            if (active_mask & 1 != 0 || pending_cmd_num != 0)
-                && (ci & 1 == 0 || sampled_is & PORT_IRQ_ENABLE != 0)
-            {
-                save_command_errors(port, sampled_is, tfd);
+            let token = PORT_ACTIVE_CMD_NUM[port].load(Ordering::Acquire);
+            if port_is != 0 || reported {
+                trace_command_event(port, token, 0, EventKind::IsrEntry, ci, port_is, tfd, hba_is);
             }
-            if sampled_is != 0 {
-                ack_port_interrupt(abar, port, sampled_is);
+            let active = PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & AHCI_TRACKED_SLOT_MASK;
+            if active & 1 != 0 {
+                if slot0_can_retire(ci, port_is, tfd) {
+                    save_command_errors(port, port_is, tfd);
+                    PORT_ACTIVE_MASK[port].fetch_and(!1, Ordering::AcqRel);
+                    // 0 for a command early boot polls: it sees the cleared bit.
+                    finished = PORT_ACTIVE_CMD_NUM[port].swap(0, Ordering::AcqRel);
+                    trace_retirement(port, finished, 0, active, ci, port_is, false);
+                } else if port_is != 0 {
+                    trace_command_event(port, token, 0, EventKind::ReceiptDeferred, ci, port_is, tfd, hba_is);
+                }
             }
-
-            let completed_slots = if slot0_can_retire(ci, observed_is, tfd) {
-                detect_completed_slots(active_mask, ci, observed_is)
+            if port_is != 0 {
+                AHCI_ISR_PORT_HIT[port].fetch_add(1, Ordering::Relaxed);
+                if port == 1 {
+                    AHCI_LAST_ISR_PORT1_IS.store(port_is, Ordering::Relaxed);
+                }
+            } else if reported {
+                AHCI_ISR_STALE_ACK[port].fetch_add(1, Ordering::Relaxed);
             } else {
-                0
-            };
-
-            let mut remaining = completed_slots;
-            while remaining != 0 {
-                let slot = remaining.trailing_zeros() as usize;
-                let slot_bit = 1u32 << slot;
-                remaining &= !slot_bit;
-
-                let was_active =
-                    (PORT_ACTIVE_MASK[port].fetch_and(!slot_bit, Ordering::AcqRel) & slot_bit) != 0;
-                if !was_active {
-                    continue;
-                }
-
-                // The current driver issues only slot 0. The arrays are sized
-                // for future multi-slot work, but only slot 0 has a command
-                // token to publish back to wait_cmd_slot0().
-                if slot == 0 {
-                    let cmd_num = PORT_ACTIVE_CMD_NUM[port].swap(0, Ordering::AcqRel);
-                    trace_retirement(port, cmd_num, slot as u8, active_mask, ci, sampled_is, loop_iterations > 1);
-                    if port == 1 {
-                        AHCI_LAST_ISR_PORT1_CMD_NUM.store(cmd_num, Ordering::Relaxed);
-                    }
-                    if cmd_num != 0 {
-                        pending_cmd_num = cmd_num;
-                        pending_waiter_tid = AHCI_COMPLETIONS[port][slot].waiter_tid();
-                        trace_command_event(port, cmd_num, slot as u8, EventKind::ReceiptDeferred, ci, sampled_is, tfd, hba_is);
-                    }
-                }
-            }
-
-            is_after_clear = port_read(abar, port, PORT_IS);
-            ci_after_clear = port_read(abar, port, PORT_CI);
-            let active_after =
-                PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & AHCI_TRACKED_SLOT_MASK;
-            let completed_after_clear = active_after & !ci_after_clear;
-
-            if loop_iterations >= AHCI_CI_COMPLETION_LOOP_LIMIT {
                 break;
             }
-            if is_after_clear == 0 && completed_after_clear == 0 {
-                break;
-            }
-            is = is_after_clear;
+            ack_port_interrupt(abar, port, port_is);
+            reported = false;
         }
-
-        if pending_cmd_num != 0 {
+        if finished != 0 {
+            // Last: the woken thread reuses the slot at once.
+            let completion = &AHCI_COMPLETIONS[port][0];
+            if port == 1 {
+                AHCI_LAST_ISR_PORT1_CMD_NUM.store(finished, Ordering::Relaxed);
+            }
             AHCI_LAST_ISR_COMPLETE_PORT.store(port as u32, Ordering::Relaxed);
-            AHCI_LAST_ISR_COMPLETE_CMD.store(pending_cmd_num, Ordering::Relaxed);
-            AHCI_LAST_ISR_COMPLETE_WAITER.store(pending_waiter_tid, Ordering::Relaxed);
-            AHCI_COMPLETIONS[port][0].complete(pending_cmd_num);
-            trace_command_event(port, pending_cmd_num, 0, EventKind::ReceiptRecorded, ci_after_clear, is_after_clear, 0, hba_is);
-            AHCI_ISR_COMPLETE_HIT[port].fetch_add(1, Ordering::Relaxed);
+            AHCI_LAST_ISR_COMPLETE_CMD.store(finished, Ordering::Relaxed);
+            AHCI_LAST_ISR_COMPLETE_WAITER.store(completion.waiter_tid(), Ordering::Relaxed);
+            AHCI_ISR_COMPLETE_HIT[port].fetch_add(1, Ordering::Release);
+            trace_command_event(port, finished, 0, EventKind::ReceiptRecorded, 0, 0, 0, hba_is);
+            completion.complete(finished);
         }
-    }
-
-    // For edge-triggered MSI: clear the SPI pending bit to re-arm.
-    // For level-triggered wired: the line de-asserted when we cleared
-    // PORT_IS above; the GIC handles this via EOI in exception.rs.
-    #[cfg(target_arch = "aarch64")]
-    if AHCI_IRQ_EDGE.load(Ordering::Relaxed) {
-        gic::clear_spi_pending(irq);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{detect_completed_slots, PORT_IRQ_COMPLETE, PORT_IRQ_D2H_REG_FIS};
-
-    #[test]
-    fn detects_completed_slots_from_ci_drop() {
-        let completed = detect_completed_slots(0b0110, 0b0010, PORT_IRQ_COMPLETE);
-        assert_eq!(completed, 0b0100);
-    }
-
-    #[test]
-    fn falls_back_to_single_active_slot_when_ci_still_set() {
-        let completed = detect_completed_slots(0b0001, 0b0001, PORT_IRQ_D2H_REG_FIS);
-        assert_eq!(completed, 0b0001);
-    }
-
-    #[test]
-    fn does_not_guess_when_multiple_slots_are_still_active() {
-        let completed = detect_completed_slots(0b0011, 0b0011, PORT_IRQ_COMPLETE);
-        assert_eq!(completed, 0);
     }
 }
 

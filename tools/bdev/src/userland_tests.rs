@@ -852,6 +852,54 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
 }
 
 #[test]
+fn a_setting_for_one_package_reaches_the_programs_built_from_it() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    let program = |inputs: &[&str]| Source {
+        version: "0.1.0".into(),
+        inputs: inputs.iter().map(|path| path.to_string()).collect(),
+    };
+    let sources = BTreeMap::from([
+        ("cat".to_owned(), program(&["userland/cat"])),
+        (
+            "diff".to_owned(),
+            program(&["userland/crates/bu-diff", "userland/diff"]),
+        ),
+    ]);
+    let manifest = "[workspace]\nmembers = [\"cat\"]\n\n[workspace.dependencies]\na = \"1\"\n\n\
+                    [profile.release]\nopt-level = \"z\"\n";
+    let old = commit(repo, &[("userland/Cargo.toml", manifest)]);
+    let section = |name: &str| {
+        format!("{manifest}\n# Why.\n[profile.release.package.{name}]\nopt-level = 3\n")
+    };
+    let every = Some(vec!["cat", "diff"]);
+    for (text, expected) in [
+        (section("bu-diff"), Some(vec!["diff"])),
+        (section("cat"), Some(vec!["cat"])),
+        (section("\"*\""), None),
+        (manifest.replace("\"z\"", "3"), None),
+        // What uses a new entry has a new manifest of its own.
+        (
+            manifest.replace("a = \"1\"", "a = \"1\"\nb = \"1\""),
+            Some(vec![]),
+        ),
+        (manifest.replace("a = \"1\"", "a = \"2\""), None),
+    ] {
+        let new = commit(repo, &[("userland/Cargo.toml", &text)]);
+        for (from, to) in [(&old, &new), (&new, &old)] {
+            let changed = changed_inputs(repo, from, to, &sources).unwrap();
+            let names = sources.iter().filter(|(_, program)| {
+                let differs = |changed: &BTreeSet<_>| !changed.is_disjoint(&program.inputs);
+                changed.as_ref().is_none_or(differs)
+            });
+            let names: Vec<_> = names.map(|(name, _)| name.as_str()).collect();
+            assert_eq!(Some(names), expected.clone().or(every.clone()), "{text}");
+        }
+    }
+}
+
+#[test]
 fn a_program_s_sources_are_what_it_embeds_too_and_an_adapter_is_not_a_program() {
     let files = tempfile::tempdir().unwrap();
     let source = files.path().canonicalize().unwrap();

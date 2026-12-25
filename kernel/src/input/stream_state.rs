@@ -13,7 +13,7 @@ struct Reader {
     batches: VecDeque<Arc<Batch>>,
     events: usize,
     dropped: Option<Event>,
-    wake: Arc<WaitQueueHead>,
+    wake: Arc<WaitQueue>,
     /// The seat changed hands since: the reader is at end of file and gets no further events.
     revoked: bool,
 }

@@ -206,17 +206,17 @@ pub mod task {
         }
     }
     pub mod waitqueue {
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
-            pub fn wake_up_deferred(&self) {}
+            pub fn notify_all(&self) {}
+            pub fn notify_all_deferred(&self) {}
         }
     }
     pub mod park {
-        use super::waitqueue::WaitQueueHead;
+        use super::waitqueue::WaitQueue;
         use crate::{KILL_DURING_PREPARE, KILL_PENDING, PREPARES};
         use core::{
             cell::Cell,
@@ -245,7 +245,7 @@ pub mod task {
             pub static REFUSAL: Cell<WaitEnd> = const { Cell::new(WaitEnd::NoMemory) };
         }
         pub fn wait(
-            _: &WaitQueueHead,
+            _: &WaitQueue,
             ready: impl FnOnce() -> bool,
             _: Option<u64>,
             _: WaitMode,

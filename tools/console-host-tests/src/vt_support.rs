@@ -33,14 +33,14 @@ pub mod task {
         pub enum PrepareOutcome {
             Mismatch,
         }
-        pub struct WaitQueueHead;
-        impl WaitQueueHead {
+        pub struct WaitQueue;
+        impl WaitQueue {
             pub const fn new() -> Self {
                 Self
             }
-            pub fn wake_up(&self) {}
-            pub fn finish_wait(&self) {}
-            pub fn prepare_to_wait_checked(
+            pub fn notify_all(&self) {}
+            pub fn leave(&self) {}
+            pub fn begin_wait_if(
                 &self,
                 _: super::thread::ThreadState,
                 _: Option<u64>,
@@ -62,7 +62,7 @@ pub mod syscall {
     }
     pub mod blocking_io {
         pub fn wait_prepared(
-            _: &crate::task::waitqueue::WaitQueueHead,
+            _: &crate::task::waitqueue::WaitQueue,
             _: crate::task::waitqueue::PrepareOutcome,
         ) -> Result<(), i32> {
             Ok(())

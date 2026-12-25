@@ -21,8 +21,8 @@ pub(super) fn copy_out(addr: u64, bytes: &[u8]) -> Result<(), u64> {
 
 pub(super) fn wait_read() -> Result<(), u64> {
     use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
-    use crate::task::waitqueue::WaitQueueHead;
-    static WAIT: WaitQueueHead = WaitQueueHead::new();
+    use crate::task::waitqueue::WaitQueue;
+    static WAIT: WaitQueue = WaitQueue::new();
     // Use a 10 ms timeout so producers can publish from interrupt context
     // without entering the scheduler to wake readers.
     let deadline = IpcDeadline::Monotonic(micros().saturating_add(10_000).saturating_mul(1000));
