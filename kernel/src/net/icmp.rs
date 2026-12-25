@@ -139,34 +139,44 @@ pub struct Cause {
 }
 
 impl Cause {
-    /// The cause of an error message (types and codes of RFC 792, RFC 1122
-    /// 3.2.2.1, and RFC 1812 5.2.7.1). None for a query, a reply, a Source
-    /// Quench, which RFC 6633 has hosts ignore, a Redirect, which is the
-    /// routes' business, a lost fragment, and a code nobody has defined.
+    /// The cause of an error message, or None if sockets are not told of it. By
+    /// errno, the codes of Destination Unreachable that it stands for: 0 to 5
+    /// are RFC 792's, 6 to 12 RFC 1122's (3.2.2.1), and 13 to 15 RFC 1812's
+    /// (5.2.7.1). A prohibition is reported as the host's, whatever its scope,
+    /// except code 9, which names the network.
+    ///
+    /// Of the other types, a TTL that ran out and a bad header are told. A
+    /// fragment that came too late is not, nor is a Redirect, which is for the
+    /// routes, nor a Source Quench, which hosts ignore (RFC 6633).
     fn of(icmp: &IcmpPacket) -> Option<Self> {
         use crate::syscall::errno::*;
-        let (errno, hard) = match (icmp.icmp_type, icmp.code) {
-            (ICMP_DEST_UNREACHABLE, 0) => (ENETUNREACH, false),
-            (ICMP_DEST_UNREACHABLE, 1) => (EHOSTUNREACH, false),
-            (ICMP_DEST_UNREACHABLE, 2) => (ENOPROTOOPT, true),
-            (ICMP_DEST_UNREACHABLE, 3) => (ECONNREFUSED, true),
-            (ICMP_DEST_UNREACHABLE, 4) => (EMSGSIZE, true),
-            (ICMP_DEST_UNREACHABLE, 5) => (EOPNOTSUPP, false),
-            (ICMP_DEST_UNREACHABLE, 6 | 9) => (ENETUNREACH, true),
-            (ICMP_DEST_UNREACHABLE, 7) => (EHOSTDOWN, true),
-            (ICMP_DEST_UNREACHABLE, 8) => (ENONET, true),
-            (ICMP_DEST_UNREACHABLE, 10 | 13..=15) => (EHOSTUNREACH, true),
-            // No route takes this type of service now; one may later.
-            (ICMP_DEST_UNREACHABLE, 11) => (ENETUNREACH, false),
-            (ICMP_DEST_UNREACHABLE, 12) => (EHOSTUNREACH, false),
-            (ICMP_TIME_EXCEEDED, 0) => (EHOSTUNREACH, false),
-            (ICMP_PARAMETER_PROBLEM, _) => (EPROTO, true),
-            _ => return None,
+        const UNREACHABLE: [(i32, &[u8]); 8] = [
+            (ENETUNREACH, &[0, 6, 9, 11]),
+            (EHOSTUNREACH, &[1, 10, 12, 13, 14, 15]),
+            (EHOSTDOWN, &[7]),
+            (ENONET, &[8]),
+            (ENOPROTOOPT, &[2]),
+            (ECONNREFUSED, &[3]),
+            (EMSGSIZE, &[4]),
+            (EOPNOTSUPP, &[5]),
+        ];
+        let IcmpPacket { icmp_type: kind, code, .. } = *icmp;
+        let unreachable = kind == ICMP_DEST_UNREACHABLE;
+        let errno = if unreachable {
+            UNREACHABLE.iter().find(|(_, codes)| codes.contains(&code))?.0
+        } else if (kind, code) == (ICMP_TIME_EXCEEDED, 0) {
+            EHOSTUNREACH
+        } else if kind == ICMP_PARAMETER_PROBLEM {
+            EPROTO
+        } else {
+            return None;
         };
-        // RFC 1191 section 4 puts the MTU in the low half of the header's
-        // second word, where an echo has its sequence number.
+        // Another route may avoid these: RFC 1122 has 0, 1, and 5 be hints, and
+        // 11 and 12 are 0 and 1 for one type of service.
+        let may_pass = kind == ICMP_TIME_EXCEEDED || unreachable && [0, 1, 5, 11, 12].contains(&code);
+        // RFC 1191 puts the MTU in the header's last two bytes, echo's sequence.
         let mtu = if errno == EMSGSIZE { u32::from(icmp.sequence) } else { 0 };
-        Some(Self { kind: icmp.icmp_type, code: icmp.code, errno, hard, mtu })
+        Some(Self { kind, code, errno, hard: !may_pass, mtu })
     }
 }
 

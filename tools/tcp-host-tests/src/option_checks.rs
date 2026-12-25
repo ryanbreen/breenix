@@ -127,6 +127,33 @@ fn a_shorter_idle_time_leaves_the_probes_their_interval() {
     assert_eq!(sk.common.take_error(), ETIMEDOUT);
 }
 
+/// tcp(7): TCP_KEEPCNT counts probes sent. One that IP output refused reached
+/// nobody, so it is tried again an interval later and does not count.
+#[test]
+fn a_probe_that_ip_output_refused_does_not_count() {
+    let _clock = harness::lock(1000);
+    let sk = socket();
+    connected(&sk, 15306);
+    set(&sk, SOL_SOCKET, SO_KEEPALIVE, 1).unwrap();
+    for (name, value) in [(TCP_KEEPIDLE, 5), (TCP_KEEPINTVL, 2), (TCP_KEEPCNT, 1)] {
+        set(&sk, IPPROTO_TCP, name, value).unwrap();
+    }
+    let probes = |ms| {
+        harness::advance(ms);
+        let next = tcp::run_timers();
+        assert!(next.is_none_or(|at| at > harness::now_ms()), "the timer thread would spin");
+        harness::take_sent(15306).len()
+    };
+    harness::refuse_output(true);
+    let refused = [5_000, 2_000].map(probes);
+    harness::refuse_output(false);
+    assert_eq!((refused, sk.common.peek_error()), ([0, 0], 0));
+    assert_eq!([1_999, 1, 1_999].map(probes), [0, 1, 0]);
+    assert_eq!(sk.common.peek_error(), 0);
+    assert_eq!(probes(1), 1, "the reset that gives up");
+    assert_eq!(sk.common.take_error(), ETIMEDOUT);
+}
+
 #[test]
 fn an_accepted_connection_inherits_the_keepalive_options() {
     let _clock = harness::lock(1000);

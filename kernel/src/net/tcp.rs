@@ -1087,8 +1087,8 @@ pub struct TcpConnection {
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
     keepalive_probes: u32,
-    /// When the last of them was sent.
-    last_probe_ms: u64,
+    /// When one was last tried, sent or not. None since the peer was last heard.
+    last_probe_ms: Option<u64>,
     /// The owner has finished sending: a FIN follows the queued data.
     fin_queued: bool,
     /// The sequence number our FIN occupies, once it has been sent.
@@ -1359,7 +1359,7 @@ impl TcpConnection {
             nodelay: false,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
-            last_probe_ms: 0,
+            last_probe_ms: None,
             fin_queued: false,
             fin_seq: None,
             fin_acked: false,
@@ -2518,7 +2518,7 @@ impl TcpConnection {
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
     /// connection sits idle and waits for no ACK: the first after the idle time,
-    /// and a later one an interval after the one before it.
+    /// and a later one an interval after the one before it was tried.
     fn keepalive_deadline(&self) -> Option<u64> {
         let times = self.keepalive?;
         if !matches!(self.state, TcpState::Established | TcpState::CloseWait)
@@ -2526,9 +2526,9 @@ impl TcpConnection {
         {
             return None;
         }
-        let (since, seconds) = match self.keepalive_probes {
-            0 => (self.last_recv_ms, times.idle),
-            _ => (self.last_probe_ms, times.interval),
+        let (since, seconds) = match self.last_probe_ms {
+            None => (self.last_recv_ms, times.idle),
+            Some(tried) => (tried, times.interval),
         };
         Some(since + u64::from(seconds) * 1000)
     }
@@ -2539,7 +2539,8 @@ impl TcpConnection {
 
     /// Probe an idle connection with an empty segment at the last sequence
     /// number the peer acknowledged, which it must answer with an ACK (RFC 9293
-    /// 3.8.4), or give up on a peer that left every probe unanswered.
+    /// 3.8.4), or give up on a peer that left every probe unanswered. A probe IP
+    /// output refused asked the peer nothing, so it does not count (tcp(7)).
     fn keepalive_timeout(&mut self) {
         let Some(times) = self.keepalive else {
             return;
@@ -2553,9 +2554,9 @@ impl TcpConnection {
         let seg = self.segment(self.send_next.wrapping_sub(1), TcpFlags::ack());
         if transmit(&seg, &[], [&[], &[]]) {
             self.record_window(&seg);
+            self.keepalive_probes += 1;
         }
-        self.keepalive_probes += 1;
-        self.last_probe_ms = now_ms();
+        self.last_probe_ms = Some(now_ms());
     }
 
     /// The next instant a timer of this connection is due, if any runs.
@@ -3184,6 +3185,7 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
             // Linux starts the keepalive time when the option is turned on.
             conn.last_recv_ms = now_ms();
             conn.keepalive_probes = 0;
+            conn.last_probe_ms = None;
         }
         conn.keepalive = options.keepalive;
         let flush = options.nodelay && !conn.nodelay && conn.has_output();
@@ -3766,6 +3768,7 @@ fn handle_tcp_for_connection<'a>(
     }
     conn.last_recv_ms = now_ms();
     conn.keepalive_probes = 0;
+    conn.last_probe_ms = None;
 
     if header.flags.rst {
         // Only a reset at exactly the next expected sequence number ends the
