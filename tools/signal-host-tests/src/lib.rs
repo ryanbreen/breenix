@@ -19,6 +19,8 @@ pub use stubs::{ipc, memory, task, time};
 pub mod errno;
 pub mod syscall {
     pub use crate::errno;
+    #[cfg(test)]
+    include!(concat!(env!("OUT_DIR"), "/syscall.rs"));
 }
 // The signal state carries the thread's entry hook. The filters' own tests are
 // in tools/process-needs-host-tests.
@@ -27,7 +29,17 @@ pub mod syscall {
 pub mod seccomp;
 pub mod process {
     pub use crate::seccomp;
+    #[cfg(test)]
+    pub use crate::restartable_wait::manager;
 }
 
+#[cfg(test)]
+mod restartable_wait;
+#[cfg(test)]
+use restartable_wait::arch_without_interrupts;
+#[cfg(all(test, target_arch = "x86_64"))]
+use restartable_wait::per_cpu;
+#[cfg(all(test, target_arch = "aarch64"))]
+use restartable_wait::per_cpu as per_cpu_aarch64;
 #[cfg(test)]
 mod tests;

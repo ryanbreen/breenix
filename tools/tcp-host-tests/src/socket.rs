@@ -49,6 +49,15 @@ pub mod wait {
         REFUSE_REGISTRATION.with(|refuse| refuse.set(true));
     }
 
+    thread_local! {
+        static SIGNAL: core::cell::Cell<Option<i32>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// A signal ends the next wait that has to sleep, with `error`.
+    pub fn signal_next_wait(error: i32) {
+        SIGNAL.with(|signal| signal.set(Some(error)));
+    }
+
     pub fn now_ns() -> u64 {
         crate::harness::now_ms() * 1_000_000
     }
@@ -69,7 +78,12 @@ pub mod wait {
             let hook = ON_WAIT.with(|slot| slot.borrow_mut().take());
             if let Some(hook) = hook {
                 hook();
-                return check().unwrap_or(Err(EAGAIN));
+                if let Some(result) = check() {
+                    return result;
+                }
+            }
+            if let Some(error) = SIGNAL.with(|signal| signal.take()) {
+                return Err(error);
             }
         }
         Err(EAGAIN)

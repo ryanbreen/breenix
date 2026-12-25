@@ -4,7 +4,7 @@
 
 use crate::process::ProcessId;
 use crate::signal::constants::{SIGTTIN, SIGTTOU};
-use crate::syscall::errno::{EFAULT, EINVAL, EIO, ENOTTY, EPERM, ERESTARTSYS, ESRCH};
+use crate::syscall::errno::{EFAULT, EINVAL, EIO, ENOTTY, EPERM, ESRCH, RESTART_CALL};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use super::ctty::{Caller, TtyRef};
 use super::ioctl::{Side, TIOCGPGRP, TIOCSPGRP};
@@ -54,7 +54,7 @@ pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
     };
     crate::syscall::signal::signal_pgrp_from_kernel(pgid, sig);
     // Without a signal here (another thread took it), the call asks again.
-    Err(crate::syscall::check_signals_for_restartable_wait().unwrap_or(ERESTARTSYS))
+    Err(crate::syscall::check_signals_for_restartable_wait().unwrap_or(RESTART_CALL))
 }
 
 /// TIOCGPGRP and TIOCSPGRP on terminal `t`, reached through `side`.

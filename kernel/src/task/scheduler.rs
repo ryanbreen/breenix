@@ -2320,7 +2320,7 @@ pub fn force_scheduling_epoch(cpu_id: usize) {
 /// thread here when it switches; the CPU clears it at its next entry to
 /// `check_need_resched_and_switch` (`note_x86_interrupt_return`), which can
 /// only be a later interrupt, and until then other CPUs leave the thread on
-/// its queue. Linux's `task_struct::on_cpu` is the same guard.
+/// its queue.
 #[cfg(target_arch = "x86_64")]
 static LEAVING_STACK: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
@@ -6349,11 +6349,6 @@ impl Scheduler {
                 self.expedite_signal_recipient(thread_id);
                 return;
             }
-            // A syscall wait published as plain Blocked (pipe, FIFO, socket,
-            // PTY reads and accepts) is interruptible: its loop checks signals
-            // before it halts again. Once it has been switched out, only a wake
-            // brings it back to that check, as Linux's signal_wake_up wakes
-            // TASK_INTERRUPTIBLE sleepers.
             if thread.state == ThreadState::Blocked && thread.blocked_in_syscall {
                 self.unblock(thread_id);
                 self.expedite_signal_recipient(thread_id);
@@ -7537,10 +7532,7 @@ impl Scheduler {
 
     /// Wake every blocked thread of `owner_pid` for a SIGKILL left pending
     /// because one of them is inside a kill-custody section, and mark each so
-    /// that it does not sleep again (`Thread::mark_kill_pending`). Each syscall
-    /// wait checks for an interrupting signal when it runs, so the thread
-    /// returns from its syscall and dies there, as Linux's signal_wake_up
-    /// wakes a fatally signalled task's interruptible and killable sleeps.
+    /// that it does not sleep again (`Thread::mark_kill_pending`).
     pub fn wake_process_threads_for_kill(&mut self, owner_pid: u64) {
         for index in 0..self.threads.len() {
             let (thread_id, state) = {
@@ -8592,7 +8584,7 @@ pub fn init(idle_thread: Box<Thread>) {
     });
 }
 
-/// Initialize scheduler with the current thread as the idle task (Linux-style).
+/// Initialize scheduler with the current thread as the idle task.
 /// This is used during boot where the boot thread becomes the idle task.
 ///
 /// Masked for the whole guard lifetime, same reason as `init`. This is the one

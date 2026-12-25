@@ -165,7 +165,7 @@ mod syscall {
         pub const ESRCH: i32 = 3;
         pub const EINTR: i32 = 4;
         pub const ENOMEM: i32 = 12;
-        pub const ERESTARTSYS: i32 = 512;
+        pub const RESTART_CALL: i32 = 9999;
     }
     pub fn fatal_signal_pending() -> bool { crate::KILLED.load(Ordering::SeqCst) }
     pub fn check_signals_for_wait() -> Option<i32> {
@@ -173,7 +173,7 @@ mod syscall {
     }
     pub fn check_signals_for_restartable_wait() -> Option<i32> {
         if crate::KILLED.load(Ordering::SeqCst) { return Some(errno::EINTR); }
-        crate::CAUGHT.load(Ordering::SeqCst).then_some(errno::ERESTARTSYS)
+        crate::CAUGHT.load(Ordering::SeqCst).then_some(errno::RESTART_CALL)
     }
     pub mod blocking_io {
         use super::errno;

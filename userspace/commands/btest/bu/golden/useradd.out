@@ -1,9 +1,9 @@
 Usage: useradd [OPTIONS] LOGIN
-Create a locked account.
-  -m, --create-home  Populate a private home from the skeleton.
+Create an account, locked unless -p gives a password.
+  -m, --create-home  Create the home from the skeleton.
   -s, --shell PATH  Set the login shell.
   -G, --groups LIST  Set comma-separated supplementary groups.
-  -u, --uid ID  Select an unused user ID.
+  -u, --uid ID  Select the user ID.
   -d, --home-dir PATH  Set the home path.
   -r, --system  Allocate in the system ID range.
   -c, --comment TEXT  Set the account comment.
@@ -13,4 +13,17 @@ Create a locked account.
   -P, --prefix DIR  Edit a caller-owned offline database.
   -U, --user-group  Create a same-named private group.
   -R, --root DIR  Resolve account paths under DIR.
+  -N, --no-user-group  Use the default group and create none.
+  -o, --non-unique  Accept a user ID that is in use, with -u.
+  -p, --password HASH  Set the password field.
+  -f, --inactive DAYS  Set the days from password expiry to a locked account.
+  -b, --base-dir DIR  Put the home in DIR.
+  -k, --skel DIR  Take the files of a new home from DIR, with -m.
+  -K, --key KEY=VALUE  Replace a setting of login.defs.
+  -l, --no-log-init  Keep the count of failed logins of the user ID.
+  -F, --add-subids-for-system  Give a system account subordinate IDs too.
+  -D, --defaults  Print the defaults, or change them with -b, -e, -f, -g, and -s.
+  -Z, --selinux-user USER  Refused: there is no SELinux.
+      --badname  Accept a name that new accounts do not get.
+      --version  Print the program version.
   -h, --help  Show usage.

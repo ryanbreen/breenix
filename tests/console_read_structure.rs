@@ -189,8 +189,15 @@ fn data_signal_and_immediate_controls_remain_observable() {
         &read("kernel/src/syscall/mod.rs"),
         "check_signals_for_restartable_wait",
     ));
-    assert!(restartable.contains("true=>Some(errno::ERESTARTSYS)"));
-    assert!(restartable.contains("false=>Some(errno::EINTR)"));
+    assert!(restartable.ends_with("Some(errno::RESTART_CALL)"));
+    // The handler that delivery enters makes it EINTR, in both frame writers.
+    let types = read("kernel/src/signal/types.rs");
+    let failed = parser::compact(&parser::function(&types, "call_failed_by"));
+    assert!(failed.contains("(end!=0&&action.flags&SA_RESTART==0).then_some("));
+    let resume = parser::compact(&parser::function(&types, "resume"));
+    assert!(resume.contains("crate::syscall::errno::EINTR"));
+    let delivery = compact(&read("kernel/src/signal/delivery.rs"));
+    assert_eq!(delivery.matches("FailedCall::resume(").count(), 2);
     assert!(helper.contains("queue.take_waiter(tid);queue.leave_for(tid);"));
     let handlers = compact(&read("kernel/src/syscall/handlers.rs"));
     let device = handlers

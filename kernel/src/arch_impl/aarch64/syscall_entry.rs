@@ -293,14 +293,11 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     trace_exit(result as i64);
     #[cfg(feature = "profile")]
     drop(profile_syscall);
-    frame.set_return_value(result);
-
-    // A wait a signal interrupted, to be resumed (SA_RESTART): return to the
-    // `svc` with its first argument back in X0, so the syscall runs again after
-    // any handler. X8 and the other arguments are untouched.
-    if result == (-(crate::syscall::errno::ERESTARTSYS as i64)) as u64 {
-        frame.x0 = arg1;
-        frame.elr -= 4;
+    if result == (-i64::from(crate::syscall::errno::RESTART_CALL)) as u64 {
+        // No result: X0 keeps the first argument for the call made once more.
+        frame.elr = crate::syscall::send_back(frame.elr);
+    } else {
+        frame.set_return_value(result);
     }
 
     // Check for pending signals before returning to userspace. User CPU time

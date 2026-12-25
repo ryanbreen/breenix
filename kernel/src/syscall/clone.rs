@@ -219,7 +219,10 @@ pub fn sys_clone_thread(
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
-    if child_stack == 0 || fn_ptr == 0 {
+    // The registers the thread starts with name user addresses, as those that
+    // sigreturn restores do.
+    let user = |address: u64| address != 0 && address < crate::memory::layout::USER_STACK_REGION_END;
+    if !user(child_stack) || !user(fn_ptr) {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     // An FS base must be a user address, as ARCH_SET_FS requires.

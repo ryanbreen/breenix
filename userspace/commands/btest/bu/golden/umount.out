@@ -1,12 +1,19 @@
-Usage: umount [-flRqv] TARGET... | -a [-t TYPES]
+Usage: umount [OPTIONS] TARGET... | -a [-t TYPES] [-O OPTIONS]
   -l, --lazy        Detach now and release held resources later
   -f, --force       Ask the kernel to force removal
   -R, --recursive   Remove children before their parent
+  -A, --all-targets  Remove every mount of the device mounted on TARGET
   -a, --all         Process the mount table in reverse
   -t, --types LIST  Filter by comma-separated types, with no for exclusions
+  -O, --test-opts LIST  With -a, only mounts that have these options
+  -r, --read-only   Make a mount that is busy read-only instead
+  -d, --detach-loop  Free the loop device of the mount as well
+  -N, --namespace NS  Work in the mount namespace of a process ID or a file
+  -i, --internal-only  Run no helper, as in any case
+  -n, --no-mtab     Write no /etc/mtab, as in any case
   -q, --quiet       Omit missing mount diagnostics
   -v, --verbose     Report successful detachments
   -c, --no-canonicalize  Use literal target paths
-  --fake            Resolve targets without detaching
-  -h, --help     Show this guide
-  -V, --version  Show the version
+      --fake        Resolve targets without detaching
+  -h, --help        Show this guide
+  -V, --version     Show the version

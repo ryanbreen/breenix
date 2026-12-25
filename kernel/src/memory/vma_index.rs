@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::VirtAddr;
-use crate::memory::vma::{MmapFlags, Protection, Vma};
+use crate::memory::vma::{MmapFlags, Protection, RangeEnd, Vma};
 #[cfg(target_arch = "x86_64")]
 use x86_64::VirtAddr;
 
@@ -274,8 +274,8 @@ impl VmaIndex {
 
     fn insert_at(&mut self, root: Link, id: VmaId, lower: Link, higher: Link) -> VmaId {
         let Some(root) = root else {
-            debug_assert!(lower.is_none_or(|lower| self.get(lower).end <= self.get(id).start));
-            debug_assert!(higher.is_none_or(|higher| self.get(id).end <= self.get(higher).start));
+            debug_assert!(lower.is_none_or(|lower| self.get(lower).end.as_u64() <= self.start(id)));
+            debug_assert!(higher.is_none_or(|higher| self.get(id).end.as_u64() <= self.start(higher)));
             self.node_mut(id).lower = lower;
             self.node_mut(id).higher = higher;
             self.link(lower, Some(id));
@@ -314,7 +314,7 @@ impl VmaIndex {
     }
 
     pub(crate) fn set_end(&mut self, id: VmaId, end: u64) {
-        self.edit(id, |vma| vma.end = addr(end));
+        self.edit(id, |vma| vma.end = RangeEnd::new(end));
     }
 
     pub(crate) fn set_prot(&mut self, id: VmaId, prot: Protection) {
@@ -346,10 +346,10 @@ impl VmaIndex {
     pub(crate) fn protect_anon(&mut self, id: VmaId, start: u64, end: u64, prot: Protection) {
         step();
         let old = self.get(id);
-        let prefix = (old.start.as_u64() < start).then(|| old.piece(old.start, addr(start)));
+        let prefix = (old.start.as_u64() < start).then(|| old.piece(old.start, RangeEnd::new(start)));
         let suffix = (end < old.end.as_u64()).then(|| old.piece(addr(end), old.end));
         self.edit(id, |vma| {
-            *vma = vma.replacement_piece(addr(start), addr(end));
+            *vma = vma.replacement_piece(addr(start), RangeEnd::new(end));
             vma.prot = prot;
         });
         for piece in prefix.into_iter().chain(suffix) {
@@ -387,7 +387,7 @@ impl VmaIndex {
             };
             let vma = self.release(id);
             let (vstart, vend) = (vma.start.as_u64(), vma.end.as_u64());
-            let prefix = (vstart < start).then(|| vma.piece(vma.start, addr(start)));
+            let prefix = (vstart < start).then(|| vma.piece(vma.start, RangeEnd::new(start)));
             let suffix = (end < vend).then(|| vma.piece(addr(end), vma.end));
             drop(vma);
             for piece in suffix.into_iter().chain(prefix) {
@@ -551,7 +551,59 @@ mod tests {
     }
 
     fn private(start: u64, end: u64, prot: Protection) -> Vma {
-        Vma::new(addr(start), addr(end), prot, MmapFlags::PRIVATE)
+        Vma::new(addr(start), RangeEnd::new(end), prot, MmapFlags::PRIVATE)
+    }
+
+    /// The last pages of user memory, on x86-64 up to an end that is no
+    /// address: what exec, mmap, munmap, and mprotect do with each range of
+    /// them, for an address type that refuses such an end.
+    #[test]
+    fn the_last_pages_of_user_memory_are_mapped_split_and_removed() {
+        use crate::memory::layout::USER_STACK_REGION_END as END;
+        use crate::memory::vma::user_pages;
+        assert!(VirtAddr::try_new(END).is_err() && VirtAddr::try_new(END - 1).is_ok());
+        let pages = [END - 4 * PAGE, END - 3 * PAGE, END - 2 * PAGE, END - PAGE, END];
+        let ranges = || (0..4).flat_map(|from| (from + 1..5).map(move |to| (pages[from], pages[to])));
+        for (start, end) in ranges() {
+            assert_eq!(user_pages(start, end - start), Some(start..end));
+            assert_eq!(user_pages(start, end - start - PAGE + 1), Some(start..end), "part of a page");
+            for (from, to) in ranges().filter(|&(from, to)| from < end && start < to) {
+                let (from, to) = (from.max(start), to.min(end));
+                let whole = || {
+                    let mut vmas = VmaIndex::new();
+                    vmas.try_reserve(4).unwrap();
+                    let id = vmas.insert(private(start, end, Protection::WRITE));
+                    (vmas, id)
+                };
+                let (mut vmas, _) = whole();
+                assert!(vmas.find(end - 1).is_some_and(|vma| vma.contains(addr(end - 1)) && vma.size() == end - start));
+                vmas.unmap(from, to, |_, _| {});
+                assert_eq!(vmas.bytes(), end - start - (to - from));
+                let mut at = start;
+                while at < end {
+                    assert_eq!(vmas.find(at).is_none(), (from..to).contains(&at), "{at:#x}");
+                    at += PAGE;
+                }
+                let (mut vmas, id) = whole();
+                vmas.protect_anon(id, from, to, Protection::READ);
+                assert_eq!((vmas.bytes(), vmas.data_bytes()), (end - start, end - start - (to - from)));
+                let (mut vmas, id) = whole();
+                vmas.set_end(id, to);
+                assert_eq!(vmas.get(id).end.as_u64(), to);
+            }
+        }
+        for (start, length) in [
+            (END - PAGE, PAGE + 1),
+            (END - PAGE, 2 * PAGE),
+            (END, 1),
+            (END + PAGE, PAGE),
+            (0, END + 1),
+            (PAGE, u64::MAX),
+            (u64::MAX - PAGE + 1, PAGE),
+        ] {
+            assert_eq!(user_pages(start, length), None, "{start:#x} + {length:#x}");
+        }
+        assert_eq!(user_pages(0, END), Some(0..END));
     }
 
     fn sparse_mappings() -> VmaIndex {
@@ -652,7 +704,7 @@ mod tests {
         );
         let replacement = Vma::new(
             addr(a + 2 * PAGE),
-            addr(b + PAGE),
+            RangeEnd::new(b + PAGE),
             Protection::WRITE,
             MmapFlags::SHARED,
         );

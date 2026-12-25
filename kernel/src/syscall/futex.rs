@@ -25,7 +25,7 @@ use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
 #[cfg(target_arch = "x86_64")]
 use x86_64::{structures::paging::{Page, Size4KiB}, VirtAddr};
 
-/// Futex operation codes (Linux-compatible).
+/// Futex operation codes.
 const FUTEX_WAIT: u32 = 0;
 const FUTEX_WAKE: u32 = 1;
 const FUTEX_REQUEUE: u32 = 3;
@@ -42,9 +42,14 @@ const FUTEX_WAITERS: u32 = 0x8000_0000;
 const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
 /// The owner's thread ID in a priority-inheritance futex word.
 const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
-/// The longest chain of owners, each blocked on a futex the next owns, that
-/// FUTEX_LOCK_PI follows: a longer one fails with EDEADLK.
-const PI_CHAIN_MAX: usize = 1024;
+/// The most owners followed along a chain of threads, each blocked on a futex
+/// the next one owns. A FUTEX_LOCK_PI that finds a longer chain fails with
+/// EDEADLK, as for a cycle (futex(2)). The futex table's spin lock is held for
+/// the walk, and no address space may make it unbounded for the others. A
+/// chain this long takes as many threads, each holding one lock while it waits
+/// for the next: far past how deep programs nest their locks, and room for one
+/// that hands its threads along a list lock by lock.
+const PI_CHAIN_MAX: usize = 256;
 /// The futex is private to the calling process: no other process maps it.
 const FUTEX_PRIVATE_FLAG: u32 = 128;
 /// FUTEX_WAIT_BITSET's absolute timeout is on CLOCK_REALTIME, not
@@ -691,6 +696,10 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
     if private {
         return Some((group, uaddr));
     }
+    // An exiting thread's CLONE_CHILD_CLEARTID word can be named anywhere.
+    if uaddr >= crate::memory::layout::USER_STACK_REGION_END {
+        return None;
+    }
     // A shared word's key translates through the caller's tables, under its
     // mapping lock, which a fork copying them holds exclusive, so the lookup
     // skips the copy wait (`leaf_under_mapping_lock`).
@@ -795,7 +804,6 @@ fn futex(
 ) -> SyscallResult {
     let cmd = op & FUTEX_CMD_MASK;
     let private = op & FUTEX_PRIVATE_FLAG != 0;
-    // Only FUTEX_WAIT_BITSET takes a CLOCK_REALTIME deadline (Linux).
     if op & FUTEX_CLOCK_REALTIME != 0 && cmd != FUTEX_WAIT_BITSET {
         return SyscallResult::Err(super::errno::ENOSYS as u64);
     }

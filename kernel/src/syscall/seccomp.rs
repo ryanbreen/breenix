@@ -100,7 +100,7 @@ fn install(at: u64) -> Result<u64, u64> {
 #[derive(Clone, Copy)]
 pub enum Refusal {
     /// Return this value to user mode. It is the filter's, so a value that
-    /// means something inside the kernel (ERESTARTSYS) has no effect.
+    /// means something inside the kernel (RESTART_CALL) has no effect.
     Return(u64),
     /// End the calling thread with this exit code.
     End(i32),

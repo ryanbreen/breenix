@@ -77,7 +77,7 @@ use crate::memory::{
     page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
     process_memory::{ProcessPageTable, Revoked, COW_FLAG},
     readahead::{self, Cost, Readahead},
-    vma::{MmapFlags, Protection, Vma},
+    vma::{MmapFlags, Protection, RangeEnd, Vma},
 };
 use crate::process::{Process, ProcessId};
 use crate::task::thread::ThreadState;
@@ -5447,7 +5447,7 @@ impl ExecImage<'_> {
         pgoff: u64,
         prot: Protection,
     ) -> Result<Vma, &'static str> {
-        let mut vma = Vma::new(VirtAddr::new(start), VirtAddr::new(end), prot, MmapFlags::PRIVATE);
+        let mut vma = Vma::new(VirtAddr::new(start), RangeEnd::new(end), prot, MmapFlags::PRIVATE);
         vma.backing = Some(bind(self.node.clone(), ProcessId::new(0), pt, &vma, pgoff, false, None, true)?);
         let flags = entry_flags(prot, false);
         for (slot, address) in (start..end).step_by(PAGE_SIZE as usize).enumerate() {
@@ -5791,7 +5791,7 @@ pub(crate) fn isolate(
         };
         rec.id = next_binding();
         let next = cuts.get(slot + 1).copied().unwrap_or(vma_end);
-        let mut vma = Vma::new(VirtAddr::new(at), VirtAddr::new(next), prot, flags);
+        let mut vma = Vma::new(VirtAddr::new(at), RangeEnd::new(next), prot, flags);
         vma.backing = Some(Binding {
             id: rec.id,
             handle: handle.clone(),

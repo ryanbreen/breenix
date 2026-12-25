@@ -8,7 +8,7 @@ use libbreenix::error::Error;
 use libbreenix::process::{self, ForkResult};
 use libbreenix::signal;
 use libbreenix::types::Fd;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::os::fd::IntoRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -135,7 +135,8 @@ fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
             }
             // SAFETY: umask takes and returns a plain mask.
             unsafe { libbreenix::syscall::raw::syscall1(libbreenix::syscall::nr::UMASK, u64::from(umask)) };
-            if let Err(why) = login::enter_home(account) {
+            // As login does it: a home that is not there is one line, and the session runs in `/`.
+            if let Err(why) = login::enter_home("login", account, OsStr::new(&account.home)) {
                 child_failed(&why, 126);
             }
             if let Err(why) = session_output(&log) {

@@ -736,46 +736,41 @@ pub fn check_signals_for_wait() -> Option<i32> {
     }
 }
 
-/// `check_signals_for_eintr` for a wait that SA_RESTART resumes: blocking
-/// read and write on pipes, FIFOs, sockets and terminals, wait4, accept, a
-/// blocking FIFO open and F_SETLKW. Returns Some(EINTR) when the interrupting
-/// signal will run a handler installed without SA_RESTART, and
-/// Some(ERESTARTSYS) otherwise, which the syscall return path turns into a
-/// re-execution of the syscall once any handler has run.
+/// How a wait that a caught signal may restart goes on, for the current thread:
+/// None to keep waiting, or RESTART_CALL for a stop or a signal to act on. The
+/// return path then runs the handler, holds the stopped thread until SIGCONT,
+/// or ends the process, and a thread that is left makes the call again. User
+/// mode sees EINTR instead when the first handler that runs was installed
+/// without SA_RESTART (`signal::types::FailedCall`). Its action can
+/// change until then, so it is not looked at here (POSIX.1-2024 sigaction,
+/// SA_RESTART; signal(7), "Interruption of system calls and library functions
+/// by signal handlers").
+///
+/// The caller has published its blocked state, so a stop is left to the return
+/// path instead of held here as in `check_signals_for_wait`. The thread's
+/// copies say whether there may be anything to act on, and only then is
+/// PROCESS_MANAGER taken, for the row.
 pub fn check_signals_for_restartable_wait() -> Option<i32> {
-    // A deliverable signal decides it from the thread's copies of its row's
-    // signal state, without PROCESS_MANAGER; a possible stop, or a
-    // disposition being rewritten, reads the row.
     let signals = signal_wait_signals()?;
-    if signals.mirror.interrupting(&signals) {
-        if let Some(restarts) = signals.mirror.restarts(&signals) {
-            return Some(if restarts { errno::ERESTARTSYS } else { errno::EINTR });
-        }
+    if !signals.mirror.job_stopped() && !signals.mirror.interrupting(&signals) {
+        return None;
     }
-    let thread_id = signal_wait_thread()?;
+    let tid = signal_wait_thread()?;
+    let guard = crate::process::manager();
+    let (_, p) = guard.as_ref()?.find_process_by_thread(tid)?;
+    if p.job.stopped.is_none() && !p.signals.has_deliverable_signals() {
+        return None;
+    }
+    Some(errno::RESTART_CALL)
+}
 
-    let manager_guard = crate::process::manager();
-    let restarts = manager_guard.as_ref().and_then(|manager| {
-        let (_pid, process) = manager.find_process_by_thread(thread_id)?;
-        if crate::signal::delivery::has_interrupting_signals(process) {
-            Some(process.signals.interruption_restarts())
-        } else if crate::signal::delivery::stop_pending_or_in_force(process) {
-            // kill takes a stop at once and reports it to the parent when no
-            // thread of the group can run. A thread on its way into this wait
-            // then found nothing pending and slept, unheld and unreported, so
-            // the parent's waitpid(WUNTRACED) never saw the stop. Leave the
-            // wait as Linux does: the return path holds the thread, which
-            // completes the report, and the call restarts after SIGCONT.
-            Some(true)
-        } else {
-            None
-        }
-    });
-    drop(manager_guard);
-    match restarts? {
-        true => Some(errno::ERESTARTSYS),
-        false => Some(errno::EINTR),
-    }
+/// Have the current thread make the system call that ends at `end` once more:
+/// the address it resumes at. The call's registers still hold its number and
+/// arguments, because its result is not stored. Called on the return path,
+/// before the signal check that settles it (`ThreadSignals::send_back`).
+pub fn send_back(end: u64) -> u64 {
+    crate::task::thread::current_thread_signals()
+        .map_or(end - crate::signal::types::CALL_BYTES, |thread| thread.send_back(end))
 }
 
 /// Match the IDT entry alias used when the kernel is linked in low memory.

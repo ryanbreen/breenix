@@ -199,8 +199,12 @@ pub mod task {
         pub fn with_current<R>(f: impl FnOnce(&mut Current) -> R) -> Option<R> {
             Some(f(&mut Current))
         }
+        thread_local! {
+            /// The calling thread, as a check sets it.
+            pub static CURRENT: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
+        }
         pub fn current_thread_id() -> Option<u64> {
-            Some(1)
+            Some(CURRENT.get())
         }
         pub fn yield_current() {}
         pub fn unblock_thread(_tid: u64) {}

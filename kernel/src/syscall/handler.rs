@@ -598,20 +598,17 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             trace_exit(val as i64);
             frame.set_return_value(val);
         }
+        SyscallResult::Err(errno) if errno == super::errno::RESTART_CALL as u64 => {
+            trace_exit(-(errno as i64));
+            // No result: RAX keeps the number for the call made once more.
+            frame.rip = super::send_back(frame.rip);
+        }
         SyscallResult::Err(errno) => {
             // Trace syscall exit with error (negative errno)
             trace_exit(-(errno as i64));
             // Return -errno in RAX for errors (Linux convention)
             frame.set_return_value((-(errno as i64)) as u64);
         }
-    }
-
-    // A wait a signal interrupted, to be resumed (SA_RESTART): return to the
-    // 2-byte `int 0x80` with the syscall number back in RAX, so the syscall
-    // runs again after any handler. The arguments are untouched.
-    if matches!(result, SyscallResult::Err(e) if e == super::errno::ERESTARTSYS as u64) {
-        frame.rax = syscall_num;
-        frame.rip -= 2;
     }
 
     // CRITICAL: Check for pending signals before returning to userspace

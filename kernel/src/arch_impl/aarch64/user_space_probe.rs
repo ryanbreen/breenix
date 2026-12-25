@@ -99,7 +99,7 @@ fn start_probe_on(
         mapping.vmas.try_reserve(1).map_err(|_| "no room for the probe's VMA")?;
         let mut vma = crate::memory::vma::Vma::new(
             crate::memory::arch_stub::VirtAddr::new(VMA_START),
-            crate::memory::arch_stub::VirtAddr::new(VMA_END),
+            crate::memory::vma::RangeEnd::new(VMA_END),
             crate::memory::vma::Protection::from_bits_truncate(
                 crate::memory::vma::Protection::READ.bits() | crate::memory::vma::Protection::WRITE.bits(),
             ),

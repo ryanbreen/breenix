@@ -452,6 +452,39 @@ pub struct ThreadSignals {
     /// What system call entry does for this thread before the call runs: its
     /// seccomp filters. They are the thread's own, and only it adds one.
     pub entry: crate::process::seccomp::EntryHook,
+    /// Where the system call ends that this thread was sent back to make once
+    /// more (`send_back`), or 0. It stands until a handler is entered or a
+    /// return check finds nothing to deliver, so until user mode runs. Only
+    /// the thread itself uses it.
+    sent_back: AtomicU64,
+}
+
+/// The bytes of a system call instruction: SYSCALL (0F 05) and INT n (CD ib)
+/// on x86-64 (Intel SDM vol. 2), and SVC on ARM64 (Arm ARM).
+pub const CALL_BYTES: u64 = if cfg!(target_arch = "x86_64") { 2 } else { 4 };
+
+/// A system call that fails with EINTR, because the handler chosen for the
+/// signal that interrupted it was installed without SA_RESTART
+/// (POSIX.1-2024 sigaction).
+#[derive(Clone, Copy)]
+pub struct FailedCall {
+    /// The address after its instruction.
+    end: u64,
+}
+
+impl FailedCall {
+    /// The program counter and the result register for a handler's frame, over
+    /// code interrupted at `pc` with `result` there. sigreturn, a jump out of
+    /// the handler, and a handler that reads or moves the saved program
+    /// counter then all see a call that has returned, or one not yet made.
+    pub fn resume(failed: Option<Self>, pc: u64, result: u64) -> (u64, u64) {
+        match failed {
+            Some(call) if call.end == pc.wrapping_add(CALL_BYTES) => {
+                (call.end, (-i64::from(crate::syscall::errno::EINTR)) as u64)
+            }
+            _ => (pc, result),
+        }
+    }
 }
 
 /// Lock-free copies, which the row's `SignalState` keeps current under
@@ -662,19 +695,6 @@ impl SignalMirror {
         first_to_deliver(self.deliverable(thread))
     }
 
-    /// Whether a restartable wait this thread's next deliverable signal
-    /// interrupts is resumed: `SignalState::interruption_restarts`. None
-    /// while the dispositions are being rewritten.
-    pub fn restarts(&self, thread: &ThreadSignals) -> Option<bool> {
-        match self.next_deliverable(thread) {
-            Some(sig) => {
-                let action = self.action(sig)?;
-                Some(!action.is_handler() || action.flags & SA_RESTART != 0)
-            }
-            None => Some(true),
-        }
-    }
-
     /// Whether a stop is in force or a stop signal is pending: what makes a
     /// wait or a return to user mode hold the thread, which reads the row.
     pub fn stop_possible(&self) -> bool {
@@ -741,6 +761,27 @@ impl ThreadSignals {
     pub fn restore_sent(&self, sig: u32, info: &SigInfo, process: bool) {
         let word = info.fields[0];
         let _ = self.post_sent(sig, word as u32, (word >> 32) as u32, !process);
+    }
+
+    /// Have the thread make the system call that ends at `end` once more: the
+    /// address it resumes at. A return check follows, whatever ended the wait,
+    /// and settles it.
+    pub fn send_back(&self, end: u64) -> u64 {
+        self.sent_back.store(end, Ordering::Relaxed);
+        self.return_work.store(true, Ordering::Release);
+        end.wrapping_sub(CALL_BYTES)
+    }
+
+    /// The call that fails if the thread enters a handler installed with
+    /// `action` now.
+    pub fn call_failed_by(&self, action: &SignalAction) -> Option<FailedCall> {
+        let end = self.sent_back.load(Ordering::Relaxed);
+        (end != 0 && action.flags & SA_RESTART == 0).then_some(FailedCall { end })
+    }
+
+    /// User mode runs next, in a handler or where it was.
+    pub fn leave_call(&self) {
+        self.sent_back.store(0, Ordering::Relaxed);
     }
 
     pub fn needs_return_check(&self) -> bool {
@@ -1215,26 +1256,6 @@ impl SignalState {
         self.takeable(self.pending_set()) != 0
     }
 
-    /// Interruptible waits use the same disposition decision as delivery.
-    #[inline]
-    pub fn has_interrupting_signals(&self) -> bool {
-        self.has_deliverable_signals()
-    }
-
-    /// Whether a restartable wait this state's next deliverable signal
-    /// interrupts is resumed (SA_RESTART): it is unless that signal will run a
-    /// handler installed without SA_RESTART. A signal not yet queued on the
-    /// row counts, since it interrupts the wait too.
-    pub fn interruption_restarts(&self) -> bool {
-        match first_to_deliver(self.takeable(self.pending_set())) {
-            Some(sig) => {
-                let action = self.get_handler(sig);
-                !action.is_handler() || action.flags & SA_RESTART != 0
-            }
-            None => true,
-        }
-    }
-
     /// The signal delivery takes next: pending on the row, neither blocked nor
     /// ignored, and first in `first_to_deliver`'s order. A timer can expire on
     /// another CPU, and a kill can be sent, after `collect_timer_signals` ran;
@@ -1298,6 +1319,7 @@ impl SignalState {
     /// on this hint.
     pub fn clear_quiet_return_hint(&self) {
         if self.pending & !self.blocked() == 0 {
+            self.thread.leave_call();
             self.thread.return_work.store(false, Ordering::Release);
         }
     }
