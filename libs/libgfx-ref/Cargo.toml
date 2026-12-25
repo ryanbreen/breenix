@@ -2,6 +2,7 @@
 name = "libgfx-ref"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "The CPU reference for BreenGL drawing: libgfx's former CPU raster, kept as a test oracle (docs/gui/gpu.md section 2.4)"
 
 [workspace]

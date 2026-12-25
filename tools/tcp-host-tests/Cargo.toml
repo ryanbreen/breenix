@@ -2,6 +2,7 @@
 name = "tcp-host-tests"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 # Host checks of the kernel's TCP (kernel/src/net/tcp.rs, compiled unchanged)
 # driven through its own receive and timer entry points with a fixed clock and

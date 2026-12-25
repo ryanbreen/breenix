@@ -267,9 +267,9 @@ scripts, or any other workflow already in this repo.
 
 <!-- claim-lint:ok: checked directly against this repo's `.gitignore`, which
      already carries both additions at its end and does not collide with
-     /target/, build/, or .worktrees/ above them -->
+     target/, build/, or /.worktrees/ above them -->
 `.gitignore` needs two additions (`tools/breenix-runs/.build/`, `tools/breenix-runs/*.app/`);
-the current ignore file's existing entries (`/target/`, `build/`, `.worktrees/`)
+the current ignore file's existing entries (`target/`, `build/`, `/.worktrees/`)
 do not collide with either addition.
 
 ### 2.2 Three targets

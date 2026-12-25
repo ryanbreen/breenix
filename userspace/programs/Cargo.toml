@@ -2,6 +2,7 @@
 name = "userspace-programs"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "Userspace programs and utilities for Breenix"
 
 # This crate builds with -Z build-std to use the real Rust standard library

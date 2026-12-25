@@ -1,10 +1,11 @@
-
+# The root package builds the x86-64 boot images (build.rs) and the QEMU launchers
+# that boot them (src/bin), and runs the host tests in tests/.
 [package]
 name = "breenix"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 autotests = false
-
 # The x86 kernel is a target artifact in build-dependencies. Cargo otherwise
 # gives it the unoptimized build-dependency profile even for --release.
 [profile.release.package.kernel]
@@ -1261,7 +1262,7 @@ members = [
     "libs/smbfs",
     "libs/libclipboard",
 ]
-
+# For the launchers. The build script's and the host tests' crates follow.
 [dependencies]
 ovmf-prebuilt = "0.2.3"
 

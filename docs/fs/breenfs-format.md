@@ -134,7 +134,7 @@ referenced. Free space has its own key range, so a mount reads only FREE and PEN
 
 Each modifying syscall belongs to exactly one in-memory transaction, closed by fsync-class calls, after 5 s, at 64
 MiB of dirty data, or under reservation pressure. A node written by an earlier transaction is never
-changed: the first change copies it and its ancestors to new addresses. Following Rodeh, copying a node with refcount
+changed: the first change copies it and its ancestors to new addresses. Copying a node with refcount
 1 releases the old copy, and copying a shared node decrements it and increments each child (for a leaf, each data
 extent its EXTENT items name). <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
 

@@ -1,2 +1,2 @@
-#define TABSIZE 100
-int table[TABSIZE];
+#define SHELVES 12
+char *labels[SHELVES];

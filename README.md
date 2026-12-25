@@ -265,9 +265,10 @@ commit its commands need, so when work changes both, land Breenix's part first.
 
 ## License
 
-Breenix is available under the PolyForm Noncommercial License 1.0.0.
-The portable userland core, Wonderland, is available under MIT OR
-Apache-2.0, as [its notice](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE) describes. So is the terminal
-emulator library libvt, as [its notice](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE) describes.
-Third-party components have their own terms.
-[License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES)
+Licensed under either of the MIT License ([LICENSE-MIT](LICENSE-MIT)) or the Apache
+License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+Third-party parts keep their own terms, which [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists.
+Wonderland and libvt have the same two licenses, and their notices list the
+third-party data in them: [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE),
+[its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE), and
+[libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE).

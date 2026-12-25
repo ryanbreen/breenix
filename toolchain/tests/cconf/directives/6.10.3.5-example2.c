@@ -1,2 +1,2 @@
-#define max(a, b) ((a) > (b) ? (a) : (b))
-max(left + 1, right)
+#define mean(a, b) (((a) + (b)) / 2)
+mean(low - 1, high)

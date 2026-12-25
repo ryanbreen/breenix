@@ -65,7 +65,7 @@ docs/              # Everything below, and each subsystem's design
 - Track work in GitHub Issues (`gh issue list`, `gh issue create`), not in Markdown TODO files.
 - Breenix never builds, tests or checks anything in GitHub Actions or any other hosted CI: the repository has no `.github/workflows`, and Actions is turned off for it. Never add a workflow file. Checks run locally, and their results go in the pull request.
 - After a kernel change, `scripts/run-structure-tests.sh` runs the structure suites that read the files it touched, and always `public_tree_structure`.
-- Kernel code uses the soft-float targets (`aarch64-breenix-kernel.json`, `x86_64-breenix.json`); ARM64 programs use `aarch64-breenix.json`. Panics abort, and the red zone is off.
+- Kernel code uses the soft-float targets (`aarch64-breenix-kernel.json` and the built-in `x86_64-unknown-none`); programs use `aarch64-breenix.json` and `x86_64-breenix.json`. Panics abort, and the red zone is off.
 
 ### Zero warnings
 

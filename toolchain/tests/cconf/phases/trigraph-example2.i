@@ -1,1 +1,1 @@
-printf("Eh?\n");
+puts("really?\t");

@@ -2,6 +2,7 @@
 name = "metal-efi-stub"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "The x86-metal EFI applications: the delivery stub that serves its embedded boot disk to the pinned bootloader, and the boot manager on the disk's EFI system partition"
 publish = false
 autotests = false

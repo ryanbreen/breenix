@@ -167,7 +167,7 @@ def generate(tools, output, cpp):
             if ext == "sph" and len(data) != 80:
                 raise RuntimeError(f"wrong SPH size: {name}")
             files[filename] = {"bytes": len(data), "sha256": digest(data),
-                               "license": "MIT" if ext == "sph" else "PolyForm-Noncommercial-1.0.0"}
+                               "license": "MIT" if ext == "sph" else "MIT OR Apache-2.0"}
         shaders.append(dict(identity, asset=name, source=str(path.relative_to(ROOT)),
                             source_sha256=digest(path.read_bytes()), metadata=meta,
                             native_options=options))

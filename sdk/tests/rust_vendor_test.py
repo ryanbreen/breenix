@@ -28,6 +28,9 @@ class RustVendorTests(unittest.TestCase):
             self.assertNotIn('pub mod suite;', (root / "src/lib.rs").read_text())
             self.assertIn('gpu-abi = { version = "=0.1.0" }', manifest)
             self.assertTrue((out / "gpu-abi-0.1.0/src/lib.rs").exists())
+            # Mozilla's root certificates go with the notice of their license.
+            self.assertTrue((root / "src/x509/ca-certificates.der").exists())
+            self.assertIn("Mozilla Public", (root / "src/x509/ca-certificates.NOTICE").read_text())
             for crate in out.iterdir():
                 checksums = json.loads((crate / ".cargo-checksum.json").read_text())
                 self.assertIsNone(checksums["package"])

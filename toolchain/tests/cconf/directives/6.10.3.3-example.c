@@ -1,6 +1,5 @@
-#define hash_hash # ## #
-#define mkstr(a) # a
-#define in_between(a) mkstr(a)
-#define join(c, d) in_between(c hash_hash d)
-char p[] = join(x, y); // equivalent to
-                       // char p[] = "x ## y";
+#define DOUBLE_HASH # ## #
+#define quote(text) #text
+#define quote_value(text) quote(text)
+#define beside(left, right) quote_value(left DOUBLE_HASH right)
+const char *row = beside(north, south);

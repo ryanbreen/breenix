@@ -1,3 +1,3 @@
-#define f(a) a*g
-#define g(a) f(a)
-f(2)(9)
+#define step(n) n + turn
+#define turn(n) step(n)
+step(4)(6)

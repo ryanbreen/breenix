@@ -3,5 +3,5 @@ int puts(const char *s);
 int main(void)
 {
     puts("hello, world");
-    return 1Ex;
+    return 4e+z;
 }

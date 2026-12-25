@@ -1,8 +1,8 @@
-#define debug(...)       fprintf(stderr, __VA_ARGS__)
-#define showlist(...)    puts(#__VA_ARGS__)
-#define report(test, ...) ((test)?puts(#test):\
-            printf(__VA_ARGS__))
-debug("Flag");
-debug("X = %d\n", x);
-showlist(The first, second, and third items.);
-report(x>y, "x is %d but y is %d", x, y);
+#define log(...) record(stdout, __VA_ARGS__)
+#define quote_all(...) save(#__VA_ARGS__)
+#define check(ok, ...) ((ok) ? keep(#ok) : \
+                        drop(__VA_ARGS__))
+log("start");
+log("%s=%d\n", key, value);
+quote_all(red, green and "blue",   3.);
+check(n<=max, "%d is over %d", n, max);

@@ -2,6 +2,7 @@
 name = "pagecache-host-tests"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 # Host checks of the E3 page cache's pure modules (docs/plans/e3-page-cache.md,
 # E3-1). It compiles kernel/src/memory/{page_tree,page_state,readahead,lru,

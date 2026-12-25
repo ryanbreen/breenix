@@ -2,6 +2,7 @@
 name = "structure-deps"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 publish = false
 
 # The crates a few tests/*_structure.rs suites use beyond std: syn, quote and

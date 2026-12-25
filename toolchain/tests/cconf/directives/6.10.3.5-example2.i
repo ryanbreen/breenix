@@ -1,1 +1,1 @@
-((left + 1) > (right) ? (left + 1) : (right))
+(((low - 1) + (high)) / 2)

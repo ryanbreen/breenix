@@ -1,0 +1,14 @@
+ca-certificates.der holds the 144 root certificates of Mozilla's list as of
+December 2, 2025, converted to DER from the form that curl gives it in
+https://curl.se/ca/cacert-2025-12-02.pem
+Mozilla keeps the list as certdata.txt, whose header says:
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+Those terms, and not the license of the crate around it, apply to
+ca-certificates.der. The same revision of the list, in source form, is at
+https://raw.githubusercontent.com/mozilla-firefox/firefox/FIREFOX_146_0_RELEASE/security/nss/lib/ckfw/builtins/certdata.txt
+Its SHA-256, which the header of curl's file gives too, is
+a903b3cd05231e39332515ef7ebe37e697262f39515a52015c23c62805b73cd0

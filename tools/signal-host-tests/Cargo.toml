@@ -2,6 +2,7 @@
 name = "signal-host-tests"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 # Host model of a row's signal state. It compiles kernel/src/signal/constants.rs
 # and types.rs unchanged, with stand-ins for the kernel items types.rs names

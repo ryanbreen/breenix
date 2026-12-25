@@ -2,6 +2,7 @@
 name = "libcollab"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "Breenix collaboration protocol library — real-time multi-user session support"
 
 [lib]
