@@ -115,8 +115,8 @@ Descriptions opened afterwards, getty's reopened line among them, are unaffected
 
 A session writes dates, numbers, and the order of names as US English does: `/etc/default/locale` holds
 `LANG=en_US.UTF-8`, and login, su, sshd, and bdm give each session the variables of that file, a `NAME=VALUE` on each
-line, as Debian does. They take the place of what the caller or an SSH client has. sudo and runuser leave the
-caller's. `date` then writes `Fri Dec 25 04:20:05 PM EST 2026`, `sort` and `ls` order `a B c`, and `printf "%'d"` groups
+line, as Debian does. The last line for a name counts. They take the place of what the caller or an SSH client has.
+sudo and runuser leave the caller's. `date` then writes `Fri Dec 25 04:20:05 PM EST 2026`, `sort` and `ls` order `a B c`, and `printf "%'d"` groups
 digits with commas. `ls -l` keeps 24 hours, as Debian's does.
 
 - To change it for everyone, edit the file: `LANG=C.UTF-8` gives 24 hours and code point order. For one account, set
@@ -127,7 +127,8 @@ digits with commas. `ls -l` keeps 24 hours, as Debian's does.
   `userspace/programs/share/locales`. C, POSIX, and C.UTF-8 are built in, and `localedef` adds others.
 - The C library has the values of `en_US.UTF-8` built in: `setlocale(LC_ALL, "")` takes it, and `strftime`, `strptime`,
   `localeconv`, `nl_langinfo`, and the `'` flag of `printf` follow it. `strcoll` and `strxfrm` order by code point in each
-  locale, so a C program does not order text as `sort` does.
+  locale, so a C program does not order text as `sort` does. A C program has the library of the SDK that built it:
+  [the SDK reference](../sdk/reference.md#locales) says what an older one does.
 - In a pattern such as `[a-z]`, letters go by code point. Debian's `grep`, `sed`, and `find` also take an accented letter there.
 
 `/etc/localtime` is the time zone of each program. Without it, the variables also have `TZ` with the zone in

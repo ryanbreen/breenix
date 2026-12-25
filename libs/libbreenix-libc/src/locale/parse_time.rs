@@ -64,6 +64,30 @@ unsafe fn named(p: &mut *const u8, month: bool) -> Option<i32> {
     }
     None
 }
+/// UTC, GMT, or the local zone's standard or daylight-saving designation.
+unsafe fn zone(p: &mut *const u8, t: &mut Tm) -> Option<()> {
+    if matching(*p, b"UTC") || matching(*p, b"GMT") {
+        *p = p.add(3);
+        t.gmtoff = 0;
+        t.zone = b"UTC\0".as_ptr();
+        t.isdst = 0;
+        return Some(());
+    }
+    for (east, name, dst) in calendar::local_designations() {
+        let mut n = 0;
+        while *name.add(n) != 0 {
+            n += 1;
+        }
+        if n != 0 && matching(*p, core::slice::from_raw_parts(name, n)) {
+            *p = p.add(n);
+            t.gmtoff = east;
+            t.zone = name;
+            t.isdst = dst;
+            return Some(());
+        }
+    }
+    None
+}
 unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -> Option<()> {
     let us = super::objects::us_time();
     let mut i = 0;
@@ -120,13 +144,20 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
         if composite.len() > 1 {
             parse(p, composite.as_ptr(), t, f)?;
             if c == b'c' && us {
-                // %c of en_US.UTF-8 ends with a zone, which can be any word.
+                // %c of en_US.UTF-8 ends with a zone. One that %Z knows counts as there, and any
+                // other is passed over. The characters are those of a name in TZ (POSIX XBD 8.3).
                 while space(**p) {
                     *p = p.add(1);
                 }
-                while **p != 0 && !space(**p) {
-                    *p = p.add(1);
+                let mut end = *p;
+                while (*end).is_ascii_alphanumeric() || matches!(*end, b'+' | b'-') {
+                    end = end.add(1);
                 }
+                let mut known = *t;
+                if zone(p, &mut known).is_some() && *p == end {
+                    *t = known;
+                }
+                *p = end;
             }
             continue;
         }
@@ -238,34 +269,7 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
                 t.isdst = 0;
                 t.zone = b"\0".as_ptr();
             }
-            b'Z' => {
-                if matching(*p, b"UTC") || matching(*p, b"GMT") {
-                    *p = p.add(3);
-                    t.gmtoff = 0;
-                    t.zone = b"UTC\0".as_ptr();
-                    t.isdst = 0;
-                } else {
-                    // The local zone's standard or daylight-saving designation.
-                    let mut found = false;
-                    for (east, zone, dst) in calendar::local_designations() {
-                        let mut n = 0;
-                        while *zone.add(n) != 0 {
-                            n += 1;
-                        }
-                        if n != 0 && matching(*p, core::slice::from_raw_parts(zone, n)) {
-                            *p = p.add(n);
-                            t.gmtoff = east;
-                            t.zone = zone;
-                            t.isdst = dst;
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        return None;
-                    }
-                }
-            }
+            b'Z' => zone(p, t)?,
             b's' => {
                 let negative = **p == b'-';
                 if negative || **p == b'+' {

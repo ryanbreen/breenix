@@ -47,6 +47,16 @@ x86-64 Rust uses soft-float, so its separate libc archive lives inside its Rust
 sysroot. Linking C objects into an x86-64 Rust application is unsupported because
 the float ABIs differ.
 
+## Locales
+
+A session has `LANG=en_US.UTF-8` ([login.md](https://github.com/ryanbreen/breenix/blob/main/docs/users/login.md#locale-and-time-zone)), and
+`setlocale(LC_ALL, "")` takes it, as it does C, POSIX, and C.UTF-8. The library is part of
+each program, so one built with an SDK from before December 25, 2026, knows only the last
+three. There `setlocale` returns NULL, and the program stays in the C locale, as before.
+If it takes NULL for an error and stops, build it again with this SDK, or run it with
+`LC_ALL=C`. On any system, a program should go on after a NULL: the user can name a locale
+that is not there.
+
 ## License of your programs
 
 Breenix is under GPL-2.0-only, and a program that you build with this SDK may have

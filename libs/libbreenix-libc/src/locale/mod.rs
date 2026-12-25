@@ -516,6 +516,23 @@ mod tests {
                 }
             }
             assert_eq!((calendar::timezone, calendar::daylight), (18000, 1));
+            // %c of en_US.UTF-8 says which of the two half past ones it is, whatever follows.
+            let us = objects::newlocale(1 << 6, c"en_US.UTF-8".as_ptr().cast(), core::ptr::null_mut());
+            let previous = objects::uselocale(us);
+            for (epoch, isdst, written) in [
+                (1793511000, 1, "Sun 01 Nov 2026 01:30:00 AM EDT,record"),
+                (1793514600, 0, "Sun 01 Nov 2026 01:30:00 AM EST,record"),
+            ] {
+                calendar::localtime_r(&epoch, &mut tm);
+                let n = calendar::strftime(b.as_mut_ptr(), 64, c"%c,record".as_ptr().cast(), &tm);
+                assert_eq!(&b[..n], written.as_bytes());
+                tm = Default::default();
+                let end = parse_time::strptime(b.as_ptr(), c"%c,record".as_ptr().cast(), &mut tm);
+                assert_eq!(end.cast_const(), b.as_ptr().add(n));
+                assert_eq!((tm.isdst, calendar::mktime(&mut tm)), (isdst, epoch));
+            }
+            objects::uselocale(previous);
+            objects::freelocale(us);
             // An ambiguous wall time with tm_isdst < 0 reads as standard time, and a
             // skipped one reads as standard and normalizes into DST.
             tm = calendar::Tm { year: 121, mon: 10, mday: 7, hour: 1, min: 30, isdst: -1, ..Default::default() };
