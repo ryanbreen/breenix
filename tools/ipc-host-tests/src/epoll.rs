@@ -1,0 +1,377 @@
+//! The production epoll calls over production descriptors, pipes, and
+//! readiness, with one thread that a hook interrupts where another would run.
+use crate::allocation::with_budget;
+use crate::fd::{FdKind, FdTable, FileDescriptor, ProcfsFile};
+use crate::ipc::poll::{self, events::POLLIN};
+use crate::object::IpcFile;
+use crate::process::{limits::Limits, with_process_manager, Dirs, Ids, Manager, Namespaces, Process, MANAGER};
+use crate::syscall::{epoll::*, multiplex, SyscallResult};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+const ADD: i32 = 1;
+const DEL: i32 = 2;
+const MOD: i32 = 3;
+const EPOLLIN: u32 = 1;
+const ONE_SHOT: u32 = 1 << 30;
+const EDGE: u32 = 1 << 31;
+const EINVAL: u64 = 22;
+const ELOOP: u64 = 40;
+
+/// Run `test` as a process with no descriptors.
+fn in_process(test: impl FnOnce()) {
+    let cred = Ids { uid: 0, gid: 0, euid: 0, egid: 0, groups: Arc::new(Vec::new()) };
+    MANAGER.set(Some(Manager(Process {
+        cred,
+        cwd: Dirs { umask: 0 },
+        limits: Limits,
+        fd_table: FdTable::empty(),
+        namespaces: Namespaces,
+    })));
+    test();
+    MANAGER.set(None);
+}
+
+fn install(entry: FileDescriptor) -> i32 {
+    with_process_manager(|m| m.0.fd_table.alloc_with_entry(entry)).unwrap().unwrap()
+}
+
+fn close(fd: i32) {
+    drop(with_process_manager(|m| m.0.fd_table.close(fd)).unwrap().unwrap());
+}
+
+fn entry(fd: i32) -> FileDescriptor {
+    with_process_manager(|m| m.0.fd_table.get(fd).unwrap().try_snapshot()).unwrap().unwrap()
+}
+
+type Pipe = Arc<spin::Mutex<crate::pipe::PipeBuffer>>;
+
+/// A pipe's read end as a descriptor, and the pipe to write to.
+fn pipe() -> (i32, Pipe) {
+    let (reader, writer) = crate::pipe::create_pipe().unwrap();
+    (install(FileDescriptor::new(FdKind::PipeRead(reader))), writer)
+}
+
+fn epoll() -> i32 {
+    match sys_epoll_create1(0) {
+        SyscallResult::Ok(fd) => fd as i32,
+        refused => panic!("{refused:?}"),
+    }
+}
+
+/// epoll_ctl with `fd` as the interest's data.
+fn ctl(epfd: i32, op: i32, fd: i32, events: u32) -> SyscallResult {
+    let event = EpollEvent { events, data: fd as u64 };
+    sys_epoll_ctl(epfd, op, fd, &event as *const EpollEvent as u64)
+}
+
+fn add(epfd: i32, fd: i32, events: u32) {
+    assert_eq!(ctl(epfd, ADD, fd, events), SyscallResult::Ok(0));
+}
+
+/// The data of up to `max` events, waiting `timeout` milliseconds.
+fn wait(epfd: i32, max: usize, timeout: i32) -> Vec<u64> {
+    let mut out = [EpollEvent { events: 0, data: 0 }; 8];
+    match sys_epoll_pwait(epfd, out.as_mut_ptr() as u64, max as i32, timeout, 0, 0) {
+        SyscallResult::Ok(n) => out[..n as usize].iter().map(|event| event.data).collect(),
+        refused => panic!("{refused:?}"),
+    }
+}
+
+/// A file with something to read whose change count the test sets.
+#[derive(Debug)]
+struct Counted(AtomicU64);
+impl IpcFile for Counted {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+    fn fill_stat(&self, _: &mut crate::syscall::fs::Stat) {}
+    fn poll_events(&self) -> i16 {
+        POLLIN
+    }
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((self.0.load(Ordering::Relaxed), 0))
+    }
+}
+
+/// epoll(7): an interest goes when every descriptor for its open file
+/// description is closed, wherever they are. A child that inherited the read
+/// end keeps the parent's interest alive after the parent closes its own.
+#[test]
+fn an_interest_lasts_while_any_process_has_its_file_open() {
+    in_process(|| {
+        let (epfd, (reader, writer)) = (epoll(), pipe());
+        add(epfd, reader, EPOLLIN);
+        let inherited = with_process_manager(|m| {
+            FileDescriptor::try_counted_copies([Ok(m.0.fd_table.get(reader).unwrap())].into_iter())
+        });
+        close(reader);
+        assert_eq!(writer.lock().write(b"x"), Ok(1));
+        assert_eq!(wait(epfd, 8, 0), [reader as u64]);
+        drop(inherited);
+        assert_eq!(wait(epfd, 8, 0), []);
+    });
+}
+
+/// epoll(7): EPOLLET reports an IPC object, a message queue among them, once
+/// for each change, however long it stays ready.
+#[test]
+fn an_edge_triggered_ipc_file_is_reported_once_for_each_change() {
+    in_process(|| {
+        let file = Arc::new(Counted(AtomicU64::new(1)));
+        let fd = install(FileDescriptor::new(FdKind::Ipc(file.clone())));
+        let epfd = epoll();
+        add(epfd, fd, EPOLLIN | EDGE);
+        assert_eq!(wait(epfd, 8, 0), [fd as u64]);
+        assert_eq!(wait(epfd, 8, 0), []);
+        file.0.store(2, Ordering::Relaxed);
+        assert_eq!(wait(epfd, 8, 0), [fd as u64]);
+        assert_eq!(wait(epfd, 8, 0), []);
+    });
+}
+
+/// epoll(7): an epoll descriptor is readable while it has events waiting, to
+/// poll(2) and to another instance. Looking takes no event and no memory.
+#[test]
+fn an_epoll_descriptor_is_readable_while_its_instance_has_events() {
+    in_process(|| {
+        let (outer, inner, (reader, writer)) = (epoll(), epoll(), pipe());
+        add(inner, reader, EPOLLIN | ONE_SHOT);
+        add(outer, inner, EPOLLIN);
+        assert_eq!(wait(outer, 8, 5), []);
+        assert_eq!(poll::poll_fd(&entry(inner), POLLIN), 0);
+        assert_eq!(writer.lock().write(b"x"), Ok(1));
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        let file = entry(inner);
+        assert_eq!(with_budget(0, || poll::poll_fd(&file, POLLIN)), POLLIN);
+        assert_eq!(poll::poll_fd(&file, 0), 0);
+        assert_eq!(wait(inner, 8, 0), [reader as u64]);
+        assert_eq!(wait(outer, 8, 0), []);
+    });
+}
+
+/// An edge-triggered interest in an epoll descriptor reports it again only
+/// once a file inside has changed.
+#[test]
+fn an_edge_triggered_epoll_descriptor_follows_the_files_inside() {
+    in_process(|| {
+        let (outer, inner, (reader, writer)) = (epoll(), epoll(), pipe());
+        add(inner, reader, EPOLLIN);
+        add(outer, inner, EPOLLIN | EDGE);
+        assert_eq!(writer.lock().write(b"x"), Ok(1));
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        assert_eq!(wait(outer, 8, 0), []);
+        assert_eq!(writer.lock().write(b"y"), Ok(1));
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        // Another file added inside is news too.
+        let (second, other) = pipe();
+        assert_eq!(other.lock().write(b"z"), Ok(1));
+        add(inner, second, EPOLLIN);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        assert_eq!(wait(outer, 8, 0), []);
+    });
+}
+
+/// epoll_ctl(2): ELOOP for an ADD that closes a loop, or that nests epoll
+/// instances more than 5 deep. A removed interest no longer counts.
+#[test]
+fn nesting_that_loops_or_goes_too_deep_is_refused() {
+    in_process(|| {
+        let chain: Vec<i32> = (0..6).map(|_| epoll()).collect();
+        assert_eq!(ctl(chain[0], ADD, chain[0], EPOLLIN), SyscallResult::Err(EINVAL));
+        // Built from both ends, so the depth is not read off one instance.
+        for i in [0, 3, 1, 2] {
+            add(chain[i], chain[i + 1], EPOLLIN);
+        }
+        assert_eq!(ctl(chain[4], ADD, chain[5], EPOLLIN), SyscallResult::Err(ELOOP));
+        assert_eq!(ctl(chain[4], ADD, chain[0], EPOLLIN), SyscallResult::Err(ELOOP));
+        assert_eq!(ctl(chain[0], DEL, chain[1], 0), SyscallResult::Ok(0));
+        add(chain[4], chain[5], EPOLLIN);
+        assert_eq!(ctl(chain[2], ADD, chain[1], EPOLLIN), SyscallResult::Err(ELOOP));
+        // An instance that is closed leaves the chain.
+        close(chain[1]);
+        add(chain[5], chain[0], EPOLLIN | EDGE);
+        assert_eq!(ctl(chain[5], MOD, chain[0], EPOLLIN), SyscallResult::Ok(0));
+    });
+}
+
+/// A file with nothing to read, after each look at which `poll::AFTER_LOOK` runs.
+#[derive(Debug)]
+struct Quiet;
+impl IpcFile for Quiet {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+    fn fill_stat(&self, _: &mut crate::syscall::fs::Stat) {}
+    fn changes(&self) -> Option<(u64, u64)> {
+        if let Some(other) = poll::AFTER_LOOK.take() {
+            other();
+        }
+        Some((0, 0))
+    }
+}
+
+/// Once the walk down a chain has looked at instance `at`, move the only
+/// nesting there is to below that instance, and do so again for the next.
+fn keep_ahead(chain: Arc<Vec<i32>>, at: usize, events: u32, moves: Arc<AtomicU64>) {
+    poll::AFTER_LOOK.set(Some(Box::new(move || {
+        if at + 1 == chain.len() {
+            return;
+        }
+        if at > 0 {
+            assert_eq!(ctl(chain[at - 1], DEL, chain[at], 0), SyscallResult::Ok(0));
+        }
+        add(chain[at], chain[at + 1], events);
+        moves.fetch_add(1, Ordering::Relaxed);
+        keep_ahead(chain, at + 1, events, moves);
+    })));
+}
+
+/// epoll_ctl(2) nests instances at most 5 deep, and a look goes no deeper,
+/// though other threads rearrange them ahead of it: they are never nested more
+/// than 2 deep here, and a look that followed would go down all 64.
+#[test]
+fn a_look_goes_no_deeper_than_instances_may_nest() {
+    for events in [EPOLLIN, EPOLLIN | EDGE] {
+        in_process(|| {
+            let quiet = install(FileDescriptor::new(FdKind::Ipc(Arc::new(Quiet))));
+            let chain: Vec<i32> = (0..64).map(|_| epoll()).collect();
+            chain.iter().for_each(|&epfd| add(epfd, quiet, EPOLLIN));
+            let moves = Arc::new(AtomicU64::new(0));
+            let top = entry(chain[0]);
+            keep_ahead(Arc::new(chain), 0, events, moves.clone());
+            assert_eq!(poll::poll_fd(&top, POLLIN), 0);
+            poll::AFTER_LOOK.set(None);
+            // One for each of 5 instances; EPOLLET goes down a second time, for
+            // the changes, from wherever the first left the nesting.
+            let moves = moves.load(Ordering::Relaxed);
+            assert!((5..=10).contains(&moves), "{moves}");
+        });
+    }
+}
+
+/// epoll(7): closing a file, here by another thread while epoll_wait sleeps on
+/// it, closes it at once and ends the interest.
+#[test]
+fn a_file_closed_during_a_wait_is_let_go_at_once() {
+    in_process(|| {
+        let epfd = epoll();
+        let socket = Arc::new(crate::socket::object::Socket { family: 1, kind: 1, common: Default::default() });
+        let held = Arc::downgrade(&socket);
+        let fd = install(FileDescriptor::new(FdKind::Socket(socket)));
+        add(epfd, fd, EPOLLIN);
+        let closed = held.clone();
+        multiplex::ASLEEP.set(Some(Box::new(move || {
+            assert_eq!(closed.strong_count(), 1);
+            close(fd);
+            assert_eq!(closed.strong_count(), 0);
+        })));
+        assert_eq!(wait(epfd, 8, 5), []);
+        assert_eq!(held.strong_count(), 0);
+    });
+}
+
+/// A file that becomes ready after a wait's last look at it, and before the
+/// wait sleeps, ends the wait.
+#[test]
+fn readiness_that_comes_before_the_sleep_is_not_missed() {
+    in_process(|| {
+        let (epfd, (reader, writer)) = (epoll(), pipe());
+        add(epfd, reader, EPOLLIN);
+        let write = move || {
+            let _ = writer.lock().write(b"x").unwrap();
+        };
+        multiplex::BEFORE_SLEEP.set(Some(Box::new(write)));
+        assert_eq!(wait(epfd, 8, -1), [reader as u64]);
+    });
+}
+
+/// A procfs file inside a nested instance counts like any other: it is
+/// readable until its open file description has read it all.
+#[test]
+fn a_nested_instance_reports_a_procfs_file() {
+    in_process(|| {
+        let file = Arc::new(ProcfsFile {
+            source: crate::fs::procfs::ProcEntryType::Text,
+            inode: 1,
+            mode: 0o444,
+            content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text).unwrap(),
+            position: AtomicUsize::new(0),
+            owner: (0, 0),
+        });
+        let fd = install(FileDescriptor::new(FdKind::ProcfsFile(file.clone())));
+        let (outer, inner) = (epoll(), epoll());
+        add(inner, fd, EPOLLIN);
+        add(outer, inner, EPOLLIN);
+        assert_eq!(wait(inner, 8, 0), [fd as u64]);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        file.position.store(file.content.len(), Ordering::Relaxed);
+        assert_eq!(wait(inner, 8, 0), []);
+        assert_eq!(wait(outer, 8, 0), []);
+    });
+}
+
+/// Two calls with room for one event and two one-shot interests ready: the
+/// one that finds its choice already taken reports the other, not nothing.
+#[test]
+fn a_wait_whose_event_was_taken_reports_the_next_one_ready() {
+    in_process(|| {
+        let epfd = epoll();
+        let readers = [(); 2].map(|()| {
+            let (reader, writer) = pipe();
+            assert_eq!(writer.lock().write(b"x"), Ok(1));
+            add(epfd, reader, EPOLLIN | ONE_SHOT);
+            reader as u64
+        });
+        let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let other = taken.clone();
+        // The other thread's call runs whole once this one has looked at the
+        // first file, before it claims it.
+        poll::AFTER_LOOK.set(Some(Box::new(move || other.lock().unwrap().extend(wait(epfd, 1, 0)))));
+        let mut all = wait(epfd, 1, 0);
+        all.extend(taken.lock().unwrap().iter());
+        all.sort_unstable();
+        assert_eq!(all, readers);
+        assert_eq!(wait(epfd, 1, 0), []);
+    });
+}
+
+/// Calls with room for one event go round all of the ready files.
+#[test]
+fn successive_waits_with_little_room_starve_no_file() {
+    in_process(|| {
+        let epfd = epoll();
+        let readers = [(); 3].map(|()| {
+            let (reader, writer) = pipe();
+            assert_eq!(writer.lock().write(b"x"), Ok(1));
+            add(epfd, reader, EPOLLIN);
+            reader as u64
+        });
+        let seen: Vec<u64> = (0..6).flat_map(|_| wait(epfd, 1, 0)).collect();
+        assert_eq!(seen, [readers, readers].concat());
+    });
+}
+
+/// One look at the top of nested instances looks at each file once, though
+/// the ways down to it multiply with each layer.
+#[test]
+fn one_look_goes_through_each_nested_instance_once() {
+    in_process(|| {
+        let (reader, _writer) = pipe();
+        let top = epoll();
+        let mut layer = vec![top];
+        for _ in 0..3 {
+            let next = vec![epoll(), epoll(), epoll()];
+            for &watcher in &layer {
+                next.iter().for_each(|&inner| add(watcher, inner, EPOLLIN | EDGE));
+            }
+            layer = next;
+        }
+        layer.iter().for_each(|&watcher| add(watcher, reader, EPOLLIN | EDGE));
+        let file = entry(top);
+        poll::LOOKS.set(0);
+        assert_eq!(poll::poll_fd(&file, POLLIN), 0);
+        // The three instances at the bottom, and the look at the top itself.
+        assert_eq!(poll::LOOKS.get(), 4);
+    });
+}

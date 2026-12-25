@@ -77,4 +77,6 @@ fn death_returns_pending_waiters_and_rejects_new_requests() {
     assert_eq!(table.complete(sent, ()), None);
     assert!(table.dead().is_empty());
     assert_eq!(table.submit("new", 3, 10), Err(Error::Enotconn));
+    // A refused request is not one that arrived.
+    assert_eq!(table.submitted(), 2);
 }

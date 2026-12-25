@@ -320,6 +320,10 @@ impl PipeBuffer {
         Ok(())
     }
 
+    pub fn has_read_waiter(&self, tid: u64) -> bool {
+        self.read_waiters.contains(&tid)
+    }
+
     /// Unregister a thread from the read wait list
     #[allow(dead_code)]
     pub fn remove_read_waiter(&mut self, tid: u64) {

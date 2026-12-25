@@ -8,21 +8,21 @@
 //! the next lookup of its identifier finds it gone.
 
 use super::state::{
-    self, IpcIds, IpcPerm, ShmStat, IPC_64, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, READ, SHMID_DS_SIZE, SHMLBA, SHMMAX,
-    SHMMIN, SHMMNI, SHM_DEST, SHM_EXEC, SHM_INFO, SHM_INFO_SIZE, SHMINFO_SIZE, SHM_LOCK, SHM_LOCKED, SHM_RDONLY, SHM_REMAP, SHM_RND, SHM_STAT,
-    SHM_STAT_ANY, SHM_UNLOCK, WRITE,
+    self, ObjectTable, IpcPerm, ShmStat, IPC_64, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, READ, SHMID_DS_SIZE, SHMMAX,
+    SHMLBA, SHMMIN, SHMMNI, SHM_DEST, SHM_EXEC, SHM_INFO, SHM_INFO_SIZE, SHMINFO_SIZE, SHM_LOCK, SHM_LOCKED,
+    SHM_RDONLY, SHM_REMAP, SHM_RND, SHM_STAT, SHM_STAT_ANY, SHM_UNLOCK, WRITE,
 };
-use super::{caller, ipcperms, now};
-use crate::fs::permissions::Credentials;
-use crate::ipc::shmem::{self, ShmObject};
+use super::{caller, access_granted, get_granted, lock_allowance, now, Caller};
+use crate::ipc::shmem::{self, Attachment, ShmObject};
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::memory::vma::Protection;
+use crate::memory::address_space::SpaceMut;
+use crate::memory::vma::{Protection, Vma};
 use crate::syscall::errno::{EACCES, EEXIST, EFAULT, EINVAL, ENOMEM, EPERM};
 use crate::syscall::memory_common::PAGE_SIZE;
+use crate::syscall::mmap::{unmap_range, EmptyTables};
 use crate::syscall::userptr::{read_user_bytes, write_user_bytes};
 use crate::syscall::SyscallResult;
 use alloc::sync::{Arc, Weak};
-use alloc::vec::Vec;
 
 enum Backing {
     Live(Arc<ShmObject>),
@@ -35,8 +35,8 @@ pub(crate) struct Segment {
     segsz: u64,
     cpid: i32,
     ctime: i64,
-    /// The real user SHM_LOCK charged the segment's pages to, while it is
-    /// locked.
+    /// The real user charged for the segment while SHM_LOCK holds it, which
+    /// the mode's SHM_LOCKED bit reports.
     locker: Option<u32>,
 }
 
@@ -79,8 +79,8 @@ impl Segment {
 }
 
 /// The segments of one IPC namespace.
-pub(crate) type Segments = IpcIds<Segment>;
-pub(crate) const EMPTY: Segments = IpcIds::new(SHMMNI);
+pub(crate) type Segments = ObjectTable<Segment>;
+pub(crate) const EMPTY: Segments = ObjectTable::new(SHMMNI);
 
 /// The initial namespace's.
 pub(crate) static SYSV_SHM: IrqSafeMutex<Segments> = IrqSafeMutex::new(EMPTY);
@@ -92,7 +92,7 @@ fn err(e: i32) -> SyscallResult {
 /// The segment `id` names and its object, or EINVAL. A removed segment whose
 /// last mapping is gone leaves the table here; its object, if this drops the
 /// last reference, is freed by the caller after the table is released.
-fn live(ids: &mut IpcIds<Segment>, id: i32) -> Result<Arc<ShmObject>, i32> {
+fn live(ids: &mut ObjectTable<Segment>, id: i32) -> Result<Arc<ShmObject>, i32> {
     let entry = ids.get(id).ok_or(EINVAL)?;
     match entry.obj.object() {
         Some(obj) => Ok(obj),
@@ -103,31 +103,36 @@ fn live(ids: &mut IpcIds<Segment>, id: i32) -> Result<Arc<ShmObject>, i32> {
     }
 }
 
+/// The execute bit of a mode's class, which SHM_EXEC needs.
+const EXECUTE: u32 = 1;
+
 /// The rust-lang libc crate's SHM_HUGETLB for Linux.
 const SHM_HUGETLB: u32 = 0o4000;
 
+/// What shmget by `me` finds in `ids`: the segment `key` names, None when it
+/// is to make one, or the errno. Asking for more than an existing segment's
+/// size is EINVAL before the permission check, as on Linux.
+fn find(ids: &Segments, key: i32, size: u64, flags: u32, me: &Caller) -> Result<Option<i32>, i32> {
+    let Some(id) = ids.resolve(key, flags)? else { return Ok(None) };
+    match ids.get(id) {
+        Some(entry) if size > entry.obj.segsz => Err(EINVAL),
+        Some(entry) if !get_granted(&entry.perm, &me.cred, flags) => Err(EACCES),
+        _ => Ok(Some(id)),
+    }
+}
+
 /// shmget: the segment `key` names, made with `size` bytes of zeroed memory
-/// when IPC_CREAT asks for it. For an existing segment, asking for more
-/// than its size is EINVAL before the permission check, as on Linux.
+/// when IPC_CREAT asks for it.
 pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
     let me = match caller() {
         Ok(me) => me,
         Err(e) => return err(e as i32),
     };
-    let existing = {
-        let ids = me.shm().lock();
-        match ids.resolve(key, flags) {
-            Err(e) => return err(e),
-            Ok(Some(id)) => match ids.get(id) {
-                Some(entry) if size > entry.obj.segsz => return err(EINVAL),
-                Some(entry) if !ipcperms(&entry.perm, &me.cred, state::requested(flags)) => return err(EACCES),
-                _ => Some(id),
-            },
-            Ok(None) => None,
-        }
-    };
-    if let Some(id) = existing {
-        return SyscallResult::Ok(id as u64);
+    let found = find(&me.shm().lock(), key, size, flags, &me);
+    match found {
+        Ok(Some(id)) => return SyscallResult::Ok(id as u64),
+        Ok(None) => {}
+        Err(e) => return err(e),
     }
     if !(SHMMIN..=SHMMAX).contains(&size) {
         return err(EINVAL);
@@ -147,12 +152,12 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
     };
     let t = now();
     let mut ids = me.shm().lock();
-    // Another process may have made the key meanwhile.
-    if key != state::IPC_PRIVATE {
-        if let Ok(Some(id)) = ids.resolve(key, flags) {
-            drop(ids);
-            return if flags & state::IPC_EXCL != 0 { err(EEXIST) } else { SyscallResult::Ok(id as u64) };
-        }
+    // Another process may have made the key meanwhile: this call then finds
+    // that segment, or fails with IPC_EXCL, as if it had come later.
+    match find(&ids, key, size, flags, &me) {
+        Ok(None) => {}
+        Ok(Some(id)) => return SyscallResult::Ok(id as u64),
+        Err(e) => return err(e),
     }
     // Removed segments whose last mapping has gone give their slots back.
     loop {
@@ -175,134 +180,137 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
     }
 }
 
-/// shmat: map segment `id` shared at `addr`, or where the system chooses
-/// when `addr` is 0: read-only under SHM_RDONLY. The address. As on Linux,
-/// an address range that already holds a mapping is EINVAL unless
-/// SHM_REMAP asks to replace it, and SHM_REMAP needs an address.
+/// shmat: map the segment at `addr`, or where there is room for a null one;
+/// returns the address. The attachment is counted by the mapping's hold on
+/// the object (`ShmMapping`).
 pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
-    if id < 0 {
+    // shmop(2): SHM_RND rounds an address down to a multiple of SHMLBA, any
+    // other address must be one, and SHM_REMAP needs an address.
+    let remap = flags & SHM_REMAP != 0;
+    let start = if flags & SHM_RND != 0 { addr - addr % SHMLBA } else { addr };
+    if id < 0 || start % SHMLBA != 0 || (remap && addr == 0) {
         return err(EINVAL);
     }
-    let fixed = addr != 0;
-    let mut addr = addr;
-    if fixed {
-        if addr & (SHMLBA - 1) != 0 {
-            if flags & SHM_RND == 0 {
-                return err(EINVAL);
-            }
-            addr &= !(SHMLBA - 1);
-            if addr == 0 && flags & SHM_REMAP != 0 {
-                return err(EINVAL);
-            }
-        }
-    } else if flags & SHM_REMAP != 0 {
-        return err(EINVAL);
+    let mut wanted = READ;
+    let mut prot = Protection::READ.bits();
+    if flags & SHM_RDONLY == 0 {
+        wanted |= WRITE;
+        prot |= Protection::WRITE.bits();
     }
+    if flags & SHM_EXEC != 0 {
+        wanted |= EXECUTE;
+        prot |= Protection::EXEC.bits();
+    }
+    let prot = Protection::from_bits_truncate(prot);
     let me = match caller() {
         Ok(me) => me,
         Err(e) => return err(e as i32),
     };
-    let rdonly = flags & SHM_RDONLY != 0;
-    let (obj, segsz) = {
+    // `obj` outlives the table's lock: dropping the last reference frees the
+    // segment, and mapping it takes the address space's lock. The attachment
+    // is announced under the table's lock, so an IPC_RMID that comes before
+    // the mapping is counted keeps the identifier, as it does for a segment
+    // already attached.
+    let (obj, segsz, granted) = {
         let mut ids = me.shm().lock();
         let obj = match live(&mut ids, id) {
             Ok(obj) => obj,
             Err(e) => return err(e),
         };
         let Some(entry) = ids.get(id) else { return err(EINVAL) };
-        if !ipcperms(&entry.perm, &me.cred, if rdonly { READ } else { READ | WRITE }) {
-            return err(EACCES);
-        }
-        (obj, entry.obj.segsz)
+        (ShmObject::attaching(obj), entry.obj.segsz, access_granted(&entry.perm, &me.cred, wanted))
     };
-    let mut prot = Protection::READ.bits();
-    if !rdonly {
-        prot |= Protection::WRITE.bits();
+    if !granted {
+        return err(EACCES);
     }
-    if flags & SHM_EXEC != 0 {
-        prot |= Protection::EXEC.bits();
-    }
-    let prot = Protection::from_bits_truncate(prot);
-    // Without SHM_REMAP the range is checked and taken in one step, so a
-    // sibling thread's mmap cannot land in it between the two.
-    let mapped = if fixed && flags & SHM_REMAP == 0 {
-        if addr.checked_add(segsz).is_none() {
-            return err(EINVAL);
-        }
-        shmem::map_object_noreplace(&obj, addr, segsz, prot).map_err(|e| if e == EEXIST as u64 { EINVAL as u64 } else { e })
+    let mapped = if addr == 0 || remap {
+        shmem::map_object(&obj, start, segsz, prot, remap)
     } else {
-        shmem::map_object(&obj, addr, segsz, prot, fixed)
+        // Memory already mapped there is EINVAL, not mmap's EEXIST.
+        shmem::map_object_noreplace(&obj, start, segsz, prot)
+            .map_err(|e| if e == EEXIST as u64 { EINVAL as u64 } else { e })
     };
-    // The mapping records the attach time and pid in the object.
-    drop(obj);
     match mapped {
-        Ok(start) => SyscallResult::Ok(start),
+        Ok(at) => SyscallResult::Ok(at),
         Err(e) => SyscallResult::Err(e),
     }
 }
 
-/// The attachment at `addr`, as Linux's shmdt finds it: the lowest shared
-/// memory VMA at or above `addr` whose object offset places the segment's
-/// start at `addr` names the segment, and the VMAs to unmap are that
-/// segment's ones, placed the same way, that end within its size of `addr`.
-/// Anything else mapped in that range stays.
-fn attachment_at(addr: u64) -> Result<(Arc<ShmObject>, Vec<(u64, u64)>), i32> {
-    let space = crate::memory::address_space::current().ok_or(EINVAL)?;
-    let process = space.read();
-    let placed = |v: &crate::memory::vma::Vma| {
-        v.shm.as_ref().is_some_and(|m| m.matches_attachment(v.start.as_u64(), v.shm_offset, addr))
-    };
-    let first = process.vmas.iter().filter(|v| placed(v)).min_by_key(|v| v.start.as_u64()).ok_or(EINVAL)?;
-    let obj = first.shm.as_ref().map(|m| m.object().clone()).ok_or(EINVAL)?;
-    let span = obj.size().div_ceil(PAGE_SIZE) * PAGE_SIZE;
-    let mut ranges = Vec::new();
-    for v in process.vmas.iter().filter(|v| placed(v)) {
-        let (start, end) = (v.start.as_u64(), v.end.as_u64());
-        let same = v.shm.as_ref().is_some_and(|m| Arc::ptr_eq(m.object(), &obj));
-        if same && end - addr <= span {
-            state::try_push(&mut ranges, (start, end)).map_err(|_| ENOMEM)?;
-        }
-    }
-    Ok((obj, ranges))
+/// The hold of `vma` on a segment, if shmat made it, and which shmat did.
+fn attached(vma: &Vma) -> Option<(Attachment, &Arc<ShmObject>)> {
+    let hold = vma.shm.as_ref()?;
+    Some((hold.attachment()?, hold.object()))
 }
 
-/// shmdt: detach the segment attached at `addr`.
+/// shmdt(2): detach the segment that a shmat put at `addr`, or EINVAL when no
+/// attachment has that address. None has one that is not a multiple of SHMLBA,
+/// the call's other EINVAL.
 pub fn sys_shmdt(addr: u64) -> SyscallResult {
-    if addr & (PAGE_SIZE - 1) != 0 {
-        return err(EINVAL);
-    }
-    let (obj, ranges) = match attachment_at(addr) {
-        Ok(found) => found,
-        Err(e) => return err(e),
-    };
-    // Each range is one whole VMA of the attachment, which munmap removes
-    // and no more.
-    // Dropping each VMA's mapping records the detach time and pid in the
-    // object.
-    // munmap refuses before it removes anything, so a refusal leaves this
-    // VMA and the ones after it attached: the call fails with that errno,
-    // and a retry finds them by the same address.
-    for (start, end) in ranges {
-        if let SyscallResult::Err(e) = crate::syscall::mmap::sys_munmap(start, end - start) {
-            return SyscallResult::Err(e);
+    let Some(space) = crate::memory::address_space::current() else { return err(EINVAL) };
+    let detached = detach(&mut space.change_current(), addr);
+    match detached {
+        // Dropped with the mapping lock free: the last reference frees the
+        // segment.
+        Ok(segment) => {
+            drop(segment);
+            SyscallResult::Ok(0)
         }
+        Err(e) => SyscallResult::Err(e),
     }
-    drop(obj);
-    SyscallResult::Ok(0)
 }
 
-/// The calling process's RLIMIT_MEMLOCK, in bytes.
-fn memlock_limit() -> u64 {
-    crate::task::scheduler::current_thread_id()
-        .and_then(|tid| {
-            crate::process::with_process_manager(|manager| {
-                manager
-                    .find_process_by_thread(tid)
-                    .map(|(_, p)| p.limits.get(crate::process::limits::MEMLOCK).soft)
-            })
-            .flatten()
-        })
-        .unwrap_or(0)
+/// Unmap the latest attachment made at `addr`, and return its segment. munmap
+/// and mprotect can have left it in several VMAs with other mappings between
+/// them, so each goes by itself, until none is left. When one cannot be
+/// unmapped this fails with that errno, and the VMAs still there keep the
+/// attachment for another shmdt.
+fn detach(space: &mut SpaceMut<'_>, addr: u64) -> Result<Arc<ShmObject>, u64> {
+    let (attachment, segment) = space
+        .mapping
+        .vmas
+        .iter()
+        .filter_map(attached)
+        .filter(|(attachment, _)| attachment.address == addr)
+        .max_by_key(|(attachment, _)| attachment.number)
+        .map(|(attachment, segment)| (attachment, segment.clone()))
+        .ok_or(EINVAL as u64)?;
+    loop {
+        let part = space.mapping.vmas.iter().find(|vma| attached(vma).is_some_and(|(whose, _)| whose == attachment));
+        let Some(range) = part.map(|vma| vma.start.as_u64()..vma.end.as_u64()) else { return Ok(segment) };
+        unmap_range(space, range.start, range.end, EmptyTables::Reclaim)?;
+    }
+}
+
+/// SHM_LOCK of segment `id` by a caller with effective user `euid` and real
+/// user `uid`, whose RLIMIT_MEMLOCK is `limit`, or SHM_UNLOCK. A segment's
+/// frames are never paged out, so the lock is only the accounting shmctl(2)
+/// describes: the owner, the creator, or a privileged caller may lock and
+/// unlock. For an unprivileged one a limit of 0 is EPERM, and segments of
+/// its real user locked past the limit are ENOMEM.
+fn set_locked(ids: &mut Segments, id: i32, lock: bool, euid: u32, (uid, limit): (u32, u64)) -> Result<(), i32> {
+    let entry = ids.get(id).ok_or(EINVAL)?;
+    if !entry.perm.owned_by(euid) {
+        return Err(EPERM);
+    }
+    if lock && entry.obj.locker.is_none() && euid != 0 {
+        if limit == 0 {
+            return Err(EPERM);
+        }
+        let charged = ids.iter().filter(|(_, e)| e.obj.locker == Some(uid) && e.obj.exists());
+        let pages = charged.fold(entry.obj.pages(), |sum, (_, e)| sum.saturating_add(e.obj.pages()));
+        if pages > limit / PAGE_SIZE {
+            return Err(ENOMEM);
+        }
+    }
+    let entry = ids.get_mut(id).ok_or(EINVAL)?;
+    if lock {
+        entry.obj.locker.get_or_insert(uid);
+        entry.perm.mode |= SHM_LOCKED;
+    } else {
+        entry.obj.locker = None;
+        entry.perm.mode &= !SHM_LOCKED;
+    }
+    Ok(())
 }
 
 /// shmctl: IPC_STAT, IPC_SET and IPC_RMID, and Linux's IPC_INFO, SHM_INFO,
@@ -334,7 +342,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                     Err(e) => Err(e),
                     Ok((sid, obj)) => {
                         let found = match ids.get(sid) {
-                            Some(entry) if cmd != SHM_STAT_ANY && !ipcperms(&entry.perm, &me.cred, READ) => {
+                            Some(entry) if cmd != SHM_STAT_ANY && !access_granted(&entry.perm, &me.cred, READ) => {
                                 Err(EACCES)
                             }
                             Some(entry) => {
@@ -378,51 +386,18 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             }
         }
         SHM_LOCK | SHM_UNLOCK => {
-            // Linux lets the owner or creator lock a segment without
-            // CAP_IPC_LOCK, charging its pages to the locker's real user
-            // within RLIMIT_MEMLOCK. Breenix has no swap, so the lock is
-            // that accounting and the SHM_LOCKED mode bit.
-            let real_uid = match Credentials::current(true) {
-                Ok(cred) => cred.euid,
+            let allowance = match lock_allowance() {
+                Ok(allowance) => allowance,
                 Err(e) => return err(e as i32),
             };
-            let limit = memlock_limit();
-            let privileged = me.cred.euid == 0;
             let mut ids = me.shm().lock();
-            match live(&mut ids, id) {
+            let done = live(&mut ids, id).and_then(|obj| {
+                held = Some(obj);
+                set_locked(&mut ids, id, cmd == SHM_LOCK, me.cred.euid, allowance)
+            });
+            match done {
+                Ok(()) => SyscallResult::Ok(0),
                 Err(e) => err(e),
-                Ok(obj) => {
-                    held = Some(obj);
-                    let charged: u64 = ids
-                        .iter()
-                        .filter(|(_, e)| e.obj.locker == Some(real_uid) && e.obj.exists())
-                        .map(|(_, e)| e.obj.pages())
-                        .sum();
-                    match ids.get_mut(id) {
-                        None => err(EINVAL),
-                        Some(entry) if !privileged && !entry.perm.owned_by(me.cred.euid) => err(EPERM),
-                        Some(_) if !privileged && cmd == SHM_LOCK && limit == 0 => err(EPERM),
-                        Some(entry) if cmd == SHM_LOCK => {
-                            if entry.perm.mode & SHM_LOCKED != 0 {
-                                SyscallResult::Ok(0)
-                            } else if !privileged
-                                && limit != crate::process::limits::INFINITY
-                                && charged + entry.obj.pages() > limit / PAGE_SIZE
-                            {
-                                err(ENOMEM)
-                            } else {
-                                entry.perm.mode |= SHM_LOCKED;
-                                entry.obj.locker = Some(real_uid);
-                                SyscallResult::Ok(0)
-                            }
-                        }
-                        Some(entry) => {
-                            entry.perm.mode &= !SHM_LOCKED;
-                            entry.obj.locker = None;
-                            SyscallResult::Ok(0)
-                        }
-                    }
-                }
             }
         }
         IPC_SET => {
@@ -460,7 +435,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                         held = Some(obj);
                         err(EPERM)
                     }
-                    Some(_) if obj.attachments() == 0 => {
+                    Some(_) if !obj.is_attached() => {
                         held = Some(obj);
                         ids.remove(id);
                         SyscallResult::Ok(0)

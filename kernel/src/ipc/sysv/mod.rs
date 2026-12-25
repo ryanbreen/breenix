@@ -29,7 +29,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::process::Process;
 use crate::process::ProcessId;
 use crate::signal::constants::{NSIG, SIG_DFL};
-use crate::syscall::errno::{EINTR, ENOMEM, ERESTARTSYS};
+use crate::syscall::errno::{EINTR, ENOMEM, ERESTARTSYS, ESRCH};
 use crate::syscall::SyscallResult;
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
@@ -37,13 +37,29 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use state::IpcPerm;
 
-/// Whether `cred` is granted every bit of `wanted` (state::READ, state::WRITE)
-/// on an object with `perm`: POSIX's owner, group and other classes, where
-/// the creator counts as an owner and the creator's group as the group, and
-/// an effective user of 0 is always granted. Supplementary groups count for
-/// the group class, as on Linux, where POSIX names only the effective group.
-pub(crate) fn ipcperms(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
+/// Whether `cred` has the `wanted` access (mode bits) to an object. Takes no
+/// lock, so a caller may hold a table.
+pub(crate) fn access_granted(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
     perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
+}
+
+/// Whether `cred` gets the existing object of `perm` from an xxxget with
+/// `flags`. Takes no lock.
+pub(crate) fn get_granted(perm: &IpcPerm, cred: &Credentials, flags: u32) -> bool {
+    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
+}
+
+/// The calling process's real user ID, which SHM_LOCK charges, and its
+/// RLIMIT_MEMLOCK. Takes PROCESS_MANAGER, so it is called with no table
+/// locked.
+pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    crate::process::with_process_manager(|manager| {
+        let (_, process) = manager.find_process_by_thread(tid)?;
+        Some((process.cred.uid, process.limits.get(crate::process::limits::MEMLOCK).soft))
+    })
+    .flatten()
+    .ok_or(ESRCH as u64)
 }
 
 /// The calling process, read before any table is locked: credentials and
@@ -280,9 +296,11 @@ fn task_of(row: ProcessId, process: &Process) -> (Ipc, u64, i32) {
     (process.namespaces.ipc(), task, process.thread_group_id.unwrap_or(task) as i32)
 }
 
-/// Row `pid` is about to end: its task leaves its SEM_UNDO list, before the
-/// commit that makes the row a zombie its parent can reap, as on Linux,
-/// where exit_sem runs before exit_notify. Called with no lock held.
+/// Row `pid` is about to become a zombie: its task leaves its SEM_UNDO list,
+/// and the last task to leave one has the list's adjustments applied
+/// (semop(2), and POSIX exit). Called with no lock held, before a parent can
+/// see the exit, so that what the parent then reads of the semaphores is
+/// final.
 pub fn row_exit(pid: ProcessId) {
     wake_deferred();
     let task = crate::process::with_process_manager(|manager| manager.get_process(pid).map(|p| task_of(pid, p)));

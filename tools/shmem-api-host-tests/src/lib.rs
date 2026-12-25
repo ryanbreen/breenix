@@ -291,9 +291,14 @@ pub mod syscall {
         }
     }
     pub mod mmap {
-        /// Remove the current space's VMAs in `[a, a + l)`, or refuse with
-        /// ENOMEM, before removing any, the call `REFUSE_MUNMAP` names.
-        pub fn sys_munmap(a: u64, l: u64) -> super::SyscallResult {
+        /// Remove `space`'s VMAs in `[start, end)`, or refuse with ENOMEM,
+        /// before removing any, the call `REFUSE_MUNMAP` names.
+        pub fn unmap_range(
+            space: &mut crate::memory::address_space::SpaceMut<'_>,
+            start: u64,
+            end: u64,
+            _: EmptyTables,
+        ) -> Result<(), u64> {
             let refused = crate::REFUSE_MUNMAP.with(|r| match r.get() {
                 Some(0) => {
                     r.set(None);
@@ -306,18 +311,28 @@ pub mod syscall {
                 None => false,
             });
             if refused {
-                return super::SyscallResult::Err(12);
+                return Err(12);
             }
-            let space = crate::memory::address_space::current().unwrap();
-            space
-                .write()
-                .vmas
-                .retain(|v| v.end.as_u64() <= a || v.start.as_u64() >= a + l);
-            super::SyscallResult::Ok(0)
+            space.mapping.vmas.retain(|v| v.end.as_u64() <= start || v.start.as_u64() >= end);
+            Ok(())
         }
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum EmptyTables {
             Reclaim,
+        }
+        /// The kernel's rule for a hint, over the fixture's VMAs.
+        pub fn free_hint(
+            space: &crate::memory::address_space::SpaceMut<'_>,
+            addr: u64,
+            len: u64,
+        ) -> Option<u64> {
+            use crate::memory::layout::{MMAP_REGION_END, MMAP_REGION_START};
+            let start = addr & !4095;
+            let end = start.checked_add(len)?;
+            (start >= MMAP_REGION_START
+                && end <= MMAP_REGION_END
+                && space.mapping.overlapping_vma(start, end).is_none())
+            .then_some(start)
         }
         pub fn clear_for_mapping(
             p: &mut crate::memory::address_space::SpaceMut<'_>,
@@ -826,6 +841,15 @@ fn growing_zeroes_bytes_written_through_a_mapping_beyond_eof() {
     }
     object::release_frame(frame);
 }
+/// The segment attached at `addr` in the current address space.
+fn attached(addr: u64) -> Option<std::sync::Arc<object::ShmObject>> {
+    let space = memory::address_space::current()?;
+    let mapping = space.read();
+    mapping.vmas.iter().find_map(|vma| {
+        let hold = vma.shm.as_ref()?;
+        (hold.attachment()?.address == addr).then(|| hold.object().clone())
+    })
+}
 #[test]
 fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     use object::{MappingOrigin, ShmMapping};
@@ -833,10 +857,14 @@ fn mapping_origin_offset_and_maximum_permission_survive_splits() {
     let ro = ShmMapping::with_origin(&obj, MappingOrigin::Mmap, false);
     assert!(!ro.may_write());
     assert!(!ro.clone().may_write());
-    assert!(!ro.matches_attachment(0x10000, 0, 0x10000));
-    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::SysV, false);
-    assert!(sysv.matches_attachment(0x11000, 4096, 0x10000));
-    assert!(!sysv.matches_attachment(0x11000, 4096, 0x11000));
+    assert_eq!(ro.attachment(), None);
+    let sysv = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    let attachment = sysv.attachment().unwrap();
+    assert_eq!(attachment.address, 0x10000);
+    assert_eq!(sysv.clone().attachment(), Some(attachment));
+    assert_eq!(sysv.fork(78).attachment(), Some(attachment));
+    let later = ShmMapping::with_origin(&obj, MappingOrigin::attached(0x10000), false);
+    assert!(later.attachment().unwrap().number > attachment.number);
     assert!(!sysv.clone().may_write());
 }
 #[test]
@@ -1038,7 +1066,7 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
             assert_eq!(*(canonical.start_address().as_u64() as *const u8), 7);
         }
     }
-    assert!(object::object_at(private).is_none());
+    assert!(attached(private).is_none());
     object::release_frame(canonical);
     object::unlink_path("/dev/shm/private-regression");
 }
@@ -1143,10 +1171,10 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
         p.vmas[0] = suffix;
     }
     assert!(std::sync::Arc::ptr_eq(
-        &object::object_at(base).unwrap(),
+        &attached(base).unwrap(),
         &obj
     ));
-    assert!(object::object_at(base + 4096).is_none());
+    assert!(attached(base + 4096).is_none());
 }
 
 #[test]
@@ -1298,7 +1326,7 @@ fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mappi
         Err(17)
     );
     assert!(std::sync::Arc::ptr_eq(
-        &object::object_at(base).unwrap(),
+        &attached(base).unwrap(),
         &obj
     ));
 }
@@ -1829,6 +1857,43 @@ fn shared_object_creation_reports_enomem_before_acquiring_backing() {
     assert_eq!(object::ShmObject::new(4096, 0o600, 0, 0).unwrap().size(), 4096);
 }
 
+/// shmctl(2) SHM_LOCK: a user locks its own segments, up to RLIMIT_MEMLOCK
+/// over all of them; IPC_STAT's mode shows the lock.
+#[test]
+fn shm_lock_is_the_owners_and_counts_against_memlock() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::state::{IPC_PRIVATE, IPC_RMID, SHM_LOCK, SHM_LOCKED, SHM_UNLOCK};
+    let _fixture = kernel_fixture();
+    let made = |uid: u32| {
+        sysv::EUID.set(uid);
+        match sysv::shm::sys_shmget(IPC_PRIVATE, 8192, 0o600) {
+            Success(id) => id as i32,
+            refused => panic!("{refused:?}"),
+        }
+    };
+    let locked = |id: i32| sysv::shm::SYSV_SHM.lock().get(id).unwrap().perm.mode & SHM_LOCKED != 0;
+    let other = made(7);
+    let (a, b) = (made(1000), made(1000));
+
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_LOCK, 0), Failed(1), "a limit of 0");
+    sysv::LOCK_LIMIT.set(12288);
+    assert_eq!(sysv::shm::sys_shmctl(other, SHM_LOCK, 0), Failed(1), "another user's segment");
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_LOCK, 0), Success(0));
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_LOCK, 0), Success(0), "locked already");
+    assert_eq!(sysv::shm::sys_shmctl(b, SHM_LOCK, 0), Failed(12), "four pages past a limit of three");
+    assert!(locked(a) && !locked(b));
+    assert_eq!(sysv::shm::sys_shmctl(a, SHM_UNLOCK, 0), Success(0));
+    assert_eq!(sysv::shm::sys_shmctl(b, SHM_LOCK, 0), Success(0));
+    assert!(!locked(a) && locked(b));
+
+    sysv::EUID.set(0);
+    sysv::LOCK_LIMIT.set(0);
+    assert_eq!(sysv::shm::sys_shmctl(other, SHM_LOCK, 0), Success(0), "root has no limit");
+    for id in [other, a, b] {
+        assert_eq!(sysv::shm::sys_shmctl(id, IPC_RMID, 0), Success(0));
+    }
+}
+
 /// shmdt(2) detaches the whole segment or reports the failure: when one of
 /// the attachment's VMAs cannot be unmapped, the call fails with what munmap
 /// gave, and a retry detaches what is left.
@@ -1854,6 +1919,98 @@ fn shmdt_reports_a_refused_unmap_and_a_retry_detaches_the_rest() {
     assert_eq!(obj.attachments(), 1);
     assert_eq!(sysv::shm::sys_shmdt(base), Success(0));
     assert_eq!(obj.attachments(), 0);
+}
+
+/// shmop(2) SHM_REMAP: an attachment replaces what was mapped in its range,
+/// here the first of two pages of an earlier one at the same address. Each
+/// shmdt there detaches one attachment, the latest first, even when both are
+/// of one segment, and an address no shmat returned is EINVAL.
+#[test]
+fn shmdt_takes_the_latest_of_two_attachments_at_one_address() {
+    use memory::{vma::Protection, Addr};
+    use std::sync::Arc;
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::shm::sys_shmdt;
+    let _fixture = kernel_fixture();
+    let first = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    for second in [object::ShmObject::new(4096, 0o600, 0, 0).unwrap(), first.clone()] {
+        let base = object::map_object(&first, 0, 8192, Protection::READ, false).unwrap();
+        {
+            // The fixture's munmap splits nothing, so the first attachment is split here.
+            let space = row_space(1);
+            let mut p = space.write();
+            let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+            let prefix = p.vmas[0].replacement_piece(Addr::new(base), Addr::new(base + 4096));
+            p.vmas[0] = prefix;
+            p.vmas.push(suffix);
+        }
+        assert_eq!(object::map_object(&second, base, 4096, Protection::READ, true), Ok(base));
+        let mapped = || {
+            let space = row_space(1);
+            let p = space.read();
+            let mut starts: Vec<u64> = p.vmas.iter().map(|vma| vma.start.as_u64() - base).collect();
+            starts.sort();
+            starts
+        };
+        assert_eq!(mapped(), [0, 4096]);
+        assert_eq!(sys_shmdt(base + 4096), Failed(22));
+        assert_eq!(sys_shmdt(base + 1), Failed(22));
+        assert_eq!(sys_shmdt(base), Success(0));
+        assert_eq!(mapped(), [4096]);
+        assert!(Arc::ptr_eq(&attached(base).unwrap(), &first));
+        assert_eq!(sys_shmdt(base), Success(0));
+        assert_eq!(mapped(), [0u64; 0]);
+        assert_eq!(sys_shmdt(base), Failed(22));
+        assert_eq!((first.attachments(), second.attachments()), (0, 0));
+    }
+}
+
+/// shmget(2) IPC_EXCL: of two calls that find a key absent, one makes the
+/// segment and the other fails with EEXIST. Without IPC_EXCL the later call
+/// gets the segment the first made, if it may and if that is large enough.
+#[test]
+fn a_shmget_that_lost_the_race_for_its_key_answers_as_the_later_call() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::{shm::sys_shmget, state::{IPC_CREAT, IPC_EXCL, IPC_RMID}};
+    let _fixture = kernel_fixture();
+    // The other call, whole, between this one's allocation and its insertion.
+    let race = |key: i32, size: u64, flags: u32| {
+        let made = std::rc::Rc::new(std::cell::Cell::new(-1));
+        let other = made.clone();
+        sysv::BEFORE_NOW.set(Some(Box::new(move || match sys_shmget(key, 4096, IPC_CREAT | IPC_EXCL | 0o600) {
+            Success(id) => other.set(id as i32),
+            refused => panic!("{refused:?}"),
+        })));
+        (sys_shmget(key, size, flags | 0o600), made.get())
+    };
+    let (excluded, first) = race(77, 4096, IPC_CREAT | IPC_EXCL);
+    assert_eq!(excluded, Failed(17));
+    let (shared, second) = race(78, 4096, IPC_CREAT);
+    assert_eq!(shared, Success(second as u64));
+    let (larger, third) = race(79, 8192, IPC_CREAT);
+    assert_eq!(larger, Failed(22));
+    for id in [first, second, third] {
+        assert_eq!(sysv::shm::sys_shmctl(id, IPC_RMID, 0), Success(0));
+    }
+}
+
+/// shmctl(2) IPC_RMID: a segment goes after its last detach. One marked while
+/// a shmat that found it has yet to map it stays until that attachment ends.
+#[test]
+fn a_segment_removed_during_a_shmat_keeps_its_identifier_until_the_detach() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::{shm::*, state::{IPC_PRIVATE, IPC_RMID, SHM_DEST}};
+    let _fixture = kernel_fixture();
+    let Success(id) = sys_shmget(IPC_PRIVATE, 4096, 0o600) else { panic!("shmget") };
+    let id = id as i32;
+    kernel_support::address_space::BEFORE_CURRENT.set(Some(Box::new(move || {
+        assert_eq!(sys_shmctl(id, IPC_RMID, 0), Success(0));
+    })));
+    let Success(at) = sys_shmat(id, 0, 0) else { panic!("shmat") };
+    let marked = |id| SYSV_SHM.lock().get(id).map(|entry| entry.perm.mode & SHM_DEST != 0);
+    assert_eq!(marked(id), Some(true));
+    assert_eq!(sys_shmdt(at), Success(0));
+    assert_eq!(sys_shmat(id, 0, 0), Failed(22));
 }
 
 /// One semop operation as struct sembuf: sem_num 0, `op`, `flg`.

@@ -12,6 +12,8 @@ use crate::task::waitqueue::WaitQueue;
 pub struct Ring {
     queue: VecDeque<WindowEvent>,
     lost: u64,
+    /// How many events have been queued or counted as lost.
+    arrivals: u64,
 }
 
 impl Ring {
@@ -19,7 +21,7 @@ impl Ring {
     pub fn new() -> Option<Ring> {
         let mut queue = VecDeque::new();
         queue.try_reserve_exact(limits::EVENT_RING).ok()?;
-        Some(Ring { queue, lost: 0 })
+        Some(Ring { queue, lost: 0, arrivals: 0 })
     }
 
     fn free(&self) -> usize {
@@ -30,11 +32,14 @@ impl Ring {
     pub fn try_push(&mut self, event: WindowEvent) -> bool {
         // A pending kernel Overflow must keep its place before later input.
         if self.lost > 0 { return false; }
-        super::event_admission::push(&mut self.queue, limits::EVENT_RING, event)
+        let queued = super::event_admission::push(&mut self.queue, limits::EVENT_RING, event);
+        self.arrivals += u64::from(queued);
+        queued
     }
 
     /// Queue a kernel event. False when it was counted as lost instead.
     pub fn push(&mut self, event: WindowEvent) -> bool {
+        self.arrivals += 1;
         if self.lost > 0 {
             if self.free() >= 2 {
                 self.queue.push_back(overflow(self.lost));
@@ -89,6 +94,11 @@ impl Ring {
                 self.lost += 1;
             }
         }
+    }
+
+    /// How many events have arrived, for edge-triggered epoll.
+    pub fn arrivals(&self) -> u64 {
+        self.arrivals
     }
 
     pub fn has_event(&self) -> bool {
@@ -196,6 +206,10 @@ impl crate::ipc::object::IpcFile for SceneFile {
         Some(self.queue.clone())
     }
 
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((super::REGISTRY.lock().present.changes, 0))
+    }
+
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         if count < 8 {
             return Err(breengel_abi::errno::EINVAL as u64);
@@ -231,6 +245,12 @@ impl crate::ipc::object::IpcFile for EventFile {
 
     fn poll_queue(&self) -> Option<Arc<WaitQueue>> {
         Some(self.queue.clone())
+    }
+
+    fn changes(&self) -> Option<(u64, u64)> {
+        // A destroyed window hangs up, which is one change more.
+        let arrivals = super::REGISTRY.lock().windows.get(&self.window).map(|w| w.ring.arrivals());
+        Some(arrivals.map_or((0, 1), |arrivals| (arrivals, 0)))
     }
 }
 
@@ -288,6 +308,10 @@ impl crate::ipc::object::IpcFile for PresentationFile {
         } else { 0 }
     }
     fn poll_queue(&self) -> Option<Arc<WaitQueue>> { Some(self.queue.clone()) }
+    /// The end of the claim is a completion too.
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((COMPLETIONS.load(core::sync::atomic::Ordering::Acquire), 0))
+    }
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         if !self.admitted() { return Err(breengel_abi::errno::EPERM as u64); }
         if count < 8 { return Err(breengel_abi::errno::EINVAL as u64); }

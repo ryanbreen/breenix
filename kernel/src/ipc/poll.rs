@@ -271,9 +271,10 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 }
             }
         }
-        FdKind::ProcfsFile { content, position, .. } => {
+        FdKind::ProcfsFile(file) => {
             // Procfs file is readable if there's remaining content
-            if (events & events::POLLIN) != 0 && *position < content.len() {
+            let position = file.position.load(core::sync::atomic::Ordering::Acquire);
+            if (events & events::POLLIN) != 0 && position < file.content.len() {
                 revents |= events::POLLIN;
             }
         }
@@ -283,8 +284,11 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 revents |= events::POLLIN;
             }
         }
-        FdKind::Epoll(_) => {
-            // Epoll fds are not directly pollable
+        FdKind::Epoll(instance) => {
+            // epoll(7): readable while the instance has events waiting.
+            if (events & events::POLLIN) != 0 && instance.has_events() {
+                revents |= events::POLLIN;
+            }
         }
     }
 

@@ -14,8 +14,12 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::cell::{Cell, RefCell};
 
-pub(crate) fn ipcperms(perm: &state::IpcPerm, cred: &Credentials, wanted: u32) -> bool {
+pub(crate) fn access_granted(perm: &state::IpcPerm, cred: &Credentials, wanted: u32) -> bool {
     perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
+}
+
+pub(crate) fn get_granted(perm: &state::IpcPerm, cred: &Credentials, flags: u32) -> bool {
+    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
 }
 
 pub(crate) struct Caller {
@@ -34,14 +38,23 @@ impl Caller {
     }
 }
 
-/// The fixture's current row, as root.
+/// The fixture's current row, as effective user `EUID`: root unless a test
+/// sets it.
 pub(crate) fn caller() -> Result<Caller, u64> {
     let row = crate::CURRENT.with(|c| c.get());
-    let cred = Credentials { euid: 0, egid: 0, groups: vec![], umask: 0 };
+    let cred = Credentials { euid: EUID.with(Cell::get), egid: 0, groups: vec![], umask: 0 };
     Ok(Caller { cred, pid: row as i32, row })
 }
 
+/// The fixture's real user and its RLIMIT_MEMLOCK.
+pub(crate) fn lock_allowance() -> Result<(u32, u64), u64> {
+    Ok((0, LOCK_LIMIT.with(Cell::get)))
+}
+
 pub(crate) fn now() -> i64 {
+    if let Some(other) = BEFORE_NOW.take() {
+        other();
+    }
     crate::ACTIVITY_TIME.with(|t| t.get())
 }
 
@@ -50,6 +63,10 @@ pub(crate) fn wake_deferred() {}
 pub(crate) fn semop_finished(_: &Caller) {}
 
 thread_local! {
+    pub static EUID: Cell<u32> = const { Cell::new(0) };
+    pub static LOCK_LIMIT: Cell<u64> = const { Cell::new(0) };
+    /// What another process does before the next reading of the clock.
+    pub static BEFORE_NOW: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     /// Whether growing a set's queue of sleepers is refused.
     pub static REFUSE_SLEEPER_ROOM: Cell<bool> = const { Cell::new(false) };
     /// How a registered sleep ends.

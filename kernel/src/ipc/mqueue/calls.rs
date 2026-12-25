@@ -6,7 +6,7 @@
 //! copies results out with no queue lock held.
 
 use super::store::{self, MqAttr, MQ_PRIO_MAX, NAME_MAX, PATH_MAX};
-use super::{Creator, Delivery, MessageQueue, MqFile, MqNotify, NotifyKind, NOTIFY_COOKIE_LEN};
+use super::{Creator, Delivery, MessageQueue, MqFile, Method, Registration, COOKIE_LEN};
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
 use crate::ipc::object::close_owner;
@@ -85,11 +85,6 @@ fn read_name(ptr: u64) -> Result<Name, u64> {
         }
     }
     Err(ENAMETOOLONG as u64)
-}
-
-/// The calling thread's ID.
-fn caller() -> Result<u64, u64> {
-    crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)
 }
 
 /// mq_open(name, oflag, mode, attr): a descriptor for the queue `name`
@@ -241,7 +236,7 @@ fn mq_timedsend(mqd: i32, msg: u64, len: u64, prio: u32, ts: u64) -> Result<u64,
     data.try_reserve_exact(len).map_err(|_| ENOMEM as u64)?;
     data.resize(len, 0);
     read_user_bytes(data.as_mut_ptr(), msg, len)?;
-    t.queue.send(data, prio, nonblocking(&t.fd), &deadline, (t.tgid, t.uid), caller()?)?;
+    t.queue.send(data, prio, nonblocking(&t.fd), &deadline, (t.tgid, t.uid))?;
     Ok(0)
 }
 
@@ -258,7 +253,7 @@ fn mq_timedreceive(mqd: i32, msg: u64, len: u64, prio: u64, ts: u64) -> Result<u
         return Err(EBADF as u64);
     }
     store::check_receive(len as usize, t.queue.msgsize())?;
-    let (data, msg_prio) = t.queue.receive(nonblocking(&t.fd), &deadline, caller()?)?;
+    let (data, msg_prio) = t.queue.receive(nonblocking(&t.fd), &deadline)?;
     write_user_bytes(msg, data.as_ptr(), data.len())?;
     if prio != 0 {
         copy_to_user(prio as *mut u32, &msg_prio)?;
@@ -283,18 +278,12 @@ fn notify_channel(fd: i32) -> Result<Arc<MessageQueue>, u64> {
 
 /// mq_notify(mqd, sevp): register the calling process to be told when a
 /// message arrives on the empty queue, or with a null `sevp` remove its
-/// registration. SIGEV_NONE and SIGEV_SIGNAL are as Linux has them,
-/// including signal 0, which Linux accepts and which sends nothing.
+/// registration.
 ///
-/// SIGEV_THREAD is the C library's interface to its notification thread, in
-/// Linux's form except for the descriptor: sigev_value points to a 32-byte
-/// cookie, read now, and sigev_signo is the descriptor the cookie is sent
-/// to. Linux takes a netlink socket there, which Breenix does not have; here
-/// it is a message queue, which receives the cookie as one message, its
-/// last byte NOTIFY_WOKENUP when the registration notifies or
-/// NOTIFY_REMOVED when it is removed without notifying. The arguments are
-/// checked in Linux's order: the sigevent, then the cookie and its
-/// descriptor, then `mqd`.
+/// With SIGEV_THREAD, sigev_value points to a 32-byte cookie, read now, and
+/// sigev_signo is the descriptor of the message queue the cookie is sent to.
+/// The arguments are checked in this order: the sigevent, then the cookie and
+/// its descriptor, then `mqd`.
 pub fn sys_mq_notify(mqd: i32, sevp: u64) -> SyscallResult {
     result(mq_notify(mqd, sevp))
 }
@@ -304,21 +293,21 @@ fn mq_notify(mqd: i32, sevp: u64) -> Result<u64, u64> {
         None
     } else {
         let ev = copy_from_user(sevp as *const SigEvent).map_err(|_| EFAULT as u64)?;
-        let kind = match ev.notify {
-            SIGEV_NONE => NotifyKind::Nothing,
+        let method = match ev.notify {
+            SIGEV_NONE => Method::Nothing,
             SIGEV_SIGNAL if (0..=crate::signal::constants::NSIG as i32).contains(&ev.signo) => {
-                NotifyKind::Signal(ev.signo as u32)
+                Method::Signal(ev.signo as u32)
             }
             SIGEV_THREAD => {
-                let cookie = copy_from_user(ev.value as *const [u8; NOTIFY_COOKIE_LEN]).map_err(|_| EFAULT as u64)?;
-                NotifyKind::Thread(Delivery::new(notify_channel(ev.signo)?, &cookie)?)
+                let cookie = copy_from_user(ev.value as *const [u8; COOKIE_LEN]).map_err(|_| EFAULT as u64)?;
+                Method::Thread(Delivery::new(notify_channel(ev.signo)?, &cookie)?)
             }
             _ => return Err(EINVAL as u64),
         };
-        Some((kind, ev.value))
+        Some((method, ev.value))
     };
     let t = target(mqd)?;
-    let request = request.map(|(kind, value)| MqNotify { pid: t.tgid, exec_id: t.exec_id, value, kind });
+    let request = request.map(|(method, value)| Registration { pid: t.tgid, exec_id: t.exec_id, value, method });
     t.queue.set_notify(t.tgid, request)?;
     Ok(0)
 }
