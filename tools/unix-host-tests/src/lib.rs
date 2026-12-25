@@ -25,6 +25,9 @@ pub use namespace_support::{fs, irq_safe_mutex};
 pub mod proto;
 mod protocol_support;
 pub use protocol_support::{object, wait};
+pub mod opts {
+    pub const SO_PEERCRED: i32 = 17;
+}
 pub mod socket {
     pub use crate::{addr, object, proto as unix, unix_msg, unix_ns, wait};
 }

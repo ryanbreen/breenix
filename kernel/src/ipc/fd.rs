@@ -62,6 +62,13 @@ pub mod fcntl_cmd {
     pub const F_SETLK: i32 = 6;
     /// Set or clear a record lock, waiting out a conflict
     pub const F_SETLKW: i32 = 7;
+    /// Set who a socket's SIGURG goes to (POSIX fcntl)
+    pub const F_SETOWN: i32 = 8;
+    /// Report who it goes to
+    pub const F_GETOWN: i32 = 9;
+    /// As F_SETOWN and F_GETOWN, with a `struct f_owner_ex`
+    pub const F_SETOWN_EX: i32 = 15;
+    pub const F_GETOWN_EX: i32 = 16;
     /// Duplicate fd with close-on-exec set
     pub const F_DUPFD_CLOEXEC: i32 = 1030;
     /// fcntl(2): set a pipe's capacity (rust-lang libc 0.2.191 F_SETPIPE_SZ).

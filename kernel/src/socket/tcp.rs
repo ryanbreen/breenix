@@ -18,7 +18,7 @@ use alloc::sync::Arc;
 use spin::Mutex;
 
 use super::addr::SockAddr;
-use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
+use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::{now_ns, wait_until};
 use crate::net::tcp::{self, Claim, ConnectionId, ListenerId, RecvInto, RecvResult};
 use crate::syscall::errno;
@@ -196,6 +196,7 @@ impl TcpSock {
                         )
                     });
                     crate::net::drain_loopback_queue();
+                    tcp::send_owed_signals();
                     let queued = queued?;
                     committed += queued;
                     sent += queued;
@@ -378,6 +379,8 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
             reuse: o.reuseaddr,
             device: o.device,
             ttl: o.ttl,
+            oobinline: o.oobinline,
+            signals_urgent: sk.common.owner().is_some(),
         })
     })
 }
@@ -599,6 +602,8 @@ impl ProtoOps for TcpSock {
                 send_status(sk, tcp::tcp_sendmsg(&conn, data, oob))
             });
             crate::net::drain_loopback_queue();
+            // Urgent data for a socket of this host has just arrived there.
+            tcp::send_owed_signals();
             match result {
                 Ok(n) => {
                     sent += n;
@@ -618,10 +623,10 @@ impl ProtoOps for TcpSock {
         let Some(conn) = self.connection() else {
             return Err(errno::ENOTCONN);
         };
-        let peek = msg.flags & MSG_PEEK != 0;
         if msg.flags & MSG_OOB != 0 {
-            return recv_oob(&conn, msg, peek);
+            return recv_oob(&conn, msg, &mut |_| Ok(()));
         }
+        let peek = msg.flags & MSG_PEEK != 0;
         // MSG_TRUNC on a stream takes the bytes without copying them.
         let discard = msg.flags & MSG_TRUNC != 0;
         if !discard {
@@ -678,6 +683,22 @@ impl ProtoOps for TcpSock {
         if !discard {
             msg.data.truncate(received);
         }
+        Ok(received)
+    }
+
+    /// The urgent byte stays queued until `deliver` has copied it.
+    fn recvmsg_with(
+        &self,
+        sk: &Arc<Socket>,
+        msg: &mut RecvMsg,
+        deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
+    ) -> Result<usize, i32> {
+        if msg.flags & MSG_OOB != 0 {
+            let conn = self.connection().ok_or(errno::ENOTCONN)?;
+            return recv_oob(&conn, msg, deliver);
+        }
+        let received = self.recvmsg(sk, msg)?;
+        deliver_or_stash(sk, msg, deliver)?;
         Ok(received)
     }
 
@@ -757,6 +778,18 @@ impl ProtoOps for TcpSock {
         }
     }
 
+    fn owner_set(&self, sk: &Socket) {
+        if let TcpSockState::Connected(conn) = self.state() {
+            apply_options(sk, &conn);
+        }
+    }
+
+    /// Linux reports no mark, and no error, for a socket with no connection.
+    fn at_mark(&self, sk: &Socket) -> Result<bool, i32> {
+        let at_mark = self.connection().is_some_and(|conn| tcp::tcp_at_mark(&conn));
+        Ok(at_mark && !sk.common.has_stash())
+    }
+
     fn release(&self, sk: &Socket) {
         match self.state() {
             TcpSockState::Listening { id, .. } => tcp::tcp_unlisten(id),
@@ -782,20 +815,31 @@ impl ProtoOps for TcpSock {
 
 /// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is
 /// made first, so that a failure leaves the byte to be read.
-fn recv_oob(conn: &ConnectionId, msg: &mut RecvMsg, peek: bool) -> Result<usize, i32> {
+fn recv_oob(
+    conn: &ConnectionId,
+    msg: &mut RecvMsg,
+    deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
+) -> Result<usize, i32> {
     if msg.cap == 0 {
-        return Ok(0);
+        return deliver(msg).map(|()| 0);
     }
     let discard = msg.flags & MSG_TRUNC != 0;
     if !discard && msg.data.try_reserve_exact(1).is_err() {
         return Err(errno::ENOMEM);
     }
-    let Some(byte) = tcp::tcp_take_urgent(conn, peek)? else {
-        return Ok(0);
-    };
-    if !discard {
-        msg.data.push(byte);
-    }
     msg.out_flags |= MSG_OOB;
-    Ok(1)
+    let received = tcp::tcp_recv_urgent(conn, msg.flags & MSG_PEEK != 0, |byte| {
+        msg.data.clear();
+        if !discard {
+            msg.data.push(byte);
+        }
+        deliver(msg)
+    })?;
+    if received {
+        return Ok(1);
+    }
+    // The end of the stream.
+    msg.data.clear();
+    msg.out_flags &= !MSG_OOB;
+    deliver(msg).map(|()| 0)
 }

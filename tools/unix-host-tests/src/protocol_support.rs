@@ -168,6 +168,7 @@ pub mod object {
             false
         }
         fn is_listening(&self, sk: &Socket) -> bool;
+        fn at_mark(&self, sk: &Socket) -> Result<bool, i32>;
         fn getsockopt(
             &self,
             sk: &Socket,

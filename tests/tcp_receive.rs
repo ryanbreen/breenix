@@ -28,6 +28,11 @@ pub mod errno;
 pub mod syscall {
     pub use super::errno;
 }
+pub mod signal {
+    pub mod constants {
+        pub const SIGURG: u32 = 23;
+    }
+}
 pub mod process {
     pub mod process {
         pub type ProcessId = u64;
@@ -127,6 +132,7 @@ pub mod socket {
             pub fn notify_readable(&self) {}
             pub fn notify_writable(&self) {}
             pub fn set_error(&self, _: i32) {}
+            pub fn signal_owner(&self, _: u32) {}
         }
     }
 }
@@ -449,6 +455,8 @@ fn receive_path_scales_only_after_syn_and_reopens_a_closed_window() {
         device: None,
         ttl: 64,
         nodelay: false,
+        oobinline: false,
+        signals_urgent: false,
     });
     receive(id, 1000, ack, TcpFlags::ack(), &[], &vec![0; 1396]);
     receive(id, 2396, ack, TcpFlags::ack(), &[], &vec![0; 1396]);
@@ -527,6 +535,8 @@ fn receive_path_read_preserves_pending_ack_unless_window_closed() {
         device: None,
         ttl: 64,
         nodelay: false,
+        oobinline: false,
+        signals_urgent: false,
     });
     take_output();
     let payload = [0x5a; 1396];
@@ -639,6 +649,8 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
         device: None,
         ttl: 64,
         nodelay: false,
+        oobinline: false,
+        signals_urgent: false,
     });
     let data = vec![0; 85_000];
     assert_eq!(tcp::tcp_sendmsg(&id, &data, false), Ok(data.len()));

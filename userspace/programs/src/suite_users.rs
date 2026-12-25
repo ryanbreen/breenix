@@ -115,7 +115,7 @@ static SUITE: Suite = suite(
             case("icmp-datagram", "A user in ping_group_range pings with echo requests alone, under the kernel's identifier", suite_net_raw::icmp_datagram),
             case("icmp-errors", "Port unreachable and time exceeded reach the UDP, raw, and datagram sockets that drew them", suite_net_raw::icmp_errors),
             case("socket-options", "IP_PKTINFO, SO_TIMESTAMP, SO_BINDTODEVICE, SO_REUSEPORT, and TCP keepalive options read back and act", suite_net_raw::socket_options),
-            case("tcp-urgent", "MSG_OOB sends and receives an urgent byte, and a read stops at its mark", suite_net_raw::tcp_urgent),
+            case("tcp-urgent", "MSG_OOB carries an urgent byte, a read stops at its mark, SIOCATMARK finds it, SO_OOBINLINE keeps it in place, and SIGURG tells the owner", suite_net_raw::tcp_urgent),
             case("net-rename", "SIOCSIFNAME renames a downed lo, keeping its index, and refuses an up, missing, taken, or invalid name and a user", suite_net_needs::rename_interface),
             case("net-multicast", "SIOCADDMULTI and SIOCDELMULTI keep eth0's link-layer list in /proc/net/dev_mcast, and refuse lo, another family, a missing group, and a user", suite_net_needs::multicast_list),
             case("net-pmtu", "IP_MTU_DISCOVER DO and PROBE refuse a datagram over the MTU, reported with it, DONT and WANT send it as RFC 791 fragments, and IP_MTU reads the path MTU", suite_net_needs::path_mtu),

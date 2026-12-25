@@ -397,6 +397,11 @@ fn copy_cred(c: &UCred) -> UCred {
 }
 
 impl ProtoOps for UnixSock {
+    /// A Unix socket carries no urgent data, so it is never at a mark.
+    fn at_mark(&self, _sk: &Socket) -> Result<bool, i32> {
+        Ok(false)
+    }
+
     fn bind(&self, sk: &Arc<Socket>, addr: &SockAddr) -> Result<(), i32> {
         let SockAddr::Unix(name) = addr else {
             return Err(EINVAL);

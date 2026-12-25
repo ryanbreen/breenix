@@ -15,8 +15,9 @@
 //! The optional sha256 field appears only when a PASS or FAIL has a verified judged frame.
 //!
 //! The runner draws a benchmark-style panel on the framebuffer (libgfx's diagnostics panel,
-//! scored) as the cases run. When every case has run it leaves the final panel up and
-//! idles: a suite runs as PID 1 and never exits.
+//! scored) as the cases run. When every case has run, a runner that is PID 1 leaves the
+//! final panel up and idles, because the machine would stop with it. Any other one, such
+//! as a suite started from a shell, exits: with 0 if it passed, and with 1 if not.
 //!
 //! A full run booted as PID 1, or a GUI subreaper, also prints its memory record ([`memory_record`]):
 //! `SUITE <id> MEMORY before ...` before its first case, and once DONE is out and
@@ -1379,6 +1380,7 @@ impl Suite {
             emit(&std::format!("SUITE {} ERROR {}", self.id, message));
             emit(&std::format!("SUITE {} DONE passed=0 failed=1 skipped=0 total={}{}", self.id, total, suffix));
             if scoped { process::exit(1); }
+            if !is_pid_one() { process::exit(1); }
             if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }
             screen.draw(self, &title, &subtitle, &states, Verdict::Failed(message), &feed, only);
             idle(&mut screen, &feed);

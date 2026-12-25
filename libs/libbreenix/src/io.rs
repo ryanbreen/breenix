@@ -216,9 +216,31 @@ pub mod fcntl_cmd {
     pub const F_GETFL: i32 = 3;
     /// Set file status flags
     pub const F_SETFL: i32 = 4;
+    /// Send a socket's SIGURG to a process, or with a negative ID to a process group
+    pub const F_SETOWN: i32 = 8;
+    /// Get what F_SETOWN set. A group's negative ID reads as an error number when
+    /// it is above -4096, so ask with F_GETOWN_EX.
+    pub const F_GETOWN: i32 = 9;
+    /// As F_SETOWN, from an `OwnerEx`
+    pub const F_SETOWN_EX: i32 = 15;
+    /// As F_GETOWN, into an `OwnerEx`
+    pub const F_GETOWN_EX: i32 = 16;
     /// Duplicate fd with close-on-exec flag set
     pub const F_DUPFD_CLOEXEC: i32 = 1030;
 }
+
+/// `struct f_owner_ex`: whether `pid` names a process or a process group.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnerEx {
+    pub kind: i32,
+    pub pid: i32,
+}
+
+/// `OwnerEx::kind`: a process
+pub const F_OWNER_PID: i32 = 1;
+/// `OwnerEx::kind`: a process group
+pub const F_OWNER_PGRP: i32 = 2;
 
 /// File descriptor flags (for F_GETFD/F_SETFD)
 pub mod fd_flags {

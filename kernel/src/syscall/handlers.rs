@@ -2748,6 +2748,32 @@ fn fcntl_pipe_size(
     }
 }
 
+/// F_SETOWN, F_GETOWN, and their _EX forms (POSIX fcntl), which are for sockets:
+/// EINVAL for another descriptor, since nothing else here signals an owner. A
+/// process group below 4096 that F_GETOWN returns reads as an error number to
+/// the C library, so libraries ask with F_GETOWN_EX.
+fn fcntl_owner(fd: i32, cmd: i32, arg: u64) -> Result<u64, u64> {
+    use crate::ipc::fd::fcntl_cmd::*;
+    use crate::socket::owner::{self, Target};
+    use super::errno::{EINVAL, ENOTSOCK};
+
+    let errno = |errno: i32| if errno == ENOTSOCK { EINVAL as u64 } else { errno as u64 };
+    let (socket, _) = crate::socket::object::socket_from_fd(fd).map_err(errno)?;
+    match cmd {
+        F_GETOWN => return Ok(i64::from(Target::to_int(socket.common.owner())) as u64),
+        F_GETOWN_EX => {
+            let owner = Target::to_ex(socket.common.owner());
+            super::userptr::copy_to_user(arg as *mut [i32; 2], &owner)?;
+        }
+        F_SETOWN => owner::set(&socket, Target::from_int(arg as i32).map_err(errno)?).map_err(errno)?,
+        _ => {
+            let owner = super::userptr::copy_from_user(arg as *const [i32; 2])?;
+            owner::set(&socket, Target::from_ex(owner).map_err(errno)?).map_err(errno)?;
+        }
+    }
+    Ok(0)
+}
+
 /// fcntl - file control operations
 ///
 /// Performs various operations on file descriptors:
@@ -2758,13 +2784,15 @@ fn fcntl_pipe_size(
 /// - F_GETFL: Get file status flags (O_NONBLOCK, etc.)
 /// - F_SETFL: Set file status flags
 /// - F_GETLK, F_SETLK, F_SETLKW: POSIX advisory record locks
+/// - F_SETOWN, F_GETOWN, F_SETOWN_EX, F_GETOWN_EX: who a socket's SIGURG goes to
 pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
     use crate::ipc::fd::fcntl_cmd::*;
 
     let fd = fd as i32;
     let cmd = cmd as i32;
-    // The record-lock commands take a `struct flock *`, so they see the whole
-    // argument; every other command takes an int.
+    // The record-lock commands take a `struct flock *` and the _EX ones a
+    // `struct f_owner_ex *`, so they see the whole argument; every other command
+    // takes an int.
     let flock_ptr = arg;
     let arg = arg as i32;
 
@@ -2780,6 +2808,12 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
 
     if matches!(cmd, F_GETLK | F_SETLK | F_SETLKW) {
         return fcntl_record_lock(thread_id, fd, cmd, flock_ptr);
+    }
+    if matches!(cmd, F_SETOWN | F_GETOWN | F_SETOWN_EX | F_GETOWN_EX) {
+        return match fcntl_owner(fd, cmd, flock_ptr) {
+            Ok(value) => SyscallResult::Ok(value),
+            Err(errno) => SyscallResult::Err(errno),
+        };
     }
 
     // #796: this used to be `try_manager()` with an `EAGAIN` arm, which made a

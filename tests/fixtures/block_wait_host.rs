@@ -9,6 +9,19 @@ thread_local! {
     static TID: Cell<u64> = const { Cell::new(1) };
     static IRQS: Cell<bool> = const { Cell::new(true) };
     static ON_SLEEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static ON_LOCK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Run `action` when this thread is next about to take a queue's lock.
+pub fn before_next_lock(action: impl FnOnce() + 'static) {
+    ON_LOCK.with(|hook| *hook.borrow_mut() = Some(Box::new(action)));
+}
+
+/// A fixture's queue lock calls this first.
+pub fn about_to_lock() {
+    if let Some(action) = ON_LOCK.with(|hook| hook.borrow_mut().take()) {
+        action();
+    }
 }
 
 pub fn during_sleep<R>(action: impl FnOnce() + 'static, wait: impl FnOnce() -> R) -> R {
@@ -29,6 +42,8 @@ pub fn as_thread<R>(tid: u64, f: impl FnOnce() -> R) -> R {
 static WORDS: [WaitWord; 3] = [const { WaitWord::new() }; 3];
 static BLOCKED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 static KILLED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+/// Awake for another reason, and still in its queue.
+static WOKEN_APART: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 /// The kill-custody sections each thread is in. Each is in a syscall's.
 static SECTIONS: [AtomicU64; 3] = [const { AtomicU64::new(1) }; 3];
 
@@ -45,7 +60,15 @@ pub fn cancel_current() {
     assert!(BLOCKED[slot].swap(false, Ordering::Relaxed));
 }
 
-/// The same, for a thread that is running.
+/// A signal that ends no wait wakes the running thread from its sleep.
+pub fn wake_current_apart() {
+    let slot = index(TID.with(Cell::get));
+    WOKEN_APART[slot].store(true, Ordering::Relaxed);
+    WORDS[slot].wake();
+    assert!(BLOCKED[slot].swap(false, Ordering::Relaxed));
+}
+
+/// A SIGKILL as `cancel_current` leaves it, for a thread that is running.
 pub fn kill_current() {
     KILLED[index(TID.with(Cell::get))].store(true, Ordering::Relaxed);
 }
@@ -142,7 +165,8 @@ impl Hooks for KernelHooks {
     fn wake_task(&self, tid: u64) {
         let slot = index(tid);
         WORDS[slot].wake();
-        assert!(BLOCKED[slot].swap(false, Ordering::Relaxed));
+        let apart = WOKEN_APART[slot].swap(false, Ordering::Relaxed);
+        assert!(BLOCKED[slot].swap(false, Ordering::Relaxed) || apart);
     }
     fn wake_from_interrupt(&self, tid: u64) {
         self.wake_task(tid);

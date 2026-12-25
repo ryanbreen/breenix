@@ -138,7 +138,11 @@ class RunnerRoles(unittest.TestCase):
     if fd > 2 { let _ = io::close(Fd::from_raw(fd as u64)); }
 }""")
         finish = (ROOT / 'libs/libbreenix/src/suite_finish.rs').read_text()
-        self.assertEqual((source + finish).count('process::getpid()'), base.count('process::getpid()') + 1)
+        # The GUI role, and the runner that is not PID 1 and so ends (#4569).
+        self.assertEqual((source + finish).count('process::getpid()'), base.count('process::getpid()') + 2)
+        self.assertEqual(item(finish, 'fn is_pid_one('),
+                         'fn is_pid_one() -> bool { process::getpid().is_ok_and(|pid| pid.raw() == 1) }')
+        self.assertEqual((source + finish).count('if !is_pid_one()'), 2)
         start = item(source, 'fn start_scoped_runner(')
         self.assertIn('process::set_child_subreaper(true)', start)
         self.assertIn('BREENIX_SUITE_TRANSCRIPT_FD', start)
@@ -160,6 +164,7 @@ class RunnerRoles(unittest.TestCase):
             'emit(&std::format!("SUITE {} ERROR {}", self.id, message));',
             'emit(&std::format!("SUITE {} DONE passed=0 failed=1 skipped=0 total={}{}", self.id, total, suffix));',
             'if scoped { process::exit(1); }',
+            'if !is_pid_one() { process::exit(1); }',
             'if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }',
             'screen.draw(self, &title, &subtitle, &states, Verdict::Failed(message), &feed, only);',
             'idle(&mut screen, &feed);',

@@ -30,6 +30,27 @@ use crate::syscall::{nr, raw};
 /// Breenix AF_UNIX receive-end policy, SOL_SOCKET boolean, settable by root.
 /// A write/send to that endpoint checks its sender's current effective UID.
 pub const SO_BREENIX_ROOT_ONLY: i32 = 0x4252_0001;
+
+/// send(2): the last byte is urgent. recv(2): take the urgent byte.
+pub const MSG_OOB: i32 = 0x1;
+/// SOL_SOCKET boolean: the urgent byte stays in its place among the others.
+pub const SO_OOBINLINE: i32 = 10;
+
+// socket(7)'s ioctls, each with the address of an int. The owner is as F_SETOWN's.
+pub const FIOSETOWN: u64 = 0x8901;
+pub const SIOCSPGRP: u64 = 0x8902;
+pub const FIOGETOWN: u64 = 0x8903;
+pub const SIOCGPGRP: u64 = 0x8904;
+pub const SIOCATMARK: u64 = 0x8905;
+
+/// Whether the next byte to read from `fd` is the urgent one, or the byte that
+/// follows it if it is kept apart (POSIX sockatmark).
+pub fn at_mark(fd: Fd) -> Result<bool, Error> {
+    let mut there = 0i32;
+    // SAFETY: SIOCATMARK writes one int, which outlives the call.
+    let ret = unsafe { raw::syscall3(nr::IOCTL, fd.raw(), SIOCATMARK, &mut there as *mut i32 as u64) };
+    Error::from_syscall(ret as i64).map(|_| there != 0)
+}
 use crate::types::{Fd, OwnedFd};
 use crate::Errno;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};

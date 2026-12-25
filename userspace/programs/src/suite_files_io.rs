@@ -3390,17 +3390,59 @@ fn mmap_fdatasync_disk() -> CaseResult {
     mmap_sync_disk("fdatasync", Some(true))
 }
 
+/// Run `work` in a child that then keeps what it opened and mapped until the
+/// suite's runner ends, which is when the host reads the disk: an exit or a
+/// munmap before that could write what `work` should have written.
+///
+/// Only a runner that is PID 1 kills what a case leaves behind. Any other one
+/// leaves it to init, so the child watches the runner and ends by itself.
+fn held_until_the_end(work: impl FnOnce() -> CaseResult) -> CaseResult {
+    // The case is the runner's child.
+    let runner = sc(nr::GETPPID, 0, 0, 0, 0, "getppid")?;
+    let (r, w) = io::pipe()?;
+    match process::fork()? {
+        process::ForkResult::Child => {
+            let _ = io::close(r);
+            let result = (|| -> Result<Fd, CaseError> {
+                let runner = sc(nr::PIDFD_OPEN, runner, 0, 0, 0, "pidfd_open of the runner")?;
+                work()?;
+                Ok(Fd::from_raw(runner))
+            })();
+            let report = match &result {
+                Ok(_) => "ok",
+                Err(CaseError::Fail(msg) | CaseError::Skip(msg)) => msg,
+            };
+            let _ = io::write(w, report.as_bytes());
+            let Ok(runner) = result else { process::exit(1) };
+            // The report's reader waits for no more than the report.
+            let _ = io::close(w);
+            let mut ended = [io::PollFd::new(runner, POLLIN)];
+            while !matches!(io::poll(&mut ended, -1), Ok(1..)) {}
+            process::exit(0)
+        }
+        process::ForkResult::Parent(_) => {
+            io::close(w)?;
+            let mut report = [0u8; 256];
+            let n = io::read(r, &mut report)?;
+            io::close(r)?;
+            match &report[..n] {
+                b"ok" => Ok(()),
+                b"" => fail("the process that holds the mapping ended before it reported"),
+                msg => fail(String::from_utf8_lossy(msg)),
+            }
+        }
+    }
+}
+
 fn mmap_sync_disk(name: &str, data: Option<bool>) -> CaseResult {
     // Keep the sync artifact for the host's raw ext2 inspection. fstat
     // reads the disk inode, bypassing read()'s resident-cache overlay.
     // A second store to the first page must survive the earlier writeback;
     // the remaining pages cross the batch boundary in the same sync call.
     //
-    // A holder process maps the file, stores and synchronizes, then keeps the
-    // mapping and its descriptor and never exits. Nothing else then asks for
-    // the file's pages to be written: no munmap or exit destroys the binding
-    // and no later store dirties it. The bytes the host reads from the
-    // stopped VM's disk are the ones the last synchronous call left there.
+    // Nothing but the synchronous calls asks for the file's pages to be written
+    // (`held_until_the_end`), and no later store dirties them. The bytes the
+    // host reads from the stopped VM's disk are the ones the last call left there.
     const LENGTH: usize = 65 * 4096;
     let path = format!("/tmp/files-io-writeback-{name}");
     let fd = fs::open_with_mode(&path, O_CREAT | O_TRUNC | O_RDWR, 0o600)?;
@@ -3409,68 +3451,34 @@ fn mmap_sync_disk(name: &str, data: Option<bool>) -> CaseResult {
         fstat(fd)?.st_blocks == 0,
         "writeback fixture was not sparse",
     )?;
-    let (r, w) = io::pipe()?;
-    match process::fork()? {
-        process::ForkResult::Child => {
-            let _ = io::close(r);
-            let result = (|| -> CaseResult {
-                let mapping = memory::mmap(
-                    std::ptr::null_mut(),
-                    LENGTH,
-                    memory::PROT_READ | memory::PROT_WRITE,
-                    memory::MAP_SHARED,
-                    fd.raw() as i32,
-                    0,
-                )?;
-                for (length, value) in [(4096, b'A'), (LENGTH, b'B')] {
-                    unsafe { std::ptr::write_bytes(mapping, value, length) };
-                    match data {
-                        None => {
-                            sc(
-                                MSYNC,
-                                mapping as u64,
-                                LENGTH as u64,
-                                4,
-                                0,
-                                "multi-batch msync",
-                            )?;
-                        }
-                        Some(data) => {
-                            sync_fd(fd, data)?;
-                        }
-                    }
-                    check(
-                        fstat(fd)?.st_blocks >= (length / 512) as u64,
-                        "synchronization did not allocate the sparse disk blocks",
-                    )?;
+    held_until_the_end(|| {
+        let mapping = memory::mmap(
+            std::ptr::null_mut(),
+            LENGTH,
+            memory::PROT_READ | memory::PROT_WRITE,
+            memory::MAP_SHARED,
+            fd.raw() as i32,
+            0,
+        )?;
+        for (length, value) in [(4096, b'A'), (LENGTH, b'B')] {
+            unsafe { std::ptr::write_bytes(mapping, value, length) };
+            match data {
+                None => {
+                    sc(MSYNC, mapping as u64, LENGTH as u64, 4, 0, "multi-batch msync")?;
                 }
-                Ok(())
-            })();
-            let report = match result {
-                Ok(()) => String::from("ok"),
-                Err(CaseError::Fail(msg) | CaseError::Skip(msg)) => msg,
-            };
-            let _ = io::write(w, report.as_bytes());
-            if report != "ok" {
-                process::exit(1);
+                Some(data) => {
+                    sync_fd(fd, data)?;
+                }
             }
-            loop {
-                let _ = time::sleep_ms(3_600_000);
-            }
+            check(
+                fstat(fd)?.st_blocks >= (length / 512) as u64,
+                "synchronization did not allocate the sparse disk blocks",
+            )?;
         }
-        process::ForkResult::Parent(_) => {
-            io::close(w)?;
-            io::close(fd)?;
-            let mut report = [0u8; 256];
-            let n = io::read(r, &mut report)?;
-            io::close(r)?;
-            match &report[..n] {
-                b"ok" => Ok(()),
-                b"" => fail("the mapping holder ended before it reported"),
-                msg => fail(String::from_utf8_lossy(msg)),
-            }
-        }
-    }
+        Ok(())
+    })?;
+    io::close(fd)?;
+    Ok(())
 }
 
 fn mmap_shared_peer() -> CaseResult {
@@ -4595,46 +4603,21 @@ fn metadata_statfs_allocation() -> CaseResult {
 }
 
 fn sync_global() -> CaseResult {
-    let (r, w) = io::pipe()?;
-    match process::fork()? {
-        process::ForkResult::Child => {
-            let _ = io::close(r);
-            let result = (|| -> CaseResult {
-                for (path, len) in [("/tmp/files-io-writeback-sync-large", 65 * 4096),
-                                    ("/tmp/files-io-writeback-sync-small", 4096)] {
-                    let fd = fs::open_with_mode(path, O_CREAT | O_TRUNC | O_RDWR, 0o600)?;
-                    truncate_fd(fd, len as i64)?;
-                    check(fstat(fd)?.st_blocks == 0, "sync fixture was not sparse")?;
-                    let p = memory::mmap(std::ptr::null_mut(), len,
-                        memory::PROT_READ | memory::PROT_WRITE, memory::MAP_SHARED,
-                        fd.raw() as i32, 0)?;
-                    unsafe { std::ptr::write_bytes(p, b'S', len) };
-                }
-                sc(SYNC, 0, 0, 0, 0, "sync")?;
-                Ok(())
-            })();
-            let report = match result {
-                Ok(()) => String::from("ok"),
-                Err(CaseError::Fail(msg) | CaseError::Skip(msg)) => msg,
-            };
-            let _ = io::write(w, report.as_bytes());
-            if report != "ok" { process::exit(1); }
-            // Keep both mappings bound: unmap/exit must not repair disk bytes
-            // before the host checks the two manifest artifacts on the disk.
-            loop { let _ = time::sleep_ms(3_600_000); }
+    // The host checks both files on the disk.
+    held_until_the_end(|| {
+        for (path, len) in [("/tmp/files-io-writeback-sync-large", 65 * 4096),
+                            ("/tmp/files-io-writeback-sync-small", 4096)] {
+            let fd = fs::open_with_mode(path, O_CREAT | O_TRUNC | O_RDWR, 0o600)?;
+            truncate_fd(fd, len as i64)?;
+            check(fstat(fd)?.st_blocks == 0, "sync fixture was not sparse")?;
+            let p = memory::mmap(std::ptr::null_mut(), len,
+                memory::PROT_READ | memory::PROT_WRITE, memory::MAP_SHARED,
+                fd.raw() as i32, 0)?;
+            unsafe { std::ptr::write_bytes(p, b'S', len) };
         }
-        process::ForkResult::Parent(_) => {
-            io::close(w)?;
-            let mut report = [0; 256];
-            let n = io::read(r, &mut report)?;
-            io::close(r)?;
-            match &report[..n] {
-                b"ok" => Ok(()),
-                b"" => fail("sync holder ended before reporting"),
-                msg => fail(String::from_utf8_lossy(msg)),
-            }
-        }
-    }
+        sc(SYNC, 0, 0, 0, 0, "sync")?;
+        Ok(())
+    })
 }
 
 use io::poll_events::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};

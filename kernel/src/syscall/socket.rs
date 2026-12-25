@@ -690,7 +690,9 @@ fn receive(
     if matches!(sk.proto, SocketProto::Tcp(_)) && msg.flags & MSG_ERRQUEUE != 0 {
         return Err(EAGAIN);
     }
-    if sk.kind == SOCK_STREAM {
+    // The stash holds ordinary bytes, which are not what MSG_OOB asks TCP for.
+    let urgent = matches!(sk.proto, SocketProto::Tcp(_)) && msg.flags & MSG_OOB != 0;
+    if sk.kind == SOCK_STREAM && !urgent {
         let peek = msg.flags & MSG_PEEK != 0;
         if let Some(part) = sk.common.take_stash(msg.cap, peek) {
             let (data, rights) = part?;

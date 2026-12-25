@@ -1,6 +1,7 @@
-//! Socket ioctls: netdevice(7), route(8), arp(7), and Breenix's two DHCP
-//! requests. The structures are copied here; `net::control` does the work with
-//! no user memory in reach of its locks.
+//! Socket ioctls: the urgent mark and the socket's owner (socket(7)),
+//! netdevice(7), route(8), arp(7), and Breenix's two DHCP requests. The
+//! structures are copied here; `net::control` does the work with no user memory
+//! in reach of its locks.
 
 use super::errno::{EFAULT, EINVAL, ENOTTY, EOPNOTSUPP};
 use super::userptr::{copy_from_user, copy_to_user};
@@ -8,6 +9,15 @@ use super::SyscallResult;
 use crate::net::interface::{Name, IFNAMSIZ};
 use crate::net::{control, netdevice};
 use crate::process::privilege::{allowed, require, Operation};
+use crate::socket::object::{Socket, SocketProto};
+use crate::socket::owner::{self, Target};
+use alloc::sync::Arc;
+
+const FIOSETOWN: u64 = 0x8901;
+const SIOCSPGRP: u64 = 0x8902;
+const FIOGETOWN: u64 = 0x8903;
+const SIOCGPGRP: u64 = 0x8904;
+const SIOCATMARK: u64 = 0x8905;
 
 /// `struct ifconf`: a buffer length, and the buffer's address.
 #[repr(C)]
@@ -17,16 +27,17 @@ struct IfConf {
     buffer: u64,
 }
 
-/// Carry out `request` on a socket; `inet` is false for a Unix socket.
-pub fn dispatch(inet: bool, request: u64, arg: u64) -> SyscallResult {
-    match handle(inet, request, arg) {
+/// Carry out `request` on a socket.
+pub fn dispatch(socket: &Arc<Socket>, request: u64, arg: u64) -> SyscallResult {
+    match handle(socket, request, arg) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno),
     }
 }
 
-fn handle(inet: bool, request: u64, arg: u64) -> Result<(), u64> {
+fn handle(socket: &Arc<Socket>, request: u64, arg: u64) -> Result<(), u64> {
     let errno = |errno: i32| errno as u64;
+    let inet = !matches!(socket.proto, SocketProto::Unix(_));
     // Requests outside the sockets' range belong to some other device.
     if request & !0xff != 0x8900 || (!inet && netdevice::inet_only(request)) {
         return Err(ENOTTY as u64);
@@ -35,6 +46,17 @@ fn handle(inet: bool, request: u64, arg: u64) -> Result<(), u64> {
         require(Operation::NetAdmin)?;
     }
     match request {
+        SIOCATMARK => {
+            let at_mark = socket.ops().at_mark(socket).map_err(errno)?;
+            copy_to_user(arg as *mut i32, &i32::from(at_mark))
+        }
+        FIOSETOWN | SIOCSPGRP => {
+            let target = Target::from_int(copy_from_user(arg as *const i32)?).map_err(errno)?;
+            owner::set(socket, target).map_err(errno)
+        }
+        FIOGETOWN | SIOCGPGRP => {
+            copy_to_user(arg as *mut i32, &Target::to_int(socket.common.owner()))
+        }
         netdevice::SIOCGIFCONF => interface_list(arg),
         netdevice::SIOCADDRT | netdevice::SIOCDELRT => {
             let entry: [u8; netdevice::RTENTRY_SIZE] = copy_from_user(arg as *const _)?;

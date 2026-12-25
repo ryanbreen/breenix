@@ -691,13 +691,17 @@ fn urgent_span_at_rcv_nxt_discards_a_farther_span() {
     flow.send_at(next, &bytes[..16]);
     let repair_drops = harness::stat("rx_admission_drops") - drops;
     let ack = flow.sent().pop().unwrap();
-    let oob = tcp::tcp_take_urgent(&flow.id, false);
+    let mut oob = None;
+    let took = tcp::tcp_recv_urgent(&flow.id, false, |byte| {
+        oob = Some(byte);
+        Ok(())
+    });
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
 
     assert_eq!(held, Some(vec![farther, urgent]), "both spans are queued");
     assert_eq!(
-        (repair_drops, ack.ack.wrapping_sub(next), ack.sack, oob),
-        (0, SEGMENT as u32, Vec::new(), Ok(Some(0xee)))
+        (repair_drops, ack.ack.wrapping_sub(next), ack.sack, took, oob),
+        (0, SEGMENT as u32, Vec::new(), Ok(true), Some(0xee))
     );
 }
 

@@ -5,7 +5,7 @@ use breenfs_host_tests::{
     ops::Files,
     recording::RecordingDevice,
     recover,
-    scrub::{BadAddress, Kind, Scrub, Store},
+    scrub::{BadAddress, Kind, Pace, Scrub, Store},
 };
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, fs, process::Command, sync::OnceLock};
 
@@ -13,11 +13,16 @@ struct ReadStore<'a> {
     base: DeviceStore<'a>,
     flips: BTreeMap<u64, usize>,
     data_reads: RefCell<Vec<u64>>,
+    /// The largest run that has a buffer.
+    memory: usize,
+    unreadable: Option<u64>,
+    requests: Cell<u64>,
     io: Cell<usize>,
 }
 impl NodeStore for ReadStore<'_> {
     fn get(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
         self.io.set(self.io.get() + NODE_SIZE);
+        self.requests.set(self.requests.get() + 1);
         let mut bytes = self.base.get(addr)?;
         if let Some(&offset) = self.flips.get(&addr) {
             bytes[offset] ^= 1;
@@ -32,12 +37,20 @@ impl NodeStore for ReadStore<'_> {
     }
 }
 impl Store for ReadStore<'_> {
-    fn data(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
-        self.io.set(self.io.get() + BLOCK_SIZE);
-        self.data_reads.borrow_mut().push(addr);
-        let mut bytes = Store::data(&self.base, addr)?;
-        if let Some(&offset) = self.flips.get(&addr) {
-            bytes[offset] ^= 1;
+    fn data(&self, addr: u64, blocks: usize) -> Result<Vec<u8>, btree::Error> {
+        let range = addr..addr + blocks as u64;
+        self.io.set(self.io.get() + blocks * BLOCK_SIZE);
+        self.requests.set(self.requests.get() + 1);
+        if blocks > self.memory {
+            return Err(btree::Error::allocation(addr));
+        }
+        if self.unreadable.is_some_and(|bad| range.contains(&bad)) {
+            return Err(btree::Error::Store);
+        }
+        self.data_reads.borrow_mut().extend(range.clone());
+        let mut bytes = Store::data(&self.base, addr, blocks)?;
+        for (&bad, &offset) in self.flips.range(range) {
+            bytes[(bad - addr) as usize * BLOCK_SIZE + offset] ^= 1;
         }
         Ok(bytes)
     }
@@ -47,6 +60,9 @@ fn store(dev: &RecordingDevice) -> ReadStore<'_> {
         base: DeviceStore(dev),
         flips: BTreeMap::new(),
         data_reads: RefCell::new(Vec::new()),
+        memory: usize::MAX,
+        unreadable: None,
+        requests: Cell::new(0),
         io: Cell::new(0),
     }
 }
@@ -218,8 +234,8 @@ fn visits_allocations_once_and_names_corruption_without_writing() {
             }
         }
         impl Store for HeaderFault<'_> {
-            fn data(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
-                self.s.data(addr)
+            fn data(&self, addr: u64, blocks: usize) -> Result<Vec<u8>, btree::Error> {
+                self.s.data(addr, blocks)
             }
         }
         let bad = HeaderFault {
@@ -396,4 +412,116 @@ fn each_step_bounds_and_charges_all_device_reads_including_navigation() {
         }
     }
     panic!("bounded scanner failed to progress");
+}
+
+/// The data blocks of the image's one long file.
+fn file_blocks(s: &impl NodeStore, sb: &Superblock) -> std::ops::Range<u64> {
+    let (k, _) = allocations(s, sb).into_iter().find(|(k, r)| r.kind == 3 && k.offset >= 70).unwrap();
+    k.object..k.object + k.offset
+}
+
+/// A 64 KiB pass reads the blocks of a file 16 at a time, still each of them once,
+/// and counts the requests it makes, which is how a scrub knows its own.
+#[test]
+fn blocks_side_by_side_take_one_request() {
+    let dev = RecordingDevice::new(image()).unwrap();
+    let sb = recover::recover(&dev, false).unwrap();
+    let s = store(&dev);
+    let file = file_blocks(&s, &sb);
+    s.requests.set(0);
+    let mut scrub = Scrub::new();
+    let mut passes = 0;
+    while scrub.completion().is_none() {
+        s.io.set(0);
+        let charged = scrub.step(&s, sb.space_root, sb.generation, 16 * BLOCK_SIZE).unwrap();
+        assert_eq!(charged, s.io.get());
+        assert!(charged <= 16 * BLOCK_SIZE);
+        passes += 1;
+        assert!(passes < 64, "the scrub does not finish");
+    }
+    assert_eq!(scrub.errors(), 0);
+    assert_eq!(*s.data_reads.borrow(), file.collect::<Vec<_>>());
+    assert_eq!(scrub.reads(), s.requests.get());
+    let nodes = allocations(&s, &sb).iter().filter(|(_, r)| r.kind != 3).count() as u64;
+    // 70 blocks fill 5 runs, and at most one more where a pass ends inside one.
+    assert!(scrub.reads() <= 2 * nodes + 6, "{} requests for {nodes} nodes and 70 blocks", scrub.reads());
+}
+
+/// A run that the device cannot read, or that finds no memory, is read again
+/// block by block: only the blocks at fault are named, and no lack of memory is.
+#[test]
+fn a_run_that_cannot_be_read_names_the_block_at_fault() {
+    let dev = RecordingDevice::new(image()).unwrap();
+    let sb = recover::recover(&dev, false).unwrap();
+    let file = file_blocks(&store(&dev), &sb);
+    let bad = |address: u64| BadAddress { address, kind: Kind::Data };
+    let scrubbed = |s: &ReadStore| {
+        let mut scrub = Scrub::new();
+        for _ in 0..256 {
+            if scrub.completion().is_some() {
+                return (scrub.errors(), scrub.bad().to_vec(), scrub.blocks());
+            }
+            scrub.step(s, sb.space_root, sb.generation, 16 * BLOCK_SIZE).unwrap();
+        }
+        panic!("the scrub does not finish");
+    };
+    let (_, _, blocks) = scrubbed(&store(&dev));
+    for at in [0, 1, 15, 16, 40, 69] {
+        let mut s = store(&dev);
+        s.unreadable = Some(file.start + at);
+        s.flips.insert(file.start + 41, 80);
+        assert_eq!(scrubbed(&s), (2, {
+            let mut both = vec![bad(file.start + at), bad(file.start + 41)];
+            both.sort_by_key(|bad| bad.address);
+            both
+        }, blocks));
+    }
+    let mut s = store(&dev);
+    s.memory = 1;
+    assert_eq!(scrubbed(&s), (0, vec![], blocks));
+    assert_eq!(*s.data_reads.borrow(), file.collect::<Vec<_>>());
+}
+
+/// The kernel's scrub thread against a disk that takes `read_ns` for a pass, with
+/// wakes on the ticks of a clock, and `others` saying when someone else uses the
+/// disk: the bytes read, and when each pass started with what budget.
+fn paced(seconds: u64, read_ns: u64, tick_ns: u64, others: impl Fn(u64) -> bool) -> (u64, Vec<(u64, usize)>) {
+    let (mut now, mut total, mut passes) = (0u64, 0, Vec::new());
+    let mut pace = Pace::new(now);
+    let mut before = now;
+    while now < seconds * 1_000_000_000 {
+        let budget = pace.budget();
+        passes.push((now, budget));
+        now += read_ns;
+        total += budget as u64;
+        let seen = (before..now).step_by(100_000).any(&others);
+        before = now;
+        let due = pace.after(now, budget, seen);
+        if due > now {
+            now = due.next_multiple_of(tick_ns);
+        }
+    }
+    (total, passes)
+}
+
+#[test]
+fn a_scrub_keeps_its_rate_on_an_idle_disk_and_gives_way_on_a_busy_one() {
+    const SECOND: u64 = 1_000_000_000;
+    // Alone, whatever the clock's tick and as slow as the disk may be for it.
+    for (read_ns, tick_ns) in [(100_000, 1), (300_000, 1_000_000), (1_200_000, 1_000_000), (300_000, 4_000_000)] {
+        let (total, _) = paced(10, read_ns, tick_ns, |_| false);
+        let rate = total / 10;
+        assert!((49_000_000..=50_100_000).contains(&rate), "{rate} bytes/s with a tick of {tick_ns} ns");
+    }
+    // Someone else reads all the time from 1 s to 2 s.
+    let (_, passes) = paced(3, 300_000, 1_000_000, |now| (SECOND..2 * SECOND).contains(&now));
+    let taken = |from: u64, to: u64| passes.iter().filter(move |(at, _)| (from..to).contains(at));
+    // One pass may be under way, or already chosen, when the others come.
+    let late: Vec<_> = taken(SECOND, 2 * SECOND).skip(1).filter(|(_, budget)| *budget > NODE_SIZE).collect();
+    assert!(late.is_empty(), "{late:?}");
+    let count = taken(SECOND, 2 * SECOND).count() as u64;
+    assert!(count <= SECOND / Pace::GIVE_WAY_NS + 1, "{count} passes in one second of other reads");
+    // The time given away is not made up for, and the rate comes back at once.
+    let after: usize = taken(2 * SECOND, 3 * SECOND).map(|(_, budget)| *budget).sum();
+    assert!((48_500_000..=50_300_000).contains(&after), "{after} bytes in the second after");
 }

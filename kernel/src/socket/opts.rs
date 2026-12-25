@@ -36,6 +36,7 @@ pub const SO_BROADCAST: i32 = 6;
 pub const SO_SNDBUF: i32 = 7;
 pub const SO_RCVBUF: i32 = 8;
 pub const SO_KEEPALIVE: i32 = 9;
+pub const SO_OOBINLINE: i32 = 10;
 pub const SO_LINGER: i32 = 13;
 pub const SO_REUSEPORT: i32 = 15;
 pub const SO_PEERCRED: i32 = 17;
@@ -107,6 +108,8 @@ pub struct SockOpts {
     pub reuseaddr: bool,
     pub broadcast: bool,
     pub keepalive: bool,
+    /// SO_OOBINLINE: urgent data stays in the stream.
+    pub oobinline: bool,
     pub nodelay: bool,
     /// Some(seconds) when SO_LINGER is on.
     pub linger: Option<u32>,
@@ -165,6 +168,7 @@ impl SockOpts {
             reuseaddr: false,
             broadcast: false,
             keepalive: false,
+            oobinline: false,
             nodelay: false,
             linger: None,
             rcvbuf: BUF_DEFAULT,
@@ -395,11 +399,12 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
     }
     let common = &sk.common;
     match name {
-        SO_REUSEADDR | SO_BROADCAST | SO_KEEPALIVE => {
+        SO_REUSEADDR | SO_BROADCAST | SO_KEEPALIVE | SO_OOBINLINE => {
             let on = int_value(val)? != 0;
             common.with_opts(|o| match name {
                 SO_REUSEADDR => o.reuseaddr = on,
                 SO_BROADCAST => o.broadcast = on,
+                SO_OOBINLINE => o.oobinline = on,
                 _ => o.keepalive = on,
             });
             Ok(true)
@@ -652,6 +657,7 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         SO_REUSEADDR => out.put_int(common.reuseaddr() as i32),
         SO_BROADCAST => out.put_int(common.broadcast() as i32),
         SO_KEEPALIVE => out.put_int(common.keepalive() as i32),
+        SO_OOBINLINE => out.put_int(common.with_opts(|o| o.oobinline) as i32),
         SO_REUSEPORT if !is_ip(sk) => return Err(EOPNOTSUPP),
         SO_REUSEPORT => out.put_int(common.with_opts(|o| o.reuseport) as i32),
         SO_TIMESTAMP if is_inet_datagram(sk) => {

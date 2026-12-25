@@ -1,4 +1,5 @@
-/* Device control. Request numbers match kernel/src/tty and kernel/src/syscall/handlers.rs. */
+/* Device control. Request numbers match kernel/src/tty, kernel/src/syscall/handlers.rs,
+ * and kernel/src/syscall/net_ioctl.rs. */
 #ifndef _SYS_IOCTL_H
 #define _SYS_IOCTL_H
 
@@ -44,6 +45,11 @@ struct winsize {
 #define FIONCLEX 0x5450
 #define FIOCLEX 0x5451
 #define FIOASYNC 0x5452
+#define FIOSETOWN 0x8901
+#define SIOCSPGRP 0x8902
+#define FIOGETOWN 0x8903
+#define SIOCGPGRP 0x8904
+#define SIOCATMARK 0x8905
 
 __BREENIX_BEGIN_DECLS
 

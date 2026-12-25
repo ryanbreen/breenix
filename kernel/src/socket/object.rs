@@ -21,12 +21,13 @@ use super::icmp::IcmpSock;
 use super::icmp6::Icmp6Sock;
 use super::packet::PacketSock;
 use super::opts::SockOpts;
+use super::owner::{Owner, Target};
 use super::tcp::TcpSock;
 use super::udp::UdpSock;
 use super::unix::UnixSock;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::net::interface::Link;
-use crate::syscall::errno::{EBADF, ENOMEM, ENOPROTOOPT, ENOTSOCK, EOPNOTSUPP, ESRCH};
+use crate::syscall::errno::{EBADF, ENOMEM, ENOPROTOOPT, ENOTSOCK, ENOTTY, EOPNOTSUPP, ESRCH};
 use crate::task::waitqueue::WaitQueue;
 
 /// A socket: its identity, the state every protocol shares, and the protocol.
@@ -342,17 +343,7 @@ pub trait ProtoOps: Send + Sync {
         deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
     ) -> Result<usize, i32> {
         let received = self.recvmsg(sk, msg)?;
-        if let Err(errno) = deliver(msg) {
-            if sk.kind == SOCK_STREAM && msg.flags & MSG_PEEK == 0 {
-                let data = core::mem::take(&mut msg.data);
-                let rights = core::mem::take(&mut msg.rights);
-                if let Err((data, rights)) = sk.common.put_back(data, rights) {
-                    msg.data = data;
-                    msg.rights = rights;
-                }
-            }
-            return Err(errno);
-        }
+        deliver_or_stash(sk, msg, deliver)?;
         Ok(received)
     }
     fn shutdown(&self, sk: &Arc<Socket>, how: u8) -> Result<(), i32>;
@@ -391,8 +382,35 @@ pub trait ProtoOps: Send + Sync {
     /// A shared option (`socket::opts`) changed: the protocol applies it to
     /// state it already has (a connection's buffers, keepalive, Nagle).
     fn option_set(&self, _sk: &Socket, _level: i32, _name: i32) {}
+    /// The socket's owner changed (`socket::owner`): the protocol notes whether
+    /// anyone is to be told of urgent data.
+    fn owner_set(&self, _sk: &Socket) {}
+    /// Whether the next byte to read is the urgent one (SIOCATMARK). ENOTTY for
+    /// a protocol without urgent data.
+    fn at_mark(&self, _sk: &Socket) -> Result<bool, i32> {
+        Err(ENOTTY)
+    }
     /// Thread context, PROCESS_MANAGER not held. Runs once per socket.
     fn release(&self, sk: &Socket);
+}
+
+/// Hand a message that has left its queue to `deliver`. What a stream could not
+/// copy goes back in the socket's stash, unless it was only peeked at.
+pub(super) fn deliver_or_stash(
+    sk: &Socket,
+    msg: &mut RecvMsg,
+    deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
+) -> Result<(), i32> {
+    let result = deliver(msg);
+    if result.is_err() && sk.kind == SOCK_STREAM && msg.flags & MSG_PEEK == 0 {
+        let data = core::mem::take(&mut msg.data);
+        let rights = core::mem::take(&mut msg.rights);
+        if let Err((data, rights)) = sk.common.put_back(data, rights) {
+            msg.data = data;
+            msg.rights = rights;
+        }
+    }
+    result
 }
 
 /// One send: the bytes, the destination when the caller named one, MSG_*
@@ -483,6 +501,8 @@ struct Stash {
 /// `notify` wakes.
 pub struct SocketCommon {
     opts: spin::Mutex<SockOpts>,
+    /// Who SIGURG goes to. A leaf lock, like `opts`.
+    owner: spin::Mutex<Option<Owner>>,
     so_error: AtomicI32,
     state_flags: AtomicU8,
     seq: AtomicU64,
@@ -508,6 +528,7 @@ impl SocketCommon {
     fn inert() -> Self {
         SocketCommon {
             opts: spin::Mutex::new(SockOpts::new()),
+            owner: spin::Mutex::new(None),
             so_error: AtomicI32::new(0),
             state_flags: AtomicU8::new(0),
             seq: AtomicU64::new(0),
@@ -603,6 +624,27 @@ impl SocketCommon {
     /// the receive path may read an option from the NetRx softirq.
     pub(crate) fn with_opts<R>(&self, f: impl FnOnce(&mut SockOpts) -> R) -> R {
         crate::arch_without_interrupts(|| f(&mut self.opts.lock()))
+    }
+
+    pub(super) fn set_owner(&self, owner: Option<Owner>) {
+        crate::arch_without_interrupts(|| *self.owner.lock() = owner);
+    }
+
+    fn current_owner(&self) -> Option<Owner> {
+        crate::arch_without_interrupts(|| *self.owner.lock())
+    }
+
+    /// F_GETOWN: what the socket's SIGURG goes to.
+    pub fn owner(&self) -> Option<Target> {
+        self.current_owner().map(|owner| owner.target)
+    }
+
+    /// Send `sig` to the owner, if there is one that its setter may signal.
+    /// Thread context, with no protocol lock and no PROCESS_MANAGER held.
+    pub(crate) fn signal_owner(&self, sig: u32) {
+        if let Some(Owner { target, setter }) = self.current_owner() {
+            crate::syscall::signal::signal_owner(target, setter, sig);
+        }
     }
 
     pub fn set_error(&self, errno: i32) {
