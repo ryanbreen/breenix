@@ -318,6 +318,14 @@ pub fn change_password() -> CaseResult {
     if sheet["error"] != "Authentication failure" || hash_of(account.name)? != before {
         return Err(format!("a wrong old password: {sheet}").into());
     }
+    // The minimum age of the password, set today, holds it.
+    tool("/usr/bin/chage", &["-m", "5", account.name])?;
+    let tree = apply(&mut t, &["first-pass1", "second-pass2", "second-pass2"], false)?;
+    let sheet = node(&tree, "sheet").ok_or("a password younger than its minimum age was changed")?;
+    if sheet["error"] != "you must wait longer to change your password" || hash_of(account.name)? != before {
+        return Err(format!("a password younger than its minimum age: {sheet}").into());
+    }
+    tool("/usr/bin/chage", &["-m", "0", account.name])?;
     change(&mut t, &["first-pass1", "second-pass2", "second-pass2"], false, "Password changed")?;
     t.finish()?;
     let after = hash_of(account.name)?;

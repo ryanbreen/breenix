@@ -251,7 +251,16 @@ mod live {
             self.keys.backend_mut().text(&format!("{text}\n"), self.window).map(|_| ())
         }
         pub fn key(&mut self, code: u16, mods: &[Modifier]) -> Result<(), String> {
-            self.keys.chord(self.window, mods, code).map(|_| ())
+            if !mods.contains(&Modifier::Super) {
+                return self.keys.chord(self.window, mods, code).map(|_| ());
+            }
+            // Two taps of Super open the launcher, so bwm keeps that key for itself.
+            // The app gets the rest of the chord.
+            let rest: Vec<_> = mods.iter().copied().filter(|&m| m != Modifier::Super).collect();
+            let result = self.keys.backend_mut().wm_key(Modifier::Super.code(), true)
+                .and_then(|_| self.keys.chord(self.window, &rest, code));
+            let release = self.keys.backend_mut().wm_key(Modifier::Super.code(), false);
+            result.map(|_| ()).and(release.map(|_| ()))
         }
         /// For a blocking action, wait for its committed result before checking
         /// the initiating key. Subsequent input still has the normal 2 s bound.

@@ -6,7 +6,7 @@
 //! shadow field is empty or the install lock `!`, read again for each request. RENEW
 //! sets a new password for the account whose password aged out, with the old password
 //! bdm kept from that LOGIN.
-use super::{accounts, protocol::{Listed, Mode, Refusal, Reply, Request}, records};
+use super::{accounts, new_password, protocol::{Listed, Mode, Refusal, Reply, Request}, records};
 use bu_accounts::parse::PasswordAge;
 use bu_login::session::{self as login, LoginDefs, Secret};
 use bu_utmp::session::{Origin, Store};
@@ -156,7 +156,7 @@ fn renew(password: &[u8], renewal: &mut Option<Renewal>) -> Answer {
         return Answer::Reply(Reply::Refused(Refusal::Same));
     }
     let new = secret(password);
-    match bu_shadow::renew(&pending.name, &pending.old, &new) {
+    match new_password::renew(&pending.name, &pending.old, &new) {
         Ok(()) => {
             let name = pending.name.clone();
             *renewal = None;
