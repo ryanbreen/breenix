@@ -237,8 +237,8 @@ pub(crate) fn run_deferred_after_interrupt() {
     }
 }
 
-/// Wake this CPU's worker for what is still posted. Before it exists, the work
-/// waits for the next interrupt's end.
+/// Wake this CPU's worker for what is still posted. Before `WORKERS` has it,
+/// `start_deferred_workers` does that once it is there.
 #[cold]
 fn wake_worker() {
     if let Some(worker) = WORKERS[current_cpu()].get() {
@@ -289,7 +289,10 @@ pub fn start_deferred_workers() {
         };
         match kthread_run_on_cpu(worker, &name, cpu) {
             Ok(handle) => {
-                slot.call_once(|| handle);
+                // It may have run and parked before now, and an interrupt that
+                // then left work over found no worker to wake. Awake, it looks
+                // at what is posted before it parks again.
+                kthread_unpark(slot.call_once(|| handle));
             }
             // Its work still runs at the end of interrupts, a round at a time.
             Err(error) => log::error!("deferred work: no worker for CPU {cpu}: {error:?}"),

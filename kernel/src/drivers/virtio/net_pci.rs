@@ -1140,9 +1140,8 @@ pub fn msi_interrupt_count() -> u32 {
     NET_PCI_MSI_COUNT.load(Ordering::Relaxed)
 }
 
-/// Ask the device for receive interrupts, or for none. The write reaches memory
-/// before any later access: turning them on is a store that a load of the used index
-/// must follow (Virtio 1.1, 2.6.7.1).
+/// Ask the device for receive interrupts, or for none. A request for none is only
+/// advice (Virtio 1.2, 2.7.7.1), so nothing waits for the device to see it.
 ///
 /// The interrupt handler can call this while another processor ends a drain. Either
 /// write may be the last: interrupts are off only between a request for none and the
@@ -1151,7 +1150,6 @@ fn set_rx_interrupts(wanted: bool) {
     let flags = if wanted { 0 } else { AVAIL_F_NO_INTERRUPT };
     // SAFETY: the queue is static, and this refers to its atomic flags alone.
     unsafe { (*(&raw const PCI_RX_QUEUE)).avail.flags.store(flags, Ordering::Relaxed) };
-    fence(Ordering::SeqCst);
 }
 
 /// The device's interrupt: hold off more for receive, and leave the frames to NetRx.
@@ -1212,7 +1210,7 @@ pub fn rx_used_pending() -> bool {
 
 /// Ask for receive interrupts again after the ring was drained. A frame that came
 /// before the device saw the request raises none, so the used index is read again
-/// (Virtio 1.1, 2.6.7.1). True means that one did come: interrupts are held off once
+/// (Virtio 1.2, 2.7.14). True means that one did come: interrupts are held off once
 /// more, and the caller must drain again.
 pub fn reenable_and_check_race() -> bool {
     use crate::tracing::providers::net_rx;
@@ -1222,6 +1220,7 @@ pub fn reenable_and_check_race() -> bool {
     }
     net_rx::count_rearm_check();
     set_rx_interrupts(true);
+    super::barrier::full();
     let raced = rx_used_pending();
     if raced {
         set_rx_interrupts(false);

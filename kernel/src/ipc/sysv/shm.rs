@@ -252,6 +252,7 @@ pub fn sys_shmdt(addr: u64) -> SyscallResult {
         // Dropped with the mapping lock free: the last reference frees the
         // segment.
         Ok(segment) => {
+            segment.detached_by_caller();
             drop(segment);
             SyscallResult::Ok(0)
         }

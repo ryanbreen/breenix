@@ -102,12 +102,16 @@ pub fn map_window_reader(obj: &Arc<ShmObject>, len: u64,
 /// Where a mapping of `len` bytes, a whole number of pages, starts, as mmap(2)
 /// has it: at `addr` with MAP_FIXED, or with MAP_FIXED_NOREPLACE when nothing
 /// is mapped there (else EEXIST); otherwise at the hint `addr` if it is free,
-/// or below the mapping hint. The mapping lock held exclusive.
+/// or below the mapping hint, neither of which MAP_32BIT allows (ENOMEM). The
+/// mapping lock held exclusive.
 fn place(
     process: &mut crate::memory::address_space::SpaceMut<'_>, addr: u64, len: u64, flags: MmapFlags,
 ) -> Result<u64, u64> {
     use crate::memory::vma::{MMAP_REGION_END, MMAP_REGION_START};
     let noreplace = flags.contains(MmapFlags::FIXED_NOREPLACE);
+    if flags.wants_first_2_gb() {
+        return Err(ENOMEM as u64);
+    }
     if !noreplace && !flags.contains(MmapFlags::FIXED) {
         return crate::syscall::mmap::free_hint(process, addr, len)
             .or_else(|| memory_common::place_below_hint(process, len))

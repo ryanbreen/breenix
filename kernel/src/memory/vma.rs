@@ -63,6 +63,8 @@ impl MmapFlags {
     pub const PRIVATE: Self = Self(0x02);
     pub const FIXED: Self = Self(0x10);
     pub const ANONYMOUS: Self = Self(0x20);
+    /// MAP_32BIT, which mmap(2) has on x86-64 alone.
+    const FIRST_2_GB: u32 = if cfg!(target_arch = "x86_64") { 0x40 } else { 0 };
     pub const POPULATE: Self = Self(0x8000);
     pub const FIXED_NOREPLACE: Self = Self(0x10_0000);
 
@@ -82,6 +84,13 @@ impl MmapFlags {
 
     pub fn from_bits_truncate(bits: u32) -> Self {
         Self(bits)
+    }
+
+    /// Whether the mapping has to lie in the first 2 gigabytes: MAP_32BIT without
+    /// a fixed address, which sets it aside (mmap(2)). The mmap region starts far
+    /// above them, so such a mapping has no room (ENOMEM).
+    pub fn wants_first_2_gb(&self) -> bool {
+        self.0 & Self::FIRST_2_GB != 0 && self.0 & (Self::FIXED.0 | Self::FIXED_NOREPLACE.0) == 0
     }
 }
 

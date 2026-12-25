@@ -750,9 +750,6 @@ fn resolve_all_until(hostname: &str, dns_server: [u8; 4], resolution_deadline: u
     result
 }
 
-/// The first nameserver the kernel's boot-time DHCP lease named, read from
-/// `/proc/net/pnp` (Linux ipconfig's format, one `nameserver a.b.c.d` per line).
-/// `None` when no lease configured the interface.
 pub fn dhcp_nameserver() -> Option<[u8; 4]> {
     dhcp_configuration().ok()?.1.into_iter().flatten().next()
 }
