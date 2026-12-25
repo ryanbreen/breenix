@@ -217,8 +217,11 @@ pub struct Ticket(u64);
 pub trait Waiter {
     /// The scheduling rank of the call's thread now: the higher goes first.
     fn rank(&self) -> i8;
-    /// Whether the time that the call may wait has run out.
-    fn timed_out(&self) -> bool;
+    /// What one look at the clock gives.
+    type Moment;
+    fn now() -> Self::Moment;
+    /// Whether the time that the call may wait had run out at `now`.
+    fn timed_out(&self, now: &Self::Moment) -> bool;
     /// Run `look` while no thread's rank changes.
     fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R;
 }
@@ -272,11 +275,13 @@ impl<W: Waiter, T> Line<W, T> {
         self.calls.push_back(Waiting { ticket, caller, over: false, holds });
     }
 
-    /// Mark the calls whose time has run out by now. This comes once in each
-    /// operation that can take a call, so that all of it goes by one answer.
-    fn note_time(&mut self) {
+    /// Mark the calls whose time had run out at `now`. This comes once in each
+    /// operation that can take a call, with one `now` for all of it. With a look
+    /// at the clock for each, a call could be too late and another, which waits
+    /// until the same moment and is not first in line, in time.
+    fn note_time(&mut self, now: &W::Moment) {
         for call in &mut self.calls {
-            call.over |= call.caller.timed_out();
+            call.over |= call.caller.timed_out(now);
         }
     }
 
@@ -407,11 +412,12 @@ impl<W: Waiter> MessageStore<W> {
     /// After a `pop`, queue the message of the first send in line if there is
     /// a place for it now. It needs no memory: the pop left room for it.
     pub fn admit(&mut self) -> Option<Admitted> {
-        if self.is_full() {
+        if self.is_full() || self.senders.calls.is_empty() {
             return None;
         }
-        self.senders.note_time();
-        self.receivers.note_time();
+        let now = W::now();
+        self.senders.note_time(&now);
+        self.receivers.note_time(&now);
         let Unsent { prio, msg, from } = self.senders.take_first()?.holds;
         let was_empty = self.place(prio, msg);
         self.admissions += 1;
@@ -451,7 +457,7 @@ impl<W: Waiter> MessageStore<W> {
     /// same priority. True when it was queued and the queue was empty, so that
     /// it notifies: one that a waiting receive takes does not (mq_notify(3)).
     pub fn push(&mut self, prio: u32, msg: Vec<u8>) -> Result<bool, Refused> {
-        self.receivers.note_time();
+        self.note_receivers();
         if self.is_awaited() {
             return Ok(self.place(prio, msg));
         }
@@ -462,6 +468,13 @@ impl<W: Waiter> MessageStore<W> {
             return Err(Refused::NoMemory(msg));
         }
         Ok(self.place(prio, msg))
+    }
+
+    /// Mark the receives that a message comes too late for.
+    fn note_receivers(&mut self) {
+        if !self.receivers.calls.is_empty() {
+            self.receivers.note_time(&W::now());
+        }
     }
 
     /// Hand over or queue `msg`, for which there is room, after `note_time`.
@@ -504,7 +517,7 @@ impl<W: Waiter> MessageStore<W> {
     /// does not apply.
     pub fn push_reserved(&mut self, prio: u32, msg: Vec<u8>) {
         self.unreserve();
-        self.receivers.note_time();
+        self.note_receivers();
         self.place(prio, msg);
     }
 

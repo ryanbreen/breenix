@@ -27,7 +27,7 @@ pub use self::calls::{
 use self::store::{MessageStore, MqAttr, NameTable, Refused, Sender, Usage, Waiter};
 use super::fd::{status_flags, FdKind, FileDescriptor};
 use super::object::IpcFile;
-use super::wait::{wait_on, IpcDeadline, WaitEnd};
+use super::wait::{wait_on, IpcDeadline, Moment, WaitEnd};
 use crate::fs::permissions::Credentials;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
@@ -171,12 +171,18 @@ impl Caller {
 }
 
 impl Waiter for Caller {
+    type Moment = Moment;
+
     fn rank(&self) -> i8 {
         self.thread.as_ref().map_or(0, |thread| thread.usage.rank())
     }
 
-    fn timed_out(&self) -> bool {
-        self.deadline.reached()
+    fn now() -> Moment {
+        Moment::now()
+    }
+
+    fn timed_out(&self, now: &Moment) -> bool {
+        self.deadline.reached_at(now)
     }
 
     fn with_ranks_held<R>(look: impl FnOnce() -> R) -> R {

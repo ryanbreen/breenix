@@ -10,7 +10,7 @@ use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Refused, S
 use crate::process::{self, Dirs, Ids, Manager, Process};
 use crate::task::waitqueue::WaitQueue;
 use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT};
-use crate::wait::{wait_on, IpcDeadline, WaitEnd};
+use crate::wait::{wait_on, IpcDeadline, Moment, WaitEnd};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     Arc,
@@ -223,6 +223,55 @@ mod admission {
         let got = queue.receive(false, &IpcDeadline::Never);
         set_ranks(&[]);
         assert_eq!(got, Ok((b"2".to_vec(), 9)));
+    }
+
+    /// Calls that wait until the same moment are all in time for a message or a
+    /// place, or all too late: the clock moves on between two looks at it, so one
+    /// look decides for all of them. Else the first in line could lose its turn to
+    /// a call whose time ends with its own.
+    #[test]
+    fn one_look_at_the_clock_decides_for_every_waiting_call() {
+        use crate::task::scheduler::{as_thread, set_ranks};
+        use crate::time::{MONO, MONO_STEP};
+        const UNTIL: IpcDeadline = IpcDeadline::Monotonic(50);
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        /// What another thread does just before the deadline.
+        fn just_in_time(act: impl FnOnce()) {
+            MONO.set(49);
+            MONO_STEP.set(1);
+            act();
+            MONO_STEP.set(0);
+        }
+
+        MONO.set(0);
+        let queue = queue(1);
+        let urgent = queue.clone();
+        *queue.receivers.asleep.lock() = Some(Box::new(move || {
+            let sender = urgent.clone();
+            *urgent.receivers.asleep.lock() = Some(Box::new(move || {
+                set_ranks(&[(2, 50)]);
+                just_in_time(|| assert_eq!(sender.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(())));
+            }));
+            assert_eq!(as_thread(2, || urgent.receive(false, &UNTIL)), Ok((b"1".to_vec(), 0)));
+        }));
+        assert_eq!(queue.receive(false, &UNTIL), Err(ETIMEDOUT as u64));
+
+        MONO.set(0);
+        set_ranks(&[]);
+        assert_eq!(queue.send(b"2".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        let urgent = queue.clone();
+        *queue.senders.asleep.lock() = Some(Box::new(move || {
+            let receiver = urgent.clone();
+            *urgent.senders.asleep.lock() = Some(Box::new(move || {
+                set_ranks(&[(2, 50)]);
+                just_in_time(|| assert_eq!(receiver.receive(true, &AT_ONCE), Ok((b"2".to_vec(), 0))));
+            }));
+            assert_eq!(as_thread(2, || urgent.send(b"4".to_vec(), 0, false, &UNTIL, SENDER)), Ok(()));
+        }));
+        let sent = queue.send(b"3".to_vec(), 0, false, &UNTIL, SENDER);
+        set_ranks(&[]);
+        assert_eq!(sent, Err(ETIMEDOUT as u64));
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"4".to_vec(), 0)));
     }
 
     /// The priorities compared are those of one moment. Here both fall while a

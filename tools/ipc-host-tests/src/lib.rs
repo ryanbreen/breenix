@@ -493,10 +493,12 @@ pub mod syscall {
 pub mod time {
     std::thread_local! {
         pub static MONO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// How far MONO moves on at each look.
+        pub static MONO_STEP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         pub static REAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
     pub fn get_monotonic_time_ns() -> (u64, u64) {
-        split(MONO.get())
+        split(MONO.replace(MONO.get() + MONO_STEP.get()))
     }
     pub fn get_real_time_ns() -> (i64, i64) {
         let (s, n) = split(REAL.get());
