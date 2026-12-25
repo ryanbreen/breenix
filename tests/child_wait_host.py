@@ -242,8 +242,8 @@ pub mod tracing { pub mod providers { pub mod process {
     pub fn trace_waitpid_wake(_: u16, _: u16) {}
 } } }
 pub mod per_cpu {
-    pub fn preempt_enable() {}
-    pub fn preempt_disable() {}
+    pub fn preemption_release() {}
+    pub fn preemption_hold() {}
 }
 pub mod arch_impl { pub mod aarch64 { pub mod ttbr0 { pub fn restore_process_ttbr0(_: u64) {} } } }
 pub fn arch_halt_while_blocked() {}
