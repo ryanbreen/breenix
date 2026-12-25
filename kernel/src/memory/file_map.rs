@@ -295,9 +295,15 @@ pub(crate) fn readahead_counts() -> [u64; 4] {
 /// running image or of a loop device's file; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
 
-/// The pages of fault-around's window (docs/plans/e3-page-cache.md 9.3) and
-/// of the cluster a fault's fill reads around a miss (9.4).
-pub(crate) const FAULT_AROUND_PAGES: u64 = 16;
+/// The pages a fault on an absent page reads in one request: 64 KiB of the
+/// file (docs/plans/e3-page-cache.md 9.4).
+pub(crate) const CLUSTER_PAGES: u64 = 64 * 1024 / PAGE_SIZE;
+
+/// The pages of a fault-around block (docs/plans/e3-page-cache.md 9.3).
+pub(crate) const AROUND_PAGES: u64 = 16;
+// The 512 entries of a last-level page table are whole blocks, so the pages
+// around a fault are all in the table that maps the faulted page.
+const _: () = assert!(512 % AROUND_PAGES == 0);
 
 fn pages(size: u64) -> u64 {
     size.div_ceil(PAGE_SIZE)
@@ -880,7 +886,7 @@ impl CacheWrite {
 
     /// Change the cache's pages: each page takes its bytes from `apply`,
     /// a page absent at preparation enters the tree, and each page the
-    /// generation shares is marked as generation `generation`'s (`PG_GEN`).
+    /// generation shares is marked as generation `generation`'s (`PAGE_IN_GENERATION`).
     /// Returns each page's reference for the generation's dirty map. Marks
     /// the population claims on the range and drops its Holes, as
     /// `commit_write` does. Allocates nothing.
@@ -925,7 +931,7 @@ impl CacheWrite {
                 let bytes = unsafe { core::slice::from_raw_parts_mut(frame_ptr(current), PAGE_SIZE as usize) };
                 apply(index, bytes);
                 if let Some(cached) = inner.pages.get(index) {
-                    cached.set(PG_ICACHE_CLEAN, false);
+                    cached.set(PAGE_CODE_SYNCED, false);
                 }
                 inner.sync_if_executable(index);
                 if self.shared && current == ours {
@@ -973,12 +979,6 @@ fn frame_of(pfn: u64) -> PhysFrame {
     PhysFrame::containing_address(PhysAddr::new(pfn * PAGE_SIZE))
 }
 
-/// The frame's leaf references: the cache's, its page-table entries' and
-/// a reclaim scan's isolation reference.
-fn frame_refs(frame: PhysFrame) -> u32 {
-    super::frame_metadata::frame_refcount(frame)
-}
-
 /// The zone whose LRU lists hold a cache page (12.1).
 fn page_zone(desc: &Desc) -> usize {
     usize::from(desc.zone()).min(super::zone::ZONES - 1)
@@ -1016,29 +1016,29 @@ pub(crate) fn lru_lengths() -> [[usize; 2]; super::zone::ZONES] {
     core::array::from_fn(|zone| core::array::from_fn(|list| LRU_LENGTHS[zone][list].load(Ordering::Relaxed)))
 }
 
-/// `PG_*`: a cache page's flags in its descriptor's `pflags`, above the LRU
+/// A cache page's flags in its descriptor's `pflags`, above the LRU
 /// bits of `lru.rs`, which hold the low byte (docs/plans/e3-page-cache.md 4.4).
 /// Mapped stores not yet written back (the tree's DIRTY tag mirrors it).
-const PG_DIRTY: u32 = 1 << 8;
-/// ICACHE_CLEAN (10.4): the instruction cache was made coherent with these
+const PAGE_DIRTY: u32 = 1 << 8;
+/// (10.4) The instruction cache was made coherent with these
 /// bytes when the page was last mapped executable, and they have not been
 /// written since.
-const PG_ICACHE_CLEAN: u32 = 1 << 9;
-/// READAHEAD (8.2): the first page past a stream's demand in the window the
+const PAGE_CODE_SYNCED: u32 = 1 << 9;
+/// (8.2) The first page past a stream's demand in the window the
 /// worker filled; the stream's demand that reaches it queues the next window.
-const PG_READAHEAD: u32 = 1 << 10;
+const PAGE_NEXT_WINDOW: u32 = 1 << 10;
 /// A writeback snapshot of the page's current version was staged, without a
 /// writable binding (the receipt today's mapped writeback keeps).
-const PG_RECEIPT: u32 = 1 << 11;
+const PAGE_STAGED: u32 = 1 << 11;
 /// The receipt names the generation that holds the staged bytes
 /// (`dirty_gen`).
-const PG_RECEIPT_GEN: u32 = 1 << 12;
-/// GEN (docs/plans/e3-page-cache.md 5.1, 11.1, E3-8): the page holds the
+const PAGE_STAGED_GEN: u32 = 1 << 12;
+/// (docs/plans/e3-page-cache.md 5.1, 11.1, E3-8) The page holds the
 /// bytes a `write()` gave filesystem generation `dirty_gen`, whose dirty map
 /// shares this frame: Dirty while that generation is open, Writeback once it
 /// froze, until the open view adopts it (`adopt_generation`). The tree's
 /// WRITEBACK tag mirrors it. Reclaim and the clean-page drops keep the page.
-const PG_GEN: u32 = 1 << 13;
+const PAGE_IN_GENERATION: u32 = 1 << 13;
 
 /// Pages the caches hold (`resident_pages` in `/proc/breenix/pagecache`).
 static RESIDENT_PAGES: AtomicU64 = AtomicU64::new(0);
@@ -1157,9 +1157,9 @@ impl PageRef {
     }
 
     /// Newer than the disk: mapped stores not yet written back, or a
-    /// generation's write() bytes not yet adopted (`PG_GEN`).
+    /// generation's write() bytes not yet adopted (`PAGE_IN_GENERATION`).
     fn dirty(self) -> bool {
-        self.desc().pflags() & (PG_DIRTY | PG_GEN) != 0
+        self.desc().pflags() & (PAGE_DIRTY | PAGE_IN_GENERATION) != 0
     }
 
     fn has(self, flag: u32) -> bool {
@@ -1305,28 +1305,28 @@ impl PageMap {
     fn set_dirty(&mut self, index: u64, dirty: bool) {
         let Some(page) = self.get(index) else { return };
         if dirty {
-            page.set(PG_DIRTY, true);
+            page.set(PAGE_DIRTY, true);
             let _ = self.tree.set_tag(index, Tag::Dirty);
         } else {
-            page.set(PG_DIRTY | PG_RECEIPT | PG_RECEIPT_GEN, false);
+            page.set(PAGE_DIRTY | PAGE_STAGED | PAGE_STAGED_GEN, false);
             self.tree.clear_tag(index, Tag::Dirty);
         }
     }
 
     /// Mark the page at `index` as generation `generation`'s write() bytes
-    /// (`PG_GEN`), with the WRITEBACK tag. Does not allocate.
+    /// (`PAGE_IN_GENERATION`), with the WRITEBACK tag. Does not allocate.
     fn set_gen(&mut self, index: u64, generation: u64) {
         let Some(page) = self.get(index) else { return };
         page.desc().set_dirty_gen(generation);
-        page.set(PG_GEN, true);
+        page.set(PAGE_IN_GENERATION, true);
         let _ = self.tree.set_tag(index, Tag::Writeback);
     }
 
     /// The page at `index` no longer holds a generation's write() bytes.
     fn clear_gen(&mut self, index: u64) {
         let Some(page) = self.get(index) else { return };
-        if page.has(PG_GEN) {
-            page.set(PG_GEN, false);
+        if page.has(PAGE_IN_GENERATION) {
+            page.set(PAGE_IN_GENERATION, false);
             page.desc().set_dirty_gen(0);
             self.tree.clear_tag(index, Tag::Writeback);
         }
@@ -1487,27 +1487,14 @@ impl Drop for PageMap {
     }
 }
 
-/// The cache whose weak reference a page's descriptor records, if it still
-/// has an owner.
-///
-/// # Safety
-///
-/// `address` is 0 or a `PageMap::owner` whose map still holds that weak
-/// reference: a page of that map is on a list or isolated, and the map
-/// takes each of its pages off the lists before its drop gives the
-/// reference back.
-unsafe fn owner_of(address: u64) -> Option<Arc<MapShared>> {
-    if address == 0 {
-        return None;
-    }
-    // SAFETY: the caller's contract; the map keeps owning the reference, so
-    // it is borrowed and not released here.
-    let weak = core::mem::ManuallyDrop::new(unsafe { Weak::from_raw(address as *const MapShared) });
-    weak.upgrade()
-}
-
-/// The pages one reclaim scan isolates at a time (12.3).
-pub(crate) const RECLAIM_BATCH: usize = 32;
+/// The most pages reclaim takes from a zone's lists in one hold of their lock,
+/// which masks interrupts, and how many a call looks at past its target before it
+/// gives up. Passes that freed 512 clean pages on the R240, with 8, 16, 32, 64,
+/// and 128 pages to a hold, took 337, 308, 299, 286, and 281 ns a page, and their
+/// longest hold took 0.9, 1.5, 2.5, 4.4, and 8.3 us (medians of about 30 passes
+/// each): 16 is the fewest within a tenth of the fastest, for a short hold and
+/// half a kilobyte of arrays on the stack.
+pub(crate) const PAGES_PER_HOLD: usize = 16;
 
 /// What one reclaim call did (12.3, 12.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1522,206 +1509,190 @@ pub(crate) struct ReclaimReport {
     pub kept: usize,
 }
 
-/// An isolated page's custody during a scan: its cache, held so it is not
-/// freed meanwhile, the scan's own reference to the frame, and its index.
+/// Reclaim's custody of one isolated page: a reference to its frame, so the
+/// frame is not reused under the scan, and to the cache that held it, so the
+/// cache is not freed. None when the cache's last owner had already gone and
+/// its drop is on the way to the page.
 struct Isolated {
-    owner: Arc<MapShared>,
-    /// `None` when the reference was refused, and the page went back.
-    /// claim-lint:ok: kernel/src/memory/file_map.rs hold_isolated, the isolation step.
-    page: Option<CachePage>,
-    index: u64,
+    page: CachePage,
+    cache: Option<Arc<MapShared>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What reclaim found of an isolated page.
 enum Verdict {
-    /// Taken out of its tree, and off the lists for good.
-    Evicted,
-    /// Already out of its tree: off the lists for good.
-    Gone,
-    /// Back on a list: the active one for a page kept for its state (a
-    /// binding, a claim, dirty bytes or a mapping), so it does not hold the
-    /// inactive list; the inactive head for one whose cache was busy.
-    Keep { active: bool },
+    /// It is out of its cache.
+    Freed,
+    /// Its state keeps it: covered, dirty, or referenced by someone else.
+    Needed,
+    /// Its cache was busy, or no longer has it.
+    Passed,
 }
 
-/// Whether reclaim may take the clean page at `index` out of its cache
-/// before E3-11 (docs/plans/e3-page-cache.md 12.2): clean, covered by no
-/// binding and no population claim (a fault cannot refill it yet), and
-/// mapped by no page-table entry: its leaf references are the tree's and
-/// the scan's.
-fn reclaimable(inner: &MapInner, index: u64, page: PageRef) -> bool {
-    !page.dirty()
-        && !inner.bound(index)
-        && !inner.populating.iter().any(|claim| claim.first <= index && index < claim.last)
-        && frame_refs(page.frame) == 2
+impl Isolated {
+    /// Take custody of `frame`, which this hold of the lists' lock isolated.
+    fn hold(frame: PhysFrame) -> Result<Self, &'static str> {
+        let page = CachePage::retain(frame)?;
+        let owner = desc(frame).cache() as *const MapShared;
+        let cache = if owner.is_null() {
+            None
+        } else {
+            // SAFETY: `PageMap::owner` made this address with `Weak::into_raw`
+            // and gives the reference back only after `lru_remove` cleared it
+            // here for each of its pages, under the lock the caller holds. It
+            // stays the map's: `ManuallyDrop` keeps this copy from ending it.
+            let owner = core::mem::ManuallyDrop::new(unsafe { Weak::from_raw(owner) });
+            owner.upgrade()
+        };
+        Ok(Self { page, cache })
+    }
+
+    /// Take the page out of its cache if nothing needs it there (12.2). The
+    /// map lock decides: bindings, claims, and new references to a cache's
+    /// frame are made under it. Called with no list lock held.
+    fn free(&self) -> Verdict {
+        let Some(cache) = &self.cache else {
+            return Verdict::Passed;
+        };
+        let Some(mut inner) = cache.inner.try_lock() else {
+            return Verdict::Passed;
+        };
+        let frame = self.page.frame;
+        let index = desc(frame).page_index();
+        let Some(page) = inner.pages.get(index).filter(|page| page.frame == frame) else {
+            return Verdict::Passed;
+        };
+        let claimed = inner.populating.iter().any(|claim| claim.first <= index && index < claim.last);
+        // The cache's reference and this scan's.
+        let unreferenced = frame_refs(frame) == 2;
+        if page.dirty() || claimed || inner.bound(index) || !unreferenced {
+            return Verdict::Needed;
+        }
+        drop(inner.pages.take(index, false));
+        cache.resident.store(!inner.pages.is_empty() || !inner.poisoned.is_empty(), Ordering::Release);
+        Verdict::Freed
+    }
+}
+
+/// The references to a cache page's frame.
+fn frame_refs(frame: PhysFrame) -> u32 {
+    super::frame_metadata::frame_refcount(frame)
 }
 
 /// Reclaim up to `target` clean, unmapped cache pages (12.2-12.4), and
-/// return what it did. Each zone's lists are scanned from the inactive tail
-/// in batches of `RECLAIM_BATCH`, and the call looks at no more than
-/// `target` pages plus one batch. With `wait` false (direct reclaim, from
-/// an allocation's slow path) a busy zone lock stops the call with `busy`
-/// set; the lists' lock is otherwise only ever held for list edits. A
-/// cache's map lock is only ever taken with `try_lock`, after the lists'
-/// lock is released, and a busy one keeps its page. Nothing here sleeps,
-/// does I/O or wakes a thread.
+/// return what it did. The call looks at no more than `target` pages plus
+/// `PAGES_PER_HOLD`. With `wait` false (direct reclaim, from an allocation's slow
+/// path) a busy zone lock stops the call with `busy` set. Nothing here
+/// sleeps, does I/O or wakes a thread.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs the_shrinker_is_bounded_by_its_target_and_one_batch and reclaim_keeps_an_eager_mapping_before_its_first_touch.
 pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
     reclaim_zones(lru_zones(), target, wait)
 }
 
-/// `reclaim` over the zones in `zones` only.
+/// `reclaim` over the zones in `zones` only, highest first, as an allocation
+/// that may use any zone takes them (`zone::order`).
 pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait: bool) -> ReclaimReport {
     let mut report = ReclaimReport::default();
-    let limit = target.saturating_add(RECLAIM_BATCH);
-    for zone in zones {
-        while report.freed < target && report.scanned < limit {
-            let budget = RECLAIM_BATCH.min(limit - report.scanned);
-            let mut batch = [0u64; RECLAIM_BATCH];
-            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
-            let isolated = with_lru(zone, wait, |lists| {
-                if lists.inactive_len() * 2 < lists.active_len() {
-                    lists.age_active(&mut DescLinks, budget);
+    let most = target.saturating_add(PAGES_PER_HOLD);
+    for zone in zones.rev() {
+        while report.freed < target && report.scanned < most {
+            let looks = PAGES_PER_HOLD.min(most - report.scanned);
+            let room = PAGES_PER_HOLD.min(target - report.freed);
+            let mut batch = [0u64; PAGES_PER_HOLD];
+            let mut held: [Option<Isolated>; PAGES_PER_HOLD] = [const { None }; PAGES_PER_HOLD];
+            let scan = with_lru(zone, wait, |lists| {
+                // Aging one page at a time counts what it looks at.
+                let mut looked = 0;
+                while looked < looks && lists.inactive_len() * 2 < lists.active_len() {
+                    lists.age_active(&mut DescLinks, 1);
+                    looked += 1;
                 }
-                let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
+                let listed = lists.inactive_len();
+                let count = lists.scan_inactive(&mut DescLinks, looks - looked, &mut batch[..room]);
                 hold_isolated(lists, &batch[..count], &mut held);
-                count
+                (looked + listed - lists.inactive_len(), count)
             });
-            let Some(isolated) = isolated else {
-                report.busy = true;
+            let Some((looked, isolated)) = scan else {
                 RECLAIM_BUSY.fetch_add(1, Ordering::Relaxed);
+                report.busy = true;
                 return report;
             };
-            report.scanned += budget;
-            report.isolated += isolated;
-            RECLAIM_SCANNED.fetch_add(budget as u64, Ordering::Relaxed);
-            let (freed, kept) = settle_isolated(zone, &batch[..isolated], held);
-            report.freed += freed;
-            report.kept += kept;
-            // A batch that only promoted referenced pages can leave the
-            // inactive list empty with candidates on the active one: the
-            // next batch ages them back, within the call's budget. Only
-            // empty lists end the zone.
-            if isolated == 0
-                && with_lru(zone, wait, |lists| lists.inactive_len() == 0 && lists.active_len() == 0).unwrap_or(true)
-            {
+            if looked == 0 {
                 break;
             }
+            RECLAIM_SCANNED.fetch_add(looked as u64, Ordering::Relaxed);
+            let (freed, kept) = settle_isolated(zone, &batch[..isolated], held);
+            report.scanned += looked;
+            report.isolated += isolated;
+            report.freed += freed;
+            report.kept += kept;
         }
     }
     report
 }
 
-/// Take custody of the pages a scan just isolated into `batch`, under the
-/// lists' lock: each page's cache and the scan's own reference to its
-/// frame, in `held`. A page whose cache is being dropped leaves the lists
-/// here (its cache takes it out of its tree itself); one whose reference is
-/// refused goes back to the inactive head.
+/// Take custody of the pages of `batch`, which this hold of the lists' lock
+/// isolated, for `settle_isolated` to judge without the lock. A page whose
+/// frame gives no reference goes straight back to a list.
 fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolated>]) {
-    for (slot, &pfn) in batch.iter().enumerate() {
-        let frame = frame_of(pfn);
-        let desc = desc(frame);
-        // SAFETY: the page was on a list until this scan isolated it under
-        // this lock, so its cache still holds the weak reference its
-        // descriptor names (`owner_of`).
-        match unsafe { owner_of(desc.cache()) } {
-            None => {
-                let _ = lists.evicted(&mut DescLinks, pfn);
-                desc.clear_links();
-            }
-            // The cache is dropped after this lock is released.
-            Some(owner) => {
-                let page = CachePage::retain(frame).ok();
-                if page.is_none() {
-                    let _ = lists.putback(&mut DescLinks, pfn, false);
-                }
-                held[slot] = Some(Isolated { owner, page, index: desc.page_index() });
-            }
+    for (&pfn, slot) in batch.iter().zip(held) {
+        *slot = Isolated::hold(frame_of(pfn)).ok();
+        if slot.is_none() {
+            let _ = lists.putback(&mut DescLinks, pfn, true);
         }
     }
 }
 
-/// Judge the isolated pages of `zone` in `batch` (held as `hold_isolated`
-/// left them), take the reclaimable ones out of their caches, and put the
-/// others back or off the lists for good. Returns the pages freed and the
-/// pages put back because reclaim keeps them.
-fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; RECLAIM_BATCH]) -> (usize, usize) {
-    let isolated = batch.len();
-    RECLAIM_ISOLATED.fetch_add(isolated as u64, Ordering::Relaxed);
-    #[cfg(test)]
-    fill_window::isolated(isolated as u64);
-    let mut verdicts = [Verdict::Keep { active: false }; RECLAIM_BATCH];
-    let mut evicted: [Option<CachePage>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
-    // The isolated pages whose scan reference was taken.
-    let scanned = |slot: usize, held: &[Option<Isolated>]| held[slot].as_ref().is_some_and(|c| c.page.is_some());
-    for slot in 0..isolated {
-        if !scanned(slot, &held) {
-            continue;
-        }
-        let Some(custody) = &held[slot] else { continue };
-        let Some(mut inner) = custody.owner.inner.try_lock() else { continue };
-        let pfn = batch[slot];
-        verdicts[slot] = match inner.pages.get(custody.index) {
-            Some(page) if frame_pfn(page.frame) == pfn => {
-                if reclaimable(&inner, custody.index, page) {
-                    evicted[slot] = inner.pages.take(custody.index, false);
-                    custody.owner.resident.store(
-                        !inner.pages.is_empty() || !inner.poisoned.is_empty(),
-                        Ordering::Release,
-                    );
-                    Verdict::Evicted
-                } else {
-                    Verdict::Keep { active: true }
-                }
-            }
-            _ => Verdict::Gone,
-        };
+/// Judge the pages `hold_isolated` took and end their isolation, with no list
+/// lock held. Returns the pages freed and the pages put back. A page its
+/// cache let go meanwhile, by a truncation say, is neither.
+fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; PAGES_PER_HOLD]) -> (usize, usize) {
+    if batch.is_empty() {
+        return (0, 0);
     }
-    let freed = verdicts[..isolated].iter().filter(|v| **v == Verdict::Evicted).count();
+    RECLAIM_ISOLATED.fetch_add(batch.len() as u64, Ordering::Relaxed);
     #[cfg(test)]
-    fill_window::judged(isolated as u64);
-    // The isolated pages go back, or off the lists for good, under the lock
-    // this call took once: it waits here even in direct reclaim, since its
-    // holders only edit lists, with interrupts masked, and a page left
-    // isolated would be lost to the lists. A kept page whose cache took it
-    // out of its tree since the verdict (`lru_remove` clears the owner under
-    // this lock) is gone: listing it again would leave the scan's
-    // reference, now its last, to free a frame the lists still link. The
-    // pages whose reference was refused went back at isolation.
-    let mut kept = (0..isolated).filter(|&slot| held[slot].is_some() && !scanned(slot, &held)).count();
+    fill_window::isolated(batch.len() as u64);
+    let mut freed = 0;
+    let mut needed = [false; PAGES_PER_HOLD];
+    for (isolated, needed) in held.iter().zip(&mut needed) {
+        match isolated.as_ref().map(Isolated::free) {
+            Some(Verdict::Freed) => freed += 1,
+            Some(Verdict::Needed) => *needed = true,
+            Some(Verdict::Passed) | None => {}
+        }
+    }
+    RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::judged(batch.len() as u64);
+    let mut kept = 0;
     let _ = with_lru(zone, true, |lists| {
-        for (slot, &pfn) in batch.iter().enumerate() {
-            if !scanned(slot, &held) {
+        for ((&pfn, isolated), &needed) in batch.iter().zip(&held).zip(&needed) {
+            if isolated.is_none() {
+                // Already back on a list.
+                kept += 1;
                 continue;
             }
-            if matches!(verdicts[slot], Verdict::Keep { .. }) && desc(frame_of(pfn)).cache() == 0 {
-                verdicts[slot] = Verdict::Gone;
-            }
-            match verdicts[slot] {
-                Verdict::Evicted | Verdict::Gone => {
-                    let _ = lists.evicted(&mut DescLinks, pfn);
-                }
-                Verdict::Keep { active } => {
-                    let _ = lists.putback(&mut DescLinks, pfn, active);
-                    kept += 1;
-                }
+            let desc = desc(frame_of(pfn));
+            if desc.cache() == 0 {
+                // It left its cache here or by `lru_remove`, which leaves an
+                // isolated page's links to the scan. The frame allocator
+                // uses those words once the frame is free.
+                let _ = lists.evicted(&mut DescLinks, pfn);
+                desc.clear_links();
+            } else {
+                let _ = lists.putback(&mut DescLinks, pfn, needed);
+                kept += 1;
             }
         }
     });
-    for (slot, &pfn) in batch.iter().enumerate() {
-        if scanned(slot, &held) && matches!(verdicts[slot], Verdict::Evicted | Verdict::Gone) {
-            desc(frame_of(pfn)).clear_links();
-        }
-    }
-    // The tree's references, then the scan's; then the caches.
-    drop(evicted);
+    // The frames go now that no list links them, and with them any cache that
+    // lost its other owners meanwhile: its drop takes the lists' lock.
     drop(held);
-    RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
     (freed, kept)
 }
 
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
-/// zones' list locks, in calls of at most one batch past what is left,
+/// zones' list locks, in calls that look at `PAGES_PER_HOLD` pages past what is left,
 /// until `want` are free or a call frees nothing.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page.
 #[cfg(test)]
@@ -1748,12 +1719,12 @@ pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -
 /// The page cache's part of one pass of the frame allocator's waiting step
 /// (`frame_allocator::with_waiting_reclaim`, E3 plan 12.4, E1 7.2 step 4b),
 /// run once an allocation that may wait for the lists' locks came up short
-/// after its direct reclaim: a walk for `frames` frames and one batch more
+/// after its direct reclaim: a walk for `frames` frames and `PAGES_PER_HOLD` more
 /// over the zones `limit` lets the request use (`walk_for_allocation`).
 /// Returns the frames freed, each in one of those zones, and 0 only once the walk
 /// has looked at each page those zones' lists held when it began.
 pub(crate) fn reclaim_for_allocation(frames: usize, limit: super::zone::Want) -> usize {
-    let want = frames.saturating_add(RECLAIM_BATCH);
+    let want = frames.saturating_add(PAGES_PER_HOLD);
     let report = walk_for_allocation(allowed_zones(limit), want);
     for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.kept]) {
         slot.store(value as u64, Ordering::Relaxed);
@@ -1817,9 +1788,9 @@ fn walk_zone(zone: usize, want: usize) -> ReclaimReport {
         let mut left =
             with_lru(zone, true, |lists| if active { lists.active_len() } else { lists.inactive_len() }).unwrap_or(0);
         while report.freed < want && left > 0 {
-            let budget = RECLAIM_BATCH.min(left);
-            let mut batch = [0u64; RECLAIM_BATCH];
-            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            let budget = PAGES_PER_HOLD.min(left);
+            let mut batch = [0u64; PAGES_PER_HOLD];
+            let mut held: [Option<Isolated>; PAGES_PER_HOLD] = [const { None }; PAGES_PER_HOLD];
             let (looked, isolated) = with_lru(zone, true, |lists| {
                 let (looked, count) = if active {
                     let count = lists.isolate_active(&mut DescLinks, &mut batch[..budget]);
@@ -1859,20 +1830,14 @@ pub(crate) fn last_allocation_pass() -> [u64; 4] {
     core::array::from_fn(|slot| LAST_ALLOCATION_PASS[slot].load(Ordering::Relaxed))
 }
 
-/// The page cache's shrinker in E1's registry (12.4): after the slab and
-/// span-arena shrinkers (10 and 20) and before the block cache (30).
-static PAGE_CACHE_SHRINKER: super::kmem::Shrinker =
-    super::kmem::Shrinker::new("page-cache", 25, shrinker_count, shrinker_scan);
-
-/// The pages on the zones' lists.
-fn shrinker_count() -> usize {
-    lru_lengths().iter().flatten().sum()
-}
-
-/// Direct reclaim (12.4): the scan with `try_lock` only, no sleep, no I/O.
-fn shrinker_scan(target: usize, _ctx: super::kmem::ReclaimCtx) -> usize {
-    reclaim(target, false).freed
-}
+/// The page cache's part of an allocation's direct reclaim (12.4). A page
+/// costs a disk read to have again, so it goes after memory that costs less.
+static PAGE_CACHE_SHRINKER: super::kmem::Shrinker = super::kmem::Shrinker::new(
+    "page-cache",
+    28,
+    || lru_lengths().as_flattened().iter().sum(),
+    |target, _| reclaim(target, false).freed,
+);
 
 const DAEMON_ABSENT: u8 = 0;
 const DAEMON_STARTING: u8 = 1;
@@ -1912,7 +1877,7 @@ pub(crate) fn start_page_daemon() {
 fn pressure_wants() -> [usize; super::zone::ZONES] {
     super::frame_allocator::zone_stats().map(|zone| {
         if zone.pressure {
-            zone.high.saturating_sub(zone.free + zone.cached).max(RECLAIM_BATCH as u64) as usize
+            zone.high.saturating_sub(zone.free + zone.cached).max(PAGES_PER_HOLD as u64) as usize
         } else {
             0
         }
@@ -2188,9 +2153,9 @@ impl MapInner {
     fn make_executable(&mut self, index: u64) {
         let stores = self.writable_shared != 0;
         if let Some(page) = self.pages.get(index) {
-            if stores || !page.has(PG_ICACHE_CLEAN) {
+            if stores || !page.has(PAGE_CODE_SYNCED) {
                 sync_executable(page.frame);
-                page.set(PG_ICACHE_CLEAN, !stores);
+                page.set(PAGE_CODE_SYNCED, !stores);
             }
         }
     }
@@ -2607,7 +2572,7 @@ impl MapState {
         for (_, page) in inner.pages.dirty(0, u64::MAX) {
             report.dirty += 1;
             let receipt = page.desc().pflags();
-            if receipt & PG_RECEIPT != 0 && receipt & PG_RECEIPT_GEN != 0 {
+            if receipt & PAGE_STAGED != 0 && receipt & PAGE_STAGED_GEN != 0 {
                 let generation = page.desc().dirty_gen();
                 report.first_generation = if report.staged == 0 { generation }
                     else { report.first_generation.min(generation) };
@@ -2778,7 +2743,7 @@ impl MapState {
     /// has staged: `writeback_snapshot` would write them.
     pub(crate) fn unstaged(&self, first: u64, last: u64) -> usize {
         let inner = self.state.inner.lock();
-        let receipt = PG_RECEIPT | PG_RECEIPT_GEN;
+        let receipt = PAGE_STAGED | PAGE_STAGED_GEN;
         inner.pages.dirty(first, last)
             .filter(|(_, page)| inner.writable_shared != 0 || page.desc().pflags() & receipt != receipt)
             .count()
@@ -2872,10 +2837,10 @@ impl MapState {
                 // A receipt holds for the page's current version: a store
                 // fault since it was taken cleared it.
                 let flags = page.desc().pflags();
-                let staged = (writable == 0 && flags & PG_RECEIPT != 0 && flags & PG_RECEIPT_GEN != 0)
+                let staged = (writable == 0 && flags & PAGE_STAGED != 0 && flags & PAGE_STAGED_GEN != 0)
                     .then(|| page.desc().dirty_gen());
                 if staged.is_none() {
-                    page.set(PG_RECEIPT | PG_RECEIPT_GEN, false);
+                    page.set(PAGE_STAGED | PAGE_STAGED_GEN, false);
                 }
                 snapshot.push(WritebackPage { index, frame: page.frame, version: page.desc().version(), staged });
             }
@@ -2966,8 +2931,8 @@ impl MapState {
                             // The receipt: this version's bytes are staged,
                             // in `generation` when the backend names one.
                             page.desc().set_dirty_gen(generation.unwrap_or(0));
-                            page.set(PG_RECEIPT_GEN, generation.is_some());
-                            page.set(PG_RECEIPT, true);
+                            page.set(PAGE_STAGED_GEN, generation.is_some());
+                            page.set(PAGE_STAGED, true);
                         }
                     }
                 }
@@ -3011,8 +2976,8 @@ impl MapState {
             let mut cursor = first;
             while let Some((index, page)) = inner.pages.dirty(cursor, last).next() {
                 let flags = page.desc().pflags();
-                if flags & PG_RECEIPT != 0 {
-                    if flags & PG_RECEIPT_GEN != 0 && page.desc().dirty_gen() > installed {
+                if flags & PAGE_STAGED != 0 {
+                    if flags & PAGE_STAGED_GEN != 0 && page.desc().dirty_gen() > installed {
                         deferred = true;
                     } else {
                         inner.pages.set_dirty(index, false);
@@ -3363,7 +3328,7 @@ impl MapState {
         let mut inner = self.state.inner.lock();
         for (index, frame) in written {
             let Some(page) = inner.pages.get(index) else { continue };
-            if page.has(PG_GEN) && page.desc().dirty_gen() == generation && frame.is(frame_pfn(page.frame)) {
+            if page.has(PAGE_IN_GENERATION) && page.desc().dirty_gen() == generation && frame.is(frame_pfn(page.frame)) {
                 inner.pages.clear_gen(index);
             }
         }
@@ -3396,12 +3361,12 @@ impl MapState {
     }
 
     /// The generation whose write() bytes page `index` holds, while it holds
-    /// them (`PG_GEN`): Dirty while that generation is open, Writeback
+    /// them (`PAGE_IN_GENERATION`): Dirty while that generation is open, Writeback
     /// once it froze.
     #[cfg(test)]
     pub(crate) fn page_generation(&self, index: u64) -> Option<u64> {
         let inner = self.state.inner.lock();
-        inner.pages.get(index).filter(|page| page.has(PG_GEN)).map(|page| page.desc().dirty_gen())
+        inner.pages.get(index).filter(|page| page.has(PAGE_IN_GENERATION)).map(|page| page.desc().dirty_gen())
     }
 
     /// A copy of the bytes the cache holds for page `index`.
@@ -3447,7 +3412,7 @@ impl MapState {
         inner.mark_populating(offset / PAGE_SIZE, pages(end));
         inner.drop_holes(offset / PAGE_SIZE, pages(end));
         for (_, page) in inner.pages.range(offset / PAGE_SIZE, pages(end)) {
-            page.set(PG_ICACHE_CLEAN, false);
+            page.set(PAGE_CODE_SYNCED, false);
         }
         for (index, page) in inner.pages.range(offset / PAGE_SIZE, pages(end)) {
             let start = offset.max(index * PAGE_SIZE);
@@ -3484,7 +3449,7 @@ impl MapState {
         let inner = self.state.inner.lock();
         for (index, page) in inner.pages.range(first, last) {
             page.zero_from(0);
-            page.set(PG_ICACHE_CLEAN, false);
+            page.set(PAGE_CODE_SYNCED, false);
             inner.sync_if_executable(index);
         }
     }
@@ -3552,7 +3517,7 @@ impl MapState {
             if boundary % PAGE_SIZE != 0 {
                 if let Some(page) = inner.pages.get(boundary / PAGE_SIZE) {
                     page.zero_from(boundary % PAGE_SIZE);
-                    page.set(PG_ICACHE_CLEAN, false);
+                    page.set(PAGE_CODE_SYNCED, false);
                 }
                 inner.sync_if_executable(boundary / PAGE_SIZE);
             }
@@ -4209,7 +4174,7 @@ pub(crate) fn populate_stream(
         let inner = handle.map.state.inner.lock();
         let last = end.min(pages(inner.mapped_size));
         let miss = (first..last).find(|&index| !inner.pages.contains(index) && !inner.holes.contains(index));
-        let hit = (first..last).contains(&at) && inner.pages.get(at).is_some_and(|page| page.has(PG_READAHEAD));
+        let hit = (first..last).contains(&at) && inner.pages.get(at).is_some_and(|page| page.has(PAGE_NEXT_WINDOW));
         (miss, hit)
     };
     let population = populate(handle, first, count)?;
@@ -4255,13 +4220,13 @@ pub(crate) fn populate_for_mmap(
     }
 }
 
-/// The pages a fault's fill claims around a miss at `index`
-/// (docs/plans/e3-page-cache.md 9.4): the aligned cluster of
-/// `FAULT_AROUND_PAGES` pages holding it, clipped to the binding's file pages
-/// `[low, high)` and to the `valid` pages below EOF. `index` lies in both.
+/// The file pages `[first, last)` to read for a fault on absent page `index`:
+/// its aligned cluster, cut to the binding's pages `[low, high)` and to the
+/// `valid` pages before EOF. `index` lies in both.
 pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64, u64) {
-    let base = index - index % FAULT_AROUND_PAGES;
-    (base.max(low), base.saturating_add(FAULT_AROUND_PAGES).min(high).min(valid))
+    let first = index - index % CLUSTER_PAGES;
+    let last = first.saturating_add(CLUSTER_PAGES);
+    (first.max(low), last.min(high).min(valid))
 }
 
 /// Fill the absent page `index` of `handle` for a fault that may park
@@ -4324,7 +4289,7 @@ fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, 
             }
             (None, Some(at)) => {
                 if let Some(page) = node.map.state.inner.lock().pages.get(at) {
-                    page.set(PG_READAHEAD, false);
+                    page.set(PAGE_NEXT_WINDOW, false);
                 }
                 stream.on_async_hit(at, max)
             }
@@ -4405,7 +4370,7 @@ pub(crate) fn read_cached_into<T: ReadTarget + ?Sized>(
         let filled = fill_claimed(node, &mut transfer, claim.id, window.start, window.end(), Others::Wait, true);
         if filled.is_ok() && window.trigger != readahead::NO_TRIGGER {
             if let Some(page) = map.state.inner.lock().pages.get(window.trigger) {
-                page.set(PG_READAHEAD, true);
+                page.set(PAGE_NEXT_WINDOW, true);
             }
         }
         // The claim keeps the window's pages from reclaim until they are copied.
@@ -4471,7 +4436,7 @@ fn copy_cached<T: ReadTarget + ?Sized>(
                 mark_referenced(page.frame);
                 hits += 1;
             }
-            if trigger.is_none() && page.has(PG_READAHEAD) {
+            if trigger.is_none() && page.has(PAGE_NEXT_WINDOW) {
                 trigger = Some(index);
             }
         } else if inner.holes.contains(index) {
@@ -5166,7 +5131,7 @@ pub(crate) fn readahead_pass() -> bool {
     if filled.is_ok() {
         if job.trigger != readahead::NO_TRIGGER {
             if let Some(page) = node.map.state.inner.lock().pages.get(job.trigger) {
-                page.set(PG_READAHEAD, true);
+                page.set(PAGE_NEXT_WINDOW, true);
             }
         }
         READAHEAD_FILLED.fetch_add(1, Ordering::Relaxed);
@@ -6207,22 +6172,30 @@ pub(crate) trait AroundTable {
     fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool;
 }
 
-/// Fault-around's window (docs/plans/e3-page-cache.md 9.3) for a fault at
-/// `address` in the VMA `[start, end)`, whose binding maps file page `pgoff`
-/// at `va`, of a file with `valid` pages below EOF: the aligned
-/// `FAULT_AROUND_PAGES` pages holding `address`, clipped to the VMA and to
-/// EOF. Aligned by address, it stays inside the last-level table that maps
-/// `address`.
-pub(crate) fn around_window(address: u64, start: u64, end: u64, va: u64, pgoff: u64, valid: u64) -> (u64, u64) {
-    let span = FAULT_AROUND_PAGES * PAGE_SIZE;
-    let base = address - address % span;
-    let eof = va.saturating_add(valid.saturating_sub(pgoff).saturating_mul(PAGE_SIZE));
-    (base.max(start), base.saturating_add(span).min(end).min(eof))
+/// Where fault-around may map after a fault at `address`, as the first address
+/// and the end (docs/plans/e3-page-cache.md 9.3). From the faulted page it goes
+/// back and on to the edges of that page's block of `AROUND_PAGES`, or only to
+/// an edge of `vma` that is nearer. It also stops at the last of the file's
+/// `valid` pages, since POSIX mmap leaves a page wholly past the end of the file
+/// to SIGBUS. `vma` is a first address and an end, and holds `address`. The
+/// binding maps file page `pgoff` at `va`, at or below `vma`.
+pub(crate) fn neighbor_window(
+    address: u64,
+    vma: (u64, u64),
+    (va, pgoff): (u64, u64),
+    valid: u64,
+) -> (u64, u64) {
+    let page = address - address % PAGE_SIZE;
+    let slot = page / PAGE_SIZE % AROUND_PAGES;
+    let back = slot.min((page - vma.0) / PAGE_SIZE);
+    let in_file = valid.saturating_sub(pgoff + (page - va) / PAGE_SIZE);
+    let on = (AROUND_PAGES - slot).min((vma.1 - page) / PAGE_SIZE).min(in_file);
+    (page - back * PAGE_SIZE, page + on * PAGE_SIZE)
 }
 
 /// Fault-around (docs/plans/e3-page-cache.md 9.3): after a fault at
 /// `address` mapped its page, map each other page of `window`
-/// (`around_window`) that has no entry and whose file page is resident in
+/// (`neighbor_window`) that has no entry and whose file page is resident in
 /// the cache, with `flags`. The binding `id` maps file page `pgoff` at `va`.
 /// The caller makes `flags` read-only for any writable mapping: a private
 /// one's entries are copy-on-write, so a store still faults and copies. It
@@ -6458,7 +6431,7 @@ fn resolve_file_page(
         // A new version: a writeback receipt for the old one no longer holds.
         cached.desc().bump_version();
         // Stores through this entry change the bytes without a fault.
-        cached.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
+        cached.set(PAGE_CODE_SYNCED | PAGE_STAGED | PAGE_STAGED_GEN, false);
         inner.pages.set_dirty(index, true);
         object.map.state.dirty.store(true, Ordering::Release);
     }
@@ -6478,7 +6451,7 @@ fn resolve_file_page(
         store,
         id: binding.id,
         address,
-        window: around_window(address, start, end, va, pgoff, pages(mapped_size)),
+        window: neighbor_window(address, (start, end), (va, pgoff), pages(mapped_size)),
         binding_at: (va, pgoff),
         spare,
     };
@@ -6515,7 +6488,7 @@ struct FileFault<'a> {
     store: bool,
     id: u64,
     address: u64,
-    /// Fault-around's window (`around_window`).
+    /// Fault-around's window (`neighbor_window`).
     window: (u64, u64),
     /// The binding maps file page `.1` at `.0`.
     binding_at: (u64, u64),

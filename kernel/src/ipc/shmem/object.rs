@@ -268,6 +268,11 @@ impl ShmObject {
             self.lpid.load(Ordering::Acquire),
         )
     }
+    /// The calling process ended an attachment with shmdt. In an address space
+    /// that processes share it can have been another's.
+    pub(crate) fn detached_by_caller(&self) {
+        self.lpid.store(current_pid(), Ordering::Release);
+    }
     fn record_activity(&self, attach: bool, pid: i32) {
         let now = crate::time::current_unix_time_coarse();
         if attach {
@@ -559,6 +564,9 @@ pub struct ShmMapping {
     may_write: bool,
     /// Whether the object counts this hold; `replacement` moves the count.
     counted: bool,
+    /// The process whose attachment this is. Its last detach can be the work of
+    /// another one, which killed it and takes its mappings down.
+    pid: i32,
     pub(crate) tree_reader: Option<Arc<crate::window::readers::Reader>>,
 }
 impl ShmMapping {
@@ -579,7 +587,7 @@ impl ShmMapping {
     ) -> Self {
         object.maps.fetch_add(1, Ordering::AcqRel);
         object.record_activity(true, pid);
-        Self { object: object.clone(), origin, may_write, counted: true, tree_reader }
+        Self { object: object.clone(), origin, may_write, counted: true, pid, tree_reader }
     }
     /// The hold of the same mapping in a new child, `pid`.
     pub fn fork(&self, pid: i32) -> Self {
@@ -593,6 +601,7 @@ impl ShmMapping {
             origin: self.origin,
             may_write: self.may_write,
             counted: core::mem::replace(&mut self.counted, false),
+            pid: self.pid,
             tree_reader: self.tree_reader.take(),
         }
     }
@@ -616,13 +625,13 @@ impl ShmMapping {
 impl Clone for ShmMapping {
     /// The hold of another piece of a split mapping.
     fn clone(&self) -> Self {
-        self.fork(current_pid())
+        self.fork(self.pid)
     }
 }
 impl Drop for ShmMapping {
     fn drop(&mut self) {
         if self.counted {
-            self.object.record_activity(false, current_pid());
+            self.object.record_activity(false, self.pid);
             self.object.maps.fetch_sub(1, Ordering::AcqRel);
         }
     }

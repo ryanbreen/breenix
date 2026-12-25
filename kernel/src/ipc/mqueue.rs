@@ -88,7 +88,12 @@ const NOTIFIED: u8 = 1;
 const REMOVED: u8 = 2;
 
 impl Delivery {
+    /// EINVAL for a queue whose messages cannot be as long as the cookie: a
+    /// receive needs room for mq_msgsize bytes only (mq_receive(3)).
     fn new(queue: Arc<MessageQueue>, cookie: &[u8; COOKIE_LEN]) -> Result<Self, u64> {
+        if queue.msgsize < COOKIE_LEN {
+            return Err(EINVAL as u64);
+        }
         let mut message = Vec::new();
         message.try_reserve_exact(COOKIE_LEN).map_err(|_| ENOMEM as u64)?;
         message.extend_from_slice(cookie);

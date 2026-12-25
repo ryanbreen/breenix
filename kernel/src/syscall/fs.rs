@@ -2669,6 +2669,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
         },
         content,
         position: core::sync::atomic::AtomicUsize::new(0),
+        reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
         owner: attrs.map_or_else(|| crate::fs::procfs::owner(path), |attrs| (attrs.uid, attrs.gid)),
     };
     let fd_kind = match alloc::sync::Arc::try_new(file) {

@@ -5,8 +5,8 @@ use crate::fd::{FdKind, FdTable, FileDescriptor, ProcfsFile};
 use crate::ipc::poll::{self, events::POLLIN};
 use crate::object::IpcFile;
 use crate::process::{limits::Limits, with_process_manager, Dirs, Ids, Manager, Namespaces, Process, MANAGER};
-use crate::syscall::{epoll::*, multiplex, SyscallResult};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use crate::syscall::{epoll::*, multiplex, userptr::UNMAPPED, SyscallResult};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const ADD: i32 = 1;
@@ -92,6 +92,32 @@ impl IpcFile for Counted {
     fn changes(&self) -> Option<(u64, u64)> {
         Some((self.0.load(Ordering::Relaxed), 0))
     }
+}
+
+/// A file that keeps no count of its changes, and has something to read or not.
+#[derive(Debug)]
+struct Uncounted(AtomicBool);
+impl IpcFile for Uncounted {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+    fn fill_stat(&self, _: &mut crate::syscall::fs::Stat) {}
+    fn poll_events(&self) -> i16 {
+        if self.0.load(Ordering::Relaxed) { POLLIN } else { 0 }
+    }
+}
+
+/// An open procfs file that holds "text".
+fn procfs_file() -> Arc<ProcfsFile> {
+    Arc::new(ProcfsFile {
+        source: crate::fs::procfs::ProcEntryType::Text,
+        inode: 1,
+        mode: 0o444,
+        content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text).unwrap(),
+        position: AtomicUsize::new(0),
+        reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
+        owner: (0, 0),
+    })
 }
 
 /// epoll(7): an interest goes when every descriptor for its open file
@@ -291,14 +317,7 @@ fn readiness_that_comes_before_the_sleep_is_not_missed() {
 #[test]
 fn a_nested_instance_reports_a_procfs_file() {
     in_process(|| {
-        let file = Arc::new(ProcfsFile {
-            source: crate::fs::procfs::ProcEntryType::Text,
-            inode: 1,
-            mode: 0o444,
-            content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text).unwrap(),
-            position: AtomicUsize::new(0),
-            owner: (0, 0),
-        });
+        let file = procfs_file();
         let fd = install(FileDescriptor::new(FdKind::ProcfsFile(file.clone())));
         let (outer, inner) = (epoll(), epoll());
         add(inner, fd, EPOLLIN);
@@ -309,6 +328,69 @@ fn a_nested_instance_reports_a_procfs_file() {
         assert_eq!(wait(inner, 8, 0), []);
         assert_eq!(wait(outer, 8, 0), []);
     });
+}
+
+/// epoll(7): an EPOLLET interest in an instance is news only when something
+/// changed in it. A procfs file, always the same, and a file that keeps no
+/// count but has nothing to read do not make an unread pipe news again.
+#[test]
+fn a_nested_instance_is_not_news_while_none_of_its_files_changed() {
+    in_process(|| {
+        let (outer, inner, (reader, writer)) = (epoll(), epoll(), pipe());
+        let uncounted = Arc::new(Uncounted(AtomicBool::new(false)));
+        let quiet = install(FileDescriptor::new(FdKind::Ipc(uncounted.clone())));
+        let text = install(FileDescriptor::new(FdKind::ProcfsFile(procfs_file())));
+        [reader, quiet, text].iter().for_each(|&fd| add(inner, fd, EPOLLIN));
+        add(outer, inner, EPOLLIN | EDGE);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        assert_eq!(wait(outer, 8, 0), []);
+        for _ in 0..2 {
+            assert_eq!(writer.lock().write(b"x"), Ok(1));
+            assert_eq!(wait(outer, 8, 0), [inner as u64]);
+            assert_eq!(wait(outer, 8, 0), []);
+        }
+        // Each of its changes may be missed once it is ready, so it is news.
+        uncounted.0.store(true, Ordering::Relaxed);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        assert_eq!(wait(outer, 8, 0), [inner as u64]);
+        // By itself too, a procfs file is news once.
+        let alone = epoll();
+        add(alone, text, EPOLLIN | EDGE);
+        assert_eq!(wait(alone, 8, 0), [text as u64]);
+        assert_eq!(wait(alone, 8, 0), []);
+    });
+}
+
+/// POSIX XSH 2.9.7: two reads of one open file description, through
+/// duplicated descriptors, each get a part of their own, also when the second
+/// starts while the first still copies. A read that faults takes none.
+#[test]
+fn concurrent_reads_of_a_procfs_file_share_no_part_and_skip_none() {
+    let file = procfs_file();
+    let read = |file: &ProcfsFile, during: &dyn Fn()| {
+        let mut bytes = Vec::new();
+        let copied = file.read(usize::MAX, 2, |at, chunk| {
+            assert_eq!(at, bytes.len());
+            during();
+            bytes.extend_from_slice(chunk);
+            Ok::<(), ()>(())
+        });
+        assert_eq!(copied, Ok(bytes.len()));
+        bytes
+    };
+    assert_eq!(file.read(usize::MAX, 2, |_, _| Err(())), Err(14));
+    let (done, second) = std::sync::mpsc::channel();
+    let first = read(&file, &|| {
+        let (file, done) = (file.clone(), done.clone());
+        std::thread::spawn(move || done.send(read(&file, &|| ())));
+        // Time for the second to end, if nothing holds it back.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    });
+    assert_eq!((first, second.recv().unwrap()), (b"te".to_vec(), b"xt".to_vec()));
+    assert_eq!(read(&file, &|| ()), b"");
+    // An `end` before the position leaves nothing.
+    assert_eq!(procfs_file().read(3, 9, |_, chunk| if chunk == b"tex" { Ok(()) } else { Err(()) }), Ok(3));
+    assert_eq!(file.read(3, 9, |_, _| Err(())), Ok(0));
 }
 
 /// Two calls with room for one event and two one-shot interests ready: the
@@ -334,6 +416,24 @@ fn a_wait_whose_event_was_taken_reports_the_next_one_ready() {
         assert_eq!(all, readers);
         assert_eq!(wait(epfd, 1, 0), []);
     });
+}
+
+/// epoll_wait(2) that cannot store its events (EFAULT) uses none of them up: the
+/// next call reports them, an edge-triggered and a one-shot interest too.
+#[test]
+fn events_that_could_not_be_stored_are_reported_by_the_next_wait() {
+    for once in [EDGE, ONE_SHOT] {
+        in_process(|| {
+            let (epfd, (reader, writer)) = (epoll(), pipe());
+            assert_eq!(writer.lock().write(b"x"), Ok(1));
+            add(epfd, reader, EPOLLIN | once);
+            for _ in 0..2 {
+                assert_eq!(sys_epoll_pwait(epfd, UNMAPPED, 1, 0, 0, 0), SyscallResult::Err(14));
+            }
+            assert_eq!(wait(epfd, 8, 0), [reader as u64]);
+            assert_eq!(wait(epfd, 8, 0), []);
+        });
+    }
 }
 
 /// Calls with room for one event go round all of the ready files.

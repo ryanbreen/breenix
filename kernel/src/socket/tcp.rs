@@ -250,9 +250,9 @@ impl TcpSock {
         }
     }
 
-    /// connect to AF_UNSPEC (Linux's tcp_disconnect): abort a connection, with
-    /// a reset where the peer needs one, or stop listening, and return to the
-    /// address bind() gave, or to unbound.
+    /// connect() to AF_UNSPEC: end the connection with a reset, or the
+    /// listening, and leave a socket that may connect again (connect(2)), at
+    /// the address bind gave it if that is still free.
     fn disconnect(&self, sk: &Socket) -> Result<(), i32> {
         let reuse = sk.common.reuseaddr();
         let mut inner = self.inner.lock();
@@ -316,8 +316,8 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
     })
 }
 
-/// SO_LINGER with a positive time: wait, at most that long, for the peer to
-/// acknowledge the FIN, as Linux's tcp_close does. A signal ends the wait.
+/// SO_LINGER's wait in close (POSIX XSH 2.10.16): until the peer has
+/// acknowledged everything through our FIN, a signal, or `seconds` seconds.
 fn linger_close(sk: &Socket, conn: &ConnectionId, seconds: u32) {
     // Only a process's own close lingers: a kernel thread that dropped the
     // last reference (ktcptimerd delivering a notice) must not stall on it.
@@ -670,7 +670,7 @@ impl ProtoOps for TcpSock {
                 }
             }
             // A connection the table has let go of is closed both ways.
-            TcpSockState::Connected(conn) => tcp::tcp_poll_events(&conn)
+            TcpSockState::Connected(conn) => tcp::tcp_readiness(&conn)
                 .unwrap_or(POLLIN | POLLOUT | POLLHUP | POLLRDHUP),
         }
     }
@@ -722,23 +722,22 @@ impl ProtoOps for TcpSock {
     }
 }
 
-/// recv(MSG_OOB): the urgent byte, flagged MSG_OOB, or MSG_TRUNC when the
-/// buffer has no room for it (it is read all the same, as on Linux).
+/// recv(MSG_OOB): the urgent byte alone, and never a wait for it. Its room is
+/// made first, so that a failure leaves the byte to be read.
 fn recv_oob(conn: &ConnectionId, msg: &mut RecvMsg, peek: bool) -> Result<usize, i32> {
-    let copy = msg.cap > 0 && msg.flags & MSG_TRUNC == 0;
-    if copy && msg.data.try_reserve_exact(1).is_err() {
+    if msg.cap == 0 {
+        return Ok(0);
+    }
+    let discard = msg.flags & MSG_TRUNC != 0;
+    if !discard && msg.data.try_reserve_exact(1).is_err() {
         return Err(errno::ENOMEM);
     }
-    let Some(byte) = tcp::tcp_recv_oob(conn, peek)? else {
+    let Some(byte) = tcp::tcp_take_urgent(conn, peek)? else {
         return Ok(0);
     };
-    msg.out_flags |= MSG_OOB;
-    if msg.cap == 0 {
-        msg.out_flags |= MSG_TRUNC;
-        return Ok(0);
-    }
-    if copy {
+    if !discard {
         msg.data.push(byte);
     }
+    msg.out_flags |= MSG_OOB;
     Ok(1)
 }

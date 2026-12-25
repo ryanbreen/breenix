@@ -104,9 +104,30 @@ pub struct ProcfsFile {
     /// What the file held when it was opened. The frames and kmem reports hold
     /// a boot-reserved slot until the last descriptor closes (`procfs::report`).
     pub content: crate::fs::procfs::Content,
+    /// Where the next read starts. Only the read that holds `reading` moves it.
     pub position: AtomicUsize,
+    pub(crate) reading: crate::ipc::sleep_mutex::SleepMutex<()>,
     /// The entry's user and group (`procfs::owner`).
     pub owner: (u32, u32),
+}
+
+impl ProcfsFile {
+    /// read(2): `copy` out at most `count` bytes from the position, none of them
+    /// at `end` or past it, and move the position by as many. Reads through other
+    /// descriptors of the description wait, so that each gets a part of its own
+    /// (POSIX XSH 2.9.7). The position stays when `copy` faults. Call it as
+    /// `SleepMutex::enter`.
+    pub(crate) fn read<E>(
+        &self, end: usize, count: usize, copy: impl FnMut(usize, &[u8]) -> Result<(), E>,
+    ) -> Result<usize, u64> {
+        let _reading = self.reading.enter()?;
+        let from = self.position.load(Ordering::Acquire);
+        let count = count.min(end.saturating_sub(from));
+        // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
+        let copied = self.content.read_with(from, count, copy).map_err(|_| crate::syscall::errno::EFAULT as u64)?;
+        self.position.store(from + copied, Ordering::Release);
+        Ok(copied)
+    }
 }
 
 /// Types of file descriptors
