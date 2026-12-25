@@ -1,3 +1,7 @@
+/// Whether the machine would stop with this process. Any other runner ends when it is
+/// done, for whoever started it.
+fn is_pid_one() -> bool { process::getpid().is_ok_and(|pid| pid.raw() == 1) }
+
 impl Suite {
     fn records_memory(&self, scoped: bool, only: Option<&str>) -> bool {
         scoped && self.id == "gui-apps" || only.is_none() && process::getpid().is_ok_and(|pid| pid.raw() == 1)
@@ -27,6 +31,10 @@ impl Suite {
                 emit(&std::format!("SUITE_SEQUENCE READY {}", self.id));
                 sequence::finish();
             }
+            process::exit(if failed == 0 && reclaimed { 0 } else { 1 });
+        }
+        // Another suite of the sequence still replaces this one.
+        if !is_pid_one() && (only.is_some() || !sequenced) {
             process::exit(if failed == 0 && reclaimed { 0 } else { 1 });
         }
     }

@@ -127,6 +127,28 @@ fn publishes_before_exit() {
     assert_eq!(*EVENTS.lock().unwrap(), ["elapsed", "finalize", "exit"]);
 }
 
+/// PID 1 goes on to idle under its final panel. A suite started from a shell ends.
+#[test]
+fn only_pid_one_stays() {
+    for (pid, expected) in [
+        (1, &["elapsed", "finalize", "draw", "upload"][..]),
+        (9, &["elapsed", "finalize", "draw", "upload", "exit"][..]),
+    ] {
+        EVENTS.lock().unwrap().clear();
+        PID.store(pid, Ordering::Relaxed);
+        let stayed = std::panic::catch_unwind(|| {
+            Suite {
+                id: "files-io",
+                defer_display: false,
+            }
+            .finish(false)
+        });
+        assert_eq!(stayed.is_ok(), pid == 1);
+        assert_eq!(*EVENTS.lock().unwrap(), expected);
+    }
+    EVENTS.lock().unwrap().clear();
+}
+
 include!("../../libs/libbreenix/src/suite_finish.rs");
 #[test]
 fn ownership_boundary() {

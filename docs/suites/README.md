@@ -830,8 +830,9 @@ progress bar per category and each case marked pending, running, pass, fail or s
 category with more cases than fit shows a window of them that follows the run (the running
 case, then failures, then its neighbours) and a row counting the rest. The suite takes the
 display back before every update, so a case that took it cannot leave the panel stale.
-When every case has run it prints the DONE line, leaves the final panel up and idles; it
-never exits. On x86-64 the production kernel gives the display owner the bootloader's
+When every case has run it prints the DONE line. As PID 1 it then leaves the final panel up,
+idles, and never exits. Started any other way, as from a shell, it exits with 0 if it passed
+and with 1 if not. On x86-64 the production kernel gives the display owner the bootloader's
 framebuffer (and stops drawing its own log there), so the panel uses that framebuffer.
 
 ## Files & I/O
