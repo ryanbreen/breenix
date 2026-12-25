@@ -7,18 +7,20 @@ use crate::syscall::errno::{EACCES, EINTR, EIO, EISDIR};
 #[cfg(not(test))]
 use crate::exec_elf::{Image, MappedElf, Purpose};
 #[cfg(not(test))]
-use crate::fs::{namei::Resolved, vfs::held_names::HeldName};
+use crate::fs::{namei::Resolved, vfs::{held_names::HeldName, mount, mount_table::MountHold}};
 #[cfg(not(test))]
 use alloc::{sync::Arc, vec::Vec};
 
 /// The file a process runs, held from exec to exit. `/proc/<pid>/exe` names
 /// it as it is called now, and opens it when it has no name left
-/// (proc_pid_exe(5)).
+/// (proc_pid_exe(5)). The mount it was found through is busy meanwhile
+/// (umount(2), EBUSY), and an open through the link has that mount's flags.
 #[cfg(not(test))]
 #[derive(Debug)]
 pub struct Executable {
     pub(crate) name: Arc<HeldName>,
     node: Arc<VNode>,
+    mount: MountHold,
 }
 
 #[cfg(not(test))]
@@ -26,24 +28,29 @@ impl Executable {
     /// The file `node`, which `path`, a physical absolute pathname, found in
     /// mount `mount`.
     pub fn new(mount: usize, node: Arc<VNode>, path: &[u8]) -> Result<Arc<Self>, Errno> {
-        Self::named(HeldName::new(mount, node.ino, path)?, node)
+        Self::held(HeldName::new(mount, node.ino, path)?, node, mount::hold(mount, false)?)
     }
 
-    fn named(name: Arc<HeldName>, node: Arc<VNode>) -> Result<Arc<Self>, Errno> {
-        Arc::try_new(Self { name, node }).map_err(|_| Errno(crate::syscall::errno::ENOMEM))
+    fn held(name: Arc<HeldName>, node: Arc<VNode>, mount: MountHold) -> Result<Arc<Self>, Errno> {
+        Arc::try_new(Self { name, node, mount }).map_err(|_| Errno(crate::syscall::errno::ENOMEM))
     }
 
     /// The program a pathname walk found. A walk through a descriptor's link
-    /// has the name the file was opened by, not the link's.
+    /// has the name the file was opened by, not the link's, and the mount it
+    /// was opened through, which can have left the table.
     fn resolved(found: &Resolved<Vec<u8>>, node: &Arc<VNode>) -> Result<Arc<Self>, Errno> {
         let opened = found.held.as_ref().and_then(|held| match &held.kind {
             crate::ipc::fd::FdKind::RegularFile(file) => file.name.clone(),
             _ => None,
         });
-        match opened {
-            Some(name) => Self::named(name, node.clone()),
-            None => Self::new(found.mount().map_or(node.mount, |mount| mount.0), node.clone(), &found.path),
-        }
+        let Some(name) = opened else {
+            return Self::new(found.mount().map_or(node.mount, |mount| mount.0), node.clone(), &found.path);
+        };
+        let mount = match found.held.as_ref().and_then(|held| held.mount()) {
+            Some(mount) => mount.again(),
+            None => mount::hold(name.mount, false)?,
+        };
+        Self::held(name, node.clone(), mount)
     }
 
     /// The physical absolute pathname as of the last rename.
@@ -58,7 +65,7 @@ impl Executable {
             Some(self.name.clone()),
             None,
             0,
-            super::mount::hold(self.name.mount, false).ok(),
+            Some(self.mount.again()),
         )
     }
 }
