@@ -27,5 +27,6 @@ pub unsafe extern "C" fn __breenix_libc_init(stack: *const usize) {
         environ = envp.cast_mut().cast();
         startup_auxv::initialize(envp);
         crate::pthread::startup(envp);
+        crate::stdio::file::configure_standard_streams();
     }
 }
