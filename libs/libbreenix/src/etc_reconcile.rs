@@ -256,7 +256,10 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
     let mut writer = Writer(checkpoint);
     let mut conflicts = Vec::new();
     for (name, (bytes, mode)) in &files {
-        if previous.0 == generation && !machine_owned(name) { continue; }
+        // This image's default was already decided on. A program update can
+        // bring a new default into the same generation; that one was not.
+        if previous.0 == generation && !machine_owned(name)
+            && previous.1.get(name) == Some(&digest(bytes)) { continue; }
         let path = writer.parents(&etc, name, stage.is_none())?;
         if matches!(name.as_str(), "passwd" | "group" | "shadow") { continue; }
         // The default could grant what the waiting policy does not.
@@ -287,7 +290,6 @@ fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&
     let missing = if conflicts.iter().any(|name| name == SERVICES) { missing_programs(root, &path_text(&etc.join(SERVICES))) } else { Vec::new() };
     if stage.is_some() { return Ok(Report { conflicts, restored, missing, staged: true }); }
     for (name, hash) in &previous.1 {
-        if previous.0 == generation { break; }
         if files.contains_key(name) || machine_owned(name) { continue; }
         let path = writer.parents(&etc, name, true)?;
         if exists(&path)? && io(fs::symlink_metadata(&path), &path)?.is_file() && digest(&regular(&path)?) == *hash {
@@ -575,6 +577,28 @@ mod tests {
         assert_eq!(tree.read("etc/local"), b"operator edit\0\xff");
         assert_eq!(tree.read("etc/local.factory"), b"old");
         assert!(String::from_utf8(tree.read("etc/passwd")).unwrap().contains("operator:x:1000"));
+    }
+
+    #[test]
+    fn a_default_that_changes_within_one_generation_reaches_etc_once() {
+        let tree = Tree::new();
+        for name in ["unchanged", "local", "removed", "gone"] { tree.factory(name, b"old"); }
+        tree.apply("one");
+        tree.put("etc/local", b"operator edit");
+        fs::remove_file(tree.0.join("etc/removed")).unwrap();
+        // What the operator did stays as it is while the defaults stay.
+        assert_eq!(reconcile(&tree.0, "one", &mut || Ok(())).unwrap(), Report::default());
+        assert!(!tree.0.join("etc/removed").exists());
+        // A program update brings new defaults, with the same generation.
+        tree.factory("unchanged", b"new"); tree.factory("local", b"new"); tree.factory("added", b"new");
+        fs::remove_file(tree.0.join("usr/share/factory/etc/gone")).unwrap();
+        assert_eq!(reconcile(&tree.0, "one", &mut || Ok(())).unwrap().conflicts, ["local"]);
+        assert_eq!(tree.read("etc/unchanged"), b"new");
+        assert_eq!(tree.read("etc/added"), b"new");
+        assert_eq!(tree.read("etc/local"), b"operator edit");
+        assert_eq!(tree.read("etc/local.factory"), b"new");
+        assert!(!tree.0.join("etc/gone").exists() && !tree.0.join("etc/removed").exists());
+        assert_eq!(reconcile(&tree.0, "one", &mut || Ok(())).unwrap(), Report::default());
     }
 
     #[test]

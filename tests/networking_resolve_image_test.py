@@ -70,6 +70,8 @@ class ResolverImageTests(unittest.TestCase):
             shutil.copy2(ROOT / 'docs/suites/frames/PROVENANCE.json', repo / 'docs/suites/frames')
             # The Docker fixture only records argv, so its output has no filesystem to inspect.
             (repo / 'scripts/check-layout.py').write_text('# layout is exercised by the disk read-back case\n')
+            (repo / 'scripts/time-zones.sh').write_text('#!/bin/sh\n: > "$1/UTC"\n')
+            (repo / 'scripts/time-zones.sh').chmod(0o755)
             (repo / 'scripts/userspace-manifest.py').write_text('# fixture: manifest verified\n')
             # The image's manual pages are Wonderland's and Breenix's own.
             (repo / 'userland').symlink_to(ROOT / 'userland', target_is_directory=True)

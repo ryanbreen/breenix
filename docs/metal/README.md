@@ -1307,7 +1307,8 @@ A stream line over 4096 bytes is discarded through its newline and records
 `lost lines=1` with the stream and reason. init counts failed pipe-log writes and
 reports them on the next successful write. An unavailable log sink does not block
 service startup: init drains the pipes, counts discarded lines and retries the sink.
-syslogd takes the messages of logger(1) and syslog(3) at `/dev/log` and writes them as
+syslogd takes the messages of logger(1) and of the commands that log at `/dev/log`, a link to
+the socket `/run/log`, and writes them as
 `/etc/syslog.conf` says: those of the auth facilities to `/var/log/auth.log`, the others to
 `/var/log/syslog`. blogd rotates both files at 1 MiB and keeps four archives of each.
 blogd drains `/dev/kmsg` to learn whether the kernel logged anything, and only then, or after

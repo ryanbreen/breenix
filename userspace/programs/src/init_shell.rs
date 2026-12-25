@@ -30,7 +30,7 @@ use libbreenix::process::{
     wifexited, wexitstatus, wifsignaled, wifstopped, wtermsig,
     ForkResult, WNOHANG, WUNTRACED,
 };
-use libbreenix::signal::{sigaction, Sigaction, SIGINT, SIGQUIT, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU};
+use libbreenix::signal::{sigaction, Sigaction, SIGINT, SIGQUIT, SIGCHLD, SIGCONT, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU};
 use libbreenix::termios::{
     self, Termios, tcgetattr, tcsetattr, tcsetpgrp, TCSANOW,
     lflag, iflag, oflag,
@@ -1575,10 +1575,11 @@ fn setup_signal_handlers() {
 const JOB_STOP_SIGNALS: [i32; 3] = [SIGTSTP, SIGTTIN, SIGTTOU];
 
 /// Restore the default disposition of the signals the shell ignores, in a forked child
-/// before it runs a job: an ignored disposition would survive exec.
+/// before it runs a job: an ignored disposition would survive exec. Rust's runtime ignores
+/// SIGPIPE.
 fn default_job_signals() {
     let default = Sigaction::default_action();
-    for sig in JOB_STOP_SIGNALS {
+    for sig in JOB_STOP_SIGNALS.into_iter().chain([SIGPIPE]) {
         let _ = sigaction(sig, Some(&default), None);
     }
 }
