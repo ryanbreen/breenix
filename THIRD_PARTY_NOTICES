@@ -88,6 +88,34 @@ records the original procedural icon artwork. They are not additional
 third-party font distributions. Embedded DejaVu TTFs in library and userspace
 programs are covered by the DejaVu entry above.
 
+## Code that follows "Writing an OS in Rust"
+
+Breenix began, and began again in May 2025, by following the tutorials
+[Writing an OS in Rust](https://os.phil-opp.com) by Philipp Oppermann. Their code
+is in [phil-opp/blog_os](https://github.com/phil-opp/blog_os).
+
+Copyright (c) 2019 Philipp Oppermann
+
+The project offers its code under MIT OR Apache-2.0, and Breenix takes it under
+MIT: [text](licenses/MIT-blog_os.txt). That license does not cover the project's
+`blog/content` folder, which holds the posts and has its own terms.
+
+No file here is marked as a copy. The list comes from the history of each file,
+and not from a comparison with the tutorials' code.
+
+- Most of `kernel/src/framebuffer.rs` and `src/main.rs`, and parts of `build.rs`,
+  `src/bin/qemu-bios.rs`, and `src/bin/qemu-uefi.rs`, date from the start in May
+  2025, and may hold such code. So may the crate attributes at the top of
+  `kernel/src/main.rs`.
+- Parts of `kernel/src/task/executor.rs` and `kernel/src/task/mod.rs` (the tasks,
+  their executor, and its waker) match Breenix's version of 2020, which followed
+  the tutorials.
+- Parts of `kernel/src/gdt.rs`, `kernel/src/interrupts.rs`,
+  `kernel/src/memory/paging.rs`, `kernel/src/serial.rs` (the print macros),
+  `kernel/src/serial/rx.rs`, `kernel/src/lib.rs` and
+  `kernel/tests/serial_test.rs` (the test runner and the exit from QEMU), and
+  `x86_64-breenix.json` may hold such code, from the same version.
+
 ## Toolchain patches
 
 Each patch below changes a few lines of another project, whose source is not in
