@@ -10,7 +10,7 @@
 //! 3. boot.S sets up stack, MMU, and calls `secondary_cpu_entry_rust()`
 //! 4. Rust entry initializes per-CPU data, GIC, timer, creates idle thread
 
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 /// Maximum number of CPUs supported.
 pub const MAX_CPUS: usize = 8;
@@ -132,20 +132,11 @@ pub fn set_stack_base_phys(addr: u64) {
     }
 }
 
-/// Number of CPUs currently online (starts at 1 for the boot CPU).
+/// How many CPUs are online, and by that which: CPUs 0 to `CPUS_ONLINE` - 1. The
+/// scheduler places threads by the number alone, so a CPU may join only when all
+/// below it have (`wait_to_join`). One word answers both questions, so the two
+/// answers never differ.
 static CPUS_ONLINE: AtomicU64 = AtomicU64::new(1);
-
-/// Per-CPU online status flags.
-static CPU_ONLINE: [AtomicBool; MAX_CPUS] = [
-    AtomicBool::new(true), // CPU 0 is online at boot
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-];
 
 const BRINGUP_STAGE_NOT_STARTED: u32 = 0;
 const BRINGUP_STAGE_RUST_ENTRY: u32 = 1;
@@ -535,10 +526,29 @@ pub fn cpus_online() -> u64 {
 
 /// Check if a specific CPU is online.
 pub fn is_cpu_online(cpu_id: usize) -> bool {
-    if cpu_id >= MAX_CPUS {
-        return false;
+    (cpu_id as u64) < cpus_online()
+}
+
+/// Wait until each CPU below `cpu_id` is online, which makes this one the next.
+///
+/// If one of them never comes, neither does this one: it sleeps here for good,
+/// and CPU 0 reports it as offline at the stage before this. Work is placed on
+/// CPUs 0 to `cpus_online()` - 1, so a CPU above a missing one could not be
+/// given any, and with it in the count the missing one would be.
+fn wait_to_join(cpu_id: usize) {
+    while cpus_online() < cpu_id as u64 {
+        // SAFETY: sleeps until an event. `join` sends one after it counts, and
+        // one that comes between the test and this instruction ends it at once
+        // (Arm ARM, "Wait for Event").
+        unsafe { core::arch::asm!("wfe", options(nomem, nostack, preserves_flags)) };
     }
-    CPU_ONLINE[cpu_id].load(Ordering::Acquire)
+}
+
+/// Count this CPU, whose turn it is, as online, and wake the one after it.
+fn join() {
+    CPUS_ONLINE.fetch_add(1, Ordering::Release);
+    // SAFETY: a barrier, so that the count is seen before the event, and the event.
+    unsafe { core::arch::asm!("dsb ish", "sev", options(nostack, preserves_flags)) };
 }
 
 /// Secondary CPU entry point.
@@ -599,6 +609,7 @@ pub extern "C" fn secondary_cpu_entry_rust(cpu_id: u64) -> ! {
         }
     }
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_GIC_CPU_INTERFACE_INITIALIZED);
+    wait_to_join(cpu_id as usize);
 
     // It can name itself, and will come online: publish its slab magazines
     // before it joins the scheduler (E1 plan, 5.4a).
@@ -621,11 +632,8 @@ pub extern "C" fn secondary_cpu_entry_rust(cpu_id: u64) -> ! {
     // unmask is therefore guaranteed to run. This is the same bootstrap-handoff
     // invariant enforced for CPU 0's first userspace dispatch in main_aarch64.rs.
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_INTERRUPT_HANDOFF_READY);
-    if (cpu_id as usize) < MAX_CPUS {
-        CPU_ONLINE[cpu_id as usize].store(true, Ordering::Release);
-    }
     set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_ONLINE);
-    CPUS_ONLINE.fetch_add(1, Ordering::Release);
+    join();
 
     // This CPU's AHCI completion poller, on a controller whose completions
     // raise no interrupt this kernel takes, starts as the CPU comes online and

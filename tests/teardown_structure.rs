@@ -12218,21 +12218,18 @@ fn aarch64_exit_kick_waits_are_progress_bounded() {
     let interrupt_handoff_ready = secondary_entry
         .find("BRINGUP_STAGE_INTERRUPT_HANDOFF_READY")
         .expect("secondary interrupt-handoff-ready stage");
-    let online_flag = secondary_entry
-        .find("CPU_ONLINE[cpu_id as usize].store(true, Ordering::Release);")
-        .expect("secondary per-CPU online publication");
     let online_stage = secondary_entry
         .find("set_bringup_stage(cpu_id as usize, BRINGUP_STAGE_ONLINE);")
         .expect("secondary online stage publication");
-    let online_count = secondary_entry
-        .find("CPUS_ONLINE.fetch_add(1, Ordering::Release);")
-        .expect("secondary online-count publication");
+    // The count is the one word that says which CPUs are online.
+    let online_count = secondary_entry.find("join();").expect("secondary online-count publication");
+    assert!(function_body(&smp, "join").contains("CPUS_ONLINE.fetch_add(1, Ordering::Release);"));
+    assert!(function_body(&smp, "is_cpu_online").contains("cpus_online()"));
     let interrupt_enable = secondary_entry
         .find("super::cpu::enable_interrupts();")
         .expect("secondary interrupt enable");
     assert!(
-        interrupt_handoff_ready < online_flag
-            && online_flag < online_stage
+        interrupt_handoff_ready < online_stage
             && online_stage < online_count
             && online_count < interrupt_enable,
         "secondary readiness and online state must be published before a pending IRQ can schedule away the bootstrap continuation"

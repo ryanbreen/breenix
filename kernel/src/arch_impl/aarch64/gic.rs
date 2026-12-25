@@ -573,7 +573,7 @@ pub fn init_cpu_interface_secondary() -> bool {
 
             // The interface comes last. While its redistributor sleeps, the
             // interface has nothing to talk to (`init_gicv3_redistributor`).
-            if !validate_gicr_range_for_cpu(cpu_id) || !init_gicv3_redistributor(cpu_id) {
+            if !init_gicv3_redistributor(cpu_id) {
                 return false;
             }
             init_gicv3_cpu_interface(false);
@@ -657,15 +657,8 @@ impl InterruptController for Gicv2 {
         if irq_num < 32 {
             // SGI/PPI: on GICv3, use GICR; on GICv2, use GICD
             if version >= 3 {
-                // Enable in GICR_ISENABLER0 for current CPU
-                if !GICR_VALID.load(Ordering::Relaxed) {
-                    return; // No valid GICR — skip
-                }
-                let cpu_id = get_cpu_id_from_mpidr();
-                if !validate_gicr_range_for_cpu(cpu_id) {
-                    return; // No redistributor for this CPU
-                }
-                if let Some(rd_base) = gicr_init_rd_base_for_cpu(cpu_id) {
+                // In this CPU's own redistributor. A CPU without one never gets here.
+                if let Some(rd_base) = gicr_rd_base_for_cpu(get_cpu_id_from_mpidr()) {
                     gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ISENABLER0, 1 << irq_num);
                 }
             } else {
@@ -719,14 +712,7 @@ impl InterruptController for Gicv2 {
         if irq_num < 32 {
             let version = ACTIVE_GIC_VERSION.load(Ordering::Relaxed);
             if version >= 3 {
-                if !GICR_VALID.load(Ordering::Relaxed) {
-                    return; // No valid GICR — skip
-                }
-                let cpu_id = get_cpu_id_from_mpidr();
-                if !validate_gicr_range_for_cpu(cpu_id) {
-                    return; // No redistributor for this CPU
-                }
-                if let Some(rd_base) = gicr_init_rd_base_for_cpu(cpu_id) {
+                if let Some(rd_base) = gicr_rd_base_for_cpu(get_cpu_id_from_mpidr()) {
                     gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ICENABLER0, 1 << irq_num);
                 }
             } else {
@@ -1462,7 +1448,8 @@ fn gicr_write_at_rd_base(rd_base_phys: usize, offset: usize, value: u32) {
 
 /// Each CPU's redistributor, by its RD_base frame's physical address; 0 for one
 /// that was not found. Written by `init_gicr_rdist_map` before the other CPUs
-/// start.
+/// start, and the only source of these addresses: one worked out from the CPU's
+/// number could be another CPU's, which answers in the same way.
 static GICR_RD_BASES: [AtomicUsize; GICR_RDIST_SLOTS] =
     [const { AtomicUsize::new(0) }; GICR_RDIST_SLOTS];
 
@@ -1475,22 +1462,8 @@ fn gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
     }
 }
 
-fn fallback_gicr_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
-    let gicr_size = crate::platform_config::gicr_size() as usize;
-    let max_redists = if gicr_size > 0 {
-        gicr_size / GICR_FRAME_SIZE
-    } else {
-        0
-    };
-    if max_redists > 0 && cpu_id >= max_redists {
-        None
-    } else {
-        Some(crate::platform_config::gicr_base_phys() as usize + cpu_id * GICR_FRAME_SIZE)
-    }
-}
-
 /// The affinity found for `cpu_id`'s redistributor, 0 for none. CPU 0's is 0
-/// too, which the caller's fallback gives as well.
+/// too, and what the caller puts in place of 0 is the same for it.
 fn mapped_gicr_affinity(cpu_id: usize) -> u64 {
     match gicr_rd_base_for_cpu(cpu_id) {
         // GICR_TYPER's upper word is the affinity. All but Aff3 are where
@@ -1498,29 +1471,6 @@ fn mapped_gicr_affinity(cpu_id: usize) -> u64 {
         Some(rd_base) => gicr_read_at_rd_base(rd_base, GICR_TYPER_AFFINITY) as u64,
         None => 0,
     }
-}
-
-fn gicr_init_rd_base_for_cpu(cpu_id: usize) -> Option<usize> {
-    gicr_rd_base_for_cpu(cpu_id).or_else(|| fallback_gicr_rd_base_for_cpu(cpu_id))
-}
-
-fn validate_gicr_range_for_cpu(cpu_id: usize) -> bool {
-    let gicr_size = crate::platform_config::gicr_size() as usize;
-    let max_redists = if gicr_size > 0 {
-        gicr_size / GICR_FRAME_SIZE
-    } else {
-        0
-    };
-    if max_redists > 0 && cpu_id >= max_redists {
-        crate::serial_println!(
-            "[gic] CPU {} (MPIDR Aff0) exceeds GICR region ({} redistributors), skipping GIC init",
-            cpu_id,
-            max_redists
-        );
-        return false;
-    }
-
-    true
 }
 
 /// Find the redistributors of CPUs 0 to `max_cpus` - 1. Runs on the boot CPU,
@@ -1540,10 +1490,11 @@ pub fn init_gicr_rdist_map(max_cpus: usize) {
     let size = crate::platform_config::gicr_size() as usize;
     let mut rd_base = start;
     // A region whose last redistributor does not say so ends with its reported
-    // size, or after as many as Breenix can use. Where it is larger than its
-    // redistributors, the rest may read as 0, which is CPU 0's affinity too, so
-    // the first that matches is the CPU's.
-    for _ in 0..GICR_RDIST_SLOTS {
+    // size, or without one after as many as Breenix can use. Where it is larger
+    // than its redistributors, the rest may read as 0, which is CPU 0's affinity
+    // too, so the first that matches is the CPU's.
+    let most = if size != 0 { size / GICR_FRAME_SIZE } else { GICR_RDIST_SLOTS };
+    for _ in 0..most {
         if size != 0 && rd_base + GICR_FRAME_SIZE > start + size {
             break;
         }
@@ -1631,13 +1582,10 @@ fn init_gicv3_distributor() {
 /// redistributor awake before any ICC register but ICC_SRE_EL1 is written. The
 /// inter-processor interrupts are enabled here, and a timer's by its own set-up.
 ///
-/// False when the CPU has no redistributor, or one that stays asleep. Either way
-/// no interrupt reaches the CPU, and nothing more is set up.
+/// False when no redistributor names the CPU, or the one that does stays asleep.
+/// Either way no interrupt reaches the CPU, and nothing more is set up.
 fn init_gicv3_redistributor(cpu_id: usize) -> bool {
-    if !GICR_VALID.load(Ordering::Acquire) {
-        return false;
-    }
-    let Some(rd_base) = gicr_init_rd_base_for_cpu(cpu_id) else {
+    let Some(rd_base) = gicr_rd_base_for_cpu(cpu_id) else {
         crate::serial_println!("[gic] CPU {}: no redistributor", cpu_id);
         return false;
     };
