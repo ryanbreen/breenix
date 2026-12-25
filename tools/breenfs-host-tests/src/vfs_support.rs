@@ -14,7 +14,10 @@ pub mod syscall {
 #[path = "../../vfs-host-tests/src/attribute_support.rs"]
 mod attribute_support;
 pub struct HostCwd;
-impl HostCwd { pub fn umask(&self) -> u32 { 0 } }
+impl HostCwd {
+    pub fn share(&self) -> Self { Self }
+    pub fn umask(&self) -> u32 { 0 }
+}
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 #[path = "../../../kernel/src/fs/permissions.rs"]

@@ -66,7 +66,16 @@ mod block_driver {{
         Ok((sector == 0).then_some(()))
     }}
 }}
-struct VirtioBlockWrapper {{ block_size: usize, device_index: usize }}
+// The disk counters behind /proc/diskstats are not what this probe is about.
+struct Stats;
+enum Kind {{ Read, Write }}
+struct Request;
+impl Request {{
+    fn begin(_: Option<&'static Stats>, _: Kind) -> Self {{ Self }}
+    fn completed(self, _: usize) {{}}
+    fn started(self) {{}}
+}}
+struct VirtioBlockWrapper {{ block_size: usize, device_index: usize, stats: Option<&'static Stats> }}
 impl VirtioBlockWrapper {{
     fn num_blocks(&self) -> u64 {{ 1_000_000 }}
     {method}
@@ -74,7 +83,7 @@ impl VirtioBlockWrapper {{
     {start}
 }}
 fn main() {{
-    let wrapper = VirtioBlockWrapper {{ block_size: 512, device_index: 0 }};
+    let wrapper = VirtioBlockWrapper {{ block_size: 512, device_index: 0, stats: None }};
     let error = wrapper.read_blocks(444976, 32, &mut [0; 16384]).unwrap_err();
     assert_eq!(INPUT.load(Relaxed), 0);
     wrapper.read_blocks(0, 2, &mut [0; 4096]).unwrap();

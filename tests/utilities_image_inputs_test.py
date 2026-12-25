@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # sit in one delimited block of assignments, and elsewhere it may name them only through these
 # identifiers and its toolchain/no-musl case.
 SCANNER = 'scripts/sdk-suite.py'
+# These build tests to run in a Linux container, and nothing that an image or the SDK holds:
+# Wonderland's guard of native test runs, reached through a link, and the shell acid battery.
+CONTAINER_TESTS = {'scripts/host_safety.py', 'scripts/shell-acid.py'}
 MARKS_BEGIN = '# Clean-room marks: begin.'
 MARKS_END = '# Clean-room marks: end.'
 MARK_NAMES = {'MUSL_MARKS', 'GLIBC_MARKS', 'OTHER_LIBC_MARKS', 'MUSL_LIBM_SYMBOLS', 'MUSL_LIBM_BYTES'}
@@ -42,7 +45,7 @@ class ImageInputsTests(unittest.TestCase):
         self.assertIn(SCANNER.encode(), names)
         for name in filter(None, names):
             path = ROOT / name.decode()
-            if path.is_file():
+            if path.is_file() and name.decode() not in CONTAINER_TESTS:
                 text = path.read_text()
                 if name.decode() == SCANNER:
                     text = without_scanner_marks(text)
