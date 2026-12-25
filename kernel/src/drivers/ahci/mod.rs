@@ -504,7 +504,7 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
     use crate::task::park::{self, WaitEnd, WaitMode};
     if !read {
         // The owner releases the slot after command retirement or recovery.
-        if !PORT_WRITE_WAITERS[port].wait(|| PORT_IO_OWNER[port].load(Ordering::Acquire) == 0) {
+        if !PORT_WRITE_WAITERS[port].wait(None, || PORT_IO_OWNER[port].load(Ordering::Acquire) == 0) {
             return Err((AhciReadError::WaitPublication, owner));
         }
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
@@ -558,6 +558,8 @@ fn end_port_io(port: usize, port_guard: PortIoGuard) {
 fn write_admission_error((error, _): (AhciReadError, u64)) -> BlockError {
     match error {
         AhciReadError::AdmissionTimeout => BlockError::Timeout,
+        // Only a kill ends a writer's wait for the port.
+        AhciReadError::WaitPublication => BlockError::KillClaimed,
         // The caller rule's refusals (design §6) surface as EIO.
         AhciReadError::NotSleepable | AhciReadError::EarlyBootPortOwned | AhciReadError::CompletionNotReady => {
             BlockError::AhciRead(error)

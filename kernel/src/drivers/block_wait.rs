@@ -11,7 +11,7 @@ use crate::sync::IrqSpinLock;
 use crate::task::event_queue::Hooks;
 use crate::task::park::{self, Arrival};
 use crate::task::park_core::ParkHooks;
-use crate::task::thread::{self, KillCustody};
+use crate::task::thread::KillCustody;
 use crate::task::waitqueue::KernelHooks;
 
 struct Waiter {
@@ -58,11 +58,10 @@ impl Waiters {
         Some(waiter.tid)
     }
 
-    /// True if the waiter was still linked. Otherwise a waker already
-    /// selected it.
-    fn remove(&mut self, waiter: &Waiter) -> bool {
+    /// Unlink the waiter, if no waker has selected it.
+    fn remove(&mut self, waiter: &Waiter) {
         if !waiter.linked.get() {
-            return false;
+            return;
         }
         let target = NonNull::from(waiter);
         let mut previous: Link = None;
@@ -82,7 +81,7 @@ impl Waiters {
                 }
                 waiter.next.set(None);
                 waiter.linked.set(false);
-                return true;
+                return;
             }
             previous = current;
             current = next;
@@ -112,20 +111,27 @@ impl AdmissionWait {
         }
     }
 
-    /// Recheck admission after one event. False means the caller must
-    /// unwind. This uses the ordinary untimed scheduler sleep and the
-    /// thread's park word, with no heap waiter or timer entry.
-    pub(crate) fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
+    /// Recheck admission after one release. False means that a kill ended the
+    /// wait and the caller must unwind. This uses the ordinary untimed
+    /// scheduler sleep and the thread's park word, with no heap waiter or
+    /// timer entry.
+    ///
+    /// `request` is the section the caller opened for its request, if it
+    /// did. A kill ends the wait only when no section but the syscall's own
+    /// encloses the request (`KillCustody::kill_ends_wait`): a write that a
+    /// commit has begun keeps its place in the queue, and sleeps there.
+    pub(crate) fn wait(&self, request: Option<&KillCustody>, ready: impl FnOnce() -> bool) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
-        if thread::current_wait_must_unwind() {
+        let Some(custody) = KillCustody::try_enter() else {
+            return false;
+        };
+        let request = request.unwrap_or(&custody);
+        if request.kill_ends_wait() {
             return false;
         }
         if ready() {
             return true;
         }
-        let Some(custody) = KillCustody::try_enter() else {
-            return false;
-        };
 
         let hooks = KernelHooks;
         let (Some(tid), Some(word)) = (hooks.current_tid(), hooks.word()) else {
@@ -137,52 +143,61 @@ impl AdmissionWait {
             linked: Cell::new(false),
             _pinned: PhantomPinned,
         });
+        let publish = || {
+            let seq = word.begin();
+            (seq, hooks.publish_blocked(tid, None, self as *const Self as usize))
+        };
         let irqs = hooks.mask_irqs();
-        let published = {
+        let mut published = {
             let mut waiters = self.waiters.lock();
-            if self.generation.load(Ordering::Acquire) != generation {
-                None
-            } else {
-                let seq = word.begin();
+            (self.generation.load(Ordering::Acquire) == generation).then(|| {
                 waiters.push(waiter.as_ref());
-                Some((
-                    seq,
-                    hooks.publish_blocked(tid, None, self as *const Self as usize),
-                ))
-            }
+                publish()
+            })
         };
         self.pay_irq_wakes();
 
-        let result = match published {
-            None => true,
-            Some((seq, blocked)) => {
-                // Check after publishing, so a deferred kill after this
-                // check finds a blocked thread and wakes it.
-                if !blocked || thread::current_kill_pending() {
-                    word.arrive(seq, Arrival::Killed);
+        let mut resume = true;
+        while let Some((seq, blocked)) = published {
+            // Check after publishing, so a deferred kill after this check
+            // finds a blocked thread and wakes it.
+            if !blocked || request.kill_ends_wait() {
+                word.arrive(seq, Arrival::Killed);
+            }
+            if word.commit(seq).is_ok() {
+                let released = park::release_baseline();
+                hooks.sleep();
+                hooks.set_irqs(false);
+                park::retake_baseline(released);
+            }
+            resume = blocked && !request.kill_ends_wait();
+            let selected = {
+                let mut waiters = self.waiters.lock();
+                let selected = !waiter.linked.get();
+                // A waiter that is awake and still linked was not chosen: a
+                // kill that may not end its wait woke it. It publishes itself
+                // again under the lock, at the place it has, so the next
+                // release finds it there.
+                published = (!selected && resume).then(&publish);
+                if published.is_none() {
+                    waiters.remove(&waiter);
                 }
-                if word.commit(seq).is_ok() {
-                    let released = park::release_baseline();
-                    hooks.sleep();
-                    hooks.set_irqs(false);
-                    park::retake_baseline(released);
-                }
-                let selected = !self.waiters.lock().remove(&waiter);
-                self.pay_irq_wakes();
+                selected
+            };
+            self.pay_irq_wakes();
+            if published.is_none() {
                 hooks.end_wait(tid);
                 word.finish(seq);
-                let resume = blocked && !thread::current_kill_pending();
                 if selected && !resume {
                     // The release chose this waiter before cancellation.
                     // Give its turn to the next waiter.
                     self.wake_one();
                 }
-                resume
             }
-        };
+        }
         hooks.restore_irqs(irqs);
         drop(custody);
-        result
+        resume
     }
 
     pub(crate) fn wake_one(&self) {

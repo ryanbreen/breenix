@@ -15,6 +15,7 @@ use super::address_space::{AddressSpace, FaultMode, FaultSteps, KernelFaultEnv, 
 #[cfg(target_arch = "aarch64")]
 use super::arch_stub::{Page, Size4KiB, VirtAddr};
 use super::file_map::{Access, FaultOutcome};
+use crate::task::thread::KillCustody;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
     structures::paging::{Page, Size4KiB},
@@ -180,9 +181,11 @@ pub(crate) fn mapping_fault(
             }
         })
     });
+    // A kernel copy's syscall has a section, and sees the kill at its end.
+    let killed = || from_user && crate::task::park::kill_pending();
     if let Some(page) = swapped.filter(|_| resolution == Resolution::Resolved) {
         // No VM lock is held here either.
-        let result = regime.steps.step(|| match page.run(space) {
+        let result = regime.steps.held_step(KillCustody::ensure, killed, || match page.run(space) {
             Ok(()) => Resolution::Resolved,
             Err(super::swap::Failed::Killed) => Resolution::Killed,
             Err(super::swap::Failed::NoMemory) => Resolution::OutOfMemory,
@@ -196,12 +199,14 @@ pub(crate) fn mapping_fault(
     let filled = fill.is_some();
     let result = match fill {
         // No VM lock is held here (section 15 of the design).
-        Some(fill) if resolution == Resolution::Resolved => match fill.run() {
-            FaultOutcome::Resolved => Resolution::Resolved,
-            FaultOutcome::Signal(signal) => Resolution::Signal(signal),
-            FaultOutcome::OutOfMemory => Resolution::OutOfMemory,
-            FaultOutcome::NotFile => Resolution::Unhandled,
-        },
+        Some(fill) if resolution == Resolution::Resolved => {
+            regime.steps.held_step(KillCustody::ensure, killed, || match fill.run() {
+                FaultOutcome::Resolved => Resolution::Resolved,
+                FaultOutcome::Signal(signal) => Resolution::Signal(signal),
+                FaultOutcome::OutOfMemory => Resolution::OutOfMemory,
+                FaultOutcome::NotFile => Resolution::Unhandled,
+            })
+        }
         _ => resolution,
     };
     if result == Resolution::Resolved {

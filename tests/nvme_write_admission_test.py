@@ -58,13 +58,16 @@ class NvmeWriteAdmission(unittest.TestCase):
             (path / "production.rs").write_text("\n".join(parts))
             (path / "block_wait_host.rs").symlink_to(FIXTURE.with_name("block_wait_host.rs"))
             (path / "block_wait.rs").symlink_to(driver.parent / "block_wait.rs")
+            (path / "block").mkdir()
+            (path / "block/read_failure.rs").symlink_to(ROOT / "kernel/src/block/read_failure.rs")
             (path / "model.rs").write_text(FIXTURE.read_text())
             model = path / "model"
             subprocess.run(
                 ["rustc", "--edition=2021", "-Dwarnings", str(path / "model.rs"), "-o", str(model)],
                 check=True, timeout=120,
             )
-            for case in ("release", "wedge"):
+            # A killed writer leaves the queue, unless a commit's section holds it.
+            for case in ("release", "wedge", "killed", "killed-commit"):
                 with self.subTest(case=case):
                     result = subprocess.run([str(model), case], capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

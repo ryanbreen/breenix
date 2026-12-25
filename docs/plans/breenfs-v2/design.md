@@ -733,7 +733,9 @@ simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
   recording each change in N+1's replay log, as a tree edit's own record would be.
 - **Checkpoint.** `finish_freeze` moves the list to the frozen generation;
   `prepare_attempt` applies it to the preparation copy before anything else, in order. Install
-  drops the overlay entries of the installed generation.
+  drops the overlay entries of the installed generation. A dropped inode leaves the inode
+  cache too (`forget_front_inodes`): one set while a generation was frozen has the block
+  count from before that generation's drain, and only the tree has the right one.
 - **Space (DEV-299 round).** A generation's front-end grant is priced on the set of tree nodes
   its changes can copy. Each object a change touches (the directory, the new or removed inode,
   the orphan list) is walked once per generation, from the open view's root down the children

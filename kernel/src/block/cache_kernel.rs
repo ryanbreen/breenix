@@ -56,6 +56,8 @@ impl KernelWait {
         if crate::task::scheduler::current_thread_id().is_none() {
             return;
         }
+        // No kill ends this wait, so a pending one must not keep it awake.
+        let _custody = crate::task::thread::KillCustody::try_enter();
         let end = park::wait(
             &self.queue,
             || self.generation() != observed,

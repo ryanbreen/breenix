@@ -20,6 +20,7 @@ use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::traits::{CpuOps, InterruptController};
 use crate::drivers::block_wait::AdmissionWait;
 use crate::task::completion::Completion;
+use crate::task::thread::KillCustody;
 use crate::block::read_failure::{VirtioReadFailure, WAITER_NO_MEMORY};
 use crate::task::waitqueue::WaitQueue;
 use core::ptr::{read_volatile, write_volatile};
@@ -66,7 +67,7 @@ struct BlockMmioRequestGuard<'a> {
     gate: &'a BlockMmioRequestGate,
     entry: usize,
     release_on_drop: bool,
-    _custody: crate::task::thread::KillCustody,
+    custody: KillCustody,
     /// The admitted caller's context: it waits for its commands by
     /// sleeping, or polls them in early boot.
     io: IoContext,
@@ -78,7 +79,8 @@ use crate::task::park::IoContext;
 const NOT_SLEEPABLE_ERROR: &str = "Block MMIO request from a context that may not sleep";
 /// Early boot is the only thread, so a busy gate there is not waited for.
 const EARLY_BOOT_BUSY_ERROR: &str = "Block MMIO request already in progress during early boot";
-const PUBLICATION_REFUSED_ERROR: &str = "Block MMIO request already in progress (waiter publication refused)";
+/// Only a kill refuses a waiter that memory did not.
+const PUBLICATION_REFUSED_ERROR: &str = crate::block::read_failure::KILLED_ERROR;
 
 impl BlockMmioRequestGate {
     const fn new() -> Self {
@@ -150,24 +152,24 @@ impl BlockMmioRequestGate {
         // A pending SIGKILL may end syscall waits, but cannot discard a
         // queued device owner or its DMA receipt. Nest custody before the
         // wait and keep it until request ownership has ended (E24 520(r)).
-        let custody = crate::task::thread::KillCustody::try_enter()
+        let custody = KillCustody::try_enter()
             .ok_or("Block MMIO request gate refused a kill-claimed thread")?;
         let mut queued = false;
-        let entry = self.wait_for_admission(start, end, write, flush.then_some(&mut queued));
+        let entry = self.wait_for_admission(&custody, start, end, write, flush.then_some(&mut queued));
         if queued {
             // A flush that gave up: requests waiting behind it go ahead.
             crate::arch_without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
             self.write_ranges.wake_all();
             self.waiters.notify_all();
         }
-        entry.map(|(entry, io)| BlockMmioRequestGuard { gate: self, entry, release_on_drop: true, _custody: custody, io })
+        entry.map(|(entry, io)| BlockMmioRequestGuard { gate: self, entry, release_on_drop: true, custody, io })
     }
 
     /// The block I/O caller rule (design §6): a context that may park waits
     /// its turn; early boot, the only thread, tries once; any other context
     /// is refused with a receipt. Returns the entry and the caller's context,
     /// which picks how its commands are waited for.
-    fn wait_for_admission(&self, start: u64, end: u64, write: bool, mut flush: Option<&mut bool>) -> Result<(usize, IoContext), &'static str> {
+    fn wait_for_admission(&self, custody: &KillCustody, start: u64, end: u64, write: bool, mut flush: Option<&mut bool>) -> Result<(usize, IoContext), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let io = park::io_context().map_err(|_| NOT_SLEEPABLE_ERROR)?;
         let sleeps = io == IoContext::Sleepable;
@@ -190,7 +192,7 @@ impl BlockMmioRequestGate {
                 admitted.is_some()
             };
             let ended = if write {
-                if !self.write_ranges.wait(ready) {
+                if !self.write_ranges.wait(Some(custody), ready) {
                     return Err(PUBLICATION_REFUSED_ERROR);
                 }
                 Ok(WaitEnd::Woken)
@@ -1308,7 +1310,7 @@ fn transfer(
                 Some(Err(None)) if count > 0 => break,
                 Some(Err(None)) => {
                     // Each slot belongs to another caller: wait for one.
-                    if let Err(reason) = wait_for_slot(device_index, guard.io, kind != request_type::IN, next != 0) {
+                    if let Err(reason) = wait_for_slot(device_index, &guard, kind != request_type::IN, next != 0) {
                         failure = Some(TransferFailure { reason, stage: "slot-wait", slot: None, sector });
                     }
                 }
@@ -1370,18 +1372,18 @@ fn transfer(
 
 /// Wait until a chain slot is free, as admission waits for a range. Early
 /// boot, with one request on the device at a time, never waits.
-fn wait_for_slot(device_index: usize, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
+fn wait_for_slot(device_index: usize, request: &BlockMmioRequestGuard<'_>, write: bool, submitted: bool) -> Result<(), &'static str> {
     use crate::task::park::{self, WaitEnd, WaitMode};
     let gate = &REQUEST_GATES[device_index];
     let free = || with_engine(device_index, |engine| engine.free_slots() > 0 || engine.is_stopped()).unwrap_or(true);
     if free() {
         return Ok(());
     }
-    if io != IoContext::Sleepable {
+    if request.io != IoContext::Sleepable {
         return Err(EARLY_BOOT_BUSY_ERROR);
     }
     if write {
-        if !gate.write_chains.wait(free) {
+        if !gate.write_chains.wait(Some(&request.custody), free) {
             return Err(PUBLICATION_REFUSED_ERROR);
         }
         return Ok(());
@@ -1612,7 +1614,7 @@ pub fn start_write(
             }
             Some(Err(None)) => {
                 // Each slot belongs to another caller: wait for one.
-                if let Err(reason) = wait_for_slot(device_index, guard.io, true, false) {
+                if let Err(reason) = wait_for_slot(device_index, &guard, true, false) {
                     drop(guard);
                     unrecord();
                     return Err(reason);

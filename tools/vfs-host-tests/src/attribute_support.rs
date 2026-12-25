@@ -37,6 +37,7 @@ pub mod process {
 pub mod task {
     pub mod thread {
         pub fn current_kill_pending() -> bool { false }
+        include!("../../ext2-host-tests/src/kill_custody.rs");
     }
     pub mod scheduler {
         pub fn current_thread_id() -> Option<u64> {

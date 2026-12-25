@@ -81,7 +81,7 @@ impl Device {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError }
+pub enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError, KillClaimed }
 
 struct PortLock(Mutex<()>);
 impl PortLock {
@@ -307,6 +307,24 @@ fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     assert!(!IRQS.with(Cell::get));
 }
 
+/// A kill ends a writer's wait for the port, which is no answer from the disk,
+/// but not in a commit's section: that writer sleeps until the port is free.
+#[test]
+fn a_kill_ends_a_writers_wait_outside_a_commits_section() {
+    BRAKES.with(|v| v.set(1));
+    BASELINE.with(|v| v.set(1));
+    task::thread::KILLED.set(true);
+    let device = Device { port_num: 0, dma_index: 0, stats: () };
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    assert_eq!(device.write_blocks(0, 1, &[0x11; 512]), Err(BlockError::KillClaimed));
+    assert_eq!(WAITED.with(Cell::get), 0);
+    let section = task::thread::KillCustody::try_enter();
+    assert_eq!(device.write_blocks(0, 1, &[0xc3; 512]), Ok(()));
+    assert_eq!(WAITED.with(Cell::get), 1);
+    assert_eq!(*DISK.lock().unwrap(), [0xc3; 512]);
+    drop(section);
+}
+
 #[test]
 fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
     PORT_IO_OWNER[0].store(21, Ordering::Release);
@@ -323,6 +341,7 @@ fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
     assert!(!IRQS.with(Cell::get));
 }
 WAKE_HANDOFF_CASE
+KILLED_PLACE_CASE
 
 '''
 
@@ -384,6 +403,67 @@ fn a_writer_leaving_a_free_port_hands_off_its_wake() {
 }
 '''
 
+KILLED_PLACE_CASE = r'''
+/// Three commands of three seconds each. A commit's writer waits behind the
+/// first, a plain writer comes after it, and a kill wakes the commit's writer
+/// before the first command ends. It keeps its place, so it gets the port at
+/// three seconds. At the tail it would get it at six, past its deadline, and
+/// the mount would take that for a failed disk.
+#[test]
+fn a_killed_commit_keeps_its_place_behind_a_slow_command() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    AHCI_IRQ.store(1, Ordering::Relaxed);
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    std::thread::scope(|scope| {
+        let (parked, notice) = sync_channel(4);
+        let spawn_writer = |tid, now, commit: bool| {
+            let parked = parked.clone();
+            let (resume, scheduled) = sync_channel::<u64>(2);
+            let writer = scope.spawn(move || {
+                TID.set(tid);
+                NOW.set(now);
+                let section = commit.then(|| task::thread::KillCustody::try_enter().unwrap());
+                task::waitqueue::on_sleep(move || {
+                    parked.send(tid).unwrap();
+                    NOW.set(scheduled.recv_timeout(LIMIT).expect("writer was never scheduled"));
+                    if commit {
+                        task::thread::KILLED.set(true);
+                        task::waitqueue::kill_wakes(tid);
+                        task::waitqueue::on_sleep(move || {
+                            parked.send(tid).unwrap();
+                            NOW.set(scheduled.recv_timeout(LIMIT).expect("writer was never scheduled"));
+                        });
+                    }
+                });
+                let result = begin_port_io(0, false).map(|(guard, _)| end_port_io(0, guard));
+                drop(section);
+                result
+            });
+            assert_eq!(notice.recv_timeout(LIMIT).unwrap(), tid);
+            (resume, writer)
+        };
+        let commit = spawn_writer(26, 0, true);
+        let plain = spawn_writer(27, 2, false);
+        commit.0.send(2).unwrap();
+        assert_eq!(notice.recv_timeout(LIMIT).unwrap(), 26, "the commit's writer sleeps again");
+        end_port_io(0, PORT_IO_LOCK[0].lock());
+        let commit_first = !task::waitqueue::blocked(26);
+        assert_ne!(commit_first, !task::waitqueue::blocked(27), "one release wakes one writer");
+        // Whoever was woken has the port until six seconds.
+        let (first, second) = if commit_first { (commit, plain) } else { (plain, commit) };
+        first.0.send(3).unwrap();
+        let first = first.1.join().unwrap();
+        second.0.send(6).unwrap();
+        let second = second.1.join().unwrap();
+        assert_eq!((commit_first, first, second), (true, Ok(()), Ok(())));
+    });
+    assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
+}
+'''
+
 BLOCK_WAIT = {
     'MODULE': r'''
 #[allow(dead_code)] // Only AHCI's single-slot wake is driven by this fixture.
@@ -400,10 +480,17 @@ mod sync {
 }
 ''',
     'THREAD': r'''
-        pub struct KillCustody;
-        impl KillCustody { pub fn try_enter() -> Option<Self> { Some(Self) } }
-        impl Drop for KillCustody { fn drop(&mut self) {} }
-        pub fn current_kill_pending() -> bool { false }
+        // The writer is in its syscall's section, and in as many more as it opens.
+        thread_local! {
+            static SECTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+            pub static KILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        pub struct KillCustody(u64);
+        impl KillCustody {
+            pub fn try_enter() -> Option<Self> { Some(Self(SECTIONS.replace(SECTIONS.get() + 1))) }
+            pub fn kill_ends_wait(&self) -> bool { KILLED.get() && self.0 <= 1 }
+        }
+        impl Drop for KillCustody { fn drop(&mut self) { SECTIONS.set(SECTIONS.get() - 1) } }
 ''',
     'ARRIVAL': r'''
         #[derive(Clone, Copy)]
@@ -452,6 +539,8 @@ mod sync {
         pub fn on_sleep(hook: impl FnOnce() + 'static) {
             ON_SLEEP.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         }
+        /// A kill makes a sleeping thread runnable and leaves it on its queue.
+        pub fn kill_wakes(tid: u64) { assert!(BLOCKED[(tid - 26) as usize].swap(false, Ordering::Release)); }
         pub fn blocked(tid: u64) -> bool { BLOCKED[(tid - 26) as usize].load(Ordering::Acquire) }
         pub struct KernelHooks;
         impl Hooks for KernelHooks {
@@ -516,6 +605,7 @@ class AhciAdmission(unittest.TestCase):
         for name in ('THREAD', 'ARRIVAL', 'WORD', 'EVENT_QUEUE', 'HOOKS'):
             harness = harness.replace(f'BLOCK_WAIT_{name}', BLOCK_WAIT[name] if common_wait.is_file() else '')
         harness = harness.replace('WAKE_HANDOFF_CASE', WAKE_HANDOFF_CASE if common_wait.is_file() else '')
+        harness = harness.replace('KILLED_PLACE_CASE', KILLED_PLACE_CASE if common_wait.is_file() else '')
         completion = item(source, 'fn completion_ready_here(', optional=True)
         harness = harness.replace('COMPLETION_READY', completion or
                                   'fn completion_ready_here() -> bool { AHCI_IRQ.load(Ordering::Relaxed) != 0 || poller_on_this_cpu() }')

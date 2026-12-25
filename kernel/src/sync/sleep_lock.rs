@@ -97,8 +97,10 @@ impl Parker {
     fn park(&self, free: impl Fn() -> bool, interruptible: bool) -> bool {
         use crate::task::{
             park::{self, WaitEnd, WaitMode},
-            thread::current_wait_must_unwind,
+            thread::{current_wait_must_unwind, KillCustody},
         };
+        // An acquisition that no kill ends sleeps through a pending one.
+        let _custody = if interruptible { None } else { KillCustody::try_enter() };
         park::announce(&self.waiters);
         let (seconds, nanos) = crate::time::get_monotonic_time_ns();
         let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
@@ -437,6 +439,8 @@ impl Progress {
     #[track_caller]
     pub fn wait_moved(&self, seen: u64) {
         use crate::task::park::{self, WaitEnd, WaitMode};
+        // The caller cannot leave, so a pending kill must not keep it awake.
+        let _custody = crate::task::thread::KillCustody::try_enter();
         while self.seq() == seen {
             park::announce(&self.parker.waiters);
             let end = park::wait(&self.parker.queue, || self.seq() != seen, None, WaitMode::Uninterruptible);

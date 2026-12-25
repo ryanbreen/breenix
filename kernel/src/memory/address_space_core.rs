@@ -423,6 +423,30 @@ impl FaultSteps {
         end
     }
 
+    /// Run a step that takes locks and waits for a disk with no VM lock held:
+    /// the fill of a file's page, or a read from swap. `section` opens the kill
+    /// custody it runs in, and gives none for a thread that a kill has claimed.
+    ///
+    /// A fault in user mode has no syscall's section around it. A kill could
+    /// then take the thread while it slept with a mount's lock or a disk's
+    /// queue held, and nobody would release that. In a section the kill stays
+    /// pending instead. The step ends `Killed` when one is pending at its end,
+    /// whatever it returned, so the handler carries the kill out and raises no
+    /// signal for a read that the kill ended.
+    pub fn held_step<S>(
+        &self,
+        section: impl FnOnce() -> Option<S>,
+        kill_pending: impl FnOnce() -> bool,
+        resolve: impl FnOnce() -> Resolution,
+    ) -> Resolution {
+        self.step(|| {
+            let Some(section) = section() else { return Resolution::Killed };
+            let end = resolve();
+            drop(section);
+            if kill_pending() { Resolution::Killed } else { end }
+        })
+    }
+
     /// Whether a step ended `Killed`.
     pub fn killed(&self) -> bool {
         self.killed.get()

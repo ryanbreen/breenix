@@ -181,6 +181,10 @@ impl Namespace {
     pub fn inode(&self, ino: u64) -> Option<Inode> {
         self.inodes.get(&ino).map(|stored| stored.inode)
     }
+    /// The inodes the overlay holds.
+    pub fn inodes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.inodes.iter().map(|(&ino, _)| ino)
+    }
     /// Room for `names` name entries and `inodes` inode entries, taken before
     /// an operation changes anything, so its updates cannot fail half way.
     pub fn reserve(&mut self, names: usize, inodes: usize) -> Result<(), NoMemory> {

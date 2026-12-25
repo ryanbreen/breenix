@@ -11,6 +11,7 @@ pub mod cache;
 pub mod cache_kernel;
 pub mod cache_report;
 pub mod claims;
+pub(crate) mod held;
 pub mod loop_abi;
 pub mod loop_channel;
 pub mod loop_file;
@@ -655,8 +656,8 @@ pub enum BlockError {
     OutOfMemory,
     /// I/O error occurred during operation
     IoError,
-    /// A kill has claimed the calling thread, and no request was issued: this is
-    /// not an answer from the device.
+    /// A kill of the calling thread ended the request before it finished, at a
+    /// wait for its turn or before one: this is not an answer from the device.
     KillClaimed,
     /// The ARM driver receipt, captured before request state is cleared.
     VirtioRead(VirtioReadFailure),
@@ -680,7 +681,7 @@ impl fmt::Display for BlockError {
             BlockError::NoSpace => write!(f, "no space left"),
             BlockError::OutOfMemory => write!(f, "out of memory"),
             BlockError::IoError => write!(f, "I/O error"),
-            BlockError::KillClaimed => write!(f, "no request issued for a killed thread"),
+            BlockError::KillClaimed => write!(f, "request ended by a kill of its thread"),
             BlockError::VirtioRead(failure) => failure.fmt(f),
             BlockError::AhciRead(error) => error.fmt(f),
             BlockError::OutOfBounds => write!(f, "block number out of bounds"),
@@ -699,6 +700,9 @@ impl From<&'static str> for BlockError {
             "Sector out of range" | "Start sector out of range" => BlockError::OutOfBounds,
             "Read request timed out" | "Write request timed out" => BlockError::Timeout,
             "Block device not initialized" => BlockError::DeviceNotReady,
+            read_failure::KILLED_ERROR | "Block MMIO request gate refused a kill-claimed thread" => {
+                BlockError::KillClaimed
+            }
             _ => BlockError::IoError,
         }
     }

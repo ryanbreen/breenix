@@ -79,6 +79,10 @@ static PREEMPT:AtomicU32=AtomicU32::new(1);
 static NOW:AtomicU64=AtomicU64::new(0);
 static BLOCKS:AtomicU32=AtomicU32::new(0);
 static STAGE:AtomicU32=AtomicU32::new(0);
+/// A kill left pending on the thread, and the kill-custody sections it is in:
+/// one, its syscall's.
+static KILLED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+static SECTIONS:AtomicU32=AtomicU32::new(1);
 static IRQ_MASKED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 thread_local! {
     static SIGNALS:RefCell<signal::types::SignalState>=RefCell::new(signal::types::SignalState::new());
@@ -136,6 +140,13 @@ mod task {
     }
     #[path = "@ROOT@/kernel/src/task/completion.rs"] pub mod completion;
     pub mod thread {
+        pub struct KillCustody;
+        impl KillCustody {
+            pub fn try_enter()->Option<Self> { crate::SECTIONS.fetch_add(1,crate::Ordering::Relaxed); Some(Self) }
+        }
+        impl Drop for KillCustody {
+            fn drop(&mut self) { crate::SECTIONS.fetch_sub(1,crate::Ordering::Relaxed); }
+        }
         #[derive(Clone,Copy,Debug,PartialEq)] pub enum ThreadState { Running, Ready, BlockedOnIO }
         pub struct Thread {
             pub state:ThreadState,
@@ -161,6 +172,9 @@ mod task {
             pub fn idle_thread(&self)->u64 { 0 }
             pub fn block_current_for_io_with_timeout(&mut self,deadline:Option<u64>) {
                 assert_eq!(crate::PREEMPT.load(crate::Ordering::Relaxed),0);
+                // Production refuses this block (`Thread::must_not_sleep`), and the wait spins.
+                assert!(!crate::KILLED.load(crate::Ordering::Relaxed) || crate::SECTIONS.load(crate::Ordering::Relaxed)>1,
+                    "a killed thread outside a section cannot sleep");
                 self.thread.state=super::thread::ThreadState::BlockedOnIO;
                 self.thread.blocked_in_syscall=true;
                 self.thread.wake_time_ns=deadline;
@@ -290,4 +304,14 @@ fn observed_uninterruptible_wait_records_its_boundaries_without_deciding() {
     assert_eq!(COMPLETION.wait_timeout_uninterruptible(1,1_000_000_000),Ok(true));
     assert_eq!(BLOCKS.load(Ordering::Relaxed),2);
     assert_eq!(COMPLETION.waiter_tid(),0);
+}
+#[test]
+fn a_killed_uninterruptible_wait_sleeps_until_its_request_is_done() {
+    STAGE.store(4,Ordering::Relaxed);
+    KILLED.store(true,Ordering::Relaxed);
+    send_kill();
+    assert_eq!(COMPLETION.wait_timeout_uninterruptible(1,1_000_000_000),Ok(true));
+    assert_eq!(BLOCKS.load(Ordering::Relaxed),1);
+    assert_eq!(SECTIONS.load(Ordering::Relaxed),1,"the wait's section ends with it");
+    assert_eq!(PREEMPT.load(Ordering::Relaxed),1,"preemption was not restored");
 }

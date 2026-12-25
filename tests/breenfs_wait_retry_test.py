@@ -38,7 +38,8 @@ class WaitRetry(unittest.TestCase):
     def test_waitqueue_refusal_leaves_the_cpu_available(self):
         for scenario in ("worker", "foreground", "mount", "cache",
                          "publish-refused", "epoch-moved", "killed-during-wake",
-                         "killed-allocation-refused", "killed-mount-contender"):
+                         "killed-allocation-refused", "killed-mount-contender",
+                         "killed-cache", "killed-mount"):
             with self.subTest(scenario=scenario):
                 result = self.run_scenario(scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)

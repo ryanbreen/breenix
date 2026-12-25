@@ -28,6 +28,9 @@ pub mod sync {
 pub mod irq_safe_mutex {
     pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
+pub mod task {
+    pub mod thread { include!("kill_custody.rs"); }
+}
 /// The host has no interrupts to mask.
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()

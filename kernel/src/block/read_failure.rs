@@ -75,10 +75,16 @@ pub struct VirtioReadFailure {
 /// for its range or for a chain slot, before any of the read was issued.
 pub const WAITER_NO_MEMORY: &str = "Block MMIO request waiter could not be allocated";
 
+/// A block driver's reason when a kill ended a request's wait for its turn:
+/// the calling thread's own state, not an answer from the device
+/// (`BlockError::KillClaimed`).
+pub const KILLED_ERROR: &str = "Block request ended by a kill while it waited for its turn";
+
 impl VirtioReadFailure {
-    /// A kill refused the request before it was acquired or issued.
+    /// A kill refused the request, at its admission or at its wait for a chain
+    /// slot.
     pub fn context_refused(self) -> bool {
-        matches!(self.stage, "gate-publish-refused" | "gate-kill-claimed")
+        matches!(self.stage, "gate-publish-refused" | "gate-kill-claimed") || self.reason == KILLED_ERROR
     }
 
     /// The read was refused before issue because its waiter could not be

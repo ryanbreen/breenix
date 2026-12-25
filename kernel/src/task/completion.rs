@@ -333,6 +333,15 @@ impl Completion {
             return Err(EINTR);
         }
 
+        // A wait that no signal ends sleeps until its request is done, also with
+        // a kill pending: the scheduler refuses to block a killed thread that is
+        // in no section, and this loop would then run without a sleep.
+        let _custody = if wait_mode == WaitMode::Uninterruptible {
+            crate::task::thread::KillCustody::try_enter()
+        } else {
+            None
+        };
+
         // Release the baseline so the scheduler can switch us out: the
         // syscall brake, a `park::Braked` level, or none for a kernel thread
         // at baseline 0. The caller holds no locks at this point.

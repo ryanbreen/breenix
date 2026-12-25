@@ -74,9 +74,18 @@ pub mod claims;
 #[path = "../../../kernel/src/block/stacked.rs"]
 pub mod stacked;
 
+#[path = "../../../kernel/src/block/write_policy.rs"]
+pub mod write_policy;
+
+#[cfg(test)]
+#[path = "../../../kernel/src/block/held.rs"]
+mod held;
+
 /// Host fixture for the synchronous kernel block-device surface.
 pub mod block {
-    pub use crate::{claims, read_failure, stacked};
+    #[cfg(test)]
+    pub(crate) use crate::held;
+    pub use crate::{claims, read_failure, stacked, write_policy::HardwareDisk};
     use read_failure::VirtioReadFailure;
     pub use crate::buffer_cache as cache;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +96,7 @@ pub mod block {
         AhciRead(read_failure::AhciReadError),
         OutOfMemory,
         OutOfBounds,
+        Unsupported,
     }
 
     /// Mirrors kernel/src/block/mod.rs `WriteTicket`.
@@ -107,6 +117,7 @@ pub mod block {
         fn stacked(&self) -> bool {
             false
         }
+        fn hardware_disk(&self) -> Option<HardwareDisk> { None }
         fn identity(&self) -> usize {
             self as *const Self as *const () as usize
         }
@@ -114,6 +125,9 @@ pub mod block {
             claims::Extent { disk: self.identity(), first: 0, sectors: self.num_blocks() }
         }
         fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError>;
+        fn read_block_for_update(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+            self.read_block(block, buf)
+        }
         fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
             let size = self.block_size();
             if buf.len() < count.saturating_mul(size) {
@@ -156,6 +170,10 @@ pub mod block {
         /// when it writes synchronously (the default), so a caller keeps its own
         /// windowed writes instead of splitting them into started chains.
         fn max_started_write_bytes(&self) -> usize { 0 }
+        fn discard(&self, start: u64, count: u64) -> Result<(), BlockError> {
+            let _ = (start, count);
+            Err(BlockError::Unsupported)
+        }
     }
 }
 

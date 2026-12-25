@@ -25,9 +25,41 @@ could wait indefinitely.
   oldest blocked writer. A stopped queue wakes its waiters so they can
   return the device error. The VirtIO interrupt paths defer the wake to the
   lock holder if their try-lock fails.
+- A waiter that a release did not choose stays linked. A kill that may not
+  end its wait still wakes it, and it publishes itself blocked again under
+  the list lock, at the same place.
 - The waiter unlinks before returning to the driver's admission check.
   Kill custody protects the stack until cleanup, and a selected waiter
   that is canceled passes the wake to the next writer.
+
+## A kill while a writer waits
+
+One rule holds for each wait that a killed thread can meet:
+
+- A wait that a kill may not end holds a kill-custody section while it
+  sleeps. The scheduler refuses to block a killed thread that is in no
+  section but its syscall's, so without one the wait would spin.
+- A wait that a kill may end asks only about the sections outside its own
+  (`KillCustody::kill_ends_wait`).
+
+The admission wait is of the second kind. A plain writer that is killed
+leaves the queue at once, passes its turn on, and gets
+`BlockError::KillClaimed`, which is no answer from the disk. A writer inside
+an outer section keeps its place and sleeps there.
+
+A file system opens that section for each write and flush it asks for:
+BreenFS through `block::held`, which wraps the disk at the mount, and ext2
+in its `MountDevice`. A journal entry has its place, a commit its
+generation, and a dirty page its extent before the write starts, so the kill
+takes effect after the request. An error the mount sees from a write is then
+the disk's own, and still latches it. A write to a device node has no such
+section.
+
+The waits of the first kind are the block cache's, an uninterruptible
+sleeping lock's, an uninterruptible completion's, and a page fault's fill:
+a fault in user mode has no syscall around it, so a kill could take its
+thread while it slept with a mount's lock or a disk's queue
+(`FaultSteps::held_step`).
 
 ## Implementation details under DEV-39(2)
 
@@ -42,8 +74,8 @@ could wait indefinitely.
 - AHCI rechecks the five-second write-admission deadline on wake and passes
   on the wake if it times out with the port free. Expiry alone does not wake
   the writer because registering a scheduler deadline can grow the timer
-  heap. A blocked writer therefore depends on an owner release or another
-  scheduler wake to report expiry.
+  heap. A blocked writer therefore depends on an owner release to report
+  expiry.
 - VirtIO broadcasts to range waiters on a range release because a single
   release can make multiple disjoint requests eligible. The separate
   chain queue wakes one writer per slot.
@@ -83,6 +115,13 @@ a case instead of falling back to a retry.
   used ring whose index runs past the chains published. Both writers must
   be woken to return the device error.
 - The NVMe model releases its gate and wedges it, one case each.
+- Each driver has a case for a killed writer: inside a section it sleeps at
+  the held range, the chain, the gate, or the port, and its write completes.
+  Outside one it leaves with the kill's error.
+- The AHCI model also has a killed commit's writer between two commands of
+  three seconds each, with a plain writer behind it. It gets the port after
+  the first. When the kill sent it to the tail, it got the port after the
+  second, past the five-second deadline.
 
 Deleting any one of these wakes makes a case fail:
 

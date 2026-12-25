@@ -269,8 +269,8 @@ impl RequestGate {
             }
             let ready = || !self.locked.load(Ordering::Acquire) || self.wedged.load(Ordering::Acquire);
             if write {
-                if !self.write_waiters.wait(ready) {
-                    return Err("NVMe command already in progress");
+                if !self.write_waiters.wait(None, ready) {
+                    return Err(crate::block::read_failure::KILLED_ERROR);
                 }
                 continue;
             }
@@ -280,7 +280,8 @@ impl RequestGate {
                 None,
                 WaitMode::Uninterruptible,
             ) {
-                Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err("NVMe command already in progress"),
+                Ok(WaitEnd::NoMemory) => return Err("NVMe command already in progress"),
+                Ok(WaitEnd::Killed) => return Err(crate::block::read_failure::KILLED_ERROR),
                 Ok(_) => {}
                 Err(_) => return Err("NVMe command from a context that may not sleep"),
             }
