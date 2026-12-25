@@ -156,8 +156,8 @@ The source selections match the 2026-10-25 GT 710 plan and ruling G1:
 | Mesa 24.3.4 nouveau codegen and selected utility headers | `769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de` | MIT, checked file headers |
 | NVIDIA open-gpu-doc SPH v3 reference | `9fdf5c4062007929d9f4e6cbad9c9771fe61b880` | MIT, checked file header |
 
-`vendor/kepler/sources.json` enumerates 101 selected files, their original notice,
-upstream path, original hash and vendored hash. Two Mesa files are retained as
+`vendor/kepler/sources.json` enumerates 112 selected files, their original notice,
+upstream path, original hash, and vendored hash. Two Mesa files are retained as
 reference-only sources of the adapted frontend/header logic. NVIDIA's unchanged
 `nvidia/classes/3d/cla097sph.h` is a reference input for
 `python3 tests/gt710_sph_test.py`: the test parses its bit ranges to decode the

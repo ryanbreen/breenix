@@ -319,6 +319,6 @@
     {"id": "invalid-pp-number", "stage": "b1", "mode": "syntax", "basis": "constraint",
      "clause": ["N1570 6.4p2", "N1570 6.4p5 EXAMPLE 1"],
      "source": "hello/invalid-pp-number.c",
-     "diagnostic": {"file": "hello/invalid-pp-number.c", "line": 6, "column": 12, "at": "2Fz"}}
+     "diagnostic": {"file": "hello/invalid-pp-number.c", "line": 6, "column": 12, "at": "4e+z"}}
   ]
 }
