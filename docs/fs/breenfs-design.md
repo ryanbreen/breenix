@@ -327,8 +327,12 @@ A running writer can serve one writable clone beside its booted root and the def
 
 ### 2.7 Scrub
 
-A `breenfs-scrub` kthread (ioctl-controlled) walks REF and DEAD items in address order at 50 MB/s by default,
-re-descending from the current root each batch, and checks node and data CRCs. The next commit records
+A `breenfs-scrub` kthread (ioctl-controlled) walks REF and DEAD items in address order at up to 50 MB/s,
+re-descending from the current root each batch, and checks node and data CRCs. While the disk is otherwise idle, a
+batch reads up to 64 KiB, and data blocks that lie side by side in one request; it also makes up for up to 5 ms of late
+wakes. Once anyone else has used the disk since the last batch, a batch reads at most one node's 16 KiB and the next one
+starts 4 ms later, until a batch and its pause go by without them. A run that the device cannot read is read again block
+by block, to name the bad ones. The next commit records
 `last_scrub_generation` and `last_scrub_errors`; `breenfs-extract owners <block>` names affected files. Reads verify
 too: bad data returns EIO, and a bad node returns EIO and turns the mount read-only. v1 keeps one copy, so it detects
 without repairing; incompat bit `META_DUP` is reserved for duplicated metadata.

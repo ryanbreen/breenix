@@ -115,6 +115,11 @@ impl Stats {
         self.counters.lock().end(now(), kind, completed);
     }
 
+    /// The requests begun so far, whether they completed or are in progress.
+    pub fn begun(&self) -> u64 {
+        self.counters.lock().lines.iter().map(|line| line.active + line.completed).sum()
+    }
+
     fn transferred(&self, kind: Kind, bytes: usize) {
         self.counters.lock().lines[kind as usize].bytes += bytes as u64;
     }
@@ -224,7 +229,9 @@ mod tests {
         finish_started(stats, 4096, false);
         assert_eq!(counts(), (0, 0, 0));
         Request::begin(stats, Kind::Write).started();
+        assert_eq!(stats.unwrap().begun(), 1);
         finish_started(stats, 4096, true);
+        assert_eq!(stats.unwrap().begun(), 1);
         assert_eq!(counts(), (1, 8, 0));
         Request::begin(stats, Kind::Write).completed(512);
         assert_eq!(counts(), (2, 9, 0));

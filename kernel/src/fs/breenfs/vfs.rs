@@ -503,7 +503,7 @@ pub mod measurement {
     pub fn scrub_step<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>, budget: usize,
     ) -> Result<bool, crate::fs::errno::Errno> {
-        fs.scrub_pass(budget).map(|(running, _)| running)
+        fs.scrub_pass(budget).map(|pass| pass.running)
     }
     pub fn publication_waiter<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>,
@@ -10730,26 +10730,29 @@ impl<W: Wait + 'static> BreenFs<W> {
     // A batch pins its durable generation under the state lock and walks it
     // with the lock released (design 7.3a). The pin keeps the generation's
     // blocks from reuse; the lock is retaken only to record progress.
-    fn scrub_pass(&self, budget: usize) -> Result<(bool, usize), Errno> {
+    fn scrub_pass(&self, budget: usize) -> Result<ScrubPass, Errno> {
+        const OVER: ScrubPass = ScrubPass { running: false, bytes: 0, reads: 0 };
         let signal = &self.inner.scrub_signal;
         let (root, generation, mut walk, pin) = {
             let mut state = self.inner.state.lock();
             if state.scrub_state != SCRUB_RUNNING {
-                return Ok((false, 0));
+                return Ok(OVER);
             }
             if state.closed || signal.stop.load(Ordering::Acquire) {
                 state.scrub_state = SCRUB_CANCELLED;
                 #[cfg(test)]
                 signal.started.store(false, Ordering::Release);
-                return Ok((false, 0));
+                return Ok(OVER);
             }
             let (sb, pin) = self.pin_view(&state)?;
             let walk = state.scrub.take().ok_or(Errno(EIO))?;
             state.scrub_progress = Some(scrub_progress(&walk));
             (sb.space_root, sb.generation, walk, pin)
         };
+        let reads = walk.reads();
         let result = walk.step(&super::commit::DeviceStore(self.inner.device.as_ref()),
             root, generation, budget);
+        let reads = walk.reads() - reads;
         drop(pin);
         let completion = walk.completion();
         let mut state = self.inner.state.lock();
@@ -10757,7 +10760,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.scrub_progress = None;
         if state.scrub_state != SCRUB_RUNNING {
             // Stopped or restarted while the batch walked unlocked.
-            return Ok((false, 0));
+            return Ok(OVER);
         }
         match result {
             Err(error) => {
@@ -10776,8 +10779,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                     }
                     #[cfg(test)]
                     signal.started.store(false, Ordering::Release);
-                    Ok((false, bytes))
-                } else { Ok((true, bytes)) }
+                }
+                Ok(ScrubPass { running: completion.is_none(), bytes, reads })
             }
         }
     }
@@ -10796,22 +10799,33 @@ impl<W: Wait + 'static> BreenFs<W> {
         {
             let mount = Arc::downgrade(&self.inner);
             let signal = signal.clone();
+            // The requests of the whole disk, whichever filesystem makes them. A
+            // loop device's file is on a disk that this one says nothing about.
+            let device = &self.inner.device;
+            let disk = if device.stacked() {
+                None
+            } else {
+                crate::block::stats::of(device.extent().disk, 0)
+            };
             if crate::task::kthread::kthread_run(move || {
+                let mut pace = scrub::Pace::new(monotonic_ns());
+                let mut begun = None;
                 'service: loop {
                     let Some(inner) = mount.upgrade() else { break; };
                     let fs = Self { inner };
                     // Match the commit worker's I/O context on both arches.
                     // As the commit worker, a park::Braked pass (E2.2, design §3.2).
                     let braked = crate::task::park::Braked::new();
-                    let pass = fs.scrub_pass(super::format::NODE_SIZE);
+                    let pass = fs.scrub_pass(pace.budget());
                     drop(fs);
                     drop(braked);
-                    let Ok((true, bytes)) = pass else { break; };
-                    // Charge raw I/O at decimal 50 MB/s, with at least one
-                    // scheduling interval after releasing exclusion, even on a
-                    // slow device. Spurious wakes cannot consume the next batch.
-                    let pause = (bytes as u64 * 1_000_000_000 / 50_000_000).max(1_000_000);
-                    let deadline = monotonic_ns().saturating_add(pause);
+                    let Ok(ScrubPass { running: true, bytes, reads }) = pass else { break; };
+                    let before = core::mem::replace(&mut begun, disk.map(|disk| disk.begun()));
+                    // Anything but the scrub's own requests since the pass before
+                    // is someone else's. Nor is a disk idle that nothing counts.
+                    let others = before.zip(begun).is_none_or(|(before, now)| now - before != reads);
+                    // Spurious wakes cannot consume the next batch.
+                    let deadline = pace.after(monotonic_ns(), bytes, others);
                     while !signal.stop.load(Ordering::Acquire) && monotonic_ns() < deadline {
                         let observed = signal.epoch();
                         if !signal.stop.load(Ordering::Acquire)
@@ -11464,6 +11478,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         })
     }
 }
+/// One pass of a scrub: whether the scrub goes on, and what the pass asked of
+/// the disk.
+#[cfg_attr(test, allow(dead_code))] // Only the kernel's kthread paces the passes.
+struct ScrubPass {
+    running: bool,
+    bytes: usize,
+    reads: u64,
+}
+
 /// A scrub walk's counts and bad blocks, as SCRUB_STATUS reports them.
 fn scrub_progress(walk: &Scrub) -> ScrubStatus {
     let mut status = ScrubStatus {
