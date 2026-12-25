@@ -9,7 +9,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::mq_store::{self as store, MessageStore, MqAttr, NameTable, Refused, Sender, Usage, Waiter};
 use crate::process::{self, Dirs, Ids, Manager, Process};
 use crate::task::waitqueue::WaitQueue;
-use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT};
+use crate::syscall::errno::{EACCES, EAGAIN, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH, ETIMEDOUT, RESTART_CALL};
 use crate::wait::{wait_on, IpcDeadline, Moment, WaitEnd};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
@@ -486,6 +486,51 @@ mod admission {
             let left = if another_waits { Err(EAGAIN as u64) } else { Ok((b"m".to_vec(), 0)) };
             assert_eq!(queue.receive(true, &AT_ONCE), left);
         }
+    }
+
+    /// signal(7): a handler installed with SA_RESTART makes the call go on, and a
+    /// call that goes on finds the messages and places that came meanwhile. So one
+    /// whose time has run out ends with ETIMEDOUT, whatever woke it: made again, it
+    /// would take what came after its deadline.
+    #[test]
+    fn a_signal_does_not_restart_a_call_whose_time_ran_out() {
+        use crate::syscall::errno::EINTR;
+        use crate::time::REAL;
+        const UNTIL: IpcDeadline = IpcDeadline::Realtime(50);
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::time::MONO.set(0);
+        let queue = queue(1);
+        for (signal, woken_at, error) in [
+            (RESTART_CALL, 49, RESTART_CALL),
+            (RESTART_CALL, 50, ETIMEDOUT),
+            (EINTR, 49, EINTR),
+        ] {
+            for line in [&queue.receivers, &queue.senders] {
+                line.interrupted.set(true);
+                line.error.set(signal);
+                line.realtime_after.set(Some(woken_at));
+            }
+            REAL.set(0);
+            assert_eq!(queue.receive(false, &UNTIL), Err(error as u64), "receive, {signal} at {woken_at}");
+            REAL.set(0);
+            assert_eq!(queue.send(b"1".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+            let sent = queue.send(b"2".to_vec(), 0, false, &UNTIL, SENDER);
+            assert_eq!(sent, Err(error as u64), "send, {signal} at {woken_at}");
+            assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"1".to_vec(), 0)));
+            assert_eq!(queue.receive(true, &AT_ONCE), Err(EAGAIN as u64));
+        }
+
+        // The clock is set back after the message that the call was too late for.
+        queue.receivers.error.set(RESTART_CALL);
+        queue.receivers.realtime_after.set(Some(0));
+        let sender = queue.clone();
+        *queue.receivers.asleep.lock() = Some(Box::new(move || {
+            REAL.set(50);
+            assert_eq!(sender.send(b"3".to_vec(), 0, true, &AT_ONCE, SENDER), Ok(()));
+        }));
+        assert_eq!(queue.receive(false, &UNTIL), Err(ETIMEDOUT as u64));
+        assert_eq!(queue.receive(true, &AT_ONCE), Ok((b"3".to_vec(), 0)));
+        REAL.set(0);
     }
 
     /// POSIX mq_timedsend: ETIMEDOUT only when no room was made before the

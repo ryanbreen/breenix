@@ -31,7 +31,7 @@ use super::wait::{wait_on, IpcDeadline, Moment, WaitEnd};
 use crate::fs::permissions::Credentials;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
-use crate::syscall::errno::{EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ETIMEDOUT};
+use crate::syscall::errno::{EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ETIMEDOUT, RESTART_CALL};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -357,7 +357,7 @@ impl MessageQueue {
             if !inner.msgs.is_sending(ticket) {
                 return Ok(());
             }
-            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket)) {
+            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket), deadline) {
                 let unsent = inner.msgs.stop_sending(ticket);
                 drop(inner);
                 drop(unsent);
@@ -403,7 +403,7 @@ impl MessageQueue {
                 self.changed(&inner);
                 return Ok(message);
             }
-            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket)) {
+            if let Some(errno) = gave_up(end, inner.msgs.was_too_late(ticket), deadline) {
                 inner.msgs.stop_waiting(ticket);
                 return Err(errno);
             }
@@ -437,10 +437,18 @@ impl MessageQueue {
 
 /// The errno of a call whose wait ended without a wake, or that was `too_late`
 /// for what woke it (`MessageStore::was_too_late`).
-fn gave_up(end: WaitEnd, too_late: bool) -> Option<u64> {
+///
+/// A signal can make the thread repeat the call (signal(7), SA_RESTART), and a
+/// call that comes with its deadline behind it still takes what is there (POSIX
+/// mq_timedreceive and mq_timedsend). So a call whose time has run out is not
+/// repeated: it would take a message or a place that came too late for it.
+fn gave_up(end: WaitEnd, too_late: bool, deadline: &IpcDeadline) -> Option<u64> {
     match end {
         WaitEnd::Woken => too_late.then_some(ETIMEDOUT as u64),
         WaitEnd::TimedOut => Some(ETIMEDOUT as u64),
+        WaitEnd::Interrupted(errno) if errno == RESTART_CALL as u64 && (too_late || deadline.reached()) => {
+            Some(ETIMEDOUT as u64)
+        }
         WaitEnd::Interrupted(errno) => Some(errno),
     }
 }
