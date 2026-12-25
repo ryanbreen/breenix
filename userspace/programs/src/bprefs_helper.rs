@@ -37,6 +37,7 @@ mod timechange;
 #[path = "bprefs_helper/timeconf.rs"]
 mod timeconf;
 mod network_time;
+mod new_password;
 
 use std::ffi::OsString;
 use std::io::Read;

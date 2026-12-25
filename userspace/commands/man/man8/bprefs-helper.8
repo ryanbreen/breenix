@@ -16,7 +16,7 @@ The helper clears the environment, sets PATH to /usr/sbin:/usr/bin:/sbin:/bin an
 .SH OPERATIONS
 .TP
 .B password
-Fields: password, account, new password. Change the password of one of the caller's own accounts: the account must have the caller's user ID, and is named because two accounts may share one. The password checked is that account's.
+Fields: password, account, new password. Change the password of one of the caller's own accounts: the account must have the caller's user ID, and is named because two accounts may share one. The password checked is that account's. The new password must differ from the old one, and the minimum age that chage(1) sets must have passed, unless the password has to be changed. Root is held to neither.
 .TP
 .B set-password
 Fields: password, account, new password. Set another account's password with chpasswd(8).
@@ -38,4 +38,4 @@ Only accounts with user IDs from 1000 up to 65533 can be changed. The helper ref
 .SH FILES
 /etc/passwd, /etc/group, /etc/shadow, /var/log/auth.log, /var/log/btmp, /run/bprefs-helper.lock
 .SH SEE ALSO
-su(1), chpasswd(8), useradd(8), userdel(8), usermod(8), gpasswd(1)
+su(1), chage(1), chpasswd(8), useradd(8), userdel(8), usermod(8), gpasswd(1)

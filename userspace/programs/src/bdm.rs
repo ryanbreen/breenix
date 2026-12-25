@@ -36,6 +36,7 @@ mod test_login;
 mod protocol;
 #[path = "bgreet/bdm_side.rs"]
 mod bdm_side;
+mod new_password;
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
