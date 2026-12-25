@@ -286,9 +286,21 @@ scheduling, wait queues, and disk, network, sound, and graphics drivers (April a
 2026). It also names Linux routines for some changes to processes, System V IPC, and TCP
 (October 2026). An older version of Breenix ported Linux's e1000 network driver in 2020.
 
-The rule against reading Linux source came on November 27, 2026. In December 2026, some
-of these parts were written again from public documents. The kernel's earlier history may
-be used under GPL-2.0-only too.
+This repository also held Linux's code itself:
 
-Breenix was offered under MIT OR Apache-2.0 for a few hours on December 25, 2026. This
-license corrects that.
+- A C port of Linux's USB driver, 1,689 lines long and off by default, was added to the
+  kernel on February 27, 2026, and removed on October 18.
+- Copies of 35 Linux source files were added on May 19 and 20, 2026, for reference. 29 were
+  removed on August 4, and the last 6 on November 27.
+
+All of it is still in the public history, under Linux's license and its authors' copyright.
+
+From November 25, 2025, the instructions here for AI tools said to look at how Linux does
+things, and named its source as a resource. The rule against reading Linux source came on
+November 27, 2026. Between October and December 2026, many of these parts were removed or
+written again. The record does not show that all of them were. The kernel's earlier history
+may be used under GPL-2.0-only too.
+
+Breenix was offered under MIT OR Apache-2.0 from December 25, 2026, until this license
+replaced it. That offer could not cover what was derived from Linux. For the rest, copies
+taken in that time keep those terms.

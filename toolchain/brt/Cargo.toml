@@ -2,7 +2,7 @@
 name = "brt"
 version = "0.1.0"
 edition.workspace = true
-license = "GPL-2.0-only WITH mif-exception"
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
 publish.workspace = true
 
 [lib]
