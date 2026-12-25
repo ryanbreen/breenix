@@ -71,7 +71,7 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 duplicated from it, until `RTC_UIE_OFF`. A read(2) waits for one and gives an unsigned long, or an unsigned int to a
 shorter buffer: `RTC_IRQF | RTC_UF` in the low byte, and above it how many seconds began since the last read.
 O_NONBLOCK gives EAGAIN instead of a wait. Without `RTC_UIE_ON` a read is EINVAL, since the alarm gives nothing to
-read. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
+read, and a read that waits ends with EINVAL at an `RTC_UIE_OFF`. Setting the clock is no new second. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
 (`kernel/src/time/rtc_tick.rs`), and a clock that nobody waits for is not looked at. On Parallels and VMware
 both requests are EINVAL.
 

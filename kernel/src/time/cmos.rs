@@ -224,15 +224,15 @@ pub(crate) fn attempt(
 /// the attempts span more than four times that.
 const ATTEMPTS: u32 = 100;
 
-/// Attempt a reading until there is one. The caller holds neither the port pair nor
+/// Attempt something until it is done. The caller holds neither the port pair nor
 /// masked interrupts during `pause`, which lasts at least 100 us.
 ///
 /// The limit counts attempts and not time, so a machine that is descheduled inside an
 /// attempt loses that attempt and no other.
-pub(crate) fn read(
-    mut attempt: impl FnMut() -> Option<[u8; 7]>,
+pub(crate) fn read<T>(
+    mut attempt: impl FnMut() -> Option<T>,
     mut pause: impl FnMut(),
-) -> Option<[u8; 7]> {
+) -> Option<T> {
     (0..ATTEMPTS).find_map(|n| {
         if n != 0 {
             pause();
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(read(|| (now.get() >= update).then_some(OLD), pause), Some(OLD));
         assert!(now.get() < 2 * update);
         now.set(0);
-        assert_eq!(read(|| None, pause), None);
+        assert_eq!(read(|| None::<[u8; 7]>, pause), None);
         assert!((4 * update..SECOND / 50).contains(&now.get()));
     }
 

@@ -147,23 +147,18 @@ fn read_rtc(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u64
     use crate::time::rtc_tick;
     let description = entry.open_description();
     let cursor = &description.stream_cursor;
-    if len < 4 || !rtc_tick::is_on(cursor) {
+    if len < 4 {
         return Err(errno::EINVAL as u64);
     }
     let thread = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     // The clock interrupts nothing, so wait as poll does, with a look at it at times.
     let mut wait = super::multiplex::WaitSet::new(thread);
     wait.watch(entry, crate::ipc::poll::events::POLLIN)?;
-    loop {
-        if let Some(count) = rtc_tick::take(cursor) {
-            let bytes = count.to_le_bytes();
-            return deliver(vectors, &bytes[..if len < 8 { 4 } else { 8 }]);
-        }
-        if entry.status_flags() & O_NONBLOCK != 0 {
-            return Err(errno::EAGAIN as u64);
-        }
-        wait.park(u64::MAX, || rtc_tick::ready(cursor))?;
-    }
+    let nonblocking = entry.status_flags() & O_NONBLOCK != 0;
+    let interrupts = rtc_tick::read(cursor, nonblocking, || {
+        wait.park(u64::MAX, || rtc_tick::ready(cursor))
+    })?;
+    deliver(vectors, &interrupts.to_le_bytes()[..if len < 8 { 4 } else { 8 }])
 }
 
 /// Write to a device that is not a terminal.
