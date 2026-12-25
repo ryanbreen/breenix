@@ -15,8 +15,8 @@ pub mod syscall {
 mod attribute_support;
 pub struct HostCwd;
 impl HostCwd {
-    pub fn share(&self) -> Self { Self }
     pub fn umask(&self) -> u32 { 0 }
+    pub fn share(&self) -> Self { HostCwd }
 }
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;

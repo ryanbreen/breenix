@@ -23,12 +23,6 @@
 //! only an exact match resets, another in-window RST draws a challenge ACK), SYN
 //! and the acknowledgement, and only then its data.
 //!
-//! A reset leaves an errno on the connection the way Linux's `tcp_reset` does:
-//! ECONNREFUSED in SYN_SENT, EPIPE in CLOSE_WAIT, ECONNRESET otherwise. A close
-//! with unread data sends RST instead of FIN (RFC 2525 2.17, as Linux does), and so
-//! does data that arrives for a connection whose owner has closed it.
-//!
-//! The active closer waits in TIME_WAIT for 60 s (Linux's `TCP_TIMEWAIT_LEN`).
 //! Expired TIME_WAIT entries, orphaned FIN_WAIT_2 entries past 60 s and closed
 //! orphans are reaped by the timer worker. Packet handling also retires an
 //! expired matching entry, and bind checks ignore expired owners of the port.
@@ -253,13 +247,13 @@ pub const DEFAULT_RCVBUF: usize = 106_496;
 /// Send buffer of a connection: unacknowledged and unsent bytes together.
 pub const DEFAULT_SNDBUF: usize = 65536;
 
-/// How long the active closer waits in TIME_WAIT: Linux's `TCP_TIMEWAIT_LEN`, 60 s.
+/// The 2 MSL of RFC 9293 3.6.1, for segments that live 30 seconds at most.
 pub const TIME_WAIT_MS: u64 = 60_000;
-/// How long a connection whose owner has closed it may wait in FIN_WAIT_2 for the
-/// peer's FIN: Linux's default `tcp_fin_timeout`, 60 s.
+/// How long a closed socket's connection waits for a FIN the peer may never
+/// send. RFC 9293 sets no limit; without one the row would stay for good.
 const ORPHAN_FIN_WAIT2_MS: u64 = 60_000;
 
-/// Linux's SOMAXCONN, the largest backlog a listener takes.
+/// SOMAXCONN, the most connections a listener holds for accept.
 const MAX_BACKLOG: usize = 4096;
 
 /// The retransmission timeout before any round trip is measured (RFC 6298 2.1).
@@ -269,14 +263,17 @@ const RTO_MIN_MS: u64 = 1_000;
 /// The timeout data transmission starts with when the handshake's own timer
 /// expired (RFC 6298 5.7).
 const RTO_AFTER_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
-/// The ceiling of a backed-off timeout: Linux's `TCP_RTO_MAX`.
+/// RFC 6298 2.5 allows a ceiling of 60 seconds or more.
 const RTO_MAX_MS: u64 = 120_000;
-/// The clock granularity term of RFC 6298 2.2.
 const RTO_GRANULARITY_MS: u64 = 1;
-/// Timeouts tolerated before a connection gives up with ETIMEDOUT: Linux's
-/// `tcp_retries2`, and `tcp_syn_retries` during the handshake.
+/// The timeouts in a row that may pass before a connection, or one still
+/// opening, is given up (R2 of RFC 9293 3.8.3).
 pub(crate) const MAX_RETRIES: u32 = 15;
 pub(crate) const MAX_SYN_RETRIES: u32 = 6;
+/// The least time IP output refuses every keepalive probe before the connection
+/// is given up, so that short probe times do not end it over a link that is
+/// down for a moment: the 100 seconds RFC 9293 3.8.3 asks of R2.
+const KEEPALIVE_REFUSED_MIN_MS: u64 = 100_000;
 
 // ============================================================================
 // Timers: one kernel thread, `ktcptimerd`, sleeps until the earliest deadline of
@@ -1094,8 +1091,10 @@ pub struct TcpConnection {
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
     keepalive_probes: u32,
-    /// When the last of them was sent.
-    last_probe_ms: u64,
+    /// When one was last tried, sent or not. None since the peer was last heard.
+    last_probe_ms: Option<u64>,
+    /// When IP output refused the first of the probes it has refused in a row.
+    probes_refused_since_ms: Option<u64>,
     /// The owner has finished sending: a FIN follows the queued data.
     fin_queued: bool,
     /// The sequence number our FIN occupies, once it has been sent.
@@ -1210,6 +1209,9 @@ impl TcpConnection {
     /// A read took the first `len` bytes. One that started at the mark has gone
     /// past it, which gives up an urgent byte not yet read, as on Linux.
     fn consume_rx(&mut self, len: usize) {
+        if len > 0 {
+            RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
+        }
         self.rx_buffer.consume(len);
         match &mut self.rx_mark {
             Some(0) if len > 0 => {
@@ -1268,6 +1270,32 @@ impl TcpConnection {
             // The TCP timer retries outside the frame release path.
             note_timer_deadline(deadline);
         }
+    }
+
+    /// Whether `tcp_send_permit` would answer now rather than have the sender
+    /// wait. When it would not, the wake that ends the wait is asked for here
+    /// too, since a poller never calls it.
+    fn send_ready(&mut self) -> bool {
+        if !self.may_send_data() {
+            return false;
+        }
+        if send_frames().capacity() == 0 {
+            // It fails with ENOBUFS.
+            return true;
+        }
+        if self.tx_space() == 0 {
+            // The ACK that makes room tells the owner.
+            return false;
+        }
+        if let Some(waiting) = &mut self.tx_preparing {
+            *waiting = true;
+            return false;
+        }
+        let ready = self.has_tx_backing(send_frames().has_free());
+        if !ready {
+            self.wait_for_tx_pool();
+        }
+        ready
     }
 
     /// Bytes queued in the send buffer, sent or not.
@@ -1337,7 +1365,8 @@ impl TcpConnection {
             nodelay: false,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
-            last_probe_ms: 0,
+            last_probe_ms: None,
+            probes_refused_since_ms: None,
             fin_queued: false,
             fin_seq: None,
             fin_acked: false,
@@ -1912,14 +1941,19 @@ impl TcpConnection {
         self.push_output();
     }
 
-    /// A valid RST arrived: record the errno Linux's `tcp_reset` leaves and close.
+    /// The peer reset the connection (RFC 9293 3.10.7.3 and 3.10.7.4): leave
+    /// the errno the application is to see, and close. A refused open is
+    /// ECONNREFUSED. After the peer's FIN the reader has its end of file, and
+    /// only a write can still fail: EPIPE. Once both ends have finished, the
+    /// reset ends nothing anyone waits for.
     fn reset_by_peer(&mut self) {
-        self.error = match self.state {
-            TcpState::SynSent => Some(ECONNREFUSED),
+        let errno = match self.state {
+            TcpState::SynSent | TcpState::SynReceived => Some(ECONNREFUSED),
+            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 => Some(ECONNRESET),
             TcpState::CloseWait => Some(EPIPE),
-            TcpState::TimeWait | TcpState::Closed => None,
-            _ => Some(ECONNRESET),
+            _ => None,
         };
+        self.error = errno.or(self.error);
         self.close_now();
     }
 
@@ -2074,104 +2108,115 @@ impl TcpConnection {
         self.arm_retransmit();
     }
 
-    /// The retransmission timer fired: resend from the oldest unacknowledged
-    /// byte with the timeout doubled (RFC 6298 5.4-5.6), or give up with
-    /// ETIMEDOUT after as many tries as Linux makes.
+    /// The timeout after `doublings` more expiries (RFC 6298 5.5).
+    fn backed_off(&self, doublings: u32) -> u64 {
+        (self.rto_ms << doublings.min(16)).min(RTO_MAX_MS)
+    }
+
+    fn set_retransmit(&mut self, deadline: u64) {
+        self.rtx_deadline_ms = deadline;
+        note_timer_deadline(deadline);
+    }
+
+    /// The retransmission timer expired. The peer has not answered this many
+    /// tries in a row: give up (R2 of RFC 9293 3.8.3), or do again what the
+    /// timer runs for and set its next deadline.
     fn retransmit_timeout(&mut self, now: u64) {
-        if self.send_unack == self.send_max && self.tx_blocked && self.send_window != 0 {
-            // Nothing is on the wire: IP output refused what was to go. Try
-            // again, backing off as a retransmission would, without counting
-            // it as one.
-            self.rtx_deadline_ms = 0;
-            self.rto_ms = (self.rto_ms * 2).min(RTO_MAX_MS);
-            self.push_output();
+        self.rtx_deadline_ms = 0;
+        if !self.needs_retransmit_timer() {
             return;
         }
-        self.retries += 1;
-        let limit = if matches!(self.state, TcpState::SynSent | TcpState::SynReceived) {
-            MAX_SYN_RETRIES
-        } else {
-            MAX_RETRIES
-        };
-        if self.retries > limit {
-            if !matches!(self.state, TcpState::SynSent) {
-                self.send_reset();
-            }
+        let handshake = matches!(self.state, TcpState::SynSent | TcpState::SynReceived);
+        if self.retries >= if handshake { MAX_SYN_RETRIES } else { MAX_RETRIES } {
             self.error = Some(ETIMEDOUT);
             self.close_now();
-            return;
+        } else if handshake {
+            self.resend_syn(now);
+        } else if self.send_window == 0 && !self.tx_buffer.is_empty() {
+            self.probe_window(now);
+        } else if self.send_unack != self.send_max {
+            self.resend_oldest();
+        } else {
+            self.retry_refused(now);
         }
-        self.rtt_probe = None;
-        let established = !matches!(self.state, TcpState::SynSent | TcpState::SynReceived);
-        if established && self.send_window == 0 && !self.tx_buffer.is_empty() {
-            // The peer's window is shut (RFC 9293 3.8.6.1). Probe it as Linux's
-            // tcp_xmit_probe_skb does, with a segment that carries no data at
-            // send_unack - 1, which the peer must answer with an ACK carrying
-            // its window. Whatever went past the shut window is sent again from
-            // send_unack once it opens. Probes back off on their own count and
-            // leave the retransmission timeout as the round trips set it.
-            self.send_next = self.send_unack;
-            self.tx_sent = 0;
-            self.resend = Some(Resend::Other);
-            self.probes = self.probes.saturating_add(1);
-            let backoff = self.rto_ms.saturating_mul(1 << self.probes.min(10));
-            self.rtx_deadline_ms = now + backoff.min(RTO_MAX_MS);
-            note_timer_deadline(self.rtx_deadline_ms);
-            let seg = self.segment(self.send_unack.wrapping_sub(1), TcpFlags::ack());
-            if transmit(&seg, &[], [&[], &[]]) {
+    }
+
+    /// Send the SYN or SYN+ACK again as it was, and back off.
+    fn resend_syn(&mut self, now: u64) {
+        let sent = if self.state == TcpState::SynSent {
+            let seg = self.segment(self.send_initial, TcpFlags::syn());
+            let mut stack = [0; SYN_OPTION_CAPACITY];
+            let options = syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
+            let sent = transmit(&seg, options, [&[], &[]]);
+            if sent {
                 self.record_window(&seg);
             }
-            return;
+            sent
+        } else {
+            self.send_syn_ack()
+        };
+        if sent {
+            TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+            count_resend(Some(Resend::Timeout));
         }
-        self.rto_ms = (self.rto_ms * 2).min(RTO_MAX_MS);
-        self.rtx_deadline_ms = now + self.rto_ms;
-        note_timer_deadline(self.rtx_deadline_ms);
-        if matches!(self.state, TcpState::SynSent | TcpState::SynReceived)
-            || self.send_unack != self.send_max
-        {
+        self.rtt_probe = None;
+        self.retries += 1;
+        self.rto_ms = self.backed_off(1);
+        self.set_retransmit(now + self.rto_ms);
+    }
+
+    /// Send the oldest byte into the peer's shut window, so that its answer
+    /// carries the window (RFC 9293 3.8.6.1). The interval between probes
+    /// doubles, but the timeout itself stays: nothing says a segment was lost.
+    fn probe_window(&mut self, now: u64) {
+        if self.send_data(0, 1) {
+            if self.tx_sent == 0 {
+                self.tx_sent = 1;
+                self.send_next = self.send_unack.wrapping_add(1);
+                if seq_lt(self.send_max, self.send_next) {
+                    self.send_max = self.send_next;
+                }
+            }
+            self.last_send_ms = now;
+        }
+        self.rtt_probe = None;
+        self.retries += 1;
+        self.probes = self.probes.saturating_add(1);
+        self.set_retransmit(now + self.backed_off(self.probes));
+    }
+
+    /// Go back to the oldest unacknowledged byte or FIN with a congestion
+    /// window of one segment and twice the timeout (RFC 6298 5.4 to 5.6,
+    /// RFC 5681 3.1). What follows goes again as ACKs open the window.
+    fn resend_oldest(&mut self) {
+        let highest_sent = self.send_max.wrapping_sub(1);
+        let flight = self.data_in_flight() as u32;
+        let first = self.retries == 0;
+        self.recovery.timeout(&mut self.cc, highest_sent, flight, u32::from(self.mss), first);
+        self.repair = None;
+        self.resend = Some(Resend::Timeout);
+        self.send_next = self.send_unack;
+        self.tx_sent = 0;
+        self.rtt_probe = None;
+        self.retries += 1;
+        self.rto_ms = self.backed_off(1);
+        self.push_output();
+        if self.send_next != self.send_unack {
             TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
         }
-        match self.state {
-            TcpState::SynSent => {
-                let seg = self.segment(self.send_initial, TcpFlags::syn());
-                let mut stack = [0; SYN_OPTION_CAPACITY];
-                let options =
-                    syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
-                if transmit(&seg, options, [&[], &[]]) {
-                    self.record_window(&seg);
-                    count_resend(Some(Resend::Timeout));
-                }
-            }
-            TcpState::SynReceived => {
-                if self.send_syn_ack() {
-                    count_resend(Some(Resend::Timeout));
-                }
-            }
-            _ if self.send_unack != self.send_max => {
-                // The window collapses to one segment, and the threshold falls
-                // to half the flight on the first expiry for this segment only
-                // (RFC 5681 3.1). Fast recovery ends, and `recover` marks the
-                // highest byte sent, so the duplicates the resends below draw
-                // cannot start another (RFC 6582 3.2 step 4, section 4).
-                let first = self.retries == 1;
-                let flight = self.data_in_flight() as u32;
-                self.recovery.timeout(
-                    &mut self.cc,
-                    self.send_max.wrapping_sub(1),
-                    flight,
-                    u32::from(self.mss),
-                    first,
-                );
-                self.repair = None;
-                // Go back to the oldest unacknowledged byte. The one-segment
-                // window sends only it now; slow start sends the rest again as
-                // ACKs open the window, and the peer drops what it holds.
-                self.send_next = self.send_unack;
-                self.tx_sent = 0;
-                self.resend = Some(Resend::Timeout);
-                self.push_output();
-            }
-            _ => self.rtx_deadline_ms = 0,
+        self.arm_retransmit();
+    }
+
+    /// Nothing is outstanding, but IP output refused what was queued: try it
+    /// again. What leaves now leaves for the first time, so it is timed.
+    fn retry_refused(&mut self, now: u64) {
+        let refusals = core::mem::take(&mut self.retries);
+        self.push_output();
+        if self.tx_blocked && self.send_unack == self.send_max {
+            self.retries = refusals + 1;
+            self.set_retransmit(now + self.backed_off(self.retries));
+        } else {
+            self.arm_retransmit();
         }
     }
 
@@ -2187,9 +2232,9 @@ impl TcpConnection {
         let window_was = self.send_window;
         let cwnd_was = self.cc.cwnd();
         self.take_peer_window(header);
-        if self.send_window == 0 {
-            // The peer answers while its window stays shut: it is alive, so the
-            // probes it answers do not count toward giving up.
+        if self.send_window == 0 || window_was == 0 {
+            // The peer answers while its window is shut, or by opening it: it
+            // is alive, so the probes it answers do not count toward giving up.
             self.retries = 0;
         }
         let acked = ack.wrapping_sub(self.send_unack) as usize;
@@ -2480,7 +2525,7 @@ impl TcpConnection {
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
     /// connection sits idle and waits for no ACK: the first after the idle time,
-    /// and a later one an interval after the one before it.
+    /// and a later one an interval after the one before it was tried.
     fn keepalive_deadline(&self) -> Option<u64> {
         let times = self.keepalive?;
         if !matches!(self.state, TcpState::Established | TcpState::CloseWait)
@@ -2488,9 +2533,9 @@ impl TcpConnection {
         {
             return None;
         }
-        let (since, seconds) = match self.keepalive_probes {
-            0 => (self.last_recv_ms, times.idle),
-            _ => (self.last_probe_ms, times.interval),
+        let (since, seconds) = match self.last_probe_ms {
+            None => (self.last_recv_ms, times.idle),
+            Some(tried) => (tried, times.interval),
         };
         Some(since + u64::from(seconds) * 1000)
     }
@@ -2499,22 +2544,47 @@ impl TcpConnection {
         self.keepalive_deadline().is_some_and(|deadline| now >= deadline)
     }
 
-    /// The keepalive timer fired: probe as Linux's tcp_write_wakeup does, with
-    /// no data at send_unack - 1, which the peer must answer; give up with
-    /// ETIMEDOUT once the probes go unanswered.
+    /// Probe an idle connection with an empty segment at the last sequence
+    /// number the peer acknowledged, which it must answer with an ACK (RFC 9293
+    /// 3.8.4), or give up on a peer that left every probe unanswered. A probe IP
+    /// output refused asked the peer nothing, so it does not count (tcp(7)), but
+    /// a peer that no probe can leave for is given up as well: once output has
+    /// refused them all for as long as the full count of probes takes, and for
+    /// `KEEPALIVE_REFUSED_MIN_MS` at least.
     fn keepalive_timeout(&mut self) {
-        if self.keepalive.is_none_or(|times| self.keepalive_probes >= times.count) {
-            self.send_reset();
-            self.error = Some(ETIMEDOUT);
-            self.close_now();
+        let Some(times) = self.keepalive else {
             return;
+        };
+        let now = now_ms();
+        let mut give_up = self.keepalive_probes >= times.count;
+        if !give_up {
+            let seg = self.segment(self.send_next.wrapping_sub(1), TcpFlags::ack());
+            if transmit(&seg, &[], [&[], &[]]) {
+                self.record_window(&seg);
+                self.keepalive_probes += 1;
+                self.probes_refused_since_ms = None;
+            } else {
+                let since = *self.probes_refused_since_ms.get_or_insert(now);
+                let round = u64::from(times.count) * u64::from(times.interval) * 1000;
+                give_up = now - since >= round.max(KEEPALIVE_REFUSED_MIN_MS);
+            }
         }
-        self.keepalive_probes += 1;
-        self.last_probe_ms = now_ms();
-        let seg = self.segment(self.send_unack.wrapping_sub(1), TcpFlags::ack());
-        if transmit(&seg, &[], [&[], &[]]) {
-            self.record_window(&seg);
+        if give_up {
+            self.error = Some(ETIMEDOUT);
+            self.send_reset();
+            self.close_now();
+        } else {
+            self.last_probe_ms = Some(now);
         }
+    }
+
+    /// The peer was heard, or SO_KEEPALIVE was just set: the idle time starts
+    /// now, and no probe is outstanding.
+    fn restart_keepalive(&mut self) {
+        self.last_recv_ms = now_ms();
+        self.keepalive_probes = 0;
+        self.last_probe_ms = None;
+        self.probes_refused_since_ms = None;
     }
 
     /// The next instant a timer of this connection is due, if any runs.
@@ -3141,8 +3211,7 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         conn.ttl = options.ttl;
         if options.keepalive.is_some() && conn.keepalive.is_none() {
             // Linux starts the keepalive time when the option is turned on.
-            conn.last_recv_ms = now_ms();
-            conn.keepalive_probes = 0;
+            conn.restart_keepalive();
         }
         conn.keepalive = options.keepalive;
         let flush = options.nodelay && !conn.nodelay && conn.has_output();
@@ -3164,53 +3233,37 @@ pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(u8, usize)> {
     })
 }
 
-/// poll's view of a connection, as Linux's `tcp_poll` reports it: POLLHUP once
-/// both directions are shut (or the connection is closed), POLLIN and POLLRDHUP
-/// once the peer's FIN or SHUT_RD ends the input, POLLIN for queued bytes,
-/// POLLPRI for an unread urgent byte, POLLOUT when the send buffer has room or
-/// sending is shut (the call then fails at once), and POLLERR while a reset's
-/// errno is pending on the connection. None for a connection the table no
-/// longer holds.
-pub fn tcp_poll_events(conn_id: &ConnectionId) -> Option<u16> {
-    use crate::ipc::poll::events::{POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP};
+/// What poll reports for a connection, in the bits of `ipc::poll::events`:
+/// POLLIN when a receive would return at once and POLLOUT when a send would,
+/// with data, the end, or an error (poll(2)). None when the table no longer
+/// holds the connection.
+pub fn tcp_readiness(conn_id: &ConnectionId) -> Option<u16> {
+    use crate::ipc::poll::events::*;
     with_tcp_connections(|connections| {
         let conn = connections.get_mut(conn_id)?;
         let closed = conn.state == TcpState::Closed;
-        let input_done = conn.peer_fin || conn.recv_shutdown || closed;
-        let output_done = conn.send_shutdown || closed;
-        let mut bits: i16 = 0;
-        if input_done && output_done {
-            bits |= POLLHUP;
+        let receive_ended = conn.peer_fin || conn.recv_shutdown || closed;
+        let send_ended = conn.send_shutdown || closed;
+        let mut events = 0;
+        if conn.rx_reader == 0 && (receive_ended || !conn.rx_buffer.is_empty()) {
+            events |= POLLIN;
         }
-        if input_done {
-            bits |= POLLIN | POLLRDHUP;
+        if conn.oob.is_some() {
+            events |= POLLPRI;
         }
-        if !matches!(conn.state, TcpState::SynSent | TcpState::SynReceived) {
-            if !conn.rx_buffer.is_empty() {
-                bits |= POLLIN;
-            }
-            if conn.oob.is_some() {
-                bits |= POLLPRI;
-            }
-            // Linux's sk_stream_is_writeable: free space at least half of what
-            // is queued.
-            let space = conn.tx_space();
-            if output_done {
-                bits |= POLLOUT;
-            } else if space > 0 && space >= conn.tx_buffer.len() / 2 {
-                if let Some(waiting) = &mut conn.tx_preparing {
-                    *waiting = true;
-                } else if conn.has_tx_backing(send_frames().has_free()) {
-                    bits |= POLLOUT;
-                } else {
-                    conn.wait_for_tx_pool();
-                }
+        if send_ended || conn.send_ready() {
+            events |= POLLOUT;
+        }
+        if receive_ended {
+            events |= POLLRDHUP;
+            if send_ended {
+                events |= POLLHUP;
             }
         }
         if conn.error.is_some() {
-            bits |= POLLERR;
+            events |= POLLERR;
         }
-        Some(bits as u16)
+        Some(events as u16)
     })
 }
 
@@ -3739,8 +3792,7 @@ fn handle_tcp_for_connection<'a>(
         conn.send_ack();
         return;
     }
-    conn.last_recv_ms = now_ms();
-    conn.keepalive_probes = 0;
+    conn.restart_keepalive();
 
     if header.flags.rst {
         // Only a reset at exactly the next expected sequence number ends the
@@ -4313,12 +4365,6 @@ fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i
     })
 }
 
-/// Queue `data` on a connection and send what the peer's window allows, the
-/// last byte urgent when `oob` (MSG_OOB). Never blocks: Ok with the count
-/// queued, which is short when the send buffer fills; EAGAIN when it takes
-/// nothing; ENOBUFS when there is room but no memory; the pending reset errno
-/// once, then EPIPE, after a reset or once sending has shut down (Linux's
-/// `sk_stream_error`); ENOTCONN before the handshake has finished.
 pub fn tcp_sendmsg(conn_id: &ConnectionId, data: &[u8], oob: bool) -> Result<usize, i32> {
     let mut permit = tcp_send_permit(conn_id, data.len())?;
     let (fragments, failure) = permit.prepare(|offset, buffer| {
@@ -4542,14 +4588,6 @@ pub enum RecvResult {
     Empty,
 }
 
-/// Take up to `into.len()` received bytes, leaving them queued when `peek`, and
-/// only once at least `min` of them are queued or no more can come
-/// (MSG_WAITALL with MSG_PEEK). Does not block. Bytes come first, then the end
-/// of the stream, then an errno still pending on the connection, as Linux's
-/// tcp_recvmsg orders them.
-///
-/// It stops at the urgent mark. `resumed` says the call already has bytes, so
-/// at the mark it ends there where a new call would go past.
 pub fn tcp_recvmsg(
     conn_id: &ConnectionId,
     into: RecvInto<'_>,
@@ -4575,6 +4613,9 @@ pub fn tcp_recvmsg(
     })
 }
 
+/// What a receive with room for `cap` bytes finds now; it takes nothing.
+/// Fewer than `min` bytes are worth returning only when no more can join them.
+/// `resumed` says the same call has already returned some.
 fn recv_status(
     conn: &mut TcpConnection,
     cap: usize,
@@ -4582,30 +4623,38 @@ fn recv_status(
     resumed: bool,
 ) -> Result<RecvResult, i32> {
     if conn.rx_reader != 0 {
+        // The bytes belong to another reader, whose end wakes this one.
         return Ok(RecvResult::Empty);
     }
     if resumed && conn.rx_mark == Some(0) {
         return Ok(RecvResult::Mark);
     }
-    let queued = conn.readable();
-    let ended = conn.peer_fin
-        || conn.recv_shutdown
-        || conn.state == TcpState::Closed
-        || conn.rx_mark.is_some_and(|before| before > 0);
-    if queued > 0 && (queued >= min.min(cap) || ended || conn.receive_held()) {
-        RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
-        return Ok(RecvResult::Data(cap.min(queued)));
+    let ended = conn.peer_fin || conn.recv_shutdown;
+    let ready = conn.readable();
+    if ready > 0 {
+        // A read stops at the urgent mark (POSIX XSH 2.10.12), so no more
+        // joins the bytes before one.
+        let more = conn.may_receive_data()
+            && !ended
+            && conn.rx_mark.is_none_or(|before| before == 0)
+            && !conn.receive_held();
+        return Ok(if more && ready < min.min(cap) {
+            RecvResult::Empty
+        } else {
+            RecvResult::Data(ready.min(cap))
+        });
     }
-    if conn.peer_fin || conn.recv_shutdown {
+    if ended {
         return Ok(RecvResult::Eof);
     }
-    if let Some(error) = conn.error.take() {
-        return Err(error);
+    if conn.state != TcpState::Closed {
+        return Ok(RecvResult::Empty);
     }
-    if conn.state == TcpState::Closed {
+    if resumed {
+        // The bytes come first; the next call reports the error.
         return Ok(RecvResult::Closed);
     }
-    Ok(RecvResult::Empty)
+    conn.error.take().map_or(Ok(RecvResult::Closed), Err)
 }
 
 pub(crate) enum ReceiveReady {
@@ -4720,31 +4769,27 @@ impl Drop for ReadLease {
     }
 }
 
-/// recv(MSG_OOB): the urgent byte, as Linux's tcp_recv_urg gives it. EINVAL
-/// when there is none to read, ENOTCONN on a connection closed by a reset,
-/// Ok(None) at the end of the stream, EAGAIN while the announced byte has not
-/// arrived. Never blocks.
-pub fn tcp_recv_oob(conn_id: &ConnectionId, peek: bool) -> Result<Option<u8>, i32> {
+/// The urgent byte for recv(MSG_OOB), left in place by a peek. None at the
+/// end of the stream. EAGAIN while a byte the peer announced (RFC 9293 3.8.5)
+/// is on its way, and EINVAL when there is none to wait for (POSIX recv).
+pub fn tcp_take_urgent(conn_id: &ConnectionId, peek: bool) -> Result<Option<u8>, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
-            return Err(EINVAL);
+            return Ok(None);
         };
-        if conn.oob.is_none() && conn.rcv_up.is_none() {
-            return Err(EINVAL);
-        }
-        if conn.state == TcpState::Closed && !conn.peer_fin {
-            return Err(ENOTCONN);
-        }
         if let Some(byte) = conn.oob {
             if !peek {
                 conn.oob = None;
             }
             return Ok(Some(byte));
         }
-        if conn.state == TcpState::Closed || conn.recv_shutdown || conn.peer_fin {
-            return Ok(None);
+        match conn.state {
+            _ if conn.peer_fin || conn.recv_shutdown => Ok(None),
+            TcpState::Closed => conn.error.take().map_or(Ok(None), Err),
+            TcpState::SynSent | TcpState::SynReceived => Err(ENOTCONN),
+            _ if conn.rcv_up.is_some() => Err(EAGAIN),
+            _ => Err(EINVAL),
         }
-        Err(EAGAIN)
     })
 }
 
@@ -4848,11 +4893,6 @@ pub fn tcp_shutdown(conn_id: &ConnectionId, shut_rd: bool, shut_wr: bool) {
 
 /// Close a connection: its owner has let go of it. `reuse` is the owner's
 /// SO_REUSEADDR, which a connection waiting in TIME_WAIT keeps.
-///
-/// It sends a FIN after the queued data, unless bytes the owner never read are
-/// still queued or `abort` is set (SO_LINGER with a zero timeout): then it
-/// resets the connection, as Linux does (RFC 2525 2.17, RFC 9293 3.6), and the
-/// peer's next operation fails with ECONNRESET.
 pub fn tcp_close_connection(
     conn_id: &ConnectionId,
     abort: bool,
@@ -4903,15 +4943,12 @@ pub fn tcp_close(conn_id: &ConnectionId) -> Result<(), &'static str> {
     tcp_close_connection(conn_id, false, false)
 }
 
-/// True while a closed connection's FIN has not been acknowledged: the
-/// states SO_LINGER waits out (Linux's tcp_close).
+/// Whether the FIN a close sent, or has still to send, awaits the peer's
+/// acknowledgement (RFC 9293 3.3.2), which a lingering close waits for.
 pub fn tcp_close_pending(conn_id: &ConnectionId) -> bool {
     with_tcp_connections(|connections| {
         connections.get(conn_id).is_some_and(|conn| {
-            matches!(
-                conn.state,
-                TcpState::FinWait1 | TcpState::Closing | TcpState::LastAck
-            )
+            matches!(conn.state, TcpState::FinWait1 | TcpState::Closing | TcpState::LastAck)
         })
     })
 }

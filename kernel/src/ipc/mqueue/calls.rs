@@ -254,16 +254,20 @@ fn mq_timedreceive(mqd: i32, msg: u64, len: u64, prio: u64, ts: u64) -> Result<u
     }
     store::check_receive(len as usize, t.queue.msgsize())?;
     let (data, msg_prio) = t.queue.receive(nonblocking(&t.fd), &deadline)?;
-    write_user_bytes(msg, data.as_ptr(), data.len())?;
+    // No message is longer than mq_msgsize, and so than the buffer. The buffer's
+    // length bounds the copy all the same: past it is memory of the caller's that
+    // this call has no leave to write.
+    let copied = data.len().min(len as usize);
+    write_user_bytes(msg, data.as_ptr(), copied)?;
     if prio != 0 {
         copy_to_user(prio as *mut u32, &msg_prio)?;
     }
-    Ok(data.len() as u64)
+    Ok(copied as u64)
 }
 
 /// The message queue that is the calling process's descriptor `fd`, as a
 /// SIGEV_THREAD registration's notification queue: EBADF if `fd` is not
-/// open, EINVAL if it is not a message queue.
+/// open, EINVAL if it is not a message queue. `Delivery::new` checks its size.
 fn notify_channel(fd: i32) -> Result<Arc<MessageQueue>, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {

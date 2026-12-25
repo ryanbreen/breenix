@@ -18,6 +18,8 @@
 //! The MMIO interface uses memory-mapped registers at fixed addresses.
 //! QEMU virt machine provides devices at 0x0a000000+.
 
+#[cfg(target_arch = "aarch64")]
+mod barrier;
 #[cfg(target_arch = "x86_64")]
 pub mod block;
 pub mod blk_queue;

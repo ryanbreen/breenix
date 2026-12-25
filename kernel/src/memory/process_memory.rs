@@ -1581,14 +1581,6 @@ impl ProcessPageTable {
             }
         }
 
-        // The translations are dropped once for the whole table, as Linux
-        // flushes once at the end of a fork's copy: on x86_64 every other CPU
-        // that may cache this address space answers a flush by NMI, and on
-        // ARM64 a broadcast invalidation per page cost the first fork of a
-        // 48 MB process about 100 ms. Until then another CPU may still write
-        // through a stale writable entry, which is a write racing the fork, as
-        // on Linux; the forking thread itself writes no user memory before
-        // this returns.
         if lowered {
             crate::memory::tlb::flush_user_all(self.level_4_frame.start_address().as_u64());
         }
@@ -1812,16 +1804,6 @@ impl ProcessPageTable {
             }
             match map_result {
                 Ok(flush) => {
-                    // CRITICAL: Do NOT flush TLB immediately!
-                    // This is a common mistake that differs from how real OSes work.
-                    //
-                    // Why we don't flush:
-                    // 1. During exec(), this page table isn't active yet
-                    // 2. The CR3 write during context switch will flush entire TLB
-                    // 3. Immediate flushes can hang if the page is in use
-                    //
-                    // Linux/BSD approach: batch flushes or rely on CR3 switches
-
                     // Store the flush handle but don't execute it
                     // In the future, we could collect these and batch flush if needed
                     let _ = flush; // Explicitly ignore the flush

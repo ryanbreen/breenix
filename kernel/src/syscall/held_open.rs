@@ -193,6 +193,7 @@ pub(crate) fn open(
                 owner: file.owner,
                 content: crate::fs::procfs::open_entry(file.source).map_err(|e| e.unsigned_abs() as u64)?,
                 position: AtomicUsize::new(0),
+                reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
             };
             FdKind::ProcfsFile(Arc::try_new(opened).map_err(|_| ENOMEM as u64)?)
         }

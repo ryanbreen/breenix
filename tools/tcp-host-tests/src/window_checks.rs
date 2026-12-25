@@ -105,3 +105,92 @@ fn a_window_the_fragment_cap_closed_reopens_by_one_slot() {
     assert_eq!((closed.ack, closed.window), (flow.peer_next(), 0), "the fragment cap closes it");
     assert_eq!(reopened, Some(SLOT));
 }
+
+/// Run the retransmission timer's next expiry. Returns the instant it fired.
+fn expire(flow: &Flow) -> u64 {
+    let deadline = flow.info().rtx_deadline_ms;
+    assert_ne!(deadline, 0, "no timer runs");
+    harness::set_clock(deadline);
+    tcp::run_timers();
+    deadline
+}
+
+/// A flow whose peer has shut its window on 100 bytes waiting to go.
+fn shut_window(local_port: u16) -> Flow {
+    let mut flow = Flow::connect(local_port);
+    flow.write(SMSS as usize);
+    flow.set_window(0);
+    flow.ack(flow.at(1));
+    flow.sent();
+    flow.write(100);
+    assert_eq!(flow.sent(), vec![], "data left into a shut window");
+    flow
+}
+
+/// RFC 9293 3.8.6.1: a shut window is probed with an octet at intervals that
+/// double, for as long as the peer answers, and all the data goes once the
+/// window opens. The timeout of a lost segment does not grow meanwhile.
+#[test]
+fn a_shut_window_is_probed_while_the_peer_answers_and_then_filled() {
+    let _serial = harness::lock(3_100_000);
+    let mut flow = shut_window(40311);
+    let rto = flow.info().rto_ms;
+    for probe in 1..=tcp::MAX_RETRIES + 3 {
+        let fired = expire(&flow);
+        let sent = flow.sent();
+        assert_eq!(sent.len(), 1, "probe {probe}: {sent:?}");
+        assert_eq!((sent[0].seq, sent[0].len), (flow.at(1), 1), "probe {probe}");
+        let interval = (rto << probe).min(120_000);
+        assert_eq!(flow.info().rtx_deadline_ms, fired + interval, "the wait after probe {probe}");
+        flow.ack(flow.at(1));
+    }
+    assert_eq!(flow.info().rto_ms, rto, "probes backed off the retransmission timeout");
+    flow.set_window(65535);
+    // The byte the shut window dropped goes again, and the short rest, which
+    // is new data, waits for its ACK (RFC 9293 3.7.4).
+    for (acked, seq, len) in [(0, 0, 1), (1, 1, 99)] {
+        flow.ack(flow.at(1) + acked);
+        let sent = flow.sent();
+        assert_eq!(sent.len(), 1, "after the window opened: {sent:?}");
+        assert_eq!((sent[0].seq, sent[0].len), (flow.at(1) + seq, len));
+    }
+    flow.ack(flow.at(1) + 100);
+    assert_eq!(flow.info().rtx_deadline_ms, 0, "a timer runs with nothing outstanding");
+}
+
+/// RFC 9293 3.8.3: a peer that answers no probe is given up with ETIMEDOUT.
+#[test]
+fn a_shut_window_whose_peer_is_gone_ends_with_etimedout() {
+    let _serial = harness::lock(3_200_000);
+    let flow = shut_window(40312);
+    for probe in 1..=tcp::MAX_RETRIES {
+        expire(&flow);
+        assert_eq!(flow.sent().len(), 1, "probe {probe}");
+    }
+    expire(&flow);
+    assert_eq!(flow.sent(), vec![]);
+    assert_eq!(tcp::tcp_get_state(&flow.id), Some(tcp::TcpState::Closed));
+    assert_eq!(tcp::tcp_take_error(&flow.id), Some(crate::syscall::errno::ETIMEDOUT));
+}
+
+/// Output that IP refused goes when the timer finds room for it, as new data:
+/// the timeout stays, since nothing was lost.
+#[test]
+fn the_timer_sends_what_ip_output_refused() {
+    let _serial = harness::lock(3_900_000);
+    let flow = Flow::connect(40313);
+    let rto = flow.info().rto_ms;
+    harness::refuse_output(true);
+    flow.write(100);
+    for refusal in 1..=3 {
+        let fired = expire(&flow);
+        assert_eq!(flow.info().rtx_deadline_ms, fired + (rto << refusal), "the wait after refusal {refusal}");
+    }
+    harness::refuse_output(false);
+    let fired = expire(&flow);
+    let sent = flow.sent();
+    assert_eq!(sent.len(), 1, "after the refusals: {sent:?}");
+    assert_eq!((sent[0].seq, sent[0].len), (flow.data_start, 100));
+    assert_eq!((flow.info().rto_ms, flow.info().rtx_deadline_ms), (rto, fired + rto));
+    flow.ack(flow.data_start + 100);
+}

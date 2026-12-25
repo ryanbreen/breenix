@@ -239,7 +239,7 @@ fn stream(len: u32) -> Vec<u8> {
 fn an_in_order_batch_is_one_unit_one_notice_and_one_ack() {
     let _serial = harness::lock(7_000_000);
     let train: Vec<Seg> = (0..16).map(data).collect();
-    let (reference, batched, work) = compare((40601, 40602), &[train], false);
+    let (reference, batched, work) = compare((40701, 40702), &[train], false);
     assert_eq!(batched, reference);
     assert!(batched.bytes == stream(16 * MSS), "{batched:?}");
     assert_eq!(batched.ack, 16 * MSS);
@@ -254,7 +254,7 @@ fn repairs_duplicates_and_a_fin_in_one_batch_keep_the_stream_in_order() {
     // 0-1 in order; 3-4 beyond a hole; 1 again, then 2, which fills the hole;
     // 5 alone; the FIN segment last.
     let train = vec![data(0), data(1), data(3), data(4), data(1), data(2), data(5), fin];
-    let (reference, batched, work) = compare((40603, 40604), &[train], false);
+    let (reference, batched, work) = compare((40703, 40704), &[train], false);
     assert_eq!(batched, reference);
     assert!(batched.bytes == stream(6 * MSS + 100), "{batched:?}");
     assert!(batched.eof);
@@ -271,7 +271,7 @@ fn a_batch_past_the_receive_window_keeps_what_fits_and_takes_the_resend() {
     // and the third time the rest fits.
     let train: Vec<Seg> = (0..80).map(data).collect();
     let (reference, batched, work) =
-        compare((40605, 40606), &[train.clone(), train.clone(), train], true);
+        compare((40705, 40706), &[train.clone(), train.clone(), train], true);
     assert_eq!(batched, reference);
     assert!(batched.bytes == stream(80 * MSS), "{batched:?}");
     assert_eq!(batched.ack, 80 * MSS);
@@ -283,7 +283,7 @@ fn a_batch_past_the_receive_window_keeps_what_fits_and_takes_the_resend() {
 #[test]
 fn a_read_takes_what_arrives_during_its_copy_up_to_its_room() {
     let _serial = harness::lock(7_300_000);
-    let receiver = Receiver::open(40607);
+    let receiver = Receiver::open(40707);
     receiver.one_by_one(&[data(0), data(1)]);
     // Three more segments arrive while the read copies the first two.
     let id = receiver.flow.id;
@@ -322,10 +322,10 @@ fn out_of_order_segments_joined_in_a_unit_each_draw_a_duplicate_ack() {
             .filter(|s| s.len == 0 && s.ack.wrapping_sub(receiver.base) == MSS)
             .count()
     };
-    let reference = Receiver::open(40611);
+    let reference = Receiver::open(40711);
     reference.one_by_one(&train);
     let per_segment = acks_of_hole(&reference);
-    let batched = Receiver::open(40612);
+    let batched = Receiver::open(40712);
     batched.batch(&train);
     let per_batch = acks_of_hole(&batched);
     reference.close();

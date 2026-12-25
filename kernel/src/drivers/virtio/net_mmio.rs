@@ -28,6 +28,7 @@
 //! The device's addresses and what was negotiated are written once, at the end
 //! of `init`, into `DEVICE`.
 
+use super::barrier;
 use super::mmio::{
     device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE,
 };
@@ -101,28 +102,6 @@ const VIRTIO_IRQ_BASE: u32 = 48;
 const REG_QUEUE_NOTIFY: u64 = 0x050;
 const REG_INTERRUPT_STATUS: u64 = 0x060;
 const REG_INTERRUPT_ACK: u64 = 0x064;
-
-/// Barriers for memory the device reads and writes. The device is an observer
-/// in the outer-shareable domain.
-mod barrier {
-    /// Stores before it reach the device before stores after it.
-    #[inline(always)]
-    pub fn write() {
-        unsafe { core::arch::asm!("dmb oshst", options(nostack, preserves_flags)) }
-    }
-    /// Loads before it complete before loads after it.
-    #[inline(always)]
-    pub fn read() {
-        unsafe { core::arch::asm!("dmb oshld", options(nostack, preserves_flags)) }
-    }
-    /// Accesses before it complete before those after it start, device-register
-    /// stores included: an index store before the read of the other side's
-    /// suppression, and before the QueueNotify store.
-    #[inline(always)]
-    pub fn full() {
-        unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) }
-    }
-}
 
 /// A split virtqueue's memory (section 2.7): the descriptor table, the
 /// available ring with `used_event`, padding to the next page, then the used

@@ -1481,24 +1481,18 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
         FdKind::ProcfsFile(file) => {
             // A root-opened configuration fd can survive a UID drop or
             // cross a Unix socket. Recheck the PCI header boundary on read.
-            let pos = file.position.load(core::sync::atomic::Ordering::Acquire);
-            let count = if process.cred.euid != 0 && matches!(file.source,
+            let end = if process.cred.euid != 0 && matches!(file.source,
                 crate::fs::procfs::ProcEntryType::Bus(crate::fs::procfs::bus::Node::Config(..))) {
-                count.min(64usize.saturating_sub(pos) as u64)
-            } else { count };
+                64
+            } else { usize::MAX };
             let file = file.clone();
             drop(manager_guard);
-            // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
-            let copied = file.content.read_with(pos, count as usize, |offset, chunk| {
+            match file.read(end, count as usize, |offset, chunk| {
                 copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
-            });
-            let to_copy = match copied {
-                Ok(0) => return SyscallResult::Ok(0),
-                Ok(copied) => copied,
-                Err(_) => return SyscallResult::Err(14), // EFAULT
-            };
-            file.position.fetch_add(to_copy, core::sync::atomic::Ordering::AcqRel);
-            SyscallResult::Ok(to_copy as u64)
+            }) {
+                Ok(copied) => SyscallResult::Ok(copied as u64),
+                Err(errno) => SyscallResult::Err(errno),
+            }
         }
         FdKind::ProcfsDirectory { .. } => {
             // Cannot read from directory with read() - must use getdents

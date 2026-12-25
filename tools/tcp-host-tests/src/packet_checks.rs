@@ -691,7 +691,7 @@ fn urgent_span_at_rcv_nxt_discards_a_farther_span() {
     flow.send_at(next, &bytes[..16]);
     let repair_drops = harness::stat("rx_admission_drops") - drops;
     let ack = flow.sent().pop().unwrap();
-    let oob = tcp::tcp_recv_oob(&flow.id, false);
+    let oob = tcp::tcp_take_urgent(&flow.id, false);
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
 
     assert_eq!(held, Some(vec![farther, urgent]), "both spans are queued");
@@ -875,7 +875,7 @@ fn shared_pressure_keeps_a_fresh_writer_moving() {
     }
     let writer = Flow::connect(40550);
     let ready = || {
-        tcp::tcp_poll_events(&writer.id).unwrap() & crate::ipc::poll::events::POLLOUT as u16 != 0
+        tcp::tcp_readiness(&writer.id).unwrap() & crate::ipc::poll::events::POLLOUT as u16 != 0
     };
     let write = || tcp::tcp_sendmsg(&writer.id, &packet, false);
     let first = (ready(), write());

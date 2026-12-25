@@ -10,7 +10,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-pub const MAX_RIGHTS: usize = 253; // Linux SCM_MAX_FD.
+pub const MAX_RIGHTS: usize = 253;
 pub const MAX_DATA: usize = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 1024;
 
@@ -185,7 +185,6 @@ impl Drop for UnixMsg {
         self.leave_flight();
         let rights = core::mem::take(&mut self.rights);
         if !rights.is_empty() {
-            // Bounded by SCM_MAX_FD, including error/close paths.
             crate::task::process_task::close_extracted_fds(rights.into_iter().enumerate());
         }
     }
