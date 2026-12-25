@@ -40,6 +40,19 @@ impl Stream {
         self.len += len;
     }
 
+    /// Take out the byte at `offset`, which `push_reserved` appended alone.
+    pub fn remove_single(&mut self, offset: usize) {
+        let mut start = 0;
+        let at = self.fragments.iter().position(|piece| {
+            let found = start == offset;
+            start += piece.len();
+            found
+        });
+        let piece = at.and_then(|at| self.fragments.remove(at));
+        assert!(piece.is_some_and(|piece| piece.len() == 1));
+        self.len -= 1;
+    }
+
     pub fn clear(&mut self) {
         self.fragments.clear();
         self.len = 0;

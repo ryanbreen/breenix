@@ -8,6 +8,8 @@ pub mod control;
 pub mod object;
 #[path = "../../../kernel/src/socket/opts.rs"]
 pub mod opts;
+#[path = "../../../kernel/src/socket/owner.rs"]
+pub mod owner;
 #[path = "../../../kernel/src/socket/tcp.rs"]
 pub mod tcp;
 

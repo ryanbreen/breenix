@@ -35,8 +35,34 @@ pub mod userptr {
 }
 
 pub mod signal {
+    use crate::socket::owner::Target;
+    use core::cell::{Cell, RefCell};
+
     pub fn raise_sigpipe() {
         panic!("unexpected SIGPIPE");
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Setter;
+    impl Setter {
+        pub fn current() -> Setter {
+            Setter
+        }
+    }
+
+    thread_local! {
+        /// The signals sent to owners since the last look.
+        pub static SENT: RefCell<Vec<(Target, u32)>> = const { RefCell::new(Vec::new()) };
+        /// Whether the next owner named exists.
+        pub static EXISTS: Cell<bool> = const { Cell::new(true) };
+    }
+
+    pub fn owner_exists(_: Target) -> Result<(), i32> {
+        if EXISTS.get() { Ok(()) } else { Err(crate::errno::ESRCH) }
+    }
+
+    pub fn signal_owner(target: Target, _: Setter, sig: u32) {
+        SENT.with_borrow_mut(|sent| sent.push((target, sig)));
     }
 }
 

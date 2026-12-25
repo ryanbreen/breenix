@@ -13,12 +13,42 @@ std::thread_local! {
 pub const FRAME_SIZE: usize = 4096;
 const RUN: usize = 16;
 
+/// The first byte of a slot's memory.
+struct Backing(*mut u8);
+
+// SAFETY: a slot's memory stays mapped for the boot, and `Frame` hands out a
+// writable view only to the sole reference of a slot.
+unsafe impl Send for Backing {}
+// SAFETY: as above; every shared view is read-only.
+unsafe impl Sync for Backing {}
+
 struct Slot {
-    virt: u64,
+    virt: Backing,
     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     bus: u64,
     refs: AtomicUsize,
 }
+
+/// Every byte value in turn, so that any one byte is a fragment of this page.
+static BYTE_VALUES: [u8; FRAME_SIZE] = {
+    let mut bytes = [0; FRAME_SIZE];
+    let mut at = 0;
+    while at < FRAME_SIZE {
+        bytes[at] = at as u8;
+        at += 1;
+    }
+    bytes
+};
+
+/// `BYTE_VALUES` as a slot of no pool. Its own reference never drops, so it is
+/// never unique and nobody writes to it. It has no bus address: it holds
+/// received bytes, which no device reads.
+static BYTE_SLOT: Slot = Slot {
+    virt: Backing((&raw const BYTE_VALUES).cast::<u8>().cast_mut()),
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    bus: 0,
+    refs: AtomicUsize::new(1),
+};
 
 /// Init grows this builder and consumes it to expose frame handles.
 pub struct FramePoolBuilder<const N: usize> {
@@ -50,11 +80,11 @@ impl<const N: usize> FramePoolBuilder<N> {
             };
             let backing = buffer.leak();
             for i in 0..run {
-                let offset = (i * FRAME_SIZE) as u64;
+                let offset = i * FRAME_SIZE;
                 self.slots.push(Slot {
-                    virt: backing.0 as u64 + offset,
+                    virt: Backing(backing.0.wrapping_add(offset)),
                     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-                    bus: backing.1 + offset,
+                    bus: backing.1 + offset as u64,
                     refs: AtomicUsize::new(0),
                 });
             }
@@ -184,7 +214,7 @@ impl Frame {
     }
 
     fn address(&self) -> *mut u8 {
-        self.0.virt as *mut u8
+        self.0.virt.0
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -241,6 +271,12 @@ pub struct Fragment {
 }
 
 impl Fragment {
+    /// One byte that keeps no frame of a pool.
+    pub fn of_byte(byte: u8) -> Self {
+        BYTE_SLOT.refs.fetch_add(1, Ordering::Relaxed);
+        Frame(&BYTE_SLOT).into_fragment(usize::from(byte)..usize::from(byte) + 1)
+    }
+
     pub fn len(&self) -> usize {
         self.len as usize
     }

@@ -15,6 +15,11 @@ extern crate alloc;
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
 pub mod syscall;
+pub mod signal {
+    pub mod constants {
+        pub const SIGURG: u32 = 23;
+    }
+}
 
 pub mod harness;
 pub mod net;

@@ -155,8 +155,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         }
     }
     if let FdKind::Socket(socket) = &kind {
-        let inet = !matches!(socket.proto, crate::socket::object::SocketProto::Unix(_));
-        return super::net_ioctl::dispatch(inet, request, arg);
+        return super::net_ioctl::dispatch(socket, request, arg);
     }
     let node = match &kind {
         FdKind::RegularFile(file) => Some(file.open.node.clone()),

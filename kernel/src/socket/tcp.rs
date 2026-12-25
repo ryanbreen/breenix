@@ -196,6 +196,7 @@ impl TcpSock {
                         )
                     });
                     crate::net::drain_loopback_queue();
+                    tcp::send_owed_signals();
                     let queued = queued?;
                     committed += queued;
                     sent += queued;
@@ -378,6 +379,8 @@ fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
             reuse: o.reuseaddr,
             device: o.device,
             ttl: o.ttl,
+            oobinline: o.oobinline,
+            signals_urgent: sk.common.owner().is_some(),
         })
     })
 }
@@ -599,6 +602,8 @@ impl ProtoOps for TcpSock {
                 send_status(sk, tcp::tcp_sendmsg(&conn, data, oob))
             });
             crate::net::drain_loopback_queue();
+            // Urgent data for a socket of this host has just arrived there.
+            tcp::send_owed_signals();
             match result {
                 Ok(n) => {
                     sent += n;
@@ -754,6 +759,24 @@ impl ProtoOps for TcpSock {
                 });
             }
             _ => {}
+        }
+    }
+
+    fn owner_set(&self, sk: &Socket) {
+        if let TcpSockState::Connected(conn) = self.state() {
+            apply_options(sk, &conn);
+        }
+    }
+
+    /// Linux reports no mark, and no error, for a socket with no connection.
+    fn at_mark(&self, sk: &Socket) -> Result<bool, i32> {
+        let at_mark = self.connection().is_some_and(|conn| tcp::tcp_at_mark(&conn));
+        Ok(at_mark && !sk.common.has_stash())
+    }
+
+    fn return_urgent(&self) {
+        if let Some(conn) = self.connection() {
+            tcp::tcp_return_urgent(&conn);
         }
     }
 

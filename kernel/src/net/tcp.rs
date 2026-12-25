@@ -62,7 +62,7 @@ use super::flow;
 use super::icmp::TcpMtuQuote;
 use super::interface::Link;
 use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
-use super::packet::{Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
+use super::packet::{Fragment, Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use stream::Stream;
 
 // Bulk queues share the main pools. Keep a slice for independent progress
@@ -409,6 +409,7 @@ fn tcp_timer_thread() {
         // Retransmissions over loopback are queued for delivery; deliver them
         // and send what the deferred queue holds.
         crate::net::drain_loopback_queue();
+        send_owed_signals();
 
         crate::arch_without_interrupts(|| {
             crate::task::scheduler::with_current(|sched| match next {
@@ -1037,6 +1038,9 @@ pub struct TcpConnection {
     rx_fragment_limit: usize,
     // A receive snapshot borrows stream fragments across user copy.
     rx_reader: u64,
+    /// How many bytes at the front of the stream that reader leaves out: the
+    /// urgent byte, 1, or none.
+    rx_skip: usize,
     /// Monotonic nanoseconds at which `publish_rx` last put bytes into
     /// `rx_buffer`; `0` before the first publication on this connection.
     rx_publish_ns: u64,
@@ -1141,11 +1145,14 @@ pub struct TcpConnection {
     /// The sequence number of an urgent byte the peer announced and that has
     /// not arrived yet.
     rcv_up: Option<u32>,
-    /// The urgent byte, taken out of the stream, until recv(MSG_OOB) reads it.
-    oob: Option<u8>,
-    /// The out-of-band data mark (POSIX XSH 2.10.12): how many queued bytes
-    /// come before the place the urgent byte had, until a read goes past it.
-    rx_mark: Option<usize>,
+    /// The urgent byte that arrived last, until a read goes past it.
+    urgent: Option<Urgent>,
+    /// SO_OOBINLINE: reads return the urgent byte in its place in the stream.
+    oobinline: bool,
+    /// The owner has asked for SIGURG (`F_SETOWN`).
+    signals_urgent: bool,
+    /// SIGURG is due for an announced urgent byte: `send_owed_signals`.
+    signal_owed: bool,
     /// The peer's FIN arrived: after the queued bytes, the stream is at its end.
     peer_fin: bool,
     /// No descriptor refers to the connection any more.
@@ -1154,6 +1161,20 @@ pub struct TcpConnection {
     /// orphan began waiting in FIN_WAIT_2.
     timer_since_ms: u64,
 }
+
+/// An urgent byte in the receive stream, which `take_payload` appends alone.
+#[derive(Clone, Copy)]
+struct Urgent {
+    /// How many queued bytes come before it.
+    at: usize,
+    /// recv(MSG_OOB) has read it, so no other read returns it.
+    taken: bool,
+    /// An ordinary read has asked for what comes after it, and found nothing.
+    passed: bool,
+}
+
+/// A connection's `signal_owed` may be set.
+static SIGNALS_OWED: AtomicBool = AtomicBool::new(false);
 
 /// Orders the children whose handshakes finished, for accept.
 static NEXT_ACCEPT_ORDER: AtomicU64 = AtomicU64::new(0);
@@ -1192,46 +1213,113 @@ impl TcpConnection {
         for (piece, range) in bytes.ranges(offset, take) {
             self.rx_buffer.push_reserved(piece.slice(range));
         }
-        let (secs, nanos) = crate::time::get_monotonic_time_ns();
-        self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
+        self.stamp_publication();
         take
     }
 
-    /// How many bytes one read may take: those before the urgent mark, or what
-    /// is queued when the read starts at the mark or the stream has no mark.
-    fn readable(&self) -> usize {
-        match self.rx_mark {
-            Some(before) if before > 0 => before,
-            _ => self.rx_buffer.len(),
+    fn stamp_publication(&mut self) {
+        let (secs, nanos) = crate::time::get_monotonic_time_ns();
+        self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
+    }
+
+    /// The out-of-band data mark (POSIX XSH 2.10.12): how many bytes of the
+    /// stream come before the urgent byte, from the segment that announced it
+    /// until a read goes past it.
+    fn mark(&self) -> Option<usize> {
+        match self.rcv_up {
+            Some(up) => Some(self.rx_buffer.len() + up.wrapping_sub(self.recv_next) as usize),
+            None => self.urgent.map(|urgent| urgent.at),
         }
     }
 
-    /// A read took the first `len` bytes. One that started at the mark has gone
-    /// past it, which gives up an urgent byte not yet read, as on Linux.
-    fn consume_rx(&mut self, len: usize) {
-        if len > 0 {
-            RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
+    /// 1 while the stream holds an urgent byte that ordinary reads leave out:
+    /// SO_OOBINLINE is off, or recv(MSG_OOB) has read it.
+    fn apart(&self) -> usize {
+        usize::from(self.urgent.is_some_and(|urgent| urgent.taken || !self.oobinline))
+    }
+
+    /// How many bytes at the front of the stream a read that starts now leaves
+    /// out.
+    fn skip(&self) -> usize {
+        match self.urgent {
+            Some(Urgent { at: 0, .. }) => self.apart(),
+            _ => 0,
         }
-        self.rx_buffer.consume(len);
-        match &mut self.rx_mark {
-            Some(0) if len > 0 => {
-                self.rx_mark = None;
-                self.oob = None;
-            }
-            Some(before) => *before = before.saturating_sub(len),
+    }
+
+    /// How many bytes a read that leaves out the first `skip` may take: those
+    /// before the mark, or what is queued when the read starts at the mark or
+    /// the stream has none.
+    fn readable(&self, skip: usize) -> usize {
+        let len = self.rx_buffer.len();
+        let end = self.mark().filter(|&at| at > 0).map_or(len, |at| at.min(len));
+        end.saturating_sub(skip)
+    }
+
+    /// A read left out the first `skip` bytes and took the next `len`. One that
+    /// started at the mark has gone past it, which gives up an urgent byte not
+    /// yet read, as on Linux.
+    fn consume_rx(&mut self, skip: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
+        self.rx_buffer.consume(skip + len);
+        match &mut self.urgent {
+            Some(Urgent { at: 0, .. }) => self.urgent = None,
+            Some(urgent) => urgent.at -= skip + len,
             None => {}
         }
     }
 
-    /// True when the receive buffer holds no bytes. This is the predicate
-    /// `poll()` reports `POLLIN` from.
-    pub fn rx_is_empty(&self) -> bool {
-        self.rx_buffer.is_empty()
+    /// An ordinary read found nothing. At the mark it asked for what comes after
+    /// the urgent byte, which stays there for recv(MSG_OOB) meanwhile.
+    fn note_empty_read(&mut self) {
+        if self.rx_reader == 0 && self.skip() != 0 {
+            if let Some(urgent) = &mut self.urgent {
+                urgent.passed = true;
+            }
+        }
     }
 
-    /// Bytes currently held in the receive buffer.
+    /// The peer named an urgent byte it has not sent before, at `up`. The one
+    /// before it is ordinary data from now on, in its place in the stream, so
+    /// that no byte is lost: unless recv(MSG_OOB) has read it, or an ordinary
+    /// read has asked for what comes after it.
+    fn announce_urgent(&mut self, up: u32) {
+        if let Some(Urgent { at, taken, passed }) = self.urgent {
+            if taken || (passed && !self.oobinline) {
+                self.rx_buffer.remove_single(at);
+                if at == 0 {
+                    self.rx_skip = 0;
+                }
+            }
+        }
+        self.urgent = None;
+        self.rcv_up = Some(up);
+        if self.signals_urgent {
+            self.signal_owed = true;
+            SIGNALS_OWED.store(true, Ordering::Release);
+            // This may be a softirq, which cannot send it: `ktcptimerd` does.
+            note_timer_deadline(0);
+        }
+    }
+
+    /// True when no byte waits for an ordinary read. This is the predicate
+    /// `poll()` reports `POLLIN` from.
+    pub fn rx_is_empty(&self) -> bool {
+        self.rx_len() == 0
+    }
+
+    /// Bytes that wait for an ordinary read.
     pub fn rx_len(&self) -> usize {
-        self.rx_buffer.len()
+        self.rx_buffer.len() - self.apart()
+    }
+
+    /// The stream's entries. The urgent byte's own is left out, so that one
+    /// nobody reads cannot stop the data after it.
+    fn rx_entries(&self) -> usize {
+        self.rx_buffer.fragment_count() - usize::from(self.urgent.is_some())
     }
 
     /// Monotonic nanoseconds of the most recent `publish_rx`, or `0` before
@@ -1340,6 +1428,7 @@ impl TcpConnection {
             rx_buffer: Stream::default(),
             rx_fragment_limit: RX_FRAGMENTS_PER_CONNECTION,
             rx_reader: 0,
+            rx_skip: 0,
             rx_publish_ns: 0,
             tx_buffer: Stream::default(),
             tx_preparing: None,
@@ -1387,8 +1476,10 @@ impl TcpConnection {
             probes: 0,
             snd_up: None,
             rcv_up: None,
-            rx_mark: None,
-            oob: None,
+            urgent: None,
+            oobinline: false,
+            signals_urgent: false,
+            signal_owed: false,
             peer_fin: false,
             orphaned: false,
             timer_since_ms: 0,
@@ -1397,7 +1488,7 @@ impl TcpConnection {
 
     /// Free space in the receive buffer.
     fn rcv_space(&self) -> usize {
-        self.rcv_cap.saturating_sub(self.rx_buffer.len())
+        self.rcv_cap.saturating_sub(self.rx_len())
     }
 
     fn advertised_space(&self) -> usize {
@@ -1418,7 +1509,7 @@ impl TcpConnection {
 
     fn rx_fragment_room(&self) -> usize {
         self.rx_fragment_limit
-            .saturating_sub(self.rx_buffer.fragment_count() + self.pending_rx.len())
+            .saturating_sub(self.rx_entries() + self.pending_rx.len())
     }
 
     fn rx_fragment_space(&self) -> usize {
@@ -2020,7 +2111,7 @@ impl TcpConnection {
         if self.orphaned && matches!(self.state, TcpState::FinWait2 | TcpState::TimeWait) {
             self.tx_buffer = Stream::default();
             self.rx_buffer = Stream::default();
-            self.rx_mark = None;
+            self.urgent = None;
         }
     }
 
@@ -2342,9 +2433,9 @@ impl TcpConnection {
     }
 
     /// Take in-sequence `payload` at `seq` (== `recv_next`): the urgent byte, if
-    /// it is among them, leaves the stream for recv(MSG_OOB) as on Linux without
-    /// SO_OOBINLINE. Returns the sequence space taken, which ends short when the
-    /// receive buffer fills.
+    /// it is among them, gets an entry of its own, which keeps no frame while it
+    /// waits for its reader. Returns the sequence space taken, which ends short
+    /// when the receive buffer fills.
     fn take_payload(&mut self, seq: u32, payload: &Fragments, offset: usize, len: usize) -> usize {
         if let Some(up) = self.rcv_up {
             let at = up.wrapping_sub(seq) as usize;
@@ -2354,9 +2445,13 @@ impl TcpConnection {
                     return before;
                 }
                 let (piece, range) = payload.ranges(offset + at, 1).next().unwrap();
-                self.oob = Some(piece.bytes()[range.start]);
+                let byte = piece.bytes()[range.start];
                 self.rcv_up = None;
-                self.rx_mark = Some(self.rx_buffer.len());
+                self.urgent = Some(Urgent { at: self.rx_buffer.len(), taken: false, passed: false });
+                self.rx_buffer.push_reserved(Fragment::of_byte(byte));
+                if self.oobinline {
+                    self.stamp_publication();
+                }
                 return at + 1 + self.publish_rx(payload, offset + at + 1, len - at - 1);
             }
         }
@@ -2375,7 +2470,7 @@ impl TcpConnection {
     ) -> Result<u32, ()> {
         let start = self.recv_next;
         if seq != start {
-            let room = self.rx_fragment_limit.saturating_sub(self.rx_buffer.fragment_count());
+            let room = self.rx_fragment_limit.saturating_sub(self.rx_entries());
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
             // Share the gap budget across connections and both RX sources.
             // A gap-only workload must leave enough backing for in-order data,
@@ -2393,9 +2488,9 @@ impl TcpConnection {
         let spans = self.pending_rx.contiguous_spans(end);
         // Stream capacity: for each saved span, one entry holds the span and at
         // most one more holds part of an incoming fragment split by it. An
-        // urgent byte may split one more entry. Slots are counted below as the
-        // bytes are taken, so this only sizes the allocation.
-        let new_entries = payload.count() + spans + usize::from(self.rcv_up.is_some());
+        // urgent byte takes one, and may split one more. Slots are counted below
+        // as the bytes are taken, so this only sizes the allocation.
+        let new_entries = payload.count() + spans + 2 * usize::from(self.rcv_up.is_some());
         self.rx_buffer.try_reserve(new_entries + spans)?;
         // In-order bytes are admitted even with no slot free (DEV-84(2)):
         // wherever the bytes at RCV.NXT do not fit, the highest queued span
@@ -2489,8 +2584,10 @@ impl TcpConnection {
     /// The longest prefix of `len` bytes at `offset` that `take_payload` can
     /// publish as at most `entries` new stream entries. Whenever a slot is
     /// free, the piece at RCV.NXT fits, so a segment at RCV.NXT in an
-    /// open window moves it forward. An urgent byte leaves the stream, so the pieces on either
-    /// side of it count separately.
+    /// open window moves it forward. The pieces on either side of an urgent byte
+    /// count separately, and its own entry does not count (`rx_entries`), but it
+    /// too needs a free slot unless there is nothing to read: a peer that sends
+    /// only urgent bytes is held to the same limit.
     fn fit_entries(
         &self,
         seq: u32,
@@ -2514,7 +2611,7 @@ impl TcpConnection {
             let at = up.wrapping_sub(seq) as usize;
             if at < len {
                 let (before, left) = fit(offset, at, entries);
-                if before < at {
+                if before < at || (left == 0 && (at > 0 || !self.rx_is_empty())) {
                     return before;
                 }
                 return at + 1 + fit(offset + at + 1, len - at - 1, left).0;
@@ -3116,7 +3213,7 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
             rows.push((Inet {
                 local: (conn.id.local_ip, conn.id.local_port),
                 peer: (conn.id.remote_ip, conn.id.remote_port),
-                state, tx: conn.tx_buffer.len(), rx: conn.rx_buffer.len(), timer,
+                state, tx: conn.tx_buffer.len(), rx: conn.rx_len(), timer,
                 ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
                 retries: conn.retries, probes: conn.probes,
             }, conn.owner.clone()));
@@ -3192,6 +3289,9 @@ pub struct ConnOptions {
     pub reuse: bool,
     pub device: Option<Link>,
     pub ttl: u8,
+    pub oobinline: bool,
+    /// The socket has an owner that SIGURG goes to.
+    pub signals_urgent: bool,
 }
 
 /// Apply the socket's options. True if enabling NODELAY ran queued output and
@@ -3209,6 +3309,13 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
         conn.ttl = options.ttl;
+        conn.signals_urgent = options.signals_urgent;
+        if options.oobinline != conn.oobinline {
+            conn.oobinline = options.oobinline;
+            if !conn.rx_is_empty() {
+                wake_connection_readers(conn);
+            }
+        }
         if options.keepalive.is_some() && conn.keepalive.is_none() {
             // Linux starts the keepalive time when the option is turned on.
             conn.restart_keepalive();
@@ -3245,10 +3352,10 @@ pub fn tcp_readiness(conn_id: &ConnectionId) -> Option<u16> {
         let receive_ended = conn.peer_fin || conn.recv_shutdown || closed;
         let send_ended = conn.send_shutdown || closed;
         let mut events = 0;
-        if conn.rx_reader == 0 && (receive_ended || !conn.rx_buffer.is_empty()) {
+        if conn.rx_reader == 0 && (receive_ended || !conn.rx_is_empty()) {
             events |= POLLIN;
         }
-        if conn.oob.is_some() {
+        if conn.urgent.is_some_and(|urgent| !urgent.taken) {
             events |= POLLPRI;
         }
         if send_ended || conn.send_ready() {
@@ -3839,9 +3946,8 @@ fn handle_tcp_for_connection<'a>(
         }
     }
 
-    let urgent_before = (conn.rcv_up, conn.oob, conn.rx_mark);
     // The urgent pointer names the byte before it (BSD's reading, which Linux
-    // keeps). A newer urgent byte replaces one not yet read.
+    // keeps, and RFC 6093 found everywhere).
     if header.flags.urg && header.urgent_ptr != 0 && conn.may_receive_data() {
         let urgent = header
             .seq_num
@@ -3849,9 +3955,10 @@ fn handle_tcp_for_connection<'a>(
             .wrapping_sub(1);
         let newer = conn.rcv_up.map_or(true, |up| seq_lt(up, urgent));
         if !seq_lt(urgent, conn.recv_next) && newer {
-            conn.rcv_up = Some(urgent);
-            conn.oob = None;
-            conn.rx_mark = None;
+            conn.announce_urgent(urgent);
+            // A read that waits for more ends at the mark, wherever it is, and
+            // the application may ask for the mark before its byte arrives.
+            wake_connection_readers(conn);
         }
     }
 
@@ -3898,7 +4005,6 @@ fn handle_tcp_for_connection<'a>(
         }) {
             Ok(advanced) => advanced,
             Err(()) => {
-                (conn.rcv_up, conn.oob, conn.rx_mark) = urgent_before;
                 RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
                 if !was_held && conn.receive_held() && !conn.rx_is_empty() {
                     wake_connection_readers(conn);
@@ -3916,6 +4022,8 @@ fn handle_tcp_for_connection<'a>(
         conn.pending_rx.clear();
         conn.recv_next = conn.recv_next.wrapping_add(1);
         conn.peer_fin = true;
+        // No byte follows the FIN, urgent or not.
+        conn.rcv_up = None;
         match conn.state {
             TcpState::Established => conn.state = TcpState::CloseWait,
             TcpState::FinWait1 if conn.fin_acked => conn.enter_time_wait(),
@@ -4601,13 +4709,17 @@ pub fn tcp_recvmsg(
         };
         let result = recv_status(conn, into.len(), min, resumed)?;
         if let RecvResult::Data(len) = result {
+            let skip = conn.skip();
             if let RecvInto::Copy(buf) = into {
-                conn.rx_buffer.copy_to(0, &mut buf[..len]);
+                conn.rx_buffer.copy_to(skip, &mut buf[..len]);
             }
             if !peek {
-                conn.consume_rx(len);
+                conn.consume_rx(skip, len);
                 update_window(conn);
             }
+        }
+        if result == RecvResult::Empty && !peek {
+            conn.note_empty_read();
         }
         Ok(result)
     })
@@ -4626,17 +4738,17 @@ fn recv_status(
         // The bytes belong to another reader, whose end wakes this one.
         return Ok(RecvResult::Empty);
     }
-    if resumed && conn.rx_mark == Some(0) {
+    if resumed && conn.mark() == Some(0) {
         return Ok(RecvResult::Mark);
     }
     let ended = conn.peer_fin || conn.recv_shutdown;
-    let ready = conn.readable();
+    let ready = conn.readable(conn.skip());
     if ready > 0 {
         // A read stops at the urgent mark (POSIX XSH 2.10.12), so no more
         // joins the bytes before one.
         let more = conn.may_receive_data()
             && !ended
-            && conn.rx_mark.is_none_or(|before| before == 0)
+            && conn.mark().is_none_or(|at| at == 0 || at > conn.rx_buffer.len())
             && !conn.receive_held();
         return Ok(if more && ready < min.min(cap) {
             RecvResult::Empty
@@ -4691,6 +4803,7 @@ pub(crate) fn tcp_reserve_receive(
         if let RecvResult::Data(len) = status {
             let token = NEXT_READER.fetch_add(1, Ordering::Relaxed);
             conn.rx_reader = token;
+            conn.rx_skip = conn.skip();
             return Ok(ReceiveReady::Read(ReadLease {
                 conn: *id,
                 token,
@@ -4699,6 +4812,9 @@ pub(crate) fn tcp_reserve_receive(
                 copied: 0,
                 peek,
             }));
+        }
+        if status == RecvResult::Empty && !peek {
+            conn.note_empty_read();
         }
         Ok(ReceiveReady::Status(status))
     })
@@ -4718,8 +4834,8 @@ impl ReadLease {
                     .filter(|conn| conn.rx_reader == self.token)?;
                 // Drain what arrived during the copy, up to the caller's room
                 // or the urgent mark.
-                self.len = self.len.max(conn.readable().min(self.cap));
-                Some(conn.rx_buffer.prefix(self.copied, self.len - self.copied))
+                self.len = self.len.max(conn.readable(conn.rx_skip).min(self.cap));
+                Some(conn.rx_buffer.prefix(conn.rx_skip + self.copied, self.len - self.copied))
             });
             if pieces.as_ref().is_some_and(|pieces| pieces.count() == 0) {
                 break;
@@ -4754,11 +4870,11 @@ impl Drop for ReadLease {
                 return;
             }
             if !self.peek {
-                conn.consume_rx(self.copied);
+                conn.consume_rx(conn.rx_skip, self.copied);
                 update_window(conn);
             }
             conn.rx_reader = 0;
-            if !conn.rx_buffer.is_empty()
+            if !conn.rx_is_empty()
                 || conn.peer_fin
                 || conn.recv_shutdown
                 || conn.state == TcpState::Closed
@@ -4769,19 +4885,67 @@ impl Drop for ReadLease {
     }
 }
 
+/// Whether the next byte to read is the urgent one (SIOCATMARK), also when the
+/// peer has announced it and it has yet to arrive, and after recv(MSG_OOB) has
+/// read it. A read that goes past it leaves the mark.
+pub fn tcp_at_mark(conn_id: &ConnectionId) -> bool {
+    with_tcp_connections(|connections| {
+        connections.get(conn_id).is_some_and(|conn| conn.mark() == Some(0))
+    })
+}
+
+/// The urgent byte that recv(MSG_OOB) took could not be given to its caller:
+/// the next one may have it, if no read has gone past it since.
+pub fn tcp_return_urgent(conn_id: &ConnectionId) {
+    with_tcp_connections(|connections| {
+        if let Some(urgent) = connections.get_mut(conn_id).and_then(|conn| conn.urgent.as_mut()) {
+            urgent.taken = false;
+        }
+    });
+}
+
+/// Send the SIGURGs that connections owe, one for each time a peer announced a
+/// new urgent byte (RFC 9293 3.8.5). Thread context, with no TCP lock and no
+/// PROCESS_MANAGER held: a softirq that receives an urgent byte leaves the
+/// signal to `ktcptimerd`.
+pub(crate) fn send_owed_signals() {
+    // Every send looks here, so look before writing.
+    if !SIGNALS_OWED.load(Ordering::Acquire) || !SIGNALS_OWED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    // One at a time, so that this needs no memory.
+    while let Some(owner) = with_tcp_connections(|connections| {
+        let conn = connections.values_mut().find(|conn| conn.signal_owed)?;
+        conn.signal_owed = false;
+        Some(conn.owner.as_ref().and_then(Weak::upgrade))
+    }) {
+        if let Some(socket) = owner {
+            socket.common.signal_owner(crate::signal::constants::SIGURG);
+        }
+    }
+}
+
 /// The urgent byte for recv(MSG_OOB), left in place by a peek. None at the
 /// end of the stream. EAGAIN while a byte the peer announced (RFC 9293 3.8.5)
-/// is on its way, and EINVAL when there is none to wait for (POSIX recv).
+/// is on its way, and EINVAL when there is none to wait for, or SO_OOBINLINE has
+/// it read in its place in the stream (POSIX recv).
 pub fn tcp_take_urgent(conn_id: &ConnectionId, peek: bool) -> Result<Option<u8>, i32> {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
             return Ok(None);
         };
-        if let Some(byte) = conn.oob {
-            if !peek {
-                conn.oob = None;
+        if conn.oobinline {
+            return Err(EINVAL);
+        }
+        // A read that began at the mark while SO_OOBINLINE was on returns it.
+        let promised = conn.rx_reader != 0 && conn.rx_skip == 0;
+        if let Some(urgent) = &mut conn.urgent {
+            if !urgent.taken && !(promised && urgent.at == 0) {
+                let mut byte = [0];
+                conn.rx_buffer.copy_to(urgent.at, &mut byte);
+                urgent.taken = !peek;
+                return Ok(Some(byte[0]));
             }
-            return Ok(Some(byte));
         }
         match conn.state {
             _ if conn.peer_fin || conn.recv_shutdown => Ok(None),
@@ -4904,7 +5068,7 @@ pub fn tcp_close_connection(
         conn.owner = None;
         conn.recv_shutdown = true;
         conn.claim.reuse = reuse;
-        let reset = abort || !conn.rx_buffer.is_empty() || conn.pending_rx.next_seq().is_some();
+        let reset = abort || !conn.rx_is_empty() || conn.pending_rx.next_seq().is_some();
         match conn.state {
             TcpState::Established
             | TcpState::CloseWait
@@ -5012,7 +5176,7 @@ pub fn tcp_has_data(conn_id: &ConnectionId) -> bool {
     with_tcp_connections(|connections| {
         connections
             .get(conn_id)
-            .map(|c| !c.rx_buffer.is_empty())
+            .map(|c| !c.rx_is_empty())
             .unwrap_or(false)
     })
 }

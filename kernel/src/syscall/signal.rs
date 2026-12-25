@@ -13,6 +13,7 @@ use super::SyscallResult;
 use crate::process::{manager, ProcessId};
 use crate::signal::constants::*;
 use crate::signal::types::{SigInfo, SignalAction, StackT};
+use crate::socket::owner::Target;
 
 /// Userspace address limit - addresses must be below this to be valid userspace (x86_64)
 #[cfg(target_arch = "x86_64")]
@@ -348,6 +349,46 @@ pub(crate) fn signal_process_from_kernel(pid: ProcessId, sig: u32) {
     let _ = send_signal_to_process(pid, sig, Sender::Kernel, SigInfo::kernel());
 }
 
+/// Who gave a socket its owner: the user whose permission each of the owner's
+/// signals needs, as it was then (POSIX fcntl).
+#[derive(Clone, Copy)]
+pub struct Setter {
+    uid: u32,
+    euid: u32,
+}
+
+impl Setter {
+    /// The calling thread's process. PROCESS_MANAGER is not held.
+    pub(crate) fn current() -> Setter {
+        match current_sender() {
+            Sender::Process { uid, euid, .. } => Setter { uid, euid },
+            _ => Setter { uid: 0, euid: 0 },
+        }
+    }
+}
+
+fn send_signal_to_owner(target: Target, sig: u32, sender: Sender) -> SyscallResult {
+    match target {
+        Target::Process(id) => send_signal_to_process(ProcessId::new(id.into()), sig, sender, SigInfo::kernel()),
+        Target::Group(id) => send_signal_to_process_group(ProcessId::new(id.into()), sig, sender, SigInfo::kernel()),
+    }
+}
+
+/// ESRCH when no process or process group has the ID in `target`. Must be
+/// called with no process-manager lock held.
+pub(crate) fn owner_exists(target: Target) -> Result<(), i32> {
+    match send_signal_to_owner(target, 0, Sender::Kernel) {
+        SyscallResult::Ok(_) => Ok(()),
+        SyscallResult::Err(_) => Err(ESRCH),
+    }
+}
+
+/// Send `sig` to a socket's owner, as far as `setter` may signal it. Must be
+/// called with no process-manager lock held.
+pub(crate) fn signal_owner(target: Target, setter: Setter, sig: u32) {
+    let _ = send_signal_to_owner(target, sig, Sender::OwnerSetter(setter));
+}
+
 /// Who sends a signal: a process, whose permission to signal each target is
 /// checked and whose identity the siginfo reports, or the kernel.
 #[derive(Clone, Copy)]
@@ -359,13 +400,15 @@ enum Sender {
     /// exec'd since is not signalled. The check runs under PROCESS_MANAGER,
     /// which exec holds while it changes the image.
     KernelToImage(u64),
+    /// The kernel, with the permission of whoever set a socket's owner.
+    OwnerSetter(Setter),
 }
 
 impl Sender {
     fn row(&self) -> Option<u64> {
         match *self {
             Sender::Process { row, .. } => Some(row),
-            Sender::Kernel | Sender::KernelToImage(_) => None,
+            Sender::Kernel | Sender::KernelToImage(_) | Sender::OwnerSetter(_) => None,
         }
     }
 
@@ -379,11 +422,14 @@ impl Sender {
             Sender::Kernel => true,
             Sender::KernelToImage(exec_id) => target.exec_id == exec_id,
             Sender::Process { uid, euid, sid, .. } => {
-                euid == 0
-                    || [uid, euid].iter().any(|&id| id == target.cred.uid || id == target.cred.suid)
-                    || (sig == SIGCONT && sid == target.sid)
+                Self::user_may_signal(uid, euid, target) || (sig == SIGCONT && sid == target.sid)
             }
+            Sender::OwnerSetter(Setter { uid, euid }) => Self::user_may_signal(uid, euid, target),
         }
+    }
+
+    fn user_may_signal(uid: u32, euid: u32, target: &crate::process::Process) -> bool {
+        euid == 0 || [uid, euid].iter().any(|&id| id == target.cred.uid || id == target.cred.suid)
     }
 
     /// The siginfo of a signal this sender sends with `code`: its PID and
@@ -391,7 +437,7 @@ impl Sender {
     fn info(&self, code: i32) -> SigInfo {
         match *self {
             Sender::Process { tgid, uid, .. } => SigInfo::sender(code, tgid as u32, uid),
-            Sender::Kernel | Sender::KernelToImage(_) => SigInfo::kernel(),
+            Sender::Kernel | Sender::KernelToImage(_) | Sender::OwnerSetter(_) => SigInfo::kernel(),
         }
     }
 }
