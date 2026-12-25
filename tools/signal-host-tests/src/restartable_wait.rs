@@ -243,6 +243,13 @@ fn a_call_made_once_more_is_made_at_the_same_place() {
     thread.begin_handler(&handler(0));
     thread.end_handler();
     assert_eq!(thread.place(), after);
+    // The call made once more ends in another way.
+    thread.send_back(FAILED.0);
+    thread.leave_call();
+    assert_eq!(thread.place(), after);
+    thread.end_call();
+    assert_ne!(thread.place(), after, "after the call ended");
+    let after = thread.place();
     // One left by a jump: the thread is where it was only to itself.
     thread.send_back(FAILED.0);
     thread.begin_handler(&handler(SA_RESTART));

@@ -189,6 +189,10 @@ pub mod task {
             pub fn place(&self) -> (u32, u32) {
                 PLACE.get()
             }
+            pub fn end_call(&self) {
+                let (handlers, ended) = PLACE.get();
+                PLACE.set((handlers, ended + 1));
+            }
         }
         pub fn current_thread_signals() -> Option<&'static Signals> {
             Some(&Signals)

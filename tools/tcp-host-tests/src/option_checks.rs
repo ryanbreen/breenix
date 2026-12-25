@@ -406,6 +406,35 @@ fn a_connect_after_eintr_is_a_new_call() {
     }
 }
 
+/// The outcome is owed to the call that the thread makes once more, and to no
+/// later one, also when that call ends before it gets to the connection: here the
+/// address cannot be read. The next connect is a new one (POSIX.1-2024 connect:
+/// EALREADY, then EISCONN).
+#[test]
+fn the_outcome_of_an_interrupted_connect_does_not_outlive_its_restart() {
+    use crate::errno::{EALREADY, EFAULT, EISCONN, RESTART_CALL};
+    use crate::syscall::{socket::sys_connect, SyscallResult};
+    use crate::task::thread::PLACE;
+    let _clock = harness::lock(1000);
+    let peer = SockAddr::Inet { addr: PEER_IP, port: PEER_PORT };
+    let sk = socket();
+    sk.ops().bind(&sk, &local(55870)).unwrap();
+    crate::process::with_socket_fd(sk.clone(), || {
+        let connect = |to: Option<&SockAddr>| match sys_connect(3, to.map_or(0, |to| to as *const _ as u64), 16) {
+            SyscallResult::Ok(_) => Ok(()),
+            SyscallResult::Err(error) => Err(error as i32),
+        };
+        wait::signal_next_wait(RESTART_CALL);
+        assert_eq!(connect(Some(&peer)), Err(RESTART_CALL));
+        assert_eq!(connect(None), Err(EFAULT), "the call made once more");
+        assert_eq!(connect(Some(&peer)), Err(EALREADY));
+        let syn = harness::take_sent(55870).pop().expect("a SYN");
+        deliver(Link::Ethernet, PEER_PORT, 55870, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack());
+        assert_eq!(connect(Some(&peer)), Err(EISCONN));
+    });
+    PLACE.set((0, 0));
+}
+
 /// A handler installed with SA_RESTART can call connect too, on the same socket
 /// and to the same peer: that is not the call it interrupted.
 #[test]
