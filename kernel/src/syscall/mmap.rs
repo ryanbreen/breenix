@@ -433,7 +433,7 @@ fn within_limits(
 /// The hint `addr`, rounded down to a page as Linux rounds it, if `length`
 /// bytes there lie inside the mmap region with nothing mapped: a mapping made
 /// without MAP_FIXED is placed exactly there, as Linux places it.
-fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, length: u64) -> Option<u64> {
+pub(crate) fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, length: u64) -> Option<u64> {
     let start = addr & !(PAGE_SIZE - 1);
     if start == 0 {
         return None;

@@ -63,6 +63,11 @@ impl<Request, Waiter, Reply> RequestTable<Request, Waiter, Reply> {
         Ok(id)
     }
 
+    /// How many requests have been submitted.
+    pub fn submitted(&self) -> u64 {
+        self.next_id.unwrap_or(u64::MAX)
+    }
+
     pub fn has_capacity(&self) -> bool {
         self.next_id.is_some() && self.entries.len() < QUEUE_CAP
     }

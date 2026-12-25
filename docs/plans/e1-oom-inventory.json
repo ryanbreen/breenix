@@ -4172,10 +4172,11 @@
    "file": "kernel/src/ipc/mqueue.rs",
    "owner": "E1-17",
    "error": "ENOMEM for allocation failure, ENOSPC at the queue limit",
-   "rollback": "before the name is linked or the notification is installed",
+   "rollback": "before the name is linked, the message is queued, or the notification is installed",
    "status": "converted",
    "functions": [
     "Delivery::new",
+    "MessageQueue::send",
     "open"
    ]
   },
@@ -4217,12 +4218,10 @@
    "rollback": "before a message, waiter, charge or name is linked",
    "status": "converted",
    "functions": [
-    "Channel::receive",
-    "Channel::send",
-    "MessageStore::queue",
+    "MessageStore::place",
+    "MessageStore::start_waiting",
     "NameTable::insert",
-    "Usage::charge",
-    "WaitList::add"
+    "Usage::charge"
    ]
   },
   {
@@ -4321,7 +4320,7 @@
    "rollback": "before an object or message is published, semaphore values change or new undo rows are shared",
    "status": "converted",
    "functions": [
-    "IpcIds::insert",
+    "ObjectTable::insert",
     "MsgQueue::push",
     "SemSet::attempt",
     "UndoLists::adjustments",
@@ -5592,9 +5591,7 @@
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
-    "EpollInstance::commit",
     "EpollInstance::ctl",
-    "EpollInstance::snapshot",
     "wait"
    ],
    "status": "converted"
@@ -5607,8 +5604,7 @@
    "status": "converted",
    "scope": "Descriptor snapshots",
    "functions": [
-    "current_entry",
-    "resolve"
+    "current_entry"
    ]
   },
   {

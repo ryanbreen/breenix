@@ -111,6 +111,10 @@ impl IpcFile for NamespaceFile {
         crate::ipc::poll::events::POLLIN | crate::ipc::poll::events::POLLOUT
     }
 
+    fn changes(&self) -> Option<(u64, u64)> {
+        Some((0, 0))
+    }
+
     fn chmod(&self, _mode: u32, _cred: &Credentials) -> Result<(), u64> {
         Err(EPERM as u64)
     }

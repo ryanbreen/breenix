@@ -179,7 +179,7 @@ impl WaitQueue {
         self.queue.has_waiters(&KernelHooks)
     }
 
-    #[cfg(feature = "boot_tests")]
+    /// Whether `tid` is registered: a wake takes it off the queue.
     pub(crate) fn contains_waiter(&self, tid: u64) -> bool {
         self.queue.contains(&KernelHooks, tid)
     }
