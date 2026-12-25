@@ -106,7 +106,7 @@ pub struct ProcfsFile {
     pub content: crate::fs::procfs::Content,
     /// Where the next read starts. Only the read that holds `reading` moves it.
     pub position: AtomicUsize,
-    pub(crate) reading: super::sleep_mutex::SleepMutex<()>,
+    pub(crate) reading: crate::ipc::sleep_mutex::SleepMutex<()>,
     /// The entry's user and group (`procfs::owner`).
     pub owner: (u32, u32),
 }
