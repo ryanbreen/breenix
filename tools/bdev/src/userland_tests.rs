@@ -1082,6 +1082,58 @@ fn a_build_may_see_origin_main_move_but_not_its_own_sources() {
 }
 
 #[test]
+fn the_text_orders_go_without_a_build_and_by_themselves() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    // A build would stop here: there is no build script.
+    let layout = "mkdir -p \"$1/bin\" \"$1/sbin\" \"$1/usr/share\"\n: > \"$BREENIX_EXT2_OWNERS\"\n";
+    let old = [
+        (".gitignore", "/target\n"),
+        ("scripts/install-layout.sh", layout),
+    ];
+    let old = commit(repo, &old);
+    git(repo, &["update-ref", "refs/remotes/origin/main", &old]).unwrap();
+    let only = [ORDERS.to_owned()];
+    let (_built, tree) = build(repo, "aarch64", &only).unwrap();
+    // An older Wonderland has no such file.
+    assert!(!tree.contains_key(ORDERS));
+
+    commit(repo, &[("userland/data/collation/orders", "a b c")]);
+    let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
+    let Node::File { mode, uid, gid, .. } = &wanted[ORDERS].node else {
+        panic!("{:?}", wanted[ORDERS]);
+    };
+    assert_eq!((mode.as_str(), *uid, *gid), ("644", 0, 0));
+
+    let fixture = Fixture::new();
+    // The test cannot give a file to root.
+    for entry in wanted.values_mut() {
+        if let Node::File { uid, gid, .. } | Node::Dir { uid, gid, .. } = &mut entry.node {
+            (*uid, *gid) = (fixture.uid, fixture.gid);
+        }
+    }
+    let cat = fixture.built("bin/cat", "cat", "755");
+    wanted.insert(cat.0, cat.1);
+    fixture.with(|live| {
+        let changes = || {
+            let (found, busybox) = live.survey(&wanted, &only).unwrap();
+            select(&wanted, &found, &busybox, &only, &Tree::new()).unwrap()
+        };
+        let first = changes();
+        let paths: Vec<_> = first.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(paths, ["/usr/share", "/usr/share/wonderland", ORDERS]);
+        let next = sync("next", "base", &[ORDERS], first);
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(record, next, built.path(), BTreeMap::new())
+            .unwrap();
+        let text = fs::read_to_string(fixture.path("box").join(&ORDERS[1..])).unwrap();
+        assert_eq!(text, "a b c");
+        assert_eq!(changes(), []);
+    });
+}
+
+#[test]
 fn a_local_command_with_a_shipped_name_stays() {
     let fixture = Fixture::new();
     fixture.installed("bin/cat", "cat");

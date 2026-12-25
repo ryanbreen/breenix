@@ -263,7 +263,7 @@ administrator's change goes through bprefs-helper:
 | `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
-| `/usr/share` | root 0755 | fonts, `factory/etc`, doc |
+| `/usr/share` | root 0755 | fonts, `factory/etc`, doc, and Wonderland's text orders |
 | `/etc` | root 0755 | `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
