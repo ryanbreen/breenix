@@ -26,12 +26,12 @@ through, then check that everything BreenFS said was saved is still there.
 [BreenFS design](docs/fs/breenfs-design.md) · [BreenFS format](docs/fs/breenfs-format.md) ·
 [Power-cut writer](docs/suites/README.md#filesystem-power-cut-writer)
 
-The desktop is ours too. BreenGL draws it, and `bwm` manages the windows.
-There's a terminal, an app launcher, Preferences, and Gus Kit, a drawing app.
+The desktop is ours too. [BreenGL](docs/gui/breengel.md) draws it, and
+[`bwm`](docs/gui/bwm.md) manages the windows. There's a terminal, an app
+launcher, Preferences, and Gus Kit, a drawing app.
 
 Gus Kit is extensively tested by my son, and it passes his eye test. He and I
 are its entire global power user community. We hold user group meetings.
-[BreenGL](docs/gui/breengel.md) · [Window manager](docs/gui/bwm.md)
 
 ![The blauncher app launcher open over the desktop](docs/images/desktop/launcher.png)
 
