@@ -318,7 +318,7 @@ fn a_sheet_checks_its_entries_and_builds_the_request_in_wire_order() {
     // The tree says how long a secret is, and not what it is.
     let shown = format!("{:?}", prefs.tree());
     assert!(!shown.contains("pässwörd") && !shown.contains("mine-pw"));
-    assert_eq!(node(&prefs, "new").value, serde_json::json!({"secret": true, "length": 8}));
+    assert_eq!(node(&prefs, "new").value, libjson::json!({"secret": true, "length": 8}));
     go(&mut prefs, "check");
     key(&mut prefs, Key::Space);
     key(&mut prefs, Key::Enter);

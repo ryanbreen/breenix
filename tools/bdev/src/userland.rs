@@ -8,7 +8,7 @@ use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Met
 use super::{TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
 use crate::testing;
 use bsync::Result;
-use serde::{Deserialize, Serialize};
+use libjson::{json, FromJson, ToJson, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -61,11 +61,12 @@ pub(super) const LIBRARIES: [&str; 2] = ["/lib/libc.so", "/lib/ld-breenix.so"];
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, and the
 /// R240's boot manager. A test compares the list with the kernel's sources.
-pub(super) const IMAGE_INPUTS: [&str; 30] = [
+pub(super) const IMAGE_INPUTS: [&str; 31] = [
     "kernel",
     "libs/arm64-boot-contract",
     "libs/breengel-abi",
     "libs/breenix-logo",
+    "libs/console-font",
     "libs/gpu-abi",
     "libs/input-abi",
     "libs/libpixcheck",
@@ -94,8 +95,8 @@ pub(super) const IMAGE_INPUTS: [&str; 30] = [
     "tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-x86_64.json",
 ];
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+/// A record says which it is in a member `kind`, by the name in lower case.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Node {
     File {
         sha256: String,
@@ -157,17 +158,16 @@ pub(super) fn name_bytes(text: &str) -> Vec<u8> {
 
 /// What is at a path, and the inode that holds it: hard links to one file share it.
 /// On the box it is the device and inode, in a build the Mac's inode number.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub inode: String,
-    #[serde(flatten)]
     pub node: Node,
 }
 
 /// Absolute path on the box to what is there.
 pub(super) type Tree = BTreeMap<String, Entry>;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Change {
     pub name: String,
     pub path: String,
@@ -177,21 +177,19 @@ pub(super) struct Change {
 
 /// The booted system: the commit it was built from and the source of its / mount.
 /// The records of a system that another image has replaced no longer apply.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Image {
     pub commit: String,
     pub root: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub(super) struct Sync {
     pub commit: String,
     /// The box's userland commit before this sync, which it is still at if the sync stopped.
     pub previous_commit: Option<String>,
     pub time_unix_ms: u64,
     /// The Wonderland commit of this sync's programs.
-    #[serde(default)]
     pub wonderland: String,
     /// The programs this sync is limited to, and the paths of the text orders and fonts that go too.
     /// Such a sync leaves the box's commit alone.
@@ -215,21 +213,19 @@ impl Sync {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug)]
 pub(super) struct Record {
     pub image: Image,
     /// The Breenix commit the whole userland is at, if the box says it.
     pub commit: Option<String>,
     /// The Wonderland commit of each program that `programs` does not list.
-    #[serde(default)]
     pub wonderland: Option<String>,
-    #[serde(default)]
     pub programs: BTreeMap<String, Program>,
     pub syncs: Vec<Sync>,
 }
 
 /// A process that still runs files which are no longer at their names.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Outdated {
     pub pid: u32,
     pub name: String,
@@ -237,10 +233,117 @@ pub(super) struct Outdated {
 }
 
 /// What a program on the box was built from.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Program {
     pub wonderland: String,
     pub version: String,
+}
+
+type Read<T> = std::result::Result<T, libjson::Error>;
+
+read_from_json! {
+    Change { name, path, old, new }
+    Image { commit, root }
+    Program { wonderland, version }
+}
+
+write_to_json! {
+    Change { name, path, old, new }
+    Image { commit, root }
+    Program { wonderland, version }
+    Record { image, commit, wonderland, programs, syncs }
+    Outdated { pid, name, files }
+}
+
+/// The node's members are the entry's own.
+impl FromJson for Entry {
+    fn from_json(mut value: Value) -> Read<Self> {
+        let node = match value.take::<String>("kind")?.as_str() {
+            "file" => Node::File {
+                sha256: value.take("sha256")?,
+                size: value.take("size")?,
+                mode: value.take("mode")?,
+                uid: value.take("uid")?,
+                gid: value.take("gid")?,
+            },
+            "link" => Node::Link {
+                target: value.take("target")?,
+            },
+            "dir" => Node::Dir {
+                mode: value.take("mode")?,
+                uid: value.take("uid")?,
+                gid: value.take("gid")?,
+            },
+            "other" => Node::Other,
+            kind => return Err(libjson::Error::new(format!("an entry of unknown kind {kind}"))),
+        };
+        Ok(Self {
+            inode: value.take("inode")?,
+            node,
+        })
+    }
+}
+
+impl ToJson for Entry {
+    fn to_json(&self) -> Value {
+        let inode = &self.inode;
+        match &self.node {
+            Node::File {
+                sha256,
+                size,
+                mode,
+                uid,
+                gid,
+            } => json!({
+                "kind": "file", "inode": inode, "sha256": sha256, "size": size,
+                "mode": mode, "uid": uid, "gid": gid,
+            }),
+            Node::Link { target } => json!({"kind": "link", "inode": inode, "target": target}),
+            Node::Dir { mode, uid, gid } => {
+                json!({"kind": "dir", "inode": inode, "mode": mode, "uid": uid, "gid": gid})
+            }
+            Node::Other => json!({"kind": "other", "inode": inode}),
+        }
+    }
+}
+
+/// Records from before the commands came from Wonderland's checkout say nothing of it.
+impl FromJson for Sync {
+    fn from_json(mut value: Value) -> Read<Self> {
+        Ok(Self {
+            commit: value.take("commit")?,
+            previous_commit: value.take("previousCommit")?,
+            time_unix_ms: value.take("timeUnixMs")?,
+            wonderland: value.take::<Option<_>>("wonderland")?.unwrap_or_default(),
+            only: value.take("only")?,
+            changes: value.take("changes")?,
+        })
+    }
+}
+
+impl ToJson for Sync {
+    fn to_json(&self) -> Value {
+        json!({
+            "commit": self.commit,
+            "previousCommit": self.previous_commit,
+            "timeUnixMs": self.time_unix_ms,
+            "wonderland": self.wonderland,
+            "only": self.only,
+            "changes": self.changes,
+        })
+    }
+}
+
+impl FromJson for Record {
+    fn from_json(mut value: Value) -> Read<Self> {
+        Ok(Self {
+            image: value.take("image")?,
+            commit: value.take("commit")?,
+            wonderland: value.take("wonderland")?,
+            programs: value.take::<Option<_>>("programs")?.unwrap_or_default(),
+            syncs: value.take("syncs")?,
+        })
+    }
 }
 
 /// A program in the checkout: its version, and the directories and other files it is built from.
@@ -645,8 +748,7 @@ impl Live<'_> {
 
     /// Publish a record. bput stages it beside its name and renames it into place.
     fn put_record(&self, name: &str, record: &Record) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(record)?;
-        bytes.push(b'\n');
+        let bytes = format!("{:#}\n", record.to_json()).into_bytes();
         let mut file = tempfile::tempfile()?;
         file.write_all(&bytes)?;
         io::Seek::rewind(&mut file)?;
@@ -923,7 +1025,7 @@ impl Live<'_> {
             let named = |path: &str, field: &str| -> Result<Option<String>> {
                 let path = quote(&self.at(path));
                 let text = self.script(&format!("if [ -f {path} ]; then cat {path}; fi"))?;
-                let record: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+                let record: Value = libjson::from_slice(&text).unwrap_or_default();
                 Ok(record[field].as_str().map(str::to_owned))
             };
             Ok(Record {
@@ -944,7 +1046,7 @@ impl Live<'_> {
         }
         let text = String::from_utf8(bytes)?;
         let (state, json) = text.split_once('\n').ok_or("invalid sync record")?;
-        let mut record: Record = serde_json::from_str(json)?;
+        let mut record: Record = libjson::from_str(json)?;
         // A paired image names its own root. Its records outlast a flash of the kernel alone.
         let same = if image.root.starts_with("gen-") {
             record.image.root == image.root
@@ -1576,10 +1678,10 @@ fn needed(repo: &Path, placeholder: &str) -> Result<Option<String>> {
     command.current_dir(repo).args(["metadata", "--no-deps"]);
     command.args(["--format-version", "1", "--offline", "--manifest-path"]);
     let output = checked(command.arg(manifest).output()?, "cargo metadata")?;
-    let metadata: serde_json::Value = serde_json::from_slice(&output)?;
+    let metadata: Value = libjson::from_slice(&output)?;
     match &metadata["packages"][0]["metadata"]["breenix"] {
-        serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(commit) => Ok(Some(commit.clone())),
+        Value::Null => Ok(None),
+        Value::String(commit) => Ok(Some(commit.clone())),
         other => Err(format!("Wonderland needs Breenix {other}, which is not a commit").into()),
     }
 }
@@ -1780,7 +1882,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         Action::Status => {
             return on_box(&mut |live, image| {
                 let (record, pending) = live.record(&image)?;
-                print(&status(&record, pending, &live.outdated()?))
+                print(&status(&record, pending, &live.outdated()?));
+                Ok(())
             });
         }
         Action::Sync {
@@ -1887,7 +1990,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         let only = with_data(changed(&source, &record, &wonderland, &sources)?)?;
         if only.is_empty() {
             eprintln!("bdev: no program differs in Wonderland {wonderland}");
-            report(&record, None)?;
+            report(&record, None);
             return Ok(ExitCode::SUCCESS);
         }
         let built = build(&source, &arch, &only)?;
@@ -1941,7 +2044,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             programs.iter().all(has) && (record.commit.as_ref() == Some(&commit) || !whole);
         if changes.is_empty() && !stopped && recorded {
             eprintln!("bdev: nothing differs");
-            return report(&record, None);
+            report(&record, None);
+            return Ok(());
         }
         let sync = Sync {
             commit: commit.clone(),
@@ -1962,7 +2066,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             let files = files.join(", ");
             eprintln!("bdev: {name} (process {pid}) still runs the old {files}");
         }
-        report(&record, record.syncs.last())
+        report(&record, record.syncs.last());
+        Ok(())
     })
 }
 
@@ -1981,22 +2086,22 @@ pub(super) fn kernel_warning(repo: &Path, kernel: &str, commit: &str) -> Option<
     }
 }
 
-fn report(record: &Record, sync: Option<&Sync>) -> Result<()> {
-    let summary = serde_json::json!({
+fn report(record: &Record, sync: Option<&Sync>) {
+    let summary = json!({
         "image": record.image,
         "commit": record.commit,
         "wonderland": record.wonderland,
         "sync": sync,
     });
-    print(&summary)
+    print(&summary);
 }
 
 /// The last complete sync with its commit, the sync that stopped partway, if one did, and
 /// the processes that run an old file.
-pub(super) fn status(record: &Record, pending: bool, outdated: &[Outdated]) -> serde_json::Value {
+pub(super) fn status(record: &Record, pending: bool, outdated: &[Outdated]) -> Value {
     let mut done = record.syncs.iter().rev();
     let interrupted = if pending { done.next() } else { None };
-    serde_json::json!({
+    json!({
         "image": record.image,
         "commit": record.commit,
         "wonderland": record.wonderland,
@@ -2007,7 +2112,6 @@ pub(super) fn status(record: &Record, pending: bool, outdated: &[Outdated]) -> s
     })
 }
 
-fn print(summary: &serde_json::Value) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(summary)?);
-    Ok(())
+fn print(summary: &Value) {
+    println!("{summary:#}");
 }

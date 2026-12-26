@@ -7,12 +7,15 @@ use core::ptr::{null, null_mut};
 
 use metal_efi::say;
 use metal_efi::uefi::*;
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 pub const COLS: usize = 76;
 pub const ROWS: usize = 14;
-const HEIGHT: RasterHeight = RasterHeight::Size20;
-const WEIGHT: FontWeight = FontWeight::Regular;
+const CELL_W: usize = 9;
+const CELL_H: usize = 20;
+/// The kernel console's font (libs/console-font), so the menu reads like the console: a cell
+/// for each character from the space to the tilde, and one that is not used here. A cell has
+/// a byte for each pixel, row after row.
+static FONT: &[u8; 96 * CELL_H * CELL_W] = include_bytes!("ascii-20-regular.bin");
 const GAP: usize = 6;
 const FG: BltPixel = BltPixel { blue: 255, green: 255, red: 255, reserved: 0 };
 const BG: BltPixel = BltPixel { blue: 0, green: 0, red: 0, reserved: 0 };
@@ -93,8 +96,7 @@ impl<'a> Screen<'a> {
         let gop = gop.cast::<GraphicsOutput>();
         let info = &*(*(*gop).mode).info;
         let (width, height) = (info.horizontal_resolution as usize, info.vertical_resolution as usize);
-        let cell_w = get_raster_width(WEIGHT, HEIGHT);
-        let cell_h = HEIGHT.val();
+        let (cell_w, cell_h) = (CELL_W, CELL_H);
         let cols = COLS.min(width / cell_w);
         if cols < 40 || height < ROWS * (cell_h + GAP) {
             say!("the screen ({}x{}) is too small for the menu; menu on COM1 only", width, height);
@@ -135,13 +137,14 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// The font's raster for a character, `?` for one the font lacks.
-    fn glyph(character: u8) -> Option<&'static [&'static [u8]]> {
-        get_raster(character as char, WEIGHT, HEIGHT).or_else(|| get_raster('?', WEIGHT, HEIGHT)).map(|glyph| glyph.raster())
+    /// The font's cell for a character, `?` for one the font lacks.
+    fn glyph(character: u8) -> &'static [u8] {
+        let index = usize::from(if (b' '..=b'~').contains(&character) { character } else { b'?' } - b' ');
+        &FONT[index * CELL_H * CELL_W..][..CELL_H * CELL_W]
     }
 
-    fn pixel(glyph: Option<&'static [&'static [u8]]>, x: usize, y: usize, inverted: bool) -> BltPixel {
-        let on = glyph.map_or(false, |raster| raster[y][x] >= 128);
+    fn pixel(glyph: &[u8], x: usize, y: usize, inverted: bool) -> BltPixel {
+        let on = glyph[y * CELL_W + x] >= 128;
         if on != inverted { FG } else { BG }
     }
 

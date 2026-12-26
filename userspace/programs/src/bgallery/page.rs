@@ -307,7 +307,7 @@ pub fn node(key: String, parent: &str, role: Role, name: &str, bounds: Rect, cli
         parent: Some(parent.into()),
         role,
         name: name.into(),
-        value: serde_json::Value::Null,
+        value: libjson::Value::Null,
         bounds: bounds.as_tree_rect(),
         clip: shown.as_tree_rect(),
         flags,

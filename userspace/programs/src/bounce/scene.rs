@@ -71,7 +71,7 @@ impl Scene for Bounce {
     fn tree(&self) -> Tree {
         let objects: Vec<_> = self.sim.spheres.iter().map(|s| status::Object {
             bounds: [s.px() - s.radius, s.py() - s.radius, s.radius * 2, s.radius * 2].map(i64::from),
-            value: serde_json::json!({"vx": s.vx, "vy": s.vy}),
+            value: libjson::json!({"vx": s.vx, "vy": s.vy}),
         }).collect();
         status::build("bounce", self.sim.speed_pct(), self.sim.epochs(), self.sim.all_inside(), self.area, "sphere", &objects)
     }

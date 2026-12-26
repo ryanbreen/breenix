@@ -164,8 +164,10 @@ impl Drawing {
             // It goes on to the middle of the line round it, which stays as wide when the thing grows.
             let mut edge: Vec<usize> = (0..state.len()).filter(|i| state[*i] == Cell::Poured).collect();
             for _ in 0..thing.reach() {
-                edge = edge.iter().flat_map(|&i| grid.beside(i)).filter(|&j| cells.solid[j] && state[j] != Cell::Poured).collect();
-                for &j in &edge { state[j] = Cell::Poured; }
+                let mut next = Vec::new();
+                // Each cell once, though several of the last ones lie beside it.
+                for &i in &edge { for j in grid.beside(i) { if cells.solid[j] && std::mem::replace(&mut state[j], Cell::Poured) != Cell::Poured { next.push(j); } } }
+                edge = next;
             }
             thing.with(Mark { base: thing.to, what: What::Pour { rows: grid.rows(|i| state[i] == Cell::Poured).into(), ink, over: false } })
         };

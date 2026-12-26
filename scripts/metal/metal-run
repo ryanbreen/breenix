@@ -679,9 +679,9 @@ def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None)
 
 
 def stub_sources(stub):
-    """The EFI applications' sources: the manifests and every Rust file under src/, never a build tree."""
+    """The EFI applications' sources: the manifests, and every Rust file and font table under src/, never a build tree."""
     return ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'] + sorted(
-        str(path.relative_to(stub)) for path in (stub / 'src').rglob('*.rs'))
+        str(path.relative_to(stub)) for path in (stub / 'src').rglob('*') if path.suffix in ('.rs', '.bin'))
 
 
 DEVBOX_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')

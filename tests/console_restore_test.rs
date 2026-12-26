@@ -44,7 +44,7 @@ fn elapsed_changes_pass_but_static_pixels_and_wrong_counts_fail() {
         assert!(subject::compare(&a,&a,width,height,&heading,[(62000,62000);2]).is_ok());
         // Preserve the counts and case, but paint the wrong skipped suffix.
         let g=layout.panel().unwrap();
-        let (font,scale)=if g.stage_scale>0 {(raster::Font::new(noto_sans_mono_bitmap::RasterHeight::Size20),g.stage_scale)} else {(layout.font,1)};
+        let (font,scale)=if g.stage_scale>0 {(raster::Font::new(console_font::RasterHeight::Size20),g.stage_scale)} else {(layout.font,1)};
         let wrong: Vec<char>=suite.heading(62000).unwrap().replace("1 skipped","2 skipped").chars().collect();
         let mut bad=a.clone();
         raster::panel_text(&mut bad,&layout,g.heading,font,scale,&wrong);

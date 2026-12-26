@@ -12,7 +12,7 @@ license = "GPL-2.0-only"
 [dependencies]
 spin_raw = { package = "spin", version = "0.9" }
 log = "0.4"
-serde_json = "1"
+libjson = { path = "../../libs/libjson" }
 libc = "0.2"
 ufs-abi = { path = "../../libs/ufs-abi" }
 # breenfs-mkfs formats the simulated disk; breenfs-check checks recovered images.

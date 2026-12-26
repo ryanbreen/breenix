@@ -226,7 +226,7 @@ crossbeam-queue = { version = "0.3", default-features = false, features = ["allo
 futures-util = { version = "0.3.17", default-features = false, features = ["alloc"] }
 breenix-logo = { path = "../libs/breenix-logo" }
 breengel-abi = { path = "../libs/breengel-abi" }
-noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["size_16", "size_20", "size_24", "size_32", "regular", "bold", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-latin-extended-a", "unicode-specials"] }
+console-font = { path = "../libs/console-font" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 bootloader-x86_64-common = { git = "https://github.com/rust-osdev/bootloader.git", rev = "707db11201b19541b7cfef84037866ee03aa0927" }

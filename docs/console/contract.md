@@ -145,7 +145,7 @@ A VT that is not in the foreground is a terminal like any other; only its screen
 
 ### 1.5 Sizes, fonts, and screen modes
 
-The display starts with Noto Sans Mono at the size in section 2. Each terminal retains its
+The display starts with Breenix's console font at the size in section 2. Each terminal retains its
 own font and Unicode map. The VTs share the cell dimensions chosen by the last font load
 or reset. When another VT has different glyph dimensions, its glyphs scale to the shared
 cells. The panel keeps the display's built-in font metrics.
@@ -156,12 +156,12 @@ On both Breenix targets, fields are native-endian, and pointers are 64 bits, ali
 
 | Request | Number | Argument and result |
 |---|---|---|
-| `GIO_FONTX` | 0x4B6B | `consolefontdesc` with capacity in characters. Returns the count, height, and 32 bytes per slot. Breenix reports a count and height of 0 for Noto. |
+| `GIO_FONTX` | 0x4B6B | `consolefontdesc` with capacity in characters. Returns the count, height, and 32 bytes per slot. Breenix reports a count and height of 0 for its own font. |
 | `PIO_FONTX` | 0x4B6C | `consolefontdesc` with 256 or 512 characters and height 1 through 32. Loads the font, clears the explicit map, and resizes the grid. |
 | `GIO_UNIMAP` | 0x4B66 | `unimapdesc` with capacity in pairs. Returns the count and pairs in Unicode order. |
 | `PIO_UNIMAP` | 0x4B67 | `unimapdesc` replaces the explicit map. Duplicate Unicode keys and positions outside the font fail with EINVAL. |
 | `PIO_UNIMAPCLR` | 0x4B68 | `unimapinit` clears the map. Breenix uses a sorted table and ignores the three hash hints. |
-| `VT_FONTRESET` | 0x56B1 | Breenix request following `VT_SCROLLVIEW`. No argument. Restores Noto, clears the map, and applies section 2 to the current display. |
+| `VT_FONTRESET` | 0x56B1 | Breenix request following `VT_SCROLLVIEW`. No argument. Restores Breenix's font, clears the map, and applies section 2 to the current display. |
 
 - `consolefontdesc` contains `charcount` and `charheight` (u16 each), four padding bytes, and
   `chardata` (pointer). Each glyph is 8 pixels wide, with one byte per row in a 32-byte slot.
@@ -170,7 +170,7 @@ On both Breenix targets, fields are native-endian, and pointers are 64 bits, ali
   `unipair` records of `unicode` and `fontpos`, both u16). `unimapinit` contains
   `advised_hashsize`, `advised_hashstep`, and `advised_hashlevel` (u16 each).
   Unmapped characters use their own position, falling back to `?` when unavailable.
-  With Noto, positions 0 through 511 name characters by code point.
+  With Breenix's font, positions 0 through 511 name characters by code point.
 - Breenix returns ENOMEM with the required count and no partial payload for short reads,
   EFAULT for inaccessible memory, and EINVAL for invalid font dimensions. Following
   `ioctl_console(2)`, changes require root or the descriptor's VT as the caller's controlling
@@ -181,7 +181,7 @@ On both Breenix targets, fields are native-endian, and pointers are 64 bits, ali
 - Breenix GPU `SET_MODE` (existing operation 11) takes the `index` from `MODES` and
   three reserved words set to 0 (four u32 fields). Only root can change the text mode while the kernel
   console owns the display. An unlisted index fails with EINVAL. The graphics owner's
-  existing mode operation is unchanged. A mode change recalculates the Noto size or
+  existing mode operation is unchanged. A mode change recalculates the built-in font's size or
   retains the loaded cell size.
 
 Breenix prepares screens, any extra history columns for allocated terminals, and new renderer
@@ -244,7 +244,7 @@ which select the shared font and re-size the grid. A font load that changes only
 ## 2. The size rule and the screen layout
 
 **The font size `S` is the largest of 16, 20, 24 and 32 whose grid is at least 128 columns by 36 rows.** The
-font is `noto-sans-mono-bitmap` (SIL OFL), regular and bold weights. A cell is the glyph width by `S + 2`
+font is `libs/console-font`, drawn by `tools/console-font`, in the regular and bold weights. A cell is the glyph width by `S + 2`
 pixels; the two extra pixel rows at the bottom of each cell are the cursor band. The glyph widths are 7, 9,
 11 and 14 pixels for sizes 16, 20, 24 and 32.
 

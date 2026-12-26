@@ -193,7 +193,7 @@ fn measure_package() -> CaseResult {
     value("wall", wall_ms, "ms", None);
     value("peak-rss", build.peak_rss_bytes as i64, "bytes", None);
     value("scratch-written", written as i64, "bytes", None);
-    let mut record = serde_json::json!({
+    let mut record = libjson::json!({
         "package": package,
         "nonce": run.file_name().and_then(|name| name.to_str()),
         "wall_ms": wall_ms,

@@ -91,7 +91,7 @@ mod launch_outcome;
 
 impl launch_outcome::Connection for App {
     fn wait_tree(&mut self, predicate: impl Fn(&libuitest::tree::Tree) -> bool) -> Result<libuitest::tree::Tree, String> { App::wait_tree(self, predicate) }
-    fn wait_node(&mut self, key: &str, predicate: impl Fn(&serde_json::Value) -> bool) -> Result<(), String> { App::wait_node(self, key, predicate) }
+    fn wait_node(&mut self, key: &str, predicate: impl Fn(&libjson::Value) -> bool) -> Result<(), String> { App::wait_node(self, key, predicate) }
     fn expect_text(&mut self, expected: &str) -> Result<(), String> { App::expect_text(self, expected) }
     fn type_line(&mut self, text: &str) -> Result<(), String> { App::type_line(self, text) }
     fn close_exit(&mut self) -> Result<(), String> { App::close_exit(self) }

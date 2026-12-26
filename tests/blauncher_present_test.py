@@ -78,8 +78,8 @@ path="main.rs"
 libgfx={path="../libgfx"}
 libbui={path="../libbui"}
 libbreenix={path="../libbreenix"}
-serde_json={version="=1.0.154",default-features=false,features=["alloc"]}
-''')
+libjson={path="@ROOT@/libs/libjson"}
+'''.replace('@ROOT@', str(ROOT)))
             launcher = ROOT / 'userspace/programs/src/blauncher'
             (path / 'app/main.rs').write_text(f'''
 use libgfx::{{ttf_font::{{CachedFont,Font}},surface::{{Format,Surface}}}};

@@ -5,7 +5,7 @@
 //! remains, building and checksumming the record, runs natively; the
 //! syscall's entry and exit are the modeled constant.
 use super::{costs, engine};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 const BLOCK: usize = 4096;
 

@@ -380,7 +380,7 @@ impl Widget for List {
         let mut n = super::node(key, parent, Role::List, "", self.rect, clip);
         super::flag(&mut n, Flag::Enabled, self.enabled);
         super::flag(&mut n, Flag::Focused, self.focused);
-        n.value = serde_json::json!({
+        n.value = libjson::json!({
             "count": self.items.len(), "first": self.rows.visible().start,
             "selected": self.selected.map(|i| self.items[i].key.as_str()),
         });

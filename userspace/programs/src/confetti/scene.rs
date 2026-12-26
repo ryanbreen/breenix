@@ -274,7 +274,7 @@ impl Scene for Confetti {
     fn tree(&self) -> Tree {
         let objects: Vec<_> = self.system.particles.iter().filter(|p| p.is_alive()).map(|p| status::Object {
             bounds: [p.px(), p.py(), p.size, p.size].map(i64::from),
-            value: serde_json::json!({}),
+            value: libjson::json!({}),
         }).collect();
         status::build("confetti", 100, self.epochs, true, self.area, "particle", &objects)
     }

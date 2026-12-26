@@ -1562,7 +1562,7 @@ that every case checks.
 - `bitmap-glyph` — The built-in 5x7 font draws 'A' exactly as its table defines it.
 - `bitmap-scale` — Scale 3 turns each glyph pixel into a 3x3 block.
 - `bitmap-unknown` — A byte without a glyph draws the contract's replacement box.
-- `noto-ascii` — noto-sans-mono-bitmap draws every printable ASCII character matching its reference cell.
+- `noto-ascii` — The console font draws every printable ASCII character matching its reference cell.
 - `noto-coverage` — Bitmap coverage blends with the background by the alpha contract.
 - `ttf-glyph` — DejaVu Sans Mono "Hg" at 16 px matches its reviewed reference.
 - `ttf-sizes` — One string at 8, 12, 16, 24 and 48 px matches each size's reviewed reference.
@@ -3187,7 +3187,7 @@ W10a Q1 exception. Stale captures containing the removed case are refused.
   licence, and an MIT notice for Hack. All allow redistribution on the disk image. Rendered
   reference PNGs are documents, not font software. **Fix first:** `fonts/LICENSE-GoogleFonts` describes Hack as
   plain MIT, but Hack's licence also carries the Bitstream Vera terms for its derived glyphs.
-- Tests depend only on DejaVu Sans Mono, DejaVu Sans, the built-in 5x7 font and noto-sans-mono-bitmap, all
+- Tests depend only on DejaVu Sans Mono, DejaVu Sans, the built-in 5x7 font, and `libs/console-font`, all
   pinned by hash. A font update is a deliberate reference refresh.
 - PNG and inflate are clean-room from RFCs 1950, 1951 and 2083; no zlib, miniz or lodepng source may be read
   or adapted. Fixture *files* produced by an independent encoder at authoring time, and the public PngSuite

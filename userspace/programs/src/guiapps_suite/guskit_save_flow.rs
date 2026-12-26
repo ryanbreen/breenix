@@ -1,6 +1,6 @@
 //! Finish an interrupted save, which Control S starts, before sending an ordinary input action.
 use libuitest::input::Modifier;
-use serde_json::Value;
+use libjson::Value;
 
 pub(super) trait SaveFlow {
     fn key_wait_node(

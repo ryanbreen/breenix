@@ -39,9 +39,9 @@ impl Keeper {
     /// Keep `image`, the unsaved state of the drawing saved as `file`. An empty canvas, and a state
     /// already kept, leave nothing.
     pub fn keep(&mut self, image: &Drawing, file: Option<&Path>, now: Instant) {
-        if self.folder.is_none() || self.last == Some(image.digest()) { return; }
-        self.last = Some(image.digest());
-        if image.is_blank() { return; }
+        if self.folder.is_none() || self.last == Some(image.state()) { return; }
+        self.last = Some(image.state());
+        if image.is_empty() { return; }
         self.at = Some(now);
         // A newer state takes the place of one still waiting.
         self.queue.retain(|copy| copy.drawing != self.drawing);

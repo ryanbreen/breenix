@@ -23,7 +23,9 @@ libimg = { path = "../../libs/libimg" }
 libvt = { path = "../../libs/libvt" }
 breenish-js = { path = "../../libs/breenish-js" }
 libimg-encode = { path = "../../libs/libimg-encode" }
-serde_json = "=1.0.154"
+libjson = { path = "../../libs/libjson" }
+# For Gus Kit's sources alone, until they say libjson.
+serde_json = { package = "libjson-old-name", path = "../../libs/libjson/old-name" }
 
 [[test]]
 name = "bwm_drag"

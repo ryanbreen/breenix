@@ -82,7 +82,7 @@ impl Request {
                     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join("untitled-1.png")
                 });
                 let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
-                let drawing = Saving { image, width, height, bytes, known };
+                let drawing = Saving { image, bytes, known };
                 match over {
                     Over::Ask if named => drawing.save(path, None),
                     Over::Replace(seen) => drawing.save(path, Some(seen)),
@@ -106,7 +106,7 @@ impl Request {
 }
 
 /// A drawing on its way to a file.
-struct Saving { image: Drawing, width: usize, height: usize, bytes: Vec<u8>, known: Option<Known> }
+struct Saving { image: Drawing, bytes: Vec<u8>, known: Option<Known> }
 impl Saving {
     /// Save to `path`, replacing only the file there that the user agreed to replace, or the one
     /// this window opened or saved.
@@ -142,7 +142,7 @@ impl Saving {
     }
     fn saved(&self, path: &Path, known: Known) -> Completion {
         let still = self.image.materials().is_some() && !files::keeps_movement(&path.to_string_lossy());
-        Completion::Saved { path: path.into(), clean: self.image.digest(), known, still }
+        Completion::Saved { path: path.into(), clean: self.image.state(), known, still }
     }
     /// What is at `file`: nothing, this very drawing, which is then saved already, or another.
     fn found(&self, path: &Path, file: &Path) -> Result<Option<Completion>, String> {
@@ -159,9 +159,10 @@ impl Saving {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             bytes => bytes.map_err(|e| e.to_string())?,
         };
-        // Another program's encoding of the same picture is the same drawing.
-        let same = bytes == self.bytes || files::decode(&path.to_string_lossy(), &bytes, 0, 0)
-            .is_ok_and(|(image, _)| image.dimensions() == (self.width, self.height) && image.same(&self.image));
+        // Another encoding of what this save would write is the same drawing. A picture that only looks like it is not:
+        // it can lack a shape that lies hidden, or have one that was removed.
+        let holds = |bytes: &[u8]| files::decode(&path.to_string_lossy(), bytes, 0, 0).ok().map(|(image, _)| (image.dimensions(), image.state()));
+        let same = bytes == self.bytes || holds(&bytes).is_some_and(|there| holds(&self.bytes) == Some(there));
         let digest = sha256(&bytes);
         if same {
             // Nothing was written: the file is as much this window's own as it was.

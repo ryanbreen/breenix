@@ -17,41 +17,9 @@ pub fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Compact JSON with recursively sorted object keys; array order is significant.
-pub fn definition_hash(value: &Value) -> Result<String, String> {
-    fn canonical(value: &Value, out: &mut String) -> Result<(), String> {
-        match value {
-            Value::Object(object) => {
-                out.push('{');
-                let mut keys: Vec<_> = object.keys().collect();
-                keys.sort_unstable();
-                for (i, key) in keys.iter().enumerate() {
-                    if i != 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&serde_json::to_string(key).map_err(|e| e.to_string())?);
-                    out.push(':');
-                    canonical(&object[*key], out)?;
-                }
-                out.push('}');
-            }
-            Value::Array(array) => {
-                out.push('[');
-                for (i, value) in array.iter().enumerate() {
-                    if i != 0 {
-                        out.push(',');
-                    }
-                    canonical(value, out)?;
-                }
-                out.push(']');
-            }
-            _ => out.push_str(&serde_json::to_string(value).map_err(|e| e.to_string())?),
-        }
-        Ok(())
-    }
-    let mut bytes = String::new();
-    canonical(value, &mut bytes)?;
-    Ok(digest(bytes.as_bytes()))
+/// The digest of the compact JSON, whose names are sorted. The order of an array counts.
+pub fn definition_hash(value: &Value) -> String {
+    digest(value.to_string().as_bytes())
 }
 
 /// Hash exactly the bytes subsequently decoded, with no second path read.
@@ -302,7 +270,7 @@ fn check_stored_impl(
                 Err(error) => format!("artifacts={}", error.record()),
             }
         });
-    let def = definition_hash(definition)?;
+    let def = definition_hash(definition);
     let hash: String = capture
         .frame
         .sha256()

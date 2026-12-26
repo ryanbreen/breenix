@@ -134,7 +134,8 @@ libgfx = {{ path = "{ROOT / 'libs/libgfx'}" }}
 libbreenix = {{ path = "{ROOT / 'libs/libbreenix'}" }}
 libpixcheck = {{ path = "{ROOT / 'libs/libpixcheck'}" }}
 libcollab = {{ path = "{ROOT / 'libs/libcollab'}" }}
-serde_json = "=1.0.154"
+libjson = {{ path = "{ROOT / 'libs/libjson'}" }}
+serde_json = {{ package = "libjson-old-name", path = "{ROOT / 'libs/libjson/old-name'}" }}
 ''')
             env = dict(os.environ, CARGO_BUILD_JOBS='4',
                        CARGO_TARGET_DIR=str(ROOT / 'tools/ui-host-tests/target'), RUSTFLAGS='-Dwarnings')

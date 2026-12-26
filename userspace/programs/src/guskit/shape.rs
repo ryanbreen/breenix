@@ -299,10 +299,13 @@ fn away(a: (i64, i64), b: (i64, i64), p: (i64, i64)) -> i64 {
 /// A box: its corner and its size.
 pub type Box2 = (Point, Point);
 /// Where a coordinate of something in one box lies once that is stretched to another, by the first and the length of
-/// each side. Two sides of one length keep every distance.
+/// each side. Two sides of one length keep every distance, and so does what lies beside a box that has no length: half of
+/// a thick line does.
 pub fn along(p: i32, (from, length): (i32, i32), (to, new): (i32, i32)) -> i32 {
     if length == new { return p - from + to; }
-    if length <= 1 { return to + new / 2; }
+    if length <= 1 || new <= 1 {
+        return if p < from { to + p - from } else if p >= from + length { to + new + p - from - length } else { to + new / 2 };
+    }
     let (length, new) = (i64::from(length) - 1, i64::from(new) - 1);
     to + (2 * i64::from(p - from) * new + length).div_euclid(2 * length) as i32
 }
@@ -311,7 +314,10 @@ pub fn along(p: i32, (from, length): (i32, i32), (to, new): (i32, i32)) -> i32 {
 pub fn stretched(points: &[Point], width: i32, (from, size): Box2, (to, new): Box2, within: &Within) -> Vec<Row> {
     // Eighths of a pixel of the first box, doubled: there are 16 of them to a pixel.
     let back = |t: i32, (f, length): (i32, i32), (t0, new): (i32, i32)| -> i64 {
-        16 * i64::from(f) + if new <= 1 { 8 * i64::from(length - 1) } else { 16 * i64::from(t - t0) * i64::from(length - 1) / i64::from(new - 1) }
+        let past = i64::from(t - t0);
+        16 * i64::from(f) + if length == new || past < 0 && new <= 1 { 16 * past }
+            else if new > 1 { 16 * past * i64::from(length - 1) / i64::from(new - 1) }
+            else if past > 0 { 16 * (past + i64::from(length - 1)) } else { 8 * i64::from(length - 1) }
     };
     let (sides, news) = ([(from.0, size.0), (from.1, size.1)], [(to.0, new.0), (to.1, new.1)]);
     let mut rows = Vec::new();

@@ -40,7 +40,7 @@ struct App {
 }
 impl App {
     fn canvas(&self)->&Drawing {self.history.canvas()}
-    fn dirty(&self)->bool {self.canvas().digest()!=self.clean}
+    fn dirty(&self)->bool {self.canvas().state()!=self.clean}
     // FILE_METHODS
 }
 #[derive(Clone,Copy)] pub struct Clip {x:i32,y:i32,w:i32,h:i32}
@@ -95,7 +95,7 @@ fn scenario(open:bool,save_as:bool) {
     let expected=image.digest();
     let ui=std::thread::spawn(move || {
         let blank=Drawing::new(8,6);
-        let mut app=App{living:Living::default(),jiggle:Jiggle,width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
+        let mut app=App{living:Living::default(),jiggle:Jiggle,width:8,height:6,clean:blank.state(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};

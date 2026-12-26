@@ -133,6 +133,8 @@ pub fn moved(start: &Thing, grip: Grip, by: Point, even: bool, picture: Area) ->
             // As much stays as a hand can take again.
             let keep = |at: i32, size: i32, from: i32, room: i32, by: i32| { let part = size.min(24); by.clamp((from + part - size - at).min(0), (from + room - part - at).max(0)) };
             let by = (keep(place.x, place.w, picture.x, picture.w, by.0), keep(place.y, place.h, picture.y, picture.h, by.1));
+            let to = place.moved(by);
+            let by = if to.shared(picture) == to { by } else { kept(start, by, picture) };
             Change::Place { to: place.moved(by), shift: (shift.0 + by.0, shift.1 + by.1) }
         }
         Grip::Pull(gx, gy) => {
@@ -150,6 +152,20 @@ pub fn moved(start: &Thing, grip: Grip, by: Point, even: bool, picture: Area) ->
             Change::Place { to: Area::new(at(place.x, place.w, w, gx), at(place.y, place.h, h, gy), w, h), shift }
         }
     }
+}
+
+/// How far a thing goes instead of `by`, which takes a part of its box off the picture, for the hand to find some of the
+/// thing itself there again: a line from corner to corner leaves most of its box bare. No farther in than it was.
+fn kept(start: &Thing, by: Point, picture: Area) -> Point {
+    let place = start.place();
+    let deep = |size: i32, room: i32| size.min(24).min(room - 1) / 2;
+    let (x, y) = (deep(place.w, picture.w), deep(place.h, picture.h));
+    [(x, y), (0, 0)].into_iter().map(|(x, y)| Area::new(picture.x + x, picture.y + y, picture.w - 2 * x, picture.h - 2 * y))
+        .find(|part| start.covers(*part)).and_then(|part| start.nearest(by, part)).unwrap_or(by)
+}
+/// Whether a change that the hand makes of a thing leaves some of it on the picture, if there was any.
+fn stays(start: &Thing, change: &Change, picture: Area) -> bool {
+    start.changed(change).is_some_and(|new| { let all = new.bounds(); all.shared(picture) == all || new.covers(picture) || !start.covers(picture) })
 }
 
 /// The style of a thing as the palette shows it.
@@ -176,6 +192,8 @@ pub struct Select {
     pub id: Option<Id>,
     drag: Option<Drag>,
     pub hold: Option<Hold>,
+    /// The arrow key that moved it last: its release ends that step, and no other key's does.
+    pub arrow: u32,
     /// The color and the texture that this user painted with before a chosen thing showed its own in the palette.
     pub own: Option<(u16, u8, u8, Option<[u8; 3]>, u8)>,
     /// The picture while this user or another has something in hand, and the part of the image that differs since the
@@ -226,8 +244,8 @@ impl Select {
         drag.moves |= by.0.abs().max(by.1.abs()) >= DRAG;
         if !drag.moves { return; }
         let change = moved(&drag.start, drag.grip, by, even, picture);
-        // What a session would refuse goes no farther than it was.
-        if Picture(picture).takes_change(&change) { self.hold = Some(Hold { id, change, sent: None }); }
+        // What a session would refuse, and what nobody could take again, goes no farther than it was.
+        if Picture(picture).takes_change(&change) && stays(&drag.start, &change, picture) { self.hold = Some(Hold { id, change, sent: None }); }
     }
     /// The hand lets go. What it did stays in `hold`. A press that moved nothing was meant for the thing that shows
     /// there: it returns that one, if it is another.

@@ -12,7 +12,7 @@ use canvas::{shape::{Shape, Style}, textures::{Paint, TEXTURES}, Canvas};
 use collab::Core;
 use libcollab::{coverage, queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, Area, Change, DrawOp, Id, Message, Point, BEFORE, MAX_POINTS}};
 use scene::Drawing;
-use serde_json::json;
+use libjson::json;
 
 fn pencil(x: i32, color: [u8; 3]) -> DrawOp { line(0, 1, Paint::plain(color), &[(x, 0), (x, 3)]).of(x as u32 + 1) }
 /// What a tool draws, as one operation.
@@ -460,7 +460,7 @@ fn whatever_two_sides_do_at_once_they_and_who_joins_later_have_the_same_drawing(
         for side in &sides[1..] {
             assert_eq!(side.model.state, "connected", "seed {seed}: {:?}", side.model.reason);
             assert!(side.model.canvas.same(&sides[0].model.canvas), "seed {seed}");
-            assert!(all(side) == all(&sides[0]), "seed {seed}: other things");
+            assert!(all(side) == all(&sides[0]) && side.model.canvas.state() == sides[0].model.canvas.state(), "seed {seed}: other things");
             assert!(side.model.whole().same(&side.model.canvas), "seed {seed}: nothing waits");
         }
     }
@@ -500,6 +500,48 @@ fn of_two_hands_on_one_shape_the_last_has_it_and_a_removed_one_stays_removed() {
     at(&host, 70); at(&child, 70);
 }
 
+/// A template's lines are wider on a large canvas than anybody chooses, and a session on such a drawing goes on: Undo
+/// begins from the drawing that it began with, and somebody can join.
+#[test]
+fn a_session_on_a_drawing_with_a_very_wide_line_takes_an_undo_and_a_guest() {
+    let mut start = Drawing::new(1000, 600);
+    start.act_alone(&DrawOp::Shape { gesture: 1, tool: 9, look: collab::look(110, Style::Both, Paint::plain([200, 40, 40])), points: [(500, 60), (640, 500), (360, 500)].into() });
+    let mut host = Core::host("Father", start.clone());
+    let mut child = Core::join("Child");
+    host.connect(7);
+    for _ in 0..4 { carry(&mut child, 1, &mut host, 7); carry(&mut host, 7, &mut child, 1); }
+    assert_eq!(child.model.state, "connected", "{:?}", child.model.reason);
+    assert!(child.model.canvas.same(&start) && child.model.canvas.to_bytes(None) == host.model.canvas.to_bytes(None));
+    host.submit(pencil(4, [1, 2, 3]));
+    host.submit(DrawOp::Undo);
+    for _ in 0..4 { carry(&mut child, 1, &mut host, 7); carry(&mut host, 7, &mut child, 1); }
+    assert!(host.model.canvas.same(&start) && child.model.canvas.same(&start));
+}
+/// The host removes a stroke while the rest of it is on its way: none of it comes back, on any side, until an Undo
+/// takes that back, and then all of it does.
+#[test]
+fn a_stroke_that_is_removed_before_its_rest_came_stays_removed() {
+    let mut host = Core::host("Father", Drawing::new(800, 200));
+    join(&mut host, 1, "Child");
+    let points: Vec<Point> = (0..3 * MAX_POINTS as i32).map(|i| (10 + i % 700, 10 + i / 700 * 8)).collect();
+    let ops = collab::stroke(1, 5, Style::Outline, Paint::plain([9, 200, 9]), &points);
+    assert_eq!(ops.len(), 3);
+    let mut rest = ops.into_iter().map(|op| op.of(1)).enumerate().map(|(i, op)| (i as u32 + 1, op));
+    let (local, op) = rest.next().unwrap();
+    remote(&mut host, 1, local, op);
+    let id = host.model.canvas.shows(points[0], 0).unwrap();
+    host.submit(DrawOp::Change { thing: id, change: Change::Remove });
+    for (local, op) in rest { remote(&mut host, 1, local, op); }
+    assert!(host.model.canvas.is_blank() && !host.model.canvas.has_things());
+    let mut late = Core::join("Mother");
+    host.connect(2);
+    let sync = |host: &mut Core, late: &mut Core| for _ in 0..4 { carry(late, 1, host, 2); carry(host, 2, late, 1); };
+    sync(&mut host, &mut late);
+    assert!(late.model.state == "connected" && late.model.canvas.is_blank());
+    host.submit(DrawOp::Undo);
+    sync(&mut host, &mut late);
+    for core in [&host, &late] { assert!(core.model.canvas.shows(points[0], 0) == Some(id) && core.model.canvas.shows(*points.last().unwrap(), 0) == Some(id)); }
+}
 /// A stroke with more points than a message carries is one thing that moves whole and that one Undo takes back.
 #[test]
 fn a_long_stroke_is_one_thing_on_both_sides() {

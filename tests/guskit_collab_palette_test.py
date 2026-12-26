@@ -118,7 +118,8 @@ edition = "2021"
 libbui = {{ path = "{ROOT / 'libs/libbui'}" }}
 libgfx = {{ path = "{ROOT / 'libs/libgfx'}" }}
 libbreenix = {{ path = "{ROOT / 'libs/libbreenix'}" }}
-serde_json = "=1.0.154"
+libjson = {{ path = "{ROOT / 'libs/libjson'}" }}
+serde_json = {{ package = "libjson-old-name", path = "{ROOT / 'libs/libjson/old-name'}" }}
 ''')
             env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
                        CARGO_TARGET_DIR=str(ROOT / 'tools/ui-host-tests/target'))

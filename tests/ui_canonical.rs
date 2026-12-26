@@ -44,7 +44,7 @@ fn canonical_scene_matches_committed_host_pin_and_detects_cursor_pixels() {
     let digest = fixtures::digest(&pixels);
     let mut planted = pixels.clone();
     planted[(100*scene::WIDTH+160)*4..][..4].copy_from_slice(&[255;4]);
-    let provenance: serde_json::Value = serde_json::from_str(include_str!("../docs/suites/frames/PROVENANCE.json")).unwrap();
+    let provenance: libjson::Value = libjson::from_str(include_str!("../docs/suites/frames/PROVENANCE.json")).unwrap();
     let rows: Vec<_> = provenance["references"].as_array().unwrap().iter()
         .filter(|r| r["case"] == "frames/cross-target").collect();
     assert_eq!(rows.len(), 2);
@@ -62,7 +62,7 @@ fn canonical_scene_matches_committed_host_pin_and_detects_cursor_pixels() {
         assert_eq!(std::fs::read_to_string(root.join(pin_path)).unwrap().trim(), digest);
         assert_ne!(fixtures::digest(&planted), digest);
         assert_eq!(row["generator"], "tools/gfx-refgen --bin ui-canonical");
-        assert_eq!(fixtures::digest(&std::fs::read(root.join(row["path"].as_str().unwrap())).unwrap()), row["sha256"]);
+        assert_eq!(row["sha256"], fixtures::digest(&std::fs::read(root.join(row["path"].as_str().unwrap())).unwrap()));
         assert!(row.get("arm_gap").is_none());
     }
     assert_eq!(rows[0]["generator_sources"], rows[1]["generator_sources"]);

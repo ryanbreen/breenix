@@ -3,7 +3,7 @@
 use bsync::remote::Destination;
 use bsync::tree::{plan, scan, Action, Entry, Excludes, Tree};
 use bsync::Result;
-use serde::{Deserialize, Serialize};
+use libjson::{FromJson, ToJson, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -13,6 +13,28 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
+
+/// Reads each struct from an object with a member for each field, named as the field is.
+macro_rules! read_from_json {
+    ($($name:ident { $($field:ident),+ })+) => {$(
+        impl libjson::FromJson for $name {
+            fn from_json(mut value: libjson::Value) -> std::result::Result<Self, libjson::Error> {
+                Ok(Self { $($field: value.take(stringify!($field))?),+ })
+            }
+        }
+    )+};
+}
+
+/// Writes each struct as an object with a member for each field, named as the field is.
+macro_rules! write_to_json {
+    ($($name:ident { $($field:ident),+ })+) => {$(
+        impl libjson::ToJson for $name {
+            fn to_json(&self) -> libjson::Value {
+                libjson::json!({ $((stringify!($field)): self.$field),+ })
+            }
+        }
+    )+};
+}
 
 mod testing;
 #[cfg(test)]
@@ -33,35 +55,42 @@ const WORKSPACES: [&str; 2] = ["userland", "userspace/commands"];
 /// The Wonderland worktree that userland and libs/libvt lead to (scripts/lanes.py).
 const WONDERLAND: &str = "build/wonderland";
 
-#[derive(Deserialize)]
+read_from_json! {
+    Metadata { packages, resolve }
+    Resolve { nodes }
+    ResolveNode { id, deps }
+    Dependency { pkg, dep_kinds }
+    DependencyKind { kind }
+    MetadataPackage { id, name, version, manifest_path, source }
+    SyncManifest { roots, excludes }
+    GitState { commit, origin_main, ancestor_of_main, dirty }
+    Pin { sha256 }
+    Receipt { outputs }
+}
+
 struct Metadata {
     packages: Vec<MetadataPackage>,
     resolve: Resolve,
 }
 
-#[derive(Deserialize)]
 struct Resolve {
     nodes: Vec<ResolveNode>,
 }
 
-#[derive(Deserialize)]
 struct ResolveNode {
     id: String,
     deps: Vec<Dependency>,
 }
 
-#[derive(Deserialize)]
 struct Dependency {
     pkg: String,
     dep_kinds: Vec<DependencyKind>,
 }
 
-#[derive(Deserialize)]
 struct DependencyKind {
     kind: Option<String>,
 }
 
-#[derive(Deserialize)]
 struct MetadataPackage {
     id: String,
     name: String,
@@ -93,7 +122,7 @@ impl Metadata {
                 .output()?,
             "cargo metadata",
         )?;
-        Ok(serde_json::from_slice(&output)?)
+        Ok(libjson::from_slice(&output)?)
     }
 
     /// The directory in the checkout of each package that is not a registry's, by its id.
@@ -141,7 +170,6 @@ impl Metadata {
     }
 }
 
-#[derive(Deserialize)]
 struct SyncManifest {
     roots: Vec<String>,
     excludes: Vec<String>,
@@ -154,7 +182,7 @@ struct SourceLayout {
 
 impl SyncManifest {
     fn load() -> Result<Self> {
-        Ok(serde_json::from_str(include_str!("../sync.json"))?)
+        Ok(libjson::from_str(include_str!("../sync.json"))?)
     }
 
     fn layout(&self, checkout: &Path) -> Result<SourceLayout> {
@@ -204,7 +232,6 @@ impl SyncManifest {
     }
 }
 
-#[derive(Deserialize, Serialize)]
 struct GitState {
     commit: String,
     origin_main: String,
@@ -219,11 +246,31 @@ impl GitState {
     }
 }
 
-#[derive(Deserialize, Serialize)]
 struct TreeStamp {
-    #[serde(flatten)]
     git: GitState,
     roots: BTreeMap<String, String>,
+}
+
+/// One object has the roots and the members of the state.
+impl FromJson for TreeStamp {
+    fn from_json(mut value: Value) -> std::result::Result<Self, libjson::Error> {
+        Ok(Self {
+            roots: value.take("roots")?,
+            git: GitState::from_json(value)?,
+        })
+    }
+}
+
+impl ToJson for TreeStamp {
+    fn to_json(&self) -> Value {
+        libjson::json!({
+            "commit": self.git.commit,
+            "origin_main": self.git.origin_main,
+            "ancestor_of_main": self.git.ancestor_of_main,
+            "dirty": self.git.dirty,
+            "roots": self.roots,
+        })
+    }
 }
 
 fn git(checkout: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -524,8 +571,7 @@ fn publish_source(
     let path = format!("{}/{STAMP}", remote.source);
     remote.run(&["/bin/rm", "-f", &path])?;
     let stamp = transfer()?;
-    let mut bytes = serde_json::to_vec_pretty(&stamp)?;
-    bytes.push(b'\n');
+    let bytes = format!("{:#}\n", stamp.to_json()).into_bytes();
     remote.put(&path, &bytes)?;
     Ok(bytes)
 }
@@ -619,9 +665,12 @@ fn elapsed_ms(log: &str) -> Option<u64> {
     duration.as_millis().try_into().ok()
 }
 
-#[derive(Deserialize)]
 struct Pin {
     sha256: String,
+}
+
+struct Receipt {
+    outputs: BTreeMap<String, Pin>,
 }
 
 fn build(remote: &BoxPaths<'_>, package: &str) -> Result<ExitCode> {
@@ -636,7 +685,7 @@ fn build(remote: &BoxPaths<'_>, package: &str) -> Result<ExitCode> {
     let stamp_bytes = remote
         .run(&["/bin/cat", &format!("{}/{STAMP}", remote.source)])
         .map_err(|error| format!("sync the source tree before building: {error}"))?;
-    let stamp: TreeStamp = serde_json::from_slice(&stamp_bytes)?;
+    let stamp: TreeStamp = libjson::from_slice(&stamp_bytes)?;
     if !stamp.roots.contains_key("toolchain") {
         return Err("the source stamp has no toolchain root".into());
     }
@@ -655,7 +704,7 @@ fn build(remote: &BoxPaths<'_>, package: &str) -> Result<ExitCode> {
     let output = remote
         .ssh(&words.iter().map(String::as_str).collect::<Vec<_>>())
         .output()?;
-    let ssh_wall_ms = start.elapsed().as_millis();
+    let ssh_wall_ms = start.elapsed().as_millis() as u64;
     let stderr = String::from_utf8_lossy(&output.stderr);
     io::stderr().write_all(&output.stdout)?;
     io::stderr().write_all(&output.stderr)?;
@@ -665,12 +714,8 @@ fn build(remote: &BoxPaths<'_>, package: &str) -> Result<ExitCode> {
     } else {
         package
     };
-    #[derive(Deserialize)]
-    struct Receipt {
-        outputs: BTreeMap<String, Pin>,
-    }
-    let arch = toolchain_arch(id);
-    let pins: Receipt = serde_json::from_str(selfhost_record(arch))?;
+        let arch = toolchain_arch(id);
+    let pins: Receipt = libjson::from_str(selfhost_record(arch))?;
     let mut sha256 = None;
     let mut digest_error = None;
     let pin = pins.outputs.get(artifact);
@@ -700,7 +745,7 @@ fn build(remote: &BoxPaths<'_>, package: &str) -> Result<ExitCode> {
     let ok = output.status.success() && digest_error.is_none();
     println!(
         "{}",
-        serde_json::json!({
+        libjson::json!({
             "package": package,
             "toolchain": id,
             "commit": stamp.git.commit,

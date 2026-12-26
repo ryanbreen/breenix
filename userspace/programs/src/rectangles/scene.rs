@@ -95,7 +95,7 @@ impl Scene for Rectangles {
         let Area { w, h, .. } = self.area;
         let objects: Vec<_> = self.rects.iter().map(|r| status::Object {
             bounds: [r.x / 100, r.y / 100, r.w.min(w), r.h.min(h)].map(i64::from),
-            value: serde_json::json!({}),
+            value: libjson::json!({}),
         }).collect();
         status::build("rectangles", 100, self.epochs, true, self.area, "rectangle", &objects)
     }

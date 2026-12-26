@@ -114,7 +114,7 @@ fn arena(name:&str)->(std::path::PathBuf,arena::Arena) {
     assert_eq!(meta.commit,7);assert_eq!(record.window,11);
     let marker=capture::root_marker(&tree).unwrap();
     assert!(capture_marker::whole(&pixels,64,4,&marker,record.commit));
-    let value:serde_json::Value=serde_json::from_slice(tree.split(|&b|b==0).next().unwrap()).unwrap();
+    let value:libjson::Value=libjson::from_slice(tree.split(|&b|b==0).next().unwrap()).unwrap();
     assert_eq!(value["value"]["commit"],7);assert_eq!(value["value"]["producer"],8);
     let mut altered=tree; let at=altered.iter().position(|&b| b==b'7').unwrap();altered[at]=b'6';
     assert!(!capture_marker::whole(&pixels,64,4,&capture::root_marker(&altered).unwrap(),7));
