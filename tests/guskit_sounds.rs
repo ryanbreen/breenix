@@ -170,6 +170,27 @@ fn no_two_materials_sound_alike_and_the_eraser_is_far_from_the_pencil() {
     }
 }
 
+/// After a long way in one stroke a step of the hand is small beside all that it has come. It still ends.
+#[test]
+fn a_long_stroke_is_silent_once_the_hand_waits_or_lets_go() {
+    for travel in [0.0, 33_000.0, 70_000.0, 1_000_000.0] {
+        for lets_go in [false, true] {
+            let mut take = Take::new();
+            let mut held = Hand { travel, ..hand(Sound::Pencil, 1.0) };
+            for i in 0..60 {
+                (held.travel, held.at) = (travel + 6.0 * i as f32, [6.0 * i as f32, 0.0]);
+                take.synth.hands(&[held]);
+                take.play(NEWS);
+            }
+            let from = take.out.len();
+            assert!(rms(&take.mono()[from / 2..]) > 1e-3, "{travel} pixels");
+            if lets_go { take.synth.hands(&[]); }
+            take.play(1.0);
+            assert!(!take.synth.sounds(), "{travel} pixels, lets go: {lets_go}");
+        }
+    }
+}
+
 #[test]
 fn a_hand_that_waits_is_silent_and_many_are_no_louder_than_one() {
     for (name, sound) in DRAGGED {

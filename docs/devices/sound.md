@@ -46,7 +46,8 @@ stays silent.
 `kernel/src/sound/` has one kernel thread that owns the device. While anything sounds, it adds the voices, 256
 frames (5.3 ms) at a time, and keeps two such periods in the device. A program only touches its own voice,
 so it cannot hold up the device, another program, or a window. A request that gets no answer has only that
-thread waiting for it, for two seconds at most, and the thread then resets the device.
+thread waiting for it, for two seconds at most. The thread then resets the device without asking it anything
+else, because until the reset the device can still use the memory of the request.
 
 After a sound the thread sends 16 ms of silence, which pushes the sound's end out of the host's buffers, and
 then nothing. The next sound has no silence to wait behind. After a second it stops the stream and sleeps

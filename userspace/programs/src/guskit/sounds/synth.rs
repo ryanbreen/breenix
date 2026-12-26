@@ -323,8 +323,9 @@ impl Mote {
 /// How a hand that is on its way sounds.
 struct Rub {
     hand: Hand,
-    /// How much of its way it has taken in, where that is, and how fast it goes.
-    near: f32,
+    /// How much of its way it has yet to take in, where it is by now, and how fast it goes. The rest is kept, and not
+    /// the whole way so far, for beside a long way a short step would be rounded to nothing.
+    rest: f32,
     at: [f32; 2],
     going: [f32; 2],
     speed: f32,
@@ -357,7 +358,7 @@ impl Rub {
         let stuff = stuff(hand.sound);
         let grains = core::array::from_fn(|i| stuff.grains.get(i).map_or(0.0, |g| g.every * random.part()));
         Self {
-            hand, near: hand.travel, at: hand.at, going: [0.0; 2], speed: 0.0, loud: 0.0, filters: [Filter::default(); 2], levels: [0.0; 2],
+            hand, rest: 0.0, at: hand.at, going: [0.0; 2], speed: 0.0, loud: 0.0, filters: [Filter::default(); 2], levels: [0.0; 2],
             tooth: 0.0, lets: 1.0, gate: 1.0, drift: [0.0; 2], grains,
             creak: (stuff.creak.as_ref().map_or(0.0, |c| c.every * random.part()), 0.0, 0.0), lean: [0.0; 2], pours: None, gone: false,
         }
@@ -370,13 +371,12 @@ impl Rub {
             *age += TICK;
             // It starts and ends softly, and what is filled sounds higher the fuller it is.
             let part = (*age / POUR).min(1.0);
-            self.hand.travel += POURS * (part * TAU / 2.0).sin().max(0.0).sqrt() * TICK;
+            self.rest += POURS * (part * TAU / 2.0).sin().max(0.0).sqrt() * TICK;
             pitch *= 0.8 + 0.7 * part;
             self.gone = part >= 1.0;
         }
-        let gap = self.hand.travel - self.near;
-        let step = gap * way(CATCH);
-        self.near += step;
+        let step = self.rest * way(CATCH);
+        self.rest -= step;
         self.speed += (step / TICK - self.speed) * way(EVEN);
         let before = self.going;
         for k in 0..2 {
@@ -468,7 +468,10 @@ impl Synth {
         for rub in &mut self.rubs { rub.gone = rub.pours.is_none() && !hands.iter().any(|h| h.key == rub.hand.key && h.sound == rub.hand.sound); }
         for hand in hands {
             // One that comes back is a new hand: it has no way behind it.
-            if let Some(rub) = self.rubs.iter_mut().find(|r| r.pours.is_none() && r.hand.key == hand.key && r.hand.sound == hand.sound && hand.travel >= r.hand.travel) { rub.hand = *hand; }
+            if let Some(rub) = self.rubs.iter_mut().find(|r| r.pours.is_none() && r.hand.key == hand.key && r.hand.sound == hand.sound && hand.travel >= r.hand.travel) {
+                rub.rest += hand.travel - rub.hand.travel;
+                rub.hand = *hand;
+            }
             else if self.rubs.len() < RUBS { self.rubs.push(Rub::new(*hand, &mut self.random)); }
         }
     }
@@ -501,7 +504,7 @@ impl Synth {
         }
     }
     /// Whether there is anything to hear.
-    pub fn sounds(&self) -> bool { !self.motes.is_empty() || self.rubs.iter().any(|r| r.loud > 1e-4 || r.hand.travel - r.near > 0.5 || r.pours.is_some()) }
+    pub fn sounds(&self) -> bool { !self.motes.is_empty() || self.rubs.iter().any(|r| r.loud > 1e-4 || r.rest > 0.5 || r.pours.is_some()) }
     #[cfg(test)]
     #[allow(dead_code)]
     pub fn rubs(&self) -> Vec<Sound> { self.rubs.iter().filter(|r| !r.gone).map(|r| r.hand.sound).collect() }

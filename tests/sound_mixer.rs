@@ -4,7 +4,7 @@
 #[path = "../kernel/src/sound/mixer.rs"]
 mod mixer;
 
-use mixer::{finish, Frame, Sum, Tone, Voice, PERIOD, RATE, ROOM};
+use mixer::{finish, Frame, Quiet, Sum, Tone, Voice, PERIOD, RATE, ROOM, TAIL};
 
 const SILENT: Sum = [[0; 2]; PERIOD];
 
@@ -95,6 +95,33 @@ fn a_cleared_voice_is_silent() {
     voice.tone.sound(1193);
     voice.clear();
     assert_eq!((voice.sounding(), voice.room()), (false, ROOM));
+}
+
+/// A tone that is taken back before the first period of it: the mixer never
+/// has anything of the voice, so its end is there at once.
+#[test]
+fn a_tone_taken_back_before_it_began_has_ended() {
+    let mut voice = Voice::new();
+    voice.tone.timed(500 << 16 | 1193);
+    assert!(!voice.drained());
+    voice.tone.sound(0);
+    assert!(voice.drained() && !voice.mix(&mut { SILENT }));
+}
+
+#[test]
+fn silence_after_a_sound_is_a_few_periods_and_never_more() {
+    let mut quiet = Quiet::new();
+    for _ in 0..3 {
+        assert!(quiet.passes(true) && !quiet.is_over());
+        for _ in 0..TAIL {
+            assert!(!quiet.is_over() && quiet.passes(false));
+        }
+        // Voices that were there at the look and gone at the mix.
+        for _ in 0..5 {
+            assert!(quiet.is_over() && !quiet.passes(false));
+        }
+        assert!(quiet.is_over());
+    }
 }
 
 #[test]

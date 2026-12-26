@@ -2,8 +2,9 @@
 //! playback on stream 0, 16-bit stereo at `sound::mixer::RATE`.
 //!
 //! One thread, `crate::sound`'s player, owns the device, so no request waits
-//! for another, and none is abandoned: a buffer the device keeps comes back
-//! when its stream is released or the device is reset.
+//! for another. What the device keeps comes back only from the device: a buffer
+//! when its stream is released, and a control request without an answer when the
+//! device is reset, before which there is no other one.
 
 use super::barrier;
 use super::mmio::{device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE};
@@ -127,6 +128,8 @@ pub struct Device {
     returned: u16,
     /// Bit n: the device holds buffer n.
     held: u8,
+    /// The device has a control request that it did not answer.
+    asked: bool,
 }
 
 /// Find the device and set it up. It plays nothing until `crate::sound` asks.
@@ -137,7 +140,7 @@ pub fn init() -> Result<(), &'static str> {
             continue;
         };
         REGISTERS.store(mmio.base(), Ordering::Relaxed);
-        let mut device = Device { mmio, answered: 0, returned: 0, held: 0 };
+        let mut device = Device { mmio, answered: 0, returned: 0, held: 0, asked: false };
         device.reset()?;
         *DEVICE.lock() = Some(device);
         let irq = VIRTIO_IRQ_BASE + slot as u32;
@@ -205,7 +208,7 @@ impl Device {
     pub fn reset(&mut self) -> Result<(), &'static str> {
         let version = self.mmio.version();
         self.mmio.init(0)?;
-        (self.answered, self.returned, self.held) = (0, 0, 0);
+        (self.answered, self.returned, self.held, self.asked) = (0, 0, 0, false);
         if version == 1 {
             self.mmio.set_guest_page_size(4096);
         }
@@ -241,8 +244,13 @@ impl Device {
         Ok(())
     }
 
-    /// Send one control request and wait for its answer.
+    /// Send one control request and wait for its answer. After one that got none
+    /// the device can still use the request's memory, so there is no other until
+    /// `reset`.
     fn control(&mut self, request: &[u32]) -> Result<(), &'static str> {
+        if self.asked {
+            return Err("it has yet to answer a control request");
+        }
         let memory = MEMORY.0.get();
         // SAFETY: the device has no control request, so this memory is ours.
         unsafe {
@@ -260,6 +268,7 @@ impl Device {
                 Descriptor { addr: bus_of(&raw const (*memory).response as u64), len: 4, flags: WRITE, next: 0 };
             offer(&raw mut (*memory).control, 0);
         }
+        self.asked = true;
         self.mmio.notify_queue(CONTROL);
         let until = now_ns() + CONTROL_TIMEOUT_NS;
         // SAFETY: as in `take_used`.
@@ -269,6 +278,7 @@ impl Device {
             }
             crate::sound::wait(Some(until));
         }
+        self.asked = false;
         // SAFETY: the device is done with the response.
         match unsafe { read_volatile(&raw const (*memory).response) } {
             OK => Ok(()),

@@ -173,6 +173,34 @@ impl Tone {
     }
 }
 
+/// How many silent periods follow a sound. They push its end out of buffers that
+/// the host passes on only when they are full. After them the device gets
+/// nothing, so the next sound has no silence to wait behind.
+pub const TAIL: u32 = 3;
+
+/// The silent periods that went to the device since the last sound.
+pub struct Quiet(u32);
+
+impl Quiet {
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    /// Whether the device gets no more of them.
+    pub fn is_over(&self) -> bool {
+        self.0 == TAIL
+    }
+
+    /// Whether the device gets a period just mixed, in which something
+    /// `sounded` or nothing did. A sound can go, with its program or its seat,
+    /// between the look that found it and the mix.
+    pub fn passes(&mut self, sounded: bool) -> bool {
+        let passes = sounded || !self.is_over();
+        self.0 = if sounded { 0 } else { (self.0 + 1).min(TAIL) };
+        passes
+    }
+}
+
 /// The samples to play for `sum`: what is beyond full scale stays there.
 pub fn finish(sum: &Sum, period: &mut [Frame; PERIOD]) {
     for (total, frame) in sum.iter().zip(period) {

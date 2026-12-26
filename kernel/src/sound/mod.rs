@@ -23,7 +23,7 @@ use crate::task::waitqueue::WaitQueue;
 use crate::window::events::now_ns;
 use alloc::sync::Arc;
 use core::sync::atomic::{fence, AtomicBool, Ordering};
-use mixer::{Frame, Sum, Tone, PERIOD, RATE};
+use mixer::{Frame, Quiet, Sum, Tone, PERIOD, RATE};
 
 /// ioctl_console(2)'s requests for a tone.
 const KIOCSOUND: u64 = 0x4b2f;
@@ -33,10 +33,6 @@ const MAX_VOICES: usize = 32;
 /// The most bytes one write copies in.
 const MAX_WRITE: usize = 64 * 1024;
 const PERIOD_NS: u64 = PERIOD as u64 * 1_000_000_000 / RATE as u64;
-/// How many silent periods follow a sound. They push its end out of buffers that
-/// the host passes on only when they are full. After them the device gets
-/// nothing, so the next sound has no silence to wait behind.
-const TAIL: u32 = 3;
 /// The stream keeps running this long into a silence, so the sounds of a busy
 /// hand do not each start it anew.
 const LINGER_NS: u64 = 1_000_000_000;
@@ -140,28 +136,29 @@ fn play(device: &mut Device) -> Result<(), &'static str> {
     // A sound began: until then its program may still be writing its start.
     let mut begun = now_ns() + BEGIN_NS;
     // The silent periods since the last sound, and when that was.
-    let (mut quiet, mut heard) = (0, now_ns());
+    let (mut quiet, mut heard) = (Quiet::new(), now_ns());
     let mut taken = heard;
     loop {
         while let Some(buffer) = device.free() {
             // A period without a late program's part is a gap in its sound, so
             // let it catch up while the device has another one to play.
-            let ready = || match quiet {
-                TAIL => sounding(),
-                _ => device.holds() == 0 || started && now_ns() >= begun || !late(),
+            let ready = || match quiet.is_over() {
+                true => sounding(),
+                false => device.holds() == 0 || started && now_ns() >= begun || !late(),
             };
             if !listen_unless(ready) {
                 break;
             }
-            if quiet == TAIL {
+            if quiet.is_over() {
                 begun = now_ns() + BEGIN_NS;
             }
-            if mix(device.period(buffer)) {
-                (quiet, heard) = (0, now_ns());
-            } else {
-                quiet += 1;
+            let sounded = mix(device.period(buffer));
+            if sounded {
+                heard = now_ns();
             }
-            device.queue(buffer);
+            if quiet.passes(sounded) {
+                device.queue(buffer);
+            }
         }
         if !started {
             device.start()?;
@@ -170,7 +167,7 @@ fn play(device: &mut Device) -> Result<(), &'static str> {
             continue;
         }
         let now = now_ns();
-        if quiet == TAIL && now - heard >= LINGER_NS {
+        if quiet.is_over() && now - heard >= LINGER_NS {
             return Ok(());
         }
         wait(Some(match device.holds() {
@@ -203,8 +200,8 @@ fn player() {
         idle();
         if now_ns() >= retry {
             let played = play(&mut device);
-            // Whatever it still holds comes back with the stream's release, and
-            // a device that does not answer starts over.
+            // Whatever it still holds comes back with the stream's release. A
+            // device that did not answer gets no more requests: it starts over.
             let stopped = device.stop().or_else(|_| device.reset());
             match played.and(stopped) {
                 Ok(()) => retry = 0,
@@ -279,7 +276,13 @@ impl File {
             return Err(EPERM as u64);
         }
         ask(&mut samples.tone, request, argument);
+        let drained = samples.drained();
         drop(samples);
+        if drained {
+            // It took back a tone that nothing was mixed of yet, so no period
+            // will tell those who wait for its end.
+            self.0.writers.notify_all();
+        }
         play_on();
         Ok(0)
     }
