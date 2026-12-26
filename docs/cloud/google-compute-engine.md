@@ -123,9 +123,9 @@ What was seen on December 26, 2026, with emulated processors:
 
 | What | Result |
 |---|---|
-| Start | The login on the serial console, and sshd 6 seconds after the start of QEMU |
-| Memory after the start | 919 MB free of 961 MB |
-| Idle for 60 seconds | 1.2% of the two processors |
+| Start | The login on the serial console, and sshd 6 to 7 seconds after the start of QEMU |
+| Memory after the start | 922 MB free of 961 MB |
+| Idle for 60 seconds | About 1% of the two processors |
 | 200 MB over SSH, legacy and modern | The same checksum, 41 seconds up, 13 to 15 seconds down |
 | Power cuts in the middle of writes | 1785 synced files (130 MB) intact each time, and both file systems clean, with up to 2870 blocks lost |
 
