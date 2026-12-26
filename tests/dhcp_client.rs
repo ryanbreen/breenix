@@ -52,6 +52,11 @@ pub mod tcp {
     pub fn handle_tcp(_: &crate::ipv4::Ipv4Packet, _: &[u8]) {
         super::TCP_DELIVERIES.fetch_add(1, super::Ordering::Relaxed);
     }
+    /// The MTUs that connections were told of.
+    pub static LIMITS: super::Mutex<Vec<u16>> = super::Mutex::new(Vec::new());
+    pub fn limit_mss(mtu: u16) {
+        LIMITS.lock().unwrap().push(mtu);
+    }
 }
 pub mod icmp {
     #[derive(Clone, Copy, Debug)]
@@ -197,6 +202,9 @@ struct Peer {
     no_router: bool,
     /// The options of a network that gives each machine 32 bits of netmask.
     alone: bool,
+    mtu: Option<u16>,
+    /// The routes of option 121.
+    routes: Option<Vec<u8>>,
     silent: bool,
     drop_first_discover: bool,
     no_buffers: bool,
@@ -215,6 +223,8 @@ static PEER: Mutex<Peer> = Mutex::new(Peer {
     conflict: false,
     no_router: false,
     alone: false,
+    mtu: None,
+    routes: None,
     silent: false,
     drop_first_discover: false,
     no_buffers: false,
@@ -251,6 +261,14 @@ fn options(p: &Peer, kind: u8) -> Vec<u8> {
     }
     if !p.no_router {
         o.extend([3, 4, 192, 0, 2, 1]);
+    }
+    if let Some(mtu) = p.mtu {
+        o.extend([26, 2]);
+        o.extend(mtu.to_be_bytes());
+    }
+    if let Some(routes) = &p.routes {
+        o.extend([121, routes.len() as u8]);
+        o.extend(routes);
     }
     o.extend([6, 8, 192, 0, 2, 53, 192, 0, 2, 54, 42, 8, 192, 0, 2, 123, 192, 0, 2, 124, 255]);
     o
@@ -705,6 +723,45 @@ fn a_machine_alone_on_its_network_reaches_all_through_the_gateway() {
     table.clear_lease();
     assert!(table.routes().is_empty());
     assert_eq!(table.mtu(interface::Link::Ethernet), 1500);
+}
+
+#[test]
+fn connections_follow_the_mtu_of_a_renewed_lease() {
+    let _guard = setup();
+    dhcp::acquire(MAC).unwrap();
+    assert_eq!(config().mtu, 1500);
+    tcp::LIMITS.lock().unwrap().clear();
+    let renew = |mtu| {
+        PEER.lock().unwrap().mtu = Some(mtu);
+        dhcp::request(dhcp::Request::Renew);
+        dhcp::maintain(MAC, true);
+        assert_eq!((status("last_result"), config().mtu), ("renewed".into(), mtu));
+    };
+    renew(1460);
+    assert_eq!(*tcp::LIMITS.lock().unwrap(), [1460]);
+    renew(1460);
+    assert_eq!(*tcp::LIMITS.lock().unwrap(), [1460], "nothing changed");
+}
+
+#[test]
+fn a_default_route_counts_wherever_it_is_among_the_classless_routes() {
+    let _guard = setup();
+    // Seven routes to one address each are 63 bytes, and the last is the default.
+    let mut routes = Vec::new();
+    for host in 1..=7 {
+        routes.extend([32, 198, 51, 100, host, 192, 0, 2, 3]);
+    }
+    routes.extend([0, 192, 0, 2, 9]);
+    PEER.lock().unwrap().routes = Some(routes.clone());
+    let lease = dhcp::acquire(MAC).unwrap();
+    assert_eq!(lease.gateway, [192, 0, 2, 9], "not that of the router option");
+    assert_eq!(config().route([203, 0, 113, 1]).unwrap().next_hop([203, 0, 113, 1]), [192, 0, 2, 9]);
+    assert_eq!(config().route([198, 51, 100, 1]).unwrap().next_hop([198, 51, 100, 1]), [192, 0, 2, 3]);
+    // A prefix of 33 bits ends the list, and the router option still says nothing.
+    routes[0] = 33;
+    PEER.lock().unwrap().routes = Some(routes);
+    let lease = dhcp::acquire(MAC).unwrap();
+    assert_eq!((lease.gateway, lease.routes), ([0; 4], [None; 4]));
 }
 
 #[test]

@@ -168,13 +168,23 @@ pub fn carrier() -> bool {
 
 /// Record the lease and configure the interface with it. Returns the lease in
 /// force, if any: a client stopped while the exchange ran does not get one.
+/// Connections and IPv6 follow an MTU that this changes, as they do one that
+/// the administrator sets (`control::interface`).
 fn set_lease(lease: Option<Lease>, link_returned: bool) -> Option<Lease> {
+    let before = super::config().mtu;
     let lease = lease.filter(|lease| super::configure_lease(Some(lease), link_returned));
     if lease.is_none() {
         super::configure_lease(None, false);
     }
-    let _guard = super::net_lock_guard();
-    *LEASE.lock() = lease;
+    {
+        let _guard = super::net_lock_guard();
+        *LEASE.lock() = lease;
+    }
+    let mtu = super::config().mtu;
+    if mtu != before {
+        super::tcp::limit_mss(mtu);
+        super::inet6::refresh();
+    }
     lease
 }
 
@@ -213,50 +223,60 @@ impl Lease {
     }
 }
 
-/// The classless routes of a message, whose option may come in parts (RFC
-/// 3396). What does not fit is left out.
+/// The classless routes of a message, read as they come: their option may be in
+/// parts, which can end within a route (RFC 3396), and may be of any length.
 #[derive(Clone, Copy)]
 struct ClasslessRoutes {
-    bytes: [u8; 64],
+    /// The message has the option.
+    given: bool,
+    /// The first `len` bytes of the next route: the length of its prefix, as
+    /// many bytes of the destination as that covers, and the router, 0.0.0.0 for
+    /// a destination on the wire.
+    entry: [u8; 9],
     len: usize,
+    /// The router of the default route, 0.0.0.0 without one.
+    gateway: [u8; 4],
+    /// The first of the other routes. There is room for no more.
+    routes: [Option<LeaseRoute>; LEASE_EXTRA_ROUTES],
 }
 
 impl ClasslessRoutes {
-    fn add(&mut self, part: &[u8]) {
-        let taken = part.len().min(self.bytes.len() - self.len);
-        self.bytes[self.len..self.len + taken].copy_from_slice(&part[..taken]);
-        self.len += taken;
-    }
+    const NONE: Self =
+        Self { given: false, entry: [0; 9], len: 0, gateway: [0; 4], routes: [None; LEASE_EXTRA_ROUTES] };
 
-    /// The gateway of the default route, 0.0.0.0 without one, and the other
-    /// routes. Each is the length of its prefix, as many bytes of the
-    /// destination as that covers, and the router, 0.0.0.0 for a destination on
-    /// the wire.
-    fn read(&self) -> ([u8; 4], [Option<LeaseRoute>; LEASE_EXTRA_ROUTES]) {
-        let (mut gateway, mut routes) = ([0; 4], [None; LEASE_EXTRA_ROUTES]);
-        let mut free = routes.iter_mut();
-        let mut rest = &self.bytes[..self.len];
-        while let Some((&prefix, after)) = rest.split_first() {
-            let covered = usize::from(prefix).div_ceil(8);
-            let Some(entry) = after.get(..covered + 4).filter(|_| prefix <= 32) else {
-                break;
-            };
-            rest = &after[covered + 4..];
-            let mut dst = [0; 4];
-            dst[..covered].copy_from_slice(&entry[..covered]);
-            let router = [entry[covered], entry[covered + 1], entry[covered + 2], entry[covered + 3]];
-            if prefix == 0 {
-                gateway = router;
-                continue;
+    fn add(&mut self, part: &[u8]) {
+        self.given |= !part.is_empty();
+        for &byte in part {
+            // After a prefix that is none, nothing says where a route begins.
+            if self.len > 0 && self.entry[0] > 32 {
+                return;
             }
-            let mask = (u32::MAX << (32 - prefix)).to_be_bytes();
-            if let Some(route) = LeaseRoute::new(dst, mask, router) {
-                if let Some(slot) = free.next() {
-                    *slot = Some(route);
-                }
+            self.entry[self.len] = byte;
+            self.len += 1;
+            let covered = usize::from(self.entry[0]).div_ceil(8);
+            if self.len == 1 + covered + 4 {
+                self.len = 0;
+                self.take(covered);
             }
         }
-        (gateway, routes)
+    }
+
+    /// Take the route in `entry`, with `covered` bytes of its destination.
+    fn take(&mut self, covered: usize) {
+        let prefix = self.entry[0];
+        let (mut dst, mut router) = ([0; 4], [0; 4]);
+        dst[..covered].copy_from_slice(&self.entry[1..1 + covered]);
+        router.copy_from_slice(&self.entry[1 + covered..5 + covered]);
+        if prefix == 0 {
+            self.gateway = router;
+            return;
+        }
+        let mask = (u32::MAX << (32 - prefix)).to_be_bytes();
+        if let Some(route) = LeaseRoute::new(dst, mask, router) {
+            if let Some(free) = self.routes.iter_mut().find(|slot| slot.is_none()) {
+                *free = Some(route);
+            }
+        }
     }
 }
 
@@ -420,15 +440,12 @@ fn lease_from_ack(ack: Reply, requested: [u8; 4], server: Option<[u8; 4]>) -> Op
         return None;
     }
     // RFC 3442: with classless routes, the router option says nothing.
-    let (gateway, routes) = match ack.classless.len {
-        0 => (ack.router.unwrap_or([0; 4]), [None; LEASE_EXTRA_ROUTES]),
-        _ => ack.classless.read(),
-    };
+    let gateway = if ack.classless.given { ack.classless.gateway } else { ack.router.unwrap_or([0; 4]) };
     Some(Lease {
         ip_addr: ack.yiaddr,
         subnet_mask: ack.subnet_mask?,
         gateway,
-        routes,
+        routes: ack.classless.routes,
         mtu: ack.mtu.filter(|&mtu| (interface::MIN_MTU..=interface::MAX_MTU).contains(&u32::from(mtu))),
         nameservers: ack.nameservers,
         ntp_servers: ack.ntp_servers,
@@ -999,7 +1016,7 @@ fn parse_reply(message: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
         yiaddr: [message[16], message[17], message[18], message[19]],
         subnet_mask: None,
         router: None,
-        classless: ClasslessRoutes { bytes: [0; 64], len: 0 },
+        classless: ClasslessRoutes::NONE,
         mtu: None,
         nameservers: [None; 3],
         ntp_servers: [None; 3],
