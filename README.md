@@ -253,8 +253,10 @@ I began Breenix in November 2015. I wrote the older versions by hand, following
 Philipp Oppermann's tutorials, [Writing an OS in Rust](https://os.phil-opp.com), and
 toyed with taking them further, into network drivers, for example. When I brought
 Breenix back in May 2025, it started from the same tutorials. Every line since then
-has come from AI agents. Thank you, Philipp, for starting so many of us out on this
-really cool journey of discovery.
+has come from AI agents. My part has been
+[the decisions](https://github.com/ryanbreen/wonderland/blob/main/DECISIONS.md),
+including some that I got wrong. Thank you, Philipp, for starting so many of us out
+on this really cool journey of discovery.
 
 ## Contributing
 
