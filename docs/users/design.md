@@ -109,7 +109,7 @@ operations below call it or the parent policy built on it:
 | mkdir, mknod, symlink, link | Write and search on the parent. Device mknod is root-only. Hard links to a file the caller neither owns nor can read and write are refused unless root (Breenix's documented /tmp hardening). |
 | unlink, rmdir, rename | Write and search on each parent, plus the sticky rule. Moving a directory to a new parent needs write on the directory itself. |
 | Symlinks in sticky world-writable directories | Followed only if the follower or the directory's owner owns the link; otherwise EACCES. |
-| chmod, chown | As today. |
+| chmod, chown | As today. For what an O_PATH descriptor holds, a symbolic link included: fchownat, fchmodat2, and utimensat with an empty path and AT_EMPTY_PATH. fchown, fchmod, and futimens refuse one with EBADF. |
 | write, truncate | A non-root caller's write or truncate clears S_ISUID and S_ISGID on a regular file (K4), and so does its shared writable mapping of one, when mmap or mprotect makes it. While stores through a mapping wait for writeback, exec of the file confers no identity. |
 | utimensat, futimens | Both times UTIME_NOW: owner, write permission, or root. Explicit times: owner or root, else EPERM. Both UTIME_OMIT: no check (K3). |
 | Mounts | The kernel's mount table carries `ro`, `nosuid`, `nodev` and `noexec`, shown in `/proc/mounts` and the `f_flag` of statvfs and of fstatvfs, which reports the mount the descriptor was opened through (K6). `/home` is nosuid,nodev. |
