@@ -16,8 +16,8 @@ ourselves, from public documentation. It wasn't always that way, and
 
 ![The Breenix desktop with Terminal, Bounce, and Preferences open](docs/images/desktop/desktop.png)
 
-The desktop on ARM64 QEMU: Terminal running `bsh` with colored `ls` output, the
-Bounce demo, and Preferences showing its Users pane.
+The desktop on ARM64 QEMU: Terminal running `bsh` with colored `ls`, `tree`, and
+`grep` output, the Bounce demo, and Preferences showing its Users pane.
 
 BreenFS is our own copy-on-write filesystem. It has snapshots, writable clones,
 and checksums on everything, and my server runs on it. A filesystem is only as
@@ -40,7 +40,8 @@ The `blauncher` launcher, with its search field and list of apps.
 ![The Preferences Add User sheet](docs/images/desktop/preferences-add-user.png)
 
 Preferences' Users pane with its Add User sheet, which asks for a full name, an
-account name, a password, and whether the account is an administrator.
+account name, a password, your own password, and whether the account is an
+administrator.
 
 ## Progress
 
