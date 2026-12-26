@@ -27,7 +27,6 @@ impl Core {
         }
         if let Some(r) = self.resources.get_mut(&id) {
             r.reading = false;
-            r.progress_context = None;
         }
         self.canvas.retain(|(held, _)| *held != id);
         self.free_if_unused(id);

@@ -651,6 +651,9 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     let mut offset = vertex_offset;
     let mut bound = false;
     let mut programs = Bound::None;
+    let mut alike: [Alike; 4] = core::array::from_fn(|_| Alike { params: [0; 16], round: [0; 4], verts: Vec::new() });
+    // The blended draws before this word have what they blend with in the scratch texture.
+    let mut staged = 0;
     while at < words.len() {
         let code = words.word(at);
         let len = words.word(at + 1) as usize;
@@ -772,6 +775,14 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                         // as it was before the copy (`docs/gui/gpu.md` section 1.3).
                         copy_region(enc, via, 0, 0, s.id, sx, sy, w, h);
                         copy_region(enc, d.id, dx, dy, via, 0, 0, w, h);
+                    } else if source != destination && current.is_some() && destination == current_handle && s.format == d.format {
+                        // Into the target being drawn: a draw of the same texels, for a copy
+                        // command would end the device's render pass.
+                        bind_programs(enc, o, &mut programs, Bound::Copy);
+                        bind_view(enc, o, &s);
+                        enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &[pipe::SHADER_FRAGMENT, 0, sx.wrapping_sub(dx), sy.wrapping_sub(dy), 0, 0]);
+                        bind_vertices(enc, &mut bound, vertex_buffer);
+                        offset = draw_vertices(enc, vertex_buffer, offset, &quad([dx, dy, dx + w, dy + h]), 1);
                     } else {
                         copy_region(enc, d.id, dx, dy, s.id, sx, sy, w, h);
                     }
@@ -863,45 +874,65 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                 bind_programs(enc,o,&mut programs,if p == gpu_abi::pipeline::COPY { Bound::Copy } else { Bound::Catalogue(p) });
                 let tex = b.source(texture);
                 if let Some(tex) = tex { bind_view_at(enc,o,&tex,0); }
-                if d::blended(p) {
+                if d::blended(p) && drawn_box(words, at, b, &t.info, scissor).is_some() {
                     let via = scratch[usize::from(t.info.format == gpu_abi::format::R8G8B8A8)];
-                    let mut union: Option<[u32;4]> = None;
-                    for n in 0..count {
-                        let base=at+d::HEADER+d::INSTANCE*n;
-                        let i=d::Instance { rect:core::array::from_fn(|k|words.word(base+k) as i32), params:core::array::from_fn(|k|words.word(base+4+k)) };
-                        if let Some(r)=d::source_clip(p,i,tex.map(|s|stream::SourceInfo{width:s.width,height:s.height,format:0,invalid:false})).and_then(|i|d::clip(p,i,t.info.width,t.info.height,scissor)) {
-                            union=Some(match union {None=>r,Some(u)=>[u[0].min(r[0]),u[1].min(r[1]),u[2].max(r[2]),u[3].max(r[3])]});
+                    if at >= staged {
+                        let (boxes, end) = stage(words, at, b, current_handle, &t.info, scissor);
+                        for [x0, y0, x1, y1] in boxes.iter() {
+                            copy_region(enc, via, x0, y0, t.id, x0, y0, x1 - x0, y1 - y0);
                         }
+                        staged = end;
                     }
-                    if let Some(u)=union {
-                        copy_region(enc,via,u[0],u[1],t.id,u[0],u[1],u[2]-u[0],u[3]-u[1]);
-                        bind_view_at(enc,o,&SourceRes{id:via,format:t.format,width:t.info.width,height:t.info.height},1);
-                    }
+                    bind_view_at(enc,o,&SourceRes{id:via,format:t.format,width:t.info.width,height:t.info.height},1);
                 }
                 if p == gpu_abi::pipeline::COVERAGE_SPANS && bytes != 0 {
                     bind_view_at(enc,o,&SourceRes{id:data,format:wire::format::R8G8B8A8_UNORM,width:data_width,height:data_words.div_ceil(data_width)},2);
                 }
-                for n in 0..count {
-                    let base=at+d::HEADER+d::INSTANCE*n;
-                    let i=d::Instance { rect:core::array::from_fn(|k|words.word(base+k) as i32), params:core::array::from_fn(|k|words.word(base+4+k)) };
-                    let Some(r)=d::source_clip(p,i,tex.map(|s|stream::SourceInfo{width:s.width,height:s.height,format:0,invalid:false})).and_then(|i|d::clip(p,i,t.info.width,t.info.height,scissor)) else {continue;};
+                let colour = if p >= 10 && p != gpu_abi::pipeline::GRADIENT_V {
+                    rgba_floats(words.word(at + 3))
+                } else {
+                    [words.word(at + 3), 0, 0, 0]
+                };
+                let table = tables[..table_count].iter().find(|&&(h, _, _)| h == buffer).map_or(0, |e| e.2);
+                let mut send = |enc: &mut Enc, alike: &mut Alike| {
                     let mut constants = [0; 34];
                     constants[0] = pipe::SHADER_FRAGMENT;
-                    constants[2..18].copy_from_slice(&i.params);
-                    let colour = if p >= 10 && p != gpu_abi::pipeline::GRADIENT_V {
-                        rgba_floats(words.word(at + 3))
-                    } else {
-                        [words.word(at + 3), 0, 0, 0]
-                    };
+                    constants[2..18].copy_from_slice(&alike.params);
                     constants[22..26].copy_from_slice(&colour);
                     constants[26] = tex.map_or(0, |x| x.width);
                     constants[27] = tex.map_or(0, |x| x.height);
-                    constants[28] = tables[..table_count].iter().find(|&&(h, _, _)| h == buffer).map_or(0, |e| e.2);
+                    constants[28] = table;
                     constants[29] = data_width.trailing_zeros();
                     enc.cmd(ccmd::SET_CONSTANT_BUFFER,0,&constants);
                     bind_vertices(enc,&mut bound,vertex_buffer);
-                    offset=draw_vertices(enc,vertex_buffer,offset,&quad(r),1);
+                    offset=draw_vertices(enc,vertex_buffer,offset,&alike.verts,alike.verts.len()/12);
+                    alike.verts.clear();
+                };
+                let mut open = 0;
+                for n in 0..count {
+                    let base=at+d::HEADER+d::INSTANCE*n;
+                    let i=d::Instance { rect:core::array::from_fn(|k|words.word(base+k) as i32), params:core::array::from_fn(|k|words.word(base+4+k)) };
+                    let params = i.params;
+                    let Some(r)=d::source_clip(p,i,tex.map(|s|stream::SourceInfo{width:s.width,height:s.height,format:0,invalid:false})).and_then(|i|d::clip(p,i,t.info.width,t.info.height,scissor)) else {continue;};
+                    // With the draw of an earlier one like it, unless that draws it before
+                    // something that it covers.
+                    let mut to = alike[..open].iter().position(|a| a.params == params && a.verts.len() < RECTS_PER_WRITE * 12)
+                        .filter(|&g| !alike[g + 1..open].iter().any(|a| meets(a.round, r)));
+                    if to.is_none() {
+                        if open == alike.len() {
+                            for one in &mut alike { send(enc, one); }
+                            open = 0;
+                        }
+                        (alike[open].params, alike[open].round) = (params, r);
+                        to = Some(open);
+                        open += 1;
+                    }
+                    let one = &mut alike[to.unwrap_or(0)];
+                    one.round = union(one.round, r);
+                    if one.verts.try_reserve(12).is_err() { enc.oom = true; return Vec::new(); }
+                    one.verts.extend_from_slice(&quad(r));
                 }
+                for one in &mut alike[..open] { send(enc, one); }
             }
             bgl::SCISSOR => scissor = Some([2, 3, 4, 5].map(|k| words.word(at + k) as i32)),
             bgl::PROBE => {
@@ -930,6 +961,114 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     }
     enc.end_vertices(vertex_buffer, vertex_offset);
     written
+}
+
+/// A draw's instances with the same parameters, which the device draws at once: their quads,
+/// and the box round them.
+struct Alike {
+    params: [u32; 16],
+    round: [u32; 4],
+    verts: Vec<u32>,
+}
+
+/// At most `N` boxes, `[x0, y0, x1, y1]` each.
+struct Boxes<const N: usize> {
+    at: [[u32; 4]; N],
+    len: usize,
+}
+
+impl<const N: usize> Boxes<N> {
+    fn new() -> Self {
+        Self { at: [[0; 4]; N], len: 0 }
+    }
+    fn iter(&self) -> impl Iterator<Item = [u32; 4]> + '_ {
+        self.at[..self.len].iter().copied()
+    }
+    fn push(&mut self, value: [u32; 4]) -> bool {
+        let room = self.len < N;
+        if room {
+            self.at[self.len] = value;
+            self.len += 1;
+        }
+        room
+    }
+    /// Add a box to copy: to one that it lies near, with what is between them, or its own.
+    fn join(&mut self, value: [u32; 4]) -> bool {
+        // Copying some pixels more costs less than another copy.
+        const SPARE: u64 = 1 << 16;
+        let area = |r: [u32; 4]| u64::from(r[2] - r[0]) * u64::from(r[3] - r[1]);
+        for old in &mut self.at[..self.len] {
+            let both = union(*old, value);
+            if area(both) <= area(*old) + area(value) + SPARE {
+                *old = both;
+                return true;
+            }
+        }
+        self.push(value)
+    }
+}
+
+fn meets(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// The box round what the DRAW command at `at` draws, or none when all of it is clipped.
+fn drawn_box(words: &(impl Words + ?Sized), at: usize, b: &impl Bindings, target: &TargetInfo, scissor: Option<[i32; 4]>) -> Option<[u32; 4]> {
+    use gpu_abi::draw as d;
+    let p = words.word(at + 2);
+    let texture = words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32;
+    let source = b.source(texture).map(|s| stream::SourceInfo { width: s.width, height: s.height, format: 0, invalid: false });
+    let mut round = None;
+    for n in 0..words.word(at + 9) as usize {
+        let base = at + d::HEADER + d::INSTANCE * n;
+        let i = d::Instance { rect: core::array::from_fn(|k| words.word(base + k) as i32), params: core::array::from_fn(|k| words.word(base + 4 + k)) };
+        if let Some(r) = d::source_clip(p, i, source).and_then(|i| d::clip(p, i, target.width, target.height, scissor)) {
+            round = Some(round.map_or(r, |u| union(u, r)));
+        }
+    }
+    round
+}
+
+/// What to copy to the scratch texture before the blended draw at `at`, and the word up to
+/// which blended draws need no copy of their own. A copy ends the device's render pass, so
+/// the draws that follow into places nothing has drawn since share it: a line of text takes
+/// one pass and not one for each character.
+fn stage(words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle: u64, target: &TargetInfo, mut scissor: Option<[i32; 4]>) -> (Boxes<4>, usize) {
+    let mut copies = Boxes::new();
+    let mut drawn = Boxes::<64>::new();
+    while at < words.len() {
+        match words.word(at) {
+            bgl::SCISSOR => scissor = Some([2, 3, 4, 5].map(|k| words.word(at + k) as i32)),
+            bgl::DRAW => {
+                let rects = (0..words.word(at + 4) as usize).map(|n| [0, 1, 2, 3].map(|k| words.word(at + 5 + 4 * n + k) as i32));
+                if !rects.filter_map(|r| stream::clipped(r, target.width, target.height, scissor)).all(|r| drawn.push(r)) { break; }
+            }
+            bgl::COPY => {
+                let [source, destination] = [2, 8].map(|k| words.word(at + k) as u64 | (words.word(at + k + 1) as u64) << 32);
+                let Some(from) = b.source(source) else { break };
+                if source == destination || destination != handle { break; }
+                let r = [4, 5, 6, 7, 10, 11].map(|k| words.word(at + k));
+                if let Some([_, _, w, h, x, y]) = stream::copy_clip(r, [from.width, from.height], [target.width, target.height]) {
+                    if !drawn.push([x, y, x + w, y + h]) { break; }
+                }
+            }
+            gpu_abi::draw::COMMAND => {
+                if let Some(r) = drawn_box(words, at, b, target, scissor) {
+                    if gpu_abi::draw::blended(words.word(at + 2)) {
+                        if drawn.iter().any(|d| meets(d, r)) || !copies.join(r) { break; }
+                    }
+                    if !drawn.push(r) { break; }
+                }
+            }
+            _ => break,
+        }
+        at += words.word(at + 1) as usize;
+    }
+    (copies, at)
 }
 
 /// The two triangles of a clipped rectangle, as clip coordinates.

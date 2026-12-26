@@ -84,6 +84,9 @@ mod desktop_tree;
 #[path = "bwm/desktop_publish.rs"]
 mod desktop_publish;
 use desk::*;
+#[path = "bwm/places.rs"]
+mod places;
+use places::*;
 #[path = "bwm/stack.rs"]
 mod stack;
 use stack::Stack;
@@ -1081,6 +1084,7 @@ fn main() {
                 }
                 damage.extend(drags.take_damage());
                 frame_layers(&windows, &stack, &mut working_scene.layers);
+                publish_covered(&windows, &stack, &working_scene.layers);
                 working_scene.pointer = pointer;
                 let frame = gpu.compose(&working_scene.layers, cursor_pointer(pointer), &damage);
                 full_redraw = false;

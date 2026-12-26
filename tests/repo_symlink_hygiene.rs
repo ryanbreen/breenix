@@ -264,7 +264,6 @@ const GENERATED_SOURCES: &[&str] = &[
     "tests/fixtures/completion_killable.rs",
     "tests/fixtures/console_delivery.rs",
     "tests/fixtures/ext2_mapped_service.rs",
-    "tests/fixtures/gpu_progress.rs",
     "tests/fixtures/gpu_retire.rs",
     "tests/fixtures/gt710_constant_retirement.rs",
     "tests/fixtures/gt710_contexts_orchestration.rs",

@@ -500,8 +500,12 @@ The G0 spikes exercised a subset; binary32 emulation remains unproved (section 1
    draw, and the validator refuses a blended draw with overlapping rectangles (EINVAL with its index). Draws in
    one context execute in submission order on both device APIs, so each destination copy sees every earlier
    draw's writes, and overlapping blended primitives produce the sequential source-over result
-   (`pipelines/over-overlap`). Unblended overlapping primitives rely on both APIs' primitive-order guarantee
-   for writes to the same pixel (`pipelines/order`).
+   (`pipelines/over-overlap`). On VirGL a copy ends the device's render pass, so consecutive blended draws
+   whose rectangles nothing has drawn in since share one copy, made before the first of them; the first draw
+   that does not fit gets a copy of its own. For the same reason a region copy into the target being drawn is
+   encoded as a `copy` draw, and the instances of one draw that have the same parameters are one device draw
+   wherever no other instance lies between them (`tests/virgl_passes_encode_test.rs`). Unblended overlapping primitives
+   rely on both APIs' primitive-order guarantee for writes to the same pixel (`pipelines/order`).
 8. **Capabilities:** the profile needs integer shader operations, integer texel fetch, the two target formats
    as render target and sampleable, `R8_UNORM` sampling and region copies. A target that lacks any of them
    fails initialization with the missing capability named, and every `gpu` case then fails with that reason.
