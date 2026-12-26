@@ -7,7 +7,7 @@
 //! as `Exists`.
 use super::{canvas::Canvas, scene::{self, Drawing}, save_barrier, versions::{self, Publish, Seen, Stat}};
 use files::Error;
-pub use files::Look;
+pub use files::{Look, Picture};
 use breengel::job::Job;
 use libbreenix::atomic_file::{SaveResult, StdOperations};
 use libbreenix::crypto::sha256::sha256;
@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "files.rs"]
 mod files;
-/// The bytes of the PNG `name` that holds `image` whole, however far that goes: its picture is as much smaller as it must be.
-pub fn encode(name: &str, image: &Drawing, look: Look) -> Result<Vec<u8>, String> { files::encode(name, image, look, true).map_err(|e| e.to_string()) }
+/// The bytes of the PNG `name` that holds `image` whole, however far that goes, with a small picture of it.
+pub fn encode(name: &str, image: &Drawing, look: Look) -> Result<Vec<u8>, String> { files::encode(name, image, look, Picture::Small).map_err(|e| e.to_string()) }
 
 /// Whether a file at that path can hold the drawing itself beside its picture.
 pub fn holds_all(path: &Path) -> bool { files::keeps_movement(&path.to_string_lossy()) }
@@ -39,31 +39,31 @@ pub struct Known {
     /// This window wrote it, so the next save over it keeps no version.
     ours: bool,
 }
-/// The drawing that a question of a save is about, once another one has taken its place: where its user looked on it, and
-/// its file.
-pub struct Left { pub image: Drawing, pub look: Look, pub file: Option<PathBuf>, pub known: Option<Known> }
+impl Known {
+    /// The digest in hexadecimal digits, and a 1 for a file that this window wrote.
+    pub fn to_text(self) -> String { self.digest.iter().map(|b| format!("{b:02x}")).chain([u8::from(self.ours).to_string()]).collect() }
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (digits, ours) = text.split_at_checked(64)?;
+        let mut digest = [0; 32];
+        for (i, b) in digest.iter_mut().enumerate() { *b = u8::from_str_radix(digits.get(2 * i..2 * i + 2)?, 16).ok()?; }
+        Some(Self { digest, ours: ours == "1" })
+    }
+}
 pub enum Request {
     /// Save to `path`, or for a drawing with no name to the first free "untitled-1.png". `known` is
-    /// for the drawing's own file alone. `look` is where its user looks, and `smaller` says that a drawing that is too large
-    /// for a picture may have a smaller one.
-    Save { path: Option<PathBuf>, image: Drawing, look: Look, smaller: bool, over: Over, known: Option<Known> },
+    /// for the drawing's own file alone. `look` is where its user looks.
+    Save { path: Option<PathBuf>, image: Drawing, look: Look, picture: Picture, over: Over, known: Option<Known> },
     Open(PathBuf),
 }
 pub enum Completion {
     /// `still` if what moves in the drawing does not move in the file.
     Saved { path: PathBuf, clean: [u8; 32], known: Known, still: bool },
     Opened { path: PathBuf, image: Drawing, look: Option<Look>, known: Known },
-    /// The drawing `of` is that large, more than a picture can be: ask whether to save a smaller one. `left` if another
-    /// drawing has taken its place meanwhile.
-    TooLarge { path: Option<PathBuf>, over: Over, size: (i32, i32), of: Box<Left>, left: bool },
+    /// The drawing is that large, more than a picture can be: ask whether to save a smaller one.
+    TooLarge { path: Option<PathBuf>, over: Over, size: (i32, i32) },
     /// Another file is at the save's path, and was left alone: ask what to do about it.
     Exists { path: PathBuf, seen: Seen },
-    /// The save of a drawing whose place another one took meanwhile is over: what became of it.
-    Earlier(&'static str),
 }
-pub const EARLIER_SAVED: &str = "The drawing before this one is saved";
-/// The drawings that are replaced go there all the same, so nobody has to decide about its name now.
-pub const EARLIER_KEPT: &str = "The name was taken. The drawing before this one is in Gus Kit Versions";
 const OPENING: &str = "Loading";
 impl Request {
     fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { OPENING } else { "Saving" } }
@@ -85,17 +85,14 @@ impl Request {
                 let known = Known { digest: sha256(&bytes), ours: false };
                 Ok(Completion::Opened { path, image, look, known })
             }
-            Self::Save { path, image, look, smaller, over, known } => {
+            Self::Save { path, image, look, picture, over, known } => {
                 let named = path.is_some();
                 let path = path.unwrap_or_else(|| {
                     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join("untitled-1.png")
                 });
-                let bytes = match files::encode(&path.to_string_lossy(), &image, look, smaller) {
+                let bytes = match files::encode(&path.to_string_lossy(), &image, look, picture) {
                     Ok(bytes) => bytes,
-                    Err(Error::TooLarge(w, h)) => {
-                        let path = named.then_some(path);
-                        return Ok(Completion::TooLarge { of: Box::new(Left { image, look, file: path.clone(), known }), path, over, size: (w, h), left: false });
-                    }
+                    Err(Error::TooLarge(w, h)) => return Ok(Completion::TooLarge { path: named.then_some(path), over, size: (w, h) }),
                     Err(e) => return Err(e.to_string()),
                 };
                 let drawing = Saving { image, bytes, known };
@@ -192,50 +189,38 @@ impl Saving {
 #[derive(Default)]
 pub enum State {
     #[default] Idle,
-    /// Each with whether another drawing has taken the place of the one that is saved.
-    Pending(Request, bool),
-    Running(&'static str, Job<Result<Completion, String>>, bool),
+    Pending(Request),
+    Running(&'static str, Job<Result<Completion, String>>),
 }
 impl State {
     pub fn status(&self) -> Option<&'static str> {
-        match self { Self::Idle => None, Self::Pending(request, _) => Some(request.status()), Self::Running(status, ..) => Some(status) }
+        match self { Self::Idle => None, Self::Pending(request) => Some(request.status()), Self::Running(status, _) => Some(status) }
     }
     pub fn busy(&self) -> bool { !matches!(self, Self::Idle) }
     pub fn queue(&mut self, request: Request) -> Result<&'static str, String> {
         if let Some(status) = self.status() { return Err(format!("{status}: file operation already in progress")); }
         let status = request.status();
-        *self = Self::Pending(request, false);
+        *self = Self::Pending(request);
         Ok(status)
     }
     pub fn start(&mut self) -> Result<(), String> {
         if !matches!(self, Self::Pending(..)) { return Ok(()); }
-        let Self::Pending(request, left) = std::mem::take(self) else { unreachable!() };
+        let Self::Pending(request) = std::mem::take(self) else { unreachable!() };
         let status = request.status();
         let job = Job::start("guskit-file", move |_| request.run()).map_err(|e| e.to_string())?;
-        *self = Self::Running(status, job, left);
+        *self = Self::Running(status, job);
         Ok(())
     }
     pub fn poll(&mut self) -> Option<Result<Completion, String>> {
-        let Self::Running(_, job, left) = self else { return None };
-        let (result, left) = (job.poll()?, *left);
+        let Self::Running(_, job) = self else { return None };
+        let result = job.poll()?;
         *self = Self::Idle;
-        let result = result.unwrap_or_else(|_| Err("File worker failed".into()));
-        Some(match result {
-            Ok(Completion::Saved { .. }) if left => Ok(Completion::Earlier(EARLIER_SAVED)),
-            Ok(Completion::Exists { .. }) if left => Ok(Completion::Earlier(EARLIER_KEPT)),
-            Ok(Completion::TooLarge { path, over, size, of, .. }) => Ok(Completion::TooLarge { path, over, size, of, left }),
-            result => result,
-        })
-    }
-    /// Another drawing takes the place of the one that is being saved. The save goes on, and neither its name nor
-    /// the leave to write over its file is the new drawing's.
-    pub fn leave(&mut self) {
-        if let Self::Pending(Request::Save { .. }, left) | Self::Running(_, _, left) = self { *left = true; }
+        Some(result.unwrap_or_else(|_| Err("File worker failed".into())))
     }
     /// Give up an image being read, as from a share that does not answer. A save goes on: the
     /// file may already be half written. Returns whether there was one to give up.
     pub fn cancel_open(&mut self) -> bool {
-        let opening = matches!(self, Self::Pending(Request::Open(_), _) | Self::Running(OPENING, ..));
+        let opening = matches!(self, Self::Pending(Request::Open(_)) | Self::Running(OPENING, ..));
         if opening { *self = Self::Idle; }
         opening
     }
@@ -269,8 +254,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cat.png");
         let picture = |x: i32| { let mut c = Canvas::new(8, 8); c.pencil(&[(x, 1)], [9, 9, 9]); Drawing::on_paper(&c) };
-        let save = |x: i32, over: Over| Request::Save { path: Some(path.clone()), image: picture(x), look: Look::default(), smaller: false, over, known: None }.run();
-        let bytes = |x: i32| files::encode("cat.png", &picture(x), Look::default(), false).unwrap();
+        let save = |x: i32, over: Over| Request::Save { path: Some(path.clone()), image: picture(x), look: Look::default(), picture: Picture::Whole, over, known: None }.run();
+        let bytes = |x: i32| files::encode("cat.png", &picture(x), Look::default(), Picture::Whole).unwrap();
         let exists = |result: Result<Completion, String>| match result { Ok(Completion::Exists { seen, .. }) => seen, _ => panic!("the save did not ask") };
         let saved = |result: Result<Completion, String>| match result { Ok(Completion::Saved { path, .. }) => path, Err(e) => panic!("{e}"), _ => panic!("asked") };
 
@@ -357,7 +342,7 @@ mod tests {
         let seen = Seen::Bytes(sha256(b"theirs"));
         let mut dot = Canvas::new(1, 1);
         dot.pencil(&[(0, 0)], [9; 3]);
-        let result = Request::Save { path: Some(path), image: Drawing::on_paper(&dot), look: Look::default(), smaller: false, over: Over::Replace(seen), known: None }.run();
+        let result = Request::Save { path: Some(path), image: Drawing::on_paper(&dot), look: Look::default(), picture: Picture::Whole, over: Over::Replace(seen), known: None }.run();
         assert!(result.err().is_some_and(|e| e.contains("cat.png") && e.contains(FOLDER)));
         assert_eq!(listed(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();

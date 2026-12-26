@@ -40,8 +40,21 @@ const STRIP: i32 = 64;
 /// The longest side of a picture, and the most pixels of one: what our own reader takes, and other programs open.
 const LONGEST: u32 = 16_384;
 const LARGEST: u64 = 16_777_216;
+/// The longest side of the picture in a copy of unsaved work.
+const SMALL: i32 = 1024;
 /// The picture of paper with nothing on it.
 const SWATCH: (i32, i32) = (640, 400);
+
+/// The picture beside a drawing in its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// As large as the drawing. One that is too large for that is refused.
+    Whole,
+    /// As much smaller as it must be.
+    Smaller,
+    /// Small, for a file that Gus Kit alone opens: a large drawing's own is most of what a file takes, in time and in room.
+    Small,
+}
 
 /// Where somebody looks on a drawing: the place in the middle, and the zoom in 256ths of true size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,15 +102,15 @@ impl Sum {
     }
 }
 
-/// The bytes of the file `name` that holds a drawing. One that is too large for a picture is refused, unless `smaller`
-/// says that the picture may be as much smaller as it must: the drawing in it is whole.
-pub(super) fn encode(name: &str, drawing: &Drawing, look: Look, smaller: bool) -> Result<Vec<u8>, Error> {
+/// The bytes of the file `name` that holds a drawing. Whatever its picture is, the drawing in it is whole.
+pub(super) fn encode(name: &str, drawing: &Drawing, look: Look, picture: Picture) -> Result<Vec<u8>, Error> {
     let format = format(name).map_err(Error::Other)?;
     if drawing.is_bare() { return Err(Error::Empty); }
     let used = drawing.used().unwrap_or(Area::new(look.at.0 - SWATCH.0 / 2, look.at.1 - SWATCH.1 / 2, SWATCH.0, SWATCH.1));
     // From the square that has the first pixel to the one that has the last, wherever these begin on the drawing.
     let size = |far: u8| ((used.x + used.w - 1 >> far) - (used.x >> far) + 1, (used.y + used.h - 1 >> far) - (used.y >> far) + 1);
-    let far = if is_picture(used.w, used.h) { 0 } else if smaller && format == "png" { (1..31).find(|&far| { let (w, h) = size(far); is_picture(w, h) }).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
+    let fits = |far: u8| { let (w, h) = size(far); is_picture(w, h) && (picture != Picture::Small || w.max(h) <= SMALL) };
+    let far = if fits(0) { 0 } else if picture != Picture::Whole && format == "png" { (1..31).find(|&far| fits(far)).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
     if format == "bmp" { return Ok(libimg::bmp::encode_bmp_24(used.w as u32, used.h as u32, &drawing.part(used).still())); }
     let (w, h) = size(far);
     let sum = RefCell::new(Sum::default());

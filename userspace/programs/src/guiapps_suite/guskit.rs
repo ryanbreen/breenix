@@ -296,10 +296,8 @@ pub fn open_malformed() -> CaseResult {
     stroke(&mut t, 10)?;
     let mut image = Expected::white(); image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
-    // Open asks about the unsaved stroke first; Tab and Space answer Don't Save. The picker starts
-    // in the drawing's folder; once it is listed, Down selects bad.png.
-    t.key(24, &[Modifier::Ctrl])?; t.wait_node("confirm", |_| true)?;
-    t.key(15, &[])?; t.key(57, &[])?;
+    // The picker starts in the drawing's folder; once it is listed, Down selects bad.png.
+    t.key(24, &[Modifier::Ctrl])?;
     t.wait_node("open", |v| v["loading"] == false)?;
     t.key(108, &[])?; t.key(28, &[])?;
     t.wait_node("status", |v| v["message"].as_str().is_some_and(|s| s.starts_with("PNG decode:")))?;

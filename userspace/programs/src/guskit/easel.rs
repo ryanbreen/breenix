@@ -113,7 +113,7 @@ impl<'a> Easel<'a> {
     pub fn press(&mut self) -> &mut Self {
         let mut drawing = Drawing::default();
         for op in self.ops.drain(..) { drawing.act_alone(&op); }
-        self.ops = collab::whole(&drawing, true);
+        self.ops = collab::whole(&drawing);
         self
     }
     /// A line from corner to corner.

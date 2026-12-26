@@ -4,10 +4,10 @@
 pub mod coverage;
 pub mod endpoint;
 pub mod host;
+pub mod line;
 pub mod queue;
 #[cfg(feature = "net")]
 pub mod net;
-pub mod sheets;
 pub mod wire;
 
 extern crate alloc;
