@@ -9,6 +9,10 @@ mod libbreenix {
     pub mod window {pub mod abi {pub type Rect=crate::check::Clip;}}
 }
 use canvas::{Canvas,History};
+use libcollab::wire;
+mod cursors {use super::Clip;pub fn overlap(a:Clip,_:Clip)->Clip {a}}
+/// One line on bare paper.
+fn line()->Drawing {let mut d=Drawing::default();let look=wire::Look{width:1,line:Some(wire::Paint{texture:0,color:[12,34,56]}),inside:None,edge:None};d.act_alone(&wire::DrawOp::Shape{gesture:1,tool:2,look,points:[(7,5),(9,8)].into()});d}
 #[derive(Default)] struct Observation {commits:Vec<(u64,String)>,entered:bool,release:bool}
 static OBS: Mutex<Observation> = Mutex::new(Observation{commits:Vec::new(),entered:false,release:false});
 static TEST: Mutex<()> = Mutex::new(());
@@ -35,7 +39,7 @@ impl Jiggle {fn wake(&self,_:Instant)->Option<std::time::Duration> {None}}
 use std::time::Instant;
 struct App {
     living:Living,jiggle:Jiggle,
-    width:usize,height:usize,history:History<Drawing>,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
+    history:History<Drawing>,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
     // FILE_IO_FIELD
 }
 impl App {
@@ -62,7 +66,7 @@ struct Acquired {replay_full:bool,replay:Vec<Clip>}
 impl Window {
     fn deliver_clock(&mut self,_:&mut dyn FnMut(&Delivered)->Handled)->usize {0}
     // DELIVER
-    fn width(&self)->u32 {80} fn height(&self)->u32 {60}
+    fn width(&self)->u32 {80} fn height(&self)->u32 {60} fn tree_reader_count(&self)->u64 {0}
     fn acquire(&mut self,_:u64)->Result<Acquired,Error> {
         if self.fail {return Err(Error)} self.held=self.handled;Ok(Acquired{replay_full:false,replay:vec![]})
     }
@@ -82,7 +86,6 @@ fn frame(win:&mut Window,app:&mut App) {
     assert!(!presentation_failed);
 }
 fn complete(app:&mut App) {
-    assert!(app.width>0);
     // POLL
     // BUSY_CHECK
 }
@@ -90,28 +93,28 @@ fn scenario(open:bool,save_as:bool) {
     let _guard=TEST.lock().unwrap_or_else(|e|e.into_inner());
     *OBS.lock().unwrap()=Observation::default();
     let dir=std::env::temp_dir().join(format!("guskit-async-{}-{open}-{save_as}",std::process::id()));std::fs::create_dir(&dir).unwrap();
-    let path=dir.join("drawing.png");let mut image=Canvas::new(8,6);image.pencil(&[(7,5)],[12,34,56]);let image=Drawing::from(image);
-    let encoded=files::encode("drawing.png",&image,8,6).unwrap();std::fs::write(&path,&encoded).unwrap();
-    let expected=image.digest();
+    let path=dir.join("drawing.png");let image=line();
+    let encoded=files::encode("drawing.png",&image,files::Look{at:(0,0),zoom:256},false).unwrap();std::fs::write(&path,&encoded).unwrap();
+    let expected=image.state();
     let ui=std::thread::spawn(move || {
-        let blank=Drawing::new(8,6);
-        let mut app=App{living:Living::default(),jiggle:Jiggle,width:8,height:6,clean:blank.state(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
+        let blank=Drawing::default();
+        let mut app=App{living:Living::default(),jiggle:Jiggle,clean:blank.state(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};
         win.deliver(&[abi::WindowEvent{serial:41}],&mut |_| {
-            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen))} else {app.save()}
+            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen),false)} else {app.save()}
             Handled::Redraw
         });
         // A refused presentation must not let pending I/O escape.
-        win.fail=true;assert!(present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0,true).is_err());
+        win.fail=true;assert!(present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0,true,Vec::new()).is_err());
         assert!(!OBS.lock().unwrap().entered);win.fail=false;
         frame(&mut win,&mut app);
         // A second save during I/O must be refused visibly, not replace the job.
         if !open {app.save();assert!(app.message.contains("progress"),"second save was silently lost: {}",app.message);}
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
         loop {assert!(std::time::Instant::now()<deadline,"file completion did not reach the UI");complete(&mut app);if app.message!="Saving"&&app.message!="Loading"&&!app.message.contains("progress") {break} std::thread::yield_now();}
-        assert!(!app.dirty());assert_eq!(app.canvas().digest(),expected);
+        assert!(!app.dirty());assert_eq!(app.canvas().state(),expected);
         if !open {assert_eq!(app.message,"Saved");assert_eq!(std::fs::read(&path).unwrap(),encoded)}
         else {assert!(app.message.is_empty())}
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

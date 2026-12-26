@@ -5,6 +5,7 @@
 //! `super::materials` says how it looks from one moment to the next.
 use super::{materials, Color, Vec};
 use core::ops::Range;
+use std::sync::Mutex;
 
 /// The textures in the order the panel shows them. A texture's number, which a session and a saved
 /// drawing carry, is its place here: a new one goes at the end.
@@ -49,6 +50,8 @@ impl Paint {
     fn look(&self) -> &'static Look { &TEXTURES[usize::from(self.texture).min(TEXTURES.len() - 1)].look }
     /// The material it leaves on the canvas; 0 for one that does not move.
     pub fn material(&self) -> u8 { if let Look::Moves(material) = self.look() { *material } else { 0 } }
+    /// An area filled with it as `Canvas::seen` finds it.
+    pub fn seen(&self) -> (Self, u8) { let material = self.material(); (if material == 0 { *self } else { Self::plain(self.fill(0, 0)) }, material) }
     /// The one color of an area filled with it, unless that differs from place to place.
     pub fn solid(&self) -> Option<Color> { (self.is_plain() || self.material() != 0).then(|| self.fill(0, 0)) }
     /// Whether a line of it thins out toward its edge, so that a pixel shows by its distance (`shows`).
@@ -66,6 +69,21 @@ impl Paint {
             Look::Grain(shade) | Look::Spray(shade) => if bare(x, y) { tint(self.color, 150) } else { shade(x, y, self.color) },
             Look::Moves(material) => materials::base(*material, self.color),
         }
+    }
+    /// The color of an area filled with it that is seen from so far off that no pattern shows: the mean of it all.
+    pub fn mean(&self) -> Color {
+        /// Of the paints that were asked for, which are a few.
+        static KNOWN: Mutex<Vec<(Paint, Color)>> = Mutex::new(Vec::new());
+        if let Some(color) = self.solid() { return color; }
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, color)) = known.iter().find(|(paint, _)| paint == self) { return *color; }
+        const SIDE: i32 = 120;
+        let mut sum = [0u32; 3];
+        for y in 0..SIDE { for x in 0..SIDE { for (all, one) in sum.iter_mut().zip(self.fill(x, y)) { *all += u32::from(one); } } }
+        let color = sum.map(|all| (all / (SIDE * SIDE) as u32) as u8);
+        if known.len() >= 256 { known.clear(); }
+        known.push((*self, color));
+        color
     }
     /// Whether a line of that width that thins out shows at `(x, y)`, `far` the square of its distance
     /// from the path, doubled: it is solid in the middle, and down to a stray drop at the edge.
@@ -227,13 +245,14 @@ pub fn isqrt(n: i32) -> i32 {
     root
 }
 
+/// How far round a pixel `guess` looks.
+pub const NEAR: i32 = 9;
 /// What fills the area round `(x, y)`: the paint of the few that could have left the pixel there
 /// that accounts for the most of what is near it. A plain color wins a tie.
-pub fn guess((across, down): (Range<usize>, Range<usize>), pixel: impl Fn(usize, usize) -> Color, (x, y): (usize, usize)) -> Paint {
-    const NEAR: usize = 9;
-    let near = |at: usize, all: &Range<usize>| at.saturating_sub(NEAR).max(all.start)..(at + NEAR + 1).min(all.end);
+pub fn guess((across, down): (Range<i32>, Range<i32>), pixel: impl Fn(i32, i32) -> Color, (x, y): (i32, i32)) -> Paint {
+    let near = |at: i32, all: &Range<i32>| (at - NEAR).max(all.start)..(at + NEAR + 1).min(all.end);
     let (columns, rows) = (near(x, &across), near(y, &down));
-    let near: Vec<(i32, i32, Color)> = rows.flat_map(|j| columns.clone().map(move |i| (i, j))).map(|(i, j)| (i as i32, j as i32, pixel(i, j))).collect();
+    let near: Vec<(i32, i32, Color)> = rows.flat_map(|j| columns.clone().map(move |i| (i, j))).map(|(i, j)| (i, j, pixel(i, j))).collect();
     let pressed = pixel(x, y);
     let mut colors: Vec<Color> = near.iter().map(|n| n.2).collect();
     colors.sort_unstable();
@@ -244,7 +263,7 @@ pub fn guess((across, down): (Range<usize>, Range<usize>), pixel: impl Fn(usize,
     for texture in (1..TEXTURES.len() as u8).filter(|&t| Paint { texture: t, color: pressed }.material() == 0) {
         for &color in &colors {
             let paint = Paint { texture, color };
-            if paint.fill(x as i32, y as i32) != pressed { continue; }
+            if paint.fill(x, y) != pressed { continue; }
             let n = fits(&paint);
             if n > most { (best, most) = (paint, n); }
         }

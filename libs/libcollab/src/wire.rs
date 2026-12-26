@@ -12,8 +12,7 @@ pub enum DecodeError {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodeError;
-/// A place on the drawing, in pixels: the picture that a window shows is a part of the drawing, and places left of it
-/// and above it are below its corner, also below 0.
+/// A place on the drawing, in pixels. The drawing goes on in every direction, also to the left and up, below 0.
 pub type Point = (i32, i32);
 /// How far from 0 a place may lie, so that no sum or product of two overflows.
 pub const FAR: i32 = 1 << 24;
@@ -147,58 +146,55 @@ impl Default for Presence {
     }
 }
 
-/// The part of a drawing that Gus Kit shows today. A drawing has no size of its own: nothing in an operation, a thing,
-/// or a file goes by this, and what a session takes is decided here alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Picture(pub Area);
-impl Picture {
-    pub fn new(corner: Point, width: u32, height: u32) -> Self {
-        Self(Area::new(corner.0, corner.1, width.min(FAR as u32) as i32, height.min(FAR as u32) as i32))
-    }
-    /// Whether something in that box with a line that wide shows on it, and is not much larger: a circle that is
-    /// drawn from corner to corner is the largest thing.
-    fn shows(&self, area: Area, width: u8) -> bool {
-        let most = self.0.w.saturating_add(self.0.h).saturating_mul(2).max(256);
-        area.w <= most && area.h <= most && area.wider(width.into()).touches(self.0)
-    }
-    fn show(&self, points: &[Point], width: u8) -> bool { Area::round(points.iter().copied()).is_some_and(|area| self.shows(area, width)) }
-    /// Whether a thing can become that: some of it stays on the picture.
-    pub fn takes_change(&self, change: &Change) -> bool {
-        match change {
-            Change::Place { to, .. } => !to.is_empty() && self.shows(*to, MAX_WIDTH),
-            Change::Points(points) => points.len() >= 2 && self.show(points, MAX_WIDTH),
-            Change::Look(look) => look.valid(),
-            Change::Remove => true,
+/// Whether a box is one that a message and a file can say, with all of it at most `FAR` from 0.
+pub fn is_near(a: Area) -> bool { [a.x, a.y, a.x.saturating_add(a.w), a.y.saturating_add(a.h)].iter().all(|n| (-FAR..=FAR).contains(n)) && a.w <= FAR && a.h <= FAR }
+/// What a session takes of what somebody sends: all that a Gus Kit can draw. The drawing has no size, so none of it goes
+/// by what anybody's window shows.
+impl Change {
+    /// Whether a thing can become that.
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Place { to, .. } => !to.is_empty() && is_near(*to),
+            Self::Points(points) => points.len() >= 2 && Area::round(points.iter().copied()).is_some_and(is_near),
+            Self::Look(look) => look.valid(),
+            Self::Remove => true,
         }
-    }
-    /// Whether an operation is one that a Gus Kit with this picture sends.
-    pub fn takes(&self, op: &DrawOp) -> bool {
-        match op {
-            DrawOp::Stroke { gesture, tool, look, points, .. } => *gesture != 0 && matches!(tool, 0 | 1 | 6) && look.valid() && look.line.is_some() && self.show(points, look.width),
-            DrawOp::Shape { gesture, tool, look, points } => {
-                let corners = match tool { 2..=4 => 2..=2, 9 => 2..=MAX_POINTS, _ => return false };
-                *gesture != 0 && corners.contains(&points.len()) && look.valid() && match points[..] {
-                    // A circle goes round its first point as far away as the other one is.
-                    [(x, y), to] if *tool == 4 => { let r = (to.0 - x).abs().max((to.1 - y).abs()) + 1; self.shows(Area::new(x - r, y - r, 2 * r + 1, 2 * r + 1), look.width) }
-                    _ => self.show(points, look.width),
-                }
-            }
-            DrawOp::Letters { gesture, area, coverage, .. } => {
-                let size = |n: i32| u16::try_from(n).unwrap_or(0);
-                *gesture != 0 && crate::coverage::fits(coverage, size(area.w), size(area.h)) && area.touches(self.0)
-            }
-            DrawOp::Fill { gesture, at, .. } => *gesture != 0 && self.0.has(*at),
-            DrawOp::Change { change, .. } => self.takes_change(change),
-            DrawOp::Begin { gesture } => *gesture != 0,
-            DrawOp::Clear | DrawOp::Undo => true,
-        }
-    }
-    /// Whether every value of a presence is one that a Gus Kit with this picture sends.
-    pub fn takes_presence(&self, p: &Presence) -> bool {
-        p.tool <= LAST_TOOL && is_width(p.width) && p.style < STYLES && p.at.iter().chain(&p.points).all(|&at| self.0.has(at))
-            && p.held.as_ref().is_none_or(|(_, change)| self.takes_change(change))
     }
 }
+impl DrawOp {
+    pub fn valid(&self) -> bool {
+        let near = |points: &[Point]| Area::round(points.iter().copied()).is_some_and(is_near);
+        match self {
+            Self::Stroke { gesture, tool, look, points, .. } => *gesture != 0 && matches!(tool, 0 | 1 | 6) && look.valid() && look.line.is_some() && near(points),
+            Self::Shape { gesture, tool, look, points } => {
+                let corners = match tool { 2..=4 => 2..=2, 9 => 2..=MAX_POINTS, _ => return false };
+                *gesture != 0 && corners.contains(&points.len()) && look.valid() && near(points) && match points[..] {
+                    // A circle goes round its first point as far away as the other one is, which is less than this.
+                    [(x, y), to] if *tool == 4 => { let r = (to.0 - x).abs() + (to.1 - y).abs(); is_near(Area::new(x - r, y - r, 2 * r + 1, 2 * r + 1)) }
+                    _ => true,
+                }
+            }
+            Self::Letters { gesture, area, coverage, .. } => {
+                let size = |n: i32| u16::try_from(n).unwrap_or(0);
+                *gesture != 0 && crate::coverage::fits(coverage, size(area.w), size(area.h)) && is_near(*area)
+            }
+            Self::Fill { gesture, at, .. } => *gesture != 0 && near(&[*at]),
+            Self::Change { change, .. } => change.valid(),
+            Self::Begin { gesture } => *gesture != 0,
+            Self::Clear | Self::Undo => true,
+        }
+    }
+}
+impl Presence {
+    pub fn valid(&self) -> bool {
+        self.tool <= LAST_TOOL && is_width(self.width) && self.style < STYLES && self.at.iter().chain(&self.points).all(|&at| is_near(Area::new(at.0, at.1, 0, 0)))
+            && self.held.as_ref().is_none_or(|(_, change)| change.valid())
+    }
+}
+/// Where somebody looks: the place in the middle of the window, and the zoom, in 256ths of true size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sight { pub at: Point, pub zoom: u32 }
+impl Default for Sight { fn default() -> Self { Self { at: (0, 0), zoom: 256 } } }
 impl Look {
     fn valid(&self) -> bool {
         // A template on a large canvas has wider lines than anybody chooses.
@@ -211,13 +207,11 @@ pub enum Message {
         version: u16,
         name: Vec<u8>,
     },
-    /// The part of the drawing that the host's window shows, and how many bytes the drawing takes that
-    /// `SyncChunk` brings.
+    /// Where the host looks, for the guest to begin there, and how many bytes the drawing takes that `SyncChunk`
+    /// brings.
     Welcome {
         peer: u8,
-        corner: Point,
-        width: u32,
-        height: u32,
+        sight: Sight,
         bytes: u32,
     },
     JoinRefused {
@@ -360,10 +354,10 @@ fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
             b.extend_from_slice(name);
             1
         }
-        Message::Welcome { peer, corner, width, height, bytes } => {
+        Message::Welcome { peer, sight, bytes } => {
             b.push(*peer);
-            put_point(*corner, b);
-            for n in [width, height, bytes] { b.extend_from_slice(&n.to_le_bytes()); }
+            put_point(sight.at, b);
+            for n in [sight.zoom, *bytes] { b.extend_from_slice(&n.to_le_bytes()); }
             2
         }
         Message::JoinRefused { reason } => {
@@ -445,6 +439,7 @@ fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
     }
 }
 /// Takes the values from a message, or from the drawing of a file, one after another.
+#[derive(Clone)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -567,9 +562,7 @@ fn get_message(tag: u8, r: &mut Reader<'_>) -> Result<Message, DecodeError> {
         },
         2 => Message::Welcome {
             peer: r.u8()?,
-            corner: r.point()?,
-            width: u32::from_le_bytes(r.array()?),
-            height: u32::from_le_bytes(r.array()?),
+            sight: Sight { at: r.point()?, zoom: u32::from_le_bytes(r.array()?) },
             bytes: u32::from_le_bytes(r.array()?),
         },
         3 => Message::JoinRefused {

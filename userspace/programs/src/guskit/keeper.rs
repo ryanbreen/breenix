@@ -1,7 +1,7 @@
 //! Keeps a drawing nobody saved: while it has unsaved changes a copy goes to the home folder's
 //! "Gus Kit Versions", at most once a minute, and its last state goes there when the window leaves
 //! it. Each drawing has one file, written on a thread of its own.
-use super::{scene::Drawing, file_io, versions::{self, Publish, Stat}};
+use super::{scene::Drawing, file_io::{self, Look}, versions::{self, Publish, Stat}};
 use breengel::job::Job;
 use libbreenix::atomic_file::{self, SaveResult, StdOperations};
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(60);
 
 /// A copy to write: whose drawing, under what name, and what it holds.
-struct Copy { drawing: u64, name: String, image: Drawing }
+struct Copy { drawing: u64, name: String, image: Drawing, look: Look }
 /// The file that holds a drawing's copy, as this program last wrote it.
 struct Written { drawing: u64, path: PathBuf, stat: Stat }
 
@@ -36,18 +36,18 @@ impl Keeper {
     pub fn due(&self, now: Instant) -> bool {
         self.folder.is_some() && self.at.is_none_or(|at| now.duration_since(at) >= EVERY)
     }
-    /// Keep `image`, the unsaved state of the drawing saved as `file`. An empty canvas, and a state
-    /// already kept, leave nothing.
-    pub fn keep(&mut self, image: &Drawing, file: Option<&Path>, now: Instant) {
+    /// Keep `image`, the unsaved state of the drawing saved as `file`, on which its user looks there. An empty canvas, and a
+    /// state already kept, leave nothing.
+    pub fn keep(&mut self, image: &Drawing, look: Look, file: Option<&Path>, now: Instant) {
         if self.folder.is_none() || self.last == Some(image.state()) { return; }
         self.last = Some(image.state());
-        if image.is_empty() { return; }
+        if image.is_bare() { return; }
         self.at = Some(now);
         // A newer state takes the place of one still waiting.
         self.queue.retain(|copy| copy.drawing != self.drawing);
         // A PNG, whatever the drawing's own file is: the others flatten lava and slime.
         let name = Path::new(file.and_then(Path::file_name).unwrap_or("Unsaved drawing".as_ref())).with_extension("png").to_string_lossy().into_owned();
-        self.queue.push_back(Copy { drawing: self.drawing, name, image: image.clone() });
+        self.queue.push_back(Copy { drawing: self.drawing, name, image: image.clone(), look });
         self.start();
     }
     /// Another drawing takes this one's place, and gets a file of its own.
@@ -94,7 +94,7 @@ impl Keeper {
 /// Write `copy` over the drawing's earlier copy, or to a new file if there is none or somebody
 /// changed it since. Returns the drawing's file, and why the write failed.
 fn write(folder: &Path, copy: Copy, written: Option<Written>) -> (Option<Written>, Result<(), String>) {
-    let encode = |name: &str| file_io::encode(name, &copy.image);
+    let encode = |name: &str| file_io::encode(name, &copy.image, copy.look);
     let done = |path: PathBuf, result: SaveResult| match result {
         SaveResult::Saved => match Stat::of(&path) {
             Ok(stat) => (Some(Written { drawing: copy.drawing, path, stat }), Ok(())),

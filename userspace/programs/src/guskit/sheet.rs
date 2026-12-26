@@ -2,6 +2,7 @@
 //! the template's own recipe drew, and its name. A click opens one, or the arrow keys and Return; Escape
 //! closes the sheet.
 use super::{canvas::Canvas, file_io, scene::Drawing, libgfx, templates::{Template, TEMPLATES}, text::Faces};
+use libcollab::wire::Area;
 use libbui::{input::{InputState, Key, KeyInput}, text, tree::{Flag, Node, Role}, widget::{button::Button, dialog::{centered, draw_backdrop, draw_panel, Kind}}, Rect, Theme};
 use libgfx::{blit::{self, Texture}, color::Color, surface::Surface};
 
@@ -171,7 +172,7 @@ impl Pictures {
 /// A template's picture in that size, as a PNG: drawn larger, as it opens, and then each pixel the mean of the ones it stands for.
 fn small(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Result<Vec<u8>, String> {
     let by = DRAWN.div_ceil(w);
-    let still = picture(template, (w * by, h * by), faces).still();
+    let still = picture(template, (w * by, h * by), faces).part(Area::new(0, 0, (w * by) as i32, (h * by) as i32)).still();
     let mut rgb = Vec::with_capacity(w * h * 3);
     for y in 0..h {
         for x in 0..w {
@@ -181,12 +182,12 @@ fn small(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Result<V
             }
         }
     }
-    let small = Canvas::from_pixels(w, h, &rgb).ok_or("template picture: size")?;
-    file_io::encode("template.png", &small.into())
+    let small = Canvas::from_pixels(w, h, &rgb).and_then(|small| Drawing::of_picture(small.into())).ok_or("template picture: size")?;
+    file_io::encode("template.png", &small, file_io::Look::default())
 }
-/// A template on paper of that size.
+/// A template on a piece of paper of that size.
 pub fn picture(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Drawing {
-    let mut drawing = Drawing::new(w, h);
-    for op in template.ops((w, h), faces) { drawing.act_alone(&op); }
+    let mut drawing = Drawing::default();
+    for op in template.ops(Area::new(0, 0, w as i32, h as i32), faces) { drawing.act_alone(&op); }
     drawing
 }

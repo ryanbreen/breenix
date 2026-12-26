@@ -1,11 +1,13 @@
-//! What moves, on the screen: the materials' tiles as GPU pictures, and the parts of the window
-//! that they fill.
+//! What moves, on the screen: the materials' tiles as GPU pictures, and the parts of the drawing
+//! that they fill (`super::screen`).
 //!
 //! A frame copies the tiles of its moment into the parts, on the GPU, and the bubbles over them. The CPU computes a
-//! block of a tile only when a part first shows it, once in each picture, a few in each frame, and finds the parts
-//! again only when the canvas changes. While nothing moves there is no tile, no part, and no time at which anything
-//! is due.
-use super::{canvas::{materials::{self, Material, BLOCK, BUBBLES, FRAMES, LARGEST, LAYERS, RATE, SHAPES}, shape::{Row, Style}, textures::Paint, Canvas, Point, Run}, libgfx, shapes, stroke::Stroke, union, Clip, Color, Surface};
+//! block of a tile only when a part first shows it, once in each picture, a few in each frame. While nothing moves
+//! there is no tile, no part, and no time at which anything is due.
+//!
+//! From far off, where a tile shows as a few pixels and bubbles are too many to copy each, a frame draws every picture
+//! of its moment once, bubbles and all, makes it as small as it shows, and lays that side by side (`Far`).
+use super::{canvas::{materials::{self, Material, BLOCK, BUBBLES, FRAMES, LARGEST, LAYERS, RATE, SHAPES}, shape::Row, textures::Paint, Point, Run}, cursors::overlap, libgfx, shapes, union, Clip, Color, Surface};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -16,10 +18,10 @@ type Dye = (u8, [u8; 3]);
 fn dye((material, color, _): Kind) -> Dye { (material, color) }
 /// The colors of materials that move at once; an area of one more keeps its plain color.
 const DYES: usize = 24;
-/// The pixels of tiles that keep a whole loop: 96 MiB of them, of which lava takes 64. A tile beyond that, or on a
+/// The pixels of tiles that keep a whole loop: 80 MiB of them, of which lava takes 64. A tile beyond that, or on a
 /// machine with little memory left, moves in larger steps, for which there is a little more, `ROUGH`. One beyond that
-/// too keeps what one moment shows.
-const KEPT: usize = 24 << 20;
+/// too keeps what one moment shows. The window and the drawing need the other half of what the graphics card gives a program.
+const KEPT: usize = 20 << 20;
 const ROUGH: usize = 4 << 20;
 /// The blocks that a frame draws for a tile when it can: until a whole loop is there, a part of the canvas can show
 /// the picture of up to `LATE` moments ago.
@@ -33,11 +35,6 @@ fn affords(pixels: usize) -> bool {
     });
     left.is_none_or(|kib| pixels * 4 / 512 <= kib)
 }
-/// The pieces of a material that a frame copies one by one. One in more of them, as under a scribble
-/// of crayon, is copied whole, and then the still pixels on it through a veil.
-const PIECES: usize = 256;
-/// The materials that may have a veil, each a picture as large as the canvas.
-const VEILS: usize = 4;
 /// The side of the square that holds a bubble's shape.
 const SHAPE: i32 = 2 * LARGEST + 1;
 
@@ -134,6 +131,7 @@ struct Tile {
     frame: u32,
     /// The shapes of the bubbles, transparent round them, at each scale that shows any.
     sheets: Vec<(i32, Surface)>,
+    far: Option<Far>,
 }
 /// The pictures of a tile that lie beside each other on its surface, of one with sides that long.
 fn across(side: i32) -> usize { (4096 / side) as usize }
@@ -142,7 +140,7 @@ impl Tile {
         let (side, pictures) = (material.side as usize, keeps.pictures(material));
         let across = across(material.side);
         let surface = Surface::new(side * pictures.min(across), side * pictures.div_ceil(across), libgfx::surface::Format::BGRX).map_err(|e| format!("material surface: {e}"))?;
-        Ok(Self { surface, keeps, side: material.side, holds: vec![(usize::MAX, 0); pictures], now: Vec::new(), frame: u32::MAX, sheets: Vec::new() })
+        Ok(Self { surface, keeps, side: material.side, holds: vec![(usize::MAX, 0); pictures], now: Vec::new(), frame: u32::MAX, sheets: Vec::new(), far: None })
     }
     /// The place in the grid that a picture has, and the picture that is kept for it.
     fn kept(&self, material: &Material, picture: usize) -> (usize, usize) {
@@ -172,7 +170,7 @@ impl Tile {
         let mut needs: Vec<(usize, u64)> = Vec::new();
         let shift = (material.shows)(frame, (0, 0)).1;
         for part in parts {
-            on_tiles(material, *part, shift, BLOCK, |_, of, (u, v)| {
+            on_tiles((material.side, material.side), material.slant, *part, shift, (BLOCK, BLOCK), |_, of, (u, v)| {
                 let (picture, block) = ((material.shows)(frame, of).0, 1 << material.number((u / BLOCK, v / BLOCK)));
                 match needs.iter_mut().find(|n| n.0 == picture) { Some(n) => n.1 |= block, None => needs.push((picture, block)) }
             });
@@ -240,20 +238,105 @@ impl Tile {
         });
     }
     fn pixels(&self) -> usize { self.surface.width() * self.surface.height() }
+    /// Copy what it shows at a moment into `parts` of the pattern, which has its first pixel at `origin`, `scale` pixels
+    /// for each of theirs.
+    fn draw_skin(&self, fb: &mut Surface, material: &Material, frame: u32, parts: &[Clip], origin: Point, scale: i32) {
+        let shift = (material.shows)(frame, (0, 0)).1;
+        let mut copies = Vec::with_capacity(parts.len());
+        for part in parts {
+            on_tiles((self.side, self.side), material.slant, *part, shift, (self.side, self.side), |piece, of, (u, v)| {
+                let picture = (material.shows)(frame, of).0;
+                let shows = self.now.iter().find(|n| n.0 == picture).map_or(picture, |n| n.1);
+                let (x, y) = self.corner(self.kept(material, shows).0);
+                copies.push((scaled(piece, origin, scale), (x + u, y + v)));
+            });
+        }
+        libgfx::blit::blit_parts(fb, &self.surface, &copies, scale);
+    }
+    /// Copy the bubbles over that.
+    fn draw_bubbles(&self, fb: &mut Surface, frame: u32, parts: &[Clip], origin: Point, scale: i32) {
+        let Some((_, sheet)) = self.sheets.iter().find(|(s, _)| *s == scale) else { return };
+        let Some(near) = Near::of(parts) else { return };
+        for layer in 0..LAYERS {
+            let mut copies = Vec::new();
+            for bubble in near.bubbles(layer).filter_map(|(i, j)| materials::bubble(i, j, frame)) {
+                let reach = materials::radius(bubble.shape);
+                for r in near.shared(Clip::new(bubble.x - reach, bubble.y - reach, 2 * reach + 1, 2 * reach + 1)) {
+                    copies.push((scaled(r, origin, scale), ((bubble.shape as i32 * SHAPE + LARGEST + r.x - bubble.x) * scale, (LARGEST + r.y - bubble.y) * scale)));
+                }
+            }
+            libgfx::blit::blit_over_parts(fb, sheet, &copies);
+        }
+    }
+}
+/// Where a part lies on a surface that has the first pixel of all at `origin`.
+fn scaled(r: Clip, origin: Point, scale: i32) -> Clip { Clip::new(origin.0 + r.x * scale, origin.1 + r.y * scale, r.w * scale, r.h * scale) }
+
+/// A material as it looks from far off: each picture of a moment, and those side by side as they lie on the drawing, as
+/// far as that repeats, `size` texels in all.
+struct Far { level: u8, frame: u32, near: Surface, small: Option<Surface>, all: Surface, size: (i32, i32) }
+impl Far {
+    fn new(material: &Material, level: u8) -> Result<Self, String> {
+        let surface = |w: i32, h: i32| Surface::new(w as usize, h as usize, libgfx::surface::Format::BGRX).map_err(|e| format!("far surface: {e}"));
+        let (few, side) = (material.few.0 as i32, material.side);
+        // Large enough that a view takes few copies of it.
+        let long = |length: i32| { let length = length >> level; length * (256 / length).max(1) };
+        let size = (long(material.period.0), long(material.period.1));
+        Ok(Self { level, frame: u32::MAX, near: surface(few * side, side)?, small: if level > 0 { Some(surface(few * side >> level, side >> level)?) } else { None }, all: surface(size.0, size.1)?, size })
+    }
+    /// Go on to a moment, for which the tile's pictures are ready.
+    fn draw(&mut self, material: &Material, tile: &Tile, frame: u32) {
+        if self.frame == frame { return; }
+        self.frame = frame;
+        let (few, side) = (material.few.0 as i32, material.side);
+        self.near.batch(|fb| {
+            tile.draw_skin(fb, material, frame, &[Clip::new(0, 0, few * side, side)], (0, 0), 1);
+            if let Some((_, sheet)) = tile.sheets.iter().find(|(scale, _)| *scale == 1) {
+                // Those of a tile's cells, and again where the next tiles have them, which lie `slant` higher each.
+                let last = side / BUBBLES - 1;
+                for layer in 0..LAYERS {
+                    let mut copies = Vec::new();
+                    for bubble in materials::cells(layer, 0..=last, 0..=last).filter_map(|(i, j)| materials::bubble(i, j, frame)) {
+                        let reach = materials::radius(bubble.shape);
+                        for (i, j) in (-1..=1).flat_map(|i| (-1..=1).map(move |j| (i, j))) {
+                            let (x, y) = (bubble.x + i * side, bubble.y - i * material.slant + j * side);
+                            if x + reach < 0 || y + reach < 0 || x - reach >= side || y - reach >= side { continue; }
+                            copies.push((Clip::new(x - reach, y - reach, 2 * reach + 1, 2 * reach + 1), (bubble.shape as i32 * SHAPE + LARGEST - reach, LARGEST - reach)));
+                        }
+                    }
+                    libgfx::blit::blit_over_parts(fb, sheet, &copies);
+                }
+            }
+        });
+        let level = self.level;
+        if let Some(small) = &mut self.small { libgfx::blit::blit_stretched(small, &self.near, Clip::new(0, 0, few * side >> level, side >> level), Clip::new(0, 0, few * side, side)); }
+        // Which of the pictures a tile shows.
+        let pictures: Vec<usize> = (0..few).map(|i| (material.shows)(frame, (i, 0)).0).collect();
+        let small = side >> level;
+        let mut copies = Vec::new();
+        on_tiles((small, small), material.slant >> level, Clip::new(0, 0, self.size.0, self.size.1), (0, 0), (small, small), |piece, of, (u, v)| {
+            let picture = (material.shows)(frame, of).0;
+            let i = pictures.iter().position(|&p| p == picture).unwrap_or(0) as i32;
+            copies.push((piece, (i * small + u, v)));
+        });
+        libgfx::blit::blit_parts(&mut self.all, self.small.as_ref().unwrap_or(&self.near), &copies, 1);
+    }
 }
 
-/// Split `part` of the pattern where a tile, or with BLOCK for `size` a block of one, ends. `to` gets
-/// each piece, its tile, and where on that it begins, which is `(right, down)` farther than on the pattern.
-fn on_tiles(material: &Material, part: Clip, (right, down): (i32, i32), size: i32, mut to: impl FnMut(Clip, (i32, i32), (i32, i32))) {
+/// Split `part` of a pattern of tiles, each column of which lies `slant` lower than the one before it, where a piece of
+/// that `size` of a tile ends. `to` gets each piece, its tile, and where on that it begins, which is `(right, down)`
+/// farther than on the pattern.
+fn on_tiles((wide, high): Point, slant: i32, part: Clip, (right, down): Point, size: Point, mut to: impl FnMut(Clip, Point, Point)) {
     let mut left = part.x;
     while left < part.x + part.w {
-        let mut w = 1;
+        let (i, u) = ((left + right).div_euclid(wide), (left + right).rem_euclid(wide));
+        let w = (size.0 - u % size.0).min(part.x + part.w - left);
         let mut top = part.y;
         while top < part.y + part.h {
-            let (tile, (u, v)) = material.on_tile(left + right, top + down);
-            w = (size - u % size).min(part.x + part.w - left);
-            let h = (size - v % size).min(part.y + part.h - top);
-            to(Clip::new(left, top, w, h), tile, (u, v));
+            let y = top + down + i * slant;
+            let (j, v) = (y.div_euclid(high), y.rem_euclid(high));
+            let h = (size.1 - v % size.1).min(part.y + part.h - top);
+            to(Clip::new(left, top, w, h), (i, j), (u, v));
             top += h;
         }
         left += w;
@@ -277,18 +360,18 @@ fn layers(levels: &[u8], mut to: impl FnMut(u8, i32, i32)) {
     for (level, start) in open { to(level, start, x); }
 }
 
-/// A still texture over a part of the canvas, for a shape that is being drawn with it: dragging the
-/// shape larger computes only the pixels that it did not have yet.
-struct Wall { paint: Paint, surface: Surface, area: Clip, done: Clip }
+/// A still texture over a part of the drawing, for a shape that is being drawn with it: dragging the
+/// shape larger computes only the pixels that it did not have yet. `far` as `pattern` takes it.
+struct Wall { paint: Paint, far: u8, surface: Surface, area: Clip, done: Clip }
 /// The still textures of the shapes in hand.
 #[derive(Default)]
 pub struct Walls(Vec<Wall>);
 impl Walls {
     /// Have a still texture ready on a part of its pattern.
-    fn ready(&mut self, paint: Paint, part: Clip) -> Result<(), String> {
+    fn ready(&mut self, (paint, far): (Paint, u8), part: Clip) -> Result<(), String> {
         /// A wall grows by so many pixels at a time.
         const BY: i32 = 256;
-        let i = self.0.iter().position(|wall| wall.paint == paint);
+        let i = self.0.iter().position(|wall| (wall.paint, wall.far) == (paint, far));
         let covers = |a: Clip, b: Clip| union(a, b) == a;
         let i = match i {
             Some(i) if covers(self.0[i].area, part) => i,
@@ -304,7 +387,7 @@ impl Walls {
                     old.done
                 });
                 if self.0.len() == 4 { self.0.remove(0); }
-                self.0.push(Wall { paint, surface, area, done });
+                self.0.push(Wall { paint, far, surface, area, done });
                 self.0.len() - 1
             }
         };
@@ -318,35 +401,34 @@ impl Walls {
         ];
         surface.batch(|fb| {
             let mut fills = Fills::default();
-            for r in new.into_iter().filter(|r| !r.is_empty()) { pattern(fb, &mut fills, paint, r, (-area.x, -area.y), 1); }
+            for r in new.into_iter().filter(|r| !r.is_empty()) { pattern(fb, &mut fills, (paint, far), r, (-area.x, -area.y), 1); }
             fills.draw(fb);
         });
         *done = all;
         Ok(())
     }
-    /// Have a sketch hold `rows` of a pattern in a still texture. It shows `part` of the pattern, `scale` pixels for
-    /// each of its. `old` is the one from before, of which most can stay.
-    pub fn sketch(&mut self, old: Option<Sketch>, paint: Paint, rows: Vec<Row>, part: Clip, scale: i32) -> Result<Sketch, String> {
+    /// Have a sketch hold `rows` of a pattern in a still texture. It shows `part` of the pattern. `old` is the one from
+    /// before, of which most can stay.
+    pub fn sketch(&mut self, old: Option<Sketch>, paint: (Paint, u8), rows: Vec<Row>, part: Clip) -> Result<Sketch, String> {
         let rect = |(y, x): &Row| Clip::new(x.start, *y, x.end - x.start, 1);
         if let Some(all) = rows.iter().map(rect).reduce(union) { self.ready(paint, all)?; }
-        let on = |r: Clip| Clip::new((r.x - part.x) * scale, (r.y - part.y) * scale, r.w * scale, r.h * scale);
-        let (w, h) = (part.w * scale, part.h * scale);
-        let mut sketch = match old.filter(|old| (old.paint, old.part) == (paint, part) && old.surface.width() == w as usize) {
+        let on = |r: Clip| Clip::new(r.x - part.x, r.y - part.y, r.w, r.h);
+        let mut sketch = match old.filter(|old| (old.paint, old.part) == (paint, part)) {
             Some(old) => old,
             None => {
-                let mut surface = Surface::new(w as usize, h as usize, libgfx::surface::Format::BGRA_PREMULTIPLIED).map_err(|e| format!("sketch surface: {e}"))?;
-                shapes::clear_rects(&mut surface, &[Clip::new(0, 0, w, h)]);
+                let mut surface = Surface::new(part.w as usize, part.h as usize, libgfx::surface::Format::BGRA_PREMULTIPLIED).map_err(|e| format!("sketch surface: {e}"))?;
+                shapes::clear_rects(&mut surface, &[Clip::new(0, 0, part.w, part.h)]);
                 Sketch { paint, part, surface, rows: Vec::new() }
             }
         };
         let gone: Vec<Clip> = stacked(without(&sketch.rows, &rows)).into_iter().map(on).collect();
         let new = stacked(without(&rows, &sketch.rows));
-        let wall = self.0.iter().find(|wall| wall.paint == paint);
+        let wall = self.0.iter().find(|wall| (wall.paint, wall.far) == paint);
         sketch.surface.batch(|fb| {
             shapes::clear_rects(fb, &gone);
             if let Some(wall) = wall {
                 let new: Vec<_> = new.into_iter().map(|r| (on(r), (r.x - wall.area.x, r.y - wall.area.y))).collect();
-                libgfx::blit::blit_parts(fb, &wall.surface, &new, scale);
+                libgfx::blit::blit_parts(fb, &wall.surface, &new, 1);
             }
         });
         sketch.rows = rows;
@@ -357,12 +439,11 @@ impl Walls {
 /// A shape in progress in a still texture, as the window shows it and transparent round it. The specks
 /// that a wide line of spray paint has are too many to draw all again for each move of the pointer, and
 /// nearly all of them stay.
-pub struct Sketch { paint: Paint, pub part: Clip, surface: Surface, rows: Vec<Row> }
+pub struct Sketch { paint: (Paint, u8), pub part: Clip, surface: Surface, rows: Vec<Row> }
 impl Sketch {
-    /// Draw what of it lies in `parts` of the canvas, as `Living::draw` does.
-    pub fn draw(&self, fb: &mut Surface, parts: &[Clip], origin: (i32, i32), scale: i32) {
-        let copies: Vec<_> = parts.iter().map(|p| (Clip::new(origin.0 + p.x * scale, origin.1 + p.y * scale, p.w * scale, p.h * scale), ((p.x - self.part.x) * scale, (p.y - self.part.y) * scale))).collect();
-        libgfx::blit::blit_over_parts(fb, &self.surface, &copies);
+    /// Draw what of it lies in a part of the drawing on a surface that has the drawing's first texel at `origin`.
+    pub fn draw(&self, fb: &mut Surface, part: Clip, origin: Point) {
+        libgfx::blit::blit_over_parts(fb, &self.surface, &[(Clip::new(origin.0 + part.x, origin.1 + part.y, part.w, part.h), (part.x - self.part.x, part.y - self.part.y))]);
     }
 }
 /// What of `rows` is not in `of`, both in their order.
@@ -378,33 +459,6 @@ fn without(rows: &[Row], of: &[Row]) -> Vec<Row> {
         if from < x.end { left.push((*y, from..x.end)); }
     }
     left
-}
-
-/// The canvas's parts that move, as they were found on it.
-struct Found {
-    canvas: Canvas,
-    parts: Vec<(Kind, Vec<Clip>)>,
-    areas: Vec<Clip>,
-    /// For the first of `parts`, those in many pieces.
-    veiled: Vec<Veiled>,
-}
-/// A material that a frame draws over `areas`, and then all else that lies there: the still pixels
-/// from its veil, and `again` the pieces of what was drawn before it.
-struct Veiled { areas: Vec<Clip>, again: Vec<(Kind, Vec<Clip>)>, drawn: bool }
-impl Veiled {
-    fn all(parts: &[(Kind, Vec<Clip>)]) -> Vec<Self> {
-        let many = parts.iter().take(VEILS).take_while(|(_, of)| of.len() > PIECES).count();
-        (0..many).map(|i| {
-            let areas = cover(parts[i].1.clone(), 3);
-            let within = |of: &[Clip]| of.iter().flat_map(|r| areas.iter().map(|a| overlap(*r, *a))).filter(|r| !r.is_empty()).collect::<Vec<_>>();
-            let again = parts[..i].iter().map(|(kind, of)| (*kind, within(of))).filter(|(_, of)| !of.is_empty()).collect();
-            Self { areas, again, drawn: false }
-        }).collect()
-    }
-}
-fn overlap(a: Clip, b: Clip) -> Clip {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    Clip::new(x, y, (a.x + a.w).min(b.x + b.w) - x, (a.y + a.h).min(b.y + b.h) - y)
 }
 
 /// Rectangles, by the cells of the canvas that each reaches into, so that a bubble meets only those
@@ -457,11 +511,6 @@ impl Near {
     }
 }
 
-/// The shapes in progress, each with its corners, the part of the canvas that the window shows, the
-/// canvas's size, and the scale: all that their pixels depend on.
-#[derive(PartialEq)]
-struct Made { shapes: Vec<(usize, i32, Style, Paint, Vec<Point>)>, part: Clip, size: (usize, usize), scale: i32 }
-
 #[derive(Default)]
 pub struct Living {
     start: Option<Instant>,
@@ -469,22 +518,14 @@ pub struct Living {
     frame: u32,
     makers: BTreeMap<u8, materials::Tile>,
     tiles: BTreeMap<Dye, Tile>,
-    /// The kinds in hand, whose tiles stay when the canvas does not show them.
-    kept: Vec<Dye>,
-    walls: Walls,
-    sketches: Vec<Sketch>,
-    /// The lines and the shapes in progress: each paint and the parts of the canvas that it fills, or
-    /// for a still texture the part where its sketch is, in the order of the sketches.
-    pub shapes: Vec<(Paint, Vec<Clip>)>,
-    /// What `shapes` was made from.
-    made: Option<Made>,
-    found: Option<Found>,
-    /// The canvas's still pixels, transparent where a material in many pieces moves.
-    veils: Vec<Surface>,
+    /// From how far off the drawing shows (`Far`), if so.
+    pub far: Option<u8>,
     /// The parts of the window that the next frame draws, if not only the app's damage.
     pub frames: Vec<Clip>,
     /// Whether the window was out of sight, and when that was read.
     away: Option<(Instant, bool)>,
+    /// How often the graphics card had no room for a frame since something moves.
+    refused: u8,
 }
 impl Living {
     fn moment(&self, now: Instant) -> u64 { self.start.map_or(0, |start| (now.duration_since(start).as_nanos() * u128::from(RATE) / 1_000_000_000) as u64) }
@@ -508,170 +549,90 @@ impl Living {
         let known = self.away.filter(|(at, _)| now.duration_since(*at) < FOR);
         self.away.insert(known.unwrap_or_else(|| (now, look()))).1
     }
-    /// The parts of the canvas that move, few and roughly.
-    pub fn areas(&self) -> &[Clip] { self.found.as_ref().map_or(&[], |found| &found.areas) }
-
-    /// Find what moves on the canvas, if it is not the one looked at last. Returns whether there is
-    /// anything.
-    pub fn follow(&mut self, canvas: &Canvas) -> bool {
-        if canvas.materials().is_none() {
-            self.found = None;
-            self.veils.clear();
-            return false;
-        }
-        if self.found.as_ref().is_none_or(|found| !found.canvas.is(canvas)) {
-            let mut runs = Vec::new();
-            canvas.living_runs(|run| runs.push(run));
-            let mut parts = parts(runs);
-            let size = |of: &[Clip]| of.iter().map(|r| i64::from(r.w) * i64::from(r.h)).sum::<i64>();
-            parts.sort_by_cached_key(|(_, of)| -size(of));
-            let mut dyes: Vec<Dye> = Vec::new();
-            parts.retain(|(kind, _)| dyes.contains(&dye(*kind)) || dyes.len() < DYES && { dyes.push(dye(*kind)); true });
-            let areas = cover(parts.iter().flat_map(|(_, of)| of.iter().copied()).collect(), 3);
-            parts.sort_by_key(|(_, of)| of.len() <= PIECES);
-            let veiled = Veiled::all(&parts);
-            self.veils.truncate(veiled.len());
-            self.found = Some(Found { canvas: canvas.clone(), parts, areas, veiled });
-        }
-        true
+    /// Drop the tiles of all but these kinds, unless the view passes by those that it had shown.
+    pub fn keep(&mut self, kinds: &[Kind], passes: bool) {
+        if !passes { self.tiles.retain(|of, _| kinds.iter().any(|kind| dye(*kind) == *of)); }
+        if self.tiles.is_empty() { self.makers.clear(); }
+        if kinds.is_empty() { self.refused = 0; }
     }
-    /// Draw this moment of the kinds on the canvas into its own picture.
-    pub fn draw_canvas(&mut self, picture: &mut Surface) -> Result<(), String> {
-        let Some(mut found) = self.found.take() else { return Ok(()) };
-        self.tiles.retain(|of, _| self.kept.contains(of) || found.parts.iter().any(|(kind, _)| dye(*kind) == *of));
-        let ready = found.parts.iter().enumerate().try_for_each(|(i, (kind, parts))| self.prepare(*kind, found.veiled.get(i).map_or(parts, |veiled| &veiled.areas), 1, true));
-        let ready = ready.and_then(|()| self.draw_veils(&mut found, picture));
-        picture.batch(|fb| for (i, (kind, parts)) in found.parts.iter().enumerate() {
-            let (Some(veiled), Some(veil)) = (found.veiled.get(i), self.veils.get(i)) else {
-                self.draw(fb, *kind, parts, (0, 0), 1);
-                continue;
-            };
-            self.draw(fb, *kind, &veiled.areas, (0, 0), 1);
-            for area in &veiled.areas {
-                fb.push_clip(*area);
-                libgfx::blit::blit_over(fb, veil, 0, 0);
-                fb.pop_clip();
-            }
-            for (kind, parts) in &veiled.again { self.draw(fb, *kind, parts, (0, 0), 1); }
-        });
-        self.found = Some(found);
-        ready
+    /// Drop all the tiles after a frame that the graphics card refused, and have smaller ones from now on.
+    pub fn yield_room(&mut self) {
+        self.tiles.clear();
+        self.refused = self.refused.saturating_add(1);
     }
-    /// Draw the veils that the canvas does not have yet, from its picture.
-    fn draw_veils(&mut self, found: &mut Found, picture: &Surface) -> Result<(), String> {
-        for (i, veiled) in found.veiled.iter_mut().enumerate().filter(|(_, veiled)| !veiled.drawn) {
-            let size = (picture.width(), picture.height());
-            if self.veils.get(i).is_none_or(|veil| (veil.width(), veil.height()) != size) {
-                self.veils.truncate(i);
-                self.veils.push(Surface::new(size.0, size.1, libgfx::surface::Format::BGRA_PREMULTIPLIED).map_err(|e| format!("veil surface: {e}"))?);
-            }
-            self.veils[i].batch(|fb| {
-                libgfx::blit::blit(fb, picture, 0, 0);
-                shapes::clear_rects(fb, &found.parts[i].1);
-            });
-            veiled.drawn = true;
-        }
+    /// Have a tile for a kind, with room for its `whole` loop if that is worth it.
+    fn hold(&mut self, kind: Kind, material: &Material, whole: bool) -> Result<(), String> {
+        if self.tiles.get(&dye(kind)).is_some_and(|tile| !whole || tile.keeps != Keeps::Few) { return Ok(()); }
+        let kept: usize = self.tiles.values().filter(|tile| matches!(tile.keeps, Keeps::All | Keeps::Rough)).map(Tile::pixels).sum();
+        let fits = |keeps: Keeps, room: usize| { let pixels = keeps.pixels(material); kept + pixels <= room && affords(pixels) };
+        let most = if !whole { Keeps::Few } else if self.refused == 0 && fits(Keeps::All, KEPT) { Keeps::All } else if self.refused < 2 && fits(Keeps::Rough, KEPT + ROUGH) { Keeps::Rough } else { Keeps::FewRough };
+        // Where the graphics card has no more room, a smaller one does.
+        let mut keeps = [Keeps::All, Keeps::Rough, Keeps::FewRough].into_iter().skip_while(|keeps| *keeps != most);
+        let mut made = Tile::new(material, keeps.next().unwrap_or(most));
+        for less in keeps { if made.is_err() { made = Tile::new(material, less); } }
+        self.tiles.insert(dye(kind), made?);
         Ok(())
     }
-    /// Drop the tiles of all but these kinds and the canvas's.
-    pub fn keep(&mut self, kinds: &[Kind]) {
-        self.kept = kinds.iter().map(|kind| dye(*kind)).collect();
-        let found = self.found.as_ref();
-        self.tiles.retain(|of, _| self.kept.contains(of) || found.is_some_and(|f| f.parts.iter().any(|(kind, _)| dye(*kind) == *of)));
-        if self.tiles.is_empty() { self.makers.clear(); }
-    }
-    /// Have this moment of a kind ready to draw in `parts` of the canvas, `scale` pixels for each of
-    /// theirs, with room for its `whole` loop if that is worth it.
+    /// Have this moment of a kind ready to draw in `parts`, `scale` pixels for each of theirs.
     pub fn prepare(&mut self, kind: Kind, parts: &[Clip], scale: i32, whole: bool) -> Result<(), String> {
         let Some(material) = materials::of(kind.0) else { return Ok(()) };
-        if self.tiles.get(&dye(kind)).is_none_or(|tile| whole && tile.keeps == Keeps::Few) {
-            let kept: usize = self.tiles.values().filter(|tile| matches!(tile.keeps, Keeps::All | Keeps::Rough)).map(Tile::pixels).sum();
-            let fits = |keeps: Keeps, room: usize| { let pixels = keeps.pixels(material); kept + pixels <= room && affords(pixels) };
-            let keeps = if !whole { Keeps::Few } else if fits(Keeps::All, KEPT) { Keeps::All } else if fits(Keeps::Rough, KEPT + ROUGH) { Keeps::Rough } else { Keeps::FewRough };
-            self.tiles.insert(dye(kind), Tile::new(material, keeps)?);
-        }
+        // One more keeps its plain color.
+        if self.tiles.len() >= DYES && !self.tiles.contains_key(&dye(kind)) { return Ok(()); }
+        self.hold(kind, material, whole)?;
         let Some(tile) = self.tiles.get_mut(&dye(kind)) else { return Ok(()) };
         if material.bubbles && tile.sheets.iter().all(|(s, _)| *s != scale) { tile.draw_sheet(material, kind.1, scale)?; }
         let maker = self.makers.entry(kind.0).or_insert_with(|| material.tile());
         tile.ready((material, kind.1), maker, self.frame, &on_pattern(parts, kind.2));
+        // What the graphics card refused is not on the tile.
+        tile.surface.error().map_or(Ok(()), |e| Err(format!("material: {e}")))
+    }
+    /// The same for parts of the drawing, in texels.
+    pub fn prepare_texels(&mut self, kind: Kind, parts: &[Clip]) -> Result<(), String> {
+        let (Some(level), Some(material)) = (self.far, materials::of(kind.0)) else { return self.prepare(kind, parts, 1, true) };
+        if self.tiles.get(&dye(kind)).and_then(|tile| tile.far.as_ref()).is_some_and(|far| (far.level, far.frame) == (level, self.frame)) { return Ok(()); }
+        // All that a moment shows.
+        self.prepare((kind.0, kind.1, (0, 0)), &[Clip::new(0, 0, material.few.0 as i32 * material.side, material.side)], 1, true)?;
+        let Some(tile) = self.tiles.get_mut(&dye(kind)) else { return Ok(()) };
+        let mut far = match tile.far.take().filter(|far| far.level == level) { Some(far) => far, None => Far::new(material, level)? };
+        far.draw(material, tile, self.frame);
+        tile.far = Some(far);
         Ok(())
     }
-    /// Draw a kind into `parts` of the canvas, for which it is prepared. The canvas's first pixel is
-    /// at `origin`, `scale` pixels for each.
-    pub fn draw(&self, fb: &mut Surface, kind: Kind, parts: &[Clip], origin: (i32, i32), scale: i32) {
-        let (Some(material), Some(tile)) = (materials::of(kind.0), self.tiles.get(&dye(kind))) else { return };
+    /// Draw a kind into parts of the drawing, for which it is prepared, on a surface that has the drawing's first texel at
+    /// `origin`.
+    pub fn draw_texels(&self, fb: &mut Surface, kind: Kind, parts: &[Clip], origin: Point) {
+        let tile = self.tiles.get(&dye(kind));
+        let (Some(_), Some(far)) = (self.far, tile.and_then(|tile| tile.far.as_ref())) else { return self.draw(fb, kind, parts, origin, 1) };
+        let mut copies = Vec::with_capacity(parts.len());
+        let (parts, origin) = (on_pattern(parts, kind.2), (origin.0 + kind.2.0, origin.1 + kind.2.1));
+        for part in parts {
+            on_tiles(far.size, 0, part, (0, 0), far.size, |r, _, on| copies.push((Clip::new(origin.0 + r.x, origin.1 + r.y, r.w, r.h), on)));
+        }
+        libgfx::blit::blit_parts(fb, &far.all, &copies, 1);
+    }
+    /// Draw a kind into `parts`, for which it is prepared, on a surface that has the first pixel of all at `origin`, and
+    /// `scale` pixels for each.
+    pub fn draw(&self, fb: &mut Surface, kind: Kind, parts: &[Clip], origin: Point, scale: i32) {
+        let Some(material) = materials::of(kind.0) else { return };
+        let Some(tile) = self.tiles.get(&dye(kind)) else {
+            return shapes::fill_rects(fb, &parts.iter().map(|r| scaled(*r, origin, scale)).collect::<Vec<_>>(), Color::rgb(kind.1[0], kind.1[1], kind.1[2]));
+        };
         // All of it goes by the pattern's own places.
         let (parts, origin) = (&on_pattern(parts, kind.2)[..], (origin.0 + kind.2.0 * scale, origin.1 + kind.2.1 * scale));
-        let shift = (material.shows)(self.frame, (0, 0)).1;
-        let on = |r: Clip| Clip::new(origin.0 + r.x * scale, origin.1 + r.y * scale, r.w * scale, r.h * scale);
-        let mut copies = Vec::with_capacity(parts.len());
-        for part in parts {
-            on_tiles(material, *part, shift, material.side, |piece, of, (u, v)| {
-                let picture = (material.shows)(self.frame, of).0;
-                let shows = tile.now.iter().find(|n| n.0 == picture).map_or(picture, |n| n.1);
-                let (x, y) = tile.corner(tile.kept(material, shows).0);
-                copies.push((on(piece), (x + u, y + v)));
-            });
-        }
-        libgfx::blit::blit_parts(fb, &tile.surface, &copies, scale);
-        let Some((_, sheet)) = tile.sheets.iter().find(|(s, _)| *s == scale) else { return };
-        let Some(near) = Near::of(parts) else { return };
-        for layer in 0..LAYERS {
-            copies.clear();
-            for bubble in near.bubbles(layer).filter_map(|(i, j)| materials::bubble(i, j, self.frame)) {
-                let reach = materials::radius(bubble.shape);
-                for r in near.shared(Clip::new(bubble.x - reach, bubble.y - reach, 2 * reach + 1, 2 * reach + 1)) {
-                    copies.push((on(r), ((bubble.shape as i32 * SHAPE + LARGEST + r.x - bubble.x) * scale, (LARGEST + r.y - bubble.y) * scale)));
-                }
-            }
-            libgfx::blit::blit_over_parts(fb, sheet, &copies);
-        }
-    }
-
-    /// Have the shapes in progress ready, as `shapes`, where the window shows `part` of a canvas of that
-    /// size. While something only moves in them, they stay as they were.
-    pub fn prepare_shapes<'a>(&mut self, strokes: impl Iterator<Item = Stroke<'a>>, part: Clip, size: (usize, usize), scale: i32) -> Result<(), String> {
-        let shapes = strokes.map(|s| (s.tool, s.width, s.style, s.paint, s.points.to_vec())).collect();
-        let made = Made { shapes, part, size, scale };
-        if self.made.as_ref() == Some(&made) { return Ok(()); }
-        self.made = None;
-        self.shapes.clear();
-        let within = (part.x..part.x + part.w, part.y..part.y + part.h);
-        let mut sketched = 0;
-        for (tool, width, style, paint, points) in &made.shapes {
-            for (paint, rows) in (Stroke { tool: *tool, width: *width, style: *style, paint: *paint, points }).layers(&within) {
-                let mut parts = stacked(rows.clone());
-                if !paint.is_plain() && paint.material() == 0 {
-                    let Some(all) = parts.into_iter().reduce(union) else { continue };
-                    let old = (sketched < self.sketches.len()).then(|| self.sketches.remove(sketched));
-                    let sketch = self.walls.sketch(old, paint, rows, part, scale)?;
-                    self.sketches.insert(sketched, sketch);
-                    sketched += 1;
-                    parts = vec![all];
-                }
-                self.shapes.push((paint, parts));
-            }
-        }
-        self.keep_sketches(sketched);
-        self.made = Some(made);
-        Ok(())
-    }
-    pub fn sketches(&self) -> std::slice::Iter<'_, Sketch> { self.sketches.iter() }
-    /// Drop all sketches but the first so many, and with the last one the walls.
-    fn keep_sketches(&mut self, many: usize) {
-        self.sketches.truncate(many);
-        if many == 0 { self.walls.clear(); }
+        tile.draw_skin(fb, material, self.frame, parts, origin, scale);
+        tile.draw_bubbles(fb, self.frame, parts, origin, scale);
     }
 }
 
-/// Fill `part` of a canvas, whose first pixel is at `origin`, with a still texture.
-pub fn pattern(fb: &mut Surface, fills: &mut Fills, paint: Paint, part: Clip, origin: (i32, i32), scale: i32) {
+/// Fill `part` of a pattern, whose first pixel is at `origin`, with a still texture. From far off (`far`) each pixel is
+/// the one of so many that is the first.
+pub fn pattern(fb: &mut Surface, fills: &mut Fills, (paint, far): (Paint, u8), part: Clip, origin: Point, scale: i32) {
     for y in part.y..part.y + part.h {
         let mut x = part.x;
         while x < part.x + part.w {
-            let (start, color) = (x, paint.fill(x, y));
+            let (start, color) = (x, paint.fill(x << far, y << far));
             x += 1;
-            while x < part.x + part.w && paint.fill(x, y) == color { x += 1; }
+            while x < part.x + part.w && paint.fill(x << far, y << far) == color { x += 1; }
             fills.add(fb, Clip::new(origin.0 + start * scale, origin.1 + y * scale, (x - start) * scale, scale), color);
         }
     }
@@ -694,35 +655,49 @@ pub fn rounded(w: i32, h: i32, radius: i32) -> Vec<Clip> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::canvas::shape::Style;
 
-    /// A shape's rows become few parts that cover just its pixels, and what covers those covers all.
+    /// A shape's rows become few parts that cover just its pixels.
     #[test]
     fn parts_hold_each_moving_pixel_once_and_a_rectangle_is_one() {
+        use super::super::canvas::{shape::Shape, Canvas};
         let lava = Paint { texture: 9, color: [1, 2, 3] };
         let slime = |color| Paint { texture: 10, color };
+        let found = |canvas: &Canvas| { let mut runs = Vec::new(); canvas.living_runs(|run| runs.push(run)); parts(runs) };
         let mut canvas = Canvas::new(120, 90);
-        canvas.shape(&super::super::canvas::shape::Shape::new(3, super::super::canvas::shape::Style::Filled, 1, &[(4, 5), (60, 70)]), lava);
-        canvas.shape(&super::super::canvas::shape::Shape::new(4, super::super::canvas::shape::Style::Filled, 1, &[(80, 40), (110, 40)]), slime([9, 200, 9]));
+        canvas.shape(&Shape::new(3, Style::Filled, 1, &[(4, 5), (60, 70)]), lava);
+        canvas.shape(&Shape::new(4, Style::Filled, 1, &[(80, 40), (110, 40)]), slime([9, 200, 9]));
         canvas.stroke(&[(0, 80), (119, 60)], 11, slime([200, 9, 9]));
         canvas.erase(&[(30, 30)], 21);
-        let mut living = Living::default();
-        assert!(living.follow(&canvas) && !living.areas().is_empty() && living.areas().len() <= 3);
         let mut times = vec![0u8; 120 * 90];
-        for (kind, parts) in &living.found.as_ref().unwrap().parts {
+        for (kind, parts) in found(&canvas) {
             for (x, y) in parts.iter().flat_map(|r| (r.y..r.y + r.h).flat_map(move |y| (r.x..r.x + r.w).map(move |x| (x, y)))) {
                 let i = (y * 120 + x) as usize;
                 assert_eq!((canvas.materials().unwrap()[i], &canvas.pixels()[i * 3..i * 3 + 3]), (kind.0, &kind.1[..]));
-                assert!(living.areas().iter().any(|a| x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h));
                 times[i] += 1;
             }
         }
         assert!(times.iter().zip(canvas.materials().unwrap()).all(|(&n, &m)| n == u8::from(m != 0)));
         let mut whole = Canvas::new(120, 90);
-        whole.shape(&super::super::canvas::shape::Shape::new(3, super::super::canvas::shape::Style::Filled, 1, &[(4, 5), (60, 70)]), lava);
-        living.follow(&whole);
-        assert_eq!(living.found.as_ref().unwrap().parts.iter().map(|(_, parts)| parts.len()).collect::<Vec<_>>(), [1]);
-        whole.clear();
-        assert!(!living.follow(&whole) && living.areas().is_empty());
+        whole.shape(&Shape::new(3, Style::Filled, 1, &[(4, 5), (60, 70)]), lava);
+        assert_eq!(found(&whole).iter().map(|(_, parts)| parts.len()).collect::<Vec<_>>(), [1]);
+    }
+    /// The pattern from far off repeats as often as it says, so that its copies meet without a seam.
+    #[test]
+    fn a_material_repeats_after_its_period() {
+        for number in 1..=2 {
+            let material = materials::of(number).unwrap();
+            let (w, h) = material.period;
+            let at = |x: i32, y: i32| {
+                let mut found = None;
+                on_tiles((material.side, material.side), material.slant, Clip::new(x, y, 1, 1), (0, 0), (material.side, material.side), |_, of, on| found = Some(((material.shows)(77, of).0, on)));
+                found.unwrap()
+            };
+            for (x, y) in [(0, 0), (700, 13), (-5, 511), (4095, 300)] {
+                assert_eq!(at(x, y), at(x + w, y));
+                assert_eq!(at(x, y), at(x - 3 * w, y + 5 * h));
+            }
+        }
     }
     /// A bubble finds what it lies on among the pieces of a large zigzag as if it looked at each of them,
     /// and looks at few.
@@ -755,7 +730,7 @@ mod tests {
     /// What a sketch takes away and adds makes the rows before into the rows after.
     #[test]
     fn a_sketch_changes_by_just_the_pixels_that_differ() {
-        use super::super::canvas::shape::{Shape, Style};
+        use super::super::canvas::shape::Shape;
         let set = |rows: &[Row]| rows.iter().flat_map(|(y, x)| x.clone().map(move |x| (*y, x))).collect::<std::collections::BTreeSet<_>>();
         for texture in [1, 3, 4] {
             let rows = |x| Shape::new(3, Style::Outline, 12, &[(20, 20), (x, 60)]).layers(Paint { texture, color: [1, 2, 3] }, &(0..120, 0..90)).remove(0).1;

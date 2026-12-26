@@ -10,9 +10,9 @@ use libjson::json;
 #[test]
 fn builders_publish_canvas_status_and_controls() {
     let bounds = [1, 2, 100, 100];
-    let canvas = node::canvas(bounds, 2, 3, [0xab; 32]);
+    let canvas = node::canvas(bounds, &node::Shown { place: [-7, 4, 2, 3], used: Some([-9, 4, 1, 1]), percent: 50, digest: [0xab; 32] });
     assert_eq!(canvas.role, Role::Canvas);
-    assert_eq!(canvas.value, json!({"width":2,"height":3,"sha256":"ab".repeat(32)}));
+    assert_eq!(canvas.value, json!({"x":-7,"y":4,"width":2,"height":3,"percent":50,"used":[-9,4,1,1],"sha256":"ab".repeat(32)}));
     let status = node::status(bounds, &node::Status { tool: "brush", size: "medium", width: 11, style: "outline", color: [1,2,3], undo: 2, redo: 1, dirty: true, file: Some("a.bmp"), message: "saved", font_path: "/fonts/display.ttf", font_size: 16.0 });
     assert_eq!(status.role, Role::Status);
     assert_eq!(status.value, json!({"tool":"brush","size":"medium","width":11,"style":"outline","color":[1,2,3],"undo":2,"redo":1,"dirty":true,"file":"a.bmp","message":"saved","font":{"path":"/fonts/display.ttf","size":16.0}}));

@@ -1,11 +1,10 @@
 use libcollab::host::{Event, HostCore, Output, VERSION};
 use libcollab::sheets::REPLACED;
-use libcollab::wire::{decode, encode, Area, Change, DrawOp, Id, Look, Message, Paint, Picture, Point, Presence, MAX_POINTS};
+use libcollab::wire::{decode, encode, Area, Change, DrawOp, Id, Look, Message, Paint, Point, Presence, FAR, MAX_POINTS};
 
 const PLAIN: Paint = Paint { texture: 0, color: [1, 2, 3] };
 const LINE: Look = Look { width: 2, line: Some(PLAIN), inside: None, edge: None };
-/// A host whose picture is 4 by 3 pixels.
-fn small() -> HostCore { HostCore::new(Picture::new((0, 0), 4, 3)) }
+fn small() -> HostCore { HostCore::default() }
 fn fill(x: i32) -> DrawOp { DrawOp::Fill { gesture: 1 + x.unsigned_abs(), at: (x, 0), paint: PLAIN } }
 
 fn send(h: &mut HostCore, conn: u32, msg: Message) -> Vec<Output> {
@@ -22,8 +21,8 @@ fn op(local: u32, x: i32) -> Message { Message::Op { local, op: DrawOp::Fill { g
 
 #[test]
 fn version_mismatch_is_refused() {
-    // Version 4 knew no things.
-    for (version, reason) in [(1, "this session needs the newer Gus Kit"), (4, "this session needs the newer Gus Kit"), (VERSION + 1, "the host needs the newer Gus Kit")] {
+    // Version 5 gave a drawing a size.
+    for (version, reason) in [(1, "this session needs the newer Gus Kit"), (5, "this session needs the newer Gus Kit"), (VERSION + 1, "the host needs the newer Gus Kit")] {
         let mut h = small();
         h.connect(1);
         let out = send(&mut h, 1, Message::Hello { version, name: vec![] });
@@ -45,7 +44,6 @@ fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     assert_eq!(out, vec![seen.clone(), shown(2, 1, &presence), shown(3, 1, &presence), Output::Event(Event::Presence { peer: 1, presence: presence.clone() })]);
     assert_eq!(h.presence(presence.clone()), (1..=3).map(|conn| shown(conn, 0, &presence)).collect::<Vec<_>>());
     for wrong in [
-        Presence { at: Some((4, 0)), ..presence.clone() }, Presence { points: vec![(0, -1)], ..presence.clone() },
         Presence { tool: 11, ..presence.clone() }, Presence { width: 0, ..presence.clone() }, Presence { width: 101, ..presence.clone() }, Presence { style: 3, ..presence.clone() },
         Presence { held: Some((thing, Change::Points([(1, 1)].into()))), ..presence.clone() },
     ] {
@@ -70,30 +68,29 @@ fn sixteenth_client_is_refused() {
 fn invalid_coordinates_are_refused_without_apply() {
     let mut h = small();
     join(&mut h, 1); join(&mut h, 2);
-    let out = send(&mut h, 1, op(1, 4));
+    // Each place goes no farther than a message can say, but what lies between two of them can be too large.
+    let out = send(&mut h, 1, Message::Op { local: 1, op: DrawOp::Shape { gesture: 1, tool: 4, look: LINE, points: [(0, 0), (FAR, 0)].into() } });
     assert_eq!(out, vec![frame(1, Message::Refused { local: 1, reason: b"invalid-coords".to_vec() })]);
-    // Nor does a stroke, with a tool, a gesture, or a paint that is none, or far off the picture.
+    // Nor does a stroke, with a tool, a gesture, or a paint that is none, or farther than a drawing goes.
     let stroke = |gesture, tool, look, points: &[Point]| DrawOp::Stroke { gesture, part: 0, tool, look, points: points.into() };
     let filled = Look { line: None, inside: Some(PLAIN), ..LINE };
-    // Nor does a shape, with a tool or corners that are none, or much larger than the picture.
+    // Nor does a shape, with a tool or corners that are none, or larger than a drawing gets.
     let shape = |tool, points: &[Point]| DrawOp::Shape { gesture: 1, tool, look: LINE, points: points.into() };
     let corners = [(0, 0), (3, 0), (3, 2)];
-    // Nor do letters that lie beside the picture.
     let letters = |x, y| DrawOp::Letters { gesture: 1, part: 0, paint: PLAIN, area: Area::new(x, y, 2, 2), coverage: [0xf3].into() };
-    // Nor does a thing that would be taken away from the picture, where nobody finds it again.
     let change = |change| DrawOp::Change { thing: Id { peer: 0, local: 1 }, change };
     let place = |x, w| change(Change::Place { to: Area::new(x, 0, w, 2), shift: (0, 0) });
-    for (n, wrong) in [stroke(0, 1, LINE, &corners), stroke(1, 3, LINE, &corners), stroke(1, 1, filled, &corners), stroke(1, 1, LINE, &[]), stroke(1, 1, LINE, &[(7, 0), (9, 0)]),
-        shape(1, &corners[..2]), shape(3, &corners), shape(9, &corners[..1]), shape(9, &[(-300, 0), (300, 0)]), shape(4, &[(0, 0), (200, 0)]), letters(4, 1), letters(2, 3), letters(-2, 0),
-        place(300, 3), place(0, 300), change(Change::Points(corners[..1].into()))].into_iter().enumerate() {
+    for (n, wrong) in [stroke(0, 1, LINE, &corners), stroke(1, 3, LINE, &corners), stroke(1, 1, filled, &corners), stroke(1, 1, LINE, &[]), stroke(1, 1, LINE, &[(-9, 0), (FAR, 0)]),
+        shape(1, &corners[..2]), shape(3, &corners), shape(9, &corners[..1]), shape(9, &[(-FAR, 0), (FAR, 0)]), shape(4, &[(0, 0), (FAR, 0)]), letters(FAR, 1), letters(2, FAR),
+        place(FAR, 3), change(Change::Points(corners[..1].into()))].into_iter().enumerate() {
         let mut h = small();
         join(&mut h, 1);
         send(&mut h, 1, op(1, 3));
         assert_eq!(send(&mut h, 1, Message::Op { local: 2, op: wrong }), vec![frame(1, Message::Refused { local: 2, reason: b"invalid-coords".to_vec() })], "{n}");
         assert_eq!(h.log().len(), 1);
     }
-    // What lies partly beside it is right.
-    for right in [stroke(1, 1, LINE, &[(-20, 0), (9, 0)]), shape(9, &vec![(3, -2); MAX_POINTS]), shape(4, &[(3, 2), (-60, 2)]), letters(-1, 2), place(-90, 9), change(Change::Remove)] {
+    // All that lies nearer is right, on every side of the middle.
+    for right in [stroke(1, 1, LINE, &[(-FAR, 0), (-9, FAR - 1)]), shape(9, &vec![(3, -2); MAX_POINTS]), shape(4, &[(-70_000, 2), (3, 2)]), letters(-FAR, FAR - 2), place(-90, 9), change(Change::Remove)] {
         let mut h = small();
         join(&mut h, 1);
         assert!(send(&mut h, 1, Message::Op { local: 1, op: right.clone() }).contains(&frame(1, Message::Ack { local: 1, global: 1 })), "{right:?}");

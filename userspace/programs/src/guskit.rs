@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 #[path = "guskit/scene.rs"] mod scene;
 use scene::{Drawing, Thing};
 #[path = "guskit/collab.rs"] mod collab;
-use libcollab::wire::{Change, DrawOp, Id, Presence};
+use libcollab::wire::{Area, Change, DrawOp, Id, Presence, Sight};
 #[path = "guskit/stroke.rs"] mod stroke;
 #[path = "guskit/cursors.rs"] mod cursors;
 use cursors::Cursors;
@@ -35,7 +35,7 @@ use libbui::widget::{dialog::{replace, Dialog, DialogEvent, Kind}, form::{Form, 
 use file_io::Over;
 use keeper::Keeper;
 use versions::Seen;
-use canvas::{textures::TEXTURES, Canvas, History, Point};
+use canvas::{textures::TEXTURES, History, Point};
 
 /// As much of a name as has room in a title.
 fn cut(name: &str, room: usize) -> &str {
@@ -91,6 +91,14 @@ use layout::Layout;
 use status_row::StatusRow;
 #[path = "guskit/panel.rs"] mod panel;
 use panel::{Choice, Panel, Well};
+#[path = "guskit/view.rs"] mod view;
+use view::View;
+#[path = "guskit/travel.rs"] mod travel;
+use travel::Travel;
+#[path = "guskit/screen.rs"] mod screen;
+use screen::Screen;
+#[path = "guskit/progress.rs"] mod progress;
+use progress::Progress;
 #[path = "guskit/living.rs"] mod living;
 use living::Living;
 #[path = "guskit/piece.rs"] mod piece;
@@ -102,7 +110,7 @@ use jiggle::Jiggle;
 #[path = "guskit/sounds.rs"] mod sounds;
 use sounds::Sounds;
 #[path = "guskit/polygon.rs"] mod polygon;
-use polygon::{Polygon, Step};
+use polygon::{Polygon, Reach, Step};
 #[path = "guskit/select.rs"] mod select;
 use select::Select;
 #[path = "guskit/letters.rs"] mod letters;
@@ -119,6 +127,8 @@ const NAMES: [&str; 11] = ["pencil", "brush", "line", "rectangle", "circle", "fi
 const FIRST_WIDTHS: [i32; 11] = [1, layout::LINES[0], 1, 1, 1, 1, layout::LINES[0], 1, 1, 1, 1];
 /// The tool that writes, by its place in `NAMES`.
 const TEXT: usize = 7;
+const FILL: usize = 5;
+const ERASER: usize = 6;
 /// The hand that pulls slime and lava, and paints nothing.
 const PULL: usize = 8;
 /// The arrow, which takes, moves, and resizes what is on the drawing.
@@ -141,11 +151,11 @@ const SIDEBAR: u16 = 13;
 /// What the status line says after a save, until the drawing changes again.
 const SAVED: &str = "Saved";
 const SAVED_STILL: &str = "Saved as a still picture; a PNG keeps lava and slime moving";
-/// The timer a held press on a scroll bar's track scrolls on by.
-const SCROLL: u64 = 1;
+/// What it says to a save of a drawing that has nothing on it.
+const NOTHING: &str = "There is nothing to save yet. Draw something first";
 /// The timer that shows a tooltip once the pointer has rested.
 const TIP: u64 = 2;
-/// `SCROLL`, for the sidebar's own scroll bar.
+/// The timer that a held press on the track of the sidebar's scroll bar scrolls on by.
 const PEOPLE: u64 = 3;
 
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog around a form, its
@@ -208,12 +218,32 @@ fn save_kinds() -> Vec<FileKind> { vec![FileKind::new("PNG image", &["png"]), Fi
 /// The colours the colour popover shows: the hue, the saturation and the value chosen, the
 /// chosen swatch, the recent colors, and the texture; and the letters' font and size.
 type Colors = (u16, u8, u8, Option<[u8; 3]>, [[u8; 3]; 8], u8, (usize, usize));
+/// A question of a save about the file at `path`. With `large` it is whether a smaller picture will do, for a save that
+/// does that about a file at its path.
+struct Asking { dialog: Dialog, path: Option<PathBuf>, large: Option<Over> }
+impl Asking {
+    const CANCEL: u32 = 0;
+    const SMALLER: u32 = 1;
+    fn too_large((w, h): (i32, i32), window: Rect) -> Dialog {
+        let grouped = |n: i32| { let mut text = n.to_string(); let mut at = text.len(); while at > 3 { at -= 3; text.insert(at, ','); } text };
+        Dialog::new("This drawing is too large for one picture", &format!("It is {} by {} pixels, more than other programs can open. Gus Kit can save a smaller picture of it. Nothing is lost: here it opens again as large as it is now.", grouped(w), grouped(h)))
+            .button(Self::CANCEL, "Cancel", Kind::Cancel)
+            .button(Self::SMALLER, "Save Smaller Picture", Kind::Default)
+            .open(window, Theme::active())
+    }
+}
 struct App {
     layout: Layout,
-    /// The window's size: only its view of the image takes the pointer.
+    /// The window's size.
     window: (u32, u32),
+    /// The part of the drawing that this user sees, what the window shows of it, and what moves the one over the other.
+    view: View, screen: Screen, travel: Travel,
+    /// Where the pointer is, in device pixels.
+    pointed: (i32, i32),
+    /// The part of the drawing from its middle on that a test suite asked to see and to have told, if one did.
+    stage: Option<(i32, i32)>,
     damage: Option<Clip>,
-    width: usize, height: usize, history: History<Drawing>, clean: [u8; 32],
+    history: History<Drawing>, clean: [u8; 32],
     tool: usize, hue: u16, sat: u8, val: u8,
     /// How wide each tool's line is, and the style of its shapes, once somebody chose one.
     widths: [i32; NAMES.len()], styles: [Option<Style>; NAMES.len()],
@@ -240,8 +270,8 @@ struct App {
     known: Option<file_io::Known>,
     message: String, picker: Option<FilePicker>, picking: Picking,
     file_io: file_io::State,
-    /// Save's question about another file at the drawing's name, and that name.
-    asking: Option<(Dialog, PathBuf)>,
+    /// Save's question about another file at the drawing's name, or about a drawing that is too large for a picture.
+    asking: Option<Asking>,
     /// Whether the picker named the save under way, which it then asks about.
     picked: bool,
     /// The file the open question is about: Replace is about this one alone.
@@ -251,14 +281,13 @@ struct App {
     palette: Option<(u16, Surface)>,
     /// The palette's retained controls, and the choices they show.
     controls: Option<(panel::Controls, Surface)>,
-    canvas_surface: Option<(Canvas, Surface)>,
-    /// What moves on the screen, and its moment that `canvas_surface` shows.
-    living: Living, shown: u32,
+    /// What moves on the screen, and the strokes and shapes that are being drawn.
+    living: Living, progress: Progress,
     /// The slime and the lava that somebody pulls or that still wobbles.
     jiggle: Jiggle,
     sounds: Sounds,
-    /// What the Select tool chose, and the picture with what is in hand.
-    select: Select,
+    /// What the Select tool chose, and the things that this user and the others have in hand, as they are there.
+    select: Select, hands: Vec<(Id, Thing)>,
     session: Option<collab::Session>,
     /// The session that is being joined, while the window still has its own drawing.
     joining: Option<Joining>,
@@ -271,14 +300,26 @@ struct App {
     group: Option<Group>,
 }
 impl App {
+    /// A window of that size with an empty drawing.
+    fn new(layout: Layout, window: (u32, u32)) -> Self {
+        let drawing = Drawing::default();
+        Self {
+            layout, window, view: View::new(part_of(layout.view), layout.scale), screen: Screen::default(), travel: Travel::default(), pointed: (-1, -1), stage: None, damage: None,
+            clean: drawing.state(), history: History::new(drawing), tool: 0, hue: 0, sat: 0, val: 0, widths: FIRST_WIDTHS, styles: Default::default(), texture: 0,
+            text: None, faces: Faces::default(), font: 0, letters: 3, stroke: None, aim: (0, 0), polygon: None,
+            selected_color: None, recent: [[0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255], [128, 128, 128]], quit: false,
+            sheet: None, pictures: sheet::Pictures::default(), confirm: None, panel: Panel::new(&layout), file: None, known: None,
+            message: String::new(), picker: None, picking: Picking::default(), file_io: file_io::State::default(), asking: None, picked: false, seen: None, keeper: Keeper::default(),
+            palette: None, controls: None, living: Living::default(), progress: Progress::default(), jiggle: Jiggle::default(), sounds: Sounds::default(),
+            select: Select::default(), hands: Vec::new(), session: None, joining: None, cursors: Cursors::default(), tree_stale: true, session_dialog: None, group: None,
+        }
+    }
     fn resize_view(&mut self, width: u32, height: u32) {
         self.window = (width, height);
-        // The picker is laid out inside the client, so a resize lays it out again. The image
-        // stays scrolled as far as the new view lets it.
-        let (across, down) = self.layout.scroll.offset();
+        // The picker is laid out inside the client, so a resize lays it out again. The drawing stays where it is, and
+        // more or less of it shows.
         self.layout = Group::layout(self.group.as_ref(), self.layout.scale as u32, width, height);
-        self.layout.scroll.set_content(self.width as i32, self.height as i32);
-        self.layout.scroll.set_offset(across, down);
+        self.view.set_window(part_of(self.layout.view));
         self.panel.lay_out(&self.layout, Theme::active());
         self.lay_out_people();
         self.cursors.measure_again();
@@ -287,69 +328,43 @@ impl App {
         if let Some(d) = &mut self.session_dialog { d.dialog.layout(window); }
         if let Some(q) = &mut self.confirm { q.dialog.layout(window); }
         if let Some(sheet) = &mut self.sheet { sheet.lay_out(window, Theme::active()); }
-        if let Some((d, _)) = &mut self.asking { d.layout(window); }
-        if self.session.is_some() { return; }
-        let (width, height) = self.layout.content_size(width, height);
-        self.width = self.width.max(width);
-        self.height = self.height.max(height);
-        if let Some(clean) = self.history.clean_after_grow(self.width, self.height, self.clean) { self.clean = clean; }
-        self.history.grow(self.width, self.height);
+        if let Some(asking) = &mut self.asking { asking.dialog.layout(window); }
     }
-    // The retained canvas is the last rendered image. Session metadata alone
-    // changes status; Apply/Undo add only rows whose pixels actually changed.
+    /// What an event may have changed beside the drawing, whose own changes the screen finds: the status line, what is
+    /// being drawn, and the marks round the selected thing.
     fn content_damage(&self) -> Clip {
-        let l = self.layout;
-        let r = l.status;
-        let mut damage = Clip::new(r.x,r.y,r.w,r.h);
-        if let Some((previous,_)) = &self.canvas_surface {
-            let (old_w,old_h) = previous.dimensions();
-            let (new_w,new_h) = self.picture().dimensions();
-            if (old_w,old_h) != (new_w,new_h) {
-                // Both images' frames, which lie a hairline outside them, move too.
-                let r = l.canvas(old_w.max(new_w),old_h.max(new_h));
-                damage = union(damage,Clip::new(r.x-l.line,r.y-l.line,r.w+2*l.line,r.h+2*l.line));
-            } else {
-                self.picture().render_changes(previous, |x,y,w,_| {
-                    let r = l.canvas_part(x as i32, y as i32, w as i32, 1);
-                    damage = union(damage,Clip::new(r.x,r.y,r.w,r.h));
-                });
-            }
-        } else {
-            let r = l.canvas(self.width,self.height);
-            damage = union(damage,Clip::new(r.x-l.line,r.y-l.line,r.w+2*l.line,r.h+2*l.line));
-        }
-        if let Some(r) = self.stroke_bounds().into_iter().chain(self.marks_damage()).reduce(union) {
-            let r = l.canvas_part(r.x, r.y, r.w, r.h);
-            damage = union(damage,Clip::new(r.x,r.y,r.w,r.h));
-        }
-        damage
+        self.stroke_bounds().into_iter().chain(self.select.marked).chain(self.marks_bounds()).fold(part_of(self.layout.status), union)
     }
-    /// The part of the image where the box round the selected thing changed since the last frame.
+    /// The part of the window where the box round the selected thing changed since the last frame.
     fn marks_damage(&self) -> Option<Clip> {
         let now = self.marks_bounds();
-        // It can be another thing with the same box, whose handles are others.
-        if now == self.select.marked && self.select.grip().is_none() { return now.filter(|_| self.select.changed.is_some()); }
-        self.select.marked.into_iter().chain(now).reduce(union)
+        if now == self.select.marked { None } else { self.select.marked.into_iter().chain(now).reduce(union) }
     }
-    /// The drawing as the window shows it: with what is in somebody's hand, and with the text that is being written.
-    fn picture(&self) -> &Canvas {
-        self.text.as_ref().and_then(Text::picture).or_else(|| self.select.lift.as_ref().map(scene::lift::Lift::picture)).unwrap_or_else(|| self.canvas())
+    /// The drawing as the window shows it, but for what is in hand: with the text that is being written.
+    fn picture(&mut self) -> Drawing {
+        let paint = self.paint();
+        let Some(mut text) = self.text.take() else { return self.canvas().clone() };
+        let shown = text.on(self.canvas(), paint);
+        self.text = Some(text);
+        shown
     }
-    /// Bring the picture up to date, after the drawing, what is in hand, or the paint may have changed.
+    /// Bring the window's picture of the drawing up to date. Returns the parts of the window that changed.
+    fn show(&mut self) -> Result<Vec<Clip>, String> {
+        let drawing = self.picture();
+        let mut parts = self.screen.follow(&drawing, self.hands.clone(), &self.view)?;
+        parts.extend(self.point_back());
+        Ok(parts)
+    }
+    /// After a frame that the graphics card refused: what it should have drawn may be missing, so the next one makes all
+    /// of it again, with less memory for what moves.
+    fn start_over(&mut self) {
+        (self.screen, self.controls, self.palette) = Default::default();
+        self.living.yield_room();
+    }
+    /// Take in what the drawing and the hands have come to.
     fn bring_up(&mut self) {
         self.check_selection();
-        let held = self.held();
-        if self.select.lift.is_some() || !held.is_empty() {
-            let old = self.select.lift.take();
-            let (lift, changed) = self.canvas().lift(old, held);
-            self.select.lift = lift;
-            let (x, y) = (self.canvas().picture().x, self.canvas().picture().y);
-            self.select.changed = self.select.changed.into_iter().chain(changed.into_iter().map(|a| Clip::new(a.x - x, a.y - y, a.w, a.h))).reduce(union);
-        }
-        let Some(mut text) = self.text.take() else { return };
-        let paint = self.paint();
-        text.show(self.select.lift.as_ref().map_or_else(|| self.canvas().canvas(), scene::lift::Lift::picture), paint);
-        self.text = Some(text);
+        self.hands = self.held();
     }
     /// The things that this user and the others have in hand, as they are there. On one that two hands have, this user
     /// sees the own hand; on the drawing the last to let go wins.
@@ -365,7 +380,7 @@ impl App {
     /// The thing that is selected, while the Select tool is chosen.
     fn selected(&self) -> Option<Id> { self.select.id.filter(|_| self.tool == SELECT) }
     /// A thing as the window shows it.
-    fn shown(&self, id: Id) -> Option<&Thing> { self.select.lift.as_ref().and_then(|lift| lift.thing(id)).or_else(|| self.whole().thing(id).map(|thing| &**thing)) }
+    fn shown(&self, id: Id) -> Option<&Thing> { self.hands.iter().find(|(held, _)| *held == id).map(|(_, thing)| thing).or_else(|| self.whole().thing(id).map(|thing| &**thing)) }
     /// Let go of what is not there any more, and have the palette show the color of what is selected.
     fn check_selection(&mut self) {
         if let Some(sent) = self.select.hold.as_ref().and_then(|hold| hold.sent) {
@@ -425,17 +440,17 @@ impl App {
         self.deselect();
         self.put(vec![DrawOp::Change { thing: id, change: Change::Remove }]);
     }
-    /// The left button and the pointer over the image while the Select tool is chosen.
+    /// The left button and the pointer over the drawing while the Select tool is chosen.
     fn select_at(&mut self, input: &InputState, x: i32, y: i32) {
-        let (r, s, picture) = (self.layout.canvas(self.width, self.height), self.layout.scale, self.canvas().picture());
-        let at = (picture.x + (x - r.x).div_euclid(s), picture.y + (y - r.y).div_euclid(s));
+        let (on, there) = (self.view.has(x, y), self.at_edge((x, y)));
+        let at = self.view.place(there.0, there.1);
         let ready = self.takes_strokes();
         if input.mouse_pressed {
-            if self.point(x, y).is_none() { return; }
+            if !on { return; }
             self.commit();
             // What was in hand is on the drawing now, and in a session it still shows.
             self.bring_up();
-            let taken = ready.then(|| self.select.take(self.whole(), self.select.id.and_then(|id| self.shown(id)), at)).flatten();
+            let taken = ready.then(|| self.select.take(self.whole(), self.select.id.and_then(|id| self.shown(id)), &self.view, there)).flatten();
             let Some((id, grip)) = taken else { return self.deselect() };
             if self.select.id != Some(id) { self.select_thing(id); }
             let Some(start) = self.shown(id).cloned() else { return };
@@ -444,14 +459,14 @@ impl App {
             self.select.press(id, grip, at, start, shows);
         } else if self.select.drags() && (input.mouse_down || input.mouse_released) {
             self.aim = at;
-            self.select.go(at, self.picking.regular, picture);
+            self.select.go(at, self.picking.regular, &self.view);
             if input.mouse_released {
                 if let Some(over) = self.select.release() { self.select_thing(over); }
                 self.commit();
             }
         }
-        let over = || self.select.take(self.canvas(), self.select.id.and_then(|id| self.shown(id)), at).map(|(_, grip)| grip);
-        if let Some(grip) = self.select.grip().or_else(|| if ready && self.point(x, y).is_some() { over() } else { None }) { libbui::pointer::want(grip.pointer()); }
+        let over = || self.select.take(self.canvas(), self.select.id.and_then(|id| self.shown(id)), &self.view, there).map(|(_, grip)| grip);
+        if let Some(grip) = self.select.grip().or_else(|| if ready && on { over() } else { None }) { libbui::pointer::want(grip.pointer()); }
     }
     /// A key for the selected thing; returns whether it took it.
     fn select_key(&mut self, input: &libbui::KeyInput<'_>) -> bool {
@@ -465,9 +480,9 @@ impl App {
             _ => return false,
         };
         if !self.takes_strokes() || self.select.drags() { return true; }
-        let far = if self.picking.held.shift { 10 } else { 1 };
-        let picture = self.canvas().picture();
-        if let Some(thing) = self.selected().and_then(|id| self.shown(id)).cloned() { self.select.nudge(&thing, (by.0 * far, by.1 * far), picture); }
+        // From far off a step is as large as it can be seen.
+        let far = self.view.units(1).max(1) * if self.picking.held.shift { 10 } else { 1 };
+        if let Some(thing) = self.selected().and_then(|id| self.shown(id)).cloned() { self.select.nudge(&thing, (by.0 * far, by.1 * far)); }
         true
     }
     /// A choice in the palette while a thing is selected changes that thing. Returns whether it was one for it.
@@ -508,7 +523,7 @@ impl App {
     fn status_kind(&self) -> StatusKind {
         match self.status() {
             SAVED => StatusKind::Success,
-            SAVED_STILL | file_io::EARLIER_SAVED | file_io::EARLIER_KEPT | group::KEPT => StatusKind::Note,
+            SAVED_STILL | file_io::EARLIER_SAVED | file_io::EARLIER_KEPT | group::KEPT | NOTHING => StatusKind::Note,
             text if text == CORNERS || self.file_busy() || text != self.message => StatusKind::Note,
             _ => StatusKind::Error,
         }
@@ -525,20 +540,26 @@ impl App {
     /// The drawing with what this user did that a session's host has not answered yet: what there is to
     /// save, and to lose.
     fn whole(&self) -> &Drawing { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| s.core.model.whole()) }
-    fn dirty(&self) -> bool { self.whole().state() != self.clean }
+    /// Whether there is work to lose. A drawing without a name that has nothing on it is none.
+    fn dirty(&self) -> bool { self.whole().state() != self.clean && (self.file.is_some() || !self.whole().is_bare()) }
     /// Whether a picker or a dialog lies over the drawing.
     fn covered(&self) -> bool { self.picker.is_some() || self.session_dialog.is_some() || self.sheet.is_some() || self.confirm.is_some() || self.asking.is_some() }
     /// Keep the drawing's unsaved state, if it has one: before something takes its place, and while
     /// it is drawn on once a minute.
     fn keep(&mut self) {
         if !self.dirty() { return; }
-        // Cloning a canvas shares its pixels.
-        let image = self.whole().clone();
-        self.keeper.keep(&image, self.file.as_deref(), Instant::now());
+        // Cloning a drawing shares all that is on it.
+        let (image, look) = (self.whole().clone(), self.look_kept());
+        self.keeper.keep(&image, look, self.file.as_deref(), Instant::now());
     }
+    /// Where the user looks, as a file has it.
+    fn look_kept(&self) -> file_io::Look { let Sight { at, zoom } = self.sight(); file_io::Look { at, zoom } }
+    /// How far a polygon's clicks reach at this zoom.
+    fn polygon_reach(&self) -> Reach { Reach::new(|units| self.view.units(units)) }
     /// Keep each drawing that somebody in the session cleared for a new one, and the last state of a session that
     /// ended. What this user has in hand stays with the drawing it was begun on. Returns whether there was a new one.
     fn keep_session(&mut self) -> bool {
+        let look = self.look_kept();
         let Some(session) = &mut self.session else { return false };
         let model = &mut session.core.model;
         let ended = model.state == "disconnected";
@@ -553,7 +574,7 @@ impl App {
                 for op in hand.iter().flatten() { image.act_alone(op); }
                 self.file_io.leave();
             }
-            if image.state() != self.clean { self.keeper.keep(&image, self.file.as_deref(), Instant::now()); }
+            if image.state() != self.clean { self.keeper.keep(&image, look, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
             // The file holds the drawing that was cleared: a save of the new one asks.
             self.known = None;
@@ -612,16 +633,24 @@ impl App {
                 }
             }
             unsaved::Pending::New => self.begin(Vec::new()),
-            unsaved::Pending::Template(i) => { self.faces.load(); self.begin(templates::TEMPLATES[i].ops((self.width, self.height), &self.faces)); }
+            unsaved::Pending::Template(i) => { self.faces.load(); let ops = templates::TEMPLATES[i].ops(self.first_view(), &self.faces); self.begin(ops); }
             unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
         }
+    }
+    /// The part of a new drawing that the window shows.
+    fn first_view(&self) -> Area {
+        let mut view = self.view;
+        if self.stage.is_some() { view.start_at((0, 0)); } else { view.home(); }
+        let (w, h) = self.stage.unwrap_or((view.window.w / view.scale, view.window.h / view.scale));
+        let (x, y) = view.place(view.window.x, view.window.y);
+        Area::new(x, y, w.max(1), h.max(1))
     }
     /// A new drawing with no name takes the place of the one there is: bare paper, and what `ops` draw on it.
     fn begin(&mut self, ops: Vec<DrawOp>) {
         self.deselect();
         // The drawing that a session left behind when it ended is this window's own again.
         if self.live().is_none() { if let Some(ended) = self.session.take() { (self.history, self.cursors) = (History::new(ended.core.model.whole().clone()), self.fresh_cursors()); } }
-        let mut drawing = Drawing::new(self.width, self.height);
+        let mut drawing = Drawing::default();
         for op in &ops { drawing.act_alone(op); }
         // Nobody has drawn on it yet, so there is no work to lose.
         self.clean = drawing.state();
@@ -631,7 +660,7 @@ impl App {
         self.keeper.next_drawing();
         self.file_io.leave();
         self.file = None; self.known = None; self.message.clear();
-        self.layout.scroll.set_offset(0, 0);
+        self.look_home();
     }
     /// What a key or the pointer did in the sheet of templates.
     fn sheet_answer(&mut self, answer: Answer) {
@@ -673,13 +702,11 @@ impl App {
         self.step(step);
         true
     }
-    /// Take in what the file worker, the picker, and a finished save brought since the last frame,
-    /// and give the scroll view the image's size, which they or a session can have changed.
+    /// Take in what the file worker, the picker, and a finished save brought since the last frame.
     /// Returns whether the window changed.
     fn settle(&mut self) -> bool {
         let (read, picked) = (self.poll_file_io(), self.poll_picker());
         let asked = self.settle_question() | self.keep_up();
-        self.layout.scroll.set_content(self.width as i32, self.height as i32);
         read || picked || asked
     }
     fn title(&self) -> String { self.title_among().unwrap_or_else(|| window_title(self.live().map(|s| s.core.model.name.as_str()), self.file.as_deref())) }
@@ -688,10 +715,16 @@ impl App {
     fn answer(&mut self, event: DialogEvent) {
         if self.asking.is_some() {
             let DialogEvent::Chose(choice) = event else { return };
-            let Some((_, path)) = self.asking.take() else { return };
-            return match choice {
-                replace::REPLACE => self.replace(path, None),
-                replace::KEEP_BOTH => self.save_named(path, Over::KeepBoth),
+            let Some(Asking { path, large, .. }) = self.asking.take() else { return };
+            return match (large, path, choice) {
+                (Some(over), path, Asking::SMALLER) => {
+                    // Only a PNG can hold the drawing beside its picture.
+                    let path = path.map(|path| if file_io::holds_all(&path) { path } else { path.with_extension("png") });
+                    if let Some(q) = &mut self.confirm { q.named(); }
+                    self.save_to(path, over, true);
+                }
+                (None, Some(path), replace::REPLACE) => self.replace(path, None),
+                (None, Some(path), replace::KEEP_BOTH) => self.save_named(path, Over::KeepBoth),
                 _ => self.unnamed(),
             };
         }
@@ -709,7 +742,7 @@ impl App {
     /// file there, the unsaved-changes question while it asks (while its save runs, no dialog
     /// takes input), then the session form. The picker's own questions are the picker's.
     fn dialog_mut(&mut self) -> Option<&mut Dialog> {
-        if let Some((dialog, _)) = &mut self.asking { return Some(dialog); }
+        if let Some(asking) = &mut self.asking { return Some(&mut asking.dialog); }
         if let Some(q) = self.confirm.as_mut().filter(|q| q.shown()) {
             return (q.phase == unsaved::Phase::Asking).then_some(&mut q.dialog);
         }
@@ -720,22 +753,19 @@ impl App {
         if let Some(sheet) = &self.sheet { sheet.draw(fb, &self.pictures, theme); }
         if let Some(d) = &self.session_dialog { d.dialog.draw(fb, theme); }
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
-        if let Some((d, _)) = &self.asking { d.draw(fb, theme); }
+        if let Some(asking) = &self.asking { asking.dialog.draw(fb, theme); }
     }
-    fn draw_bars(&self, fb: &mut Surface, theme: &Theme) { self.layout.scroll.draw(fb, theme); }
-    /// The file's name and what last happened, up to the window's right edge.
-    fn status_row(&self, theme: &Theme) -> StatusRow {
+    /// The file's name and what last happened, up to the zoom's control.
+    fn status_row(&self) -> StatusRow {
         let l = &self.layout;
-        let row = l.logical(l.status);
-        let right = self.logical_window().w - theme.space.l;
-        StatusRow::new(Rect::new(row.x, row.y, right - row.x, row.h), 2 * l.grid.step, self.status_kind(), self.status())
+        StatusRow::new(l.logical(l.status), 2 * l.grid.step, self.status_kind(), self.status())
     }
     /// The file's name as the status row has room for it, in the font and size `draw_label` draws.
     fn fit_name(&self, font: Option<&mut CachedFont>, size: f32, name: &str, theme: &Theme) -> String {
         let s = self.layout.scale;
         let (size, raster) = libbui::text::scaled_font(size, s as u32);
         let logical = |width: i32| (width + s - 1) / s;
-        let row = self.status_row(theme);
+        let row = self.status_row();
         match font {
             Some(font) => row.name(name, "\u{2026}", theme, |text| logical(ttf_font::text_width(font, text, size))),
             // The bitmap font has no ellipsis.
@@ -745,7 +775,7 @@ impl App {
     /// Say what last happened, after a name `name_w` pixels wide.
     fn draw_status(&self, fb: &mut Surface, name_w: i32, theme: &Theme) {
         let s = self.layout.scale;
-        self.status_row(theme).draw(fb, (name_w + s - 1) / s, theme);
+        self.status_row().draw(fb, (name_w + s - 1) / s, theme);
     }
     /// Draw the buttons and the slider on the palette's retained surface.
     fn draw_controls(&self, fb: &mut Surface, theme: &Theme) {
@@ -767,6 +797,7 @@ impl App {
         if !self.place_all() { return; }
         // The drawing stays as it is until the host's is here.
         if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }
+        if matches!(action, SAVE | SAVE_AS) && !self.can_save() { return; }
         match action {
             HOST_SESSION if self.can_host() => {
                 self.come_back();
@@ -842,7 +873,6 @@ impl App {
     fn attach_session(&mut self, session: collab::Session, host: bool) {
         // The things have other numbers from now on.
         self.deselect();
-        self.select.lift = None;
         if !host {
             self.keep();
             self.keeper.next_drawing();
@@ -850,9 +880,10 @@ impl App {
             self.file = None;
             self.known = None;
             let model = &session.core.model;
-            (self.width, self.height) = (model.width(), model.height());
             // On an empty drawing nobody has any work to lose.
             if model.canvas.is_empty() { self.clean = model.canvas.state(); }
+            // The view begins where the host looks.
+            if self.stage.is_some() { self.look_home(); } else { self.look_from(model.sight); }
         }
         self.session = Some(session); self.cursors = self.fresh_cursors(); self.session_dialog = None; self.message.clear();
     }
@@ -861,19 +892,25 @@ impl App {
         self.message = match self.file_io.queue(request) { Ok(status) => status.into(), Err(e) => e };
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
-    fn save_to(&mut self, path: Option<PathBuf>, over: Over) {
+    fn save_to(&mut self, path: Option<PathBuf>, over: Over, smaller: bool) {
         let known = self.known.filter(|_| path == self.file);
-        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), width: self.width, height: self.height, over, known });
+        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), smaller, over, known });
+    }
+    /// Whether there is anything to save; the status line says so if not.
+    fn can_save(&mut self) -> bool {
+        let any = !self.whole().is_bare();
+        if !any { self.message = NOTHING.into(); }
+        any
     }
     fn save(&mut self) {
         self.picked = false;
-        self.save_to(self.file.clone(), Over::Ask);
+        self.save_to(self.file.clone(), Over::Ask, false);
     }
     /// Save to the name the picker or a question's answer gave, for the unsaved-changes question
     /// when that asked.
     fn save_named(&mut self, path: PathBuf, over: Over) {
         if let Some(q) = &mut self.confirm { q.named(); }
-        self.save_to(Some(path), over);
+        self.save_to(Some(path), over, false);
     }
     /// The user agreed to replace the file at `path`: the one the save found there, or else the one
     /// the picker's listing showed.
@@ -897,7 +934,7 @@ impl App {
             if let Some(picker) = &mut self.picker { picker.ask_replace(path.as_os_str().as_bytes()); }
         } else {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.asking = Some((Dialog::replace_existing(&name).open(self.logical_window(), Theme::active()), path));
+            self.asking = Some(Asking { dialog: Dialog::replace_existing(&name).open(self.logical_window(), Theme::active()), path: Some(path), large: None });
         }
     }
     fn start_file_io(&mut self) -> bool {
@@ -906,18 +943,26 @@ impl App {
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
             Ok(file_io::Completion::Saved { path, clean, known, still }) => { self.clean = clean; self.file = Some(path); self.known = Some(known); self.message = if still { SAVED_STILL } else { SAVED }.into(); }
-            Ok(file_io::Completion::Opened { path, mut image, message, known }) => {
+            Ok(file_io::Completion::Opened { path, image, look, known }) => {
                 self.deselect();
                 self.keep();
                 self.keeper.next_drawing();
                 self.close_session();
-                let (width, height) = image.dimensions();
-                self.width = self.width.max(width); self.height = self.height.max(height);
-                image.grow(self.width, self.height);
-                self.history.grow(self.width, self.height);
+                let used = image.used();
                 self.clean = image.state(); self.history.push(image);
-                self.file = Some(path); self.known = Some(known); self.message = message;
-                self.layout.scroll.set_offset(0, 0);
+                self.file = Some(path); self.known = Some(known); self.message.clear();
+                // A drawing opens as its user looked at it, and a picture from elsewhere with its middle in the view.
+                match (look, used) {
+                    _ if self.stage.is_some() => self.look_home(),
+                    (Some(look), _) => self.look_from(Sight { at: look.at, zoom: look.zoom }),
+                    (None, Some(used)) => self.view.go_to(used, true),
+                    (None, None) => self.look_home(),
+                }
+            }
+            Ok(file_io::Completion::TooLarge { path, over, size }) => {
+                if let Some(q) = &mut self.confirm { q.renaming(); }
+                self.message.clear();
+                self.asking = Some(Asking { dialog: Asking::too_large(size, self.logical_window()), path, large: Some(over) });
             }
             Ok(file_io::Completion::Exists { path, seen }) => self.ask_replace(path, seen),
             // The drawing that is here now has no file by it.
@@ -989,13 +1034,8 @@ impl App {
             PickerEvent::Cancel | PickerEvent::None => self.unnamed(),
         }
     }
-    /// The image's pixel under `(x, y)`, where the window shows it: the image past the view,
-    /// which paint and the published tree both clip away, takes no stroke.
-    fn point(&self, x: i32, y: i32) -> Option<Point> {
-        let (w, h) = self.window;
-        self.layout.view(w as i32, h as i32).contains(x, y).then_some(())?;
-        self.layout.point(x, y, self.width, self.height)
-    }
+    /// The pixel of the drawing under `(x, y)`, where the window shows one.
+    fn point(&self, x: i32, y: i32) -> Option<Point> { self.view.point(x, y) }
     /// Tell the others in the session where the pointer is, at a device pixel, and what is being
     /// drawn. While something lies `over` the image, it is not on it.
     fn tell(&mut self, now: Instant, (x, y): (i32, i32), over: bool) {
@@ -1018,58 +1058,45 @@ impl App {
     /// Move the others' pointers on; returns the part of the window that changed.
     fn follow(&mut self, now: Instant, font: &mut Option<CachedFont>) -> Option<Clip> {
         let pointers = self.follow_pointers(now, font);
-        if self.select.lift.is_none() && self.cursors.held().next().is_none() { return pointers; }
+        if self.hands.is_empty() && self.cursors.held().next().is_none() { return pointers; }
         // What the others have in hand went on too.
         self.bring_up();
-        let (l, (w, h)) = (self.layout, self.window);
-        let hands = self.select.changed.take().into_iter().chain(self.marks_damage()).reduce(union).map(|r| l.canvas_part(r.x, r.y, r.w, r.h).intersection(l.view(w as i32, h as i32)));
-        hands.map(|r| Clip::new(r.x, r.y, r.w, r.h)).filter(|r| !r.is_empty()).into_iter().chain(pointers).reduce(union)
+        self.marks_damage().into_iter().chain(pointers).reduce(union)
     }
     fn follow_pointers(&mut self, now: Instant, font: &mut Option<CachedFont>) -> Option<Clip> {
         let session = self.session.as_mut()?;
-        let (l, model) = (&self.layout, &mut session.core.model);
-        let r = l.canvas(model.width(), model.height());
-        let place = cursors::Place { image: (r.x, r.y), view: l.view(self.window.0 as i32, self.window.1 as i32), scale: l.scale };
-        self.cursors.step(now, model, place, |name| {
-            let (size, raster) = libbui::text::scaled_font(cursors::LABEL_SIZE, l.scale as u32);
-            font.as_mut().map_or_else(|| (name.len() * bitmap_font::metrics_at(raster).char_width) as i32, |font| ttf_font::text_width(font, name, size))
-        })
+        let scale = self.layout.scale;
+        self.cursors.step(now, &mut session.core.model, &self.view, |name| label_width(font.as_mut(), cursors::LABEL_SIZE, scale, name))
     }
-    /// The left button and the pointer over the image while the Pull tool is chosen.
+    /// The left button and the pointer over the drawing while the Pull tool is chosen.
     fn pull_at(&mut self, input: &InputState, x: i32, y: i32) {
         let on = self.point(x, y);
-        let slime = on.is_some_and(|(x, y)| self.canvas().materials().is_some_and(|m| m[y as usize * self.width + x as usize] != 0));
+        let slime = on.is_some_and(|(x, y)| self.canvas().part(Area::new(x, y, 1, 1)).materials().is_some_and(|m| m[0] != 0));
         if slime || self.jiggle.held.is_some() { libbui::pointer::want(libbui::pointer::Shape::Hand); }
         if input.mouse_pressed && self.takes_strokes() { self.jiggle.held = on.map(|at| (at, at)); }
         if !input.mouse_down { self.jiggle.held = None; }
-        // A hand that leaves the image pulls along its edge.
-        let r = self.layout.canvas(self.width, self.height);
-        let to = |v: i32, origin: i32, size: usize| (v - origin).div_euclid(self.layout.scale).clamp(0, size as i32 - 1);
-        if let Some((_, at)) = &mut self.jiggle.held { *at = (to(x, r.x, self.width), to(y, r.y, self.height)); }
+        // A hand that leaves the view pulls along its edge.
+        let to = self.nearest_place((x, y));
+        if let Some((_, at)) = &mut self.jiggle.held { *at = to; }
     }
     /// Let the slime and the lava go on to `now`: to where the hands pull them, or back. Returns the part of the
     /// window to draw again.
-    fn wobble(&mut self, now: Instant) -> Option<Clip> {
-        let part = self.jiggle.advance(now, (self.width, self.height))?;
-        let (w, h) = self.window;
-        let (r, view) = (self.layout.canvas_part(part.x, part.y, part.w, part.h), self.layout.view(w as i32, h as i32));
-        let shown = r.intersection(view);
-        Some(Clip::new(shown.x, shown.y, shown.w, shown.h)).filter(|r| !r.is_empty())
-    }
+    fn wobble(&mut self, now: Instant) -> Option<Clip> { self.jiggle.go_on(now, &self.view).filter(|r| !r.is_empty()) }
     /// Take in who pulls at what now.
     fn feel(&mut self, now: Instant) {
         if self.covered() { self.jiggle.held = None; }
-        let picture = self.picture().clone();
-        self.jiggle.follow(now, &picture, self.cursors.pulls());
+        let picture = self.picture();
+        self.jiggle.feel(now, &picture, &self.view, self.cursors.pulls());
     }
     /// The stroke goes on to `point`, or the shape's other end does, with Shift where it stays regular.
     fn reach(&mut self, point: Point) {
         self.aim = point;
-        let (tool, shift, size) = (self.tool, self.picking.regular, (self.width, self.height));
+        let (tool, shift) = (self.tool, self.picking.regular);
         let Some(stroke) = &mut self.stroke else { return };
-        if matches!(tool, 0 | 1 | 5 | 6) { return stroke.push(point); }
+        // A hand that rests in a pixel adds nothing to a path.
+        if matches!(tool, 0 | 1 | 6) { if stroke.last() != Some(&point) { stroke.push(point); } return; }
         stroke.truncate(1);
-        stroke.push(if shift { regular(tool, stroke[0], point, size) } else { point });
+        stroke.push(if shift { regular(tool, stroke[0], point) } else { point });
     }
     /// Those keys are down now; returns whether what is being drawn follows them.
     fn hold(&mut self, held: Held) -> bool {
@@ -1078,10 +1105,10 @@ impl App {
         self.picking.held = held;
         let before = self.drawing().map(<[Point]>::to_vec);
         if self.stroke.as_ref().is_some_and(|points| self.stroke_of(points).is_shape()) { self.reach(self.aim); }
-        let (shift, size) = (self.picking.regular, (self.width, self.height));
-        if let Some(polygon) = &mut self.polygon { polygon.turn(shift, size); }
+        let shift = self.picking.regular;
+        if let Some(polygon) = &mut self.polygon { polygon.turn(shift); }
         let hand = self.select.hold.clone();
-        if self.select.drags() { self.select.go(self.aim, shift, self.canvas().picture()); }
+        if self.select.drags() { self.select.go(self.aim, shift, &self.view); }
         before.as_deref() != self.drawing() || hand != self.select.hold
     }
     /// What the tool draws with those points.
@@ -1143,18 +1170,18 @@ impl App {
         for ops in hand { self.put(ops); }
         all
     }
-    /// The left button and the pointer over the image while the Polygon tool is chosen.
+    /// The left button and the pointer over the drawing while the Polygon tool is chosen.
     fn corner_at(&mut self, input: &InputState, x: i32, y: i32) {
-        let (on, shift, size) = (self.point(x, y), self.picking.regular, (self.width, self.height));
+        let (on, near, shift, reach) = (self.point(x, y), self.nearest_place((x, y)), self.picking.regular, self.polygon_reach());
         let Some(polygon) = &mut self.polygon else {
             let ready = self.takes_strokes();
             if let Some(point) = on.filter(|_| input.mouse_pressed && ready) {
-                self.polygon = Some(Polygon::new(point, input.time_ms));
+                self.polygon = Some(Polygon::new(point, input.time_ms, reach));
                 self.message = CORNERS.into();
             }
             return;
         };
-        if let Some(point) = on { polygon.aim(point, shift, size); }
+        if on.is_some() || polygon.is_held() { polygon.aim(near, shift, reach); }
         let step = if input.mouse_pressed && on.is_some() { polygon.press(input.time_ms) } else if input.mouse_released { polygon.release() } else { return };
         match step {
             Step::Open => {}
@@ -1185,28 +1212,30 @@ impl App {
         let color = self.color();
         if color != [255; 3] && !self.recent.contains(&color) { self.recent.copy_within(0..7, 1); self.recent[0] = color; }
     }
-    /// The left button and the pointer over the image while the Text tool is chosen. A press beside
+    /// The left button and the pointer over the drawing while the Text tool is chosen. A press beside
     /// the text that is being written places it, and one with none there starts one.
     fn write_at(&mut self, input: &InputState, x: i32, y: i32) {
         let on = self.point(x, y);
         if on.is_some() { libbui::pointer::want(libbui::pointer::Shape::Text); }
-        let r = self.layout.canvas(self.width, self.height);
-        let at = ((x - r.x).div_euclid(self.layout.scale), (y - r.y).div_euclid(self.layout.scale));
+        let (at, near) = (self.nearest_place((x, y)), self.view.units(text::DRAG));
         if !input.mouse_pressed {
-            if let Some(text) = &mut self.text { if input.mouse_down { text.drag(at, &self.faces); } else { text.release(); } }
+            if let Some(text) = &mut self.text { if input.mouse_down { text.drag(at, &self.faces, near); } else { text.release(); } }
             return;
         }
         if on.is_none() { return; }
-        let f = self.text.as_ref().map(Text::frame);
+        let f = self.text.as_ref().map(|text| text.frame(self.view.units(text::PAD)));
         let inside = f.map(|f| at.0 >= f.x && at.0 < f.x + f.w && at.1 >= f.y && at.1 < f.y + f.h);
         let ready = self.takes_strokes();
         match (&mut self.text, inside) {
-            (Some(text), Some(true)) => text.press(input.time_ms, at, self.picking.held.shift),
+            (Some(text), Some(true)) => text.press(input.time_ms, at, self.picking.held.shift, near),
             (Some(_), _) => { self.place_all(); }
             // A text goes on after the end of its session, and no other one begins.
             _ if !ready => {}
             _ => {
-                self.text = Text::new(at, (self.width, self.height), &self.faces, self.font, self.letters);
+                // A line goes as far as the view does, and has some room also at the right of that.
+                let area = self.view.area();
+                let room = (area.x + area.w - at.0 - self.view.units(2 * text::PAD)).max(area.w / 3);
+                self.text = Text::new(at, room, &self.faces, self.font, self.letters);
                 if self.text.is_none() { self.message = "This machine has none of Gus Kit's fonts".into(); }
             }
         }
@@ -1217,7 +1246,13 @@ impl App {
         let clipboard = libbui::clipboard::connected();
         let wrote = text.key(input, &self.faces, || clipboard?.get(), |text| clipboard.is_some_and(|c| c.set(text)));
         if wrote == Wrote::GaveUp { self.text = None; }
+        if wrote == Wrote::Changed { self.see_caret(); }
         wrote != Wrote::NotMine
+    }
+    /// The view follows the caret of the text that is being written.
+    fn see_caret(&mut self) {
+        let caret = self.text.as_ref().map(Text::place);
+        if let Some(caret) = caret { self.view.reveal(caret); }
     }
     fn choose(&mut self, choice: Choice) {
         match choice {
@@ -1262,15 +1297,21 @@ impl App {
         if self.tool == PULL { return self.pull_at(input, x, y); }
         if self.tool == POLYGON { return self.corner_at(input, x, y); }
         if self.tool == SELECT { return self.select_at(input, x, y); }
-        if !input.mouse_pressed { return; }
-        if self.takes_strokes() { if let Some(point) = self.point(x, y) { (self.stroke, self.aim) = (Some(vec![point]), point); } }
+        if !input.mouse_pressed || !self.takes_strokes() { return; }
+        let Some(point) = self.point(x, y) else { return };
+        // A fill is at its press alone, and done then.
+        if self.tool == FILL { let ops = self.ops(&[point]); return self.put(ops); }
+        (self.stroke, self.aim) = (Some(vec![point]), point);
     }
 }
 #[cfg(test)]
 fn menu() -> MenuBar { menu_among(false) }
-/// The menus; the sidebar has one while there are `members` to show in it.
+/// The menus; the sidebar has an item while there are `members` to show in it.
 fn menu_among(members: bool) -> MenuBar {
-    let view = members.then(|| Menu { label: b"View", items: vec![MenuItem::new(b"Sidebar", SIDEBAR, Shortcut::NONE)] });
+    let mut view = vec![MenuItem::new(b"Go to Drawing", travel::GO_THERE, Shortcut::NONE), MenuItem::new(b"Show Whole Drawing", travel::SHOW_ALL, Shortcut::NONE), MenuItem::separator(),
+        MenuItem::new(b"Zoom In", travel::NEARER, Shortcut::cmd(b'+')), MenuItem::new(b"Zoom Out", travel::FARTHER, Shortcut::cmd(b'-')), MenuItem::new(b"Actual Size", travel::TRUE_SIZE, Shortcut::cmd(b'0'))];
+    if members { view.extend([MenuItem::separator(), MenuItem::new(b"Sidebar", SIDEBAR, Shortcut::NONE)]); }
+    let view = [Menu { label: b"View", items: view }];
     let menus = vec![
         Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
@@ -1279,6 +1320,13 @@ fn menu_among(members: bool) -> MenuBar {
     let mut menu = MenuBar::new(Rect::new(0, 0, 800, 0), menus.into_iter().chain(view).collect());
     menu.layout(Theme::active()); menu
 }
+/// How wide a line of text of logical `size` is as `draw_label` draws it, in device pixels.
+fn label_width(font: Option<&mut CachedFont>, size: f32, scale: i32, text: &str) -> i32 {
+    let (size, raster) = libbui::text::scaled_font(size, scale as u32);
+    font.map_or_else(|| (text.len() * bitmap_font::metrics_at(raster).char_width) as i32, |font| ttf_font::text_width(font, text, size))
+}
+/// A rectangle of the layout as the surface has them.
+fn part_of(r: Rect) -> Clip { Clip::new(r.x, r.y, r.w, r.h) }
 /// Draw one line of text of logical `size` from `x`, its capitals centred on `row`'s middle and
 /// clipped to it; returns its width in device pixels.
 fn draw_label(fb: &mut Surface, font: Option<&mut CachedFont>, size: f32, text: &str, x: i32, row: Clip, color: Color) -> i32 {
@@ -1315,16 +1363,19 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     use breengel::tree::{Flag, Node, Role, Tree};
     let bounds = [0, 0, i64::from(win.width()), i64::from(win.height())];
     let l = app.layout;
-    let canvas = l.canvas(app.width, app.height);
-    let canvas_bounds = canvas.as_tree_rect();
+    let rect = |r: Clip| Rect::new(r.x, r.y, r.w, r.h).as_tree_rect();
+    // The part of the drawing that a suite named, with the digest of its pixels, or else the part that shows.
+    let (area, digest) = match app.stage { Some((w, h)) => { let area = Area::new(0, 0, w, h); (area, app.canvas().part(area).digest()) } None => (app.view.area(), app.canvas().state()) };
+    let canvas_bounds = if app.stage.is_some() { rect(app.view.part(Clip::new(area.x, area.y, area.w, area.h))) } else { l.view.as_tree_rect() };
     let chosen = app.chosen();
     let size = layout::LINES.iter().position(|&w| w == chosen.width).map_or_else(|| chosen.width.to_string(), |i| ["small", "medium", "large"][i].into());
-    let mut children = vec![node::canvas(canvas_bounds, app.width, app.height, app.canvas().canvas().digest()), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: &size, width: chosen.width, style: ["outline", "filled", "both"][chosen.style as usize], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
-    children[0].clip = canvas.intersection(l.view(win.width() as i32, win.height() as i32)).as_tree_rect();
+    let used = app.canvas().used().map(|a| [a.x, a.y, a.w, a.h]);
+    let mut children = vec![node::canvas(canvas_bounds, &node::Shown { place: [area.x, area.y, area.w, area.h], used, percent: app.view.percent(), digest }), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: &size, width: chosen.width, style: ["outline", "filled", "both"][chosen.style as usize], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
+    children[0].clip = l.view.as_tree_rect();
     if let Some(session)=app.told_session() { children.push(node::collab(bounds,&session.core.model)); }
     let logical = app.logical_window();
     let scaled = |mut n: Node| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n };
-    children.extend(l.scroll.bar_nodes("canvas", logical, Theme::active()).into_iter().map(scaled));
+    children.extend(app.travel_nodes());
     children.extend(menu.tree_nodes("menu", Some("root"), logical, Theme::active()).into_iter().map(scaled));
     children.extend(app.panel.nodes(chosen, logical, Theme::active()).into_iter().map(scaled));
     children.push(node::well(l.well.as_tree_rect(), app.color(), app.panel.shows(Well::Color)));
@@ -1342,14 +1393,12 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     }
     if let Some(polygon) = &app.polygon { children.push(node::polygon(canvas_bounds, polygon.corners(), polygon.closes())); }
     if let Some(text) = &app.text {
-        let f = text.frame();
-        children.push(node::text(l.canvas_part(f.x, f.y, f.w, f.h).as_tree_rect(), &text.text(), text.cursor(), text.selection()));
+        children.push(node::text(rect(app.view.part(text.frame(app.view.units(text::PAD)))), &text.text(), text.cursor(), text.selection()));
     }
     if let Some((thing, f)) = app.in_frame() {
-        let (place, corner) = (thing.place(), app.canvas().picture());
-        let part = |x: i32, y: i32, w: i32, h: i32| l.canvas_part(x - corner.x, y - corner.y, w, h);
-        let handles: Vec<_> = select::handles(thing, f).into_iter().map(|((x, y), _)| { let r = part(x, y, 1, 1); (r.x, r.y) }).collect();
-        children.push(node::selection(part(f.x, f.y, f.w, f.h).as_tree_rect(), NAMES[thing.tool()], [place.x, place.y, place.w, place.h], &thing.points().unwrap_or_default(), &handles));
+        let place = thing.place();
+        let handles: Vec<_> = select::handles(thing, f, l.scale).into_iter().map(|(at, _)| at).collect();
+        children.push(node::selection(rect(Clip::new(f.x, f.y, f.w, f.h)), thing.tool().map_or("picture", |tool| NAMES[tool]), [place.x, place.y, place.w, place.h], &thing.points().unwrap_or_default(), &handles));
     }
     if app.panel.shows(Well::Color) { children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect())); }
     if let Some(p) = &app.picker {
@@ -1360,7 +1409,10 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     children.extend(app.sheet_nodes());
     if let Some(dialog) = &app.session_dialog { children.extend(dialog.nodes(&app.message, app.logical_window(), l.scale)); }
     if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(q.dialog.tree_nodes("confirm", Some("root"), app.logical_window()), "confirm", &[], serde_json::json!({"error": q.dialog.error()}), l.scale)); }
-    if let Some((d, _)) = &app.asking { children.extend(node::dialog(d.tree_nodes("replace", Some("root"), app.logical_window()), "replace", &[], serde_json::Value::Null, l.scale)); }
+    if let Some(Asking { dialog, large, .. }) = &app.asking {
+        let key = if large.is_some() { "too-large" } else { "replace" };
+        children.extend(node::dialog(dialog.tree_nodes(key, Some("root"), app.logical_window()), key, &[], serde_json::Value::Null, l.scale));
+    }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.live().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
 /// The keys that only change what others mean: Control, Shift, Alt, and Command.
@@ -1424,7 +1476,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 app.picker_event(event);
             }
             // An open menu takes the keys, so Escape closes it before it closes the colour picker.
-            else if menu.is_open() { if let MenuEvent::Activated(action) = delivered.event.key_input().map_or(MenuEvent::None, |input| menu.key(&input)) { app.command(action); } }
+            else if menu.is_open() { if let MenuEvent::Activated(action) = delivered.event.key_input().map_or(MenuEvent::None, |input| menu.key(&input)) { let middle = app.outside(); if !app.look_about(action, middle) { app.command(action); } } }
             else if delivered.event.key_input().is_some_and(|input| app.panel.key(&input)) {}
             else if delivered.event.key_input().is_some_and(|input| app.polygon_key(&input) || app.select_key(&input)) {
                 if matches!(keycode, breengel::keys::UP | breengel::keys::DOWN | breengel::keys::LEFT | breengel::keys::RIGHT) { app.select.arrow = keycode; }
@@ -1438,8 +1490,13 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 }
                 app.write(&input)
             }) {}
-            else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) { app.command(action); }
+            else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) {
+                // A zoom by a key goes toward the pointer.
+                if app.look_about(action, app.pointed) { return if turned { Handled::Redraw } else { Handled::NoChange }; }
+                app.command(action);
+            }
             else if app.text.is_some() { return Handled::NoChange; }
+            else if delivered.event.key_input().is_some_and(|input| app.travel_key(&input)) { return if turned { Handled::Redraw } else { Handled::NoChange }; }
             else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo { if let Some(choice) = panel::shortcut(ascii) { app.choose(choice); } }
         },
         Event::Text { ref text } if app.dialog_mut().is_some() => {
@@ -1460,6 +1517,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
         Event::Text { ref text } if app.text.is_some() && !menu.is_open() => {
             if app.picking.chord.take().is_some_and(|c| c == *text) || text.chars().all(char::is_control) { return Handled::NoChange; }
             if !app.text.as_mut().is_some_and(|t| t.type_in(text, &app.faces)) { return Handled::NoChange; }
+            app.see_caret();
         },
         // An arrow key that is held moves the selected thing on in one step of undo, whatever Shift does meanwhile.
         Event::KeyRelease { keycode, .. } => {
@@ -1492,10 +1550,11 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             }
             // The open popover takes the press, even one on the menu bar.
             let was_open = menu.is_open();
-            if !app.panel.is_open() { if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.command(action); } }
+            if !app.panel.is_open() { if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { let middle = app.outside(); if !app.look_about(action, middle) { app.command(action); } } }
             if !was_open && !menu.is_open() {
                 app.pointer(&input, x, y);
-                if !pressed { if let Some(point) = app.point(x, y) { app.reach(point); } app.finish_stroke(); }
+                // A stroke that ends beside the view goes to its edge.
+                if !pressed { if app.stroke.is_some() { app.reach(app.nearest_place((x, y))); } app.finish_stroke(); }
             }
         },
         Event::MouseMove { x,y } => {
@@ -1523,13 +1582,12 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
             else {
                 let (before, down) = (app.look(), app.panel.down);
-                let (text, corner) = (app.text.as_ref().map(Text::bounds), app.polygon.as_ref().map(Polygon::mark));
+                let (text, corner) = (app.text.as_ref().map(Text::place), app.polygon.as_ref().map(Polygon::mark));
                 let hand = app.select.hold.clone();
                 app.pointer(&InputState { mouse_down: down, ..input }, x, y);
-                // A fill is at its press alone.
-                if app.tool == 5 && app.stroke.is_some() { return Handled::NoChange; }
-                let drawn = app.point(x, y).filter(|_| app.stroke.is_some()).map(|point| app.reach(point)).is_some();
-                let same = text == app.text.as_ref().map(Text::bounds) && corner == app.polygon.as_ref().map(Polygon::mark) && hand == app.select.hold;
+                let drawn = app.stroke.is_some();
+                if drawn { app.reach(app.nearest_place((x, y))); }
+                let same = text == app.text.as_ref().map(Text::place) && corner == app.polygon.as_ref().map(Polygon::mark) && hand == app.select.hold;
                 if !drawn && same && before == app.look() { return Handled::NoChange; }
             }
         },
@@ -1561,62 +1619,6 @@ fn invalidate(app: &mut App, redraw: &mut bool, delta: Option<Clip>) {
     app.damage = if *redraw { app.damage.zip(delta).map(|(a,b)| union(a,b)) } else { delta };
     *redraw = true;
 }
-/// Scroll the image: its bars, the wheel (across with Shift held), and the arrow, Page, Home,
-/// and End keys. An event it does not take is left to `dispatch_input`.
-fn scroll_image(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Option<Handled> {
-    // bwm's wheel events carry no modifiers.
-    if let Event::KeyPress { modifiers, .. } | Event::KeyRelease { modifiers, .. } = delivered.event { app.picking.held.shift = modifiers.shift; }
-    let (now, held, s) = (delivered.time_ns / 1_000_000, app.layout.scroll.held(), app.layout.scale);
-    let outside = InputState::from_raw(-1, -1, 0, u32::from(held), now);
-    if menu.is_open() || app.covered() {
-        // What opened over a dragged thumb has the pointer now.
-        if held { app.layout.scroll.update(&outside); }
-        return None;
-    }
-    // A text that is being written has the arrow keys.
-    if (app.text.is_some() || app.selected().is_some()) && matches!(delivered.event, Event::KeyPress { .. }) { return None; }
-    // A stroke keeps the image still and the pointer to itself, and so does a hand that pulls or moves something.
-    if app.stroke.is_some() || app.jiggle.held.is_some() || app.select.drags() { return matches!(delivered.event, Event::Scroll { .. }).then_some(Handled::NoChange); }
-    // The open popover has the pointer.
-    let open = app.panel.is_open();
-    let shift = app.picking.held.shift;
-    let (taken, moved) = match delivered.event {
-        Event::Scroll { .. } if open => (true, false),
-        Event::Scroll { delta_x, delta_y } => {
-            let (dx, dy) = if shift { (delta_x.saturating_sub(delta_y), 0) } else { (delta_x, delta_y) };
-            (true, app.layout.scroll.wheel(dx, dy))
-        }
-        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if held || !open => {
-            (app.layout.scroll.update(&InputState::from_raw(x / s, y / s, u32::from(pressed), u32::from(!pressed), now)), app.layout.scroll.last_update_redraw())
-        }
-        Event::MouseMove { x, y } => {
-            // A press the image or the palette has does not light a bar up.
-            let (x, y) = if held || !(open || app.panel.down) { (x / s, y / s) } else { (-1, -1) };
-            let down = u32::from(held);
-            (app.layout.scroll.update(&InputState::from_raw(x, y, down, down, now)), app.layout.scroll.last_update_redraw())
-        }
-        // A drag goes on outside the window until its release.
-        Event::PointerLeave { .. } if !held => { app.layout.scroll.update(&outside); (false, app.layout.scroll.last_update_redraw()) }
-        Event::PointerCancel if held => { app.layout.scroll.update(&outside); (true, app.layout.scroll.last_update_redraw()) }
-        Event::Timer { id: SCROLL, .. } => (true, app.layout.scroll.tick(now)),
-        Event::KeyPress { .. } => (false, delivered.event.key_input().is_some_and(|input| app.layout.scroll.key(&input))),
-        _ => return None,
-    };
-    if moved {
-        // The image's view with its hairline, and the bars in the margin beside it.
-        let (x, y) = (app.layout.canvas_x - app.layout.line, app.layout.canvas_y - app.layout.line);
-        invalidate(app, redraw, Some(Clip::new(x, y, app.window.0 as i32 - x, app.window.1 as i32 - y)));
-    }
-    let mut left = false;
-    match delivered.event {
-        // A pointer that came to the bars left the palette.
-        Event::MouseMove { .. } if taken => left = change_panel(app, redraw, Panel::leave),
-        // An event beside the bars that ends a hover there still acts.
-        Event::MouseButton { .. } | Event::MouseMove { .. } | Event::PointerLeave { .. } if moved && !taken => { dispatch_input(app, menu, delivered, redraw); }
-        _ => {}
-    }
-    if moved || left { Some(Handled::Redraw) } else { taken.then_some(Handled::NoChange) }
-}
 /// Change the palette outside `dispatch_input`; returns whether that shows.
 fn change_panel(app: &mut App, redraw: &mut bool, change: impl FnOnce(&mut Panel)) -> bool {
     let before = app.look();
@@ -1627,6 +1629,12 @@ fn change_panel(app: &mut App, redraw: &mut bool, change: impl FnOnce(&mut Panel
 }
 /// Act on one of the window's events.
 fn deliver(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
+    match delivered.event {
+        Event::MouseMove { x, y } | Event::MouseButton { x, y, .. } => app.pointed = (x, y),
+        // A drag goes on outside the window.
+        Event::PointerLeave { .. } if !app.panel.down => app.pointed = app.outside(),
+        _ => {}
+    }
     if let Some(handled) = group::pointer(app, menu, delivered, redraw) { return handled; }
     let changed = match delivered.event {
         Event::Timer { id: TIP, .. } => {
@@ -1642,7 +1650,7 @@ fn deliver(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, r
         Event::KeyPress { .. } | Event::Scroll { .. } | Event::CloseRequested => change_panel(app, redraw, |p| { p.tooltip.hide(); }),
         _ => false,
     };
-    let handled = scroll_image(app, menu, delivered, redraw).unwrap_or_else(|| dispatch_input(app, menu, delivered, redraw));
+    let handled = travel::travel(app, menu, delivered, redraw).unwrap_or_else(|| dispatch_input(app, menu, delivered, redraw));
     if changed { Handled::Redraw } else { handled }
 }
 fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
@@ -1655,19 +1663,15 @@ fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliv
     let handled = handle(app, menu, delivered);
     if handled == Handled::Redraw {
         app.bring_up();
+        // What changed of the drawing itself, the screen finds (`App::show`).
         let delta = if modal || menu.is_open() || app.covered() {
             None
         } else {
-            let l = app.layout;
             let grown = if matches!(delivered.event, Event::MouseMove { .. }) { app.grown(drawn) } else { None };
             let parts = if grown.is_some() { [None, grown] } else { [before, app.stroke_bounds()] };
-            let hand = app.select.changed.take().into_iter().chain(app.marks_damage());
-            let stroke = parts.into_iter().flatten().chain(hand).map(|r| {
-                let r = l.canvas_part(r.x, r.y, r.w, r.h);
-                Clip::new(r.x,r.y,r.w,r.h)
-            }).reduce(union);
-            // The palette's controls, and the popover and the tooltip, which lie over the image.
-            let panel = look.damage(&app.look(), &l).map(|r| Clip::new(r.x,r.y,r.w,r.h));
+            let stroke = parts.into_iter().flatten().chain(app.marks_damage()).reduce(union);
+            // The palette's controls, and the popover and the tooltip, which lie over the drawing.
+            let panel = look.damage(&app.look(), &app.layout).map(part_of);
             if matches!(delivered.event, Event::MouseMove { .. }) {
                 stroke.into_iter().chain(panel).reduce(union)
             } else {
@@ -1675,8 +1679,7 @@ fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliv
                 if let Some(stroke) = stroke { r = union(r,stroke); }
                 if let Some(panel) = panel {
                     // The status line sits apart from them, so it joins them only if it changed too.
-                    let s = l.status;
-                    let same = r == Clip::new(s.x,s.y,s.w,s.h)
+                    let same = r == part_of(app.layout.status)
                         && shown.is_some_and(|(message, file)| message == app.status() && file == app.file);
                     r = if same { panel } else { union(r,panel) };
                 }
@@ -1700,17 +1703,15 @@ fn out_of_sight(id: u64) -> bool {
         && i64::from(w.y) + i64::from(w.height) >= i64::from(own.y) + i64::from(own.height);
     !shows(own) || all.iter().any(|w| w.id != id && shows(w) && w.z > own.z && covers(w))
 }
-/// Draw what changed, if anything did (`redraw`), and what moves once its next moment is due.
+/// Draw what changed, if anything did (`redraw`), with the parts of the window where the drawing did, and what moves once
+/// its next moment is due.
 fn present_frame(win: &mut Window, app: &mut App, menu: &MenuBar,
-    font: &mut Option<CachedFont>, font_size: f32, redraw: bool) -> Result<(), String> {
+    font: &mut Option<CachedFont>, font_size: f32, redraw: bool, drawing: Vec<Clip>) -> Result<(), String> {
     let whole = Clip::new(0,0,win.width() as i32,win.height() as i32);
-    // A scrolled image's rows can start before the window as well as end past it.
-    let inside = |r: Clip| {
-        let (x, y) = (r.x.clamp(0, whole.w), r.y.clamp(0, whole.h));
-        Clip::new(x, y, (r.x+r.w).min(whole.w)-x, (r.y+r.h).min(whole.h)-y)
-    };
+    let inside = |r: Clip| cursors::overlap(r, whole);
     let mut parts: Vec<Clip> = if redraw { app.damage.map(inside).into_iter().collect() } else { Vec::new() };
-    if redraw && parts.iter().all(Clip::is_empty) { parts = vec![whole]; }
+    if redraw && drawing.is_empty() && parts.iter().all(Clip::is_empty) || redraw && app.damage.is_none() { parts = vec![whole]; }
+    parts.extend(drawing.into_iter().map(inside).filter(|r| !r.is_empty()));
     let (moving, now) = (app.moving(), Instant::now());
     if !moving.is_empty() && app.living.advance(now) { parts.extend(moving.into_iter().map(inside)); }
     if app.jiggle.wake(now).is_some_and(|wait| wait.is_zero()) { parts.extend(app.wobble(now).map(inside)); }
@@ -1723,7 +1724,7 @@ fn present_frame(win: &mut Window, app: &mut App, menu: &MenuBar,
         living::cover(parts.iter().copied().chain(acquired.replay.iter().map(|b| Clip::new(b.x,b.y,b.w,b.h))).collect(), 4)
     };
     render(win.surface().map_err(|e| e.to_string())?, app, menu, font, font_size)?;
-    if redraw { publish(win, app, menu, font_size); }
+    if redraw || win.tree_reader_count() != 0 { publish(win, app, menu, font_size); }
     let parts: Vec<_> = parts.iter().map(|r| libbreenix::window::abi::Rect::new(r.x,r.y,r.w,r.h)).collect();
     win.commit(&parts).map_err(|e| e.to_string())?;
     Ok(())
@@ -1741,11 +1742,11 @@ fn main() {
     let home = PathBuf::from(std::ffi::OsString::from_vec(breengel::folders::home()));
     let group = Group::of(&home);
     let layout = Group::layout(group.as_ref(), scale, window_width, window_height);
-    let (width,height) = if options.explicit_canvas { (options.width,options.height) }
-        else { layout.content_size(window_width,window_height) };
-    let next=options.file;
-    let image = Drawing::new(width,height); let clean = image.state();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::new(home.clone()),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(home.join(versions::FOLDER)),group };
+    let mut app = App::new(layout, (window_width, window_height));
+    app.stage = options.explicit_canvas.then_some((options.width as i32, options.height as i32));
+    app.file = options.file.map(PathBuf::from);
+    (app.sounds, app.keeper, app.group) = (Sounds::new(home.clone()), Keeper::new(home.join(versions::FOLDER)), group);
+    app.look_home();
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some(session)=options.session {
         let port = session.2;
@@ -1761,8 +1762,6 @@ fn main() {
     let mut checked = false;
     let mut sidebar = false;
     let mut shape = Followed::default();
-    // Where the pointer is, in device pixels.
-    let mut pointed = app.outside();
     // Readable while the window has an event, from the first session on.
     let mut events = None;
     loop {
@@ -1784,16 +1783,24 @@ fn main() {
         menu.set_enabled(HOST_SESSION, app.can_host()); menu.set_enabled(JOIN_SESSION, app.can_join());
         for action in [NEW, FROM_TEMPLATE, OPEN, OPEN_VERSION] { menu.set_enabled(action, app.joining.is_none()); }
         menu.set_enabled(UNDO, app.can_undo()); menu.set_enabled(REDO, app.redo_depth() > 0);
-        // What moves goes on to its next moment, unless nobody can see it.
+        // The view goes on, and the others' pointers stay on the drawing with it.
         let now = Instant::now();
+        if app.go_on(now) {
+            let part = app.follow_pointers(now, &mut font).into_iter().fold(union(part_of(app.layout.view), part_of(app.layout.zoom_control())), union);
+            invalidate(&mut app, &mut redraw, Some(part));
+            app.tree_stale = true;
+        }
+        // What moves goes on to its next moment, unless nobody can see it.
         app.feel(now);
+        let (shown, trouble) = match app.show() { Ok(parts) => (parts, None), Err(e) => (Vec::new(), Some(e)) };
+        app.tree_stale |= !shown.is_empty();
         let (living, wobbles) = (!app.moving().is_empty(), app.jiggle.busy());
         let moves = (living || wobbles) && !app.living.away(now, || out_of_sight(win.id()));
         let due = living && app.living.due(now) || app.jiggle.wake(now).is_some_and(|wait| wait.is_zero());
-        let presentation_failed = if redraw || moves && due {
-            match present_frame(&mut win, &mut app, &menu, &mut font, font_size, redraw) {
+        let presentation_failed = if redraw || !shown.is_empty() || trouble.is_some() || moves && due {
+            match trouble.map_or_else(|| present_frame(&mut win, &mut app, &menu, &mut font, font_size, redraw, shown), Err) {
                 Ok(()) => { if redraw { app.tree_stale = false; } app.start_file_io() }
-                Err(e) => { eprintln!("Gus Kit presentation refused: {e}"); true }
+                Err(e) => { eprintln!("Gus Kit presentation refused: {e}"); app.start_over(); true }
             }
         } else { false };
         // After the frame, which so waits for no sound.
@@ -1813,7 +1820,8 @@ fn main() {
         // The first frame with something that moves has drawn it by now.
         let next = (living && moves || !app.moving().is_empty() && !app.living.is_away()).then(|| app.living.wake(now));
         let wobble = app.jiggle.wake(now).filter(|_| !app.living.is_away());
-        let wait = app.cursors.wake(now).into_iter().chain(next).chain(wobble).fold(wait, Duration::min);
+        let behind = app.screen.is_behind().then_some(Duration::ZERO);
+        let wait = app.cursors.wake(now).into_iter().chain(next).chain(wobble).chain(behind).chain(app.go_wake(now)).fold(wait, Duration::min);
         let wait_ns = wait.as_nanos() as u64;
         // One wait for this window's events, the session's sockets, and the next thing due.
         let mut waits = (collaborating || app.group.is_some()).then(|| {
@@ -1834,15 +1842,10 @@ fn main() {
             }
             if matches!(delivered.event, Event::FontChanged) { reload_font = true; app.controls = None; app.damage = None; redraw = true; return Handled::Redraw; }
             let of_pointer = matches!(delivered.event, Event::MouseMove { .. } | Event::MouseButton { button: breengel::buttons::LEFT, .. } | Event::PointerLeave { .. });
-            match delivered.event {
-                Event::MouseMove { x, y } | Event::MouseButton { x, y, .. } => pointed = (x, y),
-                Event::PointerLeave { .. } => pointed = app.outside(),
-                _ => {}
-            }
             libbui::pointer::take();
             let handled = deliver(&mut app, &mut menu, delivered, &mut redraw);
             shape.after(of_pointer, || {
-                let still = breengel::Delivered { event: Event::MouseMove { x: pointed.0, y: pointed.1 }, ..delivered.clone() };
+                let still = breengel::Delivered { event: Event::MouseMove { x: app.pointed.0, y: app.pointed.1 }, ..delivered.clone() };
                 deliver(&mut app, &mut menu, &still, &mut redraw);
             });
             if redraw { Handled::Redraw } else { handled }
@@ -1850,7 +1853,6 @@ fn main() {
         let result = match &mut waits { Some(waits) => win.wait_dispatch_or(wait_ns, waits, &mut dispatch), None => win.wait_dispatch(wait_ns, &mut dispatch) };
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
         if let Some(shape) = shape.news() { let _ = breengel::drag::pointer(win.id(), shape); }
-        if let Some(delay_ms) = app.layout.scroll.wake() { win.timer(SCROLL, delay_ms, 0); }
         if let Some(delay_ms) = app.panel.tooltip.wake() { win.timer(TIP, delay_ms, 0); }
         if let Some(delay_ms) = app.group.as_mut().and_then(|group| group.bar.scroll.wake()) { win.timer(PEOPLE, delay_ms, 0); }
         if let Some((width, height)) = resize {
@@ -1877,12 +1879,13 @@ fn main() {
         if app.attend(Instant::now()) { let part = app.people_damage(); if part.is_some() { invalidate(&mut app, &mut redraw, part); } }
         let mut session_changed = false;
         // Before the session's turn, so that what this user draws and points at leaves with it.
-        app.tell(Instant::now(), pointed, menu.is_open());
+        app.tell(Instant::now(), app.pointed, menu.is_open());
+        let sight = app.sight();
         if let Some(session)=&mut app.session {
+            session.core.look(sight);
             let status=session.core.model.status.clone();
             session_changed = session.poll(0);
             if session.core.model.status != status { app.message.clear(); }
-            app.width=session.core.model.width(); app.height=session.core.model.height();
         }
         if collaborating && app.keep_session() { invalidate(&mut app, &mut redraw, None); }
         if session_changed {
@@ -1907,24 +1910,38 @@ fn main() {
 mod tests {
     use super::*;
     use breengel::{Delivered, Modifiers};
+    use canvas::Canvas;
 
     /// The layout of the smallest client a first window gets.
     fn smallest(scale: u32) -> Layout { Layout::new(scale, dimensions::MIN_WIDTH * scale, dimensions::MIN_HEIGHT * scale) }
 
+    /// The part of a drawing that these tests look at, from its middle on.
+    const WIDE: i32 = 800;
+    const HIGH: i32 = 424;
+    pub trait Looks { fn seen(&self) -> Canvas; fn digest(&self) -> [u8; 32]; fn same(&self, other: &Self) -> bool; fn color(&self, x: usize, y: usize) -> [u8; 3]; }
+    impl Looks for Drawing {
+        fn seen(&self) -> Canvas { self.part(Area::new(0, 0, WIDE, HIGH)) }
+        fn digest(&self) -> [u8; 32] { self.seen().digest() }
+        fn same(&self, other: &Self) -> bool { self.seen().same(&other.seen()) }
+        fn color(&self, x: usize, y: usize) -> [u8; 3] { self.seen().color(x, y) }
+    }
+    /// A drawing with those on it, and one with more of them.
+    fn drawn(ops: Vec<DrawOp>) -> Drawing { with(&Drawing::default(), ops) }
+    fn with(drawing: &Drawing, ops: Vec<DrawOp>) -> Drawing { let mut d = drawing.clone(); for op in &ops { d.act_alone(op); } d }
+    /// The drawing as the window shows it, with what this user has in hand.
+    fn in_window(app: &mut App) -> Drawing {
+        let change = app.select.changes().map(|(thing, change)| DrawOp::Change { thing, change: change.clone() });
+        let shown = if app.text.is_some() { app.picture() } else { app.whole().clone() };
+        with(&shown, change.into_iter().collect())
+    }
     /// What the pen draws through some points.
-    /// The drawing with something done straight to its pixels, as a drawing of nothing but paper.
-    fn painted(drawing: &Drawing, by: impl FnOnce(&mut Canvas)) -> Drawing { let mut c = drawing.canvas().clone(); by(&mut c); c.into() }
     fn pen(points: &[Point], color: [u8; 3]) -> Vec<DrawOp> { collab::stroke(0, 1, Style::Outline, canvas::textures::Paint { texture: 0, color }, points) }
     pub fn canvas_area_app(scale: u32) -> App {
-        let options = Options::parse(std::iter::empty()).unwrap();
-        let image = Drawing::new(options.width, options.height);
-        App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
-            clean:image.state(),history:History::new(image),tool:0,widths:FIRST_WIDTHS,styles:Default::default(),aim:(0,0),polygon:None,hue:0,sat:0,val:0,
-            stroke:None,selected_color:None,recent:[[0;3];8],sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(scale)),file:None,
-            known:None,message:String::new(),picker:None,picking:Picking::default(),
-            palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None }
+        let mut app = App::new(smallest(scale), (4096, 4096));
+        app.stage = Some((WIDE, HIGH));
+        app.look_home();
+        app
     }
-
 
     #[test]
     fn session_title_updates_the_registered_window_once_per_new_name() {
@@ -1984,7 +2001,10 @@ mod tests {
                 let d = layout::LINES[2] * s;
                 assert!(l.sizes.iter().all(|r| r.w >= d && r.h >= d));
                 let side = l.sidebar;
-                assert!(l.view(4096, 4096).x >= side.x + side.w);
+                assert!(l.view.x >= side.x + side.w && (l.view.right(), l.view.bottom()) == (right, foot));
+                // The zoom's buttons are large enough for a child, beside the status line.
+                assert!(l.zoom.iter().all(|r| r.w >= 32 * s && r.h >= 32 * s), "{what}: {:?}", l.zoom);
+                apart_inside(&[&[l.status][..], &l.zoom].concat(), Rect::new(0, 0, right, foot), (right, foot), &what);
                 assert!(controls.iter().all(|r| r.right() < l.popover.x), "{what}: {:?}", l.popover);
                 assert!(l.popover.y >= l.status.y + l.status.h && l.popover.x + l.popover.w <= right
                     && l.popover.y + l.popover.h <= foot, "{what}: {:?}", l.popover);
@@ -2006,7 +2026,7 @@ mod tests {
                 let covered = least.popover.intersection(least.well);
                 assert!(covered.w <= 0 || covered.h <= 0, "{name} at scale {scale}: {:?} covers {:?}", least.popover, least.well);
                 // Too short a client for the full picker gets a shorter one, its parts apart too.
-                let foot = l.canvas_y + l.popover.h - s;
+                let foot = l.view.y + l.popover.h - s;
                 let short = Layout::with_theme(scale, &theme, right as u32, foot as u32);
                 assert!(short.popover.h < l.popover.h, "{what}, shorter: {:?}", short.popover);
                 let mut parts = vec![short.hue, short.sv, short.preview, short.presets_label, short.recent_label];
@@ -2020,10 +2040,8 @@ mod tests {
     fn a_pull_is_play_and_leaves_the_drawing_and_its_undo_alone() {
         let mut app = canvas_area_app(1);
         let (l, mut pointer) = (app.layout, Pointer::new());
-        let mut slime = Canvas::new(app.width, app.height);
-        slime.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(100, 100), (150, 100)]), canvas::textures::Paint { texture: 10, color: [60, 200, 70] });
-        app.drew(slime.into());
-        let (digest, undo, at) = (app.canvas().digest(), app.undo_depth(), |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y));
+        app.put(collab::stroke(4, 1, Style::Filled, canvas::textures::Paint { texture: 10, color: [60, 200, 70] }, &[(100, 100), (150, 100)]));
+        let (digest, undo, at) = (app.canvas().digest(), app.undo_depth(), |x: i32, y: i32| (l.view.x + x, l.view.y + y));
         pointer.key(&mut app, 35, "h", Modifiers::default());
         assert_eq!(app.tool, PULL);
         let mut now = Instant::now();
@@ -2033,9 +2051,9 @@ mod tests {
         pointer.move_to(&mut app, at(260, 120));
         let moved = (0..20).filter_map(|_| frame(&mut app)).last().expect("the window shows the piece pulled");
         assert!(moved.x + moved.w > at(250, 0).0 && moved.x <= at(60, 0).0, "{moved:?}");
-        // Past the window's edge the hand goes on along the image's.
+        // Past the window's edge the hand goes on along that.
         pointer.move_to(&mut app, (-500, 90_000));
-        assert_eq!(app.jiggle.held, Some(((130, 100), (0, app.height as i32 - 1))));
+        assert_eq!(app.jiggle.held, Some(((130, 100), (0, l.view.h - 1))));
         pointer.button(&mut app, false, at(260, 120));
         assert_eq!(app.jiggle.held, None);
         let frames = (0..600).take_while(|_| { frame(&mut app); app.jiggle.busy() }).count();
@@ -2080,9 +2098,8 @@ mod tests {
         let session = libbui::widget::Widget::tree_nodes(&pointer.menu, "m", None, Rect::new(0, 0, 4096, 4096), Theme::active())
             .into_iter().find(|n| n.key == "m/1").unwrap().bounds.map(|v| v as i32 * l.scale);
         let digest = app.canvas().digest();
-        let image = l.canvas(app.width, app.height);
         for (what, at) in [("a tool", centre(l.tools[1])), ("the well", centre(l.well)), ("the menu bar", (session[0] + session[2] / 2, session[1] + session[3] / 2)),
-            ("the image", (l.popover.right() + 60, image.y + 39))] {
+            ("the image", (l.popover.right() + 60, l.view.y + 39))] {
             pointer.click(&mut app, centre(l.well));
             assert!(app.panel.is_open(), "the well opens it");
             pointer.click(&mut app, centre(l.presets[5]));
@@ -2121,8 +2138,6 @@ mod tests {
         assert_eq!((app.color(), app.panel.is_open()), (node::hsv_to_rgb(120, 254, 254), true), "the square's corner");
     }
 
-    /// An image larger than the window has its scroll bars in the frame that first shows it, and
-    /// "Saved" stops showing at the next edit.
     /// An app with the fonts of this checkout and the Text tool chosen.
     fn writing_app() -> (App, Pointer) {
         let mut app = canvas_area_app(1);
@@ -2136,7 +2151,7 @@ mod tests {
     fn a_text_shows_as_it_will_be_drawn_and_one_undo_takes_it_back() {
         let (mut app, mut pointer) = writing_app();
         let l = app.layout;
-        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
         let blank = app.canvas().digest();
         pointer.click(&mut app, at(40, 60));
         // The letters are tools' keys too, and 2 is a size's.
@@ -2161,16 +2176,16 @@ mod tests {
         assert_eq!((app.letters, app.canvas().digest()), (5, blank));
         // It goes with the pointer, and stays on the image when its edge does not.
         pointer.click(&mut app, at(400, 400));
-        let from = app.text.as_ref().unwrap().frame();
+        let from = app.text.as_ref().unwrap().frame(text::PAD);
         pointer.button(&mut app, true, at(60, 70));
         pointer.move_to(&mut app, at(90, 75));
         pointer.button(&mut app, false, at(90, 75));
-        let to = app.text.as_ref().unwrap().frame();
+        let to = app.text.as_ref().unwrap().frame(text::PAD);
         assert_eq!((to.x - from.x, to.y - from.y), (30, 5));
-        let shown = app.picture().clone();
-        assert!(shown.materials().is_some() && app.canvas().digest() == blank);
+        let shown = app.picture();
+        assert!(shown.moves() && app.canvas().digest() == blank);
         // A click beside it places it, and starts no other one.
-        let far = at(app.width as i32 - 5, app.height as i32 - 5);
+        let far = at(600, 400);
         pointer.click(&mut app, far);
         assert!(app.text.is_none() && app.canvas().same(&shown));
         pointer.key(&mut app, 44, "z", Modifiers { logo: true, ..Modifiers::default() });
@@ -2205,9 +2220,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut app, mut pointer) = writing_app();
-        let (w, h, l) = (app.width, app.height, app.layout);
-        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
-        let mut host = collab::Core::host("Father", Drawing::new(w, h));
+        let l = app.layout;
+        let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
+        let mut host = collab::Core::host("Father", Drawing::default());
         host.connect(7);
         app.session = Some(collab::session_fixture(collab::Core::join("Child")));
         let sync = |app: &mut App, host: &mut collab::Core| for _ in 0..3 {
@@ -2245,7 +2260,7 @@ mod tests {
         // So does one that was being written when the session ended.
         pointer.click(&mut app, at(40, 260));
         assert!(app.text.is_none(), "nobody writes on an ended session's drawing");
-        app.text = Text::new((40, 260), (w, h), &app.faces, 0, 3);
+        app.text = Text::new((40, 260), WIDE, &app.faces, 0, 3);
         pointer.key(&mut app, 35, "h", Modifiers::default());
         let third = app.picture().digest();
         pointer.key(&mut app, 31, "s", Modifiers { logo: true, ..Modifiers::default() });
@@ -2256,11 +2271,8 @@ mod tests {
     #[test]
     fn a_text_that_is_too_much_stops_what_would_leave_it_behind() {
         let (mut app, _) = writing_app();
-        (app.width, app.height) = (3000, 2400);
-        let image = Drawing::new(app.width, app.height);
-        (app.clean, app.history) = (image.state(), History::new(image));
         (app.font, app.letters) = (6, 7);
-        let mut text = Text::new((0, 0), (app.width, app.height), &app.faces, app.font, app.letters).unwrap();
+        let mut text = Text::new((0, 0), 3000, &app.faces, app.font, app.letters).unwrap();
         text.type_in(&"MW@g&".repeat(100), &app.faces);
         assert!(text.ops(app.paint(), text::SENT).is_err());
         app.text = Some(text);
@@ -2280,13 +2292,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-much-text-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut app, _) = writing_app();
-        (app.width, app.height) = (3000, 2400);
-        let image = Drawing::new(app.width, app.height);
-        (app.clean, app.history) = (image.state(), History::new(image));
         app.keeper = Keeper::new(dir.clone());
         let mut host = joined(&mut app);
         (app.font, app.letters) = (6, 7);
-        let mut text = Text::new((0, 0), (app.width, app.height), &app.faces, app.font, app.letters).unwrap();
+        let mut text = Text::new((0, 0), 3000, &app.faces, app.font, app.letters).unwrap();
         text.type_in(&"MW@g&".repeat(100), &app.faces);
         assert!(text.ops(app.paint(), text::SENT).is_err());
         let mut old = app.canvas().clone();
@@ -2299,13 +2308,14 @@ mod tests {
         app.choose(Choice::Letters(0));
         app.choose(Choice::Tool(1));
         exchange(&mut app, &mut host);
-        assert!(app.text.is_none() && app.canvas().is_blank() && host.model.canvas.is_blank());
+        assert!(app.text.is_none() && app.canvas().is_empty() && host.model.canvas.is_empty());
         app.keeper.finish().unwrap();
         let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(kept.len(), 1);
-        // An image of this size is too large for Open.
         let image = libimg::png::decode(&std::fs::read(&kept[0]).unwrap()).unwrap();
-        assert!(image.pixels.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).eq(old.pixels().chunks_exact(3).map(|p| [p[0], p[1], p[2]])));
+        let all = old.part(old.used().unwrap());
+        assert_eq!((image.width as usize, image.height as usize), all.dimensions());
+        assert!(image.pixels.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).eq(all.pixels().chunks_exact(3).map(|p| [p[0], p[1], p[2]])));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// An app with the Polygon tool in a red pen five pixels wide, and three corners clicked, the pointer
@@ -2313,18 +2323,14 @@ mod tests {
     fn polygon_app() -> (App, Pointer, impl Fn(i32, i32) -> (i32, i32)) {
         let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
         let l = app.layout;
-        let at = move |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        let at = move |x: i32, y: i32| (l.view.x + x, l.view.y + y);
         pointer.key(&mut app, 34, "g", Modifiers::default());
         (app.widths[POLYGON], app.selected_color) = (5, Some([200, 30, 60]));
         for (x, y) in [(50, 50), (150, 60), (120, 140)] { pointer.move_to(&mut app, at(x, y)); pointer.click(&mut app, at(x, y)); }
         pointer.move_to(&mut app, at(60, 120));
         (app, pointer, at)
     }
-    fn polygon(app: &App, corners: &[Point]) -> Canvas {
-        let mut image = Canvas::new(app.width, app.height);
-        image.shape(&canvas::shape::Shape::new(POLYGON, Style::Outline, 5, corners), app.paint());
-        image
-    }
+    fn polygon(app: &App, corners: &[Point]) -> Drawing { drawn(collab::stroke(POLYGON, 5, Style::Outline, app.paint(), corners)) }
     #[test]
     fn a_polygon_grows_by_clicks_and_closes_by_its_first_corner_a_double_click_or_return() {
         const THREE: [Point; 3] = [(50, 50), (150, 60), (120, 140)];
@@ -2350,7 +2356,7 @@ mod tests {
                     pointer.key(&mut app, 14, "", Modifiers::default());
                 }
             }
-            let shown = match way { 0 | 2 => polygon(&app, &THREE), 1 => polygon(&app, &FOUR), _ => Canvas::new(app.width, app.height) };
+            let shown = match way { 0 | 2 => polygon(&app, &THREE), 1 => polygon(&app, &FOUR), _ => Drawing::default() };
             assert!(app.polygon.is_none() && app.canvas().same(&shown) && app.message.is_empty(), "way {way}");
             assert_eq!(app.undo_depth(), usize::from(way < 3), "way {way}");
         }
@@ -2362,7 +2368,7 @@ mod tests {
         let l = app.layout;
         pointer.key(&mut app, 47, "v", Modifiers::default());
         assert_eq!(app.tool, SELECT);
-        (app, pointer, move |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y))
+        (app, pointer, move |x: i32, y: i32| (l.view.x + x, l.view.y + y))
     }
     fn drag(app: &mut App, pointer: &mut Pointer, from: (i32, i32), to: (i32, i32)) {
         pointer.move_to(app, from);
@@ -2377,7 +2383,7 @@ mod tests {
         let red = figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)]);
         let line = figure(2, 5, Style::Outline, [20, 20, 220], &[(150, 60), (150, 240)]);
         let (mut app, mut pointer, at) = select_app(vec![red, line]);
-        let (depth, before) = (app.undo_depth(), app.canvas().canvas().clone());
+        let (depth, before) = (app.undo_depth(), app.canvas().clone());
         // The outline, by the side or the corner that is nearest, before anything is selected; then handles, whose
         // opposite sides stay; and the inside, which moves it.
         for (from, to, place) in [
@@ -2386,10 +2392,9 @@ mod tests {
             let (from, to) = (at(from.0, from.1), at(to.0, to.1));
             drag(&mut app, &mut pointer, from, to);
             assert_eq!((chosen_place(&app), app.undo_depth()), (place, depth + 1));
-            assert!(app.select.hold.is_none() && app.select.lift.is_none());
+            assert!(app.select.hold.is_none() && app.hands.is_empty());
             // The line stays over it, and what it lay on shows again.
-            let i = (150 + 140 * app.width) * 3;
-            assert_eq!(app.canvas().pixels()[i..i + 3], [20, 20, 220]);
+            assert_eq!(app.canvas().color(150, 140), [20, 20, 220]);
             app.action(UNDO);
             assert!(app.canvas().same(&before) && chosen_place(&app) == [100, 100, 100, 80]);
         }
@@ -2401,17 +2406,17 @@ mod tests {
         assert_eq!((chosen_place(&app), app.undo_depth()), ([150, 60, 1, 181], depth));
         pointer.click(&mut app, at(120, 140));
         // Its box has a handle at each corner and side.
-        let handles = |app: &App| { let (thing, f) = app.in_frame().unwrap(); select::handles(thing, f) };
+        let handles = |app: &App| { let (thing, f) = app.in_frame().unwrap(); select::handles(thing, f, 1) };
         assert_eq!(handles(&app).len(), 8);
         for ((x, y), grip) in handles(&app) {
             let select::Grip::Pull(gx, gy) = grip else { panic!() };
-            drag(&mut app, &mut pointer, at(x, y), at(x + 30 * gx + 7, y + 20 * gy + 9));
+            drag(&mut app, &mut pointer, (x, y), (x + 30 * gx + 7, y + 20 * gy + 9));
             let [_, _, w, h] = chosen_place(&app);
             assert_eq!((w, h), (100 + if gx == 0 { 0 } else { 30 + 7 * gx }, 80 + if gy == 0 { 0 } else { 20 + 9 * gy }), "{grip:?}");
             app.action(UNDO);
             // With Shift it keeps its proportions.
             pointer.send(&mut app, Event::KeyPress { ascii: 0, keycode: 42, modifiers: Modifiers { shift: true, ..Modifiers::default() }, text: String::new(), repeat: false });
-            drag(&mut app, &mut pointer, at(x, y), at(x + 50 * gx, y + 40 * gy));
+            drag(&mut app, &mut pointer, (x, y), (x + 50 * gx, y + 40 * gy));
             assert_eq!(chosen_place(&app)[2..], [150, 120], "{grip:?}");
             pointer.send(&mut app, Event::KeyRelease { keycode: 42, modifiers: Modifiers::default() });
             app.action(UNDO);
@@ -2419,9 +2424,9 @@ mod tests {
         // Escape in the middle of a drag puts it back, and the rest of the drag does nothing.
         pointer.button(&mut app, true, at(120, 140));
         pointer.move_to(&mut app, at(160, 160));
-        assert!(app.select.lift.is_some() && !app.picture().same(&before));
+        assert!(!app.hands.is_empty() && !in_window(&mut app).same(&before));
         pointer.key(&mut app, 1, "", Modifiers::default());
-        assert!(app.picture().same(&before) && app.selected().is_some());
+        assert!(app.hands.is_empty() && in_window(&mut app).same(&before) && app.selected().is_some());
         pointer.move_to(&mut app, at(170, 170));
         pointer.button(&mut app, false, at(170, 170));
         assert!(app.canvas().same(&before) && app.undo_depth() == depth);
@@ -2463,7 +2468,7 @@ mod tests {
         assert_eq!(chosen_place(&app), [130, 120, 40, 40]);
         save(&mut app);
         assert!(!app.dirty() && app.asking.is_none(), "{}", app.status());
-        let (shown, first) = (app.canvas().canvas().clone(), std::fs::read(dir.join("cat.png")).unwrap());
+        let (shown, first) = (app.canvas().clone(), std::fs::read(dir.join("cat.png")).unwrap());
         pointer.key(&mut app, 111, "", Modifiers::default());
         assert!(app.canvas().same(&shown) && app.dirty() && app.selected().is_none());
         app.keep();
@@ -2502,39 +2507,6 @@ mod tests {
         app.put(collab::stroke(6, 5, Style::Outline, canvas::textures::Paint { texture: 0, color: [0; 3] }, &[(400, 300), (420, 300)]));
         assert_eq!(app.undo_depth(), 1);
     }
-    /// A thing that is carried off the picture leaves as much of itself there as a hand finds again: a line from corner
-    /// to corner has a box with two bare corners.
-    #[test]
-    fn a_thin_line_cannot_be_carried_out_of_reach() {
-        for (line, (x, y)) in [([(200, 300), (300, 200)], (-1, -1)), ([(200, 300), (300, 200)], (1, 1)), ([(200, 200), (300, 300)], (1, -1)), ([(200, 200), (300, 300)], (-1, 1))] {
-            let (mut app, mut pointer, at) = select_app(vec![figure(2, 1, Style::Outline, [220, 20, 20], &line)]);
-            let (w, h) = (app.width as i32, app.height as i32);
-            let shows = |app: &App| (0..w * h).map(|i| (i % w, i / w)).find(|&(x, y)| app.canvas().color(x as usize, y as usize) != [255; 3]);
-            let from = at(250, 250);
-            drag(&mut app, &mut pointer, from, (from.0 + x * 5000, from.1 + y * 5000));
-            for key in [106, 105, 103, 108] { for _ in 0..3 { pointer.key(&mut app, key, "", Modifiers { shift: true, ..Modifiers::default() }); } pointer.send(&mut app, Event::KeyRelease { keycode: key, modifiers: Modifiers::default() }); }
-            app.deselect();
-            let (px, py) = shows(&app).unwrap_or_else(|| panic!("gone to {x}, {y}"));
-            pointer.click(&mut app, at(px, py));
-            assert!(app.selected().is_some(), "taken again at {px}, {py}");
-            // Nor does a pull at its end by itself, once the other end is off the picture.
-            let ends = app.shown(app.selected().unwrap()).unwrap().points().unwrap();
-            for (n, end) in ends.into_iter().enumerate() {
-                let id = app.selected().unwrap();
-                let thing = app.shown(id).unwrap().clone();
-                app.select.press(id, select::Grip::Point(n), end, thing, None);
-                for far in [5, 50, 5000] { app.select.go((end.0 + x * far, end.1 + y * far), false, app.canvas().picture()); }
-                app.select.release();
-                app.commit();
-                assert!(shows(&app).is_some(), "an end is gone to {x}, {y}");
-            }
-        }
-        // A small one goes all the way to the edge.
-        let (mut app, mut pointer, at) = select_app(vec![figure(3, 1, Style::Outline, [220, 20, 20], &[(200, 200), (209, 209)])]);
-        pointer.click(&mut app, at(200, 200));
-        drag(&mut app, &mut pointer, at(205, 205), at(-300, -300));
-        assert_eq!(chosen_place(&app), [0, 0, 10, 10]);
-    }
     /// The step of a held arrow key ends with that key, and not with Shift.
     #[test]
     fn shift_let_go_before_the_arrow_key_leaves_one_step_of_undo() {
@@ -2551,20 +2523,20 @@ mod tests {
         app.action(UNDO);
         assert_eq!(chosen_place(&app), [100, 100, 100, 80]);
     }
-    /// Every template on every size of canvas is the same drawing after a save, for a guest, and after an Undo.
+    /// Every template in a view of every size is the same drawing after a save, for a guest, and after an Undo.
     #[test]
     fn every_template_comes_back_from_a_file_and_takes_an_undo_in_a_session() {
         let faces = Faces::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
         for size in [(300, 200), (1000, 600), (1148, 654), (2400, 1600)] { for template in &templates::TEMPLATES {
             let drawing = sheet::picture(template, size, &faces);
-            let png = file_io::encode("cat.png", &drawing).unwrap();
+            let png = file_io::encode("cat.png", &drawing, file_io::Look::default()).unwrap();
             assert!(png.windows(4).any(|name| name == b"gkOB"));
-            let same = Drawing::from_bytes(size.0, size.1, &drawing.to_bytes(None), None).unwrap_or_else(|| panic!("{} at {size:?}", template.name));
-            assert!(same.same(&drawing), "{} at {size:?}", template.name);
+            let (same, _) = Drawing::from_bytes(scene::pack::LAYOUT, &drawing.to_bytes(None), None).unwrap_or_else(|| panic!("{} at {size:?}", template.name));
+            assert!(same.state() == drawing.state() && same.same(&drawing), "{} at {size:?}", template.name);
             let mut host = collab::Core::host("Father", drawing.clone());
             host.submit_stroke(pen(&[(5, 5), (9, 9)], [1, 2, 3]));
             host.submit(DrawOp::Undo);
-            assert!(host.model.canvas.same(&drawing));
+            assert!(host.model.canvas.state() == drawing.state());
         } }
     }
     #[test]
@@ -2573,7 +2545,7 @@ mod tests {
         let (mut app, mut pointer, at) = select_app(vec![figure(9, 5, Style::Outline, [220, 20, 20], &corners), figure(1, 7, Style::Outline, [0, 90, 0], &[(150, 140), (160, 145)])]);
         // The stroke inside it is what shows there; beside it is the polygon's inside.
         pointer.click(&mut app, at(155, 143));
-        assert_eq!(app.shown(app.selected().unwrap()).unwrap().tool(), 1);
+        assert_eq!(app.shown(app.selected().unwrap()).unwrap().tool(), Some(1));
         pointer.click(&mut app, at(160, 190));
         assert_eq!(app.shown(app.selected().unwrap()).unwrap().points().unwrap(), corners);
         drag(&mut app, &mut pointer, at(200, 110), at(240, 90));
@@ -2646,14 +2618,13 @@ mod tests {
         let held = app.session.as_ref().unwrap().core.model.id.unwrap();
         exchange(&mut app, &mut host);
         let (id, change) = host.model.pointers[&held].held.clone().unwrap();
-        let hands = vec![(id, host.model.canvas.thing(id).unwrap().changed(&change).unwrap())];
-        assert!(host.model.canvas.lift(None, hands).0.unwrap().picture().same(app.picture()));
-        let shown = app.picture().clone();
+        let shown = in_window(&mut app);
+        assert!(with(&host.model.canvas, vec![DrawOp::Change { thing: id, change }]).same(&shown));
         pointer.button(&mut app, false, at(190, 150));
-        assert!(app.picture().same(&shown) && !app.canvas().same(&shown), "the host has not answered yet");
+        assert!(!app.hands.is_empty() && in_window(&mut app).same(&shown) && !app.canvas().same(&shown), "the host has not answered yet");
         exchange(&mut app, &mut host);
         app.bring_up();
-        assert!(app.select.hold.is_none() && app.select.lift.is_none() && app.canvas().same(&shown) && host.model.canvas.same(&shown));
+        assert!(app.select.hold.is_none() && app.hands.is_empty() && app.canvas().same(&shown) && host.model.canvas.same(&shown));
         // The other one takes it away in the middle of a drag: nothing is left of it, on either side.
         pointer.button(&mut app, true, at(190, 150));
         pointer.move_to(&mut app, at(250, 150));
@@ -2664,7 +2635,7 @@ mod tests {
         pointer.button(&mut app, false, at(260, 150));
         exchange(&mut app, &mut host);
         app.bring_up();
-        assert!(app.selected().is_none() && app.picture().is_blank() && host.model.canvas.is_blank());
+        assert!(app.selected().is_none() && in_window(&mut app).is_empty() && host.model.canvas.is_empty());
     }
     #[test]
     fn an_unfinished_polygon_is_placed_by_what_would_lose_it_and_stays_open_through_the_rest() {
@@ -2705,7 +2676,7 @@ mod tests {
     }
     /// An app in somebody else's session, and the host's side of it.
     fn joined(app: &mut App) -> collab::Core {
-        let mut host = collab::Core::host("Father", Drawing::new(app.width, app.height));
+        let mut host = collab::Core::host("Father", Drawing::default());
         host.connect(7);
         app.session = Some(collab::session_fixture(collab::Core::join("Child")));
         exchange(app, &mut host);
@@ -2729,20 +2700,18 @@ mod tests {
     #[test]
     fn every_template_draws_at_any_size_and_fits_a_session_and_none_of_its_outlines_leaks() {
         let (app, _) = writing_app();
-        let white = |c: &Canvas, x: usize, y: usize| { let i = (y * c.dimensions().0 + x) * 3; c.pixels()[i..i + 3] == [255; 3] };
         for size in [(800, 424), (584, 520), (1400, 860)] {
             for template in &templates::TEMPLATES {
-                let ops = template.ops(size, &app.faces);
+                let (area, whole) = (Area::new(0, 0, size.0, size.1), size.0 * size.1);
+                let ops = template.ops(area, &app.faces);
                 assert!(letters::sent(&ops) < text::SENT && !ops.is_empty(), "{} at {size:?}: {} bytes", template.name, letters::sent(&ops));
                 if template.name != "Color Me In" { continue; }
                 // The sun, the dinosaur, a cloud, and the butterfly's wing: each keeps its color to itself.
                 for (x, y) in [(120, 82), (445, 392), (382, 72), (650, 142)] {
-                    let mut page = sheet::picture(template, size, &app.faces).canvas().clone();
-                    let bare = |c: &Canvas| c.pixels().chunks_exact(3).filter(|&p| p == [255; 3]).count();
-                    let (at, before) = ((x * size.0 as i32 / 1000, y * size.1 as i32 / 600), bare(&page));
-                    page.fill(at, [200, 30, 30]);
-                    let filled = before - bare(&page);
-                    assert!((50..size.0 * size.1 / 6).contains(&filled) && white(&page, size.0 / 2, 4), "{x}, {y} at {size:?}: {filled}");
+                    let page = drawn(ops.clone());
+                    let bare = |d: &Drawing| d.part(area).pixels().chunks_exact(3).filter(|&p| p == [255; 3]).count() as i32;
+                    let filled = bare(&page) - bare(&with(&page, collab::stroke(5, 1, Style::Outline, canvas::textures::Paint { texture: 0, color: [200, 30, 30] }, &[(x * size.0 / 1000, y * size.1 / 600)])));
+                    assert!((50..whole / 6).contains(&filled), "{x}, {y} at {size:?}: {filled}");
                 }
             }
         }
@@ -2757,11 +2726,11 @@ mod tests {
         let l = app.layout;
         open_template(&mut app, &mut pointer, 1);
         let first = app.canvas().clone();
-        assert!(!first.is_blank() && first.materials().is_some() && !app.dirty() && app.file.is_none());
+        assert!(!first.is_empty() && first.moves() && !app.dirty() && app.file.is_none());
         pointer.key(&mut app, 25, "p", Modifiers::default());
-        let paint = |app: &mut App, pointer: &mut Pointer| for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(app, pressed, (l.canvas_x + x, l.canvas_y + 20)); };
+        let paint = |app: &mut App, pointer: &mut Pointer| for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(app, pressed, (l.view.x + x, l.view.y + 20)); };
         paint(&mut app, &mut pointer);
-        app.save_to(Some(dir.join("mine.png")), Over::Ask);
+        app.save_to(Some(dir.join("mine.png")), Over::Ask, false);
         app.start_file_io();
         while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
         assert!(!app.dirty() && app.file.is_some() && !app.canvas().same(&first));
@@ -2781,10 +2750,10 @@ mod tests {
     #[test]
     fn a_template_opened_in_a_session_is_everybody_s() {
         let (mut app, mut pointer) = writing_app();
-        let (l, size) = (app.layout, (app.width, app.height));
-        let alone = |i: usize, faces: &Faces| sheet::picture(&templates::TEMPLATES[i], size, faces);
+        let l = app.layout;
+        let alone = |i: usize, faces: &Faces| sheet::picture(&templates::TEMPLATES[i], (WIDE as usize, HIGH as usize), faces);
         // This user hosts.
-        let mut host = collab::Core::host("Child", Drawing::new(size.0, size.1));
+        let mut host = collab::Core::host("Child", Drawing::default());
         host.connect(1);
         app.session = Some(collab::session_fixture(host));
         let mut guest = collab::Core::join("Father");
@@ -2795,7 +2764,7 @@ mod tests {
         assert!(guest.model.canvas.same(app.canvas()));
         app.action(UNDO);
         carry(&mut app.session.as_mut().unwrap().core, 1, &mut guest, 1);
-        assert!(app.canvas().is_blank() && guest.model.canvas.is_blank());
+        assert!(app.canvas().is_empty() && guest.model.canvas.is_empty());
         // This user is a guest.
         let mut host = joined(&mut app);
         app.clean = app.canvas().state();
@@ -2810,7 +2779,7 @@ mod tests {
         open_template(&mut app, &mut pointer, 0);
         assert!(app.takes_strokes() && app.canvas().same(&alone(0, &app.faces)));
         pointer.key(&mut app, 25, "p", Modifiers::default());
-        for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(&mut app, pressed, (l.canvas_x + x, l.canvas_y + 20)); }
+        for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(&mut app, pressed, (l.view.x + x, l.view.y + 20)); }
         assert!(app.dirty());
     }
     /// Two others open templates at the same moment, before this window hears of either. Everybody gets the last one
@@ -2838,8 +2807,8 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let (mut app, mut pointer) = writing_app();
             app.keeper = Keeper::new(dir.join(versions::FOLDER));
-            let (l, size) = (app.layout, (app.width, app.height));
-            let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+            let (l, size) = (app.layout, (WIDE as usize, HIGH as usize));
+            let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
             let mut host = joined(&mut app);
             let mut other = collab::Core::join("Mother");
             host.connect(8);
@@ -2850,13 +2819,13 @@ mod tests {
             carry(&mut host, 8, &mut other, 1);
             let saved = app.canvas().digest();
             let mut drawn = app.canvas().clone();
-            if saving { app.save_to(Some(dir.join("mine.png")), Over::Ask); } else {
+            if saving { app.save_to(Some(dir.join("mine.png")), Over::Ask, false); } else {
                 pointer.button(&mut app, true, at(20, 20));
                 pointer.move_to(&mut app, at(60, 30));
                 for op in app.ops(app.stroke.as_ref().unwrap()) { drawn.act_alone(&op); }
             }
 
-            let picture = |i: usize| templates::TEMPLATES[i].ops(size, &app.faces);
+            let picture = |i: usize| templates::TEMPLATES[i].ops(Area::new(0, 0, WIDE, HIGH), &app.faces);
             other.begin(picture(0));
             other.flush(1, &mut Part(&mut host, 8, first));
             assert!(host.model.peer.log().len() > 1);
@@ -2911,7 +2880,7 @@ mod tests {
         assert_eq!((app.status(), app.status_kind()), ("Could not join: no answer for 15 seconds", StatusKind::Error));
         app.message.clear();
         begin(&mut app);
-        hear(&mut app, &encode(&Message::Welcome { peer: 1, corner: (0, 0), width: 10, height: 10, bytes: 300 }).unwrap());
+        hear(&mut app, &encode(&Message::Welcome { peer: 1, sight: Sight::default(), bytes: 300 }).unwrap());
         let chunk = encode(&Message::SyncChunk { offset: 0, data: vec![255; 300] }).unwrap();
         // Half a message is no error, and each byte starts the wait again.
         for (part, ms) in chunk.chunks(chunk.len() / 2).zip([14_000, 28_000]) {
@@ -2935,15 +2904,15 @@ mod tests {
         app.message.clear();
 
         // The drawing comes while a question about this one is open, which is answered first.
-        let blank = Drawing::new(2, 1).to_bytes(None);
-        let welcome = |width| encode(&Message::Welcome { peer: 1, corner: (0, 0), width, height: 1, bytes: blank.len() as u32 }).unwrap();
+        let blank = Drawing::default().to_bytes(None);
+        let welcome = encode(&Message::Welcome { peer: 1, sight: Sight::default(), bytes: blank.len() as u32 }).unwrap();
         begin(&mut app);
-        for bytes in [welcome(2), encode(&Message::SyncChunk { offset: 0, data: blank.clone() }).unwrap(), encode(&Message::SyncEnd).unwrap()] { hear(&mut app, &bytes); }
+        for bytes in [welcome, encode(&Message::SyncChunk { offset: 0, data: blank.clone() }).unwrap(), encode(&Message::SyncEnd).unwrap()] { hear(&mut app, &bytes); }
         app.request_quit();
         assert!(app.confirm.is_some() && !app.join_on(started) && app.canvas().digest() == was.0);
         app.confirm = None;
         assert!(app.join_on(started) && app.joining.is_none());
-        assert_eq!((app.width, app.height, app.canvas().dimensions(), app.title().as_str(), &app.file), (2, 1, (2, 1), "Gus Kit (Child)", &None));
+        assert_eq!((app.canvas().is_empty(), app.title().as_str(), &app.file), (true, "Gus Kit (Child)", &None));
         // Nobody has drawn on it, so closing it asks nothing, and its name goes with the session.
         assert!(!app.dirty());
         app.session.as_mut().unwrap().core.closed(1, "disconnected");
@@ -2958,7 +2927,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-joined-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let started = Instant::now();
-        let mut host = collab::Core::host("Father", Drawing::new(20, 10));
+        let mut host = collab::Core::host("Father", Drawing::default());
         for x in 1..9 { host.submit_stroke(pen(&[(x, 2), (x, 7)], [x as u8, 0, 0])); }
         let mut hello = collab::Core::join("Child");
         host.connect(7);
@@ -3022,7 +2991,7 @@ mod tests {
         for what in ["polygon", "stroke", "text"] {
             let (mut app, mut pointer) = writing_app();
             let l = app.layout;
-            let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+            let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
             let mut host = joined(&mut app);
             app.choose(Choice::Tool(1));
             pointer.click(&mut app, at(300, 300));
@@ -3054,7 +3023,7 @@ mod tests {
                 _ => pointer.click(&mut app, at(400, 200)),
             }
             assert!(app.polygon.is_none() && app.stroke.is_none() && app.text.is_none() && app.canvas().digest() != before, "{what}");
-            let blank = Canvas::new(app.width, app.height).digest();
+            let blank = Drawing::default().digest();
             for (left, digest) in [(2, Some(before)), (1, None), (0, Some(blank))] {
                 assert!(app.can_undo(), "{what}");
                 pointer.key(&mut app, 44, "z", undo);
@@ -3075,7 +3044,7 @@ mod tests {
             let (mut app, mut pointer) = writing_app();
             app.keeper = Keeper::new(dir.join(versions::FOLDER));
             let l = app.layout;
-            let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+            let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
             let mut host = joined(&mut app);
             app.choose(Choice::Tool(1));
             pointer.click(&mut app, at(300, 300));
@@ -3118,7 +3087,7 @@ mod tests {
             assert!(app.polygon.is_none() && app.stroke.is_none() && app.text.is_none() && app.message.is_empty(), "{what}");
             app.choose(Choice::Tool(3));
             exchange(&mut app, &mut host);
-            assert!(app.canvas().is_blank() && host.model.canvas.is_blank(), "{what} came to the new drawing");
+            assert!(app.canvas().is_empty() && host.model.canvas.is_empty(), "{what} came to the new drawing");
             app.keeper.finish().unwrap();
             let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| {
                 let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(e.unwrap().path()).run() else { panic!() };
@@ -3148,22 +3117,21 @@ mod tests {
             for (tool, turned) in [(2, (300, 100)), (3, (300, 300)), (POLYGON, (300, 100))] {
                 let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
                 let l = app.layout;
-                let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+                let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
                 app.choose(Choice::Tool(tool));
                 pointer.button(&mut app, true, at(100, 100));
                 pointer.move_to(&mut app, at(300, 130));
                 for &(key, modifiers) in keys { pointer.key(&mut app, key, if key == 31 { "s" } else { "" }, modifiers); }
-                let mut drawn = Canvas::new(app.width, app.height);
-                drawn.shape(&canvas::shape::Shape::new(tool, Style::Outline, 1, &[(100, 100), if square { turned } else { (300, 130) }]), app.paint());
-                assert!(app.picker.is_some() && app.canvas().same(&drawn), "tool {tool}, {keys:?}");
+                let as_shown = drawn(collab::stroke(tool, 1, Style::Outline, app.paint(), &[(100, 100), if square { turned } else { (300, 130) }]));
+                assert!(app.picker.is_some() && app.canvas().same(&as_shown), "tool {tool}, {keys:?}");
             }
         }
         // Let go of, Command leaves Shift to the shape again.
         let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
         let l = app.layout;
         app.choose(Choice::Tool(3));
-        pointer.button(&mut app, true, (l.canvas_x + 100, l.canvas_y + 100));
-        pointer.move_to(&mut app, (l.canvas_x + 200, l.canvas_y + 130));
+        pointer.button(&mut app, true, (l.view.x + 100, l.view.y + 100));
+        pointer.move_to(&mut app, (l.view.x + 200, l.view.y + 130));
         for (key, modifiers) in &first[..2] { pointer.key(&mut app, *key, "", *modifiers); }
         assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), (200, 130)][..]));
         pointer.send(&mut app, Event::KeyRelease { keycode: 125, modifiers: of(true, false) });
@@ -3175,19 +3143,18 @@ mod tests {
     fn a_stroke_whose_pointer_is_taken_away_stays() {
         let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
         let l = app.layout;
-        pointer.button(&mut app, true, (l.canvas_x + 10, l.canvas_y + 10));
-        pointer.move_to(&mut app, (l.canvas_x + 40, l.canvas_y + 10));
+        pointer.button(&mut app, true, (l.view.x + 10, l.view.y + 10));
+        pointer.move_to(&mut app, (l.view.x + 40, l.view.y + 10));
         pointer.send(&mut app, Event::PointerCancel);
         assert!(app.stroke.is_none() && app.undo_depth() == 1 && app.dirty());
     }
     #[test]
     fn shift_keeps_sides_at_steps_of_45_degrees_and_a_rectangle_square() {
         let l = canvas_area_app(1).layout;
-        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
         let shift = Modifiers { shift: true, ..Modifiers::default() };
-        let edge = canvas_area_app(1).height as i32 - 1;
         for (tool, to, square) in [(2, (180, 110), (180, 100)), (2, (90, 180), (100, 180)), (2, (160, 150), (155, 155)), (2, (60, 50), (55, 55)),
-            (3, (180, 130), (180, 180)), (3, (60, 90), (60, 60)), (3, (700, edge), (edge, edge))] {
+            (3, (180, 130), (180, 180)), (3, (60, 90), (60, 60)), (3, (600, 400), (600, 600))] {
             let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
             app.tool = tool;
             pointer.button(&mut app, true, at(100, 100));
@@ -3205,40 +3172,36 @@ mod tests {
     #[test]
     fn a_tool_s_key_in_the_middle_of_a_stroke_finishes_the_stroke() {
         let l = canvas_area_app(1).layout;
-        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
         for (texture, key) in [0, 4].into_iter().flat_map(|t| [None, Some((20, "t")), Some((35, "h"))].map(|key| (t, key))) {
             let mut pointer = Pointer::new();
             let mut app = canvas_area_app(1);
-            let mut ground = Canvas::new(app.width, app.height);
-            ground.fill((0, 0), [90, 160, 250]);
-            app.drew(ground.clone().into());
+            app.put(collab::stroke(5, 1, Style::Outline, canvas::textures::Paint { texture: 0, color: [90, 160, 250] }, &[(0, 0)]));
+            let ground = app.canvas().clone();
             (app.texture, app.selected_color) = (texture, Some([200, 30, 60]));
             pointer.button(&mut app, true, at(50, 50));
             pointer.move_to(&mut app, at(90, 60));
             if let Some((code, text)) = key { pointer.key(&mut app, code, text, Modifiers::default()); }
             pointer.button(&mut app, false, at(90, 60));
-            ground.stroke(&[(50, 50), (90, 60)], if texture == 0 { 1 } else { 5 }, canvas::textures::Paint { texture, color: [200, 30, 60] });
-            assert!(app.canvas().same(&ground), "texture {texture}, key {key:?}");
+            let line = collab::stroke(0, if texture == 0 { 1 } else { 5 }, Style::Outline, canvas::textures::Paint { texture, color: [200, 30, 60] }, &[(50, 50), (90, 60)]);
+            assert!(app.canvas().same(&with(&ground, line)), "texture {texture}, key {key:?}");
             assert_eq!(app.undo_depth(), 2);
         }
     }
     #[test]
-    fn a_text_keeps_inside_the_image_and_takes_a_paste_as_far_as_it_fits() {
+    fn a_text_s_lines_end_where_the_view_does_and_it_takes_a_paste_as_far_as_it_fits() {
         let (mut app, mut pointer) = writing_app();
         let l = app.layout;
-        let corner = (l.canvas_x + app.width as i32 - 9, l.canvas_y + app.height as i32 - 9);
-        pointer.click(&mut app, corner);
+        pointer.click(&mut app, (l.view.x + 90, l.view.bottom() - 9));
         let (faces, paint) = (std::mem::take(&mut app.faces), app.paint());
         let text = app.text.as_mut().unwrap();
         let paste = "one\ttwo\r\nthree \u{7}and ".to_owned() + &"many more words ".repeat(60);
         let chord = libbui::KeyInput::text("v").with_modifiers(false, false, false, true);
         assert_eq!(text.key(&chord, &faces, || Some(paste), |_| true), Wrote::Changed);
         assert!(text.text().starts_with("one two\nthree and many") && text.text().len() == 500);
-        // Its lines are as long as the image is wide, and the caret's is on it.
-        let (caret, frame) = (text.caret().unwrap(), text.frame());
-        assert!(frame.x >= -10 && frame.x + frame.w <= app.width as i32 + 10, "{frame:?}");
-        assert!(caret.y >= 0 && caret.y + caret.h <= app.height as i32, "{caret:?}");
-        // All of it goes to the clipboard, and then a wild drag leaves some of the last word there.
+        let frame = text.frame(text::PAD);
+        assert!(frame.x >= 80 && frame.w > l.view.w / 2 && frame.x + frame.w <= l.view.w, "{frame:?}");
+        // All of it goes to the clipboard, and then it goes anywhere with the hand.
         for (key, copied) in [("a", 0), ("x", 500)] {
             let mut taken = 0;
             text.key(&libbui::KeyInput::text(key).with_modifiers(false, false, false, true), &faces, || None, |t| { taken = t.len(); true });
@@ -3246,41 +3209,26 @@ mod tests {
         }
         assert_eq!(text.text(), "");
         text.type_in("end", &faces);
-        let f = text.frame();
-        text.press(5000, (f.x + 9, f.y + 9), false);
+        let f = text.frame(text::PAD);
+        text.press(5000, (f.x + 9, f.y + 9), false, 0);
         for to in [(-90000, -90000), (90000, 90000)] {
-            text.drag(to, &faces);
-            assert!(!text.ops(paint, text::SENT).unwrap().is_empty(), "{:?}", text.frame());
+            text.drag(to, &faces, 0);
+            assert!(!text.ops(paint, text::SENT).unwrap().is_empty(), "{:?}", text.frame(text::PAD));
         }
     }
     #[test]
-    fn a_larger_image_scrolls_in_its_first_frame_and_saved_lasts_until_an_edit() {
-        let dir = std::env::temp_dir().join(format!("guskit-larger-{}", std::process::id()));
+    fn saved_lasts_until_an_edit() {
+        let dir = std::env::temp_dir().join(format!("guskit-saved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("larger.png");
-        let mut app = unsaved_app(path.clone()).0;
-        app.settle();
-        let bars = |app: &App| app.layout.scroll.bar_nodes("canvas", Rect::new(0, 0, 800, 600), Theme::active()).len();
-        assert_eq!(bars(&app), 0);
+        let mut app = unsaved_app(dir.join("cat.png")).0;
         app.save();
-        let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
-        finish(&mut app);
-        assert_eq!((app.status(), app.title().as_str()), ("Saved", "larger.png"));
+        app.start_file_io();
+        while app.file_busy() { app.settle(); std::thread::yield_now(); }
+        assert_eq!((app.status(), app.title().as_str()), ("Saved", "cat.png"));
         app.stroke = Some(vec![(2, 2)]);
         app.finish_stroke();
         assert_eq!(app.status(), "", "the drawing has changed since");
-        let mut larger = unsaved_app(path.clone()).0;
-        larger.history.push(Drawing::new(1500, 1200));
-        (larger.width, larger.height) = (1500, 1200);
-        larger.save();
-        finish(&mut larger);
-        larger.answer(DialogEvent::Chose(replace::REPLACE));
-        finish(&mut larger);
-        app.open_file(path);
-        finish(&mut app);
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!((app.width, app.height), (1500, 1200));
-        assert!(bars(&app) >= 2, "both bars show at once");
     }
 
     /// #4469: a drag across a field of the session form selects its text, and the caret's node
@@ -3368,56 +3316,31 @@ mod tests {
     }
 
     #[test]
-    fn canvas_area_default_and_resize_cover_the_content_in_logical_pixels() {
-        let mut app = canvas_area_app(2);
-        let l=app.layout;
-        // A view wider than the default image under any look's palette.
-        let width=(l.canvas_x+l.margin) as u32+1800;
-        app.resize_view(width,1400);
-        let view=l.view(width as i32,1400);
-        assert_eq!((view.x,view.y,view.x+view.w,view.y+view.h),(l.canvas_x,l.canvas_y,width as i32-l.margin,1400-l.margin));
-        assert_eq!(l.canvas(app.width,app.height),view,"the image fills the window inside its inset");
-        let size=(app.width,app.height);
-        app.history.push(painted(app.canvas(), |c| c.pencil(&[(size.0 as i32-1,size.1 as i32-1)],[3,4,5])));
-        let digest=app.canvas().digest();
-        app.resize_view(1600,1200);
-        assert_eq!((app.width,app.height),size,"a smaller view never crops the image");
-        assert_eq!(app.canvas().digest(),digest);
-    }
-
-    #[test]
-    fn canvas_area_startup_fills_the_large_view_and_session_resize_keeps_the_document() {
-        for scale in [1,2] {
-            let mut app=canvas_area_app(scale);
-            let (w,h)=dimensions::initial_window(2560,1600,scale,chrome_room());
-            // As main does: without --canvas, the document is the first window's view.
-            let (cw,ch)=app.layout.content_size(w,h);
-            let image = Drawing::new(cw,ch);
-            (app.width,app.height,app.clean,app.history)=(cw,ch,image.state(),History::new(image));
-            app.resize_view(w,h);
-            let r=app.layout.canvas(app.width,app.height);
-            assert_eq!(r,app.layout.view(w as i32,h as i32));
-            let mut core=collab::Core::host("Host",app.canvas().clone());
-            core.submit_stroke(pen(&[(17, 19)], [0; 3]));
-            app.session=Some(collab::session_fixture(core));
-            let before=(app.width,app.height,app.canvas().digest());
-            app.resize_view(w+100,h+100);
-            assert_eq!((app.width,app.height,app.canvas().digest()),before);
+    fn a_larger_window_shows_more_of_the_same_drawing_where_it_was() {
+        for scale in [1, 2] {
+            let mut app = canvas_area_app(scale);
+            app.put(pen(&[(17, 19), (900, 700)], [3, 4, 5]));
+            let state = app.canvas().state();
+            for (w, h) in [(1800, 1400), (1000, 700), (2400, 1000)] {
+                app.resize_view(w * scale, h * scale);
+                let (l, s) = (app.layout, scale as i32);
+                assert_eq!((l.view.right(), l.view.bottom()), ((w * scale) as i32, (h * scale) as i32));
+                assert_eq!((app.point(l.view.x, l.view.y), app.point(l.view.right() - 1, l.view.bottom() - 1)), (Some((0, 0)), Some((l.view.w / s - 1, l.view.h / s - 1))));
+                assert_eq!((app.point(l.view.x - 1, l.view.y), app.canvas().state()), (None, state));
+            }
         }
     }
 
     #[test]
     fn canvas_area_pointer_paints_the_logical_pixel_at_scale_two() {
         let mut app=canvas_area_app(2);
-        let (x,y)=(app.layout.canvas_x+35,app.layout.canvas_y+39);
+        let (x,y)=(app.layout.view.x+35,app.layout.view.y+39);
         let mut menu=menu();
         for pressed in [true,false] {
             handle(&mut app,&mut menu,&Delivered {serial:1,time_ns:1,clicks:1,
                 event:Event::MouseButton {button:breengel::buttons::LEFT,pressed,x,y}});
         }
-        let mut expected=Canvas::new(800,424);
-        expected.pencil(&[(17,19)],[0;3]);
-        assert_eq!(app.canvas().digest(),expected.digest(),"35 and 39 device pixels into the canvas is its pixel (17,19)");
+        assert_eq!(app.canvas().digest(),drawn(pen(&[(17,19)],[0;3])).digest(),"35 and 39 device pixels into the canvas is its pixel (17,19)");
     }
 
     #[test]
@@ -3431,73 +3354,313 @@ mod tests {
         }
     }
 
+    // ---- Going about on the canvas ----
+
+    const COMMAND: Modifiers = Modifiers { shift: false, ctrl: false, alt: false, logo: true };
+    /// Let the window go on for so many frames, or until its view rests.
+    fn go_on(app: &mut App, frames: usize) {
+        let mut now = Instant::now();
+        for i in 0..400 {
+            now += Duration::from_millis(16);
+            app.go_on(now);
+            if i + 1 >= frames && !app.view.moves() { return; }
+        }
+        panic!("the view never rests");
+    }
+    fn hold(app: &mut App, pointer: &mut Pointer, keycode: u32, modifiers: Modifiers) { pointer.send(app, Event::KeyPress { ascii: 0, keycode, modifiers, text: String::new(), repeat: false }); }
+    fn let_up(app: &mut App, pointer: &mut Pointer, keycode: u32) { pointer.send(app, Event::KeyRelease { keycode, modifiers: Modifiers::default() }); }
+    fn scroll(app: &mut App, pointer: &mut Pointer, delta_x: i32, delta_y: i32) { pointer.send(app, Event::Scroll { delta_x, delta_y }); go_on(app, 1); }
+    /// The pixel of the drawing in the view's upper left corner.
+    fn corner(app: &App) -> Point { app.point(app.layout.view.x, app.layout.view.y).unwrap() }
+
     #[test]
-    fn a_press_past_the_view_of_a_larger_image_leaves_it_unchanged() {
-        // Grown with a larger window, the image outlasts a shrink; the window then shows only
-        // part of it, and a press in the inset beyond that part painted a hidden pixel.
+    fn the_wheel_the_space_bar_and_the_keys_move_the_view_every_way_and_nothing_else() {
         for scale in [1, 2] {
-            let mut app = canvas_area_app(scale);
-            app.resize_view(1000 * scale, 700 * scale);
-            app.resize_view(800 * scale, 600 * scale);
-            let view = app.layout.view(800 * scale as i32, 600 * scale as i32);
-            let digest = app.canvas().digest();
-            let mut menu = menu();
-            for (x, y) in [(view.x + view.w, view.y + 10), (800 * scale as i32 - 1, view.y + 10), (view.x + 10, view.y + view.h)] {
-                for pressed in [true, false] {
-                    handle(&mut app, &mut menu, &Delivered { serial: 1, time_ns: 1, clicks: 1,
-                        event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
-                }
-                assert_eq!(app.canvas().digest(), digest, "scale {scale}: a press at ({x}, {y}) past the view drew");
+            let (mut app, mut pointer, s) = (canvas_area_app(scale), Pointer::new(), scale as i32);
+            let l = app.layout;
+            let middle = centre(l.view);
+            app.put(pen(&[(100, 100)], [1, 2, 3]));
+            let (state, sees) = (app.canvas().state(), app.view.percent());
+            pointer.move_to(&mut app, middle);
+            scroll(&mut app, &mut pointer, 0, -2);
+            assert_eq!(corner(&app), (0, 80));
+            hold(&mut app, &mut pointer, 42, Modifiers { shift: true, ..Modifiers::default() });
+            scroll(&mut app, &mut pointer, 0, -1);
+            let_up(&mut app, &mut pointer, 42);
+            assert_eq!(corner(&app), (40, 80));
+            // Past where the drawing began, to the left and up.
+            scroll(&mut app, &mut pointer, -3, 4);
+            assert_eq!(corner(&app), (-80, -80));
+            hold(&mut app, &mut pointer, travel::SPACE, Modifiers::default());
+            pointer.button(&mut app, true, middle);
+            pointer.move_to(&mut app, (middle.0 + 30 * s, middle.1 - 20 * s));
+            assert!(app.stroke.is_none() && corner(&app) == (-110, -60));
+            pointer.button(&mut app, false, middle);
+            let_up(&mut app, &mut pointer, travel::SPACE);
+            pointer.key(&mut app, 106, "", Modifiers::default());
+            go_on(&mut app, 1);
+            assert_eq!(corner(&app), (-70, -60));
+            // The palette has the wheel to itself, and a stroke stays under the pointer.
+            pointer.move_to(&mut app, centre(l.tools[1]));
+            scroll(&mut app, &mut pointer, 0, -2);
+            pointer.button(&mut app, true, middle);
+            scroll(&mut app, &mut pointer, 0, -2);
+            assert!(corner(&app) == (-70, -60) && app.stroke.is_some());
+            app.stroke = None;
+            assert_eq!((app.canvas().state(), app.undo_depth(), app.view.percent()), (state, 1, sees));
+        }
+    }
+
+    /// Every way to zoom, from 5% to 1600%, toward the pointer. What is painted lands under the pointer at each, as wide as
+    /// the drawing's pixels say, and the zoom is no part of the drawing.
+    #[test]
+    fn the_zoom_goes_to_the_pointer_and_every_stroke_lands_there() {
+        for scale in [1, 2] {
+            let (mut app, mut pointer) = (canvas_area_app(scale), Pointer::new());
+            let l = app.layout;
+            let at = (l.view.x + 301, l.view.y + 207);
+            pointer.move_to(&mut app, at);
+            let under = app.point(at.0, at.1).unwrap();
+            let near = |app: &App| { let p = app.point(at.0, at.1).unwrap(); (p.0 - under.0).abs().max((p.1 - under.1).abs()) };
+            hold(&mut app, &mut pointer, 125, COMMAND);
+            scroll(&mut app, &mut pointer, 0, 60);
+            assert!(app.view.percent() == 1600 && near(&app) <= 1, "{} {}", app.view.percent(), near(&app));
+            scroll(&mut app, &mut pointer, 0, -90);
+            assert!(app.view.percent() == 5 && near(&app) <= 20, "{} {}", app.view.percent(), near(&app));
+            let_up(&mut app, &mut pointer, 125);
+            for (key, text, percent) in [(11, "0", 100), (13, "=", 150), (13, "+", 200), (12, "-", 150), (11, "0", 100)] {
+                pointer.key(&mut app, key, text, COMMAND);
+                go_on(&mut app, 1);
+                assert_eq!(app.view.percent(), percent, "Command {text}");
             }
-            let (x, y) = (view.x + view.w - 1, view.y + 10);
-            for pressed in [true, false] {
-                handle(&mut app, &mut menu, &Delivered { serial: 1, time_ns: 1, clicks: 1,
-                    event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
+            assert!(near(&app) <= 1 && app.canvas().is_empty() && !app.can_undo());
+            // The buttons and the number between them.
+            for (part, percent) in [(0, 67), (0, 50), (2, 67), (1, 100)] {
+                pointer.click(&mut app, centre(l.zoom[part]));
+                go_on(&mut app, 1);
+                assert_eq!(app.view.percent(), percent);
             }
-            assert_ne!(app.canvas().digest(), digest, "scale {scale}: the view's last column takes no stroke");
+            for percent in [5, 25, 50, 100, 400, 1600] {
+                app.view.show((-3000, 700), percent.into());
+                app.history.push(Drawing::default());
+                (app.tool, app.widths[1]) = (1, 40);
+                let to = (at.0 + 60, at.1 + 10);
+                let ends = [at, to].map(|(x, y)| app.point(x, y).unwrap());
+                pointer.button(&mut app, true, at);
+                pointer.move_to(&mut app, to);
+                pointer.button(&mut app, false, to);
+                assert_eq!(app.canvas().state(), drawn(collab::stroke(1, 40, Style::Outline, app.paint(), &ends)).state(), "{percent}%");
+            }
+        }
+    }
+
+    /// A stroke, a shape, a polygon's corner, and a thing in the hand each go on past the edge of the window, which follows.
+    #[test]
+    fn a_hand_at_the_edge_takes_the_view_along() {
+        for tool in [1, 3, POLYGON, SELECT] {
+            let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+            let l = app.layout;
+            let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
+            app.put(vec![figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)])]);
+            app.choose(Choice::Tool(tool));
+            // Up and to the left, where no picture had any place.
+            pointer.move_to(&mut app, at(150, 140));
+            pointer.button(&mut app, true, at(150, 140));
+            if tool == POLYGON { pointer.button(&mut app, false, at(150, 140)); }
+            go_on(&mut app, 1);
+            let out = if tool == POLYGON { at(4, 3) } else { at(-40, -40) };
+            pointer.move_to(&mut app, out);
+            go_on(&mut app, 60);
+            let (x, y) = corner(&app);
+            assert!(x < -300 && y < -300, "tool {tool}: {x}, {y}");
+            match tool {
+                SELECT => { assert_eq!(chosen_place(&app), [100 + x - 150, 100 + y - 140, 100, 80]); }
+                POLYGON => { assert_eq!(app.polygon.as_ref().unwrap().points().last(), Some(&(x + 4, y + 3))); }
+                _ => { assert_eq!(app.stroke.as_ref().unwrap().last(), Some(&(x, y))); }
+            }
+            // A step back into the window, and it rests.
+            pointer.move_to(&mut app, at(300, 200));
+            let before = corner(&app);
+            go_on(&mut app, 20);
+            assert_eq!(corner(&app), before);
+            pointer.button(&mut app, tool == POLYGON, at(300, 200));
+            app.place_all();
+            assert_eq!(app.undo_depth(), 2, "one step of undo");
+            app.action(UNDO);
+            assert_eq!(app.canvas().used(), Some(Area::new(100, 100, 100, 80)));
+        }
+        // A stroke that begins at the edge does not start it off.
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        let l = app.layout;
+        for x in 2..8 { if x == 2 { pointer.button(&mut app, true, (l.view.x + 2, l.view.y + 200)); } pointer.move_to(&mut app, (l.view.x + x, l.view.y + 200)); go_on(&mut app, 5); }
+        assert_eq!(corner(&app), (0, 0));
+    }
+
+    /// Far from the drawing an arrow points back to it, and a click there goes.
+    #[test]
+    fn an_arrow_and_the_view_menu_lead_back_to_the_drawing() {
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        let l = app.layout;
+        app.put(vec![figure(3, 5, Style::Filled, [220, 20, 20], &[(-90, -80), (60, 50)])]);
+        let arrow = |app: &App| app.travel_nodes().into_iter().find(|n| n.key == "arrow-drawing").map(|n| n.bounds.map(|v| v as i32));
+        app.point_back();
+        assert!(arrow(&app).is_none(), "some of it shows");
+        for far in [(100_000, 0), (-70_000, 3_000_000), (0, -travel_far())] {
+            for click in [true, false] {
+                app.view.show(far, 100.0);
+                assert!(app.point_back().is_some());
+                let [x, y, w, h] = arrow(&app).unwrap();
+                assert!(x >= l.view.x && y >= l.view.y && x + w <= l.view.right() && y + h <= l.view.bottom());
+                if click { pointer.click(&mut app, (x + w / 2, y + h / 2)); } else { app.look_about(travel::GO_THERE, (0, 0)); }
+                app.point_back();
+                assert!(arrow(&app).is_none() && app.view.area().has((-90, -80)) && app.view.area().has((60, 50)) && app.stroke.is_none(), "{far:?}");
+            }
+        }
+        app.put(pen(&[(9000, 9)], [0; 3]));
+        app.look_about(travel::SHOW_ALL, (0, 0));
+        assert!(app.view.area().has((-90, -80)) && app.view.area().has((9000, 9)) && app.view.percent() < 10);
+        // As far off as one can be, not all of a wider one shows, but some of it does.
+        app.put(pen(&[(400_000, 9)], [0; 3]));
+        app.look_about(travel::SHOW_ALL, (0, 0));
+        assert!(app.point_back().is_none() && arrow(&app).is_none() && app.view.percent() == 5);
+        assert_eq!(app.undo_depth(), 3);
+    }
+    fn travel_far() -> i32 { view::FARTHEST }
+
+    /// Whoever joins starts where the host looks, also where numbers are negative. The host's pointer outside the view is an
+    /// arrow with the name, and a click there goes to it.
+    #[test]
+    fn a_guest_starts_where_the_host_looks_and_follows_the_arrow_to_him() {
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        app.stage = None;
+        let mut host = collab::Core::host("Father", drawn(vec![figure(4, 5, Style::Both, [20, 20, 220], &[(-5000, -900), (-4950, -900)])]));
+        host.look(Sight { at: (-5000, -900), zoom: 64 });
+        host.connect(7);
+        app.joining = Some(Joining::new(collab::session_fixture(collab::Core::join("Child")), Instant::now()));
+        for _ in 0..3 {
+            let core = &mut app.joining.as_mut().unwrap().session.core;
+            carry(core, 1, &mut host, 7);
+            carry(&mut host, 7, core, 1);
+        }
+        assert!(app.join_on(Instant::now()));
+        assert_eq!((app.view.middle().0, app.view.percent(), app.canvas().state()), ((-5000, -900), 25, host.model.canvas.state()));
+        // Each draws where the other one does not look.
+        app.view.show((-90_000, -7), 100.0);
+        let l = app.layout;
+        pointer.click(&mut app, centre(l.view));
+        host.show(Presence { at: Some((30_000, 800)), tool: 1, width: 5, ..Presence::default() });
+        exchange(&mut app, &mut host);
+        assert!(app.canvas().state() == host.model.canvas.state() && host.model.canvas.used().unwrap().x <= -90_000);
+        app.follow_pointers(Instant::now(), &mut None);
+        let node = app.travel_nodes().into_iter().find(|n| n.key == "arrow-0").expect("the host's arrow");
+        let [x, y, w, h] = node.bounds.map(|v| v as i32);
+        assert!(node.name == "Father" && l.view.contains(x, y) && l.view.contains(x + w - 1, y + h - 1), "{node:?}");
+        pointer.click(&mut app, (x + w / 2, y + h / 2));
+        assert!(app.view.area().has((30_000, 800)) && app.view.percent() == 100);
+        app.follow_pointers(Instant::now(), &mut None);
+        assert!(!app.travel_nodes().iter().any(|n| n.key == "arrow-0"));
+    }
+
+    /// An empty drawing has nothing to save. One that no program could open asks, and the smaller picture has all of it.
+    /// What is drawn after New is not saved over the picture that was open before, nor over a drawing that is there
+    /// already, and a picture that is too large to open leaves the drawing as it is.
+    #[test]
+    fn a_new_drawing_is_saved_beside_the_photo_and_a_picture_too_large_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("guskit-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
+        for name in ["photo.png", "photo.bmp"] {
+            let path = dir.join(name);
+            let picture = with(&drawn(pen(&[(-3, 1), (40, 9)], [12, 34, 56])), pen(&[(900, -700)], [17, 42, 201]));
+            let photo = file_io::encode(name, &picture, file_io::Look { at: (0, 0), zoom: 256 }).unwrap();
+            std::fs::write(&path, &photo).unwrap();
+            let mut app = canvas_area_app(1);
+            app.open_file(path.clone());
+            finish(&mut app);
+            assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(path.as_path()), "", false));
+            let used = app.canvas().used().unwrap();
+            assert_eq!((used.w, used.h), (904, 710));
+            // Saved again as it is, it loses nothing that the window does not show.
+            app.save();
+            finish(&mut app);
+            assert_eq!((app.status(), app.dirty()), ("Saved", false));
+            if name.ends_with("png") { assert_eq!(app.canvas().state(), picture.state()); assert!(std::fs::read(&path).unwrap() == photo); }
+            app.action(NEW);
+            assert!(app.file.is_none() && app.canvas().is_empty());
+            app.put(pen(&[(5, 5), (7, 5)], [7, 8, 9]));
+            let (state, undo) = (app.canvas().state(), app.undo_depth());
+            // Only the header of a picture of 30 megapixels.
+            let mut large = vec![0; 54];
+            large[..2].copy_from_slice(b"BM");
+            for (at, n) in [(14, 40u32), (18, 6000), (22, 5000)] { large[at..at + 4].copy_from_slice(&n.to_le_bytes()); }
+            std::fs::write(dir.join("large.bmp"), &large).unwrap();
+            app.open_file(dir.join("large.bmp"));
+            finish(&mut app);
+            assert!(app.status().contains("too large"), "{}", app.status());
+            assert_eq!((app.canvas().state(), app.undo_depth(), app.file.is_none(), app.dirty()), (state, undo, true, true));
+            // The name of the photo is taken, and asked about.
+            app.save_named(path.clone(), Over::Ask);
+            finish(&mut app);
+            assert!(app.asking.is_some() && app.dirty() && std::fs::read(&path).unwrap() == photo || name.ends_with("bmp"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The middle of each button is where the page says it is, at either scale, and chooses what it says.
+    #[test]
+    fn every_tool_is_chosen_by_the_middle_of_its_button_at_either_scale() {
+        for scale in [1, 2] {
+            let (mut app, mut pointer) = (canvas_area_app(scale), Pointer::new());
+            let nodes = app.panel.nodes(app.chosen(), app.logical_window(), Theme::active());
+            for (i, name) in NAMES.iter().enumerate() {
+                let b = nodes.iter().find(|n| n.key == format!("tool-{name}")).unwrap().bounds.map(|v| v as i32 * scale as i32);
+                assert_eq!([b[0], b[1], b[2], b[3]], [app.layout.tools[i].x, app.layout.tools[i].y, app.layout.tools[i].w, app.layout.tools[i].h]);
+                app.tool = (i + 1) % NAMES.len();
+                pointer.click(&mut app, (b[0] + b[2] / 2, b[1] + b[3] / 2));
+                assert_eq!(app.tool, i, "{name} at scale {scale}");
+            }
         }
     }
 
     #[test]
-    fn strokes_land_right_on_a_scrolled_canvas() {
-        for scale in [1, 2] {
-            let mut app = canvas_area_app(scale);
-            app.resize_view(1400 * scale, 1000 * scale);
-            app.resize_view(800 * scale, 600 * scale);
-            let (mut menu, mut redraw) = (menu(), false);
-            let s = scale as i32;
-            // As main's loop delivers an event.
-            let mut send = |app: &mut App, event: Event| {
-                let delivered = Delivered { serial: 1, time_ns: 1, clicks: 1, event };
-                scroll_image(app, &mut menu, &delivered, &mut redraw)
-                    .unwrap_or_else(|| dispatch_input(app, &mut menu, &delivered, &mut redraw))
-            };
-            // Two steps down, and with Shift held one across.
-            assert_eq!(send(&mut app, Event::Scroll { delta_x: 0, delta_y: -2 }), Handled::Redraw);
-            let shift = |shift| Modifiers { shift, ..Modifiers::default() };
-            send(&mut app, Event::KeyPress { ascii: 0, keycode: 42, modifiers: shift(true), text: String::new(), repeat: false });
-            send(&mut app, Event::Scroll { delta_x: 0, delta_y: -1 });
-            send(&mut app, Event::KeyRelease { keycode: 42, modifiers: shift(false) });
-            assert_eq!(app.layout.scroll.offset(), (40, 80));
-
-            let mut expected = app.canvas().canvas().clone();
-            expected.pencil(&[(40 + 10, 80 + 20), (40 + 30, 80 + 25)], app.color());
-            let at = |x: i32, y: i32| (app.layout.canvas_x + x * s, app.layout.canvas_y + y * s);
-            let ((x0, y0), (x1, y1)) = (at(10, 20), at(30, 25));
-            let button = |pressed, x, y| Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y };
-            send(&mut app, button(true, x0, y0));
-            assert_eq!(send(&mut app, Event::Scroll { delta_x: 0, delta_y: -1 }), Handled::NoChange, "a stroke keeps the image still");
-            send(&mut app, button(false, x1, y1));
-            assert_eq!(app.canvas().digest(), expected.digest(), "scale {scale}");
-
-            // A press on a bar scrolls, and leaves the drawing as it was.
-            let bar = app.layout.scroll.rect();
-            let (x, y) = ((bar.right() - 6) * s, (bar.y + 400) * s);
-            send(&mut app, button(true, x, y));
-            send(&mut app, button(false, x, y));
-            assert!(app.layout.scroll.offset().1 > 80);
-            assert_eq!(app.canvas().digest(), expected.digest(), "scale {scale}: a press on the bar drew");
+    fn nothing_is_not_saved_and_too_much_is_saved_smaller_and_whole() {
+        let dir = std::env::temp_dir().join(format!("guskit-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
+        let mut app = canvas_area_app(1);
+        // What was drawn and wiped out leaves nothing either.
+        for ops in [Vec::new(), pen(&[(50, 50), (90, 60)], [9; 3])] {
+            app.put(ops);
+            if !app.canvas().is_empty() { app.put(collab::stroke(ERASER, 40, Style::Outline, app.canvas().base(), &[(50, 50), (90, 60)])); }
+            for action in [SAVE, SAVE_AS] {
+                app.message.clear();
+                app.action(action);
+                assert!(app.status() == NOTHING && app.status_kind() == StatusKind::Note && app.picker.is_none() && !app.file_busy() && !app.dirty());
+            }
         }
+        app.put(pen(&[(-20_000, 3)], [200, 0, 0]));
+        app.put(pen(&[(80_000, 500)], [0, 0, 200]));
+        let state = app.canvas().state();
+        app.save_named(dir.join("dots.bmp"), Over::Ask);
+        finish(&mut app);
+        let asking = app.asking.as_ref().expect("it says that the drawing is too large");
+        let says = format!("{:?}", asking.dialog.tree_nodes("asking", None, app.logical_window()));
+        assert!(says.contains("100,001 by 498"), "{says}");
+        app.answer(DialogEvent::Chose(Asking::CANCEL));
+        assert!(app.asking.is_none() && std::fs::read_dir(&dir).unwrap().count() == 0 && app.dirty());
+        app.save_named(dir.join("dots.bmp"), Over::Ask);
+        finish(&mut app);
+        app.answer(DialogEvent::Chose(Asking::SMALLER));
+        finish(&mut app);
+        assert_eq!((app.file.as_deref(), app.status(), app.dirty()), (Some(dir.join("dots.png").as_path()), "Saved", false));
+        app.action(NEW);
+        app.open_file(dir.join("dots.png"));
+        finish(&mut app);
+        assert_eq!(app.canvas().state(), state);
+        let image = libimg::png::decode(&std::fs::read(dir.join("dots.png")).unwrap()).unwrap();
+        assert!(image.width > 8000 && image.width <= 16_384, "{}", image.width);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3509,11 +3672,10 @@ mod tests {
             fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, SendError<()>> { self.0.extend_from_slice(bytes); Ok(bytes.len()) }
         }
         let mut app = canvas_area_app(1);
-        let (width, height) = (app.width, app.height);
-        app.session = Some(collab::session_fixture(collab::Core::host("Host", Drawing::new(width, height))));
+        app.session = Some(collab::session_fixture(collab::Core::host("Host", Drawing::default())));
         let start = Instant::now();
         let tell = |app: &mut App, ms: u64, at: (i32, i32), over: bool| {
-            let at = (app.layout.canvas_x + at.0, app.layout.canvas_y + at.1);
+            let at = (app.layout.view.x + at.0, app.layout.view.y + at.1);
             app.tell(start + std::time::Duration::from_millis(ms), at, over);
             let core = &mut app.session.as_mut().unwrap().core;
             let mut sent = Sent(Vec::new());
@@ -3554,15 +3716,12 @@ mod tests {
     #[test]
     fn failed_and_ended_joins_allow_another_session_without_losing_the_canvas() {
         for end in [None, Some(libcollab::wire::Message::JoinRefused { reason: b"full".to_vec() }), Some(libcollab::wire::Message::Bye)] {
-            let image = Drawing::new(20, 20);
-            let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.state(),history:History::new(image),
-                tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-                sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
-                session:Some(collab::session_fixture(collab::Core::join("Peer"))),joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
+            let mut app = canvas_area_app(1);
+            app.session = Some(collab::session_fixture(collab::Core::join("Peer")));
             app.action(JOIN_SESSION);
             assert!(app.session_dialog.is_none(), "a pending join still owns its session");
             let core = &mut app.session.as_mut().unwrap().core;
-            core.model.canvas = painted(&core.model.canvas, |c| c.pencil(&[(1, 1)], [3, 4, 5]));
+            core.model.canvas = drawn(pen(&[(1, 1)], [3, 4, 5]));
             let digest = core.model.canvas.digest();
             match end {
                 None => core.closed(1, "send"),
@@ -3582,10 +3741,7 @@ mod tests {
 
     #[test]
     fn session_dialog_scaled_centres_focus_the_drawn_fields() {
-        let image = Drawing::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.state(),history:History::new(image),
-            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-            sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
+        let mut app = canvas_area_app(2);
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // A press at the centre of a field's published (device) bounds focuses that field.
@@ -3608,10 +3764,7 @@ mod tests {
 
     #[test]
     fn session_dialog_inserts_physical_printable_keys_once() {
-        let image = Drawing::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.state(),history:History::new(image),
-            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-            sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
+        let mut app = canvas_area_app(1);
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // bwm sends KeyPress, Text and KeyRelease for a physical printable key.
@@ -3637,10 +3790,7 @@ mod tests {
 
     #[test]
     fn session_dialog_rejects_bad_address_after_tab_and_enter_text() {
-        let image = Drawing::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.state(),history:History::new(image),
-            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-            sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
+        let mut app = canvas_area_app(1);
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // App::type_text sends one TEXT source (libuitest app.rs/pointer_live.rs).
@@ -3703,11 +3853,10 @@ mod tests {
     /// An app with a drawn-on image saved as `file`, its keys sent as bwm sends them, with the
     /// file worker driven to completion after each.
     fn unsaved_app(file: PathBuf) -> (App, MenuBar) {
-        let image = Drawing::new(8, 8);
-        let mut app = App { damage: None, window: (1600, 1200), layout: Layout::new(2, 1600, 1200), width:8,height:8,clean:image.state(),history:History::new(image),
-            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-            sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
-        app.history.push(painted(app.canvas(), |c| c.pencil(&[(1, 1)], [9, 9, 9])));
+        let mut app = App::new(Layout::new(2, 1600, 1200), (1600, 1200));
+        (app.stage, app.file) = (Some((8, 8)), Some(file));
+        app.look_home();
+        app.history.push(drawn(pen(&[(1, 1)], [9, 9, 9])));
         (app, menu())
     }
     /// A key press with the text the compositor attaches: Command D's "d", Control D's 0x04.
@@ -3755,7 +3904,7 @@ mod tests {
         app.action(NEW);
         press(&mut app, &mut menu, 32, command, "d");
         assert!(app.confirm.is_none() && app.file.is_none() && !app.dirty());
-        app.history.push(painted(app.canvas(), |c| c.pencil(&[(1, 1)], [9, 9, 9])));
+        app.history.push(drawn(pen(&[(1, 1)], [9, 9, 9])));
         app.request_quit();
         press(&mut app, &mut menu, 28, Modifiers::default(), "");
         assert!(app.picker.is_some(), "Save asks for a name");
@@ -3784,7 +3933,7 @@ mod tests {
         let (mut app, mut menu) = unsaved_app(path.clone());
         app.request_quit();
         press(&mut app, &mut menu, 28, plain, "");
-        let asked = |app: &App| app.asking.as_ref().map(|(d, _)| d.title().to_owned());
+        let asked = |app: &App| app.asking.as_ref().map(|asking| asking.dialog.title().to_owned());
         assert_eq!(asked(&app).as_deref(), Some("\u{201c}cat.png\u{201d} already exists. Do you want to replace it?"));
         press(&mut app, &mut menu, 1, plain, "");
         assert!(asked(&app).is_none() && !app.quit && app.confirm.as_ref().is_some_and(|q| q.shown() && q.dialog.error().is_none()));
@@ -3924,7 +4073,7 @@ mod tests {
         // Someone in the session begins a new drawing, which the others keep the old one of; then the
         // session ends.
         let pencil = |y| pen(&[(1, y)], [0; 3]);
-        let mut core = collab::Core::host("Host", Drawing::new(8, 8));
+        let mut core = collab::Core::host("Host", Drawing::default());
         core.submit_stroke(pencil(5));
         let shared = core.model.canvas.digest();
         core.submit(DrawOp::Clear);
@@ -3950,9 +4099,7 @@ mod tests {
             let mut app = canvas_area_app(1);
             app.file = file.map(|name| dir.with_file_name(name));
             app.keeper = Keeper::new(dir.clone());
-            let mut slime = app.canvas().canvas().clone();
-            slime.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(100, 100), (150, 100)]), canvas::textures::Paint { texture: 10, color: [255; 3] });
-            app.drew(slime.into());
+            app.put(collab::stroke(4, 1, Style::Filled, canvas::textures::Paint { texture: 10, color: [255; 3] }, &[(100, 100), (150, 100)]));
             app.request_quit();
             app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
             app.keeper.finish().unwrap();
@@ -4038,10 +4185,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-save-as-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let image = Drawing::new(8, 8);
-        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.state(),history:History::new(image),
-            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-            sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
+        let mut app = canvas_area_app(1);
+        app.put(pen(&[(1, 1)], [9, 9, 9]));
+        app.file = Some(dir.join("a.png"));
         let mut menu = menu();
         // The main loop's work between events: the picker's folder reads, then the file write.
         let settle = |app: &mut App| {
@@ -4143,24 +4289,20 @@ mod tests {
         app.texture = 10;
         // The next press draws with it, and the drawing is one to save.
         for (pressed, at) in [(true, (20, 20)), (false, (60, 50))] {
-            let (x, y) = (l.canvas_x + at.0 * l.scale, l.canvas_y + at.1 * l.scale);
+            let (x, y) = (l.view.x + at.0 * l.scale, l.view.y + at.1 * l.scale);
             pointer.button(&mut app, pressed, (x, y));
         }
-        assert_eq!(app.canvas().materials().map(|m| m.iter().filter(|&&m| m != 0).count()), Some(41 * 31));
+        assert_eq!(app.canvas().seen().materials().map(|m| m.iter().filter(|&&m| m != 0).count()), Some(41 * 31));
         assert!(app.dirty() && app.undo_depth() == 1);
     }
 
     #[test]
     fn passive_events_acknowledge_without_repainting_and_strokes_still_preview() {
-        let image = Drawing::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.state(),history:History::new(image),
-            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
-            sheet:None,pictures:sheet::Pictures::default(),confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,joining:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),sounds:Sounds::default(),select:Select::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default(),group:None };
+        let mut app = canvas_area_app(1);
         let mut menu = menu();
         let l = app.layout;
-        let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);
-        let (status, canvas) = (l.status, l.canvas(200, 120));
-        let whole = union(Clip::new(status.x,status.y,status.w,status.h), Clip::new(canvas.x-l.line,canvas.y-l.line,canvas.w+2*l.line,canvas.h+2*l.line));
+        let (x, y) = (l.view.x + 20, l.view.y + 10);
+        let status = part_of(l.status);
         let mut redraw = false;
         let mut event = Delivered { serial:1,time_ns:1,clicks:0,
             event:Event::KeyRelease { keycode:25,modifiers:Modifiers::default() } };
@@ -4172,16 +4314,16 @@ mod tests {
         event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:true,x,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
         assert!(redraw);
-        assert_eq!(app.damage, Some(whole), "press redraws the uncached canvas and status");
+        assert_eq!(app.damage, Some(union(status, Clip::new(x-2,y-2,6,6))), "press redraws the status and the dot");
         redraw = false;
         event.event = Event::MouseMove { x:x+20,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
-        assert_eq!(app.damage, Some(Clip::new(x,y,21,1)), "motion damage is the union of the old and new preview");
+        assert_eq!(app.damage, Some(Clip::new(x-2,y-2,26,6)), "motion damage is the union of the old and new preview");
         assert_eq!(app.undo_depth(), 0, "preview must not commit the stroke");
         event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:false,x:x+20,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
         assert!(redraw);
-        assert_eq!(app.damage, Some(whole), "release redraws the uncached canvas and status");
+        assert_eq!(app.damage, Some(union(status, Clip::new(x-2,y-2,26,6))), "release redraws the status and what was in hand");
         assert_eq!(app.undo_depth(), 1);
     }
 }

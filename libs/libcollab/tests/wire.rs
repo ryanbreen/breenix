@@ -1,6 +1,6 @@
 use libcollab::coverage;
 use libcollab::host::VERSION;
-use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Open, Paint, Point, Presence, Reader, BEFORE, FAR, MAX_POINTS, TEXTURES};
+use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Open, Paint, Point, Presence, Reader, Sight, BEFORE, FAR, MAX_POINTS, TEXTURES};
 
 const RED: Paint = Paint { texture: 0, color: [200, 1, 2] };
 const SLIME: Paint = Paint { texture: 10, color: [6, 7, 8] };
@@ -25,7 +25,7 @@ fn messages() -> Vec<Message> {
     let presence = Presence { at: Some((-7, 8)), tool: 10, width: 2, style: 1, paint: SLIME, points: vec![(4, 5), (7, 8)], held: Some((Id { peer: 1, local: 4 }, Change::Place { to: Area::new(1, 2, 3, 4), shift: (5, 6) })) };
     let mut messages = vec![
         Message::Hello { version: 1, name: b"Alice".to_vec() },
-        Message::Welcome { peer: 2, corner: (-64, 12), width: 640, height: 480, bytes: 1 << 24 },
+        Message::Welcome { peer: 2, sight: Sight { at: (-64, 1 << 23), zoom: 4096 }, bytes: 1 << 24 },
         Message::JoinRefused { reason: b"full".to_vec() },
         Message::SyncChunk { offset: 42, data: vec![1, 2, 3] }, Message::SyncEnd,
         Message::Ack { local: 3, global: 4 }, Message::Refused { local: 3, reason: b"no".to_vec() },

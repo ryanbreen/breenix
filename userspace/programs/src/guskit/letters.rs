@@ -98,9 +98,9 @@ impl Setting {
         let near = self.carets.iter().enumerate().filter(|(_, c)| c.1 == row).min_by_key(|(_, c)| (c.0 - x).abs());
         near.map_or(0, |(i, _)| i)
     }
-    /// The part of a canvas of that size that the letters cover with their corner at `at`, and how
-    /// much of each of its pixels; `None` if that is none of it.
-    pub fn draw(&self, fonts: &[&Font], size: i32, at: (i32, i32), canvas: (usize, usize), glyphs: &mut Glyphs) -> Option<(Clip, Vec<u8>)> {
+    /// The part of the drawing that the letters cover with their corner at `at`, and how much of each of its pixels;
+    /// `None` if that is none of it.
+    pub fn draw(&self, fonts: &[&Font], size: i32, at: (i32, i32), glyphs: &mut Glyphs) -> Option<(Clip, Vec<u8>)> {
         for &(from, glyph, ..) in &self.letters {
             glyphs.entry((from, glyph)).or_insert_with(|| Glyph::new(fonts[from], glyph, size));
         }
@@ -108,16 +108,13 @@ impl Setting {
             let g = glyphs.get(&(from, glyph))?.as_ref()?;
             Some((g, Clip::new(at.0 + x + g.x, at.1 + y + g.y, g.width as i32, (g.levels.len() / g.width) as i32)))
         });
-        let whole = Clip::new(0, 0, canvas.0 as i32, canvas.1 as i32);
-        let area = placed().map(|(_, r)| super::cursors::overlap(r, whole)).filter(|r| !r.is_empty()).reduce(super::union)?;
+        let area = placed().map(|(_, r)| r).filter(|r| !r.is_empty()).reduce(super::union)?;
         let mut levels = vec![0u8; area.w as usize * area.h as usize];
-        for (glyph, r) in placed() {
-            let part = super::cursors::overlap(r, area);
-            if part.is_empty() { continue; }
-            for y in part.y..part.y + part.h {
-                let from = ((y - r.y) * r.w + part.x - r.x) as usize;
-                let to = ((y - area.y) * area.w + part.x - area.x) as usize;
-                for (to, from) in levels[to..].iter_mut().zip(&glyph.levels[from..]).take(part.w as usize) {
+        for (glyph, r) in placed().filter(|(_, r)| !r.is_empty()) {
+            for y in r.y..r.y + r.h {
+                let from = ((y - r.y) * r.w) as usize;
+                let to = ((y - area.y) * area.w + r.x - area.x) as usize;
+                for (to, from) in levels[to..].iter_mut().zip(&glyph.levels[from..]).take(r.w as usize) {
                     // Letters that touch cover together what either leaves.
                     *to += (FULL - *to) * from / FULL;
                 }

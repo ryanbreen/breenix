@@ -15,7 +15,8 @@ or a color leaves the tool as it is.
 
 A texture takes the color chosen, with lighter and darker shades of it. Lava always looks like lava.
 
-A pattern belongs to the canvas, not to the stroke, so two strokes side by side join without a seam.
+A pattern belongs to the canvas, not to the stroke, so two strokes side by side join without a seam. Fill on open paper gives
+the texture to all of the paper ([The endless canvas](guskit-canvas.md#fill)).
 
 ## What stays still
 
@@ -26,9 +27,8 @@ goes up by one. What it sounds like is one entry more ([Sounds in Gus Kit](guski
 
 ## What moves
 
-The canvas holds a second layer beside its pixels, one material number for each (0 stays still), and there is
-no layer while nothing moves. The pixel under a material holds the color it was painted with. The layer belongs
-to the canvas: undo, the digest that a session compares, the fill, the eraser, and painting over it all treat it.
+Each piece of the drawing that is made for the view holds a second layer beside its pixels, one material number for each
+(0 stays still), and there is no layer while nothing moves. The pixel under a material holds the color it was painted with.
 
 How a material looks is a function of place, color, and time (`guskit/materials.rs`). It is drawn for the screen
 and never stored. A new material is one entry in `MATERIALS` and one function, which knows nothing of the shape
@@ -48,9 +48,11 @@ there is one, a frame copies its shape over the skin, and none of them repeat.
   From the second time round the loop a frame is copies on the GPU. Tiles take at most 96 MiB, of which lava
   takes 64, and none more than half of the memory that the machine has left. A material that this leaves no room
   for moves in steps four times as large and keeps a quarter of the pictures.
-- A material in more than 256 pieces, as under a scribble of crayon, is copied whole, and the still pixels go
-  over it from a picture with holes. So a frame costs about the same however the lava is cut up.
-- A canvas full of lava or slime shows 60 frames a second. In its first seconds, while the pictures are computed, one
+- What moves most in a piece of the view is copied over all of it, and the still pixels go over that from a picture with
+  holes. So a frame costs about the same however the lava is cut up.
+- From far off, a tile shows as a few pixels, and bubbles are too many to copy each. A frame then draws the pattern once,
+  bubbles and all, makes it as small as it shows, and lays that side by side. So lava and slime move at every zoom.
+- A window full of lava or slime shows 60 frames a second. In its first seconds, while the pictures are computed, one
   full of lava shows between 30 and 60.
 - Only the parts of the window where something moves are drawn again.
 - A drawing where nothing moves has no timer, no layer, and no tile. The panel shows a texture still; in the
@@ -61,15 +63,15 @@ there is one, a frame copies its shape over the skin, and none of them repeat.
 
 ## In a session
 
-A drawing operation carries the texture with the color, and the first copy sent to somebody who joins carries the
-layer. A texture or a material that this Gus Kit does not know, or a layer of the wrong size, is refused before
-it is used. Each side runs its own clock, so the lava is the same shape on both but not at the same moment.
+A drawing operation carries the texture with the color. One that this Gus Kit does not know is refused before it is used. Each side runs its own clock, so the lava is the same shape on both but not at the same moment.
 
 ## In a file
 
-A PNG holds one moment as its picture, which every program can show, and a chunk that brings the movement back
-in Gus Kit. The chunk is `gkMT`: ancillary, private, and unsafe to copy, so a program that changes the picture
-drops it. All numbers are big-endian:
+A PNG holds one moment as its picture, which every program can show, and the drawing itself beside it, which moves again in Gus
+Kit ([Selecting, moving, and resizing](guskit-select.md#in-a-file)).
+
+Files from before Gus Kit remembered shapes have what moves in a chunk `gkMT` instead, and still open. It is ancillary,
+private, and unsafe to copy, so a program that changes the picture drops it. All numbers are big-endian:
 
 | Bytes | |
 |---|---|

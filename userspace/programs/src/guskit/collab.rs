@@ -1,11 +1,11 @@
 //! Gus Kit's sequenced canvas and bounded session driver.
-use super::{canvas::{shape::{self, Style}, textures::{edge, Paint}, Point}, scene::Drawing};
+use super::{canvas::{shape::{self, Style}, textures::{edge, Paint}, Point}, scene::{pack::LAYOUT, Drawing}};
 use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
     queue::{OutputQueues, Transport},
     sheets::{self, Sheets},
-    wire::{self, DrawOp, Id, Look, Message, Picture, Presence, MAX_POINTS},
+    wire::{self, DrawOp, Id, Look, Message, Presence, Sight, MAX_POINTS},
     Live,
 };
 use std::cell::OnceCell;
@@ -43,7 +43,8 @@ pub struct Model {
     sheets: Sheets,
     /// `whole`, where it is not `canvas`, until either changes.
     ahead: OnceCell<Option<Drawing>>,
-    picture: Picture,
+    /// Where the host looked when this user came.
+    pub sight: Sight,
     /// How many bytes of the host's drawing come.
     bytes: u32,
 }
@@ -64,7 +65,7 @@ impl Model {
             complete: role == "host",
             submitted: Vec::new(),
             peer: PeerCore::new(),
-            picture: Picture(canvas.picture()),
+            sight: Sight::default(),
             canvas,
             marks: VecDeque::new(),
             status: String::new(),
@@ -75,22 +76,13 @@ impl Model {
             bytes: 0,
         }
     }
-    pub fn width(&self) -> usize {
-        self.picture.0.w as usize
-    }
-    pub fn height(&self) -> usize {
-        self.picture.0.h as usize
-    }
     fn receive(&mut self, msg: Message) -> Result<(), &'static str> {
         match &msg {
-            Message::Welcome { peer, corner, width, height, bytes } => {
-                // A drawing that is there keeps its size.
+            Message::Welcome { peer, sight, bytes } => {
                 if self.state != "connecting" { return Err("protocol"); }
-                if *width == 0 || *height == 0 || *width as usize > super::dimensions::MAX_WIDTH || *height as usize > super::dimensions::MAX_HEIGHT || *bytes > MAX_DRAWING {
-                    return Err("canvas-size");
-                }
+                if *bytes > MAX_DRAWING { return Err("canvas-size"); }
                 self.id = Some(*peer);
-                self.picture = Picture::new(*corner, *width, *height);
+                self.sight = *sight;
                 self.bytes = *bytes;
                 self.state = "syncing";
             }
@@ -110,7 +102,7 @@ impl Model {
             }
             // It is no part of the drawing, so the log below never has it.
             Message::Presence { peer, presence } => {
-                if self.peers.contains_key(peer) && self.picture.takes_presence(presence) {
+                if self.peers.contains_key(peer) && presence.valid() {
                     self.pointers.insert(*peer, presence.clone());
                     self.moved.insert(*peer);
                 }
@@ -183,7 +175,7 @@ impl Model {
     fn drawn(&self, log: &[Message], live: &Live, from: usize) -> Option<Drawing> {
         let (done, mut drawing) = match self.marks.iter().rev().find(|mark| mark.0 <= from) {
             Some((done, drawing)) => (*done, drawing.clone()),
-            None => (0, Drawing::from_bytes(self.width(), self.height(), self.peer.base(), None)?),
+            None => (0, Drawing::from_bytes(LAYOUT, self.peer.base(), None)?.0),
         };
         let places = live.places();
         for &at in &places[places.partition_point(|&at| at < done)..] {
@@ -311,7 +303,7 @@ impl Core {
         // A guest numbers the things of the drawing that it gets in the same way.
         canvas.settle();
         let base = canvas.to_bytes(None);
-        let host = HostCore::session(Picture(canvas.picture()), base.clone(), name.as_bytes().to_vec());
+        let host = HostCore::session(base.clone(), name.as_bytes().to_vec());
         let mut model = Model::new("host", name, canvas);
         model.bytes = base.len() as u32;
         let mut core = Self {
@@ -344,7 +336,7 @@ impl Core {
             )
             .expect("empty queue");
         Self {
-            model: Model::new("peer", name, Drawing::new(800, 424)),
+            model: Model::new("peer", name, Drawing::default()),
             queues,
             host: None,
             input: Vec::new(),
@@ -395,6 +387,10 @@ impl Core {
             );
         }
         id
+    }
+    /// Where this user looks: whoever joins a host starts there.
+    pub fn look(&mut self, sight: Sight) {
+        if let Some(host) = &mut self.host { host.sight = sight; }
     }
     /// Tell the others where this user points and what is being drawn. It goes when the network
     /// takes it, unless a newer one is there by then.

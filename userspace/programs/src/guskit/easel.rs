@@ -1,29 +1,29 @@
 //! What a template is drawn with (`super::templates`): the shapes, the lines, and the letters of Gus Kit, at places
-//! that go with the size of the canvas.
+//! that go with the size of the view.
 //!
-//! A recipe draws on a stage of 1000 by 600. The stage stretches over the canvas, whatever that measures. A thing with
-//! a form of its own, as a rocket, stands at a place of the stage (`at`) and grows evenly with the canvas, by as much as
-//! its narrower side does, so that a wheel stays round and nothing is cut off.
+//! A recipe draws on a stage of 1000 by 600. The stage stretches over the part of the drawing that the view shows at true
+//! size, whatever that measures. A thing with a form of its own, as a rocket, stands at a place of the stage (`at`) and
+//! grows evenly with that, by as much as its narrower side does, so that a wheel stays round and nothing is cut off.
 //!
 //! All that a recipe draws becomes the operations that a hand with the tools would send, so each of its shapes, lines,
 //! and words can be taken with Select. A session sends these as it does any others, and one Undo takes all of them back.
-//! The ground alone is poured on the paper, for it lies under every place where somebody means the paper.
+//! The ground alone is the paper's own color, everywhere, for it lies under every place where somebody means the paper.
 use super::{canvas::{shape::{self, CIRCLE, POLYGON}, textures::Paint, Point}, letters::{self, Glyphs, Setting}, text::Faces};
-use libcollab::wire::{self, DrawOp, Look};
+use libcollab::wire::{self, Area, DrawOp, Look};
 
 /// The stage's width and height.
 pub const STAGE: (f32, f32) = (1000.0, 600.0);
 /// A place on the stage, or from the middle of a thing that stands on it.
 pub type Spot = (i32, i32);
 
-/// Where what is drawn next goes: its middle on the canvas, how much larger it is there each way, and its turn in
+/// Where what is drawn next goes: its middle on the drawing, how much larger it is there each way, and its turn in
 /// degrees.
 #[derive(Clone, Copy)]
 struct Place { at: (f32, f32), by: (f32, f32), turn: i32 }
 
 pub struct Easel<'a> {
-    size: (i32, i32),
-    /// How much larger a thing is on the canvas than on the stage.
+    area: Area,
+    /// How much larger a thing is on the drawing than on the stage.
     even: f32,
     place: Place,
     /// The line round every area, while there is one: how wide it is, and its color.
@@ -32,9 +32,9 @@ pub struct Easel<'a> {
     ops: Vec<DrawOp>,
 }
 impl<'a> Easel<'a> {
-    pub fn new((w, h): (usize, usize), faces: &'a Faces) -> Self {
-        let by = (w as f32 / STAGE.0, h as f32 / STAGE.1);
-        Self { size: (w as i32, h as i32), even: by.0.min(by.1), place: Place { at: (0.0, 0.0), by, turn: 0 }, pen: None, faces, ops: Vec::new() }
+    pub fn new(area: Area, faces: &'a Faces) -> Self {
+        let by = (area.w as f32 / STAGE.0, area.h as f32 / STAGE.1);
+        Self { area, even: by.0.min(by.1), place: Place { at: (area.x as f32, area.y as f32), by, turn: 0 }, pen: None, faces, ops: Vec::new() }
     }
     pub fn into_ops(self) -> Vec<DrawOp> { self.ops }
 
@@ -42,14 +42,15 @@ impl<'a> Easel<'a> {
 
     /// What comes next is placed on the stage itself.
     pub fn stage(&mut self) -> &mut Self {
-        self.place = Place { at: (0.0, 0.0), by: (self.size.0 as f32 / STAGE.0, self.size.1 as f32 / STAGE.1), turn: 0 };
+        let area = self.area;
+        self.place = Place { at: (area.x as f32, area.y as f32), by: (area.w as f32 / STAGE.0, area.h as f32 / STAGE.1), turn: 0 };
         self
     }
     /// What comes next is a part of a thing whose middle stands there on the stage, `percent` of its size.
     pub fn at(&mut self, x: i32, y: i32, percent: i32) -> &mut Self {
-        let by = self.stage().place.by;
+        let at = self.stage().exact((x as f32, y as f32));
         let size = self.even * percent as f32 / 100.0;
-        self.place = Place { at: (x as f32 * by.0, y as f32 * by.1), by: (size, size), turn: 0 };
+        self.place = Place { at, by: (size, size), turn: 0 };
         self
     }
     /// The thing is turned, clockwise.
@@ -101,9 +102,9 @@ impl<'a> Easel<'a> {
         points.extend(self.spots(&[(1010, 610), (-10, 610)]));
         self.filled(POLYGON, &points, paint)
     }
-    /// All of the canvas.
+    /// All of the paper.
     pub fn ground(&mut self, paint: Paint) -> &mut Self {
-        self.ops.push(DrawOp::Fill { gesture: 0, at: (0, 0), paint: paint.into() });
+        self.ops.push(DrawOp::Fill { gesture: 0, at: (self.area.x, self.area.y), paint: paint.into() });
         self
     }
     /// A line from corner to corner.
@@ -163,7 +164,7 @@ impl<'a> Easel<'a> {
         let setting = Setting::new(&chars, &fonts, size, i32::MAX / 128);
         let (x, y) = self.spot((x as f32, y as f32));
         let at = (x - setting.width / 2, y - setting.height / 2);
-        let drawn = setting.draw(&fonts, size, at, (self.size.0 as usize, self.size.1 as usize), &mut Glyphs::new());
+        let drawn = setting.draw(&fonts, size, at, &mut Glyphs::new());
         if let Some((area, levels)) = drawn { self.ops.extend(letters::ops(area, &levels, paint)); }
         self
     }

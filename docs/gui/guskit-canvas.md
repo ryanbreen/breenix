@@ -1,0 +1,80 @@
+# The endless canvas of Gus Kit
+
+A drawing goes on in every direction, also to the left and up. It has no size, no frame, and no scroll bar. The window
+shows a part of it, and a larger window shows more. A new drawing and a template begin in the middle of the view.
+
+## Going about
+
+| To | Do |
+|---|---|
+| Move the view | Two fingers or the wheel, and Shift with the wheel to the left and right; hold the space bar and drag; or the arrow keys, Page Up, and Page Down, while nothing is selected |
+| Zoom toward the pointer | Command with two fingers or the wheel |
+| Zoom in steps | Command + and Command -, or the plus and minus at the right end of the status line |
+| See the true size | Command 0, or a click on the percent between them |
+| See all of it | **View, Show Whole Drawing** |
+| Go back to the drawing | **View, Go to Drawing**, the Home key, or a click on the arrow |
+
+When a stroke, a shape, a polygon's corner, a text, or a drag with Select reaches the edge of the window, the view goes on
+by itself. It goes faster the nearer the hand is to the edge. Drawing that begins at the edge does not move it at once.
+
+When nothing of the drawing is in the view, a small arrow at the edge points to it.
+
+The zoom goes from 5% to 1600%. Show Whole Drawing never enlarges, and shows the drawing at 5% at least: one that is wider
+than about twenty windows does not fit, and shows a part. Sizes in the side panel are pixels of the drawing at every zoom,
+and the pointer's circle is as large as what the tool paints there. The handles of Select, the marks, the pointers, the names, and
+the arrows keep their size on the screen.
+
+The view is one's own. It is no part of the drawing, of Undo, of whether there is something to save, or of the picture
+that is saved. Each person in a session has their own.
+
+**The farthest place** the view goes to is 8,388,608 pixels from the middle, each way. At true size a wheel turned
+without a stop takes hours to get there. A drawing may reach twice as far, to 16,777,216, so that what is drawn at the
+farthest place has room, and nothing beyond that is taken from a file or a session.
+
+## Fill
+
+Inside something closed, Fill colors what is inside, also when the closed line goes on outside the window. Where the color would run out
+to the endless paper, it colors the paper itself, everywhere, with the color or the texture, and Undo takes that back in
+one step. What was drawn keeps its own color, white strokes too. An outline whose inside is bare shows the paper, so its inside changes
+with it. The eraser bares the paper in the color that it has.
+
+Slime and lava as paper move, and only what shows of them is drawn.
+
+The search for an edge goes by pieces of 128 by 128 pixels. A piece with nothing in it is one step, and beyond the last thing
+drawn there is only paper, so where the view is makes no difference.
+
+## The picture that is saved
+
+A picture is exactly the used rectangle: the smallest one that holds everything drawn, with its thickness, and no margin.
+What was wiped out or taken back does not count, and a white shape does. The color of the paper fills what lies between.
+[Saving in Gus Kit](guskit-saving.md) has the rest.
+
+## How it works
+
+`guskit/scene.rs` keeps the things of a drawing, with places as signed numbers, and the paper that was poured or came from an
+older file in pieces of 64 by 64 pixels. So the memory follows what was drawn, not how far apart it is.
+
+| File in `userspace/programs/src/guskit/` | |
+|---|---|
+| `view.rs` | The place and the zoom of the view, and how it goes on to the next |
+| `travel.rs` | The wheel, the space bar, the keys, the zoom's buttons, the edge, and the arrow |
+| `tiles.rs` | The pixels of the drawing in pieces of 128 by 128, made where somebody looks |
+| `screen.rs` | Those pieces on the GPU, and a frame made of them |
+| `progress.rs` | What is still being drawn |
+
+**No shimmer.** While a pixel of the drawing is more than half as wide as one of the screen, a piece holds the pixels of
+the drawing. Farther out it holds squares of 2, 4, 8, or 16 pixels, and
+what is drawn is painted at that size, no thinner than one square, at twice the size and then averaged. So a thin
+line stays, and a square has its place on the drawing, not in the window. 64 squares always fill a whole number of the screen's
+pixels, and the view moves by whole ones, so each square looks the same wherever the view is. Far in, a pixel is a crisp
+square.
+
+**60 frames a second.** The pieces round the view stay on the GPU. A frame that moves the view copies them and paints
+nothing, however much was drawn. Where a piece comes in, it is made in the time that the frame has left, those in the
+middle first, and shows bare paper or what the last zoom had until then. A new zoom shows the old pieces larger or
+smaller at once and then sharpens. Slime and lava are drawn under holes in the pieces, and from far off as one small tile
+of the pattern that repeats.
+
+## Measured
+
+MEASURED

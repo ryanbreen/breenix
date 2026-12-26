@@ -3,11 +3,83 @@
 Only window/GPU transport and file read/write boundaries are host recorders.
 GUSKIT_IO_BASELINE selects the production source revision under test.
 """
+from pathlib import Path
 import os
+import re
 import subprocess
+import tempfile
 import unittest
-from guskit_new_save_test import ROOT, nest_file_module, run_host, stand_ins
 from gt710_gr_live_unwind_test import item
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_host(test, code):
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        dependencies = '\n'.join(f'{name} = {{ path = "{ROOT / "libs" / name}" }}'
+                                 for name in ['libpixcheck', 'libimg', 'libimg-encode', 'libcollab'])
+        (work / 'Cargo.toml').write_text('[package]\nname="guskit-review-host"\nversion="0.0.0"\nedition="2021"\n[lints.rust]\nunexpected_cfgs={level="warn",check-cfg=["cfg(target_os, values(\\"breenix\\"))"]}\n[workspace]\n[dependencies]\n' + dependencies)
+        (work / 'src').mkdir()
+        (work / 'src/lib.rs').write_text(code.replace('// SCENE', scene_module()))
+        command = ['taskpolicy', '-b', 'cargo', 'test', '--offline', '--manifest-path', str(work / 'Cargo.toml')]
+        # Each generated fixture uses the same package name and version.
+        # Keep Cargo from reusing another fixture's compiled test binary.
+        env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
+                   CARGO_TARGET_DIR=str(work / 'target'))
+        result = subprocess.run(command, capture_output=True, text=True, env=env)
+        test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+def scene_module():
+    """What a drawing knows, for the fixtures that open and save one."""
+    path = ROOT / 'userspace/programs/src/guskit/scene.rs'
+    return f'extern crate alloc; #[allow(dead_code, unused_imports)] #[path = "{path}"] mod scene; use scene::Drawing;'
+
+
+def stand_ins(source, methods):
+    # These fixtures have no scroll view, picker, text or polygon in hand, kept copies, join on its way, or name for what a save says.
+    saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
+    still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
+    methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
+    for left_out in ['self.deselect();', 'if action == UNDO && self.select.put_back() { return; }', 'self.keeper.next_drawing();', 'self.keep();', 'self.close_session();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
+        methods = methods.replace(left_out, '')
+    # Nor do they have a view on the drawing, or one that is too large for a picture.
+    methods = re.sub(r'\n *let used = image.used\(\);', '', methods)
+    methods = re.sub(r'\n *// A drawing opens as its user looked at it.*?\n                }', '', methods, flags=re.S).replace('path, image, look, known', 'path, image, known, ..')
+    methods = methods.replace('look: self.look_kept()', 'look: files::Look { at: (0, 0), zoom: 256 }')
+    methods = re.sub(r'(Completion::TooLarge \{) path, over, size \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("too large"),', methods, flags=re.S)
+    # Nor is there a user group, whose drawings the window could show.
+    methods = re.sub(r'\n *// What another member.*\n *let own = .*\n( *)if own .*(\n\1 .*)+\n\1}', '', methods)
+    methods = re.sub(r'self\.can_(host|join)\(\)', 'self.can_start_session()', methods).replace('self.come_back();', '').replace(' && self.group.is_none()', '')
+    # Nor do they have templates: a new drawing is bare paper.
+    methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
+    methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')
+    # No session here has an answer to wait for.
+    return methods + '\nfn whole(&self)->&Drawing {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
+
+
+def nest_file_module(source):
+    # These extracted fixtures exercise different subsets of the production request API, whose own
+    # tests run with guskit.rs.
+    def nested(name, source):
+        source = source.replace('//!', '//').split('#[cfg(test)]\nmod tests')[0]
+        source = source.replace('libbreenix::crypto::sha256::sha256', 'super::sha256::sha256')
+        return f'#[allow(dead_code)] mod {name} {{ use super::libbreenix;\n' + source + '\n}\n'
+
+    programs = ROOT / 'userspace/programs/src'
+    # Only the image formats, which the fixture has beside this, take these from here.
+    source = source.replace('canvas::Canvas, scene::{self, Drawing}', 'scene::Drawing')
+    return (f'#[allow(dead_code)] #[path = "{ROOT / "libs/libbreenix/src/crypto/sha256.rs"}"] mod sha256;\n'
+            f'#[path = "{programs / "no_replace.rs"}"] mod no_replace;\n'
+            + nested('versions', (programs / 'guskit/versions.rs').read_text())
+            + nested('file_io', job_module() + source) + '#[allow(unused_imports)] use file_io::Over;\n')
+
+
+def job_module():
+    # The file worker is breengel's job, which needs only std. No fixture reads a version's date.
+    return (f'#[allow(dead_code)] mod breengel {{ #[path = "{ROOT / "libs/breengel/src/job.rs"}"] pub mod job;\n'
+            'pub mod local_time { pub fn now() -> i64 { 0 } pub fn in_file_name(_: i64) -> String { "now".into() } } }\n')
 
 
 class AsyncFiles(unittest.TestCase):
@@ -27,7 +99,7 @@ class AsyncFiles(unittest.TestCase):
         io_module = io_module.replace('std::fs::read(file)', 'crate::check::blocked_read(file)')
         io_module = io_module.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
         frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw') + ' else { false };'
-        frame = frame.replace(' || moves && due', '').replace('&mut win', 'win').replace('&mut app', 'app')
+        frame = frame.replace(' || !shown.is_empty() || trouble.is_some() || moves && due', '').replace('trouble.map_or_else(|| present_frame', 'present_frame').replace('redraw, shown), Err)', 'redraw, Vec::new())').replace('&mut win', 'win').replace('&mut app', 'app')
         code = (ROOT / 'tests/fixtures/guskit_async_file.rs').read_text()
         code = code.replace('// FILE_IO_MODULE', nest_file_module(io_module) if io_module else '')
         code = code.replace('// FILE_IO_FIELD', 'file_io: file_io::State, known: Option<file_io::Known>,' if io_module else '')

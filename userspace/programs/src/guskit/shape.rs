@@ -101,7 +101,7 @@ impl Path {
     fn near(&self, width: i32, reach: i32, within: &Within) -> Vec<Row> {
         let mut rows = Vec::new();
         match self {
-            Path::Through(points) => for (a, b) in Self::segments(points) { capsule(doubled(a, width), doubled(b, width), reach.into(), within, &mut rows); },
+            Path::Through(points) => for (a, b) in Self::segments(points).filter(|part| near_to(*part, reach / 2 + 2, within)) { capsule(doubled(a, width), doubled(b, width), reach.into(), within, &mut rows); },
             Path::Round(middle, r) => ring(doubled(*middle, width), 2 * r, reach.into(), within, &mut rows),
         }
         rows
@@ -111,7 +111,7 @@ impl Path {
         let mut rows = Vec::new();
         let mut put = |x: i64, y: i64| rows.extend(row(y, x, x, within));
         match self {
-            Path::Through(points) => for (a, b) in Self::segments(points) { trace(a, b, &mut put); },
+            Path::Through(points) => for (a, b) in Self::segments(points).filter(|part| near_to(*part, 1, within)) { trace(a, b, &mut put); },
             Path::Round(middle, r) => round(*middle, *r, &mut put),
         }
         rows
@@ -189,7 +189,8 @@ impl Path {
                         let of = i64::from(high.1 - low.1);
                         crossings.push((i64::from(low.0) * of + i64::from(y - low.1) * i64::from(high.0 - low.0), of, way));
                     }
-                    crossings.sort_unstable_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)));
+                    // The sides of a shape can be millions of pixels long.
+                    crossings.sort_unstable_by(|a, b| (i128::from(a.0) * i128::from(b.1)).cmp(&(i128::from(b.0) * i128::from(a.1))));
                     let mut turns = 0;
                     for pair in crossings.windows(2) {
                         turns += pair[0].2;
@@ -209,6 +210,10 @@ impl Path {
     }
 }
 
+/// Whether a side comes within `reach` of what is painted on, by its box.
+fn near_to(((ax, ay), (bx, by)): (Point, Point), reach: i32, (columns, rows): &Within) -> bool {
+    ax.min(bx) - reach < columns.end && ax.max(bx) + reach >= columns.start && ay.min(by) - reach < rows.end && ay.max(by) + reach >= rows.start
+}
 /// A point of the path of a line of that width, doubled.
 fn doubled((x, y): Point, width: i32) -> (i64, i64) {
     let half = i64::from(width % 2 == 0);
@@ -242,7 +247,7 @@ fn between(by: i64, low: i64, high: i64) -> Result<(i64, i64), bool> {
 fn capsule(a: (i64, i64), b: (i64, i64), reach: i64, within: &Within, rows: &mut Vec<Row>) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length = dx * dx + dy * dy;
-    let side = floor_sqrt(reach * reach * length);
+    let side = (reach * reach).checked_mul(length).map_or_else(|| (i128::from(reach * reach) * i128::from(length)).isqrt() as i64, floor_sqrt);
     let from = ceil(a.1.min(b.1) - reach, 2).max(within.1.start.into());
     let to = (a.1.max(b.1) + reach).div_euclid(2).min(i64::from(within.1.end) - 1);
     for y in from..=to {
@@ -372,8 +377,8 @@ pub fn distance(a: Point, b: Point) -> i64 {
 fn floor_sqrt(n: i64) -> i64 { n.isqrt() }
 
 /// Where a drag that keeps a shape regular (Shift) ends: a side at a step of 45 degrees, or a
-/// rectangle as wide as it is high, on an image of that size.
-pub fn regular(tool: usize, from: Point, to: Point, (width, height): (usize, usize)) -> Point {
+/// rectangle as wide as it is high.
+pub fn regular(tool: usize, from: Point, to: Point) -> Point {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let (across, down) = (dx.abs(), dy.abs());
     let (right, below) = (if dx < 0 { -1 } else { 1 }, if dy < 0 { -1 } else { 1 });
@@ -382,8 +387,6 @@ pub fn regular(tool: usize, from: Point, to: Point, (width, height): (usize, usi
     if tool == CIRCLE { return to; }
     if !square && down * 5 < across * 2 { return (to.0, from.1); }
     if !square && across * 5 < down * 2 { return (from.0, to.1); }
-    let room = |at: i32, way: i32, end: usize| if way < 0 { at } else { end as i32 - 1 - at };
     let side = if square { across.max(down) } else { (across + down) / 2 };
-    let side = side.min(room(from.0, right, width)).min(room(from.1, below, height));
     (from.0 + right * side, from.1 + below * side)
 }
