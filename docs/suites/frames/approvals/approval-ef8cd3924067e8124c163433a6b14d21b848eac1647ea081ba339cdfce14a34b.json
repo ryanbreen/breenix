@@ -1,0 +1,28 @@
+{
+  "candidates": "43bf5d27ceb8ade4c5cf97ec38eb0336fea822bf55abddb0f73193e4dd90f53d",
+  "by": "agent",
+  "entries": [
+    {
+      "suite": "breengel",
+      "case": "text/noto-ascii",
+      "checkpoint": "intent",
+      "mode": "2560x1600",
+      "sha256": "603de568bcca603a1597cfbd3b727c2e3b430c0e3d8f87fe164d96a41a691361",
+      "verdict": "approve",
+      "decided_at": "2026-12-26T11:29:03-05:00",
+      "evidence": "Recorded again because the console font changed to libs/console-font. The case passed in an ARM64 QEMU boot at 76fa716e2cfc1f3fdaf910b420f403cc6027d23d. 1848320 of 1848320 pixels of the picture, 16x20 enlarged 76 times, equal a picture computed apart from the guest from libs/console-font/src/tables/ascii-16-regular.bin and the colors of Expect. Looked at by the agent: the text is upright, whole, and in the new font, with nothing else on the picture.",
+      "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help."
+    },
+    {
+      "suite": "breengel",
+      "case": "text/noto-coverage",
+      "checkpoint": "intent",
+      "mode": "2560x1600",
+      "sha256": "e120d28236e50f47f5d94beebfd8ca0dd84bb76719a9d81a3e83257ca1632d72",
+      "verdict": "approve",
+      "decided_at": "2026-12-26T11:29:03-05:00",
+      "evidence": "Recorded again because the console font changed to libs/console-font. The case passed in an ARM64 QEMU boot at 76fa716e2cfc1f3fdaf910b420f403cc6027d23d. 2359296 of 2359296 pixels of the picture, 16x16 enlarged 96 times, equal a picture computed apart from the guest from libs/console-font/src/tables/ascii-16-regular.bin and the colors of Expect. Looked at by the agent: the text is upright, whole, and in the new font, with nothing else on the picture.",
+      "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help."
+    }
+  ]
+}
