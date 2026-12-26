@@ -341,6 +341,10 @@ pub mod limits {
     pub const BUFFER_BYTES: u64 = 64 << 20;
     /// Estimated fragment-steps per submission.
     pub const WORK: u64 = 1 << 31;
+    /// The pixels between the boxes of two blended draws that one copy for both may take,
+    /// and all such pixels in a submission. The estimate charges them.
+    pub const COPY_BETWEEN: u64 = 1 << 16;
+    pub const COPIES_BETWEEN: u64 = 1 << 24;
     /// Submissions in flight per context.
     pub const IN_FLIGHT: usize = 4;
     /// The longest stream `SUBMIT` reads, in bytes.
