@@ -6,6 +6,8 @@ extern crate self as libbreenix;
 pub mod process {
     pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
     pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
+    pub const PR_SET_PDEATHSIG: i32 = 1;
+    pub const PR_GET_PDEATHSIG: i32 = 2;
     pub const PR_CAPBSET_READ: i32 = 23;
     pub const PR_CAPBSET_DROP: i32 = 24;
     pub const PR_GET_SECUREBITS: i32 = 27;
@@ -116,6 +118,8 @@ fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
     let mut flag = 0i32;
     unsafe { assert_eq!(prctl(process::PR_GET_CHILD_SUBREAPER, &mut flag as *mut i32), 0); }
     assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520008, [&mut flag as *mut i32 as u64, 0, 0, 0])));
+    unsafe { assert_eq!(prctl(process::PR_GET_PDEATHSIG, &mut flag as *mut i32), 0); }
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((2, [&mut flag as *mut i32 as u64, 0, 0, 0])));
     PRCTL_RESULT.with(|result| result.set(-14));
     unsafe { assert_eq!(prctl(process::PR_GET_CHILD_SUBREAPER, core::ptr::null_mut::<i32>()), -1); }
     assert_eq!(pthread::errno(), 14);
@@ -129,6 +133,7 @@ fn privilege_prctls_pass_the_arguments_their_pages_give() {
         (process::PR_SET_NO_NEW_PRIVS, [1, 0, 0, 4], 4),
         (process::PR_GET_NO_NEW_PRIVS, [0, 0, 0, 5], 4),
         (process::PR_CAP_AMBIENT, [1, 40, 0, 6], 4),
+        (process::PR_SET_PDEATHSIG, [15, 7, 8, 9], 1),
         (process::PR_CAPBSET_READ, [40, 7, 8, 9], 1),
         (process::PR_CAPBSET_DROP, [40, 7, 8, 9], 1),
         (process::PR_SET_SECUREBITS, [3, 7, 8, 9], 1),
