@@ -66,6 +66,8 @@ let Some(parent) = manager.get_process(pid) else {
     return false;
 };
 parent.cred.uid == 0
+    || parent.cred.has(crate::process::capability::SYS_ADMIN)
+    || parent.cred.has(crate::process::capability::SYS_RESOURCE)
     || (manager
         .iter_processes()
         .filter(|(_, p)| p.cred.uid == parent.cred.uid)

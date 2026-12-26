@@ -503,7 +503,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 FdKind::RegularFile(file) => WriteOperation::RegularFile {
                     file: file.clone(),
                     description: fd_entry.open_description(),
-                    unprivileged: !process?.cred.privileged(),
+                    unprivileged: !process?.cred.has(crate::process::capability::FSETID),
                     size_limit: process?.limits.get(crate::process::limits::FSIZE).soft,
                 },
                 FdKind::Directory(_) => WriteOperation::Eisdir,
@@ -1489,9 +1489,9 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             }
         }
         FdKind::ProcfsFile(file) => {
-            // A root-opened configuration fd can survive a UID drop or
+            // A configuration fd opened with privilege can survive its drop or
             // cross a Unix socket. Recheck the PCI header boundary on read.
-            let end = if process.cred.euid != 0 && matches!(file.source,
+            let end = if !process.cred.has(crate::process::capability::SYS_ADMIN) && matches!(file.source,
                 crate::fs::procfs::ProcEntryType::Bus(crate::fs::procfs::bus::Node::Config(..))) {
                 64
             } else { usize::MAX };
@@ -3436,7 +3436,7 @@ pub fn sys_give_back_display() -> SyscallResult {
             return SyscallResult::Err(3);
         };
         let owner = &crate::syscall::display::DISPLAY_OWNER_PID;
-        if owner.load(core::sync::atomic::Ordering::Acquire) != pid.as_u64() && process.cred.euid != 0 {
+        if owner.load(core::sync::atomic::Ordering::Acquire) != pid.as_u64() && !process.cred.has(crate::process::capability::SYS_ADMIN) {
             return SyscallResult::Err(1);
         }
         process.has_display_ownership = false;
@@ -3591,7 +3591,9 @@ pub fn sys_prlimit64(pid: u64, resource: u64, new_ptr: u64, old_ptr: u64) -> Sys
         let Some((caller_pid, caller)) = manager.find_process_by_thread(thread) else {
             return SyscallResult::Err(ESRCH as u64);
         };
-        let (euid, uid, gid) = (caller.cred.euid, caller.cred.uid, caller.cred.gid);
+        let (uid, gid) = (caller.cred.uid, caller.cred.gid);
+        let raise = crate::process::privilege::Operation::RaiseHardLimit;
+        let privileged = caller.cred.has(raise.capability());
         let target = if pid == 0 {
             caller_pid
         } else {
@@ -3601,7 +3603,7 @@ pub fn sys_prlimit64(pid: u64, resource: u64, new_ptr: u64, old_ptr: u64) -> Sys
             return SyscallResult::Err(ESRCH as u64);
         };
         if target != caller_pid
-            && euid != 0
+            && !privileged
             && (uid != process.cred.uid
                 || uid != process.cred.euid
                 || uid != process.cred.suid
@@ -3613,8 +3615,7 @@ pub fn sys_prlimit64(pid: u64, resource: u64, new_ptr: u64, old_ptr: u64) -> Sys
         }
         let old = process.limits.get(resource as usize);
         if let Some(new) = new {
-            let raise = crate::process::privilege::Operation::RaiseHardLimit;
-            if new.hard > old.hard && euid != 0 {
+            if new.hard > old.hard && !privileged {
                 return SyscallResult::Err(raise.errno());
             }
             process.limits.set(resource as usize, new);
@@ -4024,7 +4025,7 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
         _ => return SyscallResult::Err(super::errno::ESPIPE as u64),
     };
     let unprivileged = match crate::fs::permissions::Credentials::current(false) {
-        Ok(cred) => !cred.privileged(),
+        Ok(cred) => !cred.has(crate::process::capability::FSETID),
         Err(errno) => return SyscallResult::Err(errno),
     };
 

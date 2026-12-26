@@ -126,22 +126,21 @@ pub mod inode_flags {
     pub const NODUMP: u32 = 0x40;
     /// The flags BreenFS and ext2 keep. FS_IOC_SETFLAGS refuses the others.
     pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP;
-    /// The flags only a privileged caller sets or clears (CAP_LINUX_IMMUTABLE,
-    /// root's here), and that keep a file's names, links and metadata.
+    /// The flags only CAP_LINUX_IMMUTABLE sets or clears, and that keep a file's names, links and metadata.
     pub const FIXED: u32 = IMMUTABLE | APPEND;
 
     const O_ACCMODE: u32 = 3;
     const O_TRUNC: u32 = 0o1000;
     const O_APPEND: u32 = 0o2000;
 
-    /// FS_IOC_SETFLAGS from `flags` to `new`, by `euid` on a file `owner`
-    /// owns: the owner or root may change flags (ioctl_iflags(2)), and only
-    /// root the fixed ones; EOPNOTSUPP for a flag no filesystem here keeps.
-    pub fn may_set(flags: u32, euid: u32, owner: u32, new: u32) -> Result<(), i32> {
+    /// FS_IOC_SETFLAGS from `flags` to `new`: a caller that `owns` the file, or has
+    /// CAP_FOWNER, may change flags (ioctl_iflags(2)), and only one with
+    /// CAP_LINUX_IMMUTABLE (`fixes`) the fixed ones; EOPNOTSUPP for a flag no filesystem here keeps.
+    pub fn may_set(flags: u32, new: u32, owns: bool, fixes: bool) -> Result<(), i32> {
         if new & !SUPPORTED != 0 {
             return Err(EOPNOTSUPP);
         }
-        if euid != 0 && (euid != owner || (flags ^ new) & FIXED != 0) {
+        if !owns || (!fixes && (flags ^ new) & FIXED != 0) {
             return Err(EPERM);
         }
         Ok(())
@@ -199,17 +198,18 @@ mod inode_flag_tests {
     use super::inode_flags::*;
 
     #[test]
-    fn only_owners_change_flags_and_only_root_the_fixed_ones() {
-        // Root may set any supported flag; an unsupported one is EOPNOTSUPP.
-        assert_eq!(may_set(0, 0, 7, IMMUTABLE | APPEND | NODUMP), Ok(()));
-        assert_eq!(may_set(0, 0, 7, 0x0001_0000), Err(EOPNOTSUPP));
+    fn only_owners_change_flags_and_the_fixed_ones_need_a_capability() {
+        // With both rights any supported flag may be set; an unsupported one is EOPNOTSUPP.
+        assert_eq!(may_set(0, IMMUTABLE | APPEND | NODUMP, true, true), Ok(()));
+        assert_eq!(may_set(0, 0x0001_0000, true, true), Err(EOPNOTSUPP));
         // The owner may change NODUMP, but not IMMUTABLE or APPEND either way.
-        assert_eq!(may_set(0, 7, 7, NODUMP), Ok(()));
-        assert_eq!(may_set(0, 7, 7, IMMUTABLE), Err(EPERM));
-        assert_eq!(may_set(APPEND, 7, 7, 0), Err(EPERM));
-        assert_eq!(may_set(APPEND, 7, 7, APPEND | NODUMP), Ok(()));
-        // Another user's change is refused.
-        assert_eq!(may_set(0, 8, 7, NODUMP), Err(EPERM));
+        assert_eq!(may_set(0, NODUMP, true, false), Ok(()));
+        assert_eq!(may_set(0, IMMUTABLE, true, false), Err(EPERM));
+        assert_eq!(may_set(APPEND, 0, true, false), Err(EPERM));
+        assert_eq!(may_set(APPEND, APPEND | NODUMP, true, false), Ok(()));
+        // Another user's change is refused, also with CAP_LINUX_IMMUTABLE alone.
+        assert_eq!(may_set(0, NODUMP, false, false), Err(EPERM));
+        assert_eq!(may_set(0, IMMUTABLE, false, true), Err(EPERM));
     }
 
     #[test]

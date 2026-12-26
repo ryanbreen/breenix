@@ -36,7 +36,7 @@ fn target(pid: i64, setting: bool) -> Result<u64, u64> {
     if setting && tid != me {
         let (_, caller) = manager.find_process_by_thread(me).ok_or(ESRCH as u64)?;
         let euid = caller.cred.euid;
-        if euid != 0 && euid != target.cred.uid && euid != target.cred.euid {
+        if !caller.cred.has(crate::process::capability::SYS_NICE) && euid != target.cred.uid && euid != target.cred.euid {
             return Err(EPERM as u64);
         }
     }

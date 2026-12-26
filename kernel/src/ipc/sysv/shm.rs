@@ -282,18 +282,19 @@ fn detach(space: &mut SpaceMut<'_>, addr: u64) -> Result<Arc<ShmObject>, u64> {
     }
 }
 
-/// SHM_LOCK of segment `id` by a caller with effective user `euid` and real
+/// SHM_LOCK of segment `id` by a caller with credentials `cred` and real
 /// user `uid`, whose RLIMIT_MEMLOCK is `limit`, or SHM_UNLOCK. A segment's
 /// frames are never paged out, so the lock is only the accounting shmctl(2)
 /// describes: the owner, the creator, or a privileged caller may lock and
 /// unlock. For an unprivileged one a limit of 0 is EPERM, and segments of
 /// its real user locked past the limit are ENOMEM.
-fn set_locked(ids: &mut Segments, id: i32, lock: bool, euid: u32, (uid, limit): (u32, u64)) -> Result<(), i32> {
+fn set_locked(ids: &mut Segments, id: i32, lock: bool, cred: &crate::fs::permissions::Credentials, (uid, limit): (u32, u64)) -> Result<(), i32> {
     let entry = ids.get(id).ok_or(EINVAL)?;
-    if !entry.perm.owned_by(euid) {
+    let privileged = cred.has(crate::process::capability::IPC_LOCK);
+    if !privileged && !entry.perm.owned_by(cred.euid) {
         return Err(EPERM);
     }
-    if lock && entry.obj.locker.is_none() && euid != 0 {
+    if lock && entry.obj.locker.is_none() && !privileged {
         if limit == 0 {
             return Err(EPERM);
         }
@@ -394,7 +395,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             let mut ids = me.shm().lock();
             let done = live(&mut ids, id).and_then(|obj| {
                 held = Some(obj);
-                set_locked(&mut ids, id, cmd == SHM_LOCK, me.cred.euid, allowance)
+                set_locked(&mut ids, id, cmd == SHM_LOCK, &me.cred, allowance)
             });
             match done {
                 Ok(()) => SyscallResult::Ok(0),
@@ -414,7 +415,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
                 Ok(obj) => {
                     held = Some(obj);
                     match ids.get_mut(id) {
-                        Some(entry) if !entry.perm.owned_by(me.cred.euid) => err(EPERM),
+                        Some(entry) if !super::control_granted(&entry.perm, &me.cred) => err(EPERM),
                         Some(entry) => match entry.perm.set(uid, gid, mode) {
                             Err(e) => err(e),
                             Ok(()) => {
@@ -432,7 +433,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             match live(&mut ids, id) {
                 Err(e) => err(e),
                 Ok(obj) => match ids.get(id) {
-                    Some(entry) if !entry.perm.owned_by(me.cred.euid) => {
+                    Some(entry) if !super::control_granted(&entry.perm, &me.cred) => {
                         held = Some(obj);
                         err(EPERM)
                     }

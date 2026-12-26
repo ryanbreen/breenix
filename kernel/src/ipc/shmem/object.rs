@@ -306,11 +306,11 @@ impl ShmObject {
     }
     pub fn chmod(&self, mode: u32, cred: &crate::fs::permissions::Credentials) -> Result<(), u64> {
         let mut i = self.inner.lock();
-        if cred.euid != 0 && cred.euid != i.uid {
+        if !cred.owns(i.uid) {
             return Err(EPERM as u64);
         }
         i.mode = mode & 0o7777;
-        if cred.euid != 0 && !cred.in_group(i.gid) {
+        if !cred.has(crate::process::capability::FSETID) && !cred.in_group(i.gid) {
             i.mode &= !0o2000;
         }
         Ok(())
@@ -322,7 +322,7 @@ impl ShmObject {
         cred: &crate::fs::permissions::Credentials,
     ) -> Result<(), u64> {
         let mut i = self.inner.lock();
-        if cred.euid != 0
+        if !cred.has(crate::process::capability::CHOWN)
             && (cred.euid != i.uid
                 || (uid != u32::MAX && uid != i.uid)
                 || (gid != u32::MAX && gid != i.gid && !cred.in_group(gid)))

@@ -815,11 +815,11 @@ fn map_file(
     result
 }
 
-/// A non-root caller's shared writable mapping of a file clears its set-ID
+/// A shared writable mapping by a caller without CAP_FSETID of a file clears its set-ID
 /// bits as that caller's write would (K4), before any store can reach it.
 fn drop_writer_privilege(handle: &VNode) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    if cred.privileged() {
+    if cred.has(crate::process::capability::FSETID) {
         return Ok(());
     }
     handle

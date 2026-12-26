@@ -200,11 +200,14 @@ impl IpcPerm {
     /// Whether a process with effective user `euid` has all of `wanted` (READ
     /// and WRITE bits). One class of the mode decides (sysvipc(7)): the
     /// owner's for the owner or the creator, else the group's for a member of
-    /// either's group, else the others'. An effective user of 0 has every
+    /// either's group, else the others'. `bypass` (CAP_IPC_OWNER) has every
     /// access.
-    pub fn permits(&self, euid: u32, in_group: impl Fn(u32) -> bool, wanted: u32) -> bool {
+    pub fn permits(&self, euid: u32, bypass: bool, in_group: impl Fn(u32) -> bool, wanted: u32) -> bool {
+        if bypass {
+            return true;
+        }
         if self.owned_by(euid) {
-            return euid == 0 || self.mode >> 6 & wanted == wanted;
+            return self.mode >> 6 & wanted == wanted;
         }
         let shift = if in_group(self.gid) || in_group(self.cgid) { 3 } else { 0 };
         self.mode >> shift & wanted == wanted
@@ -216,18 +219,17 @@ impl IpcPerm {
     /// granted. sysvipc(7) gives those bits' meanings, a read and a write bit
     /// for each class. A bit of any class asks for its access, and the
     /// caller's own class answers.
-    pub fn permits_get(&self, euid: u32, in_group: impl Fn(u32) -> bool, flags: u32) -> bool {
+    pub fn permits_get(&self, euid: u32, bypass: bool, in_group: impl Fn(u32) -> bool, flags: u32) -> bool {
         const READ_BITS: u32 = 0o400 | 0o040 | 0o004;
         const WRITE_BITS: u32 = 0o200 | 0o020 | 0o002;
         [(READ_BITS, READ), (WRITE_BITS, WRITE)]
             .into_iter()
-            .all(|(bits, access)| flags & bits == 0 || self.permits(euid, &in_group, access))
+            .all(|(bits, access)| flags & bits == 0 || self.permits(euid, bypass, &in_group, access))
     }
 
-    /// Whether `euid` may change or remove the object: the owner, the
-    /// creator, or an effective user of 0.
+    /// Whether `euid` is the object's owner or creator.
     pub fn owned_by(&self, euid: u32) -> bool {
-        euid == 0 || euid == self.uid || euid == self.cuid
+        euid == self.uid || euid == self.cuid
     }
 
     /// IPC_SET: the new owner, group and the low nine mode bits. EINVAL,

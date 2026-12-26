@@ -170,7 +170,11 @@ fn setns(fd: i32, nstype: u32) -> Result<(), u64> {
         return Err(EINVAL as u64);
     };
 
-    let privileged = match privilege::require(Operation::JoinNamespace) {
+    // setns(2): a mount namespace needs CAP_SYS_CHROOT too.
+    let privilege = privilege::require(Operation::JoinNamespace).and_then(|()| {
+        if kinds & Kind::Mnt.flag() != 0 { privilege::require(Operation::Chroot) } else { Ok(()) }
+    });
+    let privileged = match privilege {
         Ok(()) => true,
         Err(errno) if errno == Operation::JoinNamespace.errno() => false,
         Err(errno) => return Err(errno),

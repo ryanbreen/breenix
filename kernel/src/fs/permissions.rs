@@ -6,6 +6,7 @@
 //! with the file's access ACL (acl(5)) when it has one.
 
 pub use super::attrs::{InodeAttrs, MountFlags};
+use crate::process::capability as cap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -22,19 +23,29 @@ pub struct Credentials {
     /// read with the identity, once for a whole walk.
     pub space: usize,
     groups: Arc<Vec<u32>>,
+    /// The capabilities the checks go by.
+    capabilities: u64,
 }
 
 impl Credentials {
-    /// The identity kernel threads act with: user and group 0, no mask.
+    /// The identity kernel threads act with: user and group 0, each
+    /// capability, and no mask.
     pub fn kernel() -> Self {
-        Self { euid: 0, egid: 0, umask: 0, space: 0, groups: Arc::new(Vec::new()) }
+        Self { euid: 0, egid: 0, umask: 0, space: 0, groups: Arc::new(Vec::new()), capabilities: cap::ALL }
+    }
+
+    /// A user's, without a capability or a supplementary group.
+    #[cfg(test)]
+    pub fn user(euid: u32, egid: u32) -> Self {
+        Self { euid, egid, capabilities: 0, ..Self::kernel() }
     }
 
     /// The calling thread's effective (or, with `real`, real) user and group,
     /// its supplementary groups and its file creation mask. A kernel thread,
     /// or boot code running before its thread is registered, gets `kernel()`.
     /// A user thread whose process cannot be found fails with `NO_PROCESS`, so it
-    /// is not checked as root.
+    /// is not checked as root. The capabilities are the effective set; with `real` they are
+    /// the permitted set for real user 0 and none for another (access(2)).
     pub fn current(real: bool) -> Result<Self, u64> {
         let Some(tid) = crate::task::scheduler::current_thread_id() else {
             return Ok(Self::kernel());
@@ -50,6 +61,11 @@ impl Credentials {
                     umask: process.cwd.umask(),
                     space: process.namespaces.space(),
                     groups: ids.groups.clone(),
+                    capabilities: match real {
+                        false => ids.capabilities.effective(),
+                        true if ids.uid == 0 => ids.capabilities.permitted(),
+                        true => 0,
+                    },
                 });
             }
         }
@@ -60,8 +76,32 @@ impl Credentials {
         }
     }
 
-    pub fn privileged(&self) -> bool {
-        self.euid == 0
+    /// Whether these credentials hold `capability` (`process::capability`).
+    pub fn has(&self, capability: u32) -> bool {
+        cap::holds(self.capabilities, capability)
+    }
+
+    /// Whether they may act as the owner of a file or object of user `uid`: its
+    /// owner, or CAP_FOWNER.
+    pub fn owns(&self, uid: u32) -> bool {
+        self.euid == uid || self.has(cap::FOWNER)
+    }
+
+    /// Whether they may search each directory.
+    pub fn searches_all(&self) -> bool {
+        self.has(cap::DAC_OVERRIDE) || self.has(cap::DAC_READ_SEARCH)
+    }
+
+    /// Whether capabilities alone grant `wanted` on a file with `attrs`
+    /// (capabilities(7)): CAP_DAC_OVERRIDE gives read and write, and execute when the
+    /// file is a directory or has an execute bit in one of the three classes.
+    /// CAP_DAC_READ_SEARCH gives the read of a file, and the read and search of a
+    /// directory.
+    fn overrides(&self, attrs: InodeAttrs, wanted: u32) -> bool {
+        if self.has(cap::DAC_OVERRIDE) && (wanted & 1 == 0 || attrs.is_dir() || attrs.mode & 0o111 != 0) {
+            return true;
+        }
+        self.has(cap::DAC_READ_SEARCH) && wanted & !(if attrs.is_dir() { 5 } else { 4 }) == 0
     }
 
     pub fn in_group(&self, gid: u32) -> bool {
@@ -78,12 +118,11 @@ impl Credentials {
     /// search 1, or a sum) on a file with `attrs`. Exactly one class applies:
     /// the owner's bits for the owner, else the group's for a member of the
     /// file's group, else the others'; a class does not fall through to the
-    /// next. Root is granted read and write, and execute when the file is a
-    /// directory or has an execute bit in one of the three classes.
+    /// next. A capability can grant what the class does not (`overrides`).
     ///
     /// A file marked as having an access ACL is checked fail-closed here:
-    /// only root and the owner, whose answers need no ACL entry, can be
-    /// granted. The VFS checks on filesystem inodes (`vfs::acl`) pass its
+    /// only the owner and a caller with the capability, whose answers need no ACL entry,
+    /// can be granted. The VFS checks on filesystem inodes (`vfs::acl`) pass its
     /// entries to `may_acl` instead; a check without them refuses the caller
     /// rather than grant from the mode.
     pub fn may(&self, attrs: InodeAttrs, wanted: u32) -> bool {
@@ -91,12 +130,12 @@ impl Credentials {
     }
 
     /// `may` with the file's access ACL, `acl`, read when `attrs` marks one:
-    /// acl(5)'s access check algorithm for a caller who is neither root nor
-    /// the owner. With no entries given for a marked file the answer is no.
+    /// acl(5)'s access check algorithm for a caller who is not the owner and lacks
+    /// the capability. With no entries given for a marked file the answer is no.
     pub fn may_acl(&self, attrs: InodeAttrs, acl: Option<&super::attrs::posix_acl::Acl>, wanted: u32) -> bool {
         let mode = attrs.mode;
-        if self.privileged() {
-            return wanted & 1 == 0 || attrs.is_dir() || mode & 0o111 != 0;
+        if self.overrides(attrs, wanted) {
+            return true;
         }
         if attrs.has_access_acl() && self.euid != attrs.uid {
             return acl.is_some_and(|acl| {
@@ -145,13 +184,7 @@ mod tests {
     use super::*;
 
     fn credentials(uid: u32, gid: u32, groups: &[u32]) -> Credentials {
-        Credentials {
-            euid: uid,
-            egid: gid,
-            umask: 0,
-            space: 0,
-            groups: Arc::new(groups.to_vec()),
-        }
+        Credentials { groups: Arc::new(groups.to_vec()), ..Credentials::user(uid, gid) }
     }
 
     fn attrs(uid: u32, gid: u32, mode: u32) -> InodeAttrs {
@@ -180,6 +213,27 @@ mod tests {
         assert!(root.may(attrs(10, 20, 0o040000), 1));
     }
 
+    /// capabilities(7): what CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH each give, and user
+    /// ID 0 without them, which has the owner's class and no more.
+    #[test]
+    fn each_capability_gives_its_own_access() {
+        let with = |uid, set: &[u32]| Credentials {
+            capabilities: set.iter().fold(0, |all, one| all | 1 << one),
+            ..credentials(uid, uid, &[])
+        };
+        let (file, program, dir) = (attrs(10, 20, 0o100000), attrs(10, 20, 0o100001), attrs(10, 20, 0o040000));
+        let granted = |who: &Credentials| [file, program, dir].map(|what| {
+            (1..8).filter(|&wanted| who.may(what, wanted)).fold(0u32, |all, wanted| all | 1 << wanted)
+        });
+        // Bit N of each answer: `wanted` N is granted.
+        let rw = 1 << 2 | 1 << 4 | 1 << 6;
+        assert_eq!(granted(&with(5, &[cap::DAC_OVERRIDE])), [rw, 0b1111_1110, 0b1111_1110]);
+        assert_eq!(granted(&with(5, &[cap::DAC_READ_SEARCH])), [1 << 4, 1 << 4 | 1 << 1, 1 << 1 | 1 << 4 | 1 << 5]);
+        assert_eq!(granted(&with(0, &[])), [0, 1 << 1, 0]);
+        assert!(with(0, &[]).may(attrs(0, 0, 0o100600), 6) && !with(0, &[]).may(attrs(0, 0, 0o100400), 2));
+        assert!(with(5, &[cap::FOWNER]).owns(10) && with(10, &[]).owns(10) && !with(0, &[]).owns(10));
+    }
+
     #[test]
     fn an_access_acl_decides_for_everyone_but_root_and_the_owner() {
         use crate::fs::attrs::posix_acl::{self, Acl};
@@ -202,7 +256,7 @@ mod tests {
         let stranger = credentials(12, 30, &[]);
         assert!(stranger.may_acl(file, Some(&acl), 6) && !stranger.may(file, 4));
         assert!(credentials(10, 30, &[]).may(file, 6), "the owner needs no entry");
-        assert!(Credentials::kernel().may(file, 6), "root needs no entry");
+        assert!(Credentials::kernel().may(file, 6), "CAP_DAC_OVERRIDE needs no entry");
         assert!(!credentials(13, 20, &[]).may_acl(file, Some(&acl), 2), "the owning group's entry decides");
     }
 

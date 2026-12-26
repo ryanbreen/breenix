@@ -126,10 +126,10 @@ pub(super) fn check_open_access_acl(
 ) -> Result<(), u64> {
     // O_PATH requires search on the prefix (checked by namei). Search on
     // the held directory itself is checked at fchdir or relative lookup.
-    if flags & O_PATH != 0 || cred.euid == 0 {
+    if flags & O_PATH != 0 {
         return Ok(());
     }
-    if flags & O_NOATIME != 0 && cred.euid != attrs.uid {
+    if flags & O_NOATIME != 0 && !cred.owns(attrs.uid) {
         return Err(crate::syscall::errno::EPERM as u64);
     }
     let mut wanted = match flags & 3 {

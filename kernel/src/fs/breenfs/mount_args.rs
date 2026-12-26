@@ -1,9 +1,9 @@
 //! Pure validation for explicit breenfs disk mounts.
 use crate::syscall::errno::{EINVAL, EPERM};
 
-/// `flags` holds mount(2)'s MS_RDONLY, MS_NOSUID, MS_NODEV, and MS_NOEXEC.
-pub fn validate(euid: u32, flags: u64) -> Result<(), u64> {
-    if euid != 0 {
+/// `admin` is the caller's CAP_SYS_ADMIN. `flags` holds mount(2)'s MS_RDONLY, MS_NOSUID, MS_NODEV, and MS_NOEXEC.
+pub fn validate(admin: bool, flags: u64) -> Result<(), u64> {
+    if !admin {
         return Err(EPERM as u64);
     }
     if flags & !0xf != 0 {
@@ -22,8 +22,8 @@ pub enum Source {
     Loop(u8),
 }
 
-pub fn parse(euid: u32, flags: u64, source: &[u8]) -> Result<Source, u64> {
-    validate(euid, flags)?;
+pub fn parse(admin: bool, flags: u64, source: &[u8]) -> Result<Source, u64> {
+    validate(admin, flags)?;
     if let Some(number) = source.strip_prefix(b"/dev/loop") {
         return decimal(number).map(Source::Loop).ok_or(EINVAL as u64);
     }

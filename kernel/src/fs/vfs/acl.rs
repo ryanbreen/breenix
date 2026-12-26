@@ -21,7 +21,7 @@ use core::cell::Cell;
 
 /// Whether a check by `cred` of a file with `attrs` needs its access ACL.
 pub fn needed(attrs: InodeAttrs, cred: &Credentials) -> bool {
-    attrs.has_access_acl() && !cred.privileged() && cred.euid != attrs.uid
+    attrs.has_access_acl() && !cred.has(crate::process::capability::DAC_OVERRIDE) && cred.euid != attrs.uid
 }
 
 /// The access ACL of `ino` read under exactly `attrs`, if any.

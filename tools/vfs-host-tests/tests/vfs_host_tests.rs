@@ -48,7 +48,7 @@ fn kf_dense_seek_and_noatime_owner() {
     let attrs = fs.getattr(ino).unwrap().attrs;
     let mut cred = Credentials::kernel();
     assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));
-    cred.euid = attrs.uid;
+    cred = Credentials::user(attrs.uid, 0);
     assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));
     cred.euid += 1;
     cred.egid = attrs.gid;
@@ -74,9 +74,7 @@ fn chown_clears_setid_through_setattr() {
     assert_eq!(after.attrs.mode, 0o100755);
     assert_eq!(after.times.ctime.sec, 1);
 
-    let mut owner = Credentials::kernel();
-    owner.euid = 90000;
-    owner.egid = 90001;
+    let mut owner = Credentials::user(90000, 90001);
     assert_eq!(attribute_change(after.attrs, AttributeChange::Owner(42, u32::MAX), &owner), Err(Errno(EPERM)));
     assert_eq!(attribute_change(after.attrs, AttributeChange::Owner(u32::MAX, 42), &owner), Err(Errno(EPERM)));
     let mode = attribute_change(after.attrs, AttributeChange::Mode(0o6755), &owner).unwrap();
@@ -192,9 +190,7 @@ fn timestamp_policy_checks_owner_and_write_access() {
     let disk = Fixture::new();
     let fs = Ext2Adapter::new(disk.pin());
     let ino = regular(&fs, fs.root().unwrap(), b"times-policy");
-    let mut writer = Credentials::kernel();
-    writer.euid = 70001;
-    writer.egid = 80000;
+    let mut writer = Credentials::user(70001, 80000);
     fs.setattr(ino, SetAttr { mode: Some(0o660), ..SetAttr::default() }).unwrap();
     let before = fs.getattr(ino).unwrap();
     let time = Some(Timestamp { sec: 123, nsec: 456 });
@@ -1184,9 +1180,7 @@ fn exec_image_returns_bytes_and_setid_identity() {
     let bytes: Vec<u8> = (0..70001).map(|n| (n % 251) as u8).collect();
     fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, &bytes).unwrap();
     fs.setattr(ino, SetAttr { mode: Some(0o4755), ..SetAttr::default() }).unwrap();
-    let mut user = Credentials::kernel();
-    user.euid = 90000;
-    user.egid = 90001;
+    let user = Credentials::user(90000, 90001);
     let load = |node: &crate::vfs::VNode| {
         crate::exec::read_image(&fs, node, MountFlags::default(), &user, || false, false,
             |size, read| {

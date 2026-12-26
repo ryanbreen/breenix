@@ -106,10 +106,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                     plan.acl &= !ACCESS;
                 }
             }
-            // As chmod(2) does: a caller who is not root and not in the file's
+            // As chmod(2) does: a caller without CAP_FSETID and not in the file's
             // group cannot leave it set-group-ID.
             if let Some(cred) = cred {
-                if plan.mode != inode.mode && !cred.privileged() && !cred.in_group(inode.gid) {
+                if plan.mode != inode.mode && !cred.has(crate::process::capability::FSETID) && !cred.in_group(inode.gid) {
                     plan.mode &= !0o2000;
                 }
             }
@@ -298,9 +298,9 @@ pub(super) fn decode(bytes: Option<Vec<u8>>) -> Result<Option<Acl>, Errno> {
 }
 
 /// The access ACL a check by `cred` of a file with `attrs` needs, if any:
-/// one marked, for a caller who is neither root nor the owner.
+/// one marked, for a caller who is not the owner and lacks CAP_DAC_OVERRIDE.
 pub(super) fn needs_access(attrs: InodeAttrs, cred: Option<&Credentials>) -> bool {
-    attrs.has_access_acl() && cred.is_some_and(|cred| !cred.privileged() && cred.euid != attrs.uid)
+    attrs.has_access_acl() && cred.is_some_and(|cred| !cred.has(crate::process::capability::DAC_OVERRIDE) && cred.euid != attrs.uid)
 }
 
 /// getxattr(2) of an ACL name on an inode: ENODATA without one; the

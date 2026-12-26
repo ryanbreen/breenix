@@ -583,8 +583,9 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
     use libbreenix::process as pr;
     let longs = match option {
         pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS | pr::PR_GET_SECCOMP => 0,
-        pr::PR_GET_PDEATHSIG => 0,
-        pr::PR_SET_PDEATHSIG | pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS | pr::PR_SET_SECCOMP => 1,
+        pr::PR_GET_PDEATHSIG | pr::PR_GET_KEEPCAPS => 0,
+        pr::PR_SET_PDEATHSIG | pr::PR_SET_KEEPCAPS | pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP => 1,
+        pr::PR_SET_SECUREBITS | pr::PR_SET_SECCOMP => 1,
         pr::PR_SET_NO_NEW_PRIVS | pr::PR_GET_NO_NEW_PRIVS | pr::PR_CAP_AMBIENT => 4,
         _ => { set_errno(ENOSYS); return -1; }
     };

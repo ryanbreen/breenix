@@ -6,6 +6,9 @@
 mod fail_alloc;
 extern crate alloc;
 
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 #[path = "../../../kernel/src/fs/attrs.rs"]
 pub mod attrs;
 
@@ -103,7 +106,11 @@ pub mod fs {
                 };
                 (mode >> shift) & wanted == wanted
             }
-            pub fn privileged(&self) -> bool {
+            pub fn owns(&self, uid: u32) -> bool {
+                self.euid == uid || self.has(crate::capability::FOWNER)
+            }
+            /// User 0 of this fixture has each capability.
+            pub fn has(&self, _capability: u32) -> bool {
                 self.euid == 0
             }
             pub fn in_group(&self, gid: u32) -> bool {
@@ -116,7 +123,7 @@ pub mod fs {
             /// `procfs/sysfs.rs` huge_page_refusal over the real layout.
             pub fn huge_page_refusal(cred: &crate::fs::permissions::Credentials) -> u64 {
                 use crate::sysfs_layout as layout;
-                layout::huge_page_refusal(cred.privileged(), cred.in_group(layout::HUGETLB_SHM_GROUP))
+                layout::huge_page_refusal(cred.has(crate::capability::IPC_LOCK), cred.in_group(layout::HUGETLB_SHM_GROUP))
             }
         }
     }

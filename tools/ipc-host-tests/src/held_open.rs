@@ -22,9 +22,7 @@ const OWNER: u32 = 1000;
 const SECOND: u32 = 1001;
 
 fn user(id: u32) -> Credentials {
-    let mut cred = Credentials::kernel();
-    (cred.euid, cred.egid) = (id, id);
-    cred
+    Credentials::user(id, id)
 }
 
 /// An open through /proc/<pid>/fd/<n> of `fd`. `syscall::fs::reopen_held`

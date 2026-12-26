@@ -40,13 +40,19 @@ pub use state::IpcPerm;
 /// Whether `cred` has the `wanted` access (mode bits) to an object. Takes no
 /// lock, so a caller may hold a table.
 pub(crate) fn access_granted(perm: &IpcPerm, cred: &Credentials, wanted: u32) -> bool {
-    perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
+    perm.permits(cred.euid, cred.has(crate::process::capability::IPC_OWNER), |gid| cred.in_group(gid), wanted)
 }
 
 /// Whether `cred` gets the existing object of `perm` from an xxxget with
 /// `flags`. Takes no lock.
 pub(crate) fn get_granted(perm: &IpcPerm, cred: &Credentials, flags: u32) -> bool {
-    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
+    perm.permits_get(cred.euid, cred.has(crate::process::capability::IPC_OWNER), |gid| cred.in_group(gid), flags)
+}
+
+/// Whether `cred` may change or remove an object (IPC_SET and IPC_RMID): its owner
+/// or creator, or CAP_SYS_ADMIN. Takes no lock.
+pub(crate) fn control_granted(perm: &IpcPerm, cred: &Credentials) -> bool {
+    perm.owned_by(cred.euid) || cred.has(crate::process::capability::SYS_ADMIN)
 }
 
 /// The calling process's real user ID, which SHM_LOCK charges, and its

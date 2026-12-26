@@ -23,7 +23,7 @@ filter reads the call's number and arguments and says whether to run it. A filte
 
 ## Installing a filter
 
-The calling thread needs its own [no_new_privs](capabilities.md), or an effective user ID of 0; without either the
+The calling thread needs its own [no_new_privs](capabilities.md), or CAP_SYS_ADMIN; without either the
 call fails with EACCES. Otherwise a user could run a set-user-ID program whose `setuid` call fails and appears to
 succeed. Errors come in this order: an unknown flag (EINVAL), the `struct sock_fprog` (EFAULT), its length (EINVAL),
 privilege (EACCES), and the instructions (EFAULT or EINVAL).

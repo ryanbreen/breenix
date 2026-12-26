@@ -45,6 +45,8 @@ pub mod fs {
     #[path = "ATTRS_PATH"]
     pub mod attrs;
 }
+#[path = "CAPABILITY_PATH"]
+pub mod capability;
 #[path = "CREDENTIALS_PATH"]
 pub mod credentials;
 pub struct Process {
@@ -126,7 +128,7 @@ pub mod tracing { pub mod providers { pub mod teardown {
 pub fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T { f() }
 pub mod task { pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(7) } } }
 pub mod process {
-    pub use crate::credentials;
+    pub use crate::{capability, credentials};
     pub fn manager() -> std::sync::MutexGuard<'static, Option<crate::Manager>> {
         static STATE: std::sync::Mutex<Option<crate::Manager>> = std::sync::Mutex::new(None);
         STATE.lock().unwrap()
@@ -302,6 +304,7 @@ fn orphans_go_to_nearest_live_subreaper_and_then_init() {
 '''
 for key, text in {
     "CHILD_LIST_PATH": str(ROOT / "kernel/src/process/child_list.rs"),
+    "CAPABILITY_PATH": str(ROOT / "kernel/src/process/capability.rs"),
     "CREDENTIALS_PATH": str(ROOT / "kernel/src/process/credentials.rs"),
     "ATTRS_PATH": str(ROOT / "kernel/src/fs/attrs.rs"),
     "METHODS": methods,

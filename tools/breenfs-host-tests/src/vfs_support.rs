@@ -18,6 +18,9 @@ impl HostCwd {
     pub fn umask(&self) -> u32 { 0 }
     pub fn share(&self) -> Self { HostCwd }
 }
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 #[path = "../../../kernel/src/fs/permissions.rs"]

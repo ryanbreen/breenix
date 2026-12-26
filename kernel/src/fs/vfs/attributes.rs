@@ -1,6 +1,7 @@
 //! Credential policy for mode, ownership and timestamp changes.
 use super::{SetAttr, Timestamp};
 use crate::fs::{attrs::InodeAttrs, errno::Errno, permissions::Credentials};
+use crate::process::capability as cap;
 use crate::syscall::errno::{EACCES, EOPNOTSUPP, EPERM};
 
 #[derive(Clone, Copy)]
@@ -16,7 +17,11 @@ pub fn attribute_change(
     change: AttributeChange,
     cred: &Credentials,
 ) -> Result<SetAttr, Errno> {
-    if !cred.privileged() && cred.euid != attrs.uid {
+    let may = match change {
+        AttributeChange::Mode(_) => cred.owns(attrs.uid),
+        AttributeChange::Owner(..) => cred.euid == attrs.uid || cred.has(cap::CHOWN),
+    };
+    if !may {
         return Err(Errno(EPERM));
     }
     let mut request = SetAttr { expected: Some(attrs), ..SetAttr::default() };
@@ -25,13 +30,13 @@ pub fn attribute_change(
         AttributeChange::Mode(_) if attrs.is_symlink() => return Err(Errno(EOPNOTSUPP)),
         AttributeChange::Mode(mode) => {
             let mut bits = (mode & 0o7777) as u16;
-            if !cred.privileged() && !cred.in_group(attrs.gid) {
+            if !cred.has(cap::FSETID) && !cred.in_group(attrs.gid) {
                 bits &= !0o2000;
             }
             request.mode = Some(bits);
         }
         AttributeChange::Owner(uid, gid) => {
-            if !cred.privileged()
+            if !cred.has(cap::CHOWN)
                 && ((uid != u32::MAX && uid != attrs.uid)
                     || (gid != u32::MAX && gid != attrs.gid && !cred.in_group(gid)))
             {
@@ -41,7 +46,7 @@ pub fn attribute_change(
             request.gid = (gid != u32::MAX).then_some(gid);
             // Regular files lose execution privileges even for root.
             // Directories retain SGID for group inheritance.
-            if !attrs.is_dir() && (attrs.is_regular() || !cred.privileged()) {
+            if !attrs.is_dir() && (attrs.is_regular() || !cred.has(cap::CHOWN)) {
                 request.mode = Some((attrs.permissions() & !0o6000) as u16);
             }
         }
@@ -74,7 +79,7 @@ pub fn timestamp_change_acl(
     cred: &Credentials,
     access: TimesAccess,
 ) -> Result<SetAttr, Errno> {
-    if !cred.privileged() && cred.euid != attrs.uid {
+    if !cred.owns(attrs.uid) {
         match access {
             TimesAccess::Owner => return Err(Errno(EPERM)),
             TimesAccess::OwnerOrWrite if !cred.may_acl(attrs, acl, 2) => return Err(Errno(EACCES)),

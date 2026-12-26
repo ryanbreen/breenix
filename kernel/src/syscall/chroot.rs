@@ -4,13 +4,12 @@ use super::SyscallResult;
 
 /// chroot(path): make the directory `path` names the calling process's root
 /// directory, which `/` names from then on and which `..` does not leave. The
-/// working directory does not move. Only a privileged caller (effective user
-/// ID 0, Breenix's stand-in for CAP_SYS_CHROOT) may change it.
+/// working directory does not move. Only a caller with CAP_SYS_CHROOT may change it.
 ///
 /// # Errors
 /// * EFAULT, ENAMETOOLONG, ENOENT, ENOTDIR, ELOOP - `path` names no directory
 /// * EACCES - a component of `path`, or the directory itself, may not be searched
-/// * EPERM - the caller is not privileged
+/// * EPERM - the caller lacks the capability
 pub fn sys_chroot(path: u64) -> SyscallResult {
     match chroot(path) {
         Ok(()) => SyscallResult::Ok(0),

@@ -362,7 +362,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>)
                     _ => 6,
                 } | if flags & O_TRUNC != 0 { 2 } else { 0 };
                 let (mode, uid, gid, _) = object.metadata();
-                if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.privileged() && cred.euid != uid {
+                if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(uid) {
                     return Err(errno::EPERM as u64);
                 }
                 if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
@@ -430,8 +430,8 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
                 .position(|e| e.name == name)
                 .ok_or(errno::ENOENT as u64)?;
             let object = &names[index].object;
-            // The flat directory is mode 1777: only the owner or root unlinks.
-            if cred.euid != 0 && cred.euid != object.metadata().1 {
+            // The flat directory is mode 1777: only the owner or CAP_FOWNER unlinks.
+            if !cred.owns(object.metadata().1) {
                 return Err(errno::EPERM as u64);
             }
             object.unlink();
@@ -653,8 +653,7 @@ pub fn link_path(old: &str, new: &str) -> Option<SyscallResult> {
             .object
             .clone();
         let (mode, uid, gid, _) = object.metadata();
-        if cred.euid != 0
-            && cred.euid != uid
+        if !cred.owns(uid)
             && (!cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), 6) || mode & 0o6000 != 0)
         {
             return Err(errno::EPERM as u64);
@@ -700,7 +699,7 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
                 .iter()
                 .position(|e| e.name == old)
                 .ok_or(errno::ENOENT as u64)?;
-            if cred.euid != 0 && cred.euid != names[from].object.metadata().1 {
+            if !cred.owns(names[from].object.metadata().1) {
                 return Err(errno::EPERM as u64);
             }
             let target = names.iter().position(|e| e.name == new);
@@ -711,7 +710,7 @@ pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResu
                 return Ok(0);
             }
             if let Some(to) = target {
-                if cred.euid != 0 && cred.euid != names[to].object.metadata().1 {
+                if !cred.owns(names[to].object.metadata().1) {
                     return Err(errno::EPERM as u64);
                 }
             }

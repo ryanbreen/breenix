@@ -109,7 +109,7 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
             }
             if !cred.may_renice(&process.cred) {
                 outcome = Err(EPERM as u64);
-            } else if nice < process.nice && !cred.privileged() {
+            } else if nice < process.nice && !cred.has(crate::process::capability::SYS_NICE) {
                 outcome = Err(EACCES as u64);
             } else {
                 process.nice = nice;

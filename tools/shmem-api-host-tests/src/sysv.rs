@@ -15,11 +15,15 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::cell::{Cell, RefCell};
 
 pub(crate) fn access_granted(perm: &state::IpcPerm, cred: &Credentials, wanted: u32) -> bool {
-    perm.permits(cred.euid, |gid| cred.in_group(gid), wanted)
+    perm.permits(cred.euid, cred.has(crate::capability::IPC_OWNER), |gid| cred.in_group(gid), wanted)
 }
 
 pub(crate) fn get_granted(perm: &state::IpcPerm, cred: &Credentials, flags: u32) -> bool {
-    perm.permits_get(cred.euid, |gid| cred.in_group(gid), flags)
+    perm.permits_get(cred.euid, cred.has(crate::capability::IPC_OWNER), |gid| cred.in_group(gid), flags)
+}
+
+pub(crate) fn control_granted(perm: &state::IpcPerm, cred: &Credentials) -> bool {
+    perm.owned_by(cred.euid) || cred.has(crate::capability::SYS_ADMIN)
 }
 
 pub(crate) struct Caller {

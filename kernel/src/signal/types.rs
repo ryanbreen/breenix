@@ -529,7 +529,7 @@ pub struct SignalMirror {
     /// and effective user ID, saved set-user-ID, session, thread group,
     /// process group; and whether it is published. Unpublished, a signal
     /// sender takes the process-manager path.
-    identity: [AtomicU64; 3],
+    identity: [AtomicU64; 4],
 }
 
 /// What a signal's permission check (`kill`'s, POSIX) and its siginfo read of
@@ -539,10 +539,19 @@ pub struct SignalMirror {
 pub struct Identity {
     pub uid: u32,
     pub euid: u32,
+    /// The effective capabilities.
+    pub capabilities: u64,
     pub suid: u32,
     pub sid: u32,
     pub tgid: u32,
     pub pgid: u32,
+}
+
+impl Identity {
+    /// Whether the thread has `capability` (`process::capability`).
+    pub fn has(&self, capability: u32) -> bool {
+        crate::process::capability::holds(self.capabilities, capability)
+    }
 }
 
 impl Default for SignalMirror {
@@ -554,7 +563,7 @@ impl Default for SignalMirror {
             seq: AtomicU64::new(0),
             actions: [const { [const { AtomicU64::new(0) }; 4] }; 64],
             alt_stack: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(SS_DISABLE as u64)],
-            identity: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            identity: [const { AtomicU64::new(0) }; 4],
         }
     }
 }
@@ -611,11 +620,13 @@ impl SignalMirror {
                 self.identity[0].load(Ordering::Relaxed),
                 self.identity[1].load(Ordering::Relaxed),
                 self.identity[2].load(Ordering::Relaxed),
+                self.identity[3].load(Ordering::Relaxed),
             ]
         })?;
         (words[2] & 1 << 63 != 0).then(|| Identity {
             uid: words[0] as u32,
             euid: (words[0] >> 32) as u32,
+            capabilities: words[3],
             suid: words[1] as u32,
             sid: (words[1] >> 32) as u32,
             tgid: words[2] as u32,
@@ -628,6 +639,7 @@ impl SignalMirror {
         self.write(|| {
             self.identity[0].store(identity.uid as u64 | (identity.euid as u64) << 32, Ordering::Relaxed);
             self.identity[1].store(identity.suid as u64 | (identity.sid as u64) << 32, Ordering::Relaxed);
+            self.identity[3].store(identity.capabilities, Ordering::Relaxed);
             self.identity[2].store(
                 identity.tgid as u64 | (identity.pgid as u64 & 0x7fff_ffff) << 32 | 1 << 63,
                 Ordering::Relaxed,

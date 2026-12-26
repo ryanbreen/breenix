@@ -90,7 +90,7 @@ pub(super) fn control(action: u64, len: u64) -> SyscallResult {
     else {
         return super::err(EPERM);
     };
-    if !manager.get_process(ProcessId::new(pid)).is_some_and(|p| p.cred.euid == 0) {
+    if !manager.get_process(ProcessId::new(pid)).is_some_and(|p| p.cred.has(crate::process::capability::SYS_ADMIN)) {
         return super::err(EPERM);
     }
     let Some(mut samples) = SAMPLES.try_lock() else { return super::err(EAGAIN) };

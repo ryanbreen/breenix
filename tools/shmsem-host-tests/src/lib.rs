@@ -7,6 +7,9 @@
 mod fail_alloc;
 extern crate alloc;
 
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 pub mod irq_safe_mutex {
     #[derive(Debug)]
     pub struct IrqSafeMutex<T>(std::sync::Mutex<T>);
@@ -102,7 +105,11 @@ pub mod fs {
                 };
                 (mode >> shift) & wanted == wanted
             }
-            pub fn privileged(&self) -> bool {
+            pub fn owns(&self, uid: u32) -> bool {
+                self.euid == uid || self.has(crate::capability::FOWNER)
+            }
+            /// User 0 of this fixture has each capability.
+            pub fn has(&self, _capability: u32) -> bool {
                 self.euid == 0
             }
             pub fn in_group(&self, gid: u32) -> bool {

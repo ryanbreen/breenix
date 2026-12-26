@@ -17,7 +17,14 @@ mod task {
         }
     }
 }
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
+mod syscall {
+    pub use crate::errno;
+}
 mod process {
+    pub use crate::capability;
     #[derive(Clone, Copy, PartialEq)]
     pub struct ProcessId(pub u64);
     impl ProcessId {
@@ -30,7 +37,8 @@ mod process {
         pub euid: u32,
     }
     impl Credentials {
-        pub fn privileged(&self) -> bool {
+        /// User 0 of this fixture has each capability.
+        pub fn has(&self, _capability: u32) -> bool {
             self.euid == 0
         }
     }

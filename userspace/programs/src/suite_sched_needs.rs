@@ -68,12 +68,17 @@ pub(super) fn read_text(path: &str) -> Result<String, String> {
 /// and return what it printed: the file as a process that went through exec
 /// sees it.
 pub(super) fn cat_after_exec(path: &str) -> Result<String, String> {
+    run_after_exec("/bin/cat", path)
+}
+
+/// What `program`, a cat, prints of `path` after an exec by this process.
+pub(super) fn run_after_exec(program: &str, path: &str) -> Result<String, String> {
     let (r, w) = libbreenix::io::pipe().map_err(|e| format!("pipe: {e}"))?;
     match process::fork().map_err(|e| format!("fork: {e}"))? {
         ForkResult::Child => {
             let _ = libbreenix::io::close(r);
             sc(nr::DUP3, &[w.raw(), 1, 0]);
-            let prog = CString::new("/bin/cat").expect("no NUL");
+            let prog = CString::new(program).expect("no NUL");
             let arg = CString::new(path).expect("no NUL");
             let argv = [prog.as_ptr(), arg.as_ptr(), core::ptr::null()];
             let envp: [*const i8; 1] = [core::ptr::null()];
@@ -90,7 +95,7 @@ pub(super) fn cat_after_exec(path: &str) -> Result<String, String> {
             }
             let _ = libbreenix::io::close(r);
             let status = wait(child.raw() as i32)?;
-            want(status == 0, format!("/bin/cat {path} ended with status {status:#x}"))?;
+            want(status == 0, format!("{program} {path} ended with status {status:#x}"))?;
             Ok(String::from_utf8_lossy(&out).into_owned())
         }
     }

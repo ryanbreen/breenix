@@ -40,11 +40,12 @@ pub mod namespace;
 mod namespace_rules;
 
 #[path = "../../../kernel/src/process/capability.rs"]
-mod capability;
+pub mod capability;
 #[allow(dead_code)] // The tests make only capget and capset calls.
 #[path = "../../../kernel/src/syscall/capability.rs"]
 mod capability_calls;
 mod capability_rows;
+mod capability_rules;
 
 /// What `capability_calls` uses of the kernel, over `capability_rows`' table.
 mod process {
@@ -802,84 +803,28 @@ fn k48_setns_refusals_and_their_order() {
     assert_eq!(join(Kind::User.flag() | uts, user), Err(EINVAL));
 }
 
-/// K50: the sets follow the user IDs as capabilities(7) gives their "Effect of
-/// user ID changes on capabilities": effective is full at effective user ID
-/// 0, and permitted while any of the three IDs is 0. The values are those a
-/// Linux 7.0 kernel gave for the same IDs, with the 41 capabilities 0 to 40.
-#[test]
-fn k50_the_sets_follow_the_user_ids() {
-    use capability::{Sets, ALL};
-    assert_eq!(ALL, 0x1ff_ffff_ffff);
-    let sets = |effective, permitted| Sets { effective, permitted, inheritable: 0 };
-    for (ids, want) in [
-        ([0, 0, 0], sets(ALL, ALL)),
-        ([1000, 0, 0], sets(ALL, ALL)),
-        ([1000, 0, 1000], sets(ALL, ALL)),
-        ([1000, 1000, 0], sets(0, ALL)),
-        ([0, 1000, 1000], sets(0, ALL)),
-        ([1000, 1000, 1000], sets(0, 0)),
-    ] {
-        assert_eq!(Sets::of(ids), want, "{ids:?}");
-    }
-}
-
-/// K50: capset(2) takes the sets the caller has, ignoring bits past the last
-/// capability. Adding to the permitted set, an effective set outside the
-/// permitted one, and an unprivileged inheritable set are EPERM (capset(2));
-/// a smaller set, which the user IDs cannot express, is EINVAL.
-#[test]
-fn k50_capset_takes_only_the_current_sets() {
-    use capability::{check_set, Sets, ALL};
-    use syscall::errno::{EINVAL, EPERM};
-    let sets = |effective, permitted, inheritable| Sets { effective, permitted, inheritable };
-    let root = Sets::of([0, 0, 0]);
-    let user = Sets::of([1000, 1000, 1000]);
-    let toggled = Sets::of([1000, 1000, 0]);
-    for (now, new, want) in [
-        (root, root, Ok(())),
-        (root, sets(u64::MAX, u64::MAX, 1 << 63), Ok(())),
-        (root, sets(0, 0, 0), Err(EINVAL)),
-        (root, sets(ALL & !1, ALL, 0), Err(EINVAL)),
-        (root, sets(ALL & !(1 << 21), ALL & !(1 << 21), 0), Err(EINVAL)),
-        (root, sets(ALL, ALL, 1), Err(EINVAL)),
-        (root, sets(1, 0, 0), Err(EPERM)),
-        (user, user, Ok(())),
-        (user, sets(0, 1, 0), Err(EPERM)),
-        (user, sets(1, 0, 0), Err(EPERM)),
-        (user, sets(0, 0, 1), Err(EPERM)),
-        (user, root, Err(EPERM)),
-        (toggled, toggled, Ok(())),
-        // The IDs alone turn the effective set on.
-        (toggled, sets(ALL, ALL, 0), Err(EINVAL)),
-        (toggled, sets(0, 0, 0), Err(EINVAL)),
-    ] {
-        assert_eq!(check_set(now, new), want, "{now:?} to {new:?}");
-    }
-}
-
 /// K50: capget(2)'s three versions and their data elements.
 #[test]
 fn k50_versions_and_data_words() {
-    use capability::{elements, from_data, Data, Header, Sets, VERSION_3};
+    use capability::{elements, from_data, Data, Header, VERSION_3};
     assert_eq!([0x1998_0330, 0x2007_1026, 0x2008_0522, 0, 5].map(elements), [Some(1), Some(2), Some(2), None, None]);
     assert_eq!(VERSION_3, 0x2008_0522);
     assert_eq!((std::mem::size_of::<Header>(), std::mem::size_of::<Data>()), (8, 12));
-    let data = Sets::of([0, 0, 0]).to_data();
+    let root = capability::Capabilities::ROOT.sets();
+    let data = root.to_data();
     assert_eq!(data[0], Data { effective: u32::MAX, permitted: u32::MAX, inheritable: 0 });
     assert_eq!(data[1], Data { effective: 0x1ff, permitted: 0x1ff, inheritable: 0 });
-    assert_eq!(from_data(&data), Sets::of([0, 0, 0]));
+    assert_eq!(from_data(&data), root);
 }
 
 /// K50: the prctl(2) requests about capabilities and no_new_privs, with the
-/// arguments and refusals a Linux 7.0 kernel gave, but for the two stubs that
-/// would shrink what root holds: dropping a capability from the bounding set
-/// is EPERM, and setting securebits is EINVAL for root and EPERM for a user.
+/// arguments and refusals a Linux 7.0 kernel gave.
 #[test]
 fn k50_prctl_requests() {
-    use capability::{request, Request::*};
-    use syscall::errno::{EINVAL, EPERM};
-    const BAD: Option<Result<capability::Request, i32>> = Some(Err(EINVAL));
-    let answer = |v| Some(Ok(Answer(v)));
+    use capability::{request, Asked::*, Request::*};
+    use syscall::errno::EINVAL;
+    const BAD: Option<Result<capability::Asked, i32>> = Some(Err(EINVAL));
+    let asks = |what| Some(Ok(Capabilities(what)));
     // PR_SET_NO_NEW_PRIVS and PR_GET_NO_NEW_PRIVS.
     assert_eq!(request(38, [1, 0, 0, 0]), Some(Ok(SetNoNewPrivs)));
     for args in [[0, 0, 0, 0], [2, 0, 0, 0], [1, 1, 0, 0], [1, 0, 1, 0], [1, 0, 0, 1], [1 << 32 | 1, 0, 0, 0]] {
@@ -889,24 +834,28 @@ fn k50_prctl_requests() {
     for args in [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] {
         assert_eq!(request(39, args), BAD, "{args:?}");
     }
-    // PR_CAPBSET_READ and PR_CAPBSET_DROP.
+    // PR_CAPBSET_READ and PR_CAPBSET_DROP. A drop past the last capability is
+    // EINVAL for a caller that may drop one, so a loop can stop there.
     for cap in [0, 40] {
-        assert_eq!(request(23, [cap, 1, 1, 1]), answer(1));
-        // EINVAL would read as "past the last capability" to a caller that counts up.
-        assert_eq!(request(24, [cap, 0, 0, 0]), Some(Err(EPERM)));
+        assert_eq!(request(23, [cap, 1, 1, 1]), asks(BoundingRead(cap as u32)));
+        assert_eq!(request(24, [cap, 0, 0, 0]), asks(BoundingDrop(Some(cap as u32))));
     }
-    for cap in [41, 63, 64, u64::MAX] {
+    for cap in [41, 63, 64, 1 << 32, u64::MAX] {
         assert_eq!(request(23, [cap, 0, 0, 0]), BAD);
+        assert_eq!(request(24, [cap, 0, 0, 0]), asks(BoundingDrop(None)));
     }
-    // PR_GET_SECUREBITS and PR_SET_SECUREBITS.
-    assert_eq!(request(27, [1; 4]), answer(0));
-    assert_eq!(request(28, [0; 4]), Some(Ok(Privileged(Ok(0)))));
-    assert_eq!(request(28, [1, 0, 0, 0]), Some(Ok(Privileged(Err(EINVAL)))));
+    // PR_GET_SECUREBITS, PR_SET_SECUREBITS, PR_GET_KEEPCAPS, and PR_SET_KEEPCAPS.
+    assert_eq!(request(27, [1; 4]), asks(GetSecurebits));
+    assert_eq!(request(28, [0xff, 0, 0, 0]), asks(SetSecurebits(Some(0xff))));
+    assert_eq!(request(28, [0x100, 0, 0, 0]), asks(SetSecurebits(None)));
+    assert_eq!(request(7, [0; 4]), asks(GetKeepCaps));
+    assert_eq!([0, 1].map(|keep| request(8, [keep, 0, 0, 0])), [false, true].map(|keep| asks(SetKeepCaps(keep))));
+    assert_eq!(request(8, [2, 0, 0, 0]), BAD);
     // PR_CAP_AMBIENT: IS_SET, RAISE, LOWER, CLEAR_ALL.
-    assert_eq!(request(47, [1, 40, 0, 0]), answer(0));
-    assert_eq!(request(47, [2, 0, 0, 0]), Some(Err(EPERM)));
-    assert_eq!(request(47, [3, 0, 0, 0]), answer(0));
-    assert_eq!(request(47, [4, 0, 0, 0]), answer(0));
+    assert_eq!(request(47, [1, 40, 0, 0]), asks(AmbientIsSet(40)));
+    assert_eq!(request(47, [2, 0, 0, 0]), asks(AmbientRaise(0)));
+    assert_eq!(request(47, [3, 7, 0, 0]), asks(AmbientLower(7)));
+    assert_eq!(request(47, [4, 0, 0, 0]), asks(AmbientClear));
     for args in [
         [1, 41, 0, 0], [1, u64::MAX, 0, 0], [1, 0, 1, 0], [1, 0, 0, 1], [2, 41, 0, 0], [3, 41, 0, 0],
         [4, 1, 0, 0], [4, 0, 1, 0], [0, 0, 0, 0], [5, 0, 0, 0],
@@ -914,7 +863,7 @@ fn k50_prctl_requests() {
         assert_eq!(request(47, args), BAD, "{args:?}");
     }
     // Not capability requests.
-    for option in [0, 7, 8, 36, 37, 62] {
+    for option in [0, 1, 2, 36, 37, 62] {
         assert_eq!(request(option, [0; 4]), None, "{option}");
     }
 }

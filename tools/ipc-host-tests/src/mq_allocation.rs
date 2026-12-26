@@ -102,6 +102,7 @@ mod admission {
                 euid: 0,
                 egid: 0,
                 groups: Arc::new(Vec::new()),
+                capabilities: crate::capability::Capabilities::ROOT,
             },
             cwd: Dirs { umask: 0 },
             limits: process::limits::Limits,

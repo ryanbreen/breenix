@@ -62,7 +62,7 @@ fn target(pid: u64) -> Result<(u64, bool, Option<u64>), u64> {
     }
     let (_, caller) = manager.find_process_by_thread(me).ok_or(ESRCH as u64)?;
     let euid = caller.cred.euid;
-    let privileged = euid == 0;
+    let privileged = caller.cred.has(crate::process::capability::SYS_NICE);
     let may = privileged || euid == target.cred.uid || euid == target.cred.euid;
     let rtprio = (!privileged).then(|| caller.limits.get(crate::process::limits::RTPRIO).soft);
     Ok((tid, may, rtprio))

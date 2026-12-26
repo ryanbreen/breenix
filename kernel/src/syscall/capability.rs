@@ -4,7 +4,7 @@
 use super::errno::{EFAULT, EINVAL, EPERM, ESRCH};
 use super::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use super::SyscallResult;
-use crate::process::capability::{self, Data, Header, Request, Sets};
+use crate::process::capability::{self, Asked, Data, Header};
 use crate::process::{Process, ProcessId, ProcessManager};
 
 fn result(r: Result<u64, u64>) -> SyscallResult {
@@ -22,10 +22,6 @@ fn with_caller<R>(f: impl FnOnce(&mut ProcessManager, ProcessId) -> Result<R, u6
     let manager = guard.as_mut().ok_or(ESRCH as u64)?;
     let pid = manager.find_process_by_thread(tid).map(|(pid, _)| pid).ok_or(ESRCH as u64)?;
     f(manager, pid)
-}
-
-fn sets(row: &Process) -> Sets {
-    Sets::of([row.cred.uid, row.cred.euid, row.cred.suid])
 }
 
 /// The row that a header's nonzero `pid` names: the process with that ID, or
@@ -73,7 +69,7 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
                 0 => manager.get_process(caller),
                 id => named(manager, id as u64).map(|(_, row)| row),
             };
-            row.map(sets).ok_or(ESRCH as u64)
+            row.map(|row| row.cred.capabilities.sets()).ok_or(ESRCH as u64)
         })?;
         if datap != 0 {
             let data = sets.to_data();
@@ -83,8 +79,7 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
     })())
 }
 
-/// capset(hdrp, datap): succeeds for the sets the caller already has, and
-/// does not change them (`capability::check_set`). It acts on the caller alone:
+/// capset(hdrp, datap): change the caller's own sets (`Capabilities::set`).
 /// `hdrp->pid` is 0, the caller's own thread ID (also where a process has that
 /// number), or the caller's process ID. Another target is EPERM.
 pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
@@ -107,8 +102,10 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
         // The sets as they are after the copy: another thread may have changed
         // the process's user IDs during it.
         with_caller(|manager, pid| {
-            let now = manager.get_process(pid).map(sets).ok_or(ESRCH as u64)?;
-            capability::check_set(now, new).map(|()| 0).map_err(|errno| errno as u64)
+            let row = manager.get_process_mut(pid).ok_or(ESRCH as u64)?;
+            row.cred.capabilities = row.cred.capabilities.set(new).map_err(|errno| errno as u64)?;
+            row.publish_identity();
+            Ok(0)
         })
     })())
 }
@@ -116,27 +113,25 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
 /// prctl(2) `option` when it is a request about capabilities or
 /// no_new_privs.
 pub fn prctl(option: u32, args: [u64; 4]) -> Option<SyscallResult> {
-    let request = match capability::request(option, args)? {
-        Ok(request) => request,
+    let asked = match capability::request(option, args)? {
+        Ok(asked) => asked,
         Err(errno) => return Some(SyscallResult::Err(errno as u64)),
     };
-    Some(result(match request {
-        // The caller's own row, not its thread group's: the attribute is the
-        // calling thread's (PR_SET_NO_NEW_PRIVS(2const)).
-        Request::SetNoNewPrivs => with_caller(|manager, pid| {
-            manager.get_process_mut(pid).ok_or(ESRCH as u64)?.cred.no_new_privs = true;
-            Ok(0)
-        }),
-        Request::GetNoNewPrivs => with_caller(|manager, pid| {
-            manager.get_process(pid).map(|row| u64::from(row.cred.no_new_privs)).ok_or(ESRCH as u64)
-        }),
-        Request::Answer(value) => Ok(value),
-        Request::Privileged(answer) => with_caller(|manager, pid| {
-            let row = manager.get_process(pid).ok_or(ESRCH as u64)?;
-            if !row.cred.privileged() {
-                return Err(EPERM as u64);
+    // The caller's own row, not its thread group's: no_new_privs and the
+    // capabilities are the calling thread's.
+    Some(result(with_caller(|manager, pid| {
+        let row = manager.get_process_mut(pid).ok_or(ESRCH as u64)?;
+        match asked {
+            Asked::SetNoNewPrivs => {
+                row.cred.no_new_privs = true;
+                Ok(0)
             }
-            answer.map_err(|errno| errno as u64)
-        }),
-    }))
+            Asked::GetNoNewPrivs => Ok(u64::from(row.cred.no_new_privs)),
+            Asked::Capabilities(request) => {
+                let (value, new) = row.cred.capabilities.answer(request).map_err(|errno| errno as u64)?;
+                row.cred.capabilities = new;
+                Ok(value)
+            }
+        }
+    })))
 }

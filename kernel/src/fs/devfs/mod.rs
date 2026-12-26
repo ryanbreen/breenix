@@ -75,18 +75,19 @@ pub fn change_vt_metadata(
     let mut table = VT_METADATA.lock();
     let entry = table.get_mut(usize::from(n).wrapping_sub(1)).ok_or(EINVAL as u64)?;
     let (uid, gid, old_mode) = *entry;
-    if cred.euid != 0 && cred.euid != uid {
+    use crate::process::capability as cap;
+    if !(if owner.is_some() { cred.euid == uid || cred.has(cap::CHOWN) } else { cred.owns(uid) }) {
         return Err(EPERM as u64);
     }
     if let Some(mode) = mode {
         let mut bits = mode & 0o7777;
-        if cred.euid != 0 && !cred.in_group(gid) {
+        if !cred.has(cap::FSETID) && !cred.in_group(gid) {
             bits &= !0o2000;
         }
         entry.2 = bits;
     }
     if let Some((new_uid, new_gid)) = owner {
-        if cred.euid != 0
+        if !cred.has(cap::CHOWN)
             && ((new_uid != u32::MAX && new_uid != uid)
                 || (new_gid != u32::MAX && new_gid != gid && !cred.in_group(new_gid)))
         {

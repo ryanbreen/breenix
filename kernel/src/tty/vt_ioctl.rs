@@ -53,7 +53,8 @@ pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
     let guard = crate::process::manager();
     let (_, row) = guard.as_ref().and_then(|pm| pm.find_process_by_thread(tid)).ok_or(ESRCH)?;
     let entry = row.fd_table.get_io(fd).ok_or(EBADF)?;
-    if row.cred.euid != 0 { return Err(EPERM); }
+    let admin = row.cred.has(crate::process::capability::SYS_ADMIN);
+    if !admin { return Err(EPERM); }
     if entry.terminal_revoked() { return Err(EIO); }
     let owner = entry.open_description();
     let target = match &entry.kind {
@@ -66,7 +67,7 @@ pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
             Some((&owner, Target::Slave(alloc::sync::Arc::downgrade(p), entry.opened()))),
         _ => return Err(ENOTTY),
     };
-    REDIRECT.lock().set(row.cred.euid == 0, target)?;
+    REDIRECT.lock().set(admin, target)?;
     Ok(0)
 }
 
@@ -122,7 +123,7 @@ fn caller() -> Result<Caller, i32> {
     let group = pm.thread_group_of(pid).unwrap_or(pid.as_u64());
     Ok(Caller {
         pid: group,
-        root: row.cred.euid == 0,
+        root: row.cred.has(crate::process::capability::SYS_TTY_CONFIG),
         ctty_vt: match row.ctty {
             Some(super::ctty::TtyId::Vt(n)) => Some(usize::from(n)),
             _ => None,
@@ -131,8 +132,8 @@ fn caller() -> Result<Caller, i32> {
     })
 }
 
-/// The changing requests need root or a virtual terminal as the controlling
-/// terminal; with `own`, without root, that terminal must be `vt`.
+/// The changing requests need CAP_SYS_TTY_CONFIG or a virtual terminal as the controlling
+/// terminal; with `own`, without the capability, that terminal must be `vt`.
 fn permit(caller: &Caller, vt: usize, own: bool) -> Result<(), i32> {
     match caller.ctty_vt {
         _ if caller.root => Ok(()),

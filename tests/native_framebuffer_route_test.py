@@ -22,11 +22,13 @@ static OWNER:AtomicBool=AtomicBool::new(true);static ROOT_USER:AtomicBool=Atomic
 static ACTIVE:AtomicBool=AtomicBool::new(true);static RETIRED:AtomicBool=AtomicBool::new(false);static CALLS:AtomicUsize=AtomicUsize::new(0);
 fn owns_display(_:u64,_:&process::Process)->bool{OWNER.load(Ordering::SeqCst)}
 mod process {
- pub struct Cred {pub euid:u32}
+ #[allow(dead_code)] #[path="CAPABILITY"] pub mod capability;
+ pub struct Cred {pub capabilities:u64}
+ impl Cred {pub fn has(&self,cap:u32)->bool{capability::holds(self.capabilities,cap)}}
  pub struct Process {pub cred:Cred}
  pub struct Manager {p:Process}
  impl Manager {pub fn find_process_by_thread(&self,_:u64)->Option<(u64,&Process)>{Some((1,&self.p))}}
- pub fn manager()->Box<Option<Manager>>{Box::new(Some(Manager{p:Process{cred:Cred{euid:if super::ROOT_USER.load(super::Ordering::SeqCst){0}else{99}}}}))}
+ pub fn manager()->Box<Option<Manager>>{Box::new(Some(Manager{p:Process{cred:Cred{capabilities:if super::ROOT_USER.load(super::Ordering::SeqCst){1<<capability::SYS_ADMIN}else{0}}}}))}
 }
 // The framebuffer mapping is the address space's (E2.8).
 mod memory {
@@ -38,6 +40,7 @@ mod memory {
  }
 }
 mod syscall {
+ pub mod errno {pub const EPERM:i32=1;pub const EINVAL:i32=22;}
  pub mod memory_common {pub fn get_current_thread_id()->Option<u64>{Some(1)}}
  pub mod userptr {pub fn copy_from_user<T:Copy>(p:*const T)->Result<T,()>{Ok(unsafe{*p})}}
 }
@@ -76,7 +79,7 @@ fn main(){
 '''
         # The production function is a child of syscall, whose parent exports these types.
         function = item(source,'pub fn sys_fbdraw(').replace('super::ErrorCode','ErrorCode')
-        fixture=fixture.replace('// SYSCALL',function)
+        fixture=fixture.replace('// SYSCALL',function).replace('CAPABILITY',str(ROOT/'kernel/src/process/capability.rs'))
         prefix=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'route.rs').write_text(fixture)

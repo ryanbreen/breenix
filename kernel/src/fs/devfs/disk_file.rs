@@ -270,12 +270,10 @@ fn in_use(extent: Extent) -> Result<bool, u64> {
 }
 
 /// capabilities(7) puts the block-device ioctls that change a disk for everyone
-/// under CAP_SYS_ADMIN, which is root's here.
+/// under CAP_SYS_ADMIN.
 fn require_root() -> Result<(), u64> {
-    match crate::fs::permissions::Credentials::current(false)?.euid {
-        0 => Ok(()),
-        _ => Err(EPERM as u64),
-    }
+    use crate::process::privilege::{require, Operation};
+    require(Operation::Administer)
 }
 
 fn errno(error: bytes::Error) -> u64 {

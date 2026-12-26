@@ -234,14 +234,17 @@ impl PtyPair {
         use crate::syscall::errno::EPERM;
         let mut metadata = self.slave_metadata.lock();
         let (uid, gid, old_mode) = *metadata;
-        if cred.euid != 0 && cred.euid != uid { return Err(EPERM as u64); }
+        use crate::process::capability as cap;
+        if !(if owner.is_some() { cred.euid == uid || cred.has(cap::CHOWN) } else { cred.owns(uid) }) {
+            return Err(EPERM as u64);
+        }
         if let Some(mode) = mode {
             let mut bits = mode & 0o7777;
-            if cred.euid != 0 && !cred.in_group(gid) { bits &= !0o2000; }
+            if !cred.has(cap::FSETID) && !cred.in_group(gid) { bits &= !0o2000; }
             metadata.2 = bits;
         }
         if let Some((owner, group)) = owner {
-            if cred.euid != 0 && ((owner != u32::MAX && owner != uid)
+            if !cred.has(cap::CHOWN) && ((owner != u32::MAX && owner != uid)
                 || (group != u32::MAX && group != gid && !cred.in_group(group))) {
                 return Err(EPERM as u64);
             }

@@ -1,37 +1,62 @@
 # no_new_privs and capabilities
 
-Kernel wave 2b, need K50 (rulings DEV-640(3)(b) and DEV-664(2)).
+A thread has the five capability sets of capabilities(7), and the kernel's checks ask for one capability each
+(rulings DEV-640(3)(b) and DEV-664(2) began this with sets that only reported the user ID).
 
-| Interface | State | What a caller gets |
-|-----------|-------|--------------------|
-| `prctl(2)` `PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS` | Real | An exec by the thread confers no set-ID identity |
-| `capget(2)` | Real | The sets the user IDs give, for the caller or another process |
-| `capset(2)` | Stub for a change | Succeeds for the sets the caller has. EPERM for an addition that capset(2) forbids. EINVAL for a change it allows but the user IDs cannot express: a smaller set, a nonempty inheritable set for root, or turning the effective set on without a change of user ID |
-| `PR_CAPBSET_READ`, `PR_CAP_AMBIENT_IS_SET`, `PR_GET_SECUREBITS` | Real | 1, 0, and 0 |
-| `PR_CAPBSET_DROP` | Stub | EPERM for a capability that exists. EINVAL for root past the last one, so a loop that stops at EINVAL does not take the refusal for the end |
-| `PR_SET_SECUREBITS` with a nonzero value | Stub | EINVAL for root, EPERM for a user |
-| `PR_CAP_AMBIENT_RAISE` | Refused | EPERM: no capability is inheritable |
-| `PR_CAP_AMBIENT_LOWER`, `PR_CAP_AMBIENT_CLEAR_ALL`, `PR_SET_SECUREBITS` 0 | Real | 0: already so. `PR_SET_SECUREBITS` is EPERM for a user |
+| Interface | What a caller gets |
+|-----------|--------------------|
+| `capget(2)` | The effective, permitted, and inheritable sets of the caller, another process, or a thread |
+| `capset(2)` | The caller's new sets. EPERM for an addition that the rules refuse, and for a target other than the caller |
+| `PR_CAPBSET_READ`, `PR_CAPBSET_DROP` | The bounding set. A drop takes CAP_SETPCAP (EPERM), and nothing puts a dropped capability back |
+| `PR_CAP_AMBIENT` with `IS_SET`, `RAISE`, `LOWER`, and `CLEAR_ALL` | The ambient set. A raise needs the capability in the permitted and the inheritable set, and `SECBIT_NO_CAP_AMBIENT_RAISE` off (EPERM) |
+| `PR_GET_SECUREBITS`, `PR_SET_SECUREBITS` | The four securebits and their locks. A change takes CAP_SETPCAP, and what is locked stays (EPERM) |
+| `PR_GET_KEEPCAPS`, `PR_SET_KEEPCAPS` | `SECBIT_KEEP_CAPS`, for any caller, until the next exec |
+| `PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS` | An exec by the thread confers no set-ID identity |
 
-Other capability requests, such as `PR_SET_KEEPCAPS`, still fail with ENOSYS.
+A capability past the last one, 40, is EINVAL.
 
 ## The model
 
-Privilege is an effective user ID of 0, with no finer split ([the design](design.md), section 2). The capability
-interfaces report that model and refuse what it cannot express. A stored partial set would claim a limit
-that the kernel does not enforce, so a program that drops one capability from root gets an error and can choose
-to give up the user ID instead. `kernel/src/process/capability.rs` holds the rules.
+`kernel/src/process/capability.rs` holds the sets and each rule that changes them, and
+`ProcessCredentials::capabilities` keeps them for each thread.
 
-- **Effective** is full (capabilities 0 to 40) at effective user ID 0, and empty otherwise.
-- **Permitted** is full while the real, effective, or saved user ID is 0, and empty otherwise. A process with
-  saved user ID 0 can take effective user ID 0 again, and capabilities(7) gives the same rule. The wave plan
-  said "empty otherwise" for both sets; this is the one difference.
-- **Inheritable** and **ambient** are empty.
-- **Bounding** is full, because an exec of a set-user-ID-root program gives each privilege. no_new_privs is
-  what withholds them.
+- **The first process** has each capability in its effective, permitted, and bounding sets. fork, clone, and spawn copy
+  the parent thread's sets.
+- **A change of user ID** follows "Effect of user ID changes on capabilities": the last of the real, effective, and saved
+  user IDs to leave 0 empties the permitted, effective, and ambient sets, an effective user ID that leaves 0 empties the
+  effective set, and one that becomes 0 fills it from the permitted set. `SECBIT_KEEP_CAPS` and `SECBIT_NO_SETUID_FIXUP`
+  change that as the page says. Each thread of the process gets the new IDs and applies the rule to its own sets.
+- **An exec** follows "Transformation of capabilities during execve()". A file has no capabilities of its own:
+  Breenix does not read the `security.capability` attribute. A program that starts with real or effective user ID 0 counts as
+  one with each capability, within the bounding set, unless `SECBIT_NOROOT` is on. The exec of a set-ID program
+  empties the ambient set.
+- **Under no_new_privs**, and in an exec that shares its directories with another process, the new permitted set has
+  nothing that the caller's lacks. A caller of user ID 0 that gave up a capability does not get it back so.
+
+A process with user ID 0 and full sets, such as each login of root, may do what it could before. One that gave up a
+capability may not do what that capability covers, and a user that kept one may.
 
 `/proc/<pid>/status` shows the sets on its `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb` lines, and
 `/proc/sys/kernel/cap_last_cap` reads 40.
+
+## What the kernel asks for
+
+A check reads the caller's effective set, and where a document says "root" it means the capability here.
+
+- **Files** (`kernel/src/fs/permissions.rs`): CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH pass the mode bits and
+  ACLs, CAP_FOWNER counts as the owner, CAP_CHOWN gives a file away, CAP_FSETID keeps the set-ID bits, and
+  CAP_LINUX_IMMUTABLE changes the immutable and append-only flags. access(2) asks with the permitted set of
+  real user ID 0, and with none for another user.
+- **Processes**: CAP_KILL, CAP_SETUID, CAP_SETGID, CAP_SYS_NICE, and CAP_SYS_RESOURCE. To inspect another process takes the same
+  IDs and a permitted set that holds the target's, or CAP_SYS_PTRACE.
+- **IPC**: CAP_IPC_OWNER passes the permissions of a System V object, CAP_SYS_ADMIN changes or removes one, and CAP_IPC_LOCK
+  locks memory past the limit.
+- **Operations of the system** (`Operation::capability` in `kernel/src/process/privilege.rs`): one capability each, such as CAP_NET_ADMIN
+  for an interface, CAP_NET_BIND_SERVICE for a port below 1024, CAP_SYS_CHROOT, CAP_SYS_BOOT, and CAP_SYS_TIME. What only
+  Breenix has, such as the seat and the trace, takes CAP_SYS_ADMIN.
+
+Two checks are about who the user is, and not about a privilege, so they still compare user ID 0: a local socket that takes
+connections from root alone (`SO_BREENIX_ROOT_ONLY`), and the owner of the file that orders a power-off.
 
 ## no_new_privs
 
@@ -82,9 +107,11 @@ itself passes 0, because its own `gettid` can also be another process's ID. caps
 
 ## Tests
 
-- `tools/process-needs-host-tests` (`k50_*`): the sets, capset's refusals, the layouts, each prctl request, and the
-  production capget and capset where one number is both a thread ID and a process ID.
-- `kernel/src/process/credentials.rs`: exec under no_new_privs, and `adopt`. `tests/process_group_host.py` runs the
-  production commit over two threads.
-- The users suite's `proc-dev/no-new-privs`, `proc-dev/nnp-set-id`, `proc-dev/capget`, and `proc-dev/cap-refusals`
-  cases (`--only cap-needs`).
+- `tools/process-needs-host-tests`: `capability_rules.rs` compares each exec, change of user ID, and capset with the formulas of the page for
+  every combination of the bits that they read, and checks after random requests that no set gained what the rules do not give. The `k50_*`
+  tests hold the layouts, each prctl request, and the production capget and capset where one number is both a
+  thread ID and a process ID.
+- `kernel/src/process/credentials.rs` and `kernel/src/fs/permissions.rs`: which capability each check asks for, exec under
+  no_new_privs, and `adopt`. `tests/process_group_host.py` runs the production commit over two threads.
+- The users suite's `proc-dev/no-new-privs`, `proc-dev/nnp-set-id`, `proc-dev/capget`, `proc-dev/cap-refusals`,
+  `proc-dev/cap-changes`, and `proc-dev/cap-ambient` cases (`--only cap-needs`).

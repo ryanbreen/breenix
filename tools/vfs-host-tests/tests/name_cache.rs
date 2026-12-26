@@ -298,9 +298,7 @@ fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_
     let mut path = b"/d/".to_vec();
     path.extend_from_slice(name);
     let cred = Credentials::kernel();
-    let mut unprivileged = Credentials::kernel();
-    unprivileged.euid = 1000;
-    unprivileged.egid = 1000;
+    let unprivileged = Credentials::user(1000, 1000);
     let dir = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(root.root).unwrap() };
     let expected_attrs = expected.ok_or(ENOENT as u64);
     // Allow one mount pass here for a caller that needs to open an anchor.
@@ -771,9 +769,7 @@ fn chmod_and_chown_change_search_permission_for_the_next_walk() {
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
     let file = root.file(dir, b"file");
-    let mut cred = Credentials::kernel();
-    cred.euid = 1000;
-    cred.egid = 1000;
+    let cred = Credentials::user(1000, 1000);
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, file);
     root.fs
         .setattr(
@@ -803,9 +799,7 @@ fn cached_prefix_revalidates_ancestor_names_and_search_permission() {
     let a = root.dir(root.root, b"a");
     let b = root.dir(a, b"b");
     let leaf = root.file(b, b"leaf");
-    let mut cred = Credentials::kernel();
-    cred.euid = 1000;
-    cred.egid = 1000;
+    let cred = Credentials::user(1000, 1000);
     let path = b"/a/b/leaf";
     let warm = |path: &[u8]| {
         assert_eq!(caller_attrs(path, true, None, &cred).unwrap().ino, leaf);
@@ -1131,9 +1125,7 @@ fn unlink_through_a_cached_prefix_rechecks_ancestor_search_permission() {
     let a = root.dir(root.root, b"a");
     let b = root.dir(a, b"b");
     let leaf = root.file(b, b"leaf");
-    let mut cred = Credentials::kernel();
-    cred.euid = 1000;
-    cred.egid = 1000;
+    let cred = Credentials::user(1000, 1000);
     let path = b"/a/b/leaf";
     let unlink = |cred: &Credentials| crate::fs::native_namei::unlink_from(path, None, cred, &|parent, name| {
         parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
@@ -2063,8 +2055,7 @@ fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
         attrs: InodeAttrs::new(0o777, 0, 0), target: b"child",
     }).unwrap();
     let start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(parent).unwrap() };
-    let mut cred = Credentials::kernel();
-    cred.euid = 2000;
+    let cred = Credentials::user(2000, 0);
     let open = |name: &[u8], flags| {
         open_directory::resolve(name, flags, Some(start.clone()), &cred, crate::vfs::path_cache::topology())
     };

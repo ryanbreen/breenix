@@ -3,12 +3,13 @@
 //! (ioctl_fiemap(2), and FIBMAP from ioctl_list(2)), and FITRIM (fstrim(8)). The encodings are in
 //! `fs::vfs::fiemap` and `fs::attrs::inode_flags`.
 
-use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, EPERM, ERANGE, EROFS, ENOTTY};
+use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, ERANGE, EROFS, ENOTTY};
 use super::SyscallResult;
 use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
 use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::fs::vfs::VNode;
+use crate::process::privilege::{require, Operation};
 
 /// The control `request` on `node`, open as descriptor `fd`. A request
 /// this returns no result for goes to the filesystem's own `ioctl`.
@@ -28,10 +29,6 @@ pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<Syscall
     })
 }
 
-fn root() -> bool {
-    matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0))
-}
-
 fn fault(error: u64) -> i32 {
     error as i32
 }
@@ -45,8 +42,8 @@ fn get_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
     Ok(0)
 }
 
-/// ioctl_iflags(2): the owner or root may change the flags, and only root
-/// (CAP_LINUX_IMMUTABLE) the immutable and append-only ones.
+/// ioctl_iflags(2): the owner or CAP_FOWNER may change the flags, and only
+/// CAP_LINUX_IMMUTABLE the immutable and append-only ones.
 fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
     let fs = &node.filesystem;
     let supported = fs.inode_flags();
@@ -60,11 +57,11 @@ fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
     if super::metadata::descriptor_entry(fd).map_err(fault)?.mount_flags().read_only {
         return Err(EROFS);
     }
-    let euid = crate::fs::permissions::Credentials::current(false).map_err(fault)?.euid;
+    let cred = crate::fs::permissions::Credentials::current(false).map_err(fault)?;
     // Bound contention so the call returns to signal delivery, as chmod does.
     for _ in 0..16 {
         let attrs = fs.getattr(node.ino).map_err(|e| e.0)?;
-        inode_flags::may_set(attrs.flags, euid, attrs.attrs.uid, new)?;
+        inode_flags::may_set(attrs.flags, new, cred.owns(attrs.attrs.uid), cred.has(crate::process::capability::LINUX_IMMUTABLE))?;
         match fs.set_inode_flags(node.ino, attrs.flags, new) {
             Err(error) if error.0 == EAGAIN => continue,
             result => return result.map(|()| 0).map_err(|e| e.0),
@@ -103,11 +100,9 @@ fn map(node: &VNode, arg: u64) -> Result<u64, i32> {
 }
 
 /// FIBMAP: the device block holding file block `*arg`, in the filesystem's
-/// block size, or 0 for a hole or unallocated data. Root only (CAP_SYS_RAWIO).
+/// block size, or 0 for a hole or unallocated data, for CAP_SYS_RAWIO only.
 fn fibmap(node: &VNode, arg: u64) -> Result<u64, i32> {
-    if !root() {
-        return Err(EPERM);
-    }
+    require(Operation::BlockMap).map_err(fault)?;
     let block = super::userptr::copy_from_user(arg as *const i32).map_err(fault)?;
     let block = u64::try_from(block).map_err(|_| EINVAL)?;
     // A limit of 0 asks only for the block size.
@@ -119,24 +114,20 @@ fn fibmap(node: &VNode, arg: u64) -> Result<u64, i32> {
     Ok(0)
 }
 
-/// FITRIM: root only (CAP_SYS_ADMIN). No Breenix block driver sends a
+/// FITRIM, for CAP_SYS_ADMIN only. No Breenix block driver sends a
 /// discard yet, so after its argument checks each filesystem answers
 /// EOPNOTSUPP, the answer for a device that cannot discard.
 fn fitrim(arg: u64) -> Result<u64, i32> {
-    if !root() {
-        return Err(EPERM);
-    }
+    require(Operation::Administer).map_err(fault)?;
     super::userptr::copy_from_user(arg as *const FstrimRange).map_err(fault)?;
     Err(EOPNOTSUPP)
 }
 
-/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem holding `node`: root
-/// only (CAP_SYS_ADMIN). The argument is unused. A filesystem that cannot
+/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem holding `node`, for
+/// CAP_SYS_ADMIN only. The argument is unused. A filesystem that cannot
 /// freeze answers EOPNOTSUPP; `fs::vfs::freeze` gives the other errors.
 fn freeze(node: &VNode, freeze: bool) -> Result<u64, i32> {
-    if !root() {
-        return Err(EPERM);
-    }
+    require(Operation::Administer).map_err(fault)?;
     let fs = &node.filesystem;
     let result = if freeze { fs.freeze() } else { fs.thaw() };
     result.map(|()| 0).map_err(|error| error.0)

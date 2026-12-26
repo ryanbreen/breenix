@@ -3,12 +3,13 @@
 
 use crate::block::loop_abi::*;
 use crate::block::{loop_file::File, loops};
-use crate::fs::permissions::Credentials;
+use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::*;
 use crate::syscall::{metadata, userptr};
 
+/// A loop request takes CAP_SYS_ADMIN (capabilities(7)).
 fn root() -> Result<(), u64> {
-    admit(Credentials::current(false)?.euid).map_err(|errno| errno as u64)
+    require(Operation::Administer)
 }
 
 /// `/dev/loop-control`. Each request answers with the device's number.

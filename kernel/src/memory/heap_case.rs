@@ -121,7 +121,7 @@ pub(crate) fn sys_heap_case(action: u64) -> crate::syscall::SyscallResult {
     }
     let root = crate::task::thread::current_thread_signals()
         .and_then(|signals| signals.mirror.identity())
-        .is_some_and(|identity| identity.euid == 0);
+        .is_some_and(|identity| identity.has(crate::process::capability::SYS_ADMIN));
     if !root {
         return SyscallResult::Err(EPERM as u64);
     }

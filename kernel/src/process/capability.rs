@@ -1,29 +1,25 @@
-//! Capabilities as the user IDs give them (K50, `docs/users/capabilities.md`).
+//! Capabilities: a thread's sets, and the rules of capabilities(7) that change
+//! them (`docs/users/capabilities.md`).
 //!
-//! Privilege on Breenix is an effective user ID of 0, with no finer split
-//! (`docs/users/design.md`, section 2). capget(2) and `/proc/<pid>/status`
-//! report that model as capability sets, and each request that would have
-//! to split it is refused, so no answer names a set the kernel does not
-//! enforce:
-//! - The effective set is full at effective user ID 0 and empty otherwise.
-//!   The permitted set is full while the real, effective, or saved user ID is 0,
-//!   since that process may take effective user ID 0 again. These are the
-//!   sets capabilities(7) gives under "Effect of user ID changes on
-//!   capabilities".
-//! - The inheritable and ambient sets are empty: an exec carries privilege
-//!   through the user IDs alone.
-//! - The bounding set is full: an exec of a set-user-ID-root program gives
-//!   each privilege there is. no_new_privs is what withholds them
-//!   (`ProcessCredentials::after_exec`).
+//! Each thread has five sets and its securebits (`Capabilities`), in its row's
+//! `ProcessCredentials`. The kernel's checks read the effective set, one
+//! capability for each operation (`ProcessCredentials::has`,
+//! `fs::permissions::Credentials::has`, and `process::privilege`), and never the
+//! user ID. User ID 0 has its privileges since a change to it, or an exec with it,
+//! fills the sets (`after_ids`, `after_exec`).
 //!
-//! Sources: capget(2) for the versions, both structures, and the errors;
-//! prctl(2) and its PR_SET_NO_NEW_PRIVS, PR_GET_NO_NEW_PRIVS, PR_CAPBSET_READ,
-//! PR_CAPBSET_DROP, PR_CAP_AMBIENT, PR_GET_SECUREBITS, and PR_SET_SECUREBITS
+//! A file has no capabilities of its own: Breenix does not read
+//! `security.capability`, so F(permitted), F(inheritable), and the file's effective bit
+//! are what "Capabilities and execution of programs by root" makes them.
+//!
+//! Sources: capabilities(7) for the sets and their rules; capget(2) for the
+//! versions, both structures, and the errors; prctl(2) and its PR_SET_NO_NEW_PRIVS,
+//! PR_GET_NO_NEW_PRIVS, PR_CAPBSET_READ, PR_CAPBSET_DROP, PR_CAP_AMBIENT,
+//! PR_GET_SECUREBITS, PR_SET_SECUREBITS, PR_GET_KEEPCAPS, and PR_SET_KEEPCAPS
 //! pages (2const) for the requests; and the rust-lang libc crate (0.2.192,
-//! `linux_like/linux_l4re_shared.rs`) for their numbers. The crate lacks
-//! the capability numbers: the last one, CAP_CHECKPOINT_RESTORE, is 40 in the
-//! published ABI header <linux/capability.h>, an interface fact, and in
-//! `/proc/sys/kernel/cap_last_cap` on Linux 7.0. What the pages leave open
+//! `linux_like/linux_l4re_shared.rs`) for their numbers. The capabilities'
+//! numbers and the securebits' are interface facts from the published ABI
+//! headers <linux/capability.h> and <linux/securebits.h>. What the pages leave open
 //! (extra arguments, bits past the last capability) follows what Linux 7.0
 //! answered to a probe written from the pages.
 
@@ -69,7 +65,49 @@ pub struct Data {
     pub inheritable: u32,
 }
 
-/// A thread's effective, permitted, and inheritable sets.
+/// The capabilities that a check of the kernel asks for (capabilities(7),
+/// "Capabilities list").
+pub const CHOWN: u32 = 0;
+pub const DAC_OVERRIDE: u32 = 1;
+pub const DAC_READ_SEARCH: u32 = 2;
+pub const FOWNER: u32 = 3;
+pub const FSETID: u32 = 4;
+pub const KILL: u32 = 5;
+pub const SETGID: u32 = 6;
+pub const SETUID: u32 = 7;
+pub const SETPCAP: u32 = 8;
+pub const LINUX_IMMUTABLE: u32 = 9;
+pub const NET_BIND_SERVICE: u32 = 10;
+pub const NET_ADMIN: u32 = 12;
+pub const NET_RAW: u32 = 13;
+pub const IPC_LOCK: u32 = 14;
+pub const IPC_OWNER: u32 = 15;
+pub const SYS_RAWIO: u32 = 17;
+pub const SYS_CHROOT: u32 = 18;
+pub const SYS_PTRACE: u32 = 19;
+pub const SYS_PACCT: u32 = 20;
+pub const SYS_ADMIN: u32 = 21;
+pub const SYS_BOOT: u32 = 22;
+pub const SYS_NICE: u32 = 23;
+pub const SYS_RESOURCE: u32 = 24;
+pub const SYS_TIME: u32 = 25;
+pub const SYS_TTY_CONFIG: u32 = 26;
+pub const MKNOD: u32 = 27;
+pub const SYSLOG: u32 = 34;
+
+/// Whether `set` holds capability `cap`.
+pub const fn holds(set: u64, cap: u32) -> bool {
+    set & 1 << cap != 0
+}
+
+/// The securebits. Each has its lock in the next bit.
+const NOROOT: u8 = 1 << 0;
+const NO_SETUID_FIXUP: u8 = 1 << 2;
+const KEEP_CAPS: u8 = 1 << 4;
+const NO_CAP_AMBIENT_RAISE: u8 = 1 << 6;
+const SECUREBITS: u8 = NOROOT | NO_SETUID_FIXUP | KEEP_CAPS | NO_CAP_AMBIENT_RAISE;
+
+/// The sets that capget(2) and capset(2) pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sets {
     pub effective: u64,
@@ -78,18 +116,170 @@ pub struct Sets {
 }
 
 impl Sets {
-    /// The sets the real, effective, and saved user IDs give.
-    pub fn of(ids: [u32; 3]) -> Self {
-        let full = |held: bool| if held { ALL } else { 0 };
-        Self { effective: full(ids[1] == 0), permitted: full(ids.contains(&0)), inheritable: 0 }
-    }
-
     pub fn to_data(self) -> [Data; 2] {
         [0, 32].map(|shift| Data {
             effective: (self.effective >> shift) as u32,
             permitted: (self.permitted >> shift) as u32,
             inheritable: (self.inheritable >> shift) as u32,
         })
+    }
+}
+
+/// How an exec stands to the capabilities (`Capabilities::after_exec`).
+#[derive(Clone, Copy, Debug)]
+pub struct Exec {
+    /// The real and the effective user ID that the program starts with.
+    pub real: u32,
+    pub effective: u32,
+    /// The file confers an identity: its set-user-ID or set-group-ID bit counts.
+    pub set_id: bool,
+    /// The exec may give nothing that the caller lacks (no_new_privs).
+    pub confined: bool,
+}
+
+/// A thread's capability sets and securebits. `effective` is in `permitted`, and
+/// `ambient` in `permitted` and `inheritable`: only the methods here change them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    effective: u64,
+    permitted: u64,
+    inheritable: u64,
+    bounding: u64,
+    ambient: u64,
+    securebits: u8,
+}
+
+impl Capabilities {
+    /// The first process's: init "begins with a full bounding set".
+    pub const ROOT: Self =
+        Self { effective: ALL, permitted: ALL, inheritable: 0, bounding: ALL, ambient: 0, securebits: 0 };
+
+    pub fn has(&self, cap: u32) -> bool {
+        holds(self.effective, cap)
+    }
+
+    pub fn sets(&self) -> Sets {
+        Sets { effective: self.effective, permitted: self.permitted, inheritable: self.inheritable }
+    }
+
+    pub fn effective(&self) -> u64 {
+        self.effective
+    }
+
+    pub fn permitted(&self) -> u64 {
+        self.permitted
+    }
+
+    pub fn bounding(&self) -> u64 {
+        self.bounding
+    }
+
+    pub fn ambient(&self) -> u64 {
+        self.ambient
+    }
+
+    /// The sets after the real, effective, and saved user IDs changed from `old` to
+    /// `new` ("Effect of user ID changes on capabilities"). SECBIT_KEEP_CAPS keeps
+    /// the permitted set, and the effective one if the effective user ID was not 0.
+    pub fn after_ids(mut self, old: [u32; 3], new: [u32; 3]) -> Self {
+        if self.securebits & NO_SETUID_FIXUP != 0 {
+            return self;
+        }
+        if old.contains(&0) && !new.contains(&0) {
+            self.ambient = 0;
+            if self.securebits & KEEP_CAPS == 0 {
+                self.permitted = 0;
+                self.effective = 0;
+            }
+        }
+        match (old[1], new[1]) {
+            (0, 1..) => self.effective = 0,
+            (1.., 0) => self.effective = self.permitted,
+            _ => (),
+        }
+        self
+    }
+
+    /// The sets of the program that an exec starts ("Transformation of capabilities
+    /// during execve()" and "Capabilities and execution of programs by root").
+    ///
+    /// `confined` keeps the promise of no_new_privs, that the exec gives nothing that the
+    /// caller could not do without it. A caller of user ID 0 that gave up a
+    /// capability would else have it back from the notional file sets.
+    pub fn after_exec(self, exec: Exec) -> Self {
+        let by_root = self.securebits & NOROOT == 0;
+        let file = if by_root && (exec.real == 0 || exec.effective == 0) { ALL } else { 0 };
+        let file_effective = by_root && exec.effective == 0;
+        let ambient = if exec.set_id { 0 } else { self.ambient };
+        let mut permitted = self.inheritable & file | file & self.bounding | ambient;
+        if exec.confined {
+            permitted &= self.permitted;
+        }
+        Self {
+            effective: if file_effective { permitted } else { ambient },
+            permitted,
+            ambient,
+            securebits: self.securebits & !KEEP_CAPS,
+            ..self
+        }
+    }
+
+    /// capset(2) to `new`, whose bits past the last capability count for nothing
+    /// ("Programmatically adjusting capability sets"). EPERM for an addition that
+    /// the rules refuse. A capability that leaves the permitted or the inheritable set
+    /// leaves the ambient one.
+    pub fn set(self, new: Sets) -> Result<Self, i32> {
+        let [effective, permitted, inheritable] = [new.effective, new.permitted, new.inheritable].map(|set| set & ALL);
+        let added = inheritable & !self.inheritable;
+        if permitted & !self.permitted != 0
+            || effective & !permitted != 0
+            || added & !self.bounding != 0
+            || (added & !self.permitted != 0 && !self.has(SETPCAP))
+        {
+            return Err(EPERM);
+        }
+        Ok(Self { effective, permitted, inheritable, ambient: self.ambient & permitted & inheritable, ..self })
+    }
+
+    /// The securebits `bits`, for a caller with CAP_SETPCAP. A lock stays, and so
+    /// does what it locks.
+    fn secure(self, bits: u8) -> Result<Self, i32> {
+        let locks = self.securebits & SECUREBITS << 1;
+        let locked = locks | locks >> 1;
+        if (bits ^ self.securebits) & locked != 0 {
+            return Err(EPERM);
+        }
+        Ok(Self { securebits: bits, ..self })
+    }
+
+    /// What `request` answers, and the sets after it.
+    pub fn answer(self, request: Request) -> Result<(u64, Self), i32> {
+        let bit = |cap: u32| 1u64 << cap;
+        let same = |value: bool| Ok((u64::from(value), self));
+        let changed = |new: Self| Ok((0, new));
+        match request {
+            Request::BoundingRead(cap) => same(holds(self.bounding, cap)),
+            Request::BoundingDrop(_) | Request::SetSecurebits(_) if !self.has(SETPCAP) => Err(EPERM),
+            Request::BoundingDrop(cap) => {
+                let cap = cap.ok_or(EINVAL)?;
+                changed(Self { bounding: self.bounding & !bit(cap), ..self })
+            }
+            Request::GetSecurebits => Ok((u64::from(self.securebits), self)),
+            Request::SetSecurebits(bits) => changed(self.secure(bits.ok_or(EINVAL)?)?),
+            Request::GetKeepCaps => same(self.securebits & KEEP_CAPS != 0),
+            Request::SetKeepCaps(_) if self.securebits & KEEP_CAPS << 1 != 0 => Err(EPERM),
+            Request::SetKeepCaps(keep) => {
+                let others = self.securebits & !KEEP_CAPS;
+                changed(Self { securebits: if keep { others | KEEP_CAPS } else { others }, ..self })
+            }
+            Request::AmbientIsSet(cap) => same(holds(self.ambient, cap)),
+            Request::AmbientRaise(cap) => {
+                let may = holds(self.permitted & self.inheritable, cap) && self.securebits & NO_CAP_AMBIENT_RAISE == 0;
+                if may { changed(Self { ambient: self.ambient | bit(cap), ..self }) } else { Err(EPERM) }
+            }
+            Request::AmbientLower(cap) => changed(Self { ambient: self.ambient & !bit(cap), ..self }),
+            Request::AmbientClear => changed(Self { ambient: 0, ..self }),
+        }
     }
 }
 
@@ -100,26 +290,8 @@ pub fn from_data(data: &[Data; 2]) -> Sets {
     Sets { effective: join(|d| d.effective), permitted: join(|d| d.permitted), inheritable: join(|d| d.inheritable) }
 }
 
-/// capset(2) by a thread that holds `now`: it succeeds when `new` names
-/// the same sets, whatever bits it has past the last capability. EPERM for the
-/// additions the page refuses. EINVAL for a change it would allow and the
-/// user IDs cannot express, such as root without one capability: storing it
-/// would claim a limit the kernel does not enforce.
-pub fn check_set(now: Sets, new: Sets) -> Result<(), i32> {
-    let new = Sets { effective: new.effective & ALL, permitted: new.permitted & ALL, inheritable: new.inheritable & ALL };
-    if new.permitted & !now.permitted != 0
-        || new.effective & !new.permitted != 0
-        || new.inheritable & !(now.inheritable | now.permitted) != 0
-    {
-        return Err(EPERM);
-    }
-    if new == now {
-        Ok(())
-    } else {
-        Err(EINVAL)
-    }
-}
-
+const PR_GET_KEEPCAPS: u32 = 7;
+const PR_SET_KEEPCAPS: u32 = 8;
 const PR_CAPBSET_READ: u32 = 23;
 const PR_CAPBSET_DROP: u32 = 24;
 const PR_GET_SECUREBITS: u32 = 27;
@@ -132,44 +304,54 @@ const PR_CAP_AMBIENT_RAISE: u64 = 2;
 const PR_CAP_AMBIENT_LOWER: u64 = 3;
 const PR_CAP_AMBIENT_CLEAR_ALL: u64 = 4;
 
-/// What a prctl(2) request about privilege asks for.
+/// A prctl(2) request about the calling thread's capabilities. A capability that
+/// is None is past the last one, and securebits that are None have a bit that is none
+/// of the eight: EINVAL, but only for a caller that may make the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
+    BoundingRead(u32),
+    BoundingDrop(Option<u32>),
+    GetSecurebits,
+    SetSecurebits(Option<u8>),
+    GetKeepCaps,
+    SetKeepCaps(bool),
+    AmbientIsSet(u32),
+    AmbientRaise(u32),
+    AmbientLower(u32),
+    AmbientClear,
+}
+
+/// What prctl(2) `option` asks for, if it is one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
     /// Set the calling thread's no_new_privs, for good.
     SetNoNewPrivs,
     /// Report the calling thread's no_new_privs.
     GetNoNewPrivs,
-    /// The same answer for each caller.
-    Answer(u64),
-    /// This for a caller with privilege, and EPERM for one without.
-    Privileged(Result<u64, i32>),
+    Capabilities(Request),
 }
 
 /// The request prctl(2) `option` makes with its four further arguments,
 /// or its refusal, if `option` is one of these.
-///
-/// PR_CAPBSET_DROP and a nonzero PR_SET_SECUREBITS are stubs, since the
-/// bounding set and the securebits would each hold back privilege that
-/// Breenix grants by user ID. The drop is EPERM: its page also gives EINVAL
-/// for a capability past the last, and a caller that drops each in turn
-/// until EINVAL would take that for success. PR_CAP_AMBIENT_RAISE is
-/// EPERM for each capability, as its page gives for one that is not
-/// inheritable. The ambient set is empty, so lowering or clearing it is done.
-pub fn request(option: u32, args: [u64; 4]) -> Option<Result<Request, i32>> {
-    let valid = |cap: u64| cap <= u64::from(LAST_CAP);
-    Some(match (option, args) {
-        (PR_SET_NO_NEW_PRIVS, [1, 0, 0, 0]) => Ok(Request::SetNoNewPrivs),
-        (PR_GET_NO_NEW_PRIVS, [0, 0, 0, 0]) => Ok(Request::GetNoNewPrivs),
-        (PR_CAPBSET_READ, [cap, ..]) if valid(cap) => Ok(Request::Answer(1)),
-        (PR_CAPBSET_DROP, [cap, ..]) if valid(cap) => Err(EPERM),
-        (PR_CAPBSET_DROP, _) => Ok(Request::Privileged(Err(EINVAL))),
-        (PR_GET_SECUREBITS, _) => Ok(Request::Answer(0)),
-        (PR_SET_SECUREBITS, [0, ..]) => Ok(Request::Privileged(Ok(0))),
-        (PR_SET_SECUREBITS, _) => Ok(Request::Privileged(Err(EINVAL))),
-        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_IS_SET | PR_CAP_AMBIENT_LOWER, cap, 0, 0]) if valid(cap) => Ok(Request::Answer(0)),
-        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_RAISE, cap, 0, 0]) if valid(cap) => Err(EPERM),
-        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0]) => Ok(Request::Answer(0)),
-        (PR_SET_NO_NEW_PRIVS | PR_GET_NO_NEW_PRIVS | PR_CAPBSET_READ | PR_CAP_AMBIENT, _) => Err(EINVAL),
+pub fn request(option: u32, args: [u64; 4]) -> Option<Result<Asked, i32>> {
+    use Request::*;
+    let valid = |cap: u64| u32::try_from(cap).ok().filter(|&cap| cap <= LAST_CAP);
+    let one = |request: fn(u32) -> Request, cap: u64| valid(cap).map(request).ok_or(EINVAL);
+    let asked = match (option, args) {
+        (PR_SET_NO_NEW_PRIVS, [1, 0, 0, 0]) => return Some(Ok(Asked::SetNoNewPrivs)),
+        (PR_GET_NO_NEW_PRIVS, [0, 0, 0, 0]) => return Some(Ok(Asked::GetNoNewPrivs)),
+        (PR_CAPBSET_READ, [cap, ..]) => one(BoundingRead, cap),
+        (PR_CAPBSET_DROP, [cap, ..]) => Ok(BoundingDrop(valid(cap))),
+        (PR_GET_SECUREBITS, _) => Ok(GetSecurebits),
+        (PR_SET_SECUREBITS, [bits, ..]) => Ok(SetSecurebits(u8::try_from(bits).ok())),
+        (PR_GET_KEEPCAPS, _) => Ok(GetKeepCaps),
+        (PR_SET_KEEPCAPS, [keep @ (0 | 1), ..]) => Ok(SetKeepCaps(keep == 1)),
+        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_IS_SET, cap, 0, 0]) => one(AmbientIsSet, cap),
+        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_RAISE, cap, 0, 0]) => one(AmbientRaise, cap),
+        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_LOWER, cap, 0, 0]) => one(AmbientLower, cap),
+        (PR_CAP_AMBIENT, [PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0]) => Ok(AmbientClear),
+        (PR_SET_NO_NEW_PRIVS | PR_GET_NO_NEW_PRIVS | PR_SET_KEEPCAPS | PR_CAP_AMBIENT, _) => Err(EINVAL),
         _ => return None,
-    })
+    };
+    Some(asked.map(Asked::Capabilities))
 }

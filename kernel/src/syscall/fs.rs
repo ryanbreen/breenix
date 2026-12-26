@@ -757,7 +757,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             crate::profile::note_name(node.mount, node.ino, &raw);
         }
         if is_reg && flags & O_TRUNC != 0 {
-            if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, cred.euid != 0, &|_| Ok(())) {
+            if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
         }
@@ -897,7 +897,7 @@ fn reopen_held(
                 hold,
             )?;
             if flags & O_TRUNC != 0 {
-                FileSystem::resize(fs.as_ref(), &file.open.node, 0, cred.euid != 0, &|_| Ok(()))?;
+                FileSystem::resize(fs.as_ref(), &file.open.node, 0, !cred.has(crate::process::capability::FSETID), &|_| Ok(()))?;
             }
             Ok(entry)
         }
@@ -2112,7 +2112,7 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
 }
 
 /// Whether `cred` may make a new name for a file with `target` attributes:
-/// root, its owner, or a caller who may both read and write it. A user cannot
+/// its owner, CAP_FOWNER, or a caller who may both read and write it. A user cannot
 /// pin another user's file under a name of their own, in `/tmp` or anywhere
 /// else, where a later chmod, rename or set-ID update would not reach it.
 fn may_link(
@@ -2120,7 +2120,7 @@ fn may_link(
     target: &crate::fs::vfs::NodeAttrs,
     acls: &crate::fs::vfs::acl::Acls<'_>,
 ) -> Result<bool, crate::fs::errno::Errno> {
-    Ok(cred.privileged() || cred.euid == target.attrs.uid || acls.may(target, 6)?)
+    Ok(cred.owns(target.attrs.uid) || acls.may(target, 6)?)
 }
 
 /// sys_mkdir - Create a directory
@@ -2722,7 +2722,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
 /// states, shared with opens through /proc/<pid>/fd.
 fn may_read_terminal(device: crate::fs::devfs::DeviceType, process: &crate::process::Process) -> bool {
     use crate::fs::devfs::DeviceType;
-    process.cred.euid == 0
+    process.cred.has(crate::process::capability::DAC_OVERRIDE)
         || match device {
             DeviceType::Tty0 => false,
             DeviceType::Console | DeviceType::Vt(_) => device.terminal().is_some_and(|number| {
@@ -3193,7 +3193,7 @@ fn open_vcs(
     use super::errno::EACCES;
     use crate::ipc::fd::FileDescriptor;
     match current_file_credentials() {
-        Ok(cred) if cred.privileged() => {}
+        Ok(cred) if cred.may(crate::fs::attrs::InodeAttrs::new(0o020600, 0, 0), 6) => {}
         Ok(_) => return SyscallResult::Err(EACCES as u64),
         Err(errno) => return SyscallResult::Err(errno),
     }
@@ -5106,7 +5106,7 @@ pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult
         Ok(_) => {}
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
-    match file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, !cred.privileged()) {
+    match file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, !cred.has(crate::process::capability::FSETID)) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }
@@ -5138,7 +5138,7 @@ pub fn sys_ftruncate(fd: i32, length: i64) -> SyscallResult {
     };
     let size_limit = super::resource::current_fsize();
     let clear_setid = match current_file_credentials() {
-        Ok(cred) => !cred.privileged(),
+        Ok(cred) => !cred.has(crate::process::capability::FSETID),
         Err(errno) => return SyscallResult::Err(errno),
     };
     let attrs = match fs.getattr(node.ino) {
@@ -5242,7 +5242,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         Ok(())
     };
     let result = crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
-        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.privileged(), &|attrs| check(attrs, acls))
+        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.has(crate::process::capability::FSETID), &|attrs| check(attrs, acls))
     });
     drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }

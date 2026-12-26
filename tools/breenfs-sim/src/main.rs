@@ -131,6 +131,9 @@ pub use vfs::mount_table;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../kernel/src/fs/permissions.rs"]
 pub mod permissions;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;

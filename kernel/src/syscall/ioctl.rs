@@ -9,6 +9,7 @@
 
 use super::SyscallResult;
 use crate::ipc::fd::{FdKind, FdTable};
+use crate::process::privilege::{require, Operation};
 
 /// POSIX error codes
 pub(crate) const EBADF: u64 = 9; // Bad file descriptor
@@ -169,7 +170,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         use crate::fs::breenfs::abi::{SCRUB_START, SCRUB_CANCEL, SNAPSHOT_CREATE, SNAPSHOT_DELETE, SNAPSHOT_RENAME, SNAPSHOT_NEXT};
         const EPERM: u64 = super::errno::EPERM as u64;
         if matches!(request, SCRUB_START | SCRUB_CANCEL | SNAPSHOT_CREATE | SNAPSHOT_DELETE | SNAPSHOT_RENAME | SNAPSHOT_NEXT)
-            && !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
+            && require(Operation::Administer).is_err() {
             return SyscallResult::Err(EPERM);
         }
         return match node.filesystem.ioctl(&node, request, arg) {
@@ -296,8 +297,8 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
     let einval = super::errno::EINVAL as u64;
     let kind = rtc::alarm_kind().ok_or(einval)?;
     let reads = matches!(request, alarm::RTC_ALM_READ | alarm::RTC_WKALM_RD);
-    if !reads && !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
-        return Err(super::errno::EPERM as u64);
+    if !reads {
+        require(Operation::Clock)?;
     }
     let now = || rtc::read_rtc_time().map_err(|_| EIO);
     match request {
@@ -399,8 +400,8 @@ fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
         };
     }
     if request == 0x4024_700a { // RTC_SET_TIME: UTC calendar, root only.
-        if !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
-            return SyscallResult::Err(1);
+        if let Err(errno) = require(Operation::Clock) {
+            return SyscallResult::Err(errno);
         }
         let tm: [i32; 9] = match super::userptr::copy_from_user(arg as *const [i32; 9]) {
             Ok(tm) => tm, Err(e) => return SyscallResult::Err(e),

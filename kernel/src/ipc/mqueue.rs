@@ -536,7 +536,7 @@ fn open(
     if oflag & O_CREAT == 0 {
         return Err(ENOENT as u64);
     }
-    let privileged = cred.euid == 0;
+    let privileged = cred.has(crate::process::capability::SYS_RESOURCE);
     let (maxmsg, msgsize) = store::check_attr(attr.as_ref(), privileged)?;
     let charge = (creator.uid, MessageStore::<Caller>::footprint(maxmsg, msgsize));
     MQ_USAGE.lock().charge(charge.0, charge.1, creator.limit, privileged)?;
@@ -548,7 +548,7 @@ fn open(
     Ok(entry)
 }
 
-/// mq_unlink of `name` as `cred`: only the queue's owner or root may remove
+/// mq_unlink of `name` as `cred`: only the queue's owner or CAP_FOWNER may remove
 /// it. The queue directory is sticky on Linux, so another user's unlink is
 /// EPERM there, which this follows.
 pub(crate) fn unlink(name: &[u8], cred: &Credentials) -> Result<(), u64> {
@@ -556,7 +556,7 @@ pub(crate) fn unlink(name: &[u8], cred: &Credentials) -> Result<(), u64> {
     let mut names = ipc.queues().lock();
     let queue = names.get(name).ok_or(ENOENT as u64)?;
     let owner = queue.inner.lock().uid;
-    if cred.euid != 0 && cred.euid != owner {
+    if !cred.owns(owner) {
         return Err(EPERM as u64);
     }
     let removed = names.remove(name);

@@ -139,7 +139,7 @@ impl UfsFile {
             2 => 6,
             _ => return Err(EINVAL as u64),
         });
-        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.privileged() && cred.euid != path::attrs(attr).uid {
+        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.owns(path::attrs(attr).uid) {
             return Err(EPERM as u64);
         }
         if !created && !cred.may(path::attrs(attr), access) {
