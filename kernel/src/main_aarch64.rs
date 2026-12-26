@@ -268,9 +268,12 @@ fn read_boot_mode(fw_intent_captured: bool) -> (BootMode, Option<alloc::string::
 
 /// Print the one `[boot] Boot mode: <mode>` line, naming the mode that actually
 /// runs (`program <path>` for program mode, `suite <id>` for suite mode), and show
-/// it on the boot screen.
+/// it on the boot screen. A suite's panel gets its rows of the console.
 #[cfg(target_arch = "aarch64")]
 fn announce_boot_mode(mode: BootMode, arg: Option<&str>, only: Option<&str>) {
+    if mode == BootMode::Suite {
+        kernel::console::suite_boot();
+    }
     match (mode, arg, only) {
         (BootMode::Suite, Some(arg), Some(case)) => {
             serial_println!("[boot] Boot mode: suite {} case {}", arg, case);

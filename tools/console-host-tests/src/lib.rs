@@ -404,6 +404,7 @@ mod raster_tests {
             bgr: bpp == 4,
             font,
             limit: None,
+            suite_panel: false,
         }
     }
 
@@ -778,17 +779,17 @@ mod raster_tests {
     #[test]
     fn the_size_rule_picks_the_contracts_font_and_grid() {
         let cases = [
-            ((1024, 768), 16, (7, 18), (146, 38)),
-            ((1280, 800), 20, (9, 22), (142, 32)),
-            ((1280, 960), 20, (9, 22), (142, 39)),
-            ((1280, 1024), 20, (9, 22), (142, 42)),
-            ((1920, 1080), 24, (11, 26), (174, 37)),
-            ((1920, 1200), 24, (11, 26), (174, 42)),
-            ((2560, 1600), 32, (14, 34), (182, 41)),
+            ((1024, 768), 16, (7, 18), (146, 38), 42),
+            ((1280, 800), 20, (9, 22), (142, 32), 36),
+            ((1280, 960), 20, (9, 22), (142, 39), 43),
+            ((1280, 1024), 20, (9, 22), (142, 42), 46),
+            ((1920, 1080), 24, (11, 26), (174, 37), 41),
+            ((1920, 1200), 24, (11, 26), (174, 42), 46),
+            ((2560, 1600), 32, (14, 34), (182, 41), 47),
         ];
-        for ((width, height), size, cell, grid) in cases {
+        for ((width, height), size, cell, grid, ordinary) in cases {
             let font = Font::for_display(width, height);
-            let layout = Layout {
+            let mut layout = Layout {
                 width,
                 height,
                 bytes_per_pixel: 4,
@@ -797,6 +798,7 @@ mod raster_tests {
                 bgr: false,
                 font,
                 limit: None,
+                suite_panel: true,
             };
             assert_eq!(
                 (
@@ -807,6 +809,9 @@ mod raster_tests {
                 (size, cell, grid),
                 "{width}x{height}"
             );
+            layout.suite_panel = false;
+            assert_eq!((layout.cols(), layout.rows()), (grid.0, ordinary), "{width}x{height} without a suite");
+            assert!(layout.panel().is_none());
         }
     }
 
@@ -824,6 +829,7 @@ mod raster_tests {
             bgr: false,
             font,
             limit: None,
+            suite_panel: true,
         };
         assert_eq!((font.size(), layout.cols(), layout.rows()), (32, 255, 123));
     }

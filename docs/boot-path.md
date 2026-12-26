@@ -201,17 +201,16 @@ physical host's contention as the gate VM saw it.
 Use `scripts/boot-interactive.sh` or `run.sh` for a Mac boot. The shared helper
 queues VMs behind one Mac lease. VM deployment and the
 suite panel are part of that lifetime. Stop the run to stop its VM and free the
-lease. An unqueued running, paused or suspended Breenix VM, other than the
-[development VM](dev-vm.md), must be stopped by its owner before a queued deployment can proceed; launchers must not stop or delete
-other lanes' VMs by name pattern.
+lease. A boot waits only for the boots queued before it, and not for a VM that was
+started outside the queue; launchers must not stop or delete other lanes' VMs by name
+pattern.
 
 Keep the permanent lease files under `/tmp/breenix-host-slots`; do not remove
 them while runs are alive. `metadata.lock` protects holder publication and FIFO
 wait tickets. A worker owns the leases separately from the foreground run handle.
 If that handle is killed, the worker stops its descendants and registered VM
 before releasing the leases. Catchable signals allow up to 120 seconds for the
-runner's cleanup; preserve its own exit status. An unqueued QEMU also blocks
-boot admission, including after a worker itself dies.
+runner's cleanup; preserve its own exit status.
 
 Expect wait messages immediately and once a minute, identifying the holder or
 an earlier queued request. Queue context belongs in `*.host-slots.jsonl` sidecars,
