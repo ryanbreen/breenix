@@ -10,7 +10,8 @@
 //! moments, so a frame shows the image as it does any other.
 use super::{
     canvas::{materials, textures::{Paint, TEXTURES}}, chrome, cursors::{overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, Fills, Kind},
-    node, panel::Well, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Theme,
+    layout::SIZES, node, panel::Well, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Text, Theme,
+    text::Face, ttf_font::{draw_text, text_width},
 };
 
 impl App {
@@ -19,12 +20,16 @@ impl App {
     pub(super) fn paint(&self) -> Paint { Paint { texture: self.texture, color: self.color() } }
     /// The user's own stroke through `points`, with the tool, size, and color chosen now.
     pub(super) fn stroke_of<'a>(&self, points: &'a [Point]) -> Stroke<'a> { Stroke { tool: self.tool, size: self.size, paint: self.paint(), points } }
-    pub(super) fn stroke_bounds(&self) -> Option<Clip> { self.stroke_of(self.stroke.as_ref()?).bounds((self.width, self.height)) }
+    /// The part of the image that the user's own stroke or text in progress takes.
+    pub(super) fn stroke_bounds(&self) -> Option<Clip> {
+        let stroke = self.stroke.as_ref().and_then(|points| self.stroke_of(points).bounds((self.width, self.height)));
+        stroke.into_iter().chain(self.text.as_ref().map(Text::bounds)).reduce(union)
+    }
     pub(super) fn draw_stroke(&self, image: &mut Canvas, points: &[Point]) { self.stroke_of(points).draw(image); }
     /// Draw the strokes in progress over the image, which has its first pixel at `(x, y)`: the
     /// others' and then the user's own, as far as the frame's damage reaches.
     fn draw_strokes(&self, fb: &mut Surface, (x, y): (i32, i32)) {
-        let (image, s) = (self.canvas(), self.layout.scale);
+        let (image, s) = (self.picture(), self.layout.scale);
         let size = image.dimensions();
         let damaged = self.damage.map_or(Clip::new(0, 0, size.0 as i32, size.1 as i32), |d| {
             let (x0, y0) = ((d.x - x).div_euclid(s), (d.y - y).div_euclid(s));
@@ -61,13 +66,35 @@ impl App {
             }
         }
     }
+    /// Draw what shows that a text is being written: the frame round it, what is selected, and the
+    /// caret, over the image that has its first pixel at `(x, y)`.
+    fn draw_text_marks(&self, fb: &mut Surface, (x, y): (i32, i32), accent: Color) {
+        let Some(text) = &self.text else { return };
+        let s = self.layout.scale;
+        let place = |r: Clip| Clip::new(x + r.x * s, y + r.y * s, r.w * s, r.h * s);
+        for r in text.selected() { let r = place(r); shapes::shade(fb, r.x, r.y, r.w, r.h, accent, 96); }
+        // Each line lies between two white ones, to show on any color.
+        let f = text.frame();
+        let white = Color::rgb(255, 255, 255);
+        for (r, color) in [(Clip::new(f.x - 1, f.y - 1, f.w + 2, f.h + 2), white), (Clip::new(f.x + 1, f.y + 1, f.w - 2, f.h - 2), white), (f, accent)] {
+            let r = place(r);
+            for r in [Clip::new(r.x, r.y, r.w, s), Clip::new(r.x, r.y + r.h - s, r.w, s), Clip::new(r.x, r.y, s, r.h), Clip::new(r.x + r.w - s, r.y, s, r.h)] {
+                shapes::fill_rect(fb, r.x, r.y, r.w, r.h, color);
+            }
+        }
+        if let Some(c) = text.caret() {
+            let r = place(c);
+            shapes::fill_rect(fb, r.x - s, r.y, r.w + 2 * s, r.h, white);
+            shapes::fill_rect(fb, r.x, r.y, r.w, r.h, Color::rgb(0, 0, 0));
+        }
+    }
     /// The strokes in progress: the others', and then the user's own.
     fn strokes(&self) -> impl Iterator<Item = Stroke<'_>> { self.cursors.strokes().chain(self.stroke.as_deref().map(|points| self.stroke_of(points))) }
     /// The parts of the window that change by themselves: what moves on the image, in the strokes in
     /// progress, and among the open textures.
     pub(super) fn moving(&self) -> Vec<Clip> {
         let (w, h) = self.window;
-        let (l, size) = (&self.layout, self.canvas().dimensions());
+        let (l, size) = (&self.layout, self.picture().dimensions());
         let view = clip(l.view(w as i32, h as i32));
         let strokes = self.strokes().filter(|s| s.tool != 6 && kind(s.paint).is_some()).filter_map(|s| s.bounds(size));
         let image = self.living.areas().iter().copied().chain(strokes).map(|r| overlap(clip(l.canvas_part(r.x, r.y, r.w, r.h)), view));
@@ -79,7 +106,7 @@ impl App {
     /// Have the pictures ready that this frame copies: what moves in the image, and what the
     /// strokes in progress and the open textures paint with.
     fn prepare_living(&mut self, changed: bool) -> Result<(), String> {
-        let canvas = self.canvas().clone();
+        let canvas = self.picture().clone();
         let moves = self.living.follow(&canvas);
         let size = canvas.dimensions();
         let (mut kinds, mut walls) = (Vec::new(), Vec::new());
@@ -121,6 +148,21 @@ fn textured(fb: &mut Surface, app: &App, r: Rect, radius: i32, paint: Paint, s: 
             fills.draw(fb);
         }
     }
+}
+
+/// A font's name, written in it, in the middle of `r`.
+fn draw_name(fb: &mut Surface, face: &Face, r: Rect, color: Color) { draw_word(fb, face, face.name, r, r.h * 5 / 8, color); }
+/// A word in the middle of `r`, in letters of `size` device pixels or as much smaller as fit.
+fn draw_word(fb: &mut Surface, face: &Face, word: &str, r: Rect, size: i32, color: Color) {
+    let (mut font, room) = (face.drawn.borrow_mut(), r.w * 9 / 10);
+    let wide = text_width(&mut font, word, size as f32).max(1);
+    let size = if wide > room { (size * room / wide).max(1) } else { size } as f32;
+    let (wide, m) = (text_width(&mut font, word, size), font.metrics(size));
+    // The capitals' middle, which is higher than that of the whole line.
+    let baseline = r.y + r.h / 2 + (size * 0.35) as i32;
+    fb.push_clip(clip(r));
+    draw_text(fb, &mut font, word, r.x + (r.w - wide) / 2, baseline - m.ascender as i32, size, color);
+    fb.pop_clip();
 }
 
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }
@@ -167,7 +209,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         app.palette = Some((app.hue, palette));
     }
     let mut cached = app.canvas_surface.take();
-    let canvas = app.canvas();
+    let canvas = app.picture();
     // Join's provisional document can differ from the view until sync completes.
     // Cache exactly the document that content_damage tracks: a larger surface
     // would blit an untracked zero-filled tail into the window's buffer pool.
@@ -206,13 +248,19 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         let at = |r: Rect| Rect::new(r.x - c.x, r.y - c.y, r.w, r.h);
         surface.batch(|fb| {
             fb.clear(side);
-            for (r, text) in [(l.tools_header, "Tools"), (l.sizes_header, "Size"), (l.colors_header, "Color"), (l.textures_header, "Texture")] {
+            let sizes = key.letters.map_or("Size".into(), |(_, size)| format!("Letters, {}", SIZES[size]));
+            for (r, text) in [(l.tools_header, "Tools"), (l.sizes_header, &sizes), (l.colors_header, "Color"), (l.textures_header, "Texture")] {
                 let r = at(r);
                 draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
             }
             app.draw_controls(fb, theme);
             let edge = |well| match key.well(well) { (true, _) => accent, (_, true) => strong, _ => edge };
             framed(fb, at(l.well), radius, line, rgb(color), edge(Well::Color));
+            if let Some((face, _)) = key.letters {
+                let r = at(l.letters_well);
+                framed(fb, r, radius, line, theme.group.back, edge(Well::Letters));
+                if let Some(face) = app.faces.list().get(face) { draw_name(fb, face, r, strong); }
+            }
             let r = at(l.texture_well);
             framed(fb, r, radius, line, rgb(ground(app.paint())), edge(Well::Texture));
             textured(fb, app, r.inset(line), radius - line, app.paint(), s);
@@ -248,7 +296,8 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     fb.push_clip(clip(view));
     libgfx::blit::blit_scaled(fb, &app.canvas_surface.as_ref().expect("canvas rendered above").1, r.x, r.y, l.scale);
     app.draw_strokes(fb, (r.x, r.y));
-    app.cursors.draw(fb, app.canvas(), |fb, name, x, row, color| { draw_label(fb, font.as_mut(), LABEL_SIZE, name, x, row, color); });
+    app.draw_text_marks(fb, (r.x, r.y), accent);
+    app.cursors.draw(fb, app.picture(), |fb, name, x, row, color| { draw_label(fb, font.as_mut(), LABEL_SIZE, name, x, row, color); });
     fb.pop_clip();
     app.draw_bars(fb, theme);
     // The status row names the image, then says what last happened to it.
@@ -276,6 +325,19 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         for (i, r) in l.textures.into_iter().enumerate().filter(|(_, r)| seen(*r)) {
             let paint = app.swatch(i);
             swatch(fb, r, ground(paint), (i == usize::from(app.texture), app.panel.over() == Some(i)), &|fb, r| textured(fb, app, r, small - line, paint, s));
+        }
+    }
+    if app.panel.shows(Well::Letters) {
+        let marks = |i: usize, chosen: usize, r: Rect| (i == chosen, r, app.panel.over());
+        for (i, (face, r)) in app.faces.list().iter().zip(l.fonts).enumerate().filter(|(_, (_, r))| seen(*r)) {
+            let (chosen, r, over) = marks(i, app.font, r);
+            swatch(fb, r, [255; 3], (chosen, over == Some(i)), &|fb, r| draw_name(fb, face, r, Color::rgb(0, 0, 0)));
+        }
+        // Each size is a letter of the font chosen, the larger the larger, as far as the button is.
+        for (i, r) in l.letters.into_iter().enumerate().filter(|(_, r)| seen(*r)) {
+            let (chosen, r, over) = marks(i, app.letters, r);
+            let size = (12 + 3 * i as i32) * s;
+            swatch(fb, r, [255; 3], (chosen, over == Some(l.fonts.len() + i)), &|fb, r| if let Some(face) = app.faces.list().get(app.font) { draw_word(fb, face, "A", r, size, Color::rgb(0, 0, 0)); });
         }
     }
     if app.panel.shows(Well::Color) {

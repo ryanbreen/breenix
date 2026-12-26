@@ -39,7 +39,8 @@ its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)).
 
 Everybody sees the same textures, and lava and slime move on every side
-([Textures in Gus Kit](guskit-textures.md)).
+([Textures in Gus Kit](guskit-textures.md)). A text goes to the others as
+painted letters, so they need none of its fonts ([Text in Gus Kit](guskit-text.md)).
 
 ## Where the others point
 

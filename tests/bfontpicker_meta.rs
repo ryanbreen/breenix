@@ -13,7 +13,7 @@ fn shipped_fonts_are_classified_by_metadata() {
         assert_eq!(meta::is_mono(&bytes).unwrap(), mono.contains(&name.as_str()), "{name}");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 29);
+    assert_eq!(seen.len(), 37);
     for name in mono { assert!(seen.iter().any(|item| item == name), "missing {name}"); }
 }
 

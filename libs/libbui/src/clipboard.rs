@@ -20,7 +20,8 @@ pub fn connect(clipboard: &'static &'static dyn Clipboard) {
     CONNECTED.store(core::ptr::from_ref(clipboard).cast_mut(), Ordering::Release);
 }
 
-pub(crate) fn connected() -> Option<&'static dyn Clipboard> {
+/// The one connected, for an app with a text of its own to edit.
+pub fn connected() -> Option<&'static dyn Clipboard> {
     // SAFETY: the pointer is null or came from a `'static` reference in `connect`, and is only
     // read through.
     unsafe { CONNECTED.load(Ordering::Acquire).as_ref() }.copied()

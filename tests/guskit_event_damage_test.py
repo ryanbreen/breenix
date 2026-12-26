@@ -34,6 +34,9 @@ struct App {layout:Layout,damage:Option<Clip>,width:usize,height:usize,image:Can
 impl App {
  fn canvas(&self)->&Canvas {self.session.as_ref().map_or(&self.image,|s|&s.core.model.canvas)}
  fn stroke_bounds(&self)->Option<Clip> {self.stroke}
+ // No text is being written.
+ fn picture(&self)->&Canvas {self.canvas()}
+ fn show_text(&mut self) {}
  fn status(&self)->&str {&self.message}
  fn look(&self)->Look {Look(self.hue)}
  METHODS

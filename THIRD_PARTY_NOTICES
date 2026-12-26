@@ -20,7 +20,9 @@ records (including reserved names). Source links identify the font projects;
 most files were obtained through [Google Fonts](https://github.com/google/fonts),
 as recorded in fonts/LICENSE-GoogleFonts. Full OFL texts linked below were
 fetched from each family's `ofl/<family>/OFL.txt` in that repository on
-2026-10-25; Cascadia's was fetched from its project's LICENSE. These current
+2026-10-25, and those of Bangers, Creepster, Press Start 2P, Rubik Bubbles, and
+Rubik Wet Paint on 2026-12-26 with the fonts; Cascadia's was fetched from its
+project's LICENSE. These current
 upstream texts supplement, rather than replace, the embedded copyright
 statements of the bundled versions. The full OFL is also already present in
 fonts/LICENSE-Inconsolata and fonts/LICENSE-JetBrainsMono. The full DejaVu,
@@ -29,7 +31,10 @@ Hack's MIT and Bitstream Vera notices are in fonts/LICENSE-Hack.
 
 | File in fonts/ | Source | Copyright notice of bundled file | License and full text |
 |---|---|---|---|
+| `Bangers-Regular.ttf` | [Project](https://github.com/googlefonts/bangers) | Copyright 2010 The Bangers Project Authors (https://github.com/googlefonts/bangers) | OFL-1.1 ([text](licenses/OFL-bangers.txt)) |
 | `CascadiaCode-Regular.ttf` | [Project](https://github.com/microsoft/cascadia-code) | © 2021 Microsoft Corporation. All Rights Reserved. | Unresolved: conflicting embedded terms; upstream OFL-1.1 ([text](licenses/OFL-cascadia.txt), [embedded notice](licenses/CascadiaCode-embedded-notice.txt)) |
+| `Chewy-Regular.ttf` | [Project](https://github.com/googlefonts/chewy) | Copyright (c) 2010 by Font Diner, Inc DBA Sideshow. All rights reserved. | Apache-2.0 ([text](licenses/Apache-2.0.txt)) |
+| `Creepster-Regular.ttf` | [Project](https://github.com/googlefonts/creepster) | Copyright (c) 2011, Font Diner, Inc (diner@fontdiner.com), with Reserved Font Names "Creepster" | OFL-1.1 ([text](licenses/OFL-creepster.txt)) |
 | `DejaVuSans.ttf` | [Project](https://dejavu-fonts.github.io/) | Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.<br>Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved.<br>DejaVu changes are in public domain | Bitstream Vera / Arev; DejaVu changes public domain ([text](fonts/LICENSE-DejaVu)) |
 | `DejaVuSansMono.ttf` | [Project](https://dejavu-fonts.github.io/) | Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.<br>DejaVu changes are in public domain | Bitstream Vera; DejaVu changes public domain ([text](fonts/LICENSE-DejaVu)) |
 | `FiraCode-Regular.ttf` | [Project](https://github.com/tonsky/FiraCode) | Copyright 2014-2020 The Fira Code Project Authors (https://github.com/tonsky/FiraCode) | OFL-1.1 ([text](licenses/OFL-firacode.txt)) |
@@ -47,12 +52,17 @@ Hack's MIT and Bitstream Vera notices are in fonts/LICENSE-Hack.
 | `NotoSerif-Regular.ttf` | [Project](https://github.com/notofonts/latin-greek-cyrillic) | Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic) | OFL-1.1 ([text](licenses/OFL-notoserif.txt)) |
 | `Nunito-Regular.ttf` | [Project](https://github.com/googlefonts/nunito) | Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito) | OFL-1.1 ([text](licenses/OFL-nunito.txt)) |
 | `OpenSans-Regular.ttf` | [Project](https://github.com/googlefonts/opensans) | Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/opensans) | OFL-1.1 ([text](licenses/OFL-opensans.txt)) |
+| `PermanentMarker-Regular.ttf` | [Project](https://github.com/googlefonts/permanentmarker) | Copyright (c) 2010 by Font Diner, Inc. All rights reserved. | Apache-2.0 ([text](licenses/Apache-2.0.txt)) |
+| `PressStart2P-Regular.ttf` | [Project](https://github.com/google/fonts/tree/main/ofl/pressstart2p) | Copyright 2012 The Press Start 2P Project Authors (cody@zone38.net), with Reserved Font Name "Press Start 2P" | OFL-1.1 ([text](licenses/OFL-pressstart2p.txt)) |
 | `PTSerif-Regular.ttf` | [Project](https://www.paratype.com/public/) | Copyright © 2010 ParaType Ltd. All rights reserved. | OFL-1.1 ([text](licenses/OFL-ptserif.txt)) |
 | `PlayfairDisplay-Regular.ttf` | [Project](https://github.com/clauseggers/Playfair-Display) | Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display". | OFL-1.1 ([text](licenses/OFL-playfairdisplay.txt)) |
 | `Poppins-Regular.ttf` | [Project](https://github.com/itfoundry/Poppins) | Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins) | OFL-1.1 ([text](licenses/OFL-poppins.txt)) |
 | `Raleway-Regular.ttf` | [Project](https://github.com/impallari/Raleway) | Copyright 2010 The Raleway Project Authors (impallari@gmail.com), with Reserved Font Name "Raleway". | OFL-1.1 ([text](licenses/OFL-raleway.txt)) |
 | `Roboto-Regular.ttf` | [Project](https://github.com/googlefonts/roboto-classic) | Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic) | OFL-1.1 ([text](licenses/OFL-roboto.txt)) |
 | `RobotoMono-Regular.ttf` | [Project](https://github.com/googlefonts/robotomono) | Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono) | OFL-1.1 ([text](licenses/OFL-robotomono.txt)) |
+| `RubikBubbles-Regular.ttf` | [Project](https://github.com/NaN-xyz/Rubik-Filtered) | Copyright 2020 The Rubik Filtered Project Authors (https://github.com/NaN-xyz/Rubik-Filtered) | OFL-1.1 ([text](licenses/OFL-rubikbubbles.txt)) |
+| `RubikWetPaint-Regular.ttf` | [Project](https://github.com/NaN-xyz/Rubik-Filtered) | Copyright 2020 The Rubik Filtered Project Authors (https://github.com/NaN-xyz/Rubik-Filtered) | OFL-1.1 ([text](licenses/OFL-rubikwetpaint.txt)) |
+| `Schoolbell-Regular.ttf` | [Project](https://github.com/googlefonts/schoolbell) | Copyright (c) 2010 by Font Diner, Inc. All rights reserved. | Apache-2.0 ([text](licenses/Apache-2.0.txt)) |
 | `SourceCodePro-Regular.ttf` | [Project](https://github.com/adobe-fonts/source-code-pro) | © 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’ | OFL-1.1 ([text](licenses/OFL-sourcecodepro.txt)) |
 | `SourceSans3-Regular.ttf` | [Project](https://github.com/adobe-fonts/source-sans) | © 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’ | OFL-1.1 ([text](licenses/OFL-sourcesans3.txt)) |
 | `SourceSerif4-Regular.ttf` | [Project](https://github.com/adobe-fonts/source-serif) | © 2014 - 2021 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name ‘Source’. | OFL-1.1 ([text](licenses/OFL-sourceserif4.txt)) |

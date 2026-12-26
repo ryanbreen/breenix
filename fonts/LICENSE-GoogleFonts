@@ -27,6 +27,16 @@ OFL-licensed fonts:
   - RobotoMono-Regular.ttf
   - IBMPlexMono-Regular.ttf
   - NotoSansMono-Regular.ttf
+  - Bangers-Regular.ttf
+  - Creepster-Regular.ttf
+  - PressStart2P-Regular.ttf
+  - RubikBubbles-Regular.ttf
+  - RubikWetPaint-Regular.ttf
+
+Apache License, Version 2.0 (full text in licenses/Apache-2.0.txt):
+  - Chewy-Regular.ttf
+  - PermanentMarker-Regular.ttf
+  - Schoolbell-Regular.ttf
 
 Ubuntu Font License (UFL):
   - Ubuntu-Regular.ttf

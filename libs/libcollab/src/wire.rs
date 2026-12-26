@@ -79,6 +79,17 @@ pub enum DrawOp {
         color: [u8; 3],
         x0: i16, y0: i16, x1: i16, y1: i16,
     },
+    /// Some rows of a text, as its writer's machine drew the letters, so that nobody else needs the
+    /// font: how much of each pixel from `(x, y)` on they cover (`crate::coverage`). The parts of one
+    /// text share their `gesture`.
+    Letters {
+        gesture: u32,
+        texture: u8,
+        color: [u8; 3],
+        x: i16, y: i16,
+        width: u16, height: u16,
+        coverage: Vec<u8>,
+    },
 }
 /// How many textures there are; 0 is a plain color.
 pub const TEXTURES: u8 = 11;
@@ -100,7 +111,7 @@ pub struct Presence {
 impl Presence {
     /// Whether every value is one that a Gus Kit with an image of that size sends.
     pub fn valid(&self, width: usize, height: usize) -> bool {
-        self.tool <= 6 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
+        self.tool <= 7 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
             x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height
         })
     }
@@ -273,6 +284,15 @@ fn put_drawop(v: &DrawOp, b: &mut Vec<u8>) {
             b.extend_from_slice(&[*tool, *radius, *texture]);
             b.extend_from_slice(color);
             for n in [x0, y0, x1, y1] { b.extend_from_slice(&n.to_le_bytes()); }
+        }
+        DrawOp::Letters { gesture, texture, color, x, y, width, height, coverage } => {
+            b.push(12);
+            b.extend_from_slice(&gesture.to_le_bytes());
+            b.push(*texture);
+            b.extend_from_slice(color);
+            for n in [x, y] { b.extend_from_slice(&n.to_le_bytes()); }
+            for n in [width, height] { b.extend_from_slice(&n.to_le_bytes()); }
+            b.extend_from_slice(coverage);
         }
     }
 }
@@ -447,6 +467,16 @@ fn get_drawop(tag: u8, r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
             x0: i16::from_le_bytes(r.array()?), y0: i16::from_le_bytes(r.array()?),
             x1: i16::from_le_bytes(r.array()?), y1: i16::from_le_bytes(r.array()?),
         },
+        12 => {
+            let (gesture, texture, color) = (u32::from_le_bytes(r.array()?), texture(r)?, r.array()?);
+            let (x, y) = (i16::from_le_bytes(r.array()?), i16::from_le_bytes(r.array()?));
+            let (width, height) = (u16::from_le_bytes(r.array()?), u16::from_le_bytes(r.array()?));
+            let coverage = r.rest();
+            if !crate::coverage::fits(coverage, width, height) {
+                return Err(DecodeError::BadValue);
+            }
+            DrawOp::Letters { gesture, texture, color, x, y, width, height, coverage: coverage.to_vec() }
+        }
         _ => return Err(DecodeError::UnknownType(tag)),
     })
 }

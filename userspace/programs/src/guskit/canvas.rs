@@ -413,6 +413,29 @@ impl Canvas {
     fn put_fill(&mut self, x: i32, y: i32, paint: Paint) {
         self.put_paint(x.into(), y.into(), paint.fill(x + self.origin.0, y + self.origin.1), paint.material());
     }
+    /// Paint letters: `runs` say how much of each pixel, of 15, they cover, row by row of an area
+    /// `width` wide that starts at `(x, y)`. The edge of what moves is a pixel's edge.
+    pub fn letters(&mut self, (x, y): Point, width: usize, runs: impl Iterator<Item = (u8, usize)>, paint: Paint) {
+        let mut next = 0;
+        for (level, count) in runs {
+            let run = next..next + count;
+            next = run.end;
+            if level == 0 { continue; }
+            for i in run {
+                let (px, py) = (x + (i % width) as i32, y + (i / width) as i32);
+                if px < 0 || py < 0 || px as usize >= self.width || py as usize >= self.height { continue; }
+                let at = py as usize * self.width + px as usize;
+                if level == 15 { self.put_fill(px, py, paint); continue; }
+                if paint.material() != 0 || self.materials().is_some_and(|m| m[at] != 0) {
+                    if level >= 8 { self.put_fill(px, py, paint); }
+                    continue;
+                }
+                let (over, under) = (paint.fill(px + self.origin.0, py + self.origin.1), self.color(px as usize, py as usize));
+                let part = u16::from(level);
+                self.put(px.into(), py.into(), core::array::from_fn(|c| ((u16::from(over[c]) * part + u16::from(under[c]) * (15 - part) + 7) / 15) as u8));
+            }
+        }
+    }
     /// Stamp a disc of the paint along the path.
     fn stamp(&mut self, points: &[Point], radius: i32, paint: Paint) {
         let reach = paint.reach(radius);

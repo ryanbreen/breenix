@@ -67,6 +67,7 @@ bdev --host arm64-dev sync-userland less tar  # these two
 `--wonderland` names another checkout or commit of Wonderland, and `--commit REF`
 installs the whole system of a Breenix commit. When that commit changes the kernel
 or another input of the boot image, it says so and goes on.
+Each of these also brings the fonts and the text orders that the VM lacks or has otherwise.
 `build` and `upgrade` take their commands from Wonderland's main branch, or from
 the one that `--wonderland` names.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the

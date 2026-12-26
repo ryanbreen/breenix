@@ -160,7 +160,7 @@ fn radius(value: u8) -> Radius {
         _ => Radius::Large,
     }
 }
-fn draw(c: &mut Canvas, op: &DrawOp) {
+pub fn draw(c: &mut Canvas, op: &DrawOp) {
     let p = |x: i16, y: i16| (i32::from(x), i32::from(y));
     match *op {
         DrawOp::StrokeSegment { tool, x0, y0, x1, y1, radius: r, color, .. } => {
@@ -227,6 +227,8 @@ fn draw(c: &mut Canvas, op: &DrawOp) {
         DrawOp::Fill { x, y, color } => c.fill(p(x, y), color),
         DrawOp::Textured { tool, radius: r, texture, color, x0, y0, x1, y1, .. } =>
             c.textured(tool, &[p(x0, y0), p(x1, y1)], radius(r).pixels() as i32, Paint { texture, color }),
+        DrawOp::Letters { texture, color, x, y, width, ref coverage, .. } =>
+            c.letters(p(x, y), usize::from(width), libcollab::coverage::runs(coverage), Paint { texture, color }),
         DrawOp::Clear => c.clear(),
         DrawOp::Undo => {}
     }
@@ -400,6 +402,8 @@ impl Core {
                     DrawOp::StrokeSegment { gesture,tool:6,x0,y0,x1,y1,radius,color:[255;3] },
                 DrawOp::Textured { tool,radius,texture,color,x0,y0,x1,y1,.. } =>
                     DrawOp::Textured { gesture,tool,radius,texture,color,x0,y0,x1,y1 },
+                DrawOp::Letters { texture,color,x,y,width,height,coverage,.. } =>
+                    DrawOp::Letters { gesture,texture,color,x,y,width,height,coverage },
                 other => other,
             };
             self.submit(segment);
