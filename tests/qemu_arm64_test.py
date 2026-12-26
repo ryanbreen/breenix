@@ -14,6 +14,30 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "scripts/qemu-arm64.py"
 command = runpy.run_path(str(LAUNCHER))["command"]
 default_accelerator = runpy.run_path(str(LAUNCHER))["default_accelerator"]
+sound = runpy.run_path(str(LAUNCHER))["sound"]
+
+
+class SoundTests(unittest.TestCase):
+    def test_a_window_on_a_mac_has_sound_when_its_qemu_can_play(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def qemu(name, backends):
+                path = Path(directory, name)
+                path.write_text(f"#!/bin/sh\nprintf '{backends}'\n")
+                path.chmod(0o755)
+                return str(path)
+            new, old = qemu("new", "none\\ncoreaudio\\nwav\\n"), qemu("old", "none\\nspice\\nwav\\n")
+            window = ["-M", "virt", "-display", "cocoa,gl=es"]
+            backend = sound(new, window, system="Darwin")[1]
+            self.assertTrue(backend.startswith("coreaudio,") and backend.endswith(",id=sound"), backend)
+            for case in ((old, window, "Darwin"), (new, window, "Linux"), (new, ["-display", "none"], "Darwin"),
+                         (new, ["-nographic"], "Darwin"), (new, ["-audiodev", "none,id=a", *window], "Darwin")):
+                with self.subTest(case=case):
+                    self.assertEqual(sound(*case[:2], system=case[2]), [])
+
+    def test_a_named_backend_is_used_as_it_is(self):
+        self.assertEqual(sound("/nonexistent", ["-nographic"], "wav,path=/tmp/a.wav", "Linux"),
+                         ["-audiodev", "wav,path=/tmp/a.wav,id=sound",
+                          "-device", "virtio-sound-device,audiodev=sound,streams=1"])
 
 
 class AcceleratorTests(unittest.TestCase):
