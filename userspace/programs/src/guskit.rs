@@ -172,10 +172,10 @@ impl SessionDialog {
 }
 /// What the file picker keeps between uses in a run: the reader that lists and makes folders off
 /// the drawing thread, the last folder shown, and what the pointer's events do not carry (the
-/// modifiers last reported, and whether the left button is held), and the text of a Command
-/// chord the picker took, which bwm sends again as typed text.
+/// modifiers last reported, whether their Shift keeps what is drawn regular, and whether the left button
+/// is held), and the text of a Command chord the picker took, which bwm sends again as typed text.
 #[derive(Default)]
-struct Picking { files: breengel::folders::Reader, last: Option<Vec<u8>>, held: Held, down: bool, chord: Option<String> }
+struct Picking { files: breengel::folders::Reader, last: Option<Vec<u8>>, held: Held, regular: bool, down: bool, chord: Option<String> }
 /// The images Gus Kit opens, and the kinds it saves.
 fn image_kinds() -> Vec<FileKind> { vec![FileKind::new("Images", &["png", "bmp"])] }
 fn save_kinds() -> Vec<FileKind> { vec![FileKind::new("PNG image", &["png"]), FileKind::new("BMP image", &["bmp"])] }
@@ -338,7 +338,7 @@ impl App {
         let new = cleared.is_some();
         if let Some((by, mut image)) = cleared {
             // What is in hand at this user's own New was begun after it.
-            if Some(by) != own { for op in self.let_go().0.iter().flatten() { collab::draw(&mut image, op); } }
+            if Some(by) != own { for op in self.let_go(usize::MAX).0.iter().flatten() { collab::draw(&mut image, op); } }
             if image.digest() != self.clean { self.keeper.keep(&image, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
             // The file holds the drawing that was cleared: a save of the new one asks.
@@ -758,20 +758,20 @@ impl App {
     /// The stroke goes on to `point`, or the shape's other end does, with Shift where it stays regular.
     fn reach(&mut self, point: Point) {
         self.aim = point;
-        let (tool, shift, size) = (self.tool, self.regular(), (self.width, self.height));
+        let (tool, shift, size) = (self.tool, self.picking.regular, (self.width, self.height));
         let Some(stroke) = &mut self.stroke else { return };
         if matches!(tool, 0 | 1 | 5 | 6) { return stroke.push(point); }
         stroke.truncate(1);
         stroke.push(if shift { regular(tool, stroke[0], point, size) } else { point });
     }
-    /// Whether Shift keeps what is being drawn regular. With Command it is a part of a shortcut.
-    fn regular(&self) -> bool { self.picking.held.shift && !self.picking.held.primary }
     /// Those keys are down now; returns whether what is being drawn follows them.
     fn hold(&mut self, held: Held) -> bool {
+        // A Shift that comes with or after Command is a part of a shortcut. One that was down before goes on.
+        self.picking.regular = held.shift && (self.picking.regular || !held.primary);
         self.picking.held = held;
         let before = self.drawing().map(<[Point]>::to_vec);
         if self.stroke.as_ref().is_some_and(|points| self.stroke_of(points).is_shape()) { self.reach(self.aim); }
-        let (shift, size) = (self.regular(), (self.width, self.height));
+        let (shift, size) = (self.picking.regular, (self.width, self.height));
         if let Some(polygon) = &mut self.polygon { polygon.turn(shift, size); }
         before.as_deref() != self.drawing()
     }
@@ -804,12 +804,13 @@ impl App {
         if self.message == CORNERS { self.message.clear(); }
     }
     /// Take what is in hand out of it, each thing as what draws it: a stroke whose button is still down, a
-    /// polygon that is not closed, and a text. Returns with them whether that is all: a text that cannot
-    /// be drawn stays in hand, and the status line says why. All that ends an edit goes through here, for
-    /// the drawing (`place_all`) or for the one that somebody's New took away (`keep_session`).
-    fn let_go(&mut self) -> (Vec<Vec<DrawOp>>, bool) {
+    /// polygon that is not closed, and a text. Returns with them whether that is all: a text of more than
+    /// `most` bytes stays in hand, and the status line says why. All that ends an edit goes through here, for
+    /// the drawing (`place_all`) or for the one that somebody's New took away (`keep_session`), which is sent
+    /// to nobody and takes a text of any size.
+    fn let_go(&mut self, most: usize) -> (Vec<Vec<DrawOp>>, bool) {
         let mut hand = vec![self.take_stroke(), self.take_polygon()];
-        let text = self.text.as_ref().map_or(Ok(Vec::new()), |text| text.ops(self.paint()));
+        let text = self.text.as_ref().map_or(Ok(Vec::new()), |text| text.ops(self.paint(), most));
         match text {
             Ok(ops) => { self.text = None; hand.push(ops); (hand, true) }
             Err(why) => { self.message = why.into(); (hand, false) }
@@ -818,13 +819,13 @@ impl App {
     /// What is in hand becomes a part of the drawing. Returns false if a text cannot; what was asked for
     /// must not go on without it.
     fn place_all(&mut self) -> bool {
-        let (hand, all) = self.let_go();
+        let (hand, all) = self.let_go(text::SENT);
         for ops in hand { self.put(ops); }
         all
     }
     /// The left button and the pointer over the image while the Polygon tool is chosen.
     fn corner_at(&mut self, input: &InputState, x: i32, y: i32) {
-        let (on, shift, size) = (self.point(x, y), self.regular(), (self.width, self.height));
+        let (on, shift, size) = (self.point(x, y), self.picking.regular, (self.width, self.height));
         let Some(polygon) = &mut self.polygon else {
             let ready = self.session.as_ref().is_none_or(|s| s.core.model.state == "connected");
             if let Some(point) = on.filter(|_| input.mouse_pressed && ready) {
@@ -1880,7 +1881,7 @@ mod tests {
         (app.font, app.letters) = (6, 7);
         let mut text = Text::new((0, 0), (app.width, app.height), &app.faces, app.font, app.letters).unwrap();
         text.type_in(&"MW@g&".repeat(100), &app.faces);
-        assert!(text.ops(app.paint()).is_err());
+        assert!(text.ops(app.paint(), text::SENT).is_err());
         app.text = Some(text);
         for action in [SAVE, QUIT, NEW, SAVE_AS] {
             app.message.clear();
@@ -1891,8 +1892,41 @@ mod tests {
         app.choose(Choice::Tool(1));
         assert!(app.text.is_some() && !app.quit && app.tool == TEXT);
     }
-    /// A key for another tool ends the stroke as the button's release does, with the tool it was
-    /// begun with.
+    /// One that is too much to send stays with the old drawing too when somebody else begins a new one, and
+    /// no later choice paints it there.
+    #[test]
+    fn another_s_new_keeps_a_text_that_is_too_much_with_the_old_drawing() {
+        let dir = std::env::temp_dir().join(format!("guskit-much-text-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut app, _) = writing_app();
+        (app.width, app.height) = (3000, 2400);
+        let image = Canvas::new(app.width, app.height);
+        (app.clean, app.history) = (image.digest(), History::new(image));
+        app.keeper = Keeper::new(dir.clone());
+        let mut host = joined(&mut app);
+        (app.font, app.letters) = (6, 7);
+        let mut text = Text::new((0, 0), (app.width, app.height), &app.faces, app.font, app.letters).unwrap();
+        text.type_in(&"MW@g&".repeat(100), &app.faces);
+        assert!(text.ops(app.paint(), text::SENT).is_err());
+        let mut old = app.canvas().clone();
+        for op in text.ops(app.paint(), usize::MAX).unwrap() { collab::draw(&mut old, &op); }
+        app.text = Some(text);
+        host.submit(DrawOp::Clear);
+        exchange(&mut app, &mut host);
+        app.keep_session();
+        // A smaller size would let it through.
+        app.choose(Choice::Letters(0));
+        app.choose(Choice::Tool(1));
+        exchange(&mut app, &mut host);
+        assert!(app.text.is_none() && app.canvas().is_blank() && host.model.canvas.is_blank());
+        app.keeper.finish().unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(kept.len(), 1);
+        // An image of this size is too large for Open.
+        let image = libimg::png::decode(&std::fs::read(&kept[0]).unwrap()).unwrap();
+        assert!(image.pixels.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).eq(old.pixels().chunks_exact(3).map(|p| [p[0], p[1], p[2]])));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     /// An app with the Polygon tool in a red pen five pixels wide, and three corners clicked, the pointer
     /// at a fourth place.
     fn polygon_app() -> (App, Pointer, impl Fn(i32, i32) -> (i32, i32)) {
@@ -2102,18 +2136,18 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
-    /// A Shift that is a part of a shortcut does not turn what is being drawn, whichever of its keys goes
-    /// down first.
+    /// A Shift that comes with or after Command is a part of a shortcut and turns nothing. What an earlier
+    /// one made regular is saved as it showed.
     #[test]
-    fn a_shortcut_s_shift_leaves_what_is_being_drawn_as_it_is() {
+    fn a_shortcut_leaves_what_is_being_drawn_as_it_shows() {
         let of = |shift, logo| Modifiers { shift, logo, ..Modifiers::default() };
         // The keys of Command Shift S, each with what is held then.
         let first = [(125, of(false, true)), (42, of(true, true)), (31, of(true, true))];
         let last = [(42, of(true, false)), (125, of(true, true)), (31, of(true, true))];
         // One whose Command key somebody else took.
         let unheard = [(42, of(true, false)), (31, of(true, true))];
-        for keys in [&first[..], &last[..], &unheard[..]] {
-            for tool in [2, 3, POLYGON] {
+        for (keys, square) in [(&first[..], false), (&last[..], true), (&unheard[..], true)] {
+            for (tool, turned) in [(2, (300, 100)), (3, (300, 300)), (POLYGON, (300, 100))] {
                 let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
                 let l = app.layout;
                 let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
@@ -2122,7 +2156,7 @@ mod tests {
                 pointer.move_to(&mut app, at(300, 130));
                 for &(key, modifiers) in keys { pointer.key(&mut app, key, if key == 31 { "s" } else { "" }, modifiers); }
                 let mut drawn = Canvas::new(app.width, app.height);
-                drawn.shape(&canvas::shape::Shape::new(tool, Style::Outline, 1, &[(100, 100), (300, 130)]), app.paint());
+                drawn.shape(&canvas::shape::Shape::new(tool, Style::Outline, 1, &[(100, 100), if square { turned } else { (300, 130) }]), app.paint());
                 assert!(app.picker.is_some() && app.canvas().same(&drawn), "tool {tool}, {keys:?}");
             }
         }
@@ -2168,6 +2202,8 @@ mod tests {
             assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), to][..]));
         }
     }
+    /// A key for another tool ends the stroke as the button's release does, with the tool it was
+    /// begun with.
     #[test]
     fn a_tool_s_key_in_the_middle_of_a_stroke_finishes_the_stroke() {
         let l = canvas_area_app(1).layout;
@@ -2216,7 +2252,7 @@ mod tests {
         text.press(5000, (f.x + 9, f.y + 9), false);
         for to in [(-90000, -90000), (90000, 90000)] {
             text.drag(to, &faces);
-            assert!(!text.ops(paint).unwrap().is_empty(), "{:?}", text.frame());
+            assert!(!text.ops(paint, text::SENT).unwrap().is_empty(), "{:?}", text.frame());
         }
     }
     #[test]
@@ -2906,23 +2942,29 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// White slime on white paper is a drawing, though its pixels are as white as the paper's.
+    /// White slime on white paper is a drawing, though its pixels are as white as the paper's. Its version
+    /// goes on moving, also when the drawing's own file is of a kind that would flatten it.
     #[test]
     fn white_slime_on_white_paper_is_kept() {
         let dir = std::env::temp_dir().join(format!("guskit-white-slime-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut app = canvas_area_app(1);
-        app.keeper = Keeper::new(dir.clone());
-        let mut slime = app.canvas().clone();
-        slime.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(100, 100), (150, 100)]), canvas::textures::Paint { texture: 10, color: [255; 3] });
-        app.drew(slime);
-        app.request_quit();
-        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
-        app.keeper.finish().unwrap();
-        let kept: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().map(|e| e.unwrap().path()).collect();
-        assert!(app.quit && kept.len() == 1, "{kept:?}");
-        let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(kept[0].clone()).run() else { panic!("{kept:?}") };
-        assert!(image.same(app.canvas()));
+        for (file, version) in [(None, "Unsaved drawing ("), (Some("cat.bmp"), "cat ("), (Some("cat.PNG"), "cat (")] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut app = canvas_area_app(1);
+            app.file = file.map(|name| dir.with_file_name(name));
+            app.keeper = Keeper::new(dir.clone());
+            let mut slime = app.canvas().clone();
+            slime.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(100, 100), (150, 100)]), canvas::textures::Paint { texture: 10, color: [255; 3] });
+            app.drew(slime);
+            app.request_quit();
+            app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+            app.keeper.finish().unwrap();
+            let kept: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().map(|e| e.unwrap().path()).collect();
+            assert!(app.quit && kept.len() == 1, "{kept:?}");
+            let name = kept[0].file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(version) && name.ends_with(".png"), "{name}");
+            let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(kept[0].clone()).run() else { panic!("{kept:?}") };
+            assert!(image.same(app.canvas()), "{name}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

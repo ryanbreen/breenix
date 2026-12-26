@@ -30,14 +30,16 @@ A polygon that is not closed yet is not lost by accident:
 - Another tool, a save, New, Open, Host, Join, and closing the window first make it part of the drawing, closed, as
   they do with a text. One corner alone is no polygon, and goes.
 - When somebody else in a session chooses New, it stays, closed, with the drawing it was begun on, in your own
-  "Gus Kit Versions", and does not come to the new drawing. A stroke and a text do the same.
+  "Gus Kit Versions", and does not come to the new drawing. A stroke and a text do the same, also a text that is too
+  large to be sent.
 - It stays open when a session ends, and Undo takes it back once it is closed.
 
 In the same way, a stroke whose button is still down when the tool changes ends there, drawn by the tool that began it,
 and one whose pointer is taken away, as when the window is minimized, ends where it is.
 
-Holding **Shift** keeps a line and a polygon's side to steps of 45 degrees and a rectangle square. In a shortcut, such
-as Command Shift S, it leaves them as they are. A circle is always round: the drag goes from its center to its edge.
+Holding **Shift** keeps a line and a polygon's side to steps of 45 degrees and a rectangle square. A shortcut, such as
+Command Shift S, leaves them as they show: a Shift that comes with or after Command changes nothing, and what an
+earlier one made regular stays so. A circle is always round: the drag goes from its center to its edge.
 
 ## Outline, filled, or both
 

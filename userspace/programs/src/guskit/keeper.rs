@@ -45,7 +45,8 @@ impl Keeper {
         self.at = Some(now);
         // A newer state takes the place of one still waiting.
         self.queue.retain(|copy| copy.drawing != self.drawing);
-        let name = file.and_then(Path::file_name).map_or_else(|| "Unsaved drawing.png".into(), |n| n.to_string_lossy().into_owned());
+        // A PNG, whatever the drawing's own file is: the others flatten lava and slime.
+        let name = Path::new(file.and_then(Path::file_name).unwrap_or("Unsaved drawing".as_ref())).with_extension("png").to_string_lossy().into_owned();
         self.queue.push_back(Copy { drawing: self.drawing, name, image: image.clone() });
         self.start();
     }
