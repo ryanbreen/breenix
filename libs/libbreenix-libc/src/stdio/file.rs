@@ -158,6 +158,10 @@ unsafe fn registry_init() {
         INITIALIZED = true;
     }
 }
+/// In a fork child: the list is whole at every step of a change to it.
+pub(crate) unsafe fn after_fork() {
+    REGISTRY_LOCK.after_fork();
+}
 pub(crate) unsafe fn lock(f: *mut File) {
     (*f).mutex.lock();
 }

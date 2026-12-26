@@ -479,6 +479,9 @@ pub fn fd_isset(fd: Fd, set: &FdSet) -> bool {
 /// # Returns
 /// Number of ready fds on success, 0 on timeout, `Err(Error)` on error.
 ///
+/// # Errors
+/// * EINVAL - `nfds` is negative, or more than the 64 descriptors an `FdSet` holds
+///
 /// # Note
 /// The fd_sets are modified in place to indicate which fds are ready.
 #[inline]
@@ -489,6 +492,10 @@ pub fn select(
     exceptfds: Option<&mut FdSet>,
     timeout_ptr: u64,
 ) -> Result<usize, Error> {
+    // The kernel reads and writes one bit for each of the nfds descriptors in every set.
+    if !(0..=FdSet::BITS as i32).contains(&nfds) {
+        return Err(crate::errno::Errno::EINVAL.into());
+    }
     let readfds_ptr = readfds.map(|p| p as *mut FdSet as u64).unwrap_or(0);
     let writefds_ptr = writefds.map(|p| p as *mut FdSet as u64).unwrap_or(0);
     let exceptfds_ptr = exceptfds.map(|p| p as *mut FdSet as u64).unwrap_or(0);
@@ -525,4 +532,17 @@ pub fn select(
         }
     };
     Error::from_syscall(ret as i64).map(|v| v as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::errno::Errno;
+
+    #[test]
+    fn select_refuses_more_descriptors_than_a_set_holds() {
+        // The kernel would read and write a second word for descriptor 64.
+        let mut words: [FdSet; 2] = [0; 2];
+        assert!(matches!(select(65, Some(&mut words[0]), None, None, 0), Err(Error::Os(Errno::EINVAL))));
+    }
 }

@@ -7,6 +7,8 @@
 #define _POSIX_C_SOURCE 202405L
 /* syscall() and gettid(), to queue the C library's reserved cancel signal directly. */
 #define _DEFAULT_SOURCE
+/* random() and lrand48() */
+#define _XOPEN_SOURCE 800
 #include "case.h"
 
 #include <errno.h>
@@ -18,6 +20,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -495,6 +498,96 @@ static const char *once_only(void) {
     return PASS;
 }
 
+/* Run `f` in a fork child, which SIGALRM ends after 2 seconds; its wait status, or -1. */
+static int status_of_child(void (*f)(void)) {
+    int status = -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(2);
+        f();
+        _exit(0);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid)
+        return -1;
+    return status;
+}
+
+static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
+static atomic_int fork_once_runs;
+
+static void fork_once_init(void) {
+    atomic_fetch_add(&fork_once_runs, 1);
+    pause_ms(200);
+}
+
+static void call_fork_once(void) {
+    pthread_once(&fork_once, fork_once_init);
+}
+
+static void *fork_once_thread(void *arg) {
+    (void)arg;
+    call_fork_once();
+    return NULL;
+}
+
+static const char *once_fork_child(void) {
+    pthread_t t;
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, fork_once_thread, NULL), 0);
+    CHECK(await(&fork_once_runs, 1), "the routine did not start within 2 seconds");
+    EXPECT_INT("the child's wait status", status_of_child(call_fork_once), 0);
+    EXPECT_INT("pthread_join", pthread_join(t, NULL), 0);
+    call_fork_once();
+    EXPECT_INT("times the routine ran in the parent", atomic_load(&fork_once_runs), 1);
+    return PASS;
+}
+
+static void use_locks(void) {
+    time_t when = 1766700000;
+    struct tm tm;
+    char name[L_tmpnam];
+    localtime_r(&when, &tm);
+    random();
+    lrand48();
+    tmpnam(name);
+}
+
+static void *use_locks_forever(void *arg) {
+    (void)arg;
+    for (;;)
+        use_locks();
+}
+
+static void open_a_stream(void) {
+    FILE *f = fopen("made-by-the-child", "w");
+    if (f == NULL || fclose(f) != 0)
+        _exit(1);
+}
+
+static void *flush_all_streams(void *arg) {
+    (void)arg;
+    fflush(NULL);
+    return NULL;
+}
+
+static const char *fork_library_locks(void) {
+    static char fill[4096];
+    pthread_t t;
+    int p[2];
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, use_locks_forever, NULL), 0);
+    for (int i = 0; i < 200; i++)
+        EXPECT_INT("the wait status of a child that uses the locks", status_of_child(use_locks), 0);
+    /* fflush(NULL) stays blocked in a stream whose pipe is full. */
+    CHECK(pipe(p) == 0 && fcntl(p[1], F_SETFL, O_NONBLOCK) == 0, "pipe failed");
+    while (write(p[1], fill, sizeof fill) > 0 || write(p[1], fill, 1) > 0) {}
+    CHECK(fcntl(p[1], F_SETFL, 0) == 0, "fcntl failed");
+    FILE *full = fdopen(p[1], "w");
+    CHECK(full != NULL && fputs("waits", full) >= 0, "no stream on the pipe");
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, flush_all_streams, NULL), 0);
+    pause_ms(100);
+    EXPECT_INT("the wait status of a child that opens a stream", status_of_child(open_a_stream), 0);
+    return PASS;
+}
+
 static pthread_key_t key;
 static atomic_int destructed_sum, own_value_ok;
 
@@ -752,6 +845,46 @@ static const char *cancel_disabled_no_eintr(void) {
     EXPECT_INT("nanosleep's errno (0: it slept the whole time)", atomic_load(&sleep_errno), 0);
     EXPECT_INT("read's errno (0: it returned the byte written)", atomic_load(&read_errno), 0);
     EXPECT_PTR("value once cancellation was enabled", ret, PTHREAD_CANCELED);
+    return PASS;
+}
+
+static atomic_int in_handler;
+
+static void slow_handler(int sig) {
+    (void)sig;
+    atomic_store(&in_handler, 1);
+    long long end = now_ns(CLOCK_MONOTONIC) + 200000000LL;
+    while (now_ns(CLOCK_MONOTONIC) < end) {}
+    atomic_store(&in_handler, 2);
+}
+
+static void *read_forever(void *arg) {
+    char c;
+    (void)arg;
+    atomic_store(&started, 1);
+    while (read(block_pipe[0], &c, 1) != 0) {}
+    return NULL;
+}
+
+static const char *cancel_in_handler(void) {
+    pthread_t t;
+    void *ret = NULL;
+    struct sigaction sa = { .sa_handler = slow_handler, .sa_flags = SA_RESTART };
+    sigemptyset(&sa.sa_mask);
+    CHECK(sigaction(SIGUSR1, &sa, NULL) == 0 && pipe(block_pipe) == 0, "setup failed");
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, read_forever, NULL), 0);
+    CHECK(await(&started, 1), "the thread did not start within 2 seconds");
+    pause_ms(50);
+    EXPECT_INT("pthread_kill", pthread_kill(t, SIGUSR1), 0);
+    CHECK(await(&in_handler, 1), "the handler did not run within 2 seconds");
+    EXPECT_INT("pthread_cancel", pthread_cancel(t), 0);
+    EXPECT_INT("handler not yet finished at the cancel", atomic_load(&in_handler), 1);
+    CHECK(await(&in_handler, 2), "the handler did not finish within 2 seconds");
+    /* Without the cancel, end of file ends the thread, and it returns NULL. */
+    pause_ms(200);
+    close(block_pipe[1]);
+    EXPECT_INT("pthread_join", pthread_join(t, &ret), 0);
+    EXPECT_PTR("value of the cancelled thread", ret, PTHREAD_CANCELED);
     return PASS;
 }
 
@@ -1087,6 +1220,8 @@ const struct libc_case libc_cases[] = {
     { "rwlock-writer", rwlock_writer },
     { "rwlock-self-deadlock", rwlock_self_deadlock },
     { "once-only", once_only },
+    { "once-fork-child", once_fork_child },
+    { "fork-library-locks", fork_library_locks },
     { "keys-destructor", keys_destructor },
     { "cancel-testcancel", cancel_testcancel },
     { "cancel-blocking-read", cancel_blocking_read },
@@ -1094,6 +1229,7 @@ const struct libc_case libc_cases[] = {
     { "cancel-cleanup", cancel_cleanup },
     { "cancel-completed-read", cancel_completed_read },
     { "cancel-disabled-no-eintr", cancel_disabled_no_eintr },
+    { "cancel-in-handler", cancel_in_handler },
     { "cancel-stdio-unlocks", cancel_stdio_unlocks },
     { "cancel-cond-signal", cancel_cond_signal },
     { "cancel-pending-exec", cancel_pending_exec },

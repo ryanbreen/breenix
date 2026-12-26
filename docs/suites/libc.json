@@ -223,7 +223,8 @@
         { "id": "putenv-shares", "title": "putenv makes the caller's string part of the environment, so changing it changes getenv's result" },
         { "id": "putenv-replaces", "title": "putenv of an existing name replaces it, leaving one entry" },
         { "id": "setenv-environ", "title": "setenv and unsetenv update environ, unsetenv of a missing name succeeds, and empty or = names fail with EINVAL" },
-        { "id": "env-fork-inherits", "title": "A child created by fork sees variables set with setenv" }
+        { "id": "env-fork-inherits", "title": "A child created by fork sees variables set with setenv" },
+        { "id": "environ-put-back", "title": "A program can assign another list to environ, call setenv, and put the first list back" }
       ]
     },
     {
@@ -253,6 +254,8 @@
         { "id": "rwlock-writer", "title": "A write-locked rwlock refuses readers and writers with EBUSY, and a timed read lock times out" },
         { "id": "rwlock-self-deadlock", "title": "Linux policy: relocking an rwlock the caller holds for writing fails with EDEADLK" },
         { "id": "once-only", "title": "pthread_once runs its routine once and returns in every thread only after it finished" },
+        { "id": "once-fork-child", "title": "A child forked while another thread runs a pthread_once routine runs the routine itself instead of waiting" },
+        { "id": "fork-library-locks", "title": "A child forked while other threads are in localtime_r, random, lrand48, tmpnam, and fflush(NULL) can call them, and fopen" },
         { "id": "keys-destructor", "title": "Thread-specific data is per thread and its destructor runs at thread exit with each thread's value" },
         { "id": "cancel-testcancel", "title": "A cancelled thread ends at pthread_testcancel and joins as PTHREAD_CANCELED" },
         { "id": "cancel-blocking-read", "title": "read is a cancellation point: a thread blocked in read is cancelled" },
@@ -260,6 +263,7 @@
         { "id": "cancel-cleanup", "title": "Cleanup handlers pushed with pthread_cleanup_push run when the thread is cancelled" },
         { "id": "cancel-completed-read", "title": "A cancel that arrives as read completes keeps the byte read: the cancelled thread's count and the pipe's remainder add up" },
         { "id": "cancel-disabled-no-eintr", "title": "A cancel sent while cancellation is disabled does not make nanosleep or a blocking read fail with EINTR" },
+        { "id": "cancel-in-handler", "title": "A cancel that arrives in a signal handler acts when the handler returns to a read that SA_RESTART restarts" },
         { "id": "cancel-stdio-unlocks", "title": "A thread cancelled while blocked in stdio output leaves the stream unlocked, and fclose and fopen still work" },
         { "id": "cancel-cond-signal", "title": "A waiter cancelled in pthread_cond_wait does not consume a concurrent pthread_cond_signal another thread waits for" },
         { "id": "cancel-pending-exec", "title": "A program exec'd by a thread with cancellation disabled and a cancel request pending starts and runs" },

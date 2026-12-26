@@ -54,6 +54,9 @@ mod pthread {
                 std::thread::yield_now();
             }
         }
+        pub fn after_fork(&self) -> bool {
+            self.owner.swap(0, Ordering::Relaxed) != 0
+        }
         pub fn unlock(&self) {
             unsafe {
                 *self.depth.get() -= 1;

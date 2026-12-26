@@ -605,7 +605,7 @@ pub(crate) fn fma_exact(a: f64, b: f64, c: f64, f: &Format) -> u128 {
     let ep = ea + eb;
     let mut prod = Big::from_u128(ma as u128 * mb as u128);
     if c == 0.0 {
-        return round_big(np, &prod, ep, f);
+        return round_big(np, &mut prod, ep, f);
     }
     let (nc, mc, ec) = parts(c);
     let mut add = Big::from_u64(mc);
@@ -614,16 +614,16 @@ pub(crate) fn fma_exact(a: f64, b: f64, c: f64, f: &Format) -> u128 {
     add.shl((ec - e) as usize);
     if np == nc {
         prod.add(&add);
-        return round_big(np, &prod, e, f);
+        return round_big(np, &mut prod, e, f);
     }
     match prod.cmp(&add) {
         core::cmp::Ordering::Greater => {
             prod.sub(&add);
-            round_big(np, &prod, e, f)
+            round_big(np, &mut prod, e, f)
         }
         core::cmp::Ordering::Less => {
             add.sub(&prod);
-            round_big(nc, &add, e, f)
+            round_big(nc, &mut add, e, f)
         }
         // An exact zero sum is +0, or -0 when rounding downward (IEEE 754 6.3).
         core::cmp::Ordering::Equal => {
@@ -634,8 +634,8 @@ pub(crate) fn fma_exact(a: f64, b: f64, c: f64, f: &Format) -> u128 {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn round_big(neg: bool, m: &Big, e: i64, f: &Format) -> u128 {
-    let c = floatconv::convert(neg, m, &Big::from_u64(1), e, false, f, floatconv::current_round());
+fn round_big(neg: bool, m: &mut Big, e: i64, f: &Format) -> u128 {
+    let c = floatconv::convert(neg, m, &mut Big::from_u64(1), e, false, f, floatconv::current_round());
     report(&c);
     c.bits
 }

@@ -61,6 +61,8 @@ pub(crate) struct Prog {
 const PENDING: u32 = u32::MAX;
 /// POSIX.1-2024 <limits.h> minimum _POSIX_RE_DUP_MAX is 255; our parser uses that limit.
 pub(crate) const DUP_MAX: u32 = 255;
+/// Groups that may be open at once. The parser recurses for each, so this bounds its stack.
+const MAX_DEPTH: u32 = 1000;
 /// Instructions a program may hold.
 const MAX_INSTS: usize = 1 << 18;
 
@@ -471,6 +473,9 @@ impl<'a> Parser<'a> {
     }
 
     fn group(&mut self) -> Result<bool> {
+        if self.depth == MAX_DEPTH {
+            return Err(REG_ESPACE);
+        }
         self.groups += 1;
         let n = self.groups;
         if !self.closed.push(false) {

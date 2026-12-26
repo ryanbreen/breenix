@@ -56,6 +56,26 @@ fn missing_argument_advances_two_and_unknown_suboption_value() {
         assert!(value.is_null());
     }
 }
+#[test]
+fn getopt_starts_a_new_list_after_an_abandoned_cluster() {
+    let _shared = crate::shared_state();
+    unsafe {
+        let mut program = *b"test\0";
+        let (mut first, mut second) = (*b"-abc\0", *b"-xyz\0");
+        let mut list = |option: *mut u8| [program.as_mut_ptr(), option, core::ptr::null_mut()];
+        let (one, two) = (list(first.as_mut_ptr()), list(second.as_mut_ptr()));
+        let options = b"abcxyz\0".as_ptr();
+        getopt::optind = 0;
+        getopt::opterr = 0;
+        assert_eq!(getopt::getopt(2, one.as_ptr(), options), b'a' as i32);
+        // optind is still 1, which is also where a scan of another list starts.
+        getopt::optind = 1;
+        for letter in b"xyz" {
+            assert_eq!(getopt::getopt(2, two.as_ptr(), options), *letter as i32);
+        }
+        assert_eq!(getopt::getopt(2, two.as_ptr(), options), -1);
+    }
+}
 extern crate self as libbreenix;
 #[path = "../libs/libbreenix-libc/src/dirent.rs"]
 mod dirent;
@@ -163,6 +183,28 @@ unsafe extern "C" fn lstat(path: *const u8, buf: *mut u8) -> i32 {
 #[no_mangle]
 unsafe extern "C" fn stat(path: *const u8, buf: *mut u8) -> i32 {
     lstat(path, buf)
+}
+
+#[test]
+fn regcomp_refuses_groups_nested_deeper_than_a_stack_holds() {
+    let nested = |depth: usize| {
+        let mut pattern = vec![b'('; depth];
+        pattern.push(b'a');
+        pattern.resize(2 * depth + 1, b')');
+        pattern.push(0);
+        let mut re = core::mem::MaybeUninit::<regex::Regex>::zeroed();
+        // SAFETY: `re` is writable, and the pattern ends with NUL.
+        unsafe {
+            let result = regex::regcomp(re.as_mut_ptr(), pattern.as_ptr(), regex::REG_EXTENDED);
+            if result == 0 {
+                regex::regfree(re.as_mut_ptr());
+            }
+            result
+        }
+    };
+    assert_eq!(nested(200), 0);
+    const REG_ESPACE: i32 = 12;
+    assert_eq!(nested(100_000), REG_ESPACE);
 }
 
 mod regex_regressions {
@@ -475,9 +517,12 @@ mod pthread {
             while self.0.swap(true, core::sync::atomic::Ordering::Acquire) { std::thread::yield_now(); }
         }
         pub fn unlock(&self) { self.0.store(false, core::sync::atomic::Ordering::Release); }
+        #[allow(dead_code)] // pthread.rs calls it
+        pub fn after_fork(&self) -> bool { self.0.swap(false, core::sync::atomic::Ordering::Relaxed) }
     }
 }
 #[path = "../libs/libbreenix-libc/src/locale/mod.rs"]
+#[allow(dead_code)] // pthread.rs calls calendar::after_fork
 mod locale;
 
 #[test]
