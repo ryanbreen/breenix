@@ -67,6 +67,16 @@ class Disk(unittest.TestCase):
         self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.services(table))
 
 
+    def test_a_private_key_is_seen_and_a_program_that_reads_keys_is_not(self):
+        first, last = b'-----BEGIN OPENSSH PRIVATE KEY-----', b'-----END OPENSSH PRIVATE KEY-----'
+        with tempfile.TemporaryDirectory() as folder:
+            volume = Path(folder, 'volume')
+            for text, key in ((first + last, False), (first + b'\n' + b'A' * 70 + b'\n' + last, True)):
+                # Across the end of a chunk.
+                volume.write_bytes(bytes((1 << 24) - 20) + text)
+                self.assertEqual(image.holds_private_key(volume), key)
+
+
 class Network(unittest.TestCase):
     def answer(self, options):
         payload = bytes(236) + b'\x63\x82\x53\x63' + options

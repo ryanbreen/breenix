@@ -53,6 +53,10 @@ FIXTURES = '/etc/breenix/test-fixtures'
 SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
 TESTS = ('/empty.txt', '/hello.txt', '/lines.txt', '/trunctest.txt', '/usr/libexec/breenix/test',
          '/usr/libexec/breenix/deep')
+# Programs of tests, some of which hold a key that is published with their source.
+TEST_PROGRAM = re.compile(r'btest|bbench|fixtured|exec_smoke_target|spawn_smoke_target|gpu-exec-probe|hello_\w+'
+                          r'|\w+_(?:oracle|smoke|stress)')
+PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}')
 
 
 def read_site(path):
@@ -185,8 +189,10 @@ def prepare_root(image, site, keep_tests):
         for path in TESTS:
             root.remove(path)
         root.change(['rm /sbin/' + name for name, _ in root.entries('/sbin') if name.startswith('suite-')]
-                    + ['rm /usr/libexec/breenix/' + name for name, _ in root.entries('/usr/libexec/breenix')
-                       if '_test' in name])
+                    + ['rm /usr/bin/' + name for name, _ in root.entries('/usr/bin') if TEST_PROGRAM.fullmatch(name)])
+    # A Mac cannot hold the one test whose name is not UTF-8.
+    root.change(['rm /usr/libexec/breenix/' + name for name, _ in root.entries('/usr/libexec/breenix')
+                 if '_test' in name and not (keep_tests and name.isascii())])
     lines = ''.join(f'nameserver {server}\n' for server in site['NAME_SERVERS'])
     write_etc(root, 'resolv.conf', lines, 0o644)
     write_etc(root, 'breenix/sntp-servers', '\n'.join(site['SNTP_SERVERS']) + '\n', 0o644)
@@ -227,6 +233,16 @@ def esp_volume(output, files):
         metal_image.run('mmd', '-i', str(output), '::/' + folder)
     for name, source in files.items():
         metal_image.run('mcopy', '-i', str(output), str(source), '::/' + name)
+
+
+def holds_private_key(path):
+    with path.open('rb') as volume:
+        end = b''
+        for chunk in iter(lambda: volume.read(1 << 24), b''):
+            if PRIVATE_KEY.search(end + chunk):
+                return True
+            end = chunk[-256:]
+    return False
 
 
 def copy_sparse(source, disk, offset):
@@ -318,6 +334,8 @@ def make(options, site, scratch):
     intent.write_bytes(metal_persist.intent('persistent', mount_guids=guids, mounts=[
         (guids['breenfs-system'], '/', True), (guids['breenfs-home'], '/home', True)]))
     esp_volume(volumes['esp'], {**files, 'ramdisk': intent})
+    if not options.keep_tests and any(map(holds_private_key, volumes.values())):
+        raise ValueError('a private key is in the image')
 
     disk = options.out / 'disk.raw'
     with disk.open('xb') as output:
