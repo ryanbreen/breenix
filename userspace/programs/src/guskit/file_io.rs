@@ -49,7 +49,12 @@ pub enum Completion {
     Opened { path: PathBuf, image: Canvas, message: String, known: Known },
     /// Another file is at the save's path, and was left alone: ask what to do about it.
     Exists { path: PathBuf, seen: Seen },
+    /// The save of a drawing whose place another one took meanwhile is over: what became of it.
+    Earlier(&'static str),
 }
+pub const EARLIER_SAVED: &str = "The drawing before this one is saved";
+/// The drawings that are replaced go there all the same, so nobody has to decide about its name now.
+pub const EARLIER_KEPT: &str = "The name was taken. The drawing before this one is in Gus Kit Versions";
 const OPENING: &str = "Loading";
 impl Request {
     fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { OPENING } else { "Saving" } }
@@ -170,38 +175,49 @@ impl Drawing {
 #[derive(Default)]
 pub enum State {
     #[default] Idle,
-    Pending(Request),
-    Running(&'static str, Job<Result<Completion, String>>),
+    /// Each with whether another drawing has taken the place of the one that is saved.
+    Pending(Request, bool),
+    Running(&'static str, Job<Result<Completion, String>>, bool),
 }
 impl State {
     pub fn status(&self) -> Option<&'static str> {
-        match self { Self::Idle => None, Self::Pending(request) => Some(request.status()), Self::Running(status, _) => Some(status) }
+        match self { Self::Idle => None, Self::Pending(request, _) => Some(request.status()), Self::Running(status, ..) => Some(status) }
     }
     pub fn busy(&self) -> bool { !matches!(self, Self::Idle) }
     pub fn queue(&mut self, request: Request) -> Result<&'static str, String> {
         if let Some(status) = self.status() { return Err(format!("{status}: file operation already in progress")); }
         let status = request.status();
-        *self = Self::Pending(request);
+        *self = Self::Pending(request, false);
         Ok(status)
     }
     pub fn start(&mut self) -> Result<(), String> {
-        if !matches!(self, Self::Pending(_)) { return Ok(()); }
-        let Self::Pending(request) = std::mem::take(self) else { unreachable!() };
+        if !matches!(self, Self::Pending(..)) { return Ok(()); }
+        let Self::Pending(request, left) = std::mem::take(self) else { unreachable!() };
         let status = request.status();
         let job = Job::start("guskit-file", move |_| request.run()).map_err(|e| e.to_string())?;
-        *self = Self::Running(status, job);
+        *self = Self::Running(status, job, left);
         Ok(())
     }
     pub fn poll(&mut self) -> Option<Result<Completion, String>> {
-        let Self::Running(_, job) = self else { return None };
-        let result = job.poll()?;
+        let Self::Running(_, job, left) = self else { return None };
+        let (result, left) = (job.poll()?, *left);
         *self = Self::Idle;
-        Some(result.unwrap_or_else(|_| Err("File worker failed".into())))
+        let result = result.unwrap_or_else(|_| Err("File worker failed".into()));
+        Some(match result {
+            Ok(Completion::Saved { .. }) if left => Ok(Completion::Earlier(EARLIER_SAVED)),
+            Ok(Completion::Exists { .. }) if left => Ok(Completion::Earlier(EARLIER_KEPT)),
+            result => result,
+        })
+    }
+    /// Another drawing takes the place of the one that is being saved. The save goes on, and neither its name nor
+    /// the leave to write over its file is the new drawing's.
+    pub fn leave(&mut self) {
+        if let Self::Pending(Request::Save { .. }, left) | Self::Running(_, _, left) = self { *left = true; }
     }
     /// Give up an image being read, as from a share that does not answer. A save goes on: the
     /// file may already be half written. Returns whether there was one to give up.
     pub fn cancel_open(&mut self) -> bool {
-        let opening = matches!(self, Self::Pending(Request::Open(_)) | Self::Running(OPENING, _));
+        let opening = matches!(self, Self::Pending(Request::Open(_), _) | Self::Running(OPENING, ..));
         if opening { *self = Self::Idle; }
         opening
     }

@@ -7,6 +7,7 @@ pub mod host;
 pub mod queue;
 #[cfg(feature = "net")]
 pub mod net;
+pub mod sheets;
 pub mod wire;
 
 extern crate alloc;
@@ -51,9 +52,10 @@ pub(crate) fn forget_undone(log: &mut [wire::Message]) {
 /// other drawing operations retain their unique global identity.
 pub fn gesture_key(message: &wire::Message) -> Option<(u8, bool, u64)> {
     match message {
-        wire::Message::Apply { peer, op: wire::DrawOp::StrokeSegment { gesture, .. } | wire::DrawOp::Textured { gesture, .. } | wire::DrawOp::Letters { gesture, .. }, .. } =>
-            Some((*peer, true, u64::from(*gesture))),
-        wire::Message::Apply { peer, global, .. } => Some((*peer, false, *global)),
+        wire::Message::Apply { peer, global, op, .. } => Some(match op.gesture() {
+            Some(gesture) => (*peer, true, u64::from(gesture)),
+            None => (*peer, false, *global),
+        }),
         _ => None,
     }
 }

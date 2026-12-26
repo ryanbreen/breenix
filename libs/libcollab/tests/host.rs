@@ -1,4 +1,5 @@
 use libcollab::host::{Event, HostCore, Output, VERSION};
+use libcollab::sheets::{opening, REPLACED};
 use libcollab::wire::{decode, encode, DrawOp, Message, Presence};
 
 fn send(h: &mut HostCore, conn: u32, msg: Message) -> Vec<Output> {
@@ -82,6 +83,33 @@ fn invalid_coordinates_are_refused_without_apply() {
     }
     let out = send(&mut h, 1, op(2, 3));
     assert!(out.contains(&frame(1, Message::Ack { local: 2, global: 1 })));
+}
+
+/// Two users each begin a new drawing with a picture on it. Once the second is there, the rest of the first one's
+/// picture is refused, also when none of it had come before, and what that user draws next is taken.
+#[test]
+fn a_picture_whose_drawing_was_replaced_stops_there() {
+    let part = |gesture, x| DrawOp::Letters { gesture, texture: 0, color: [1; 3], x, y: 0, width: 1, height: 1, coverage: [0xf0].into() };
+    for before in 0..3 {
+        let mut h = HostCore::new(4, 3);
+        join(&mut h, 1); join(&mut h, 2);
+        let mut locals = [0; 3];
+        let mut give = |h: &mut HostCore, peer: u8, op: DrawOp| {
+            let local = &mut locals[usize::from(peer)];
+            *local += 1;
+            let out = send(h, peer.into(), Message::Op { local: *local, op });
+            if out.contains(&frame(peer.into(), Message::Refused { local: *local, reason: REPLACED.to_vec() })) { return false; }
+            assert!(matches!(h.log().last(), Some(Message::Apply { peer: by, .. }) if *by == peer));
+            true
+        };
+        let picture = [opening(2), part(2, 0), part(2, 1)];
+        assert!(give(&mut h, 1, DrawOp::Clear));
+        for op in &picture[..before] { assert!(give(&mut h, 1, op.clone())); }
+        assert!(give(&mut h, 2, DrawOp::Clear));
+        for op in &picture[before..] { assert!(!give(&mut h, 1, op.clone()), "after {before} parts"); }
+        for op in &picture { assert!(give(&mut h, 2, op.clone())); }
+        assert!(give(&mut h, 1, part(5, 3)) && give(&mut h, 1, DrawOp::Fill { x: 0, y: 0, color: [1; 3] }));
+    }
 }
 
 #[test]
