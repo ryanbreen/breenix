@@ -10,6 +10,7 @@ rest of the kernel or to its device:
   branch of its own `frames::Block`;
 - ELF headers: kernel/src/elf_headers.rs under Miri's alignment check, the reads
   both x86 loaders in kernel/src/elf.rs make;
+- strptime: libs/libbreenix-libc/src/locale under Miri, through tests/libc_locale.rs;
 - pixel guards: libs/libbreenix/src/graphics_framebuffer.rs over a host byte
   buffer, with the framebuffer syscalls standing in.
 
@@ -336,6 +337,12 @@ class RustinessRegressions(unittest.TestCase):
         # A misaligned reference is undefined behaviour that a native run can
         # survive, so only Miri's alignment check makes this test fail on it.
         run_test(ELF_HEADERS, "elf_headers_from_misaligned_bytes", miri=True)
+
+    def test_strptime_of_an_unset_time(self):
+        # A C program need not set its struct tm. A read of such a field is undefined
+        # behaviour that a native run survives.
+        run_test('include!("@ROOT@/tests/libc_locale.rs");',
+                 "locale::tests::strptime_leaves_alone_what_the_format_does_not_give", miri=True)
 
     def test_framebuffer_pixels(self):
         run_test(FRAMEBUFFER, "framebuffer_writes_bpp_bytes_per_pixel")

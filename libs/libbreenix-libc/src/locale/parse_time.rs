@@ -64,29 +64,32 @@ unsafe fn named(p: &mut *const u8, month: bool) -> Option<i32> {
     }
     None
 }
-/// UTC, GMT, or the local zone's standard or daylight-saving designation.
-unsafe fn zone(p: &mut *const u8, t: &mut Tm) -> Option<()> {
-    if matching(*p, b"UTC") || matching(*p, b"GMT") {
-        *p = p.add(3);
-        t.gmtoff = 0;
-        t.zone = b"UTC\0".as_ptr();
-        t.isdst = 0;
-        return Some(());
-    }
+/// The local zone's standard or daylight-saving designation, UTC, or GMT, with its length.
+/// The local ones come first: GMT is the winter time of a zone that has IST in summer.
+unsafe fn zone(p: *const u8) -> Option<(usize, Zone)> {
     for (east, name, dst) in calendar::local_designations() {
         let mut n = 0;
         while *name.add(n) != 0 {
             n += 1;
         }
-        if n != 0 && matching(*p, core::slice::from_raw_parts(name, n)) {
-            *p = p.add(n);
-            t.gmtoff = east;
-            t.zone = name;
-            t.isdst = dst;
-            return Some(());
+        if n != 0 && matching(p, core::slice::from_raw_parts(name, n)) {
+            return Some((n, Zone { east, name, dst }));
         }
     }
-    None
+    let utc = Zone { east: 0, name: b"UTC\0".as_ptr(), dst: 0 };
+    (matching(p, b"UTC") || matching(p, b"GMT")).then_some((3, utc))
+}
+struct Zone {
+    east: i64,
+    name: *const u8,
+    dst: i32,
+}
+impl Zone {
+    fn record(self, t: &mut Tm) {
+        t.gmtoff = self.east;
+        t.zone = self.name;
+        t.isdst = self.dst;
+    }
 }
 unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -> Option<()> {
     let us = super::objects::us_time();
@@ -153,9 +156,8 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
                 while (*end).is_ascii_alphanumeric() || matches!(*end, b'+' | b'-') {
                     end = end.add(1);
                 }
-                let mut known = *t;
-                if zone(p, &mut known).is_some() && *p == end {
-                    *t = known;
+                if let Some((_, zone)) = zone(*p).filter(|(n, _)| p.add(*n) == end) {
+                    zone.record(t);
                 }
                 *p = end;
             }
@@ -269,7 +271,11 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
                 t.isdst = 0;
                 t.zone = b"\0".as_ptr();
             }
-            b'Z' => zone(p, t)?,
+            b'Z' => {
+                let (n, zone) = zone(*p)?;
+                *p = p.add(n);
+                zone.record(t);
+            }
             b's' => {
                 let negative = **p == b'-';
                 if negative || **p == b'+' {

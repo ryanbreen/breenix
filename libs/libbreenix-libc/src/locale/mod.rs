@@ -531,6 +531,25 @@ mod tests {
                 assert_eq!(end.cast_const(), b.as_ptr().add(n));
                 assert_eq!((tm.isdst, calendar::mktime(&mut tm)), (isdst, epoch));
             }
+            // Where standard time is IST and the winter has GMT, GMT is the other time, not UTC.
+            std::env::set_var("TZ", "IST-1GMT0,M10.5.0,M3.5.0/1");
+            for (epoch, isdst, written) in [
+                (1798224309, 1, "Fri 25 Dec 2026 06:45:09 PM GMT"),
+                (1782931509, 0, "Wed 01 Jul 2026 07:45:09 PM IST"),
+            ] {
+                calendar::localtime_r(&epoch, &mut tm);
+                let n = calendar::strftime(b.as_mut_ptr(), 64, c"%c".as_ptr().cast(), &tm);
+                assert_eq!(&b[..n], written.as_bytes());
+                for (text, fmt) in [(&b[..], c"%c"), (&b[n - 3..], c"%Z")] {
+                    let mut read = tm;
+                    (read.isdst, read.gmtoff) = (-1, 1);
+                    let end = parse_time::strptime(text.as_ptr(), fmt.as_ptr().cast(), &mut read);
+                    assert!(!end.is_null() && *end == 0);
+                    assert_eq!((read.isdst, read.gmtoff), (isdst, tm.gmtoff));
+                    assert_eq!(calendar::mktime(&mut read), epoch);
+                }
+            }
+            std::env::set_var("TZ", "EST5EDT");
             objects::uselocale(previous);
             objects::freelocale(us);
             // An ambiguous wall time with tm_isdst < 0 reads as standard time, and a
@@ -628,6 +647,33 @@ mod tests {
                 !parse_time::strptime(b"\x0b12\0".as_ptr(), b"\t%H\0".as_ptr(), &mut t).is_null()
             );
             assert_eq!(t.hour, 12);
+        }
+    }
+
+    /// tests/rustiness_regressions_test.py also runs this under Miri, which stops at a read of
+    /// a field that nobody has set.
+    #[test]
+    fn strptime_leaves_alone_what_the_format_does_not_give() {
+        use core::mem::{offset_of, MaybeUninit};
+        unsafe {
+            let us = objects::newlocale(1 << 6, c"en_US.UTF-8".as_ptr().cast(), core::ptr::null_mut());
+            let previous = objects::uselocale(us);
+            for (text, zone) in [
+                (c"Sat 05 Dec 2026 04:20:05 PM UTC", true),
+                (c"Sat 05 Dec 2026 04:20:05 PM QQQ", false),
+            ] {
+                // Nothing is set, as in a C program that declares a struct tm.
+                let mut tm = MaybeUninit::<calendar::Tm>::uninit();
+                let end = parse_time::strptime(text.as_ptr().cast(), c"%c".as_ptr().cast(), tm.as_mut_ptr());
+                assert!(!end.is_null() && *end == 0);
+                let field = |at: usize| tm.as_ptr().cast::<u8>().add(at).cast::<i32>().read();
+                assert_eq!(field(offset_of!(calendar::Tm, hour)), 16);
+                if zone {
+                    assert_eq!(field(offset_of!(calendar::Tm, isdst)), 0);
+                }
+            }
+            objects::uselocale(previous);
+            objects::freelocale(us);
         }
     }
 
