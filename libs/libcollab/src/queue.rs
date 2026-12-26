@@ -26,7 +26,7 @@ struct Connection {
     offset: usize,
     len: usize,
     closed: bool,
-    sync: Option<(Vec<u8>, usize)>,
+    sync: Option<Sync>,
     presence: BTreeMap<u8, Latest>,
 }
 impl Connection {
@@ -37,6 +37,13 @@ impl Connection {
         }
         self.presence.iter().find(|(_, p)| p.frame.is_some() && p.flying < FLYING).map(|(&peer, _)| peer)
     }
+}
+
+/// How far the drawing so far has gone to somebody who joins: its picture, and then the log.
+struct Sync {
+    canvas: Vec<u8>,
+    offset: usize,
+    entry: usize,
 }
 
 /// The newest unsent presence of one person, and how many were sent and not yet answered.
@@ -130,7 +137,7 @@ impl OutputQueues {
         if c.sync.is_some() {
             return Err(b"sync-in-progress");
         }
-        c.sync = Some((canvas, 0));
+        c.sync = Some(Sync { canvas, offset: 0, entry: 0 });
         Ok(())
     }
     pub fn syncing(&self, conn: u32) -> bool {
@@ -138,7 +145,9 @@ impl OutputQueues {
             .get(&conn)
             .is_some_and(|c| c.sync.is_some())
     }
-    pub fn fill_sync(&mut self, conn: u32) -> Result<(), &'static [u8]> {
+    /// Queue what comes next of the canvas that `start_sync` took, then of the host's `log`, which can
+    /// have grown since the last call, and then the `SyncEnd` that says that all of it is there.
+    pub fn fill_sync(&mut self, conn: u32, log: &[Message]) -> Result<(), &'static [u8]> {
         while self.queued(conn) < SYNC_LOW_WATER {
             let c = self
                 .connections
@@ -147,24 +156,25 @@ impl OutputQueues {
             if c.closed {
                 return Err(b"queue-full");
             }
-            let Some((canvas, offset)) = c.sync.as_mut() else {
+            let Some(sync) = c.sync.as_mut() else {
                 break;
             };
-            let message = if *offset == canvas.len() {
-                Message::SyncEnd
-            } else {
-                let end = (*offset + CHUNK).min(canvas.len());
-                let msg = Message::SyncChunk {
-                    offset: *offset as u32,
-                    data: canvas[*offset..end].to_vec(),
+            let frame = if sync.offset < sync.canvas.len() {
+                let end = (sync.offset + CHUNK).min(sync.canvas.len());
+                let chunk = Message::SyncChunk {
+                    offset: sync.offset as u32,
+                    data: sync.canvas[sync.offset..end].to_vec(),
                 };
-                *offset = end;
-                msg
-            };
-            if matches!(message, Message::SyncEnd) {
+                sync.offset = end;
+                wire::encode(&chunk)
+            } else if let Some(entry) = log.get(sync.entry) {
+                sync.entry += 1;
+                wire::encode(entry)
+            } else {
                 c.sync = None;
+                wire::encode(&Message::SyncEnd)
             }
-            let frame = wire::encode(&message).expect("sync chunk fits");
+            .expect("a chunk, and what the host admitted, fit");
             self.enqueue(conn, &frame)?;
         }
         Ok(())

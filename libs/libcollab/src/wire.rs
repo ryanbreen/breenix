@@ -162,6 +162,7 @@ pub enum Message {
         offset: u32,
         data: Vec<u8>,
     },
+    /// The drawing is whole: its picture came before this, and so did each `Apply` that the log had.
     SyncEnd,
     Op {
         local: u32,

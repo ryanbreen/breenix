@@ -2107,7 +2107,7 @@ mod tests {
             hear(&mut app, part);
             assert!(!app.join_on(at(ms)));
         }
-        assert_eq!(app.status(), "Joining: 100% of the drawing is here");
+        assert_eq!(app.status(), "Joining: 99% of the drawing is here");
         assert!(app.canvas().digest() == was.0 && !app.join_on(at(42_999)) && app.join_on(at(43_000)));
         assert_eq!(app.status(), "Could not join: the drawing stopped coming 15 seconds ago");
         assert!(unchanged(&app) && app.can_start_session() && app.takes_strokes() && app.can_undo());
@@ -2138,6 +2138,69 @@ mod tests {
         assert_eq!((app.status(), app.title().as_str()), ("The session has ended", "Gus Kit"));
         app.request_quit();
         assert!(app.quit);
+    }
+    /// A host's drawing is whole with the last of what was drawn in its session, and no sooner. It is shown
+    /// then and kept, also when the host closes right behind it or while a dialog here keeps it waiting.
+    #[test]
+    fn a_joined_drawing_is_shown_whole_and_outlives_its_host() {
+        let dir = std::env::temp_dir().join(format!("guskit-joined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let started = Instant::now();
+        let mut host = collab::Core::host("Father", Canvas::new(20, 10), 20, 10);
+        for x in 1..9 { host.submit(DrawOp::Pencil { x0: x, y0: 2, x1: x, y1: 7, color: [x as u8, 0, 0] }); }
+        let mut hello = collab::Core::join("Child");
+        host.connect(7);
+        carry(&mut hello, 1, &mut host, 7);
+        let mut sent = Sent::default();
+        while host.pending(7) { host.flush(7, &mut sent); }
+        let begin = |app: &mut App, bytes: &[u8]| {
+            let mut core = collab::Core::join("Child");
+            core.receive(1, bytes);
+            app.joining = Some(Joining::new(collab::session_fixture(core), started));
+        };
+        let own = |file: &str| unsaved_app(PathBuf::from(file)).0;
+
+        // All of the picture and all but the last of what was drawn on it.
+        let mut app = own("/nowhere/cat.png");
+        let was = app.canvas().digest();
+        begin(&mut app, &sent.0[..sent.0.len() - 1]);
+        assert!(!app.join_on(started));
+        assert_eq!(app.status(), "Joining: 99% of the drawing is here");
+        assert!(app.join_on(started + joining::PATIENCE) && app.canvas().digest() == was);
+        assert_eq!(app.status(), "Could not join: the drawing stopped coming 15 seconds ago");
+
+        for (waits, reason, status) in [(false, "disconnected", "The session has ended"), (true, "disconnected", "The session has ended"), (true, "receive", "The session has ended: the connection broke")] {
+            let mut app = own("/nowhere/cat.png");
+            app.keeper = Keeper::new(dir.join(versions::FOLDER));
+            begin(&mut app, &sent.0);
+            if waits {
+                app.action(SAVE_AS);
+                assert!(app.picker.is_some() && !app.join_on(started));
+            }
+            app.joining.as_mut().unwrap().session.core.closed(1, reason);
+            if waits {
+                assert!(!app.join_on(started) && app.joining.is_some() && app.canvas().digest() == was);
+                app.picker_event(PickerEvent::Cancel);
+            }
+            assert!(app.join_on(started) && app.joining.is_none());
+            assert_eq!((app.canvas().digest(), app.status(), app.title().as_str()), (host.model.canvas.digest(), status, "Gus Kit"));
+            assert!(app.dirty() && app.can_start_session());
+            app.keep_session();
+            app.keeper.finish().unwrap();
+            let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| {
+                let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(e.unwrap().path()).run() else { panic!() };
+                image.digest()
+            }).collect();
+            assert!(kept.len() == 2 && kept.contains(&was) && kept.contains(&host.model.canvas.digest()));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+    /// What a side of a session sent.
+    #[derive(Default)]
+    struct Sent(Vec<u8>);
+    impl libcollab::queue::Transport for Sent {
+        type Error = ();
+        fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> { self.0.extend_from_slice(bytes); Ok(bytes.len()) }
     }
     /// What was begun in a session and finished after its end is a step of undo like any other, and so
     /// is what this user drew before that.

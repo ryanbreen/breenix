@@ -1,5 +1,5 @@
 //! A join on its way. The window keeps its own drawing until the host's is here, so a join that fails has
-//! nothing to put back.
+//! nothing to put back. A drawing that is all here is shown, also when its session has ended by then.
 use super::collab::{plain, Session};
 use std::time::{Duration, Instant};
 
@@ -25,8 +25,9 @@ impl Joining {
         let (model, arrived) = (&self.session.core.model, self.session.core.arrived);
         if arrived != self.arrived { (self.heard, self.arrived) = (now, arrived); }
         if let Some(percent) = self.session.core.share() { self.status = format!("Joining: {percent}% of the drawing is here"); }
+        // The host can close the session right behind its drawing, or while a dialog keeps that waiting here.
+        if model.complete { return Step::Joined; }
         let why = match model.state {
-            "connected" => return Step::Joined,
             "disconnected" => match (model.reason.as_deref().unwrap_or_default(), arrived) {
                 ("receive" | "send", 0) => "nobody answers at that address",
                 ("disconnected", 0) => "nobody hosts a session there",

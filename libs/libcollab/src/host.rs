@@ -252,10 +252,10 @@ impl HostCore {
                             out,
                         );
                     }
-                    Self::frame(conn, Message::SyncEnd, out);
                     for entry in &self.log {
                         Self::frame(conn, entry.clone(), out);
                     }
+                    Self::frame(conn, Message::SyncEnd, out);
                 }
                 out.push(Output::Event(Event::PeerJoined {
                     peer,

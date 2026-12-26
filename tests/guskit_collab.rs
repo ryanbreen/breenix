@@ -86,21 +86,29 @@ fn lazy_sync_keeps_live_operations_ordered_and_publishes_peer_identity() {
     join(&mut host,7,"Guest");
     let mut peer=Core::join("Guest");
     let mut sink=Slow(Vec::new(),false);
+    let mut before_the_last=Vec::new();
     for i in 0..400 {
         if i==2 { host.submit(pencil(1,[4,5,6])); }
         sink.1=false; host.flush(7,&mut sink);
         assert!(host.queues.queued(7)<=QUEUE_LIMIT);
-        for part in sink.0.chunks(137) { peer.receive(1,part); }
+        for part in sink.0.chunks(137) {
+            before_the_last.push((peer.model.state,peer.model.complete,peer.share()));
+            peer.receive(1,part);
+        }
         sink.0.clear();
         if !host.pending(7) { break; }
     }
     assert!(!host.pending(7));
+    // Nobody takes it for whole before the last stroke is there too.
+    assert!(before_the_last.iter().all(|&(state,complete,share)|state!="connected" && !complete && share<Some(100)));
+    assert!(peer.model.complete && peer.share()==Some(100));
     assert_eq!(peer.model.canvas.pixels(),host.model.canvas.pixels());
     let n=node::collab([0;4],&peer.model);
     assert_eq!(n.value["peers"],json!([{"id":0,"name":"Host"}]));
     assert_eq!(n.value["applied"],json!([1,2]));
     assert_eq!(n.value["state"],"connected");
     peer.submit(pencil(3,[7,8,9])); peer.closed(1,"disconnected");
+    assert!(peer.model.complete);
     assert_eq!(peer.model.status,"The session has ended");
     assert_eq!(node::collab([0;4],&peer.model).value["submitted"],json!([{"id":1,"refused":"disconnected"}]));
 }

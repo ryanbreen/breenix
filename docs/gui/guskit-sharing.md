@@ -31,10 +31,17 @@ launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 These permission and firewall decisions are made by the operator in macOS.
 
 While Gus Kit joins, the window keeps its own drawing, which cannot be changed, and the status line says how much
-of the host's picture has come. That drawing takes the window over once all of it is here. A join that nothing
-answers for 15 seconds, or whose drawing stops coming for as long, is given up. The status line says why, and the
-window is as it was: its drawing, its file, and its steps of undo. A drawing that comes slowly is no error.
-(`userspace/programs/src/guskit/joining.rs`)
+of the host's picture has come. That drawing takes the window over once all of it is here, with all that was drawn
+in the session so far. A join that nothing answers for 15 seconds, or whose drawing stops coming for as long, is
+given up. The status line says why, and the window is as it was: its drawing, its file, and its steps of undo. A
+drawing that comes slowly is no error. (`userspace/programs/src/guskit/joining.rs`)
+
+While a dialog is open or a file is being saved, a drawing that has come waits until that is done. It is shown also
+when the host has closed the session by then, and the status line says that the session has ended.
+
+The host's last message of a drawing, `SyncEnd`, says that all of it is there. A Gus Kit from before 26 December
+2026 sends it after the picture and before the strokes of the session. Who joins such a host sees the picture
+first and then the strokes, and lacks the rest of them if the connection stops in between.
 
 Both sides need the same version of the session protocol, which is 4
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
