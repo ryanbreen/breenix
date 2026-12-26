@@ -233,7 +233,8 @@ impl Canvas {
                 for pixel in self.pixels_mut()[colors].chunks_exact_mut(3) { pixel.copy_from_slice(&color); }
             }
         } else {
-            for x in columns { self.put(x.into(), y.into(), paint.fill(x, y)); }
+            let row: Vec<u8> = columns.flat_map(|x| paint.fill(x, y)).collect();
+            if self.pixels[colors.clone()] != row { self.pixels_mut()[colors].copy_from_slice(&row); }
         }
         if self.layer.is_some() || paint.material() != 0 { for i in cells { self.set_material(i, paint.material()); } }
     }
@@ -327,11 +328,23 @@ impl Canvas {
             let run = next..next + count;
             next = run.end;
             if level == 0 { continue; }
+            if level == 15 {
+                // All of a pixel is the paint's, a row at a time.
+                let mut from = run.start;
+                while from < run.end {
+                    let (row, column) = (from / width, from % width);
+                    let to = run.end.min((row + 1) * width);
+                    let within = |at: i32| at.clamp(0, self.width as i32);
+                    let (py, left, right) = (y + row as i32, within(x + column as i32), within(x + (column + to - from) as i32));
+                    if (0..self.height as i32).contains(&py) && left < right { self.paint_row((py, left..right), paint); }
+                    from = to;
+                }
+                continue;
+            }
             for i in run {
                 let (px, py) = (x + (i % width) as i32, y + (i / width) as i32);
                 if px < 0 || py < 0 || px as usize >= self.width || py as usize >= self.height { continue; }
                 let at = py as usize * self.width + px as usize;
-                if level == 15 { self.put_fill(px, py, paint); continue; }
                 if paint.material() != 0 || self.materials().is_some_and(|m| m[at] != 0) {
                     if level >= 8 { self.put_fill(px, py, paint); }
                     continue;

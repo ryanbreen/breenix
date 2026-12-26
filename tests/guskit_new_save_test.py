@@ -40,6 +40,9 @@ def stand_ins(source, methods):
     for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
     methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
+    # Nor do they have templates: a new drawing is bare paper.
+    methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
+    methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')
     # No session here has an answer to wait for.
     return methods + '\nfn whole(&self)->&Canvas {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
 
@@ -82,7 +85,7 @@ fn finish_file(app:&mut App) {
 class NewSave(unittest.TestCase):
     def test_new_does_not_replace_opened_image_or_existing_untitled(self):
         source = (ROOT / 'userspace/programs/src/guskit.rs').read_text()
-        methods = file_methods(source, ['action', 'perform', 'open_file', 'save', 'save_to'])
+        methods = file_methods(source, ['action', 'perform', 'begin', 'open_file', 'save', 'save_to'])
         run_host(self, r'''
 #[cfg(test)] mod check {
 use std::path::{Path,PathBuf};

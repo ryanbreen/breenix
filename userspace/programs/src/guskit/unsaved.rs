@@ -7,7 +7,11 @@ use libbui::{Rect, Theme};
 
 /// What the person asked for when the drawing had unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pending { Quit, New, Open, OpenVersion, Join }
+pub enum Pending {
+    Quit, New, Open, OpenVersion, Join,
+    /// A new drawing from the template at that place in `templates::TEMPLATES`.
+    Template(usize),
+}
 
 /// Where the question stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
