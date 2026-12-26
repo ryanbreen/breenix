@@ -51,7 +51,7 @@ Whether there is something to save goes by `Drawing::state`, a SHA-256 of the pa
 drawings with the same pixels can differ: one has a shape that lies hidden behind another.
 
 These are no things and cannot be selected: a picture from elsewhere or from an older Gus Kit, which is the paper that
-new shapes lie on, and what Fill poured on open paper.
+new shapes lie on, what Fill poured on open paper, and the background Saturn Night ([Templates in Gus Kit](guskit-templates.md#a-background)).
 
 ## The limit
 

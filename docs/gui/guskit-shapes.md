@@ -72,4 +72,4 @@ tool, or a place that nothing of the canvas is near, and it changes nothing then
 thick line near the edge reaches past it and is cut off there. What the others see while a shape is drawn carries the
 same fields.
 
-Both sides need version 5 of the session protocol ([Sharing a Gus Kit canvas](guskit-sharing.md)).
+Both sides need the same version of the session protocol ([Sharing a Gus Kit canvas](guskit-sharing.md)).
