@@ -16,8 +16,8 @@ struct KernelSpace;
 /// The kernel image's VA ranges, from its linker symbols.
 #[cfg(target_arch = "aarch64")]
 fn image() -> [(u64, u64); 2] {
-    // SAFETY: [local] each is a one-byte symbol of the linker script. No
-    // code here reads one; `addr_of!` takes its address, which is safe.
+    // SAFETY: each is a one-byte symbol of the linker script. No code here
+    // reads one; `addr_of!` takes its address, which is safe.
     extern "C" {
         static __kernel_virt_start: u8;
         static __kernel_writable_end: u8;
@@ -35,8 +35,8 @@ fn image() -> [(u64, u64); 2] {
 /// The kernel image's VA ranges, from its linker symbols.
 #[cfg(target_arch = "x86_64")]
 fn image() -> [(u64, u64); 2] {
-    // SAFETY: [local] each is a one-byte symbol of the linker. No code here
-    // reads one; `addr_of!` takes its address, which is safe.
+    // SAFETY: each is a one-byte symbol of the linker. No code here reads
+    // one; `addr_of!` takes its address, which is safe.
     extern "C" {
         static __ehdr_start: u8;
         static _end: u8;
@@ -149,8 +149,8 @@ impl DmaBuffer {
         (self.virt(), self.bus)
     }
 
-    /// Return the buffer's frames. The device must no longer use them: that
-    /// is I6 in docs/UNSAFE.md, and nothing here can check it.
+    /// Return the buffer's frames. The device must no longer use them, which
+    /// each driver answers for: nothing here can check it.
     pub fn free(self) {
         for index in 0..self.frames as u64 {
             let frame = super::PhysFrame::containing_address(super::PhysAddr::new(self.phys + index * 4096));
@@ -174,8 +174,8 @@ pub fn alloc(bytes: usize, limit: Limit) -> Option<DmaBuffer> {
         return None;
     };
     let virt = offset + phys;
-    // SAFETY: [I2 I3 I5 I11] `allocate_dma_run` just claimed these `frames`
-    // frames, one after another, for this call alone.
+    // SAFETY: `allocate_dma_run` just claimed these `frames` frames, one after
+    // another, for this call alone, and the direct map holds them, writable.
     unsafe { core::ptr::write_bytes(virt as *mut u8, 0, frames * 4096) };
     #[cfg(target_arch = "aarch64")]
     let bus = crate::platform_config::kernel_va_to_ipa(virt);

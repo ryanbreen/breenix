@@ -91,7 +91,7 @@ impl SiteSlot {
 
     #[inline]
     fn get(&self) -> Option<&'static Location<'static>> {
-        // SAFETY: [local] the pointer is null, or `enter` made it from a
+        // SAFETY: the pointer is null, or `enter` made it from a
         // `&'static Location`.
         unsafe { self.0.load(Ordering::Acquire).as_ref() }
     }
@@ -559,8 +559,8 @@ pub fn init(memory_regions: &'static MemoryRegions) {
 
     struct DirectMap(u64);
 
-    // SAFETY: [A2] the sum is the page's address in the bootloader's map of
-    // physical memory, which the kernel keeps.
+    // SAFETY: the sum is the page's address in the bootloader's map of
+    // physical memory, which is writable and which the kernel keeps.
     unsafe impl RangeStorage for DirectMap {
         fn storage_page(&self, phys: u64) -> Option<NonNull<u8>> {
             NonNull::new(self.0.checked_add(phys)? as *mut u8)
@@ -1121,8 +1121,7 @@ pub(crate) fn deallocate_leaf_frame(frame: PhysFrame) -> ReturnOutcome {
 /// refusal leaks rather than risking reuse by two owners. The generation is
 /// the one the frame has now, so a second return is refused only until the
 /// frame is given out again. After that it takes the frame from its new
-/// owner: each caller answers for the frame being its own (I5 in
-/// docs/UNSAFE.md).
+/// owner: each caller answers for the frame being its own.
 pub fn deallocate_frame(frame: PhysFrame) {
     // Don't deallocate frames below the low memory floor
     if frame.start_address().as_u64() < LOW_MEMORY_FLOOR {
@@ -1488,8 +1487,8 @@ fn short_source_path(file: &'static str) -> &'static str {
 /// A wrapper that allows using the global frame allocator with the mapper
 pub struct GlobalFrameAllocator;
 
-// SAFETY: [A3 I2 I3 I5] each frame comes from `allocate_claimed`, which
-// returns it only after its claim.
+// SAFETY: each frame comes from `allocate_claimed`, which takes it off a free
+// list and returns it only after its claim, so nobody else has it.
 unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAllocator {
     #[track_caller]
     fn allocate_frame(&mut self) -> Option<PhysFrame> {

@@ -232,8 +232,9 @@ pub fn from_hardware_config(
         };
         page = next;
     }
-    // SAFETY: [A2 I7] each page of `address` passed the probe above, and the
-    // checks before it refused an empty map and one at 0. `bytes` is gone when
+    // SAFETY: each page of `address` passed the probe above, and the checks
+    // before it refused an empty map and one at 0. The set takes no page of
+    // the map for storage while `bytes` is in use, and `bytes` is gone when
     // this function returns.
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(memory.map_buffer(address).as_ptr(), address.len() as usize)

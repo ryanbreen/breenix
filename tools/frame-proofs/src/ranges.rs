@@ -10,7 +10,7 @@ const MOST: usize = RANGES + 1;
 
 #[repr(align(4096))]
 struct Backing(core::cell::UnsafeCell<[u8; PAGE_SIZE as usize]>);
-// SAFETY: [local] each proof is one thread.
+// SAFETY: each proof is one thread.
 unsafe impl Sync for Backing {}
 static BACKING: Backing = Backing(core::cell::UnsafeCell::new([0; PAGE_SIZE as usize]));
 

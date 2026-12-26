@@ -109,8 +109,9 @@ impl RangeSet {
     /// entries. It is not in the set, or the caller removes it next (`grow`),
     /// and `insert` leaves it out of each range that comes later.
     fn append_page(&mut self, phys: u64, address: NonNull<u8>) {
-        // SAFETY: [A1 A2 I1 I10] `address` is a whole page that this set alone
-        // takes, for good, and a `Page` fits in it.
+        // SAFETY: `phys` is a page of free RAM, and `address` is where it is
+        // mapped writable. This set alone takes it, for good, and a `Page`
+        // fits in it.
         let page = unsafe {
             let page = address.cast::<Page>();
             page.write(Page { next: None, phys, entries: [Entry::EMPTY; ENTRIES_PER_PAGE] });

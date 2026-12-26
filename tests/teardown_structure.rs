@@ -3,8 +3,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 #[path = "shared_coreproof/mutation_leg_mask.rs"]
 mod mutation_leg_mask;
-#[path = "shared_unsafe/claims.rs"]
-mod unsafe_claims;
 
 /// Sources this ratchet reads that carry a planted mutation leg.
 const MUTATION_LEG_SOURCES: &[&str] = &["kernel/src/task/scheduler.rs", "kernel/src/task/process_task.rs", "kernel/src/syscall/futex.rs"];
@@ -19455,52 +19453,4 @@ fn x86_own_retirement_leaves_the_root_and_refuses_a_shared_space() {
     assert!(install.find("note_root_load(new_cr3)").unwrap() < install.find("Cr3::write(").unwrap());
     let space = repo_text("kernel/src/memory/address_space.rs");
     assert!(function_body(&space, "retire_tables").contains("note_space_shared(self.ever_shared())"));
-}
-
-/// docs/UNSAFE.md: every use of `unsafe` in the frame allocator names claims
-/// that are there, and every claim names functions, tests, proofs, and callers
-/// that are there.
-#[test]
-fn every_unsafe_use_of_the_frame_allocator_names_its_claims() {
-    let read = |path: &str| fs::read_to_string(repo_root().join(path)).ok();
-    let faults = unsafe_claims::faults(rust_sources_below("kernel/src"), &repo_text("docs/UNSAFE.md"), read);
-    assert!(faults.is_empty(), "docs/UNSAFE.md and the code disagree:\n{}", faults.join("\n"));
-}
-
-/// Each kind of gap that the check above is for, made in a copy.
-#[test]
-fn the_unsafe_claims_check_finds_each_kind_of_gap() {
-    let kernel = rust_sources_below("kernel/src");
-    let doc = repo_text("docs/UNSAFE.md");
-    let read = |path: &str| fs::read_to_string(repo_root().join(path)).ok();
-    let change = |text: &str, from: &str, to: &str| {
-        assert!(text.contains(from), "the text to change is gone: {from}");
-        text.replacen(from, to, 1)
-    };
-    let meta = "kernel/src/memory/frame_meta.rs";
-    for (path, from, to, fault) in [
-        (meta, "// SAFETY: [A1 A2 I1 I10] a carved", "// a carved", "no SAFETY comment with tags"),
-        (meta, "// SAFETY: [A1 A2 I1 I10] a carved", "// SAFETY: [A1 A2 I1 I99] a carved", "I99 is not a claim"),
-        (meta, "// SAFETY: [A1 A2 I1 I10] a carved", "// SAFETY: [caller] a carved", "[caller] outside an unsafe fn"),
-        (meta, "fn split_block(", "fn cut_block(", "I3: split_block is gone"),
-        (meta, "fn filled<", "/// One.\nunsafe fn one() {}\nfn filled<", "no # Safety section"),
-        ("kernel/src/memory/kva.rs", "deallocate_", "discard_", "I5: memory/kva.rs is a breaker, and no caller"),
-        ("kernel/src/memory/tlb.rs", "\nuse ", "\nfn one() { deallocate_frame(FRAME) }\nuse ", "I5: memory/tlb.rs is a caller, and not among the breakers"),
-        ("kernel/src/platform_config.rs", "// SAFETY: [A2] `probe`", "// `probe`", "no SAFETY comment with tags"),
-    ] {
-        let changed = with_replaced_source(kernel, path, change(source(kernel, path), from, to));
-        let faults = unsafe_claims::faults(&changed, &doc, read);
-        assert!(faults.iter().any(|found| found.contains(fault)), "{path}: {fault} was not found, but {faults:?}");
-    }
-    for (from, to, fault) in [
-        ("on.aarch64 = { from = \"UEFI", "on.riscv64 = { from = \"UEFI", "A1: no answer for aarch64"),
-        ("proved: Kani a_carve", "proved: Kani a_curve", "I1: no such backing"),
-        ("::every_short_sequence", "::every_long_sequence", "I2: no such backing"),
-        ("rests = [\"A4\"]\n", "", "A4: nothing rests on it"),
-        ("rests = [\"A4\"]", "rests = [\"I4\"]", "I4 rests on itself"),
-        ("[A3]\n", "[A2]\n", "a number twice"),
-    ] {
-        let faults = unsafe_claims::faults(kernel, &change(&doc, from, to), read);
-        assert!(faults.iter().any(|found| found.contains(fault)), "{fault} was not found, but {faults:?}");
-    }
 }

@@ -15,8 +15,7 @@
 //! 30-bit generation, a return must present it, and a refused return leaks the
 //! frame rather than risking two owners. A caller that keeps only the frame's
 //! number has the present generation read for it (`frame_allocator.rs`), so
-//! its late second return, after the frame has a new owner, is not refused
-//! (I5 in docs/UNSAFE.md).
+//! its late second return, after the frame has a new owner, is not refused.
 //! claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs lease_refusals_match_the_old_ledger_seed_5eede103. The buddy's free lists are threaded through the
 //! entries (`buddy.rs`), so a return needs no capacity and is always recorded.
 //! Blocks of 2^n frames have their own lease, `BlockLease`, with a two-pass
@@ -52,8 +51,8 @@ const NO_FRAME: u64 = u64::MAX;
 /// on a page-cache LRU list, both (E3 plan 4.4). The last 32 bytes are the
 /// page-cache descriptor fields of E3 plan 4.4, which E1 5.7 reserved.
 ///
-/// Each field is atomic, so a race on one is not undefined behavior. Who may
-/// write what, and when, is I3, I4, and I8 in docs/UNSAFE.md.
+/// Each field is atomic, so a race on one is not undefined behavior.
+/// docs/UNSAFE.md says who may write what, and when.
 #[repr(C, align(64))]
 pub struct FrameMeta {
     /// Two state bits and a 30-bit generation that each claim raises by one.
@@ -594,7 +593,7 @@ impl FrameMetaMap {
     /// read the other's, the four operations `SeqCst`: this step writes the state word
     /// and `free_finish` reads `leaf_refs`; `leaf_count` writes `leaf_refs`
     /// and `leaf_confirm` reads the state word. So at least one side reads what
-    /// the other wrote or a later value (A4 in docs/UNSAFE.md): the acquire
+    /// the other wrote or a later value: the acquire
     /// backs out of a free frame, or the return finds the
     /// reference and moves the frame back (the store-then-load pattern of Dekker's
     /// mutual exclusion, Dijkstra EWD123, 1965; Lamport 1979 defines the
@@ -602,7 +601,7 @@ impl FrameMetaMap {
     ///
     /// Until `free_finish` the frame reads free although its owner may keep
     /// it, and a claim would succeed. It is on no free list then, and only
-    /// a frame just taken off one is claimed (I3).
+    /// a frame just taken off one is claimed.
     pub fn free_begin(&self, pfn: u64, generation: Option<u32>) -> Result<FreeStep, ReturnOutcome> {
         let meta = self.entry(pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
         loop {
@@ -753,10 +752,10 @@ impl FrameMetaMap {
     }
 
     /// Mark a live frame that nothing maps as one whose mappings are not
-    /// counted. Nothing takes the mark away, so the frame is never given back
-    /// (I9 in docs/UNSAFE.md): a return could not know about a mapping, or
-    /// about one that `acquire_leaf` has allowed and that is not in its table
-    /// yet. `Ok(false)` means the frame is not allocator memory.
+    /// counted. Nothing takes the mark away, so the frame is never given
+    /// back: a return could not know about a mapping, or about one that
+    /// `acquire_leaf` has allowed and that is not in its table yet.
+    /// `Ok(false)` means the frame is not allocator memory.
     pub fn mark_external(&self, pfn: u64) -> Result<bool, &'static str> {
         let Some(meta) = self.entry(pfn) else {
             return Ok(false);
@@ -922,8 +921,8 @@ impl Pool {
     /// Add the page that `build` just carved, at the address `storage_page`
     /// gave for it.
     fn put(&mut self, page: NonNull<u8>) {
-        // SAFETY: [A1 A2 I1 I10] a carved page is the pool's alone, and its
-        // first word can hold the link.
+        // SAFETY: a carved page is free RAM, mapped writable, and the pool's
+        // alone, and its first word can hold the link.
         unsafe { page.cast::<Option<NonNull<u8>>>().write(self.head) };
         self.head = Some(page);
         self.count += 1;
@@ -933,8 +932,9 @@ impl Pool {
     fn take<T>(&mut self) -> Result<&'static mut MaybeUninit<T>, RangeError> {
         const { assert!(size_of::<T>() <= PAGE_SIZE as usize && align_of::<T>() <= PAGE_SIZE as usize) };
         let page = self.head.ok_or(RangeError::NoFit)?;
-        // SAFETY: [A1 A2 I1 I10] `put` wrote the link, this takes the page off
-        // the list, and the reference is the only one made to it.
+        // SAFETY: `put` was given a mapped, writable page of the pool's own and
+        // wrote the link. This takes the page off the list, for good, and the
+        // reference is the only one made to it.
         let (next, page) = unsafe {
             (page.cast::<Option<NonNull<u8>>>().read(), &mut *page.cast::<MaybeUninit<T>>().as_ptr())
         };

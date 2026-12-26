@@ -1,9 +1,10 @@
 //! Proofs with Kani of parts of the frame allocator, over the kernel's own
 //! files. Each file includes its proofs from here when Kani compiles it, so
-//! they reach what is private there. docs/UNSAFE.md names the claims that
-//! rest on them, and what they leave out.
+//! they reach what is private there. docs/UNSAFE.md says what they show and
+//! what they leave out.
 //!
-//! `cargo kani --harness NAME` in this directory runs one.
+//! `cargo kani` in this directory runs them all, and `cargo kani --harness
+//! NAME` runs one.
 #![allow(dead_code, unused_imports)]
 
 #[path = "../../../kernel/src/memory/boot_ranges.rs"]

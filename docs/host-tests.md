@@ -128,8 +128,8 @@ returns, and every short sequence of operations on 8 frames; `tests/buddy_runs.r
 limit), and the driver call guard (`tests/driver_dma.rs`: each driver takes device memory through `dma::alloc`).
 Run them with
 `cargo test --manifest-path tools/kmem-host-tests/Cargo.toml`. What the frame allocator's unsafe
-code assumes, and which of these tests and Kani proofs (`tools/frame-proofs`) stand behind each
-assumption, is in `docs/UNSAFE.md`. The block-cache shrinker's
+code relies on, and how to run its Kani proofs (`tools/frame-proofs`), is in
+[UNSAFE.md](UNSAFE.md). The block-cache shrinker's
 test is in `block-host-tests`.
 
 The page cache's pure modules (`docs/plans/e3-page-cache.md`, E3-1) are the radix
