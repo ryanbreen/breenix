@@ -104,7 +104,7 @@ impl Picker {
     fn tree_nodes(&self,key:&str,parent:Option<&str>,_:Rect)->Vec<libbui::tree::Node> {
         let r=[self.rect.x as i64,self.rect.y as i64,self.rect.w as i64,self.rect.h as i64];
         vec![libbui::tree::Node{key:key.into(),parent:parent.map(Into::into),role:libbui::tree::Role::Dialog,name:"Open".into(),
-            value:serde_json::Value::Null,bounds:r,clip:r,flags:vec![]}]
+            value:libjson::Value::Null,bounds:r,clip:r,flags:vec![]}]
     }
 }
 use libbui::widget::dialog::Dialog;
@@ -119,14 +119,14 @@ fn session_form()->libbui::widget::form::Form {
 }
 impl SessionDialog {
     fn nodes(&self,message:&str,window:Rect,scale:i32)->Vec<libbui::tree::Node> {
-        node::dialog(self.dialog.tree_nodes("session-dialog",Some("root"),window),"session-dialog",&["session-address","session-name"],serde_json::json!({"status":message}),scale)
+        node::dialog(self.dialog.tree_nodes("session-dialog",Some("root"),window),"session-dialog",&["session-address","session-name"],libjson::json!({"status":message}),scale)
     }
 }
 mod unsaved { pub struct Question {pub dialog:libbui::widget::dialog::Dialog} impl Question {pub fn shown(&self)->bool {true}} }
 // CANVAS_MODULE
 use canvas::Canvas;
 struct Model {name:String,state:String}
-impl node::Collaboration for Model {fn collab_value(&self)->serde_json::Value {serde_json::Value::Null}}
+impl node::Collaboration for Model {fn collab_value(&self)->libjson::Value {libjson::Value::Null}}
 struct Core {model:Model}
 struct Session {core:Core}
 // Nobody else is in these windows' sessions.

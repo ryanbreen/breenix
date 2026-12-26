@@ -341,7 +341,7 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
     }
     let rows = format!("{key}/rows");
     let mut list = node(&rows, Some(key), Role::List, "Files", b.layout.list, clip);
-    list.value = serde_json::json!({ "rows": b.model.rows.len(), "scroll": b.rows.scroll(), "hidden": b.model.show_hidden });
+    list.value = libjson::json!({ "rows": b.model.rows.len(), "scroll": b.rows.scroll(), "hidden": b.model.show_hidden });
     out.push(list);
     let view = b.layout.list.intersection(clip);
     for row in b.rows.visible() {
@@ -353,7 +353,7 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
                 let Some(e) = b.model.entry(&info) else { continue };
                 let full = path::join(b.model.folder_path(info.folder), &e.name);
                 let mut n = node(&k, Some(&rows), Role::Listitem, &name(&e.name), r, view);
-                n.value = serde_json::json!({ "path": name(&full), "depth": info.depth, "folder": e.is_dir });
+                n.value = libjson::json!({ "path": name(&full), "depth": info.depth, "folder": e.is_dir });
                 flag(&mut n, Flag::Selected, b.selection.contains(&full));
                 flag(&mut n, Flag::Expanded, e.is_dir && b.model.is_expanded(&full));
                 flag(&mut n, Flag::Enabled, b.allowed(e));

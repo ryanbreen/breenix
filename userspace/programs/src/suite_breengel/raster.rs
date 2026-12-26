@@ -66,7 +66,7 @@ pub(crate) const TEXT: &[Case] = &[
     pictured!("bitmap-glyph", "The built-in 5x7 font draws 'A' exactly as its table defines it", text_bitmap_glyph),
     pictured!("bitmap-scale", "Scale 3 turns each glyph pixel into a 3x3 block", text_bitmap_scale),
     pictured!("bitmap-unknown", "A byte without a glyph draws the contract's replacement box", text_bitmap_unknown),
-    pictured!("noto-ascii", "noto-sans-mono-bitmap draws every printable ASCII character matching its reference cell", text_noto_ascii),
+    pictured!("noto-ascii", "The console font draws every printable ASCII character matching its reference cell", text_noto_ascii),
     pictured!("noto-coverage", "Bitmap coverage blends with the background by the alpha contract", text_noto_coverage),
     pictured!("ttf-glyph", "DejaVu Sans Mono \"Hg\" at 16 px matches its reviewed reference", text_ttf_glyph),
     pictured!("ttf-sizes", "One string at 8, 12, 16, 24 and 48 px matches each size's reviewed reference", text_ttf_sizes),
@@ -1576,14 +1576,14 @@ fn text_bitmap_unknown() -> CaseResult {
 }
 
 fn text_noto_ascii() -> CaseResult {
-    use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
+    use console_font::{FontWeight, RasterHeight};
     for ch in (0x20u8..0x7F).map(char::from) {
-        let raster = get_raster(ch, FontWeight::Regular, RasterHeight::Size16)
-            .ok_or_else(|| format!("the crate has no raster for {ch:?}")).cite("8.2")?;
+        let raster = console_font::glyph(ch, FontWeight::Regular, RasterHeight::Size16)
+            .ok_or_else(|| format!("the font has no cell for {ch:?}")).cite("8.2")?;
         let g = white_on_black(16, 20, |fb| bitmap_font::draw_char(fb, ch, 0, 2, WHITE));
         for y in 0..20 {
             for x in 0..16 {
-                let want = if y >= 2 && y - 2 < raster.raster().len() && x < raster.width() { raster.raster()[y - 2][x] } else { 0 };
+                let want = if y >= 2 { raster.coverage(x, y - 2) } else { 0 };
                 let [r, gr, b] = g.rgb(x, y);
                 if [r, gr, b] != [want; 3] {
                     return at("8.2", format!("{ch:?}: pixel ({x},{y}) is #{r:02x}{gr:02x}{b:02x}, the reference cell has coverage {want}"));
@@ -1600,14 +1600,14 @@ fn div255(x: u32) -> u8 {
 }
 
 fn text_noto_coverage() -> CaseResult {
-    use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
+    use console_font::{FontWeight, RasterHeight};
     let (fg, bg) = (Color::rgb(200, 100, 50), Color::rgb(20, 40, 60));
     for ch in ['@', 'g', 'W', '%', '&'] {
-        let raster = get_raster(ch, FontWeight::Regular, RasterHeight::Size16).unwrap();
+        let raster = console_font::glyph(ch, FontWeight::Regular, RasterHeight::Size16).unwrap();
         let mut g = Drawn::bgrx(16, 16);
         g.reset(bg);
         bitmap_font::draw_char(&mut g.fb(), ch, 0, 0, fg);
-        for (y, row) in raster.raster().iter().enumerate().take(16) {
+        for (y, row) in raster.rows().enumerate().take(16) {
             for (x, &a) in row.iter().enumerate().take(raster.width().min(16)) {
                 let a = a as u32;
                 let want = Color::rgb(div255(fg.r as u32 * a + bg.r as u32 * (255 - a)),

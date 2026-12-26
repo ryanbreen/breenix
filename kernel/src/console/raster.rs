@@ -1,8 +1,6 @@
 //! Attributed console cells as RGB pixels, sized by the console contract.
 
-use noto_sans_mono_bitmap::{
-    get_raster, get_raster_width, FontWeight, RasterHeight, RasterizedChar,
-};
+use console_font::{FontWeight, Glyph, RasterHeight};
 
 use super::boxdraw;
 use super::grid::{Cell, BOLD, UNDERLINE};
@@ -108,7 +106,7 @@ impl Font {
     pub fn loaded(&self) -> bool { self.bitmap_height != 0 }
 
     pub fn glyph_width(&self) -> usize {
-        if self.bitmap_height != 0 { 8 } else { get_raster_width(WEIGHT, self.size) }
+        if self.bitmap_height != 0 { 8 } else { self.size.width() }
     }
 
     pub fn glyph_height(&self) -> usize {
@@ -121,7 +119,7 @@ impl Font {
     }
 
     /// Font data is shared with the read-back check, including its bold weight.
-    fn glyph(&self, cell: Cell) -> RasterizedChar {
+    fn glyph(&self, cell: Cell) -> Glyph {
         let weight = if cell.flags & BOLD != 0 {
             FontWeight::Bold
         } else {
@@ -132,8 +130,8 @@ impl Font {
             0x00ad => '-', // A soft hyphen has the hyphen shape in this fixed grid.
             _ => cell.character(),
         };
-        get_raster(character, weight, self.size)
-            .or_else(|| get_raster('?', weight, self.size))
+        console_font::glyph(character, weight, self.size)
+            .or_else(|| console_font::glyph('?', weight, self.size))
             .expect("the console font has '?'")
     }
 }
@@ -328,8 +326,8 @@ pub fn draw_text(frame: &mut [u8], layout: &Layout, row: usize, text: &[Cell],
                 } else if (0x2500..=0x257f).contains(&glyph) {
                     boxdraw::coverage(glyph, width, font.line_height(), dx, dy)
                 } else if dy < font.glyph_height() {
-                    let image = raster.as_ref().unwrap().raster();
-                    image[dy * image.len() / font.glyph_height()][dx * image[0].len() / width]
+                    let image = raster.as_ref().unwrap();
+                    image.row(dy * image.height() / font.glyph_height())[dx * image.width() / width]
                 } else {
                     0
                 };
@@ -376,9 +374,8 @@ pub fn expected_text(font: Font, text: &[Cell], cursor: Option<usize>, x: usize,
         )
     } else if y < font.glyph_height() {
         let glyph = font.glyph(Cell { glyph: face.position(cell.glyph), ..cell });
-        let image = glyph.raster();
-        image[y * image.len() / font.glyph_height()]
-            [(x % font.glyph_width()) * image[0].len() / font.glyph_width()]
+        glyph.row(y * glyph.height() / font.glyph_height())
+            [(x % font.glyph_width()) * glyph.width() / font.glyph_width()]
     } else {
         0
     };
@@ -397,7 +394,7 @@ pub fn panel_text(frame: &mut [u8], layout: &Layout, rect: super::status::Rect,
     font: Font, scale: usize, text: &[char]) {
     for (col, &ch) in text.iter().enumerate() {
         let glyph = font.glyph(Cell { glyph: ch as u16, ..super::grid::BLANK });
-        for (dy, row) in glyph.raster().iter().enumerate() {
+        for (dy, row) in glyph.rows().enumerate() {
             for (dx, &coverage) in row.iter().enumerate() {
                 let rgb = blend(super::status::TEXT, super::status::BACKGROUND, coverage);
                 for sy in 0..scale {
@@ -420,7 +417,7 @@ pub fn panel_text_colour(font: Font, scale: usize, text: &[char], x: usize, y: u
     let (x, y) = (x / scale, y / scale);
     let Some(&ch) = text.get(x / font.glyph_width()) else { return super::status::BACKGROUND; };
     let coverage = if y < font.glyph_height() {
-        font.glyph(Cell { glyph: ch as u16, ..super::grid::BLANK }).raster()[y][x % font.glyph_width()]
+        font.glyph(Cell { glyph: ch as u16, ..super::grid::BLANK }).coverage(x % font.glyph_width(), y)
     } else { 0 };
     blend(super::status::TEXT, super::status::BACKGROUND, coverage)
 }

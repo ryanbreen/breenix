@@ -650,7 +650,7 @@ impl Dialog {
         let mut out = Vec::new();
         out.push(widget::node(key, parent, Role::Dialog, &self.title, self.panel, clip));
         let mut message = widget::node(&format!("{key}.message"), Some(key), Role::Text, &self.message, self.panel, clip);
-        message.value = self.error.clone().map_or(serde_json::Value::Null, Into::into);
+        message.value = self.error.clone().map_or(libjson::Value::Null, Into::into);
         out.push(message);
         for (i, f) in self.fields.iter().enumerate() {
             let mut nodes = Widget::tree_nodes(&f.field, &format!("{key}.field{i}"), Some(key), clip, &self.theme);

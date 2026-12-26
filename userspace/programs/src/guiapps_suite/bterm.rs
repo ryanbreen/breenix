@@ -65,7 +65,7 @@ fn until(label: &str, mut ready: impl FnMut() -> Result<bool, String>) -> Result
     }
 }
 
-fn grid(t: &mut App) -> Result<serde_json::Value, String> {
+fn grid(t: &mut App) -> Result<libjson::Value, String> {
     Ok(t.tree()?.root.value)
 }
 
@@ -76,7 +76,7 @@ fn expect_tab(t: &mut App, active: u64, count: u64) -> Result<(), String> {
     })
 }
 
-fn has_line(v: &serde_json::Value, text: &str) -> bool {
+fn has_line(v: &libjson::Value, text: &str) -> bool {
     v["lines"].as_array().is_some_and(|lines| lines.iter().any(|line| line == text))
 }
 

@@ -1,18 +1,18 @@
-//! The anti-aliased bitmap font (docs/gui/breengel.md section 8.2): `noto-sans-mono-bitmap`
-//! rasters drawn by `bitmap_text` from a coverage table per size (format 1), blended by
+//! The anti-aliased bitmap font (docs/gui/breengel.md section 8.2): the cells of
+//! `libs/console-font` drawn by `bitmap_text` from a coverage table per size (format 1), blended by
 //! section 2's coverage blend on the device.
 //!
 //! Each size's table is laid out as the contract fixes it (ruling B10): the glyphs U+0020
 //! to U+007E in order, then U+FFFD, each glyph's coverage rows stacked vertically, uploaded
-//! whole once per context from the crate's static rows.
+//! whole once per context.
 
 use alloc::vec::Vec;
 
 use bgl::{pipeline, DeclaredFixture, Instance};
 use libbreenix::gpu::{self, abi};
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight};
-/// The raster sizes this crate carries: 16 px and 32 px.
-pub use noto_sans_mono_bitmap::RasterHeight;
+use console_font::FontWeight;
+/// The sizes; text here is 16 px or 32 px.
+pub use console_font::RasterHeight;
 
 use crate::color::Color;
 use crate::device::{self, Table};
@@ -37,7 +37,7 @@ impl FontMetrics {
     }
 }
 
-/// Get the font metrics for the 16px regular Noto Sans Mono font.
+/// Get the font metrics for the 16px regular console font.
 pub fn metrics() -> FontMetrics {
     metrics_at(RasterHeight::Size16)
 }
@@ -45,37 +45,18 @@ pub fn metrics() -> FontMetrics {
 /// The font metrics at raster size `height`; line spacing is an eighth of the size.
 pub fn metrics_at(height: RasterHeight) -> FontMetrics {
     FontMetrics {
-        char_width: get_raster_width(FontWeight::Regular, height),
+        char_width: height.width(),
         char_height: height.val(),
         line_spacing: height.val() / 8,
     }
 }
 
-/// B10 fixes the complete glyph order at compile time, including row descriptors.
-const fn rows<const N: usize>(height: RasterHeight) -> [&'static [u8]; N] {
-    let mut out: [&'static [u8]; N] = [&[]; N];
-    let mut glyph = 0;
-    while glyph < 96 {
-        let ch = if glyph == 95 { '\u{fffd}' } else { (glyph as u8 + 32) as char };
-        let raster = match get_raster(ch, FontWeight::Regular, height) {
-            Some(r) => r,
-            None => panic!("missing B10 bitmap glyph"),
-        };
-        let mut row = 0;
-        while row < height.val() {
-            out[glyph * height.val() + row] = raster.raster()[row];
-            row += 1;
-        }
-        glyph += 1;
+/// The whole static table for this size, in B10's order.
+pub fn table(height: RasterHeight) -> &'static [u8] {
+    match height {
+        RasterHeight::Size16 => console_font::ascii(FontWeight::Regular, RasterHeight::Size16),
+        _ => console_font::ascii(FontWeight::Regular, RasterHeight::Size32),
     }
-    out
-}
-pub static TABLE16: [&[u8]; 96 * 16] = rows(RasterHeight::Size16);
-pub static TABLE32: [&[u8]; 96 * 32] = rows(RasterHeight::Size32);
-
-/// The whole static table for this size, including its fixed row order.
-pub fn table_rows(height: RasterHeight) -> &'static [&'static [u8]] {
-    match height { RasterHeight::Size16 => &TABLE16, _ => &TABLE32 }
 }
 
 /// The table row of `ch`: its own glyph, or `?`'s for a character the table lacks.
@@ -92,11 +73,10 @@ fn texture(height: RasterHeight) -> Result<Table, i64> {
     let index = if matches!(height, RasterHeight::Size16) { 1 } else { 2 };
     device::aside(|d| {
         d.table(index, |context| {
-            let (w, h) = (get_raster_width(FontWeight::Regular, height) as u32, height.val() as u32);
-            let rows = table_rows(height);
+            let (w, h) = (height.width() as u32, height.val() as u32);
             let rect = [0, 0, w, 96 * h];
             let texture = gpu::texture_create(abi::format::R8, w, 96 * h)?;
-            match bgl::fixture_upload(DeclaredFixture::rows(rows), context, texture, rect, w, abi::upload_source::R8) {
+            match bgl::fixture_upload(DeclaredFixture::table(table(height)), context, texture, rect, w, abi::upload_source::R8) {
                 Ok(()) => Ok(Table { texture, cell_w: w, cell_h: h, uploaded: rect[2] as u64 * rect[3] as u64 }),
                 Err(e) => {
                     gpu::resource_destroy(texture);
@@ -155,7 +135,7 @@ fn run(fb: &mut Surface, len: usize, char_at: impl Fn(usize) -> char, x: usize, 
     if len == 0 || x > i64::MAX as usize / 2 || y > i64::MAX as usize / 2 {
         return;
     }
-    let (w, h) = (get_raster_width(FontWeight::Regular, height) as i64, height.val() as i64);
+    let (w, h) = (height.width() as i64, height.val() as i64);
     let (x, y, c) = (x as i64, y as i64, fb.clip_box());
     if y >= c.y1 || y + h <= c.y0 || x >= c.x1 {
         return;

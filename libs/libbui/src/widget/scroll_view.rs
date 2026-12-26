@@ -238,7 +238,7 @@ impl Widget for ScrollView {
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> Node {
         let mut n = super::node(key, parent, Role::Canvas, "", self.rect, clip);
         super::flag(&mut n, Flag::Enabled, self.enabled);
-        n.value = serde_json::json!({ "content": self.content, "offset": self.offset() });
+        n.value = libjson::json!({ "content": self.content, "offset": self.offset() });
         n
     }
     fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, theme: &Theme) -> Vec<Node> {

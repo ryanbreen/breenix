@@ -207,7 +207,7 @@
         },
         {
           "id": "font-reset",
-          "title": "VT_FONTRESET returns to Noto Sans Mono and its grid"
+          "title": "VT_FONTRESET returns to the console font and its grid"
         },
         {
           "id": "text-mode",

@@ -27,9 +27,9 @@ fn rust_markers(tokens: TokenStream, markers: &mut BTreeSet<String>) {
     }
 }
 
-fn json_markers(value: &serde_json::Value, markers: &mut BTreeSet<String>) {
+fn json_markers(value: &libjson::Value, markers: &mut BTreeSet<String>) {
     match value {
-        serde_json::Value::Object(object) => {
+        libjson::Value::Object(object) => {
             if let Some(marker) = object.get("marker").and_then(|value| value.as_str()) {
                 markers.extend(marker.split('|').filter(|part| !part.is_empty()).map(str::to_owned));
             }
@@ -37,7 +37,7 @@ fn json_markers(value: &serde_json::Value, markers: &mut BTreeSet<String>) {
                 json_markers(child, markers);
             }
         }
-        serde_json::Value::Array(array) => {
+        libjson::Value::Array(array) => {
             for child in array {
                 json_markers(child, markers);
             }
@@ -90,8 +90,8 @@ fn userspace_stage_markers_do_not_occur_in_kernel_source() {
     for path in files(&resources) {
         let name = path.file_name().unwrap().to_str().unwrap();
         if name.starts_with("boot-stages-") && name.ends_with(".json") {
-            let catalog: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+            let catalog: libjson::Value =
+                libjson::from_str(&fs::read_to_string(path).unwrap()).unwrap();
             for stage in catalog["stages"].as_array().unwrap() {
                 markers.extend(
                     stage["marker"]
@@ -121,8 +121,8 @@ fn userspace_stage_markers_do_not_occur_in_kernel_source() {
     });
     // Explicit markers on userspace milestones belong to PID 1, even when the
     // emitter assembles them dynamically or no current literal emitter exists.
-    let boot_path: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(root.join("docs/boot-path.json")).unwrap())
+    let boot_path: libjson::Value =
+        libjson::from_str(&fs::read_to_string(root.join("docs/boot-path.json")).unwrap())
             .unwrap();
     for milestone in boot_path["milestones"].as_array().unwrap() {
         if milestone["kernel"].as_bool() != Some(true) {

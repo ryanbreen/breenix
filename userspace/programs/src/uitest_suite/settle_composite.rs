@@ -443,11 +443,11 @@ fn animation(input: bool) -> CaseResult {
                     .iter()
                     .position(|b| *b == 0)
                     .ok_or("animation tree unterminated")?;
-                let tree: serde_json::Value =
-                    serde_json::from_slice(&tree[..end]).map_err(|e| e.to_string())?;
+                let tree: libjson::Value =
+                    libjson::from_slice(&tree[..end]).map_err(|e| e.to_string())?;
                 check(
-                    tree["value"]["keys"] == serde_json::json!(expected_keys)
-                        && tree["value"]["serials"] == serde_json::json!(expected_serials),
+                    tree["value"]["keys"] == libjson::json!(expected_keys)
+                        && tree["value"]["serials"] == libjson::json!(expected_serials),
                     "animation input arrived out of order",
                 )?;
             }

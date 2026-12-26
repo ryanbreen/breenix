@@ -37,7 +37,7 @@ impl State {
             0x60,
         ));
         let mut tree =
-            serde_json::json!({"key":"root","parent":null,"role":"window","name":"timer",
+            libjson::json!({"key":"root","parent":null,"role":"window","name":"timer",
             "value":{"ticks":self.ticks,"position":self.position,"velocity":self.velocity,
                 "fires":self.fires,"missed":self.missed,"keys":self.keys,"serials":self.serials},
             "bounds":[0,0,320,200],"clip":[0,0,320,200],"flags":["enabled","visible"]})

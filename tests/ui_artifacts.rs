@@ -101,7 +101,7 @@ impl Fixture {
         let path=root(name); let want=vec![30,20,10,255,60,50,40,255]; let mut got=want.clone();
         if mismatch {got[4]=99;}
         let png=artifacts::png(frame(&want,2,1)).unwrap(); fs::write(path.join("ref.png"),&png).unwrap();
-        let definition=serde_json::json!({"version":1,"case":"diagnosis/local","check":"pixels","kind":"stored",
+        let definition=libjson::json!({"version":1,"case":"diagnosis/local","check":"pixels","kind":"stored",
             "source":{"kind":"window","window":"app"},"at":{"checkpoint":"saved","requires":[]},
             "reference":{"path":"ref.png","sha256":frames::digest(&png)},"regions":[{"name":"all","x":0,"y":0,"w":2,"h":1}],
             "mask":[],"tolerance":{"channel":0,"maxDiffering":0}});

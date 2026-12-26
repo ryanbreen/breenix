@@ -532,3 +532,32 @@ fn installed_program_cannot_hide_the_encoder_behind_a_package_alias() {
     assert!(reference_uses("use enc as quiet; fn main() { quiet::encode(&i); }", &names));
     assert!(!reference_uses("fn main() { libimg::png::decode(&b); }", &names));
 }
+
+/// The libraries that EXCEPTIONS.md lets any program link, and Gus Kit with the other
+/// programs, are Breenix's and Wonderland's own code to the last package.
+#[test]
+fn linked_libraries_and_programs_have_no_package_from_a_registry() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let exceptions = fs::read_to_string(root.join("EXCEPTIONS.md")).unwrap();
+    let mut parts: Vec<_> = exceptions.lines().filter(|line| line.starts_with('|')).flat_map(|line| line.split('`'))
+        .filter(|part| root.join(part).join("Cargo.toml").is_file()).collect();
+    assert!(parts.contains(&"libs/libjson") && parts.contains(&"libs/console-font"), "{parts:?}");
+    parts.push("userspace/programs");
+    let mut bad = Vec::new();
+    for part in parts {
+        let doc: toml::Value = fs::read_to_string(root.join(part).join("Cargo.toml")).unwrap().parse().unwrap();
+        let targets = doc.get("target").and_then(toml::Value::as_table).into_iter().flat_map(|t| t.values());
+        for table in targets.chain([&doc]) {
+            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                for (name, dependency) in table.get(kind).and_then(toml::Value::as_table).into_iter().flatten() {
+                    if dependency.get("path").is_none() { bad.push(format!("{part}: {name}")); }
+                }
+            }
+        }
+    }
+    // The lock file has what those bring in, too. Only a package from elsewhere has a source.
+    let lock: toml::Value = fs::read_to_string(root.join("userspace/programs/Cargo.lock")).unwrap().parse().unwrap();
+    let outside = lock["package"].as_array().unwrap().iter().filter(|package| package.get("source").is_some());
+    bad.extend(outside.map(|package| format!("userspace/programs/Cargo.lock: {}", package["name"])));
+    assert!(bad.is_empty(), "packages from outside:\n{}", bad.join("\n"));
+}

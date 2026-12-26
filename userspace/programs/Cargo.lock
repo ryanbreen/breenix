@@ -22,7 +22,7 @@ dependencies = [
  "libclipboard",
  "libfont",
  "libgfx",
- "serde_json",
+ "libjson",
 ]
 
 [[package]]
@@ -88,6 +88,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-flate"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+]
+
+[[package]]
 name = "bu-hash"
 version = "0.1.0"
 dependencies = [
@@ -112,6 +119,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-iolog"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "bu-locale"
 version = "0.1.0"
 
@@ -122,10 +140,18 @@ dependencies = [
  "bu-accounts",
  "bu-crypt",
  "bu-diag",
+ "bu-iolog",
  "bu-opt",
  "bu-shadow",
  "bu-sys",
  "bu-utmp",
+]
+
+[[package]]
+name = "bu-nls"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
 ]
 
 [[package]]
@@ -144,12 +170,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-regex"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+]
+
+[[package]]
 name = "bu-shadow"
 version = "0.1.0"
 dependencies = [
  "bu-accounts",
  "bu-crypt",
  "bu-diag",
+ "bu-nls",
  "bu-opt",
  "bu-sys",
  "bu-time",
@@ -167,6 +202,9 @@ dependencies = [
 [[package]]
 name = "bu-time"
 version = "0.1.0"
+dependencies = [
+ "bu-nls",
+]
 
 [[package]]
 name = "bu-utmp"
@@ -180,18 +218,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console-font"
+version = "0.1.0"
+
+[[package]]
 name = "gpu-abi"
 version = "0.1.0"
 
 [[package]]
 name = "input-abi"
 version = "0.1.0"
-
-[[package]]
-name = "itoa"
-version = "1.0.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "libbreenix"
@@ -218,7 +254,7 @@ version = "0.1.0"
 dependencies = [
  "libbreenix",
  "libgfx",
- "serde_json",
+ "libjson",
 ]
 
 [[package]]
@@ -241,11 +277,11 @@ name = "libgfx"
 version = "0.1.0"
 dependencies = [
  "bgl",
+ "console-font",
  "libbreenix",
  "libfont",
  "libgfx-pixel",
  "libimg",
- "noto-sans-mono-bitmap",
 ]
 
 [[package]]
@@ -256,9 +292,9 @@ version = "0.1.0"
 name = "libgfx-ref"
 version = "0.1.0"
 dependencies = [
+ "console-font",
  "libfont",
  "libgfx-pixel",
- "noto-sans-mono-bitmap",
 ]
 
 [[package]]
@@ -283,6 +319,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libjson"
+version = "0.1.0"
+
+[[package]]
+name = "libjson-old-name"
+version = "0.1.0"
+dependencies = [
+ "libjson",
+]
+
+[[package]]
 name = "libpixcheck"
 version = "0.1.0"
 
@@ -304,8 +351,8 @@ dependencies = [
  "libgfx",
  "libimg",
  "libimg-encode",
+ "libjson",
  "libpixcheck",
- "serde_json",
 ]
 
 [[package]]
@@ -316,82 +363,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "memchr"
-version = "2.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
-
-[[package]]
-name = "noto-sans-mono-bitmap"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f102c477fd4ec864c149803bf606ecc23bc9329602ec0f99073a728abf454abc"
-
-[[package]]
-name = "proc-macro2"
-version = "1.0.107"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
-dependencies = [
- "unicode-ident",
-]
-
-[[package]]
-name = "quote"
-version = "1.0.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
-dependencies = [
- "proc-macro2",
-]
-
-[[package]]
 name = "screen-capture"
 version = "0.1.0"
 dependencies = [
  "libpixcheck",
-]
-
-[[package]]
-name = "serde"
-version = "1.0.230"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
-name = "serde_core"
-version = "1.0.230"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
-dependencies = [
- "serde_derive",
-]
-
-[[package]]
-name = "serde_derive"
-version = "1.0.230"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
-]
-
-[[package]]
-name = "serde_json"
-version = "1.0.154"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
-dependencies = [
- "itoa",
- "memchr",
- "serde",
- "serde_core",
- "zmij",
 ]
 
 [[package]]
@@ -403,25 +378,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "syn"
-version = "3.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
-
-[[package]]
 name = "ufs-abi"
 version = "0.1.0"
-
-[[package]]
-name = "unicode-ident"
-version = "1.0.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "userspace-programs"
@@ -439,6 +397,7 @@ dependencies = [
  "bu-shadow",
  "bu-sys",
  "bu-utmp",
+ "console-font",
  "libbreenix",
  "libbsh",
  "libbui",
@@ -450,18 +409,12 @@ dependencies = [
  "libicon",
  "libimg",
  "libimg-encode",
+ "libjson",
+ "libjson-old-name",
  "libpixcheck",
  "libsmb",
  "libuitest",
  "libvt",
- "noto-sans-mono-bitmap",
- "serde_json",
  "smbfs",
  "ufs-abi",
 ]
-
-[[package]]
-name = "zmij"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

@@ -11,7 +11,6 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
 use structopt::StructOpt;
 
 mod boot_stages;
@@ -366,24 +365,6 @@ fn main() -> Result<()> {
     }
 }
 
-#[derive(Serialize)]
-struct BootStageCatalog<'a> {
-    #[serde(rename = "schemaVersion")]
-    schema_version: u8,
-    arch: &'static str,
-    stages: Vec<BootStageRecord<'a>>,
-}
-
-#[derive(Serialize)]
-struct BootStageRecord<'a> {
-    name: &'a str,
-    marker: &'a str,
-    #[serde(rename = "failureMeaning")]
-    failure_meaning: &'a str,
-    #[serde(rename = "checkHint")]
-    check_hint: &'a str,
-}
-
 fn boot_stage_arch_name(arch: &qemu_config::Arch) -> &'static str {
     match arch {
         qemu_config::Arch::Arm64 => "aarch64",
@@ -396,20 +377,25 @@ fn dump_boot_stages(arch: &str, json: bool) -> Result<()> {
     let stages = boot_stages::get_boot_stages(&arch);
 
     if json {
-        let catalog = BootStageCatalog {
-            schema_version: 1,
-            arch: boot_stage_arch_name(&arch),
-            stages: stages
-                .iter()
-                .map(|stage| BootStageRecord {
-                    name: stage.name,
-                    marker: stage.marker,
-                    failure_meaning: stage.failure_meaning,
-                    check_hint: stage.check_hint,
-                })
-                .collect(),
-        };
-        println!("{}", serde_json::to_string_pretty(&catalog)?);
+        // Not from a `Value`, which would put the members in the order of their names.
+        let text = |text: &str| libjson::to_string(text);
+        let records: Vec<String> = stages
+            .iter()
+            .map(|stage| {
+                format!(
+                    "    {{\n      \"name\": {},\n      \"marker\": {},\n      \"failureMeaning\": {},\n      \"checkHint\": {}\n    }}",
+                    text(stage.name),
+                    text(stage.marker),
+                    text(stage.failure_meaning),
+                    text(stage.check_hint)
+                )
+            })
+            .collect();
+        println!(
+            "{{\n  \"schemaVersion\": 1,\n  \"arch\": {},\n  \"stages\": [\n{}\n  ]\n}}",
+            text(boot_stage_arch_name(&arch)),
+            records.join(",\n")
+        );
     } else {
         println!(
             "{} boot stages ({} total)",

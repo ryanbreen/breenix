@@ -30,7 +30,7 @@ fn finish_requires_expected_exit_or_teardown_kill_for_each_app() {
 
 #[test]
 fn wait_node_failure_reports_key_and_last_value() {
-    let message = app::node_timeout_message("query", Some(&serde_json::json!({"text":"last"})));
+    let message = app::node_timeout_message("query", Some(&libjson::json!({"text":"last"})));
     assert!(message.contains("query"));
     assert!(message.contains("last"));
     assert!(app::node_timeout_message("missing", None).contains("missing"));
@@ -75,7 +75,7 @@ fn desktop_exit_requires_wm_handling_and_clean_exit() {
 fn drag_start_must_be_inside_visible_node_bounds() {
     use libbui::tree::{Flag, Node, Role};
     let mut node = Node { key: "canvas".into(), parent: None, role: Role::Canvas,
-        name: String::new(), value: serde_json::Value::Null, bounds: [10, 20, 8, 6],
+        name: String::new(), value: libjson::Value::Null, bounds: [10, 20, 8, 6],
         clip: [12, 21, 5, 4], flags: vec![Flag::Visible] };
     for point in [(2, 1), (6, 1), (2, 4), (6, 4), (4, 2)] {
         assert!(app::drag_start(&node, point).is_ok(), "{point:?}");
@@ -94,7 +94,7 @@ fn drag_start_must_be_inside_visible_node_bounds() {
 fn hover_resolves_visible_node_local_points() {
     use libbui::tree::{Flag, Node, Role};
     let mut node = Node { key: "icon".into(), parent: None, role: Role::Button,
-        name: String::new(), value: serde_json::Value::Null, bounds: [10, 20, 8, 6],
+        name: String::new(), value: libjson::Value::Null, bounds: [10, 20, 8, 6],
         clip: [12, 21, 5, 4], flags: vec![Flag::Visible] };
     assert_eq!(app::drag_start(&node, (2, 1)).unwrap(), (12, 21));
     assert!(app::drag_start(&node, (1, 1)).is_err());

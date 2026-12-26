@@ -5,7 +5,7 @@ pub mod uitest_widget_layout;
 #[path = "../../../userspace/programs/src/uitest_widgets.rs"]
 pub mod uitest_widgets;
 use uitest_widgets::Widgets;
-fn value(s: &Widgets) -> serde_json::Value {
+fn value(s: &Widgets) -> libjson::Value {
     s.tree()
         .children
         .into_iter()

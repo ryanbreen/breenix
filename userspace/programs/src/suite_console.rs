@@ -71,7 +71,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
     category("text", "Text terminal I/O", &[
         case("font-resize", "FONTX preserves text, updates every grid, and signals a background terminal group", font_resize),
         case("unicode-map", "A Unicode map selects a high glyph slot, reads back, and clears", unicode_map),
-        case("font-reset", "VT_FONTRESET returns to Noto Sans Mono and its grid", font_reset),
+        case("font-reset", "VT_FONTRESET returns to the console font and its grid", font_reset),
         case("text-mode", "Root selects a listed GPU mode and restores the previous text screen", text_mode),
         case("font-permission", "An inherited descriptor grants no foreign font or text mode authority", font_permission),
         case("ls-proc-fd", "ls proc-self-fd matches the Linux descriptor link golden", ls_proc_fd),

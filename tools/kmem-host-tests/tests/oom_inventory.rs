@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::Span;
-use serde_json::Value;
+use libjson::Value;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
@@ -467,7 +467,7 @@ fn rows(inventory: &Value) -> Result<Vec<Row>, String> {
 fn inventory() -> Value {
     let path = repo().join("docs/plans/e1-oom-inventory.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    libjson::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn e1_11_file(file: &str) -> bool {
@@ -778,9 +778,9 @@ fn every_runtime_allocation_site_has_an_owner() {
     if let Ok(dump) = std::env::var("BREENIX_OOM_INVENTORY_DUMP") {
         let list: Vec<Value> = unowned
             .iter()
-            .map(|((file, function), line)| serde_json::json!({"file": file, "function": function, "line": line}))
+            .map(|((file, function), line)| libjson::json!({"file": file, "function": function, "line": line}))
             .collect();
-        std::fs::write(dump, serde_json::to_string_pretty(&list).unwrap()).unwrap();
+        std::fs::write(dump, libjson::to_string_pretty(&list)).unwrap();
     }
     let shown: Vec<String> = unowned
         .iter()
@@ -854,13 +854,13 @@ fn a_split_function_with_an_undescribed_site_is_refused() {
         vec!["a.extend_from_slice(&b)".to_string(), "a.extend_from_slice(&b) #2".to_string(), "c.push(d)".to_string()],
     )]);
     let row = |site: Option<&str>| {
-        let mut row = serde_json::json!({ "file": file, "functions": ["read"] });
+        let mut row = libjson::json!({ "file": file, "functions": ["read"] });
         if let Some(site) = site {
             row["site"] = site.into();
         }
         row
     };
-    let check = |rows: Vec<Value>| site_row_errors(&calls, &serde_json::json!({ "rows": rows }));
+    let check = |rows: Vec<Value>| site_row_errors(&calls, &libjson::json!({ "rows": rows }));
     let whole = [row(Some("a.extend_from_slice(&b)")), row(Some("a.extend_from_slice(&b) #2")), row(Some("c.push(d)"))];
     assert!(check(whole.to_vec()).is_empty());
     // A whole-function row stands for the function's 3 sites while no row
@@ -874,7 +874,7 @@ fn a_split_function_with_an_undescribed_site_is_refused() {
     assert_eq!(check([&whole[..], &[row(Some("c.push(e)"))]].concat()).len(), 1);
     assert_eq!(check([&whole[..], &[row(None)]].concat()).len(), 1);
     let mut two = row(Some("c.push(d)"));
-    two["functions"] = serde_json::json!(["read", "write"]);
+    two["functions"] = libjson::json!(["read", "write"]);
     assert_eq!(check([&whole[..2], &[two]].concat()).len(), 2);
 }
 
@@ -900,27 +900,27 @@ fn x86_signal_frame_install_allocates_nothing() {
 
 #[test]
 fn a_row_without_owner_error_or_rollback_is_refused() {
-    let complete = serde_json::json!({
+    let complete = libjson::json!({
         "file": "kernel/src/x.rs", "owner": "E1-14", "error": "ENOMEM",
         "rollback": "before the fd is published", "functions": ["open"]
     });
-    assert!(rows(&serde_json::json!({ "rows": [complete.clone()] })).is_ok());
+    assert!(rows(&libjson::json!({ "rows": [complete.clone()] })).is_ok());
     for key in ["owner", "error", "rollback"] {
         for value in [Value::Null, Value::String(String::new())] {
             let mut row = complete.clone();
             row[key] = value;
             assert!(
-                rows(&serde_json::json!({ "rows": [row] })).is_err(),
+                rows(&libjson::json!({ "rows": [row] })).is_err(),
                 "a row whose `{key}` is empty passed"
             );
         }
     }
     let mut unknown = complete.clone();
     unknown["owner"] = Value::String("E1-99".into());
-    assert!(rows(&serde_json::json!({ "rows": [unknown] })).is_err());
+    assert!(rows(&libjson::json!({ "rows": [unknown] })).is_err());
     let mut bare = complete;
-    bare["functions"] = serde_json::json!([]);
-    assert!(rows(&serde_json::json!({ "rows": [bare] })).is_err());
+    bare["functions"] = libjson::json!([]);
+    assert!(rows(&libjson::json!({ "rows": [bare] })).is_err());
 }
 
 #[test]

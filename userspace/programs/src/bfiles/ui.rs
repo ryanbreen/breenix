@@ -1565,7 +1565,7 @@ fn status_label(tool: Tool) -> &'static str {
 
 fn node(key: &str, role: Role, name: &str, r: Rect, flags: Vec<Flag>) -> Node {
     let b = [i64::from(r.x), i64::from(r.y), i64::from(r.w), i64::from(r.h)];
-    Node { key: key.into(), parent: Some("root".into()), role, name: name.into(), value: serde_json::Value::Null, bounds: b, clip: b, flags }
+    Node { key: key.into(), parent: Some("root".into()), role, name: name.into(), value: libjson::Value::Null, bounds: b, clip: b, flags }
 }
 
 /// "12.3 MB of 40 MB" or "3 of 9 items".

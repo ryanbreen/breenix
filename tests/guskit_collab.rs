@@ -9,7 +9,7 @@ extern crate self as libbui;
 use canvas::{shape::{Shape, Style}, textures::{Paint, TEXTURES}, Canvas};
 use collab::Core;
 use libcollab::{queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, DrawOp, Message}};
-use serde_json::json;
+use libjson::json;
 
 fn pencil(x: i16, color: [u8; 3]) -> DrawOp {
     DrawOp::Pencil { x0:x, y0:0, x1:x, y1:3, color }

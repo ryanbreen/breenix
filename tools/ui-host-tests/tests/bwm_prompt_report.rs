@@ -2,7 +2,7 @@
 extern crate self as libbreenix;
 
 use libbui::tree::{Node, Role, Tree};
-use serde_json::json;
+use libjson::json;
 use std::cell::Cell;
 use validation::ValidationQueue;
 
@@ -342,7 +342,7 @@ fn deferred_prompt_receipts() {
     };
 
     let prompt = section("prompt");
-    let prompt_text = serde_json::to_string("bsh /> \"\\\n>").unwrap();
+    let prompt_text = libjson::to_string("bsh /> \"\\\n>");
     let receipt = format!("[bwm] terminal prompt read back: window 7, commit 2, 12 pixels exact, row 1 text {prompt_text}\n");
     assert!(!prompt.contains("Starting shell"), "{prompt}");
     assert_eq!(prompt.matches(&receipt).count(), 1, "{prompt}");

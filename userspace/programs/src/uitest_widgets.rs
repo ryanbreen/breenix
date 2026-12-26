@@ -17,7 +17,7 @@ use libbui::{
     focus::FocusChain, input::PointerCapture, InputState, Key, KeyInput, Rect, Theme, WidgetEvent,
 };
 use libgfx::{color::Color, surface::Surface};
-use serde_json::json;
+use libjson::json;
 
 fn rect([x, y, w, h]: [i32; 4]) -> Rect {
     Rect::new(x, y, w, h)
@@ -66,7 +66,7 @@ impl Terminal {
             cursor_visible: true,
         }
     }
-    fn value(&self) -> serde_json::Value {
+    fn value(&self) -> libjson::Value {
         let rows: Vec<_> = self
             .cells
             .iter()
