@@ -158,6 +158,33 @@ unsafe fn registry_init() {
         INITIALIZED = true;
     }
 }
+/// In a fork child, no other thread holds the list or a stream. The list is whole at every
+/// step of a change to it. A stream is as its thread left it: like any stream with buffered
+/// output at a fork, it has that output in both processes.
+pub(crate) unsafe fn after_fork() {
+    REGISTRY_LOCK.after_fork();
+    // The list has these three only after its first use.
+    for f in [ptr::addr_of_mut!(INPUT), ptr::addr_of_mut!(OUTPUT), ptr::addr_of_mut!(ERROR)] {
+        stream_after_fork(f);
+    }
+    let mut f = HEAD;
+    while !f.is_null() {
+        stream_after_fork(f);
+        f = (*f).next;
+    }
+}
+unsafe fn stream_after_fork(f: *mut File) {
+    if (*f).mutex.after_fork() && (*f).grow && (*f).data.is_null() {
+        // The other thread was in reserve: realloc may have freed the block.
+        (*f).data_cap = 0;
+        (*f).data_len = 0;
+        (*f).data_pos = 0;
+    }
+    // A pin of a flush_all in another thread would hold up fclose forever.
+    if (*f).pins.load(Ordering::Relaxed) != 0 {
+        (*f).pins.store(0, Ordering::Relaxed);
+    }
+}
 pub(crate) unsafe fn lock(f: *mut File) {
     (*f).mutex.lock();
 }
@@ -352,8 +379,11 @@ unsafe fn reserve(f: *mut File, need: usize) -> bool {
         fail(f, EOVERFLOW);
         return false;
     };
-    let p = crate::realloc((*f).data, cap);
+    // The stream has no block while realloc does: see stream_after_fork.
+    let old = ptr::replace(ptr::addr_of_mut!((*f).data), ptr::null_mut());
+    let p = crate::realloc(old, cap);
     if p.is_null() {
+        (*f).data = old;
         fail(f, ENOMEM);
         return false;
     }
@@ -363,6 +393,9 @@ unsafe fn reserve(f: *mut File, need: usize) -> bool {
 }
 unsafe fn publish(f: *mut File) {
     if (*f).grow {
+        if (*f).data.is_null() {
+            return;
+        }
         *(*f).data.add((*f).data_len) = 0;
         *(*f).publish_ptr = (*f).data;
         *(*f).publish_size = core::cmp::min((*f).data_pos, (*f).data_len);
@@ -849,10 +882,10 @@ unsafe fn reopen(f: *mut File, path: *const u8, flags: i32) -> bool {
         if !(*f).memory {
             old = (*f).fd;
         }
-        release_memory(f);
     }
     (*f).fd = -1;
     (*f).closed = true;
+    release_memory(f);
     let mut fd = crate::open(path, flags, 0o666);
     if fd < 0 && crate::pthread::errno() == EMFILE && old >= 0 {
         // The old descriptor holds the last free slot.

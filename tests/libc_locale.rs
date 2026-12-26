@@ -32,6 +32,10 @@ mod pthread {
         pub(crate) fn unlock(&self) {
             self.0.store(false, core::sync::atomic::Ordering::Release);
         }
+        #[allow(dead_code)] // pthread.rs calls it
+        pub(crate) fn after_fork(&self) -> bool {
+            self.0.swap(false, core::sync::atomic::Ordering::Relaxed)
+        }
     }
 }
 mod env {
@@ -52,4 +56,5 @@ mod env {
     }
 }
 #[path = "../libs/libbreenix-libc/src/locale/mod.rs"]
+#[allow(dead_code)] // pthread.rs calls calendar::after_fork
 mod locale;

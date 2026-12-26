@@ -27,7 +27,7 @@ fn find_inode_in_dir(dir_path: &str, target_name: &[u8]) -> Option<u64> {
             Ok(n) => {
                 let iter = DirentIter::new(&buf, n);
                 for entry in iter {
-                    let name = unsafe { entry.name() };
+                    let name = entry.name();
                     if name == target_name {
                         result = Some(entry.d_ino);
                         let _ = close(fd);

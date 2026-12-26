@@ -445,17 +445,10 @@ pub fn listen(fd: Fd, backlog: i32) -> Result<(), Error> {
 /// # Returns
 /// New socket file descriptor for the connection on success, or Error on failure
 pub fn accept(fd: Fd, addr: Option<&mut SockAddrIn>) -> Result<Fd, Error> {
+    // The kernel reads the room for the address here, and writes the address's own length.
+    let mut addrlen = core::mem::size_of::<SockAddrIn>() as u32;
     let (addr_ptr, addrlen_ptr) = match addr {
-        Some(a) => {
-            static mut ADDRLEN: u32 = core::mem::size_of::<SockAddrIn>() as u32;
-            unsafe {
-                ADDRLEN = core::mem::size_of::<SockAddrIn>() as u32;
-                (
-                    a as *mut SockAddrIn as u64,
-                    &raw mut ADDRLEN as *mut u32 as u64,
-                )
-            }
-        }
+        Some(a) => (a as *mut SockAddrIn as u64, &raw mut addrlen as u64),
         None => (0u64, 0u64),
     };
 

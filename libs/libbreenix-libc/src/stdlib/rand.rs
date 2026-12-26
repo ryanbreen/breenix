@@ -15,6 +15,13 @@ impl<T> Locked<T> {
     }
 }
 
+/// In a fork child, where no other thread holds a generator. One that was drawing left a
+/// valid state at every step, so the child's sequence goes on from there.
+pub(crate) fn after_fork() {
+    RANDOM_STATE.busy.store(false, Ordering::Release);
+    LCG48.busy.store(false, Ordering::Release);
+}
+
 /// Calling rand before srand behaves as if srand(1) had been called.
 static RAND_STATE: AtomicU64 = AtomicU64::new(1);
 // POSIX requires a nonlinear additive-feedback generator with a default 31-long

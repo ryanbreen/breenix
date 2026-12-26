@@ -332,6 +332,12 @@ pub unsafe extern "C" fn timegm(tm: *mut Tm) -> i64 {
 pub unsafe extern "C" fn mktime(tm: *mut Tm) -> i64 {
     make(tm, &local_zone())
 }
+/// In a fork child: a zone that another thread was reading in is read in again.
+pub(crate) unsafe fn after_fork() {
+    if ZONE_LOCK.after_fork() {
+        LAST_LEN = usize::MAX;
+    }
+}
 #[no_mangle]
 pub unsafe extern "C" fn tzset() {
     ZONE_LOCK.lock();

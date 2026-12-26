@@ -13,8 +13,8 @@ use crate::signal::{CANCEL_MASK, CANCEL_SIGNAL};
 const REQUESTED: u32 = 1;
 const DISABLED: u32 = 2;
 const ASYNC: u32 = 4;
-/// A new thread inherited its creator's mask with the cancel signal blocked
-/// (the creator had cancellation disabled); `thread_start` unblocks it.
+/// A new thread inherited its creator's mask with the cancel signal blocked (the
+/// creator had cancellation disabled, or `hold` left it so); `thread_start` unblocks it.
 const INHERITED_BLOCK: u32 = 8;
 const CANCEL_RETURN: i64 = i64::MIN;
 /// Linux UAPI sigprocmask `how` values (also in include/signal.h).
@@ -73,10 +73,15 @@ pub(crate) unsafe fn reserved_block() -> u64 {
     let p = descriptor_from_tp();
     if !p.is_null() && (*p).cancel.load(Relaxed) & DISABLED != 0 { CANCEL_MASK } else { 0 }
 }
-/// pthread_create: a creator with cancellation disabled hands its blocked
-/// cancel signal to the new thread, which starts enabled.
+/// pthread_create: a creator with cancellation disabled, or with a request that
+/// `hold` keeps pending, hands its blocked cancel signal to the new thread, which
+/// starts enabled.
 pub(super) unsafe fn creating(child: *mut Thread) {
-    if reserved_block() != 0 { (*child).cancel.store(INHERITED_BLOCK, Relaxed); }
+    if !RUNTIME_READY.load(Acquire) { return; }
+    let p = descriptor_from_tp();
+    if !p.is_null() && (*p).cancel.load(Relaxed) & (DISABLED | REQUESTED) != 0 {
+        (*child).cancel.store(INHERITED_BLOCK, Relaxed);
+    }
 }
 pub(super) unsafe fn thread_start(p: *mut Thread) {
     if (*p).cancel.fetch_and(!INHERITED_BLOCK, Relaxed) & INHERITED_BLOCK != 0 {
@@ -151,7 +156,22 @@ extern "C" {
     static __breenix_cancel_return: u8;
 }
 
-/// The PC fields are from kernel/src/signal/types.rs (Linux UAPI layout).
+/// The interrupted code is outside the syscall window. It can be a handler of the
+/// program over a call that runs again when that handler returns, and pthread_cancel
+/// sends no second signal. So raise the signal again and block it in the context that
+/// this handler returns to: it stays pending until the program's handler returns, which
+/// restores the mask of the call it interrupted, and arrives there. Code that enters the
+/// window before that sees the request.
+unsafe fn hold(context: *mut u8) {
+    #[cfg(target_arch = "aarch64")]
+    let mask = context.add(40) as *mut u64;
+    #[cfg(target_arch = "x86_64")]
+    let mask = context.add(40 + 256) as *mut u64;
+    *mask |= CANCEL_MASK;
+    signal_current(CANCEL_SIGNAL);
+}
+
+/// The PC and mask fields are from kernel/src/signal/types.rs (Linux UAPI layout).
 unsafe extern "C" fn handler(_sig: i32, _info: *mut u8, context: *mut u8) {
     let p = descriptor_from_tp();
     if p.is_null() { return; }
@@ -171,6 +191,8 @@ unsafe extern "C" fn handler(_sig: i32, _info: *mut u8, context: *mut u8) {
     let end = core::ptr::addr_of!(__breenix_cancel_end) as usize;
     if *pc >= start && *pc < end {
         *pc = core::ptr::addr_of!(__breenix_cancel_return) as usize;
+    } else {
+        hold(context);
     }
 }
 /// The runtime starts with the cancel signal unblocked. An image exec'd by a

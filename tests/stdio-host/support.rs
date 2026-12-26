@@ -54,6 +54,14 @@ mod pthread {
                 std::thread::yield_now();
             }
         }
+        pub fn after_fork(&self) -> bool {
+            if [0, ID.with(|&x| x)].contains(&self.owner.load(Ordering::Relaxed)) {
+                return false;
+            }
+            unsafe { *self.depth.get() = 0 };
+            self.owner.store(0, Ordering::Relaxed);
+            true
+        }
         pub fn unlock(&self) {
             unsafe {
                 *self.depth.get() -= 1;
