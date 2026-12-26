@@ -23,6 +23,7 @@ use super::datagram::named;
 use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::{now_ns, wait_until};
 use crate::net::interface::Link;
+use crate::net::inet6;
 use crate::net::ip::{Bound, Ip};
 use crate::net::ipv6::Marks;
 use crate::net::tcp::{self, Claim, ConnectionId, Ends, IpFields, ListenerId, RecvInto, RecvResult};
@@ -386,7 +387,10 @@ fn binding(sk: &Socket, addr: Ip) -> Bound {
 fn fields(sk: &Socket) -> IpFields {
     sk.common.with_opts(|o| IpFields {
         ttl: o.ttl,
-        v6: Marks { hop_limit: o.hops, traffic_class: o.traffic_class & !ECN },
+        v6: Marks {
+            hop_limit: o.hops.unwrap_or_else(inet6::hop_limit),
+            traffic_class: o.traffic_class & !ECN,
+        },
     })
 }
 
@@ -531,7 +535,7 @@ impl ProtoOps for TcpSock {
                     if conn.remote_ip.is_v4() {
                         o.ttl = marks.hop_limit;
                     } else {
-                        (o.hops, o.traffic_class) = (marks.hop_limit, marks.traffic_class);
+                        (o.hops, o.traffic_class) = (Some(marks.hop_limit), marks.traffic_class);
                     }
                     o.rcvbuf = rcvbuf;
                 });

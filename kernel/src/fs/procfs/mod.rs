@@ -85,6 +85,8 @@ pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
     let node = Sys::ALL.iter().find(|node| node.path() == path)?;
     let mode = if node.directory() {
         0o040555
+    } else if node.secret() {
+        0o100600
     } else if node.writable() {
         0o100644
     } else {

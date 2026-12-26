@@ -67,8 +67,12 @@ pub mod sync {
 pub mod siphash;
 /// The kernel pool's interface for ports, identifiers, and the flow key; the
 /// host only needs varied values.
+#[path = "../../../kernel/src/random/blake2s.rs"]
+pub mod blake2s;
+#[path = "../../../kernel/src/random/erase.rs"]
+pub mod erase;
 pub mod random {
-    pub use crate::siphash;
+    pub use crate::{blake2s, siphash};
     pub fn fill(out: &mut [u8]) {
         for chunk in out.chunks_mut(8) {
             chunk.copy_from_slice(&next_u64().to_ne_bytes()[..chunk.len()]);
@@ -146,6 +150,8 @@ mod icmp_checks;
 mod inet6_checks;
 #[cfg(test)]
 mod option_checks;
+#[cfg(test)]
+mod router6_checks;
 #[cfg(test)]
 mod udp6_checks;
 #[cfg(test)]

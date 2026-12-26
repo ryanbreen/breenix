@@ -10,12 +10,58 @@
 //!
 //! `init network-settings` runs the same step as a child, so a case can
 //! check what a boot would do without rebooting the machine.
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Write};
+use std::net::Ipv6Addr;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::Command;
 
 const HOSTNAME_FILE: &str = "/etc/hostname";
 const INTERFACES_FILE: &str = "/etc/network/interfaces";
 const HOSTNAME: &str = "/bin/hostname";
 const IFUP: &str = "/usr/sbin/ifup";
+
+/// The key of this machine's private IPv6 addresses (RFC 7217), which are the
+/// same at each boot because this file is, and where the kernel takes it.
+const IPV6_SECRET_FILE: &str = "/var/lib/ipv6/stable_secret";
+const IPV6_SECRET: &str = "/proc/sys/net/ipv6/conf/default/stable_secret";
+
+/// Give the kernel the key in `file`, making one the first time. A key that
+/// /etc/sysctl.conf set stays.
+fn keep_ipv6_secret(file: &Path) -> io::Result<()> {
+    if fs::read(IPV6_SECRET).is_ok() || !Path::new(IPV6_SECRET).exists() {
+        return Ok(());
+    }
+    let key = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let key = format!("{}\n", Ipv6Addr::from(drawn()?));
+            if let Some(dir) = file.parent() {
+                DirBuilder::new().recursive(true).mode(0o755).create(dir)?;
+            }
+            OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(key.as_bytes())?;
+            key
+        }
+        Err(error) => return Err(error),
+    };
+    fs::write(IPV6_SECRET, key)
+}
+
+/// 16 bytes of the kernel's random pool. EAGAIN before it is ready: the boot
+/// does not wait, and the next one makes the key.
+fn drawn() -> io::Result<[u8; 16]> {
+    use libbreenix::syscall::{nr, raw};
+    const GRND_NONBLOCK: u64 = 1;
+    let mut bytes = [0; 16];
+    let into = bytes.as_mut_ptr() as u64;
+    // SAFETY: the kernel writes at most the given length to `bytes`.
+    let got = unsafe { raw::syscall3(nr::GETRANDOM, into, bytes.len() as u64, GRND_NONBLOCK) } as i64;
+    match got {
+        16 => Ok(bytes),
+        error => Err(io::Error::from_raw_os_error(-error.min(0) as i32)),
+    }
+}
 
 /// One command the step runs, when its file exists.
 pub struct Step {
@@ -35,6 +81,10 @@ pub const STEPS: [Step; 2] = [
 /// false when a step that ran failed.
 pub fn apply_saved_settings() -> bool {
     let mut ok = true;
+    if let Err(error) = keep_ipv6_secret(Path::new(IPV6_SECRET_FILE)) {
+        ok = false;
+        println!("[init] network settings: {IPV6_SECRET_FILE}: {error}");
+    }
     for step in &STEPS {
         if !std::path::Path::new(step.file).exists() {
             continue;

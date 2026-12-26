@@ -29,7 +29,7 @@ use super::addr::SockAddr;
 use super::control::{Control6, PktInfo6};
 use super::object::{OptBuf, Socket};
 use crate::net::interface::{self, Link, IFNAMSIZ};
-use crate::net::inet6::HOP_LIMIT;
+use crate::net::inet6;
 use crate::net::ip::Ip;
 use crate::net::ipv4::DEFAULT_TTL;
 use crate::process::privilege::{require, Operation};
@@ -132,9 +132,9 @@ pub struct SockOpts {
     pub rcvtimeo_ns: Option<u64>,
     pub sndtimeo_ns: Option<u64>,
     /// IP_TTL and IPV6_UNICAST_HOPS: how many hops the socket's packets may
-    /// take over each version.
+    /// take over each version. None is the default, which a router can set.
     pub ttl: u8,
-    pub hops: u8,
+    pub hops: Option<u8>,
     pub reuseport: bool,
     /// SO_BINDTODEVICE: the only interface the socket uses.
     pub device: Option<Link>,
@@ -198,7 +198,7 @@ impl SockOpts {
             rcvtimeo_ns: None,
             sndtimeo_ns: None,
             ttl: DEFAULT_TTL,
-            hops: HOP_LIMIT,
+            hops: None,
             reuseport: false,
             device: None,
             timestamp: false,
@@ -511,15 +511,15 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
 /// Store one of ipv6(7)'s options. Linux took no value shorter than an int
 /// (EINVAL), and -1 restores a hop limit's default (RFC 3493 section 5.1).
 fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
-    let hops = |default| match int_value(val)? {
-        -1 => Ok(default),
-        value => u8::try_from(value).map_err(|_| EINVAL),
+    let hops = || match int_value(val)? {
+        -1 => Ok(None),
+        value => u8::try_from(value).map(Some).map_err(|_| EINVAL),
     };
     let on = || int_value(val).map(|value| value != 0);
     let common = &sk.common;
     match name {
         IPV6_UNICAST_HOPS => {
-            let hops = hops(HOP_LIMIT)?;
+            let hops = hops()?;
             common.with_opts(|o| o.hops = hops);
         }
         IPV6_TCLASS => {
@@ -538,7 +538,7 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
             common.with_opts(|o| o.sticky = named.then_some(info));
         }
         IPV6_MULTICAST_HOPS => {
-            let hops = hops(MULTICAST_HOPS_DEFAULT)?;
+            let hops = hops()?.unwrap_or(MULTICAST_HOPS_DEFAULT);
             common.with_opts(|o| o.multicast_hops = hops);
         }
         IPV6_MULTICAST_IF => {
@@ -586,7 +586,7 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
 fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
     sk.common.with_opts(|o| {
         Ok(match name {
-            IPV6_UNICAST_HOPS => i32::from(o.hops),
+            IPV6_UNICAST_HOPS => o.hops.unwrap_or_else(inet6::hop_limit).into(),
             IPV6_TCLASS => i32::from(o.traffic_class),
             IPV6_RECVTCLASS => i32::from(o.recvtclass),
             IPV6_MULTICAST_HOPS => i32::from(o.multicast_hops),

@@ -39,6 +39,13 @@ pub enum TxError {
     MsgSize,
 }
 static TCP_DELIVERIES: AtomicU64 = AtomicU64::new(0);
+/// The DNS servers IPv6's routers told of.
+static ROUTER_SERVERS: Mutex<[Option<ipv6::Addr>; 3]> = Mutex::new([None; 3]);
+pub mod control {
+    pub fn names() -> crate::interface::Names {
+        crate::interface::Names::DEFAULT
+    }
+}
 pub mod tcp {
     pub fn handle_tcp(_: &crate::ipv4::Ipv4Packet, _: &[u8]) {
         super::TCP_DELIVERIES.fetch_add(1, super::Ordering::Relaxed);
@@ -113,6 +120,9 @@ pub mod inet6 {
         true
     }
     pub fn refresh() {}
+    pub fn servers() -> [Option<crate::ipv6::Addr>; 3] {
+        *super::ROUTER_SERVERS.lock().unwrap()
+    }
     pub fn complain(_: &crate::ipv6::Ipv6Packet, _: (u8, u8), _: u32) {}
 }
 pub mod arp {
@@ -664,7 +674,7 @@ fn bounded_discovery_and_transmit_allocation_failure() {
 
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
-    pub use crate::dhcp;
+    pub use crate::{control, dhcp, inet6, interface};
 }
 #[path = "../kernel/src/fs/procfs/net.rs"]
 mod proc_net;
@@ -699,6 +709,14 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(text.contains("nameserver 192.0.2.53\nnameserver 192.0.2.54\n"));
     assert!(text.contains("ntpserver 192.0.2.123\nntpserver 192.0.2.124\n"));
     assert_eq!(dhcp::lease().unwrap().ntp_servers, [Some([192, 0, 2, 123]), Some([192, 0, 2, 124]), None]);
+    // A router's servers follow the lease's, the link-local one with its link.
+    let mut global = [0; 16];
+    (global[..4].copy_from_slice(&[0x20, 1, 0x0d, 0xb8]), global[15] = 0x53);
+    *ROUTER_SERVERS.lock().unwrap() = [Some(global), None, Some(ipv6::link_local(MAC))];
+    let both = proc_net::generate_pnp().unwrap();
+    *ROUTER_SERVERS.lock().unwrap() = [None; 3];
+    assert!(both.ends_with("nameserver 2001:db8::53\nnameserver fe80::3:4ff:fe05:607%eth0\n"), "{both}");
+    assert!(both.starts_with(&text));
     assert_eq!(
         proc_net::list_entries().unwrap(),
         ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"]

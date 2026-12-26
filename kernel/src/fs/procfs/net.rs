@@ -2,6 +2,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::net::interface::Link;
+
 pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
     entries.try_reserve_exact(10).map_err(|_| -12)?;
@@ -19,8 +21,9 @@ pub(super) fn list_entries() -> Result<Vec<String>, i32> {
 pub(super) fn generate_pnp() -> Result<String, i32> {
     use core::fmt::Write;
     let mut text = String::new();
-    // Three resolver addresses, three time sources and one server fit in 256 bytes.
-    text.try_reserve_exact(256).map_err(|_| -12)?;
+    // Three resolver addresses, three time sources, and one server fit in 256
+    // bytes, and three resolvers with IPv6 addresses in as many again.
+    text.try_reserve_exact(512).map_err(|_| -12)?;
     match crate::net::dhcp::lease() {
         Some(lease) => {
             text.push_str("#PROTO: DHCP\n");
@@ -35,6 +38,15 @@ pub(super) fn generate_pnp() -> Result<String, i32> {
         }
         None if crate::net::dhcp::configuration_required() => text.push_str("#PROTO: DHCP\n"),
         None => text.push_str("#MANUAL\n"),
+    }
+    // Behind the lease's, as RFC 8106 section 5.3.1 has it: resolv.conf(5)
+    // takes three. A link-local one needs its link (RFC 4007 section 11).
+    for server in crate::net::inet6::servers().into_iter().flatten().map(core::net::Ipv6Addr::from) {
+        let _ = write!(text, "nameserver {server}");
+        if server.is_unicast_link_local() {
+            let _ = write!(text, "%{}", crate::net::control::names().text(Link::Ethernet));
+        }
+        text.push('\n');
     }
     Ok(text)
 }

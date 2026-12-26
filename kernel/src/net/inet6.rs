@@ -1,13 +1,12 @@
-//! IPv6 on this host: `::1` on `lo`, and one link-local address on `eth0`.
+//! IPv6 on this host: `::1` on `lo`, and on `eth0` a link-local address and
+//! one for each prefix that a router lets hosts make addresses under.
 //!
-//! A node of this kind has no router, so it sends to itself, to its link's
-//! neighbors, and to multicast groups, and it takes packets from the wire only
-//! from link-local addresses. It neither fragments nor reassembles: a message
-//! over the interface's MTU is refused, and a fragment is dropped.
+//! It neither fragments nor reassembles: a message over the interface's MTU is
+//! refused, and a fragment is dropped.
 //!
-//! `ipv6.rs`, `icmpv6.rs`, and `ndisc.rs` parse and decide; this file holds
-//! their state and carries out what they ask. `ND` is held only inside
-//! `with_nd`, which returns before a packet is sent.
+//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, and `ndisc.rs` parse and
+//! decide; this file holds their state and carries out what they ask. `ND` is
+//! held only inside `with_nd`, which returns before a packet is sent.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,14 +18,17 @@ use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
 use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
+use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
+use super::router6;
 use super::{counters, dhcp, ethernet, nd_timer, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 
-/// The hop limit of a packet whose sender did not choose one: RFC 1700's
-/// recommended default, which RFC 4861 section 6.3.2 has a host use.
-pub const HOP_LIMIT: u8 = 64;
+/// The hop limit of a packet whose sender did not choose one, while no router
+/// gave another: RFC 1700's recommended default, which RFC 4861 section 6.3.2
+/// has a host use.
+const HOP_LIMIT: u8 = 64;
 
 /// The least time between two error messages to other hosts (RFC 4443 section
 /// 2.4(f) requires a limit and leaves its form open).
@@ -46,38 +48,41 @@ fn now_ms() -> u64 {
     super::monotonic_ns() / 1_000_000
 }
 
-/// `eth0`'s link-local address, while the interface can carry IPv6.
-pub fn own() -> Option<Own> {
-    if !on() {
-        return None;
-    }
-    with_nd(|nd| nd.own())
-}
-
-/// `own`, once it may be used.
-pub fn own_valid() -> Option<Addr> {
-    own().filter(|own| own.status == Status::Valid).map(|own| own.addr)
+/// `eth0`'s addresses, the link-local one first.
+pub fn own() -> [Option<Own>; ADDRESSES] {
+    let mut list = [None; ADDRESSES];
+    with_nd(|nd| list.iter_mut().zip(nd.own().iter()).for_each(|(slot, own)| *slot = Some(*own)));
+    list
 }
 
 /// Whether `addr` is `eth0`'s, tentative or not.
 pub fn has(addr: &Addr) -> bool {
-    own().is_some_and(|own| own.addr == *addr)
+    on() && with_nd(|nd| nd.own().find(addr).is_some())
 }
 
 /// Whether `addr` is `eth0`'s and may be used.
 pub fn is_own(addr: &Addr) -> bool {
-    own_valid() == Some(*addr)
+    on() && with_nd(|nd| nd.own().usable(addr))
 }
 
 /// Whether a packet to the unicast address `dst`, another host's, has a way
 /// out; with `on_link`, one without a router.
-pub fn reaches(dst: &Addr, _on_link: bool) -> bool {
-    ipv6::is_link_local(dst)
+pub fn reaches(dst: &Addr, on_link: bool) -> bool {
+    let now = now_ms();
+    with_nd(|nd| nd.reaches(dst, on_link, now))
 }
 
 /// The address to send from to `dst`, while there is one to use.
-pub fn source_to(_dst: &Addr) -> Option<Addr> {
-    own_valid()
+pub fn source_to(dst: &Addr) -> Option<Addr> {
+    let now = now_ms();
+    with_nd(|nd| nd.own().source_to(dst, now))
+}
+
+/// `eth0`'s MTU for IPv6: a router can lower it (RFC 4861 section 6.3.4).
+pub fn link_mtu() -> u16 {
+    let own = super::config().mtu;
+    let told = with_nd(|nd| nd.routes().mtu);
+    told.and_then(|mtu| u16::try_from(mtu).ok()).map_or(own, |mtu| mtu.min(own))
 }
 
 /// The most a packet to `dst` may have.
@@ -85,13 +90,42 @@ pub fn path_mtu(dst: &Addr) -> u32 {
     if *dst == ipv6::LOOPBACK || is_own(dst) {
         LOOPBACK_MTU
     } else {
-        super::config().mtu.into()
+        link_mtu().into()
     }
+}
+
+/// The hop limit of a packet whose sender did not choose one.
+pub fn hop_limit() -> u8 {
+    with_nd(|nd| nd.routes().hop_limit).unwrap_or(HOP_LIMIT)
+}
+
+/// The DNS servers routers told of (RFC 8106).
+pub fn servers() -> [Option<Addr>; router6::SERVERS] {
+    let mut list = [None; router6::SERVERS];
+    let now = now_ms();
+    with_nd(|nd| list.iter_mut().zip(nd.routes().servers(now)).for_each(|(slot, addr)| *slot = Some(*addr)));
+    list
+}
+
+/// Make the addresses of prefixes with `key` (RFC 7217) from now on.
+pub fn set_key(key: [u8; 16]) {
+    let now = now_ms();
+    with_nd(|nd| nd.set_key(key, now));
+    pump();
+}
+
+/// The key `set_key` got.
+pub fn key() -> Option<[u8; 16]> {
+    with_nd(|nd| nd.key())
 }
 
 /// Whether `eth0` has IPv6 groups to receive.
 pub fn on() -> bool {
     ON.load(Ordering::Acquire)
+}
+
+fn random() -> [u64; 2] {
+    [crate::random::next_u64(), crate::random::next_u64()]
 }
 
 /// Bring IPv6 up or down on `eth0` to match the interface: it needs
@@ -110,14 +144,17 @@ pub fn refresh() {
     };
     let mut mac = wanted();
     loop {
-        let random = [crate::random::next_u64(), crate::random::next_u64()];
+        let (random, boot_key) = (random(), random());
+        let mut key = [0; 16];
+        key[..8].copy_from_slice(&boot_key[0].to_ne_bytes());
+        key[8..].copy_from_slice(&boot_key[1].to_ne_bytes());
         let now = now_ms();
         let changed = with_nd(|nd| {
             if nd.mac() == mac {
                 return false;
             }
             match mac {
-                Some(mac) => nd.start(mac, now, random),
+                Some(mac) => nd.start(mac, now, random, key),
                 None => nd.stop(),
             }
             ON.store(mac.is_some(), Ordering::Release);
@@ -165,27 +202,30 @@ fn carry_out(action: Action) {
         // The send was accepted when the packet was queued. The MTU may have
         // been lowered since.
         Action::Forward { to, packet } => {
-            if packet.len() <= usize::from(super::config().mtu) {
+            if packet.len() <= usize::from(link_mtu()) {
                 let _ = transmit(&to, &packet);
             }
         }
         Action::Unreachable(packets) => {
-            let Some(own) = own_valid() else { return };
             for packet in packets.iter().flatten() {
                 // Without memory for it the error is lost, as it can be on a
                 // wire.
-                let _ = report_unreachable(&own, packet);
+                let _ = report_unreachable(packet);
             }
         }
     }
 }
 
-/// Tell this host, at `own`, that `packet`'s neighbor did not answer. The
-/// report does not go by `lo`, which may be down.
-fn report_unreachable(own: &Addr, packet: &[u8]) -> Result<(), TxError> {
+/// Tell this host that the neighbor `packet` was to go to did not answer, at
+/// the address the packet is from. The report does not go by `lo`, which may
+/// be down.
+fn report_unreachable(packet: &[u8]) -> Result<(), TxError> {
+    let Some(Ipv6Packet { src: own, .. }) = Ipv6Packet::parse(packet, Link::Ethernet) else {
+        return Ok(());
+    };
     let kind = (icmpv6::DESTINATION_UNREACHABLE, icmpv6::ADDRESS_UNREACHABLE);
-    let error = icmpv6::error(own, own, kind, 0, packet)?;
-    let report = ipv6::build(own, own, ipv6::ICMPV6, HOP_LIMIT, &error)?;
+    let error = icmpv6::error(&own, &own, kind, 0, packet)?;
+    let report = ipv6::build(&own, &own, ipv6::ICMPV6, HOP_LIMIT, &error)?;
     super::enqueue_local_packet(report, Link::Ethernet)
 }
 
@@ -193,22 +233,27 @@ fn transmit(to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
     super::send_ethernet(to, ethernet::ETHERTYPE_IPV6, packet).map_err(|_| TxError::NoBufs)
 }
 
-/// The two Ethernet groups `eth0` receives for IPv6: the all-nodes group (RFC
-/// 4291 section 2.7.1) and the solicited-node group of its address.
-pub fn groups() -> Option<[[u8; 6]; 2]> {
-    let own = own()?;
-    let solicited = ipv6::solicited_node(&own.addr);
-    Some([ipv6::group_mac(&ipv6::ALL_NODES), ipv6::group_mac(&solicited)])
+/// The Ethernet groups `eth0` receives for IPv6: the all-nodes group (RFC 4291
+/// section 2.7.1) and the solicited-node group of each of its addresses.
+pub fn groups() -> impl Iterator<Item = [u8; 6]> {
+    let own = own();
+    let all = own[0].map(|_| ipv6::group_mac(&ipv6::ALL_NODES));
+    let of = move |at: usize| own[at].map(|own| ipv6::group_mac(&ipv6::solicited_node(&own.addr)));
+    // Two addresses can end alike, and share theirs.
+    let each = (0..ADDRESSES).filter(move |&at| (0..at).all(|before| of(before) != of(at)));
+    all.into_iter().chain(each.filter_map(of))
 }
 
 /// Whether `eth0` receives frames to `mac` for IPv6.
 pub fn listens(mac: &[u8; 6]) -> bool {
-    groups().is_some_and(|groups| groups.contains(mac))
+    on() && mac[..2] == [0x33; 2] && groups().any(|group| group == *mac)
 }
 
-/// Whether this host, at `own`, is in the group `addr`.
-fn member(addr: &Addr, own: &Addr) -> bool {
-    [ipv6::ALL_NODES, ipv6::INTERFACE_ALL_NODES, ipv6::solicited_node(own)].contains(addr)
+/// Whether this host is in the group `addr`.
+fn member(nd: &Ndisc, addr: &Addr) -> bool {
+    *addr == ipv6::ALL_NODES
+        || *addr == ipv6::INTERFACE_ALL_NODES
+        || nd.own().iter().any(|own| ipv6::solicited_node(&own.addr) == *addr)
 }
 
 /// Who a packet is from.
@@ -234,18 +279,16 @@ pub fn output(
     message: &[u8],
     sender: Sender,
 ) -> Result<(), TxError> {
-    let own = own_valid();
     let link = if *dst == ipv6::LOOPBACK { Link::Loopback } else { Link::Ethernet };
-    let to_self = link == Link::Loopback || own == Some(*dst);
-    let config = super::config();
-    let mtu = if to_self { LOOPBACK_MTU as usize } else { usize::from(config.mtu) };
+    let to_self = link == Link::Loopback || is_own(dst);
+    let mtu = if to_self { LOOPBACK_MTU as usize } else { usize::from(link_mtu()) };
     if ipv6::HEADER_SIZE + message.len() > mtu {
         return Err(TxError::MsgSize);
     }
     let packet = || ipv6::build(src, dst, next, marks, message);
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
-        if !config.loopback_up {
+        if !super::config().loopback_up {
             return Err(TxError::NoRoute);
         }
         let packet = packet()?;
@@ -257,8 +300,11 @@ pub fn output(
         }
         return queued;
     }
-    let own = own.ok_or(TxError::NoRoute)?;
     if ipv6::is_multicast(dst) {
+        let (usable, member) = with_nd(|nd| (nd.own().usable(src), member(nd, dst)));
+        if !usable {
+            return Err(TxError::NoRoute);
+        }
         let packet = packet()?;
         // The interface-local scope stays on the host (RFC 4291 section 2.7),
         // and so does a packet with no hop to spend.
@@ -266,7 +312,7 @@ pub fn output(
         if !stays {
             transmit(&ipv6::group_mac(dst), &packet)?;
         }
-        if sender == (Sender::Socket { loop_back: true }) && member(dst, &own) {
+        if sender == (Sender::Socket { loop_back: true }) && member {
             let copied = super::enqueue_local_packet(packet, link);
             if stays {
                 return copied;
@@ -327,48 +373,56 @@ pub fn takes_tcp(mac: &[u8; 6], ip: &Ipv6Packet, available: usize) -> bool {
     ip.first() == ipv6::TCP
         && !ipv6::is_multicast(&ip.dst)
         && ipv6::HEADER_SIZE + ip.payload_len() <= available
-        && own().is_some_and(|own| admits(mac, ip, None, &own))
+        && admits(mac, ip, None)
 }
 
 /// Receive `data`, the payload of a frame `eth0` took that was sent to `mac`.
 /// A packet whose delivery would have to be offered again is lost, as IPv4's
 /// is.
 pub fn receive(mac: &[u8; 6], data: &[u8]) {
-    let Some(own) = own() else { return };
+    if !on() {
+        return;
+    }
     let Some(ip) = Ipv6Packet::parse(data, Link::Ethernet) else { return };
     let kind = match ip.payload() {
         Payload::Upper { next: ipv6::ICMPV6, message, .. } => message.first().copied(),
         _ => None,
     };
-    if admits(mac, &ip, kind, &own) {
+    if admits(mac, &ip, kind) {
         let _ = handle(&ip);
     }
 }
 
-/// Whether this host, at `own`, takes `ip` from a frame to `mac`. `kind` is the
-/// type of the ICMPv6 message it carries.
-fn admits(mac: &[u8; 6], ip: &Ipv6Packet, kind: Option<u8>, own: &Own) -> bool {
+/// Whether this host takes `ip` from a frame to `mac`. `kind` is the type of
+/// the ICMPv6 message it carries.
+fn admits(mac: &[u8; 6], ip: &Ipv6Packet, kind: Option<u8>) -> bool {
     let group = ipv6::is_multicast(&ip.dst);
-    // Drop what is not from this link and for this host. The interface-local
-    // scope has no wire (RFC 4291 section 2.7), and a packet to one host
+    // Drop what no wire has. The interface-local scope stays on its host (RFC
+    // 4291 section 2.7), and so does `::1`; no packet is from a group; an
+    // IPv4-mapped address would pass for IPv4's; and a packet to one host
     // inside a frame to many could make each of them answer it (RFC 4443
     // section 2.4(e)).
-    if !(ip.src == ipv6::UNSPECIFIED || ipv6::is_link_local(&ip.src))
-        || !(ip.dst == own.addr || member(&ip.dst, &own.addr))
+    if ipv6::is_multicast(&ip.src)
+        || ip.src == ipv6::LOOPBACK
+        || ipv6::is_v4_mapped(&ip.src)
         || group && ipv6::group_scope(&ip.dst) <= 1
         || !group && mac[0] & 1 != 0
     {
         return false;
     }
+    let (from_own, at, member) = with_nd(|nd| {
+        let own = nd.own();
+        (own.find(&ip.src).is_some(), own.find(&ip.dst).map(|own| own.status), group && member(nd, &ip.dst))
+    });
     // Another node with this host's address is told of by its advertisement;
     // whatever else comes from that address is forged.
-    if ip.src == own.addr && kind != Some(ndisc::NEIGHBOR_ADVERTISEMENT) {
+    if from_own && kind != Some(ndisc::NEIGHBOR_ADVERTISEMENT) {
         return false;
     }
-    // Until the address is this host's, only neighbor discovery reaches it
+    // Until an address is this host's, only neighbor discovery reaches it
     // (RFC 4862 section 5.4).
     let discovery = matches!(kind, Some(ndisc::NEIGHBOR_SOLICITATION | ndisc::NEIGHBOR_ADVERTISEMENT));
-    group || own.status == Status::Valid || discovery
+    member || at.is_some_and(|status| status == Status::Valid || discovery)
 }
 
 /// Receive a packet from the loopback queue. `Retry` is `ipv4`'s.
@@ -402,20 +456,13 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
     }
     match message[0] {
         // Neighbor discovery is the wire's, and not in fragments (RFC 6980).
-        ndisc::NEIGHBOR_SOLICITATION | ndisc::NEIGHBOR_ADVERTISEMENT => {
+        kind @ (router6::ROUTER_SOLICITATION
+        | router6::ROUTER_ADVERTISEMENT
+        | ndisc::NEIGHBOR_SOLICITATION
+        | ndisc::NEIGHBOR_ADVERTISEMENT
+        | icmpv6::REDIRECT) => {
             if ip.link == Link::Ethernet && !fragment {
-                let now = now_ms();
-                let answer = with_nd(|nd| {
-                    if message[0] == ndisc::NEIGHBOR_SOLICITATION {
-                        return nd.solicited(ip, message);
-                    }
-                    nd.advertised(ip, message, now);
-                    None
-                });
-                if let Some(answer) = answer {
-                    carry_out(answer);
-                }
-                pump();
+                discover(ip, kind, message);
             }
         }
         icmpv6::ECHO_REQUEST => answer_echo(ip, message),
@@ -451,16 +498,40 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
     Handled::Done
 }
 
-/// The address an answer to `ip` is sent from: the one it was sent to, or
-/// this host's own for a group. Not found when `ip` has no sender to answer.
+/// Handle `message`, of neighbor discovery's `kind`. A host does nothing with
+/// a router's solicitation.
+fn discover(ip: &Ipv6Packet, kind: u8, message: &[u8]) {
+    let (now, random, mtu) = (now_ms(), random(), link_mtu());
+    let answer = with_nd(|nd| {
+        match kind {
+            ndisc::NEIGHBOR_SOLICITATION => return nd.solicited(ip, message, now),
+            ndisc::NEIGHBOR_ADVERTISEMENT => nd.advertised(ip, message, now),
+            router6::ROUTER_ADVERTISEMENT => nd.router_advertised(ip, message, now, random),
+            icmpv6::REDIRECT => nd.redirected(ip, message, now),
+            _ => {}
+        }
+        None
+    });
+    if let Some(answer) = answer {
+        carry_out(answer);
+    }
+    if link_mtu() < mtu {
+        tcp::limit_mss(super::config().mtu);
+    }
+    pump();
+}
+
+/// The address an answer to `ip` is sent from: the one it was sent to, or for
+/// a group the one RFC 6724 chooses (RFC 4443 section 2.2). Not found when `ip`
+/// has no sender to answer.
 fn answers_from(ip: &Ipv6Packet) -> Option<Addr> {
     if ip.src == ipv6::UNSPECIFIED {
-        return None;
+        None
+    } else if ipv6::is_multicast(&ip.dst) {
+        source_to(&ip.src)
+    } else {
+        Some(ip.dst)
     }
-    if ip.dst == ipv6::LOOPBACK {
-        return Some(ip.dst);
-    }
-    own_valid()
 }
 
 /// RFC 4443 section 4.2. A reply this host cannot send is lost.
@@ -473,7 +544,7 @@ fn answer_echo(ip: &Ipv6Packet, message: &[u8]) {
     reply.extend_from_slice(message);
     reply[0] = icmpv6::ECHO_REPLY;
     icmpv6::seal(&src, &ip.src, &mut reply);
-    let _ = output(&src, &ip.src, ipv6::ICMPV6, HOP_LIMIT.into(), &reply, Sender::Host);
+    let _ = output(&src, &ip.src, ipv6::ICMPV6, hop_limit().into(), &reply, Sender::Host);
 }
 
 /// Tell `ip`'s sender that this host could not process it, unless it went to a
@@ -499,7 +570,7 @@ fn answer_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
         }
     }
     if let Ok(error) = icmpv6::error(&src, &ip.src, kind, word, ip.bytes) {
-        let _ = output(&src, &ip.src, ipv6::ICMPV6, HOP_LIMIT.into(), &error, Sender::Host);
+        let _ = output(&src, &ip.src, ipv6::ICMPV6, hop_limit().into(), &error, Sender::Host);
     }
 }
 
@@ -516,13 +587,20 @@ pub fn if_inet6(loopback: &str, ethernet: &str, loopback_up: bool) -> Result<Str
             device: loopback,
         })?;
     }
-    if let Some(own) = own() {
+    let now = now_ms();
+    for own in own().iter().flatten() {
+        let lasting = own.valid_until == own6::FOREVER;
         config_rows::if_inet6_row(&mut out, &Inet6Row {
             addr: own.addr,
             index: Link::Ethernet.index(),
-            prefix: 64,
-            scope: config_rows::SCOPE_LINK,
-            flags: config_rows::IFA_F_PERMANENT
+            prefix: own6::PREFIX,
+            scope: match own.addr {
+                addr if ipv6::is_link_local(&addr) => config_rows::SCOPE_LINK,
+                addr if own6::is_site_local(&addr) => config_rows::SCOPE_SITE,
+                _ => config_rows::SCOPE_GLOBAL,
+            },
+            flags: u8::from(lasting) * config_rows::IFA_F_PERMANENT
+                | u8::from(own.deprecated(now)) * config_rows::IFA_F_DEPRECATED
                 | match own.status {
                     Status::Valid => 0,
                     Status::Tentative => config_rows::IFA_F_TENTATIVE,

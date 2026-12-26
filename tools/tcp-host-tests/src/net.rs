@@ -82,7 +82,12 @@ pub mod inet6 {
     use super::ipv6::{self, Addr, Marks};
     use super::{packet, BatchError, TxError};
 
-    pub const HOP_LIMIT: u8 = 64;
+    pub fn hop_limit() -> u8 {
+        64
+    }
+    pub fn link_mtu() -> u16 {
+        super::config().mtu
+    }
     pub const LOCAL6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15];
     /// The fields of the last segment that left.
     pub static MARKS: std::sync::Mutex<Option<Marks>> = std::sync::Mutex::new(None);

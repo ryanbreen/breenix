@@ -16,7 +16,7 @@ const FIRST_INFORMATIONAL: u8 = 128;
 pub const ECHO_REQUEST: u8 = 128;
 pub const ECHO_REPLY: u8 = 129;
 /// RFC 4861 section 4.5.
-const REDIRECT: u8 = 137;
+pub const REDIRECT: u8 = 137;
 /// Destination Unreachable's code for a neighbor that does not answer
 /// (RFC 4861 section 7.2.2).
 pub const ADDRESS_UNREACHABLE: u8 = 3;

@@ -83,9 +83,14 @@ pub fn local_mss(remote: Ip) -> u16 {
     }
 }
 
-/// The TCP data one packet to `remote` over an `mtu`-byte interface carries.
+/// The TCP data one packet to `remote` carries over `eth0` while its MTU is
+/// `mtu`, which a router can lower for IPv6.
 fn ethernet_mss(mtu: u16, remote: Ip) -> u16 {
-    let header = if remote.is_v4() { IPV4_HEADER_MIN_SIZE } else { ipv6::HEADER_SIZE };
+    let (mtu, header) = if remote.is_v4() {
+        (mtu, IPV4_HEADER_MIN_SIZE)
+    } else {
+        (mtu.min(inet6::link_mtu()), ipv6::HEADER_SIZE)
+    };
     ETHERNET_MSS.min(mtu.saturating_sub((header + TCP_HEADER_MIN_SIZE) as u16).max(1))
 }
 

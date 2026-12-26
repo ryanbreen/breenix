@@ -60,22 +60,30 @@ pub(super) fn arrive_icmp(src: Addr, dst: Addr, hop_limit: u8, message: Vec<u8>)
 }
 
 /// A neighbor solicitation (type 135) or advertisement (136).
-fn neighbor(kind: u8, flags: u8, target: Addr, options: &[u8]) -> Vec<u8> {
+pub(super) fn neighbor(kind: u8, flags: u8, target: Addr, options: &[u8]) -> Vec<u8> {
     let mut message = vec![kind, 0, 0, 0, flags, 0, 0, 0];
     message.extend_from_slice(&target);
     message.extend_from_slice(options);
     message
 }
 
-fn link_option(kind: u8, mac: [u8; 6]) -> Vec<u8> {
+pub(super) fn link_option(kind: u8, mac: [u8; 6]) -> Vec<u8> {
     let mut option = vec![kind, 1];
     option.extend_from_slice(&mac);
     option
 }
 
-/// The frames sent since the last call, as (destination MAC, packet).
+/// The frames sent since the last call, as (destination MAC, packet), without
+/// the solicitations of routers, which router6_checks.rs reads.
 pub(super) fn frames() -> Vec<([u8; 6], Vec<u8>)> {
-    core::mem::take(&mut *FRAMES.lock().unwrap())
+    let mut frames = core::mem::take(&mut *FRAMES.lock().unwrap());
+    frames.retain(|(_, packet)| packet[6] != ipv6::ICMPV6 || packet[40] != 133);
+    frames
+}
+
+/// What became of the link-local address.
+pub(super) fn status() -> Option<ndisc::Status> {
+    inet6::own()[0].map(|own| own.status)
 }
 
 /// Move the clock on by `ms` and run what is due.
@@ -105,7 +113,7 @@ fn probing() {
 pub(super) fn fresh() {
     probing();
     after(1000);
-    assert_eq!(inet6::own().map(|own| own.status), Some(ndisc::Status::Valid));
+    assert_eq!(status(), Some(ndisc::Status::Valid));
     frames();
 }
 
@@ -253,7 +261,7 @@ fn duplicate_address_detection_precedes_the_address() {
     let _serial = serial();
     OFFLINE.store(true, Ordering::Relaxed);
     inet6::refresh();
-    assert!(inet6::own().is_none());
+    assert_eq!(status(), None);
     assert_eq!(inet6::if_inet6("lo", "eth0", true).unwrap(), "00000000000000000000000000000001 01 80 10 80       lo\n");
     frames();
     OFFLINE.store(false, Ordering::Relaxed);
@@ -309,12 +317,12 @@ fn a_probe_the_device_refuses_is_sent_again() {
     after(1000);
     after(1000);
     net::REFUSE.store(false, Ordering::Relaxed);
-    assert_eq!(inet6::own().unwrap().status, ndisc::Status::Tentative);
+    assert_eq!(status(), Some(ndisc::Status::Tentative));
     frames();
     after(1000);
     assert_eq!(frames().len(), 1);
     after(1000);
-    assert_eq!(inet6::own().unwrap().status, ndisc::Status::Valid);
+    assert_eq!(status(), Some(ndisc::Status::Valid));
 }
 
 #[test]

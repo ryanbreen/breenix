@@ -26,6 +26,8 @@ pub const LOOPBACK: Addr = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 /// section 2.7.1).
 pub const ALL_NODES: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 pub const INTERFACE_ALL_NODES: Addr = [0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// `ff02::2`, the link's routers (the same section).
+pub const ALL_ROUTERS: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 
 // Next Header values (the libc crate's IPPROTO_* numbers).
 const HOP_BY_HOP: u8 = 0;

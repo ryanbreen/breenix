@@ -117,11 +117,15 @@ pub fn arp_row(
 
 // The libc crate's IFA_F_* address flags (rtnetlink(7)).
 pub const IFA_F_DADFAILED: u8 = 0x08;
+pub const IFA_F_DEPRECATED: u8 = 0x20;
 pub const IFA_F_TENTATIVE: u8 = 0x40;
 pub const IFA_F_PERMANENT: u8 = 0x80;
-// The scope values Linux printed for `::1` and for a link-local address.
+// The scope values Linux printed for a global address, `::1`, a link-local
+// address, and a site-local one.
+pub const SCOPE_GLOBAL: u8 = 0;
 pub const SCOPE_HOST: u8 = 0x10;
 pub const SCOPE_LINK: u8 = 0x20;
+pub const SCOPE_SITE: u8 = 0x40;
 
 /// One line of /proc/net/if_inet6 (proc_pid_net(5)): the address, and in hex
 /// the interface's index, the prefix length, the scope, and the flags.

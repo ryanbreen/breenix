@@ -117,6 +117,8 @@ pub mod tcp {
         ip.record(segment);
     }
 
+    pub fn limit_mss(_: u16) {}
+
     pub fn handle_unreachable(id: &ConnectionId, seq: u32, errno: i32) {
         ERRORS.lock().unwrap().push((*id, seq, errno));
     }
@@ -187,6 +189,10 @@ pub mod inet6;
 pub mod ipv6;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
+#[path = "../../../kernel/src/net/own6.rs"]
+pub mod own6;
+#[path = "../../../kernel/src/net/router6.rs"]
+pub mod router6;
 /// `kndiscd`'s part, played by the checks' clock: discovery runs again only at
 /// a deadline it was told of.
 pub mod nd_timer {

@@ -1,6 +1,7 @@
-//! Neighbor discovery (RFC 4861) for one Ethernet interface, and duplicate
-//! address detection of its link-local address (RFC 4862 section 5.4, with
-//! RFC 7527's nonce).
+//! Neighbor discovery (RFC 4861) for one Ethernet interface: its neighbors'
+//! hardware addresses, the check of its own addresses for duplicates (RFC 4862
+//! section 5.4, with RFC 7527's nonce), and what routers tell it. `own6.rs` has
+//! the addresses, and `router6.rs` the routes.
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. The caller
 //! holds the lock around each call and then does what `poll` returned: this file
@@ -11,6 +12,9 @@ use alloc::vec::Vec;
 
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
+use super::own6::{Addresses, Maker, Probe};
+pub use super::own6::{Own, Status};
+use super::router6::{self, Routes, ROUTER_SOLICITATION, SOURCE_LINK_ADDRESS, TARGET_LINK_ADDRESS};
 
 pub const NEIGHBOR_SOLICITATION: u8 = 135;
 pub const NEIGHBOR_ADVERTISEMENT: u8 = 136;
@@ -20,12 +24,9 @@ const FIXED: usize = icmpv6::MESSAGE_HEADER + 16;
 /// 7.1.1 and 7.1.2).
 const HOP_LIMIT: u8 = 255;
 
-// Options (RFC 4861 section 4.6.1, and RFC 3971 section 5.3.2). Each is 8
-// bytes here.
-const SOURCE_LINK_ADDRESS: u8 = 1;
-const TARGET_LINK_ADDRESS: u8 = 2;
+/// RFC 3971 section 5.3.2. Each option sent here is 8 bytes.
 const NONCE: u8 = 14;
-const OPTION: usize = 8;
+const OPTION: usize = router6::OPTION;
 
 // An advertisement's flags (section 4.4).
 const SOLICITED: u8 = 0x40;
@@ -37,6 +38,10 @@ const MAX_SOLICITS: u8 = 3;
 const DELAY_FIRST_PROBE_MS: u64 = 5_000;
 const REACHABLE_MS: u64 = 30_000;
 const MAX_SOLICITATION_DELAY_MS: u64 = 1_000;
+/// The times a router may set are kept to these, so that a forged one neither
+/// floods the link nor stops the timers. The last is section 6.2.1's.
+const RETRANS_RANGE_MS: (u64, u64) = (100, 60_000);
+const REACHABLE_RANGE_MS: (u64, u64) = (1_000, 3_600_000);
 
 /// Neighbors remembered. A full cache gives up the one least recently sent to.
 const NEIGHBORS: usize = 32;
@@ -44,25 +49,33 @@ const NEIGHBORS: usize = 32;
 /// one, and has a new packet replace the oldest.
 const PENDING: usize = 3;
 
-/// A solicitation or an advertisement, IPv6 header included.
+/// A solicitation or a neighbor advertisement, IPv6 header included.
 #[derive(Clone, Copy, Debug)]
 pub struct Message {
-    bytes: [u8; HEADER_SIZE + FIXED + 2 * OPTION],
+    bytes: [u8; HEADER_SIZE + FIXED + OPTION],
     len: usize,
 }
 
 impl Message {
-    fn new(kind: u8, flags: u8, src: &Addr, dst: &Addr, target: &Addr, option: Option<(u8, [u8; 6])>) -> Self {
-        let mut bytes = [0; HEADER_SIZE + FIXED + 2 * OPTION];
-        let mut len = HEADER_SIZE + FIXED;
+    /// `target` is a neighbor message's. A router solicitation has none.
+    fn new(
+        (kind, flags): (u8, u8),
+        src: &Addr,
+        dst: &Addr,
+        target: Option<&Addr>,
+        (option, value): (u8, [u8; 6]),
+    ) -> Self {
+        let mut bytes = [0; HEADER_SIZE + FIXED + OPTION];
+        let mut len = HEADER_SIZE + icmpv6::MESSAGE_HEADER;
         bytes[HEADER_SIZE] = kind;
         bytes[HEADER_SIZE + 4] = flags;
-        bytes[HEADER_SIZE + 8..len].copy_from_slice(target);
-        if let Some((option, value)) = option {
-            bytes[len..len + 2].copy_from_slice(&[option, 1]);
-            bytes[len + 2..len + OPTION].copy_from_slice(&value);
-            len += OPTION;
+        if let Some(target) = target {
+            bytes[len..len + 16].copy_from_slice(target);
+            len += 16;
         }
+        bytes[len..len + 2].copy_from_slice(&[option, 1]);
+        bytes[len + 2..len + OPTION].copy_from_slice(&value);
+        len += OPTION;
         let (header, message) = bytes.split_at_mut(HEADER_SIZE);
         let message = &mut message[..len - HEADER_SIZE];
         icmpv6::seal(src, dst, message);
@@ -96,45 +109,26 @@ pub enum Sent {
     Now([u8; 6], Vec<u8>),
     /// It waits for the neighbor's answer.
     Held,
-    /// Its source is not the interface's address, or not usable any more.
+    /// Its source is not one of the interface's addresses, or not usable any
+    /// more, or its destination has no way out.
     Refused,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// Being checked for a duplicate, and not to be used yet.
-    Tentative,
-    Valid,
-    /// Another node has the address.
-    Duplicate,
-}
-
-/// The interface's own address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Own {
-    pub addr: Addr,
-    pub status: Status,
 }
 
 #[derive(Clone, Copy)]
 struct Interface {
-    mac: [u8; 6],
-    own: Own,
-    nonce: [u8; 6],
-    probe: Probe,
-    /// This boot's reachable time (section 6.3.2 spreads it).
+    /// The hardware address, and the key of the addresses made with it.
+    maker: Maker,
+    /// The base reachable time, and what section 6.3.2 makes of it.
+    base_ms: u64,
     reachable_ms: u64,
+    retrans_ms: u64,
+    /// What the delay before the first router solicitation comes from.
+    spread: u64,
 }
 
-/// The duplicate address probe of a tentative address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Probe {
-    /// To be sent at this time.
-    Due(u64),
-    /// With the caller, which says when the device has it (`probe_done`).
-    Sending,
-    /// Sent: the address is ours if no other node has answered by this time.
-    Sent(u64),
+/// Section 6.3.2's 0.5 to 1.5 times the base.
+fn spread(base: u64, random: u64) -> u64 {
+    base / 2 + random % base
 }
 
 /// Section 7.3.2's states.
@@ -205,6 +199,10 @@ impl Neighbor {
 
 pub struct Ndisc {
     interface: Option<Interface>,
+    own: Addresses,
+    routes: Routes,
+    /// The key of addresses made from prefixes.
+    key: Option<[u8; 16]>,
     neighbors: [Option<Neighbor>; NEIGHBORS],
     /// Packets sent so far, which orders the neighbors' uses: many can fall in
     /// one millisecond.
@@ -220,25 +218,14 @@ struct Options {
 /// Read the options in `area`: the link address option of kind `wanted`, and a
 /// nonce of our size. It refuses a malformed one (section 4.6: a length of 0,
 /// or past the end), and a link address that is a group's or 0.
-fn options(mut area: &[u8], wanted: u8) -> Option<Options> {
+fn options(area: &[u8], wanted: u8) -> Option<Options> {
     let mut found = Options { link_address: None, nonce: None };
-    while !area.is_empty() {
-        let len = usize::from(*area.get(1)?) * OPTION;
-        if len == 0 {
-            return None;
-        }
-        let (option, rest) = area.split_at_checked(len)?;
-        let value = [option[2], option[3], option[4], option[5], option[6], option[7]];
+    for option in router6::options(area)? {
         if option[0] == wanted {
-            // Ethernet's option is 8 bytes (RFC 2464 section 6).
-            if len != OPTION || value[0] & 1 != 0 || value == [0; 6] {
-                return None;
-            }
-            found.link_address = Some(value);
-        } else if option[0] == NONCE && len == OPTION {
-            found.nonce = Some(value);
+            found.link_address = Some(router6::link_address(option)?);
+        } else if option[0] == NONCE && option.len() == OPTION {
+            found.nonce = option.last_chunk().copied();
         }
-        area = rest;
     }
     Some(found)
 }
@@ -256,43 +243,101 @@ fn parse(ip: &Ipv6Packet, message: &[u8], wanted: u8) -> Option<(Addr, Options)>
 
 impl Ndisc {
     pub const fn new() -> Self {
-        Self { interface: None, neighbors: [const { None }; NEIGHBORS], sends: 0 }
+        Self {
+            interface: None,
+            own: Addresses::new(),
+            routes: Routes::new(),
+            key: None,
+            neighbors: [const { None }; NEIGHBORS],
+            sends: 0,
+        }
     }
 
     /// Start with hardware address `mac`: its link-local address is tentative
-    /// until a solicitation for it went unanswered.
-    pub fn start(&mut self, mac: [u8; 6], now: u64, random: [u64; 2]) {
-        let own = Own { addr: ipv6::link_local(mac), status: Status::Tentative };
+    /// until a solicitation for it went unanswered. That address keeps `mac`
+    /// in it, which each of the link's frames has too. Until there is a key
+    /// that outlives the boot (`set_key`), `boot_key` makes the others.
+    pub fn start(&mut self, mac: [u8; 6], now: u64, random: [u64; 2], boot_key: [u8; 16]) {
+        self.stop();
         let [_, _, nonce @ ..] = random[0].to_ne_bytes();
-        self.forget_neighbors();
+        // RFC 4862 section 5.4.2 delays the first message, so that nodes
+        // started together do not send at the same time.
+        let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
+        self.own.start(ipv6::link_local(mac), due, nonce);
         self.interface = Some(Interface {
-            mac,
-            own,
-            nonce,
-            // RFC 4862 section 5.4.2 delays the first message, so that nodes
-            // started together do not send at the same time.
-            probe: Probe::Due(now + random[1] % MAX_SOLICITATION_DELAY_MS),
-            // Section 6.3.2: 0.5 to 1.5 times the base.
-            reachable_ms: REACHABLE_MS / 2 + (random[1] >> 32) % REACHABLE_MS,
+            maker: Maker { key: self.key.unwrap_or(boot_key), mac },
+            base_ms: REACHABLE_MS,
+            reachable_ms: spread(REACHABLE_MS, random[1] >> 32),
+            retrans_ms: RETRANS_MS,
+            spread: random[1] >> 16,
         });
     }
 
     /// The interface went down.
     pub fn stop(&mut self) {
         self.interface = None;
-        self.forget_neighbors();
-    }
-
-    fn forget_neighbors(&mut self) {
+        self.own.clear();
+        self.routes = Routes::new();
         self.neighbors = [const { None }; NEIGHBORS];
     }
 
-    pub fn mac(&self) -> Option<[u8; 6]> {
-        self.interface.map(|interface| interface.mac)
+    /// Make addresses with `key` from now on: those made with another go, and
+    /// the routers are asked for their prefixes again.
+    pub fn set_key(&mut self, key: [u8; 16], now: u64) {
+        self.key = Some(key);
+        if let Some(interface) = self.interface.as_mut().filter(|interface| interface.maker.key != key) {
+            interface.maker.key = key;
+            self.own.forget_made();
+            if self.settled() {
+                self.routes.solicit(now, 0);
+            }
+        }
     }
 
-    pub fn own(&self) -> Option<Own> {
-        self.interface.map(|interface| interface.own)
+    pub fn key(&self) -> Option<[u8; 16]> {
+        self.key
+    }
+
+    pub fn mac(&self) -> Option<[u8; 6]> {
+        self.interface.map(|interface| interface.maker.mac)
+    }
+
+    /// The interface's addresses, the link-local one first.
+    pub fn own(&self) -> &Addresses {
+        &self.own
+    }
+
+    pub fn routes(&self) -> &Routes {
+        &self.routes
+    }
+
+    /// Whether the link-local address is the interface's own: before that it
+    /// speaks to no router, and never if another node has the address (RFC
+    /// 4862 section 5.4.5).
+    fn settled(&self) -> bool {
+        self.own.link_local().is_some_and(|own| own.status == Status::Valid)
+    }
+
+    /// Whether the hardware address of `addr` is known.
+    fn knows(neighbors: &[Option<Neighbor>], addr: &Addr) -> bool {
+        neighbors.iter().flatten().any(|neighbor| {
+            neighbor.addr == *addr && !matches!(neighbor.state, State::Incomplete { .. })
+        })
+    }
+
+    /// The neighbor a packet to the unicast address `dst` goes to.
+    fn next_hop(&self, dst: &Addr, now: u64) -> Option<Addr> {
+        self.routes.next_hop(dst, now, |addr| Self::knows(&self.neighbors, addr))
+    }
+
+    /// Whether a packet to `dst` has a way out; with `on_link`, one without a
+    /// router.
+    pub fn reaches(&self, dst: &Addr, on_link: bool, now: u64) -> bool {
+        if on_link {
+            self.routes.is_neighbor(dst, now)
+        } else {
+            self.next_hop(dst, now).is_some()
+        }
     }
 
     fn find(&mut self, addr: &Addr) -> Option<&mut Neighbor> {
@@ -327,17 +372,26 @@ impl Ndisc {
         })
     }
 
-    /// Send `packet` from `src` to the on-link neighbor `dst`, for a socket
+    /// `mac` is the hardware address of `addr`, as a message of its own said.
+    fn learn(&mut self, addr: &Addr, mac: [u8; 6]) {
+        let neighbor = self.entry(addr, mac);
+        if neighbor.mac != mac || matches!(neighbor.state, State::Incomplete { .. }) {
+            neighbor.mac = mac;
+            neighbor.state = State::Stale;
+        }
+    }
+
+    /// Send `packet` from `src` to the unicast address `dst`, for a socket
     /// (`asked`) or as this host's answer. It may set a deadline (`next_due`)
     /// even when the packet goes now.
     pub fn send(&mut self, src: &Addr, dst: &Addr, packet: Vec<u8>, asked: bool, now: u64) -> Sent {
-        if self.own() != Some(Own { addr: *src, status: Status::Valid }) {
+        let Some(hop) = self.next_hop(dst, now).filter(|_| self.own.usable(src)) else {
             return Sent::Refused;
-        }
+        };
         self.sends += 1;
         let sends = self.sends;
-        let known = self.find(dst).is_some();
-        let neighbor = self.entry(dst, [0; 6]);
+        let known = self.find(&hop).is_some();
+        let neighbor = self.entry(&hop, [0; 6]);
         if !known {
             neighbor.state = State::Incomplete { sent: 0, due: now };
         }
@@ -353,53 +407,84 @@ impl Ndisc {
     /// when it is not known, or `src` may not be used: `send` says which, and
     /// starts to find it out.
     pub fn known(&mut self, src: &Addr, dst: &Addr, now: u64) -> Option<[u8; 6]> {
-        if self.own() != Some(Own { addr: *src, status: Status::Valid }) {
-            return None;
-        }
+        let hop = self.next_hop(dst, now).filter(|_| self.own.usable(src))?;
         self.sends += 1;
         let sends = self.sends;
-        self.find(dst)?.used_at(now, sends)
+        self.find(&hop)?.used_at(now, sends)
+    }
+
+    /// Handle `message`, a router's advertisement in `ip`. `random` makes the
+    /// probes of new addresses.
+    pub fn router_advertised(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64, random: [u64; 2]) {
+        if !self.settled() {
+            return;
+        }
+        let Some(said) = self.routes.advertised(ip, message, now) else {
+            return;
+        };
+        if let Some(mac) = said.mac {
+            self.learn(&ip.src, mac);
+        }
+        let Some(interface) = self.interface.as_mut() else { return };
+        let within = |ms: u32, (low, high): (u64, u64)| u64::from(ms).clamp(low, high);
+        if let Some(ms) = said.retrans_ms {
+            interface.retrans_ms = within(ms, RETRANS_RANGE_MS);
+        }
+        if let Some(base) = said.reachable_ms.map(|ms| within(ms, REACHABLE_RANGE_MS)) {
+            if interface.base_ms != base {
+                (interface.base_ms, interface.reachable_ms) = (base, spread(base, random[1] >> 32));
+            }
+        }
+        // Every host on the link got the message, so the probes are spread.
+        let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
+        for (at, (prefix, lifetimes)) in said.made_under().enumerate() {
+            let [_, _, nonce @ ..] = random[0].wrapping_add(at as u64).to_be_bytes();
+            self.own.renew(&prefix, lifetimes, &interface.maker, now, due, nonce);
+        }
+    }
+
+    /// Handle `message`, a redirect in `ip`.
+    pub fn redirected(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64) {
+        let known = |addr: &Addr| Self::knows(&self.neighbors, addr);
+        if let Some((hop, Some(mac))) = self.routes.redirected(ip, message, now, known) {
+            self.learn(&hop, mac);
+        }
     }
 
     /// Handle `message`, a solicitation in `ip`, and give the advertisement it
     /// asks for (sections 7.1.1, 7.2.3, and 7.2.4).
-    pub fn solicited(&mut self, ip: &Ipv6Packet, message: &[u8]) -> Option<Action> {
+    pub fn solicited(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64) -> Option<Action> {
         let (target, options) = parse(ip, message, SOURCE_LINK_ADDRESS)?;
-        let interface = self.interface.as_mut().filter(|interface| interface.own.addr == target)?;
+        let maker = self.interface.as_ref()?.maker;
+        let own = self.own.find(&target)?;
         let probing = ip.src == UNSPECIFIED;
         if probing && (ip.dst != ipv6::solicited_node(&target) || options.link_address.is_some()) {
             return None;
         }
-        match interface.own.status {
+        match own.status {
             // RFC 4862 section 5.4.3: another node probing for the address
             // has it as much as we do. Our own solicitation can come back.
-            Status::Tentative if probing && options.nonce != Some(interface.nonce) => {
-                interface.own.status = Status::Duplicate;
+            Status::Tentative if probing && options.nonce != Some(own.nonce) => {
+                self.own.duplicate(&target, &maker, now);
                 return None;
             }
             Status::Tentative | Status::Duplicate => return None,
             Status::Valid => {}
         }
-        let (own, mac) = (interface.own.addr, interface.mac);
         let reply = |flags, dst: &Addr| {
-            let option = Some((TARGET_LINK_ADDRESS, mac));
-            Message::new(NEIGHBOR_ADVERTISEMENT, flags, &own, dst, &own, option)
+            let option = (TARGET_LINK_ADDRESS, maker.mac);
+            Message::new((NEIGHBOR_ADVERTISEMENT, flags), &target, dst, Some(&target), option)
         };
         if probing {
             let message = reply(OVERRIDE, &ipv6::ALL_NODES);
             let to = ipv6::group_mac(&ipv6::ALL_NODES);
             return Some(Action::Discover { to, message, probe: None });
         }
-        // Only link-local neighbors have a route back.
-        if !ipv6::is_link_local(&ip.src) || ip.src == own {
+        if self.own.find(&ip.src).is_some() {
             return None;
         }
         if let Some(mac) = options.link_address {
-            let neighbor = self.entry(&ip.src, mac);
-            if neighbor.mac != mac || matches!(neighbor.state, State::Incomplete { .. }) {
-                neighbor.mac = mac;
-                neighbor.state = State::Stale;
-            }
+            self.learn(&ip.src, mac);
         }
         // A unicast solicitation may leave its sender's address out; without
         // one in the cache the answer has no destination, and the sender asks
@@ -423,18 +508,18 @@ impl Ndisc {
         if solicited && ipv6::is_multicast(&ip.dst) {
             return;
         }
-        let Some(interface) = self.interface.as_mut() else {
+        let Some(interface) = self.interface else {
             return;
         };
-        if interface.own.addr == target {
-            if interface.own.status == Status::Tentative {
-                interface.own.status = Status::Duplicate;
+        if let Some(own) = self.own.find(&target) {
+            if own.status == Status::Tentative {
+                self.own.duplicate(&target, &interface.maker, now);
             }
             return;
         }
         // From another node with this host's address, which speaks for that
         // address alone.
-        if ip.src == interface.own.addr {
+        if self.own.find(&ip.src).is_some() {
             return;
         }
         let until = now + interface.reachable_ms;
@@ -472,27 +557,38 @@ impl Ndisc {
     /// The next thing due at `now`. Call it until it has no more; each call
     /// moves a deadline on or gives a waiting packet away.
     pub fn poll(&mut self, now: u64) -> Option<Action> {
-        let interface = self.interface.as_mut()?;
-        let (own, mac) = (interface.own.addr, interface.mac);
-        if interface.own.status == Status::Tentative {
-            match interface.probe {
+        let Interface { maker, retrans_ms, spread, .. } = self.interface?;
+        let from = self.own.link_local()?.addr;
+        self.own.expire(now);
+        let settled = self.settled();
+        for own in self.own.iter_mut().filter(|own| own.status == Status::Tentative) {
+            match own.probe {
                 Probe::Due(at) if now >= at => {
-                    interface.probe = Probe::Sending;
-                    let group = ipv6::solicited_node(&own);
-                    let nonce = interface.nonce;
-                    let option = Some((NONCE, nonce));
-                    let message = Message::new(NEIGHBOR_SOLICITATION, 0, &UNSPECIFIED, &group, &own, option);
-                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: Some(nonce) });
+                    own.probe = Probe::Sending;
+                    let group = ipv6::solicited_node(&own.addr);
+                    let (kind, option) = ((NEIGHBOR_SOLICITATION, 0), (NONCE, own.nonce));
+                    let message = Message::new(kind, &UNSPECIFIED, &group, Some(&own.addr), option);
+                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: Some(own.nonce) });
                 }
-                Probe::Sent(until) if now >= until => interface.own.status = Status::Valid,
+                Probe::Sent(until) if now >= until => own.status = Status::Valid,
                 _ => {}
             }
         }
+        if !settled && self.settled() {
+            self.routes.solicit(now, spread);
+        }
+        if self.routes.soliciting().is_some_and(|at| now >= at) {
+            self.routes.solicited(now);
+            let (group, option) = (&ipv6::ALL_ROUTERS, (SOURCE_LINK_ADDRESS, maker.mac));
+            let message = Message::new((ROUTER_SOLICITATION, 0), &from, group, None, option);
+            return Some(Action::Discover { to: ipv6::group_mac(group), message, probe: None });
+        }
         for slot in &mut self.neighbors {
             let Some(neighbor) = slot else { continue };
+            // From the link-local address, which each neighbor can answer.
             let solicit = |dst: &Addr, target: &Addr| {
-                let option = Some((SOURCE_LINK_ADDRESS, mac));
-                Message::new(NEIGHBOR_SOLICITATION, 0, &own, dst, target, option)
+                let option = (SOURCE_LINK_ADDRESS, maker.mac);
+                Message::new((NEIGHBOR_SOLICITATION, 0), &from, dst, Some(target), option)
             };
             if !matches!(neighbor.state, State::Incomplete { .. }) {
                 if let Some(packet) = neighbor.take_pending() {
@@ -505,7 +601,7 @@ impl Ndisc {
             if neighbor.due().is_none_or(|due| now < due) {
                 continue;
             }
-            let due = now + RETRANS_MS;
+            let due = now + retrans_ms;
             match neighbor.state {
                 State::Incomplete { sent, .. } if sent < MAX_SOLICITS => {
                     neighbor.state = State::Incomplete { sent: sent + 1, due };
@@ -516,10 +612,14 @@ impl Ndisc {
                 // The entry goes with its packets, so a later send starts over.
                 State::Incomplete { .. } => {
                     let packets = core::mem::take(&mut neighbor.pending);
+                    self.routes.unreachable(&neighbor.addr);
                     *slot = None;
                     return Some(Action::Unreachable(packets));
                 }
-                State::Probe { sent, .. } if sent >= MAX_SOLICITS => *slot = None,
+                State::Probe { sent, .. } if sent >= MAX_SOLICITS => {
+                    self.routes.unreachable(&neighbor.addr);
+                    *slot = None;
+                }
                 state => {
                     let sent = if let State::Probe { sent, .. } = state { sent } else { 0 };
                     neighbor.state = State::Probe { sent: sent + 1, due };
@@ -532,24 +632,19 @@ impl Ndisc {
     }
 
     /// Whether the device took the duplicate address probe with `nonce`, which
-    /// may be from before a restart. Silence after one it did not take does
-    /// not mean the address is free: that is sent again.
+    /// may be from before a restart.
     pub fn probe_done(&mut self, nonce: [u8; 6], sent: bool, now: u64) {
-        if let Some(interface) = self.interface.as_mut() {
-            if interface.probe == Probe::Sending && interface.nonce == nonce {
-                let next = now + RETRANS_MS;
-                interface.probe = if sent { Probe::Sent(next) } else { Probe::Due(next) };
-            }
+        let Some(interface) = &self.interface else { return };
+        let next = now + interface.retrans_ms;
+        if let Some(own) = self.own.iter_mut().find(|own| own.nonce == nonce) {
+            own.probed(sent, next);
         }
     }
 
     /// When `poll` next has something to do.
     pub fn next_due(&self) -> Option<u64> {
-        let interface = self.interface.as_ref()?;
-        let probe = match interface.probe {
-            Probe::Due(at) | Probe::Sent(at) if interface.own.status == Status::Tentative => Some(at),
-            _ => None,
-        };
-        self.neighbors.iter().flatten().filter_map(Neighbor::due).chain(probe).min()
+        self.interface.as_ref()?;
+        let neighbors = self.neighbors.iter().flatten().filter_map(Neighbor::due);
+        neighbors.chain(self.own.next_due()).chain(self.routes.soliciting()).min()
     }
 }
