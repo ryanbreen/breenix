@@ -224,14 +224,6 @@ pub fn shortcuts() -> CaseResult {
 }
 
 pub fn save_open() -> CaseResult {
-    // Discard a new, unsaved canvas to close the process without ending the
-    // case's single session. Reopening must recover the saved stroke instead.
-    fn close(t: &mut App) -> Result<(), String> {
-        t.key(49, &[Modifier::Ctrl])?;
-        t.key(16, &[Modifier::Ctrl])?;
-        t.wait_node("confirm", |_| true)?;
-        dont_save(t)
-    }
     let files = ["/tmp/a.bmp", "/tmp/a.png"];
     for file in files {
         match std::fs::remove_file(file) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
@@ -246,10 +238,10 @@ pub fn save_open() -> CaseResult {
         t.wait_node("status", |v| v["dirty"] == true)?;
         t.key(31, &[Modifier::Ctrl])?;
         t.wait_node("status", |v| v["dirty"] == false && v["message"] == "Saved")?;
-        close(&mut t)?;
+        t.close_exit()?;
         t.launch_next(argv, title(file))?;
         expect(&mut t, &image)?;
-        close(&mut t)?;
+        t.close_exit()?;
     }
     Ok(t.finish()?)
 }
@@ -298,8 +290,11 @@ pub fn open_malformed() -> CaseResult {
     stroke(&mut t, 10)?;
     let mut image = Expected::white(); image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
-    // The picker starts in the drawing's folder; once it is listed, Down selects bad.png.
-    t.key(24, &[Modifier::Ctrl])?; t.wait_node("open", |v| v["loading"] == false)?;
+    // Open asks about the unsaved stroke first; Tab and Space answer Don't Save. The picker starts
+    // in the drawing's folder; once it is listed, Down selects bad.png.
+    t.key(24, &[Modifier::Ctrl])?; t.wait_node("confirm", |_| true)?;
+    t.key(15, &[])?; t.key(57, &[])?;
+    t.wait_node("open", |v| v["loading"] == false)?;
     t.key(108, &[])?; t.key(28, &[])?;
     t.wait_node("status", |v| v["message"].as_str().is_some_and(|s| s.starts_with("PNG decode:")))?;
     expect(&mut t, &image)?;
@@ -336,13 +331,6 @@ fn save_as(t: &mut App, path: &str) -> Result<(), String> {
     t.key(107, &[Modifier::Shift])?;
     t.type_text(path)?;
     t.key(28, &[])
-}
-
-fn close_saved(t: &mut App) -> Result<(), String> {
-    t.key(49, &[Modifier::Ctrl])?;
-    t.key(16, &[Modifier::Ctrl])?;
-    t.wait_node("confirm", |_| true)?;
-    dont_save(t)
 }
 
 /// What a save does when another machine saved on the share: it asks, keeps both by default, and
@@ -399,12 +387,12 @@ pub fn smb_save_open() -> CaseResult {
         t.wait_node("status", |v| v["file"] == file && v["dirty"] == false && v["message"] == "Saved")?;
     }
     smb_questions(&mut t, &folder.0)?;
-    close_saved(&mut t)?;
+    t.close_exit()?;
     for ext in ["png", "bmp"] {
         let file = format!("{}/drawing.{ext}", folder.0);
         t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
         expect(&mut t, &image)?;
-        close_saved(&mut t)?;
+        t.close_exit()?;
     }
     t.finish()?;
     std::fs::remove_dir_all(&folder.0).map_err(|e| e.to_string())?;
@@ -507,7 +495,7 @@ pub fn smb_share_gone() -> CaseResult {
     phase("save-done");
     let before = std::fs::read(&file).map_err(|e| e.to_string())?;
     let names = directory_names(&dir)?;
-    close_saved(&mut t)?;
+    t.close_exit()?;
     phase("close-done");
     t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
     t.wait_node("status", |v| v["file"] == file && v["dirty"] == false)?;
