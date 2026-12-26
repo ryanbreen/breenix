@@ -172,6 +172,12 @@ pub fn minute(secs: i64) -> String {
     with_kept(|kept| clock_in(&kept.zone, secs, false, kept.hours_24))
 }
 
+/// `secs` after the epoch for a file's name, with nothing in it that a share or a Mac refuses
+/// there: `Dec 25, 7.32.10 PM`, or `Dec 25, 19.32.10` with 24 hours.
+pub fn in_file_name(secs: i64) -> String {
+    with_kept(|kept| written(&kept.zone, secs, if kept.hours_24 { "%b %-d, %H.%M.%S" } else { "%b %-d, %-I.%M.%S %p" }))
+}
+
 /// Another number once the zone is another, even one with the same offset now, or the 24-hour
 /// setting is: a window that shows dates draws them again then.
 pub fn zone() -> u64 {

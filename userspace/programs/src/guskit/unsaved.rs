@@ -7,14 +7,14 @@ use libbui::{Rect, Theme};
 
 /// What the person asked for when the drawing had unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pending { Quit, New, Open, Join }
+pub enum Pending { Quit, New, Open, OpenVersion, Join }
 
 /// Where the question stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// Shown, waiting for an answer.
     Asking,
-    /// Hidden while the file picker asks for a name.
+    /// Hidden while the file picker asks for a name, or while the save asks about a file there.
     Naming,
     /// Shown while the save runs; it takes no input.
     Saving,
@@ -59,17 +59,17 @@ impl Question {
         }
     }
 
-    /// The picker gave a name: the save to it has started.
+    /// The picker gave a name, or the question about a file there an answer: the save has started.
     pub fn named(&mut self) {
         if self.phase == Phase::Naming { self.phase = Phase::Saving; self.dialog.set_error(None); }
     }
 
-    /// The save found a file at the name given, and the picker asks again.
+    /// The save found another file at its name, and asks about it.
     pub fn renaming(&mut self) {
         if self.phase == Phase::Saving { self.phase = Phase::Naming; }
     }
 
-    /// The picker closed without a name.
+    /// The picker closed without a name, or the question about a file there was cancelled.
     pub fn naming_cancelled(&mut self) -> Step {
         if self.phase != Phase::Naming { return Step::Wait; }
         self.phase = Phase::Asking;

@@ -15,7 +15,7 @@ def run_host(test, code):
         work = Path(directory)
         dependencies = '\n'.join(f'{name} = {{ path = "{ROOT / "libs" / name}" }}'
                                  for name in ['libpixcheck', 'libimg', 'libimg-encode'])
-        (work / 'Cargo.toml').write_text('[package]\nname="guskit-review-host"\nversion="0.0.0"\nedition="2021"\n[workspace]\n[dependencies]\n' + dependencies)
+        (work / 'Cargo.toml').write_text('[package]\nname="guskit-review-host"\nversion="0.0.0"\nedition="2021"\n[lints.rust]\nunexpected_cfgs={level="warn",check-cfg=["cfg(target_os, values(\\"breenix\\"))"]}\n[workspace]\n[dependencies]\n' + dependencies)
         (work / 'src').mkdir()
         (work / 'src/lib.rs').write_text(code)
         command = ['taskpolicy', '-b', 'cargo', 'test', '--offline', '--manifest-path', str(work / 'Cargo.toml')]
@@ -33,22 +33,39 @@ def file_methods(source, names):
 
 
 def stand_ins(source, methods):
-    # These fixtures have no scroll view, picker, or name for what a save says.
+    # These fixtures have no scroll view, picker, kept copies, or name for what a save says.
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
-    methods = methods.replace('SAVED', saved).replace('self.layout.scroll.set_offset(0, 0);', '')
-    return methods + '\nfn ask_replace(&mut self, path: PathBuf) { panic!("asked to replace {path:?}"); }'
+    methods = methods.replace('SAVED', saved)
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;']:
+        methods = methods.replace(left_out, '')
+    methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
+    return methods + '\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
 
 
 def file_module():
-    source = (ROOT / 'userspace/programs/src/guskit/file_io.rs').read_text().replace('//!', '//')
-    source = source.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
-    # These extracted fixtures exercise different subsets of the production request API.
-    return '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + job_module() + source + '\n}'
+    source = (ROOT / 'userspace/programs/src/guskit/file_io.rs').read_text()
+    return nest_file_module(source.replace('#[path = "files.rs"]\nmod files;', 'use super::files;'))
+
+
+def nest_file_module(source):
+    # These extracted fixtures exercise different subsets of the production request API, whose own
+    # tests run with guskit.rs.
+    def nested(name, source):
+        source = source.replace('//!', '//').split('#[cfg(test)]\nmod tests')[0]
+        source = source.replace('libbreenix::crypto::sha256::sha256', 'super::sha256::sha256')
+        return f'#[allow(dead_code)] mod {name} {{ use super::libbreenix;\n' + source + '\n}\n'
+
+    programs = ROOT / 'userspace/programs/src'
+    return (f'#[allow(dead_code)] #[path = "{ROOT / "libs/libbreenix/src/crypto/sha256.rs"}"] mod sha256;\n'
+            f'#[path = "{programs / "no_replace.rs"}"] mod no_replace;\n'
+            + nested('versions', (programs / 'guskit/versions.rs').read_text())
+            + nested('file_io', job_module() + source) + '#[allow(unused_imports)] use file_io::Over;\n')
 
 
 def job_module():
-    # The file worker is breengel's job, which needs only std.
-    return f'#[allow(dead_code)] mod breengel {{ #[path = "{ROOT / "libs/breengel/src/job.rs"}"] pub mod job; }}\n'
+    # The file worker is breengel's job, which needs only std. No fixture reads a version's date.
+    return (f'#[allow(dead_code)] mod breengel {{ #[path = "{ROOT / "libs/breengel/src/job.rs"}"] pub mod job;\n'
+            'pub mod local_time { pub fn now() -> i64 { 0 } pub fn in_file_name(_: i64) -> String { "now".into() } } }\n')
 
 
 DRAIN = """
@@ -63,28 +80,31 @@ fn finish_file(app:&mut App) {
 class NewSave(unittest.TestCase):
     def test_new_does_not_replace_opened_image_or_existing_untitled(self):
         source = (ROOT / 'userspace/programs/src/guskit.rs').read_text()
-        methods = file_methods(source, ['action', 'perform', 'open_file', 'save'])
+        methods = file_methods(source, ['action', 'perform', 'open_file', 'save', 'save_to'])
         run_host(self, r'''
 #[cfg(test)] mod check {
-use std::path::PathBuf;
+use std::path::{Path,PathBuf};
 #[allow(dead_code)] #[path = "CANVAS"] mod canvas;
 #[path = "FILES"] mod files;
 mod libbreenix { #[allow(dead_code)] #[path = "ATOMIC"] pub mod atomic_file; }
 use canvas::{Canvas, History};
-use libbreenix::atomic_file as save_barrier;
+mod save_barrier {pub use super::libbreenix::atomic_file::save_with as save;}
 FILE_MODULE
 const HOST_SESSION:u16=8; const JOIN_SESSION:u16=9;
 struct Session {core:Core} struct Core;
 impl Core {fn submit(&mut self,_:DrawOp) {}}
 enum DrawOp {Clear,Undo}
 struct SessionDialog;
+use std::os::unix::ffi::OsStringExt;
 mod session_dialog {pub enum Mode {Host,Join}}
 impl SessionDialog {fn new(_:session_dialog::Mode,_:())->Self {Self}}
-mod unsaved {pub enum Pending {Quit,New,Open,Join}}
-const NEW:u16=1; const QUIT:u16=2; const UNDO:u16=3; const REDO:u16=4; const OPEN:u16=5; const SAVE:u16=6; const SAVE_AS:u16=7;
-struct App { quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, message:String, stroke:Option<Vec<(i32,i32)>> }
+mod unsaved {pub enum Pending {Quit,New,Open,OpenVersion,Join}}
+struct Keeper; impl Keeper {fn folder(&self)->Option<&Path> {None}}
+const NEW:u16=1; const QUIT:u16=2; const UNDO:u16=3; const REDO:u16=4; const OPEN:u16=5; const SAVE:u16=6; const SAVE_AS:u16=7; const OPEN_VERSION:u16=10;
+struct App { keeper:Keeper,quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, message:String, stroke:Option<Vec<(i32,i32)>> }
 impl App {
     fn open_picker(&mut self, _:bool) { panic!("not opening picker"); }
+    fn open_picker_in(&mut self, _:bool, _:Vec<u8>) { panic!("not opening picker"); }
     fn request_quit(&mut self) { self.request(unsaved::Pending::Quit) }
     fn can_start_session(&self)->bool {self.session.is_none()}
     fn logical_window(&self) {}
@@ -104,7 +124,7 @@ DRAIN
     let original=files::encode("photo.png",&image,8,8).unwrap();
     std::fs::write(&path,&original).unwrap();
     std::fs::write(dir.join("untitled-1.png"),b"keep existing drawing").unwrap();
-    let mut app=App { quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.digest(),history:History::new(image),file:None,message:String::new(),stroke:None };
+    let mut app=App { keeper:Keeper,quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.digest(),history:History::new(image),file:None,message:String::new(),stroke:None };
     app.open_file(path.clone()); finish_file(&mut app); assert!(app.message.is_empty());
     app.action(NEW);
     let drawn=app.history.canvas().preview(&[(5,5),(7,5)],|c,p|c.pencil(p,[7,8,9]));

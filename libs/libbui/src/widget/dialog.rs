@@ -50,6 +50,7 @@ pub mod unsaved {
 pub mod replace {
     pub const REPLACE: u32 = 0;
     pub const CANCEL: u32 = 1;
+    pub const KEEP_BOTH: u32 = 2;
 }
 
 struct Choice {
@@ -195,15 +196,16 @@ impl Dialog {
     }
 
     /// The question a save asks before it writes over the file `name`: Replace, which is
-    /// destructive, and Cancel, the default, so Return and Escape both keep the file. The ids
-    /// are in `replace`.
+    /// destructive, Cancel, and Keep Both, the default, which saves under the next free name.
+    /// Return and Escape both leave the file there alone. The ids are in `replace`.
     pub fn replace_existing(name: &str) -> Self {
         Self::new(
             &format!("\u{201c}{name}\u{201d} already exists. Do you want to replace it?"),
-            "Replacing it overwrites what it holds now.",
+            "Keep Both leaves it as it is and saves yours under a new name.",
         )
         .button(replace::REPLACE, "Replace", Kind::Destructive)
-        .button(replace::CANCEL, "Cancel", Kind::Default)
+        .button(replace::CANCEL, "Cancel", Kind::Cancel)
+        .button(replace::KEEP_BOTH, "Keep Both", Kind::Default)
     }
 
     /// Add a button to the right of those before it. A second default demotes the first to a

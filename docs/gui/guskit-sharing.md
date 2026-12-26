@@ -30,6 +30,10 @@ launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 `scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
 These permission and firewall decisions are made by the operator in macOS.
 
+When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
+its last state in the home folder's `Gus Kit Versions`
+([Saving in Gus Kit](guskit-saving.md)).
+
 ## Hosting from a persistent VM
 
 `boot-interactive.sh` boots a throwaway disk, so drawings saved there are lost

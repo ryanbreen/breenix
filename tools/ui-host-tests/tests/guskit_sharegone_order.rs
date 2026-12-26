@@ -53,7 +53,7 @@ impl save_flow::SaveFlow for Fake<'_> {
                 }
             },
             |serial| {
-                if serial == 31 && !recovered.get() {
+                if serial == 57 && !recovered.get() {
                     return Err("input unprocessed within 2 s; recovery takes 3 s".into());
                 }
                 Ok(Delivery { serial, window: 16 })
@@ -109,7 +109,7 @@ fn save_recovery_and_result_precede_normal_input_even_on_error() {
                 })
             },
         );
-        assert_eq!(app.keys, [(29, true), (31, true), (31, false), (29, false)]);
+        assert_eq!(app.keys, [(57, true), (57, false)]);
         assert_eq!(restart.get(), None);
         if failed_node {
             assert_eq!(result.unwrap_err(), "save result watchdog");

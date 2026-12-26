@@ -14,7 +14,7 @@ class InterruptedSave(unittest.TestCase):
         if 'mod file_io;' in app:
             rel = 'userspace/programs/src/guskit/file_io.rs'
             app = subprocess.check_output(['git', 'show', f'{old}:{rel}'], text=True) if old else (ROOT / rel).read_text()
-        self.assertEqual(app.count('save_barrier::save(&path, &bytes)'), 2)
+        self.assertEqual(app.count('save_barrier::save(&mut publish, file, &self.bytes)'), 1)
         source = (ROOT / 'userspace/programs/src/guskit/save_barrier.rs').read_text()
         source = source.replace('//! Deterministic interruption of an app save in a suite-mode boot.', '')
         source = source.replace('atomic_file::{self,', 'atomic_file::{').replace('#[path = "save_wait.rs"]', f'#[path = "{ROOT}/userspace/programs/src/guskit/save_wait.rs"]')
@@ -23,7 +23,7 @@ extern crate self as libbreenix;
 #[path = "ATOMIC"] pub mod atomic_file;
 pub mod test_control { pub fn state() -> Result<u64, ()> { Ok(0) } }
 SOURCE
-struct Remote { inner: StdOperations, connected: std::sync::Arc<std::sync::atomic::AtomicBool> }
+struct Remote { inner: atomic_file::StdOperations, connected: std::sync::Arc<std::sync::atomic::AtomicBool> }
 impl Operations for Remote {
  type File = fs::File;
  fn create_temp(&mut self, p: &Path) -> io::Result<(PathBuf, Self::File)> { self.inner.create_temp(p) }
@@ -40,7 +40,7 @@ impl Operations for Remote {
 }
 #[test] fn interrupted_app_save() {
  use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
- let _app_save: fn(&Path,&[u8])->SaveResult = save;
+ let _app_save: fn(&mut atomic_file::StdOperations,&Path,&[u8])->SaveResult = save;
  let root = std::env::temp_dir().join(format!("guskit-interrupt-{}",std::process::id()));
  fs::create_dir(&root).unwrap(); let control=root.join("control"); fs::create_dir(&control).unwrap();
  let dest=root.join("drawing.png"); fs::write(&dest,b"old drawing").unwrap();
@@ -55,7 +55,7 @@ impl Operations for Remote {
   wait(&c,"failed").unwrap(); assert_eq!(fs::read(c.join("failed")).unwrap(),b"5");
   peer.store(true,Ordering::SeqCst); fs::write(c.join("recovered"),b"").unwrap();
  });
- let result=atomic_file::save_with(&mut Barrier { inner:Remote { inner:StdOperations,connected },control,partial:false }, &dest, &[b'n';128]);
+ let result=atomic_file::save_with(&mut Barrier { inner:&mut Remote { inner:atomic_file::StdOperations,connected },control,partial:false }, &dest, &[b'n';128]);
  assert!(matches!(result,SaveResult::Failed(e) if e.raw_os_error()==Some(5)));
  server.join().unwrap(); assert_eq!(fs::read(dest).unwrap(),b"old drawing");
  assert_eq!(fs::read_dir(&root).unwrap().count(),2); fs::remove_dir_all(root).unwrap();

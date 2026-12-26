@@ -19,6 +19,8 @@ pub struct Model {
     pub canvas: Canvas,
     pub status: String,
     pub id: Option<u8>,
+    /// The drawing before somebody began a new one, for the app to keep.
+    pub cleared: Option<Canvas>,
     width: usize,
     height: usize,
 }
@@ -39,6 +41,7 @@ impl Model {
             canvas,
             status: String::new(),
             id: if role == "host" { Some(0) } else { None },
+            cleared: None,
             width,
             height,
         }
@@ -104,6 +107,7 @@ impl Model {
         if replay {
             self.replay()?;
         } else if let Some(op) = apply {
+            if op == DrawOp::Clear { self.cleared = Some(self.canvas.clone()); }
             draw(&mut self.canvas, &op);
         }
         Ok(())

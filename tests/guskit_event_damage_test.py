@@ -6,7 +6,7 @@ from gt710_gr_live_unwind_test import item
 class EventDamage(unittest.TestCase):
     def test_events_commit_bounded_damage_covering_all_changed_pixels(self):
         s=(ROOT/'userspace/programs/src/guskit.rs').read_text()
-        methods='\n'.join(item(s,f'    fn {name}(') for name in ['content_damage'] if f'fn {name}(' in s)
+        methods='\n'.join(item(s,f'    fn {name}(') for name in ['content_damage', 'covered'] if f'fn {name}(' in s)
         helpers='\n'.join(item(s,f'fn {name}(') for name in ['union','dispatch_input','invalidate'] if f'fn {name}(' in s)
         main=s[s.index('fn main()'):]
         poll=item(main,'if let Some(session)=&mut app.session {')
@@ -29,7 +29,7 @@ impl Model {fn width(&self)->usize {self.canvas.dimensions().0} fn height(&self)
 struct Core {model:Model} struct Session {core:Core}
 impl Session {fn poll(&mut self,_:i32)->bool {true}}
 struct App {layout:Layout,damage:Option<Clip>,width:usize,height:usize,image:Canvas,old:Canvas,
- canvas_surface:Option<(Canvas,())>,stroke:Option<Clip>,picker:Option<()>,session_dialog:Option<()>,confirm:Option<()>,
+ canvas_surface:Option<(Canvas,())>,stroke:Option<Clip>,picker:Option<()>,session_dialog:Option<()>,confirm:Option<()>,asking:Option<()>,
  session:Option<Session>,message:String,hue:u16,file:Option<std::path::PathBuf>}
 impl App {
  fn canvas(&self)->&Canvas {self.session.as_ref().map_or(&self.image,|s|&s.core.model.canvas)}
@@ -64,7 +64,7 @@ HELPERS
  let base=Canvas::new(1148,454);
  let mut app=App{layout:Layout{scale:2,canvas_x:16,canvas_y:366,status:Clip::new(220,300,1380,52),popover:Clip::new(272,636,392,280),line:2},damage:None,width:1148,height:454,
   image:base.clone(),old:base.clone(),canvas_surface:Some((base,())),stroke:None,picker:None,session_dialog:None,
-  confirm:None,session:None,message:String::new(),hue:0,file:None};
+  confirm:None,asking:None,session:None,message:String::new(),hue:0,file:None};
  for event in [Event::Start,Event::MouseMove{x:10,y:80},Event::End,Event::Undo,Event::RefusedUndo,Event::Palette,Event::Start,Event::PointerCancel] {
   let before=app.canvas().clone();let mut redraw=false;app.damage=None;
   assert_eq!(dispatch_input(&mut app,&mut MenuBar,&breengel::Delivered{event},&mut redraw),Handled::Redraw);

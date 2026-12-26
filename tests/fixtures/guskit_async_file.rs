@@ -18,8 +18,9 @@ fn block_io() {
 }
 fn blocked_read(path:&Path)->std::io::Result<Vec<u8>> {block_io();std::fs::read(path)}
 mod save_barrier {
-    pub fn save(path:&std::path::Path,bytes:&[u8])->super::libbreenix::atomic_file::SaveResult {
-        super::block_io();super::libbreenix::atomic_file::save(path,bytes)
+    use super::libbreenix::atomic_file::{save_with,Operations,SaveResult};
+    pub fn save(ops:&mut impl Operations,path:&std::path::Path,bytes:&[u8])->SaveResult {
+        super::block_io();save_with(ops,path,bytes)
     }
 }
 // FILE_IO_MODULE
@@ -89,7 +90,7 @@ fn scenario(open:bool,save_as:bool) {
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};
         win.deliver(&[abi::WindowEvent{serial:41}],&mut |_| {
-            if open {app.open_file(path.clone())} else if save_as {app.save_to(path.clone(),true)} else {app.save()}
+            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen))} else {app.save()}
             Handled::Redraw
         });
         // A refused presentation must not let pending I/O escape.

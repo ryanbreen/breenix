@@ -12,7 +12,7 @@ class Memory(unittest.TestCase):
 use canvas::{Canvas,History};
 use std::path::PathBuf;
 mod libbreenix {#[allow(dead_code)] #[path="ATOMIC"] pub mod atomic_file;}
-use libbreenix::atomic_file as save_barrier;
+mod save_barrier {pub use super::libbreenix::atomic_file::save_with as save;}
 FILE_MODULE
 struct App {file_io:file_io::State,width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String}
 impl App {fn canvas(&self)->&Canvas {self.history.canvas()} METHODS}

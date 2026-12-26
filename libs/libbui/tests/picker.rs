@@ -104,12 +104,15 @@ fn a_saved_name_keeps_or_takes_its_kind_s_ending_and_replaces_only_when_answered
     assert_eq!(p.key(&key(Key::Enter)), PickerEvent::Save(b"/home/gus/old.bmp".to_vec()));
     assert_eq!(p.kind().map(|k| k.label.as_str()), Some("BMP image"));
 
-    // An existing name asks; Return answers the default, Cancel, and the picker stays.
+    // An existing name asks; Escape answers Cancel, and the picker stays.
     let (mut p, _) = save("art.png");
     assert_eq!(p.key(&key(Key::Enter)), PickerEvent::None);
     assert!(p.asking());
-    assert_eq!(p.key(&key(Key::Enter)), PickerEvent::None);
+    assert_eq!(p.key(&key(Key::Escape)), PickerEvent::None);
     assert!(!p.asking());
+    // Return answers the default, Keep Both.
+    p.key(&key(Key::Enter));
+    assert_eq!(p.key(&key(Key::Enter)), PickerEvent::KeepBoth(b"/home/gus/art.png".to_vec()));
     // Replace, reached by Tab and pressed with Space, saves over it.
     p.key(&key(Key::Enter));
     p.key(&key(Key::Tab));
