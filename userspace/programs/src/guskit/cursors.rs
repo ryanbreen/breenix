@@ -32,9 +32,10 @@ const NAME: usize = 24;
 const ARROW: (i32, i32) = (12, 18);
 const ARROW_OUTLINE: [[f32; 2]; 7] = [[0.0, 0.0], [0.0, 14.0], [3.2, 11.2], [5.6, 16.6], [8.0, 15.5], [5.7, 10.3], [10.0, 10.0]];
 
-/// The label's room beside its text, and its opacity, of 255.
+/// The label's room beside its text, and the opacity, of 255, of each of the two fills under it: one
+/// alone lets too much of a white drawing through for a white name.
 const LABEL_PAD: i32 = 6;
-const LABEL_ALPHA: u32 = 232;
+const LABEL_ALPHA: u32 = 192;
 /// The first of the names that libgfx keeps these outlines under.
 const KEY: u64 = 0x6B17 << 48;
 
@@ -150,20 +151,38 @@ pub struct Cursors {
     /// What the others were last told of this user, and when.
     mine: Presence,
     sent: Option<Instant>,
+    /// Whether a change of `mine` came too soon after the last message.
+    waiting: bool,
 }
 impl Cursors {
     /// What to tell the others now that this user's presence is `mine`: nothing while it is as it
     /// was, or so soon after the last message. The end of a stroke does not wait, so that the
     /// stroke itself takes its place without a gap.
     pub fn news(&mut self, now: Instant, mine: Presence, others: bool) -> Option<Presence> {
+        self.waiting = false;
         if mine == self.mine { return None; }
         let released = mine.points.is_empty() && !self.mine.points.is_empty();
         let soon = self.sent.is_some_and(|sent| now.duration_since(sent) < SEND);
-        if others && soon && !released { return None; }
+        if others && soon && !released { self.waiting = true; return None; }
         self.mine = mine;
         if !others { return None; }
         self.sent = Some(now);
         Some(self.mine.clone())
+    }
+
+    /// How long until `news` or `step` has something to do with nothing new from anybody: a message
+    /// that came too soon after the last, a glide or a fade under way, or a pointer at rest that
+    /// will fade. `None` while nothing moves.
+    pub fn wake(&self, now: Instant) -> Option<Duration> {
+        let news = self.sent.filter(|_| self.waiting).map(|sent| sent + SEND);
+        let frame = self.stepped.map_or(now, |last| last + FRAME);
+        let moving = self.others.values().filter_map(|cursor| {
+            let (moved, _) = (cursor.moved?, cursor.shown?);
+            let fades = if cursor.presence.at.is_some() { moved + STILL } else { moved };
+            let arrived = self.stepped.is_some_and(|last| last >= cursor.since + cursor.glide);
+            Some(if arrived && now < fades { fades } else { frame })
+        });
+        news.into_iter().chain(moving).min().map(|due| due.saturating_duration_since(now))
     }
 
     /// Measure the names again, in what may be a new font.
@@ -231,8 +250,11 @@ impl Cursors {
                 libgfx::smooth::outline(fb, KEY | s as u64, x + dx, y + dy, ARROW.0 * s, ARROW.1 * s, arrow, faded(c));
             }
             // The label lets the drawing under it show through a little.
-            shapes::shade_rounded(fb, label.x, label.y, label.w, label.h, label.h / 4, [0; 4], rgb(color), (LABEL_ALPHA * level / LEVELS) as u8);
-            let behind = mix(color, under, LABEL_ALPHA * level, 255 * LEVELS);
+            let mut behind = under;
+            for _ in 0..2 {
+                shapes::shade_rounded(fb, label.x, label.y, label.w, label.h, label.h / 4, [0; 4], rgb(color), (LABEL_ALPHA * level / LEVELS) as u8);
+                behind = mix(color, behind, LABEL_ALPHA * level, 255 * LEVELS);
+            }
             text(fb, &cursor.name, label.x + LABEL_PAD * s, Clip::new(label.x, label.y, label.w, label.h), rgb(mix([255; 3], behind, level, LEVELS)));
         }
     }

@@ -6,7 +6,7 @@ use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as
 use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::StatusKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[path = "guskit/canvas.rs"] mod canvas;
 #[path = "guskit/collab.rs"] mod collab;
@@ -622,7 +622,10 @@ impl App {
     /// Tell the others in the session where the pointer is, at a device pixel, and what is being
     /// drawn. While something lies `over` the image, it is not on it.
     fn tell(&mut self, now: Instant, (x, y): (i32, i32), over: bool) {
-        if self.session.as_ref().is_none_or(|s| s.core.model.state != "connected") { return; }
+        if self.session.as_ref().is_none_or(|s| s.core.model.state != "connected") {
+            self.cursors.news(now, Presence::default(), false);
+            return;
+        }
         let at = if over || self.covered() || self.panel.is_open() { None } else { self.point(x, y) };
         let points = collab::in_progress(self.tool, self.stroke.as_deref().unwrap_or_default());
         let mine = if at.is_none() && points.is_empty() { Presence::default() } else {
@@ -1064,6 +1067,8 @@ fn main() {
     let mut shape = Followed::default();
     // Where the pointer is, in device pixels.
     let mut pointed = app.outside();
+    // Readable while the window has an event, from the first session on.
+    let mut events = None;
     loop {
         // The menu bar, and the rule under it, span the window.
         let window = app.logical_window();
@@ -1096,7 +1101,14 @@ fn main() {
         // A folder being read or made, or a file being read or saved, wakes the loop soon to
         // show it.
         let working = app.file_busy() || app.picker.as_ref().is_some_and(FilePicker::loading);
-        let wait_ns = if working { 16_000_000 } else { 100_000_000 };
+        let wait = Duration::from_millis(if working { 16 } else { 100 });
+        let wait = app.cursors.wake(Instant::now()).map_or(wait, |due| due.min(wait));
+        let wait_ns = wait.as_nanos() as u64;
+        // One wait for this window's events, the session's sockets, and the next thing due.
+        let mut waits = app.session.as_ref().filter(|_| collaborating).map(|session| {
+            let events = events.get_or_insert_with(|| win.event_fd().unwrap_or_else(|e| { eprintln!("Gus Kit events: {e}"); std::process::exit(1) }));
+            session.waits(events.fd())
+        });
         let mut dispatch = |delivered: &breengel::Delivered| {
             pointer_motion |= matches!(delivered.event, Event::MouseMove { .. });
             match delivered.event {
@@ -1122,7 +1134,7 @@ fn main() {
             });
             if redraw { Handled::Redraw } else { handled }
         };
-        let result=if collaborating { win.dispatch(&mut dispatch) } else { win.wait_dispatch(wait_ns,&mut dispatch) };
+        let result = match &mut waits { Some(waits) => win.wait_dispatch_or(wait_ns, waits, &mut dispatch), None => win.wait_dispatch(wait_ns, &mut dispatch) };
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
         if let Some(shape) = shape.news() { let _ = breengel::drag::pointer(win.id(), shape); }
         if let Some(delay_ms) = app.layout.scroll.wake() { win.timer(SCROLL, delay_ms, 0); }
@@ -1143,9 +1155,11 @@ fn main() {
             app.resize_view(width, height);
         }
         let mut session_changed = false;
+        // Before the session's turn, so that what this user draws and points at leaves with it.
+        app.tell(Instant::now(), pointed, menu.is_open());
         if let Some(session)=&mut app.session {
             let status=session.core.model.status.clone();
-            session_changed = session.poll(10);
+            session_changed = session.poll(0);
             if session.core.model.status != status { app.message.clear(); }
             app.width=session.core.model.width(); app.height=session.core.model.height();
         }
@@ -1156,9 +1170,7 @@ fn main() {
             invalidate(&mut app,&mut redraw,delta);
         }
         app.tree_stale |= redraw;
-        let now = Instant::now();
-        app.tell(now, pointed, menu.is_open());
-        if let Some(delta) = app.follow(now, &mut font) { invalidate(&mut app, &mut redraw, Some(delta)); }
+        if let Some(delta) = app.follow(Instant::now(), &mut font) { invalidate(&mut app, &mut redraw, Some(delta)); }
         // MAP_TREE is passive. Its attach probe needs a freshly sealed tree
         // page, which is published with a pixel commit, even on idle motion.
         if pointer_motion && win.tree_reader_count() != 0 && !redraw {

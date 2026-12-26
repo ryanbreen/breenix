@@ -56,6 +56,10 @@ without its answer, so a slow network shows the pointer less often instead of
 holding up the drawing. The host passes the messages on to everybody else and
 drops one that points outside the image.
 
+In a session, Gus Kit waits for its window, the others, and the next thing due
+at once (`Window::wait_dispatch_or`), so your own stroke follows the pointer
+about as closely as it does alone.
+
 ## Hosting from a persistent VM
 
 `boot-interactive.sh` boots a throwaway disk, so drawings saved there are lost

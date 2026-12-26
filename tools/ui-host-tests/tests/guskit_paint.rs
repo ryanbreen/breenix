@@ -473,6 +473,10 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
         if let Some(presence) = presence { guest.show(presence); carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
         let damage = app.cursors.step(start + Duration::from_millis(ms), &mut host.model, place, |name| 7 * name.len() as i32);
         assert_eq!(damage.is_some(), changes, "{ms} ms: {damage:?}");
+        // The window wakes for the next frame of a glide or a fade, once for the start of the fade,
+        // and for nothing when nothing moves.
+        let due = match ms { 400 | 500 | 2900 => Some(3160 - ms), 3600 | 3700 | 4500 | 4600 => None, _ => Some(16) };
+        assert_eq!(app.cursors.wake(start + Duration::from_millis(ms)), due.map(Duration::from_millis), "{ms} ms");
         let mut whole = window();
         app.damage = None;
         render(&mut whole, &mut app);

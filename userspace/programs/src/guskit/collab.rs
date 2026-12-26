@@ -632,6 +632,17 @@ impl Session {
             transport,
         })
     }
+    /// What to wait for before the next `poll`: the `window`'s events, news from the others, and
+    /// room to send what waits.
+    pub fn waits(&self, window: libbreenix::types::Fd) -> Vec<libbreenix::io::PollFd> {
+        let ready = |(id, mut fd): (Option<u32>, libbreenix::io::PollFd)| {
+            if id.is_some_and(|id| self.core.pending(id)) { fd.events |= libbreenix::io::poll_events::POLLOUT; }
+            fd
+        };
+        let mut waits: Vec<_> = self.transport.poll_fds(&self.core.queues).into_iter().map(ready).collect();
+        waits.push(libbreenix::io::PollFd::new(window, libbreenix::io::poll_events::POLLIN));
+        waits
+    }
     pub fn poll(&mut self, timeout: i32) -> bool {
         use libbreenix::{
             errno::Errno,
