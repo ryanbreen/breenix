@@ -75,6 +75,17 @@ read, and a read that waits ends with EINVAL at an `RTC_UIE_OFF`. Setting the cl
 (`kernel/src/time/rtc_tick.rs`), and a clock that nobody waits for is not looked at. On Parallels and VMware
 both requests are EINVAL.
 
+## The clock after the computer slept
+
+While a computer sleeps, a virtual machine's processors stand still, and so do CLOCK_MONOTONIC and CLOCK_REALTIME.
+QEMU's PL031 follows the computer's own clock (`-rtc base=utc`). init is awake every 50 ms, and once a second it
+counts the seconds that began on `/dev/rtc0`, as above. When two or more of them are missing from CLOCK_MONOTONIC, the
+machine slept, and init moves CLOCK_REALTIME forward by as much with one `adjtimex(2)` step (`ADJ_SETOFFSET`), which
+keeps the rate that network time found. So the time is right to about a second, one second after the computer wakes.
+CLOCK_MONOTONIC stays as it is and never goes back. A program that sets either clock is no sleep, and neither is a
+sleep of less than two seconds. The rule is `userspace/programs/src/init_slept.rs`. A PC's clock (`rtc_cmos`) is not
+watched, since such a machine runs Breenix itself and has no sleep states.
+
 ## The RTC alarm (K62)
 
 `kernel/src/time/rtc_alarm.rs` holds the rules, `rtc.rs` the hardware, and `syscall/ioctl.rs` the requests.

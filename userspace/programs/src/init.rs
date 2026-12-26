@@ -6,6 +6,7 @@
 //! contract.
 
 mod init_services;
+mod init_slept;
 mod init_bwm_environment;
 mod init_network;
 

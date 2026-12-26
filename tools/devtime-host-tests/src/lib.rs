@@ -7,6 +7,8 @@
 mod watchdog_state;
 #[path = "../../../kernel/src/time/rtc_alarm.rs"]
 mod rtc_alarm;
+#[path = "../../../userspace/programs/src/init_slept.rs"]
+mod init_slept;
 
 use rtc_alarm::{
     accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, tm, wake_time, Kind, WkAlrm, DAY,
@@ -240,4 +242,17 @@ fn k62_the_sysfs_wake_time() {
     let wild = daily_tm([0xc5, 0x30, 0xff], BCD_24H, false, now);
     assert_eq!(wake_time(true, &wild, now), Err(5));
     assert_eq!(wake_time(false, &wild, now), Ok(None));
+}
+
+/// A sleep of 53 minutes moves the wall clock by as much. A look that comes late, a second that begins early
+/// or late in the interval, and a clock that is set back or corrected by a second do not.
+#[test]
+fn the_wall_clock_follows_a_sleep_and_nothing_else() {
+    const S: u64 = 1_000_000_000;
+    use init_slept::slept;
+    assert_eq!(slept(3181, S), Some(3180 * S));
+    assert_eq!(slept(4, S + S / 2), Some(2 * S + S / 2));
+    for (began, awake) in [(0, S), (1, S), (2, S), (2, S + 1), (30, 29 * S), (31, 29 * S + 1), (1, 40 * S)] {
+        assert_eq!(slept(began, awake), None, "{began} seconds began in {awake} ns");
+    }
 }

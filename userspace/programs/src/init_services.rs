@@ -480,8 +480,10 @@ impl Supervisor {
     }
 
     pub fn run(mut self) -> ! {
+        let mut watch = if self.publish { super::init_slept::Watch::start() } else { None };
         loop {
             self.tick();
+            if let Some(watch) = &mut watch { watch.look(); }
             let _ = libbreenix::time::sleep_ms(TICK_MS);
         }
     }
