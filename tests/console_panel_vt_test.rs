@@ -125,6 +125,7 @@ fn panel_stays_on_tty1_and_background_scanout_and_shadow_stay_identical() {
         bgr: true,
         font: Font::for_display(1280, 800),
         limit: None,
+        suite_panel: true,
     };
     let mut screen = Screen {
         display: Display {

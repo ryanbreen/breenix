@@ -198,6 +198,8 @@ pub struct Layout {
     /// A smaller grid `VT_RESIZE` asked for (columns, rows); without one the
     /// grid is the size rule's (contract §1.5).
     pub limit: Option<(usize, usize)>,
+    /// The boot runs a suite, so the status panel takes the rows at the bottom.
+    pub suite_panel: bool,
 }
 
 impl Layout {
@@ -212,6 +214,9 @@ impl Layout {
     }
 
     pub fn panel(&self) -> Option<super::status::PanelGeometry> {
+        if !self.suite_panel {
+            return None;
+        }
         let font = Font::for_display(self.width, self.height);
         super::status::PanelGeometry::for_display(self.width, self.height,
             font.glyph_width(), font.line_height())
@@ -222,7 +227,7 @@ impl Layout {
         self.limit.map_or(rows, |(_, limit)| rows.min(limit))
     }
 
-    /// The rows above the panel at this font, without `limit`.
+    /// The rows the display holds at this font above a suite's panel, without `limit`.
     pub fn natural_rows(&self) -> usize {
         let height = self.panel().map_or(self.height, |g| g.panel.y);
         (height / self.font.line_height()).min(MAX_CELLS)

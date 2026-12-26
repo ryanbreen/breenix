@@ -1816,8 +1816,10 @@ is a stage failure at the runner deadline, never a successful hold or a lost DON
 ### 23.7 Kernel console suite status panel (B36)
 
 <!-- claim-lint:ok: Normative contract amendment B36 in docs/gui/breengel-gpu-rulings.md; not implementation or boot acceptance. -->
-The kernel console reserves its bottom panel on ARM64 and x86-64. The text grid and its
-scroll region end above the panel; log text cannot run underneath it. This supersedes
+On a boot that runs a suite, the kernel console reserves its bottom panel on ARM64 and
+x86-64. The text grid and its scroll region end above the panel; log text cannot run
+underneath it. Every other boot has no panel, and its text uses the full height: a suite
+started by hand there reports on the serial line and in its own output. This supersedes
 B35's overlay placement. The panel belongs to the kernel console, not the userspace run
 stage, and returns with the kernel screen after display giveback. Serial stays the record.
 
@@ -1876,9 +1878,10 @@ point 15 and shows the first reached stage unreached until the next full repaint
 `panel/boot-ribbon` and the native console pixel checks move to these exact coordinates.
 
 On other native raster sizes, use docs/console/contract.md section 2's font-based panel
-geometry and segment rounding. Reserve the panel for the display lifetime, so START and
-DONE do not resize terminals. Before any START, show only the labelled stage row while
-boot is incomplete; once boot completes, leave the reserved panel blank. No suite counts,
+geometry and segment rounding. Reserve the panel when the boot mode is known to be a
+suite, before PID 1 starts, so START and DONE do not resize terminals. Before any START,
+show only the labelled stage row while boot is incomplete; once boot completes, leave the
+reserved panel blank. No suite counts,
 heading or progress track are shown without a START. DONE retains the final suite summary
 until another START. These are contract requirements; drawing and boot acceptance follow
 in later console status units.

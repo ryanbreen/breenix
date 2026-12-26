@@ -133,9 +133,7 @@ pub(crate) fn run(vt: usize, request: u64, arg: u64, root: bool) -> Result<i32, 
     if !root || !selects_font {
         // Local updates cannot hold the layout writer against a root reset.
         // Check the live layout and publish under the same console lock.
-        if !RUNNING.load(Ordering::Acquire) || splash::is_up() {
-            return Err(EBUSY);
-        }
+        text_up()?;
         with_grid(|c| {
             c.vts[index].set_local_face(c.layout.ok_or(ENODEV)?, selects_font, &saved, &face)
         })
@@ -147,7 +145,8 @@ pub(crate) fn run(vt: usize, request: u64, arg: u64, root: bool) -> Result<i32, 
     layout.font = face.as_deref().unwrap_or(&builtin).font(layout.width, layout.height);
     // A font load or reset sizes the grid by the size rule again (§1.5).
     layout.limit = None;
-    apply(layout, Some((index, face)), || Ok(())).map_err(|e| e as i32)?;
+    text_up()?;
+    apply(layout, Some((index, face)), || Ok(Some(hold_canvas()))).map_err(|e| e as i32)?;
     Ok(0)
 }
 
@@ -162,8 +161,27 @@ pub(crate) fn resize(request: super::requests::Consize) -> Result<i32, i32> {
         current: (layout.cols(), layout.rows()),
     };
     layout.limit = super::requests::resize(grid, request)?;
-    apply(layout, None, || Ok(())).map_err(|e| e as i32)?;
+    text_up()?;
+    apply(layout, None, || Ok(Some(hold_canvas()))).map_err(|e| e as i32)?;
     Ok(0)
+}
+
+/// Give the suite's status panel the rows at the bottom of the screen: the boot runs a
+/// suite. The splash may still be up. The renderer takes the new grid at its first pass
+/// after it, so the splash keeps the canvas.
+pub(super) fn reserve_suite_panel() -> Result<(), i64> {
+    let _writer = Writer::acquire()?;
+    let mut layout = layout()?;
+    layout.suite_panel = true;
+    apply(layout, None, || Ok(None))
+}
+
+/// The renderer runs and the splash gave way: the screen is the terminals'.
+fn text_up() -> Result<(), i32> {
+    if !RUNNING.load(Ordering::Acquire) || splash::is_up() {
+        return Err(EBUSY);
+    }
+    Ok(())
 }
 
 fn layout() -> Result<Layout, i32> {
@@ -187,7 +205,12 @@ pub(crate) fn set_mode(
     if !layout.font.loaded() {
         layout.font = raster::Font::for_display(width, height);
     }
-    apply(layout, None, activate)
+    text_up()?;
+    apply(layout, None, || {
+        let hold = hold_canvas();
+        activate()?;
+        Ok(Some(hold))
+    })
 }
 
 /// The renderer takes these together before copying the first new frame.
@@ -218,14 +241,13 @@ impl Prepared {
     }
 }
 
+/// Change the terminals to `layout`. `activate` runs once nothing can fail any more, and
+/// returns the hold that keeps the renderer off the canvas until the change is made.
 fn apply(
     layout: Layout,
     change: Option<(usize, Option<Arc<Typeface>>)>,
-    activate: impl FnOnce() -> Result<(), i64>,
+    activate: impl FnOnce() -> Result<Option<CanvasHold>, i64>,
 ) -> Result<(), i64> {
-    if !RUNNING.load(Ordering::Acquire) || splash::is_up() {
-        return Err(EBUSY.into());
-    }
     let old = self::layout()?;
     let (cols, rows) = (layout.cols(), layout.rows());
     let resized = (cols, rows) != (old.cols(), old.rows());
@@ -255,8 +277,7 @@ fn apply(
         None
     };
 
-    let hold = hold_canvas();
-    activate()?;
+    let hold = activate()?;
     // Commit after activation without further allocation or timeout.
     // The lock excludes spare installation, output, and vcs reads.
     let retired = crate::arch_without_interrupts(|| {

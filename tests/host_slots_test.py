@@ -138,16 +138,14 @@ for i in range(100):
 
     def launch(self, script, bypass=False, miss_first_snapshot=False, temporary_directory=None, settings=None, qemu_alias=None,
                prelude=''):
-        # Only tests inject a directory and disable observational VM discovery and
-        # the Linux vCPU gap sampler, so the host's own guests and load can't decide them.
+        # Only tests inject a directory and disable the Linux vCPU gap sampler, so the
+        # host's own load can't decide them.
         # Production's fixed directory has no environment override.
         program = f'''import importlib.util, sys
 spec = importlib.util.spec_from_file_location('host_slots', {str(HELPER)!r})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.SLOT_DIR = m.Path({str(self.root / 'locks')!r})
 m.RESOURCES['x86-build'] = 2
-m.mac_vms = lambda: []
-m.x86_vms = lambda: []
 m.vcpu_gap_ms = lambda seconds: 0.0
 m.WAIT_MESSAGE_SECONDS = 0.2
 if {qemu_alias!r}:

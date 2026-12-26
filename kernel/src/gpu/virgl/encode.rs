@@ -23,6 +23,7 @@ use host_rows::Rows;
 use alloc::vec::Vec;
 
 use gpu_abi::float::{ratio_bits, scaled_int_bits};
+use gpu_abi::limits;
 use gpu_abi::stream::{self, cmd as bgl, TargetInfo, Words};
 
 use super::wire::{self, ccmd, cmd0, obj, pipe};
@@ -654,6 +655,8 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     let mut alike: [Alike; 4] = core::array::from_fn(|_| Alike { params: [0; 16], round: [0; 4], verts: Vec::new() });
     // The blended draws before this word have what they blend with in the scratch texture.
     let mut staged = 0;
+    // The pixels between those draws that their copies may still take.
+    let mut between = limits::COPIES_BETWEEN;
     while at < words.len() {
         let code = words.word(at);
         let len = words.word(at + 1) as usize;
@@ -877,7 +880,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                 if d::blended(p) && drawn_box(words, at, b, &t.info, scissor).is_some() {
                     let via = scratch[usize::from(t.info.format == gpu_abi::format::R8G8B8A8)];
                     if at >= staged {
-                        let (boxes, end) = stage(words, at, b, current_handle, &t.info, scissor);
+                        let (boxes, end) = stage(words, at, b, current_handle, &t.info, scissor, &mut between);
                         for [x0, y0, x1, y1] in boxes.iter() {
                             copy_region(enc, via, x0, y0, t.id, x0, y0, x1 - x0, y1 - y0);
                         }
@@ -993,13 +996,15 @@ impl<const N: usize> Boxes<N> {
         room
     }
     /// Add a box to copy: to one that it lies near, with what is between them, or its own.
-    fn join(&mut self, value: [u32; 4]) -> bool {
-        // Copying some pixels more costs less than another copy.
-        const SPARE: u64 = 1 << 16;
+    /// Copying some pixels more costs less than another copy. `between` is how many the
+    /// submission may still copy so, which its estimate charged (`gpu_abi::limits`).
+    fn join(&mut self, value: [u32; 4], between: &mut u64) -> bool {
         let area = |r: [u32; 4]| u64::from(r[2] - r[0]) * u64::from(r[3] - r[1]);
         for old in &mut self.at[..self.len] {
             let both = union(*old, value);
-            if area(both) <= area(*old) + area(value) + SPARE {
+            let more = area(both).saturating_sub(area(*old) + area(value));
+            if more <= limits::COPY_BETWEEN.min(*between) {
+                *between -= more;
                 *old = both;
                 return true;
             }
@@ -1037,7 +1042,7 @@ fn drawn_box(words: &(impl Words + ?Sized), at: usize, b: &impl Bindings, target
 /// which blended draws need no copy of their own. A copy ends the device's render pass, so
 /// the draws that follow into places nothing has drawn since share it: a line of text takes
 /// one pass and not one for each character.
-fn stage(words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle: u64, target: &TargetInfo, mut scissor: Option<[i32; 4]>) -> (Boxes<4>, usize) {
+fn stage(words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle: u64, target: &TargetInfo, mut scissor: Option<[i32; 4]>, between: &mut u64) -> (Boxes<4>, usize) {
     let mut copies = Boxes::new();
     let mut drawn = Boxes::<64>::new();
     while at < words.len() {
@@ -1059,7 +1064,7 @@ fn stage(words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle
             gpu_abi::draw::COMMAND => {
                 if let Some(r) = drawn_box(words, at, b, target, scissor) {
                     if gpu_abi::draw::blended(words.word(at + 2)) {
-                        if drawn.iter().any(|d| meets(d, r)) || !copies.join(r) { break; }
+                        if drawn.iter().any(|d| meets(d, r)) || !copies.join(r, between) { break; }
                     }
                     if !drawn.push(r) { break; }
                 }

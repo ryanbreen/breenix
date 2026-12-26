@@ -113,6 +113,7 @@ fn own_vt_font_changes_must_preserve_the_shared_layout() {
         width: 1920, height: 1080, stride_bytes: 7680, bytes_per_pixel: 4,
         reserved: 255, bgr: true, font: Font::for_display(1920, 1080),
         limit: None,
+        suite_panel: false,
     };
     let bitmap = Arc::new(Typeface::load(256, 1, vec![0x81; 256 * 32]).unwrap());
     let builtin = vt::share_face(Typeface::default()).unwrap();
@@ -138,6 +139,7 @@ fn kd_clearing_the_builtin_map_releases_the_face() {
         width: 1280, height: 1024, stride_bytes: 5120, bytes_per_pixel: 4,
         reserved: 255, bgr: true, font: Font::for_display(1280, 1024),
         limit: None,
+        suite_panel: false,
     };
     let builtin = vt::share_face(Typeface::default()).unwrap();
     tty.set_local_face(layout, false, &None, &builtin).unwrap();

@@ -11,6 +11,7 @@ impl Screen {
             return;
         }
         boot_ribbon::drain();
+        if !self.layout.suite_panel { return; }
         let (seconds, nanos) = crate::time::get_monotonic_time_ns();
         let now = seconds.saturating_mul(1000).saturating_add(nanos / 1_000_000);
         if self.panel_updated_ms.is_some_and(|last| now.saturating_sub(last) < 250) { return; }

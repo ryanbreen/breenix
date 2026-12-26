@@ -279,6 +279,12 @@ pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Resu
     let mut target: Option<TargetInfo> = None;
     let mut target_handle = 0u64;
     let mut scissor = None;
+    // Whether a blended draw came since BEGIN, whose copy a later one may share, and what the
+    // draws were charged for the pixels between their boxes.
+    #[cfg(any(feature = "alloc", test))]
+    let mut blended = false;
+    #[cfg(any(feature = "alloc", test))]
+    let mut between = 0u64;
     let mut named: [u64; MAX_NAMED_BUFFERS] = [0; MAX_NAMED_BUFFERS];
     let mut named_count = 0usize;
     #[cfg(any(feature = "alloc", test))]
@@ -426,6 +432,11 @@ pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Resu
                     plan.scratch[slot][0] = plan.scratch[slot][0].max(u[2]);
                     plan.scratch[slot][1] = plan.scratch[slot][1].max(u[3]);
                     work = work.saturating_add((u[2]-u[0]) as u64 * (u[3]-u[1]) as u64);
+                    if core::mem::replace(&mut blended, true) {
+                        let more = (t.width as u64 * t.height as u64).min(limits::COPY_BETWEEN).min(limits::COPIES_BETWEEN - between);
+                        between += more;
+                        work = work.saturating_add(more);
+                    }
                 }
                 plan.estimate = plan.estimate.saturating_add(work);
                 if plan.estimate > limits::WORK { return refuse(error::WORK_LIMIT); }
@@ -439,6 +450,8 @@ pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Resu
                     Some(t) => {
                         target = Some(t);
                         scissor = None;
+                        #[cfg(any(feature = "alloc", test))]
+                        { blended = false; }
                     }
                     None => return refuse(error::BAD_HANDLE),
                 }
