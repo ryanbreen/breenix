@@ -16,13 +16,14 @@ struct KernelSpace;
 /// The kernel image's VA ranges, from its linker symbols.
 #[cfg(target_arch = "aarch64")]
 fn image() -> [(u64, u64); 2] {
+    // SAFETY: [local] each is a one-byte symbol of the linker script. No
+    // code here reads one; `addr_of!` takes its address, which is safe.
     extern "C" {
         static __kernel_virt_start: u8;
         static __kernel_writable_end: u8;
         static __dma_start: u8;
         static __dma_end: u8;
     }
-    // Only the symbols' addresses are taken, which needs no `unsafe`.
     core_impl::image_ranges(core_impl::ImageLayout {
         start: core::ptr::addr_of!(__kernel_virt_start) as u64,
         loaded_end: core::ptr::addr_of!(__kernel_writable_end) as u64,
@@ -34,11 +35,12 @@ fn image() -> [(u64, u64); 2] {
 /// The kernel image's VA ranges, from its linker symbols.
 #[cfg(target_arch = "x86_64")]
 fn image() -> [(u64, u64); 2] {
+    // SAFETY: [local] each is a one-byte symbol of the linker. No code here
+    // reads one; `addr_of!` takes its address, which is safe.
     extern "C" {
         static __ehdr_start: u8;
         static _end: u8;
     }
-    // Only the symbols' addresses are taken, which needs no `unsafe`.
     let end = core::ptr::addr_of!(_end) as u64;
     core_impl::image_ranges(core_impl::ImageLayout {
         start: core::ptr::addr_of!(__ehdr_start) as u64,
@@ -109,22 +111,21 @@ pub use super::zone::Want as Limit;
 /// Physically contiguous, zeroed memory for a device (5.6), from
 /// `dma::alloc`. It holds its frames until `free`; it is neither `Copy` nor
 /// `Clone`, so it is freed once.
+///
+/// It holds addresses only. Whoever reads or writes through `virt`, or gives
+/// `bus` to a device, answers for the order of those accesses.
 #[derive(Debug)]
 pub struct DmaBuffer {
-    virt: *mut u8,
+    virt: u64,
     bus: u64,
     phys: u64,
     frames: usize,
 }
 
-// The buffer is plain memory; its owner serialises the device's use of it.
-unsafe impl Send for DmaBuffer {}
-unsafe impl Sync for DmaBuffer {}
-
 impl DmaBuffer {
     /// The CPU's address of the buffer, in the direct map.
     pub fn virt(&self) -> *mut u8 {
-        self.virt
+        self.virt as *mut u8
     }
 
     /// The address the device uses: the physical address, or the IPA in a
@@ -145,10 +146,11 @@ impl DmaBuffer {
 
     /// Keep the buffer for the rest of the boot, as a device's rings are.
     pub fn leak(self) -> (*mut u8, u64) {
-        (self.virt, self.bus)
+        (self.virt(), self.bus)
     }
 
-    /// Return the buffer's frames. The device must no longer use them.
+    /// Return the buffer's frames. The device must no longer use them: that
+    /// is I6 in docs/UNSAFE.md, and nothing here can check it.
     pub fn free(self) {
         for index in 0..self.frames as u64 {
             let frame = super::PhysFrame::containing_address(super::PhysAddr::new(self.phys + index * 4096));
@@ -168,15 +170,15 @@ pub fn alloc(bytes: usize, limit: Limit) -> Option<DmaBuffer> {
     let base = super::frame_allocator::allocate_dma_run(frames, limit)?;
     let phys = base * 4096;
     let Some(offset) = super::direct_map_offset() else {
-        DmaBuffer { virt: core::ptr::null_mut(), bus: 0, phys, frames }.free();
+        DmaBuffer { virt: 0, bus: 0, phys, frames }.free();
         return None;
     };
-    let virt = (offset + phys) as *mut u8;
-    // SAFETY: the run's frames were just claimed for this buffer and are
-    // reached through the direct map, which covers usable RAM (4.4).
-    unsafe { core::ptr::write_bytes(virt, 0, frames * 4096) };
+    let virt = offset + phys;
+    // SAFETY: [I2 I3 I5 I11] `allocate_dma_run` just claimed these `frames`
+    // frames, one after another, for this call alone.
+    unsafe { core::ptr::write_bytes(virt as *mut u8, 0, frames * 4096) };
     #[cfg(target_arch = "aarch64")]
-    let bus = crate::platform_config::kernel_va_to_ipa(virt as u64);
+    let bus = crate::platform_config::kernel_va_to_ipa(virt);
     #[cfg(target_arch = "x86_64")]
     let bus = phys;
     Some(DmaBuffer { virt, bus, phys, frames })

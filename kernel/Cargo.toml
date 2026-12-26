@@ -5,7 +5,7 @@ edition = "2021"
 license = "GPL-2.0-only"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(target_os, values(\"breenix\"))", "cfg(never)", "cfg(feature, values(\"ec0_fault_inject\", \"receipt_drop_test\"))"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(target_os, values(\"breenix\"))", "cfg(never)", "cfg(kani)", "cfg(feature, values(\"ec0_fault_inject\", \"receipt_drop_test\"))"] }
 
 [[bin]]
 name = "kernel"

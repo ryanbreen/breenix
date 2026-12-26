@@ -16,7 +16,7 @@ use super::zone::{self, Want, Zone, ZoneLocks, DMA32, NORMAL, ZONES};
 #[cfg(target_arch = "x86_64")]
 use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
 use core::panic::Location;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use spin::Mutex;
 #[cfg(target_arch = "x86_64")]
 use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
@@ -79,8 +79,30 @@ fn frame_at(pfn: u64) -> PhysFrame {
 /// allocation functions (`#[track_caller]`), so the census in
 /// `/proc/breenix/frames` can name the code that owns an allocated frame.
 const FRAME_SITE_SLOTS: usize = 256;
-static FRAME_SITES: [AtomicPtr<Location<'static>>; FRAME_SITE_SLOTS] =
-    [const { AtomicPtr::new(core::ptr::null_mut()) }; FRAME_SITE_SLOTS];
+static FRAME_SITES: [SiteSlot; FRAME_SITE_SLOTS] = [const { SiteSlot::empty() }; FRAME_SITE_SLOTS];
+
+/// A slot of `FRAME_SITES`: a caller's location, once `enter` has put it there.
+struct SiteSlot(AtomicPtr<Location<'static>>);
+
+impl SiteSlot {
+    const fn empty() -> Self {
+        Self(AtomicPtr::new(core::ptr::null_mut()))
+    }
+
+    #[inline]
+    fn get(&self) -> Option<&'static Location<'static>> {
+        // SAFETY: [local] the pointer is null, or `enter` made it from a
+        // `&'static Location`.
+        unsafe { self.0.load(Ordering::Acquire).as_ref() }
+    }
+
+    /// Put `location` in the slot if it is empty. Whether this call did.
+    fn enter(&self, location: &'static Location<'static>) -> bool {
+        let location = core::ptr::from_ref(location).cast_mut();
+        self.0.compare_exchange(core::ptr::null_mut(), location, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+
 /// The mobility class (5.5) of each site's frames, read from the census
 /// owner its source file implies: user pages are movable, the rest
 /// unmovable. Written once, when the site is entered.
@@ -89,31 +111,24 @@ static FRAME_SITE_CLASS: [AtomicU8; FRAME_SITE_SLOTS] = [const { AtomicU8::new(M
 /// The site number of `location`, entered in `FRAME_SITES` on first use; 0
 /// when the table is full. Lock-free, so any allocation context may call it.
 fn frame_site(location: &'static Location<'static>) -> u16 {
-    let wanted = location as *const Location<'static> as *mut Location<'static>;
-    let mut index = ((wanted as usize as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+    let address = core::ptr::from_ref(location).addr() as u64;
+    let mut index = (address.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
     for _ in 0..FRAME_SITE_SLOTS {
-        let entry = &FRAME_SITES[index];
-        let current = entry.load(Ordering::Acquire);
-        if current == wanted {
-            return index as u16 + 1;
-        }
-        if current.is_null() {
-            match entry.compare_exchange(
-                core::ptr::null_mut(),
-                wanted,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    // Until this store the site's frames are unmovable,
-                    // which only places them less well.
-                    let class = file_class(short_source_path(location.file()));
-                    FRAME_SITE_CLASS[index].store(class as u8, Ordering::Relaxed);
-                    return index as u16 + 1;
-                }
-                Err(other) if other == wanted => return index as u16 + 1,
-                Err(_) => {}
+        let slot = &FRAME_SITES[index];
+        let mut held = slot.get();
+        if held.is_none() {
+            if slot.enter(location) {
+                // Until this store the site's frames are unmovable,
+                // which only places them less well.
+                let class = file_class(short_source_path(location.file()));
+                FRAME_SITE_CLASS[index].store(class as u8, Ordering::Relaxed);
+                return index as u16 + 1;
             }
+            // Another CPU entered a location first, maybe this one.
+            held = slot.get();
+        }
+        if held.is_some_and(|held| core::ptr::eq(held, location)) {
+            return index as u16 + 1;
         }
         index = (index + 1) % FRAME_SITE_SLOTS;
     }
@@ -148,7 +163,11 @@ fn site_class(site: u16) -> Mobility {
     }
 }
 
-/// Unforgeable authority to return one allocator-issued generation.
+/// A frame, and the generation of the claim that gave it out. A return with it
+/// is refused once the frame has been returned, or claimed again (up to 2^30
+/// claims later, when the generation repeats). It is a check, not a proof
+/// of ownership: it is `Copy`, and `current_lease_for_frame` makes one for
+/// whoever names a frame.
 #[derive(Clone, Copy)]
 pub struct FrameLease {
     frame: PhysFrame,
@@ -242,26 +261,20 @@ struct PcpSlot {
 }
 
 /// The page-cache slot table, one slot per CPU the firmware describes,
-/// installed once by `init_cpu_page_caches`; null before.
-static PCP_SLOTS: AtomicPtr<PcpSlot> = AtomicPtr::new(core::ptr::null_mut());
-static PCP_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// installed once by `init_cpu_page_caches`; empty before.
+static PCP_SLOTS: spin::Once<&'static [PcpSlot]> = spin::Once::new();
 
 struct KernelCaches;
 
 impl KernelCaches {
     fn slot(cpu: usize) -> Option<&'static PcpSlot> {
-        let table = PCP_SLOTS.load(Ordering::Acquire);
-        if table.is_null() || cpu >= PCP_COUNT.load(Ordering::Acquire) {
-            return None;
-        }
-        // SAFETY: an installed table holds `PCP_COUNT` slots for good.
-        Some(unsafe { &*table.add(cpu) })
+        PCP_SLOTS.get()?.get(cpu)
     }
 }
 
 impl CacheSlots for KernelCaches {
     fn count(&self) -> usize {
-        if PCP_SLOTS.load(Ordering::Acquire).is_null() { 0 } else { PCP_COUNT.load(Ordering::Acquire) }
+        PCP_SLOTS.get().map_or(0, |slots| slots.len())
     }
 
     fn with<R>(&self, cpu: usize, wait: bool, f: impl FnOnce(&mut PageCache) -> R) -> Option<R> {
@@ -287,23 +300,15 @@ impl CacheSlots for KernelCaches {
 pub(crate) fn init_cpu_page_caches(cpus: usize) {
     static DRAIN: super::kmem::Drain = super::kmem::Drain::new("page-cache", drain_page_caches);
     super::kmem::register_drain(&DRAIN);
-    let Ok(layout) = core::alloc::Layout::array::<PcpSlot>(cpus) else { return };
-    if cpus == 0 {
+    let mut slots = alloc::vec::Vec::new();
+    if cpus == 0 || slots.try_reserve_exact(cpus).is_err() {
         return;
     }
-    let Ok(table) = super::kmem::try_alloc(layout, Ctx::Normal) else { return };
-    let table = table.cast::<PcpSlot>().as_ptr();
     let batch = core::array::from_fn(|zone| {
         KernelZones.with(zone, true, |z| page_cache_cpu::batch_for(z.buddy.present_frames(), cpus)).unwrap_or(8)
     });
-    // SAFETY: the block holds `cpus` slots, and no code frees it.
-    unsafe {
-        for cpu in 0..cpus {
-            table.add(cpu).write(PcpSlot { published: AtomicBool::new(false), cache: Mutex::new(PageCache::new(batch)) });
-        }
-    }
-    PCP_COUNT.store(cpus, Ordering::Release);
-    PCP_SLOTS.store(table, Ordering::Release);
+    slots.extend((0..cpus).map(|_| PcpSlot { published: AtomicBool::new(false), cache: Mutex::new(PageCache::new(batch)) }));
+    PCP_SLOTS.call_once(|| slots.leak());
 }
 
 /// Publish this CPU's page cache (5.4a). The CPU calls this once its
@@ -493,7 +498,9 @@ pub(crate) fn register_external_leaf_frame(frame: PhysFrame) -> Result<(), &'sta
 
 /// Return a frame `register_external_leaf_frame` marked. Its owner calls this
 /// once the process page tables that mapped the frame are gone: a table drops
-/// an external leaf's mapping without returning the frame.
+/// an external leaf's mapping without returning the frame. Those mappings are
+/// not counted, so nothing here can refuse a return that comes too early (I9
+/// in docs/UNSAFE.md).
 pub(crate) fn release_external_leaf_frame(frame: PhysFrame) -> ReturnOutcome {
     let cleared = frame_meta().map_or(Err(ReturnOutcome::RefusedUntracked), |meta| {
         meta.clear_external(pfn(frame))
@@ -566,8 +573,8 @@ pub fn init(memory_regions: &'static MemoryRegions) {
 
     struct DirectMap(u64);
 
-    // The bootloader maps the usable ranges writable, and the builders
-    // reserve each page before the allocator can see it.
+    // SAFETY: [A2] the sum is the page's address in the bootloader's map of
+    // physical memory, which the kernel keeps.
     unsafe impl RangeStorage for DirectMap {
         fn storage_page(&self, phys: u64) -> Option<NonNull<u8>> {
             NonNull::new(self.0.checked_add(phys)? as *mut u8)
@@ -759,9 +766,7 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
 /// The census file of frame site `site`.
 fn site_file(site: u16) -> Option<&'static str> {
     let index = (site as usize).checked_sub(1)?;
-    // SAFETY: non-null site entries point to static source locations.
-    let location = unsafe { FRAME_SITES[index].load(Ordering::Acquire).as_ref() }?;
-    Some(short_source_path(location.file()))
+    Some(short_source_path(FRAME_SITES[index].get()?.file()))
 }
 
 /// The code that allocated frame `pfn`, for a frame tally's report of a kept
@@ -769,8 +774,7 @@ fn site_file(site: u16) -> Option<&'static str> {
 #[cfg(feature = "boot_tests")]
 pub(crate) fn allocated_site(pfn: u64) -> Option<&'static Location<'static>> {
     let index = (frame_meta()?.entry(pfn)?.site() as usize).checked_sub(1)?;
-    // SAFETY: non-null site entries point to static source locations.
-    unsafe { FRAME_SITES[index].load(Ordering::Acquire).as_ref() }
+    FRAME_SITES[index].get()
 }
 
 /// A frame's census file and owner class (`FrameOwner`'s number, 0 when the
@@ -1128,7 +1132,11 @@ pub(crate) fn deallocate_leaf_frame(frame: PhysFrame) -> ReturnOutcome {
 /// Deallocate a physical frame, returning it to the free pool
 ///
 /// A return goes through the generation transition and fails closed; a
-/// refusal leaks rather than risking reuse by two owners.
+/// refusal leaks rather than risking reuse by two owners. The generation is
+/// the one the frame has now, so a second return is refused only until the
+/// frame is given out again. After that it takes the frame from its new
+/// owner: each caller answers for the frame being its own (I5 in
+/// docs/UNSAFE.md).
 pub fn deallocate_frame(frame: PhysFrame) {
     // Don't deallocate frames below the low memory floor
     if frame.start_address().as_u64() < LOW_MEMORY_FLOOR {
@@ -1385,9 +1393,7 @@ pub(crate) fn resident_frame_owner(address: PhysAddr) -> Option<FrameOwner> {
         return Some(owner);
     }
     let site = (entry.site() as usize).checked_sub(1)?;
-    // SAFETY: non-null site entries point to static source locations.
-    let location = unsafe { FRAME_SITES[site].load(Ordering::Acquire).as_ref() }?;
-    Some(FrameOwner::of_site(short_source_path(location.file()), true))
+    Some(FrameOwner::of_site(short_source_path(FRAME_SITES[site].get()?.file()), true))
 }
 
 /// `allocate_frame`, recording what the caller's frames are for where the
@@ -1469,9 +1475,8 @@ impl super::frame_census::Source for CensusSource {
     }
 
     fn site(&self, slot: usize) -> Option<(&'static str, u32)> {
-        let location = FRAME_SITES.get(slot)?.load(Ordering::Acquire);
-        // SAFETY: entries are only ever set to `&'static Location`s.
-        unsafe { location.as_ref() }.map(|location| (location.file(), location.line()))
+        let location = FRAME_SITES.get(slot)?.get()?;
+        Some((location.file(), location.line()))
     }
 
     fn site_owner(&self, file: Option<&'static str>, mapped: bool) -> u8 {
@@ -1497,6 +1502,8 @@ fn short_source_path(file: &'static str) -> &'static str {
 /// A wrapper that allows using the global frame allocator with the mapper
 pub struct GlobalFrameAllocator;
 
+// SAFETY: [A3 I2 I3 I5] each frame comes from `allocate_claimed`, which
+// returns it only after its claim.
 unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAllocator {
     #[track_caller]
     fn allocate_frame(&mut self) -> Option<PhysFrame> {

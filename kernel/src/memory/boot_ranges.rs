@@ -1,7 +1,7 @@
 //! The boot-time range set. Each backing page is itself reserved before use.
 
 use arm64_boot_contract::phys_memory::{PhysRange, PAGE_SIZE};
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -9,20 +9,31 @@ struct Entry {
     pending: bool,
 }
 
+impl Entry {
+    const EMPTY: Self = Self { range: PhysRange::new(0, 0), pending: false };
+}
+
 const ENTRIES_PER_PAGE: usize = (PAGE_SIZE as usize - 16) / size_of::<Entry>();
 
+/// One storage page of the set. A page is written whole when it joins the
+/// set, so each of its entries holds a value.
 #[repr(C)]
 struct Page {
-    next: *mut Page,
+    next: Option<&'static mut Page>,
     phys: u64,
     entries: [Entry; ENTRIES_PER_PAGE],
 }
 
-const _: () = assert!(size_of::<Page>() <= PAGE_SIZE as usize);
+const _: () = assert!(size_of::<Page>() <= PAGE_SIZE as usize && align_of::<Page>() <= PAGE_SIZE as usize);
 
+/// Where the boot builders keep what they build: pages of the RAM they
+/// describe, reached through the direct map.
+///
 /// # Safety
-/// A returned pointer grants exclusive use of one mapped, writable RAM page
-/// for the lifetime of the pool. Callers have already excluded live memory.
+/// For a page `phys` of RAM that nothing else uses, a returned pointer is
+/// the page's address, aligned to the page, mapped writable, and good for the
+/// rest of the program. Asking for a page does not take it: the caller takes
+/// it out of the free RAM before anyone else can have it.
 pub unsafe trait RangeStorage {
     fn storage_page(&self, phys: u64) -> Option<NonNull<u8>>;
 }
@@ -30,15 +41,10 @@ pub unsafe trait RangeStorage {
 /// Sorted, disjoint, page-aligned usable ranges. Mutation is boot-CPU-only;
 /// consumers share the immutable set after publication.
 pub struct RangeSet {
-    first: *mut Page,
-    last: *mut Page,
+    first: Option<&'static mut Page>,
     pages: usize,
     len: usize,
 }
-
-// The pages are owned by the set and never returned to the allocator.
-unsafe impl Send for RangeSet {}
-unsafe impl Sync for RangeSet {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeError {
@@ -63,48 +69,32 @@ impl RangeError {
 impl RangeSet {
     pub const fn new() -> Self {
         Self {
-            first: ptr::null_mut(),
-            last: ptr::null_mut(),
+            first: None,
             pages: 0,
             len: 0,
         }
     }
 
-    fn entry(&self, index: usize) -> Entry {
-        // Each caller reads only initialized entries.
-        unsafe { self.slot(index).read() }
+    /// The storage pages, in the order they joined the set.
+    fn storage(&self) -> impl Iterator<Item = &Page> + '_ {
+        core::iter::successors(self.first.as_deref(), |page| page.next.as_deref())
     }
 
-    fn slot(&self, index: usize) -> *mut Entry {
-        debug_assert!(index < self.pages * ENTRIES_PER_PAGE);
-        let mut page = self.first;
+    fn entry(&self, index: usize) -> Entry {
+        let page = self.storage().nth(index / ENTRIES_PER_PAGE).expect("boot range entry past the set's storage");
+        page.entries[index % ENTRIES_PER_PAGE]
+    }
+
+    fn slot(&mut self, index: usize) -> &mut Entry {
+        let mut page = self.first.as_deref_mut();
         for _ in 0..index / ENTRIES_PER_PAGE {
-            page = unsafe { (*page).next };
+            page = page.and_then(|page| page.next.as_deref_mut());
         }
-        unsafe {
-            ptr::addr_of_mut!((*page).entries)
-                .cast::<Entry>()
-                .add(index % ENTRIES_PER_PAGE)
-        }
+        &mut page.expect("boot range entry past the set's storage").entries[index % ENTRIES_PER_PAGE]
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PhysRange> + '_ {
-        let mut page = self.first;
-        let mut offset = 0;
-        (0..self.len).map(move |_| {
-            let entry = unsafe {
-                ptr::addr_of!((*page).entries)
-                    .cast::<Entry>()
-                    .add(offset)
-                    .read()
-            };
-            offset += 1;
-            if offset == ENTRIES_PER_PAGE {
-                page = unsafe { (*page).next };
-                offset = 0;
-            }
-            entry.range
-        })
+        self.storage().flat_map(|page| &page.entries).take(self.len).map(|entry| entry.range)
     }
 
     pub fn len(&self) -> usize {
@@ -115,18 +105,22 @@ impl RangeSet {
         self.iter().map(|range| range.len()).sum()
     }
 
+    /// Take the page at `phys`, which `storage_page` maps at `address`, for
+    /// entries. It is not in the set, or the caller removes it next (`grow`),
+    /// and `insert` leaves it out of each range that comes later.
     fn append_page(&mut self, phys: u64, address: NonNull<u8>) {
-        let page = address.as_ptr().cast::<Page>();
-        unsafe {
-            ptr::addr_of_mut!((*page).next).write(ptr::null_mut());
-            ptr::addr_of_mut!((*page).phys).write(phys);
-            if self.last.is_null() {
-                self.first = page;
-            } else {
-                (*self.last).next = page;
-            }
+        // SAFETY: [A1 A2 I1 I10] `address` is a whole page that this set alone
+        // takes, for good, and a `Page` fits in it.
+        let page = unsafe {
+            let page = address.cast::<Page>();
+            page.write(Page { next: None, phys, entries: [Entry::EMPTY; ENTRIES_PER_PAGE] });
+            &mut *page.as_ptr()
+        };
+        let mut last = &mut self.first;
+        while let Some(page) = last {
+            last = &mut page.next;
         }
-        self.last = page;
+        *last = Some(page);
         self.pages += 1;
     }
 
@@ -135,16 +129,16 @@ impl RangeSet {
         if entries.len() > count {
             let distance = entries.len() - count;
             for index in tail.rev() {
-                unsafe { self.slot(index + distance).write(self.entry(index)) };
+                *self.slot(index + distance) = self.entry(index);
             }
         } else if entries.len() < count {
             let distance = count - entries.len();
             for index in tail {
-                unsafe { self.slot(index - distance).write(self.entry(index)) };
+                *self.slot(index - distance) = self.entry(index);
             }
         }
         for (index, entry) in entries.iter().copied().enumerate() {
-            unsafe { self.slot(start + index).write(entry) };
+            *self.slot(start + index) = entry;
         }
         self.len = self.len - count + entries.len();
     }
@@ -268,7 +262,7 @@ impl RangeSet {
                 self.len -= 1;
             } else {
                 entry.range.end = entry.range.end.min(below);
-                unsafe { self.slot(index).write(entry) };
+                *self.slot(index) = entry;
                 break;
             }
         }
@@ -289,15 +283,11 @@ impl RangeSet {
             }
             // The first page is reserved before the second pass, and a growth
             // page may come from an interval that a later input overlaps.
-            let mut exclude = range.end;
-            let mut page = self.first;
-            while !page.is_null() {
-                let phys = unsafe { (*page).phys };
-                if phys >= range.start {
-                    exclude = exclude.min(phys);
-                }
-                page = unsafe { (*page).next };
-            }
+            let exclude = self
+                .storage()
+                .map(|page| page.phys)
+                .filter(|&phys| phys >= range.start)
+                .fold(range.end, u64::min);
             if range.start < exclude {
                 self.insert_raw(Entry {
                     range: PhysRange::new(range.start, exclude),
@@ -321,11 +311,11 @@ impl RangeSet {
                 let mut before = self.entry(previous);
                 if before.range.end == entry.range.start {
                     before.range.end = entry.range.end;
-                    unsafe { self.slot(previous).write(before) };
+                    *self.slot(previous) = before;
                     continue;
                 }
             }
-            unsafe { self.slot(out).write(entry) };
+            *self.slot(out) = entry;
             out += 1;
         }
         self.len = out;
@@ -404,3 +394,7 @@ pub fn from_x86(
 mod arm64;
 #[cfg(any(target_arch = "aarch64", test))]
 pub use arm64::*;
+
+#[cfg(kani)]
+#[path = "../../../tools/frame-proofs/src/ranges.rs"]
+mod proofs;

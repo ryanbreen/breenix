@@ -1,8 +1,8 @@
 //! Frame metadata sections (E1 plan, sections 4.2 and 4.3).
 //!
-//! A 32-byte `FrameMeta` describes a 4 KiB frame. The entries live in
+//! A 64-byte `FrameMeta` describes a 4 KiB frame. The entries live in
 //! 4 KiB metadata pages carved from the boot range set before any heap exists,
-//! one page for each 512 KiB of physical address space that holds usable RAM,
+//! one page for each 256 KiB of physical address space that holds usable RAM,
 //! under a sparse directory: a fixed top of 128 entries inside the map (one
 //! per 32 TiB, up to the 52-bit physical address limit), root pages of 512
 //! leaf pointers, leaf pages of 512 section descriptors, and descriptors of
@@ -13,7 +13,10 @@
 //!
 //! The lease rules are the generation ledger's, unchanged: a claim advances a
 //! 30-bit generation, a return must present it, and a refused return leaks the
-//! frame rather than risking two owners.
+//! frame rather than risking two owners. A caller that keeps only the frame's
+//! number has the present generation read for it (`frame_allocator.rs`), so
+//! its late second return, after the frame has a new owner, is not refused
+//! (I5 in docs/UNSAFE.md).
 //! claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs lease_refusals_match_the_old_ledger_seed_5eede103. The buddy's free lists are threaded through the
 //! entries (`buddy.rs`), so a return needs no capacity and is always recorded.
 //! Blocks of 2^n frames have their own lease, `BlockLease`, with a two-pass
@@ -24,7 +27,8 @@
 
 use super::boot_ranges::{RangeError, RangeSet, RangeStorage};
 use arm64_boot_contract::phys_memory::PAGE_SIZE;
-use core::ptr;
+use core::mem::MaybeUninit;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 pub const ST_NEVER: u32 = 0;
@@ -47,9 +51,13 @@ const NO_FRAME: u64 = u64::MAX;
 /// a slab page, and the first frame of a vmap allocation, the second; a page
 /// on a page-cache LRU list, both (E3 plan 4.4). The last 32 bytes are the
 /// page-cache descriptor fields of E3 plan 4.4, which E1 5.7 reserved.
+///
+/// Each field is atomic, so a race on one is not undefined behavior. Who may
+/// write what, and when, is I3, I4, and I8 in docs/UNSAFE.md.
 #[repr(C, align(64))]
 pub struct FrameMeta {
-    /// Two state bits and a 30-bit generation that only increases.
+    /// Two state bits and a 30-bit generation that each claim raises by one.
+    /// After 2^30 claims of the frame it starts again at 0.
     state_gen: AtomicU32,
     /// Mapping references from process page tables, or `LEAF_EXTERNAL`.
     leaf_refs: AtomicU32,
@@ -103,6 +111,27 @@ pub const CLASS_MASK: u8 = 0b11 << CLASS_SHIFT;
 const _: () = assert!(size_of::<FrameMeta>() == 64);
 
 impl FrameMeta {
+    /// The entry of a frame that is not usable RAM.
+    pub(super) const fn untracked() -> Self {
+        Self {
+            state_gen: AtomicU32::new(ST_UNTRACKED),
+            leaf_refs: AtomicU32::new(0),
+            site: AtomicU16::new(0),
+            owner: AtomicU8::new(0),
+            flags: AtomicU8::new(0),
+            order: AtomicU8::new(0),
+            zone: AtomicU8::new(0),
+            block_class: AtomicU8::new(0),
+            next: AtomicU64::new(NO_FRAME),
+            slab: AtomicU64::new(0),
+            cache: AtomicU64::new(0),
+            index: AtomicU64::new(0),
+            pflags: AtomicU32::new(0),
+            version: AtomicU32::new(0),
+            dirty_gen: AtomicU64::new(0),
+        }
+    }
+
     pub fn state(&self) -> u32 {
         self.state_gen.load(Ordering::Acquire) & STATE_MASK
     }
@@ -319,16 +348,16 @@ const _: () = assert!(size_of::<Root>() == PAGE_SIZE as usize);
 
 type MetaPage = [FrameMeta; ENTRIES_PER_PAGE];
 
-/// One pointer per metadata page of a section; null where that 512 KiB holds
+/// One entry per metadata page of a section; empty where that 256 KiB holds
 /// no usable RAM.
 #[repr(C)]
-struct Section([*const MetaPage; PAGES_PER_SECTION]);
+struct Section([Option<&'static MetaPage>; PAGES_PER_SECTION]);
 
 #[repr(C)]
-struct Leaf([*const Section; SECTIONS_PER_LEAF]);
+struct Leaf([Option<&'static Section>; SECTIONS_PER_LEAF]);
 
 #[repr(C)]
-struct Root([*const Leaf; LEAVES_PER_ROOT]);
+struct Root([Option<&'static Leaf>; LEAVES_PER_ROOT]);
 
 /// What the boot carve spent on metadata, in pages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -351,16 +380,13 @@ impl MetaStats {
     }
 }
 
-/// The sparse metadata directory. It is built once on the boot CPU and is
-/// read-only afterwards; the entries themselves are atomics.
+/// The sparse metadata directory. `build` makes it on the boot CPU, and the
+/// shared references it is made of let nothing write it afterwards; the
+/// entries themselves are atomics.
 pub struct FrameMetaMap {
-    top: [*const Root; TOP_LEN],
+    top: [Option<&'static Root>; TOP_LEN],
     stats: MetaStats,
 }
-
-// `build` is the directory's only writer, and no code returns its pages.
-unsafe impl Send for FrameMetaMap {}
-unsafe impl Sync for FrameMetaMap {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReturnOutcome {
@@ -465,7 +491,7 @@ pub enum Decref {
 
 impl FrameMetaMap {
     pub const fn empty() -> Self {
-        Self { top: [ptr::null(); TOP_LEN], stats: MetaStats {
+        Self { top: [None; TOP_LEN], stats: MetaStats {
             metadata_pages: 0, sections: 0, descriptor_pages: 0, leaf_pages: 0, root_pages: 0,
             spare_pages: 0,
         } }
@@ -479,53 +505,25 @@ impl FrameMetaMap {
     /// claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs each_usable_frame_has_one_entry_and_holes_have_none.
     #[inline]
     pub fn entry(&self, pfn: u64) -> Option<&FrameMeta> {
-        let root = *self.top.get(usize::try_from(pfn >> ROOT_BITS).ok()?)?;
-        if root.is_null() {
-            return None;
-        }
-        // SAFETY: `build` wrote the directory before publication; a non-null
-        // pointer names a page carved for that slot, which no code reuses.
-        let meta = unsafe {
-            let leaf = (*root).0[(pfn >> LEAF_BITS) as usize & (LEAVES_PER_ROOT - 1)];
-            if leaf.is_null() {
-                return None;
-            }
-            let section = (*leaf).0[(pfn >> SECTION_BITS) as usize & (SECTIONS_PER_LEAF - 1)];
-            if section.is_null() {
-                return None;
-            }
-            let page = (*section).0[(pfn >> ENTRY_BITS) as usize & (PAGES_PER_SECTION - 1)];
-            if page.is_null() {
-                return None;
-            }
-            &(*page)[pfn as usize & (ENTRIES_PER_PAGE - 1)]
-        };
+        let root = (*self.top.get(usize::try_from(pfn >> ROOT_BITS).ok()?)?)?;
+        let leaf = root.0[(pfn >> LEAF_BITS) as usize & (LEAVES_PER_ROOT - 1)]?;
+        let section = leaf.0[(pfn >> SECTION_BITS) as usize & (SECTIONS_PER_LEAF - 1)]?;
+        let page = section.0[(pfn >> ENTRY_BITS) as usize & (PAGES_PER_SECTION - 1)]?;
+        let meta = &page[pfn as usize & (ENTRIES_PER_PAGE - 1)];
         (meta.state_gen.load(Ordering::Relaxed) & STATE_MASK != ST_UNTRACKED).then_some(meta)
     }
 
     /// Visit the usable frames' entries in ascending frame order.
     pub fn for_each(&self, mut visit: impl FnMut(u64, &FrameMeta)) {
-        let leaves = self.top.iter().enumerate().filter(|(_, root)| !root.is_null()).flat_map(|(t, &root)| {
-            // SAFETY: as in `entry`.
-            unsafe { &(*root).0 }.iter().enumerate().map(move |(l, &leaf)| ((t << (ROOT_BITS - LEAF_BITS)) + l, leaf))
-        });
-        for (index, leaf) in leaves {
-            if leaf.is_null() {
-                continue;
-            }
-            for (s, &section) in unsafe { &(*leaf).0 }.iter().enumerate() {
-                if section.is_null() {
-                    continue;
-                }
-                for (p, &page) in unsafe { &(*section).0 }.iter().enumerate() {
-                    if page.is_null() {
-                        continue;
-                    }
-                    let base = (((index << (LEAF_BITS - SECTION_BITS)) + s) << (SECTION_BITS - ENTRY_BITS)
-                        | p) << ENTRY_BITS;
-                    for (e, meta) in unsafe { &*page }.iter().enumerate() {
-                        if meta.state_gen.load(Ordering::Relaxed) & STATE_MASK != ST_UNTRACKED {
-                            visit((base + e) as u64, meta);
+        for (t, root) in filled(&self.top) {
+            for (l, leaf) in filled(&root.0) {
+                for (s, section) in filled(&leaf.0) {
+                    for (p, page) in filled(&section.0) {
+                        let base = t << ROOT_BITS | l << LEAF_BITS | s << SECTION_BITS | p << ENTRY_BITS;
+                        for (e, meta) in page.iter().enumerate() {
+                            if meta.state_gen.load(Ordering::Relaxed) & STATE_MASK != ST_UNTRACKED {
+                                visit(base | e as u64, meta);
+                            }
                         }
                     }
                 }
@@ -884,9 +882,11 @@ impl FrameMetaMap {
     /// frees pages one at a time. Each frame's `TAIL` and order are cleared
     /// and the head's generation advances, so a retained or forged copy of
     /// the block lease fails `check_block`'s generation and `TAIL` checks.
-    /// `each` gets each frame's pfn and current generation. The buddy only
-    /// reads frames flagged `BUDDY_HEAD`, which an allocated block's are
-    /// not, so this needs no zone lock.
+    /// `each` gets each frame's pfn and current generation. This needs no
+    /// zone lock. The buddy reads these frames too, their flags to find a free
+    /// neighbor and their class to count a pageblock (`maybe_retag`), but it
+    /// writes only their `block_class`; and no store here sets `BUDDY_HEAD` or
+    /// changes the class.
     pub fn split_block(&self, lease: BlockLease, mut each: impl FnMut(u64, u32)) -> Result<(), ReturnOutcome> {
         let head = self.entry(lease.pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
         let observed = head.state_gen.load(Ordering::Acquire);
@@ -907,26 +907,110 @@ impl FrameMetaMap {
     }
 }
 
+/// The tables in use among `slots`, each with its place.
+fn filled<'a, T>(slots: &'a [Option<&'static T>]) -> impl Iterator<Item = (u64, &'static T)> + 'a {
+    slots.iter().enumerate().filter_map(|(place, slot)| Some((place as u64, (*slot)?)))
+}
+
 /// Carved pages not yet given a place in the directory, linked through
 /// their first word.
 struct Pool {
-    head: *mut u8,
+    head: Option<NonNull<u8>>,
     count: usize,
 }
 
 impl Pool {
-    fn take(&mut self) -> Result<*mut u8, RangeError> {
-        if self.head.is_null() {
-            return Err(RangeError::NoFit);
-        }
-        let page = self.head;
-        // SAFETY: each pooled page is a carved, mapped, writable page.
-        unsafe {
-            self.head = page.cast::<*mut u8>().read();
-            page.write_bytes(0, PAGE_SIZE as usize);
-        }
+    /// Add the page that `build` just carved, at the address `storage_page`
+    /// gave for it.
+    fn put(&mut self, page: NonNull<u8>) {
+        // SAFETY: [A1 A2 I1 I10] a carved page is the pool's alone, and its
+        // first word can hold the link.
+        unsafe { page.cast::<Option<NonNull<u8>>>().write(self.head) };
+        self.head = Some(page);
+        self.count += 1;
+    }
+
+    /// A page for one `T`, for good, which the caller writes.
+    fn take<T>(&mut self) -> Result<&'static mut MaybeUninit<T>, RangeError> {
+        const { assert!(size_of::<T>() <= PAGE_SIZE as usize && align_of::<T>() <= PAGE_SIZE as usize) };
+        let page = self.head.ok_or(RangeError::NoFit)?;
+        // SAFETY: [A1 A2 I1 I10] `put` wrote the link, this takes the page off
+        // the list, and the reference is the only one made to it.
+        let (next, page) = unsafe {
+            (page.cast::<Option<NonNull<u8>>>().read(), &mut *page.cast::<MaybeUninit<T>>().as_ptr())
+        };
+        self.head = next;
         self.count -= 1;
         Ok(page)
+    }
+}
+
+/// The directory while `build` writes it. The frames come in ascending order,
+/// so one table of each level is open at a time, and only this holds it. A
+/// table that is done goes into its parent as a shared reference.
+struct Builder {
+    top: [Option<&'static Root>; TOP_LEN],
+    root: Option<(u64, &'static mut Root)>,
+    leaf: Option<(u64, &'static mut Leaf)>,
+    section: Option<(u64, &'static mut Section)>,
+    page: Option<(u64, &'static mut MetaPage)>,
+    /// The descriptors left in the page they were last taken from.
+    descriptors: core::slice::IterMut<'static, Section>,
+    pool: Pool,
+    stats: MetaStats,
+}
+
+impl Builder {
+    /// Shut each open table that does not hold the frame `next`, the lowest
+    /// level first; without `next`, all of them.
+    fn shut(&mut self, next: Option<u64>) {
+        let done = |bits: u32, number: u64| next.is_none_or(|pfn| pfn >> bits != number);
+        if let Some((number, page)) = self.page.take_if(|page| done(ENTRY_BITS, page.0)) {
+            let (_, section) = self.section.as_mut().expect("an open metadata page has an open section");
+            section.0[number as usize & (PAGES_PER_SECTION - 1)] = Some(page);
+        }
+        if let Some((number, section)) = self.section.take_if(|section| done(SECTION_BITS, section.0)) {
+            let (_, leaf) = self.leaf.as_mut().expect("an open section has an open leaf page");
+            leaf.0[number as usize & (SECTIONS_PER_LEAF - 1)] = Some(section);
+        }
+        if let Some((number, leaf)) = self.leaf.take_if(|leaf| done(LEAF_BITS, leaf.0)) {
+            let (_, root) = self.root.as_mut().expect("an open leaf page has an open root page");
+            root.0[number as usize & (LEAVES_PER_ROOT - 1)] = Some(leaf);
+        }
+        if let Some((number, root)) = self.root.take_if(|root| done(ROOT_BITS, root.0)) {
+            self.top[number as usize] = Some(root);
+        }
+    }
+
+    /// The metadata page of the frame `pfn`, with the tables above it.
+    fn open(&mut self, pfn: u64) -> Result<&mut MetaPage, RangeError> {
+        self.shut(Some(pfn));
+        if self.root.is_none() {
+            self.root = Some((pfn >> ROOT_BITS, self.pool.take()?.write(Root([None; LEAVES_PER_ROOT]))));
+            self.stats.root_pages += 1;
+        }
+        if self.leaf.is_none() {
+            self.leaf = Some((pfn >> LEAF_BITS, self.pool.take()?.write(Leaf([None; SECTIONS_PER_LEAF]))));
+            self.stats.leaf_pages += 1;
+        }
+        if self.section.is_none() {
+            if self.descriptors.len() == 0 {
+                const EMPTY: Section = Section([None; PAGES_PER_SECTION]);
+                self.descriptors = self.pool.take()?.write([EMPTY; DESCRIPTORS_PER_PAGE]).iter_mut();
+                self.stats.descriptor_pages += 1;
+            }
+            let section = self.descriptors.next().ok_or(RangeError::NoFit)?;
+            self.section = Some((pfn >> SECTION_BITS, section));
+            self.stats.sections += 1;
+        }
+        let page = match self.page.take() {
+            Some((_, page)) => page,
+            None => {
+                self.stats.metadata_pages += 1;
+                self.pool.take()?.write([const { FrameMeta::untracked() }; ENTRIES_PER_PAGE])
+            }
+        };
+        Ok(&mut *self.page.insert((pfn >> ENTRY_BITS, page)).1)
     }
 }
 
@@ -975,7 +1059,7 @@ pub fn build(set: &mut RangeSet, storage: &impl RangeStorage) -> Result<FrameMet
     // the pool grows until it covers the set as it is now. One carved page
     // lowers the need by at most 4, so a batch of a fifth of the shortfall
     // takes at most 4 pages beyond the final need.
-    let mut pool = Pool { head: ptr::null_mut(), count: 0 };
+    let mut pool = Pool { head: None, count: 0 };
     loop {
         let need = shape(set)?.carved_pages();
         if pool.count >= need {
@@ -983,81 +1067,37 @@ pub fn build(set: &mut RangeSet, storage: &impl RangeStorage) -> Result<FrameMet
         }
         for _ in 0..(need - pool.count).div_ceil(5) {
             let phys = set.carve(PAGE_SIZE, PAGE_SIZE, u64::MAX)?.start;
-            let address = storage.storage_page(phys).ok_or(RangeError::NoMappedStorage)?.as_ptr();
-            // SAFETY: a carved page the storage maps writable.
-            unsafe { address.cast::<*mut u8>().write(pool.head) };
-            pool.head = address;
-            pool.count += 1;
+            pool.put(storage.storage_page(phys).ok_or(RangeError::NoMappedStorage)?);
         }
     }
 
-    let mut top = [ptr::null::<Root>(); TOP_LEN];
-    let mut stats = MetaStats::default();
-    let mut descriptors: (*mut Section, usize) = (ptr::null_mut(), DESCRIPTORS_PER_PAGE);
+    let mut builder = Builder {
+        top: [None; TOP_LEN],
+        root: None,
+        leaf: None,
+        section: None,
+        page: None,
+        descriptors: Default::default(),
+        pool,
+        stats: MetaStats::default(),
+    };
     for range in set.iter() {
         let (first, last) = (range.start / PAGE_SIZE, range.end / PAGE_SIZE - 1);
         for chunk in first >> ENTRY_BITS..=last >> ENTRY_BITS {
             let pfn = chunk << ENTRY_BITS;
-            // SAFETY: the directory pages below are carved for this build
-            // and zeroed by `Pool::take`; the map is not published yet.
-            unsafe {
-                let root_slot = &mut top[(pfn >> ROOT_BITS) as usize];
-                if root_slot.is_null() {
-                    *root_slot = pool.take()?.cast::<Root>();
-                    stats.root_pages += 1;
-                }
-                let root = root_slot.cast_mut();
-                let leaf_slot = &mut (*root).0[(pfn >> LEAF_BITS) as usize & (LEAVES_PER_ROOT - 1)];
-                if leaf_slot.is_null() {
-                    *leaf_slot = pool.take()?.cast::<Leaf>();
-                    stats.leaf_pages += 1;
-                }
-                let leaf = leaf_slot.cast_mut();
-                let section_slot = &mut (*leaf).0[(pfn >> SECTION_BITS) as usize & (SECTIONS_PER_LEAF - 1)];
-                if section_slot.is_null() {
-                    if descriptors.1 == DESCRIPTORS_PER_PAGE {
-                        descriptors = (pool.take()?.cast::<Section>(), 0);
-                        stats.descriptor_pages += 1;
-                    }
-                    *section_slot = descriptors.0.add(descriptors.1);
-                    descriptors.1 += 1;
-                    stats.sections += 1;
-                }
-                let section = section_slot.cast_mut();
-                let page_slot = &mut (*section).0[chunk as usize & (PAGES_PER_SECTION - 1)];
-                if page_slot.is_null() {
-                    let entries = pool.take()?.cast::<FrameMeta>();
-                    for index in 0..ENTRIES_PER_PAGE {
-                        entries.add(index).write(FrameMeta {
-                            state_gen: AtomicU32::new(ST_UNTRACKED),
-                            leaf_refs: AtomicU32::new(0),
-                            site: AtomicU16::new(0),
-                            owner: AtomicU8::new(0),
-                            flags: AtomicU8::new(0),
-                            order: AtomicU8::new(0),
-                            zone: AtomicU8::new(0),
-                            block_class: AtomicU8::new(0),
-                            next: AtomicU64::new(NO_FRAME),
-                            slab: AtomicU64::new(0),
-                            cache: AtomicU64::new(0),
-                            index: AtomicU64::new(0),
-                            pflags: AtomicU32::new(0),
-                            version: AtomicU32::new(0),
-                            dirty_gen: AtomicU64::new(0),
-                        });
-                    }
-                    *page_slot = entries.cast::<MetaPage>();
-                    stats.metadata_pages += 1;
-                }
-                let entries = &**page_slot;
-                let low = first.max(pfn) - pfn;
-                let high = last.min(pfn + ENTRIES_PER_PAGE as u64 - 1) - pfn;
-                for meta in &entries[low as usize..=high as usize] {
-                    meta.state_gen.store(ST_NEVER, Ordering::Relaxed);
-                }
+            let low = first.max(pfn) - pfn;
+            let high = last.min(pfn + ENTRIES_PER_PAGE as u64 - 1) - pfn;
+            for meta in &mut builder.open(pfn)?[low as usize..=high as usize] {
+                *meta.state_gen.get_mut() = ST_NEVER;
             }
         }
     }
+    builder.shut(None);
+    let Builder { top, mut stats, pool, .. } = builder;
     stats.spare_pages = pool.count;
     Ok(FrameMetaMap { top, stats })
 }
+
+#[cfg(kani)]
+#[path = "../../../tools/frame-proofs/src/meta.rs"]
+mod proofs;

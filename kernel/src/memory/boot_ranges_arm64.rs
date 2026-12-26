@@ -14,11 +14,19 @@ pub enum ProbeError {
     WrongMemoryType,
 }
 
+/// The loader's identity mapping, through which the kernel reads the
+/// firmware's memory map.
+///
 /// # Safety
-/// After successful identity probes, the returned pointer grants exclusive
-/// byte access to the firmware map until the caller releases it.
+/// `probe_identity_write` succeeds only for a page that a store at its own
+/// physical address reaches, as normal memory. `map_buffer` returns the
+/// address of the first byte of `range`, good for all of it.
 pub unsafe trait BootMemory: RangeStorage {
     fn probe_identity_write(&self, page: u64) -> Result<(), ProbeError>;
+    /// # Safety
+    /// `probe_identity_write` succeeded for each page of `range`, which is not
+    /// empty and does not start at 0. Nothing else reads or writes it while
+    /// the pointer is in use.
     unsafe fn map_buffer(&self, range: PhysRange) -> NonNull<u8>;
 }
 
@@ -224,8 +232,9 @@ pub fn from_hardware_config(
         };
         page = next;
     }
-    // This reference stays live only while building the set. The firmware
-    // buffer is never a candidate for range storage while this runs.
+    // SAFETY: [A2 I7] each page of `address` passed the probe above, and the
+    // checks before it refused an empty map and one at 0. `bytes` is gone when
+    // this function returns.
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(memory.map_buffer(address).as_ptr(), address.len() as usize)
     };
