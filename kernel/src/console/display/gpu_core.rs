@@ -32,6 +32,7 @@ impl GpuCore {
             bgr: true,
             font: Font::for_display(width, height),
             limit: None,
+            suite_panel: false,
         };
         Some(Self { layout })
     }
