@@ -46,6 +46,10 @@ pub const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
 pub const VIRTIO_BLOCK_DEVICE_ID_LEGACY: u16 = 0x1001;
 /// VirtIO block device ID (modern)
 pub const VIRTIO_BLOCK_DEVICE_ID_MODERN: u16 = 0x1042;
+/// VirtIO SCSI host ID (legacy)
+pub const VIRTIO_SCSI_DEVICE_ID_LEGACY: u16 = 0x1004;
+/// VirtIO SCSI host ID (modern)
+pub const VIRTIO_SCSI_DEVICE_ID_MODERN: u16 = 0x1048;
 /// VirtIO network device ID (legacy)
 pub const VIRTIO_NET_DEVICE_ID_LEGACY: u16 = 0x1000;
 /// VirtIO network device ID (modern)
@@ -236,6 +240,12 @@ impl Device {
         self.is_virtio()
             && (self.device_id == VIRTIO_BLOCK_DEVICE_ID_LEGACY
                 || self.device_id == VIRTIO_BLOCK_DEVICE_ID_MODERN)
+    }
+
+    /// Check if this is a VirtIO SCSI host
+    #[cfg(target_arch = "x86_64")]
+    pub fn is_virtio_scsi(&self) -> bool {
+        self.is_virtio() && matches!(self.device_id, VIRTIO_SCSI_DEVICE_ID_LEGACY | VIRTIO_SCSI_DEVICE_ID_MODERN)
     }
 
     /// Check if this is a VirtIO network device
@@ -1271,6 +1281,12 @@ fn matching_devices(mut matches: impl FnMut(&Device) -> bool) -> Result<Vec<Devi
 /// Snapshot the VirtIO block devices.
 pub fn find_virtio_block_devices() -> Result<Vec<Device>, &'static str> {
     matching_devices(Device::is_virtio_block)
+}
+
+/// Snapshot the VirtIO SCSI hosts.
+#[cfg(target_arch = "x86_64")]
+pub fn find_virtio_scsi_devices() -> Result<Vec<Device>, &'static str> {
+    matching_devices(Device::is_virtio_scsi)
 }
 
 /// Snapshot the network controller devices.

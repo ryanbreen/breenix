@@ -64,6 +64,7 @@ pub fn init() -> usize {
             log::warn!("VirtIO block driver initialization failed: {}", e);
         }
     }
+    virtio::scsi::init();
 
     // Initialize the NVMe driver for any NVMe controllers. Its I/O completes
     // on the same IRQ10/IRQ11 lines once interrupts are enabled.

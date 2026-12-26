@@ -1,0 +1,123 @@
+//! The SCSI commands a disk is given, and what its answers mean.
+
+use crate::blk_queue::request_type;
+use crate::scsi_command::{
+    caching, capacity_10, capacity_16, judge, reported_luns, request, Command, Disk, Judgment, Lost, Unit, Verdict,
+    ANSWER_BYTES, REQUEST_BYTES,
+};
+
+fn answer(status: u8, response: u8, residual: u32, sense: &[u8]) -> [u8; ANSWER_BYTES] {
+    let mut out = [0; ANSWER_BYTES];
+    out[..4].copy_from_slice(&(sense.len() as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&residual.to_le_bytes());
+    out[10] = status;
+    out[11] = response;
+    out[12..12 + sense.len()].copy_from_slice(sense);
+    out
+}
+
+/// Sense data in both forms that says the same.
+fn sense(deferred: bool, key: u8, code: u8, qualifier: u8) -> [Vec<u8>; 2] {
+    let mut fixed = vec![0; 18];
+    (fixed[0], fixed[2], fixed[12], fixed[13]) = (0x70 + u8::from(deferred), key, code, qualifier);
+    [fixed, vec![0x72 + u8::from(deferred), key, code, qualifier, 0, 0, 0, 0]]
+}
+
+#[test]
+fn requests_have_the_layout_of_the_standards() {
+    let unit = Unit { target: 5, lun: 0x123 };
+    let bytes = request(unit, 0x0102_0304, &Command::read(0x0a0b_0c0d, 0x80));
+    assert_eq!(bytes.len(), REQUEST_BYTES);
+    assert_eq!(bytes[..19], [1, 5, 0x41, 0x23, 0, 0, 0, 0, 4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(bytes[19..29], [0x28, 0, 0x0a, 0x0b, 0x0c, 0x0d, 0, 0, 0x80, 0]);
+    // A block past 32 bits takes the 16-byte form.
+    let bytes = request(unit, 0, &Command::write(1 << 32, 8));
+    assert_eq!(bytes[19..35], [0x8a, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0]);
+    let flush = Disk::new(unit, true).request(1, request_type::FLUSH, 0, 0);
+    // All blocks, and no answer before they are on the medium.
+    assert_eq!(flush[19..29], [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn an_answer_is_good_only_when_everything_says_so() {
+    let verdict = |answer: &[u8; ANSWER_BYTES]| judge(answer, true).verdict;
+    assert_eq!(verdict(&answer(0, 0, 0, &[])), Verdict::Good);
+    assert!(matches!(verdict(&answer(0, 0, 1, &[])), Verdict::Failed(_)), "fewer bytes than asked");
+    assert_eq!(judge(&answer(0, 0, 1, &[]), false).verdict, Verdict::Good);
+    // What the driver writes there before the command: no answer came.
+    assert!(matches!(verdict(&[0xff; ANSWER_BYTES]), Verdict::Failed(_)));
+    for response in 1..=255 {
+        assert_ne!(verdict(&answer(0, response, 0, &[])), Verdict::Good, "response {response}");
+    }
+    for status in 1..=255 {
+        assert_ne!(verdict(&answer(status, 0, 0, &[])), Verdict::Good, "status {status}");
+    }
+    // CHECK CONDITION is good for a recovered error alone.
+    for key in 0..16 {
+        for form in sense(false, key, 0, 0) {
+            assert_eq!(verdict(&answer(2, 0, 0, &form)) == Verdict::Good, key < 2, "sense key {key}");
+        }
+    }
+}
+
+#[test]
+fn sense_data_in_either_form_means_the_same() {
+    let cases = [
+        (false, 0x6, 0x29, 0x00, Verdict::Again, Lost::Cache),
+        (false, 0x6, 0x2a, 0x09, Verdict::Again, Lost::Nothing),
+        (true, 0x3, 0x0c, 0x00, Verdict::Again, Lost::Write),
+        (false, 0x2, 0x04, 0x01, Verdict::Later, Lost::Nothing),
+        (false, 0x5, 0x20, 0x00, Verdict::Unsupported, Lost::Nothing),
+        (false, 0x5, 0x25, 0x00, Verdict::Absent, Lost::Nothing),
+        (false, 0xb, 0x00, 0x00, Verdict::Again, Lost::Nothing),
+    ];
+    for (deferred, key, code, qualifier, verdict, lost) in cases {
+        for form in sense(deferred, key, code, qualifier) {
+            assert_eq!(judge(&answer(2, 0, 0, &form), true), Judgment { verdict, lost }, "{form:x?}");
+        }
+    }
+    // More sense data than there is room for, and none.
+    let mut long = answer(2, 0, 0, &sense(false, 3, 0x11, 0)[0]);
+    long[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(judge(&long, true).verdict, Verdict::Failed(_)));
+    assert!(matches!(judge(&answer(2, 0, 0, &[]), true).verdict, Verdict::Failed(_)));
+}
+
+#[test]
+fn a_reset_is_no_loss_without_a_write_cache() {
+    let unit = Unit { target: 0, lun: 0 };
+    for cached in [true, false] {
+        let disk = Disk::new(unit, cached);
+        disk.given(request_type::OUT);
+        assert_eq!(disk.settle(request_type::OUT, &answer(0, 0, 0, &[])), Verdict::Good);
+        // The host's own reset, which it reports in its response.
+        assert_eq!(disk.settle(request_type::IN, &answer(0, 4, 0, &[])), Verdict::Again);
+        let flush = disk.settle(request_type::FLUSH, &answer(0, 0, 0, &[]));
+        assert_eq!(flush == Verdict::Good, !cached);
+    }
+}
+
+#[test]
+fn data_of_a_disk_is_read_as_the_standards_have_it() {
+    assert_eq!(capacity_10(&[0, 0x40, 0, 0, 0, 0, 2, 0]), (Some(0x40_0001), 512));
+    assert_eq!(capacity_10(&[0xff, 0xff, 0xff, 0xff, 0, 0, 2, 0]), (None, 512));
+    let mut long = [0; 32];
+    long[3] = 1;
+    long[10] = 0x10;
+    assert_eq!(capacity_16(&long), (Some((1 << 32) + 1), 4096));
+
+    // Units 0 and 5, unit 0x123 in the flat form, one in a form this skips, and
+    // one past the length.
+    let mut list = vec![0, 0, 0, 32, 0, 0, 0, 0];
+    for lun in [[0, 0], [0, 5], [0x41, 0x23], [0xc1, 1], [0, 9]] {
+        list.extend([lun[0], lun[1], 0, 0, 0, 0, 0, 0]);
+    }
+    assert_eq!(reported_luns(&list).collect::<Vec<_>>(), [0, 5, 0x123]);
+    assert_eq!(reported_luns(&[]).count(), 0);
+
+    let page = [0x08, 0x12, 0x04, 0, 0];
+    assert_eq!(caching(&[&[23, 0, 0x90, 0][..], &page].concat()), (true, Some(true)));
+    assert_eq!(caching(&[&[31, 0, 0, 8][..], &[0; 8], &[0x88, 0x12, 0, 0]].concat()), (false, Some(false)));
+    assert_eq!(caching(&[3, 0, 0, 0]), (false, None));
+    assert_eq!(caching(&[]), (false, None));
+}

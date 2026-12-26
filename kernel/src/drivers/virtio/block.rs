@@ -16,16 +16,22 @@
 //! - size_max (u32 at offset 8): Max segment size
 //! - seg_max (u32 at offset 12): Max number of segments
 //! - geometry (at offset 16): Disk geometry
-
+//!
+//! # SCSI disks
+//!
+//! A disk of a virtio SCSI host (`scsi`) is a `VirtioBlockDevice` too: it has the
+//! same admission, sector cache, and chains, and differs in what a chain says
+//! and how its answer is read (`scsi_command`). The disks of one host share its
+//! request queue, a `Channel`; a virtio-blk disk has one to itself.
 
 use super::{blk_config, blk_wait};
 use super::blk_queue::{
     self, request_type, Admission, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable,
     RequestError, RingMemory, SubmitError, MAX_CHAINS, MAX_SEGMENTS,
 };
-use super::pci_transport::VirtioPciDevice;
-use super::queue::{VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
-use super::VirtioDevice;
+use super::pci_x86::{Interrupt, Transport};
+use super::queue::{avail_entry, used_entry, VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
+use super::scsi_command::{self, Verdict, ANSWER_BYTES};
 use crate::block::read_failure::KILLED_ERROR;
 use crate::drivers::block_wait::AdmissionWait;
 use crate::drivers::pci::Device as PciDevice;
@@ -55,6 +61,17 @@ const MAX_ADMITTED: usize = 32;
 const CHAIN_FRAMES: usize = MAX_SEGMENTS;
 /// Data frames one device may hold for its chains.
 const DATA_BUDGET_BYTES: usize = 512 * 1024;
+/// In the control page, each chain slot's header and the device's answer.
+const HEADER_STRIDE: u64 = 64;
+const ANSWERS_AT: u64 = 2048;
+const ANSWER_STRIDE: u64 = 128;
+const _: () = assert!(scsi_command::REQUEST_BYTES as u64 <= HEADER_STRIDE && ANSWER_BYTES as u64 <= ANSWER_STRIDE);
+const _: () = assert!(MAX_CHAINS as u64 * HEADER_STRIDE <= ANSWERS_AT && ANSWERS_AT + MAX_CHAINS as u64 * ANSWER_STRIDE <= 4096);
+/// A SCSI disk that is busy is asked again after this long, for as long as this.
+const BUSY_PAUSE_NS: u64 = 10_000_000;
+const BUSY_LIMIT_NS: u64 = 30_000_000_000;
+/// How often in a row a SCSI disk may give commands back that it did not begin.
+const MAX_AGAIN: u32 = 16;
 
 /// Admission to a device: a caller holds its sector range from before its
 /// first chain is built until its last result is taken. Overlapping ranges
@@ -62,10 +79,9 @@ const DATA_BUDGET_BYTES: usize = 512 * 1024;
 struct BlockRequestGate {
     wedged: AtomicBool,
     ranges: Mutex<RangeTable<MAX_ADMITTED>>,
-    /// Callers waiting for a range or for a chain slot.
+    /// Callers waiting for a range.
     waiters: crate::task::waitqueue::WaitQueue,
     write_ranges: AdmissionWait,
-    write_chains: AdmissionWait,
 }
 
 struct BlockRequestGuard<'a> {
@@ -89,7 +105,6 @@ impl BlockRequestGate {
             ranges: Mutex::new(RangeTable::new()),
             waiters: crate::task::waitqueue::WaitQueue::new(),
             write_ranges: AdmissionWait::new(),
-            write_chains: AdmissionWait::new(),
         }
     }
 
@@ -203,7 +218,6 @@ impl BlockRequestGuard<'_> {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
         self.gate.write_ranges.wake_all();
-        self.gate.write_chains.wake_all();
         self.gate.waiters.notify_all();
     }
 }
@@ -298,43 +312,14 @@ impl SectorCache {
             }
         })
     }
-}
 
-/// Both PCI interfaces share the same split queue, DMA buffers and completions.
-enum BlockTransport {
-    Legacy(VirtioDevice),
-    Modern(VirtioPciDevice),
-}
-
-impl BlockTransport {
-    fn notify_queue(&self, queue: u16) {
-        match self {
-            Self::Legacy(device) => device.notify_queue(queue),
-            Self::Modern(device) => device.notify_queue_fast(queue as u32),
-        }
-    }
-
-    fn read_isr(&self) -> u8 {
-        match self {
-            Self::Legacy(device) => device.read_isr(),
-            Self::Modern(device) => device.read_interrupt_status() as u8,
-        }
-    }
-
-    /// The device can no longer complete the requests it was given: it asks
-    /// for a reset, it has been reset (DRIVER_OK is gone), or it no longer
-    /// answers (a function that has gone away reads as all ones).
-    fn has_failed(&self) -> bool {
-        use super::status::{DEVICE_NEEDS_RESET, DRIVER_OK};
-        let status = match self {
-            Self::Legacy(device) => device.read_status(),
-            Self::Modern(device) => device.read_status(),
-        };
-        status == u8::MAX || status & DRIVER_OK == 0 || status & DEVICE_NEEDS_RESET != 0
+    /// Forget every sector, after the device lost writes. The gate is held.
+    fn clear(&self) {
+        self.with_slots(|slots| slots.iter_mut().for_each(|slot| slot.sector = CACHE_EMPTY));
     }
 }
 
-fn monotonic_now_ns() -> u64 {
+pub(super) fn monotonic_now_ns() -> u64 {
     let (seconds, nanos) = crate::time::get_monotonic_time_ns();
     seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
 }
@@ -342,7 +327,8 @@ fn monotonic_now_ns() -> u64 {
 
 /// Report a request the device has not completed yet. One line at most per
 /// interval across all devices; it changes nothing about the request.
-fn report_slow_request(device: &VirtioBlockDevice, request: u32, waited_ns: u64) {
+fn report_slow_request(channel: &Channel, request: u32, waited_ns: u64) {
+    use crate::arch_impl::x86_64::{apic, ioapic};
     if waited_ns < BLOCK_SLOW_REPORT_INTERVAL_NS {
         return;
     }
@@ -353,39 +339,33 @@ fn report_slow_request(device: &VirtioBlockDevice, request: u32, waited_ns: u64)
     }
     if LAST_SLOW_REPORT_NS
         .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-        .is_ok()
+        .is_err()
     {
-        // Read used memory and controller state only. Reading the VirtIO ISR
-        // here would clear the device's interrupt and steal its completion.
-        let (used, seen, outstanding, apic_state) =
-            x86_64::instructions::interrupts::without_interrupts(|| {
-                let (used, seen, outstanding) = device.with_engine(|engine| {
-                    (engine.device_used_idx(), engine.last_used(), engine.outstanding())
-                });
-                #[cfg(target_arch = "x86_64")]
-                let apic_state = if crate::arch_impl::x86_64::apic::active() {
-                    crate::arch_impl::x86_64::ioapic::route_state(device.interrupt_line).map(
-                        |(low, high)| {
-                            let vector = low as u8;
-                            let (irr, isr) =
-                                crate::arch_impl::x86_64::apic::vector_pending_state(vector);
-                            (low, high, vector, irr, isr)
-                        },
-                    )
-                } else {
-                    None
-                };
-                #[cfg(not(target_arch = "x86_64"))]
-                let apic_state: Option<(u32, u32, u8, bool, bool)> = None;
-                (used, seen, outstanding, apic_state)
-            });
-        log::warn!("VirtIO block: request type {} still waiting after {} ms; IRQ {} used={} last_seen={} outstanding={}",
-            request, waited_ns / 1_000_000, device.interrupt_line, used, seen, outstanding);
-        if let Some((low, high, vector, irr, isr)) = apic_state {
-            log::warn!("VirtIO block: IRQ {} vector {} low={:#010x} high={:#010x} remote_irr={} delivery_pending={} masked={} LAPIC_IRR={} LAPIC_ISR={}",
-                device.interrupt_line, vector, low, high, low & (1 << 14) != 0,
-                low & (1 << 12) != 0, low & (1 << 16) != 0, irr, isr);
-        }
+        return;
+    }
+    // Read used memory and controller state only. Reading the VirtIO ISR
+    // here would clear the device's interrupt and steal its completion.
+    let (used, seen, outstanding, route, pending) = x86_64::instructions::interrupts::without_interrupts(|| {
+        let (used, seen, outstanding) =
+            channel.with_engine(|engine| (engine.device_used_idx(), engine.last_used(), engine.outstanding()));
+        let route = match channel.interrupt {
+            Interrupt::Line(line) if apic::active() => ioapic::route_state(line),
+            _ => None,
+        };
+        let vector = match channel.interrupt {
+            Interrupt::Message(vector) => Some(vector),
+            Interrupt::Line(_) => route.map(|(low, _)| low as u8),
+        };
+        (used, seen, outstanding, route, vector.map(|vector| (vector, apic::vector_pending_state(vector))))
+    });
+    log::warn!("VirtIO block: request type {} still waiting after {} ms; {:?} used={} last_seen={} outstanding={}",
+        request, waited_ns / 1_000_000, channel.interrupt, used, seen, outstanding);
+    if let Some((vector, (irr, isr))) = pending {
+        log::warn!("VirtIO block: vector {} LAPIC_IRR={} LAPIC_ISR={}", vector, irr, isr);
+    }
+    if let Some((low, high)) = route {
+        log::warn!("VirtIO block: route low={:#010x} high={:#010x} remote_irr={} delivery_pending={} masked={}",
+            low, high, low & (1 << 14) != 0, low & (1 << 12) != 0, low & (1 << 16) != 0);
     }
 }
 
@@ -406,7 +386,7 @@ impl RingMemory for PciRing {
     }
 
     fn write_avail_entry(&mut self, pos: u16, head: u16) {
-        unsafe { core::ptr::write_volatile(&raw mut (*self.avail).ring[pos as usize], head) }
+        unsafe { core::ptr::write_volatile(avail_entry(self.avail, pos), head) }
     }
 
     fn barrier_before_avail_idx(&mut self) {
@@ -429,7 +409,7 @@ impl RingMemory for PciRing {
 
     fn read_used_elem(&mut self, pos: u16) -> (u32, u32) {
         unsafe {
-            let elem = &raw const (*self.used).ring[pos as usize];
+            let elem = used_entry(self.used, pos);
             (core::ptr::read_volatile(&raw const (*elem).id), core::ptr::read_volatile(&raw const (*elem).len))
         }
     }
@@ -471,135 +451,66 @@ enum Data<'a> {
     Flush,
 }
 
-/// VirtIO block device driver
-pub struct VirtioBlockDevice {
-    /// VirtIO device abstraction
-    device: BlockTransport,
-    interrupt_line: u8,
+/// What became of one chain.
+enum Step {
+    Done,
+    /// Give the same chain again, at once or after a pause.
+    Again,
+    Later,
+    /// The queue was stopped, and the chain stays the device's.
+    Stopped,
+    Failed(&'static str),
+}
+
+/// One request queue of a device and the chains in flight on it.
+pub struct Channel {
+    device: Transport,
+    interrupt: Interrupt,
+    queue_index: u16,
     /// The queue memory; the engine below builds and drains its ring.
     _queue: Virtqueue,
-    /// Request chains in flight on queue 0. The interrupt handler drains it,
+    /// Request chains in flight on the queue. The interrupt handler drains it,
     /// so it is an IrqSpinLock, whose holders mask interrupts (`with_engine`).
     engine: IrqSpinLock<BlkQueue<PciRing>>,
-    /// Admission by sector range, and the waiters for ranges and slots.
-    request_gate: BlockRequestGate,
     /// ISR-to-submitter completion, one per chain slot.
     completions: [SlotCompletion; MAX_CHAINS],
     /// Monotonic nonzero token source for the completions.
     next_token: AtomicU32,
-    /// Disk capacity in sectors
-    capacity: u64,
-    flush_supported: bool,
-    read_only: bool,
     /// Data bytes one chain carries.
     chain_bytes: usize,
-    writes_pending: AtomicBool,
-    /// Number of completed operations (for stats)
-    ops_completed: AtomicU64,
-    /// Recently transferred sectors, when the allocation succeeded.
-    cache: Option<SectorCache>,
+    /// Callers waiting for a chain slot.
+    waiters: crate::task::waitqueue::WaitQueue,
+    write_chains: AdmissionWait,
 }
 
-impl VirtioBlockDevice {
-    /// Initialize a VirtIO block device from a PCI device
+impl Channel {
+    /// Queue `queue_index` of `device`, which `queue` is the memory of, with at
+    /// most `chains` chains of `frames` data frames. The device may use it once
+    /// the caller sets DRIVER_OK.
     #[cfg(not(test))]
-    pub fn new(pci_dev: &PciDevice) -> Result<Self, &'static str> {
-        let requested = blk_config::SIZE_MAX | blk_config::SEG_MAX | blk_config::BLK_SIZE
-            | blk_config::TOPOLOGY | u64::from(features::RO | features::FLUSH);
-        pci_dev.enable_intx();
-        let (device, queue, config, offered) =
-            if pci_dev.device_id == crate::drivers::pci::VIRTIO_BLOCK_DEVICE_ID_MODERN {
-                #[cfg(target_arch = "x86_64")]
-                if !matches!(pci_dev.interrupt_line, 10 | 11) {
-                    return Err("Modern VirtIO block: unsupported PCI interrupt line");
-                }
-                let mut device = VirtioPciDevice::probe(pci_dev.clone())
-                    .ok_or("No modern VirtIO PCI transport")?;
-                if device.read_device_features() & blk_config::VERSION_1 == 0 {
-                    return Err("Modern VirtIO requires VERSION_1");
-                }
-                let requested = requested | blk_config::VERSION_1;
-                device.init(requested)?;
-                let offered = device.device_features() & requested;
-                if device.config_bytes() < blk_config::required_config_bytes(offered) {
-                    return Err("Incomplete VirtIO block configuration");
-                }
-                let config = blk_config::read_config(
-                    offered,
-                    || Some(device.config_generation()),
-                    |offset| device.read_config_u8(offset),
-                    |offset| device.read_config_u16(offset),
-                    |offset| device.read_config_u32(offset),
-                )?;
-                device.set_config_msix_vector(u16::MAX);
-                device.select_queue(0);
-                let max_size = device.get_queue_num_max();
-                if max_size < 4 {
-                    return Err("VirtIO block queue too small");
-                }
-                // Modern queue sizes are writable. Use a supported power of two.
-                let limit = max_size.min(256);
-                let queue_size = 1u16 << (31 - limit.leading_zeros());
-                device.set_queue_num(queue_size as u32);
-                let queue = Virtqueue::new(queue_size)?;
-                device.set_queue_desc(queue.phys_addr());
-                device.set_queue_avail(queue.avail_phys_addr());
-                device.set_queue_used(queue.used_phys_addr());
-                device.set_queue_msix_vector(u16::MAX);
-                device.set_queue_ready(true);
-                if !device.queue_notify_addr_valid(0) {
-                    return Err("VirtIO queue doorbell outside notify capability");
-                }
-                device.cache_queue_notify_addr(0);
-                (BlockTransport::Modern(device), queue, config, offered)
-            } else {
-                let io_bar = pci_dev.get_io_bar().ok_or("No I/O BAR found")?;
-                pci_dev.enable_bus_master();
-                pci_dev.enable_io_space();
-                let mut device = VirtioDevice::new(io_bar.address as u16);
-                device.init(requested as u32)?;
-                let offered = u64::from(device.read_device_features()) & requested;
-                let config = blk_config::read_config(
-                    offered,
-                    || None,
-                    |offset| device.read_config_u8(offset as u16),
-                    |offset| device.read_config_u16(offset as u16),
-                    |offset| device.read_config_u32(offset as u16),
-                )?;
-                device.select_queue(0);
-                // The legacy queue-size register is read-only; use its exact size.
-                let queue = Virtqueue::new(device.get_queue_size())?;
-                let page = device.set_queue_address(queue.phys_addr())?;
-                if device.get_queue_address() != page {
-                    log::error!(
-                        "VirtIO block queue address mismatch: expected {:#x}, actual {:#x}",
-                        page,
-                        device.get_queue_address()
-                    );
-                    return Err("Queue address was not set correctly");
-                }
-                (BlockTransport::Legacy(device), queue, config, offered)
-            };
-
-        let capacity = config.capacity;
-        let limits = config.limits;
-        let flush_supported = offered & u64::from(features::FLUSH) != 0;
-        log::info!("VirtIO block configuration: {:?}", config);
-
+    pub(super) fn new(
+        device: Transport,
+        interrupt: Interrupt,
+        queue_index: u16,
+        queue: Virtqueue,
+        limits: blk_queue::Limits,
+        chains: usize,
+        frames: usize,
+    ) -> Result<Arc<Self>, &'static str> {
         // Headers and status bytes share one page; data frames are taken one
         // by one, within the budget and the ring.
         let control = Self::alloc_dma_page()?;
         let queue_size = queue.queue_size();
         // A small ring gets a shorter chain rather than no device.
-        let (chains, frames) = limits
-            .chain_plan(queue_size, CHAIN_FRAMES, DATA_BUDGET_BYTES / 4096)
+        let (planned, frames) = limits
+            .chain_plan(queue_size, frames.min(CHAIN_FRAMES), DATA_BUDGET_BYTES / 4096)
             .ok_or("VirtIO block queue too small for one request")?;
         let mut storage = [ChainStorage::EMPTY; MAX_CHAINS];
         let mut made = 0;
-        'chains: for (index, chain) in storage.iter_mut().enumerate().take(chains) {
+        'chains: for (index, chain) in storage.iter_mut().enumerate().take(planned.min(chains)) {
             let mut taken: [Option<crate::memory::dma::DmaBuffer>; CHAIN_FRAMES] = [const { None }; CHAIN_FRAMES];
-            chain.header = control + 16 * index as u64;
-            chain.status = control + 2048 + 16 * index as u64;
+            chain.header = control + HEADER_STRIDE * index as u64;
+            chain.status = control + ANSWERS_AT + ANSWER_STRIDE * index as u64;
             for count in 0..frames {
                 // Descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so a
                 // data page may be anywhere.
@@ -622,7 +533,7 @@ impl VirtioBlockDevice {
             // One chain over one page, as before.
             let page = Self::alloc_dma_page()?;
             storage[0].header = control;
-            storage[0].status = control + 2048;
+            storage[0].status = control + ANSWERS_AT;
             storage[0].frames[0] = page;
             storage[0].frame_count = 1;
             made = 1;
@@ -633,46 +544,26 @@ impl VirtioBlockDevice {
         let chain_bytes = engine.chain_bytes();
 
         log::info!(
-            "VirtIO block: Device initialization complete (queue {}, {} chains of {} KiB)",
+            "VirtIO block: {} interface, {:?}, queue of {}, {} chains of {} bytes",
+            if device.is_modern() { "modern" } else { "legacy" },
+            interrupt,
             queue_size,
             made,
-            chain_bytes / 1024
+            chain_bytes
         );
-
-        match &device {
-            BlockTransport::Legacy(device) => device.driver_ok(),
-            BlockTransport::Modern(device) => device.driver_ok(),
-        }
-
-        let read_only = offered & features::RO as u64 != 0;
-        Ok(VirtioBlockDevice {
+        Arc::try_new(Self {
             device,
-            interrupt_line: pci_dev.interrupt_line,
+            interrupt,
+            queue_index,
             _queue: queue,
             engine: IrqSpinLock::new(engine),
-            request_gate: BlockRequestGate::new(),
             completions: [const { SlotCompletion::new() }; MAX_CHAINS],
             next_token: AtomicU32::new(0),
-            capacity,
-            flush_supported,
-            read_only,
             chain_bytes,
-            writes_pending: AtomicBool::new(true),
-            ops_completed: AtomicU64::new(0),
-            cache: SectorCache::new(),
+            waiters: crate::task::waitqueue::WaitQueue::new(),
+            write_chains: AdmissionWait::new(),
         })
-    }
-
-    /// Get disk capacity in sectors
-    #[allow(dead_code)] // Part of public block device API
-    pub fn capacity(&self) -> u64 {
-        self.capacity
-    }
-
-    pub fn is_read_only(&self) -> bool {
-        self.read_only || crate::block::hardware_disk_read_only(
-            crate::block::HardwareDisk::Virtio(self as *const Self as usize),
-        )
+        .map_err(|_| "no memory for a VirtIO block queue")
     }
 
     /// Allocate one zeroed DMA page, by device address: the request
@@ -720,11 +611,14 @@ impl VirtioBlockDevice {
 
     /// Whether something will complete the admitted caller's commands
     /// (design §6): early boot polls them, and a sleeping caller needs the
-    /// devices' legacy interrupt line unmasked (`arm_completion_source`).
+    /// device's messages, or its interrupt line unmasked (`arm_completion_source`).
     /// A device that is not ready refuses the request rather than polling.
     fn completion_ready(&self, io: IoContext) -> Result<(), &'static str> {
         use crate::task::park::{completion_source_ready, BlockSource};
-        if io == IoContext::EarlyBoot || completion_source_ready(BlockSource::VirtioBlkPci, 0) {
+        if io == IoContext::EarlyBoot
+            || matches!(self.interrupt, Interrupt::Message(_))
+            || completion_source_ready(BlockSource::VirtioBlkPci, 0)
+        {
             Ok(())
         } else {
             Err("Block IRQ completion not armed")
@@ -751,9 +645,9 @@ impl VirtioBlockDevice {
         count
     }
 
-    /// Stop the queue after an abandoned wait: no chain it holds is completed
-    /// or reused, each waiter is woken, and later callers are refused.
-    fn stop(&self, guard: BlockRequestGuard<'_>) {
+    /// Stop the queue: no chain it holds is completed or reused, and each
+    /// waiter is woken.
+    fn stop(&self) {
         let mut owners = [(0usize, 0u32); MAX_CHAINS];
         let count = self.with_engine(|engine| {
             engine.stop();
@@ -762,6 +656,222 @@ impl VirtioBlockDevice {
         for &(slot, tag) in &owners[..count] {
             self.completions[slot].completion.complete(tag);
         }
+        self.write_chains.wake_all();
+        self.waiters.notify_all();
+    }
+
+    /// Give the staged chains to the device.
+    fn publish(&self) {
+        if self.with_engine(|engine| engine.publish()) {
+            self.device.notify_queue(self.queue_index);
+        }
+    }
+
+    /// A chain slot is free again.
+    fn slot_freed(&self) {
+        self.write_chains.wake_one();
+        self.waiters.notify_all();
+    }
+
+    /// Wait until a chain slot is free, as admission waits for a range.
+    /// Early boot, with one request on the device at a time, never waits.
+    fn wait_for_slot(&self, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
+        use crate::task::park::{self, WaitEnd, WaitMode};
+        let free = || self.with_engine(|engine| engine.free_slots() > 0 || engine.is_stopped());
+        if free() {
+            return Ok(());
+        }
+        if io != IoContext::Sleepable {
+            return Err("Block request already in progress during early boot");
+        }
+        if write {
+            if !self.write_chains.wait(None, free) {
+                return Err(KILLED_ERROR);
+            }
+            return Ok(());
+        }
+        loop {
+            match park::wait(&self.waiters, free, None, WaitMode::Uninterruptible) {
+                // Once a prefix completed, retry the remaining reads if
+                // their waiter could not be allocated.
+                Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
+                Ok(WaitEnd::NoMemory) => return Err("Block request waiter publication refused"),
+                Ok(WaitEnd::Killed) => return Err(KILLED_ERROR),
+                Ok(_) => return Ok(()),
+                Err(_) => return Err(NOT_SLEEPABLE_ERROR),
+            }
+        }
+    }
+
+    /// Take the chains the device returned, from its interrupt handler, and
+    /// wake their owners. Returns whether the queue has stopped: a broken used
+    /// ring stops it here, and each owner of a chain is woken to be told.
+    ///
+    /// The engine is an IrqSpinLock, whose thread-side holders mask interrupts,
+    /// so on this CPU the lock is free, and a holder on another CPU releases it
+    /// within a few descriptor updates. Skipping the drain would lose the
+    /// completion: the interrupt that reported it is over.
+    fn take_returned(&self) -> bool {
+        let mut woken = [(0usize, 0u32); MAX_CHAINS];
+        let mut count = 0;
+        let outcome = {
+            let mut engine = self.engine.lock();
+            let outcome = engine.drain(&mut DirectMap, |slot, tag| {
+                woken[count] = (slot, tag);
+                count += 1;
+            });
+            if outcome == Drain::Broken {
+                // The chains the device held are lost: wake their owners.
+                count = Self::owner_tags(&engine, &mut woken);
+            }
+            outcome
+        };
+        for &(slot, tag) in &woken[..count] {
+            if tag != 0 {
+                self.completions[slot].completion.complete(tag);
+            }
+        }
+        if outcome == Drain::Broken {
+            self.write_chains.wake_all_from_irq();
+            self.waiters.notify_all();
+        }
+        matches!(outcome, Drain::Broken | Drain::Stopped)
+    }
+
+    /// Give the device one SCSI request that reads `data.len()` bytes, a frame
+    /// at most, and poll for its answer: at start, before anything else uses the
+    /// channel. Data comes with an answer whose status is GOOD.
+    #[cfg(not(test))]
+    pub(super) fn poll_command(&self, request: &[u8], data: &mut [u8]) -> Result<[u8; ANSWER_BYTES], &'static str> {
+        let kind = if data.is_empty() { request_type::FLUSH } else { request_type::IN };
+        let slot = self.with_engine(|engine| {
+            let slot = engine.reserve(self.next_completion_token()).ok_or(WEDGED_ERROR)?;
+            engine
+                .submit_command(&mut DirectMap, slot, kind, request, ANSWER_BYTES as u32, None, data.len())
+                .map_err(|_| "a SCSI request does not fit its chain")?;
+            Ok::<_, &'static str>(slot)
+        })?;
+        self.publish();
+        let started = monotonic_now_ns();
+        loop {
+            let returned = self.with_engine(|engine| {
+                engine.drain(&mut DirectMap, |_, _| {});
+                engine.is_returned(slot)
+            });
+            if returned {
+                break;
+            }
+            if self.device.has_failed() || monotonic_now_ns().saturating_sub(started) > BLOCK_BOOTSTRAP_WAIT_LIMIT_NS {
+                self.stop();
+                return Err("the SCSI host does not answer");
+            }
+            core::hint::spin_loop();
+        }
+        let mut answer = [0; ANSWER_BYTES];
+        self.with_engine(|engine| {
+            engine.answer(&mut DirectMap, slot, &mut answer)?;
+            let good = answer[10] == 0 && answer[11] == 0;
+            engine.finish_command(&mut DirectMap, slot, if good { Some(data) } else { None })
+        })
+        .map_err(|_| "a SCSI request was not returned")?;
+        Ok(answer)
+    }
+
+    /// The device may use its queues.
+    #[cfg(not(test))]
+    pub(super) fn start(&self) {
+        self.device.driver_ok();
+    }
+
+    /// Stop the device's use of its queues, when no disk of it is used.
+    #[cfg(not(test))]
+    pub(super) fn abandon(&self) {
+        self.stop();
+        self.device.reset();
+    }
+}
+
+/// VirtIO block device driver
+pub struct VirtioBlockDevice {
+    channel: Arc<Channel>,
+    /// For a disk of a SCSI host.
+    scsi: Option<scsi_command::Disk>,
+    /// Admission by sector range, and the waiters for ranges.
+    request_gate: BlockRequestGate,
+    /// Disk capacity in sectors
+    capacity: u64,
+    flush_supported: bool,
+    read_only: bool,
+    writes_pending: AtomicBool,
+    /// Number of completed operations (for stats)
+    ops_completed: AtomicU64,
+    /// Recently transferred sectors, when the allocation succeeded.
+    cache: Option<SectorCache>,
+}
+
+impl VirtioBlockDevice {
+    /// Initialize a VirtIO block device from a PCI device
+    #[cfg(not(test))]
+    pub fn new(pci_dev: &PciDevice) -> Result<Self, &'static str> {
+        let requested = blk_config::SIZE_MAX | blk_config::SEG_MAX | blk_config::BLK_SIZE
+            | blk_config::TOPOLOGY | u64::from(features::RO | features::FLUSH);
+        let (mut device, offered, interrupt) = Transport::open(pci_dev, requested, message_interrupt)?;
+        if device.config_bytes() < blk_config::required_config_bytes(offered) {
+            return Err("Incomplete VirtIO block configuration");
+        }
+        let config = blk_config::read_config(
+            offered,
+            || device.config_generation(),
+            |offset| device.read_config_u8(offset as u16),
+            |offset| device.read_config_u16(offset as u16),
+            |offset| device.read_config_u32(offset as u16),
+        )?;
+        log::info!("VirtIO block configuration: {:?}", config);
+        let queue = device.setup_queue(0, interrupt, true)?;
+        let channel = Channel::new(device, interrupt, 0, queue, config.limits, MAX_CHAINS, CHAIN_FRAMES)?;
+        channel.start();
+        let flushes = offered & u64::from(features::FLUSH) != 0;
+        Ok(Self::over(channel, None, config.capacity, flushes, offered & u64::from(features::RO) != 0))
+    }
+
+    /// A disk of `capacity` sectors on `channel`.
+    #[cfg(not(test))]
+    pub(super) fn over(
+        channel: Arc<Channel>,
+        scsi: Option<scsi_command::Disk>,
+        capacity: u64,
+        flush_supported: bool,
+        read_only: bool,
+    ) -> Self {
+        Self {
+            channel,
+            scsi,
+            request_gate: BlockRequestGate::new(),
+            capacity,
+            flush_supported,
+            read_only,
+            writes_pending: AtomicBool::new(true),
+            ops_completed: AtomicU64::new(0),
+            cache: SectorCache::new(),
+        }
+    }
+
+    /// Get disk capacity in sectors
+    #[allow(dead_code)] // Part of public block device API
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only || crate::block::hardware_disk_read_only(
+            crate::block::HardwareDisk::Virtio(self as *const Self as usize),
+        )
+    }
+
+    /// Stop the queue after an abandoned wait: no chain it holds is completed
+    /// or reused, each waiter is woken, and later callers are refused.
+    fn stop(&self, guard: BlockRequestGuard<'_>) {
+        self.channel.stop();
         guard.wedge();
     }
 
@@ -772,12 +882,12 @@ impl VirtioBlockDevice {
             return Ok(());
         }
         let guard = self.request_gate.admit(start_sector, end, false)?;
-        self.completion_ready(guard.io)?;
+        self.channel.completion_ready(guard.io)?;
         self.transfer(guard, start_sector, Data::Read(buffer))
     }
 
     pub fn max_single_write_bytes(&self) -> usize {
-        self.chain_bytes
+        self.channel.chain_bytes
     }
 
     /// Write consecutive sectors in a window of chains.
@@ -788,7 +898,7 @@ impl VirtioBlockDevice {
             return Err("Read-only filesystem");
         }
         let guard = self.request_gate.admit(start_sector, end, true)?;
-        self.completion_ready(guard.io)?;
+        self.channel.completion_ready(guard.io)?;
         self.transfer(guard, start_sector, Data::Write(buffer))
     }
 
@@ -817,15 +927,18 @@ impl VirtioBlockDevice {
     /// of them on the device at once, one notification per window. The
     /// caller holds admission for the whole range, so the sector cache
     /// changes in device order. Each chain issued is waited for, even after
-    /// another has failed; the first failure is returned. A wait that has to
-    /// be abandoned stops the device instead.
+    /// another has failed; the first failure is returned. A chain that a SCSI
+    /// disk gave back without beginning it is given again, and the others go
+    /// on: the range is this caller's, so their order does not matter. A wait
+    /// that has to be abandoned stops the device instead.
     fn transfer(&self, guard: BlockRequestGuard<'_>, start_sector: u64, mut data: Data<'_>) -> Result<(), &'static str> {
         let (kind, total) = match &data {
             Data::Read(buffer) => (request_type::IN, buffer.len()),
             Data::Write(buffer) => (request_type::OUT, buffer.len()),
             Data::Flush => (request_type::FLUSH, 0),
         };
-        let chunk = self.chain_bytes;
+        let channel = &*self.channel;
+        let chunk = channel.chain_bytes;
         // The boot thread's bounded polling keeps one request on the device.
         let window = if guard.io == IoContext::Sleepable { MAX_CHAINS } else { 1 };
         let chunks = if total == 0 { 1 } else { total.div_ceil(chunk) };
@@ -833,6 +946,12 @@ impl VirtioBlockDevice {
         let mut in_flight = [(0usize, 0u32, 0usize); MAX_CHAINS];
         let (mut head, mut count) = (0usize, 0usize);
         let mut next = 0usize;
+        // The chunks to give again.
+        let mut redo = [0usize; MAX_CHAINS];
+        let mut redo_count = 0usize;
+        // Chains given back in a row, since when the disk is busy, and whether
+        // a pause is due before the next chain.
+        let (mut again, mut busy_since, mut pause) = (0u32, None::<u64>, false);
         let mut failure: Option<&'static str> = None;
         // Set before any chain is built: another caller's publish can make
         // this write visible, so our own publish result does not tell whether
@@ -843,23 +962,36 @@ impl VirtioBlockDevice {
 
         loop {
             let mut published = false;
-            while failure.is_none() && next < chunks && count < window {
-                let offset = next * chunk;
+            while failure.is_none() && !pause && (redo_count > 0 || next < chunks) && count < window {
+                let index = if redo_count > 0 { redo[redo_count - 1] } else { next };
+                let offset = index * chunk;
                 let len = (total - offset).min(chunk);
                 let sector = start_sector + (offset / SECTOR_SIZE) as u64;
-                let token = self.next_completion_token();
-                let submitted = self.with_engine(|engine| {
+                let token = channel.next_completion_token();
+                let submitted = channel.with_engine(|engine| {
                     if engine.is_stopped() {
                         return Err(Some(SubmitError::Stopped));
                     }
                     let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
-                    self.completions[slot].completion.reset();
+                    channel.completions[slot].completion.reset();
                     let write = match &data {
                         Data::Write(buffer) => Some(&buffer[offset..offset + len]),
                         _ => None,
                     };
-                    match engine.submit(&mut DirectMap, slot, kind, sector, write, len) {
-                        Ok(_) => Ok(slot),
+                    let built = match &self.scsi {
+                        None => engine.submit(&mut DirectMap, slot, kind, sector, write, len),
+                        Some(disk) => {
+                            let request = disk.request(token, kind, sector, len);
+                            engine.submit_command(&mut DirectMap, slot, kind, &request, ANSWER_BYTES as u32, write, len)
+                        }
+                    };
+                    match built {
+                        Ok(_) => {
+                            if let Some(disk) = &self.scsi {
+                                disk.given(kind);
+                            }
+                            Ok(slot)
+                        }
                         Err(error) => {
                             engine.unreserve(slot);
                             Err(Some(error))
@@ -868,29 +1000,34 @@ impl VirtioBlockDevice {
                 });
                 match submitted {
                     Ok(slot) => {
-                        in_flight[(head + count) % MAX_CHAINS] = (slot, token, next);
+                        in_flight[(head + count) % MAX_CHAINS] = (slot, token, index);
                         count += 1;
-                        next += 1;
+                        if redo_count > 0 { redo_count -= 1 } else { next += 1 }
                         published = true;
                     }
                     Err(None) if count > 0 => break,
                     Err(None) => {
-                        if let Err(reason) = self.wait_for_slot(guard.io, kind != request_type::IN, next != 0) {
+                        if let Err(reason) = channel.wait_for_slot(guard.io, kind != request_type::IN, next != 0) {
                             failure = Some(reason);
                         }
                     }
                     Err(Some(SubmitError::Stopped)) => failure = Some(WEDGED_ERROR),
                     Err(Some(_)) => {
-                        self.request_gate.write_chains.wake_one();
-                        self.request_gate.waiters.notify_all();
+                        channel.slot_freed();
                         failure = Some("Block request does not fit its chain");
                     }
                 }
             }
-            if published && self.with_engine(|engine| engine.publish()) {
-                self.device.notify_queue(0);
+            if published {
+                channel.publish();
             }
             if count == 0 {
+                if pause && failure.is_none() {
+                    pause = false;
+                    // Nothing completes this: it is the wait that is wanted.
+                    let _ = Completion::new().wait_timeout_uninterruptible(1, BUSY_PAUSE_NS);
+                    continue;
+                }
                 break;
             }
 
@@ -898,7 +1035,7 @@ impl VirtioBlockDevice {
             let offset = index * chunk;
             let len = (total - offset).min(chunk);
             let sector = start_sector + (offset / SECTOR_SIZE) as u64;
-            if let Err(reason) = self.wait_for_completion(slot, token, kind, guard.io) {
+            if let Err(reason) = channel.wait_for_completion(slot, token, kind, guard.io) {
                 if kind == request_type::OUT {
                     self.invalidate_cached(start_sector, total);
                 }
@@ -907,80 +1044,99 @@ impl VirtioBlockDevice {
             }
             head = (head + 1) % MAX_CHAINS;
             count -= 1;
-            let result = self.with_engine(|engine| {
+            let step = channel.with_engine(|engine| {
                 let out = match &mut data {
                     Data::Read(buffer) => Some(&mut buffer[offset..offset + len]),
                     _ => None,
                 };
-                engine.finish(&mut DirectMap, slot, out)
+                self.finish(engine, slot, kind, out)
             });
-            match result {
-                Ok(()) => {
-                    self.ops_completed.fetch_add(1, Ordering::Relaxed);
-                    if let Some(cache) = &self.cache {
-                        match &data {
-                            Data::Read(buffer) => cache.store(sector, &buffer[offset..offset + len]),
-                            Data::Write(buffer) => cache.store(sector, &buffer[offset..offset + len]),
-                            Data::Flush => {}
+            if let Step::Done = step {
+                (again, busy_since) = (0, None);
+                self.ops_completed.fetch_add(1, Ordering::Relaxed);
+                if let Some(cache) = &self.cache {
+                    match &data {
+                        Data::Read(buffer) => cache.store(sector, &buffer[offset..offset + len]),
+                        Data::Write(buffer) => cache.store(sector, &buffer[offset..offset + len]),
+                        Data::Flush => {}
+                    }
+                }
+            } else {
+                if kind == request_type::OUT {
+                    self.invalidate_cached(sector, len);
+                }
+                match step {
+                    // Another caller stopped the queue; the chain stays owned.
+                    Step::Stopped => {
+                        failure.get_or_insert(WEDGED_ERROR);
+                        continue;
+                    }
+                    Step::Failed(reason) => {
+                        failure.get_or_insert(reason);
+                    }
+                    Step::Again if again >= MAX_AGAIN => {
+                        failure.get_or_insert("the SCSI disk gives the command back again and again");
+                    }
+                    Step::Later if busy_since.is_some_and(|since| monotonic_now_ns().saturating_sub(since) > BUSY_LIMIT_NS) => {
+                        failure.get_or_insert("the SCSI disk stays busy");
+                    }
+                    _ => {
+                        // Fewer chunks wait here than were in flight at once.
+                        redo[redo_count] = index;
+                        redo_count += 1;
+                        if let Step::Later = step {
+                            busy_since.get_or_insert_with(monotonic_now_ns);
+                            pause = true;
+                        } else {
+                            again += 1;
                         }
                     }
                 }
-                Err(RequestError::Lost) => {
-                    // Another caller stopped the queue; the chain stays owned.
-                    if kind == request_type::OUT {
-                        self.invalidate_cached(sector, len);
-                    }
-                    failure.get_or_insert(WEDGED_ERROR);
-                    continue;
-                }
-                Err(error) => {
-                    if kind == request_type::OUT {
-                        self.invalidate_cached(sector, len);
-                    }
-                    failure.get_or_insert(match error {
-                        RequestError::UsedLength(_) => "Device returned the wrong used length",
-                        _ if kind == request_type::FLUSH => "Device flush failed",
-                        _ => "Device returned error status",
-                    });
-                }
             }
-            self.request_gate.write_chains.wake_one();
-            self.request_gate.waiters.notify_all();
+            channel.slot_freed();
         }
         if failure.is_none() && kind == request_type::FLUSH {
             self.writes_pending.store(false, Ordering::Release);
+        }
+        if failure.is_some() && kind == request_type::FLUSH {
+            // What the disk holds of the writes before is not known.
+            if let Some(cache) = &self.cache {
+                cache.clear();
+            }
         }
         drop(guard);
         failure.map_or(Ok(()), Err)
     }
 
-    /// Wait until a chain slot is free, as admission waits for a range.
-    /// Early boot, with one request on the device at a time, never waits.
-    fn wait_for_slot(&self, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
-        use crate::task::park::{self, WaitEnd, WaitMode};
-        let free = || self.with_engine(|engine| engine.free_slots() > 0 || engine.is_stopped());
-        if free() {
-            return Ok(());
+    /// Take a returned chain's result and free its slot.
+    fn finish(&self, engine: &mut BlkQueue<PciRing>, slot: usize, kind: u32, out: Option<&mut [u8]>) -> Step {
+        let Some(disk) = &self.scsi else {
+            return match engine.finish(&mut DirectMap, slot, out) {
+                Ok(()) => Step::Done,
+                Err(RequestError::Lost) => Step::Stopped,
+                Err(RequestError::UsedLength(_)) => Step::Failed("Device returned the wrong used length"),
+                Err(_) if kind == request_type::FLUSH => Step::Failed("Device flush failed"),
+                Err(_) => Step::Failed("Device returned error status"),
+            };
+        };
+        let mut answer = [0; ANSWER_BYTES];
+        match engine.answer(&mut DirectMap, slot, &mut answer) {
+            Ok(()) => {}
+            Err(RequestError::Lost) => return Step::Stopped,
+            Err(_) => return Step::Failed("a SCSI command was not returned"),
         }
-        if io != IoContext::Sleepable {
-            return Err("Block request already in progress during early boot");
+        let verdict = disk.settle(kind, &answer);
+        let out = out.filter(|_| verdict == Verdict::Good);
+        if engine.finish_command(&mut DirectMap, slot, out).is_err() {
+            return Step::Failed("a SCSI command was not returned");
         }
-        if write {
-            if !self.request_gate.write_chains.wait(None, free) {
-                return Err(KILLED_ERROR);
-            }
-            return Ok(());
-        }
-        loop {
-            match park::wait(&self.request_gate.waiters, free, None, WaitMode::Uninterruptible) {
-                // Once a prefix completed, retry the remaining reads if
-                // their waiter could not be allocated.
-                Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
-                Ok(WaitEnd::NoMemory) => return Err("Block request waiter publication refused"),
-                Ok(WaitEnd::Killed) => return Err(KILLED_ERROR),
-                Ok(_) => return Ok(()),
-                Err(_) => return Err(NOT_SLEEPABLE_ERROR),
-            }
+        match verdict {
+            Verdict::Good => Step::Done,
+            Verdict::Again => Step::Again,
+            Verdict::Later => Step::Later,
+            Verdict::Absent => Step::Failed("the SCSI disk is gone"),
+            Verdict::Unsupported => Step::Failed("the SCSI disk does not have the command"),
+            Verdict::Failed(reason) => Step::Failed(reason),
         }
     }
 
@@ -1000,7 +1156,7 @@ impl VirtioBlockDevice {
             return Ok(());
         }
         let guard = self.request_gate.admit_flush()?;
-        self.completion_ready(guard.io)?;
+        self.channel.completion_ready(guard.io)?;
         // A write sets this flag before it builds a chain; admission
         // excludes writes while it is read.
         if !self.writes_pending.load(Ordering::Acquire) { return Ok(()); }
@@ -1008,55 +1164,24 @@ impl VirtioBlockDevice {
     }
 
     /// A shared PCI handler polls only the devices routed to its own line.
-    #[cfg(target_arch = "x86_64")]
+    /// Reading the ISR register acknowledges the device's interrupt.
     pub fn handle_interrupt_on_line(&self, irq: u8) -> bool {
-        self.interrupt_line == irq && self.handle_interrupt()
+        self.channel.interrupt == Interrupt::Line(irq) && self.channel.device.read_isr() != 0 && self.handle_interrupt()
     }
 
     /// Handle interrupt from device
     ///
-    /// This should be called from the IRQ handler.
-    /// Returns true if there was work to do.
+    /// This should be called from the IRQ handler, for a message, or for a line
+    /// whose ISR register was read and names this device.
     ///
     /// CRITICAL: This function must be extremely fast. No logging, no allocations.
     pub fn handle_interrupt(&self) -> bool {
-        // Read and acknowledge ISR
-        let isr = self.device.read_isr();
-        if isr == 0 {
-            return false;
-        }
-
-        // The engine is an IrqSpinLock, whose thread-side holders mask
-        // interrupts, so on this CPU the lock is free, and a holder on another
-        // CPU releases it within a few
-        // descriptor updates. Skipping the drain would lose the completion:
-        // the ISR read above has already acknowledged it.
-        let mut woken = [(0usize, 0u32); MAX_CHAINS];
-        let mut count = 0;
-        let broken = {
-            let mut engine = self.engine.lock();
-            let outcome = engine.drain(&mut DirectMap, |slot, tag| {
-                woken[count] = (slot, tag);
-                count += 1;
-            });
-            if outcome == Drain::Broken {
-                // The chains the device held are lost: wake their owners.
-                count = Self::owner_tags(&engine, &mut woken);
-            }
-            outcome == Drain::Broken
-        };
-        for &(slot, tag) in &woken[..count] {
-            if tag != 0 {
-                self.completions[slot].completion.complete(tag);
-            }
-        }
-        if broken {
-            self.request_gate.wedged.store(true, Ordering::Release);
+        // The disks of one channel each come here, so each learns that the
+        // queue has stopped, whichever of them found it.
+        if self.channel.take_returned() && !self.request_gate.wedged.swap(true, Ordering::AcqRel) {
             self.request_gate.write_ranges.wake_all_from_irq();
-            self.request_gate.write_chains.wake_all_from_irq();
             self.request_gate.waiters.notify_all();
         }
-
         true
     }
 
@@ -1064,6 +1189,19 @@ impl VirtioBlockDevice {
     #[allow(dead_code)] // Part of public block device API
     pub fn ops_completed(&self) -> u64 {
         self.ops_completed.load(Ordering::Relaxed)
+    }
+}
+
+/// The interrupt of the devices that send messages. Each message goes to every
+/// one of them: an idle one costs the read of its used index.
+#[cfg(not(test))]
+pub(super) fn message_interrupt() {
+    let mut index = 0;
+    while let Some(device) = get_device_by_index(index) {
+        if matches!(device.channel.interrupt, Interrupt::Message(_)) {
+            device.handle_interrupt();
+        }
+        index += 1;
     }
 }
 
@@ -1118,14 +1256,8 @@ pub fn init() -> Result<(), &'static str> {
                 Arc::get_mut(&mut slot).expect("new VirtIO block device slot").write(block_dev);
                 // The private slot was initialized above.
                 let block_dev = unsafe { slot.assume_init() };
-                initialized_devices.push(block_dev.clone());
+                initialized_devices.push(block_dev);
                 pci_dev.claim("virtio-blk");
-
-                // Keep first device as primary for backward compatibility
-                if idx == 0 {
-                    *BLOCK_DEVICE.lock() = Some(block_dev);
-                }
-
                 log::info!("VirtIO block: Device {} initialized successfully", idx);
             }
             Err(e) => {
@@ -1139,14 +1271,7 @@ pub fn init() -> Result<(), &'static str> {
     }
 
     let device_count = initialized_devices.len();
-    with_block_devices(|devices| *devices = initialized_devices);
-    // The devices' completion source, their legacy interrupt line, is armed
-    // once it is unmasked (`drivers::run_post_init_self_tests`, design §6).
-    crate::task::park::attach_completion_source(crate::task::park::BlockSource::VirtioBlkPci, 0, false);
-
-    // NOTE: The VirtIO interrupt handler is registered directly in the IDT.
-    // See kernel/src/interrupts.rs -> virtio_block_interrupt_handler()
-    // No dynamic registration needed - the handler is static.
+    publish(initialized_devices)?;
 
     log::info!(
         "VirtIO block: Driver initialized with {} device(s)",
@@ -1154,6 +1279,31 @@ pub fn init() -> Result<(), &'static str> {
     );
     crate::drivers::device_class::storage_initialized("virtio-blk", device_count);
 
+    Ok(())
+}
+
+/// Add `disks` to those the kernel has. The first of all is the primary one.
+#[cfg(not(test))]
+pub(super) fn publish(mut disks: Vec<Arc<VirtioBlockDevice>>) -> Result<(), &'static str> {
+    use crate::task::park::{attach_completion_source, BlockSource};
+    // The list is made before the lock, which the interrupt handlers take.
+    let before = with_block_devices(|devices| devices.len());
+    let mut all = Vec::new();
+    all.try_reserve_exact(before + disks.len()).map_err(|_| "no memory for the list of disks")?;
+    let by_message = with_block_devices(|devices| {
+        all.append(devices);
+        all.append(&mut disks);
+        core::mem::swap(devices, &mut all);
+        devices.iter().all(|disk| matches!(disk.channel.interrupt, Interrupt::Message(_)))
+    });
+    let mut primary = BLOCK_DEVICE.lock();
+    if primary.is_none() {
+        *primary = get_device_by_index(0);
+    }
+    // Messages complete requests from now on. The interrupt lines do once they
+    // are unmasked (`drivers::run_post_init_self_tests`, design §6), by handlers
+    // that `interrupts.rs` has installed.
+    attach_completion_source(BlockSource::VirtioBlkPci, 0, by_message);
     Ok(())
 }
 
