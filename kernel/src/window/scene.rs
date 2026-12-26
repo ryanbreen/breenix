@@ -604,6 +604,12 @@ fn finish(frame: &mut Admission, result: Result<Composed, i32>, reason: u32) -> 
             for (e, &pixels) in frame.entries.iter_mut().zip(&c.per_window) {
                 e.pixels = pixels;
             }
+            // The screen shows what this frame composed and no other window. A window that was
+            // minimized before the frame must not keep its old place: it would be damage in
+            // every later snapshot, and bwm would compose without end.
+            for w in reg.windows.values_mut() {
+                w.present.shown = None;
+            }
             for s in &frame.reservation.sources {
                 if let Some(w) = reg.windows.get_mut(&s.key.id) {
                     if w.pixel_gen == s.key.pixel_gen {
