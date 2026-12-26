@@ -38,8 +38,7 @@ pub fn switch_plan(old: Mode, new: Result<Mode, i64>, windows: &[Frame]) -> Swit
         let content = [frame.rect.width.saturating_sub(frame.decoration[0]),
                        frame.rect.height.saturating_sub(frame.decoration[1])];
         let decoration = frame.decoration.map(ratio);
-        // Window buffers have the same 4096-pixel limit as interactive resizing.
-        let scaled = content.map(|size| ratio(size).clamp(1, 4096));
+        let scaled = content.map(|size| ratio(size).max(1));
         let position = |value: i32| (i64::from(value) * mode.scale as i64 / old.scale as i64) as i32;
         let frame = fit(Frame {
             rect: Rect { x: position(frame.rect.x), y: position(frame.rect.y),

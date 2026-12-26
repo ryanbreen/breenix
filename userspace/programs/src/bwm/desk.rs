@@ -144,7 +144,7 @@ impl Window {
     /// The place that fills the room between the bars. A window is at most 4,096 pixels a side.
     pub(super) fn full(&self) -> Place {
         let work = ui().layout.work;
-        let size = |room: usize, chrome: usize| room.saturating_sub(chrome).clamp(1, 4096) as u32;
+        let size = |room: usize, chrome: usize| room.saturating_sub(chrome).max(1) as u32;
         Place { x: work.x, y: work.y, size: (size(work.width, self.width - self.content_width()),
             size(work.height, self.height - self.content_height())) }
     }

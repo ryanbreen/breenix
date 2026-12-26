@@ -357,8 +357,9 @@ fn the_session_menu_opens_under_its_name_and_keeps_the_windows_below_it_from_the
 
 #[test]
 fn maximize_fills_the_room_between_the_bars_and_restore_goes_back() {
-    for scale in [1, 2] {
+    for (scale, screen) in [(1, SCREEN), (2, SCREEN), (2, (4112, 2516))] {
         let _scale = at_scale(scale);
+        replace_ui(Ui::for_scale(screen.0, screen.1, scale));
         let work = ui().layout.work;
         let mut desktop = Desktop::new(vec![display_window(1, b"Terminal", 600, 400)]);
         let start = desktop.windows[0].frame();
