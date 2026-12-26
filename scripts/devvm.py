@@ -12,10 +12,10 @@ key known before the first login and a launcher detached from its shell.
   devvm.sh kernel                      build this checkout's kernel for the VM's next start
   devvm.sh upgrade --sha COMMIT [--wonderland W]
                                        replace the stopped VM's system and kernel, keeping home
-  devvm.sh start [--no-display] [--collab-host [PORT]] [--resolution WxH[@SCALE]]
+  devvm.sh start [--no-display] [--collab-host PORT | --no-collab-host] [--resolution WxH[@SCALE]]
                                        boot, detached, and wait for SSH, in a window that fills
-                                       the screen, or shows WxH pixels; --collab-host also
-                                       forwards PORT (7890) on every interface to Gus Kit
+                                       the screen, or shows WxH pixels; PORT (7890) of every
+                                       interface goes to Gus Kit, unless --no-collab-host
   devvm.sh provision --toolchain VERSION
                                        install the toolchain and btest's account
   devvm.sh send --host HOST | --home DIR
@@ -474,12 +474,14 @@ def start(vm, display=True, collab_port=None, resolution=None):
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', vm.port))
         if collab_port is not None:
-            # The same check boot-interactive.sh --collab-host makes.
             with socket.socket() as probe:
                 try:
                     probe.bind(('0.0.0.0', collab_port))
                 except OSError as error:
-                    raise ValueError(f'--collab-host port {collab_port} cannot be bound: {error}') from None
+                    raise ValueError(
+                        f'port {collab_port}, where others reach the drawings of Gus Kit, cannot be bound: '
+                        f'{error}. Stop what has it (lsof -nP -iTCP:{collab_port} -sTCP:LISTEN), or start with '
+                        '--collab-host PORT for another one, or with --no-collab-host for none') from None
         vm.queued.touch()
         # Its own session, so it outlives the terminal that started it.
         with vm.log.open('wb') as log:
@@ -560,7 +562,7 @@ def status(vm):
     forward = re.search(rf'hostfwd=tcp:0\.0\.0\.0:(\d+)-:{COLLAB_PORT}\b', command)
     if forward:
         print(f'collaboration: 0.0.0.0:{forward[1]} -> guest {COLLAB_PORT} '
-              '(no authentication: anyone who can reach the port can join)')
+              '(docs/gui/guskit-sharing.md says who is let in)')
     else:
         print('collaboration: off')
     print(vm.ssh_command())
@@ -740,7 +742,7 @@ def send(vm, host=None, home=None):
                       'python3 incoming/breenix/scripts/devvm.py receive --from "$PWD/incoming"')
     if received.returncode:
         raise ValueError(f'the target could not install the copy (exit {received.returncode})')
-    print(f'sent {commit}; on the target: ~/{TARGET}/breenix/scripts/devvm.sh start --collab-host')
+    print(f'sent {commit}; on the target: ~/{TARGET}/breenix/scripts/devvm.sh start')
 
 
 def staged_connection(scratch):
@@ -799,7 +801,9 @@ def main():
         command.add_argument('--wonderland', default='main', metavar='W')
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
-    starting.add_argument('--collab-host', nargs='?', const=COLLAB_PORT, type=int, metavar='PORT')
+    sharing = starting.add_mutually_exclusive_group()
+    sharing.add_argument('--collab-host', nargs='?', const=COLLAB_PORT, default=COLLAB_PORT, type=int, metavar='PORT')
+    sharing.add_argument('--no-collab-host', dest='collab_host', action='store_const', const=None)
     starting.add_argument('--resolution', metavar='WxH[@SCALE]')
     sending = commands.add_parser('send').add_mutually_exclusive_group(required=True)
     sending.add_argument('--host')
