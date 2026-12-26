@@ -721,7 +721,7 @@ mod tests {
         assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
         assert_eq!(service(&tree, "sshd").unwrap().command, ["/usr/sbin/sshd", "-D"]);
         assert!(service(&tree, "bsshd").is_none());
-        assert!(service(&tree, "bssh-oracle").unwrap().needs.iter().any(|need| need.name() == "sshd"));
+        assert!(service(&tree, "bssh-oracle").is_none());
         assert!(!tree.0.join(format!("etc/{SERVICES}.factory")).exists());
     }
 

@@ -8,7 +8,6 @@ pub mod aes;
 pub mod bignum;
 #[cfg(feature = "std")]
 pub mod ccm;
-pub mod chacha20;
 #[cfg(feature = "std")]
 pub mod cmac;
 pub mod ct;
@@ -19,14 +18,9 @@ pub mod gcm;
 #[cfg(feature = "std")]
 pub mod hmac;
 #[cfg(feature = "std")]
-pub mod keccak;
-#[cfg(feature = "std")]
 pub mod md4;
 #[cfg(feature = "std")]
 pub mod md5;
-#[cfg(feature = "std")]
-pub mod mlkem;
-pub mod poly1305;
 #[cfg(feature = "std")]
 pub mod rand;
 #[cfg(feature = "std")]

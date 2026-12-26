@@ -262,7 +262,7 @@ administrator's change goes through bprefs-helper:
 |---|---|---|
 | `/bin` | root 0755 | The commands of userland/, sh and ash (psh), bsh, getty, login, su |
 | `/sbin` | root 0755 | init, persistent-install; `suite-<id>` on test roots, since the manifests name that path |
-| `/usr/bin` | root 0755 | Other Breenix commands: bssh, bterm, bwm, passwd, sudo, later cc, as, ld, make |
+| `/usr/bin` | root 0755 | Other Breenix commands: ssh, bterm, bwm, passwd, sudo, later cc, as, ld, make |
 | `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort), and compiled locales in `locale/` |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
@@ -367,7 +367,7 @@ desktop still runs as root; a graphical login is later main-path work.
   reports through a pipe.
 - **Targets:** ARM64 QEMU for iteration (S2); acceptance is `metal-run boot --suite users --milestone users/<milestone-id>` on the R240. The `ssh`
   category's acceptance on the R240 is the boot host's OpenSSH (strict host key, the operator's key, root refused),
-  answered by `scripts/metal/users-hostssh` beside the boot; loopback sshd and bssh cases run beside it on each
+  answered by `scripts/metal/users-hostssh` beside the boot; cases with sshd and ssh over loopback run beside it on each
   target (ruling S14). The catch-up gives the VMs their host client.
 
 | Category | Representative cases |

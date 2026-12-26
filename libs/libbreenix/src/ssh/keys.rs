@@ -1,26 +1,17 @@
-//! SSH keys: the server's Ed25519 host key, client identities, public-key
-//! blobs and signature verification.
+//! SSH keys: the server's Ed25519 host key and public-key blobs.
 //!
 //! Formats:
-//! - Ed25519 public-key and signature blobs (RFC 8709 section 4 and 6):
-//!   `string "ssh-ed25519" || string key(32)` and `string "ssh-ed25519" || string signature(64)`.
-//! - RSA public-key blobs and rsa-sha2-256/512 signatures (RFC 4253 section 6.6, RFC 8332).
-//! - Public-key lines, as in `.pub` and `authorized_keys` files: `type base64(blob) [comment]`.
-//! - Private keys in the OpenSSH key format (`openssh-key-v1`, unencrypted), and
-//!   unencrypted PKCS#1 PEM for RSA client identities.
+//! - Ed25519 public-key blobs (RFC 8709 section 4): `string "ssh-ed25519" || string key(32)`.
+//! - Public-key lines, as in `.pub` and `authorized_keys` files: `type base64(blob) [comment]`,
+//!   for ssh-ed25519 and ssh-rsa keys.
+//! - Private keys in the OpenSSH key format (`openssh-key-v1`, unencrypted).
 //! - Fingerprints: `SHA256:` and the unpadded base64 of the blob's SHA-256.
 //!
 //! This module holds no compiled-in key material: host keys are generated per
-//! machine (`HostKey::generate`) and identities are read from files.
+//! machine (`HostKey::generate`) and read back from files.
 
-use crate::crypto::bignum::BigNum;
 use crate::crypto::ed25519::{self, SigningKey};
-use crate::crypto::rsa::{
-    rsa_sign_pkcs1_sha256, rsa_verify_pkcs1_sha256, rsa_verify_pkcs1_sha512, RsaPrivateKey,
-    RsaPublicKey,
-};
 use crate::crypto::sha256::sha256;
-use crate::crypto::sha512::sha512;
 
 use super::SshBuf;
 
@@ -43,7 +34,7 @@ pub fn ed25519_public_blob(public: &[u8; ed25519::PUBLIC_KEY_LEN]) -> Vec<u8> {
     blob
 }
 
-/// An Ed25519 private key with SSH encodings: the server's host key, or a client identity.
+/// An Ed25519 private key with SSH encodings: the server's host key.
 pub struct Ed25519Key {
     key: SigningKey,
 }
@@ -66,15 +57,6 @@ impl Ed25519Key {
 
     pub fn public_key_blob(&self) -> Vec<u8> {
         ed25519_public_blob(&self.key.public_key())
-    }
-
-    /// Sign `data`, returning an SSH signature blob.
-    pub fn sign(&self, data: &[u8]) -> Vec<u8> {
-        let signature = self.key.sign(data);
-        let mut blob = Vec::with_capacity(4 + ED25519.len() + 4 + signature.len());
-        SshBuf::put_string(&mut blob, ED25519.as_bytes());
-        SshBuf::put_string(&mut blob, &signature);
-        blob
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -190,133 +172,11 @@ impl Ed25519Key {
 /// The server's host key.
 pub type HostKey = Ed25519Key;
 
-// ==========================================================================
-// Client identities
-// ==========================================================================
-
-/// Caller-supplied RSA identity for SSH publickey client authentication.
-pub struct RsaIdentity {
-    key: RsaPrivateKey,
-}
-
-impl RsaIdentity {
-    /// Load an unencrypted PKCS#1 PEM RSA private key.
-    pub fn from_pkcs1_pem(pem: &str) -> Result<Self, &'static str> {
-        let der = decode_pem_block(
-            pem,
-            "-----BEGIN RSA PRIVATE KEY-----",
-            "-----END RSA PRIVATE KEY-----",
-        )?;
-        let (n, e, d) = parse_pkcs1_rsa_private_key(&der)?;
-        Ok(Self {
-            key: RsaPrivateKey {
-                n: BigNum::from_be_bytes(n),
-                e: BigNum::from_be_bytes(e),
-                d: BigNum::from_be_bytes(d),
-            },
-        })
-    }
-
-    /// Encode this identity's public key in SSH wire format.
-    pub fn public_key_blob(&self) -> Vec<u8> {
-        let mut blob = Vec::with_capacity(4 + 7 + 4 + 4 + 4 + 384);
-        SshBuf::put_string(&mut blob, RSA.as_bytes());
-        SshBuf::put_mpint(&mut blob, &self.key.e.to_be_bytes());
-        SshBuf::put_mpint(&mut blob, &self.key.n.to_be_bytes());
-        blob
-    }
-
-    /// Sign data with rsa-sha2-256, returning an SSH signature blob.
-    pub fn sign(&self, data: &[u8]) -> Vec<u8> {
-        let hash = sha256(data);
-        let sig_bytes = rsa_sign_pkcs1_sha256(&self.key, &hash);
-
-        let mut sig = Vec::with_capacity(4 + 12 + 4 + sig_bytes.len());
-        SshBuf::put_string(&mut sig, b"rsa-sha2-256");
-        SshBuf::put_string(&mut sig, &sig_bytes);
-        sig
-    }
-}
-
-/// A client's private key for publickey authentication.
-pub enum Identity {
-    Ed25519(Ed25519Key),
-    Rsa(RsaIdentity),
-}
-
-impl Identity {
-    /// Read an unencrypted private key file: OpenSSH format (Ed25519) or PKCS#1 PEM (RSA).
-    pub fn from_file_text(text: &str) -> Result<Self, &'static str> {
-        if text.contains(OPENSSH_BEGIN) {
-            Ed25519Key::from_openssh(text).map(Identity::Ed25519)
-        } else {
-            RsaIdentity::from_pkcs1_pem(text).map(Identity::Rsa)
-        }
-    }
-
-    /// The publickey method's algorithm name for this identity.
-    pub fn algorithm(&self) -> &'static str {
-        match self {
-            Identity::Ed25519(_) => ED25519,
-            Identity::Rsa(_) => "rsa-sha2-256",
-        }
-    }
-
-    pub fn public_key_blob(&self) -> Vec<u8> {
-        match self {
-            Identity::Ed25519(key) => key.public_key_blob(),
-            Identity::Rsa(key) => key.public_key_blob(),
-        }
-    }
-
-    pub fn sign(&self, data: &[u8]) -> Vec<u8> {
-        match self {
-            Identity::Ed25519(key) => key.sign(data),
-            Identity::Rsa(key) => key.sign(data),
-        }
-    }
-}
-
-/// Server host-key identity observed during client key exchange.
-#[derive(Debug, Clone)]
-pub struct ServerHostKeyInfo {
-    /// Raw SSH public-key blob from KEX_ECDH_REPLY.
-    pub key_blob: Vec<u8>,
-    /// Key type stored inside the key blob, e.g. "ssh-ed25519".
-    pub key_type: String,
-    /// Signature/host-key algorithm used in KEX, e.g. "ssh-ed25519".
-    pub algorithm: String,
-    /// SHA-256 fingerprint of `key_blob`.
-    pub fingerprint: [u8; 32],
-}
-
-impl ServerHostKeyInfo {
-    pub fn from_parts(key_blob: Vec<u8>, signature_blob: &[u8]) -> Option<Self> {
-        let key_type = key_type_from_blob(&key_blob)?;
-        let algorithm = signature_algorithm(signature_blob)?;
-        let fingerprint = sha256(&key_blob);
-
-        Some(Self {
-            key_blob,
-            key_type,
-            algorithm,
-            fingerprint,
-        })
-    }
-}
-
 /// Parse the key type string from an SSH public-key blob.
 pub fn key_type_from_blob(blob: &[u8]) -> Option<String> {
     let mut pos = 0;
     let key_type = SshBuf::get_string(blob, &mut pos)?;
     Some(String::from_utf8_lossy(key_type).into_owned())
-}
-
-/// Parse the algorithm string from an SSH signature blob.
-pub fn signature_algorithm(signature_blob: &[u8]) -> Option<String> {
-    let mut pos = 0;
-    let algorithm = SshBuf::get_string(signature_blob, &mut pos)?;
-    Some(String::from_utf8_lossy(algorithm).into_owned())
 }
 
 // ==========================================================================
@@ -355,105 +215,7 @@ pub fn fingerprint_text(blob: &[u8]) -> String {
 }
 
 // ==========================================================================
-// Signature verification
-// ==========================================================================
-
-/// Verify `signature_blob` over `data` by the public key `key_blob`, for the
-/// signature algorithm `algorithm`: ssh-ed25519 with an Ed25519 key, or
-/// rsa-sha2-256/512 with an RSA key. The blob's own algorithm must match.
-pub fn verify_signature(algorithm: &[u8], key_blob: &[u8], signature_blob: &[u8], data: &[u8]) -> bool {
-    let mut pos = 0;
-    if SshBuf::get_string(signature_blob, &mut pos) != Some(algorithm) {
-        return false;
-    }
-    match algorithm {
-        b"ssh-ed25519" => verify_ed25519_signature(key_blob, signature_blob, data),
-        b"rsa-sha2-256" | b"rsa-sha2-512" => verify_rsa_signature(key_blob, signature_blob, data),
-        _ => false,
-    }
-}
-
-/// Verify an ssh-ed25519 signature blob with an ssh-ed25519 public-key blob.
-pub fn verify_ed25519_signature(key_blob: &[u8], signature_blob: &[u8], data: &[u8]) -> bool {
-    let mut pos = 0;
-    if SshBuf::get_string(key_blob, &mut pos) != Some(ED25519.as_bytes()) {
-        return false;
-    }
-    let Some(public) = SshBuf::get_string(key_blob, &mut pos) else { return false };
-    if pos != key_blob.len() {
-        return false;
-    }
-    let mut pos = 0;
-    if SshBuf::get_string(signature_blob, &mut pos) != Some(ED25519.as_bytes()) {
-        return false;
-    }
-    let Some(signature) = SshBuf::get_string(signature_blob, &mut pos) else { return false };
-    if pos != signature_blob.len() {
-        return false;
-    }
-    let (Ok(public), Ok(signature)) = (<[u8; 32]>::try_from(public), <[u8; 64]>::try_from(signature)) else {
-        return false;
-    };
-    ed25519::verify(&public, data, &signature)
-}
-
-/// Parse an SSH RSA public key blob and extract the public key components.
-///
-/// Parses: string "ssh-rsa" || mpint e || mpint n
-pub fn parse_rsa_pubkey_blob(blob: &[u8]) -> Option<RsaPublicKey> {
-    let mut pos = 0;
-    let key_type = SshBuf::get_string(blob, &mut pos)?;
-
-    if key_type != RSA.as_bytes() {
-        return None;
-    }
-
-    let e_bytes = SshBuf::get_string(blob, &mut pos)?;
-    let n_bytes = SshBuf::get_string(blob, &mut pos)?;
-
-    Some(RsaPublicKey {
-        e: BigNum::from_be_bytes(e_bytes),
-        n: BigNum::from_be_bytes(n_bytes),
-    })
-}
-
-/// Verify an RSA signature over data using a parsed SSH public key blob.
-///
-/// The signature is in SSH wire format: string algorithm || string sig_blob,
-/// with algorithm rsa-sha2-256 or rsa-sha2-512.
-pub fn verify_rsa_signature(pubkey_blob: &[u8], signature_blob: &[u8], data: &[u8]) -> bool {
-    let pubkey = match parse_rsa_pubkey_blob(pubkey_blob) {
-        Some(k) => k,
-        None => return false,
-    };
-
-    let mut pos = 0;
-    let algo = match SshBuf::get_string(signature_blob, &mut pos) {
-        Some(a) => a,
-        None => return false,
-    };
-    let raw_sig = match SshBuf::get_string(signature_blob, &mut pos) {
-        Some(s) => s,
-        None => return false,
-    };
-
-    if pos != signature_blob.len() {
-        return false;
-    }
-
-    if algo == b"rsa-sha2-256" {
-        let hash = sha256(data);
-        rsa_verify_pkcs1_sha256(&pubkey, raw_sig, &hash)
-    } else if algo == b"rsa-sha2-512" {
-        let hash = sha512(data);
-        rsa_verify_pkcs1_sha512(&pubkey, raw_sig, &hash)
-    } else {
-        false
-    }
-}
-
-// ==========================================================================
-// PEM, base64 and DER
+// PEM and base64
 // ==========================================================================
 
 fn decode_pem_block(
@@ -549,97 +311,6 @@ pub fn base64_decode(input: &[u8]) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
-fn parse_pkcs1_rsa_private_key(der: &[u8]) -> Result<(&[u8], &[u8], &[u8]), &'static str> {
-    let mut reader = DerReader::new(der);
-    let seq = reader.read_constructed(0x30)?;
-    if !reader.is_empty() {
-        return Err("trailing data after private key");
-    }
-
-    let mut seq_reader = DerReader::new(seq);
-    let _version = seq_reader.read_integer()?;
-    let n = seq_reader.read_integer()?;
-    let e = seq_reader.read_integer()?;
-    let d = seq_reader.read_integer()?;
-    Ok((n, e, d))
-}
-
-struct DerReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> DerReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.pos == self.data.len()
-    }
-
-    fn read_constructed(&mut self, tag: u8) -> Result<&'a [u8], &'static str> {
-        self.read_tlv(tag)
-    }
-
-    fn read_integer(&mut self) -> Result<&'a [u8], &'static str> {
-        let value = self.read_tlv(0x02)?;
-        Ok(strip_der_integer_prefix(value))
-    }
-
-    fn read_tlv(&mut self, expected_tag: u8) -> Result<&'a [u8], &'static str> {
-        if self.pos >= self.data.len() {
-            return Err("unexpected end of DER");
-        }
-        let tag = self.data[self.pos];
-        self.pos += 1;
-        if tag != expected_tag {
-            return Err("unexpected DER tag");
-        }
-
-        let len = self.read_len()?;
-        if self.pos + len > self.data.len() {
-            return Err("DER length exceeds input");
-        }
-        let start = self.pos;
-        self.pos += len;
-        Ok(&self.data[start..start + len])
-    }
-
-    fn read_len(&mut self) -> Result<usize, &'static str> {
-        if self.pos >= self.data.len() {
-            return Err("missing DER length");
-        }
-        let first = self.data[self.pos];
-        self.pos += 1;
-
-        if first & 0x80 == 0 {
-            return Ok(first as usize);
-        }
-
-        let count = (first & 0x7f) as usize;
-        if count == 0 || count > core::mem::size_of::<usize>() || self.pos + count > self.data.len()
-        {
-            return Err("invalid DER length");
-        }
-
-        let mut len = 0usize;
-        for _ in 0..count {
-            len = (len << 8) | self.data[self.pos] as usize;
-            self.pos += 1;
-        }
-        Ok(len)
-    }
-}
-
-fn strip_der_integer_prefix(value: &[u8]) -> &[u8] {
-    if value.len() > 1 && value[0] == 0 {
-        &value[1..]
-    } else {
-        value
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,7 +318,7 @@ mod tests {
     use std::process::Command;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("bssh-keys-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ssh-keys-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -679,47 +350,11 @@ mod tests {
     }
 
     #[test]
-    fn openssh_generated_identity_loads_and_signs_verifiably() {
-        let dir = scratch("load");
-        let path = dir.join("id_ed25519");
-        ssh_keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", path.to_str().unwrap()]);
-        let identity = Identity::from_file_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let public = std::fs::read_to_string(dir.join("id_ed25519.pub")).unwrap();
-        assert_eq!(parse_public_line(public.trim()).unwrap(), identity.public_key_blob());
-        let signature = identity.sign(b"session data");
-        assert!(verify_signature(b"ssh-ed25519", &identity.public_key_blob(), &signature, b"session data"));
-        assert!(!verify_signature(b"ssh-ed25519", &identity.public_key_blob(), &signature, b"other data"));
-        assert!(!verify_signature(b"rsa-sha2-256", &identity.public_key_blob(), &signature, b"session data"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn openssl_signed_rsa_4096_user_key_verifies_with_sha2_512_and_256() {
-        let dir = scratch("rsa");
-        let path = dir.join("id_rsa");
-        ssh_keygen(&["-q", "-t", "rsa", "-b", "4096", "-m", "PEM", "-N", "", "-f", path.to_str().unwrap()]);
-        let blob = parse_public_line(std::fs::read_to_string(dir.join("id_rsa.pub")).unwrap().trim()).unwrap();
-        let data = dir.join("data");
-        std::fs::write(&data, b"publickey request data").unwrap();
-        for (digest, algorithm) in [("-sha512", "rsa-sha2-512"), ("-sha256", "rsa-sha2-256")] {
-            let output = Command::new("openssl").args(["dgst", digest, "-sign", path.to_str().unwrap(), data.to_str().unwrap()])
-                .output().expect("openssl is a host-test prerequisite");
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            let mut signature = Vec::new();
-            SshBuf::put_string(&mut signature, algorithm.as_bytes());
-            SshBuf::put_string(&mut signature, &output.stdout);
-            assert!(verify_signature(algorithm.as_bytes(), &blob, &signature, b"publickey request data"), "{algorithm}");
-            assert!(!verify_signature(algorithm.as_bytes(), &blob, &signature, b"other data"), "{algorithm}");
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn encrypted_or_altered_private_keys_are_refused() {
         let dir = scratch("refuse");
         let path = dir.join("id_ed25519");
         ssh_keygen(&["-q", "-t", "ed25519", "-N", "a passphrase", "-f", path.to_str().unwrap()]);
-        assert!(Identity::from_file_text(&std::fs::read_to_string(&path).unwrap()).is_err());
+        assert!(Ed25519Key::from_openssh(&std::fs::read_to_string(&path).unwrap()).is_err());
         let text = Ed25519Key::from_seed(&[9u8; 32]).to_openssh("", 1);
         let mut body = decode_pem_block(&text, OPENSSH_BEGIN, OPENSSH_END).unwrap();
         let last = body.len() - 20;

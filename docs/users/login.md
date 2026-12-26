@@ -297,7 +297,7 @@ fork or spawn by a process the SIGKILL has already reached is refused. `/proc/<p
 
 Test images carry the users suite's fixture accounts `ua` (2001, in `ug` 2100), `ub` (2002), `uw` (2003, in
 wheel), and `ud` (2004), with locked passwords and homes under `/etc/breenix/test-users`. The image builder records each account
-record the fixtures add, verbatim, in `/etc/breenix/test-fixtures`, with the SSH oracle's `sshtest` and `uw`'s
+record the fixtures add, verbatim, in `/etc/breenix/test-fixtures`, with the test key's `sshtest` and `uw`'s
 wheel membership (`scripts/install-layout.sh`). `persistent-install` leaves out exactly those records, a membership
 only together with its account's own record, from the generation's factory defaults and the machine store, and
 leaves the homes and the record file behind. A record the machine made or changed differs from the fixture's and
@@ -327,6 +327,6 @@ boot host beside the boot, pins that fingerprint (the scanned key must match it)
 logs in with the operator's key: first a deliberately wrong pinned key must fail verification, or root, also listed
 with that key, must be refused; then it logs in as the account and runs `report <what it saw>`, and the case checks
 the session's identity, home and that statement. A target without the staged fields fails these two cases until the
-catch-up gives it a host client. Beside them, five cases run sshd on a loopback port and the bssh client with the
+catch-up gives it a host client. Beside them, five cases run sshd on a loopback port and ssh with the
 image's test key on each target. The console suite's `getty/root-login-on-vt` shows root logging in on a virtual
 terminal under the shipped `ROOT_LOGIN no`.

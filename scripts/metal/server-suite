@@ -38,7 +38,7 @@ SSH_KEYS = (
     ('aes256-gcm', 'OpenSSH authenticates and executes with aes256-gcm forced in both directions'),
     ('aes128-ctr', 'OpenSSH authenticates and executes with aes128-ctr forced in both directions'),
     ('ed25519-user', 'An authorized Ed25519 user key authenticates and executes'),
-    ('password-refused', 'OpenSSH password-only login and a real bssh password request are refused, with serial evidence'),
+    ('password-refused', 'A password-only login is refused to OpenSSH and to ssh on the machine itself, with serial evidence'),
     ('wrong-key-refused', 'An unauthorized Ed25519 key is refused by publickey authentication'),
     ('root-refused', 'The authorized operator key cannot log in as root'),
     ('telnet-closed', 'Neither the standard nor the former development telnet port has a listener'),
@@ -694,18 +694,16 @@ class Probe:
                               '-o', 'NumberOfPasswordPrompts=1'), env=env))
             finally:
                 self.common = original
-            # OpenSSH will not try an unadvertised method. Our RFC 4252 client
-            # sends password directly, regardless of the server's method list.
-            # It pins the host key in a file of this run's own, whose entry names the marker.
+            # The machine's own ssh asks it the same. It pins the host key in a file of
+            # this run's own, whose entry names the marker.
             self.sweep_known_hosts()
             alias = FIXTURE_MARK + '-' + os.urandom(8).hex()
             self.known_guest = (alias, '/tmp/' + alias + '.known_hosts')
-            result = self.ssh('/usr/bin/bssh ' + shlex.quote(self.host) + ' 22 ' + shlex.quote(self.user)
-                              + ' synthetic-refused-password --smoke --known-hosts ' + self.known_guest[1]
-                              + ' --host-key-alias ' + alias, posix=False)
-            if (result.returncode != 77 or 'bssh: authentication failed' not in result.stderr
-                    or 'bssh: authentication failed' in result.stdout):
-                raise ValueError('actual password request did not receive USERAUTH_FAILURE')
+            self.refusal(self.ssh('/usr/bin/ssh -F none -o UserKnownHostsFile=' + self.known_guest[1]
+                                  + ' -o HostKeyAlias=' + alias + ' -o StrictHostKeyChecking=accept-new'
+                                  + ' -o PubkeyAuthentication=no -o PreferredAuthentications=password'
+                                  + ' -l ' + shlex.quote(self.user) + ' ' + shlex.quote(self.host) + ' true', posix=False))
+            self.require(self.ssh('grep -q "^' + alias + ' ssh-ed25519 " ' + self.known_guest[1]))
         elif name == 'wrong-key-refused':
             self.refusal(self.ssh('true', identity=self.wrong))
         elif name == 'root-refused':
