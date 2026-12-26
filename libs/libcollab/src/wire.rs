@@ -74,6 +74,17 @@ pub enum Change {
     Remove,
 }
 
+/// What comes after a part of a drawing (`DrawOp::Put`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Another part.
+    More,
+    /// Nothing, and the things of the drawing are things.
+    Things,
+    /// Nothing, and all of the drawing is paper: a background, which no hand takes.
+    Paper,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawOp {
     /// A whole stroke of the pen, the brush, or the eraser, by the tool's number in `Presence`. One with more points
@@ -91,11 +102,9 @@ pub enum DrawOp {
     Change { thing: Id, change: Change },
     /// The first operation of a picture that comes with a new drawing (`crate::sheets`). It draws nothing.
     Begin { gesture: u32 },
-    /// A drawing in the bytes that a file has of it, with its things and its paper, as somebody's own template: it lies
-    /// under all that is there. `part` is as a stroke's, and `more` says that another part follows.
-    Put { gesture: u32, part: u32, more: bool, bytes: Arc<[u8]> },
-    /// All that was drawn so far becomes a part of the paper: a background, which looks the same and which no hand takes.
-    Press { gesture: u32 },
+    /// A drawing in the bytes that a file has of it, with its things and its paper, as somebody's own template. `part` is
+    /// as a stroke's. Nothing of it is there before its last part, and then it lies under all that others drew meanwhile.
+    Put { gesture: u32, part: u32, rest: Rest, bytes: Arc<[u8]> },
     Clear,
     Undo,
 }
@@ -103,13 +112,13 @@ impl DrawOp {
     /// What everything that one Undo takes back shares: the parts of a stroke or of a text, or all of a picture.
     pub fn gesture(&self) -> Option<u32> {
         match self {
-            Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } | Self::Put { gesture, .. } | Self::Press { gesture } => Some(*gesture),
+            Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } | Self::Put { gesture, .. } => Some(*gesture),
             _ => None,
         }
     }
     /// The same operation as a part of that gesture.
     pub fn of(mut self, of: u32) -> Self {
-        if let Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } | Self::Put { gesture, .. } | Self::Press { gesture } = &mut self { *gesture = of; }
+        if let Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } | Self::Put { gesture, .. } = &mut self { *gesture = of; }
         self
     }
 }
@@ -197,7 +206,7 @@ impl Picture {
             }
             DrawOp::Fill { gesture, at, .. } => *gesture != 0 && self.0.has(*at),
             DrawOp::Change { change, .. } => self.takes_change(change),
-            DrawOp::Begin { gesture } | DrawOp::Press { gesture } => *gesture != 0,
+            DrawOp::Begin { gesture } => *gesture != 0,
             // What the bytes say is looked at once all of them are there.
             DrawOp::Put { gesture, bytes, .. } => *gesture != 0 && (1..=MAX_PART).contains(&bytes.len()),
             DrawOp::Clear | DrawOp::Undo => true,
@@ -361,8 +370,7 @@ fn put_drawop(v: &DrawOp, b: &mut Vec<u8>) {
         DrawOp::Begin { gesture } => { b.push(6); put_count(*gesture, b); }
         DrawOp::Clear => b.push(7),
         DrawOp::Undo => b.push(8),
-        DrawOp::Put { gesture, part, more, bytes } => { b.push(9); put_count(*gesture, b); put_count(*part, b); b.push((*more).into()); b.extend_from_slice(bytes); }
-        DrawOp::Press { gesture } => { b.push(10); put_count(*gesture, b); }
+        DrawOp::Put { gesture, part, rest, bytes } => { b.push(9); put_count(*gesture, b); put_count(*part, b); b.push(*rest as u8); b.extend_from_slice(bytes); }
     }
 }
 fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
@@ -559,8 +567,7 @@ fn get_drawop(r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
         6 => DrawOp::Begin { gesture: r.count()? },
         7 => DrawOp::Clear,
         8 => DrawOp::Undo,
-        9 => DrawOp::Put { gesture: r.count()?, part: r.count()?, more: match r.u8()? { 0 => false, 1 => true, _ => return Err(DecodeError::BadValue) }, bytes: r.rest().into() },
-        10 => DrawOp::Press { gesture: r.count()? },
+        9 => DrawOp::Put { gesture: r.count()?, part: r.count()?, rest: match r.u8()? { 0 => Rest::More, 1 => Rest::Things, 2 => Rest::Paper, _ => return Err(DecodeError::BadValue) }, bytes: r.rest().into() },
         tag => return Err(DecodeError::UnknownType(tag)),
     })
 }

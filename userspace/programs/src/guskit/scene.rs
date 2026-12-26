@@ -15,7 +15,7 @@
 //! the oldest things of a drawing that has more of them than `MOST` or takes more memory for them than `ROOM`. These
 //! look as before, and can no more be taken alone.
 use super::canvas::{shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Kept};
-use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, BEFORE}};
+use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, Rest, BEFORE}};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -853,8 +853,7 @@ impl Drawing {
                 self.scene = Scene { last: self.scene.last, ..Scene::default() };
                 self.canvas.clear();
             }
-            DrawOp::Put { part, more, bytes, .. } => self.put(id, *part, *more, bytes),
-            DrawOp::Press { .. } => self.press(),
+            DrawOp::Put { part, rest, bytes, .. } => self.put(id, *part, *rest, bytes),
             DrawOp::Begin { .. } | DrawOp::Undo => {}
         }
         self.scene.press();
@@ -882,16 +881,17 @@ impl Drawing {
         }
         self.scene = Scene { paper: Arc::new(paper), chunks: Vec::new(), count: 0, weight: 0, ..self.scene.clone() };
     }
-    /// Take a part of the drawing `bytes` (`Self::to_bytes`), and with the last one put that under all that is here. One that is none,
-    /// or that lacks a part, puts nothing there.
-    fn put(&mut self, id: Id, part: u32, more: bool, bytes: &Arc<[u8]>) {
+    /// Take a part of the drawing `bytes` (`Self::to_bytes`), and with the last one put that under all that is here: the
+    /// things, and what was poured on the paper. One that is none, or that lacks a part, puts nothing there.
+    fn put(&mut self, id: Id, part: u32, rest: Rest, bytes: &Arc<[u8]>) {
         let Some(local) = id.local.checked_sub(part) else { return };
         let first = Id { local, ..id };
         let mut parts = match self.scene.coming.take() { Some((of, parts)) if of == first && parts.len() == part as usize => parts, _ if part == 0 => Arc::default(), _ => return };
         if parts.iter().map(|part| part.len()).sum::<usize>() + bytes.len() > wire::MAX_PUT { return; }
         Arc::make_mut(&mut parts).push(bytes.clone());
-        if more { self.scene.coming = Some((first, parts)); return; }
-        let Some(put) = Self::from_bytes(1, 1, &parts.concat(), None) else { return };
+        if rest == Rest::More { self.scene.coming = Some((first, parts)); return; }
+        let Some(mut put) = Self::from_bytes(1, 1, &parts.concat(), None) else { return };
+        if rest == Rest::Paper { put.press(); }
         // The numbers of its things are the same on every side, and far from those of what is drawn with a tool.
         let mut next = local.wrapping_mul(MOST as u32 + 1);
         let mut chunks = put.scene.chunks;
@@ -900,7 +900,17 @@ impl Drawing {
         self.scene.chunks = chunks;
         self.scene.count += put.scene.count;
         self.scene.weight += put.scene.weight;
-        Arc::make_mut(&mut self.scene.paper).extend(put.scene.paper.iter().map(|(at, tile)| (*at, tile.clone())));
+        let paper = Arc::make_mut(&mut put.scene.paper);
+        for (at, over) in self.scene.paper.iter() {
+            let Some(tile) = paper.get_mut(at) else { paper.insert(*at, over.clone()); continue };
+            let tile = Arc::make_mut(tile);
+            over.each_run(None, |run| {
+                let paint = if run.material != 0 { Paint::moving(run.material, run.color) } else { (run.color != [255; 3]).then_some(Paint::plain(run.color)) };
+                let (x, y) = (run.x as i32, run.y as i32);
+                if let Some(paint) = paint { tile.paint_rows((0, 0), &[(y, x..x + run.width as i32)], paint, run.anchor); }
+            });
+        }
+        self.scene.paper = put.scene.paper;
         self.again(self.picture());
     }
     /// The thing that an operation begins or goes on with, and where that is: `None` once somebody has removed it. One

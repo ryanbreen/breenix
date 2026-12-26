@@ -107,6 +107,24 @@ fn a_png_keeps_what_was_drawn_and_a_damaged_or_foreign_chunk_leaves_the_picture(
     assert!(mixed.is_blank() && !mixed.has_things());
 }
 
+/// A window can be larger than a photo may be. What was drawn there opens again, also when all of it is paper.
+#[test]
+fn a_drawing_with_more_pixels_than_a_photo_may_have_opens_again() {
+    let mut page = Canvas::new(3000, 1600);
+    page.pencil(&[(2, 3), (2900, 1500)], [1, 2, 3]);
+    let mut shapes = Drawing::new(3000, 1600);
+    shapes.act_alone(&ops::shape(3, 5, None, Some(Paint::plain([200, 0, 0])), &[(100, 100), (2900, 1500)]));
+    for drawing in [Drawing::from(page), shapes] {
+        let png = files::encode("x.png", &drawing, 3000, 1600).unwrap();
+        let opened = files::decode("x.png", &png, 0, 0).unwrap().0;
+        assert!(opened.same(&drawing) && opened.state() == drawing.state());
+        // Another program's picture of that size has no chunk of ours.
+        let ours = chunk(&png, b"gkOB").unwrap();
+        let photo = [&png[..ours.start], &png[ours.end..]].concat();
+        assert!(files::decode("x.png", &photo, 0, 0).err().unwrap().contains("document memory limit"));
+    }
+}
+
 #[test]
 fn a_png_brings_the_movement_back_and_every_other_program_sees_a_picture() {
     let canvas = lava_and_slime();

@@ -96,7 +96,7 @@ impl Stat {
         let m = fs::metadata(path)?;
         Ok(Self { size: m.len(), modified: (m.mtime(), m.mtime_nsec()) })
     }
-    pub fn seen(self) -> Seen { Seen::Listed { size: self.size, modified: Some(self.modified.0) } }
+    pub fn seen(self) -> Seen { Seen::File(self) }
 }
 
 /// The file a save may replace.
@@ -104,6 +104,8 @@ impl Stat {
 pub enum Seen {
     /// The file whose bytes have this SHA-256.
     Bytes([u8; 32]),
+    /// The file that had this size and time.
+    File(Stat),
     /// The file a folder's listing showed, by its size and the second it was written.
     Listed { size: u64, modified: Option<i64> },
 }
@@ -111,6 +113,7 @@ impl Seen {
     fn matches(&self, path: &Path, stat: Stat) -> io::Result<bool> {
         Ok(match self {
             Self::Bytes(digest) => libbreenix::crypto::sha256::sha256(&fs::read(path)?) == *digest,
+            Self::File(seen) => stat == *seen,
             Self::Listed { size, modified } => stat.size == *size && modified.is_none_or(|at| at == stat.modified.0),
         })
     }

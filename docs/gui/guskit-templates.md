@@ -27,7 +27,9 @@ a Mac refuses become "-". A name that is taken asks, as a save does: Replace, Ca
 
 In the sheet, the button with three dots beside a name has **Open**, **Rename...**, and **Delete...**. The Delete key asks
 the same about the chosen one. A click on the picture only ever opens it. Deleting asks first, Return and Escape both
-keep the template, and a deleted one goes to `Gus Kit Versions`, where File, Open Version... finds it.
+keep the template, and a deleted one goes to `Gus Kit Versions`, where File, Open Version... finds it. Only the file that
+the card showed is deleted: when somebody has saved another template under the name meanwhile, that one stays, and the
+question says so.
 
 A file that is damaged has a card that says so. It opens nothing, and can be renamed and deleted. A file that is no
 picture is passed over.
@@ -53,7 +55,8 @@ on a small, a narrow, and a large canvas.
 Saturn Night (`guskit/saturn.rs`) is a picture to draw on, and Select must not take a piece of its sky. Select takes
 things and never paper, so the recipe ends with `Easel::press`: all that was drawn so far becomes a part of the paper, with
 the same pixels. In a file and in a session it is then paper like any other, and drawing on it costs what drawing on
-bare paper does, however many shapes it was drawn with.
+bare paper does, however many shapes it was drawn with. A session gets it as one picture, as it does a template of one's
+own, so nobody sees half a sky or takes a piece of it.
 
 What is erased on it becomes white, as on any paper. Fill pours into one color only, and the sky has many that differ
 a little, so a fill on it covers one band of the sky, or one star.
@@ -67,15 +70,17 @@ and one Undo takes the template off the paper. The first operation, `DrawOp::Beg
 them belong to the drawing that this machine has just cleared.
 
 Nobody else has a template of one's own, so it is sent whole: `DrawOp::Put` carries the bytes that a file has of
-a drawing, in parts of at most 60,000, and every side puts the same things and the same paper under what is there.
-A drawing of more than 14 MiB in that form is refused with a message, and the open one stays. A session's
-paper keeps its size, and what of a template lies beyond it does not show. A background's `DrawOp::Press` is an operation
-too. Both came with version 6 of the session's protocol.
+a drawing, in parts of at most 60,000. Nothing of it is there before the last part, which says whether its things are
+things, or all of it is paper, as with a background. Then every side puts the same under what others drew and poured
+meanwhile, whose shapes stay shapes. So somebody who fills the bare paper while a template comes has that color all over the
+paper, and one Undo of the fill shows the paper of the template. A drawing of more than 14 MiB in that form is refused
+with a message, and the open one stays. A session's paper keeps its size, and what of a template lies beyond it does not
+show. `DrawOp::Put` came with version 6 of the session's protocol.
 
 When two people open templates at the same moment, everybody gets the one that the host hears of last, whole. The host
 refuses what is still to come of the other one (`libs/libcollab/src/sheets.rs`), so it has to have this Gus Kit too.
 Nobody loses a drawing: each one that was replaced goes to `Gus Kit Versions`, with what somebody still had in hand on it. A
 save that was under way goes on for the old drawing, and the template gets neither its name nor the leave to write
-over its file.
+over its file. Save as Template goes on too, and asks about a name that is taken as it always does.
 
 When a session has ended, New and New from Template begin a drawing of this window's own, and it can be drawn on at once.

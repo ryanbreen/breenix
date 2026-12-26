@@ -17,7 +17,7 @@ class AsyncFiles(unittest.TestCase):
             return subprocess.check_output(['git', 'show', f'{revision}:{path}'], cwd=ROOT, text=True) if revision else (ROOT / path).read_text()
         app = source('userspace/programs/src/guskit.rs')
         window = source('libs/breengel/src/window.rs')
-        names = ['save', 'save_to', 'open_file', 'file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_file_result']
+        names = ['save', 'save_to', 'open_file', 'file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_drawing_result']
         methods = '\n'.join(item(app, f'    fn {name}(') for name in names if f'    fn {name}(' in app)
         io_module = source('userspace/programs/src/guskit/file_io.rs') if 'mod file_io;' in app else ''
         methods = stand_ins(app, methods)

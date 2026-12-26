@@ -52,7 +52,8 @@ pub enum Ask {
     /// Whether to replace the template that has the name.
     Replace(PathBuf, Seen, Drawing),
     Rename(PathBuf),
-    Delete(PathBuf),
+    /// Whether to delete the template whose card showed this file.
+    Delete(PathBuf, Seen),
 }
 
 #[derive(Default)]
@@ -155,12 +156,12 @@ impl Shelf {
         let Some(own) = self.all.get(i) else { return };
         let dialog = Dialog::new(&format!("Delete the template \u{201c}{}\u{201d}?", own.name), &format!("It goes to \u{201c}{}\u{201d}, where Open Version finds it.", versions::FOLDER))
             .button(DO, "Delete", Kind::Destructive).button(CANCEL, "Keep It", Kind::Default);
-        self.asking = Some((dialog.open(window, theme), Ask::Delete(own.path.clone())));
+        self.asking = Some((dialog.open(window, theme), Ask::Delete(own.path.clone(), own.stat.seen())));
     }
     /// Take an answer of the dialog. Returns the save it leads to: of a drawing, or without one of the one that is open.
     pub fn answer(&mut self, choice: u32) -> Option<(PathBuf, Option<Drawing>, Over)> {
         use libbui::widget::dialog::replace;
-        let (mut dialog, ask) = self.asking.take()?;
+        let (dialog, ask) = self.asking.take()?;
         let typed = dialog.text(0).to_owned();
         let no = |mut dialog: Dialog, ask: Ask, why: &str| { dialog.set_error(Some(why)); Some((dialog, ask)) };
         match (ask, choice) {
@@ -185,13 +186,15 @@ impl Shelf {
                     Err(e) => self.asking = no(dialog, Ask::Rename(path), &e.to_string()),
                 }
             }
-            (Ask::Delete(path), DO) => {
-                let gone = Stat::of(&path).and_then(|stat| Publish::new(StdOperations, Some(stat.seen()), breengel::local_time::in_file_name(breengel::local_time::now())).move_old(&path));
-                match gone {
+            (Ask::Delete(path, seen), DO) => {
+                let mut publish = Publish::new(StdOperations, Some(seen.clone()), breengel::local_time::in_file_name(breengel::local_time::now()));
+                match publish.move_old(&path) {
+                    // Also when somebody was faster.
                     Ok(_) => self.all.retain(|own| own.path != path),
-                    // Somebody was faster.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.all.retain(|own| own.path != path),
-                    Err(e) => { dialog.set_error(Some(&e.to_string())); self.asking = Some((dialog, Ask::Delete(path))); }
+                    Err(e) => {
+                        let why = if publish.taken { "Somebody has just saved another template with this name. Look at that one first.".into() } else { e.to_string() };
+                        self.asking = no(dialog, Ask::Delete(path, seen), &why);
+                    }
                 }
                 self.refresh();
             }

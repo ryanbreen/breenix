@@ -558,7 +558,7 @@ impl App {
             if i == mine {
                 let (hand, _) = self.let_go(usize::MAX, &image);
                 for op in hand.iter().flatten() { image.act_alone(op); }
-                self.file_io.leave();
+                self.leave_save();
             }
             if image.state() != self.clean { self.keeper.keep(&image, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
@@ -621,8 +621,7 @@ impl App {
             unsaved::Pending::New => self.begin(Vec::new()),
             unsaved::Pending::Template(i) => { self.faces.load(); self.begin(templates::TEMPLATES[i].ops((self.width, self.height), &self.faces)); }
             unsaved::Pending::Own => if let Some(path) = self.pictures.own.wanted.take() {
-                self.open_file(path);
-                self.pictures.own.errand = Some(Errand::Open);
+                if self.request_file(file_io::Request::Open(path)) { self.pictures.own.errand = Some(Errand::Open); }
             },
             unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
         }
@@ -636,7 +635,7 @@ impl App {
     /// A new drawing starts from a template of one's own. A session gets it in parts, and its paper keeps its size.
     fn begin_own(&mut self, mut image: Drawing) {
         if self.live().is_some() {
-            let ops = collab::whole(&image);
+            let ops = collab::whole(&image, false);
             if ops.is_empty() { self.message = "This template is too large for a session".into(); } else { self.begin(ops); }
             return;
         }
@@ -657,7 +656,7 @@ impl App {
             session.core.begin(ops);
         } else { self.history.push(drawing); }
         self.keeper.next_drawing();
-        self.file_io.leave();
+        self.leave_save();
         self.file = None; self.known = None; self.message.clear();
         self.layout.scroll.set_offset(0, 0);
     }
@@ -761,8 +760,12 @@ impl App {
         let image = drawing.unwrap_or_else(|| self.whole().clone());
         if let Some(Err(why)) = path.parent().map(std::fs::create_dir_all) { self.message = format!("{}: {why}", shelf::FOLDER); return; }
         let (width, height) = image.dimensions();
-        self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), width, height, over, known: None });
-        self.pictures.own.errand = Some(Errand::Save(image));
+        if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), width, height, over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
+    }
+    /// Another drawing takes the place of the one here, which a save under way was for. The save of a template goes on as
+    /// it is: whichever drawing is open, a taken name is asked about.
+    fn leave_save(&mut self) {
+        if !matches!(self.pictures.own.errand, Some(Errand::Save(_))) { self.file_io.leave(); }
     }
     /// The topmost dialog, which alone takes the keyboard and the pointer: the question about a
     /// file there, the unsaved-changes question while it asks (while its save runs, no dialog
@@ -922,10 +925,12 @@ impl App {
         self.session = Some(session); self.cursors = self.fresh_cursors(); self.session_dialog = None; self.message.clear();
     }
     fn file_busy(&self) -> bool { self.file_io.busy() }
-    fn request_file(&mut self, request: file_io::Request) {
-        // What the worker does is for the drawing that is open, unless who asks says so after this.
-        self.pictures.own.errand = None;
-        self.message = match self.file_io.queue(request) { Ok(status) => status.into(), Err(e) => e };
+    /// Give the file worker something to do, for the drawing that is open unless an `Errand` says so. Returns whether it takes it.
+    fn request_file(&mut self, request: file_io::Request) -> bool {
+        let queued = self.file_io.queue(request);
+        let taken = queued.is_ok();
+        self.message = queued.map_or_else(|e| e, Into::into);
+        taken
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: Option<PathBuf>, over: Over) {
@@ -968,7 +973,7 @@ impl App {
         }
     }
     fn start_file_io(&mut self) -> bool {
-        if let Err(e) = self.file_io.start() { self.message = e; true } else { false }
+        if let Err(e) = self.file_io.start() { self.pictures.own.errand = None; self.message = e; true } else { false }
     }
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
         match (self.pictures.own.errand.take(), result) {
@@ -977,7 +982,7 @@ impl App {
                 let window = self.logical_window();
                 return self.pictures.own.ask_replace(path, seen, image, window, Theme::active());
             }
-            (Some(Errand::Save(image)), Ok(_)) => { self.pictures.own.refresh(); self.pictures.own.saved = image.state(); self.message = shelf::SAVED.into(); }
+            (Some(Errand::Save(image)), Ok(file_io::Completion::Saved { .. })) => { self.pictures.own.refresh(); self.pictures.own.saved = image.state(); self.message = shelf::SAVED.into(); }
             (Some(Errand::Open), Ok(file_io::Completion::Opened { image, .. })) => { self.message.clear(); self.begin_own(image); }
             (_, result) => self.apply_drawing_result(result),
         }
@@ -2943,6 +2948,14 @@ mod tests {
         let lava = canvas::textures::Paint { texture: 9, color: [232, 84, 20] };
         vec![collab::stroke(3, 5, Style::Filled, lava, &[(100, 100), (199, 179)]).remove(0), figure(2, 5, Style::Outline, [20, 20, 220], &[(300, 60), (300, 240)])]
     }
+    /// A photo, which is far larger than a message, with shapes on it.
+    fn photo() -> Drawing {
+        let mut seed = 7u32;
+        let noise: Vec<u8> = (0..300 * 200 * 3).map(|_| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 24) as u8 }).collect();
+        let mut page: Drawing = Canvas::from_pixels(300, 200, &noise).unwrap().into();
+        for op in lava_and_line() { page.act_alone(&op); }
+        page
+    }
     /// A drawing becomes a template and stays as it is itself: its name, and whether it is saved. What starts from the
     /// template has the shapes as shapes, no name, and nothing to lose, and what is done to it stays its own.
     #[test]
@@ -3055,13 +3068,9 @@ mod tests {
     fn a_template_of_one_s_own_opened_in_a_session_is_everybody_s() {
         let (home, mut app, mut pointer) = shelf_app("own-session");
         std::fs::create_dir_all(home.join(shelf::FOLDER)).unwrap();
-        // A photo is far larger than a message, and shapes lie on it.
-        let mut seed = 7u32;
-        let noise: Vec<u8> = (0..300 * 200 * 3).map(|_| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 24) as u8 }).collect();
-        let mut page: Drawing = Canvas::from_pixels(300, 200, &noise).unwrap().into();
-        for op in lava_and_line() { page.act_alone(&op); }
+        let mut page = photo();
         std::fs::write(home.join(shelf::FOLDER).join("Photo.png"), file_io::encode("a.png", &page).unwrap()).unwrap();
-        assert!(collab::whole(&page).len() > 2);
+        assert!(collab::whole(&page, false).len() > 2);
         for hosts in [true, false] {
             app.session = None;
             app.history = History::new(Drawing::new(app.width, app.height));
@@ -3096,11 +3105,111 @@ mod tests {
             assert!(app.canvas().is_blank() && other.model.canvas.is_blank(), "hosts: {hosts}");
         }
         // A part that is missing, or that is none, puts nothing there.
-        let mut parts = collab::whole(&page);
+        let mut parts = collab::whole(&page, false);
         let mut drawing = Drawing::new(300, 200);
         for op in parts.split_off(1) { drawing.act_alone(&op); }
-        drawing.act_alone(&DrawOp::Put { gesture: 1, part: 0, more: false, bytes: [1, 2, 3].into() });
+        drawing.act_alone(&DrawOp::Put { gesture: 1, part: 0, rest: libcollab::wire::Rest::Things, bytes: [1, 2, 3].into() });
         assert!(drawing.is_blank());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// Others go on while a template comes in parts. Nothing of it is there to be taken before all of it is, and then it
+    /// lies under what they drew and poured meanwhile, whose shapes are still shapes.
+    #[test]
+    fn what_others_draw_while_a_template_comes_stays_on_it() {
+        let (app, _) = writing_app();
+        let size = (app.width, app.height);
+        let night = templates::TEMPLATES.iter().find(|t| t.name == "Saturn Night").unwrap();
+        let mut page = photo();
+        page.grow(size.0, size.1);
+        for (ops, alone) in [(night.ops(size, &app.faces), sheet::picture(night, size, &app.faces)), (collab::whole(&page, false), page)] {
+            assert!(ops.len() > 1, "{} parts", ops.len());
+            for bytes in [30_000, 62_000] {
+                let mut host = collab::Core::host("Father", Drawing::new(size.0, size.1));
+                host.connect(7);
+                let mut guest = collab::Core::join("Child");
+                let talk = |guest: &mut collab::Core, host: &mut collab::Core| for _ in 0..3 { carry(guest, 1, host, 7); carry(host, 7, guest, 1); };
+                talk(&mut guest, &mut host);
+                guest.begin(ops.clone());
+                guest.flush(1, &mut Part(&mut host, 7, bytes));
+                assert!(host.model.peer.log().len() > 1 && guest.pending(1) && host.model.canvas.is_empty());
+                let square = figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)]);
+                host.submit_stroke(vec![square.clone()]);
+                host.submit_stroke(vec![DrawOp::Fill { gesture: 0, at: (250, 20), paint: canvas::textures::Paint::plain([0, 90, 0]).into() }]);
+                talk(&mut guest, &mut host);
+                assert!(guest.model.canvas.same(&host.model.canvas) && host.model.canvas.color(250, 20) == [0, 90, 0]);
+                let taken = host.model.canvas.shows((150, 140), 0).and_then(|id| host.model.canvas.thing(id)).expect("the square");
+                assert_eq!((taken.place().x, taken.place().y), (100, 100));
+                // Without the fill the template is as whole as when it opens alone.
+                host.submit(DrawOp::Undo);
+                talk(&mut guest, &mut host);
+                let mut both = alone.clone();
+                both.act_alone(&square);
+                assert!(host.model.canvas.canvas().same(both.canvas()) && guest.model.canvas.same(&host.model.canvas), "after {bytes} bytes");
+            }
+        }
+    }
+    /// What somebody saves as a template while another one deletes the one of that name is not what was to be deleted.
+    #[test]
+    fn a_delete_takes_only_the_template_that_was_asked_about() {
+        let (home, mut app, mut pointer) = shelf_app("shelf-delete");
+        let path = home.join(shelf::FOLDER).join("Cat.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (old, new) = (file_io::encode("a.png", &Drawing::new(200, 300)).unwrap(), file_io::encode("a.png", &photo()).unwrap());
+        std::fs::write(&path, old).unwrap();
+        let ask = |app: &mut App, pointer: &mut Pointer| {
+            pointer.key(app, 111, "", Modifiers::default());
+            assert!(app.pictures.own.asking.as_ref().unwrap().0.title().contains("Cat"));
+        };
+        open_sheet(&mut app);
+        ask(&mut app, &mut pointer);
+        std::fs::write(&path, &new).unwrap();
+        for _ in 0..2 {
+            app.answer(DialogEvent::Chose(shelf::DO));
+            let_work_end(&mut app);
+            assert!(app.pictures.own.asking.as_ref().unwrap().0.error().unwrap().contains("another template"));
+            assert!(std::fs::read(&path).unwrap() == new && !home.join(versions::FOLDER).read_dir().is_ok_and(|mut dir| dir.next().is_some()));
+        }
+        // Its card shows it by now, and so it can be deleted too.
+        app.answer(DialogEvent::Chose(shelf::CANCEL));
+        ask(&mut app, &mut pointer);
+        app.answer(DialogEvent::Chose(shelf::DO));
+        let_work_end(&mut app);
+        let kept: Vec<_> = home.join(versions::FOLDER).read_dir().unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
+        assert!(app.pictures.own.asking.is_none() && !path.exists() && kept == [new]);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// A template is saved whatever becomes of the drawing it was made of: when somebody begins a new one meanwhile, a name
+    /// that is taken is still asked about, and Replace saves the drawing that was there.
+    #[test]
+    fn a_template_s_save_asks_about_its_name_though_somebody_began_a_new_drawing() {
+        let (home, mut app, mut pointer) = shelf_app("shelf-session");
+        let mut host = joined(&mut app);
+        for op in lava_and_line() { app.put(vec![op]); }
+        exchange(&mut app, &mut host);
+        let drawn = app.canvas().clone();
+        let folder = home.join(shelf::FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = file_io::encode("a.png", &photo()).unwrap();
+        std::fs::write(folder.join("Cat.png"), &old).unwrap();
+        for (name, asks) in [("Cat", true), ("Dog", false)] {
+            app.action(SAVE_AS_TEMPLATE);
+            name_it(&mut app, &mut pointer, name);
+            assert!(app.file_busy());
+            host.begin(Vec::new());
+            exchange(&mut app, &mut host);
+            assert!(app.keep_session() && app.canvas().is_blank());
+            let_work_end(&mut app);
+            assert_eq!(app.pictures.own.asking.is_some(), asks);
+            if asks {
+                assert!(std::fs::read(folder.join("Cat.png")).unwrap() == old);
+                app.answer(DialogEvent::Chose(replace::REPLACE));
+                let_work_end(&mut app);
+                assert!(home.join(versions::FOLDER).read_dir().unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).eq([old.clone()]));
+            }
+            assert!(app.pictures.own.asking.is_none() && picture_in(&folder.join(format!("{name}.png"))).same(&drawn) && app.file.is_none(), "{name}");
+            for op in lava_and_line() { app.put(vec![op]); }
+            exchange(&mut app, &mut host);
+        }
         std::fs::remove_dir_all(home).unwrap();
     }
     /// The night is a background: no press of the arrow takes any of it, and what is drawn on it is taken alone.
@@ -3120,23 +3229,23 @@ mod tests {
         drag(&mut app, &mut pointer, at(150, 140), at(170, 150));
         assert_eq!(chosen_place(&app), [120, 110, 100, 80]);
     }
+    /// Send that many bytes, and no more.
+    struct Part<'a>(&'a mut collab::Core, u32, usize);
+    impl libcollab::queue::Transport for Part<'_> {
+        type Error = ();
+        fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
+            let n = bytes.len().min(self.2);
+            if n == 0 { return Err(libcollab::queue::SendError::WouldBlock); }
+            self.0.receive(self.1, &bytes[..n]);
+            self.2 -= n;
+            Ok(n)
+        }
+    }
     /// Two others open templates at the same moment, before this window hears of either. Everybody gets the last one
     /// whole and nothing of the other. The drawing that was here is kept with the stroke in hand on it, and a save of
     /// it that was under way gives the template neither its name nor the leave to write over its file.
     #[test]
     fn two_templates_at_once_leave_one_whole_and_lose_nothing_of_the_drawing_before() {
-        /// Send that many bytes, and no more.
-        struct Part<'a>(&'a mut collab::Core, u32, usize);
-        impl libcollab::queue::Transport for Part<'_> {
-            type Error = ();
-            fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
-                let n = bytes.len().min(self.2);
-                if n == 0 { return Err(libcollab::queue::SendError::WouldBlock); }
-                self.0.receive(self.1, &bytes[..n]);
-                self.2 -= n;
-                Ok(n)
-            }
-        }
         let dir = std::env::temp_dir().join(format!("guskit-two-templates-{}", std::process::id()));
         // How much of the first template is with the host when the second one comes: its Clear, or some of its parts.
         // Nothing can be begun while a save is under way.

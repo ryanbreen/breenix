@@ -46,6 +46,9 @@ A PNG keeps lava and slime moving, and a BMP keeps them as a still picture
 ([Textures in Gus Kit](guskit-textures.md)). A PNG also keeps the shapes, so that they can still be selected when it is
 opened again ([Selecting, moving, and resizing](guskit-select.md#in-a-file)).
 
+Open takes a picture of at most 4 megapixels, and a PNG that Gus Kit saved up to 4096 by 4096, because a large window can
+have such a drawing. A BMP cannot say that it is Gus Kit's own, so a larger one does not open again.
+
 ## A drawing nobody saved
 
 While a drawing has unsaved changes, also ones that no pixel shows, a copy goes to "Gus Kit Versions" in the
