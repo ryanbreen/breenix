@@ -385,6 +385,8 @@ if [ "$MODE" = program ]; then
     MODE_ARGS+=(-fw_cfg "name=opt/breenix/program,string=$PROGRAM")
 fi
 if [ "$MODE" = suite ]; then
+    # Tests play into nothing, not over what the owner of the Mac listens to.
+    export BREENIX_QEMU_AUDIO="${BREENIX_QEMU_AUDIO:-none}"
     MODE_ARGS+=(-fw_cfg "name=opt/breenix/suite,string=${SUITE%%,*}")
     MODE_ARGS+=(-fw_cfg "name=opt/breenix/hostkeys,string=qmp")
     [ -z "$ONLY" ] || MODE_ARGS+=(-fw_cfg "name=opt/breenix/case,string=$ONLY")

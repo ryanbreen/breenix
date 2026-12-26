@@ -111,16 +111,6 @@ pub fn init() -> usize {
         log::info!("[devices] network initialized: driver attached");
     }
 
-    // Initialize VirtIO sound driver
-    match virtio::sound::init() {
-        Ok(()) => {
-            log::info!("VirtIO sound driver initialized successfully");
-        }
-        Err(e) => {
-            log::warn!("VirtIO sound driver initialization failed: {}", e);
-        }
-    }
-
     crate::gpu::init();
     log::info!("Driver subsystem initialized");
     device_count
@@ -216,14 +206,6 @@ pub fn run_storage_self_tests() {
     if nvme::controller_count() > 0 {
         if let Err(e) = nvme::test_read() {
             log::warn!("NVMe test failed: {}", e);
-        }
-    }
-
-    // Not storage, but it waits for a device completion too, which idle may
-    // not do since E2.4 (design §6).
-    if virtio::sound::is_initialized() {
-        if let Err(e) = virtio::sound::test_silence() {
-            log::warn!("VirtIO sound test failed: {}", e);
         }
     }
 }
@@ -471,14 +453,10 @@ fn init_virtio_mmio() -> usize {
         serial_println!("[drivers] VirtIO entropy (MMIO): {}", e);
     }
 
-    // Initialize VirtIO sound driver
+    // /dev/sound plays through it (crate::sound).
     match virtio::sound_mmio::init() {
-        Ok(()) => {
-            serial_println!("[drivers] VirtIO sound driver initialized");
-        }
-        Err(e) => {
-            serial_println!("[drivers] VirtIO sound driver init failed: {}", e);
-        }
+        Ok(()) => serial_println!("[drivers] VirtIO sound driver initialized"),
+        Err(e) => serial_println!("[drivers] VirtIO sound: {}", e),
     }
 
     serial_println!("[drivers] Driver subsystem initialized (MMIO)");

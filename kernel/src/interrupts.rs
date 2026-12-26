@@ -513,7 +513,7 @@ extern "x86-interrupt" fn serial_interrupt_handler(stack_frame: InterruptStackFr
     crate::per_cpu::device_irq_end();
 }
 
-/// IRQ 10 shared PCI handler (network, storage and sound)
+/// IRQ 10 shared PCI handler (network and storage)
 ///
 /// CRITICAL: This handler must be extremely fast. No logging, no allocations.
 /// Target: <1000 cycles total.
@@ -528,7 +528,6 @@ extern "x86-interrupt" fn irq10_handler(stack_frame: InterruptStackFrame) {
     }
     dispatch_virtio_block_interrupts(10);
     dispatch_nvme_interrupts();
-    dispatch_virtio_sound_interrupts();
 
     // Dispatch to E1000 network if initialized
     crate::drivers::e1000::handle_interrupt();
@@ -542,7 +541,7 @@ extern "x86-interrupt" fn irq10_handler(stack_frame: InterruptStackFrame) {
     crate::per_cpu::device_irq_end();
 }
 
-/// IRQ 11 shared PCI handler (network, storage and sound)
+/// IRQ 11 shared PCI handler (network and storage)
 ///
 /// CRITICAL: This handler must be extremely fast. No logging, no allocations.
 /// Target: <1000 cycles total.
@@ -557,7 +556,6 @@ extern "x86-interrupt" fn irq11_handler(stack_frame: InterruptStackFrame) {
     }
     dispatch_virtio_block_interrupts(11);
     dispatch_nvme_interrupts();
-    dispatch_virtio_sound_interrupts();
 
     // Also check E1000 on IRQ 11 - some QEMU configurations route E1000 here
     crate::drivers::e1000::handle_interrupt();
@@ -588,11 +586,6 @@ fn dispatch_nvme_interrupts() {
     // NVMe controllers share the same INTx lines; each drains its own
     // completion queue, which also deasserts its pin.
     crate::drivers::nvme::handle_interrupt();
-}
-
-#[inline]
-fn dispatch_virtio_sound_interrupts() {
-    crate::drivers::virtio::sound::handle_interrupt();
 }
 
 /// Raise fault signal `sig` with `info` for the thread this CPU was running

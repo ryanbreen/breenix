@@ -1,915 +1,363 @@
-//! VirtIO Sound Device Driver for ARM64 (MMIO Transport)
+//! VirtIO sound device (Virtio 1.2, section 5.14) on the MMIO transport:
+//! playback on stream 0, 16-bit stereo at `sound::mixer::RATE`.
 //!
-//! Implements a basic audio playback driver using VirtIO MMIO transport.
-//! Provides PCM audio output at 44100 Hz, S16_LE, stereo.
+//! One thread, `crate::sound`'s player, owns the device, so no request waits
+//! for another. What the device keeps comes back only from the device: a buffer
+//! when its stream is released, and a control request without an answer when the
+//! device is reset, before which there is no other one.
 
-use super::mmio::{
-    device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE,
-};
-use crate::arch_impl::aarch64::cpu::{dsb_sy, Aarch64Cpu};
+use super::barrier;
+use super::mmio::{device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE};
 use crate::arch_impl::aarch64::gic;
-use crate::arch_impl::traits::{CpuOps, InterruptController};
-use crate::task::completion::Completion;
-use crate::task::waitqueue::WaitQueue;
-use core::ptr::read_volatile;
-use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
+use crate::arch_impl::traits::InterruptController;
+use crate::memory::dma::{bus_of, queue_page_number};
+use crate::sound::mixer::{Frame, PERIOD};
+use crate::sync::SpinLock;
+use crate::window::events::now_ns;
+use core::cell::UnsafeCell;
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const VIRTIO_IRQ_BASE: u32 = 48;
-const SOUND_MMIO_COMPLETION_TIMEOUT_NS: u64 = 5_000_000_000;
-const NO_COMPLETED_DESC: u32 = u32::MAX;
+/// How long the device may take to answer a control request. Starting a stream
+/// can wake the host's sound hardware.
+const CONTROL_TIMEOUT_NS: u64 = 2_000_000_000;
 
-struct SoundMmioRequestGate {
-    locked: AtomicBool,
-    wedged: AtomicBool,
-    waiters: WaitQueue,
-}
+const CONTROL: u32 = 0;
+const TRANSMIT: u32 = 2;
+const QUEUE_SIZE: usize = 16;
+/// The periods in the device's hands: 11 ms of sound.
+pub const BUFFERS: usize = 2;
+/// A buffer is three descriptors: the stream, the samples, and the status.
+const CHAIN: usize = 3;
+const PERIOD_BYTES: u32 = core::mem::size_of::<[Frame; PERIOD]>() as u32;
 
-struct SoundMmioRequestGuard<'a> {
-    gate: &'a SoundMmioRequestGate,
-    release_on_drop: bool,
-}
+// Control requests, their answer, and the parameters (5.14.6).
+const SET_PARAMS: u32 = 0x0101;
+const PREPARE: u32 = 0x0102;
+const RELEASE: u32 = 0x0103;
+const START: u32 = 0x0104;
+const STOP: u32 = 0x0105;
+const OK: u32 = 0x8000;
+const CHANNELS: u8 = 2;
+const FORMAT_S16: u8 = 5;
+const RATE_48000: u8 = 7;
 
-impl SoundMmioRequestGate {
-    const fn new() -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            wedged: AtomicBool::new(false),
-            waiters: WaitQueue::new(),
-        }
-    }
-
-    fn lock(&self) -> Result<SoundMmioRequestGuard<'_>, &'static str> {
-        use crate::task::park::{self, IoContext, WaitEnd, WaitMode};
-        if self.wedged.load(Ordering::Acquire) {
-            return Err("Sound MMIO device wedged after an abandoned request");
-        }
-        let io = park::io_context().map_err(|_| "Sound MMIO request from a context that may not sleep")?;
-
-        loop {
-            if self
-                .locked
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Ok(SoundMmioRequestGuard {
-                    gate: self,
-                    release_on_drop: true,
-                });
-            }
-
-            // The block I/O caller rule (design §6): a context that may park
-            // waits its turn; early boot, the only thread, does not wait; any
-            // other context was refused with a receipt above.
-            if io != IoContext::Sleepable {
-                return Err("Sound MMIO request already in progress");
-            }
-            match park::wait(
-                &self.waiters,
-                || !self.locked.load(Ordering::Acquire) || self.wedged.load(Ordering::Acquire),
-                None,
-                WaitMode::Uninterruptible,
-            ) {
-                Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err("Sound MMIO request already in progress"),
-                Ok(_) => {}
-                Err(_) => return Err("Sound MMIO request from a context that may not sleep"),
-            }
-
-            if self.wedged.load(Ordering::Acquire) {
-                return Err("Sound MMIO device wedged after an abandoned request");
-            }
-        }
-    }
-
-    fn unlock(&self) {
-        self.locked.store(false, Ordering::Release);
-        self.waiters.notify_one();
-    }
-}
-
-impl SoundMmioRequestGuard<'_> {
-    fn wedge(&mut self) {
-        self.release_on_drop = false;
-        self.gate.wedged.store(true, Ordering::Release);
-        self.gate.waiters.notify_all();
-    }
-}
-
-impl Drop for SoundMmioRequestGuard<'_> {
-    fn drop(&mut self) {
-        if self.release_on_drop {
-            self.gate.unlock();
-        }
-    }
-}
-
-struct SoundMmioQueueCompletion {
-    completion: Completion,
-    next_token: AtomicU32,
-    pending_token: AtomicU32,
-    completed_desc: AtomicU32,
-    last_used_idx: AtomicU32,
-}
-
-impl SoundMmioQueueCompletion {
-    const fn new() -> Self {
-        Self {
-            completion: Completion::new(),
-            next_token: AtomicU32::new(0),
-            pending_token: AtomicU32::new(0),
-            completed_desc: AtomicU32::new(NO_COMPLETED_DESC),
-            last_used_idx: AtomicU32::new(0),
-        }
-    }
-
-    fn next_completion_token(&self) -> u32 {
-        let mut token = self
-            .next_token
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        if token == 0 {
-            token = self
-                .next_token
-                .fetch_add(1, Ordering::AcqRel)
-                .wrapping_add(1);
-        }
-        token
-    }
-
-    fn prepare_wait(&self) -> u32 {
-        let token = self.next_completion_token();
-        self.completion.reset();
-        self.completed_desc
-            .store(NO_COMPLETED_DESC, Ordering::Release);
-        self.pending_token.store(token, Ordering::Release);
-        token
-    }
-
-    fn clear(&self) {
-        self.pending_token.store(0, Ordering::Release);
-        self.completed_desc
-            .store(NO_COMPLETED_DESC, Ordering::Release);
-    }
-
-    fn wait_for_completion(
-        &self,
-        token: u32,
-        timeout_error: &'static str,
-    ) -> Result<(), &'static str> {
-        // The request is already published to the device, so abandoning this
-        // wait would leave a device slot and its DMA buffers live.
-        match self
-            .completion
-            .wait_timeout_uninterruptible(token, SOUND_MMIO_COMPLETION_TIMEOUT_NS)
-        {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(_) => Err(timeout_error),
-        }
-    }
-
-    fn take_completed_desc(&self, missing_error: &'static str) -> Result<u16, &'static str> {
-        let desc = self
-            .completed_desc
-            .swap(NO_COMPLETED_DESC, Ordering::AcqRel);
-        if desc == NO_COMPLETED_DESC {
-            return Err(missing_error);
-        }
-        Ok(desc as u16)
-    }
-
-    fn has_pending(&self) -> bool {
-        self.pending_token.load(Ordering::Acquire) != 0
-    }
-
-    fn complete_desc(&self, completed_desc: u16) -> bool {
-        let token = self.pending_token.load(Ordering::Acquire);
-        if token == 0 {
-            return false;
-        }
-
-        self.completed_desc
-            .store(completed_desc as u32, Ordering::Release);
-        self.completion.complete(token);
-        true
-    }
-}
-
-static CTRL_GATE: SoundMmioRequestGate = SoundMmioRequestGate::new();
-static TX_GATE: SoundMmioRequestGate = SoundMmioRequestGate::new();
-static CTRL_COMPLETION: SoundMmioQueueCompletion = SoundMmioQueueCompletion::new();
-static TX_COMPLETION: SoundMmioQueueCompletion = SoundMmioQueueCompletion::new();
-
-/// VirtIO Sound command codes
-mod cmd {
-    pub const SET_PARAMS: u32 = 0x0101;
-    pub const PREPARE: u32 = 0x0102;
-    pub const RELEASE: u32 = 0x0103;
-    pub const START: u32 = 0x0104;
-    pub const STOP: u32 = 0x0105;
-}
-
-/// VirtIO Sound response status
-mod resp {
-    pub const OK: u32 = 0x8000;
-}
-
-/// VirtIO Sound PCM formats (from virtio_snd.h)
-mod pcm_format {
-    pub const S16: u8 = 5; // VIRTIO_SND_PCM_FMT_S16
-}
-
-/// VirtIO Sound PCM rates (from virtio_snd.h)
-mod pcm_rate {
-    pub const RATE_44100: u8 = 6; // VIRTIO_SND_PCM_RATE_44100
-}
-
-/// Control header for sound commands
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtioSndHdr {
-    code: u32,
-}
-
-/// PCM set params request
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtioSndPcmSetParams {
-    hdr: VirtioSndHdr,
-    stream_id: u32,
-    buffer_bytes: u32,
-    period_bytes: u32,
-    features: u32,
-    channels: u8,
-    format: u8,
-    rate: u8,
-    _padding: u8,
-}
-
-/// PCM stream control (prepare/start/stop)
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtioSndPcmCtrl {
-    hdr: VirtioSndHdr,
-    stream_id: u32,
-}
-
-/// PCM xfer header (for TX queue)
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtioSndPcmXfer {
-    stream_id: u32,
-}
-
-/// PCM xfer status (device writes back)
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtioSndPcmStatus {
-    status: u32,
-    latency_bytes: u32,
-}
-
-// ---- Virtqueue structures (same as gpu_mmio) ----
+const NEXT: u16 = 1;
+const WRITE: u16 = 2;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtqDesc {
+#[derive(Clone, Copy)]
+struct Descriptor {
     addr: u64,
     len: u32,
     flags: u16,
     next: u16,
 }
 
-const DESC_F_NEXT: u16 = 1;
-const DESC_F_WRITE: u16 = 2;
-
 #[repr(C)]
-struct VirtqAvail {
+struct Available {
     flags: u16,
     idx: u16,
-    ring: [u16; 16],
+    ring: [u16; QUEUE_SIZE],
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VirtqUsedElem {
+#[derive(Clone, Copy)]
+struct UsedElement {
     id: u32,
     len: u32,
 }
 
-#[repr(C)]
-struct VirtqUsed {
+#[repr(C, align(4096))]
+struct Used {
     flags: u16,
     idx: u16,
-    ring: [VirtqUsedElem; 16],
+    ring: [UsedElement; QUEUE_SIZE],
 }
 
-// ---- Static queue memory ----
-
+/// A split virtqueue as the legacy interface lays it out (2.7.2).
 #[repr(C, align(4096))]
-struct QueueMemory {
-    desc: [VirtqDesc; 16],
-    avail: VirtqAvail,
-    _padding: [u8; 4096 - 256 - 36],
-    used: VirtqUsed,
+struct Queue {
+    desc: [Descriptor; QUEUE_SIZE],
+    avail: Available,
+    used: Used,
 }
 
-// Control queue (queue 0)
-static mut CTRL_QUEUE: QueueMemory = QueueMemory {
-    desc: [VirtqDesc {
-        addr: 0,
-        len: 0,
-        flags: 0,
-        next: 0,
-    }; 16],
-    avail: VirtqAvail {
-        flags: 0,
-        idx: 0,
-        ring: [0; 16],
-    },
-    _padding: [0; 4096 - 256 - 36],
-    used: VirtqUsed {
-        flags: 0,
-        idx: 0,
-        ring: [VirtqUsedElem { id: 0, len: 0 }; 16],
-    },
-};
-
-// TX queue (queue 2)
-static mut TX_QUEUE: QueueMemory = QueueMemory {
-    desc: [VirtqDesc {
-        addr: 0,
-        len: 0,
-        flags: 0,
-        next: 0,
-    }; 16],
-    avail: VirtqAvail {
-        flags: 0,
-        idx: 0,
-        ring: [0; 16],
-    },
-    _padding: [0; 4096 - 256 - 36],
-    used: VirtqUsed {
-        flags: 0,
-        idx: 0,
-        ring: [VirtqUsedElem { id: 0, len: 0 }; 16],
-    },
-};
-
-// Command/response buffers
-#[repr(C, align(64))]
-struct CmdBuffer {
-    data: [u8; 256],
+/// All that the device reads and writes.
+#[repr(C)]
+struct Shared {
+    control: Queue,
+    transmit: Queue,
+    request: [u32; 6],
+    response: u32,
+    stream: u32,
+    status: [[u32; 2]; BUFFERS],
+    periods: [[Frame; PERIOD]; BUFFERS],
 }
 
-static mut CMD_BUF: CmdBuffer = CmdBuffer { data: [0; 256] };
-static mut RESP_BUF: CmdBuffer = CmdBuffer { data: [0; 256] };
+struct Memory(UnsafeCell<Shared>);
+// SAFETY: only the one `Device` and the device itself touch it.
+unsafe impl Sync for Memory {}
 
-// TX path buffers
-static mut TX_XFER: VirtioSndPcmXfer = VirtioSndPcmXfer { stream_id: 0 };
-static mut TX_STATUS: VirtioSndPcmStatus = VirtioSndPcmStatus {
-    status: 0,
-    latency_bytes: 0,
+const EMPTY: Queue = Queue {
+    desc: [Descriptor { addr: 0, len: 0, flags: 0, next: 0 }; QUEUE_SIZE],
+    avail: Available { flags: 0, idx: 0, ring: [0; QUEUE_SIZE] },
+    used: Used { flags: 0, idx: 0, ring: [UsedElement { id: 0, len: 0 }; QUEUE_SIZE] },
 };
 
-// PCM data buffer (16KB)
-const PCM_BUF_SIZE: usize = 16384;
-#[repr(C, align(64))]
-struct PcmBuffer {
-    data: [u8; PCM_BUF_SIZE],
+static MEMORY: Memory = Memory(UnsafeCell::new(Shared {
+    control: EMPTY,
+    transmit: EMPTY,
+    request: [0; 6],
+    response: 0,
+    stream: 0,
+    status: [[0; 2]; BUFFERS],
+    periods: [[[0; 2]; PERIOD]; BUFFERS],
+}));
+
+/// The attached device until the player takes it, and what its interrupt needs.
+static DEVICE: SpinLock<Option<Device>> = SpinLock::new(None);
+static IRQ: AtomicU32 = AtomicU32::new(0);
+static REGISTERS: AtomicU64 = AtomicU64::new(0);
+
+pub struct Device {
+    mmio: VirtioMmioDevice,
+    /// The used entries read so far on each queue.
+    answered: u16,
+    returned: u16,
+    /// Bit n: the device holds buffer n.
+    held: u8,
+    /// The device has a control request that it did not answer.
+    asked: bool,
 }
-static mut PCM_BUF: PcmBuffer = PcmBuffer {
-    data: [0; PCM_BUF_SIZE],
-};
 
-/// Sound device state
-static mut SOUND_DEVICE: Option<SoundDeviceState> = None;
-
-struct SoundDeviceState {
-    base: u64,
-    slot: usize,
-    stream_started: bool,
-}
-
-/// Initialize the VirtIO Sound device
+/// Find the device and set it up. It plays nothing until `crate::sound` asks.
 pub fn init() -> Result<(), &'static str> {
-    unsafe {
-        let ptr = &raw const SOUND_DEVICE;
-        if (*ptr).is_some() {
-            return Ok(());
-        }
-    }
-
-    crate::serial_println!("[virtio-sound] Searching for sound device...");
-
-    for i in 0..VIRTIO_MMIO_COUNT {
-        let base = VIRTIO_MMIO_BASE + (i as u64) * VIRTIO_MMIO_SIZE;
-        if let Some(mut device) = VirtioMmioDevice::probe(base) {
-            if device.device_id() == device_id::SOUND {
-                crate::serial_println!("[virtio-sound] Found sound device at {:#x}", base);
-                return init_device(&mut device, base, i);
-            }
-        }
-    }
-
-    Err("No VirtIO Sound device found")
-}
-
-fn init_device(device: &mut VirtioMmioDevice, base: u64, slot: usize) -> Result<(), &'static str> {
-    let version = device.version();
-
-    if version == 1 {
-        device.set_guest_page_size(4096);
-    }
-
-    // Initialize the device (no special features needed)
-    device.init(0)?;
-
-    // Set up control queue (queue 0)
-    setup_queue(device, 0, version, &raw mut CTRL_QUEUE)?;
-
-    // Set up TX queue (queue 2)
-    setup_queue(device, 2, version, &raw mut TX_QUEUE)?;
-
-    // Mark device ready
-    device.driver_ok();
-
-    CTRL_COMPLETION.last_used_idx.store(0, Ordering::Release);
-    TX_COMPLETION.last_used_idx.store(0, Ordering::Release);
-
-    unsafe {
-        let ptr = &raw mut SOUND_DEVICE;
-        *ptr = Some(SoundDeviceState {
-            base,
-            slot,
-            stream_started: false,
-        });
-    }
-
-    let irq = VIRTIO_IRQ_BASE + slot as u32;
-    gic::Gicv2::enable_irq(irq as u8);
-    crate::serial_println!("[virtio-sound] Sound MMIO IRQ {} enabled", irq);
-
-    crate::serial_println!("[virtio-sound] Sound device initialized");
-    Ok(())
-}
-
-fn setup_queue(
-    device: &mut VirtioMmioDevice,
-    queue_idx: u32,
-    version: u32,
-    queue: *mut QueueMemory,
-) -> Result<(), &'static str> {
-    device.select_queue(queue_idx);
-    let queue_num_max = device.get_queue_num_max();
-
-    if queue_num_max == 0 {
-        return Err("Queue size is 0");
-    }
-
-    let queue_size = core::cmp::min(queue_num_max, 16);
-    device.set_queue_num(queue_size);
-
-    let queue_phys = crate::memory::dma::bus_of(queue as u64);
-
-    unsafe {
-        for i in 0..15 {
-            (*queue).desc[i].next = (i + 1) as u16;
-        }
-        (*queue).desc[15].next = 0;
-        (*queue).avail.flags = 0;
-        (*queue).avail.idx = 0;
-        (*queue).used.flags = 0;
-        (*queue).used.idx = 0;
-    }
-
-    if version == 1 {
-        device.set_queue_align(4096);
-        device.set_queue_pfn(crate::memory::dma::queue_page_number(queue_phys)?);
-    } else {
-        device.set_queue_desc(queue_phys);
-        device.set_queue_avail(queue_phys + 256);
-        device.set_queue_used(queue_phys + 4096);
-        device.set_queue_ready(true);
-    }
-
-    Ok(())
-}
-
-fn sound_device_state() -> Result<&'static SoundDeviceState, &'static str> {
-    unsafe {
-        let ptr = &raw const SOUND_DEVICE;
-        (*ptr).as_ref().ok_or("Sound device not initialized")
-    }
-}
-
-fn sound_device_state_mut() -> Result<&'static mut SoundDeviceState, &'static str> {
-    unsafe {
-        let ptr = &raw mut SOUND_DEVICE;
-        (*ptr).as_mut().ok_or("Sound device not initialized")
-    }
-}
-
-#[inline]
-fn irq_completion_available() -> bool {
-    crate::task::scheduler::current_thread_id().is_some() || Aarch64Cpu::interrupts_enabled()
-}
-
-fn send_ctrl_command(
-    device: &VirtioMmioDevice,
-    request_guard: &mut SoundMmioRequestGuard<'_>,
-    cmd_phys: u64,
-    cmd_len: u32,
-    resp_phys: u64,
-    resp_len: u32,
-) -> Result<(), &'static str> {
-    let completion_token = CTRL_COMPLETION.prepare_wait();
-
-    unsafe {
-        let queue_ptr = &raw mut CTRL_QUEUE;
-
-        // Descriptor 0: command (device reads)
-        (*queue_ptr).desc[0] = VirtqDesc {
-            addr: cmd_phys,
-            len: cmd_len,
-            flags: DESC_F_NEXT,
-            next: 1,
+    for slot in 0..VIRTIO_MMIO_COUNT {
+        let base = VIRTIO_MMIO_BASE + slot as u64 * VIRTIO_MMIO_SIZE;
+        let Some(mmio) = VirtioMmioDevice::probe(base).filter(|device| device.device_id() == device_id::SOUND) else {
+            continue;
         };
-
-        // Descriptor 1: response (device writes)
-        (*queue_ptr).desc[1] = VirtqDesc {
-            addr: resp_phys,
-            len: resp_len,
-            flags: DESC_F_WRITE,
-            next: 0,
-        };
-
-        // Add to available ring
-        let avail_idx = (*queue_ptr).avail.idx;
-        (*queue_ptr).avail.ring[(avail_idx % 16) as usize] = 0;
-        fence(Ordering::SeqCst);
-        (*queue_ptr).avail.idx = avail_idx.wrapping_add(1);
-        fence(Ordering::SeqCst);
+        REGISTERS.store(mmio.base(), Ordering::Relaxed);
+        let mut device = Device { mmio, answered: 0, returned: 0, held: 0, asked: false };
+        device.reset()?;
+        *DEVICE.lock() = Some(device);
+        let irq = VIRTIO_IRQ_BASE + slot as u32;
+        IRQ.store(irq, Ordering::Release);
+        gic::Gicv2::enable_irq(irq as u8);
+        return Ok(());
     }
-
-    // Notify device (queue 0 = controlq)
-    dsb_sy();
-    device.notify_queue(0);
-
-    if let Err(e) = CTRL_COMPLETION.wait_for_completion(
-        completion_token,
-        "Sound MMIO control command timeout",
-    ) {
-        request_guard.wedge();
-        return Err(e);
-    }
-
-    let completed_desc = match CTRL_COMPLETION
-        .take_completed_desc("Sound MMIO control command woke without completion")
-    {
-        Ok(desc) => desc,
-        Err(e) => {
-            CTRL_COMPLETION.clear();
-            return Err(e);
-        }
-    };
-
-    if completed_desc != 0 {
-        CTRL_COMPLETION.clear();
-        return Err("Sound MMIO control completed unexpected descriptor");
-    }
-
-    dsb_sy();
-    fence(Ordering::SeqCst);
-
-    CTRL_COMPLETION.clear();
-    Ok(())
+    Err("no sound device")
 }
 
-/// Set up the PCM stream for playback (S16_LE, 44100 Hz, stereo)
-pub fn setup_stream() -> Result<(), &'static str> {
-    if !irq_completion_available() {
-        return Err("Sound MMIO IRQ completion unavailable before interrupts are enabled");
-    }
-
-    let mut request_guard = CTRL_GATE.lock()?;
-
-    let base = {
-        let state = sound_device_state()?;
-        if state.stream_started {
-            return Ok(());
-        }
-        state.base
-    };
-    let device = VirtioMmioDevice::probe(base).ok_or("Device disappeared")?;
-
-    let cmd_phys = crate::memory::dma::bus_of(&raw const CMD_BUF as u64);
-    let resp_phys = crate::memory::dma::bus_of(&raw const RESP_BUF as u64);
-
-    // 1. SET_PARAMS
-    unsafe {
-        let cmd_ptr = &raw mut CMD_BUF;
-        let params = &mut *((*cmd_ptr).data.as_mut_ptr() as *mut VirtioSndPcmSetParams);
-        *params = VirtioSndPcmSetParams {
-            hdr: VirtioSndHdr {
-                code: cmd::SET_PARAMS,
-            },
-            stream_id: 0,
-            buffer_bytes: 32768,
-            period_bytes: 16384,
-            features: 0,
-            channels: 2,
-            format: pcm_format::S16,
-            rate: pcm_rate::RATE_44100,
-            _padding: 0,
-        };
-    }
-    send_ctrl_command(
-        &device,
-        &mut request_guard,
-        cmd_phys,
-        core::mem::size_of::<VirtioSndPcmSetParams>() as u32,
-        resp_phys,
-        core::mem::size_of::<VirtioSndHdr>() as u32,
-    )?;
-    check_response("SET_PARAMS")?;
-
-    // 2. PREPARE
-    unsafe {
-        let cmd_ptr = &raw mut CMD_BUF;
-        let ctrl = &mut *((*cmd_ptr).data.as_mut_ptr() as *mut VirtioSndPcmCtrl);
-        *ctrl = VirtioSndPcmCtrl {
-            hdr: VirtioSndHdr { code: cmd::PREPARE },
-            stream_id: 0,
-        };
-    }
-    send_ctrl_command(
-        &device,
-        &mut request_guard,
-        cmd_phys,
-        core::mem::size_of::<VirtioSndPcmCtrl>() as u32,
-        resp_phys,
-        core::mem::size_of::<VirtioSndHdr>() as u32,
-    )?;
-    check_response("PREPARE")?;
-
-    // 3. START
-    unsafe {
-        let cmd_ptr = &raw mut CMD_BUF;
-        let ctrl = &mut *((*cmd_ptr).data.as_mut_ptr() as *mut VirtioSndPcmCtrl);
-        *ctrl = VirtioSndPcmCtrl {
-            hdr: VirtioSndHdr { code: cmd::START },
-            stream_id: 0,
-        };
-    }
-    send_ctrl_command(
-        &device,
-        &mut request_guard,
-        cmd_phys,
-        core::mem::size_of::<VirtioSndPcmCtrl>() as u32,
-        resp_phys,
-        core::mem::size_of::<VirtioSndHdr>() as u32,
-    )?;
-    check_response("START")?;
-
-    {
-        let state = sound_device_state_mut()?;
-        state.stream_started = true;
-    }
-
-    crate::serial_println!("[virtio-sound] Stream started (S16_LE, 44100 Hz, stereo)");
-    Ok(())
+/// The device, for its one owner.
+pub fn take() -> Option<Device> {
+    DEVICE.lock().take()
 }
 
-/// Stop the PCM stream and release it (PCM STOP, then RELEASE); the next
-/// `setup_stream` sets it up again. A stream that is not started is left as it is.
-pub fn stop_stream() -> Result<(), &'static str> {
-    if !irq_completion_available() {
-        return Err("Sound MMIO IRQ completion unavailable before interrupts are enabled");
-    }
-    let mut request_guard = CTRL_GATE.lock()?;
-    let base = {
-        let state = sound_device_state()?;
-        if !state.stream_started {
-            return Ok(());
-        }
-        state.base
-    };
-    let device = VirtioMmioDevice::probe(base).ok_or("Device disappeared")?;
-    let cmd_phys = crate::memory::dma::bus_of(&raw const CMD_BUF as u64);
-    let resp_phys = crate::memory::dma::bus_of(&raw const RESP_BUF as u64);
-    for (code, name) in [(cmd::STOP, "STOP"), (cmd::RELEASE, "RELEASE")] {
-        unsafe {
-            let cmd_ptr = &raw mut CMD_BUF;
-            let ctrl = &mut *((*cmd_ptr).data.as_mut_ptr() as *mut VirtioSndPcmCtrl);
-            *ctrl = VirtioSndPcmCtrl {
-                hdr: VirtioSndHdr { code },
-                stream_id: 0,
-            };
-        }
-        send_ctrl_command(
-            &device,
-            &mut request_guard,
-            cmd_phys,
-            core::mem::size_of::<VirtioSndPcmCtrl>() as u32,
-            resp_phys,
-            core::mem::size_of::<VirtioSndHdr>() as u32,
-        )?;
-        check_response(name)?;
-    }
-    sound_device_state_mut()?.stream_started = false;
-    Ok(())
+/// The device's interrupt, if there is a device.
+pub fn irq() -> Option<u32> {
+    Some(IRQ.load(Ordering::Acquire)).filter(|&irq| irq != 0)
 }
 
-fn check_response(cmd_name: &str) -> Result<(), &'static str> {
-    unsafe {
-        let resp_ptr = &raw const RESP_BUF;
-        let hdr = &*((*resp_ptr).data.as_ptr() as *const VirtioSndHdr);
-        if hdr.code != resp::OK {
-            crate::serial_println!(
-                "[virtio-sound] {} failed with code {:#x}",
-                cmd_name,
-                hdr.code
-            );
-            return Err("Sound command failed");
-        }
-    }
-    Ok(())
-}
-
-/// Write PCM data to the sound device
-///
-/// Data must be S16_LE stereo at 44100 Hz. Maximum 16KB per call.
-pub fn write_pcm(data: &[u8]) -> Result<usize, &'static str> {
-    if data.is_empty() {
-        return Ok(0);
-    }
-    if !irq_completion_available() {
-        return Err("Sound MMIO IRQ completion unavailable before interrupts are enabled");
-    }
-
-    let len = core::cmp::min(data.len(), PCM_BUF_SIZE);
-
-    let base = {
-        let state = sound_device_state()?;
-        if !state.stream_started {
-            return Err("Stream not started");
-        }
-        state.base
-    };
-    let device = VirtioMmioDevice::probe(base).ok_or("Device disappeared")?;
-    let mut request_guard = TX_GATE.lock()?;
-    let completion_token = TX_COMPLETION.prepare_wait();
-
-    // Copy data to static PCM buffer
-    unsafe {
-        let buf_ptr = &raw mut PCM_BUF;
-        (&mut (*buf_ptr).data)[..len].copy_from_slice(&data[..len]);
-    }
-
-    let xfer_phys = crate::memory::dma::bus_of(&raw const TX_XFER as u64);
-    let pcm_phys = crate::memory::dma::bus_of(&raw const PCM_BUF as u64);
-    let status_phys = crate::memory::dma::bus_of(&raw const TX_STATUS as u64);
-
-    unsafe {
-        let xfer_ptr = &raw mut TX_XFER;
-        (*xfer_ptr).stream_id = 0;
-
-        let status_ptr = &raw mut TX_STATUS;
-        (*status_ptr).status = 0;
-        (*status_ptr).latency_bytes = 0;
-
-        let queue_ptr = &raw mut TX_QUEUE;
-
-        // Descriptor 0: xfer header (device reads)
-        (*queue_ptr).desc[0] = VirtqDesc {
-            addr: xfer_phys,
-            len: core::mem::size_of::<VirtioSndPcmXfer>() as u32,
-            flags: DESC_F_NEXT,
-            next: 1,
-        };
-
-        // Descriptor 1: PCM data (device reads)
-        (*queue_ptr).desc[1] = VirtqDesc {
-            addr: pcm_phys,
-            len: len as u32,
-            flags: DESC_F_NEXT,
-            next: 2,
-        };
-
-        // Descriptor 2: status (device writes)
-        (*queue_ptr).desc[2] = VirtqDesc {
-            addr: status_phys,
-            len: core::mem::size_of::<VirtioSndPcmStatus>() as u32,
-            flags: DESC_F_WRITE,
-            next: 0,
-        };
-
-        // Add to available ring
-        let avail_idx = (*queue_ptr).avail.idx;
-        (*queue_ptr).avail.ring[(avail_idx % 16) as usize] = 0;
-        fence(Ordering::SeqCst);
-        (*queue_ptr).avail.idx = avail_idx.wrapping_add(1);
-        fence(Ordering::SeqCst);
-    }
-
-    // Notify device (queue 2 = txq)
-    dsb_sy();
-    device.notify_queue(2);
-
-    if let Err(e) = TX_COMPLETION.wait_for_completion(
-        completion_token,
-        "Sound MMIO TX timeout",
-    ) {
-        request_guard.wedge();
-        return Err(e);
-    }
-
-    let completed_desc =
-        match TX_COMPLETION.take_completed_desc("Sound MMIO TX woke without completion") {
-            Ok(desc) => desc,
-            Err(e) => {
-                TX_COMPLETION.clear();
-                return Err(e);
-            }
-        };
-
-    if completed_desc != 0 {
-        TX_COMPLETION.clear();
-        return Err("Sound MMIO TX completed unexpected descriptor");
-    }
-
-    dsb_sy();
-    fence(Ordering::SeqCst);
-    let tx_status = unsafe {
-        let status_ptr = &raw const TX_STATUS;
-        read_volatile(&(*status_ptr).status)
-    };
-
-    TX_COMPLETION.clear();
-    if tx_status != resp::OK {
-        crate::serial_println!("[virtio-sound] TX failed with code {:#x}", tx_status);
-        return Err("Sound MMIO TX failed");
-    }
-
-    Ok(len)
-}
-
-/// Return the GIC SPI assigned to the VirtIO MMIO sound device.
-pub fn get_irq() -> Option<u32> {
-    unsafe {
-        let ptr = &raw const SOUND_DEVICE;
-        (*ptr)
-            .as_ref()
-            .map(|state| VIRTIO_IRQ_BASE + state.slot as u32)
-    }
-}
-
-#[inline]
-fn sound_mmio_virt_base(state: &SoundDeviceState) -> u64 {
-    crate::memory::physical_memory_offset().as_u64() + state.base
-}
-
-/// Handle a VirtIO MMIO sound interrupt.
-///
 /// Hard IRQ path: no logging, allocation, locks, or unbounded work.
 pub fn handle_interrupt() {
-    let Ok(state) = sound_device_state() else {
-        return;
-    };
-
-    let base = sound_mmio_virt_base(state);
-    let interrupt_status = unsafe { crate::arch_impl::aarch64::mmio::read32((base + 0x60) as *const u32) };
-    if interrupt_status == 0 {
-        return;
-    }
-
+    let registers = REGISTERS.load(Ordering::Relaxed);
+    // SAFETY: the device's own InterruptStatus and InterruptACK registers.
     unsafe {
-        crate::arch_impl::aarch64::mmio::write32((base + 0x64) as *mut u32, interrupt_status);
+        let status = crate::arch_impl::aarch64::mmio::read32((registers + 0x60) as *const u32);
+        if status == 0 {
+            return;
+        }
+        crate::arch_impl::aarch64::mmio::write32((registers + 0x64) as *mut u32, status);
     }
-    dsb_sy();
-
-    drain_queue_completion(&CTRL_COMPLETION, &raw const CTRL_QUEUE);
-    drain_queue_completion(&TX_COMPLETION, &raw const TX_QUEUE);
+    barrier::full();
+    crate::sound::device_event();
 }
 
-fn drain_queue_completion(completion: &SoundMmioQueueCompletion, queue: *const QueueMemory) {
-    if !completion.has_pending() {
-        return;
+/// Hand the device the chain that begins at descriptor `head`.
+fn offer(queue: *mut Queue, head: usize) {
+    // SAFETY: the driver's side of a queue in `MEMORY`, which the caller owns.
+    unsafe {
+        let idx = (*queue).avail.idx;
+        write_volatile(&raw mut (*queue).avail.ring[usize::from(idx) % QUEUE_SIZE], head as u16);
+        barrier::write();
+        write_volatile(&raw mut (*queue).avail.idx, idx.wrapping_add(1));
+    }
+    barrier::full();
+}
+
+/// The head of the next chain the device is done with, after `seen` of them.
+fn take_used(queue: *const Queue, seen: &mut u16) -> Option<usize> {
+    // SAFETY: the device's side of a queue in `MEMORY`, read only.
+    unsafe {
+        if read_volatile(&raw const (*queue).used.idx) == *seen {
+            return None;
+        }
+        // The entry below the index is read after it (2.7.14).
+        barrier::read();
+        let id = read_volatile(&raw const (*queue).used.ring[usize::from(*seen) % QUEUE_SIZE].id);
+        *seen = seen.wrapping_add(1);
+        Some(id as usize)
+    }
+}
+
+impl Device {
+    /// Bring the device to its first state, with nothing in its hands.
+    pub fn reset(&mut self) -> Result<(), &'static str> {
+        let version = self.mmio.version();
+        self.mmio.init(0)?;
+        (self.answered, self.returned, self.held, self.asked) = (0, 0, 0, false);
+        if version == 1 {
+            self.mmio.set_guest_page_size(4096);
+        }
+        let memory = MEMORY.0.get();
+        // SAFETY: the reset device has no queue, and `self` is the one owner.
+        let queues = unsafe {
+            (*memory).control = EMPTY;
+            (*memory).transmit = EMPTY;
+            [(CONTROL, &raw const (*memory).control), (TRANSMIT, &raw const (*memory).transmit)]
+        };
+        for (index, queue) in queues {
+            self.mmio.select_queue(index);
+            if (self.mmio.get_queue_num_max() as usize) < QUEUE_SIZE {
+                return Err("its queues are too short");
+            }
+            self.mmio.set_queue_num(QUEUE_SIZE as u32);
+            // SAFETY: only the addresses of the parts are taken.
+            let [desc, avail, used] = unsafe {
+                [&raw const (*queue).desc as u64, &raw const (*queue).avail as u64, &raw const (*queue).used as u64]
+            }
+            .map(bus_of);
+            if version == 1 {
+                self.mmio.set_queue_align(4096);
+                self.mmio.set_queue_pfn(queue_page_number(desc)?);
+            } else {
+                self.mmio.set_queue_desc(desc);
+                self.mmio.set_queue_avail(avail);
+                self.mmio.set_queue_used(used);
+                self.mmio.set_queue_ready(true);
+            }
+        }
+        self.mmio.driver_ok();
+        Ok(())
     }
 
-    fence(Ordering::SeqCst);
-
-    let previous_used_idx = completion.last_used_idx.load(Ordering::Acquire) as u16;
-    let used_idx = unsafe { read_volatile(&(*queue).used.idx) };
-    if used_idx == previous_used_idx {
-        return;
+    /// Send one control request and wait for its answer. After one that got none
+    /// the device can still use the request's memory, so there is no other until
+    /// `reset`.
+    fn control(&mut self, request: &[u32]) -> Result<(), &'static str> {
+        if self.asked {
+            return Err("it has yet to answer a control request");
+        }
+        let memory = MEMORY.0.get();
+        // SAFETY: the device has no control request, so this memory is ours.
+        unsafe {
+            for (word, &value) in (*memory).request.iter_mut().zip(request) {
+                write_volatile(word, value);
+            }
+            write_volatile(&raw mut (*memory).response, 0);
+            (*memory).control.desc[0] = Descriptor {
+                addr: bus_of(&raw const (*memory).request as u64),
+                len: core::mem::size_of_val(request) as u32,
+                flags: NEXT,
+                next: 1,
+            };
+            (*memory).control.desc[1] =
+                Descriptor { addr: bus_of(&raw const (*memory).response as u64), len: 4, flags: WRITE, next: 0 };
+            offer(&raw mut (*memory).control, 0);
+        }
+        self.asked = true;
+        self.mmio.notify_queue(CONTROL);
+        let until = now_ns() + CONTROL_TIMEOUT_NS;
+        // SAFETY: as in `take_used`.
+        while take_used(unsafe { &raw const (*memory).control }, &mut self.answered).is_none() {
+            if now_ns() >= until {
+                return Err("no answer to a control request");
+            }
+            crate::sound::wait(Some(until));
+        }
+        self.asked = false;
+        // SAFETY: the device is done with the response.
+        match unsafe { read_volatile(&raw const (*memory).response) } {
+            OK => Ok(()),
+            _ => Err("a control request was refused"),
+        }
     }
-    // The entry below the index is read after it (Virtio 1.2, 2.7.14).
-    super::barrier::read();
 
-    let ring_index = (previous_used_idx % 16) as usize;
-    let used_elem = unsafe { read_volatile(&(*queue).used.ring[ring_index]) };
-    completion
-        .last_used_idx
-        .store(used_idx as u32, Ordering::Release);
-    completion.complete_desc(used_elem.id as u16);
+    /// Set the stream up, after which it takes buffers.
+    pub fn prepare(&mut self) -> Result<(), &'static str> {
+        self.control(&[
+            SET_PARAMS,
+            0,
+            PERIOD_BYTES * BUFFERS as u32,
+            PERIOD_BYTES,
+            0,
+            u32::from_le_bytes([CHANNELS, FORMAT_S16, RATE_48000, 0]),
+        ])?;
+        self.control(&[PREPARE, 0])
+    }
+
+    pub fn start(&mut self) -> Result<(), &'static str> {
+        self.control(&[START, 0])
+    }
+
+    /// Stop the stream and take back what it holds.
+    pub fn stop(&mut self) -> Result<(), &'static str> {
+        self.control(&[STOP, 0])?;
+        self.control(&[RELEASE, 0])?;
+        self.reclaim();
+        if self.held == 0 { Ok(()) } else { Err("it kept samples of a released stream") }
+    }
+
+    /// How many buffers the device holds.
+    pub fn holds(&self) -> u32 {
+        self.held.count_ones()
+    }
+
+    /// A buffer that the device does not hold.
+    pub fn free(&self) -> Option<usize> {
+        (0..BUFFERS).find(|buffer| self.held & 1 << buffer == 0)
+    }
+
+    /// The samples of a free buffer.
+    pub fn period(&mut self, buffer: usize) -> &mut [Frame; PERIOD] {
+        assert!(self.held & 1 << buffer == 0, "the device holds this buffer");
+        // SAFETY: the device does not hold it, and `self` is the one owner.
+        unsafe { &mut (*MEMORY.0.get()).periods[buffer] }
+    }
+
+    /// Give the device a buffer to play after those it holds.
+    pub fn queue(&mut self, buffer: usize) {
+        let memory = MEMORY.0.get();
+        let head = buffer * CHAIN;
+        // SAFETY: the device does not hold the buffer's descriptors.
+        unsafe {
+            let part = |addr: u64, len: u32, flags: u16, next: usize| Descriptor {
+                addr: bus_of(addr),
+                len,
+                flags,
+                next: next as u16,
+            };
+            let desc = &raw mut (*memory).transmit.desc;
+            (*desc)[head] = part(&raw const (*memory).stream as u64, 4, NEXT, head + 1);
+            (*desc)[head + 1] = part(&raw const (*memory).periods[buffer] as u64, PERIOD_BYTES, NEXT, head + 2);
+            (*desc)[head + 2] = part(&raw const (*memory).status[buffer] as u64, 8, WRITE, 0);
+            offer(&raw mut (*memory).transmit, head);
+        }
+        self.held |= 1 << buffer;
+        self.mmio.notify_queue(TRANSMIT);
+    }
+
+    /// Take back the buffers the device has played. Whether there were any. A
+    /// buffer that it does not hold, as one from before a reset, is no news.
+    pub fn reclaim(&mut self) -> bool {
+        let before = self.held;
+        // SAFETY: as in `take_used`.
+        while let Some(head) = take_used(unsafe { &raw const (*MEMORY.0.get()).transmit }, &mut self.returned) {
+            self.held &= !(1u8.checked_shl((head / CHAIN) as u32).unwrap_or(0));
+        }
+        self.held != before
+    }
 }

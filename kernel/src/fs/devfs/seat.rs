@@ -7,7 +7,7 @@
 //! gives the seat to an account and, in the same call, takes back the rights
 //! non-root processes hold through it: the compositor claim ends, each
 //! non-root display owner is popped, each input reader opened before it
-//! reads end of file, and the sound stream is stopped.
+//! reads end of file, and each `/dev/sound` opened before it falls silent.
 //!
 //! A right is checked when it is taken, and checked again once it is held
 //! (`Admission::holds`): an assignment raises the generation before it takes
@@ -127,7 +127,7 @@ fn reassign(uid: u32, gid: u32, mode: u32) {
     crate::window::ops::seat_revoked();
     revoke_display();
     crate::input::stream::seat_revoked();
-    stop_sound();
+    // `crate::sound` asks each voice's admission before every period it mixes.
 }
 
 /// Pop each display owner whose thread group is not root's, as if it had
@@ -174,12 +174,4 @@ pub fn group_is_root(group: u64) -> bool {
         })
     })
     .unwrap_or(false)
-}
-
-/// Stop the PCM stream; the next initialization sets it up again.
-pub fn stop_sound() {
-    #[cfg(target_arch = "aarch64")]
-    let _ = crate::drivers::virtio::sound_mmio::stop_stream();
-    #[cfg(target_arch = "x86_64")]
-    let _ = crate::drivers::virtio::sound::stop_stream();
 }

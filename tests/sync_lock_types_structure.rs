@@ -158,7 +158,7 @@ fn raw_lock_files() -> BTreeSet<String> {
 
 /// The files that still use raw spin locks at E2.6a, by path under
 /// `kernel/src/`. E2.6b onward removes entries as each subsystem migrates.
-/// E2.7 removed `keyboard.rs` and `drivers/virtio/sound.rs`, whose locks
+/// E2.7 removed `keyboard.rs`, whose lock
 /// x86 interrupt handlers take (the ISR inventory below). DEV-61 removed
 /// `drivers/ahci/mod.rs`: the R240 trial kernel c2e39f77 stalled before init
 /// because the watchdog feeder, pinned to CPU 0 at depth 0, was preempted
@@ -495,7 +495,7 @@ fn the_census_sees_each_spelling() {
 // handler can land in a syscall on its own CPU. A handler that waits for a
 // lock the interrupted syscall holds waits for good. So each lock an x86 ISR
 // takes is an `IrqSpinLock`, whose holders mask local interrupts, and the
-// inventory below pins its 8 acquisitions.
+// inventory below pins its 5 acquisitions.
 //
 // Scope. ARM64 syscalls already run with interrupts enabled, so the code ARM64
 // interrupts reach is already exposed to them (§4.3). The inventory is the x86
@@ -514,11 +514,8 @@ fn the_census_sees_each_spelling() {
 // `check_need_resched_and_switch` reaches is checked separately: it returns
 // before scheduling when it interrupts a braked syscall.
 //
-// Red on the tree before E2.7: virtio-sound's `SOUND_DEVICE` was a raw
-// `spin::Mutex` the IRQ 10/11 handler locked, and which `sys_audio_*` took
-// with interrupts enabled; virtio-blk's `engine` and `BLOCK_DEVICES`, and the
-// keyboard decoder and the sound queues, were raw locks masked by hand or not
-// at all.
+// Red on the tree before E2.7: virtio-blk's `engine` and `BLOCK_DEVICES`, and
+// the keyboard decoder, were raw locks masked by hand or not at all.
 
 /// A source file an x86 ISR runs, and the functions in it the ISR reaches.
 struct IsrFile {
@@ -567,11 +564,6 @@ const ISR_FILES: &[IsrFile] = &[
         follow: true,
     },
     IsrFile { file: "kernel/src/drivers/nvme/mod.rs", functions: &["handle_interrupt", "drain_io_cq"], follow: true },
-    IsrFile {
-        file: "kernel/src/drivers/virtio/sound.rs",
-        functions: &["handle_interrupt", "drain_ctrl_completion", "drain_tx_completion"],
-        follow: true,
-    },
     IsrFile { file: "kernel/src/drivers/e1000/mod.rs", functions: &["handle_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/virtio/net_legacy.rs", functions: &["handle_interrupt"], follow: true },
     IsrFile { file: "kernel/src/drivers/rtl8139.rs", functions: &["handle_interrupt"], follow: true },
@@ -609,7 +601,7 @@ enum Shape {
 struct IsrLock {
     file: &'static str,
     function: &'static str,
-    /// The receiver as written, e.g. `SOUND_DEVICE` or `self.engine`.
+    /// The receiver as written, e.g. `BLOCK_DEVICES` or `self.engine`.
     receiver: &'static str,
     acquire: &'static str,
     /// The file that declares the lock.
@@ -656,30 +648,6 @@ const ISR_LOCKS: &[IsrLock] = &[
         receiver: "BLOCK_DEVICES",
         acquire: "lock",
         declared_in: "kernel/src/drivers/virtio/block.rs",
-        shape: Shape::Irq,
-    },
-    IsrLock {
-        file: "kernel/src/drivers/virtio/sound.rs",
-        function: "get_device",
-        receiver: "SOUND_DEVICE",
-        acquire: "lock",
-        declared_in: "kernel/src/drivers/virtio/sound.rs",
-        shape: Shape::Irq,
-    },
-    IsrLock {
-        file: "kernel/src/drivers/virtio/sound.rs",
-        function: "drain_ctrl_completion",
-        receiver: "self.ctrl_queue",
-        acquire: "try_lock",
-        declared_in: "kernel/src/drivers/virtio/sound.rs",
-        shape: Shape::Irq,
-    },
-    IsrLock {
-        file: "kernel/src/drivers/virtio/sound.rs",
-        function: "drain_tx_completion",
-        receiver: "self.tx_queue",
-        acquire: "try_lock",
-        declared_in: "kernel/src/drivers/virtio/sound.rs",
         shape: Shape::Irq,
     },
 ];
@@ -941,17 +909,17 @@ fn x86_isr_locks_are_irq_spin_locks() {
 
 #[test]
 fn the_isr_lock_type_rule_is_not_vacuous() {
-    let sound = "kernel/src/drivers/virtio/sound.rs";
+    let block = "kernel/src/drivers/virtio/block.rs";
     let mutant = |rel: &str| {
         let code = read_repo(rel);
-        if rel != sound {
+        if rel != block {
             return code;
         }
-        let at = code.find("static SOUND_DEVICE:").expect("SOUND_DEVICE");
+        let at = code.find("static BLOCK_DEVICES:").expect("BLOCK_DEVICES");
         let end = at + code[at..].find('=').unwrap();
-        format!("{}static SOUND_DEVICE: Mutex<Option<Arc<VirtioSoundDevice>>> {}", &code[..at], &code[end..])
+        format!("{}static BLOCK_DEVICES: Mutex<Vec<Arc<VirtioBlockDevice>>> {}", &code[..at], &code[end..])
     };
-    assert!(isr_lock_type_failures(&mutant).iter().any(|f| f.contains("SOUND_DEVICE")));
+    assert!(isr_lock_type_failures(&mutant).iter().any(|f| f.contains("BLOCK_DEVICES")));
     let added = |rel: &str| {
         let code = read_repo(rel);
         if rel != "kernel/src/drivers/e1000/mod.rs" {

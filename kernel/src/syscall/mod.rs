@@ -39,7 +39,6 @@ pub mod personality;
 pub mod sched;
 pub mod sched_attr;
 pub mod seccomp;
-pub mod audio;
 pub(crate) mod blocking_io;
 #[cfg(feature = "boot_tests")]
 pub mod blocking_io_oracle;
@@ -234,9 +233,6 @@ pub enum SyscallNumber {
     #[cfg(target_arch = "x86_64")]
     FbMmap,
     GetMousePos,
-    // Audio syscalls (Breenix-specific)
-    AudioInit,
-    AudioWrite,
     // Display takeover (Breenix-specific)
     TakeOverDisplay,
     GiveBackDisplay,
@@ -439,9 +435,6 @@ impl SyscallNumber {
             411 => Some(Self::FbDraw),
             412 => Some(Self::FbMmap),
             413 => Some(Self::GetMousePos),
-            // Audio syscalls (Breenix-specific)
-            420 => Some(Self::AudioInit),
-            421 => Some(Self::AudioWrite),
             431 => Some(Self::TakeOverDisplay),
             432 => Some(Self::GiveBackDisplay),
             // Process spawning (Breenix-specific)
@@ -599,9 +592,6 @@ impl SyscallNumber {
             403 => Some(Self::Ptsname),
             // Graphics syscalls (Breenix-specific)
             413 => Some(Self::GetMousePos),
-            // Audio syscalls (Breenix-specific)
-            420 => Some(Self::AudioInit),
-            421 => Some(Self::AudioWrite),
             431 => Some(Self::TakeOverDisplay),
             432 => Some(Self::GiveBackDisplay),
             // Process spawning (Breenix-specific)

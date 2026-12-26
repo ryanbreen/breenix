@@ -44,6 +44,9 @@ pub enum DeviceType {
     /// /dev/seat0 - the console seat, whose owner the display, the input
     /// event reader and sound admit (`seat`)
     Seat,
+    /// /dev/sound - samples to play, mixed with every other program's
+    /// (`crate::sound`)
+    Sound,
     /// /dev/ptmx - pseudo-terminal multiplexor: each open makes a new master
     Ptmx,
     /// /dev/tty0 - the foreground virtual terminal at each operation
@@ -120,6 +123,7 @@ impl DeviceType {
             DeviceType::Tty => 5,
             DeviceType::Rtc => 6,
             DeviceType::Seat => 53,
+            DeviceType::Sound => 55,
             DeviceType::Ptmx => 7,
             DeviceType::Tty0 => 8,
             DeviceType::Vt(n) => 10 + *n as u64,
