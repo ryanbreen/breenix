@@ -22,13 +22,16 @@ pub mod syscall {
     #[cfg(test)]
     include!(concat!(env!("OUT_DIR"), "/syscall.rs"));
 }
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 // The signal state carries the thread's entry hook. The filters' own tests are
 // in tools/process-needs-host-tests.
 #[allow(dead_code)]
 #[path = "../../../kernel/src/process/seccomp.rs"]
 pub mod seccomp;
 pub mod process {
-    pub use crate::seccomp;
+    pub use crate::{capability, seccomp};
     #[cfg(test)]
     pub use crate::restartable_wait::manager;
 }

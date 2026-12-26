@@ -1,18 +1,17 @@
 //! Capability cases for the users suite (K50, `docs/users/capabilities.md`):
 //! no_new_privs across fork, clone, spawn, and exec, and the capability sets
-//! that report the euid-0 model through capget(2), capset(2), prctl(2), and
-//! `/proc/<pid>/status`. Request numbers are the rust-lang libc crate's; the
+//! through capget(2), capset(2), prctl(2), exec, and `/proc/<pid>/status`. Request numbers are the rust-lang libc crate's; the
 //! versions and structures are capget(2)'s.
-use super::suite_sched_needs::{cat_after_exec, in_child, read_text};
+use super::suite_sched_needs::{cat_after_exec, in_child, read_text, run_after_exec};
 use super::{
-    as_account, become_account, exec, gettid, helper_copy, helper_report, ids, ok, pid, read_all, refused, report_is, sc,
+    as_account, become_account, chown, exec, gettid, helper_copy, helper_report, ids, ok, pid, read_all, refused, report_is, sc,
     setresuid, setuid, wait, want, with_thread, Checked, Dir, A, EPERM, ESRCH, KEEP, SIGKILL, UA, UB, UG,
 };
 use breenix_suite::suite::{CaseError, CaseResult};
 use libbreenix::io;
 use libbreenix::process::{
-    self, ForkResult, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_CAP_AMBIENT, PR_GET_NO_NEW_PRIVS, PR_GET_SECUREBITS,
-    PR_SET_NO_NEW_PRIVS, PR_SET_SECUREBITS,
+    self, ForkResult, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_CAP_AMBIENT, PR_GET_KEEPCAPS, PR_GET_NO_NEW_PRIVS,
+    PR_GET_SECUREBITS, PR_SET_KEEPCAPS, PR_SET_NO_NEW_PRIVS, PR_SET_SECUREBITS,
 };
 use libbreenix::syscall::nr;
 use std::collections::HashMap;
@@ -22,8 +21,15 @@ const EINVAL: i64 = 22;
 /// _LINUX_CAPABILITY_VERSION_1 and _3 (capget(2)).
 const V1: u32 = 0x1998_0330;
 const V3: u32 = 0x2008_0522;
-/// The last capability, and the two data words of a full set.
+/// CAP_CHOWN and CAP_SYS_ADMIN.
+const CHOWN: u64 = 0;
+const SYS_ADMIN: u64 = 21;
+/// CAP_SYSLOG in the second word, and syslog(2)'s SYSLOG_ACTION_SIZE_UNREAD.
+const SYSLOG_HIGH: u32 = 1 << (34 - 32);
+const SIZE_UNREAD: u64 = 10;
+/// The last capability.
 const LAST_CAP: u64 = 40;
+/// The two data words of a full set.
 const FULL: [u32; 2] = [u32::MAX, 0x1ff];
 /// PR_CAP_AMBIENT's operations (libc crate).
 const IS_SET: u64 = 1;
@@ -246,19 +252,13 @@ pub(super) fn capget_sets() -> CaseResult {
     })
 }
 
-/// Requests the euid-0 model cannot honour are refused and leave the sets alone:
-/// root's partial sets and securebits (EINVAL), its bounding-set drops
-/// (EPERM), and each addition by a user (EPERM).
+/// Requests that capabilities(7) refuses, to root and to a user. None of them
+/// changes a set.
 pub(super) fn cap_refusals() -> CaseResult {
-    let less = |bit: u32| [[ROOT[0][0] & !(1 << bit), ROOT[0][1] & !(1 << bit), 0], ROOT[1]];
     as_account(None, || {
         ok("capset of root's own sets", capset(V3, 0, ROOT))?;
         ok("capset by thread ID", capset(V3, gettid() as i32, ROOT))?;
         ok("capset by process ID", capset(V3, pid(), ROOT))?;
-        refused("root dropping one capability", capset(V3, 0, less(21)), EINVAL)?;
-        refused("root dropping each capability", capset(V3, 0, NONE), EINVAL)?;
-        refused("root's version 1 call, which drops those from 32", capset(V1, 0, ROOT), EINVAL)?;
-        refused("root's inheritable capability", capset(V3, 0, [[ROOT[0][0], ROOT[0][1], 1], ROOT[1]]), EINVAL)?;
         refused("effective without permitted", capset(V3, 0, [[1, 0, 0], [0; 3]]), EPERM)?;
         refused("capset on init", capset(V3, 1, ROOT), EPERM)?;
         refused("an unknown version", capset(5, 0, ROOT), EINVAL)?;
@@ -270,16 +270,10 @@ pub(super) fn cap_refusals() -> CaseResult {
             want(prctl(PR_CAP_AMBIENT, [IS_SET, cap, 0, 0]) == 0, format!("capability {cap} is in the ambient set"))?;
         }
         refused("PR_CAPBSET_READ past the last", prctl(PR_CAPBSET_READ, [LAST_CAP + 1, 0, 0, 0]), EINVAL)?;
-        refused("root's PR_CAPBSET_DROP", prctl(PR_CAPBSET_DROP, [21, 0, 0, 0]), EPERM)?;
         refused("root's PR_CAPBSET_DROP past the last", prctl(PR_CAPBSET_DROP, [LAST_CAP + 1, 0, 0, 0]), EINVAL)?;
-        want(prctl(PR_CAPBSET_READ, [21, 0, 0, 0]) == 1, "a refused PR_CAPBSET_DROP dropped the capability")?;
         refused("PR_CAP_AMBIENT_IS_SET past the last", prctl(PR_CAP_AMBIENT, [IS_SET, LAST_CAP + 1, 0, 0]), EINVAL)?;
-        refused("PR_CAP_AMBIENT_RAISE", prctl(PR_CAP_AMBIENT, [RAISE, 0, 0, 0]), EPERM)?;
-        ok("PR_CAP_AMBIENT_LOWER", prctl(PR_CAP_AMBIENT, [LOWER, 0, 0, 0]))?;
-        ok("PR_CAP_AMBIENT_CLEAR_ALL", prctl(PR_CAP_AMBIENT, [CLEAR_ALL, 0, 0, 0]))?;
-        want(prctl(PR_GET_SECUREBITS, [0; 4]) == 0, "the securebits are not 0")?;
-        ok("PR_SET_SECUREBITS 0", prctl(PR_SET_SECUREBITS, [0; 4]))?;
-        refused("PR_SET_SECUREBITS SECBIT_NOROOT", prctl(PR_SET_SECUREBITS, [1, 0, 0, 0]), EINVAL)?;
+        refused("raising what is not inheritable", prctl(PR_CAP_AMBIENT, [RAISE, CHOWN, 0, 0]), EPERM)?;
+        refused("securebits past the last", prctl(PR_SET_SECUREBITS, [1 << 8, 0, 0, 0]), EINVAL)?;
         want(prctl(PR_GET_SECUREBITS, [0; 4]) == 0, "a refused PR_SET_SECUREBITS set a bit")?;
         want(capget(V3, 0) == (0, V3, ROOT), "a refused request changed root's sets")
     })?;
@@ -287,9 +281,91 @@ pub(super) fn cap_refusals() -> CaseResult {
         ok("capset of a user's own empty sets", capset(V3, 0, NONE))?;
         refused("a user's capset of root's sets", capset(V3, 0, ROOT), EPERM)?;
         refused("a user's inheritable capability", capset(V3, 0, [[0, 0, 1], [0; 3]]), EPERM)?;
-        refused("a user's PR_CAPBSET_DROP", prctl(PR_CAPBSET_DROP, [21, 0, 0, 0]), EPERM)?;
+        refused("a user's PR_CAPBSET_DROP", prctl(PR_CAPBSET_DROP, [SYS_ADMIN, 0, 0, 0]), EPERM)?;
         refused("a user's PR_SET_SECUREBITS", prctl(PR_SET_SECUREBITS, [0; 4]), EPERM)?;
         want(capget(V3, 0) == (0, V3, NONE), "a refused request changed a user's sets")?;
         refused("setuid(0) after a refused capset", setuid(0), EPERM)
+    })
+}
+
+/// The first data word of these sets, with the second one empty.
+fn low(effective: u32, permitted: u32, inheritable: u32) -> Data {
+    [[effective, permitted, inheritable], [0; 3]]
+}
+
+/// A capability that root gives up is one that the kernel's checks miss, a permitted
+/// one can be made effective again, and one that left the permitted set
+/// is gone until an exec, which the bounding set limits.
+pub(super) fn cap_changes() -> CaseResult {
+    let dir = Dir::new("caps", 0o755, 0, 0)?;
+    let file = dir.file("f", 0, 0, 0o644, b"x")?;
+    as_account(None, || {
+        ok("chown with CAP_CHOWN", chown(&file, UA, UA))?;
+        ok("making CAP_CHOWN ineffective", capset(V3, 0, [[FULL[0] & !(1 << CHOWN), FULL[0], 0], ROOT[1]]))?;
+        refused("root's chown without CAP_CHOWN", chown(&file, UB, UB), EPERM)?;
+        ok("making it effective again", capset(V3, 0, ROOT))?;
+        ok("chown with CAP_CHOWN again", chown(&file, UB, UB))?;
+
+        ok("PR_CAPBSET_DROP", prctl(PR_CAPBSET_DROP, [CHOWN, 0, 0, 0]))?;
+        want(prctl(PR_CAPBSET_READ, [CHOWN, 0, 0, 0]) == 0, "the dropped capability is still in the bounding set")?;
+        ok("chown after the drop, which leaves the other sets", chown(&file, UA, UA))?;
+        let after = cat_after_exec("/proc/self/status")?;
+        for key in ["CapPrm", "CapEff", "CapBnd"] { shows(&after, key, "000001fffffffffe")?; }
+
+        // The kernel's log is CAP_SYSLOG's alone.
+        for (what, words, may) in [("CAP_SYS_ADMIN", [1 << SYS_ADMIN, 0], false), ("CAP_SYSLOG", [0, SYSLOG_HIGH], true)] {
+            ok("one effective capability", capset(V3, 0, [[words[0], FULL[0], 0], [words[1], FULL[1], 0]]))?;
+            let unread = sc(nr::SYSLOG, &[SIZE_UNREAD, 0, 0]);
+            want(if may { unread >= 0 } else { unread == -EPERM }, format!("the size of the log with {what} alone gave {unread}"))?;
+        }
+
+        ok("giving up each capability", capset(V3, 0, NONE))?;
+        refused("root's chown without a capability", chown(&file, UB, UB), EPERM)?;
+        refused("taking one back", capset(V3, 0, low(2, 2, 0)), EPERM)?;
+        refused("PR_CAPBSET_DROP without CAP_SETPCAP", prctl(PR_CAPBSET_DROP, [SYS_ADMIN, 0, 0, 0]), EPERM)?;
+        refused("setgroups without CAP_SETGID", super::setgroups(&[UB]), EPERM)
+    })
+}
+
+/// A user keeps a capability over the change of user ID with
+/// PR_SET_KEEPCAPS and over an exec with the ambient set, has that one and no other,
+/// and loses it with the ambient set or in a set-ID exec.
+pub(super) fn cap_ambient() -> CaseResult {
+    const NO: &str = "0000000000000000";
+    const ONE: &str = "0000000000000001";
+    let dir = Dir::new("ambient", 0o755, 0, 0)?;
+    let file = dir.file("f", 0, 0, 0o644, b"x")?;
+    let set_id = dir.path("cat");
+    std::fs::copy("/bin/cat", &set_id).map_err(|e| CaseError::from(format!("{set_id}: {e}")))?;
+    as_account(None, || {
+        ok("chown of the set-ID program", chown(&set_id, UB, UB))?;
+        ok("its set-user-ID bit", super::chmod(&set_id, 0o4755))?;
+        want(prctl(PR_GET_KEEPCAPS, [0; 4]) == 0, "keep-capabilities was set")?;
+        refused("PR_SET_KEEPCAPS 2", prctl(PR_SET_KEEPCAPS, [2, 0, 0, 0]), EINVAL)?;
+        ok("PR_SET_KEEPCAPS", prctl(PR_SET_KEEPCAPS, [1, 0, 0, 0]))?;
+        ok("setresuid", setresuid(UA, UA, UA))?;
+        want(capget(V3, 0) == (0, V3, TOGGLED), "the kept sets are not permitted ones alone")?;
+        refused("chown with a permitted capability alone", chown(&file, UA, UA), EPERM)?;
+        ok("one capability of the kept ones", capset(V3, 0, low(1, 1, 1)))?;
+        ok("a user's chown with CAP_CHOWN", chown(&file, UA, UA))?;
+        refused("setuid(0) without CAP_SETUID", setuid(0), EPERM)?;
+
+        let lines = |status: &str, one: &str, ambient: &str| -> Checked {
+            shows(status, "CapInh", ONE)?;
+            shows(status, "CapPrm", one)?;
+            shows(status, "CapEff", one)?;
+            shows(status, "CapAmb", ambient)
+        };
+        lines(&cat_after_exec("/proc/self/status")?, NO, NO)?;
+        ok("PR_CAP_AMBIENT_RAISE", prctl(PR_CAP_AMBIENT, [RAISE, CHOWN, 0, 0]))?;
+        refused("raising what is not permitted", prctl(PR_CAP_AMBIENT, [RAISE, SYS_ADMIN, 0, 0]), EPERM)?;
+        want(prctl(PR_CAP_AMBIENT, [IS_SET, CHOWN, 0, 0]) == 1, "the raised capability is not in the ambient set")?;
+        lines(&cat_after_exec("/proc/self/status")?, ONE, ONE)?;
+        lines(&run_after_exec(&set_id, "/proc/self/status")?, NO, NO)?;
+        ok("PR_CAP_AMBIENT_LOWER", prctl(PR_CAP_AMBIENT, [LOWER, CHOWN, 0, 0]))?;
+        lines(&cat_after_exec("/proc/self/status")?, NO, NO)?;
+        ok("PR_CAP_AMBIENT_RAISE again", prctl(PR_CAP_AMBIENT, [RAISE, CHOWN, 0, 0]))?;
+        ok("PR_CAP_AMBIENT_CLEAR_ALL", prctl(PR_CAP_AMBIENT, [CLEAR_ALL, 0, 0, 0]))?;
+        want(prctl(PR_CAP_AMBIENT, [IS_SET, CHOWN, 0, 0]) == 0, "PR_CAP_AMBIENT_CLEAR_ALL left a capability")
     })
 }

@@ -33,7 +33,7 @@ pub(crate) fn sys_cpu_progress(action: u64) -> SyscallResult {
     }
     let root = super::thread::current_thread_signals()
         .and_then(|signals| signals.mirror.identity())
-        .is_some_and(|identity| identity.euid == 0);
+        .is_some_and(|identity| identity.has(crate::process::capability::SYS_ADMIN));
     if !root {
         return SyscallResult::Err(EPERM as u64);
     }

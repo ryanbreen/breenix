@@ -31,9 +31,8 @@ pub(crate) fn check_parent_access(
     }
     if let Some(owner) = owner {
         if parent.permissions() & 0o1000 != 0
-            && cred.euid != 0
             && cred.euid != parent.uid
-            && cred.euid != owner
+            && !cred.owns(owner)
         {
             return Err(1); // Linux sticky-directory unlink: EPERM.
         }
@@ -61,7 +60,7 @@ pub(crate) fn check_parent_edit(
 }
 pub(crate) fn creation_mode(mode: u32, cred: &Credentials, gid: u32, inherit_setgid: bool) -> u16 {
     let mut bits = (mode & 0o7777 & !cred.umask) as u16;
-    if cred.euid != 0 && !cred.in_group(gid) {
+    if !cred.has(crate::process::capability::FSETID) && !cred.in_group(gid) {
         bits &= !0o2000;
     }
     if inherit_setgid {
@@ -96,10 +95,7 @@ pub(crate) fn creation_mode_in(
 mod tests {
     use super::*;
     fn cred(uid: u32, gid: u32) -> Credentials {
-        let mut cred = Credentials::kernel();
-        cred.euid = uid;
-        cred.egid = gid;
-        cred
+        Credentials::user(uid, gid)
     }
     #[test]
     fn creation_requires_write_and_search_in_the_selected_class() {
@@ -110,7 +106,7 @@ mod tests {
         }
         parent.mode = 0o040733;
         assert_eq!(check_parent_access(parent, 2, &cred(11, 20), None, None), Ok(20));
-        assert_eq!(check_parent_access(parent, 0, &cred(0, 0), None, None), Err(2));
+        assert_eq!(check_parent_access(parent, 0, &Credentials::kernel(), None, None), Err(2));
     }
     #[test]
     fn sticky_unlink_allows_root_parent_owner_and_target_owner() {
@@ -119,9 +115,11 @@ mod tests {
             check_parent_access(parent, 2, &cred(11, 21), Some(12), None),
             Err(1)
         );
-        for uid in [0, 10, 12] {
-            assert!(check_parent_access(parent, 2, &cred(uid, 21), Some(12), None).is_ok());
+        for cred in [Credentials::kernel(), cred(10, 21), cred(12, 21)] {
+            assert!(check_parent_access(parent, 2, &cred, Some(12), None).is_ok());
         }
+        // The user ID alone is not CAP_FOWNER.
+        assert_eq!(check_parent_access(parent, 2, &cred(0, 21), Some(12), None), Err(1));
         assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None, None), Ok(21));
     }
     #[test]
@@ -137,7 +135,7 @@ mod tests {
     fn flagged_parents_refuse_entry_edits_even_to_root() {
         use crate::fs::attrs::inode_flags::{APPEND, IMMUTABLE};
         let parent = |flags| crate::fs::vfs::NodeAttrs { attrs: InodeAttrs::new(0o040777, 10, 20), nlink: 2, flags };
-        let root = cred(0, 0);
+        let root = Credentials::kernel();
         assert_eq!(check_parent_edit(&parent(0), &root, Some(12), None), Ok(0));
         // ioctl_iflags(2): an immutable directory refuses adding and removing
         // an entry; an append-only one adds entries and refuses removing one.

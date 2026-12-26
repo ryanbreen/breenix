@@ -7,7 +7,7 @@
 //!
 //! Pure: tools/loop-host-tests compiles this file.
 
-use crate::syscall::errno::{EINVAL, EPERM};
+use crate::syscall::errno::EINVAL;
 
 // On an open loop device.
 pub const LOOP_SET_FD: u64 = 0x4C00;
@@ -175,9 +175,4 @@ pub fn block_size(size: u64) -> Result<u32, i32> {
         512 | 1024 | 2048 | 4096 => Ok(size as u32),
         _ => Err(EINVAL),
     }
-}
-
-/// A loop request is root's alone (capabilities(7), CAP_SYS_ADMIN).
-pub fn admit(euid: u32) -> Result<(), i32> {
-    if euid == 0 { Ok(()) } else { Err(EPERM) }
 }

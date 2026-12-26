@@ -42,6 +42,8 @@ pub struct Caller {
     pub tid: u64,
     pub tgid: u64,
     pub euid: u32,
+    /// CAP_SYS_ADMIN.
+    pub admin: bool,
 }
 
 impl Caller {
@@ -52,14 +54,17 @@ impl Caller {
                 tid,
                 tgid: process.thread_group_id.unwrap_or(pid.as_u64()),
                 euid: process.cred.euid,
+                admin: process.cred.has(crate::process::capability::SYS_ADMIN),
             })
         })
         .flatten()
         .ok_or(ESRCH)
     }
 
+    /// Whether the caller administers the windows of others: CAP_SYS_ADMIN, which
+    /// root has until it gives it up.
     pub fn is_root(&self) -> bool {
-        self.euid == 0
+        self.admin
     }
 }
 

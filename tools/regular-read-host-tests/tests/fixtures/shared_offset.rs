@@ -57,7 +57,7 @@ mod fs {
         pub struct Credentials;
         impl Credentials {
             pub fn current(_: bool) -> Result<Self, u64> { Ok(Self) }
-            pub fn privileged(&self) -> bool { false }
+            pub fn has(&self, _capability: u32) -> bool { false }
         }
     }
     pub mod ufs {
@@ -292,6 +292,7 @@ fn assert_unlocked() { PM_LOCKED.with(|locked| assert!(!locked.get())); }
 
 mod process {
     use super::*;
+    pub mod capability { pub const FSETID: u32 = 4; }
     pub struct ManagerGuard(Option<Process>);
     pub struct Process { pub fd_table: FdTable }
     pub struct FdTable(FileDescriptor);

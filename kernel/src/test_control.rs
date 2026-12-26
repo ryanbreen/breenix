@@ -149,7 +149,7 @@ fn caller_is_root() -> bool {
     crate::process::with_process_manager(|manager| {
         manager
             .find_process_by_thread(tid)
-            .is_some_and(|(_, process)| process.cred.euid == 0)
+            .is_some_and(|(_, process)| process.cred.has(crate::process::capability::SYS_ADMIN))
     })
     .unwrap_or(false)
 }

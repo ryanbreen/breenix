@@ -1,5 +1,6 @@
 //! Clock queries outside the precision syscall path.
 use super::{time::Timespec, userptr, ErrorCode, SyscallResult};
+use crate::process::privilege::{require, Operation};
 
 /// CLOCK_THREAD_CPUTIME_ID (3) and CLOCK_PROCESS_CPUTIME_ID (2): the user
 /// and system nanoseconds kept at kernel entry and exit, the counters the
@@ -78,7 +79,7 @@ pub fn sys_adjtimex(ptr: u64) -> SyscallResult {
     let mut tx: [i64; 26] = match userptr::copy_from_user(ptr as *const [i64; 26]) {
         Ok(tx) => tx, Err(e) => return SyscallResult::Err(e),
     };
-    let root = matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0));
+    let root = require(Operation::Clock).is_ok();
     let changes = !matches!(tx[0] as u32, 0 | crate::time::ADJ_READ);
     let state = match crate::time::adjtimex(&mut tx, root) {
         Ok(state) => state,

@@ -11585,7 +11585,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             ROOT_EPOCH | ROOT_FREEZE | ROOT_THAW => {
                 if request != ROOT_EPOCH
                     && !crate::fs::permissions::Credentials::current(false)
-                        .map_err(|error| Errno(error as i32))?.privileged()
+                        .map_err(|error| Errno(error as i32))?.has(crate::process::capability::SYS_ADMIN)
                 {
                     return Err(Errno(EPERM));
                 }

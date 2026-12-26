@@ -6,6 +6,7 @@ use std::{
 };
 
 pub mod process {
+    pub use crate::capability;
     use super::*;
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct ProcessId(u64);

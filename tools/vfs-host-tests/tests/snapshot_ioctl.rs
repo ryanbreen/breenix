@@ -1217,12 +1217,12 @@ fn reaper_waits_for_policy_then_drains_across_commits_and_never_reaps_at_shutdow
 }
 
 #[test]
-fn snapshot_mutation_gate_requires_root_but_status_does_not() {
+fn snapshot_mutation_gate_requires_sys_admin_but_status_does_not() {
     let source = include_str!("../../../kernel/src/syscall/ioctl.rs");
     let gate = source.split("if let Some(node) = node {").nth(1).unwrap()
         .split("return match node.filesystem.ioctl").next().unwrap();
     assert!(gate.contains("SCRUB_START | SCRUB_CANCEL | SNAPSHOT_CREATE | SNAPSHOT_DELETE"));
-    assert!(gate.contains("sys_geteuid(), SyscallResult::Ok(0)"));
+    assert!(gate.contains("&& require(Operation::Administer).is_err()"));
     assert!(gate.contains("return SyscallResult::Err(EPERM)"));
     assert!(!gate.contains("SNAPSHOT_STATUS"));
 }

@@ -149,5 +149,5 @@ pub(super) fn meminfo(out: &mut Text) -> Result<(), i32> {
 /// The errno for a MAP_HUGETLB or SHM_HUGETLB request made with `cred`
 /// (K70): EPERM without the privilege, else ENOMEM for the empty pool.
 pub fn huge_page_refusal(cred: &crate::fs::permissions::Credentials) -> u64 {
-    layout::huge_page_refusal(cred.privileged(), cred.in_group(layout::HUGETLB_SHM_GROUP))
+    layout::huge_page_refusal(cred.has(crate::process::capability::IPC_LOCK), cred.in_group(layout::HUGETLB_SHM_GROUP))
 }

@@ -402,7 +402,7 @@ mod heap_index;
 mod vfs_support;
 #[cfg(test)]
 pub use vfs_support::{
-    attrs, credentials, errno, fs, memory, permissions, process, syscall, syscall_errno, task,
+    attrs, capability, credentials, errno, fs, memory, permissions, process, syscall, syscall_errno, task,
     test_control, time, vfs,
 };
 #[cfg(test)]

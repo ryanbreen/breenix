@@ -386,7 +386,7 @@
         },
         {
           "id": "sched-attr",
-          "title": "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)"
+          "title": "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value past its RLIMIT_NICE (EPERM)"
         },
         {
           "id": "sched-clamp",
@@ -530,11 +530,19 @@
         },
         {
           "id": "capget",
-          "title": "capget and /proc/<pid>/status report a full set at effective user ID 0 and an empty one for a user, in the version 1 and 3 layouts"
+          "title": "capget and /proc/<pid>/status report a full set for root and an empty one for a user, in the version 1 and 3 layouts"
         },
         {
           "id": "cap-refusals",
-          "title": "Partial capability sets and securebits are refused for root (EINVAL), bounding-set drops and additions are refused (EPERM), and a refusal changes nothing"
+          "title": "Additions to the capability sets, bounding-set drops, and securebits that capabilities(7) refuses fail for root and for a user (EPERM, EINVAL), and a refusal changes nothing"
+        },
+        {
+          "id": "cap-changes",
+          "title": "Root without a capability is refused what it covers (EPERM), makes a permitted one effective again, cannot take back one it gave up, and gets no dropped one from an exec"
+        },
+        {
+          "id": "cap-ambient",
+          "title": "A user keeps one capability over a change of user ID with PR_SET_KEEPCAPS and over an exec with the ambient set, has no other, and loses it in a set-ID exec or with the ambient set"
         },
         {
           "id": "seccomp-errno",

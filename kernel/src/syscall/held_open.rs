@@ -70,7 +70,7 @@ fn check_acl(
     if flags & O_TRUNC != 0 {
         wanted |= 0o2;
     }
-    if cred.euid == 0 || cred.may_acl(attrs, acl, wanted) {
+    if cred.may_acl(attrs, acl, wanted) {
         Ok(())
     } else {
         Err(EACCES as u64)

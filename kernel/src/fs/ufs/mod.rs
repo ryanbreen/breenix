@@ -15,6 +15,7 @@ pub mod table;
 use crate::fs::vfs::{mount_ops, mount_request};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
+use crate::process::privilege::{require, Operation};
 use crate::syscall::{errno::*, userptr, SyscallResult};
 use crate::task::waitqueue::WaitQueue;
 use alloc::sync::Arc;
@@ -407,7 +408,7 @@ pub fn wake_deferred() {
 
 fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    args::require_root(cred.euid)?;
+    require(Operation::Administer)?;
     let request = mount_request::parse(flags)?;
     if request.operation != mount_request::Operation::New {
         return mount_ops::call(request, source, target, data, &cred);
@@ -428,7 +429,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         return Err(EINVAL as u64);
     }
     let fd = userptr::copy_from_user::<u32>(data as *const u32)?;
-    let fd = args::parse(cred.euid, &fstype, flags, &fd.to_ne_bytes())?;
+    let fd = args::parse(&fstype, flags, &fd.to_ne_bytes())?;
     let entry = crate::syscall::metadata::descriptor_entry(fd)?;
     if !entry.readable() || !entry.writable() {
         return Err(EBADF as u64);
@@ -491,7 +492,7 @@ mod detach;
 
 fn umount(target: u64, flags: u64) -> Result<(), u64> {
     let cred = crate::fs::permissions::Credentials::current(false)?;
-    args::require_root(cred.euid)?;
+    require(Operation::Administer)?;
     detach::validate_flags(flags)?;
     let raw = userptr::copy_path_bytes_from_user(target)?;
     let point = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?;

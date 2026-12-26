@@ -31,10 +31,7 @@ fn mount(disk: &Arc<Disk>, id: usize) -> Arc<BreenFs<YieldWait>> {
 }
 
 fn user(uid: u32, gid: u32) -> Credentials {
-    let mut cred = Credentials::kernel();
-    cred.euid = uid;
-    cred.egid = gid;
-    cred
+    Credentials::user(uid, gid)
 }
 
 /// An ACL xattr value (acl(5) entries in the published layout).

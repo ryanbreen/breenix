@@ -838,6 +838,7 @@ impl Process {
         self.signals.thread.mirror.set_identity(&crate::signal::types::Identity {
             uid: self.cred.uid,
             euid: self.cred.euid,
+            capabilities: self.cred.capabilities.effective(),
             suid: self.cred.suid,
             sid: self.sid.as_u64() as u32,
             tgid: self.thread_group_id.unwrap_or(id) as u32,

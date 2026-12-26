@@ -127,6 +127,9 @@ mod mount_ops_tests;
 
 #[path = "../../../kernel/src/fs/permissions.rs"]
 pub mod permissions;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 mod attribute_support;

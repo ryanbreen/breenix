@@ -20,16 +20,16 @@ class ScrubAbi(unittest.TestCase):
         self.assertIn('name = "breenfs"', (ROOT / 'userspace/programs/Cargo.toml').read_text())
         self.assertIn('"breenfs"', (ROOT / 'userspace/programs/build.sh').read_text())
 
-    def test_scrub_mutations_require_root_before_filesystem_dispatch(self):
+    def test_scrub_mutations_require_sys_admin_before_filesystem_dispatch(self):
         text = (ROOT / 'kernel/src/syscall/ioctl.rs').read_text()
         dispatch = text.index('node.filesystem.ioctl(&node, request, arg)')
         gate = re.search(
             r'if matches!\(request, ([^)]+)\)\s*&&\s*'
-            r'!matches!\(super::handlers::sys_geteuid\(\), SyscallResult::Ok\(0\)\)\s*'
+            r'require\(Operation::Administer\)\.is_err\(\)\s*'
             r'\{\s*return SyscallResult::Err\(EPERM\);\s*\}',
             text[:dispatch],
         )
-        self.assertIsNotNone(gate, 'missing root-only ioctl guard before dispatch')
+        self.assertIsNotNone(gate, 'missing CAP_SYS_ADMIN ioctl guard before dispatch')
         guarded = {request.strip() for request in gate[1].split('|')}
         self.assertTrue({'SCRUB_START', 'SCRUB_CANCEL'} <= guarded)
 

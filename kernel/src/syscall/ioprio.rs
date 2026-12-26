@@ -71,7 +71,7 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
     // The RT privilege check precedes target lookup, even for a missing
     // PID (tools/bcapture/ioprio.txt). Ownership still applies per row.
     let cred = &caller.cred;
-    if set.is_some_and(|value| value >> IOPRIO_CLASS_SHIFT == RT) && !cred.privileged() {
+    if set.is_some_and(|value| value >> IOPRIO_CLASS_SHIFT == RT) && !cred.has(crate::process::capability::SYS_ADMIN) {
         return Err(EPERM as u64);
     }
     let target = match which {
@@ -101,15 +101,15 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
         _ => return Err(EINVAL as u64),
     };
 
-    // ioprio_set(2) restricts changes only. Breenix uses effective root
-    // for both CAP_SYS_NICE (ownership override) and CAP_SYS_ADMIN (RT).
+    // ioprio_set(2) restricts changes only: another user's process takes
+    // CAP_SYS_NICE.
     let mut best = None;
     for (id, row) in manager.iter_processes() {
         if !target.matches(id, row) {
             continue;
         }
         if set.is_some()
-            && !cred.privileged()
+            && !cred.has(crate::process::capability::SYS_NICE)
             && row.cred.uid != cred.uid
             && row.cred.uid != cred.euid
         {

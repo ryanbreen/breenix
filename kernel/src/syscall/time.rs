@@ -7,6 +7,7 @@
 // ║  DO NOT ADD ANY LOGGING. See kernel/src/syscall/handler.rs for full rules.   ║
 // ╚══════════════════════════════════════════════════════════════════════════════╝
 
+use crate::process::privilege::{require, Operation};
 use crate::syscall::{ErrorCode, SyscallResult};
 use crate::time::{get_monotonic_time_ns, get_real_time_ns};
 
@@ -108,8 +109,8 @@ pub fn sys_clock_settime(clock_id: u32, user_ptr: *const Timespec) -> SyscallRes
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     }
 
-    if !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
-        return SyscallResult::Err(1); // EPERM
+    if let Err(errno) = require(Operation::Clock) {
+        return SyscallResult::Err(errno);
     }
     crate::time::set_real_time_ns(ts.tv_sec, ts.tv_nsec);
     super::sleep::realtime_changed();

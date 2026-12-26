@@ -1,7 +1,7 @@
 //! Scheduler and process lookup shims for the production credential snapshot.
 //! Attribute policy tests pass explicit credentials instead of using current().
 pub mod process {
-    pub use crate::credentials;
+    pub use crate::{capability, credentials};
     pub use super::super::HostCwd as Cwd;
     pub struct Process {
         pub cred: credentials::ProcessCredentials,

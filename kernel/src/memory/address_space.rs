@@ -413,7 +413,7 @@ pub fn current_pid() -> u64 {
     thread.and_then(|thread| thread.owner_pid).unwrap_or(0)
 }
 
-/// Whether the current thread's process runs as effective root, read from
+/// Whether the current thread has CAP_IPC_LOCK, read from
 /// the identity its row published to the thread (`Process::publish_identity`)
 /// without PROCESS_MANAGER. The RLIMIT_MEMLOCK exemption.
 pub fn current_privileged() -> bool {
@@ -423,7 +423,7 @@ pub fn current_privileged() -> bool {
     let thread = crate::per_cpu_aarch64::current_thread();
     thread
         .and_then(|thread| thread.signals.mirror.identity())
-        .is_some_and(|identity| identity.euid == 0)
+        .is_some_and(|identity| identity.has(crate::process::capability::IPC_LOCK))
 }
 
 /// An address space held for a mapping change: the page-table lock and the

@@ -15,6 +15,8 @@
 //! by the revocation or finds the new generation and gives the right up.
 
 use crate::fs::permissions::Credentials;
+use crate::process::capability::{CHOWN, FOWNER};
+use crate::process::privilege::{allowed, Operation};
 use crate::syscall::errno::{EINVAL, EPERM};
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::sync::SpinLock;
@@ -59,7 +61,7 @@ pub fn admit(cred: &Credentials) -> Option<Admission> {
     let generation = GENERATION.load(Ordering::SeqCst);
     let (uid, gid, mode) = *metadata;
     let attrs = crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid);
-    if cred.privileged() {
+    if allowed(cred, Operation::Administer) {
         Some(Admission { root: true, generation })
     } else if cred.may(attrs, 6) {
         Some(Admission { root: false, generation })
@@ -77,7 +79,8 @@ pub fn admit_current() -> Option<Admission> {
 /// back what the seat granted, as `ASSIGN` does; a change of mode decides who
 /// may take a right next.
 pub fn change_metadata(mode: Option<u32>, owner: Option<(u32, u32)>, cred: &Credentials) -> Result<(), u64> {
-    if !cred.privileged() {
+    // The seat is root's and its session's, but only root changes who has it.
+    if (mode.is_some() && !cred.has(FOWNER)) || (owner.is_some() && !cred.has(CHOWN)) {
         return Err(EPERM as u64);
     }
     if let Some(mode) = mode {
@@ -101,7 +104,7 @@ pub fn ioctl(request: u64, arg: u64) -> Result<u64, u64> {
         return Err(crate::syscall::errno::ENOTTY as u64);
     }
     let cred = Credentials::current(false)?;
-    if !cred.privileged() {
+    if !allowed(&cred, Operation::Administer) {
         return Err(EPERM as u64);
     }
     let assign: input_abi::seat::Assign = crate::syscall::userptr::copy_from_user(arg as *const _)?;
@@ -160,14 +163,14 @@ pub fn revoke_display_of(group: u64) {
     });
 }
 
-/// Whether thread group `group` has a live member and it acts as root.
+/// Whether thread group `group` has a live member that `admit` lets in as root.
 /// Credential changes commit for the whole group.
 pub fn group_is_root(group: u64) -> bool {
     crate::process::with_process_manager(|manager| {
         manager.iter_processes().any(|(pid, process)| {
             process.thread_group_id.unwrap_or(pid.as_u64()) == group
                 && !process.is_terminated()
-                && process.cred.euid == 0
+                && process.cred.has(Operation::Administer.capability())
         })
     })
     .unwrap_or(false)

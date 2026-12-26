@@ -7,8 +7,8 @@
 //! Linux. The scheduler honours it (`SchedPolicy`). A caller may change
 //! another thread's policy when it is root or its effective user ID is that
 //! thread's real or effective user ID; an unprivileged caller may take
-//! SCHED_FIFO or SCHED_RR only up to its RLIMIT_RTPRIO, and may always lower
-//! a priority or return to a normal policy. SCHED_RESET_ON_FORK stays with the
+//! SCHED_FIFO or SCHED_RR only up to that thread's RLIMIT_RTPRIO, and may always
+//! lower a priority or return to a normal policy. SCHED_RESET_ON_FORK stays with the
 //! policy: a thread or process its holder creates starts with SCHED_OTHER in
 //! place of a real-time policy, and an unprivileged caller cannot clear it.
 
@@ -62,9 +62,9 @@ fn target(pid: u64) -> Result<(u64, bool, Option<u64>), u64> {
     }
     let (_, caller) = manager.find_process_by_thread(me).ok_or(ESRCH as u64)?;
     let euid = caller.cred.euid;
-    let privileged = euid == 0;
+    let privileged = caller.cred.has(crate::process::capability::SYS_NICE);
     let may = privileged || euid == target.cred.uid || euid == target.cred.euid;
-    let rtprio = (!privileged).then(|| caller.limits.get(crate::process::limits::RTPRIO).soft);
+    let rtprio = (!privileged).then(|| target.limits.get(crate::process::limits::RTPRIO).soft);
     Ok((tid, may, rtprio))
 }
 
@@ -90,8 +90,8 @@ fn set(pid: u64, policy: Option<u8>, reset_on_fork: Option<bool>, param: u64) ->
 /// Give thread `pid` `policy` and `reset_on_fork` (each kept when not
 /// given), `priority`, and its row `nice` when that is given
 /// (sched_setattr(2)), after checking each and the caller's permission. An
-/// unprivileged caller may not lower the nice value (EPERM, sched_setattr(2);
-/// setpriority(2) refuses the same with EACCES).
+/// unprivileged caller may lower the nice value only as far as the process's
+/// RLIMIT_NICE lets it (EPERM, sched_setattr(2); setpriority(2) refuses the same with EACCES).
 fn apply(
     pid: u64,
     policy: Option<u8>,
@@ -138,7 +138,8 @@ fn apply(
     {
         let mut guard = crate::process::manager();
         if let Some((_, process)) = guard.as_mut().and_then(|m| m.find_process_by_thread_mut(tid)) {
-            if rtprio.is_some() && nice.is_some_and(|nice| nice < process.nice) {
+            let limit = process.limits.get(crate::process::limits::NICE).soft;
+            if rtprio.is_some() && nice.is_some_and(|nice| !sched_attr::may_nice(process.nice, nice, limit)) {
                 return Err(EPERM as u64);
             }
             if let Some(thread) = process.main_thread.as_mut().filter(|t| t.id == tid) {

@@ -511,9 +511,13 @@ pub mod time {
         1
     }
 }
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/capability.rs"]
+pub mod capability;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 pub mod process {
+    pub use crate::capability;
     pub fn process_manager_hold() -> u64 {
         1
     }
@@ -534,6 +538,7 @@ pub mod process {
         pub euid: u32,
         pub egid: u32,
         pub groups: Arc<alloc::vec::Vec<u32>>,
+        pub capabilities: capability::Capabilities,
     }
     /// The host's working-directory context holds only the file creation mask.
     pub struct Dirs {
@@ -590,6 +595,7 @@ pub mod process {
                 cred: Ids {
                     uid: ids.uid, gid: ids.gid, euid: ids.euid, egid: ids.egid,
                     groups: ids.groups.clone(),
+                    capabilities: ids.capabilities,
                 },
                 cwd: Dirs { umask: m.0.cwd.umask },
                 limits: limits::Limits,
@@ -621,6 +627,7 @@ pub mod task {
         }
     }
     pub mod thread {
+        include!("../../ext2-host-tests/src/kill_custody.rs");
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum ThreadState {
             BlockedOnIO,

@@ -1270,7 +1270,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
     match entry_type {
         ProcEntryType::Bus(node) => {
             let root = matches!(node, bus::Node::Config(..))
-                && matches!(crate::syscall::handlers::sys_geteuid(), crate::syscall::SyscallResult::Ok(0));
+                && require(Operation::Administer).is_ok();
             node.read(root)
         }
         ProcEntryType::Sysctl(node) => sysctl_values::read(node),
@@ -2457,7 +2457,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     crate::task::accounting::cpu_list(&mut cpus, mask).map_err(oom)?;
     let usage = crate::task::usage::thread(&signals.thread);
     let filters = signals.thread.entry.count();
-    let caps = crate::process::capability::Sets::of([process.cred.uid, process.cred.euid, process.cred.suid]);
+    let caps = &process.cred.capabilities;
     let name = tid
         .and_then(|_| process.main_thread.as_ref())
         .map_or(process.name.as_str(), |t| t.name.as_str());
@@ -2476,8 +2476,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
          LoginTag:\t{}\n",
         groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
         signals.pending_set() & !signals.process_pending, signals.process_pending, signals.blocked(),
-        // The bounding set is full and the ambient set empty (`process::capability`).
-        caps.inheritable, caps.permitted, caps.effective, crate::process::capability::ALL, 0,
+        caps.sets().inheritable, caps.permitted(), caps.effective(), caps.bounding(), caps.ambient(),
         u8::from(process.cred.no_new_privs),
         // 2 is SECCOMP_MODE_FILTER.
         if filters == 0 { 0 } else { 2 },

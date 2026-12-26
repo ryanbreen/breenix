@@ -407,20 +407,28 @@ pub(crate) fn signal_process_from_kernel(pid: ProcessId, sig: u32) {
     let _ = send_signal_to_process(pid, sig, Sender::Kernel, SigInfo::kernel());
 }
 
-/// Who gave a socket its owner: the user whose permission each of the owner's
-/// signals needs, as it was then (POSIX fcntl).
+/// The user whose permission a signal needs: a sender's, or, for each signal to a socket's
+/// owner, that of whoever set the owner, as it was then (POSIX fcntl).
 #[derive(Clone, Copy)]
 pub struct Setter {
     uid: u32,
     euid: u32,
+    /// CAP_KILL.
+    any: bool,
 }
 
 impl Setter {
+    /// POSIX kill's rule about a target with real user ID `uid` and saved
+    /// set-user-ID `suid`.
+    fn may_signal(self, uid: u32, suid: u32) -> bool {
+        self.any || [self.uid, self.euid].iter().any(|&id| id == uid || id == suid)
+    }
+
     /// The calling thread's process. PROCESS_MANAGER is not held.
     pub(crate) fn current() -> Setter {
         match current_sender() {
-            Sender::Process { uid, euid, .. } => Setter { uid, euid },
-            _ => Setter { uid: 0, euid: 0 },
+            Sender::Process { user, .. } => user,
+            _ => Setter { uid: 0, euid: 0, any: true },
         }
     }
 }
@@ -452,7 +460,7 @@ pub(crate) fn signal_owner(target: Target, setter: Setter, sig: u32) {
 #[derive(Clone, Copy)]
 enum Sender {
     /// `row` is the calling thread's own row, `tgid` its process.
-    Process { row: u64, tgid: u64, uid: u32, euid: u32, sid: ProcessId },
+    Process { row: u64, tgid: u64, user: Setter, sid: ProcessId },
     Kernel,
     /// The kernel, for the program image `exec_id` names: a target that has
     /// exec'd since is not signalled. The check runs under PROCESS_MANAGER,
@@ -471,7 +479,7 @@ impl Sender {
     }
 
     /// Whether this sender may send `sig` to `target` (POSIX kill): a
-    /// privileged sender may signal any process; another needs its real or
+    /// sender with CAP_KILL may signal any process; another needs its real or
     /// effective user ID to match the target's real or saved set-user-ID,
     /// except that SIGCONT may go to any process in its session. Signal 0
     /// checks the same permission.
@@ -479,22 +487,18 @@ impl Sender {
         match *self {
             Sender::Kernel => true,
             Sender::KernelToImage(exec_id) => target.exec_id == exec_id,
-            Sender::Process { uid, euid, sid, .. } => {
-                Self::user_may_signal(uid, euid, target) || (sig == SIGCONT && sid == target.sid)
+            Sender::Process { user, sid, .. } => {
+                user.may_signal(target.cred.uid, target.cred.suid) || (sig == SIGCONT && sid == target.sid)
             }
-            Sender::OwnerSetter(Setter { uid, euid }) => Self::user_may_signal(uid, euid, target),
+            Sender::OwnerSetter(user) => user.may_signal(target.cred.uid, target.cred.suid),
         }
-    }
-
-    fn user_may_signal(uid: u32, euid: u32, target: &crate::process::Process) -> bool {
-        euid == 0 || [uid, euid].iter().any(|&id| id == target.cred.uid || id == target.cred.suid)
     }
 
     /// The siginfo of a signal this sender sends with `code`: its PID and
     /// real user ID, or SI_KERNEL from the kernel.
     fn info(&self, code: i32) -> SigInfo {
         match *self {
-            Sender::Process { tgid, uid, .. } => SigInfo::sender(code, tgid as u32, uid),
+            Sender::Process { tgid, user, .. } => SigInfo::sender(code, tgid as u32, user.uid),
             Sender::Kernel | Sender::KernelToImage(_) | Sender::OwnerSetter(_) => SigInfo::kernel(),
         }
     }
@@ -516,8 +520,11 @@ fn current_sender() -> Sender {
         .map(|(pid, process)| Sender::Process {
             row: pid.as_u64(),
             tgid: process.thread_group_id.unwrap_or(pid.as_u64()),
-            uid: process.cred.uid,
-            euid: process.cred.euid,
+            user: Setter {
+                uid: process.cred.uid,
+                euid: process.cred.euid,
+                any: process.cred.has(crate::process::capability::KILL),
+            },
             sid: process.sid,
         })
         .unwrap_or(Sender::Kernel)
@@ -534,8 +541,7 @@ fn current_sender_lockless() -> Option<Sender> {
     Some(Sender::Process {
         row,
         tgid: identity.tgid as u64,
-        uid: identity.uid,
-        euid: identity.euid,
+        user: Setter { uid: identity.uid, euid: identity.euid, any: identity.has(crate::process::capability::KILL) },
         sid: ProcessId::new(identity.sid as u64),
     })
 }
@@ -552,7 +558,7 @@ fn current_sender_lockless() -> Option<Sender> {
 #[cfg(target_arch = "x86_64")]
 fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &SigInfo, to: Recipient) -> Option<SyscallResult> {
     use core::sync::atomic::Ordering;
-    let Sender::Process { uid, euid, .. } = *sender else {
+    let Sender::Process { user, .. } = *sender else {
         return None;
     };
     let bit = sig_mask(sig);
@@ -570,7 +576,7 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     let (_, signals) = crate::task::scheduler::thread_signals(tid)?;
     let identity = signals.mirror.identity()?;
     // `Sender::may_signal`; SIGCONT, the session exception, takes the other path.
-    if euid != 0 && ![uid, euid].iter().any(|&id| id == identity.uid || id == identity.suid) {
+    if !user.may_signal(identity.uid, identity.suid) {
         return Some(SyscallResult::Err(EPERM as u64));
     }
     let accepts = |signals: &crate::signal::ThreadSignals| {

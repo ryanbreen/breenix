@@ -59,7 +59,7 @@ pub fn parent_access(mount: u64, parent: u64, cred: &Credentials, owner: Option<
     if attr.nlink == 0 { return Err(ENOENT as u64); }
     if !cred.may(attrs(attr), 3) { return Err(EACCES as u64); }
     if let Some(owner) = owner {
-        if attr.mode & 0o1000 != 0 && cred.euid != 0 && cred.euid != attr.uid && cred.euid != owner {
+        if attr.mode & 0o1000 != 0 && cred.euid != attr.uid && !cred.owns(owner) {
             return Err(EPERM as u64);
         }
     }
@@ -136,7 +136,7 @@ pub fn truncate(mount: u64, node: u64, length: u64, cred: &Credentials) -> Resul
 
 pub fn utimens(mount: u64, node: u64, times: SetTimes, owner_only: bool, cred: &Credentials) -> Result<(), u64> {
     let attr = getattr(mount, node)?;
-    if !cred.privileged() && cred.euid != attr.uid {
+    if !cred.owns(attr.uid) {
         if owner_only { return Err(EPERM as u64); }
         if !cred.may(attrs(attr), 2) { return Err(EACCES as u64); }
     }

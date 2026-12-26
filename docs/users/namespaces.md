@@ -58,8 +58,8 @@ namespace.
 
 ## Making a namespace
 
-unshare(2) moves the calling thread into new namespaces, and clone(2) starts its child in them. The effective user ID
-must be 0 (EPERM), and an unsupported kind is EINVAL before that. A refusal changes nothing.
+unshare(2) moves the calling thread into new namespaces, and clone(2) starts its child in them. The caller
+needs CAP_SYS_ADMIN (EPERM), and an unsupported kind is EINVAL before that. A refusal changes nothing.
 
 - **Mount.** The new namespace starts with a copy of each mount, with an ID and flags of its own, that shows the same
   filesystem. The caller's root and working directories move to the copies. Each mount is private, so no mount or
@@ -116,8 +116,7 @@ descriptor or value is EINVAL. The checks run in this order (observed):
 1. A pidfd's process must be one the caller may inspect (EPERM) that has not ended (ESRCH).
 2. The caller's own user namespace cannot be joined again (EINVAL), even by root.
 3. A process with more than one thread cannot join a time namespace (EUSERS).
-4. The effective user ID must be 0 (EPERM). This is Breenix's stand-in for `CAP_SYS_ADMIN`, and for
-   `CAP_SYS_CHROOT` on the mount namespace.
+4. The caller needs `CAP_SYS_ADMIN` (EPERM), and for a mount namespace `CAP_SYS_CHROOT` too.
 5. A caller that shares its root and working directory with another thread or process (`CLONE_FS`) cannot join a
    mount namespace (EINVAL).
 

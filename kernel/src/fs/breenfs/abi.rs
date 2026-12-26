@@ -82,7 +82,7 @@ const _: () = assert!(core::mem::size_of::<SnapshotRename>() == 528);
 const _: () = assert!(core::mem::size_of::<SnapshotNext>() == 272);
 
 /// The booted tree's change epoch (docs/metal/paired-generations.md 3.3).
-/// Each takes a `RootEpoch` to fill. `ROOT_FREEZE` and `ROOT_THAW` need euid 0.
+/// Each takes a `RootEpoch` to fill. `ROOT_FREEZE` and `ROOT_THAW` need CAP_SYS_ADMIN.
 pub const ROOT_EPOCH: u64 = 0xb824_1406;
 pub const ROOT_FREEZE: u64 = 0xb824_1407;
 pub const ROOT_THAW: u64 = 0xb824_1408;

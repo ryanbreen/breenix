@@ -594,10 +594,8 @@ fn kf_xattr_namespaces_and_permissions() {
     let fs = mount(disk);
     let ino = fs.create(2, b"attrs", NewNode::Regular { attrs: InodeAttrs::new(0o600, 70000, 80000) }).unwrap();
     let root = Credentials::kernel();
-    let mut owner = root.clone();
-    owner.euid = 70000;
-    let mut other = owner.clone();
-    other.euid += 1;
+    let owner = Credentials::user(70000, 0);
+    let other = Credentials::user(70001, 0);
     let set = |cred, name: &[u8]| fs.xattr_as(ino, Xattr::Set {
         name, value: b"x", mode: XattrSet::Create,
     }, Some(cred));
@@ -663,8 +661,7 @@ fn kf_list_limit_counts_only_visible_names_including_terminators() {
     let (disk, ino) = fixture();
     let fs = mount(disk);
     let root = Credentials::kernel();
-    let mut other = root.clone();
-    other.euid = 1;
+    let other = Credentials::user(1, 0);
     for index in 0..256 {
         let name = format!("user.{index:0250}");
         fs.xattr_as(ino, Xattr::Set {

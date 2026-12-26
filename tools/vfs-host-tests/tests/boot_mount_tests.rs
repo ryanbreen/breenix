@@ -406,9 +406,7 @@ fn root_volume_unmount_releases_staging_custody() {
     };
     staged_write().unwrap();
     // Only root may search the 0700 parent, so a non-root walk to the draft stops there.
-    let mut user = crate::permissions::Credentials::kernel();
-    user.euid = 1000;
-    user.egid = 1000;
+    let user = crate::permissions::Credentials::user(1000, 1000);
     assert!(!user.may(run.getattr(paired).unwrap().attrs, 1));
 
     let target = Target::Inode { mount: Mount(id), ino: staged_root };

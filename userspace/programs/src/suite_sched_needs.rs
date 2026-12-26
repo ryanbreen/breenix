@@ -4,7 +4,7 @@
 //! (`docs/users/login.md`). Numbers and constants are the rust-lang libc
 //! crate's; where the crate lacks one, the comment names the man page or the
 //! published header that gives it.
-use super::{as_account, close, ok, open, refused, sc, wait, want, Checked, A, EACCES, EPERM, ESRCH, SIGKILL};
+use super::{as_account, become_account, close, ok, open, refused, sc, wait, want, Checked, A, EACCES, EPERM, ESRCH, SIGKILL};
 use breenix_suite::suite::CaseResult;
 use libbreenix::process::{self, ForkResult, PR_GET_LOGIN_TAG, PR_KILL_LOGIN_TAG, PR_SET_LOGIN_TAG};
 use libbreenix::syscall::nr;
@@ -15,6 +15,13 @@ const ECHILD: i64 = 10;
 const EINVAL: i64 = 22;
 const E2BIG: i64 = 7;
 const EOPNOTSUPP: i64 = 95;
+/// setpriority(2) (libc crate; libbreenix's table lacks it).
+#[cfg(target_arch = "x86_64")]
+const SETPRIORITY: u64 = 141;
+#[cfg(target_arch = "aarch64")]
+const SETPRIORITY: u64 = 140;
+/// getrlimit(2)'s RLIMIT_NICE (libc crate).
+const RLIMIT_NICE: u64 = 13;
 const O_RDONLY: u64 = 0;
 const WNOHANG: u64 = 1;
 
@@ -68,12 +75,17 @@ pub(super) fn read_text(path: &str) -> Result<String, String> {
 /// and return what it printed: the file as a process that went through exec
 /// sees it.
 pub(super) fn cat_after_exec(path: &str) -> Result<String, String> {
+    run_after_exec("/bin/cat", path)
+}
+
+/// What `program`, a cat, prints of `path` after an exec by this process.
+pub(super) fn run_after_exec(program: &str, path: &str) -> Result<String, String> {
     let (r, w) = libbreenix::io::pipe().map_err(|e| format!("pipe: {e}"))?;
     match process::fork().map_err(|e| format!("fork: {e}"))? {
         ForkResult::Child => {
             let _ = libbreenix::io::close(r);
             sc(nr::DUP3, &[w.raw(), 1, 0]);
-            let prog = CString::new("/bin/cat").expect("no NUL");
+            let prog = CString::new(program).expect("no NUL");
             let arg = CString::new(path).expect("no NUL");
             let argv = [prog.as_ptr(), arg.as_ptr(), core::ptr::null()];
             let envp: [*const i8; 1] = [core::ptr::null()];
@@ -90,7 +102,7 @@ pub(super) fn cat_after_exec(path: &str) -> Result<String, String> {
             }
             let _ = libbreenix::io::close(r);
             let status = wait(child.raw() as i32)?;
-            want(status == 0, format!("/bin/cat {path} ended with status {status:#x}"))?;
+            want(status == 0, format!("{program} {path} ended with status {status:#x}"))?;
             Ok(String::from_utf8_lossy(&out).into_owned())
         }
     }
@@ -240,8 +252,21 @@ pub(super) fn sched_attr() -> CaseResult {
     as_account(Some(A), || {
         ok("a user raising its own nice to 10", Attr::new(VER0, SCHED_OTHER, 0, 10, 0).set(0, 0))?;
         refused("a user lowering its nice to 5", Attr::new(VER0, SCHED_OTHER, 0, 5, 0).set(0, 0), EPERM)?;
+        refused("a user's setpriority to 5", sc(SETPRIORITY, &[0, 0, 5]), EACCES)?;
         want(own()?.nice() == 10, "the refused lowering changed the nice value")?;
         refused("a user changing a root thread's policy", Attr::new(VER0, SCHED_BATCH, 0, 0, 0).set(root_thread, 0), EPERM)
+    })?;
+    // 20 less a limit of 15 is 5.
+    as_account(None, || {
+        let limit = [15u64; 2];
+        ok("RLIMIT_NICE 15", sc(nr::PRLIMIT64, &[0, RLIMIT_NICE, limit.as_ptr() as u64, 0]))?;
+        become_account(A)?;
+        ok("a user raising its own nice to 10", Attr::new(VER0, SCHED_OTHER, 0, 10, 0).set(0, 0))?;
+        refused("a user lowering its nice to 4", Attr::new(VER0, SCHED_OTHER, 0, 4, 0).set(0, 0), EPERM)?;
+        refused("a user's setpriority to 4", sc(SETPRIORITY, &[0, 0, 4]), EACCES)?;
+        ok("a user lowering its nice to 6", Attr::new(VER0, SCHED_OTHER, 0, 6, 0).set(0, 0))?;
+        ok("a user's setpriority to 5", sc(SETPRIORITY, &[0, 0, 5]))?;
+        want(own()?.nice() == 5, format!("the nice value is {}, not 5", own()?.nice()))
     })
 }
 

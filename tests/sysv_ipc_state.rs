@@ -171,16 +171,17 @@ fn forget_key_keeps_the_id_and_frees_the_key() {
 fn permissions_follow_owner_creator_group_and_other_classes() {
     let mut p = perm(1, 0o640);
     let none = |_: u32| false;
-    assert!(p.permits(1000, none, READ | WRITE));
-    assert!(p.permits(0, none, READ | WRITE));
-    assert!(p.permits(4242, |g| g == 100, READ));
-    assert!(!p.permits(4242, |g| g == 100, WRITE));
-    assert!(!p.permits(4242, none, READ));
+    assert!(p.permits(1000, false, none, READ | WRITE));
+    assert!(p.permits(4242, true, none, READ | WRITE), "CAP_IPC_OWNER");
+    assert!(!p.permits(0, false, none, READ), "user 0 without it is another user");
+    assert!(p.permits(4242, false, |g| g == 100, READ));
+    assert!(!p.permits(4242, false, |g| g == 100, WRITE));
+    assert!(!p.permits(4242, false, none, READ));
     p.set(2000, 200, 0o600).unwrap();
-    assert!(p.permits(1000, none, WRITE), "the creator keeps the owner class");
-    assert!(p.permits(4242, |g| g == 100, 0), "asking for nothing is always granted");
-    assert!(!p.permits(4242, |g| g == 100, READ));
-    assert!(p.owned_by(1000) && p.owned_by(2000) && p.owned_by(0) && !p.owned_by(4242));
+    assert!(p.permits(1000, false, none, WRITE), "the creator keeps the owner class");
+    assert!(p.permits(4242, false, |g| g == 100, 0), "asking for nothing is always granted");
+    assert!(!p.permits(4242, false, |g| g == 100, READ));
+    assert!(p.owned_by(1000) && p.owned_by(2000) && !p.owned_by(0) && !p.owned_by(4242));
 }
 
 /// The low nine bits of an xxxget's flags ask for reading, writing, or both,
@@ -191,16 +192,16 @@ fn a_get_finds_an_object_when_its_class_grants_what_the_flags_ask() {
     let member = |g: u32| g == 100;
     let none = |_: u32| false;
     for flags in [0o640, 0o200, 0o020, 0o002] {
-        assert!(p.permits_get(1000, none, flags), "the owner, {flags:o}");
-        assert!(p.permits_get(0, none, flags), "root, {flags:o}");
-        assert!(!p.permits_get(4242, member, flags), "a group member, {flags:o}");
+        assert!(p.permits_get(1000, false, none, flags), "the owner, {flags:o}");
+        assert!(p.permits_get(4242, true, none, flags), "CAP_IPC_OWNER, {flags:o}");
+        assert!(!p.permits_get(4242, false, member, flags), "a group member, {flags:o}");
     }
     for flags in [0o400, 0o040, IPC_CREAT | 0o004] {
-        assert!(p.permits_get(4242, member, flags), "a group member, {flags:o}");
-        assert!(!p.permits_get(4242, none, flags), "another user, {flags:o}");
+        assert!(p.permits_get(4242, false, member, flags), "a group member, {flags:o}");
+        assert!(!p.permits_get(4242, false, none, flags), "another user, {flags:o}");
     }
     for flags in [0, IPC_CREAT, 0o111] {
-        assert!(p.permits_get(4242, none, flags), "nothing asked for, {flags:o}");
+        assert!(p.permits_get(4242, false, none, flags), "nothing asked for, {flags:o}");
     }
 }
 

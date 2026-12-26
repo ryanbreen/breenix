@@ -20,7 +20,7 @@ const ELOOP: u64 = 40;
 
 /// Run `test` as a process with no descriptors.
 fn in_process(test: impl FnOnce()) {
-    let cred = Ids { uid: 0, gid: 0, euid: 0, egid: 0, groups: Arc::new(Vec::new()) };
+    let cred = Ids { uid: 0, gid: 0, euid: 0, egid: 0, groups: Arc::new(Vec::new()), capabilities: crate::capability::Capabilities::ROOT };
     MANAGER.set(Some(Manager(Process {
         cred,
         cwd: Dirs { umask: 0 },

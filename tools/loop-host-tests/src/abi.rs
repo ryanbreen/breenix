@@ -1,6 +1,6 @@
 //! loop(4)'s structures and the rules for what a caller asks of a device.
 use crate::block::loop_abi::*;
-use crate::syscall::errno::{EINVAL, EPERM};
+use crate::syscall::errno::EINVAL;
 use core::mem::{offset_of, size_of};
 
 /// The published ABI header numbers the device requests from 0x4C00 and the
@@ -114,10 +114,4 @@ fn k40_size_is_the_whole_sectors_between_the_offset_and_the_limit() {
     assert_eq!(sectors(512, 1 << 40, 512, 10 * 512), 9, "a limit past the file does not extend it");
     assert_eq!(sectors(0, 0, 4096, 10 * 512), 1);
     assert_eq!(sectors(4096, 0, 512, 512), 0, "an offset past the file");
-}
-
-#[test]
-fn k40_requests_are_for_root_only() {
-    assert_eq!(admit(0), Ok(()));
-    assert_eq!(admit(1000), Err(EPERM));
 }

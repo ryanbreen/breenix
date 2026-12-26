@@ -102,7 +102,10 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         ]);
     }
     if suite == "users" && only == Some("cap-needs") {
-        return Some(&["proc-dev/no-new-privs", "proc-dev/nnp-set-id", "proc-dev/capget", "proc-dev/cap-refusals"]);
+        return Some(&[
+            "proc-dev/no-new-privs", "proc-dev/nnp-set-id", "proc-dev/capget", "proc-dev/cap-refusals",
+            "proc-dev/cap-changes", "proc-dev/cap-ambient",
+        ]);
     }
     if suite == "users" && only == Some("seccomp-needs") {
         return Some(&[

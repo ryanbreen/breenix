@@ -1,25 +1,21 @@
 //! The operations only a privileged process may perform, in one list, and the
 //! rule for inspecting another process (`docs/users/design.md`, section 2).
 //!
-//! Privilege is an effective user ID of 0; there is no finer split. The checks
-//! for these operations name their `Operation` (through `require`, `allowed`
-//! or its refusal errno), so this list is the audit of what root alone may do. Checks that belong to a
+//! Privilege is a capability in the caller's effective set, one for each operation
+//! (`Operation::capability`, capabilities(7)). The checks for these operations name their
+//! `Operation` (through `require`, `allowed` or its refusal errno), so this list is the
+//! audit of what takes a capability. Checks that belong to a
 //! file's or an object's own permission bits (open, unlink, chmod, kill, IPC
 //! modes) are not here: they follow `fs::permissions::Credentials::may` and
-//! the rules beside each object.
-//!
-//! Two privileged operations are checked where they live rather than through
-//! `require`:
-//! - setting the realtime clock, in `syscall/time.rs` (a hot-path file whose
-//!   check reads the caller's effective user ID through `sys_geteuid`, which
-//!   refuses a user thread without a process);
-//! - the display's diagnostic pixel read-back, in `syscall/graphics.rs`, which
-//!   also requires the caller to own the display.
+//! the rules beside each object, which ask for their own capability. The display's
+//! diagnostic pixel read-back, in `syscall/graphics.rs`, is not here either, since it
+//! also requires the caller to own the display.
 
+use super::capability as cap;
 use crate::fs::permissions::Credentials;
 use crate::syscall::errno::{EACCES, EPERM};
 
-/// An operation reserved to root.
+/// An operation that takes a capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     /// Change the host name or NIS domain via a syscall or /proc/sys.
@@ -79,9 +75,48 @@ pub enum Operation {
     LoginTag,
     /// Installing a seccomp filter without no_new_privs (seccomp(2)).
     SeccompFilter,
+    /// Setting the system's or the hardware clock, and the hardware clock's alarm.
+    Clock,
+    /// Asking for a file's disk blocks (FIBMAP).
+    BlockMap,
+    /// Administering what has no capability of its own: a file system, a disk, a
+    /// loop device, a mount, the seat, the windows of others, and the test controls.
+    Administer,
 }
 
 impl Operation {
+    /// The capability that capabilities(7) gives the operation. For one that only
+    /// Breenix has, it is the one that covers its nearest relative there.
+    pub fn capability(self) -> u32 {
+        match self {
+            Operation::Reboot => cap::SYS_BOOT,
+            Operation::Chroot => cap::SYS_CHROOT,
+            Operation::RaiseHardLimit | Operation::PipeSize | Operation::OomScoreFloor | Operation::ReportSlot => {
+                cap::SYS_RESOURCE
+            }
+            Operation::LowPort => cap::NET_BIND_SERVICE,
+            Operation::NetAdmin => cap::NET_ADMIN,
+            // socket(7) gives SO_BINDTODEVICE to CAP_NET_RAW.
+            Operation::RawSocket | Operation::BindToDevice => cap::NET_RAW,
+            Operation::DeviceNode => cap::MKNOD,
+            Operation::KernelLog => cap::SYSLOG,
+            Operation::TerminalHangup => cap::SYS_TTY_CONFIG,
+            Operation::Accounting => cap::SYS_PACCT,
+            Operation::Clock => cap::SYS_TIME,
+            Operation::BlockMap => cap::SYS_RAWIO,
+            Operation::SetHostName
+            | Operation::Trace
+            | Operation::TakeTerminal
+            | Operation::JoinNamespace
+            | Operation::NewNamespace
+            | Operation::PivotRoot
+            | Operation::Swap
+            | Operation::LoginTag
+            | Operation::SeccompFilter
+            | Operation::Administer => cap::SYS_ADMIN,
+        }
+    }
+
     /// The refusal: EACCES for a port, a file under `/proc`, or a filter
     /// (seccomp(2)), EPERM otherwise.
     pub fn errno(self) -> u64 {
@@ -97,11 +132,11 @@ impl Operation {
 }
 
 /// Whether credentials `cred` may perform `operation`.
-pub fn allowed(cred: &Credentials, _operation: Operation) -> bool {
-    cred.privileged()
+pub fn allowed(cred: &Credentials, operation: Operation) -> bool {
+    cred.has(operation.capability())
 }
 
-/// Refuse `operation` unless the caller is privileged. A kernel thread acts
+/// Refuse `operation` unless the caller has its capability. A kernel thread acts
 /// with kernel credentials; a user thread without a process is refused.
 pub fn require(operation: Operation) -> Result<(), u64> {
     match Credentials::current(false) {
@@ -128,8 +163,9 @@ fn note_privilege_used() {
 
 /// Whether a process with credentials `inspector` may read another process's
 /// private state (`/proc/<pid>/exe`, `kernel_output`, and later `fd`,
-/// `environ`, `mem` and ptrace attach) with credentials `target`. Root may.
-/// Otherwise the inspector's real user and group must equal each of the
+/// `environ`, `mem` and ptrace attach) with credentials `target`. CAP_SYS_PTRACE
+/// lets it. Otherwise the target must hold no capability that the inspector lacks, the
+/// inspector's real user and group must equal each of the
 /// target's real, effective and saved IDs, and the target must not have
 /// changed effective IDs at or since exec: a set-ID program's memory may hold what its
 /// identity let it read, which its invoker may not.

@@ -161,7 +161,7 @@ fn write_file_vectors(
     handlers::write_regular_file(
         file,
         &entry.open_description(),
-        !cred.privileged(),
+        !cred.has(crate::process::capability::FSETID),
         limit,
         &data,
         true,
@@ -295,7 +295,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
             offset,
             len,
             super::resource::current_fsize(),
-            !cred.privileged(),
+            !cred.has(crate::process::capability::FSETID),
             |allowed| gather(&vectors, allowed, false),
         )
     } else {

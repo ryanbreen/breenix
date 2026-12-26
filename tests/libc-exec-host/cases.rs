@@ -8,6 +8,8 @@ pub mod process {
     pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
     pub const PR_SET_PDEATHSIG: i32 = 1;
     pub const PR_GET_PDEATHSIG: i32 = 2;
+    pub const PR_GET_KEEPCAPS: i32 = 7;
+    pub const PR_SET_KEEPCAPS: i32 = 8;
     pub const PR_CAPBSET_READ: i32 = 23;
     pub const PR_CAPBSET_DROP: i32 = 24;
     pub const PR_GET_SECUREBITS: i32 = 27;
@@ -134,6 +136,8 @@ fn privilege_prctls_pass_the_arguments_their_pages_give() {
         (process::PR_GET_NO_NEW_PRIVS, [0, 0, 0, 5], 4),
         (process::PR_CAP_AMBIENT, [1, 40, 0, 6], 4),
         (process::PR_SET_PDEATHSIG, [15, 7, 8, 9], 1),
+        (process::PR_SET_KEEPCAPS, [1, 7, 8, 9], 1),
+        (process::PR_GET_KEEPCAPS, [6, 7, 8, 9], 0),
         (process::PR_CAPBSET_READ, [40, 7, 8, 9], 1),
         (process::PR_CAPBSET_DROP, [40, 7, 8, 9], 1),
         (process::PR_SET_SECUREBITS, [3, 7, 8, 9], 1),

@@ -278,7 +278,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             let t = now();
             let mut table = me.sem().lock();
             let Some(entry) = table.ids.get_mut(id) else { return err(EINVAL) };
-            if !entry.perm.owned_by(me.cred.euid) {
+            if !super::control_granted(&entry.perm, &me.cred) {
                 return err(EPERM);
             }
             if let Err(e) = entry.perm.set(uid, gid, mode) {
@@ -290,7 +290,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
         IPC_RMID => {
             let mut table = me.sem().lock();
             let Some(entry) = table.ids.get(id) else { return err(EINVAL) };
-            if !entry.perm.owned_by(me.cred.euid) {
+            if !super::control_granted(&entry.perm, &me.cred) {
                 return err(EPERM);
             }
             let removed = table.ids.remove(id).map(|entry| entry.obj.waiters);

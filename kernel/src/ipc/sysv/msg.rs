@@ -235,14 +235,13 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             let t = now();
             let mut ids = me.msg().lock();
             let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
-            if !entry.perm.owned_by(me.cred.euid) {
+            if !super::control_granted(&entry.perm, &me.cred) {
                 return err(EPERM);
             }
-            // Raising msg_qbytes past the default takes privilege, as
-            // CAP_SYS_RESOURCE does on Linux; any owner may set it at or
+            // Raising msg_qbytes past the default takes CAP_SYS_RESOURCE; any owner may set it at or
             // below the default, where POSIX asks privilege to raise it at
             // all. Linux's rule.
-            if qbytes > MSGMNB as u64 && me.cred.euid != 0 {
+            if qbytes > MSGMNB as u64 && !me.cred.has(crate::process::capability::SYS_RESOURCE) {
                 return err(EPERM);
             }
             if let Err(e) = entry.perm.set(uid, gid, mode) {
@@ -259,7 +258,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
         IPC_RMID => {
             let mut ids = me.msg().lock();
             let Some(entry) = ids.get(id) else { return err(EINVAL) };
-            if !entry.perm.owned_by(me.cred.euid) {
+            if !super::control_granted(&entry.perm, &me.cred) {
                 return err(EPERM);
             }
             let removed = ids.remove(id).map(|entry| entry.obj.waiters);

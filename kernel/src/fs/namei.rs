@@ -843,7 +843,7 @@ fn walk_in(
             _ => None,
         };
         let entering_virtual_mount = virtual_cover.is_some();
-        let searched_inode = if entering_virtual_mount && cred.euid == 0 {
+        let searched_inode = if entering_virtual_mount && cred.searches_all() {
             None
         } else if let Node::Fs(mount, dir) = current {
             let (node, inode) = walk_node(view, stack.last(), mount, dir, previous_attrs, parent_cache)?;

@@ -84,8 +84,8 @@ each upgrade and strict host-key checking fails.
 ## 2. The kernel credential model
 
 **Credentials.**
-- Credentials stay per process. Privilege is euid 0, with no capability split (POSIX.1e was withdrawn).
-  capget, capset, and the prctl requests about capabilities report that model ([capabilities](capabilities.md)).
+- Credentials stay per process. Privilege is a set of capabilities, which user ID 0 has in full until a program gives some
+  up, and each check asks for one of them ([capabilities](capabilities.md)).
 - A thread with no_new_privs, or root, may install [seccomp filters](seccomp.md) on its own system calls.
 - setgroups and umask go through the same thread-group commit as setuid (K2). umask lives in the shared
   filesystem context, so it follows CLONE_FS like the working directory.

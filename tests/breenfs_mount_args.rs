@@ -58,14 +58,14 @@ fn disk_mount_arguments_and_magic() {
     ];
     for &(euid, flags, source, expected) in cases {
         assert_eq!(
-            mount_args::parse(euid, flags, source),
+            mount_args::parse(euid == 0, flags, source),
             expected,
             "euid={euid} flags={flags:#x} source={source:?}"
         );
     }
     for bit in 4..64 {
         assert_eq!(
-            mount_args::parse(0, 1 | (1 << bit), b"/dev/disk0"),
+            mount_args::parse(true, 1 | (1 << bit), b"/dev/disk0"),
             Err(EINVAL as u64)
         );
     }
