@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use spin::Mutex;
 
 use super::counters::{self, Mib};
+use super::interface::{self, LeaseRoute, LEASE_EXTRA_ROUTES};
 use super::{ethernet, ipv4, udp};
 
 pub(crate) const CLIENT_PORT: u16 = 68;
@@ -24,6 +25,7 @@ const OPT_PAD: u8 = 0;
 const OPT_SUBNET_MASK: u8 = 1;
 const OPT_ROUTER: u8 = 3;
 const OPT_DNS: u8 = 6;
+const OPT_MTU: u8 = 26;
 const OPT_NTP: u8 = 42;
 const OPT_REQUESTED_IP: u8 = 50;
 const OPT_LEASE_TIME: u8 = 51;
@@ -33,7 +35,26 @@ const OPT_REBINDING: u8 = 59;
 const OPT_MESSAGE_TYPE: u8 = 53;
 const OPT_SERVER_ID: u8 = 54;
 const OPT_PARAMETER_LIST: u8 = 55;
+/// RFC 3442: routes with their netmasks.
+const OPT_CLASSLESS_ROUTES: u8 = 121;
 const OPT_END: u8 = 255;
+
+/// The parameter request list, and the end of the options. RFC 3442 wants the
+/// classless routes asked for ahead of the router.
+const PARAMETERS: [u8; 12] = [
+    OPT_PARAMETER_LIST,
+    9,
+    OPT_SUBNET_MASK,
+    OPT_CLASSLESS_ROUTES,
+    OPT_ROUTER,
+    OPT_DNS,
+    OPT_MTU,
+    OPT_NTP,
+    OPT_LEASE_TIME,
+    OPT_RENEWAL,
+    OPT_REBINDING,
+    OPT_END,
+];
 
 const DHCPDISCOVER: u8 = 1;
 const DHCPOFFER: u8 = 2;
@@ -168,6 +189,8 @@ pub struct Lease {
     pub ip_addr: [u8; 4],
     pub subnet_mask: [u8; 4],
     pub gateway: [u8; 4],
+    pub routes: [Option<LeaseRoute>; LEASE_EXTRA_ROUTES],
+    pub mtu: Option<u16>,
     pub nameservers: [Option<[u8; 4]>; 3],
     pub ntp_servers: [Option<[u8; 4]>; 3],
     pub server: [u8; 4],
@@ -176,12 +199,75 @@ pub struct Lease {
     pub rebind_at: u64,
 }
 
+impl Lease {
+    /// What the lease sets on the interface.
+    pub(crate) fn configuration(&self) -> interface::Lease {
+        interface::Lease {
+            ip: self.ip_addr,
+            mask: self.subnet_mask,
+            gateway: self.gateway,
+            routes: self.routes,
+            mtu: self.mtu,
+            expires_at: self.expires_at,
+        }
+    }
+}
+
+/// The classless routes of a message, whose option may come in parts (RFC
+/// 3396). What does not fit is left out.
+#[derive(Clone, Copy)]
+struct ClasslessRoutes {
+    bytes: [u8; 64],
+    len: usize,
+}
+
+impl ClasslessRoutes {
+    fn add(&mut self, part: &[u8]) {
+        let taken = part.len().min(self.bytes.len() - self.len);
+        self.bytes[self.len..self.len + taken].copy_from_slice(&part[..taken]);
+        self.len += taken;
+    }
+
+    /// The gateway of the default route, 0.0.0.0 without one, and the other
+    /// routes. Each is the length of its prefix, as many bytes of the
+    /// destination as that covers, and the router, 0.0.0.0 for a destination on
+    /// the wire.
+    fn read(&self) -> ([u8; 4], [Option<LeaseRoute>; LEASE_EXTRA_ROUTES]) {
+        let (mut gateway, mut routes) = ([0; 4], [None; LEASE_EXTRA_ROUTES]);
+        let mut free = routes.iter_mut();
+        let mut rest = &self.bytes[..self.len];
+        while let Some((&prefix, after)) = rest.split_first() {
+            let covered = usize::from(prefix).div_ceil(8);
+            let Some(entry) = after.get(..covered + 4).filter(|_| prefix <= 32) else {
+                break;
+            };
+            rest = &after[covered + 4..];
+            let mut dst = [0; 4];
+            dst[..covered].copy_from_slice(&entry[..covered]);
+            let router = [entry[covered], entry[covered + 1], entry[covered + 2], entry[covered + 3]];
+            if prefix == 0 {
+                gateway = router;
+                continue;
+            }
+            let mask = (u32::MAX << (32 - prefix)).to_be_bytes();
+            if let Some(route) = LeaseRoute::new(dst, mask, router) {
+                if let Some(slot) = free.next() {
+                    *slot = Some(route);
+                }
+            }
+        }
+        (gateway, routes)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Reply {
     kind: u8,
     yiaddr: [u8; 4],
     subnet_mask: Option<[u8; 4]>,
     router: Option<[u8; 4]>,
+    classless: ClasslessRoutes,
+    mtu: Option<u16>,
     nameservers: [Option<[u8; 4]>; 3],
     ntp_servers: [Option<[u8; 4]>; 3],
     server: Option<[u8; 4]>,
@@ -276,7 +362,9 @@ fn attempt(mac: [u8; 6], timeout_ms: u64) -> Option<Lease> {
         XID.fetch_add(1, Ordering::Relaxed);
         return None;
     };
-    if !probe(mac, lease.ip_addr) {
+    // With a netmask of 32 bits no other host is on this wire, and a gateway that
+    // answers for every address would look like one that has ours.
+    if lease.subnet_mask != [255; 4] && !probe(mac, lease.ip_addr) {
         lease_event("lease refused: address probe failed; DECLINE", lease);
         let message = build_message(
             DHCPDECLINE,
@@ -331,10 +419,17 @@ fn lease_from_ack(ack: Reply, requested: [u8; 4], server: Option<[u8; 4]>) -> Op
     if !infinite && (t1 == 0 || t1 >= t2 || t2 >= duration) {
         return None;
     }
+    // RFC 3442: with classless routes, the router option says nothing.
+    let (gateway, routes) = match ack.classless.len {
+        0 => (ack.router.unwrap_or([0; 4]), [None; LEASE_EXTRA_ROUTES]),
+        _ => ack.classless.read(),
+    };
     Some(Lease {
         ip_addr: ack.yiaddr,
         subnet_mask: ack.subnet_mask?,
-        gateway: ack.router.unwrap_or([0; 4]),
+        gateway,
+        routes,
+        mtu: ack.mtu.filter(|&mtu| (interface::MIN_MTU..=interface::MAX_MTU).contains(&u32::from(mtu))),
         nameservers: ack.nameservers,
         ntp_servers: ack.ntp_servers,
         server: selected,
@@ -516,18 +611,7 @@ fn take_turn(mac: [u8; 6], carrier: bool, request: u8) -> Outcome {
             current.ip_addr[2],
             current.ip_addr[3],
         ]);
-        message[249..259].copy_from_slice(&[
-            OPT_PARAMETER_LIST,
-            7,
-            OPT_SUBNET_MASK,
-            OPT_ROUTER,
-            OPT_DNS,
-            OPT_NTP,
-            OPT_LEASE_TIME,
-            OPT_RENEWAL,
-            OPT_REBINDING,
-            OPT_END,
-        ]);
+        message[249..249 + PARAMETERS.len()].copy_from_slice(&PARAMETERS);
     } else {
         message[12..16].copy_from_slice(&current.ip_addr);
         // RFC 2131 4.1: a configured client can receive unicast replies,
@@ -857,18 +941,7 @@ fn build_message(
         message[offset + 8..offset + 12].copy_from_slice(&server);
         offset += 12;
     }
-    message[offset..offset + 9].copy_from_slice(&[
-        OPT_PARAMETER_LIST,
-        7,
-        OPT_SUBNET_MASK,
-        OPT_ROUTER,
-        OPT_DNS,
-        OPT_NTP,
-        OPT_LEASE_TIME,
-        OPT_RENEWAL,
-        OPT_REBINDING,
-    ]);
-    message[offset + 9] = OPT_END;
+    message[offset..offset + PARAMETERS.len()].copy_from_slice(&PARAMETERS);
     message
 }
 
@@ -926,6 +999,8 @@ fn parse_reply(message: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
         yiaddr: [message[16], message[17], message[18], message[19]],
         subnet_mask: None,
         router: None,
+        classless: ClasslessRoutes { bytes: [0; 64], len: 0 },
+        mtu: None,
         nameservers: [None; 3],
         ntp_servers: [None; 3],
         server: None,
@@ -999,6 +1074,8 @@ fn parse_options(
                     }
                 }
             }
+            OPT_CLASSLESS_ROUTES => reply.classless.add(value),
+            OPT_MTU if value.len() == 2 => reply.mtu = Some(u16::from_be_bytes([value[0], value[1]])),
             OPT_SERVER_ID => reply.server = Some(address()?),
             OPT_LEASE_TIME => reply.lease_secs = Some(u32::from_be_bytes(address()?)),
             OPT_RENEWAL => reply.renewal = Some(u32::from_be_bytes(address()?)),
