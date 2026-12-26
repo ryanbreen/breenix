@@ -12,10 +12,11 @@ key known before the first login and a launcher detached from its shell.
   devvm.sh kernel                      build this checkout's kernel for the VM's next start
   devvm.sh upgrade --sha COMMIT [--wonderland W]
                                        replace the stopped VM's system and kernel, keeping home
-  devvm.sh start [--no-display] [--collab-host [PORT]] [--resolution WxH[@SCALE]]
+  devvm.sh start [--no-display] [--collab-host PORT | --no-collab-host] [--resolution WxH[@SCALE]]
                                        boot, detached, and wait for SSH, in a window that fills
-                                       the screen, or shows WxH pixels; --collab-host also
-                                       forwards PORT (7890) on every interface to Gus Kit
+                                       the screen, or shows WxH pixels; PORT of every interface
+                                       goes to Gus Kit, or 7890 if it is free, unless
+                                       --no-collab-host
   devvm.sh provision --toolchain VERSION
                                        install the toolchain and btest's account
   devvm.sh send --host HOST | --home DIR
@@ -449,8 +450,24 @@ def ssh_answers(port):
         return False
 
 
-def start(vm, display=True, collab_port=None, resolution=None):
+def collab_trouble(vm, port):
+    """Why Gus Kit cannot have that port of the host, if it cannot."""
+    # Both probes in start would pass, since each closes before the next, and QEMU would get two forwards.
+    if port == vm.port:
+        return f'port {port} is the SSH port'
+    with socket.socket() as probe:
+        # As QEMU binds it: a connection of the last run that still ends is in nobody's way.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(('0.0.0.0', port))
+        except OSError as error:
+            return f'port {port} cannot be bound: {error} (lsof -nP -iTCP:{port} -sTCP:LISTEN says what has it)'
+    return None
+
+
+def start(vm, display=True, collab_port=None, resolution=None, collab_asked=True):
     """Boot the VM. A collab_port forwards that host port, on every interface, to Gus Kit's 7890.
+    Unless somebody asked for that port, the VM starts without it when it is taken, and start says so.
 
     Its window shows a guest of that resolution, or else of the one that fills the screen. If the
     screen cannot be read, the guest has its own 2560x1600."""
@@ -463,23 +480,17 @@ def start(vm, display=True, collab_port=None, resolution=None):
     if collab_port is not None:
         if not 1 <= collab_port <= 65535:
             raise ValueError('--collab-host needs a port from 1 to 65535')
-        # Both probes below would pass, since each closes before the next, and QEMU would get two forwards.
-        if collab_port == vm.port:
-            raise ValueError(f'--collab-host port {collab_port} is the SSH port')
-        command += ['--collab-port', str(collab_port)]
     with vm.changing():
         vm.require_stopped()
         # Refuse an occupied port before launching.
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', vm.port))
-        if collab_port is not None:
-            # The same check boot-interactive.sh --collab-host makes.
-            with socket.socket() as probe:
-                try:
-                    probe.bind(('0.0.0.0', collab_port))
-                except OSError as error:
-                    raise ValueError(f'--collab-host port {collab_port} cannot be bound: {error}') from None
+        trouble = None if collab_port is None else collab_trouble(vm, collab_port)
+        if trouble and collab_asked:
+            raise ValueError(f'{trouble}. Start with another --collab-host PORT, or with --no-collab-host')
+        if collab_port is not None and not trouble:
+            command += ['--collab-port', str(collab_port)]
         vm.queued.touch()
         # Its own session, so it outlives the terminal that started it.
         with vm.log.open('wb') as log:
@@ -506,6 +517,9 @@ def start(vm, display=True, collab_port=None, resolution=None):
     vm.kernel_booted.write_text(digest(vm.boot_kernel))
     vm.qemu_pid.write_text(f'{pid}\n')
     status(vm)
+    if trouble:
+        print(f'devvm: nobody can join the drawings of this VM\'s Gus Kit: {trouble}. For that, stop the VM, free the '
+              'port or choose another with --collab-host PORT, and start again', file=sys.stderr)
 
 
 def stop(vm, force=False):
@@ -560,7 +574,7 @@ def status(vm):
     forward = re.search(rf'hostfwd=tcp:0\.0\.0\.0:(\d+)-:{COLLAB_PORT}\b', command)
     if forward:
         print(f'collaboration: 0.0.0.0:{forward[1]} -> guest {COLLAB_PORT} '
-              '(no authentication: anyone who can reach the port can join)')
+              '(docs/gui/guskit-sharing.md says who is let in)')
     else:
         print('collaboration: off')
     print(vm.ssh_command())
@@ -740,7 +754,7 @@ def send(vm, host=None, home=None):
                       'python3 incoming/breenix/scripts/devvm.py receive --from "$PWD/incoming"')
     if received.returncode:
         raise ValueError(f'the target could not install the copy (exit {received.returncode})')
-    print(f'sent {commit}; on the target: ~/{TARGET}/breenix/scripts/devvm.sh start --collab-host')
+    print(f'sent {commit}; on the target: ~/{TARGET}/breenix/scripts/devvm.sh start')
 
 
 def staged_connection(scratch):
@@ -799,7 +813,10 @@ def main():
         command.add_argument('--wonderland', default='main', metavar='W')
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
-    starting.add_argument('--collab-host', nargs='?', const=COLLAB_PORT, type=int, metavar='PORT')
+    sharing = starting.add_mutually_exclusive_group()
+    # Without either, the usual port if it is free.
+    sharing.add_argument('--collab-host', nargs='?', const=COLLAB_PORT, default=argparse.SUPPRESS, type=int, metavar='PORT')
+    sharing.add_argument('--no-collab-host', dest='collab_host', action='store_const', const=None, default=argparse.SUPPRESS)
     starting.add_argument('--resolution', metavar='WxH[@SCALE]')
     sending = commands.add_parser('send').add_mutually_exclusive_group(required=True)
     sending.add_argument('--host')
@@ -820,7 +837,8 @@ def main():
         elif args.command == 'upgrade':
             upgrade(vm, args.sha, args.wonderland)
         elif args.command == 'start':
-            start(vm, not args.no_display, args.collab_host, args.resolution)
+            asked = 'collab_host' in args
+            start(vm, not args.no_display, args.collab_host if asked else COLLAB_PORT, args.resolution, asked)
         elif args.command == 'send':
             send(vm, args.host, args.home and args.home.resolve())
         elif args.command == 'receive':

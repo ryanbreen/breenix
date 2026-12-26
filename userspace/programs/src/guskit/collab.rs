@@ -153,7 +153,8 @@ impl Model {
             if clears {
                 let taken: BTreeSet<u32> = self.waiting().into_iter().map(|(local, _)| local).collect();
                 let mut before = self.canvas.clone();
-                for (local, op) in sent.iter().filter(|(local, _)| !taken.contains(local)) { before.act(self.mine(*local), op); }
+                // The host still takes a change of a thing, but by then the thing is gone.
+                for (local, op) in sent.iter().filter(|(local, op)| !taken.contains(local) || matches!(op, DrawOp::Change { .. })) { before.act(self.mine(*local), op); }
                 old = Some((*peer, before));
             }
         }
@@ -593,6 +594,19 @@ impl Session {
             transport,
         })
     }
+    /// A session of a drawing whose connections somebody else accepts and gives to `adopt`.
+    pub fn among(core: Core) -> Self { Self { core, transport: libcollab::net::TcpTransport::client() } }
+    /// Go on with somebody's connection, on which `bytes` came so far.
+    pub fn adopt(&mut self, fd: libbreenix::types::OwnedFd, bytes: &[u8]) {
+        let Ok(id) = self.transport.adopt(fd) else { return };
+        self.core.connect(id);
+        self.core.receive(id, bytes);
+    }
+    /// Send what waits, before this side leaves.
+    pub fn finish(&mut self) {
+        // A test has no kernel of ours to send with.
+        for _ in 0..if cfg!(test) { 0 } else { 4 } { self.poll(0); }
+    }
     /// What to wait for before the next `poll`: the `window`'s events, news from the others, and
     /// room to send what waits.
     pub fn waits(&self, window: libbreenix::types::Fd) -> Vec<libbreenix::io::PollFd> {
@@ -642,7 +656,7 @@ impl Session {
                         // Bound work per dispatch turn even under a connection flood.
                         for _ in 0..16 {
                             match self.transport.accept() {
-                                Ok(id) => self.core.connect(id),
+                                Ok((id, _)) => self.core.connect(id),
                                 Err(_) => break,
                             }
                         }
@@ -702,9 +716,7 @@ impl Session {
 }
 
 #[cfg(test)]
-pub(super) fn session_fixture(core: Core) -> Session {
-    Session { core, transport: libcollab::net::TcpTransport::client() }
-}
+pub(super) fn session_fixture(core: Core) -> Session { Session::among(core) }
 
 impl super::node::Collaboration for Model {
     fn collab_value(&self) -> serde_json::Value {

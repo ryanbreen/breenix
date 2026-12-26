@@ -559,8 +559,29 @@ fn decode_name(buf: &[u8], mut pos: usize) -> Option<([u8; 256], usize, usize)> 
     None
 }
 
+/// Where a computer asks the others on its network for a name under `.local`, which no DNS server
+/// needs to know: a one-shot question of multicast DNS (RFC 6762, section 5.1). `resolve_all` asks
+/// there as it asks a server.
+pub const LOCAL_NAMES: [u8; 4] = [224, 0, 0, 251];
+const LOCAL_NAMES_PORT: u16 = 5353;
+
+/// Whether `hostname` is a computer's own name on the local network.
+pub fn is_local(hostname: &str) -> bool {
+    let name = hostname.strip_suffix('.').unwrap_or(hostname).as_bytes();
+    name.len() > 6 && name[name.len() - 6..].eq_ignore_ascii_case(b".local")
+}
+
+/// The port of `server`.
+fn port_of(server: [u8; 4]) -> u16 {
+    if server == LOCAL_NAMES { LOCAL_NAMES_PORT } else { DNS_PORT }
+}
+
+/// Whether what came from `source` can be the answer of `server`. The computer that has a local
+/// name answers from its own address.
 fn expected_source(source: &SockAddrIn, server: [u8; 4]) -> bool {
-    source.family == AF_INET as u16 && source.addr == server && source.port == DNS_PORT.to_be()
+    source.family == AF_INET as u16
+        && (server == LOCAL_NAMES || source.addr == server)
+        && source.port == port_of(server).to_be()
 }
 
 fn checked_reply(buf: &[u8], id: u16, hostname: &str) -> Option<Result<DnsLookup, DnsError>> {
@@ -707,7 +728,7 @@ fn resolve_all_until(hostname: &str, dns_server: [u8; 4], resolution_deadline: u
         .map_err(|_| DnsError::SocketError)?;
     let result = (|| {
         bind_inet(fd, &SockAddrIn::new([0; 4], 0)).map_err(|_| DnsError::BindError)?;
-        let server = SockAddrIn::new(dns_server, DNS_PORT);
+        let server = SockAddrIn::new(dns_server, port_of(dns_server));
         let mut buf = [0; DNS_BUF_SIZE];
         for _ in 0..3 {
             check_resolution_deadline(resolution_deadline)?;
@@ -828,7 +849,9 @@ pub fn resolve_auto(hostname: &str) -> Result<DnsResult, DnsError> {
     let servers = resolver_candidates(required, lease_servers);
 
     let mut last_err = DnsError::Timeout;
-    for (server, _name) in servers.iter().flatten() {
+    // The computers on the network know their own names better than a server does.
+    let local = is_local(hostname).then_some((LOCAL_NAMES, "the local network"));
+    for (server, _name) in local.iter().chain(servers.iter().flatten()) {
         #[cfg(feature = "std")]
         let attempt_start = now_monotonic().unwrap_or(Timespec {
             tv_sec: 0,
@@ -955,6 +978,11 @@ mod tests {
             server
         ));
         assert!(!expected_source(&SockAddrIn::new(server, 54), server));
+        // Whoever has a local name answers for it, from the port that was asked.
+        assert!(expected_source(&SockAddrIn::new([192, 0, 2, 7], 5353), LOCAL_NAMES));
+        assert!(!expected_source(&SockAddrIn::new([192, 0, 2, 7], 53), LOCAL_NAMES));
+        assert!(!expected_source(&SockAddrIn::new(server, 5353), server));
+        assert_eq!(["paint.local", "Paint.LOCAL.", ".local", "local", "paint.local.test"].map(is_local), [true, true, false, false, false]);
         let (mut packet, n) = reply();
         let owner = n - 32;
         // Both A owners now refer to alias.test, which the CNAME has replaced.

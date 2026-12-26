@@ -43,9 +43,12 @@ def stand_ins(source, methods):
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
     still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
-    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.deselect();', 'self.select.lift = None;', 'if action == UNDO && self.select.put_back() { return; }', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.deselect();', 'self.select.lift = None;', 'if action == UNDO && self.select.put_back() { return; }', 'self.keeper.next_drawing();', 'self.keep();', 'self.close_session();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
     methods = methods.replace('session.core.begin(ops);', 'session.core.submit(DrawOp::Clear);')
+    # Nor is there a user group, whose drawings the window could show.
+    methods = re.sub(r'\n *// What another member.*\n *let own = .*\n( *)if own .*(\n\1 .*)+\n\1}', '', methods)
+    methods = re.sub(r'self\.can_(host|join)\(\)', 'self.can_start_session()', methods).replace('self.come_back();', '').replace(' && self.group.is_none()', '')
     # Nor do they have templates: a new drawing is bare paper.
     methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
     methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')

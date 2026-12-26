@@ -342,7 +342,6 @@ struct App {
     canvas_surface: Option<(Canvas, Surface)>,
     picker: Option<Picker>,
     panel: Panel,
-    file: Option<std::path::PathBuf>,
     cursors: cursors::Cursors,
 }
 
@@ -379,7 +378,6 @@ impl App {
             canvas_surface: None,
             picker: None,
             panel: Panel::new(&Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT)),
-            file: None,
             cursors: cursors::Cursors::default(),
         }
     }
@@ -399,6 +397,8 @@ impl App {
     fn draw_status(&self, _: &mut Surface, _: i32, _: &Theme) {}
     fn draw_controls(&self, _: &mut Surface, _: &Theme) {}
     fn draw_popover(&self, _: &mut Surface, _: &Theme) {}
+    fn draw_people(&self, _: &mut Surface, _: &Theme) {}
+    fn drawing_name(&self) -> String { "Untitled".into() }
     fn draw_tooltip(&self, _: &mut Surface, _: &Theme) {}
 }
 

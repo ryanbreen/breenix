@@ -77,9 +77,11 @@ struct Picker {
 pub struct Layout {
     pub scale: i32,
     pub grid: Grid,
-    /// The window's client, in logical units.
+    /// The window's client, in logical units, right of the sidebar with the members.
     pub client: Rect,
-    /// The palette down the left edge, to the window's foot.
+    /// That sidebar, down the window's left edge to its foot; it has no width where there is none.
+    pub people: Rect,
+    /// The palette beside it, to the window's foot.
     pub sidebar: Rect,
     pub tools_header: Rect,
     pub tools: [Rect; 11],
@@ -130,14 +132,18 @@ pub struct Layout {
 }
 impl Layout {
     /// The layout of a client of that size in device pixels, in the session's look.
+    #[cfg(test)]
     pub fn new(scale: u32, width: u32, height: u32) -> Self { Self::with_theme(scale, Theme::active(), width, height) }
-    pub fn with_theme(scale: u32, theme: &Theme, width: u32, height: u32) -> Self {
+    #[cfg(test)]
+    pub fn with_theme(scale: u32, theme: &Theme, width: u32, height: u32) -> Self { Self::with_people(scale, theme, 0, width, height) }
+    /// The same beside a sidebar with the members so many logical units wide: all of the rest lies right of it.
+    pub fn with_people(scale: u32, theme: &Theme, people: i32, width: u32, height: u32) -> Self {
         let g = Grid::of(theme);
         let (step, gap, row) = (g.step, g.gap, g.row);
         let scale = scale.max(1) as i32;
         // The client in logical pixels.
-        let (client_w, client_h) = (width as i32 / scale, height as i32 / scale);
-        let r = |x, y, w, h| Rect::new(x * scale, y * scale, w * scale, h * scale);
+        let (client_w, client_h) = (width as i32 / scale - people, height as i32 / scale);
+        let r = |x: i32, y, w, h| Rect::new((people + x) * scale, y * scale, w * scale, h * scale);
         // Content starts under the menu bar, as tall as the look makes it.
         let top = bar_height(theme);
         // The palette is sixteen steps wide; its controls keep one step from each side.
@@ -268,21 +274,21 @@ impl Layout {
         let line = theme.border_width.max(1);
         let margin = step.max(ScrollBar::DEFAULT_WIDTH + line);
         let mut layout = Self {
-            scale, grid: g, client,
+            scale, grid: g, client: Rect::new(people, 0, client_w, client_h), people: r(-people, top, people, 4096),
             sidebar: r(0, top, side, 4096),
             tools_header, tools, sizes_header, sizes, slider, size_card, colors_header, well, styles_header, styles,
             textures_header, texture_well, texture_popover, textures,
             letters_well, letters_popover, fonts, letters,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
             status: r(canvas_x, top, 4096, row),
-            canvas_x: canvas_x * scale,
+            canvas_x: (people + canvas_x) * scale,
             canvas_y: (top + row) * scale,
             margin: margin * scale,
             scroll: ScrollView::new(Rect::new(0, 0, 0, 0)),
             line: line * scale,
         };
         let (w, h) = layout.content_size(width, height);
-        layout.scroll = ScrollView::new(Rect::new(canvas_x, top + row, w as i32 + margin, h as i32 + margin)).with_gutter(margin);
+        layout.scroll = ScrollView::new(Rect::new(people + canvas_x, top + row, w as i32 + margin, h as i32 + margin)).with_gutter(margin);
         layout
     }
     /// A rectangle in device pixels, in logical units.
@@ -353,11 +359,11 @@ impl Layout {
     /// change of tool, size, color, texture, or style repaints.
     pub fn controls(&self) -> Rect {
         let bottom = self.styles[0].bottom() + self.grid.step * self.scale;
-        Rect::new(0, self.sidebar.y, self.sidebar.w, bottom - self.sidebar.y)
+        Rect::new(self.sidebar.x, self.sidebar.y, self.sidebar.w, bottom - self.sidebar.y)
     }
 }
 /// A well's popover, right of the well where that has the room, and below `top`, where the status
 /// line ends.
 fn beside_well(name: &str, well: Rect, size: (i32, i32), client: Rect, top: i32, theme: &Theme) -> Popover {
-    Popover::open(name, well, Side::Right, size, Rect::new(0, top, client.w, client.h - top), theme)
+    Popover::open(name, well, Side::Right, size, Rect::new(client.x, top, client.w, client.h - top), theme)
 }

@@ -240,6 +240,14 @@ class DevVmTest(unittest.TestCase):
         guest.assert_not_called()
         self.assertFalse((self.vm.base / devvm.OPERATOR_RESET).exists())
 
+    def test_others_reach_gus_kit_unless_it_is_turned_off(self):
+        for words, port in (([], 7890), (['--collab-host'], 7890), (['--collab-host', '17890'], 17890),
+                            (['--no-collab-host'], None)):
+            with self.subTest(words=words), patch.object(devvm, 'start') as start, \
+                    patch.object(devvm.sys, 'argv', ['devvm.py', 'start', *words]):
+                self.assertEqual(devvm.main(), 0)
+            self.assertEqual((start.call_args.args[2], start.call_args.args[4]), (port, bool(words)))
+
     def test_the_collaboration_forward_is_checked_passed_and_shown(self):
         vm = self.vm
         with self.assertRaisesRegex(ValueError, 'port from 1'):
@@ -247,8 +255,22 @@ class DevVmTest(unittest.TestCase):
         with socket.socket() as listener:
             listener.bind(('0.0.0.0', 0))
             listener.listen()
-            with self.assertRaisesRegex(ValueError, 'cannot be bound'):
+            with self.assertRaisesRegex(ValueError, 'cannot be bound.*--no-collab-host'):
                 devvm.start(vm, collab_port=listener.getsockname()[1])
+            # A port that nobody asked for keeps no VM from starting.
+            for port in (listener.getsockname()[1], vm.port):
+                launcher = devvm.subprocess.CompletedProcess([], 0)
+                launcher.pid = 123
+                with self.subTest(taken=port), patch.object(vm, 'processes', return_value=[]), \
+                        patch.object(devvm.subprocess, 'Popen', return_value=launcher) as launch, \
+                        patch.object(devvm, 'ssh_answers', return_value=True), patch.object(vm, 'qemu', return_value=456), \
+                        patch.object(vm, 'require_stopped'), patch.object(vm, 'guest', return_value=launcher), \
+                        patch.object(devvm, 'digest', return_value=''), patch.object(devvm, 'status'), \
+                        patch('sys.stderr', new_callable=io.StringIO) as said:
+                    devvm.start(vm, collab_port=port, collab_asked=False)
+                self.assertNotIn('--collab-port', launch.call_args.args[0])
+                self.assertRegex(said.getvalue(), f'nobody can join .*port {port} .*--collab-host PORT')
+                vm.queued.unlink()
         with self.assertRaisesRegex(ValueError, 'is the SSH port'):
             devvm.start(vm, collab_port=vm.port)
         self.assertFalse(vm.queued.exists())

@@ -1,5 +1,6 @@
 use libcollab::coverage;
-use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Paint, Point, Presence, Reader, BEFORE, FAR, MAX_POINTS, TEXTURES};
+use libcollab::host::VERSION;
+use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Open, Paint, Point, Presence, Reader, BEFORE, FAR, MAX_POINTS, TEXTURES};
 
 const RED: Paint = Paint { texture: 0, color: [200, 1, 2] };
 const SLIME: Paint = Paint { texture: 10, color: [6, 7, 8] };
@@ -32,6 +33,8 @@ fn messages() -> Vec<Message> {
         Message::PeerLeft { peer: 2, reason: b"bye".to_vec() }, Message::Bye,
         Message::Presence { peer: 2, presence: Presence { at: None, ..presence.clone() } }, Message::Presence { peer: 2, presence },
         Message::Presence { peer: 2, presence: Presence::default() }, Message::Seen { peer: 2 },
+        Message::Ask { version: 9 }, Message::Answer { version: VERSION, drawings: Vec::new() },
+        Message::Answer { version: VERSION, drawings: vec![Open { id: 1, name: b"fish.png".to_vec(), here: Vec::new() }, Open { id: 300, name: Vec::new(), here: vec![b"Alex".to_vec(), vec![b'x'; 64]] }] },
     ];
     for op in ops() { messages.push(Message::Op { local: 3, op: op.clone() }); messages.push(Message::Apply { global: 4, peer: 2, local: 3, op }); }
     messages
@@ -96,6 +99,21 @@ fn malformed_frames_return_typed_errors() {
 
 /// Numbers take as many bytes as they need, in one way only, whatever their sign; and the longest stroke fits in a
 /// message wherever its points lie.
+#[test]
+fn an_answer_holds_no_more_than_it_says_and_another_version_s_is_only_its_number() {
+    let answer = |version: u16, rest: &[u8]| {
+        let mut frame = vec![0xbc, 16, (2 + rest.len()) as u8, 0];
+        frame.extend_from_slice(&version.to_le_bytes());
+        frame.extend_from_slice(rest);
+        decode(&frame).map(|m| m.unwrap().0)
+    };
+    for (wrong, error) in [(&[65][..], DecodeError::BadValue), (&[1, 1, 65], DecodeError::BadValue), (&[1, 1, 0, 17], DecodeError::BadValue),
+        (&[2, 1, 0, 0], DecodeError::BadLength), (&[1, 1, 3, b'a'], DecodeError::BadLength), (&[0, 0], DecodeError::BadLength)] {
+        assert_eq!(answer(VERSION, wrong), Err(error), "{wrong:?}");
+        assert_eq!(answer(VERSION + 1, wrong), Ok(Message::Answer { version: VERSION + 1, drawings: Vec::new() }));
+    }
+}
+
 #[test]
 fn places_are_signed_and_as_long_as_they_need() {
     for n in [0, 1, -1, 63, -64, 64, 8191, -8192, FAR, -FAR, i32::MAX, i32::MIN] {

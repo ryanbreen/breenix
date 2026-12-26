@@ -10,7 +10,7 @@ use libcollab::wire::{Change, Id, Presence};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-/// Each person's color, by the number the session gave them: dark enough for a white name.
+/// The colors for people: dark enough for a white name.
 const COLORS: [[u8; 3]; 8] = [[208, 48, 48], [24, 96, 216], [16, 128, 72], [176, 72, 0], [128, 56, 184], [0, 120, 136], [192, 32, 128], [96, 88, 16]];
 /// How long a pointer that stays still shows, and how long it then fades.
 const STILL: Duration = Duration::from_secs(3);
@@ -77,6 +77,7 @@ impl Shown {
 
 struct Cursor {
     name: String,
+    color: [u8; 3],
     /// The label's text, in device pixels, once it is measured.
     width: Option<i32>,
     presence: Presence,
@@ -90,9 +91,9 @@ struct Cursor {
     shown: Option<Shown>,
 }
 impl Cursor {
-    fn new(now: Instant, name: &str) -> Self {
+    fn new(now: Instant, name: &str, color: [u8; 3]) -> Self {
         let name = name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).take(NAME).collect();
-        Self { name, width: None, presence: Presence::default(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
+        Self { name, color, width: None, presence: Presence::default(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
     }
     fn stroke(&self) -> Stroke<'_> { stroke(&self.presence) }
     fn at(&self, now: Instant) -> (f32, f32) {
@@ -141,6 +142,8 @@ impl Cursor {
 #[derive(Default)]
 pub struct Cursors {
     others: BTreeMap<u8, Cursor>,
+    /// The names that have a color of their own; the rest goes by the number in the session.
+    named: Vec<(String, [u8; 3])>,
     place: Option<Place>,
     stepped: Option<Instant>,
     /// What the others were last told of this user, and when.
@@ -150,6 +153,9 @@ pub struct Cursors {
     waiting: bool,
 }
 impl Cursors {
+    pub fn of(named: Vec<(String, [u8; 3])>) -> Self { Self { named, ..Self::default() } }
+    /// Somebody's color.
+    pub fn color(&self, peer: u8) -> [u8; 3] { self.others.get(&peer).map_or(color_at(peer.into()), |cursor| cursor.color) }
     /// What to tell the others now that this user's presence is `mine`: nothing while it is as it
     /// was, or so soon after the last message. The end of a stroke does not wait, so that the
     /// stroke itself takes its place without a gap.
@@ -198,7 +204,10 @@ impl Cursors {
         }
         for peer in &news {
             let Some(presence) = model.pointers.get(peer) else { continue };
-            let cursor = self.others.entry(*peer).or_insert_with(|| Cursor::new(now, model.peers.get(peer).map_or("", |name| name)));
+            let cursor = self.others.entry(*peer).or_insert_with(|| {
+                let name = model.peers.get(peer).map_or("", |name| name);
+                Cursor::new(now, name, self.named.iter().find(|(known, _)| known == name).map_or(color_at((*peer).into()), |(_, color)| *color))
+            });
             let was = cursor.presence.clone();
             cursor.take(now, presence);
             add(stroke(&was).change(&cursor.stroke(), size).map(|part| place.window(part)));
@@ -234,9 +243,9 @@ impl Cursors {
     pub fn draw(&self, fb: &mut Surface, image: &Canvas, mut text: impl FnMut(&mut Surface, &str, i32, Clip, Color)) {
         let Some(place) = self.place else { return };
         let s = place.scale;
-        for (peer, cursor) in &self.others {
+        for cursor in self.others.values() {
             let Some(Shown { tip: (x, y), level, ring, label }) = cursor.shown else { continue };
-            let color = color_of(*peer);
+            let color = cursor.color;
             // Only a plain fill can be translucent, so the rest fades into the image's own color there.
             let under = average(image, (cursor.to.0 as usize, cursor.to.1 as usize));
             let faded = |c: [u8; 3]| rgb(mix(c, under, level, LEVELS));
@@ -263,8 +272,8 @@ impl Cursors {
     }
 }
 
-/// A person's color, by the number the session gave them.
-pub fn color_of(peer: u8) -> [u8; 3] { COLORS[usize::from(peer) % COLORS.len()] }
+/// One of the colors for people, by a number.
+pub fn color_at(i: usize) -> [u8; 3] { COLORS[i % COLORS.len()] }
 /// The points of a stroke that is drawn as it grows: what a fill will reach shows once it is done, and
 /// a text comes whole. A hand that pulls draws nothing.
 fn drawn(tool: u8, points: &[Point]) -> &[Point] { if matches!(tool, 5 | 7 | 8 | 10) { &[] } else { points } }

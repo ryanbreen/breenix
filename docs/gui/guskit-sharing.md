@@ -1,34 +1,136 @@
 # Sharing a Gus Kit canvas
 
-On the hosting Mac, start the desktop with a collaboration forward:
+People who draw together often are a user group. A small file names them and
+their computers, and Gus Kit then shows what each of them has open. A click
+opens a drawing, and both draw in it. Without that file, one side hosts a
+session and the other types its address, as [below](#join-by-address).
+
+## The user group
+
+The file has a line for each member: a name to show and the host of that
+computer, with a port only if it is not 7890. `#` begins a comment. The line of
+the member who uses this computer has the host `localhost`.
+
+```
+# Who draws with us
+Robin   localhost
+Alex    alex-mac.local
+Sam     sam-mac.local:17890
+```
+
+Gus Kit reads `~/.config/breenix/guskit-members` when it starts, and
+`/etc/breenix/guskit-members` when there is no such file. A user's own file
+takes the place of the other one; the two are not put together. With an empty
+file, or one that names nobody else, Gus Kit has no sidebar and is as without a
+file. A file has at most 16 members. Each computer has one of its own, with
+`localhost` on another line. Use the same names in all of them, because each
+member's color goes by the order of the names. [Host names](#host-names) says
+which hosts work.
+
+With such a file, Gus Kit has a sidebar at its left, with a group for each
+member, and yourself first. Below each name is the drawing that the member has
+open, by its file's name, or "Untitled". A round avatar with the letter and the
+color of a member stands on the drawing that this member looks at. Members and
+drawings come and go by themselves: Gus Kit asks each member every two seconds.
+When the window is too low for all of them, the sidebar scrolls.
+
+- A click on another member's drawing opens it, and both draw in it live. What
+  you have open is put aside with its steps of undo, others may stay in it, and
+  a click on it in your own group brings it back.
+- A drawing of another stays its owner's, who saves it. When the owner closes it
+  or goes away, you keep what you see as a copy ([When a session
+  ends](#when-a-session-ends)).
+- A member whose computer is off, or who has not started Gus Kit, is one dim
+  line.
+- When a member's Gus Kit has another version of the session protocol, the line
+  says which side needs the newer one.
+- **View → Sidebar** hides it and shows it again. `sidebar=off` in
+  `~/.config/breenix/guskit` remembers that. In a window where it would leave
+  the image too little room, it does not show.
+
+There is no step to host. While Gus Kit runs, the members can join the drawing
+that is open, and a session begins with the first who does. Undo then goes back
+to that moment, as in any session. If another Gus Kit on the same computer
+already has the port, the sidebar says so, and the others see the drawing of
+that one.
+
+### Who is let in
+
+Gus Kit answers a computer only if the file names it: it looks up each host, and
+compares what it gets with the address of who asks. Anybody else gets no answer,
+and the connection is closed.
+
+This keeps out the other computers of the network. It does not say who sits at a
+computer, so it does not keep out:
+
+- anybody who uses a computer that the file names, and every program and every
+  virtual machine there: they have its address;
+- somebody on the same network who takes the address of a member's computer that
+  is off, or who answers for its name;
+- somebody who can listen on the network: nothing is encrypted.
+
+So use it on a network whose people you trust. **Session → Host Session...**
+lets in everybody who can reach the port, whether there is a file or not, until
+that session ends.
+
+### Host names
+
+A host is an address, or a name that the system can look up. A name under
+`.local` is one that a computer on the local network answers itself (multicast
+DNS, RFC 6762), so it goes on working when the address changes. A Mac has one:
+**System Settings → General → Sharing** shows it below "Local hostname". The C
+library asks for these names with one question to 224.0.0.251, port 5353, and
+takes the first answer. When none comes, it asks the DNS server, as for any
+other name. (`dig`, `host`, `nslookup`, and `getent` always ask the DNS server
+alone.) In QEMU's user network the question leaves through the Mac, so both a
+Mac's own name and that of another Mac work in the guest. Nothing on the Mac has
+to run for it. Breenix does not answer for a name of its own.
+
+With QEMU's user network, a guest is reached at its Mac's name and the port that
+is forwarded, so the file names the Macs, not the guests.
+
+### Start the desktop
+
+`scripts/devvm.sh start` forwards port 7890 of the Mac to Gus Kit, unless
+something else has that port ([the development
+VM](../dev-vm.md#gus-kits-port)). A throwaway desktop needs the
+option:
 
 ```sh
 scripts/boot-interactive.sh --mode desktop --gpu-gl --collab-host
 ```
 
-The host port defaults to 7890. To use another host port, pass it after
-`--collab-host` (for example, `--collab-host 17890`); the guest still listens
-on 7890. The launcher checks that the host port can be bound before starting.
-Open Gus Kit, choose **Session → Host Session...**, enter a name and start the
-session. If macOS asks whether to allow incoming connections for QEMU, allow
-them in the hosting Mac's firewall prompt.
+macOS asks two things, and only its user can answer them:
 
-`--collab-host` listens on `0.0.0.0` (the host’s LAN and other interfaces). Collaboration
-has no authentication or encryption: anyone who can reach the forwarded port
-can join and change the drawing. Use it on a trusted network and close the
-hosting desktop when sharing is finished.
+- whether to accept incoming connections for QEMU (its firewall, if that is on):
+  allow them, or nobody can join on that Mac;
+- whether the program may find devices on the local network. It asks for the
+  program that started QEMU, such as Terminal, or for QEMU itself. Without it,
+  no name under `.local` is found, and no other computer of the network is
+  reached. **System Settings → Privacy & Security → Local Network** shows what
+  was answered. The GL launcher uses **QEMU GL** (`QEMU-GL.app`); the non-GL
+  Cocoa launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
+  `scripts/qemu-1x-app.sh`).
 
-On the joining Mac, start the desktop and open Gus Kit. Choose **Session → Join
+## Join by address
+
+This needs no file. On the hosting side, start the desktop with the forward, as
+above. To use another host port, pass it after `--collab-host` (for example,
+`--collab-host 17890`); the guest still listens on 7890. The launcher checks
+that the host port can be bound before starting. Open Gus Kit, choose **Session
+→ Host Session...**, enter a name, and start the session.
+
+The forward listens on `0.0.0.0` (the host's LAN and other interfaces). Such a
+session has no authentication or encryption: anyone who can reach the forwarded
+port can join and change the drawing. Use it on a trusted network, and stop the
+session when sharing is finished.
+
+On the joining side, start the desktop and open Gus Kit. Choose **Session → Join
 Session...**, enter the hosting Mac's LAN IPv4 address in Address and your name
 in Name, then join. The address defaults to port 7890; append `:PORT` when the
 host chose another port. Use the Mac's LAN address, not the guest's address.
 
-If macOS requests Local Network access on the joining Mac, allow it for the QEMU
-app. Check **System Settings → Privacy & Security → Local Network** if access
-was denied. The GL launcher uses **QEMU GL** (`QEMU-GL.app`); the non-GL Cocoa
-launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
-`scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
-These permission and firewall decisions are made by the operator in macOS.
+## In a session
 
 While Gus Kit joins, the window keeps its own drawing, which cannot be changed, and the status line says how much
 of the host's picture has come. That drawing takes the window over once all of it is here, with all that was drawn
@@ -51,6 +153,8 @@ The port is free again as soon as the host's Gus Kit is closed, so it can host
 again at once, whoever was still joined. When another program really is
 listening on the port, the dialog says so.
 
+### When a session ends
+
 When a session ends, the status line says so, and the window's title no longer has the session's name. Each side
 asks its kernel to notice when the other one is gone without a word (SO_KEEPALIVE): after 30 seconds of silence,
 five questions 5 seconds apart. Between two virtual machines QEMU answers these itself, so there a session ends
@@ -60,6 +164,8 @@ its last state in the home folder's `Gus Kit Versions`
 the end, which the host had not answered yet, stays in that person's drawing.
 A stroke, a polygon, or a text that was still in progress can be finished, and
 Undo goes on taking back that person's own steps, also those from the session.
+
+### What everybody shares
 
 New in a session begins a new drawing for everybody, and so does New from
 Template ([Templates in Gus Kit](guskit-templates.md)). What somebody else still
@@ -100,30 +206,12 @@ In a session, Gus Kit waits for its window, the others, and the next thing due
 at once (`Window::wait_dispatch_or`), so your own stroke follows the pointer
 about as closely as it does alone.
 
-## Hosting from a persistent VM
+## Keep the drawings
 
 `boot-interactive.sh` boots a throwaway disk, so drawings saved there are lost
-when it stops. The persistent development VM keeps its home disk across
-restarts and system updates, and takes the same option:
-
-```sh
-scripts/devvm.sh start --collab-host         # or --collab-host PORT
-scripts/devvm.sh status                      # shows the forward, or "collaboration: off"
-```
-
-Host and join exactly as above. Save drawings in the home folder (or in
-`Shared`, when the VM has the family share) to keep them. Either Mac can host: the one that
-started its VM with `--collab-host` hosts, and the other joins with that Mac's
-LAN address. A second Mac runs its own persistent VM from disks built on a Mac
-with the toolchain; see "Run it on another Mac" in
-[the development VM guide](../dev-vm.md).
-
-On a Mac that received its VM that way, the scripts live in
-`~/Library/Caches/breenix-devvm/breenix/scripts/`:
-
-```sh
-~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh start --collab-host
-```
-
-macOS may ask the same firewall and Local Network questions there, for
-**QEMU GL**, which the persistent VM uses.
+when it stops. The persistent development VM keeps its home disk across restarts
+and system updates. Save drawings in the home folder (or in `Shared`, when the
+VM has the family share) to keep them. A second Mac runs its own persistent VM
+from disks built on a Mac with the toolchain; see "Run it on another Mac" in
+[the development VM guide](../dev-vm.md). On a Mac that received its VM that
+way, the scripts live in `~/Library/Caches/breenix-devvm/breenix/scripts/`.

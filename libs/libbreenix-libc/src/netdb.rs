@@ -203,13 +203,20 @@ fn hosts_reverse(addr: [u8; 4]) -> Result<Option<Name>, i32> {
 fn dns_lookup(name: &[u8], out: &mut Addresses) -> Result<(), i32> {
     let hostname = core::str::from_utf8(name).map_err(|_| EAI_NONAME)?;
     let hostname = hostname.strip_suffix('.').unwrap_or(hostname);
-    let mut servers = [[0; 4]; 3];
+    let mut servers = [[0; 4]; 4];
     let mut count = 0;
+    // The computers on the network are asked for their own names before a server is.
+    let local = libbreenix::dns::is_local(hostname);
+    if local {
+        servers[0] = libbreenix::dns::LOCAL_NAMES;
+        count = 1;
+    }
+    let most = count + 3;
     lines(b"/etc/resolv.conf\0", |line| {
         let mut f = fields(line);
         if f.next() == Some(b"nameserver".as_slice()) {
             if let Some(addr) = f.next().and_then(parse_ipv4) {
-                if count < servers.len() {
+                if count < most {
                     servers[count] = addr;
                     count += 1;
                 }
@@ -217,9 +224,9 @@ fn dns_lookup(name: &[u8], out: &mut Addresses) -> Result<(), i32> {
         }
         Ok(())
     })?;
-    if count == 0 {
-        servers[0] = [127, 0, 0, 1];
-        count = 1;
+    if count == usize::from(local) {
+        servers[count] = [127, 0, 0, 1];
+        count += 1;
     }
     let mut failure = EAI_AGAIN;
     for server in &servers[..count] {

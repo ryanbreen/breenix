@@ -8,7 +8,6 @@ disposable disks and 512 MiB.
 
 ```sh
 scripts/devvm.sh start            # boot in a window, detached, and wait for SSH
-scripts/devvm.sh start --collab-host   # the same, and let other Macs join Gus Kit
 scripts/devvm.sh ssh              # log in; add a command to run just that
 scripts/devvm.sh status
 scripts/devvm.sh stop             # sync the guest, quit QEMU, keep the disks
@@ -221,23 +220,26 @@ To give a second Mac's VM the same share, write a share file with only the
 share's own credentials, name it in the site file you build that Mac's VM
 with, and make the link once there, as "Run it on another Mac" below says.
 
-## Host a Gus Kit session
+## Gus Kit's port
 
 ```sh
-scripts/devvm.sh start --collab-host        # host port 7890
-scripts/devvm.sh start --collab-host 17890  # another host port; the guest still listens on 7890
+scripts/devvm.sh start                      # port 7890 of the Mac goes to Gus Kit, if it is free
+scripts/devvm.sh start --collab-host 17890  # another port; the guest still listens on 7890
+scripts/devvm.sh start --no-collab-host     # none: nobody can join what is open here
 ```
 
-This adds the same forward that `boot-interactive.sh --collab-host` adds: the
-host port, bound on `0.0.0.0` (the LAN and other interfaces), to Gus Kit's
-port 7890 in the guest. Without
-the option there is no forward. `start` checks that the port can be bound
-before it queues the boot. The forward is set when QEMU starts, so to add or
-remove it, `stop` and `start` again. `status` reads QEMU's own arguments and
-prints either `collaboration: 0.0.0.0:N -> guest 7890` or
-`collaboration: off`. Sessions have no authentication: anyone who can reach
-the port can join. [Sharing a Gus Kit canvas](gui/guskit-sharing.md) covers
-hosting, joining, and the macOS prompts.
+Others who draw with you reach your Gus Kit at that port of the Mac, bound on
+`0.0.0.0` (the LAN and other interfaces). When something else on the Mac has port
+7890, the VM starts without the forward, and `start` ends with a line that says
+so and what to do. When a port that you chose with `--collab-host` is taken,
+nothing starts. The forward is set when QEMU starts, so to change it, `stop` and
+`start` again. `status` reads QEMU's own arguments
+and prints either `collaboration: 0.0.0.0:N -> guest 7890` or `collaboration:
+off`. Gus Kit listens there when the VM has a file with the user group, and
+answers only the computers in that file, or while a session is hosted, which
+anyone who can reach the port can join. [Sharing a Gus Kit
+canvas](gui/guskit-sharing.md) covers the file, who is let in, and the macOS
+prompts.
 
 ## Run it on another Mac
 
@@ -293,7 +295,7 @@ is enough.
 3. On that Mac, in Terminal, so the window opens in that user's session:
 
    ```sh
-   ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh start --collab-host
+   ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh start
    ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh status
    ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh stop
    ```
