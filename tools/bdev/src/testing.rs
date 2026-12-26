@@ -2,8 +2,7 @@ use super::{checked, git, sync, validate_box, validate_path, BoxPaths, SyncManif
 use super::{WONDERLAND, WORKSPACES};
 use bsync::tree::Excludes;
 use bsync::Result;
-use serde::Deserialize;
-use serde_json::Value;
+use libjson::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -12,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Config {
     host: String,
     jump: Option<String>,
@@ -26,7 +23,18 @@ struct Config {
 impl Config {
     fn load(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let config: Self = serde_json::from_slice(&bytes)?;
+        let mut value: Value = libjson::from_slice(&bytes)?;
+        let config = Self {
+            host: value.take("host")?,
+            jump: value.take("jump")?,
+            ssh_config: value.take::<Option<String>>("ssh_config")?.map(Into::into),
+            source: value.take("source")?,
+            cache: value.take("cache")?,
+            btest_path: value.take("btest_path")?,
+        };
+        if let Some(name) = value.as_object().and_then(|rest| rest.keys().next()) {
+            return Err(format!("unknown field {name}").into());
+        }
         if !identifier(&config.host) || config.jump.as_deref().is_some_and(|jump| !identifier(jump))
         {
             return Err("host and jump must be SSH aliases".into());
@@ -553,10 +561,10 @@ fn merge(mut summaries: Vec<Vec<u8>>, error: Option<String>) -> Result<Vec<u8>> 
     if summaries.len() == 1 && error.is_none() {
         return Ok(summaries.remove(0));
     }
-    let mut merged = serde_json::Map::new();
+    let mut merged = libjson::Map::new();
     let mut paths = Vec::new();
     for bytes in &summaries {
-        let mut next: serde_json::Map<String, Value> = serde_json::from_slice(bytes)?;
+        let mut next: libjson::Map = libjson::from_slice(bytes)?;
         paths.extend(next.remove("path"));
         for (key, value) in next {
             let Some(old) = merged.get_mut(&key) else {
@@ -581,9 +589,7 @@ fn merge(mut summaries: Vec<Vec<u8>>, error: Option<String>) -> Result<Vec<u8>> 
     if let Some(error) = error {
         merged.insert("error".into(), error.into());
     }
-    let mut bytes = serde_json::to_vec(&merged)?;
-    bytes.push(b'\n');
-    Ok(bytes)
+    Ok(format!("{}\n", Value::from(merged)).into_bytes())
 }
 
 /// Pass the case lines through, and return the summary instead of printing it.
@@ -592,7 +598,7 @@ fn collect_summary(mut stdout: impl BufRead, output: &mut impl Write) -> Result<
     let mut stream_error = None;
     let mut line = Vec::new();
     while stdout.read_until(b'\n', &mut line)? != 0 {
-        if serde_json::from_slice::<Value>(&line)
+        if libjson::from_slice::<Value>(&line)
             .is_ok_and(|record| record.get("kind").and_then(Value::as_str) == Some("summary"))
         {
             summary = Some(std::mem::take(&mut line));

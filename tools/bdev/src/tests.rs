@@ -132,8 +132,8 @@ fn stamp_binds_git_state_paths_modes_and_content() {
         roots: [("toolchain".into(), after.clone())].into(),
     };
     assert_eq!(
-        serde_json::to_value(&stamp).unwrap(),
-        serde_json::json!({
+        stamp.to_json(),
+        libjson::json!({
             "commit": "one",
             "origin_main": "two",
             "ancestor_of_main": false,
@@ -426,8 +426,8 @@ fn successful_sync_publishes_the_stamp_after_transfer() {
     .unwrap();
     assert_eq!(fs::read(path).unwrap(), bytes);
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-        serde_json::json!({
+        libjson::from_slice::<libjson::Value>(&bytes).unwrap(),
+        libjson::json!({
             "commit": "branch", "origin_main": "main", "ancestor_of_main": false,
             "dirty": true, "roots": {"userland": "source-digest"}
         })
@@ -491,13 +491,13 @@ fn test_names_the_whole_core_set_in_batches() {
         // The stream ends with the one summary that was saved.
         assert!(output.ends_with(&saved));
         assert_eq!(output.iter().filter(|&&b| b == b'\n').count(), 1);
-        let summary: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let summary: libjson::Value = libjson::from_slice(&saved).unwrap();
         (status, summary)
     };
     let mut names: Vec<String> = (0..161).map(|n| format!("s{n}")).collect();
     let (status, summary) = run(&names, "core.json");
     assert_eq!(status, ExitCode::from(1));
-    assert_eq!(summary["selection"], serde_json::json!(names));
+    assert_eq!(summary["selection"], libjson::json!(names));
     let suites: Vec<_> = summary["suites"].as_array().unwrap().iter().collect();
     assert_eq!(suites.len(), 161);
     assert!(suites.iter().zip(&names).all(|(s, n)| s["pkg"] == **n));

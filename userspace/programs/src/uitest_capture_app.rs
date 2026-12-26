@@ -46,7 +46,7 @@ impl Producer {
             use breengel::tree::{Tree, Node, Role, Flag};
             window.set_tree(Tree { root: Node {
                 key: "root".into(), parent: None, role: Role::Window, name: "capture".into(),
-                value: serde_json::json!({"commit": generation.commit, "producer": generation.producer}),
+                value: libjson::json!({"commit": generation.commit, "producer": generation.producer}),
                 bounds: [0, 0, width.into(), height.into()], clip: [0, 0, width.into(), height.into()],
                 flags: vec![Flag::Enabled, Flag::Visible],
             }, children: Vec::new() });

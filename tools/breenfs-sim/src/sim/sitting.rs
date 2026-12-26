@@ -6,7 +6,7 @@
 //! receipt's reads). The other guest's rounds do not appear: the rig pauses
 //! this guest's vCPUs and clock while they run.
 use super::{costs, disk::SimDisk, engine, rows, world::*};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 use std::sync::Arc;
 
 pub struct Sitting {
@@ -52,7 +52,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "grants_next_after": after.values.get("ledger.grants_next").copied().unwrap_or(0),
         "charged_after": after.values.get("ledger.charged").copied().unwrap_or(0),
     });
-    let spans: serde_json::Map<String, Value> = d
+    let spans: libjson::Map = d
         .iter()
         .filter(|(k, v)| (k.starts_with("span.") && k.ends_with(".ns") && **v > 0) || k.starts_with("tree.") || k.starts_with("journal")
             // Per-syscall time and its parts (`sys.open.create`, `sys.unlink.fs`): the M2 pieces per sample.
@@ -78,7 +78,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
     // Each extra phase's mount-lock holds by cost phase, commits and spans.
     for (phase, before, after) in &sample.phases {
         let d = after.delta(before);
-        let detail: serde_json::Map<String, Value> = d
+        let detail: libjson::Map = d
             .iter()
             .filter(|(k, v)| **v > 0 && (k.starts_with("holds.") || k.starts_with("locks.")
                 || k.starts_with("commit.") || k.starts_with("tree.") || k.starts_with("path_cache.")

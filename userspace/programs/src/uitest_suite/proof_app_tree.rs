@@ -1,6 +1,6 @@
 //! Scenario expectations are literals, independent of the app's published values.
 use libbui::tree::{Flag, Tree};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 fn node<'a>(tree: &'a Tree, key: &str) -> Result<&'a libbui::tree::Node, String> {
     let mut nodes = std::iter::once(&tree.root)

@@ -1,11 +1,9 @@
-//! Anti-aliased bitmap font rendering using noto-sans-mono-bitmap.
-//!
-//! Provides the same professional Noto Sans Mono font used in the kernel,
-//! with alpha-blended glyph rendering for smooth text output.
+//! Anti-aliased bitmap font rendering from `libs/console-font`, the kernel console's font,
+//! with alpha-blended glyphs for smooth text output.
 
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight};
-/// The raster sizes this crate carries: 16 px and 32 px.
-pub use noto_sans_mono_bitmap::RasterHeight;
+use console_font::FontWeight;
+/// The sizes; text here is 16 px or 32 px.
+pub use console_font::RasterHeight;
 
 use crate::color::Color;
 use crate::framebuf::{Box64, FrameBuf};
@@ -29,7 +27,7 @@ impl FontMetrics {
     }
 }
 
-/// Get the font metrics for the 16px regular Noto Sans Mono font.
+/// Get the font metrics for the 16px regular console font.
 pub fn metrics() -> FontMetrics {
     metrics_at(RasterHeight::Size16)
 }
@@ -37,7 +35,7 @@ pub fn metrics() -> FontMetrics {
 /// The font metrics at raster size `height`; line spacing is an eighth of the size.
 pub fn metrics_at(height: RasterHeight) -> FontMetrics {
     FontMetrics {
-        char_width: get_raster_width(FontWeight::Regular, height),
+        char_width: height.width(),
         char_height: height.val(),
         line_spacing: height.val() / 8,
     }
@@ -45,7 +43,7 @@ pub fn metrics_at(height: RasterHeight) -> FontMetrics {
 
 /// Draw a single character with its raster's top-left at (x0, y0) (docs/gui/breengel.md
 /// section 8.2): each pixel is the coverage blend of `fg` over the pixel already there. A
-/// character the crate lacks draws the raster of '?'. Marks the raster's rectangle.
+/// character the font lacks draws the raster of '?'. Marks the raster's rectangle.
 pub fn draw_char(fb: &mut FrameBuf, ch: char, x0: usize, y0: usize, fg: Color) {
     draw_char_at(fb, ch, x0, y0, fg, RasterHeight::Size16);
 }
@@ -54,17 +52,14 @@ pub fn draw_char(fb: &mut FrameBuf, ch: char, x0: usize, y0: usize, fg: Color) {
 pub fn draw_char_at(fb: &mut FrameBuf, ch: char, x0: usize, y0: usize, fg: Color, height: RasterHeight) {
     if x0 > i64::MAX as usize / 2 || y0 > i64::MAX as usize / 2 {return;}
     let (x0, y0) = (x0 as i64, y0 as i64);
-    let rc = match get_raster(ch, FontWeight::Regular, height) {
-        Some(rc) => rc,
-        None => match get_raster('?', FontWeight::Regular, height) {Some(rc)=>rc,None=>return},
-    };
-    let raster = rc.raster();
-    let cell = Box64 { x0, y0, x1: x0 + rc.width() as i64, y1: y0 + raster.len() as i64 };
+    let glyph = |ch| console_font::glyph(ch, FontWeight::Regular, height);
+    let Some(raster) = glyph(ch).or_else(|| glyph('?')) else { return };
+    let cell = Box64 { x0, y0, x1: x0 + raster.width() as i64, y1: y0 + raster.height() as i64 };
     let v = cell.intersect(&fb.clip_box());
     if !v.is_empty() {
         work::add(v.height() as u64 * (1 + v.width() as u64));
         for py in v.y0..v.y1 {
-            let row = &raster[(py - y0) as usize];
+            let row = raster.row((py - y0) as usize);
             for px in v.x0..v.x1 {
                 let a = row[(px - x0) as usize];
                 if a == 0 {

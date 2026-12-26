@@ -3,7 +3,7 @@
 
 use breenix_suite::suite::{case, case_diagnostic, category, suite, CaseError, CaseResult, Suite};
 use libbreenix::{crypto::sha256::sha256, errno::Errno, error::Error, io, process, types::OwnedFd};
-use serde_json::Value;
+use libjson::Value;
 use std::ffi::{c_void, CString};
 use std::fs::{self, File};
 use std::io::Read;
@@ -108,7 +108,7 @@ fn run(path: &str, args: &[String], capture: bool) -> Result<(i32, Vec<u8>), Cas
 
 
 fn expectations() -> Result<Value, CaseError> {
-    serde_json::from_slice(&fs::read(format!("{FIXTURE}/corpus/expect.json")).map_err(fail)?).map_err(fail)
+    libjson::from_slice(&fs::read(format!("{FIXTURE}/corpus/expect.json")).map_err(fail)?).map_err(fail)
 }
 
 fn compiler(args: &[String]) -> Result<(i32, Vec<u8>), CaseError> {
@@ -175,7 +175,7 @@ fn diagnostic_located() -> CaseResult {
     let text = std::str::from_utf8(&output).map_err(fail)?;
     let mut matches = 0;
     for line in text.lines() {
-        let diagnostic: Value = serde_json::from_str(line).map_err(fail)?;
+        let diagnostic: Value = libjson::from_str(line).map_err(fail)?;
         if diagnostic["level"] == "error" && diagnostic["code"]["code"] == "E0308" {
             for span in diagnostic["spans"].as_array().ok_or_else(|| fail("missing spans"))? {
                 if span["is_primary"] == true {

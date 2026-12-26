@@ -1,6 +1,6 @@
 //! Check the guest case order and the artifact receipt produced by KD staging.
 
-use serde_json::Value;
+use libjson::Value;
 use std::{fs, path::Path, process::Command};
 use syn::{Expr, ExprCall, Item};
 
@@ -44,7 +44,7 @@ fn manifest_entry(value: &Value) -> (String, String) {
 #[test]
 fn manifest_matches_guest_table() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest: Value = serde_json::from_slice(
+    let manifest: Value = libjson::from_slice(
         &fs::read(root.join("docs/suites/dynamic.json")).expect("dynamic suite manifest"),
     )
     .unwrap();

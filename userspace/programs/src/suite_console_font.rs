@@ -170,7 +170,7 @@ pub fn font_reset() -> CaseResult {
             load(tty, 0, &[])?;
             require(
                 read_font(tty)? == (0, Vec::new()) && tty.winsize()? == old,
-                "Noto reset",
+                "font reset",
             )?;
             check_screen(tty)
         })

@@ -1,6 +1,6 @@
 //! Command line: `run`, `quick`, `full`, `crash`, `diff`, `fault`.
 use super::{counters, disk::SimDisk, engine, report, rows, world::World};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -109,7 +109,7 @@ pub fn main() -> i32 {
                 .and_then(|result| {
                     super::sitting::print(&result);
                     match out {
-                        Some(path) => std::fs::write(&path, serde_json::to_string_pretty(&result).unwrap())
+                        Some(path) => std::fs::write(&path, libjson::to_string_pretty(&result))
                             .map_err(|e| format!("{path}: {e}")),
                         None => Ok(()),
                     }
@@ -148,9 +148,9 @@ pub fn main() -> i32 {
             match (args.rest.as_slice(), out) {
                 ([run], Some(out)) => (|| -> Result<(), String> {
                     let text = std::fs::read_to_string(run).map_err(|e| e.to_string())?;
-                    let run: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                    let run: Value = libjson::from_str(&text).map_err(|e| e.to_string())?;
                     let gate = report::calibration(&run, quick, full);
-                    std::fs::write(&out, serde_json::to_string_pretty(&gate).unwrap() + "\n").map_err(|e| e.to_string())?;
+                    std::fs::write(&out, libjson::to_string_pretty(&gate) + "\n").map_err(|e| e.to_string())?;
                     println!("calibration pass: {}", gate["pass"]);
                     Ok(())
                 })(),
@@ -163,11 +163,11 @@ pub fn main() -> i32 {
                 ([run], Some(out)) => (|| -> Result<(), String> {
                     let read = |path: &str| -> Result<Value, String> {
                         let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-                        serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))
+                        libjson::from_str(&text).map_err(|error| format!("{path}: {error}"))
                     };
                     let mut gate = read(&out)?;
                     report::calibrate_sequential(&mut gate, &read(run)?)?;
-                    std::fs::write(&out, serde_json::to_string_pretty(&gate).unwrap() + "\n")
+                    std::fs::write(&out, libjson::to_string_pretty(&gate) + "\n")
                         .map_err(|error| format!("{out}: {error}"))?;
                     println!("sequential calibration pass: {} (overall: {})", gate["sequential_write"]["pass"], gate["pass"]);
                     Ok(())
@@ -176,7 +176,7 @@ pub fn main() -> i32 {
             }
         }
         "diff" => {
-            let read = |p: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+            let read = |p: &str| -> Value { libjson::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
             match args.rest.as_slice() {
                 [a, b] => {
                     report::diff(&read(a), &read(b));
@@ -207,7 +207,7 @@ pub fn default_image() -> Result<PathBuf, String> {
     for entry in std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))? {
         let dir = entry.map_err(|e| e.to_string())?.path();
         let Ok(text) = std::fs::read_to_string(dir.join("build.json")) else { continue };
-        let Ok(build) = serde_json::from_str::<Value>(&text) else { continue };
+        let Ok(build) = libjson::from_str::<Value>(&text) else { continue };
         if build["commit"].as_str().is_some_and(|c| c.starts_with(&want)) && dir.join("root.raw").exists() {
             let modified = std::fs::metadata(dir.join("root.raw")).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
             found.push((modified, dir.join("root.raw")));
@@ -248,7 +248,7 @@ fn land_once(files: usize, rounds: usize, image: Option<PathBuf>) -> Value {
         let (before, after, records, open) = rows::land_once(&mut world, &format!("land-once-{round}"), files);
         windows += u64::from(open);
         let delta = after.delta(&before);
-        let mut row: serde_json::Map<String, Value> = keys
+        let mut row: libjson::Map = keys
             .iter()
             .map(|key| {
                 let value = delta.get(*key).copied().unwrap_or(0);
@@ -331,7 +331,7 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
     // Counters come from the first sample; the others say whether they agree
     // (a timer-driven publication can fall differently with native timing).
     let case_counters = |sample: &rows::Sample| {
-        let mut cases = serde_json::Map::new();
+        let mut cases = libjson::Map::new();
         for (case, before, after) in &sample.counters {
             cases.insert(case.clone(), json!(after.delta(before)));
         }
@@ -455,7 +455,7 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
     run["wall_secs"] = json!(report::round(started.elapsed().as_secs_f64()));
     report::print_table(&run);
     if let Some(out) = json_out {
-        std::fs::write(&out, serde_json::to_string_pretty(&run).unwrap()).map_err(|e| format!("{out}: {e}"))?;
+        std::fs::write(&out, libjson::to_string_pretty(&run)).map_err(|e| format!("{out}: {e}"))?;
     }
     Ok(run)
 }

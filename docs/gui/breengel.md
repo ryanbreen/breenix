@@ -355,10 +355,10 @@ seven rows `0x1F`. Literal glyphs the cases use:
 
 These cells and checks stand, drawn by GPU `bitmap_text`.
 
-`draw_char(fb, ch, x, y, fg)` draws the `noto-sans-mono-bitmap` 0.3 raster (`Regular`, `Size16`) of `ch`
+`draw_char(fb, ch, x, y, fg)` draws the cell (`Regular`, `Size16`) that `libs/console-font` has for `ch`
 with its top-left at `(x, y)`, each pixel by the coverage blend (section 2) of `fg` over the pixel already
-there. The crate's raster is the independent reference cell (`text/noto-ascii`): the suite links the same
-crate version libgfx draws from and reads the raster directly. A character the crate lacks draws the raster of `?`.
+there. The font's own cell is the reference (`text/noto-ascii`, named for the font used until December 2026): the
+suite links the same crate and reads the cell directly. A character the font lacks draws the cell of `?`.
 
 ### 8.3 TrueType text (`libgfx::ttf_font`, `libfont`)
 

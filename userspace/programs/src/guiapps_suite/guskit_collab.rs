@@ -1,7 +1,7 @@
 //! Collaboration paths, with pixels replayed from the submitted script.
 use breenix_suite::suite::CaseResult;
 use libuitest::{App, input::Modifier};
-use serde_json::Value;
+use libjson::Value;
 use super::guskit::{canvas_drag, dont_save, guskit_expect::Expected, pick_green};
 
 const HOST: &str = "Host";
@@ -25,7 +25,7 @@ impl Script {
         attach(t, owner)?;
         t.key(38, &[])?; // Line: one completed gesture is one submitted operation.
         let color = if green { pick_green(t)? } else { [0, 0, 0] };
-        t.wait_node("status", |v| v["tool"] == "line" && v["color"] == serde_json::json!(color))?;
+        t.wait_node("status", |v| v["tool"] == "line" && v["color"] == libjson::json!(color))?;
         canvas_drag(t, (10, y as i32), &[(30, 0)])?;
         self.record(owner, Op::Stroke { y, color }, None);
         Ok(())
@@ -82,7 +82,7 @@ impl Script {
         for script in live {
             if let Op::Stroke { y, color } = script.op { expected.colored_horizontal(10, 40, y, color); }
         }
-        let globals = serde_json::json!((1..=ordered.len() as u64).collect::<Vec<_>>());
+        let globals = libjson::json!((1..=ordered.len() as u64).collect::<Vec<_>>());
         Ok((expected, globals))
     }
     fn converge(&mut self, t: &mut App, owners: &[&str]) -> Result<(), String> {
@@ -163,7 +163,7 @@ pub fn session_dialog() -> CaseResult {
     t.key(28, &[])?;
     // The owner's title update makes the next plain Gus Kit unambiguous.
     attach(&mut t, HOST)?;
-    t.wait_node("collab", |v| v["role"] == "host" && v["state"] == "connected" && v["peers"] == serde_json::json!([]))?;
+    t.wait_node("collab", |v| v["role"] == "host" && v["state"] == "connected" && v["peers"] == libjson::json!([]))?;
 
     t.launch_next(argv, "Gus Kit")?;
     t.drag("menu/1", (4, 4), &[])?;
@@ -178,7 +178,7 @@ pub fn session_dialog() -> CaseResult {
             && !tree.children.iter().any(|n| n.key == "collab")
     })?;
     attach(&mut t, HOST)?;
-    t.expect_node("collab", |v| v["peers"] == serde_json::json!([]) && v["applied"] == serde_json::json!([]))?;
+    t.expect_node("collab", |v| v["peers"] == libjson::json!([]) && v["applied"] == libjson::json!([]))?;
     t.attach("Gus Kit")?;
     t.key(15, &[Modifier::Shift])?; // Back from the name to the address.
     t.key(102, &[])?; // Home then Shift-End selects the malformed address.
@@ -227,7 +227,7 @@ pub fn global_order() -> CaseResult {
     script.stroke(&mut t, THIRD, 10, true)?;
     for owner in [PEER,THIRD] {
         attach(&mut t,owner)?;
-        t.expect_node("collab",|v|v["submitted"]==serde_json::json!([{"id":1}]) && v["applied"]==serde_json::json!([]))?;
+        t.expect_node("collab",|v|v["submitted"]==libjson::json!([{"id":1}]) && v["applied"]==libjson::json!([]))?;
         let white=Expected::white().digest();
         t.expect_node("canvas",|v|v["sha256"]==white)?;
     }

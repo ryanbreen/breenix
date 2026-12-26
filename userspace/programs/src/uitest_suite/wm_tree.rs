@@ -3,7 +3,7 @@ use breenix_suite::suite::{check, CaseResult};
 use breengel::{tree::{Flag, Role, Tree}, tree_page::Page};
 use libbreenix::{memory, window::{self, abi::{self, op}}};
 use libuitest::{desktop::{desktop_point, expect_desktop}, desktop_snapshot, Session};
-use serde_json::json;
+use libjson::json;
 use std::time::{Duration, Instant};
 
 struct Reader(abi::MapTree);

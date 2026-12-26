@@ -1,15 +1,13 @@
 //! Font rendering types and utilities.
 //!
-//! Provides bitmap font support using the noto-sans-mono-bitmap crate.
+//! Provides bitmap font support from the console-font crate.
 //! This module abstracts over the underlying font library to provide
 //! a clean API for text rendering in the graphics stack.
 
 // This is a public API module - functions are intentionally available for external use
 #![allow(dead_code)]
 
-use noto_sans_mono_bitmap::{
-    get_raster, get_raster_width, FontWeight, RasterHeight, RasterizedChar,
-};
+use console_font::{FontWeight, RasterHeight};
 
 /// Available font sizes.
 /// Currently only Size16 is enabled in Cargo.toml features.
@@ -79,10 +77,8 @@ impl Font {
 
     /// Get metrics for this font configuration.
     pub fn metrics(&self) -> FontMetrics {
-        let char_width =
-            get_raster_width(self.weight.to_font_weight(), self.size.to_raster_height());
         FontMetrics {
-            char_width,
+            char_width: self.size.to_raster_height().width(),
             char_height: self.size.height(),
             line_spacing: 2,
             letter_spacing: 0,
@@ -91,12 +87,8 @@ impl Font {
 
     /// Get the glyph for a character, or None if not available.
     pub fn glyph(&self, c: char) -> Option<Glyph> {
-        get_raster(
-            c,
-            self.weight.to_font_weight(),
-            self.size.to_raster_height(),
-        )
-        .map(|rc| Glyph::from_rasterized(rc))
+        console_font::glyph(c, self.weight.to_font_weight(), self.size.to_raster_height())
+            .map(|cell| Glyph { cell })
     }
 
     /// Get the replacement glyph ('?') for unknown characters.
@@ -135,47 +127,35 @@ impl FontMetrics {
     }
 }
 
-/// Character glyph data - a wrapper around RasterizedChar.
+/// Character glyph data - a wrapper around the font's cell.
 pub struct Glyph {
-    /// The rasterized character data
-    rasterized: RasterizedChar,
+    cell: console_font::Glyph,
 }
 
 impl Glyph {
-    /// Create a Glyph from a RasterizedChar.
-    fn from_rasterized(rc: RasterizedChar) -> Self {
-        Self { rasterized: rc }
-    }
-
     /// Get the width of this glyph in pixels.
     pub fn width(&self) -> usize {
-        self.rasterized.width()
+        self.cell.width()
     }
 
     /// Get the height of this glyph in pixels.
     pub fn height(&self) -> usize {
-        self.rasterized.height()
+        self.cell.height()
     }
 
-    /// Get the raw raster data (rows of intensity bytes).
-    pub fn raster(&self) -> &[&[u8]] {
-        self.rasterized.raster()
+    /// The rows of intensity bytes, from the top down.
+    pub fn rows(&self) -> impl Iterator<Item = &'static [u8]> {
+        self.cell.rows()
     }
 
     /// Iterate over the glyph pixels with coordinates and intensity.
     /// Yields (x, y, intensity) for each pixel.
     pub fn pixels(&self) -> impl Iterator<Item = (usize, usize, u8)> + '_ {
-        let width = self.width();
-        self.rasterized
-            .raster()
-            .iter()
-            .enumerate()
-            .flat_map(move |(y, row)| {
-                row.iter()
-                    .take(width)
-                    .enumerate()
-                    .map(move |(x, &intensity)| (x, y, intensity))
-            })
+        self.rows().enumerate().flat_map(|(y, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(x, &intensity)| (x, y, intensity))
+        })
     }
 }
 

@@ -30,12 +30,12 @@ fn test_refuses_missing_local_userland_inputs_before_ssh() {
     let config = files.path().join("bdev.json");
     fs::write(
         &config,
-        serde_json::to_vec(&serde_json::json!({
+        libjson::json!({
             "host": "devbox",
             "source": "/work/src/breenix",
-            "ssh_config": files.path().join("missing-ssh-config"),
-        }))
-        .unwrap(),
+            "ssh_config": files.path().join("missing-ssh-config").to_str(),
+        })
+        .to_string(),
     )
     .unwrap();
     let refuses = |selector: &str, expected: &str| {

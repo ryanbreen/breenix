@@ -50,7 +50,7 @@ fn scene_matches_guest_literals_and_rejects_wrong_tree_fields() {
         .iter_mut()
         .find(|n| n.key == "terminal")
         .unwrap()
-        .value["cursor"] = serde_json::json!([0, 0]);
+        .value["cursor"] = libjson::json!([0, 0]);
     assert!(checks::expect_terminal(&bad, 1).is_err());
 }
 #[test]
@@ -137,7 +137,7 @@ fn pointer_probe_reports_partial_scroll_and_captured_drag_through_layout() {
     scene.pointer(&InputState::from_raw(117,-16,0,1,0));
     let tree=scene.tree(); let trace=&tree.root.value["pointer"];
     assert_eq!(trace["motions"].as_array().unwrap().len(),10);
-    assert_eq!(trace["motions"][9],serde_json::json!([109,117,-16]));
+    assert_eq!(trace["motions"][9],libjson::json!([109,117,-16]));
     assert_eq!(trace["layout_changes"],2); assert_eq!(trace["presses"],1);
     assert_eq!(trace["releases"],1); assert_eq!(trace["completed"],1);
     assert_eq!(trace["held"],false); assert_eq!(trace["captured"],false);
@@ -146,7 +146,7 @@ fn pointer_probe_reports_partial_scroll_and_captured_drag_through_layout() {
     assert_eq!(checks::node(&scene.tree(),"accept").unwrap().value,true);
 }
 
-fn entry(scene: &Widgets) -> serde_json::Value {
+fn entry(scene: &Widgets) -> libjson::Value {
     scene.tree().children.into_iter().find(|n|n.key=="entry").unwrap().value
 }
 #[test]

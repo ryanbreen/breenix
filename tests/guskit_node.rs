@@ -5,7 +5,7 @@ pub mod tree;
 #[path = "../userspace/programs/src/guskit/node.rs"]
 mod node;
 use libbui::tree::Role;
-use serde_json::json;
+use libjson::json;
 
 #[test]
 fn builders_publish_canvas_status_and_controls() {

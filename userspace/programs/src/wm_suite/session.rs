@@ -756,7 +756,7 @@ fn capture(id: u64) -> Result<(libuitest::tree::Tree, Vec<u8>), String> {
     Ok((libuitest::tree::Tree::parse(&bytes)?, bytes))
 }
 
-fn root(tree: &libuitest::tree::Tree) -> &serde_json::Value {
+fn root(tree: &libuitest::tree::Tree) -> &libjson::Value {
     &tree.root.value
 }
 

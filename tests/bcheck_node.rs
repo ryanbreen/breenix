@@ -9,11 +9,11 @@ fn totals_equal_published_rows() {
         node::Row { name: "run", state: node::State::Running { pid: 42 } },
         node::Row { name: "wait", state: node::State::Pending },
     ];
-    assert_eq!(node::rows(&rows, 18), serde_json::json!({"rows":[
+    assert_eq!(node::rows(&rows, 18), libjson::json!({"rows":[
         {"name":"pass","state":"done","verdict":"pass"},
         {"name":"fail","state":"done","verdict":"exit 1"},
         {"name":"run","state":"running","verdict":null,"pid":42},
         {"name":"wait","state":"pending","verdict":null}
     ],"offset":18}));
-    assert_eq!(node::totals(&rows), serde_json::json!({"passed":1,"failed":1,"pending":2,"done":2}));
+    assert_eq!(node::totals(&rows), libjson::json!({"passed":1,"failed":1,"pending":2,"done":2}));
 }

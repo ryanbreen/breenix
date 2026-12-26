@@ -130,5 +130,5 @@ fn a_slider_keeps_its_grab_and_stops_on_its_steps() {
     let keys = [Key::Home, Key::PageUp, Key::Up, Key::Right, Key::Left, Key::Down, Key::PageDown, Key::End];
     assert_eq!(keys.map(&mut key), [0, 10, 15, 20, 15, 10, 0, 100]);
     let n = s.tree_node("s", None, Rect::new(0, 0, 200, 200));
-    assert_eq!((n.name.as_str(), n.value), ("Volume", serde_json::json!({"value": 100.0, "min": 0.0, "max": 100.0})));
+    assert_eq!((n.name.as_str(), n.value), ("Volume", libjson::json!({"value": 100.0, "min": 0.0, "max": 100.0})));
 }

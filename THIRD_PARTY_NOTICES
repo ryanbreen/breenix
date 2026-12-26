@@ -152,20 +152,6 @@ they change, not Breenix's. So do Breenix's lines in the Rust fork that
 | `toolchain/rust-host/k7/patches/socket2-0.5.10-breenix.patch` | [socket2](https://github.com/rust-lang/socket2) 0.5.10 | Copyright (c) 2014 Alex Crichton | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
 | `toolchain/targets/e6/std-thread-stack-min.patch` | The Rust standard library, in [Rust](https://github.com/rust-lang/rust) 1.90.0 | The Rust Project's contributors | MIT OR Apache-2.0: [Apache text](licenses/Apache-2.0.txt) |
 
-## Embedded dependency fonts
-
-[noto-sans-mono-bitmap](https://github.com/phip1611/noto-sans-mono-bitmap)
-is declared by the root, `kernel/`, `libs/libgfx-ref/`, `userspace/programs/`
-and `tools/console-host-tests/` manifests with requirement `0.3`, by
-`libs/libgfx/` with `0.3.2`, and by `scripts/metal/efi-stub/` with the exact
-pin `=0.3.2`. The kernel graphics font and console are among its consumers.
-The crate code is MIT, copyright (c) 2022 Philipp Schuster; [license text](licenses/noto-sans-mono-bitmap-MIT.txt) retained from
-release 0.3.2. Its README identifies the rasterized Noto Sans Mono font as
-OFL-1.1. [The Noto Sans Mono OFL notice](licenses/OFL-notosansmono.txt) is included
-for the font family; the exact source-font version and copyright notice for
-the dependency's raster data remain unresolved. This dependency is fetched at
-build time, not stored as a vendor directory in this tree.
-
 ## Unresolved provenance and license checks
 
 - `fonts/CascadiaCode-Regular.ttf`: conflicting embedded and upstream license
@@ -173,8 +159,6 @@ build time, not stored as a vendor directory in this tree.
 - `libs/libc/ci/android-emulator-package.xml`: contains Google's Android SDK
   License Agreement in package metadata. The agreement is preserved in that
   file; the grant to redistribute this metadata itself is not established here.
-- The exact Noto source-font notices for `noto-sans-mono-bitmap` remain to be
-  matched to its rasterized font version, as described above.
 
 ## Future GPU source notices
 

@@ -1,7 +1,7 @@
 //! Semantic tree page encoding shared by GUI producers and test tools.
 use alloc::{borrow::ToOwned, format, string::{String, ToString}, vec::Vec};
 
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 macro_rules! names {
     ($name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
@@ -109,7 +109,7 @@ impl Tree {
     /// Parse the first NUL-terminated JSON document in a tree page.
     pub fn parse(page: &[u8]) -> Result<Self, String> {
         let end = page.iter().position(|&b| b == 0).ok_or("unterminated tree")?;
-        let value: Value = serde_json::from_slice(&page[..end]).map_err(|e| e.to_string())?;
+        let value: Value = libjson::from_slice(&page[..end]).map_err(|e| e.to_string())?;
         let root = Node::parse(&value)?;
         let children = match value.get("children") {
             None => Vec::new(),

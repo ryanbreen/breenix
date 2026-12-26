@@ -5,7 +5,7 @@
 //! say, and the host name (`hostname`). Each read is of the system as it is
 //! now; a read that fails fails the pane, which then shows the error.
 use crate::netconf::{self, is_comment_or_blank, is_nameserver, lines, marks_auto, opens_inet, starts_stanza, words};
-use serde_json::Value;
+use libjson::Value;
 use std::process::{Command, Stdio};
 
 const IP: &str = "/usr/bin/ip";
@@ -136,7 +136,7 @@ fn strings(value: &Value) -> impl Iterator<Item = &str> {
 
 /// The interfaces in `ip -j -4 addr` output, loopback left out.
 pub fn parse_addresses(json: &[u8]) -> Result<Vec<Iface>, String> {
-    let value: Value = serde_json::from_slice(json).map_err(|e| format!("ip addr: {e}"))?;
+    let value: Value = libjson::from_slice(json).map_err(|e| format!("ip addr: {e}"))?;
     let rows = value.as_array().ok_or("ip addr: not a list")?;
     let mut out = Vec::new();
     for row in rows {
@@ -159,7 +159,7 @@ pub fn parse_addresses(json: &[u8]) -> Result<Vec<Iface>, String> {
 
 /// The default route's gateway and device in `ip -j -4 route` output.
 pub fn parse_default_route(json: &[u8]) -> Result<Option<(String, String)>, String> {
-    let value: Value = serde_json::from_slice(json).map_err(|e| format!("ip route: {e}"))?;
+    let value: Value = libjson::from_slice(json).map_err(|e| format!("ip route: {e}"))?;
     let rows = value.as_array().ok_or("ip route: not a list")?;
     Ok(rows.iter().find(|r| r["dst"] == "default").and_then(|r| Some((r["gateway"].as_str()?.to_string(), r["dev"].as_str()?.to_string()))))
 }

@@ -329,7 +329,7 @@ impl MenuPanel {
     /// checked, hovered, and visible while `shown` and on a row the panel shows; the value is
     /// `value(item)`.
     pub fn item_nodes(&self, menu_key: &str, clip: Rect, shown: bool, theme: &Theme,
-        value: impl Fn(&MenuItem) -> serde_json::Value) -> Vec<crate::tree::Node> {
+        value: impl Fn(&MenuItem) -> libjson::Value) -> Vec<crate::tree::Node> {
         use crate::tree::{Flag, Role};
         let rows_view = self.visible_rows(theme);
         let view = rows_view.intersection(clip);
@@ -352,13 +352,13 @@ impl MenuPanel {
     }
 
     /// The shortcut as a tree value: its plain text, or null.
-    pub fn shortcut_value(item: &MenuItem) -> serde_json::Value {
+    pub fn shortcut_value(item: &MenuItem) -> libjson::Value {
         if !item.shortcut.is_some() {
-            return serde_json::Value::Null;
+            return libjson::Value::Null;
         }
         let mut buf = [0u8; 24];
         let n = item.shortcut.format(&mut buf);
-        serde_json::Value::String(String::from_utf8_lossy(&buf[..n]).into_owned())
+        libjson::Value::String(String::from_utf8_lossy(&buf[..n]).into_owned())
     }
 
     // ── Geometry ─────────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ them is missing, so scripts/run-structure-tests.sh never passes a partial set.
 import json
 import sys
 
-WANTED = ("syn", "quote", "proc_macro2", "serde_json")
+WANTED = ("syn", "quote", "proc_macro2", "libjson")
 
 
 def main() -> int:

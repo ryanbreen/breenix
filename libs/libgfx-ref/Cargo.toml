@@ -11,6 +11,6 @@ description = "The CPU reference for BreenGL drawing: libgfx's former CPU raster
 crate-type = ["rlib"]
 
 [dependencies]
-noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["size_16", "size_32", "regular", "unicode-basic-latin", "unicode-specials"] }
+console-font = { path = "../console-font" }
 libfont = { path = "../libfont" }
 libgfx-pixel = { path = "../libgfx-pixel" }

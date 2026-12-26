@@ -120,10 +120,10 @@ fn retires_replaced_btest_history_after_publication() {
     fs::create_dir_all(f.0.join("var/lib/btest")).unwrap();
     fs::create_dir(f.0.join("usr/bin")).unwrap();
     let installed = "var/lib/btest/installed.json";
-    let mut records = serde_json::json!({});
+    let mut records = libjson::json!({});
     for name in ["clear", "reset", "local"] {
         f.write(&format!("usr/bin/{name}"), b"installed", 0o755);
-        records[name] = serde_json::json!([{
+        records[name] = libjson::json!([{
             "name": name, "path": format!("/usr/bin/{name}"), "commit": "a".repeat(40),
             "sha256": installer::paired::digest(b"installed"), "previousSha256": null,
             "digest": "c".repeat(64), "timeUnixMs": 123
@@ -131,7 +131,7 @@ fn retires_replaced_btest_history_after_publication() {
     }
     f.write(installed, records.to_string().as_bytes(), 0o600);
     let commit = "b".repeat(40);
-    let image = serde_json::json!({
+    let image = libjson::json!({
         "commit": commit, "packages": {"clear": "/usr/bin/clear", "reset": "/usr/bin/reset"}
     });
     let inventory = f.inventory(&[
@@ -186,7 +186,7 @@ fn retires_replaced_btest_history_after_publication() {
     for name in ["reset", "local"] {
         assert_eq!(active[name].to_string(), records[name].to_string());
     }
-    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let result: libjson::Value = libjson::from_str(&text).unwrap();
     assert_eq!(result[".retired"][0]["commit"], commit);
     assert_eq!(result[".retired"][0]["history"], records["clear"]);
 }
@@ -196,13 +196,13 @@ fn btest_carry_requires_latest_bytes_and_image_commit() {
     let f = Fixture::new();
     fs::create_dir_all(f.0.join("var/lib/btest")).unwrap();
     let commit = "a".repeat(40);
-    let image = serde_json::json!({
+    let image = libjson::json!({
         "commit": commit, "packages": {"clear": "/bin/clear", "yes": "/bin/yes", "reset": "/bin/reset"}
     });
-    let mut records = serde_json::json!({});
+    let mut records = libjson::json!({});
     for name in ["clear", "yes", "reset"] {
         f.write(&format!("bin/{name}"), b"installed", 0o755);
-        let mut latest = serde_json::json!({
+        let mut latest = libjson::json!({
             "name": name, "path": format!("/bin/{name}"), "commit": commit,
             "sha256": installer::paired::digest(b"installed")
         });
@@ -210,7 +210,7 @@ fn btest_carry_requires_latest_bytes_and_image_commit() {
         if name == "yes" {
             latest["commit"] = "b".repeat(40).into();
         }
-        records[name] = serde_json::json!([first, latest]);
+        records[name] = libjson::json!([first, latest]);
     }
     f.write("bin/reset", b"local edit", 0o755);
     f.write(
@@ -231,10 +231,10 @@ fn btest_carry_requires_latest_bytes_and_image_commit() {
         ("/bin/reset", "reg", 0o755, "-", b"image"),
     ]);
     let report = f.apply(ID, OLD, &inventory, &mut || Ok(())).unwrap();
-    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let report: libjson::Value = libjson::from_str(&report).unwrap();
     assert_eq!(
         report["carried"],
-        serde_json::json!(["/bin/reset", "/bin/yes"])
+        libjson::json!(["/bin/reset", "/bin/yes"])
     );
     let archive = f.0.join(format!(".breenix-carried/{OLD}/bin"));
     assert!(!archive.join("clear").exists());
@@ -403,11 +403,11 @@ fn runtime_readback_rejects_mismatched_bytes() {
     root.write("lib/libc.so", b"libc", 0o755);
     root.write("lib/ld-breenix.so", b"loader", 0o755);
     let facts = |bytes: &[u8]| {
-        serde_json::json!({
+        libjson::json!({
             "size": bytes.len(), "mode": "0755", "sha256": installer::paired::digest(bytes)
         })
     };
-    let manifest = serde_json::json!({
+    let manifest = libjson::json!({
         "id": "old-version", "files": {"bin/rustc": facts(b"rustc")},
         "runtime": {"/lib/libc.so": facts(b"libc"), "/lib/ld-breenix.so": facts(b"loader")}
     });
@@ -440,12 +440,12 @@ fn runtime_readback_reads_the_producers_lib_paths() {
     fs::create_dir_all(root.0.join("etc")).unwrap();
     root.write("etc/libc.so", b"libc", 0o755);
     let facts = |bytes: &[u8]| {
-        serde_json::json!({
+        libjson::json!({
             "size": bytes.len(), "mode": "0755", "sha256": installer::paired::digest(bytes)
         })
     };
-    let check = |runtime: serde_json::Value| {
-        let manifest = serde_json::json!({
+    let check = |runtime: libjson::Value| {
+        let manifest = libjson::json!({
             "id": "old-version", "files": {"bin/rustc": facts(b"rustc")}, "runtime": runtime
         });
         let path = opt.0.join("old-version/MANIFEST.json");
@@ -453,16 +453,16 @@ fn runtime_readback_reads_the_producers_lib_paths() {
         opt.write("old-version/MANIFEST.json", manifest.to_string().as_bytes(), 0o444);
         installer::paired::verify_runtime_fixture(&root.0, &opt.0)
     };
-    check(serde_json::json!({
+    check(libjson::json!({
         "/lib/ld-breenix.so": facts(b"loader"), "/lib/libc.so": facts(b"libc")
     }))
     .unwrap();
-    let error = check(serde_json::json!({
+    let error = check(libjson::json!({
         "libc.so": facts(b"libc"), "ld-breenix.so": facts(b"loader")
     }))
     .unwrap_err();
     assert!(error.contains("/lib/libc.so"), "{error}");
-    let error = check(serde_json::json!({"/lib/libc.so": facts(b"libc")})).unwrap_err();
+    let error = check(libjson::json!({"/lib/libc.so": facts(b"libc")})).unwrap_err();
     assert!(error.contains("/lib/ld-breenix.so"), "{error}");
     for unsafe_path in [
         "libc.so",
@@ -474,7 +474,7 @@ fn runtime_readback_reads_the_producers_lib_paths() {
         "/lib/libc.so/",
         "/lib/",
     ] {
-        let error = check(serde_json::json!({
+        let error = check(libjson::json!({
             "/lib/libc.so": facts(b"libc"), "/lib/ld-breenix.so": facts(b"loader"),
             unsafe_path: facts(b"libc")
         }))
@@ -502,11 +502,11 @@ fn runtime_readback_names_what_is_missing() {
     assert!(error.contains("/opt/breenix/rust/old-version/MANIFEST.json"), "{error}");
     opt.write("old-version/bin/rustc", b"rustc", 0o755);
     let facts = |bytes: &[u8]| {
-        serde_json::json!({
+        libjson::json!({
             "size": bytes.len(), "mode": "0755", "sha256": installer::paired::digest(bytes)
         })
     };
-    let manifest = serde_json::json!({
+    let manifest = libjson::json!({
         "id": "old-version", "files": {"bin/rustc": facts(b"rustc")},
         "runtime": {"/lib/libc.so": facts(b"libc"), "/lib/ld-breenix.so": facts(b"loader")}
     });
@@ -531,11 +531,11 @@ fn apply_writes_the_selected_runtime_into_the_draft() {
     fs::create_dir_all(opt.0.join("pinned/bin")).unwrap();
     opt.write("pinned/bin/rustc", b"rustc", 0o755);
     let facts = |bytes: &[u8]| {
-        serde_json::json!({
+        libjson::json!({
             "size": bytes.len(), "mode": "0755", "sha256": installer::paired::digest(bytes)
         })
     };
-    let manifest = serde_json::json!({
+    let manifest = libjson::json!({
         "id": "pinned", "files": {"bin/rustc": facts(b"rustc")},
         "runtime": {"/lib/libc.so": facts(b"libc"), "/lib/ld-breenix.so": facts(b"pinned loader")}
     });
@@ -560,8 +560,8 @@ fn apply_writes_the_selected_runtime_into_the_draft() {
         Ok(())
     })
     .unwrap();
-    let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
-    assert_eq!(receipt["carried"], serde_json::json!(["/lib/ld-breenix.so"]), "{receipt}");
+    let receipt: libjson::Value = libjson::from_str(&receipt).unwrap();
+    assert_eq!(receipt["carried"], libjson::json!(["/lib/ld-breenix.so"]), "{receipt}");
     assert!(!receipt["onBox"].to_string().contains("/lib/libc.so"), "{receipt}");
     assert_eq!(f.read("lib/ld-breenix.so"), b"pinned loader");
     assert_eq!(f.meta("lib/ld-breenix.so").mode() & 0o7777, 0o755);

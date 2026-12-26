@@ -2247,6 +2247,26 @@
     {
       "approval": {
         "by": "agent",
+        "candidates": "c0af3be9ddf53fced6636adb55794a125f1f2e037366e9ed8621ab4dc73937ca",
+        "capture_commit": "76fa716e2cfc1f3fdaf910b420f403cc6027d23d",
+        "capture_run": "console-font-panel",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "Recorded again because the console font changed to libs/console-font. The case passed in an ARM64 QEMU boot at 76fa716e2cfc1f3fdaf910b420f403cc6027d23d. 4096000 of 4096000 pixels equal the frame that tests/console_fixed_picture_test.py renders on the host with the same console renderer and inputs. Looked at by the agent: the text is upright, whole, and in the new font, with nothing else on the picture.",
+        "file": "approvals/approval-42bc9c553bab92975cf713f14d422adfc8de3dc72a5db91d4e18e8d63bb980d5.json"
+      },
+      "case": "panel/kernel-screens",
+      "checkpoint": "intent",
+      "intent": "The kernel's console screen redraws exactly after the display is given back",
+      "mode": "2560x1600",
+      "sha256": "9bdf342c737b6aea17b0466bae885fc01168333f8b7425297c8b92061106d1f9",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
         "candidates": "1a611b9136e33426f6ffa35209f2dfbce2b8130226ac325f1f0fbbd79b1bb77b",
         "capture_commit": "611124b18d8d2577d421357ef77aebd74c7bb50c",
         "capture_run": "20261107T152251Z-metal",
@@ -2274,7 +2294,6 @@
       "sha256": "5a896af71457daf9b464004e5ade75c239713374515eec0d244ebbf5081854c8",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
       ]
     },
@@ -5768,6 +5787,26 @@
     {
       "approval": {
         "by": "agent",
+        "candidates": "43bf5d27ceb8ade4c5cf97ec38eb0336fea822bf55abddb0f73193e4dd90f53d",
+        "capture_commit": "76fa716e2cfc1f3fdaf910b420f403cc6027d23d",
+        "capture_run": "console-font-text",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "Recorded again because the console font changed to libs/console-font. The case passed in an ARM64 QEMU boot at 76fa716e2cfc1f3fdaf910b420f403cc6027d23d. 1848320 of 1848320 pixels of the picture, 16x20 enlarged 76 times, equal a picture computed apart from the guest from libs/console-font/src/tables/ascii-16-regular.bin and the colors of Expect. Looked at by the agent: the text is upright, whole, and in the new font, with nothing else on the picture.",
+        "file": "approvals/approval-ef8cd3924067e8124c163433a6b14d21b848eac1647ea081ba339cdfce14a34b.json"
+      },
+      "case": "text/noto-ascii",
+      "checkpoint": "intent",
+      "intent": "The console font draws every printable ASCII character matching its reference cell",
+      "mode": "2560x1600",
+      "sha256": "603de568bcca603a1597cfbd3b727c2e3b430c0e3d8f87fe164d96a41a691361",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
         "candidates": "1a611b9136e33426f6ffa35209f2dfbce2b8130226ac325f1f0fbbd79b1bb77b",
         "capture_commit": "611124b18d8d2577d421357ef77aebd74c7bb50c",
         "capture_run": "20261107T152251Z-metal",
@@ -5795,8 +5834,27 @@
       "sha256": "ed17ae32bf1636a2fa77e1687406905d99853e4bbfd8981a57e2d2111590bb6c",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "43bf5d27ceb8ade4c5cf97ec38eb0336fea822bf55abddb0f73193e4dd90f53d",
+        "capture_commit": "76fa716e2cfc1f3fdaf910b420f403cc6027d23d",
+        "capture_run": "console-font-text",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "Recorded again because the console font changed to libs/console-font. The case passed in an ARM64 QEMU boot at 76fa716e2cfc1f3fdaf910b420f403cc6027d23d. 2359296 of 2359296 pixels of the picture, 16x16 enlarged 96 times, equal a picture computed apart from the guest from libs/console-font/src/tables/ascii-16-regular.bin and the colors of Expect. Looked at by the agent: the text is upright, whole, and in the new font, with nothing else on the picture.",
+        "file": "approvals/approval-ef8cd3924067e8124c163433a6b14d21b848eac1647ea081ba339cdfce14a34b.json"
+      },
+      "case": "text/noto-coverage",
+      "checkpoint": "intent",
+      "intent": "Bitmap coverage blends with the background by the alpha contract",
+      "mode": "2560x1600",
+      "sha256": "e120d28236e50f47f5d94beebfd8ca0dd84bb76719a9d81a3e83257ca1632d72",
+      "suite": "breengel",
+      "targets": [
+        "arm64"
       ]
     },
     {
@@ -5829,7 +5887,6 @@
       "sha256": "dc7f8d292b3b3319e1c745a7d684bc944ff9de51897e7dfc36bcf05d07919966",
       "suite": "breengel",
       "targets": [
-        "arm64",
         "gt710"
       ]
     },

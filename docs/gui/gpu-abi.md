@@ -433,7 +433,7 @@ same two-poison observation as an ordinary target. This allows a new owner to ob
 screen left by its predecessor before presenting its own frame. Explicit foreign handles
 remain EINVAL. The kernel's screen is the screen console's frame (`docs/console/contract.md`),
 which the console reads back itself through `/proc/console/check`. The GPU console, the panic
-path's (section 1.7.1 of `gpu.md`), uses the built-in Noto Sans Mono 16 px coverage tables through
+path's (section 1.7.1 of `gpu.md`), uses the console font's 16 px coverage table through
 bitmap_text, with a fixed header `Breenix GPU console` at physical (16,16), scale 1,
 foreground BGRA 0xFFE8EDF2 over background 0xFF181512.
 

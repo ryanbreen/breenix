@@ -50,7 +50,7 @@ sudo -n incus exec "$METAL_INSTANCE" -- sh -c "DEBIAN_FRONTEND=noninteractive ap
 echo "metal-deploy: service container ready"'
 fi
 
-# Resolve the stub's link to the shared SHA-256 source in the deployed copies.
+# Resolve the stub's links to the sources it shares in the deployed copies.
 pack -h . -C "$HERE/../../docs/suites/frames" checkpoints.json -C "$HERE/.." write-boot-target.sh hostkeys.py ext2-owners.py userspace_generation.py | remote '
 sudo -n incus exec "$METAL_INSTANCE" -- sh -c "rm -rf /opt/breenix-metal.new && mkdir -p /opt/breenix-metal.new && \
     tar -C /opt/breenix-metal.new --no-same-owner -xf - && rm -rf /opt/breenix-metal && \

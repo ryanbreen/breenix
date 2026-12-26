@@ -4,7 +4,7 @@ use crate::model::{Focus, Model, Screen, Tone};
 use crate::view::{back_label, fields, submit_label, Hit, Target};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::Window;
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 fn node(key: &str, parent: Option<&str>, role: Role, name: &str, value: Value, bounds: [i64; 4], flags: Vec<Flag>) -> Node {
     Node { key: key.into(), parent: parent.map(Into::into), role, name: name.into(), value, bounds, clip: bounds, flags }

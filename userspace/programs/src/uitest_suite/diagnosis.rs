@@ -69,7 +69,7 @@ fn inner(case: &str, which: u8, client: &mut RecordClient<'_>) -> Result<Scenari
         })?;
         let root = std::path::PathBuf::from(session.config_root());
         fs::write(root.join("reference.png"), &reference).map_err(|e| e.to_string())?;
-        let definition = serde_json::json!({"version":1,"case":case,"check":"pixels","kind":"stored",
+        let definition = libjson::json!({"version":1,"case":case,"check":"pixels","kind":"stored",
             "source":{"kind":"window","window":"pattern"},"at":{"checkpoint":"saved","requires":[]},
             "reference":{"path":"reference.png","sha256":libuitest::frames::digest(&reference)},
             "regions":[{"name":"all","x":0,"y":0,"w":committed.width,"h":committed.height}],

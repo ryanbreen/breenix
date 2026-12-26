@@ -17,6 +17,10 @@ name = "breengel-abi"
 version = "0.1.0"
 
 [[package]]
+name = "console-font"
+version = "0.1.0"
+
+[[package]]
 name = "gpu-abi"
 version = "0.1.0"
 
@@ -42,11 +46,11 @@ name = "libgfx"
 version = "0.1.0"
 dependencies = [
  "bgl",
+ "console-font",
  "libbreenix",
  "libfont",
  "libgfx-pixel",
  "libimg",
- "noto-sans-mono-bitmap",
 ]
 
 [[package]]
@@ -70,9 +74,3 @@ dependencies = [
 [[package]]
 name = "libpixcheck"
 version = "0.1.0"
-
-[[package]]
-name = "noto-sans-mono-bitmap"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f102c477fd4ec864c149803bf606ecc23bc9329602ec0f99073a728abf454abc"

@@ -18,7 +18,7 @@ fn require(ok: bool, detail: impl Into<String>) -> Result<(), String> {
         Err(detail.into())
     }
 }
-fn value(tree: &Tree, key: &str) -> Result<serde_json::Value, String> {
+fn value(tree: &Tree, key: &str) -> Result<libjson::Value, String> {
     Ok(crate::tree::node(tree, key)?.value.clone())
 }
 fn delivered(d: Delivery, id: u64) -> Result<(), String> {
@@ -221,7 +221,7 @@ fn run(which: u8) -> Result<(), String> {
                         y -= 30 * scale;
                     }
                     require(
-                        *motion == serde_json::json!([d.serial, x / scale, y / scale]),
+                        *motion == libjson::json!([d.serial, x / scale, y / scale]),
                         format!(
                             "motion {i} expected serial={} at=({x},{y}), got={motion}",
                             d.serial

@@ -157,7 +157,7 @@ fn keys_skip_separators_and_disabled_items_wrap_and_jump_by_letter() {
     let tree = nodes(&menu, &theme);
     let hovered: Vec<&str> = tree.iter().filter(|n| n.flags.contains(&Flag::Hovered)).map(|n| n.key.as_str()).collect();
     assert_eq!(hovered, ["menu/3"]);
-    assert_eq!(tree.iter().find(|n| n.key == "menu/3").unwrap().value, serde_json::json!("Cmd+C"));
+    assert_eq!(tree.iter().find(|n| n.key == "menu/3").unwrap().value, libjson::json!("Cmd+C"));
     assert_eq!(menu.key(&KeyInput::new(Key::Enter)), MenuEvent::Activated(3));
 }
 

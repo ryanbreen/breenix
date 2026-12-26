@@ -166,7 +166,7 @@ fn artifact_snapshot(run: &Path) -> Result<Snapshot, CaseError> {
 fn verify_record(run: &Path, package: &str, current: &Snapshot) -> CaseResult {
     let record = fs::read(run.join(format!("{package}.sha256.json")))
         .map_err(|error| format!("read {package} digest record: {error}"))?;
-    let recorded: Digests = serde_json::from_slice(&record)
+    let recorded: Digests = libjson::from_slice(&record)
         .map_err(|error| format!("parse {package} digest record: {error}"))?;
     verify(&recorded, current).map_err(Into::into)
 }
@@ -258,7 +258,7 @@ fn build_package() -> CaseResult {
         .into_iter()
         .map(|(path, artifact)| (path, artifact.sha256))
         .collect();
-    let receipt = serde_json::to_vec(&digests).map_err(|error| error.to_string())?;
+    let receipt = libjson::to_string(&digests);
     let name = format!("{package}.sha256.json");
     let mut record = OpenOptions::new()
         .create_new(true)
@@ -266,9 +266,9 @@ fn build_package() -> CaseResult {
         .open(run.join(&name))
         .map_err(|error| format!("create {package} digest record: {error}"))?;
     record
-        .write_all(&receipt)
+        .write_all(receipt.as_bytes())
         .map_err(|error| format!("write {package} digest record: {error}"))?;
-    let digest: String = sha256::sha256(&receipt)
+    let digest: String = sha256::sha256(receipt.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -284,7 +284,7 @@ fn tools_equal_mac() -> CaseResult {
     let run = run_dir()?;
     let current = artifact_snapshot(run)?;
     verify_record(run, "bcc", &current)?;
-    let mac: serde_json::Value = serde_json::from_str(MAC_REFERENCE)
+    let mac: libjson::Value = libjson::from_str(MAC_REFERENCE)
         .map_err(|error| format!("parse Mac twin record: {error}"))?;
     let mut matched = Digests::new();
     for tool in TOOLS {
@@ -301,7 +301,7 @@ fn tools_equal_mac() -> CaseResult {
         case_diagnostic(&format!("SELF_HOST {tool} mac_sha256={expected}"));
         matched.insert(tool.into(), expected.into());
     }
-    let receipt = serde_json::to_vec(&matched).map_err(|error| error.to_string())?;
+    let receipt = libjson::to_string(&matched);
     fs::write(run.join(MAC_MATCH), receipt)
         .map_err(|error| format!("write Mac comparison record: {error}"))?;
     Ok(())
@@ -311,7 +311,7 @@ fn rebuilt_tools_behave() -> CaseResult {
     let run = run_dir()?;
     let receipt = fs::read(run.join(MAC_MATCH))
         .map_err(|error| format!("read Mac comparison record: {error}"))?;
-    let matched: Digests = serde_json::from_slice(&receipt)
+    let matched: Digests = libjson::from_slice(&receipt)
         .map_err(|error| format!("parse Mac comparison record: {error}"))?;
     self_host_behave::exercise(run, &matched).map_err(Into::into)
 }

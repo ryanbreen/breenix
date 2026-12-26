@@ -4,7 +4,7 @@ mod launch_outcome;
 pub mod tree {
     pub struct Node {
         pub key: String,
-        pub value: serde_json::Value,
+        pub value: libjson::Value,
     }
     pub struct Tree {
         pub root: Node,
@@ -12,7 +12,7 @@ pub mod tree {
 }
 use tree::{Node, Tree};
 
-use serde_json::{json, Value};
+use libjson::{json, Value};
 struct App {
     complete: bool,
     failed: bool,

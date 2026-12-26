@@ -12,7 +12,7 @@ use canvas::{shape::{Shape, Style}, textures::{Paint, TEXTURES}, Canvas};
 use collab::Core;
 use libcollab::{coverage, queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, Area, Change, DrawOp, Id, Message, Point, BEFORE, MAX_POINTS}};
 use scene::Drawing;
-use serde_json::json;
+use libjson::json;
 
 fn pencil(x: i32, color: [u8; 3]) -> DrawOp { line(0, 1, Paint::plain(color), &[(x, 0), (x, 3)]).of(x as u32 + 1) }
 /// What a tool draws, as one operation.

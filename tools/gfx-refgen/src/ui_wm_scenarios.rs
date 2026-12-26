@@ -128,7 +128,7 @@ fn desktop_oracle_rejects_missing_raise_focus_and_geometry_lies() {
                 match field {
                     "name" => bad.children[1].name.push('x'),
                     "bounds" => bad.children[1].bounds[0] += 1,
-                    "z" => bad.children[1].value["z"] = serde_json::json!(0),
+                    "z" => bad.children[1].value["z"] = libjson::json!(0),
                     "focus" => bad.children[1].flags.retain(|f| *f != libbui::tree::Flag::Focused),
                     // The content is not the scene's size.
                     "content" => { let i = part(&bad, "content-22"); bad.children[i].bounds[3] -= 1; }
@@ -178,7 +178,7 @@ fn structural_screen_oracle_refuses_stale_overlap_and_damaged_exposed_windows() 
             // A patch the tree reports covered is refused, not judged.
             let mut covered = tree.clone();
             let upper = covered.children.iter().position(|n| n.key == format!("window-{}", [11, 22][top])).unwrap();
-            covered.children[upper].value["paint"] = serde_json::json!([0, 0, 1280 * s, 800 * s]);
+            covered.children[upper].value["paint"] = libjson::json!([0, 0, 1280 * s, 800 * s]);
             let error = checks::screen(frame(&good, scale), &covered, [11, 22], scale, top).unwrap_err();
             assert!(error.contains("covered"), "{error}");
         }

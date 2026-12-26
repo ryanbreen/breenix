@@ -1,5 +1,5 @@
 use libuitest::tree::Tree;
-use serde_json::Value;
+use libjson::Value;
 
 pub(super) trait Connection {
     fn wait_tree(&mut self, predicate: impl Fn(&Tree) -> bool) -> Result<Tree, String>;

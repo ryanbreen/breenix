@@ -34,7 +34,7 @@ pub fn timeout_message(expected: &str, rows: &[&str]) -> String {
     format!("expect-text hang watchdog: expected row={expected:?}; last rows={rows:?}")
 }
 
-pub fn node_timeout_message(key: &str, last: Option<&serde_json::Value>) -> String {
+pub fn node_timeout_message(key: &str, last: Option<&libjson::Value>) -> String {
     format!("wait-node hang watchdog: key={key:?}; last value={last:?}")
 }
 
@@ -231,7 +231,7 @@ mod live {
                 time::sleep_ms(10).map_err(|e| e.to_string())?;
             }
         }
-        pub fn wait_node(&mut self, key: &str, predicate: impl Fn(&serde_json::Value) -> bool) -> Result<(), String> {
+        pub fn wait_node(&mut self, key: &str, predicate: impl Fn(&libjson::Value) -> bool) -> Result<(), String> {
             let watchdog = Watchdog::new(Wait::AppOutput)?;
             let mut last = None;
             loop {
@@ -265,7 +265,7 @@ mod live {
         /// For a blocking action, wait for its committed result before checking
         /// the initiating key. Subsequent input still has the normal 2 s bound.
         pub fn key_wait_node(&mut self, code: u16, mods: &[Modifier], node: &str,
-            predicate: impl Fn(&serde_json::Value) -> bool) -> Result<(), String> {
+            predicate: impl Fn(&libjson::Value) -> bool) -> Result<(), String> {
             let window = self.window;
             super::blocking_action::wait(
                 self, window, code, mods.iter().map(|modifier| modifier.code()),
@@ -312,7 +312,7 @@ mod live {
             live.wheel(dy, self.window).map(|_| ())
         }
         pub fn tree(&mut self) -> Result<Tree, String> { self.keys.backend_mut().tree(self.window) }
-        pub fn expect_node(&mut self, key: &str, predicate: impl FnOnce(&serde_json::Value) -> bool) -> Result<(), String> {
+        pub fn expect_node(&mut self, key: &str, predicate: impl FnOnce(&libjson::Value) -> bool) -> Result<(), String> {
             let tree = self.tree()?;
             let node = tree::find(&tree, &Query { key: Some(key), ..Query::default() })?;
             if predicate(&node.value) { Ok(()) }
