@@ -185,13 +185,13 @@ pub(crate) fn open(
         },
         // Rendered again for the opener, whose view may hold less than the
         // holder's.
-        (FdKind::ProcfsFile(file), _) => {
+        (FdKind::ProcfsFile(file), mode) => {
             let opened = ProcfsFile {
                 source: file.source,
                 inode: file.inode,
                 mode: file.mode,
                 owner: file.owner,
-                content: crate::fs::procfs::open_entry(file.source).map_err(|e| e.unsigned_abs() as u64)?,
+                content: crate::fs::procfs::open_entry(file.source, mode != O_WRONLY).map_err(|e| e.unsigned_abs() as u64)?,
                 position: AtomicUsize::new(0),
                 reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
             };

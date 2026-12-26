@@ -54,7 +54,7 @@ pub(crate) fn seed_wildcard(
     owner_pid: crate::process::process::ProcessId,
 ) -> ListenerId {
     let id = ListenerId {
-        addr: [0; 4],
+        at: Ip::ANY_V4.into(),
         port,
         generation: 0,
     };
@@ -65,7 +65,8 @@ pub(crate) fn seed_wildcard(
                 backlog: 4,
                 owner_pid,
                 claim: Claim::default(),
-                ttl: 64,
+                fields: 64.into(),
+                v6_socket: false,
                 rcv_cap: DEFAULT_RCVBUF / 2,
                 owner: None,
             })

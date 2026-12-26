@@ -371,7 +371,36 @@ fn snmp_pairs_each_observed_name_with_its_count() {
 }
 
 #[test]
+fn snmp6_has_a_line_for_each_count() {
+    counters::count6(counters::Mib::UdpNoPorts);
+    counters::icmp6_received(135);
+    counters::icmp6_sent(136);
+    let mut text = String::new();
+    counters::snmp6(&mut text).unwrap();
+    assert_eq!(text.lines().next(), Some("Ip6InReceives                   \t0"));
+    let counted: Vec<_> = text.lines().filter(|line| !line.ends_with("\t0")).collect();
+    assert_eq!(counted, [
+        "Icmp6InMsgs                     \t1",
+        "Icmp6OutMsgs                    \t1",
+        "Icmp6InNeighborSolicits         \t1",
+        "Icmp6OutNeighborAdvertisements  \t1",
+        "Udp6NoPorts                     \t1",
+    ]);
+}
+
+#[test]
 fn proc_rows_match_the_observed_bytes() {
+    let mut route6 = String::new();
+    let loopback = config_rows::Route6 {
+        dst: core::array::from_fn(|at| u8::from(at == 15)),
+        len: 128,
+        via: [0; 16],
+        metric: 0,
+        flags: config_rows::RTF6_UP | config_rows::RTF6_LOCAL | config_rows::RTF6_NONEXTHOP,
+    };
+    config_rows::ipv6_route_row(&mut route6, &loopback, "lo").unwrap();
+    assert_eq!(route6, "00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001       lo\n");
+
     let mut dev = String::from(config_rows::DEV);
     config_rows::dev_row(&mut dev, "lo", &config_rows::Traffic::default()).unwrap();
     let zeros = "    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0";

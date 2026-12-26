@@ -31,6 +31,10 @@ pub mod time {
         let ms = crate::harness::now_ms();
         (ms / 1_000, (ms % 1_000) * 1_000_000)
     }
+
+    pub fn get_real_time_ns() -> (i64, i64) {
+        (0, 0)
+    }
 }
 
 pub mod process {
@@ -377,6 +381,7 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 pub fn arch_halt_with_interrupts() {}
 
 mod ack_checks;
+mod tcp6_checks;
 mod newreno_checks;
 mod offload_checks;
 mod window_checks;
@@ -429,10 +434,12 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
         b"data before EOF",
     );
     let ip = net::ipv4::Ipv4Packet {
-        src_ip: flow.id.remote_ip,
-        dst_ip: flow.id.local_ip,
+        src_ip: flow.id.remote_ip.v4_part(),
+        dst_ip: flow.id.local_ip.v4_part(),
         link: crate::net::interface::Link::Ethernet,
         payload: &segment,
+        ttl: 64,
+        tos: 0,
     };
     let before = harness::stat(COUNTER);
     let (_, failed) = fail_alloc::fail_nth(0, || tcp::handle_tcp(&ip, segment.as_slice()));

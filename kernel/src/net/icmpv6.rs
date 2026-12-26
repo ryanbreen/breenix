@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use super::fragment6::Fragment;
 use super::icmp::Cause;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, MIN_MTU};
 use super::TxError;
@@ -16,10 +17,15 @@ const FIRST_INFORMATIONAL: u8 = 128;
 pub const ECHO_REQUEST: u8 = 128;
 pub const ECHO_REPLY: u8 = 129;
 /// RFC 4861 section 4.5.
-const REDIRECT: u8 = 137;
+pub const REDIRECT: u8 = 137;
 /// Destination Unreachable's code for a neighbor that does not answer
 /// (RFC 4861 section 7.2.2).
 pub const ADDRESS_UNREACHABLE: u8 = 3;
+/// Its code for a UDP port no socket is bound to (section 3.1).
+pub const PORT_UNREACHABLE: u8 = 4;
+/// Time Exceeded's code for a packet whose fragments did not all come (section
+/// 3.3).
+pub const REASSEMBLY_TIME: u8 = 1;
 
 /// Type, code, checksum, and four bytes that depend on the type.
 pub const MESSAGE_HEADER: usize = 8;
@@ -59,7 +65,7 @@ fn cause(message: &[u8]) -> Cause {
         (DESTINATION_UNREACHABLE, 0) => (ENETUNREACH, false),
         (DESTINATION_UNREACHABLE, 1 | 5 | 6) => (EACCES, true),
         (DESTINATION_UNREACHABLE, 2 | ADDRESS_UNREACHABLE) => (EHOSTUNREACH, false),
-        (DESTINATION_UNREACHABLE, 4) => (ECONNREFUSED, true),
+        (DESTINATION_UNREACHABLE, PORT_UNREACHABLE) => (ECONNREFUSED, true),
         (PACKET_TOO_BIG, _) => (EMSGSIZE, false),
         (TIME_EXCEEDED, _) => (EHOSTUNREACH, false),
         (DESTINATION_UNREACHABLE | PARAMETER_PROBLEM, _) => (EPROTO, true),
@@ -69,22 +75,34 @@ fn cause(message: &[u8]) -> Cause {
     Cause { kind, code, errno, hard, mtu }
 }
 
-/// An error message and the echo request it quotes.
+/// An error message and the packet it quotes.
 #[derive(Debug)]
 pub struct Quote<'a> {
     pub cause: Cause,
     pub src: Addr,
     pub dst: Addr,
-    pub ident: u16,
-    /// The quoted request as far as it was returned, its header included.
+    /// The quoted packet's protocol.
+    pub next: u8,
+    /// The message it carried as far as it was returned: `QUOTED` bytes or
+    /// more.
     pub message: &'a [u8],
+    /// The length that message had, if the quote says.
+    message_len: Option<usize>,
+    /// The quoted packet's length, header included.
+    pub total: usize,
 }
 
+/// What a quote has to return of a packet's message to say whose it was: the
+/// header of an echo request or of a UDP datagram, or a TCP segment's ports and
+/// sequence number.
+const QUOTED: usize = 8;
+
 impl<'a> Quote<'a> {
-    /// The quote in `message`, an intact message, when it is an error about an
-    /// echo request. This host sends its requests without extension headers,
-    /// so one quoted behind any is not its own. A quote may be shorter than
-    /// its own length field says, so it is not parsed as a packet.
+    /// The quote in `message`, an intact message, when it is an error. This
+    /// host sends no extension header but a Fragment header, so a packet quoted
+    /// behind another is not its own. A quote may be shorter than its own
+    /// length field says, so it is not parsed as a packet. Of a later fragment
+    /// it says only where that went: its `next` is the Fragment header's.
     pub fn of(message: &'a [u8]) -> Option<Self> {
         if message[0] >= FIRST_INFORMATIONAL {
             return None;
@@ -93,12 +111,15 @@ impl<'a> Quote<'a> {
         let header = packet.first_chunk::<HEADER_SIZE>()?;
         let len = usize::from(u16::from_be_bytes([header[4], header[5]]));
         let returned = &packet[HEADER_SIZE..];
-        let request = &returned[..len.min(returned.len())];
-        if header[0] >> 4 != 6
-            || header[6] != ICMPV6
-            || request.len() < MESSAGE_HEADER
-            || request[0] != ECHO_REQUEST
-        {
+        let mut quoted = &returned[..len.min(returned.len())];
+        let (mut next, mut message_len) = (header[6], Some(len));
+        if let (ipv6::FRAGMENT, Some((part, rest))) = (next, quoted.split_first_chunk()) {
+            let part = Fragment::of(part, HEADER_SIZE, ipv6::NEXT_HEADER_AT);
+            if part.offset == 0 {
+                (next, message_len, quoted) = (part.next, None, rest);
+            }
+        }
+        if header[0] >> 4 != 6 || quoted.len() < QUOTED {
             return None;
         }
         let addr = |at: usize| -> Addr { core::array::from_fn(|n| header[at + n]) };
@@ -106,9 +127,36 @@ impl<'a> Quote<'a> {
             cause: cause(message),
             src: addr(8),
             dst: addr(24),
-            ident: echo_ident(request),
-            message: request,
+            next,
+            message: quoted,
+            message_len,
+            total: HEADER_SIZE + len,
         })
+    }
+
+    /// The identifier of a quoted echo request.
+    pub fn echo_ident(&self) -> Option<u16> {
+        (self.next == ICMPV6 && self.message[0] == ECHO_REQUEST).then(|| echo_ident(self.message))
+    }
+
+    /// The source port, destination port, and sequence number of a quoted TCP
+    /// segment.
+    pub fn tcp(&self) -> Option<(u16, u16, u32)> {
+        let (header, _) = self.message.split_first_chunk::<QUOTED>()?;
+        let [a, b, c, d, seq @ ..] = *header;
+        (self.next == ipv6::TCP)
+            .then(|| (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), u32::from_be_bytes(seq)))
+    }
+
+    /// The source port, destination port, and returned payload of a quoted UDP
+    /// datagram.
+    pub fn udp(&self) -> Option<(u16, u16, &'a [u8])> {
+        let word = |at: usize| u16::from_be_bytes([self.message[at], self.message[at + 1]]);
+        let len = usize::from(word(4));
+        if self.next != ipv6::UDP || len < QUOTED || self.message_len.is_some_and(|whole| len > whole) {
+            return None;
+        }
+        Some((word(0), word(2), &self.message[QUOTED..len.min(self.message.len())]))
     }
 }
 

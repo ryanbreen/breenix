@@ -1,7 +1,8 @@
 //! What the interfaces and protocols have carried since boot, counted where it
 //! happens. The protocol counters are the MIB objects of RFC 2011 (IP and
 //! ICMP), RFC 2012 (TCP), and RFC 2013 (UDP), with the further names Linux
-//! prints in /proc/net/snmp.
+//! prints in /proc/net/snmp. IPv6 has its own count of IP's, ICMP's, and UDP's
+//! (RFC 4293), which are in /proc/net/snmp6.
 
 use alloc::string::String;
 use core::fmt::Write;
@@ -69,6 +70,10 @@ pub enum Mib {
     IpOutTransmits,
     IpReasmReqds,
     IpReasmFails,
+    /// The two that only IPv6 has events for: this stack puts no IPv4
+    /// fragments together.
+    IpReasmOKs,
+    IpReasmTimeout,
     /// RFC 2011 ipFragOKs: datagrams this host fragmented.
     IpFragOKs,
     /// RFC 2011 ipFragFails: datagrams discarded because they needed
@@ -115,8 +120,12 @@ pub enum Mib {
     UdpMemErrors,
 }
 
-static MIB: [AtomicU64; Mib::UdpMemErrors as usize + 1] =
-    [const { AtomicU64::new(0) }; Mib::UdpMemErrors as usize + 1];
+const EVENTS: usize = Mib::UdpMemErrors as usize + 1;
+static MIB: [AtomicU64; EVENTS] = [const { AtomicU64::new(0) }; EVENTS];
+static MIB6: [AtomicU64; EVENTS] = [const { AtomicU64::new(0) }; EVENTS];
+/// ICMPv6's messages by type, received and sent.
+static ICMP6_IN: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+static ICMP6_OUT: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
 
 pub fn count(event: Mib) {
     add(event, 1);
@@ -128,6 +137,26 @@ pub fn add(event: Mib, events: u64) {
 
 pub fn value(event: Mib) -> u64 {
     MIB[event as usize].load(Ordering::Relaxed)
+}
+
+/// Count `event` of IPv6's.
+pub fn count6(event: Mib) {
+    add6(event, 1);
+}
+
+pub fn add6(event: Mib, events: u64) {
+    MIB6[event as usize].fetch_add(events, Ordering::Relaxed);
+}
+
+/// Count an ICMPv6 message received, or one given to IP output, by its type.
+pub fn icmp6_received(kind: u8) {
+    count6(Mib::IcmpInMsgs);
+    ICMP6_IN[usize::from(kind)].fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn icmp6_sent(kind: u8) {
+    count6(Mib::IcmpOutMsgs);
+    ICMP6_OUT[usize::from(kind)].fetch_add(1, Ordering::Relaxed);
 }
 
 /// Count an ICMP message received, by its type (RFC 792, RFC 950).
@@ -205,6 +234,105 @@ fn group(out: &mut String, name: &str, fields: &[(&str, Field)]) -> Result<(), i
         .map_err(|_| ENOMEM)?;
     }
     out.push('\n');
+    Ok(())
+}
+
+enum Field6 {
+    Counted6(Mib),
+    /// ICMPv6 messages of a type.
+    Received(u8),
+    Sent(u8),
+    Never,
+}
+
+/// The names Linux printed for IPv6. UDP-Lite's are left out, which this stack
+/// does not have.
+const SNMP6: &[(&str, Field6)] = {
+    use Field6::*;
+    use Mib::*;
+    &[
+        ("Ip6InReceives", Counted6(IpInReceives)),
+        ("Ip6InHdrErrors", Counted6(IpInHdrErrors)),
+        ("Ip6InTooBigErrors", Never),
+        ("Ip6InNoRoutes", Never),
+        ("Ip6InAddrErrors", Counted6(IpInAddrErrors)),
+        ("Ip6InUnknownProtos", Counted6(IpInUnknownProtos)),
+        ("Ip6InTruncatedPkts", Never),
+        ("Ip6InDiscards", Counted6(IpInDiscards)),
+        ("Ip6InDelivers", Counted6(IpInDelivers)),
+        ("Ip6OutForwDatagrams", Never),
+        ("Ip6OutRequests", Counted6(IpOutRequests)),
+        ("Ip6OutDiscards", Counted6(IpOutDiscards)),
+        ("Ip6OutNoRoutes", Counted6(IpOutNoRoutes)),
+        ("Ip6ReasmTimeout", Counted6(IpReasmTimeout)),
+        ("Ip6ReasmReqds", Counted6(IpReasmReqds)),
+        ("Ip6ReasmOKs", Counted6(IpReasmOKs)),
+        ("Ip6ReasmFails", Counted6(IpReasmFails)),
+        ("Ip6FragOKs", Counted6(IpFragOKs)),
+        ("Ip6FragFails", Counted6(IpFragFails)),
+        ("Ip6FragCreates", Counted6(IpFragCreates)),
+        ("Icmp6InMsgs", Counted6(IcmpInMsgs)),
+        ("Icmp6InErrors", Counted6(IcmpInErrors)),
+        ("Icmp6OutMsgs", Counted6(IcmpOutMsgs)),
+        ("Icmp6OutErrors", Counted6(IcmpOutErrors)),
+        ("Icmp6InCsumErrors", Counted6(IcmpInCsumErrors)),
+        ("Icmp6InDestUnreachs", Received(1)),
+        ("Icmp6InPktTooBigs", Received(2)),
+        ("Icmp6InTimeExcds", Received(3)),
+        ("Icmp6InParmProblems", Received(4)),
+        ("Icmp6InEchos", Received(128)),
+        ("Icmp6InEchoReplies", Received(129)),
+        ("Icmp6InGroupMembQueries", Received(130)),
+        ("Icmp6InGroupMembResponses", Received(131)),
+        ("Icmp6InGroupMembReductions", Received(132)),
+        ("Icmp6InRouterSolicits", Received(133)),
+        ("Icmp6InRouterAdvertisements", Received(134)),
+        ("Icmp6InNeighborSolicits", Received(135)),
+        ("Icmp6InNeighborAdvertisements", Received(136)),
+        ("Icmp6InRedirects", Received(137)),
+        ("Icmp6InMLDv2Reports", Received(143)),
+        ("Icmp6OutDestUnreachs", Sent(1)),
+        ("Icmp6OutPktTooBigs", Sent(2)),
+        ("Icmp6OutTimeExcds", Sent(3)),
+        ("Icmp6OutParmProblems", Sent(4)),
+        ("Icmp6OutEchos", Sent(128)),
+        ("Icmp6OutEchoReplies", Sent(129)),
+        ("Icmp6OutGroupMembQueries", Sent(130)),
+        ("Icmp6OutGroupMembResponses", Sent(131)),
+        ("Icmp6OutGroupMembReductions", Sent(132)),
+        ("Icmp6OutRouterSolicits", Sent(133)),
+        ("Icmp6OutRouterAdvertisements", Sent(134)),
+        ("Icmp6OutNeighborSolicits", Sent(135)),
+        ("Icmp6OutNeighborAdvertisements", Sent(136)),
+        ("Icmp6OutRedirects", Sent(137)),
+        ("Icmp6OutMLDv2Reports", Sent(143)),
+        ("Udp6InDatagrams", Counted6(UdpInDatagrams)),
+        ("Udp6NoPorts", Counted6(UdpNoPorts)),
+        ("Udp6InErrors", Counted6(UdpInErrors)),
+        ("Udp6OutDatagrams", Counted6(UdpOutDatagrams)),
+        ("Udp6RcvbufErrors", Counted6(UdpRcvbufErrors)),
+        ("Udp6SndbufErrors", Counted6(UdpSndbufErrors)),
+        ("Udp6InCsumErrors", Counted6(UdpInCsumErrors)),
+        ("Udp6IgnoredMulti", Never),
+        ("Udp6MemErrors", Counted6(UdpMemErrors)),
+    ]
+};
+
+/// /proc/net/snmp6: a line for each counter, its name in 32 columns. One whose
+/// event this stack has no code for reads 0.
+pub fn snmp6(out: &mut String) -> Result<(), i32> {
+    const ENOMEM: i32 = 12;
+    // The name, a tab, a value of at most 20 digits, and the end of the line.
+    out.try_reserve(SNMP6.len() * 54).map_err(|_| ENOMEM)?;
+    for (name, field) in SNMP6 {
+        let value = match field {
+            Field6::Counted6(event) => MIB6[*event as usize].load(Ordering::Relaxed),
+            Field6::Received(kind) => ICMP6_IN[usize::from(*kind)].load(Ordering::Relaxed),
+            Field6::Sent(kind) => ICMP6_OUT[usize::from(*kind)].load(Ordering::Relaxed),
+            Field6::Never => 0,
+        };
+        writeln!(out, "{name:<32}\t{value}").map_err(|_| ENOMEM)?;
+    }
     Ok(())
 }
 

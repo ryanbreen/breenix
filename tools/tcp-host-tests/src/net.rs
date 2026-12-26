@@ -20,24 +20,44 @@ pub mod ethernet;
 mod tcp_ident;
 #[path = "../../../kernel/src/net/socket_rows.rs"]
 pub mod socket_rows;
+#[path = "../../../kernel/src/net/ip.rs"]
+pub mod ip;
+#[allow(dead_code)] // The packets around TCP's segments.
+#[path = "../../../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
+#[path = "../../../kernel/src/net/ipv6.rs"]
+pub mod ipv6;
+
+use interface::NetConfig;
 
 pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 
-pub struct NetConfig {
-    pub ip_addr: [u8; 4],
-    pub mtu: u16,
-}
-
 pub fn config() -> NetConfig {
-    NetConfig { ip_addr: LOCAL_IP, mtu: 1500 }
+    let mut table = interface::Table::new();
+    table.set_static(LOCAL_IP, [255, 255, 255, 0], [10, 0, 2, 2]);
+    table.config(|| 0)
 }
 
 pub fn is_local_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
-    addr[0] == 127 || addr == config.ip_addr
+    config.is_local(addr)
 }
 
 pub fn is_local_addr(addr: [u8; 4]) -> bool {
     is_local_addr_in(&config(), addr)
+}
+
+pub fn is_broadcast_addr_in(config: &NetConfig, addr: [u8; 4]) -> bool {
+    config.is_broadcast(addr)
+}
+
+pub fn on_link_in(config: &NetConfig, dst: [u8; 4]) -> bool {
+    config.route(dst).is_some_and(interface::Hop::on_link)
+}
+
+/// Why IP output failed.
+pub enum TxError {
+    NoBufs,
+    MsgSize,
 }
 
 /// Set while the interface has no route to the peer.
@@ -48,9 +68,7 @@ pub fn reaches_in(_: &NetConfig, _: [u8; 4]) -> bool {
 }
 
 pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::Link>) -> bool {
-    let local = is_local_addr_in(config, dst);
-    let link = if local { interface::Link::Loopback } else { interface::Link::Ethernet };
-    device.is_none_or(|device| device == link)
+    device.is_none() || config.link_to(dst) == device
 }
 
 pub fn net_lock_guard() {}
@@ -60,10 +78,97 @@ pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
     if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu.into() }
 }
 
-/// The interface names the socket options read.
+/// IPv6 output to the harness's peer, from one link-local address. The
+/// kernel's own is checked in tools/udp-host-tests.
 pub mod inet6 {
-    pub const HOP_LIMIT: u8 = 64;
+    use super::ipv6::{self, Addr, Marks};
+    use super::{packet, BatchError, TxError};
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// How often the default hop limit was asked for, which takes the lock of
+    /// neighbor discovery.
+    pub static HOP_LIMITS: AtomicU32 = AtomicU32::new(0);
+    pub fn hop_limit() -> u8 {
+        HOP_LIMITS.fetch_add(1, Ordering::Relaxed);
+        64
+    }
+    pub fn link_mtu() -> u16 {
+        super::config().mtu
+    }
+    pub const LOCAL6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15];
+    /// The fields of the last segment that left.
+    pub static MARKS: std::sync::Mutex<Option<Marks>> = std::sync::Mutex::new(None);
+
+    /// What a socket asks of its output.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Fit {
+        pub mode: u8,
+        pub most: u32,
+    }
+    impl Fit {
+        pub const CUT: Self = Self { mode: 1, most: u32::MAX };
+    }
+    /// The MTU learned of the path to the peer.
+    pub static LEARNED: AtomicU32 = AtomicU32::new(u32::MAX);
+    pub enum Sender {
+        Tcp,
+    }
+
+    pub fn on() -> bool {
+        true
+    }
+    pub fn has(addr: &Addr) -> bool {
+        *addr == LOCAL6
+    }
+    pub fn is_own(addr: &Addr) -> bool {
+        *addr == LOCAL6
+    }
+    pub fn reaches(dst: &Addr, _on_link: bool) -> bool {
+        ipv6::is_link_local(dst)
+    }
+    pub fn source_to(_dst: &Addr) -> Option<Addr> {
+        Some(LOCAL6)
+    }
+    pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
+        let probes = fit.mode == 3;
+        let path = match *dst {
+            ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
+            _ if probes => link_mtu().into(),
+            _ => LEARNED.load(Ordering::Relaxed).min(link_mtu().into()),
+        };
+        path.min(fit.most)
+    }
+    pub fn output(
+        src: &Addr,
+        dst: &Addr,
+        next: u8,
+        marks: Marks,
+        message: &[u8],
+        sender: Sender,
+    ) -> Result<(), TxError> {
+        assert!(matches!(sender, Sender::Tcp));
+        assert_eq!(next, ipv6::TCP);
+        *MARKS.lock().unwrap() = Some(marks);
+        crate::harness::ip_output(*src, *dst, message).map_err(|_| TxError::NoBufs)
+    }
+    pub fn send_tcp_fragments(
+        _: &Addr,
+        _: &Addr,
+        _: Marks,
+        _: packet::Head,
+        _: &packet::Fragments,
+    ) -> Result<(), BatchError> {
+        Err(BatchError::Unavailable)
+    }
 }
+
+pub mod icmpv6 {
+    pub fn draws_errors(_: u8) -> bool {
+        unreachable!("no ICMPv6 runs here")
+    }
+}
+
+/// The interface names the socket options read.
 pub mod control {
     pub fn names() -> super::interface::Names {
         super::interface::Names::DEFAULT
@@ -71,15 +176,11 @@ pub mod control {
 }
 
 pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    if dst[0] == 127 {
-        [127, 0, 0, 1]
-    } else {
-        config.ip_addr
-    }
+    config.source(dst)
 }
 
 pub fn local_ip_of_inbound(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
-    if dst[0] == 127 {
+    if config.is_local(dst) {
         dst
     } else {
         config.ip_addr
@@ -157,14 +258,26 @@ pub mod ipv4 {
         pub dst_ip: [u8; 4],
         pub link: super::interface::Link,
         pub payload: &'a [u8],
+        pub ttl: u8,
+        pub tos: u8,
     }
 }
 
 pub mod icmp {
+    /// What the datagram sockets' error queue keeps. No ICMP runs here.
+    #[derive(Clone, Copy)]
+    pub struct Cause {
+        pub kind: u8,
+        pub code: u8,
+        pub errno: i32,
+        pub hard: bool,
+        pub mtu: u32,
+    }
+
     /// TCP's view of an ICMP fragmentation-needed report. These checks send no such report.
     pub struct TcpMtuQuote {
-        pub src: [u8; 4],
-        pub dst: [u8; 4],
+        pub src: super::ip::Ip,
+        pub dst: super::ip::Ip,
         pub src_port: u16,
         pub dst_port: u16,
     }

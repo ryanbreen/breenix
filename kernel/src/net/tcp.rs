@@ -52,6 +52,8 @@ mod receive;
 mod recovery;
 #[path = "tcp/stream.rs"]
 mod stream;
+#[path = "tcp/wire.rs"]
+mod wire;
 
 #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
 pub use aggregate::RxBatch;
@@ -61,9 +63,11 @@ use super::counters::{self, Mib};
 use super::flow;
 use super::icmp::TcpMtuQuote;
 use super::interface::Link;
-use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
+use super::ip::{Bound, Ip};
+use super::ipv6::Marks;
 use super::packet::{Fragment, Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use stream::Stream;
+pub use wire::{Arrived, IpFields};
 
 // Bulk queues share the main pools. Keep a slice for independent progress
 // when the bulk pools are full. TX grants one frame; RX covers one segment.
@@ -104,8 +108,8 @@ pub(crate) fn provision_packet_frames() {
 use crate::socket::object::Socket;
 use crate::socket::opts::Keepalive;
 use crate::syscall::errno::{
-    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENETUNREACH, ENOBUFS, ENOMEM,
-    ENOTCONN, EPIPE, ETIMEDOUT,
+    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
+    EPIPE, ETIMEDOUT,
 };
 
 static TCP_WAKE_REJECTED: AtomicU64 = AtomicU64::new(0);
@@ -239,8 +243,6 @@ pub const ETHERNET_MSS: u16 = 1460;
 /// this only balances per-segment cost against the window: four full segments fit
 /// in the largest window a connection advertises.
 pub const LOOPBACK_MSS: u16 = 16384;
-/// The peer's MSS when its SYN carries no MSS option (RFC 9293 3.7.1).
-const DEFAULT_PEER_MSS: u16 = 536;
 
 /// Fallback receive budget for callers without a socket.
 pub const DEFAULT_RCVBUF: usize = 106_496;
@@ -752,12 +754,9 @@ fn checksum_words(mut sum: u64, data: &[u8]) -> u64 {
 }
 
 /// Calculate TCP checksum with pseudo-header
-pub fn tcp_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], tcp_packet: &[u8]) -> u16 {
-    let mut sum = checksum_words(0, &src_ip);
-    sum = checksum_words(sum, &dst_ip);
-    sum += PROTOCOL_TCP as u64;
-    sum += tcp_packet.len() as u64 & 0xFFFF;
-    sum = checksum_words(sum, tcp_packet);
+pub fn tcp_checksum(src_ip: impl Into<Ip>, dst_ip: impl Into<Ip>, tcp_packet: &[u8]) -> u16 {
+    let seed = wire::pseudo_header(src_ip.into(), dst_ip.into(), tcp_packet.len());
+    let mut sum = checksum_words(seed, tcp_packet);
     while sum >> 16 != 0 {
         sum = (sum & 0xFFFF) + (sum >> 16);
     }
@@ -767,8 +766,8 @@ pub fn tcp_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], tcp_packet: &[u8]) -> u16 
 /// Build a TCP packet with correct checksum
 #[cfg(any(test, feature = "boot_tests", feature = "btrt"))]
 pub fn build_tcp_packet_with_checksum(
-    src_ip: [u8; 4],
-    dst_ip: [u8; 4],
+    src_ip: impl Into<Ip>,
+    dst_ip: impl Into<Ip>,
     src_port: u16,
     dst_port: u16,
     seq_num: u32,
@@ -800,8 +799,8 @@ pub fn build_tcp_packet_with_checksum(
 /// The addressing and control fields of one outgoing segment.
 #[derive(Clone, Copy)]
 struct Segment {
-    src_ip: [u8; 4],
-    dst_ip: [u8; 4],
+    src_ip: Ip,
+    dst_ip: Ip,
     src_port: u16,
     dst_port: u16,
     seq: u32,
@@ -810,8 +809,8 @@ struct Segment {
     window: u16,
     /// The urgent pointer, meaningful when `flags.urg` is set.
     urgent: u16,
-    /// The IPv4 time to live it leaves with.
-    ttl: u8,
+    /// The time to live, or the hop limit and traffic class, it leaves with.
+    marks: Marks,
 }
 
 fn write_segment_header(seg: &Segment, options: &[u8], header: &mut [u8]) {
@@ -843,14 +842,11 @@ fn try_build_segment(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> Option
     Some(packet)
 }
 
-/// The ones'-complement sum of the IPv4 pseudo-header for a TCP segment of
+/// The ones'-complement sum of the pseudo-header for a TCP segment of
 /// `tcp_len` bytes, folded and not complemented: what a device that completes
 /// the checksum expects in the checksum field (virtio 1.2 section 5.1.6.2).
-fn pseudo_header_sum(src_ip: [u8; 4], dst_ip: [u8; 4], tcp_len: usize) -> u16 {
-    let mut sum = checksum_words(0, &src_ip);
-    sum = checksum_words(sum, &dst_ip);
-    sum += PROTOCOL_TCP as u64;
-    sum += tcp_len as u64 & 0xFFFF;
+fn pseudo_header_sum(src_ip: Ip, dst_ip: Ip, tcp_len: usize) -> u16 {
+    let mut sum = wire::pseudo_header(src_ip, dst_ip, tcp_len);
     while sum >> 16 != 0 {
         sum = (sum & 0xFFFF) + (sum >> 16);
     }
@@ -901,10 +897,10 @@ fn output_segment(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
         write_segment_header(seg, options, header);
         let checksum = tcp_checksum(seg.src_ip, seg.dst_ip, header);
         header[16..18].copy_from_slice(&checksum.to_be_bytes());
-        match super::send_tcp_fragments(
+        match wire::send_fragments(
             seg.src_ip,
             seg.dst_ip,
-            seg.ttl,
+            seg.marks,
             head,
             &Fragments::new(),
             None,
@@ -914,12 +910,8 @@ fn output_segment(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
             Err(super::BatchError::Unavailable) => {}
         }
     }
-    match try_build_segment(seg, options, parts) {
-        Some(packet) => {
-            super::send_ipv4_from(seg.src_ip, seg.dst_ip, PROTOCOL_TCP, seg.ttl, &packet).is_ok()
-        }
-        None => false,
-    }
+    try_build_segment(seg, options, parts)
+        .is_some_and(|packet| wire::send(seg.src_ip, seg.dst_ip, seg.marks, &packet))
 }
 
 /// Encode MSS, optional window scale, and optional SACK-Permitted (RFC 2018 §2).
@@ -951,20 +943,6 @@ fn window_shift(capacity: usize) -> u8 {
         .unwrap_or(MAX_WINDOW_SHIFT)
 }
 
-/// The MSS this host offers for a connection with `remote_ip`.
-fn local_mss(remote_ip: [u8; 4]) -> u16 {
-    let config = super::config();
-    if super::is_local_addr_in(&config, remote_ip) {
-        LOOPBACK_MSS
-    } else {
-        ethernet_mss(config.mtu)
-    }
-}
-
-/// The TCP data one packet of an `mtu`-byte interface carries.
-fn ethernet_mss(mtu: u16) -> u16 {
-    ETHERNET_MSS.min(mtu - (super::ipv4::IPV4_HEADER_MIN_SIZE + TCP_HEADER_MIN_SIZE) as u16)
-}
 
 /// TCP connection state (RFC 793)
 ///
@@ -989,9 +967,9 @@ pub enum TcpState {
 /// Connection identifier (4-tuple)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConnectionId {
-    pub local_ip: [u8; 4],
+    pub local_ip: Ip,
     pub local_port: u16,
-    pub remote_ip: [u8; 4],
+    pub remote_ip: Ip,
     pub remote_port: u16,
 }
 
@@ -1053,7 +1031,7 @@ pub struct TcpConnection {
     tx_pool_retry_ms: Option<u64>,
     /// Bytes at the front of `tx_buffer` that have been sent.
     tx_sent: usize,
-    /// Maximum segment size
+    /// The most data a segment to the peer carries, and one from it.
     pub mss: u16,
     recv_mss: u16,
     /// Process ID that owns this connection (for cleanup on process exit)
@@ -1086,7 +1064,10 @@ pub struct TcpConnection {
     snd_cap: usize,
     claim: Claim,
     /// The owner's IP_TTL: the time to live of every segment it sends.
-    ttl: u8,
+    /// What its packets' headers carry of the socket's options.
+    marks: Marks,
+    /// Whether it is an IPv6 socket's, which may speak IPv4 too.
+    v6_socket: bool,
     /// The probes' timing, while the owner has SO_KEEPALIVE set.
     keepalive: Option<Keepalive>,
     /// TCP_NODELAY disables Nagle for new data on this connection.
@@ -1414,6 +1395,13 @@ impl TcpConnection {
         self.snd_cap = sndbuf.max(1);
     }
 
+    /// Take what the socket's options say of the packets of this connection,
+    /// whose handshake begins.
+    fn start_as(&mut self, fields: &IpFields) {
+        self.marks = fields.to(self.id.remote_ip);
+        self.mss = self.mss.min(fields.path_mss(self.id.remote_ip));
+    }
+
     /// A connection in `state` whose first sequence number is `initial_seq`:
     /// SYN_SENT for connect, SYN_RECEIVED for a listener's child. The SYN or
     /// SYN+ACK at `initial_seq` is outstanding.
@@ -1423,7 +1411,7 @@ impl TcpConnection {
         initial_seq: u32,
         owner_pid: crate::process::process::ProcessId,
     ) -> Self {
-        let recv_mss = local_mss(id.remote_ip);
+        let recv_mss = wire::local_mss(id.remote_ip);
         TcpConnection {
             id,
             state,
@@ -1466,7 +1454,8 @@ impl TcpConnection {
             rcv_cap: DEFAULT_RCVBUF,
             snd_cap: DEFAULT_SNDBUF,
             claim: Claim::default(),
-            ttl: super::ipv4::DEFAULT_TTL,
+            marks: super::ipv4::DEFAULT_TTL.into(),
+            v6_socket: false,
             keepalive: None,
             nodelay: false,
             last_recv_ms: now_ms(),
@@ -1600,7 +1589,7 @@ impl TcpConnection {
             flags,
             window: self.rcv_window(flags.syn),
             urgent: 0,
-            ttl: self.ttl,
+            marks: self.marks,
         }
     }
 
@@ -1831,8 +1820,7 @@ impl TcpConnection {
                 )
             };
             header[16..18].copy_from_slice(&csum.to_be_bytes());
-            match super::send_tcp_fragments(seg.src_ip, seg.dst_ip, seg.ttl, head, &fragments, mss)
-            {
+            match wire::send_fragments(seg.src_ip, seg.dst_ip, seg.marks, head, &fragments, mss) {
                 Ok(()) => return Ok(()),
                 Err(e) if e != BatchError::Unavailable || mss.is_some() => return Err(e),
                 Err(_) => {}
@@ -1850,8 +1838,9 @@ impl TcpConnection {
             .copy_to(offset, &mut packet[TCP_HEADER_MIN_SIZE..]);
         let checksum = tcp_checksum(seg.src_ip, seg.dst_ip, &packet);
         packet[16..18].copy_from_slice(&checksum.to_be_bytes());
-        super::send_ipv4_from(seg.src_ip, seg.dst_ip, PROTOCOL_TCP, seg.ttl, &packet)
-            .map_err(|_| BatchError::Refused)
+        wire::send(seg.src_ip, seg.dst_ip, seg.marks, &packet)
+            .then_some(())
+            .ok_or(BatchError::Refused)
     }
 
     /// Note that sequence space up to `send_next` has been sent: time it if it is
@@ -1949,7 +1938,7 @@ impl TcpConnection {
             // tail, a resend, urgent data and Limited Transmit go segment by
             // segment, as the data does when the route cannot take a batch.
             if !limited && new_data && len == mss && self.snd_up.is_none() {
-                if let Some(limit) = super::tcp_batch_limit(self.id.remote_ip) {
+                if let Some(limit) = wire::batch_limit(self.id.remote_ip) {
                     let queued = self.tx_buffer.len() - self.tx_sent;
                     let segments = room.min(allowance).min(queued).min(limit) / len;
                     if segments >= 2 {
@@ -2169,8 +2158,9 @@ impl TcpConnection {
         }
         self.sack_permitted = header.sack_permitted;
         self.take_peer_window(header);
-        // Still `recv_mss`, unless `limit_mss` has lowered it since our SYN.
-        self.mss = self.mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
+        // What the path takes (`start_as`, `limit_mss`), and now the peer.
+        let peer = header.mss_option.unwrap_or_else(|| wire::default_mss(self.id.remote_ip));
+        self.mss = self.mss.min(peer).max(1);
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));
@@ -2776,7 +2766,7 @@ impl Claim {
 /// A listener, named by its endpoint and the incarnation that owns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListenerId {
-    addr: [u8; 4],
+    at: Bound,
     port: u16,
     generation: u64,
 }
@@ -2791,32 +2781,30 @@ struct ListenSocket {
     owner_pid: crate::process::process::ProcessId,
     /// Its children inherit it.
     claim: Claim,
-    /// The listening socket's IP_TTL, which its SYN+ACKs and children take.
-    ttl: u8,
+    /// What the listening socket's options say of its packets, which its
+    /// SYN+ACKs and children take.
+    fields: IpFields,
+    /// Whether the listening socket is an IPv6 one.
+    v6_socket: bool,
     rcv_cap: usize,
     /// The listening socket, told when a connection is ready for accept.
     owner: Option<Weak<Socket>>,
 }
 
-fn tuple_key(id: &ConnectionId) -> [u8; 12] {
-    let mut key = [0; 12];
-    key[..4].copy_from_slice(&id.local_ip);
-    key[4..6].copy_from_slice(&id.local_port.to_be_bytes());
-    key[6..10].copy_from_slice(&id.remote_ip);
-    key[10..].copy_from_slice(&id.remote_port.to_be_bytes());
-    key
+fn tuple_key(id: &ConnectionId) -> flow::Flow {
+    flow::flow((id.local_ip, id.local_port), (id.remote_ip, id.remote_port))
 }
 
-fn listener_key(addr: [u8; 4], port: u16) -> [u8; 6] {
-    let mut key = [0; 6];
-    key[..4].copy_from_slice(&addr);
-    key[4..].copy_from_slice(&port.to_be_bytes());
+fn listener_key(addr: Ip, port: u16) -> [u8; 18] {
+    let mut key = [0; 18];
+    key[..16].copy_from_slice(&addr.as_v6());
+    key[16..].copy_from_slice(&port.to_be_bytes());
     key
 }
 
 #[derive(Clone, Copy)]
 enum BindOwner {
-    Bound { addr: [u8; 4], claim: Claim },
+    Bound { at: Bound, claim: Claim },
     Listener(ListenerId),
     Connection(ConnectionId),
 }
@@ -2841,7 +2829,7 @@ impl ConnTable {
     }
 
     fn position(&self, id: &ConnectionId) -> Option<usize> {
-        self.established.position(&tuple_key(id), |conn| {
+        self.established.position(tuple_key(id).bytes(), |conn| {
             #[cfg(test)]
             lookup_probe::visit(lookup_probe::Index::Established);
             conn.id == *id
@@ -2905,10 +2893,10 @@ impl ConnTable {
 
     /// Forget a binding. Sockets that share a port may have bound it with
     /// different options, so the one that goes is the one made with `claim`.
-    fn unbind(&mut self, addr: [u8; 4], port: u16, claim: &Claim) {
+    fn unbind(&mut self, at: Bound, port: u16, claim: &Claim) {
         self.remove_binding(port, |owner| {
-            matches!(owner, BindOwner::Bound { addr: a, claim: held }
-                if a == addr && (held.reuse, held.group) == (claim.reuse, claim.group))
+            matches!(owner, BindOwner::Bound { at: a, claim: held }
+                if a == at && (held.reuse, held.group) == (claim.reuse, claim.group))
         });
     }
 
@@ -2923,7 +2911,7 @@ impl ConnTable {
     fn insert_reserved(&mut self, mut conn: TcpConnection) {
         let id = conn.id;
         conn.arm_retransmit();
-        self.established.push_reserved(&tuple_key(&id), conn);
+        self.established.push_reserved(tuple_key(&id).bytes(), conn);
         self.push_binding(id.local_port, BindOwner::Connection(id));
     }
 
@@ -2980,7 +2968,7 @@ impl TcpTables {
 
     fn listener_position(&self, id: ListenerId) -> Option<usize> {
         self.listeners
-            .position(&listener_key(id.addr, id.port), |listener| {
+            .position(&listener_key(id.at.addr, id.port), |listener| {
                 listener.id == id
             })
     }
@@ -2991,7 +2979,8 @@ impl TcpTables {
     }
 
     /// The listener an inbound segment to `local_ip`:`port` reaches: one bound
-    /// to that address, else one bound to INADDR_ANY. Of an SO_REUSEPORT
+    /// to that address, else one bound to its version's wildcard, else for an
+    /// IPv4 segment one bound to `::` without IPV6_V6ONLY. Of an SO_REUSEPORT
     /// group's listeners it is the one that ranks the flow highest.
     fn listener_for(&self, flow: &ConnectionId, link: Link) -> Option<usize> {
         let ConnectionId { local_ip, local_port: port, .. } = *flow;
@@ -3003,7 +2992,9 @@ impl TcpTables {
             for (index, listener) in self.listeners.candidates(&listener_key(addr, port)) {
                 #[cfg(test)]
                 lookup_probe::visit(lookup_probe::Index::Listener);
-                if (listener.id.addr, listener.id.port) != (addr, port) {
+                if (listener.id.at.addr, listener.id.port) != (addr, port)
+                    || !listener.id.at.covers(local_ip)
+                {
                     continue;
                 }
                 let taken = listener.claim.takes_from(link);
@@ -3017,13 +3008,9 @@ impl TcpTables {
             }
             best
         };
-        find(local_ip).or_else(|| {
-            if local_ip == [0; 4] {
-                None
-            } else {
-                find([0; 4])
-            }
-        })
+        find(local_ip)
+            .or_else(|| local_ip.is_v4().then(|| find(Ip::ANY_V4)).flatten())
+            .or_else(|| find(Ip::ANY_V6))
     }
 
     /// An overlapping address holds the local port unless both sockets set
@@ -3031,16 +3018,16 @@ impl TcpTables {
     /// SO_REUSEPORT group. Unexpired TIME_WAIT keeps the connection's claim.
     /// Read it from the connection itself so option and state changes are
     /// visible without a second mutable copy.
-    fn bind_conflict(&self, addr: [u8; 4], port: u16, claim: &Claim) -> bool {
+    fn bind_conflict(&self, at: Bound, port: u16, claim: &Claim) -> bool {
         let now = now_ms();
         self.conns.bind_owners(port).any(|owner| match owner {
             BindOwner::Bound {
-                addr: other,
+                at: other,
                 claim: held,
-            } => overlaps(other, addr) && !claim.shares(&held),
-            BindOwner::Listener(id) => self.listener_conflict(id, addr, claim),
+            } => other.overlaps(&at) && !claim.shares(&held),
+            BindOwner::Listener(id) => self.listener_conflict(id, at, claim),
             BindOwner::Connection(id) => {
-                overlaps(id.local_ip, addr)
+                at.covers(id.local_ip)
                     && self
                         .conns
                         .get(&id)
@@ -3049,9 +3036,9 @@ impl TcpTables {
         })
     }
 
-    /// Whether listener `id` keeps a socket with `claim` from `addr` on its port.
-    fn listener_conflict(&self, id: ListenerId, addr: [u8; 4], claim: &Claim) -> bool {
-        overlaps(id.addr, addr)
+    /// Whether listener `id` keeps a socket with `claim` from `at` on its port.
+    fn listener_conflict(&self, id: ListenerId, at: Bound, claim: &Claim) -> bool {
+        id.at.overlaps(&at)
             && !self.listener_position(id).is_some_and(|index| {
                 claim.same_group(&self.listeners.get(index).claim)
             })
@@ -3064,17 +3051,11 @@ impl TcpTables {
         self.conns.reserve_binding()?;
         let (id, claim) = (listener.id, listener.claim);
         self.listeners
-            .push_reserved(&listener_key(id.addr, id.port), listener);
+            .push_reserved(&listener_key(id.at.addr, id.port), listener);
         self.conns.push_binding(id.port, BindOwner::Listener(id));
-        self.conns.unbind(id.addr, id.port, &claim);
+        self.conns.unbind(id.at, id.port, &claim);
         Ok(())
     }
-}
-
-/// True when two local addresses can receive the same segment: equal, or
-/// either one INADDR_ANY.
-fn overlaps(a: [u8; 4], b: [u8; 4]) -> bool {
-    a == [0; 4] || b == [0; 4] || a == b
 }
 
 /// Every TCP table, under one lock.
@@ -3187,21 +3168,19 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 
 /// proc_pid_net(5). Snapshot weak references under TCP_CONNECTIONS, then
 /// upgrade outside it. Dropping the last socket can reenter the TCP tables.
-pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
-    use super::socket_rows::{Inet, INET};
+/// `v6` gives the AF_INET6 sockets, those that carry IPv4 included.
+pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
+    use super::socket_rows::{heading, Inet};
     let rows = with_tcp(|tables| {
         let now = now_ms();
         tables.conns.reap(now);
         let mut rows = Vec::new();
         rows.try_reserve_exact(tables.listeners.len() + tables.conns.len()).map_err(|_| ENOMEM)?;
-        for listener in tables.listeners.values() {
-            rows.push((Inet {
-                local: (listener.id.addr, listener.id.port),
-                state: 0x0a,
-                ..Inet::default()
-            }, listener.owner.clone()));
+        for listener in tables.listeners.values().filter(|listener| listener.v6_socket == v6) {
+            let at = (listener.id.at.addr, listener.id.port);
+            rows.push((Inet::new(at, 0x0a), listener.owner.clone()));
         }
-        for conn in tables.conns.values() {
+        for conn in tables.conns.values().filter(|conn| conn.v6_socket == v6) {
             // Preserve the existing Breenix TCP state codes and first four columns.
             let state = match conn.state {
                 TcpState::Closed => continue,
@@ -3238,13 +3217,13 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
         Ok::<_, i32>(rows)
     })?;
     let mut text = alloc::string::String::new();
-    text.try_reserve(INET.len()).map_err(|_| ENOMEM)?;
-    text.push_str(INET);
+    text.try_reserve(heading(v6).len()).map_err(|_| ENOMEM)?;
+    text.push_str(heading(v6));
     for (slot, (row, owner)) in rows.into_iter().enumerate() {
         // Half-open children and orphaned TIME_WAIT records have no fd inode.
         let (uid, ino) = owner.and_then(|w| w.upgrade())
             .map_or((0, 0), |s| (s.common.uid, s.common.ino()));
-        row.append(&mut text, slot, uid, ino)?;
+        row.append(&mut text, slot, uid, ino, v6)?;
     }
     Ok(text)
 }
@@ -3252,40 +3231,40 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
 /// Take `addr`:`port` for a socket that binds it: EADDRINUSE when another
 /// socket holds it (`TcpTables::bind_conflict`), ENOMEM when there is no
 /// memory to record it.
-pub fn tcp_bind_port(addr: [u8; 4], port: u16, claim: impl Into<Claim>) -> Result<(), i32> {
+pub fn tcp_bind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>) -> Result<(), i32> {
     let claim = claim.into();
-    bind_port(addr, port, claim, &claim)
+    bind_port(at.into(), port, claim, &claim)
 }
 
 /// `tcp_bind_port`, sharing the port as far as `sharing` allows.
-fn bind_port(addr: [u8; 4], port: u16, claim: Claim, sharing: &Claim) -> Result<(), i32> {
+fn bind_port(at: Bound, port: u16, claim: Claim, sharing: &Claim) -> Result<(), i32> {
     with_tcp(|tables| {
-        if tables.bind_conflict(addr, port, sharing) {
+        if tables.bind_conflict(at, port, sharing) {
             return Err(EADDRINUSE);
         }
         tables.conns.reserve_binding()?;
-        tables.conns.push_binding(port, BindOwner::Bound { addr, claim });
+        tables.conns.push_binding(port, BindOwner::Bound { at, claim });
         Ok(())
     })
 }
 
-/// Give back a port `tcp_bind_port` or `tcp_bind_ephemeral` took at `addr` with
+/// Give back a port `tcp_bind_port` or `tcp_bind_ephemeral` took at `at` with
 /// `claim`: its socket closed without listening or connecting.
-pub fn tcp_unbind_port(addr: [u8; 4], port: u16, claim: impl Into<Claim>) {
-    let claim = claim.into();
-    with_tcp_connections(|connections| connections.unbind(addr, port, &claim));
+pub fn tcp_unbind_port(at: impl Into<Bound>, port: u16, claim: impl Into<Claim>) {
+    let (at, claim) = (at.into(), claim.into());
+    with_tcp_connections(|connections| connections.unbind(at, port, &claim));
 }
 
-/// Bind an unbound socket at `addr` to a free port from the ephemeral range,
+/// Bind an unbound socket at `at` to a free port from the ephemeral range,
 /// as connect and listen do for a socket that has not been bound. The search
 /// starts at a random port (RFC 6056 Algorithm 1, `tcp_ident`). EADDRINUSE
 /// when the search finds the range's 28,232 ports taken; connect reports that as Linux does,
 /// with EADDRNOTAVAIL. The port is one no socket holds; `claim` decides who may
 /// share it afterwards.
-pub fn tcp_bind_ephemeral(addr: [u8; 4], claim: impl Into<Claim>) -> Result<u16, i32> {
-    let claim = claim.into();
+pub fn tcp_bind_ephemeral(at: impl Into<Bound>, claim: impl Into<Claim>) -> Result<u16, i32> {
+    let (at, claim) = (at.into(), claim.into());
     let bound = super::tcp_ident::bind_ephemeral(&KernelPool, |candidate| {
-        match bind_port(addr, candidate, claim, &Claim::default()) {
+        match bind_port(at, candidate, claim, &Claim::default()) {
             Ok(()) => Ok(true),
             Err(EADDRINUSE) => Ok(false),
             Err(error) => Err(error),
@@ -3305,7 +3284,7 @@ pub struct ConnOptions {
     pub nodelay: bool,
     pub reuse: bool,
     pub device: Option<Link>,
-    pub ttl: u8,
+    pub fields: IpFields,
     pub oobinline: bool,
     /// The socket has an owner that SIGURG goes to.
     pub signals_urgent: bool,
@@ -3325,7 +3304,9 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         update_window(conn);
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
-        conn.ttl = options.ttl;
+        conn.marks = options.fields.to(conn.id.remote_ip);
+        // As with the interface's MTU, a larger one is for later connections.
+        conn.mss = conn.mss.min(options.fields.most_mss(conn.id.remote_ip));
         conn.signals_urgent = options.signals_urgent;
         if options.oobinline != conn.oobinline {
             conn.oobinline = options.oobinline;
@@ -3351,9 +3332,9 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
 }
 
 /// Options inherited when the listener's handshake created this connection.
-pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(u8, usize)> {
+pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(Marks, usize)> {
     with_tcp_connections(|connections| {
-        connections.get(conn_id).map(|conn| (conn.ttl, conn.rcv_cap * 2))
+        connections.get(conn_id).map(|conn| (conn.marks, conn.rcv_cap * 2))
     })
 }
 
@@ -3407,7 +3388,7 @@ pub fn tcp_has_peer(conn_id: &ConnectionId) -> bool {
 /// True when a socket without SO_REUSEADDR may not bind `port` on any address.
 pub fn tcp_port_in_use(port: u16, claim: impl Into<Claim>) -> bool {
     let claim = claim.into();
-    with_tcp(|tables| tables.bind_conflict([0; 4], port, &claim))
+    with_tcp(|tables| tables.bind_conflict(Ip::ANY_V4.into(), port, &claim))
 }
 
 /// The initial sequence number for a connection on `id` (RFC 6528): the keyed
@@ -3415,7 +3396,7 @@ pub fn tcp_port_in_use(port: u16, claim: impl Into<Claim>) -> bool {
 pub fn generate_isn(id: &ConnectionId) -> u32 {
     let (secs, nanos) = crate::time::get_monotonic_time_ns();
     let now_us = secs.saturating_mul(1_000_000).saturating_add(nanos / 1_000);
-    ISN_KEY.isn(&KernelPool, id.local_ip, id.local_port, id.remote_ip, id.remote_port, now_us)
+    ISN_KEY.isn(&KernelPool, tuple_key(id).bytes(), now_us)
 }
 
 /// A socket to wake once the TCP tables are released. A reset's errno is
@@ -3499,7 +3480,9 @@ fn with_connection_notify<R>(
 /// wait queue hears of its changes and its SO_ERROR of its resets. A reset that
 /// came before is handed over at once.
 pub fn tcp_set_owner(conn_id: &ConnectionId, owner: Weak<Socket>) {
+    let v6_socket = is_v6(&owner);
     with_connection_notify(conn_id, |conn| {
+        conn.v6_socket = v6_socket;
         conn.owner = Some(owner);
         conn.notify_pending = CHANGED_ANY;
     });
@@ -3510,6 +3493,19 @@ pub fn tcp_set_listener_owner(id: ListenerId, owner: Weak<Socket>) {
     with_tcp(|tables| {
         if let Some(listener) = tables.listener(id) {
             listener.owner = Some(owner);
+        }
+    });
+}
+
+/// An ICMPv6 error came for a segment this host sent on `id` whose sequence
+/// number was `seq`: `errno`. It ends an attempt to connect, so that a
+/// program can go on to another address. An open connection goes on, as RFC
+/// 9293 section 3.9.2.2 has it, and its timer decides.
+pub(crate) fn handle_unreachable(id: &ConnectionId, seq: u32, errno: i32) {
+    with_connection_notify(id, |conn| {
+        if conn.state == TcpState::SynSent && seq == conn.send_initial {
+            conn.error = Some(errno);
+            conn.close_now();
         }
     });
 }
@@ -3541,13 +3537,12 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
 
 /// Cut what connections send to fit an interface whose MTU is now `mtu`.
 pub(crate) fn limit_mss(mtu: u16) {
-    let config = super::config();
-    let mss = ethernet_mss(mtu);
     with_tcp_connections(|connections| {
         for conn in connections.values_mut() {
-            if conn.mss <= mss || super::is_local_addr_in(&config, conn.id.remote_ip) {
+            let limit = wire::mss_limit(mtu, conn.id.remote_ip);
+            let Some(mss) = limit.filter(|limit| conn.mss > *limit) else {
                 continue;
-            }
+            };
             let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
             if conn.tx_buffer.len().min(sent) == 0 {
                 conn.mss = mss;
@@ -3688,16 +3683,17 @@ impl<'a> From<&'a [u8]> for TcpInput<'a> {
 /// One segment from the wire, processed on its own: its readable notice goes
 /// out at once. The virtio-net MMIO receive path joins segments first
 /// (`RxBatch`).
-pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
-    let Some((header, payload)) = parse_input(ip, data.into()) else {
+pub fn handle_tcp<'a>(ip: impl Into<Arrived>, data: impl Into<TcpInput<'a>>) {
+    let ip = ip.into();
+    let Some((header, payload)) = parse_input(&ip, data.into()) else {
         return;
     };
-    handle_segment(ip.link, ip.src_ip, ip.dst_ip, &header, &payload, 1, |_| false);
+    handle_segment(&ip, &header, &payload, 1, |_| false);
 }
 
 /// Check a segment's checksum (RFC 9293 3.1) and parse its header. A segment
 /// carrying data counts as one off the wire.
-fn parse_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, Inbound<'a>)> {
+fn parse_input<'a>(ip: &Arrived, data: TcpInput<'a>) -> Option<(TcpHeader, Inbound<'a>)> {
     counters::count(Mib::TcpInSegs);
     let parsed = check_input(ip, data);
     if parsed.is_none() {
@@ -3706,10 +3702,10 @@ fn parse_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, In
     parsed
 }
 
-fn check_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, Inbound<'a>)> {
+fn check_input<'a>(ip: &Arrived, data: TcpInput<'a>) -> Option<(TcpHeader, Inbound<'a>)> {
     let (header, payload) = match data {
         TcpInput::Borrowed(data) => {
-            if tcp_checksum(ip.src_ip, ip.dst_ip, data) != 0 {
+            if tcp_checksum(ip.src, ip.dst, data) != 0 {
                 RX_CHECKSUM_REJECTED.fetch_add(1, Ordering::Relaxed);
                 counters::count(Mib::TcpInCsumErrors);
                 return None;
@@ -3728,7 +3724,7 @@ fn check_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, In
                 .ranges(offset, len)
                 .map(|(piece, range)| &piece.bytes()[range]);
             let first = chunks.next();
-            let seed = pseudo_header_sum(ip.src_ip, ip.dst_ip, len);
+            let seed = pseudo_header_sum(ip.src, ip.dst, len);
             if checksum_fragments(seed, first.into_iter().chain(chunks)) != 0 {
                 RX_CHECKSUM_REJECTED.fetch_add(1, Ordering::Relaxed);
                 counters::count(Mib::TcpInCsumErrors);
@@ -3755,14 +3751,12 @@ fn check_input<'a>(ip: &Ipv4Packet, data: TcpInput<'a>) -> Option<(TcpHeader, In
     Some((header, payload))
 }
 
-/// Process a receive unit from `src_ip` to `dst_ip` that came in on `link`: one
-/// checked segment, or `segments` in-order segments joined into one (`RxBatch`). `defer` may take
+/// Process a receive unit that came in as `ip` says: one checked segment, or
+/// `segments` in-order segments joined into one (`RxBatch`). `defer` may take
 /// the readable notice the connection then owes its socket, for delivery at
 /// the end of the batch; when it declines, the notice goes out now.
 fn handle_segment(
-    link: Link,
-    src_ip: [u8; 4],
-    dst_ip: [u8; 4],
+    ip: &Arrived,
     header: &TcpHeader,
     payload: &Inbound<'_>,
     segments: u32,
@@ -3771,8 +3765,8 @@ fn handle_segment(
     if !payload.is_empty() {
         RX_UNITS.fetch_add(1, Ordering::Relaxed);
     }
-    let config = super::config();
-    let local_ip = super::local_ip_of_inbound(&config, dst_ip);
+    let Arrived { link, src: src_ip, dst } = *ip;
+    let local_ip = wire::local_of(dst);
     let conn_id = ConnectionId {
         local_ip,
         local_port: header.dst_port,
@@ -4107,8 +4101,8 @@ fn handle_tcp_for_connection<'a>(
 fn handle_listener_segment(
     tables: &mut TcpTables,
     index: usize,
-    local_ip: [u8; 4],
-    src_ip: [u8; 4],
+    local_ip: Ip,
+    src_ip: Ip,
     header: &TcpHeader,
 ) {
     if header.flags.rst {
@@ -4140,8 +4134,8 @@ fn handle_listener_segment(
 fn handle_syn_for_listener(
     tables: &mut TcpTables,
     index: usize,
-    local_ip: [u8; 4],
-    src_ip: [u8; 4],
+    local_ip: Ip,
+    src_ip: Ip,
     header: &TcpHeader,
 ) {
     let listener = tables.listeners.get(index);
@@ -4168,11 +4162,12 @@ fn handle_syn_for_listener(
     child.recv_shift = header.window_shift.map(|_| {
         window_shift(child.rcv_cap.min(child.rx_fragment_space()))
     });
+    child.start_as(&listener.fields);
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
     child.claim = listener.claim;
-    child.ttl = listener.ttl;
+    child.v6_socket = listener.v6_socket;
     let seg = child.segment(isn, TcpFlags::syn_ack());
     let mut stack = [0; SYN_OPTION_CAPACITY];
     let options = syn_options(child.recv_mss, child.recv_shift, child.sack_permitted, &mut stack);
@@ -4187,8 +4182,7 @@ fn handle_syn_for_listener(
         return;
     }
 
-    let src_mac = super::current_packet_src_mac();
-    if super::try_send_syn_ack(local_ip, src_ip, src_mac, seg.ttl, &syn_ack).is_err() {
+    if !wire::send_syn_ack(local_ip, src_ip, seg.marks, &syn_ack) {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -4201,7 +4195,7 @@ fn handle_syn_for_listener(
 
 /// Answer a segment no connection or listener takes with a reset
 /// (RFC 9293 3.10.7.1).
-fn send_rst(src_ip: [u8; 4], dst_ip: [u8; 4], header: &TcpHeader) {
+fn send_rst(src_ip: Ip, dst_ip: Ip, header: &TcpHeader) {
     let (seq, ack, flags) = if header.flags.ack {
         (header.ack_num, 0, TcpFlags::rst())
     } else {
@@ -4226,8 +4220,8 @@ fn send_rst(src_ip: [u8; 4], dst_ip: [u8; 4], header: &TcpHeader) {
 /// Send a TCP packet
 /// `src_ip` is the connection's local address.
 pub fn send_tcp_packet(
-    src_ip: [u8; 4],
-    dst_ip: [u8; 4],
+    src_ip: Ip,
+    dst_ip: Ip,
     src_port: u16,
     dst_port: u16,
     seq_num: u32,
@@ -4246,7 +4240,7 @@ pub fn send_tcp_packet(
         flags,
         window: window_size,
         urgent: 0,
-        ttl: super::ipv4::DEFAULT_TTL,
+        marks: super::ipv4::DEFAULT_TTL.into(),
     };
     // A control segment that cannot be sent is recovered by the peer's
     // retransmission; there is no caller to report it to.
@@ -4256,60 +4250,54 @@ pub fn send_tcp_packet(
 /// Open a connection for a fixture without socket stream preallocation.
 #[cfg(any(test, feature = "boot_tests"))]
 pub fn tcp_connect(
-    bind_addr: [u8; 4],
+    from: impl Into<Ip>,
     local_port: u16,
-    remote_ip: [u8; 4],
+    remote_ip: impl Into<Ip>,
     remote_port: u16,
     owner_pid: crate::process::process::ProcessId,
-    ttl: u8,
+    fields: impl Into<IpFields>,
     rcvbuf: usize,
 ) -> Result<ConnectionId, i32> {
-    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, Claim::default(), false)
+    let from = from.into();
+    let ends = Ends { at: from.into(), port: local_port, from, remote: (remote_ip.into(), remote_port) };
+    connect(ends, owner_pid, fields.into(), rcvbuf, Claim::default(), false)
+}
+
+/// The two ends of a connection to open.
+#[derive(Clone, Copy)]
+pub(crate) struct Ends {
+    /// Where the socket is bound.
+    pub at: Bound,
+    pub port: u16,
+    /// The address to connect from. IP chooses it when it is `0.0.0.0`.
+    pub from: Ip,
+    pub remote: (Ip, u16),
 }
 
 /// Open a socket connection, taking over on success the binding it made with
 /// `claim`.
 /// EADDRNOTAVAIL when the four-tuple is in use, ENOMEM without memory for it.
 pub(crate) fn tcp_connect_socket(
-    bind_addr: [u8; 4],
-    local_port: u16,
-    remote_ip: [u8; 4],
-    remote_port: u16,
+    ends: Ends,
     owner_pid: crate::process::process::ProcessId,
-    ttl: u8,
+    fields: impl Into<IpFields>,
     rcvbuf: usize,
     claim: Claim,
 ) -> Result<ConnectionId, i32> {
-    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, claim, true)
+    connect(ends, owner_pid, fields.into(), rcvbuf, claim, true)
 }
 
 fn connect(
-    bind_addr: [u8; 4],
-    local_port: u16,
-    remote_ip: [u8; 4],
-    remote_port: u16,
+    ends: Ends,
     owner_pid: crate::process::process::ProcessId,
-    ttl: u8,
+    fields: IpFields,
     rcvbuf: usize,
     claim: Claim,
     prepare_stream: bool,
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
-    let config = super::config();
-    if !super::reaches_in(&config, remote_ip)
-        || !super::leaves_by_in(&config, remote_ip, claim.device)
-    {
-        return Err(ENETUNREACH);
-    }
-
-    // A connection to the loopback network is made from 127.0.0.1, so its
-    // peer sees 127.0.0.1. The peer replies from the address the SYN was sent
-    // to, any 127.x.x.x, which is this connection's remote address.
-    let local_ip = if bind_addr == [0; 4] {
-        super::source_ip_in(&config, remote_ip)
-    } else {
-        bind_addr
-    };
+    let Ends { at, port: local_port, from, remote: (remote_ip, remote_port) } = ends;
+    let local_ip = wire::source(from, remote_ip, claim.device)?;
     let conn_id = ConnectionId {
         local_ip,
         local_port,
@@ -4320,7 +4308,7 @@ fn connect(
     let isn = generate_isn(&conn_id);
     let mut conn = TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid);
     let recv_mss = conn.recv_mss;
-    conn.ttl = ttl;
+    conn.start_as(&fields);
     conn.claim = claim;
     conn.rcv_cap = (rcvbuf / 2).max(1);
     let shift = window_shift(conn.rcv_cap.min(conn.rx_fragment_space()));
@@ -4347,7 +4335,7 @@ fn connect(
             connections.reserve_connection()?;
             connections.insert_reserved(conn);
         }
-        connections.unbind(bind_addr, local_port, &claim);
+        connections.unbind(at, local_port, &claim);
         Ok(())
     })?;
     counters::count(Mib::TcpActiveOpens);
@@ -4360,24 +4348,26 @@ fn connect(
     Ok(conn_id)
 }
 
-/// Start listening on `addr`:`port`, which the socket bound with `claim`, taking
+/// Start listening on `at`:`port`, which the socket bound with `claim`, taking
 /// over its binding. EADDRINUSE when a listener outside its SO_REUSEPORT group
 /// holds an overlapping address on the port; ENOMEM without memory for the listener or its timer thread.
 /// `owner` is told when a connection is ready for accept.
 pub fn tcp_listen(
-    addr: [u8; 4],
+    at: impl Into<Bound>,
     port: u16,
     backlog: usize,
     owner_pid: crate::process::process::ProcessId,
     claim: impl Into<Claim>,
-    ttl: u8,
+    fields: impl Into<IpFields>,
     rcvbuf: usize,
     owner: Option<Weak<Socket>>,
 ) -> Result<ListenerId, i32> {
     // Children retransmit their SYN+ACKs; the timer thread must be there for them.
     ensure_timer_thread()?;
+    let at = at.into();
+    let v6_socket = owner.as_ref().is_some_and(is_v6);
     let id = ListenerId {
-        addr,
+        at,
         port,
         generation: NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed),
     };
@@ -4385,7 +4375,7 @@ pub fn tcp_listen(
     with_tcp(|tables| {
         let conflict = tables.conns.bind_owners(port).any(|owner| {
             matches!(owner, BindOwner::Listener(other)
-                if tables.listener_conflict(other, addr, &claim))
+                if tables.listener_conflict(other, at, &claim))
         });
         if conflict {
             return Err(EADDRINUSE);
@@ -4395,12 +4385,19 @@ pub fn tcp_listen(
             backlog: listen_backlog(backlog),
             owner_pid,
             claim,
-            ttl,
+            fields: fields.into(),
+            v6_socket,
             rcv_cap: (rcvbuf / 2).max(1),
             owner,
         })?;
         Ok(id)
     })
+}
+
+/// Whether `socket`, which its caller keeps, is an IPv6 one.
+fn is_v6(socket: &Weak<Socket>) -> bool {
+    const AF_INET6: u16 = 10;
+    socket.upgrade().is_some_and(|socket| socket.family == AF_INET6)
 }
 
 /// Linux takes one connection on a listener whose backlog is 0, and caps a
@@ -4412,12 +4409,12 @@ fn listen_backlog(backlog: usize) -> usize {
 /// Options set on a listener apply to later SYN+ACKs and their children.
 pub fn tcp_set_listener_options(
     id: ListenerId,
-    options: impl FnOnce() -> (u8, usize, Option<Link>),
+    options: impl FnOnce() -> (IpFields, usize, Option<Link>),
 ) {
     with_tcp(|tables| {
         if let Some(listener) = tables.listener(id) {
-            let (ttl, rcvbuf, device) = options();
-            listener.ttl = ttl;
+            let (fields, rcvbuf, device) = options();
+            listener.fields = fields;
             listener.claim.device = device;
             listener.rcv_cap = (rcvbuf / 2).max(1);
         }

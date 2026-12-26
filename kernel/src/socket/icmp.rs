@@ -21,11 +21,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::addr::SockAddr;
 use super::control::PktInfo;
 use super::datagram::{
-    poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue, Report, Wants,
-    MSG_ERRQUEUE,
+    forgets_errors, poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue,
+    Report, Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
-use super::opts::{IPPROTO_IP, IP_RECVERR};
 use super::wait::wait_until;
 use crate::fs::permissions::Credentials;
 use crate::net::icmp::{IcmpPacket, Quote, ICMP_ECHO_REPLY, ICMP_ECHO_REQUEST, ICMP_HEADER_SIZE};
@@ -230,7 +229,7 @@ impl Watchers {
                     && takes_from(sk, ip.link)
                     && s.matches(ip.dst_ip, ip.src_ip)
                     && s.rx
-                        .push_back(sk.common.rcvbuf(), &arrival, (ip.src_ip, 0), &[header, ip.payload])
+                        .push_back(sk.common.rcvbuf(), &arrival, (ip.src_ip.into(), 0), &[header, ip.payload])
                         .is_ok()
             });
             if queued {
@@ -247,9 +246,9 @@ impl Watchers {
         let arrival = Arrival::of(ip);
         let report = Report {
             cause: quote.cause,
-            offender: Some(ip.src_ip),
+            offender: Some(ip.src_ip.into()),
             arrival: &arrival,
-            to: (quote.dst, 0),
+            to: (quote.dst.into(), 0),
             payload: quote.l4,
         };
         self.each(|sk, sock| {
@@ -419,7 +418,7 @@ impl ProtoOps for IcmpSock {
         let sent = crate::net::icmp::send_as(src, dst, sk.common.ttl(), message, mode)
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
-            too_big(sk, (dst, 0), |report| {
+            too_big(sk, (dst.into(), 0), |report| {
                 self.with_state(|s| report.tell(sk, &mut s.errors, s.peer.is_some()))
             });
         }
@@ -479,7 +478,7 @@ impl ProtoOps for IcmpSock {
     }
 
     fn option_set(&self, sk: &Socket, level: i32, name: i32) {
-        if (level, name) == (IPPROTO_IP, IP_RECVERR) && !sk.common.recverr() {
+        if forgets_errors(sk, level, name) {
             self.with_state(|s| s.errors.clear());
         }
     }

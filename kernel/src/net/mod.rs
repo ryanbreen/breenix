@@ -5,7 +5,7 @@
 //! - ARP for IPv4 address resolution
 //! - IPv4 packet handling
 //! - ICMP echo (ping) request/reply
-//! - IPv6 for `::1` and a link-local address, with ICMPv6
+//! - IPv6 for `::1` and a link-local address, with ICMPv6 and UDP
 
 extern crate alloc;
 
@@ -21,10 +21,12 @@ pub(crate) mod dns_probe;
 pub mod ethernet;
 pub(crate) mod flow;
 mod fragment;
+mod fragment6;
 pub mod icmp;
 pub(crate) mod icmpv6;
 pub mod inet6;
 pub mod interface;
+pub(crate) mod ip;
 pub mod ipv4;
 pub(crate) mod ipv6;
 pub mod link_layer;
@@ -35,8 +37,10 @@ pub mod loopback_pump_window;
 mod nd_timer;
 mod ndisc;
 pub mod netdevice;
+mod own6;
 pub(crate) mod packet;
 pub mod pmtu;
+mod router6;
 mod rx_claim;
 mod rx_poll;
 
@@ -1460,6 +1464,19 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
             }
         }
     }
+    if frame.ethertype == ethernet::ETHERTYPE_IPV6 && passes_multicast(&frame.dst_mac) {
+        let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
+        let ip = ipv6::Ipv6Packet::parse_header(frame.payload, interface::Link::Ethernet);
+        if let Some(ip) = ip.filter(|ip| inet6::takes_tcp(&frame.dst_mac, ip, available)) {
+            tap_received_frames(frames);
+            begin_frame(&frame, frames.len());
+            counters::count6(Mib::IpInReceives);
+            counters::count6(Mib::IpInDelivers);
+            let at = ethernet::ETHERNET_HEADER_SIZE + ipv6::HEADER_SIZE;
+            batch.add(&ip, frames, at, ip.payload_len(), packet.replenished);
+            return Ok(());
+        }
+    }
     // Other protocols see TCP's segments before them in arrival order.
     batch.flush();
     if frames.count() == 1 {
@@ -1592,14 +1609,9 @@ pub(super) fn send_tcp_fragments(
     mss: Option<u16>,
 ) -> Result<(), BatchError> {
     let cfg = config();
-    if net_pci::is_initialized()
-        || e1000::is_initialized()
-        || is_local_addr_in(&cfg, dst)
-        || is_broadcast_addr_in(&cfg, dst)
-    {
+    if !gathers() || is_local_addr_in(&cfg, dst) || is_broadcast_addr_in(&cfg, dst) {
         return Err(BatchError::Unavailable);
     }
-    let src_mac = net_mmio::mac_address().ok_or(BatchError::Unavailable)?;
     let hop = cfg
         .route(dst)
         .filter(|hop| hop.link == Some(interface::Link::Ethernet))
@@ -1621,23 +1633,63 @@ pub(super) fn send_tcp_fragments(
         ttl,
         total,
     );
+    let sent = send_gathered(&dst_mac, ethernet::ETHERTYPE_IPV4, head, fragments, mss);
+    if sent != Err(BatchError::Unavailable) {
+        counters::count(Mib::IpOutRequests);
+        counters::count(if sent.is_ok() { Mib::IpOutTransmits } else { Mib::IpOutDiscards });
+    }
+    sent
+}
+
+/// Whether the transmitting device gathers a frame from a head and fragments.
+#[cfg(target_arch = "aarch64")]
+fn gathers() -> bool {
+    !net_pci::is_initialized() && !e1000::is_initialized()
+}
+
+/// No x86-64 driver here gathers.
+#[cfg(target_arch = "x86_64")]
+fn gathers() -> bool {
+    false
+}
+
+/// Send a packet in parts to `mac`, with `tso_mss` as one TCPv4 segmentation
+/// request.
+#[cfg(target_arch = "aarch64")]
+fn send_gathered(
+    mac: &[u8; 6],
+    ethertype: u16,
+    mut head: packet::Head,
+    fragments: &packet::Fragments,
+    tso_mss: Option<u16>,
+) -> Result<(), BatchError> {
+    let src_mac = net_mmio::mac_address().ok_or(BatchError::Unavailable)?;
     ethernet::EthernetFrame::write_header(
         head.prepend(ethernet::ETHERNET_HEADER_SIZE),
         &src_mac,
-        &dst_mac,
-        ethernet::ETHERTYPE_IPV4,
+        mac,
+        ethertype,
     );
-    let offload = mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
+    let offload = tso_mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
     let sent = net_mmio::transmit_fragments(head.bytes(), fragments, offload);
     if !matches!(sent, Err(net_mmio::OffloadError::Unsupported(_))) {
-        counters::count(Mib::IpOutRequests);
-        counters::count(if sent.is_ok() { Mib::IpOutTransmits } else { Mib::IpOutDiscards });
         counters::ETHERNET.sent(head.bytes().len() + fragments.len(), sent.is_ok());
     }
     sent.map_err(|e| match e {
         net_mmio::OffloadError::Unsupported(_) => BatchError::Unavailable,
         net_mmio::OffloadError::Device(_) => BatchError::Refused,
     })
+}
+
+#[cfg(target_arch = "x86_64")]
+fn send_gathered(
+    _: &[u8; 6],
+    _: u16,
+    _: packet::Head,
+    _: &packet::Fragments,
+    _: Option<u16>,
+) -> Result<(), BatchError> {
+    Err(BatchError::Unavailable)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1938,8 +1990,8 @@ pub fn ip_output_as(
 }
 
 /// Path MTU estimates (RFC 1191) learned from Datagram Too Big reports that
-/// quote this host's UDP and ICMP datagrams; TCP keeps its own per
-/// connection.
+/// quote this host's datagrams, and from those a TCP connection accepted. An
+/// IPv6 connection starts from its path's; an IPv4 one finds its own.
 static PATH_MTU: Mutex<pmtu::Table> = Mutex::new(pmtu::Table::new());
 
 fn monotonic_ns() -> u64 {
@@ -1948,27 +2000,27 @@ fn monotonic_ns() -> u64 {
 }
 
 /// The live estimate of the path MTU to `dst`, if one was learned.
-fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
+fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
-    PATH_MTU.lock().get(dst, now)
+    PATH_MTU.lock().get(dst.into(), now)
 }
 
 /// Learn from a Datagram Too Big report that a datagram of `quoted_len`
 /// bytes to `dst` met a next hop of `next_hop_mtu`. The new estimate when it
 /// fell (`pmtu::Table::learn`).
-pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
+pub(crate) fn learn_path_mtu(dst: impl Into<ip::Ip>, quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
-    PATH_MTU.lock().learn(dst, quoted_len, next_hop_mtu, now)
+    PATH_MTU.lock().learn(dst.into(), quoted_len, next_hop_mtu, now)
 }
 
 /// Lower the estimate for `dst` to the size a TCP connection accepted from a
 /// report ICMP already checked (`pmtu::Table::lower`).
-pub(crate) fn lower_path_mtu(dst: [u8; 4], mtu: u16) -> Option<u16> {
+pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
-    PATH_MTU.lock().lower(dst, mtu, now)
+    PATH_MTU.lock().lower(dst.into(), mtu, now)
 }
 
 /// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE

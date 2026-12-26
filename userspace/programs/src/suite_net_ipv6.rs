@@ -1,43 +1,48 @@
 //! IPv6 on `lo` and on `eth0`'s link, for the users suite: ICMPv6 echo through
-//! the datagram ICMP socket (icmp(7), ipv6(7)), the link-local address and its
-//! duplicate address detection (RFC 4862), neighbor discovery (RFC 4861), and
-//! what is a stub. Numbers and layouts are the libc crate's.
+//! the datagram ICMP socket (icmp(7), ipv6(7)), UDP and TCP over `::1`, sockets
+//! that serve both kinds of address, the link-local address and its duplicate
+//! address detection (RFC 4862), neighbor discovery (RFC 4861), and what is a
+//! stub. Numbers and layouts are the libc crate's.
 //!
 //! What leaves the machine is neighbor discovery's: one address nobody has is
 //! asked for by its solicited-node group.
-use super::suite_net_needs::{link_addr, own_mac, read, Fd, AF_PACKET, ETHERNET, LOOPBACK, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
+use super::suite_net_needs::{link_addr, own_mac, read, Fd, AF_PACKET, ETHERNET, LOOPBACK, SOCK_DGRAM, SOCK_RAW};
 use super::suite_net_raw::with_ping_groups;
 use super::{as_user, ok, refused, sc, want, A, B, UA};
 use breenix_suite::suite::{fail, CaseError, CaseResult};
 use libbreenix::syscall::nr;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 const AF_INET: u64 = 2;
 const AF_INET6: u64 = 10;
 const ICMPV6: u64 = 58;
-const TCP: u64 = 6;
-const UDP: u64 = 17;
 const ETH_P_IPV6: u16 = 0x86dd;
 
 const EACCES: i64 = 13;
 const EINVAL: i64 = 22;
 const ENOPROTOOPT: i64 = 92;
+const ESOCKTNOSUPPORT: i64 = 94;
 const EAFNOSUPPORT: i64 = 97;
+const EMSGSIZE: i64 = 90;
 const EADDRNOTAVAIL: i64 = 99;
 const ENETUNREACH: i64 = 101;
+const ECONNREFUSED: i64 = 111;
 const EHOSTUNREACH: i32 = 113;
 
 const IPPROTO_IPV6: i32 = 41;
 const IPV6_UNICAST_HOPS: i32 = 16;
 const IPV6_JOIN_GROUP: i32 = 20;
 const IPV6_LEAVE_GROUP: i32 = 21;
-const IPV6_MTU_DISCOVER: i32 = 23;
 const IPV6_MTU: i32 = 24;
 const IPV6_RECVERR: i32 = 25;
+const IPV6_V6ONLY: i32 = 26;
 const IPV6_RECVPKTINFO: i32 = 49;
 const IPV6_PKTINFO: i32 = 50;
 const IPV6_RECVHOPLIMIT: i32 = 51;
 const IPV6_HOPLIMIT: i32 = 52;
+const IPV6_DONTFRAG: i32 = 62;
 const IPV6_RECVTCLASS: i32 = 66;
 const IPV6_TCLASS: i32 = 67;
 const MSG_DONTWAIT: u64 = 0x40;
@@ -159,7 +164,6 @@ pub(super) fn loopback() -> CaseResult {
             let mut inet = [0u8; 28];
             inet[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
             refused("an IPv4 address", sock.sendto(&echo(b""), Some(&inet)), EAFNOSUPPORT)?;
-            refused("a global address", sock.sendto(&echo(b""), Some(&name(GLOBAL, 0, 0))), ENETUNREACH)?;
             refused("another host's address", open()?.named(nr::BIND, &name(GLOBAL, 0, 0)), EADDRNOTAVAIL)?;
             ok("IPV6_UNICAST_HOPS", sock.set(IPPROTO_IPV6, IPV6_UNICAST_HOPS, &9i32.to_ne_bytes()))?;
             want(sock.get_int(IPPROTO_IPV6, IPV6_UNICAST_HOPS) == Ok(9), "IPV6_UNICAST_HOPS reads back another value")?;
@@ -270,22 +274,176 @@ pub(super) fn neighbor() -> CaseResult {
     })
 }
 
-pub(super) fn stubs() -> CaseResult {
-    for (what, kind, protocol) in [
-        ("a TCP socket", SOCK_STREAM, 0), ("a TCP socket by number", SOCK_STREAM, TCP),
-        ("a UDP socket", SOCK_DGRAM, 0), ("a UDP socket by number", SOCK_DGRAM, UDP),
-        ("a raw ICMPv6 socket", SOCK_RAW, ICMPV6),
-    ] {
-        refused(what, sc(nr::SOCKET, &[AF_INET6, kind, protocol]), EAFNOSUPPORT)?;
+/// sendmsg(2) of `data` to `to` with IPV6_PKTINFO's source address and
+/// IPV6_TCLASS.
+fn send_with(sock: &Fd, data: &[u8], to: &[u8; NAME], source: [u8; 16], class: i32) -> i64 {
+    let mut info = [0u8; 24];
+    info[..16].copy_from_slice(&source);
+    let word = |at: usize| u64::from_ne_bytes(std::array::from_fn(|i| info[at + i]));
+    // Two struct cmsghdr: a length, the level and type, and the data.
+    let header = |len: u64, kind: i32| [16 + len, IPPROTO_IPV6 as u64 | (kind as u64) << 32];
+    let ([a, b], [c, d]) = (header(20, IPV6_PKTINFO), header(4, IPV6_TCLASS));
+    let control = [a, b, word(0), word(8), word(16), c, d, u64::from(class as u32)];
+    let part = [data.as_ptr() as u64, data.len() as u64];
+    let msg = [
+        to.as_ptr() as u64, NAME as u64, part.as_ptr() as u64, 1,
+        control.as_ptr() as u64, std::mem::size_of_val(&control) as u64, 0,
+    ];
+    sc(nr::SENDMSG, &[sock.raw(), msg.as_ptr() as u64, 0])
+}
+
+fn own_port(sock: &Fd) -> Result<u16, String> {
+    let (mut own, mut len) = ([0u8; NAME], NAME as u32);
+    ok("getsockname", sc(nr::GETSOCKNAME, &[sock.raw(), own.as_mut_ptr() as u64, &mut len as *mut u32 as u64]))?;
+    want(len as usize == NAME, format!("the name has {len} bytes"))?;
+    Ok(u16::from_be_bytes([own[2], own[3]]))
+}
+
+pub(super) fn udp() -> CaseResult {
+    let (server, client) = (Fd::socket(AF_INET6, SOCK_DGRAM, 0)?, Fd::socket(AF_INET6, SOCK_DGRAM, 0)?);
+    ok("bind", server.named(nr::BIND, &name(LO, 0, 0)))?;
+    turn_on(&server, &[IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_RECVTCLASS])?;
+    let to = name(LO, own_port(&server)?, 0);
+    // The traffic class is ECT(0)'s, as QUIC marks its packets (RFC 9000).
+    want(send_with(&client, b"breenix", &to, LO, 2) == 7, "sendmsg did not send 7 bytes")?;
+    let got = receive(&server, "the datagram", 0, Duration::from_secs(2))?;
+    want(got.data == b"breenix" && got.from == name(LO, own_port(&client)?, 0), format!("got {:?} from {:?}", got.data, got.from))?;
+    let mut info = LO.to_vec();
+    info.extend_from_slice(&LOOPBACK.to_ne_bytes());
+    for (kind, value) in [(IPV6_PKTINFO, info), (IPV6_HOPLIMIT, 64i32.to_ne_bytes().to_vec()), (IPV6_TCLASS, 2i32.to_ne_bytes().to_vec())] {
+        want(got.control.contains(&(IPPROTO_IPV6, kind, value)), format!("the control messages are {:?}", got.control))?;
     }
-    with_ping_groups(0, 0, || {
-        let sock = open()?;
-        for option in [
-            IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP, IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_PKTINFO, IPV6_RECVTCLASS, IPV6_TCLASS,
-        ] {
-            refused(&format!("setting option {option}"), sock.set(IPPROTO_IPV6, option, &[0; 20]), ENOPROTOOPT)?;
-            want(sock.get_int(IPPROTO_IPV6, option) == Err(-ENOPROTOOPT), format!("option {option} reads"))?;
+    refused("another host's address in IPV6_PKTINFO", send_with(&client, b"", &to, GLOBAL, 0), EINVAL)?;
+    // The longest datagram does not fit lo's 65536 bytes with its headers, so
+    // it goes as fragments (RFC 8200 section 4.5) unless that is refused.
+    let long: Vec<u8> = (0..65527u32).map(|i| (i % 251) as u8).collect();
+    ok("SO_RCVBUF", server.set(1, 8, &(1i32 << 19).to_ne_bytes()))?;
+    want(client.sendto(&long, Some(&to)) == 65527, "65527 bytes were not sent whole")?;
+    let (mut data, end) = (vec![0u8; 65536], Instant::now() + Duration::from_secs(2));
+    let n = loop {
+        let n = sc(nr::RECVFROM, &[server.raw(), data.as_mut_ptr() as u64, data.len() as u64, MSG_DONTWAIT, 0, 0]);
+        if n != -11 || Instant::now() > end {
+            break n;
         }
-        Ok(())
-    })
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    want(n == 65527 && data[..65527] == long[..], format!("65527 bytes came back as {n}, or as others"))?;
+    turn_on(&client, &[IPV6_DONTFRAG])?;
+    refused("65527 bytes in one packet", client.sendto(&long, Some(&to)), EMSGSIZE)?;
+    // A closed port is told to a connected socket (RFC 4443 section 3.1).
+    ok("connect", client.named(nr::CONNECT, &to))?;
+    want(client.get_int(IPPROTO_IPV6, IPV6_MTU) == Ok(65536), "IPV6_MTU is not lo's")?;
+    drop(server);
+    ok("a datagram to a closed port", client.sendto(b"anyone", None))?;
+    refused("the next one", client.sendto(b"anyone", None), ECONNREFUSED)?;
+    Ok(())
+}
+
+/// Whether `/proc/net/{file}` has a row whose local address and port are
+/// these, in the state given.
+fn listed(file: &str, addr: Ipv6Addr, port: u16, state: &str) -> Result<bool, String> {
+    let words: String = addr.octets().chunks(4).map(|w| format!("{:08X}", u32::from_ne_bytes([w[0], w[1], w[2], w[3]]))).collect();
+    let local = format!("{words}:{port:04X}");
+    Ok(read(&format!("/proc/net/{file}"))?.lines().any(|line| {
+        let row: Vec<_> = line.split_whitespace().collect();
+        row.get(1) == Some(&local.as_str()) && row.get(3) == Some(&state)
+    }))
+}
+
+fn io<T>(what: &str, result: std::io::Result<T>) -> Result<T, String> {
+    result.map_err(|error| format!("{what}: {error}"))
+}
+
+/// `client` sends 300,000 bytes over the connection `listener` has waiting and
+/// reads them back. The peer's address as the listener sees it.
+fn exchange(listener: &TcpListener, mut client: TcpStream) -> Result<SocketAddr, String> {
+    let (mut served, peer) = io("accept", listener.accept())?;
+    let sent: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let echo = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut buffer = [0u8; 16384];
+        loop {
+            let n = served.read(&mut buffer)?;
+            if n == 0 {
+                return Ok(());
+            }
+            served.write_all(&buffer[..n])?;
+        }
+    });
+    let mut writer = io("a second descriptor", client.try_clone())?;
+    let data = sent.clone();
+    let write = std::thread::spawn(move || writer.write_all(&data).and_then(|()| writer.shutdown(Shutdown::Write)));
+    let mut got = Vec::new();
+    io("reading the echo", client.read_to_end(&mut got))?;
+    io("writing", write.join().map_err(|_| "the writer panicked")?)?;
+    io("echoing", echo.join().map_err(|_| "the server panicked")?)?;
+    want(got == sent, format!("{} bytes came back, or others", got.len()))?;
+    Ok(peer)
+}
+
+pub(super) fn tcp() -> CaseResult {
+    let listener = io("listening on ::1", TcpListener::bind((Ipv6Addr::LOCALHOST, 0)))?;
+    let port = io("local_addr", listener.local_addr())?.port();
+    want(listed("tcp6", Ipv6Addr::LOCALHOST, port, "0A")?, "no row in /proc/net/tcp6 for the listener")?;
+    let client = io("connecting to ::1", TcpStream::connect((Ipv6Addr::LOCALHOST, port)))?;
+    let own = io("local_addr", client.local_addr())?;
+    let peer = exchange(&listener, client)?;
+    want(peer == own && peer.ip() == Ipv6Addr::LOCALHOST, format!("the peer is {peer}, and the client {own}"))?;
+    drop(listener);
+    match TcpStream::connect((Ipv6Addr::LOCALHOST, port)) {
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => Ok(()),
+        other => fail(format!("a closed port gave {other:?}")),
+    }
+}
+
+pub(super) fn dual() -> CaseResult {
+    // ipv6(7): a socket bound to :: serves IPv4 too, whose addresses it sees
+    // mapped, unless IPV6_V6ONLY is set.
+    let both = io("listening on ::", TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)))?;
+    let port = io("local_addr", both.local_addr())?.port();
+    let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+    let client = io("connecting to 127.0.0.1", TcpStream::connect((Ipv4Addr::LOCALHOST, port)))?;
+    let peer = exchange(&both, client)?;
+    want(peer.ip() == mapped, format!("the IPv4 client is {peer}"))?;
+    let client = io("connecting to ::1", TcpStream::connect((Ipv6Addr::LOCALHOST, port)))?;
+    let peer = exchange(&both, client)?;
+    want(peer.ip() == Ipv6Addr::LOCALHOST, format!("the IPv6 client is {peer}"))?;
+    match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
+        Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+        other => return fail(format!("0.0.0.0 with the same port gave {other:?}")),
+    }
+    drop(both);
+
+    let four = io("an IPv4 socket", UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))?;
+    let six = io("an IPv6 socket", UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)))?;
+    let (four_port, six_port) = (io("local_addr", four.local_addr())?.port(), io("local_addr", six.local_addr())?.port());
+    want(listed("udp6", Ipv6Addr::UNSPECIFIED, six_port, "07")?, "no row in /proc/net/udp6")?;
+    io("a mapped address", six.send_to(b"mapped", (mapped, four_port)))?;
+    let mut data = [0u8; 16];
+    let (n, from) = io("recv_from", four.recv_from(&mut data))?;
+    want(data[..n] == *b"mapped" && from == SocketAddr::from((Ipv4Addr::LOCALHOST, six_port)), format!("{n} bytes came from {from}"))?;
+    io("the answer", four.send_to(b"answer", from))?;
+    let (n, from) = io("recv_from", six.recv_from(&mut data))?;
+    want(data[..n] == *b"answer" && from == SocketAddr::from((mapped, four_port)), format!("{n} bytes came from {from}"))?;
+
+    let (only, four) = (Fd::socket(AF_INET6, SOCK_DGRAM, 0)?, Fd::socket(AF_INET, SOCK_DGRAM, 0)?);
+    want(only.get_int(IPPROTO_IPV6, IPV6_V6ONLY) == Ok(0), "IPV6_V6ONLY is on by default")?;
+    turn_on(&only, &[IPV6_V6ONLY])?;
+    ok("bind", only.named(nr::BIND, &name([0; 16], 0, 0)))?;
+    let port = own_port(&only)?;
+    let mut inet = [0u8; 16];
+    inet[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+    inet[2..4].copy_from_slice(&port.to_be_bytes());
+    ok("0.0.0.0 beside an IPv6-only socket", four.named(nr::BIND, &inet))?;
+    refused("a mapped address through it", only.sendto(b"", Some(&name(mapped.octets(), port, 0))), ENETUNREACH)?;
+    Ok(())
+}
+
+pub(super) fn stubs() -> CaseResult {
+    refused("a raw ICMPv6 socket", sc(nr::SOCKET, &[AF_INET6, SOCK_RAW, ICMPV6]), ESOCKTNOSUPPORT)?;
+    let sock = Fd::socket(AF_INET6, SOCK_DGRAM, 0)?;
+    for option in [IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP] {
+        refused(&format!("setting option {option}"), sock.set(IPPROTO_IPV6, option, &[0; 20]), ENOPROTOOPT)?;
+        want(sock.get_int(IPPROTO_IPV6, option) == Err(-ENOPROTOOPT), format!("option {option} reads"))?;
+    }
+    Ok(())
 }
