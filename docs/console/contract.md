@@ -370,6 +370,8 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 | `KDSETMODE` | 0x4B3A | value: `KD_TEXT` 0 or `KD_GRAPHICS` 1 | Sets the descriptor's VT's KD mode (section 4.3) | EINVAL, EPERM, EBUSY |
 | `KDGETMODE` | 0x4B3B | `int *` | Writes the descriptor's VT's KD mode | EFAULT |
 | `VT_SCROLLVIEW` | 0x56B0 | value: signed line count | Breenix's own: moves the descriptor's VT's view that many lines back (positive) or forward (negative), within its scrollback, and returns how many lines back from the live screen the view then is; 0 only asks | EPERM |
+| `KIOCSOUND` | 0x4B2F | value: a period in ticks of 1,193,182 Hz | Plays that tone until the next request. 0 stops it. ENOTTY on a machine without a sound device ([sound.md](../devices/sound.md)) | EPERM |
+| `KDMKTONE` | 0x4B30 | value: the period in the low 16 bits, and milliseconds in the next 16 | Plays that tone for that long and returns at once. A period or a time of 0 stops it | EPERM |
 | `KDGETLED` | 0x4B31 | `char *` | Writes the lights the descriptor's VT shows: `LED_SCR` 0x01, `LED_NUM` 0x02, `LED_CAP` 0x04 (K56) | EFAULT |
 | `KDSETLED` | 0x4B32 | value | Sets the descriptor's VT's lights to the low three bits, or, with any higher bit set, returns them to its lock flags | EPERM |
 | `KDKBDREP` | 0x4B52 | `struct kbd_repeat *` | Root sets the keyboard repeat; writes back the setting in force (K57, below) | EFAULT, EPERM |
@@ -414,7 +416,7 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   argument is well formed and names a terminal that does not exist, the meaning ENXIO has for `open`.
 - **Lights (K56).** Numbers and bits come from `ioctl_list(2)` and `ioctl_kd(2)`. Each VT shows its own
   lock flags (Caps Lock per VT, Num Lock and Scroll Lock shared) until `KDSETLED` sets its lights, and
-  again after a `KDSETLED` with a bit above 0x07. `KDSETLED` follows the `KDSETMODE` permission rule.
+  again after a `KDSETLED` with a bit above 0x07. `KDSETLED`, `KIOCSOUND`, and `KDMKTONE` follow the `KDSETMODE` permission rule.
   The foreground VT's lights go to each HID boot keyboard's LED report (Num Lock bit 0, Caps Lock bit 1,
   Scroll Lock bit 2). PS/2 keyboards' lights are not driven.
 - **Keyboard repeat (K57).** `kbdrate(8)` names `KDKBDREP`; its number and `struct kbd_repeat`

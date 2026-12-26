@@ -22,7 +22,7 @@ A pattern belongs to the canvas, not to the stroke, so two strokes side by side 
 A still texture's pixel is an integer function of its place, the color, and the texture (`guskit/textures.rs`),
 and is written into the picture like any other pixel. Every side of a session computes the same bytes. A new
 texture is one entry at the end of `TEXTURES` and one function, and `TEXTURES` in `libs/libcollab/src/wire.rs`
-goes up by one.
+goes up by one. What it sounds like is one entry more ([Sounds in Gus Kit](guskit-sounds.md#how-it-works)).
 
 ## What moves
 

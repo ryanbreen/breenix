@@ -416,6 +416,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         Ipc {
             file: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>,
             append: bool,
+            is_nonblocking: bool,
         },
         Pipe {
             pipe_buffer: alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
@@ -470,6 +471,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     WriteOperation::Ipc {
                         file: file.clone(),
                         append: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0,
+                        is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
                     }
                 }
                 FdKind::StdIo(n) if *n == 1 || *n == 2 => WriteOperation::StdIo,
@@ -632,7 +634,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
-        WriteOperation::Ipc { file, append } => match file.write(&buffer, append) {
+        WriteOperation::Ipc { file, append, is_nonblocking } => match file.write_with_status(&buffer, append, is_nonblocking) {
             Ok(n) => SyscallResult::Ok(n),
             Err(e) => SyscallResult::Err(e),
         },

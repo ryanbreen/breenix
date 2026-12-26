@@ -217,9 +217,6 @@ pub mod nr {
     pub const FBDRAW: u64 = 411;
     pub const FBMMAP: u64 = 412;
     pub const GET_MOUSE_POS: u64 = 413;
-    // Audio syscalls (Breenix-specific)
-    pub const AUDIO_INIT: u64 = 420;
-    pub const AUDIO_WRITE: u64 = 421;
     // Display takeover (Breenix-specific)
     pub const TAKE_OVER_DISPLAY: u64 = 431;
     pub const GIVE_BACK_DISPLAY: u64 = 432;
@@ -465,9 +462,6 @@ pub mod nr {
     // Graphics syscalls (Breenix-specific)
     // 410–412 are retired on ARM64 under B42.
     pub const GET_MOUSE_POS: u64 = 413;
-    // Audio syscalls (Breenix-specific)
-    pub const AUDIO_INIT: u64 = 420;
-    pub const AUDIO_WRITE: u64 = 421;
     // Display takeover (Breenix-specific)
     pub const TAKE_OVER_DISPLAY: u64 = 431;
     pub const GIVE_BACK_DISPLAY: u64 = 432;

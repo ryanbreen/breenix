@@ -231,6 +231,16 @@ impl Lattice {
             long(self.off[i]) < NEAR && long(self.speed[i]) < SLOW
         })
     }
+    /// How fast the piece moves, by what moves in it and not by what lies still, and how far that is off.
+    pub fn stir(&self) -> (f32, V) {
+        let (mut all, mut fast, mut off) = (1e-9, 0.0, [0.0; 2]);
+        for &i in &self.masses {
+            let v = long(self.speed[i]);
+            (all, fast) = (all + v * v, fast + v * v * v);
+            for k in 0..2 { off[k] += self.off[i][k] * v * v; }
+        }
+        (fast / all, off.map(|o| o / all))
+    }
     /// How far the mass that is farthest off is from its place.
     #[cfg(test)]
     pub fn farthest(&self) -> f32 { self.masses.iter().map(|&i| long(self.off[i])).fold(0.0, f32::max) }

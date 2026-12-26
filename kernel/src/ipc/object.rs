@@ -53,6 +53,10 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn write(&self, _bytes: &[u8], _append: bool) -> Result<u64, u64> {
         Err(EINVAL as u64)
     }
+    /// Write with the shared open description's current O_NONBLOCK state.
+    fn write_with_status(&self, bytes: &[u8], append: bool, _nonblocking: bool) -> Result<u64, u64> {
+        self.write(bytes, append)
+    }
     /// pwrite(2) and pwritev(2) for an object that `takes_offset`. A device
     /// without a position ignores the offset.
     fn write_at(&self, _offset: u64, bytes: &[u8]) -> Result<u64, u64> {

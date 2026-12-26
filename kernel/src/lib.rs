@@ -97,6 +97,8 @@ pub mod time;
 pub mod block;
 pub mod console;
 pub mod input;
+#[cfg(target_arch = "aarch64")]
+pub mod sound;
 #[cfg(target_arch = "x86_64")]
 pub mod framebuffer;
 pub mod exec_elf;

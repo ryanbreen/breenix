@@ -22,7 +22,7 @@
 #   ./run.sh --ahci --headless # ARM64 AHCI with serial output only
 #   ./run.sh --btrt            # ARM64 BTRT structured boot test
 #   ./run.sh --btrt --x86      # x86_64 BTRT structured boot test
-#   ./run.sh --no-audio        # Disable audio entirely (default: coreaudio output on)
+#   ./run.sh --no-audio        # Keep quiet (the same as BREENIX_QEMU_AUDIO=none)
 #   ./run.sh --accel tcg       # Select ARM64 software emulation explicitly
 #
 # Display:
@@ -79,7 +79,6 @@ DEBUG=false
 REBUILD_HOME=false
 RESOLUTION=""
 USE_AHCI=false
-NO_AUDIO=false
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -148,7 +147,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --no-audio)
-            NO_AUDIO=true
+            export BREENIX_QEMU_AUDIO=none
             shift
             ;;
         --rebuild-home)
@@ -232,7 +231,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --graphics, --vnc          Run with VNC display (default)"
             echo "  --btrt                     Run BTRT structured boot test"
             echo "  --ahci                     Use AHCI (SATA) disk instead of virtio-blk (ARM64)"
-            echo "  --no-audio                 Disable audio entirely (default: coreaudio output on)"
+            echo "  --no-audio                 Keep quiet (the same as BREENIX_QEMU_AUDIO=none)"
             echo "  --debug                    Enable GDB stub (port 1234) for debugging"
             echo "  --serial-log PATH          Parallels/VMware: write the VM's serial output to PATH"
             echo "  --probe                    Parallels/VMware: run /sbin/probe as PID 1, wait for PROBE DONE, stop VM"
@@ -1932,24 +1931,6 @@ else
     echo ""
 fi
 
-# Audio options (VirtIO sound device)
-# NOTE: virtio-sound normally creates BOTH a playback (out) and a capture (in)
-# PCM stream. macOS coreaudio can open the playback stream fine, but cannot
-# open a capture stream in this environment ("Can not open `virtio-sound.in'
-# (no host audio driver)"), which aborts device realization and QEMU never
-# boots. streams=1 limits the device to just the playback stream, keeping
-# audio OUTPUT working while dropping the failing capture stream.
-if [ "$NO_AUDIO" = true ]; then
-    AUDIO_OPTS="-audiodev none,id=audio0"
-else
-    AUDIO_OPTS="-audiodev coreaudio,id=audio0"
-    if [ "$ARCH" = "arm64" ]; then
-        AUDIO_OPTS="$AUDIO_OPTS -device virtio-sound-device,audiodev=audio0,streams=1"
-    else
-        AUDIO_OPTS="$AUDIO_OPTS -device virtio-sound-pci,audiodev=audio0,streams=1"
-    fi
-fi
-
 # QMP socket for programmatic VM control (always enabled)
 QMP_SOCK="/tmp/breenix-qmp.sock"
 rm -f "$QMP_SOCK"
@@ -1993,7 +1974,6 @@ if [ "$ARCH" = "arm64" ]; then
         -device virtio-rng-device \
         -device virtio-net-device,netdev=net0 \
         -netdev user,id=net0,hostfwd=tcp::2323-:2323,hostfwd=tcp::7890-:7890 \
-        $AUDIO_OPTS \
         -monitor tcp:127.0.0.1:4444,server,nowait \
         $QMP_OPTS \
         $GDB_OPTS \
@@ -2047,7 +2027,6 @@ else
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -netdev user,id=net0 \
         -device e1000,netdev=net0,mac=52:54:00:12:34:56 \
-        $AUDIO_OPTS \
         -monitor tcp:127.0.0.1:4444,server,nowait \
         $QMP_OPTS \
         $GDB_OPTS \

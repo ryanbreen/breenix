@@ -223,6 +223,8 @@ impl Cursors {
         self.others.iter().filter(|(_, cursor)| usize::from(cursor.presence.tool) == super::PULL)
             .filter_map(|(&owner, cursor)| Some(Pull { owner, press: *cursor.presence.points.first()?, at: *cursor.presence.points.last()? }))
     }
+    /// What each of the others does, and the points of it.
+    pub fn hands(&self) -> impl Iterator<Item = (u8, &Presence, &[Point])> { self.others.iter().map(|(&owner, cursor)| (owner, &cursor.presence, &cursor.presence.points[..])) }
     /// The things of the drawing that the others have in hand, each as it is there.
     pub fn held(&self) -> impl Iterator<Item = &(Id, Change)> { self.others.values().filter_map(|cursor| cursor.presence.held.as_ref()) }
     /// The strokes that the others are drawing.

@@ -96,7 +96,7 @@ pub const fn group(number: SyscallNumber) -> Group {
         | ClockSetTime | Access | Faccessat | Getcwd | Chdir | Fchdir | Rename | Renameat | Mkdir | Mkdirat
         | Rmdir | Link | Linkat | Unlink | Unlinkat | Symlink | Symlinkat | Readlink | Readlinkat | Mknod
         | Mknodat | Chmod | Fchmod | Fchmodat | Chown | Fchown | Lchown | Fchownat | Fstatfs | Statfs | Sync
-        | Mount | Umount2 | Truncate | Ftruncate | Utimensat | Umask | GetMousePos | AudioInit | AudioWrite
+        | Mount | Umount2 | Truncate | Ftruncate | Utimensat | Umask | GetMousePos
         | TakeOverDisplay | GiveBackDisplay | CowStats | SimulateOom | Getrlimit | Prlimit64 | Getuid
         | Geteuid | Getgid | Getegid | Setuid | Setgid | Setreuid | Setregid | Setgroups | Getgroups
         | Getpriority | Setpriority | Getrusage | Times => Group::F,

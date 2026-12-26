@@ -10,7 +10,8 @@ The script builds UTM's matched host stack, pinned at UTM's dependency manifest 
 `4d73aaf0`): QEMU 10.0.12-utm with UTM's patch set, WebKit's ANGLE built for its Metal and OpenGL
 backends, UTM's libepoxy and virglrenderer forks, and the SPICE server. UTM builds QEMU as a
 library for its app; the script builds the same patched source as a command-line
-`qemu-system-aarch64` with HVF, Cocoa, OpenGL, VirGL and SPICE. Every source is pinned by commit
+`qemu-system-aarch64` with HVF, Cocoa, OpenGL, VirGL, SPICE, and since b11 the CoreAudio backend that a
+machine's sound plays through ([sound.md](../devices/sound.md)). Every source is pinned by commit
 or SHA-256 in the script, and the bundle's `PINS` file lists them.
 
 QEMU itself comes from the private [breenix-qemu repository](https://github.com/ryanbreen/breenix-qemu),

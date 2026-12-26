@@ -30,7 +30,7 @@ fn random_read_limits() {
 fn existing_devices() -> Vec<DeviceType> {
     use DeviceType::*;
     let mut devices = vec![Null, InputEvents, Uinput, Ufs, Kmsg, ScreenEvidence, ConsoleSerial,
-        Random, Urandom, Watchdog, Zero, Full, Console, Tty, Rtc, Ptmx, Tty0, Seat, LoopControl];
+        Random, Urandom, Watchdog, Zero, Full, Console, Tty, Rtc, Ptmx, Tty0, Seat, LoopControl, Sound];
     devices.extend((1..=6).map(Vt));
     devices.extend((0..=6).map(Vcs));
     devices.extend((0..=6).map(Vcsa));

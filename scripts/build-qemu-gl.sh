@@ -61,7 +61,7 @@ PYPARSING_SHA256=2df8d5b7b2802ef88e8d016a2eb9c7aeaa923529cd251ed0fe4608275d4105b
 DTC_REPO=https://gitlab.com/qemu-project/dtc.git
 DTC_COMMIT=b6910bec11614980a21e46fbccc35934b671bd81
 # Bump the suffix whenever the recipe or pinned source changes, so a stale build is not reused.
-PIN=10.0.12-utm-4d73aaf0-b10
+PIN=10.0.12-utm-4d73aaf0-b11
 
 CACHE="${BREENIX_QEMU_GL_DIR:-$HOME/Library/Caches/breenix/qemu-gl}"
 DEST="$CACHE/$PIN/QEMU-GL.app"
@@ -223,7 +223,7 @@ mkdir -p "$QEMU_DIR/build-breenix"
 (
     cd "$QEMU_DIR/build-breenix"
     ../configure --target-list=aarch64-softmmu --without-default-features --disable-download \
-        --enable-hvf --enable-tcg --enable-cocoa --enable-opengl --enable-virglrenderer \
+        --enable-hvf --enable-tcg --enable-cocoa --enable-coreaudio --enable-opengl --enable-virglrenderer \
         --enable-spice --enable-spice-protocol --enable-slirp --enable-fdt=internal \
         --enable-pixman --enable-png --disable-docs --disable-debug-info \
         --extra-cflags="-I$PREFIX/include"

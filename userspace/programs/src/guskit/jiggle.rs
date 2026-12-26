@@ -27,7 +27,13 @@ pub struct Pull { pub owner: u8, pub press: Point, pub at: Point }
 /// The user's own number: the others' are the session's.
 pub const OWN: u8 = u8::MAX;
 
+/// A piece that somebody holds or that wobbles, as it is heard: which one it is, who holds it, where it is, how far
+/// what moves in it has come so far, and its size across.
+pub struct Sway { pub id: u32, pub lava: bool, pub held: Option<u8>, pub at: [f32; 2], pub way: f32, pub size: f32 }
+
 struct Body {
+    id: u32,
+    way: f32,
     canvas: Canvas,
     piece: Piece,
     lattice: Lattice,
@@ -35,10 +41,10 @@ struct Body {
     sprite: Option<Surface>,
 }
 impl Body {
-    fn new(canvas: &Canvas, at: Point) -> Option<Self> {
+    fn new(canvas: &Canvas, at: Point, id: u32) -> Option<Self> {
         let piece = Piece::at(canvas, at)?;
         let lattice = Lattice::new(&piece);
-        Some(Self { canvas: canvas.clone(), piece, lattice, sprite: None })
+        Some(Self { id, way: 0.0, canvas: canvas.clone(), piece, lattice, sprite: None })
     }
     /// Whether the piece, as it is now, shows at a point of the image.
     fn shows(&self, (x, y): Point) -> bool {
@@ -50,15 +56,16 @@ impl Body {
         if self.canvas.is(canvas) { return true; }
         // Finding it takes long where it is large, and somebody may be drawing beside it.
         if self.piece.same_on(&self.canvas, canvas) { self.canvas = canvas.clone(); return true; }
-        let Some(mut new) = self.piece.left_on(canvas).and_then(|at| Self::new(canvas, at)) else { return false };
+        let Some(mut new) = self.piece.left_on(canvas).and_then(|at| Self::new(canvas, at, self.id)) else { return false };
         if new.piece == self.piece { self.canvas = canvas.clone(); return true; }
         new.lattice.take_over(&mut self.lattice);
+        new.way = self.way;
         *self = new;
         true
     }
 }
 
-struct Pop { at: Point, owner: u8, since: Instant }
+struct Pop { at: Point, owner: u8, since: Instant, heard: bool }
 
 #[derive(Default)]
 pub struct Jiggle {
@@ -67,6 +74,8 @@ pub struct Jiggle {
     /// The hands that were there last.
     known: Vec<Pull>,
     bodies: Vec<Body>,
+    /// How many there have been.
+    count: u32,
     pops: Vec<Pop>,
     stepped: Option<Instant>,
     /// The time, in seconds, that has passed and that no step has taken yet.
@@ -101,7 +110,8 @@ impl Jiggle {
     }
     fn press(&mut self, now: Instant, canvas: &Canvas, pull: Pull) {
         let at = self.bodies.iter().position(|body| body.shows(pull.press)).or_else(|| {
-            let new = Body::new(canvas, pull.press)?;
+            let new = Body::new(canvas, pull.press, self.count)?;
+            self.count = self.count.wrapping_add(1);
             // The piece may be one that is pulled away from there.
             if let Some(i) = self.bodies.iter().position(|body| body.piece == new.piece) { return Some(i); }
             if self.bodies.len() >= MOST {
@@ -113,7 +123,7 @@ impl Jiggle {
         });
         match at {
             Some(i) => self.bodies[i].lattice.grab(pull.owner, [pull.press.0 as f32, pull.press.1 as f32]),
-            None => self.pops.push(Pop { at: pull.press, owner: pull.owner, since: now }),
+            None => self.pops.push(Pop { at: pull.press, owner: pull.owner, since: now, heard: false }),
         }
         // What starts now has no time to make up for.
         if self.stepped.is_none() { self.stepped = Some(now); }
@@ -128,10 +138,13 @@ impl Jiggle {
     pub fn advance(&mut self, now: Instant, size: (usize, usize)) -> Option<Clip> {
         let last = self.stepped.replace(now).unwrap_or(now);
         self.left += now.duration_since(last).as_secs_f32().min(LATE);
+        let mut time = 0.0;
         while self.left >= STEP {
             self.left -= STEP;
+            time += STEP;
             for body in &mut self.bodies { body.lattice.advance(); }
         }
+        for body in &mut self.bodies { body.way += body.lattice.stir().0 * time; }
         self.bodies.retain(|body| !body.lattice.at_rest());
         self.pops.retain(|pop| now.duration_since(pop.since) < POP);
         let reach = (POP_REACH + DROP) as i32;
@@ -140,6 +153,22 @@ impl Jiggle {
         let before = std::mem::replace(&mut self.region, region);
         if !self.busy() { (self.stepped, self.left, self.bent, self.stage, self.bend) = Default::default(); }
         before.into_iter().chain(region).reduce(union)
+    }
+
+    /// The pieces that are held or wobble.
+    pub fn sways(&self) -> impl Iterator<Item = Sway> + '_ {
+        self.bodies.iter().map(|body| {
+            let (area, off) = (body.piece.area, body.lattice.stir().1);
+            let hands = || body.lattice.hands.iter().map(|hand| hand.owner);
+            Sway {
+                id: body.id, lava: body.piece.material == super::canvas::materials::LAVA, held: hands().find(|o| *o == OWN).or_else(|| hands().next()),
+                at: [area.x as f32 + area.w as f32 / 2.0 + off[0], area.y as f32 + area.h as f32 / 2.0 + off[1]], way: body.way, size: (body.piece.size() as f32).sqrt(),
+            }
+        })
+    }
+    /// The splashes since the last look, and whose they are.
+    pub fn splashes(&mut self) -> Vec<(u8, Point)> {
+        self.pops.iter_mut().filter(|pop| !pop.heard).map(|pop| { pop.heard = true; (pop.owner, pop.at) }).collect()
     }
 
     /// Draw the image as it is pulled into its own picture, from `picture`, which is the image as it
@@ -306,7 +335,7 @@ mod tests {
     #[test]
     fn a_piece_at_rest_looks_as_drawn_and_a_bent_one_draws_no_pixel_twice() {
         let (w, h) = (400, 300);
-        let mut body = Body::new(&piece(SLIME, (w, h), (200, 150), 70), (200, 150)).unwrap();
+        let mut body = Body::new(&piece(SLIME, (w, h), (200, 150), 70), (200, 150), 0).unwrap();
         let region = Clip::new(0, 0, w as i32, h as i32);
         let drawn = |body: &Body| {
             let mut drawn: Vec<Option<Point>> = vec![None; w * h];
