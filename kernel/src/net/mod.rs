@@ -1235,7 +1235,7 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
 /// Wait between two receive polls of a client awaiting a reply (DHCP).
 ///
 /// On x86 that client runs on a network worker (the BCM5720's, or the e1000's
-/// ke1000dhcp), whose receive interrupt also delivers replies through the
+/// knetdhcp), whose receive interrupt also delivers replies through the
 /// NetRx softirq, so it sleeps.
 /// Spinning there held a CPU for the seconds an exchange and the address probe
 /// last. The loop is mostly the receive drain, which runs with bottom halves
