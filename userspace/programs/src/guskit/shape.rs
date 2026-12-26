@@ -113,7 +113,13 @@ impl Path {
         kept
     }
     /// The rows of a paint that thins out toward the edge: a pixel shows by its distance alone.
-    fn sprayed(&self, width: i32, paint: Paint, (columns, rows): &Within) -> Vec<Row> {
+    fn sprayed(&self, width: i32, paint: Paint, within: &Within) -> Vec<Row> {
+        let reach = paint.reach(width);
+        // Only the part that it reaches, for each segment of a stroke comes alone and the canvas is large.
+        let near = self.near(width, reach, within);
+        let (Some(first), Some(last)) = (near.iter().map(|r| r.0).min(), near.iter().map(|r| r.0).max()) else { return Vec::new() };
+        let (left, right) = near.iter().fold((i32::MAX, i32::MIN), |(left, right), (_, x)| (left.min(x.start), right.max(x.end)));
+        let (columns, rows) = &(left..right, first..last + 1);
         let across = columns.len();
         let mut shows = vec![false; across * rows.len()];
         let mut spray = |near: Vec<Row>, far: &dyn Fn(i32, i32) -> i64| for (y, part) in near {
@@ -123,7 +129,6 @@ impl Path {
                 *shown = *shown || paint.shows(x, y, far(x, y), width);
             }
         };
-        let reach = paint.reach(width);
         match self {
             Path::Through(points) => for (a, b) in Self::segments(points) {
                 let near = Path::Through(vec![a, b]).near(width, reach, &(columns.clone(), rows.clone()));
@@ -134,11 +139,11 @@ impl Path {
                 let (cx, cy) = doubled(*middle, width);
                 // The distance from the circle, in sixteenths until it is squared.
                 let far = |x: i32, y: i32| (floor_sqrt(((2 * i64::from(x) - cx).pow(2) + (2 * i64::from(y) - cy).pow(2)) * 256) - 32 * r).pow(2) / 256;
-                spray(self.near(width, reach, &(columns.clone(), rows.clone())), &far);
+                spray(near, &far);
             }
         }
         let mut all = Vec::new();
-        for (y, line) in rows.clone().zip(shows.chunks_exact(across.max(1))) {
+        for (y, line) in rows.clone().zip(shows.chunks_exact(across)) {
             let mut x = 0;
             while let Some(skip) = line[x..].iter().position(|&s| s) {
                 let start = x + skip;

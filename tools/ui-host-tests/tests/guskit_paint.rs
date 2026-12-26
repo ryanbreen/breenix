@@ -412,6 +412,14 @@ fn assert_canvas(surface: &Surface, canvas: &Canvas) {
     }
 }
 
+/// The image once the button is released.
+fn finished(app: &App) -> Canvas {
+    let panel::Chosen { tool, width, style } = app.chosen();
+    app.picture().preview(app.stroke.as_ref().unwrap(), |canvas, points| {
+        for op in collab::stroke(tool, width, style, app.paint(), points) { collab::draw(canvas, &op); }
+    })
+}
+
 #[test]
 fn canvas_redraw_keeps_primitive_and_copy_bounds() {
     let mut image = Canvas::new(WIDTH, HEIGHT);
@@ -447,12 +455,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
         2,
         "one palette copy and one canvas copy"
     );
-    let expected = app
-        .picture()
-        .preview(app.stroke.as_ref().unwrap(), |canvas, points| {
-            app.draw_stroke(canvas, points)
-        });
-    assert_canvas(&surface, &expected);
+    assert_canvas(&surface, &finished(&app));
 
     app.stroke = None;
     render(&mut surface, &mut app);
@@ -604,6 +607,56 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     assert!(host.model.peer.log().is_empty() && host.model.canvas.pixels() == app.picture().pixels());
 }
 
+/// A polygon that somebody leaves open hides no pen and no eraser, whoever holds it.
+#[test]
+fn an_unfinished_shape_hides_nobody_s_pen() {
+    use libcollab::wire::Presence;
+    let corners = [(100, 40), (600, 60), (560, 380), (80, 300)];
+    let path = [(200, 100), (420, 180), (300, 260)];
+    let sent = |tool: usize, width: i32, texture, color, points: &[Point]| Presence {
+        at: None, tool: tool as u8, width: width as u8, style: 1, color, texture, points: points.iter().map(|&(x, y)| (x as i16, y as i16)).collect(),
+    };
+    let blue = [20, 60, 230];
+    for (mine, (tool, texture)) in [true, false].into_iter().flat_map(|mine| [(0, 0), (1, 1), (1, 3), (1, 4), (1, 10), (6, 0)].map(|pen| (mine, pen))) {
+        // The canvas has the pen's own paint already, so what the polygon would hide is no change of it.
+        let paint = Paint { texture, color: [220, 40, 50] };
+        let pen = stroke::Stroke { tool, width: 21, style: canvas::shape::Style::Filled, paint, points: &path };
+        let mut image = Canvas::new(WIDTH, HEIGHT);
+        image.stroke(&path[..2], 21, pen.ink());
+        let mut app = App::new(image.clone());
+        let mut host = collab::Core::host("Father", image, WIDTH, HEIGHT);
+        let mut guest = collab::Core::join("Child");
+        host.connect(7);
+        for _ in 0..4 { carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
+        let r = app.layout.canvas(WIDTH, HEIGHT);
+        let place = cursors::Place { image: (r.x, r.y), view: app.layout.view(window_size().0 as i32, window_size().1 as i32), scale: 1 };
+        app.styles = [Some(canvas::shape::Style::Filled); 10];
+        app.widths = [21; 10];
+        if mine {
+            (app.tool, app.texture, app.selected_color, app.stroke) = (tool, texture, Some(paint.color), Some(path.to_vec()));
+            guest.show(sent(9, 1, 0, blue, &corners));
+        } else {
+            (app.tool, app.selected_color, app.stroke) = (9, Some(blue), Some(corners.to_vec()));
+            guest.show(sent(tool, 21, texture, paint.color, &path));
+        }
+        carry(&mut guest, 1, &mut host, 7);
+        app.cursors.step(std::time::Instant::now(), &mut host.model, place, |_| 0);
+        let mut shown = window();
+        render(&mut shown, &mut app);
+        let pixel = |x: i32, y: i32| shown.pixels[(r.y + y) as usize * shown.width + (r.x + x) as usize];
+        let whole = (0..WIDTH as i32, 0..HEIGHT as i32);
+        let rows = canvas::shape::stroke(&path, 21, pen.ink(), &whole);
+        assert!(rows.iter().map(|(_, x)| x.len()).sum::<usize>() > 5000);
+        let hidden = |c: Color| c == Color::rgb(blue[0], blue[1], blue[2]);
+        for (x, y) in rows.iter().flat_map(|(y, x)| x.clone().map(move |x| (x, *y))) {
+            let c = pen.ink().fill(x, y);
+            // What moves shows a shade of its color.
+            assert!(if texture == 10 { !hidden(pixel(x, y)) } else { pixel(x, y) == Color::rgb(c[0], c[1], c[2]) }, "tool {tool}, texture {texture}, mine {mine}: ({x}, {y})");
+        }
+        assert!(hidden(pixel(500, 300)), "the polygon shows round it");
+    }
+}
+
 #[test]
 fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
     use std::time::{Duration, Instant};
@@ -677,7 +730,6 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         (app.tool, app.texture, app.stroke, app.damage) = (tool, texture, Some(vec![(620, 60), (700, 90), (660, 120)]), None);
         app.image = Canvas::new(WIDTH, HEIGHT);
         render(&mut kept, &mut app);
-        let expected = app.picture().preview(app.stroke.as_ref().unwrap(), |canvas, points| app.draw_stroke(canvas, points));
-        assert_canvas(&kept, &expected);
+        assert_canvas(&kept, &finished(&app));
     }
 }

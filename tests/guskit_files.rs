@@ -60,7 +60,7 @@ fn a_png_brings_the_movement_back_and_every_other_program_sees_a_picture() {
     assert!(files::decode("x.png", &png, 0, 0).unwrap().0.same(&canvas));
     // An opener that crops it, or shows it on a larger canvas, takes the layer along.
     let (larger, _) = files::decode("x.png", &png, 100, 60).unwrap();
-    assert_eq!(larger.region(0, 0, 90, 50).materials(), canvas.materials());
+    assert!(larger.dimensions() == (100, 60) && larger.materials().unwrap().chunks_exact(100).take(50).flat_map(|row| &row[..90]).eq(canvas.materials().unwrap()));
     // Without the chunk it is the still picture, as a BMP is.
     let still = canvas.still();
     assert!(still != canvas.pixels() && libimg::png::decode(&png).unwrap().pixels.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).eq(still.iter().copied()));

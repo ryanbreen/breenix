@@ -42,6 +42,11 @@ When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)). What somebody drew or wrote just before
 the end, which the host had not answered yet, stays in that person's drawing.
+A stroke, a polygon, or a text that was still in progress can be finished, and
+Undo goes on taking back that person's own steps, also those from the session.
+
+New in a session begins a new drawing for everybody. What somebody else still
+has in hand stays with the old one, in that person's `Gus Kit Versions`.
 
 A shape is the same pixels on every side ([Lines and shapes in Gus Kit](guskit-shapes.md)).
 Everybody sees the same textures, and lava and slime move on every side

@@ -298,7 +298,7 @@ impl App {
     fn canvas(&self) -> &Canvas { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| &s.core.model.canvas) }
     fn undo_depth(&self) -> usize { self.session.as_ref().map_or_else(||self.history.undo_depth(),|s|s.core.model.undo_depth()) }
     /// Undo takes back a polygon's corner before anything on the drawing.
-    fn can_undo(&self) -> bool { self.session.is_some() || self.polygon.is_some() || self.undo_depth() > 0 }
+    fn can_undo(&self) -> bool { !self.can_start_session() || self.polygon.is_some() || self.undo_depth() > 0 }
     fn redo_depth(&self) -> usize { if self.session.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str { if !self.message.is_empty() && (!matches!(self.message.as_str(), SAVED | SAVED_STILL) || !self.dirty()) { &self.message } else { self.session.as_ref().map_or("",|s|s.core.model.status.as_str()) } }
     /// What the status line's text is. A session's own news and work under way are notes; what is
@@ -329,18 +329,23 @@ impl App {
         let image = self.whole().clone();
         self.keeper.keep(&image, self.file.as_deref(), Instant::now());
     }
-    /// Keep the drawing that somebody in the session cleared for a new one, and the last state of a
-    /// session that ended.
-    fn keep_session(&mut self) {
-        let Some(session) = &mut self.session else { return };
+    /// Keep the drawing that somebody in the session cleared for a new one, with what this user has in
+    /// hand on it if somebody else did, and the last state of a session that ended. Returns whether there was a new one.
+    fn keep_session(&mut self) -> bool {
+        let Some(session) = &mut self.session else { return false };
         let ended = session.core.model.state == "disconnected";
-        if let Some(image) = session.core.model.cleared.take() {
+        let (own, cleared) = (session.core.model.id, session.core.model.cleared.take());
+        let new = cleared.is_some();
+        if let Some((by, mut image)) = cleared {
+            // What is in hand at this user's own New was begun after it.
+            if Some(by) != own { for op in self.let_go().0.iter().flatten() { collab::draw(&mut image, op); } }
             if image.digest() != self.clean { self.keeper.keep(&image, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
             // The file holds the drawing that was cleared: a save of the new one asks.
             self.known = None;
         }
         if ended { self.keep(); }
+        new
     }
     /// The minute's copy, and what the last one brought; whether the status line changed.
     fn keep_up(&mut self) -> bool {
@@ -394,7 +399,7 @@ impl App {
                     session.core.model.cleared = None;
                 } else { self.history.push(blank); }
                 self.keeper.next_drawing();
-                self.file = None; self.known = None; self.stroke = None; self.message.clear();
+                self.file = None; self.known = None; self.message.clear();
                 self.layout.scroll.set_offset(0, 0);
             }
             unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
@@ -753,38 +758,44 @@ impl App {
     /// The stroke goes on to `point`, or the shape's other end does, with Shift where it stays regular.
     fn reach(&mut self, point: Point) {
         self.aim = point;
-        let (tool, shift, size) = (self.tool, self.picking.held.shift, (self.width, self.height));
+        let (tool, shift, size) = (self.tool, self.regular(), (self.width, self.height));
         let Some(stroke) = &mut self.stroke else { return };
         if matches!(tool, 0 | 1 | 5 | 6) { return stroke.push(point); }
         stroke.truncate(1);
         stroke.push(if shift { regular(tool, stroke[0], point, size) } else { point });
     }
-    /// Shift went down or up; returns whether what is being drawn follows it.
-    fn turn(&mut self) -> bool {
-        let shape = self.stroke.as_ref().is_some_and(|points| !self.stroke_of(points).freehand());
-        if shape { self.reach(self.aim); }
-        let (shift, size) = (self.picking.held.shift, (self.width, self.height));
+    /// Whether Shift keeps what is being drawn regular. With Command it is a part of a shortcut.
+    fn regular(&self) -> bool { self.picking.held.shift && !self.picking.held.primary }
+    /// Those keys are down now; returns whether what is being drawn follows them.
+    fn hold(&mut self, held: Held) -> bool {
+        self.picking.held = held;
+        let before = self.drawing().map(<[Point]>::to_vec);
+        if self.stroke.as_ref().is_some_and(|points| self.stroke_of(points).is_shape()) { self.reach(self.aim); }
+        let (shift, size) = (self.regular(), (self.width, self.height));
         if let Some(polygon) = &mut self.polygon { polygon.turn(shift, size); }
-        shape || self.polygon.is_some()
+        before.as_deref() != self.drawing()
     }
-    fn finish_stroke(&mut self) { if let Some(points) = self.stroke.take() { self.put(&points); } }
-    /// Draw what the tool draws with those points: one step of undo.
-    fn put(&mut self, points: &[Point]) {
+    /// What the tool draws with those points.
+    fn ops(&self, points: &[Point]) -> Vec<DrawOp> {
         let Chosen { tool, width, style } = self.chosen();
-        let ops = collab::stroke(tool, width, style, self.paint(), points);
-        if let Some(session) = &mut self.session {
-            session.core.submit_stroke(ops);
-            return;
-        }
-        let image = self.canvas().preview(points, |image, points| self.draw_stroke(image, points));
-        self.drew(image);
+        collab::stroke(tool, width, style, self.paint(), points)
     }
-    /// The polygon becomes a part of the drawing, closed. One corner alone is none, and goes.
-    fn place_polygon(&mut self) {
-        let Some(polygon) = self.polygon.take() else { return };
+    fn take_stroke(&mut self) -> Vec<DrawOp> { self.stroke.take().map_or_else(Vec::new, |points| self.ops(&points)) }
+    /// The polygon as a part of the drawing, closed. One corner alone is none, and goes.
+    fn take_polygon(&mut self) -> Vec<DrawOp> {
+        let Some(polygon) = self.polygon.take() else { return Vec::new() };
         if self.message == CORNERS { self.message.clear(); }
         let corners = polygon.finished();
-        if corners.len() > 1 { self.put(&corners); }
+        if corners.len() > 1 { self.ops(&corners) } else { Vec::new() }
+    }
+    fn finish_stroke(&mut self) { let ops = self.take_stroke(); self.put(ops); }
+    fn place_polygon(&mut self) { let ops = self.take_polygon(); self.put(ops); }
+    /// Draw those on the drawing: one step of undo.
+    fn put(&mut self, ops: Vec<DrawOp>) {
+        if ops.is_empty() { return; }
+        if let Some(session) = &mut self.session { return session.core.submit_stroke(ops); }
+        let image = self.canvas().preview(&[], |image, _| for op in &ops { collab::draw(image, op); });
+        self.drew(image);
     }
     /// The polygon's last corner goes, and with the first one the polygon.
     fn take_back(&mut self) {
@@ -792,17 +803,28 @@ impl App {
         self.polygon = None;
         if self.message == CORNERS { self.message.clear(); }
     }
-    /// What is in hand becomes a part of the drawing: a stroke whose button is still down, a polygon
-    /// that is not closed, and a text. Returns false if the text cannot; what was asked for must not go
-    /// on without it.
+    /// Take what is in hand out of it, each thing as what draws it: a stroke whose button is still down, a
+    /// polygon that is not closed, and a text. Returns with them whether that is all: a text that cannot
+    /// be drawn stays in hand, and the status line says why. All that ends an edit goes through here, for
+    /// the drawing (`place_all`) or for the one that somebody's New took away (`keep_session`).
+    fn let_go(&mut self) -> (Vec<Vec<DrawOp>>, bool) {
+        let mut hand = vec![self.take_stroke(), self.take_polygon()];
+        let text = self.text.as_ref().map_or(Ok(Vec::new()), |text| text.ops(self.paint()));
+        match text {
+            Ok(ops) => { self.text = None; hand.push(ops); (hand, true) }
+            Err(why) => { self.message = why.into(); (hand, false) }
+        }
+    }
+    /// What is in hand becomes a part of the drawing. Returns false if a text cannot; what was asked for
+    /// must not go on without it.
     fn place_all(&mut self) -> bool {
-        self.finish_stroke();
-        self.place_polygon();
-        self.place_text()
+        let (hand, all) = self.let_go();
+        for ops in hand { self.put(ops); }
+        all
     }
     /// The left button and the pointer over the image while the Polygon tool is chosen.
     fn corner_at(&mut self, input: &InputState, x: i32, y: i32) {
-        let (on, shift, size) = (self.point(x, y), self.picking.held.shift, (self.width, self.height));
+        let (on, shift, size) = (self.point(x, y), self.regular(), (self.width, self.height));
         let Some(polygon) = &mut self.polygon else {
             let ready = self.session.as_ref().is_none_or(|s| s.core.model.state == "connected");
             if let Some(point) = on.filter(|_| input.mouse_pressed && ready) {
@@ -838,18 +860,6 @@ impl App {
             if color != [255; 3] && !self.recent.contains(&color) { self.recent.copy_within(0..7, 1); self.recent[0] = color; }
         }
     }
-    /// The text that is being written becomes a part of the drawing. Returns false if it cannot: it
-    /// is still being written then, and what was asked for must not go on without it.
-    fn place_text(&mut self) -> bool {
-        let Some(text) = &self.text else { return true };
-        let ops = match text.ops(self.paint()) { Ok(ops) => ops, Err(why) => { self.message = why.into(); return false; } };
-        self.text = None;
-        if ops.is_empty() { return true; }
-        if let Some(session) = &mut self.session { session.core.submit_stroke(ops); return true; }
-        let image = self.canvas().preview(&[], |image, _| for op in &ops { collab::draw(image, op); });
-        self.drew(image);
-        true
-    }
     /// The left button and the pointer over the image while the Text tool is chosen. A press beside
     /// the text that is being written places it, and one with none there starts one.
     fn write_at(&mut self, input: &InputState, x: i32, y: i32) {
@@ -861,12 +871,14 @@ impl App {
             if let Some(text) = &mut self.text { if input.mouse_down { text.drag(at, &self.faces); } else { text.release(); } }
             return;
         }
-        if on.is_none() || self.session.as_ref().is_some_and(|s| s.core.model.state != "connected") { return; }
+        if on.is_none() { return; }
         let f = self.text.as_ref().map(Text::frame);
         let inside = f.map(|f| at.0 >= f.x && at.0 < f.x + f.w && at.1 >= f.y && at.1 < f.y + f.h);
         match (&mut self.text, inside) {
             (Some(text), Some(true)) => text.press(input.time_ms, at, self.picking.held.shift),
-            (Some(_), _) => { self.place_text(); }
+            (Some(_), _) => { self.place_all(); }
+            // A text goes on after the end of its session, and no other one begins.
+            _ if self.session.as_ref().is_some_and(|s| s.core.model.state != "connected") => {}
             _ => {
                 self.text = Text::new(at, (self.width, self.height), &self.faces, self.font, self.letters);
                 if self.text.is_none() { self.message = "This machine has none of Gus Kit's fonts".into(); }
@@ -1011,7 +1023,18 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     if let Some((d, _)) = &app.asking { children.extend(node::dialog(d.tree_nodes("replace", Some("root"), app.logical_window()), "replace", &[], serde_json::Value::Null, l.scale)); }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
+/// The keys that only change what others mean: Control, Shift, Alt, and Command.
+fn is_modifier(keycode: u32) -> bool { matches!(keycode, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) }
 fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) -> Handled {
+    // Shift keeps what is being drawn regular from the moment it goes down, and counts for a click in the
+    // picker and for its next key, as Command does.
+    let turned = match delivered.event {
+        Event::KeyPress { keycode, modifiers, .. } => app.hold(Held {
+            shift: modifiers.shift || matches!(keycode, 42 | 54), primary: modifiers.ctrl || modifiers.logo || matches!(keycode, 29 | 97 | 125 | 126),
+        }),
+        Event::KeyRelease { modifiers, .. } => app.hold(Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo }),
+        _ => false,
+    };
     if app.file_busy() {
         let escape = delivered.event.key_input().is_some_and(|input| input.key == libbui::Key::Escape);
         if escape && app.file_io.cancel_open() {
@@ -1023,10 +1046,11 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 app.message = format!("{}: file operation already in progress", app.file_io.status().unwrap_or("File operation")); Handled::Redraw
             }
             Event::PointerCancel | Event::MouseButton { pressed: false, .. } => {
-                let before = app.look();
+                let (before, drawn) = (app.look(), app.stroke.is_some());
                 app.panel.leave();
                 app.jiggle.held = None;
-                if app.stroke.take().is_some() || before != app.look() { Handled::Redraw } else { Handled::NoChange }
+                app.finish_stroke();
+                if drawn || before != app.look() { Handled::Redraw } else { Handled::NoChange }
             }
             _ => Handled::NoChange,
         };
@@ -1034,17 +1058,8 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
     match delivered.event {
         Event::CloseRequested => app.request_quit(),
         Event::KeyPress { ascii, keycode, modifiers, .. } => {
-            // Shift or Command held for a click in the picker, and for its next key.
-            app.picking.held = Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo };
             app.picking.chord = None;
-            // Shift keeps what is being drawn regular from the moment it goes down.
-            if matches!(keycode, 42 | 54) {
-                app.picking.held.shift = true;
-                return if app.turn() { Handled::Redraw } else { Handled::NoChange };
-            }
-            if matches!(keycode, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
-                return Handled::NoChange;
-            }
+            if is_modifier(keycode) { return if turned { Handled::Redraw } else { Handled::NoChange }; }
             if let Some(dialog) = app.dialog_mut() {
                 let Some(mut input) = delivered.event.key_input() else { return Handled::NoChange };
                 // Typed text reaches a field as Event::Text; a press brings keys and shortcuts.
@@ -1100,14 +1115,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             if app.picking.chord.take().is_some_and(|c| c == *text) || text.chars().all(char::is_control) { return Handled::NoChange; }
             if !app.text.as_mut().is_some_and(|t| t.type_in(text, &app.faces)) { return Handled::NoChange; }
         },
-        Event::KeyRelease { modifiers, .. } if app.picker.is_some() => {
-            app.picking.held = Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo };
-            return Handled::NoChange;
-        },
-        Event::KeyRelease { keycode: 42 | 54, modifiers } => {
-            app.picking.held.shift = modifiers.shift;
-            if !app.turn() { return Handled::NoChange; }
-        },
+        Event::KeyRelease { .. } => if !turned { return Handled::NoChange; },
         Event::Scroll { delta_y, .. } if app.picker.is_some() => {
             let picker = app.picker.as_mut().unwrap();
             let event = picker.wheel(delta_y);
@@ -1176,12 +1184,14 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
         // A drag goes on outside the window until its release.
         Event::PointerLeave { .. } if app.panel.down => return Handled::NoChange,
         Event::PointerLeave { .. } | Event::PointerCancel => {
-            let before = app.look();
+            let (before, drawn) = (app.look(), app.stroke.is_some());
             app.panel.leave();
             app.jiggle.held = None;
             if let Some(text) = &mut app.text { text.release(); }
             if let Some(polygon) = &mut app.polygon { polygon.let_go(); }
-            if app.stroke.take().is_none() && before == app.look() { return Handled::NoChange; }
+            // A stroke whose pointer is taken away ends where it is.
+            app.finish_stroke();
+            if !drawn && before == app.look() { return Handled::NoChange; }
         },
         _ => return Handled::NoChange,
     }
@@ -1496,7 +1506,7 @@ fn main() {
             if session.core.model.status != status { app.message.clear(); }
             app.width=session.core.model.width(); app.height=session.core.model.height();
         }
-        if collaborating { app.keep_session(); }
+        if collaborating && app.keep_session() { invalidate(&mut app, &mut redraw, None); }
         if session_changed {
             app.show_text();
             let delta = if menu.is_open() || app.covered() { None }
@@ -1967,6 +1977,177 @@ mod tests {
         pointer.send(&mut app, Event::CloseRequested);
         assert!(app.confirm.is_some() && app.dirty() && app.undo_depth() == 1);
     }
+    /// An app in somebody else's session, and the host's side of it.
+    fn joined(app: &mut App) -> collab::Core {
+        let mut host = collab::Core::host("Father", Canvas::new(app.width, app.height), app.width, app.height);
+        host.connect(7);
+        app.session = Some(collab::session_fixture(collab::Core::join("Child")));
+        exchange(app, &mut host);
+        host
+    }
+    fn exchange(app: &mut App, host: &mut collab::Core) {
+        for _ in 0..3 {
+            let core = &mut app.session.as_mut().unwrap().core;
+            carry(core, 1, host, 7);
+            carry(host, 7, core, 1);
+        }
+    }
+    /// What was begun in a session and finished after its end is a step of undo like any other, and so
+    /// is what this user drew before that.
+    #[test]
+    fn what_is_finished_after_a_session_ends_can_be_undone() {
+        let undo = Modifiers { ctrl: true, ..Modifiers::default() };
+        for what in ["polygon", "stroke", "text"] {
+            let (mut app, mut pointer) = writing_app();
+            let l = app.layout;
+            let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+            let mut host = joined(&mut app);
+            app.choose(Choice::Tool(1));
+            pointer.click(&mut app, at(300, 300));
+            exchange(&mut app, &mut host);
+            // The host has not answered this one when the session ends.
+            pointer.click(&mut app, at(400, 300));
+            let before = app.whole().digest();
+            match what {
+                "polygon" => {
+                    app.choose(Choice::Tool(POLYGON));
+                    app.choose(Choice::Style(Style::Filled));
+                    for (x, y) in [(50, 50), (150, 60), (120, 140)] { pointer.move_to(&mut app, at(x, y)); pointer.click(&mut app, at(x, y)); }
+                }
+                "stroke" => {
+                    pointer.button(&mut app, true, at(20, 20));
+                    for x in 21..60 { pointer.move_to(&mut app, at(x, 20)); }
+                }
+                _ => {
+                    app.choose(Choice::Tool(TEXT));
+                    pointer.click(&mut app, at(40, 60));
+                    for (key, text) in [(35, "h"), (23, "i")] { pointer.key(&mut app, key, text, Modifiers::default()); }
+                }
+            }
+            app.session.as_mut().unwrap().core.closed(1, "disconnected");
+            assert_eq!(app.canvas().digest(), before, "{what}");
+            match what {
+                "polygon" => pointer.key(&mut app, 28, "", Modifiers::default()),
+                "stroke" => pointer.button(&mut app, false, at(60, 20)),
+                _ => pointer.click(&mut app, at(400, 200)),
+            }
+            assert!(app.polygon.is_none() && app.stroke.is_none() && app.text.is_none() && app.canvas().digest() != before, "{what}");
+            let blank = Canvas::new(app.width, app.height).digest();
+            for (left, digest) in [(2, Some(before)), (1, None), (0, Some(blank))] {
+                assert!(app.can_undo(), "{what}");
+                pointer.key(&mut app, 44, "z", undo);
+                assert!(digest.is_none_or(|digest| app.canvas().digest() == digest), "{what}: an undo with {left} left");
+                assert_eq!(app.undo_depth(), left, "{what}");
+            }
+            assert!(!app.can_undo(), "Undo is offered only while there is something to take back");
+        }
+    }
+    /// Somebody else's New takes the drawing away from under what is in hand, which stays with that
+    /// drawing among the versions, and none of it comes to the new one.
+    #[test]
+    fn another_s_new_leaves_what_is_in_hand_with_the_drawing_it_was_begun_on() {
+        let dir = std::env::temp_dir().join(format!("guskit-another-new-{}", std::process::id()));
+        for what in ["polygon", "stroke", "text"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let (mut app, mut pointer) = writing_app();
+            app.keeper = Keeper::new(dir.join(versions::FOLDER));
+            let l = app.layout;
+            let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+            let mut host = joined(&mut app);
+            app.choose(Choice::Tool(1));
+            pointer.click(&mut app, at(300, 300));
+            exchange(&mut app, &mut host);
+            // What the old drawing is with it, as finishing it would have made it.
+            let mut alone = canvas_area_app(1);
+            alone.history.push(app.canvas().clone());
+            alone.faces = Faces::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts"));
+            for app in [&mut app, &mut alone] {
+                match what {
+                    "polygon" => {
+                        app.choose(Choice::Tool(POLYGON));
+                        for (x, y) in [(50, 50), (150, 60), (120, 140)] { pointer.move_to(app, at(x, y)); pointer.click(app, at(x, y)); }
+                    }
+                    "stroke" => {
+                        app.choose(Choice::Tool(1));
+                        pointer.button(app, true, at(20, 20));
+                        pointer.move_to(app, at(60, 30));
+                    }
+                    _ => {
+                        app.choose(Choice::Tool(TEXT));
+                        pointer.click(app, at(40, 60));
+                        for (key, text) in [(35, "h"), (23, "i")] { pointer.key(app, key, text, Modifiers::default()); }
+                    }
+                }
+            }
+            alone.place_all();
+            host.submit(DrawOp::Clear);
+            exchange(&mut app, &mut host);
+            app.keep_session();
+            assert!(app.polygon.is_none() && app.stroke.is_none() && app.text.is_none() && app.message.is_empty(), "{what}");
+            app.choose(Choice::Tool(3));
+            exchange(&mut app, &mut host);
+            assert!(app.canvas().is_blank() && host.model.canvas.is_blank(), "{what} came to the new drawing");
+            app.keeper.finish().unwrap();
+            let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| {
+                let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(e.unwrap().path()).run() else { panic!() };
+                image.digest()
+            }).collect();
+            assert_eq!(kept, [alone.canvas().digest()], "{what}");
+            // This user's own New comes back from the host while the next polygon is begun already.
+            app.perform(unsaved::Pending::New);
+            app.choose(Choice::Tool(POLYGON));
+            pointer.click(&mut app, at(50, 50));
+            exchange(&mut app, &mut host);
+            assert!(app.keep_session() && app.polygon.is_some());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A Shift that is a part of a shortcut does not turn what is being drawn, whichever of its keys goes
+    /// down first.
+    #[test]
+    fn a_shortcut_s_shift_leaves_what_is_being_drawn_as_it_is() {
+        let of = |shift, logo| Modifiers { shift, logo, ..Modifiers::default() };
+        // The keys of Command Shift S, each with what is held then.
+        let first = [(125, of(false, true)), (42, of(true, true)), (31, of(true, true))];
+        let last = [(42, of(true, false)), (125, of(true, true)), (31, of(true, true))];
+        // One whose Command key somebody else took.
+        let unheard = [(42, of(true, false)), (31, of(true, true))];
+        for keys in [&first[..], &last[..], &unheard[..]] {
+            for tool in [2, 3, POLYGON] {
+                let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+                let l = app.layout;
+                let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+                app.choose(Choice::Tool(tool));
+                pointer.button(&mut app, true, at(100, 100));
+                pointer.move_to(&mut app, at(300, 130));
+                for &(key, modifiers) in keys { pointer.key(&mut app, key, if key == 31 { "s" } else { "" }, modifiers); }
+                let mut drawn = Canvas::new(app.width, app.height);
+                drawn.shape(&canvas::shape::Shape::new(tool, Style::Outline, 1, &[(100, 100), (300, 130)]), app.paint());
+                assert!(app.picker.is_some() && app.canvas().same(&drawn), "tool {tool}, {keys:?}");
+            }
+        }
+        // Let go of, Command leaves Shift to the shape again.
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        let l = app.layout;
+        app.choose(Choice::Tool(3));
+        pointer.button(&mut app, true, (l.canvas_x + 100, l.canvas_y + 100));
+        pointer.move_to(&mut app, (l.canvas_x + 200, l.canvas_y + 130));
+        for (key, modifiers) in &first[..2] { pointer.key(&mut app, *key, "", *modifiers); }
+        assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), (200, 130)][..]));
+        pointer.send(&mut app, Event::KeyRelease { keycode: 125, modifiers: of(true, false) });
+        assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), (200, 200)][..]));
+    }
+    /// A pointer that is taken away in the middle of a stroke, as when the window is minimized, ends the
+    /// stroke where it is.
+    #[test]
+    fn a_stroke_whose_pointer_is_taken_away_stays() {
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        let l = app.layout;
+        pointer.button(&mut app, true, (l.canvas_x + 10, l.canvas_y + 10));
+        pointer.move_to(&mut app, (l.canvas_x + 40, l.canvas_y + 10));
+        pointer.send(&mut app, Event::PointerCancel);
+        assert!(app.stroke.is_none() && app.undo_depth() == 1 && app.dirty());
+    }
     #[test]
     fn shift_keeps_sides_at_steps_of_45_degrees_and_a_rectangle_square() {
         let l = canvas_area_app(1).layout;
@@ -2002,7 +2183,7 @@ mod tests {
             pointer.move_to(&mut app, at(90, 60));
             if let Some((code, text)) = key { pointer.key(&mut app, code, text, Modifiers::default()); }
             pointer.button(&mut app, false, at(90, 60));
-            stroke::Stroke { tool: 0, width: if texture == 0 { 1 } else { 5 }, style: Default::default(), paint: canvas::textures::Paint { texture, color: [200, 30, 60] }, points: &[(50, 50), (90, 60)] }.draw(&mut ground);
+            ground.stroke(&[(50, 50), (90, 60)], if texture == 0 { 1 } else { 5 }, canvas::textures::Paint { texture, color: [200, 30, 60] });
             assert!(app.canvas().same(&ground), "texture {texture}, key {key:?}");
             assert_eq!(app.undo_depth(), 2);
         }

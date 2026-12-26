@@ -28,8 +28,6 @@ pub struct Run { pub x: usize, pub y: usize, pub width: usize, pub color: Color,
 pub struct Canvas {
     width: usize,
     height: usize,
-    /// Where its first pixel lies on the drawing it is a part of, which the textures are fixed to.
-    origin: Point,
     pixels: Arc<Vec<u8>>,
     layer: Option<Layer>,
     digest: OnceCell<[u8; 32]>,
@@ -40,7 +38,6 @@ impl Canvas {
         Self {
             width,
             height,
-            origin: (0, 0),
             layer: None,
             pixels: Arc::new(vec![
                 255;
@@ -189,24 +186,6 @@ impl Canvas {
             }
         }
     }
-    /// Copy a bounded patch for a temporary stroke preview, preserving RGB bytes.
-    pub fn region(&self, x: usize, y: usize, width: usize, height: usize) -> Self {
-        assert!(x <= self.width && width <= self.width - x);
-        assert!(y <= self.height && height <= self.height - y);
-        let mut patch = Self::new(width, height);
-        for row in 0..height {
-            let start = ((y + row) * self.width + x) * 3;
-            patch.pixels_mut()[row * width * 3..(row + 1) * width * 3]
-                .copy_from_slice(&self.pixels[start..start + width * 3]);
-        }
-        patch.origin = (self.origin.0 + x as i32, self.origin.1 + y as i32);
-        if let Some(cells) = self.materials() {
-            let mut part = Vec::with_capacity(width * height);
-            for row in y..y + height { part.extend_from_slice(&cells[row * self.width + x..][..width]); }
-            patch.set_materials(part);
-        }
-        patch
-    }
     pub fn preview(&self, points: &[Point], draw: impl FnOnce(&mut Self, &[Point])) -> Self {
         let mut image = self.clone();
         draw(&mut image, points);
@@ -244,35 +223,28 @@ impl Canvas {
         }
         if layer.count == 0 { self.layer = None; }
     }
-    /// Paint some neighboring pixels of one row, which `Paint::fill` colors, at their place on the drawing.
+    /// Paint some neighboring pixels of one row, which `Paint::fill` colors.
     fn paint_row(&mut self, (y, columns): Row, paint: Paint) {
-        let (x, y, count) = ((columns.start - self.origin.0) as usize, (y - self.origin.1) as usize, columns.len());
-        let first = y * self.width + x;
-        let (cells, colors) = (first..first + count, first * 3..(first + count) * 3);
+        let first = y as usize * self.width + columns.start as usize;
+        let cells = first..first + columns.len();
+        let colors = cells.start * 3..cells.end * 3;
         if let Some(color) = paint.solid() {
             if self.pixels[colors.clone()].chunks_exact(3).any(|c| c != color) {
                 for pixel in self.pixels_mut()[colors].chunks_exact_mut(3) { pixel.copy_from_slice(&color); }
             }
         } else {
-            for (i, x) in columns.enumerate() { self.put((first % self.width + i) as i64, y as i64, paint.fill(x, y as i32 + self.origin.1)); }
+            for x in columns { self.put(x.into(), y.into(), paint.fill(x, y)); }
         }
         if self.layer.is_some() || paint.material() != 0 { for i in cells { self.set_material(i, paint.material()); } }
     }
-    /// The part of the drawing that it is.
-    fn within(&self) -> Within {
-        let (x, y) = self.origin;
-        (x..x + self.width as i32, y..y + self.height as i32)
-    }
-    /// Where points of its own lie on the drawing.
-    fn placed(&self, points: &[Point]) -> Vec<Point> { points.iter().map(|&(x, y)| (x + self.origin.0, y + self.origin.1)).collect() }
+    fn within(&self) -> Within { (0..self.width as i32, 0..self.height as i32) }
     /// Paint along a path, with a round pen that is `width` pixels wide.
     pub fn stroke(&mut self, points: &[Point], width: i32, paint: Paint) {
-        for row in shape::stroke(&self.placed(points), width, paint, &self.within()) { self.paint_row(row, paint); }
+        for row in shape::stroke(points, width, paint, &self.within()) { self.paint_row(row, paint); }
     }
     /// Paint a line or a shape.
     pub fn shape(&mut self, shape: &Shape, paint: Paint) {
-        let points = self.placed(shape.points);
-        for (paint, rows) in (Shape { points: &points, ..*shape }).layers(paint, &self.within()) {
+        for (paint, rows) in shape.layers(paint, &self.within()) {
             for row in rows { self.paint_row(row, paint); }
         }
     }
@@ -302,12 +274,8 @@ impl Canvas {
         let (x, y) = (x as usize, y as usize);
         let cell = |c: &Self, i: usize| c.materials().map_or(0, |cells| cells[i]);
         let kind = cell(self, y * self.width + x);
-        let place = |(x, y): (usize, usize), origin: Point| (x as i32 + origin.0, y as i32 + origin.1);
-        let origin = self.origin;
         let now = if kind == 0 {
-            // The guess looks at places on the drawing, as the textures do.
-            let (ox, oy) = (origin.0 as usize, origin.1 as usize);
-            textures::guess((ox..ox + self.width, oy..oy + self.height), |x, y| self.color(x - ox, y - oy), (x + ox, y + oy))
+            textures::guess((0..self.width, 0..self.height), |x, y| self.color(x, y), (x, y))
         } else {
             Paint::plain(self.color(x, y))
         };
@@ -319,7 +287,7 @@ impl Canvas {
         let (mut stack, mut specks) = (vec![(x, y)], Vec::new());
         while let Some((x, y)) = stack.pop() {
             let i = y * self.width + x;
-            let at = place((x, y), origin);
+            let at = (x as i32, y as i32);
             // The paper that shows through crayon is no edge: what lies past a speck of it counts.
             if cell(self, i) == kind && self.color(x, y) == now.fill(at.0, at.1) {
                 filled[i] = true;
@@ -334,7 +302,7 @@ impl Canvas {
                 (x, y + 1),
             ] {
                 if nx < self.width && ny < self.height && !core::mem::replace(&mut seen[ny * self.width + nx], true) {
-                    let at = place((nx, ny), origin);
+                    let at = (nx as i32, ny as i32);
                     if now.leaves(at.0, at.1) || cell(self, ny * self.width + nx) == kind && self.color(nx, ny) == now.fill(at.0, at.1) { stack.push((nx, ny)); }
                 }
             }
@@ -343,13 +311,13 @@ impl Canvas {
         for (x, y) in specks {
             let inside = |x: usize, y: usize| x >= self.width || y >= self.height || filled[y * self.width + x];
             if inside(x.wrapping_sub(1), y) && inside(x + 1, y) && inside(x, y.wrapping_sub(1)) && inside(x, y + 1) {
-                let at = place((x, y), origin);
+                let at = (x as i32, y as i32);
                 self.put_paint(x as i64, y as i64, paint.fill(at.0, at.1), material);
             }
         }
     }
     fn put_fill(&mut self, x: i32, y: i32, paint: Paint) {
-        self.put_paint(x.into(), y.into(), paint.fill(x + self.origin.0, y + self.origin.1), paint.material());
+        self.put_paint(x.into(), y.into(), paint.fill(x, y), paint.material());
     }
     /// Paint letters: `runs` say how much of each pixel, of 15, they cover, row by row of an area
     /// `width` wide that starts at `(x, y)`. The edge of what moves is a pixel's edge.
@@ -368,7 +336,7 @@ impl Canvas {
                     if level >= 8 { self.put_fill(px, py, paint); }
                     continue;
                 }
-                let (over, under) = (paint.fill(px + self.origin.0, py + self.origin.1), self.color(px as usize, py as usize));
+                let (over, under) = (paint.fill(px, py), self.color(px as usize, py as usize));
                 let part = u16::from(level);
                 self.put(px.into(), py.into(), core::array::from_fn(|c| ((u16::from(over[c]) * part + u16::from(under[c]) * (15 - part) + 7) / 15) as u8));
             }

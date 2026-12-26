@@ -24,8 +24,8 @@ pub struct Model {
     pub canvas: Canvas,
     pub status: String,
     pub id: Option<u8>,
-    /// The drawing before somebody began a new one, for the app to keep.
-    pub cleared: Option<Canvas>,
+    /// Who began a new drawing, and the one before it, for the app to keep.
+    pub cleared: Option<(u8, Canvas)>,
     /// `whole`, where it is not `canvas`, until either changes.
     ahead: OnceCell<Option<Canvas>>,
     width: usize,
@@ -121,14 +121,14 @@ impl Model {
             }
             _ => {}
         }
-        let apply = match &msg { Message::Apply { op, .. } => Some(op.clone()), _ => None };
-        let replay = matches!(msg, Message::SyncEnd) || apply == Some(DrawOp::Undo);
+        let apply = match &msg { Message::Apply { peer, op, .. } => Some((*peer, op.clone())), _ => None };
+        let replay = matches!(msg, Message::SyncEnd | Message::Apply { op: DrawOp::Undo, .. });
         self.ahead.take();
         self.peer.receive(msg).map_err(|_| "protocol")?;
         if replay {
             self.replay()?;
-        } else if let Some(op) = apply {
-            if op == DrawOp::Clear { self.cleared = Some(self.canvas.clone()); }
+        } else if let Some((peer, op)) = apply {
+            if op == DrawOp::Clear { self.cleared = Some((peer, self.canvas.clone())); }
             draw(&mut self.canvas, &op);
         }
         Ok(())
@@ -176,9 +176,17 @@ impl Model {
         self.status = format!("disconnected: {reason}");
         self.pointers.clear();
         // The host will not answer any more, and the drawing is this user's own now.
-        if let Some(canvas) = self.with_waiting() { self.canvas = canvas; }
+        let waiting: Vec<_> = self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect();
         self.ahead.take();
         self.peer.disconnect();
+        for (local, op) in waiting { self.log_alone(local, op); }
+    }
+    /// Once the session has ended, put an operation of this user's in the log, as the host did before: so
+    /// it is drawn, and an undo takes it back.
+    fn log_alone(&mut self, local: u32, op: DrawOp) {
+        let global = self.peer.log().len() as u64 + 1;
+        // A join that ended before the host's drawing came has nothing to draw again, and stays as it is.
+        let _ = self.receive(Message::Apply { global, peer: self.id.unwrap_or(0), local, op });
     }
 }
 
@@ -447,7 +455,6 @@ impl Core {
         self.model.ahead.take();
         if self.model.state == "disconnected" {
             // Nobody else has this drawing now.
-            draw(&mut self.model.canvas, &op);
             self.model
                 .peer
                 .receive(Message::Refused {
@@ -455,6 +462,7 @@ impl Core {
                     reason: b"disconnected".to_vec(),
                 })
                 .expect("new submission");
+            self.model.log_alone(id, op);
         } else if let Some(host) = &mut self.host {
             let out = host.submit(op);
             self.outputs(out);

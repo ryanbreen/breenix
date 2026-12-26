@@ -80,7 +80,7 @@ fn joints_are_closed_and_a_shape_past_the_edge_is_the_same_one_cut_off() {
                     whole.shape(&Shape::new(tool, style, width, points), paint);
                     let mut cut = Canvas::new(70, 50);
                     cut.shape(&Shape::new(tool, style, width, points), paint);
-                    assert_eq!(cut.pixels(), whole.region(0, 0, 70, 50).pixels(), "tool {tool}, {style:?}, {width} wide, texture {texture}");
+                    assert_eq!(cut.pixels(), whole.pixels().chunks_exact(260 * 3).take(50).flat_map(|row| &row[..70 * 3]).copied().collect::<Vec<_>>(), "tool {tool}, {style:?}, {width} wide, texture {texture}");
                 }
             }
         }
@@ -100,6 +100,21 @@ fn a_filled_star_whose_sides_cross_has_no_hole_and_an_edge_of_its_own() {
     let edge = canvas::textures::edge(blue);
     assert_eq!((at(&c, 100, 110), at(&c, 100, 75), at(&c, 100, 78)), ([40, 90, 230], edge, edge));
     assert!(filled.iter().all(|&(x, y)| at(&c, x as usize, y as usize) != [255; 3]));
+}
+/// A stroke goes to a session as one operation for each segment, so what one of spray paint costs must
+/// not grow with the canvas: these took more than 4 seconds when each looked at all of its pixels.
+#[test]
+fn a_segment_of_spray_paint_costs_what_it_covers_on_any_canvas() {
+    let paint = Paint { texture: 3, color: K };
+    let mut c = Canvas::new(2048, 2048);
+    let start = std::time::Instant::now();
+    for i in 0..4000 { c.stroke(&[(1000 + i % 40, 1000), (1003 + i % 40, 1002)], 5, paint); }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    // It is what one that goes through all of the points paints.
+    let mut whole = Canvas::new(2048, 2048);
+    for i in 0..40 { whole.stroke(&[(1000 + i, 1000), (1003 + i, 1002)], 5, paint); }
+    assert!(c.same(&whole));
 }
 #[test]
 fn line_bresenham() {
@@ -293,17 +308,6 @@ fn undo_and_redo_after_grow_preserve_all_states() {
 }
 
 #[test]
-fn preview_region_keeps_source_coordinates_and_leaves_the_base_unchanged() {
-    let mut base = Canvas::new(8, 8);
-    base.line((1, 2), (6, 2), K);
-    let before = base.pixels().to_vec();
-    let mut patch = base.region(1, 1, 4, 3);
-    assert_eq!(&patch.pixels()[4*3..8*3], &[1,2,3,1,2,3,1,2,3,1,2,3]);
-    patch.brush(&[(1,1),(2,1)], 5, [0;3]);
-    assert_eq!(base.pixels(), before);
-}
-
-#[test]
 fn cached_digests_and_retained_frames_follow_canvas_mutations() {
     let mut image = Canvas::new(24, 24);
     for edit in 0..9 {
@@ -336,7 +340,7 @@ fn cached_digests_and_retained_frames_follow_canvas_mutations() {
         assert_eq!(retained.digest(), image.digest());
         assert!(!image.render_changes(&retained, |_, _, _, _| panic!("unchanged snapshot redrawn")));
     }
-    let mut patch = image.region(0, 0, 4, 4);
+    let mut patch = Canvas::new(4, 4);
     let before = patch.digest();
     let preview = patch.preview(&[(0, 0)], |c, p| c.pencil(p, [7, 8, 9]));
     patch.clone_from(&preview);

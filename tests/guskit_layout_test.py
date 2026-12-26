@@ -85,13 +85,13 @@ def drawing(code, app):
     guskit = ROOT / 'userspace/programs/src/guskit'
     code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;')
     code = code.replace('// APP_METHODS', '// APP_METHODS\n' + '\n'.join(item(app, f'    fn {name}') for name in [
-        'paint(', 'chosen(', 'drawing(', 'stroke_of', 'draw_stroke(', 'draw_strokes(', 'strokes(', 'moving(', 'visible(', 'swatch(', 'prepare_living(']))
+        'paint(', 'chosen(', 'drawing(', 'stroke_of', 'draw_strokes(', 'draw_parts(', 'strokes(', 'moving(', 'visible(', 'swatch(', 'prepare_living(']))
     code = code.replace('shown:u32,', 'shown:u32,jiggle:Jiggle,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,polygon:Option<Polygon>,')
     code = code.replace('shown:0,', NO_TEXT) + TEXT
     cursors = source('userspace/programs/src/guskit/cursors.rs')
     return (code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs')
-            + '\n}\nuse {stroke::Stroke, canvas::{materials, shape::{Style, Within}, textures::{Paint, TEXTURES}}, living::{stacked, Fills, Kind}, panel::Well};\n'
-            + '\n'.join([item(cursors, 'pub fn overlap(')] + [item(app, f'fn {name}(') for name in ['within', 'kind', 'ground', 'textured']] + [next(line for line in app.splitlines() if line.startswith('const MARK:'))]))
+            + '\n}\nuse {stroke::Stroke, canvas::{materials, shape::Style, textures::{Paint, TEXTURES}}, living::{stacked, Fills, Kind}, panel::Well};\n'
+            + '\n'.join([item(cursors, 'pub fn overlap(')] + [item(app, f'fn {name}(') for name in ['kind', 'ground', 'textured']] + [next(line for line in app.splitlines() if line.startswith('const MARK:'))]))
 
 
 class GusKitLayout(unittest.TestCase):

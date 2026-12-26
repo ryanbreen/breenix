@@ -9,7 +9,7 @@
 //! What moves on the image (`super::living`) is drawn into the retained image once for each of its
 //! moments, so a frame shows the image as it does any other.
 use super::{
-    canvas::{materials, shape::{Style, Within}, textures::{Paint, TEXTURES}}, chrome, cursors::{color_of, overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, stacked, Fills, Kind},
+    canvas::{materials, shape::Style, textures::{Paint, TEXTURES}}, chrome, cursors::{color_of, overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, stacked, Fills, Kind},
     jiggle::OWN, layout::{LINES, SIZES}, node, panel::{Chosen, Well}, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Text, Theme,
     text::Face, ttf_font::{draw_text, text_width},
 };
@@ -50,9 +50,9 @@ impl App {
         let stroke = self.stroke_of(&points[from - 1..]);
         if stroke.freehand() { stroke.bounds((self.width, self.height)) } else { None }
     }
-    pub(super) fn draw_stroke(&self, image: &mut Canvas, points: &[Point]) { self.stroke_of(points).draw(image); }
-    /// Draw the strokes in progress over the image, which has its first pixel at `(x, y)`: the
-    /// others' and then the user's own, as far as the frame's damage reaches.
+    /// Draw the strokes in progress over the image, which has its first pixel at `(x, y)`, as far as the
+    /// frame's damage reaches. A shape can stay open for long, so the pens and the erasers show over all
+    /// shapes, whoever holds them. Of each the others' come first, and then the user's own.
     fn draw_strokes(&self, fb: &mut Surface, (x, y): (i32, i32)) {
         let (image, s) = (self.picture(), self.layout.scale);
         let size = image.dimensions();
@@ -60,42 +60,38 @@ impl App {
             let (x0, y0) = ((d.x - x).div_euclid(s), (d.y - y).div_euclid(s));
             Clip::new(x0, y0, (d.x + d.w - x).div_euclid(s) + 1 - x0, (d.y + d.h - y).div_euclid(s) + 1 - y0)
         });
-        // A line and a shape are drawn below, and so is a path in one color or material, all from their rows.
-        let (paths, strokes): (Vec<Stroke>, Vec<Stroke>) = self.strokes().filter(|stroke| !stroke.is_shape()).partition(|stroke| stroke.freehand() && stroke.ink().solid().is_some());
-        let area = strokes.iter().filter_map(|stroke| {
-            let bounds = stroke.bounds(size)?;
-            // What a fill reaches can depend on any pixel of the image.
-            let part = if stroke.tool == 5 { bounds } else { overlap(bounds, damaged) };
-            (!part.is_empty()).then_some(part)
-        }).reduce(union);
-        if let Some(area) = area {
-            let before = image.region(area.x as usize, area.y as usize, area.w as usize, area.h as usize);
-            let mut patch = before.clone();
-            for stroke in &strokes { stroke.draw_on(&mut patch, area); }
+        // What a fill reaches can depend on any pixel of the image.
+        for stroke in self.strokes().filter(|stroke| stroke.tool == 5) {
+            let filled = image.preview(stroke.points, |image, points| if let Some(at) = points.first() { image.fill_with(*at, stroke.paint); });
             let (mut fills, mut moving) = (Fills::default(), Vec::new());
-            patch.each_run(Some(&before), |run| {
-                fills.add(fb, Clip::new(x + (area.x + run.x as i32) * s, y + (area.y + run.y as i32) * s, run.width as i32 * s, s), run.color);
+            filled.each_run(Some(image), |run| {
+                fills.add(fb, Clip::new(x + run.x as i32 * s, y + run.y as i32 * s, run.width as i32 * s, s), run.color);
                 if run.material != 0 { moving.push(run); }
             });
             fills.draw(fb);
-            for (kind, mut parts) in living::parts(moving) {
-                for part in &mut parts { (part.x, part.y) = (part.x + area.x, part.y + area.y); }
-                self.living.draw(fb, kind, &parts, (x, y), s);
-            }
+            for (kind, parts) in living::parts(moving) { self.living.draw(fb, kind, &parts, (x, y), s); }
         }
-        let within = within(overlap(damaged, Clip::new(0, 0, size.0 as i32, size.1 as i32)));
-        let paths: Vec<_> = paths.iter().flat_map(|stroke| stroke.layers(&within)).map(|(paint, rows)| (paint, stacked(rows))).collect();
+        // All others are drawn from their rows.
         let mut sketches = self.living.sketches();
-        for (paint, parts) in paths.iter().chain(&self.living.shapes) {
-            match kind(*paint) {
-                Some(kind) => self.living.draw(fb, kind, parts, (x, y), s),
-                None if !paint.is_plain() => if let Some(sketch) = sketches.next() { sketch.draw(fb, parts, (x, y), s); },
-                None => {
-                    let parts: Vec<Clip> = parts.iter().map(|p| Clip::new(x + p.x * s, y + p.y * s, p.w * s, p.h * s)).collect();
-                    shapes::fill_rects(fb, &parts, rgb(paint.color));
-                }
-            }
+        for (paint, parts) in &self.living.shapes {
+            if !paint.is_plain() && kind(*paint).is_none() {
+                if let Some(sketch) = sketches.next() { sketch.draw(fb, parts, (x, y), s); }
+            } else { self.draw_parts(fb, *paint, parts, (x, y)); }
         }
+        let within = (damaged.x.max(0)..(damaged.x + damaged.w).min(size.0 as i32), damaged.y.max(0)..(damaged.y + damaged.h).min(size.1 as i32));
+        for (paint, rows) in self.strokes().filter(Stroke::freehand).flat_map(|stroke| stroke.layers(&within)) { self.draw_parts(fb, paint, &stacked(rows), (x, y)); }
+    }
+    /// Fill parts of the image, which has its first pixel at `(x, y)`, as an area of `paint` is filled.
+    fn draw_parts(&self, fb: &mut Surface, paint: Paint, parts: &[Clip], (x, y): (i32, i32)) {
+        let s = self.layout.scale;
+        if let Some(kind) = kind(paint) { return self.living.draw(fb, kind, parts, (x, y), s); }
+        if paint.is_plain() {
+            let parts: Vec<Clip> = parts.iter().map(|p| Clip::new(x + p.x * s, y + p.y * s, p.w * s, p.h * s)).collect();
+            return shapes::fill_rects(fb, &parts, rgb(paint.color));
+        }
+        let mut fills = Fills::default();
+        for part in parts { living::pattern(fb, &mut fills, paint, *part, (x, y), s); }
+        fills.draw(fb);
     }
     /// The part of the image that the window shows.
     fn visible(&self) -> Clip {
@@ -174,22 +170,10 @@ impl App {
         // The well shows the texture chosen, still.
         kinds.extend(kind(self.paint()).map(|kind| (kind, swatch)));
         self.living.keep(&kinds.iter().map(|(kind, _)| *kind).collect::<Vec<_>>());
-        let visible = self.visible();
-        let shapes: Vec<_> = self.strokes().filter(Stroke::is_shape).flat_map(|stroke| stroke.layers(&within(visible))).collect();
-        let mut sketched = 0;
-        self.living.shapes.clear();
-        for (paint, rows) in shapes {
-            let mut parts = stacked(rows.clone());
-            if !paint.is_plain() && kind(paint).is_none() {
-                let Some(all) = parts.into_iter().reduce(union) else { continue };
-                self.living.prepare_wall(paint, all, size)?;
-                self.living.sketch(sketched, paint, rows, visible, s)?;
-                sketched += 1;
-                parts = vec![all];
-            }
-            self.living.shapes.push((paint, parts));
-        }
-        self.living.keep_sketches(sketched);
+        let mut living = std::mem::take(&mut self.living);
+        let ready = living.prepare_shapes(self.strokes().filter(Stroke::is_shape), self.visible(), size, s);
+        self.living = living;
+        ready?;
         if moves && (changed || self.shown != self.living.frame()) {
             if let Some((_, picture)) = &mut self.canvas_surface { self.living.draw_canvas(picture)?; }
             self.shown = self.living.frame();
@@ -201,7 +185,6 @@ impl App {
 }
 /// How far a mark on a polygon's corner reaches, in the image's pixels.
 const MARK: i32 = 7;
-fn within(part: Clip) -> Within { (part.x..part.x + part.w.max(0), part.y..part.y + part.h.max(0)) }
 /// The kind of a paint that moves.
 fn kind(paint: Paint) -> Option<Kind> {
     let material = paint.material();

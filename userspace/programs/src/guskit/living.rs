@@ -4,7 +4,7 @@
 //! A frame copies the tile of its moment into the parts, on the GPU, and the bubbles over it. The
 //! CPU computes a block of a tile only when a part first shows it, once in each picture, and finds the parts again only when the canvas changes. While
 //! nothing moves there is no tile, no part, and no time at which anything is due.
-use super::{canvas::{materials::{self, Material, BLOCK, BLOCKS, BUBBLES, FRAMES, FRAME_MS, LARGEST, LAYERS, SHAPES, SIDE}, shape::Row, textures::Paint, Canvas, Run}, libgfx, shapes, union, Clip, Color, Surface};
+use super::{canvas::{materials::{self, Material, BLOCK, BLOCKS, BUBBLES, FRAMES, FRAME_MS, LARGEST, LAYERS, SHAPES, SIDE}, shape::{Row, Style}, textures::Paint, Canvas, Point, Run}, libgfx, shapes, stroke::Stroke, union, Clip, Color, Surface};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -267,6 +267,61 @@ fn overlap(a: Clip, b: Clip) -> Clip {
     Clip::new(x, y, (a.x + a.w).min(b.x + b.w) - x, (a.y + a.h).min(b.y + b.h) - y)
 }
 
+/// Rectangles, by the cells of the canvas that each reaches into, so that a bubble meets only those
+/// near it: a shape with long slanting sides has tens of thousands.
+struct Near { first: (i32, i32), across: i32, down: i32, starts: Vec<usize>, parts: Vec<Clip> }
+impl Near {
+    fn of(parts: &[Clip]) -> Option<Self> {
+        let all = parts.iter().copied().filter(|r| !r.is_empty()).reduce(union)?;
+        let ((x0, y0), (x1, y1)) = Self::cells(all);
+        let mut near = Self { first: (x0, y0), across: x1 - x0 + 1, down: y1 - y0 + 1, starts: Vec::new(), parts: Vec::new() };
+        // How many each cell has, then where each cell's begin, and then the rectangles in their places.
+        let mut next = vec![0; (near.across * near.down) as usize + 1];
+        near.each(parts, |cell, _| next[cell + 1] += 1);
+        for i in 1..next.len() { next[i] += next[i - 1]; }
+        near.starts = next.clone();
+        let mut sorted = vec![all; next[next.len() - 1]];
+        near.each(parts, |cell, part| { sorted[next[cell]] = part; next[cell] += 1; });
+        near.parts = sorted;
+        Some(near)
+    }
+    /// The first and the last cell that a rectangle reaches into.
+    fn cells(r: Clip) -> ((i32, i32), (i32, i32)) {
+        let cell = |at: i32| at.div_euclid(BUBBLES);
+        ((cell(r.x), cell(r.y)), (cell(r.x + r.w - 1), cell(r.y + r.h - 1)))
+    }
+    fn each(&self, parts: &[Clip], mut to: impl FnMut(usize, Clip)) {
+        for part in parts.iter().filter(|r| !r.is_empty()) {
+            let ((x0, y0), (x1, y1)) = Self::cells(*part);
+            for (i, j) in (y0..=y1).flat_map(|j| (x0..=x1).map(move |i| (i, j))) { to(((j - self.first.1) * self.across + i - self.first.0) as usize, *part); }
+        }
+    }
+    fn cell(&self, (i, j): (i32, i32)) -> &[Clip] {
+        let (i, j) = (i - self.first.0, j - self.first.1);
+        if !(0..self.across).contains(&i) || !(0..self.down).contains(&j) { return &[]; }
+        let at = (j * self.across + i) as usize;
+        &self.parts[self.starts[at]..self.starts[at + 1]]
+    }
+    /// The cells whose bubbles can reach the rectangles.
+    fn bubbles(&self, layer: i32) -> impl Iterator<Item = (i32, i32)> {
+        const _: () = assert!(LARGEST < BUBBLES);
+        materials::cells(layer, self.first.0 - 1..=self.first.0 + self.across, self.first.1 - 1..=self.first.1 + self.down)
+    }
+    /// What `part` shares with each of the rectangles.
+    fn shared(&self, part: Clip) -> impl Iterator<Item = Clip> + '_ {
+        let ((x0, y0), (x1, y1)) = Self::cells(part);
+        (y0..=y1).flat_map(move |j| (x0..=x1).map(move |i| (i, j))).flat_map(move |cell| {
+            // One that lies in several of the cells counts in the first that the two share.
+            self.cell(cell).iter().map(move |r| overlap(*r, part)).filter(move |r| !r.is_empty() && Self::cells(*r).0 == cell)
+        })
+    }
+}
+
+/// The shapes in progress, each with its corners, the part of the canvas that the window shows, the
+/// canvas's size, and the scale: all that their pixels depend on.
+#[derive(PartialEq)]
+struct Made { shapes: Vec<(usize, i32, Style, Paint, Vec<Point>)>, part: Clip, size: (usize, usize), scale: i32 }
+
 #[derive(Default)]
 pub struct Living {
     start: Option<Instant>,
@@ -279,6 +334,8 @@ pub struct Living {
     /// The lines and the shapes in progress: each paint and the parts of the canvas that it fills, or
     /// for a still texture the part where its sketch is, in the order of the sketches.
     pub shapes: Vec<(Paint, Vec<Clip>)>,
+    /// What `shapes` was made from.
+    made: Option<Made>,
     found: Option<Found>,
     /// The canvas's still pixels, transparent where a material in many pieces moves.
     veils: Vec<Surface>,
@@ -418,14 +475,12 @@ impl Living {
         for part in parts { on_tiles(*part, shift, SIDE, |piece, (u, v)| copies.push((on(piece), (x + u, y + v)))); }
         libgfx::blit::blit_parts(fb, &tile.surface, &copies, scale);
         let Some((_, sheet)) = tile.sheets.iter().find(|(s, _)| *s == scale) else { return };
-        let Some(all) = parts.iter().copied().reduce(union) else { return };
-        let near = |from: i32, size: i32| (from - LARGEST).div_euclid(BUBBLES) - 1..=(from + size + LARGEST).div_euclid(BUBBLES);
+        let Some(near) = Near::of(parts) else { return };
         for layer in 0..LAYERS {
             copies.clear();
-            for bubble in materials::cells(layer, near(all.x, all.w), near(all.y, all.h)).filter_map(|(i, j)| materials::bubble(i, j, self.frame)) {
+            for bubble in near.bubbles(layer).filter_map(|(i, j)| materials::bubble(i, j, self.frame)) {
                 let reach = materials::radius(bubble.shape);
-                let round = Clip::new(bubble.x - reach, bubble.y - reach, 2 * reach + 1, 2 * reach + 1);
-                for r in parts.iter().map(|part| overlap(*part, round)).filter(|r| !r.is_empty()) {
+                for r in near.shared(Clip::new(bubble.x - reach, bubble.y - reach, 2 * reach + 1, 2 * reach + 1)) {
                     copies.push((on(r), ((bubble.shape as i32 * SHAPE + LARGEST + r.x - bubble.x) * scale, (LARGEST + r.y - bubble.y) * scale)));
                 }
             }
@@ -433,8 +488,35 @@ impl Living {
         }
     }
 
+    /// Have the shapes in progress ready, as `shapes`, where the window shows `part` of a canvas of that
+    /// size. While something only moves in them, they stay as they were.
+    pub fn prepare_shapes<'a>(&mut self, strokes: impl Iterator<Item = Stroke<'a>>, part: Clip, size: (usize, usize), scale: i32) -> Result<(), String> {
+        let shapes = strokes.map(|s| (s.tool, s.width, s.style, s.paint, s.points.to_vec())).collect();
+        let made = Made { shapes, part, size, scale };
+        if self.made.as_ref() == Some(&made) { return Ok(()); }
+        self.made = None;
+        self.shapes.clear();
+        let within = (part.x..part.x + part.w, part.y..part.y + part.h);
+        let mut sketched = 0;
+        for (tool, width, style, paint, points) in &made.shapes {
+            for (paint, rows) in (Stroke { tool: *tool, width: *width, style: *style, paint: *paint, points }).layers(&within) {
+                let mut parts = stacked(rows.clone());
+                if !paint.is_plain() && paint.material() == 0 {
+                    let Some(all) = parts.into_iter().reduce(union) else { continue };
+                    self.prepare_wall(paint, all, size)?;
+                    self.sketch(sketched, paint, rows, part, scale)?;
+                    sketched += 1;
+                    parts = vec![all];
+                }
+                self.shapes.push((paint, parts));
+            }
+        }
+        self.keep_sketches(sketched);
+        self.made = Some(made);
+        Ok(())
+    }
     /// Have a still texture ready on `part` of a canvas of that size.
-    pub fn prepare_wall(&mut self, paint: Paint, part: Clip, size: (usize, usize)) -> Result<(), String> {
+    fn prepare_wall(&mut self, paint: Paint, part: Clip, size: (usize, usize)) -> Result<(), String> {
         let fits = |wall: &Wall| wall.paint == paint && (wall.surface.width(), wall.surface.height()) == size;
         let i = match self.walls.iter().position(fits) {
             Some(i) => i,
@@ -463,7 +545,7 @@ impl Living {
     }
     /// Have a sketch hold `rows` of the canvas in a still texture whose wall is prepared there. The window
     /// shows `part` of the canvas, `scale` pixels for each of its.
-    pub fn sketch(&mut self, i: usize, paint: Paint, rows: Vec<Row>, part: Clip, scale: i32) -> Result<(), String> {
+    fn sketch(&mut self, i: usize, paint: Paint, rows: Vec<Row>, part: Clip, scale: i32) -> Result<(), String> {
         let Some(wall) = self.walls.iter().find(|wall| wall.paint == paint) else { return Ok(()) };
         let on = |r: Clip| Clip::new((r.x - part.x) * scale, (r.y - part.y) * scale, r.w * scale, r.h * scale);
         let (w, h) = (part.w * scale, part.h * scale);
@@ -485,7 +567,7 @@ impl Living {
     }
     pub fn sketches(&self) -> std::slice::Iter<'_, Sketch> { self.sketches.iter() }
     /// Drop all sketches but the first so many, and with the last one the walls.
-    pub fn keep_sketches(&mut self, many: usize) {
+    fn keep_sketches(&mut self, many: usize) {
         self.sketches.truncate(many);
         if many == 0 { self.walls.clear(); }
     }
@@ -550,6 +632,34 @@ mod tests {
         assert_eq!(living.found.as_ref().unwrap().parts.iter().map(|(_, parts)| parts.len()).collect::<Vec<_>>(), [1]);
         whole.clear();
         assert!(!living.follow(&whole) && living.areas().is_empty());
+    }
+    /// A bubble finds what it lies on among the pieces of a large zigzag as if it looked at each of them,
+    /// and looks at few.
+    #[test]
+    fn a_bubble_meets_only_the_pieces_near_it() {
+        let corners: Vec<Point> = (0..200).map(|i| if i % 2 == 0 { (10 + i * 6, 5) } else { (710 + i * 6, 705) }).collect();
+        let whole = (0..2048, 0..1536);
+        let zigzag = |corners| stacked(super::super::canvas::shape::Shape::new(9, Style::Outline, 5, corners).layers(Paint { texture: 10, color: [1; 3] }, &whole).remove(0).1);
+        let key = |r: &Clip| (r.y, r.x, r.w, r.h);
+        for (parts, most) in [(zigzag(&corners[..]), 40), (zigzag(&corners[..9]), 40), (vec![Clip::new(-40, 3, 900, 700), Clip::new(860, 3, 1, 40)], 1000)] {
+            let near = Near::of(&parts).unwrap();
+            let mut looks = 0;
+            for bubble in (0..LAYERS).flat_map(|layer| near.bubbles(layer)).filter_map(|(i, j)| materials::bubble(i, j, 3)) {
+                let round = Clip::new(bubble.x - LARGEST, bubble.y - LARGEST, SHAPE, SHAPE);
+                let ((x0, y0), (x1, y1)) = Near::cells(round);
+                looks += (y0..=y1).flat_map(|j| (x0..=x1).map(move |i| (i, j))).map(|cell| near.cell(cell).len()).sum::<usize>();
+                // One in some is held against the plain search, which is what takes so long.
+                if parts.len() > 4000 && bubble.x % 16 != 0 { continue; }
+                let mut found: Vec<_> = near.shared(round).collect();
+                let mut all: Vec<_> = parts.iter().map(|part| overlap(*part, round)).filter(|r| !r.is_empty()).collect();
+                found.sort_by_key(key);
+                all.sort_by_key(key);
+                assert_eq!(found, all);
+            }
+            assert!(looks <= parts.len() * most, "{looks} looks at {} pieces", parts.len());
+        }
+        assert!(zigzag(&corners[..]).len() > 50_000);
+        assert!(Near::of(&[]).is_none() && Near::of(&[Clip::new(3, 3, 0, 5)]).is_none());
     }
     /// What a sketch takes away and adds makes the rows before into the rows after.
     #[test]

@@ -29,12 +29,15 @@ A polygon that is not closed yet is not lost by accident:
 - A color, a texture, a size, or a style chosen meanwhile applies to it, and it stays open.
 - Another tool, a save, New, Open, Host, Join, and closing the window first make it part of the drawing, closed, as
   they do with a text. One corner alone is no polygon, and goes.
-- It stays open when a session ends.
+- When somebody else in a session chooses New, it stays, closed, with the drawing it was begun on, in your own
+  "Gus Kit Versions", and does not come to the new drawing. A stroke and a text do the same.
+- It stays open when a session ends, and Undo takes it back once it is closed.
 
-In the same way, a stroke whose button is still down when the tool changes ends there, drawn by the tool that began it.
+In the same way, a stroke whose button is still down when the tool changes ends there, drawn by the tool that began it,
+and one whose pointer is taken away, as when the window is minimized, ends where it is.
 
-Holding **Shift** keeps a line and a polygon's side to steps of 45 degrees and a rectangle square. A circle is always
-round: the drag goes from its center to its edge.
+Holding **Shift** keeps a line and a polygon's side to steps of 45 degrees and a rectangle square. In a shortcut, such
+as Command Shift S, it leaves them as they are. A circle is always round: the drag goes from its center to its edge.
 
 ## Outline, filled, or both
 
@@ -52,7 +55,11 @@ covers along each side, which leaves no gap or bump at a corner and does not dep
 place that the outline goes round, so a star whose sides cross has no hole.
 
 What shows while a shape grows is made of the same rows. Plain rows go to the GPU as they are. A texture keeps one
-picture of the shape in progress, and a frame changes only the pixels that differ from the frame before.
+picture of the shape in progress, and a frame changes only the pixels that differ from the frame before. While only
+slime or lava moves in a shape, its rows stay as they are, and each bubble looks only at the parts near it.
+
+A shape can stay open for long, so pens and erasers show over every shape in progress, also over somebody else's. Once
+the shape is finished, it lies over what was drawn before it.
 
 ## In a session
 
