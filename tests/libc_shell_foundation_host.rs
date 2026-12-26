@@ -22,6 +22,33 @@ mod inet;
 mod netdb;
 #[path = "../libs/libbreenix-libc/src/process.rs"]
 mod process;
+/// The host's interfaces, as the tests set them up.
+mod netif {
+    use std::net::IpAddr;
+    pub const NAME: usize = 15;
+    pub struct Name;
+    impl Name {
+        pub fn text(&self) -> &str {
+            "eth0"
+        }
+    }
+    pub fn index(name: &str) -> Option<u32> {
+        (name == "eth0").then_some(2)
+    }
+    pub fn name(index: u32) -> Option<Name> {
+        (index == 2).then_some(Name)
+    }
+    pub fn has_ipv4() -> bool {
+        true
+    }
+    /// 192.0.2.2 is this host's, and with `V6` 2001:db8::2 too.
+    pub fn source(ip: IpAddr, _scope: u32) -> Option<IpAddr> {
+        match ip {
+            IpAddr::V4(_) => Some([192, 0, 2, 2].into()),
+            IpAddr::V6(_) => crate::V6.with(std::cell::Cell::get).then(|| "2001:db8::2".parse().unwrap()),
+        }
+    }
+}
 #[path = "../libs/libbreenix-libc/src/sysinfo.rs"]
 mod sysinfo;
 thread_local! {
@@ -34,6 +61,8 @@ thread_local! {
     static STAT_DEV: Cell<u64> = const { Cell::new(1) };
     static STAT_ERROR: Cell<i32> = const { Cell::new(0) };
     static READ_ERROR: Cell<i32> = const { Cell::new(0) };
+    static V6: Cell<bool> = const { Cell::new(false) };
+    static ASKED: RefCell<Vec<(String, dns::Families)>> = const { RefCell::new(Vec::new()) };
 }
 fn __errno_location() -> *mut i32 {
     ERRNO.with(|e| e.get())
@@ -122,42 +151,31 @@ pub mod raw {
     }
 }
 pub mod dns {
-    pub enum DnsError {
-        SocketError,
-        BindError,
-        SendError,
-        RecvError,
-        Timeout,
-        ResolutionDeadline,
-        ParseError,
-        ServerError(u8),
-        NoAddress,
-        HostnameTooLong,
-        InvalidHostname,
-    }
-    pub struct Answer {
-        pub addr: [u8; 4],
-    }
-    pub struct Reply {
-        pub answers: [Answer; 1],
-        pub len: usize,
-        pub canonical: [u8; 256],
-        pub canonical_len: usize,
-    }
-    pub fn resolve_all(name: &str, _: [u8; 4]) -> Result<Reply, DnsError> {
-        if name == "www.example" {
-            let mut canonical = [0; 256];
-            canonical[..12].copy_from_slice(b"real.example");
-            return Ok(Reply { answers: [Answer { addr: [198, 51, 100, 7] }], len: 1, canonical, canonical_len: 12 });
-        }
-        Err(match name {
-            "temporary.example" => DnsError::Timeout,
+    pub use production_libbreenix::dns::{
+        conf, is_local, order, DnsError, DnsLookup, DnsResult, Families, DNS_PORT, LOCAL_NAMES,
+    };
+    pub fn resolve_all(name: &str, _: std::net::SocketAddr, families: Families) -> Result<DnsLookup, DnsError> {
+        crate::ASKED.with(|asked| asked.borrow_mut().push((name.into(), families)));
+        let addresses: &[&str] = match name {
+            "www.example" => &["198.51.100.7"],
+            "both.example" => &["198.51.100.7", "2001:db8::7"],
+            "new.example" => &["2001:db8::7"],
+            "near.local" => &["fe80::7"],
+            "temporary.example" => return Err(DnsError::Timeout),
             // Exercise libc's error mapping; resolve_all currently uses an
             // unbounded deadline, so this does not test DNS deadline execution.
-            "deadline.example" => DnsError::ResolutionDeadline,
-            "noaddress.example" => DnsError::NoAddress,
-            _ => DnsError::ServerError(3),
-        })
+            "deadline.example" => return Err(DnsError::ResolutionDeadline),
+            "noaddress.example" => &[],
+            _ => return Err(DnsError::ServerError(3)),
+        };
+        let nothing = DnsResult { addr: [0; 4].into(), ttl: 0 };
+        let mut reply = DnsLookup { answers: [nothing; 64], len: 0, canonical: [0; 256], canonical_len: 12 };
+        reply.canonical[..12].copy_from_slice(b"real.example");
+        for addr in addresses.iter().map(|text| text.parse().unwrap()).filter(|addr| families.takes(addr)) {
+            reply.answers[reply.len].addr = addr;
+            reply.len += 1;
+        }
+        if reply.len == 0 { Err(DnsError::NoAddress) } else { Ok(reply) }
     }
 }
 #[repr(C)]
@@ -254,8 +272,8 @@ unsafe fn calloc(n: usize, size: usize) -> *mut u8 {
     p
 }
 unsafe fn free(p: *mut u8) {
-    // getaddrinfo is not called by these legacy-resolver tests; no allocated result escapes.
-    assert!(p.is_null());
+    // The lists of a test's few lookups are left to the end of the process.
+    let _ = p;
 }
 fn reset() {
     REPLIES.with(|r| r.borrow_mut().clear());
@@ -496,6 +514,81 @@ fn legacy_hostname_numeric_hosts_and_errors() {
             .is_empty());
         assert_eq!(pthread::errno(), 77);
     }
+}
+/// What `name` gives a program that asks for `family` with `flags`.
+fn addresses(name: &str, family: i32, flags: i32) -> Result<Vec<String>, i32> {
+    ASKED.with(|asked| asked.borrow_mut().clear());
+    let name = std::ffi::CString::new(name).unwrap();
+    let null = std::ptr::null_mut::<u8>;
+    let hints = netdb::AddrInfo {
+        flags, family, socktype: 1, protocol: 0, addrlen: 0, addr: null(), canonname: null(), next: null().cast(),
+    };
+    let mut list = std::ptr::null_mut();
+    let mut found = Vec::new();
+    unsafe {
+        match netdb::getaddrinfo(name.as_ptr().cast(), c"80".as_ptr().cast(), &hints, &mut list) {
+            0 => {}
+            error => return Err(error),
+        }
+        while !list.is_null() {
+            let mut host = [0u8; 64];
+            let error = netdb::getnameinfo((*list).addr, (*list).addrlen, host.as_mut_ptr(), 64, null(), 0, 1);
+            assert_eq!(error, 0);
+            found.push(CStr::from_ptr(host.as_ptr().cast()).to_str().unwrap().into());
+            list = (*list).next;
+        }
+    }
+    Ok(found)
+}
+fn asked() -> Vec<(String, bool, bool)> {
+    ASKED.with(|asked| asked.borrow().iter().map(|(name, kinds)| (name.clone(), kinds.v4, kinds.v6)).collect())
+}
+
+/// A host asks for the addresses it can use, and gets the one to try first
+/// (RFC 6724, getaddrinfo(3)).
+#[test]
+fn names_have_addresses_of_both_kinds() {
+    const MAPPED: i32 = 8;
+    const ALL: i32 = 0x10;
+    const CONFIG: i32 = 0x20;
+    reset();
+    file("/etc/resolv.conf", b"nameserver 192.0.2.1\nsearch example\n");
+    file("/etc/hosts", b"127.0.0.1 localhost\n::1 localhost\nfe80::9%eth0 printer\n");
+    let link = b"fe800000000000000000000000000002 02 40 20 80 eth0\n".as_slice();
+    file("/proc/net/if_inet6", link);
+    V6.with(|v6| v6.set(false));
+    // With no IPv6 address that reaches out, one question for IPv4's goes out.
+    assert_eq!(addresses("both.example", 0, 0).unwrap(), ["198.51.100.7"]);
+    assert_eq!(asked(), [("both.example".into(), true, false)]);
+    assert_eq!(addresses("both.example", 10, MAPPED).unwrap(), ["::ffff:198.51.100.7"]);
+    // What a name has besides is asked for unless the program wants no such answer.
+    assert_eq!(addresses("new.example", 0, CONFIG), Err(-2));
+    assert_eq!(addresses("new.example", 0, 0).unwrap(), ["2001:db8::7"]);
+    assert_eq!(addresses("new.example", 10, 0).unwrap(), ["2001:db8::7"]);
+    assert_eq!(addresses("near.local", 0, CONFIG), Err(-2));
+    assert_eq!(addresses("near.local", 10, 0).unwrap(), ["fe80::7%eth0"]);
+    assert_eq!(addresses("localhost", 0, CONFIG).unwrap(), ["127.0.0.1"]);
+    assert_eq!(addresses("printer", 0, 0).unwrap(), ["fe80::9%eth0"]);
+
+    file("/proc/net/if_inet6", &[link, b"20010db8000000000000000000000002 02 40 00 00 eth0\n"].concat());
+    V6.with(|v6| v6.set(true));
+    assert_eq!(addresses("both.example", 0, CONFIG).unwrap(), ["2001:db8::7", "198.51.100.7"]);
+    assert_eq!(asked(), [("both.example".into(), true, true)]);
+    assert_eq!(addresses("both.example", 2, 0).unwrap(), ["198.51.100.7"]);
+    assert_eq!(addresses("both.example", 10, MAPPED).unwrap(), ["2001:db8::7"]);
+    assert_eq!(addresses("both.example", 10, MAPPED | ALL).unwrap(), ["2001:db8::7", "::ffff:198.51.100.7"]);
+    // The administrator's order, and the search list.
+    file("/etc/gai.conf", b"precedence ::ffff:0:0/96 100\n");
+    assert_eq!(addresses("both", 0, 0).unwrap(), ["198.51.100.7", "2001:db8::7"]);
+    assert_eq!(asked(), [("both.example".into(), true, true)]);
+
+    // An address as text is of its own kind, and has its link.
+    assert_eq!(addresses("fe80::1%eth0", 0, 4).unwrap(), ["fe80::1%eth0"]);
+    assert_eq!(addresses("fe80::1%2", 10, 4).unwrap(), ["fe80::1%eth0"]);
+    assert_eq!(addresses("::1", 2, 4), Err(-9));
+    assert_eq!(addresses("192.0.2.1", 10, 4), Err(-9));
+    assert_eq!(addresses("192.0.2.1", 10, 4 | MAPPED).unwrap(), ["::ffff:192.0.2.1"]);
+    assert_eq!(addresses("fe80::1%nowhere", 10, 4), Err(-2));
 }
 #[test]
 fn hostname_setter_returns_enosys_without_syscall() {

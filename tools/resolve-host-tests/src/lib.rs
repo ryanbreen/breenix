@@ -20,6 +20,33 @@ pub mod net {
 pub mod inet;
 #[path = "../../../libs/libbreenix-libc/src/netdb.rs"]
 pub mod netdb;
+/// The host's interfaces, as the tests set them up.
+mod netif {
+    use std::net::IpAddr;
+    pub const NAME: usize = 15;
+    pub struct Name;
+    impl Name {
+        pub fn text(&self) -> &str {
+            "eth0"
+        }
+    }
+    pub fn index(name: &str) -> Option<u32> {
+        (name == "eth0").then_some(2)
+    }
+    pub fn name(index: u32) -> Option<Name> {
+        (index == 2).then_some(Name)
+    }
+    pub fn has_ipv4() -> bool {
+        true
+    }
+    /// 192.0.2.2 is this host's, and with `V6` 2001:db8::2 too.
+    pub fn source(ip: IpAddr, _scope: u32) -> Option<IpAddr> {
+        match ip {
+            IpAddr::V4(_) => Some([192, 0, 2, 2].into()),
+            IpAddr::V6(_) => false.then(|| "2001:db8::2".parse().unwrap()),
+        }
+    }
+}
 
 pub mod syscall {
     pub mod errno {

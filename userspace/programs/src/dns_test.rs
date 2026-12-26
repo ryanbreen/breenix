@@ -8,7 +8,7 @@ use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_DGRAM, SOCK_NONBLOCK};
 use std::time::{Duration, Instant};
 
 const LOCAL: [u8; 4] = [127, 0, 0, 1];
-const ANSWER: [u8; 4] = [192, 0, 2, 42];
+const ANSWER: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 42);
 
 struct Resolver(i32);
 impl Drop for Resolver {
@@ -55,8 +55,9 @@ fn serve(fd: libbreenix::types::Fd) -> Result<(), &'static str> {
         let mut response_len = len;
         if index != 2 {
             // Compressed name, A/IN, TTL 60, four octets of RDATA.
+            let ip = ANSWER.octets();
             let answer = [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4,
-                ANSWER[0], ANSWER[1], ANSWER[2], ANSWER[3]];
+                ip[0], ip[1], ip[2], ip[3]];
             query[len..len + answer.len()].copy_from_slice(&answer);
             response_len += answer.len();
         }

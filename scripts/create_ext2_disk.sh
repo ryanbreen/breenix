@@ -345,7 +345,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
 
             # Create /etc with passwd and group for libc getpwuid/getgrgid
             mkdir -p /mnt/ext2/etc
-            printf "127.0.0.1 localhost\n" > /mnt/ext2/etc/hosts
+            printf "127.0.0.1 localhost\n::1 localhost\n" > /mnt/ext2/etc/hosts
             printf "nameserver %s\n" "$DNS_SERVER" > /mnt/ext2/etc/resolv.conf
             printf "http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n" > /mnt/ext2/etc/services
             cat > /mnt/ext2/etc/passwd << PASSWD
@@ -690,7 +690,7 @@ else
 
     # Create /etc with passwd and group for libc getpwuid/getgrgid
     mkdir -p "$MOUNT_DIR/etc"
-    printf '127.0.0.1 localhost\n' > "$MOUNT_DIR/etc/hosts"
+    printf '127.0.0.1 localhost\n::1 localhost\n' > "$MOUNT_DIR/etc/hosts"
     printf 'nameserver %s\n' "$DNS_SERVER" > "$MOUNT_DIR/etc/resolv.conf"
     printf 'http 80/tcp www\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\nssh 22/tcp\n' > "$MOUNT_DIR/etc/services"
     cat > "$MOUNT_DIR/etc/passwd" << PASSWD

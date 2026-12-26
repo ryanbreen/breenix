@@ -1704,19 +1704,19 @@ fn evidence_transfer(route: &evidence::Route, path: &str, data: &[u8], digest: [
         })?;
     }
     evidence::lease_ready(ready)?;
-    let ip = match route.host.parse::<std::net::Ipv4Addr>() {
-        Ok(address) => address.octets(),
+    let ip = match route.host.parse::<std::net::IpAddr>() {
+        Ok(address) => address,
         Err(_) => dns::resolve_auto(&route.host).map_err(|_| "route-resolution")?.addr,
     };
+    let peer = std::net::SocketAddr::new(ip, route.port);
     // Keep the raw errno here: the typed socket wrappers remap unknown values.
     let fd = libbreenix::types::Fd::from_raw(evidence::syscall_result("socket", unsafe {
-        raw::syscall3(nr::SOCKET, socket::AF_INET as u64, socket::SOCK_STREAM as u64, 0) as i64
+        raw::syscall3(nr::SOCKET, socket::family(&peer) as u64, socket::SOCK_STREAM as u64, 0) as i64
     })?);
     let result = (|| {
-        let address = socket::SockAddrIn::new(ip, route.port);
+        let (address, len) = socket::AnyAddress::of(&peer);
         evidence::syscall_result("connect", unsafe {
-            raw::syscall3(nr::CONNECT, fd.raw(), &address as *const _ as u64,
-                core::mem::size_of::<socket::SockAddrIn>() as u64) as i64
+            raw::syscall3(nr::CONNECT, fd.raw(), &address as *const _ as u64, len) as i64
         })?;
         let digest: String = digest.iter().map(|b| std::format!("{b:02x}")).collect();
         let header = std::format!("PUT {path} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nX-Content-SHA256: {digest}\r\nConnection: close\r\n\r\n", route.authority, data.len());

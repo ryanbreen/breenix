@@ -10,9 +10,11 @@
 //!   --publickey-wrong names the identity's public key but signs with a fresh
 //!   random key. A refusal by the server (USERAUTH_FAILURE) exits 77.
 
+use std::net::{IpAddr, SocketAddr};
+
 use libbreenix::fs;
 use libbreenix::io;
-use libbreenix::socket::{SockAddrIn, TcpStream};
+use libbreenix::socket::TcpStream;
 use libbreenix::ssh::keys::{Identity, ServerHostKeyInfo};
 use libbreenix::ssh::transport::{ClientAuthMethod, ClientSession};
 use libbreenix::termios;
@@ -52,35 +54,30 @@ fn main() {
         }
     };
 
-    // Parse host as IPv4 address
-    let addr_bytes = match parse_ipv4(&opts.host) {
-        Some(b) => b,
-        None => {
-            // Try DNS resolution
-            match libbreenix::dns::resolve_auto(&opts.host) {
-                Ok(result) => result.addr,
-                Err(e) => {
-                    eprintln!("bssh: cannot resolve '{}': {:?}", opts.host, e);
-                    std::process::exit(1);
-                }
+    // The addresses of the host, which are tried one by one.
+    let addresses: Vec<IpAddr> = match opts.host.parse() {
+        Ok(address) => vec![address],
+        Err(_) => match libbreenix::dns::lookup_auto(&opts.host) {
+            Ok(found) => found.addresses().iter().map(|answer| answer.addr).collect(),
+            Err(e) => {
+                eprintln!("bssh: cannot resolve '{}': {:?}", opts.host, e);
+                std::process::exit(1);
             }
-        }
+        },
     };
-
-    println!(
-        "bssh: connecting to {}.{}.{}.{}:{}",
-        addr_bytes[0], addr_bytes[1], addr_bytes[2], addr_bytes[3], opts.port
-    );
-
-    // Connect
-    let addr = SockAddrIn::new(addr_bytes, opts.port);
-    let stream = match TcpStream::connect(&addr) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("bssh: connection failed: {:?}", e);
-            std::process::exit(1);
+    let mut connection = None;
+    for address in addresses {
+        let peer = SocketAddr::new(address, opts.port);
+        println!("bssh: connecting to {peer}");
+        match TcpStream::connect(&peer) {
+            Ok(stream) => {
+                connection = Some(stream);
+                break;
+            }
+            Err(e) => eprintln!("bssh: connection failed: {:?}", e),
         }
-    };
+    }
+    let Some(stream) = connection else { std::process::exit(1) };
 
     const IPPROTO_TCP: i32 = 6;
     const TCP_NODELAY: i32 = 1;
@@ -596,17 +593,4 @@ fn drain_exec_output(session: &mut ClientSession) -> i32 {
             return session.exit_status().unwrap_or(255);
         }
     }
-}
-
-/// Parse an IPv4 address string into 4 bytes.
-fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
-    let parts: Vec<&str> = s.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    let mut bytes = [0u8; 4];
-    for (i, part) in parts.iter().enumerate() {
-        bytes[i] = part.parse().ok()?;
-    }
-    Some(bytes)
 }

@@ -24,6 +24,8 @@
 //! sendto(fd, b"Hello UDP!", &dest).expect("sendto failed");
 //! ```
 
+use core::net::{SocketAddr, SocketAddrV6};
+
 use crate::error::Error;
 use crate::syscall::{nr, raw};
 
@@ -102,6 +104,9 @@ pub const AF_LOCAL: i32 = 1;
 
 /// Address family: IPv4
 pub const AF_INET: i32 = 2;
+
+/// Address family: IPv6
+pub const AF_INET6: i32 = 10;
 
 /// Socket type: Stream (TCP)
 pub const SOCK_STREAM: i32 = 1;
@@ -269,6 +274,51 @@ pub fn ntohl(x: u32) -> u32 {
     u32::from_be(x)
 }
 
+/// `struct sockaddr_in6`, which has room for a `struct sockaddr_in` too.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AnyAddress {
+    family: u16,
+    port: u16,
+    /// The flow of IPv6, and the address of IPv4.
+    first: [u8; 4],
+    addr: [u8; 16],
+    scope: u32,
+}
+
+impl AnyAddress {
+    const NONE: Self = Self { family: 0, port: 0, first: [0; 4], addr: [0; 16], scope: 0 };
+
+    /// The structure, and its length.
+    pub fn of(addr: &SocketAddr) -> (Self, u64) {
+        let (family, port) = (family(addr) as u16, addr.port().to_be());
+        match addr {
+            SocketAddr::V4(addr) => (Self { family, port, first: addr.ip().octets(), ..Self::NONE }, 16),
+            SocketAddr::V6(addr) => {
+                let first = addr.flowinfo().to_ne_bytes();
+                (Self { family, port, first, addr: addr.ip().octets(), scope: addr.scope_id() }, 28)
+            }
+        }
+    }
+
+    fn get(&self) -> Option<SocketAddr> {
+        let port = u16::from_be(self.port);
+        match i32::from(self.family) {
+            AF_INET => Some((self.first, port).into()),
+            AF_INET6 => {
+                let flow = u32::from_ne_bytes(self.first);
+                Some(SocketAddrV6::new(self.addr.into(), port, flow, self.scope).into())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The address family of `addr`.
+pub fn family(addr: &SocketAddr) -> i32 {
+    if addr.is_ipv4() { AF_INET } else { AF_INET6 }
+}
+
 // ============================================================================
 // Raw Socket Operations (Free Functions)
 // ============================================================================
@@ -401,6 +451,51 @@ pub fn connect_inet(fd: Fd, addr: &SockAddrIn) -> Result<(), Error> {
         ) as i64
     };
     Error::from_syscall(ret).map(|_| ())
+}
+
+/// Connect a socket to `addr`, of either version of IP.
+pub fn connect(fd: Fd, addr: &SocketAddr) -> Result<(), Error> {
+    let (addr, len) = AnyAddress::of(addr);
+    // SAFETY: the kernel reads `len` bytes of `addr`, which has as many.
+    let ret = unsafe { raw::syscall3(nr::CONNECT, fd.raw(), &addr as *const AnyAddress as u64, len) as i64 };
+    Error::from_syscall(ret).map(|_| ())
+}
+
+/// The address a socket sends from (getsockname(2)), if it is one of IP.
+pub fn local_address(fd: Fd) -> Result<SocketAddr, Error> {
+    let mut addr = AnyAddress::NONE;
+    let mut len = core::mem::size_of::<AnyAddress>() as u32;
+    // SAFETY: the kernel writes at most `len` bytes to `addr`, which has as many.
+    let ret = unsafe {
+        let (addr, len) = (&mut addr as *mut AnyAddress as u64, &mut len as *mut u32 as u64);
+        raw::syscall3(nr::GETSOCKNAME, fd.raw(), addr, len) as i64
+    };
+    Error::from_syscall(ret)?;
+    addr.get().ok_or(Error::Os(crate::errno::Errno::EAFNOSUPPORT))
+}
+
+/// Send a datagram to `to`, of either version of IP.
+pub fn send_to(fd: Fd, buf: &[u8], to: &SocketAddr) -> Result<usize, Error> {
+    let (to, len) = AnyAddress::of(to);
+    let (from, size) = (buf.as_ptr() as u64, buf.len() as u64);
+    // SAFETY: the kernel reads `buf`, and `len` bytes of `to`, which has as many.
+    let ret = unsafe {
+        raw::syscall6(nr::SENDTO, fd.raw(), from, size, 0, &to as *const AnyAddress as u64, len) as i64
+    };
+    Error::from_syscall(ret).map(|n| n as usize)
+}
+
+/// Receive a datagram, and whose it is if that is an address of IP.
+pub fn recv_from(fd: Fd, buf: &mut [u8]) -> Result<(usize, Option<SocketAddr>), Error> {
+    let mut from = AnyAddress::NONE;
+    let mut len = core::mem::size_of::<AnyAddress>() as u32;
+    let (into, size) = (buf.as_mut_ptr() as u64, buf.len() as u64);
+    // SAFETY: the kernel writes at most `size` bytes to `buf`, and `len` to `from`, which has as many.
+    let ret = unsafe {
+        let (from, len) = (&mut from as *mut AnyAddress as u64, &mut len as *mut u32 as u64);
+        raw::syscall6(nr::RECVFROM, fd.raw(), into, size, 0, from, len) as i64
+    };
+    Error::from_syscall(ret).map(|n| (n as usize, from.get()))
 }
 
 /// Connect a Unix domain socket to a server
@@ -607,10 +702,10 @@ pub struct TcpStream(OwnedFd);
 
 impl TcpStream {
     /// Connect to a remote address.
-    pub fn connect(addr: &SockAddrIn) -> Result<TcpStream, Error> {
-        let fd = socket(AF_INET as i32, SOCK_STREAM as i32, 0)?;
+    pub fn connect(addr: &SocketAddr) -> Result<TcpStream, Error> {
+        let fd = socket(family(addr), SOCK_STREAM, 0)?;
         // If connect fails, we need to close the fd
-        if let Err(e) = connect_inet(fd, addr) {
+        if let Err(e) = connect(fd, addr) {
             close_fd(fd);
             return Err(e);
         }

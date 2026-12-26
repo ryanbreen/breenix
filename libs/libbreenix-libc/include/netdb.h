@@ -73,6 +73,9 @@ struct addrinfo {
 #define EAI_MEMORY (-10)
 #define EAI_SYSTEM (-11)
 #define EAI_OVERFLOW (-12)
+#ifdef __BREENIX_EXT
+#define EAI_ADDRFAMILY (-9)
+#endif
 
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN 2

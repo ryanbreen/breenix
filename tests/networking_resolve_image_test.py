@@ -21,7 +21,7 @@ class ResolverImageTests(unittest.TestCase):
         etc.mkdir()
         script = '\n'.join(command + ' > ' + shlex.quote(str(etc / filename)) for command, filename in commands)
         subprocess.run(['/bin/bash', '-e', '-c', script], check=True, env=dict(os.environ, DNS_SERVER='10.211.55.1'))
-        self.assertEqual((etc / 'hosts').read_bytes(), b'127.0.0.1 localhost\n')
+        self.assertEqual((etc / 'hosts').read_bytes(), b'127.0.0.1 localhost\n::1 localhost\n')
         self.assertEqual((etc / 'resolv.conf').read_bytes(), b'nameserver 10.211.55.1\n')
 
         self.assertIn(b'http 80/tcp www\n', (etc / 'services').read_bytes())
