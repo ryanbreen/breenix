@@ -5,7 +5,7 @@
 //! - ARP for IPv4 address resolution
 //! - IPv4 packet handling
 //! - ICMP echo (ping) request/reply
-//! - IPv6 for `::1` and a link-local address, with ICMPv6
+//! - IPv6 for `::1` and a link-local address, with ICMPv6 and UDP
 
 extern crate alloc;
 
@@ -25,6 +25,7 @@ pub mod icmp;
 pub(crate) mod icmpv6;
 pub mod inet6;
 pub mod interface;
+pub(crate) mod ip;
 pub mod ipv4;
 pub(crate) mod ipv6;
 pub mod link_layer;

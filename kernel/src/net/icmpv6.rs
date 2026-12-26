@@ -20,6 +20,8 @@ const REDIRECT: u8 = 137;
 /// Destination Unreachable's code for a neighbor that does not answer
 /// (RFC 4861 section 7.2.2).
 pub const ADDRESS_UNREACHABLE: u8 = 3;
+/// Its code for a UDP port no socket is bound to (section 3.1).
+pub const PORT_UNREACHABLE: u8 = 4;
 
 /// Type, code, checksum, and four bytes that depend on the type.
 pub const MESSAGE_HEADER: usize = 8;
@@ -59,7 +61,7 @@ fn cause(message: &[u8]) -> Cause {
         (DESTINATION_UNREACHABLE, 0) => (ENETUNREACH, false),
         (DESTINATION_UNREACHABLE, 1 | 5 | 6) => (EACCES, true),
         (DESTINATION_UNREACHABLE, 2 | ADDRESS_UNREACHABLE) => (EHOSTUNREACH, false),
-        (DESTINATION_UNREACHABLE, 4) => (ECONNREFUSED, true),
+        (DESTINATION_UNREACHABLE, PORT_UNREACHABLE) => (ECONNREFUSED, true),
         (PACKET_TOO_BIG, _) => (EMSGSIZE, false),
         (TIME_EXCEEDED, _) => (EHOSTUNREACH, false),
         (DESTINATION_UNREACHABLE | PARAMETER_PROBLEM, _) => (EPROTO, true),
@@ -69,22 +71,30 @@ fn cause(message: &[u8]) -> Cause {
     Cause { kind, code, errno, hard, mtu }
 }
 
-/// An error message and the echo request it quotes.
+/// An error message and the packet it quotes.
 #[derive(Debug)]
 pub struct Quote<'a> {
     pub cause: Cause,
     pub src: Addr,
     pub dst: Addr,
-    pub ident: u16,
-    /// The quoted request as far as it was returned, its header included.
+    /// The quoted packet's protocol.
+    pub next: u8,
+    /// The message it carried as far as it was returned: `QUOTED` bytes or
+    /// more.
     pub message: &'a [u8],
+    /// The length that message had.
+    message_len: usize,
 }
 
+/// What a quote has to return of a packet's message to say whose it was: the
+/// header of an echo request or of a UDP datagram.
+const QUOTED: usize = 8;
+
 impl<'a> Quote<'a> {
-    /// The quote in `message`, an intact message, when it is an error about an
-    /// echo request. This host sends its requests without extension headers,
-    /// so one quoted behind any is not its own. A quote may be shorter than
-    /// its own length field says, so it is not parsed as a packet.
+    /// The quote in `message`, an intact message, when it is an error. This
+    /// host sends no extension headers, so a packet quoted behind any is not
+    /// its own. A quote may be shorter than its own length field says, so it
+    /// is not parsed as a packet.
     pub fn of(message: &'a [u8]) -> Option<Self> {
         if message[0] >= FIRST_INFORMATIONAL {
             return None;
@@ -93,12 +103,8 @@ impl<'a> Quote<'a> {
         let header = packet.first_chunk::<HEADER_SIZE>()?;
         let len = usize::from(u16::from_be_bytes([header[4], header[5]]));
         let returned = &packet[HEADER_SIZE..];
-        let request = &returned[..len.min(returned.len())];
-        if header[0] >> 4 != 6
-            || header[6] != ICMPV6
-            || request.len() < MESSAGE_HEADER
-            || request[0] != ECHO_REQUEST
-        {
+        let quoted = &returned[..len.min(returned.len())];
+        if header[0] >> 4 != 6 || quoted.len() < QUOTED {
             return None;
         }
         let addr = |at: usize| -> Addr { core::array::from_fn(|n| header[at + n]) };
@@ -106,9 +112,26 @@ impl<'a> Quote<'a> {
             cause: cause(message),
             src: addr(8),
             dst: addr(24),
-            ident: echo_ident(request),
-            message: request,
+            next: header[6],
+            message: quoted,
+            message_len: len,
         })
+    }
+
+    /// The identifier of a quoted echo request.
+    pub fn echo_ident(&self) -> Option<u16> {
+        (self.next == ICMPV6 && self.message[0] == ECHO_REQUEST).then(|| echo_ident(self.message))
+    }
+
+    /// The source port, destination port, and returned payload of a quoted UDP
+    /// datagram.
+    pub fn udp(&self) -> Option<(u16, u16, &'a [u8])> {
+        let word = |at: usize| u16::from_be_bytes([self.message[at], self.message[at + 1]]);
+        let len = usize::from(word(4));
+        if self.next != ipv6::UDP || len < QUOTED || len > self.message_len {
+            return None;
+        }
+        Some((word(0), word(2), &self.message[QUOTED..len.min(self.message.len())]))
     }
 }
 

@@ -67,7 +67,7 @@ impl Message {
         let message = &mut message[..len - HEADER_SIZE];
         icmpv6::seal(src, dst, message);
         if let Some(header) = header.first_chunk_mut() {
-            ipv6::write_header(header, src, dst, ICMPV6, HOP_LIMIT, message.len() as u16);
+            ipv6::write_header(header, src, dst, ICMPV6, HOP_LIMIT.into(), message.len() as u16);
         }
         Self { bytes, len }
     }
@@ -232,7 +232,7 @@ fn options(mut area: &[u8], wanted: u8) -> Option<Options> {
 fn parse(ip: &Ipv6Packet, message: &[u8], wanted: u8) -> Option<(Addr, Options)> {
     let fixed = message.first_chunk::<FIXED>()?;
     let target: Addr = core::array::from_fn(|n| fixed[icmpv6::MESSAGE_HEADER + n]);
-    if ip.hop_limit != HOP_LIMIT || fixed[1] != 0 || ipv6::is_multicast(&target) {
+    if ip.marks.hop_limit != HOP_LIMIT || fixed[1] != 0 || ipv6::is_multicast(&target) {
         return None;
     }
     Some((target, options(&message[FIXED..], wanted)?))

@@ -114,7 +114,7 @@ pub fn send(
             rights: Vec::new(),
             cred: (),
             info: None,
-            info6: None,
+            control6: Default::default(),
         },
     )
 }
@@ -147,6 +147,8 @@ mod inet6_checks;
 #[cfg(test)]
 mod option_checks;
 #[cfg(test)]
+mod udp6_checks;
+#[cfg(test)]
 mod tests {
     use super::*;
     use socket::addr::SockAddr;
@@ -176,7 +178,7 @@ mod tests {
                 rights: Vec::new(),
                 cred: (),
                 info: None,
-            info6: None,
+                control6: Default::default(),
             };
             assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
             msg.data = &[b'x'; 64];
@@ -220,7 +222,7 @@ mod tests {
                 rights: Vec::new(),
                 cred: (),
                 info: None,
-            info6: None,
+                control6: Default::default(),
             };
             assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
             let suffix = [b'x'; 64];
@@ -253,7 +255,7 @@ mod tests {
         for nth in 0..=3 {
             let receiver = endpoint();
             receiver.ops().bind(&receiver, &address(45309)).unwrap();
-            let offer = || deliver(&arrival, 45309, [127, 0, 0, 2], 5000, b"datagram");
+            let offer = || deliver(&arrival, 45309, [127, 0, 0, 2].into(), 5000, b"datagram");
             let before = rx_alloc_drops();
             let (result, failed) = crate::fail_alloc::fail_nth(nth, offer);
             assert_eq!(result, Delivery::Taken);
@@ -290,7 +292,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
-            info6: None,
+            control6: Default::default(),
         };
         assert_eq!(sender.ops().sendmsg(&sender, &mut first), Ok(6));
         let outcome = Arc::new(std::sync::Mutex::new(None));
@@ -305,7 +307,7 @@ mod tests {
                     rights: Vec::new(),
                     cred: (),
                     info: None,
-            info6: None,
+                control6: Default::default(),
                 };
                 let result =
                     crate::fail_alloc::fail_nth(0, || blocked.ops().sendmsg(&blocked, &mut late));
@@ -514,7 +516,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
-            info6: None,
+            control6: Default::default(),
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Ok(4));
         assert_eq!(recv(&b, 16, 0).0, Err(11));
@@ -540,7 +542,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
-            info6: None,
+            control6: Default::default(),
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Ok(65507));
         msg.data = b"x";
@@ -565,7 +567,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
-            info6: None,
+            control6: Default::default(),
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Err(101));
         msg.dest = Some(SockAddr::Inet {

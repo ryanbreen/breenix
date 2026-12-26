@@ -2798,13 +2798,8 @@ struct ListenSocket {
     owner: Option<Weak<Socket>>,
 }
 
-fn tuple_key(id: &ConnectionId) -> [u8; 12] {
-    let mut key = [0; 12];
-    key[..4].copy_from_slice(&id.local_ip);
-    key[4..6].copy_from_slice(&id.local_port.to_be_bytes());
-    key[6..10].copy_from_slice(&id.remote_ip);
-    key[10..].copy_from_slice(&id.remote_port.to_be_bytes());
-    key
+fn tuple_key(id: &ConnectionId) -> flow::Flow {
+    flow::flow((id.local_ip.into(), id.local_port), (id.remote_ip.into(), id.remote_port))
 }
 
 fn listener_key(addr: [u8; 4], port: u16) -> [u8; 6] {
@@ -2841,7 +2836,7 @@ impl ConnTable {
     }
 
     fn position(&self, id: &ConnectionId) -> Option<usize> {
-        self.established.position(&tuple_key(id), |conn| {
+        self.established.position(tuple_key(id).bytes(), |conn| {
             #[cfg(test)]
             lookup_probe::visit(lookup_probe::Index::Established);
             conn.id == *id
@@ -2923,7 +2918,7 @@ impl ConnTable {
     fn insert_reserved(&mut self, mut conn: TcpConnection) {
         let id = conn.id;
         conn.arm_retransmit();
-        self.established.push_reserved(&tuple_key(&id), conn);
+        self.established.push_reserved(tuple_key(&id).bytes(), conn);
         self.push_binding(id.local_port, BindOwner::Connection(id));
     }
 

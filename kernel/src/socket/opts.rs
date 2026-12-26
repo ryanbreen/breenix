@@ -2,9 +2,13 @@
 //! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL, IP_RECVERR,
 //! IP_MTU_DISCOVER, and IP_MTU for IPv4 sockets and IP_PKTINFO and IP_RECVTTL
 //! for IPv4 datagram ones, and ipv6(7)'s hop limits, IPV6_RECVERR,
-//! IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_V6ONLY, and IPV6_MULTICAST_IF and
-//! IPV6_MULTICAST_LOOP for IPv6 ones. TCP keeps IP_MTU_DISCOVER but sizes its segments
+//! IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_V6ONLY, IPV6_MULTICAST_IF, and
+//! IPV6_MULTICAST_LOOP, and RFC 3542's IPV6_PKTINFO, IPV6_TCLASS, and
+//! IPV6_RECVTCLASS for IPv6 ones. TCP keeps IP_MTU_DISCOVER but sizes its segments
 //! to its own path MTU, with Don't Fragment set on each segment.
+//!
+//! An IPv6 UDP or TCP socket may carry IPv4 too (IPV6_V6ONLY), so it has both
+//! versions' options, each about its own version's packets.
 //!
 //! The values and errors follow Linux, which fixes what POSIX leaves open: a
 //! buffer size is stored doubled and read back doubled, a timeout is a 16-byte
@@ -15,15 +19,18 @@
 //! no protocol options, so any level but SOL_SOCKET is EOPNOTSUPP there.
 //!
 //! Stubs, each ENOPROTOOPT: IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP (no MLD, RFC
-//! 2710, runs here), IPV6_MTU_DISCOVER and IPV6_MTU (IPv6 is not fragmented),
-//! IPV6_TCLASS and IPV6_RECVTCLASS, and IPV6_PKTINFO as an option.
+//! 2710, runs here), and IPV6_MTU_DISCOVER and IPV6_MTU (IPv6 is not
+//! fragmented).
 //!
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
 //! a socket its creator confined to one interface stays there.
 
 use super::addr::SockAddr;
+use super::control::{Control6, PktInfo6};
 use super::object::{OptBuf, Socket};
 use crate::net::interface::{self, Link, IFNAMSIZ};
+use crate::net::inet6::HOP_LIMIT;
+use crate::net::ip::Ip;
 use crate::net::ipv4::DEFAULT_TTL;
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{EDOM, EINVAL, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
@@ -71,10 +78,15 @@ pub const IPV6_MULTICAST_LOOP: i32 = 19;
 pub const IPV6_RECVERR: i32 = 25;
 pub const IPV6_V6ONLY: i32 = 26;
 pub const IPV6_RECVPKTINFO: i32 = 49;
-/// The control message IPV6_RECVPKTINFO asks for, and a send may give.
+/// The control message IPV6_RECVPKTINFO asks for, and a send may give. As an
+/// option it is what each send without the message uses.
 pub const IPV6_PKTINFO: i32 = 50;
 pub const IPV6_RECVHOPLIMIT: i32 = 51;
 pub const IPV6_HOPLIMIT: i32 = 52;
+pub const IPV6_RECVTCLASS: i32 = 66;
+/// The traffic class of the socket's packets, and the control message for one.
+pub const IPV6_TCLASS: i32 = 67;
+const IPPROTO_ICMPV6: u16 = 58;
 /// A multicast packet stays on its link unless told otherwise (RFC 3493
 /// section 5.2).
 const MULTICAST_HOPS_DEFAULT: u8 = 1;
@@ -119,25 +131,35 @@ pub struct SockOpts {
     /// negative tv_sec.
     pub rcvtimeo_ns: Option<u64>,
     pub sndtimeo_ns: Option<u64>,
-    /// IP_TTL or IPV6_UNICAST_HOPS: how many hops the socket's packets may take.
+    /// IP_TTL and IPV6_UNICAST_HOPS: how many hops the socket's packets may
+    /// take over each version.
     pub ttl: u8,
+    pub hops: u8,
     pub reuseport: bool,
     /// SO_BINDTODEVICE: the only interface the socket uses.
     pub device: Option<Link>,
     pub timestamp: bool,
-    /// IP_PKTINFO or IPV6_RECVPKTINFO.
+    /// IP_PKTINFO and IPV6_RECVPKTINFO.
     pub pktinfo: bool,
-    /// IP_RECVERR or IPV6_RECVERR.
+    pub pktinfo6: bool,
+    /// IP_RECVERR and IPV6_RECVERR.
     pub recverr: bool,
-    /// IP_RECVTTL or IPV6_RECVHOPLIMIT.
+    pub recverr6: bool,
+    /// IP_RECVTTL and IPV6_RECVHOPLIMIT.
     pub recvttl: bool,
+    pub recvhops: bool,
+    /// IPV6_TCLASS and IPV6_RECVTCLASS.
+    pub traffic_class: u8,
+    pub recvtclass: bool,
+    /// IPV6_PKTINFO as an option: the interface and the source of each send
+    /// that does not name its own.
+    pub sticky: Option<PktInfo6>,
     /// IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF, and IPV6_MULTICAST_LOOP.
     pub multicast_hops: u8,
     pub multicast_if: Option<Link>,
     pub multicast_loop: bool,
-    /// IPV6_V6ONLY, on by default here: no IPv6 socket carries IPv4. Clearing
-    /// it is kept and read back, with no other effect: the one IPv6 socket here
-    /// is ICMPv6's, which refuses an IPv4-mapped address (EINVAL) either way.
+    /// IPV6_V6ONLY: the socket carries no IPv4. An ICMPv6 socket never does,
+    /// whatever this says.
     pub v6only: bool,
     /// IP_MTU_DISCOVER: how the socket's datagrams meet an MTU too small
     /// for them (`net::ip_output_as`).
@@ -176,16 +198,24 @@ impl SockOpts {
             rcvtimeo_ns: None,
             sndtimeo_ns: None,
             ttl: DEFAULT_TTL,
+            hops: HOP_LIMIT,
             reuseport: false,
             device: None,
             timestamp: false,
             pktinfo: false,
+            pktinfo6: false,
             recverr: false,
+            recverr6: false,
             recvttl: false,
+            recvhops: false,
+            traffic_class: 0,
+            recvtclass: false,
+            sticky: None,
             multicast_hops: MULTICAST_HOPS_DEFAULT,
             multicast_if: None,
             multicast_loop: true,
-            v6only: true,
+            // ipv6(7): /proc/sys/net/ipv6/bindv6only is 0.
+            v6only: false,
             pmtudisc: IP_PMTUDISC_WANT,
             keep: Keepalive::DEFAULT,
         }
@@ -199,7 +229,12 @@ impl Default for SockOpts {
 }
 
 fn is_tcp(sk: &Socket) -> bool {
-    sk.family == AF_INET && sk.kind == SOCK_STREAM
+    is_ip(sk) && sk.kind == SOCK_STREAM
+}
+
+/// Whether the socket has ip(7)'s options.
+fn has_ipv4_options(sk: &Socket) -> bool {
+    sk.family == AF_INET || sk.family == AF_INET6 && sk.protocol != IPPROTO_ICMPV6
 }
 
 fn is_ip(sk: &Socket) -> bool {
@@ -315,6 +350,7 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
         (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL | IP_MTU_DISCOVER | IP_MTU) => {
             return if optlen < 4 { optlen.min(1) } else { 4 }
         }
+        (IPPROTO_IPV6, IPV6_PKTINFO) => PktInfo6::SIZE,
         (SOL_SOCKET, _) | (IPPROTO_TCP, _) | (IPPROTO_IPV6, _) => 4,
         _ => return optlen.min(16),
     };
@@ -364,21 +400,22 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
     if level == IPPROTO_IPV6 && sk.family == AF_INET6 {
         return set_ipv6(sk, name, val).map(|()| true);
     }
-    if level == IPPROTO_IP && name == IP_TTL && sk.family == AF_INET {
+    let ipv4 = level == IPPROTO_IP && has_ipv4_options(sk);
+    if ipv4 && name == IP_TTL {
         let ttl = ttl_value(val)?;
         sk.common.with_opts(|o| o.ttl = ttl);
         return Ok(true);
     }
-    if level == IPPROTO_IP && name == IP_MTU_DISCOVER && sk.family == AF_INET {
+    if ipv4 && name == IP_MTU_DISCOVER {
         let mode = pmtudisc_value(val)?;
         sk.common.with_opts(|o| o.pmtudisc = mode);
         return Ok(true);
     }
     // IP_MTU only reads (IP_MTU(2const)); Linux answered ENOPROTOOPT.
-    if level == IPPROTO_IP && name == IP_MTU && sk.family == AF_INET {
+    if ipv4 && name == IP_MTU {
         return Err(ENOPROTOOPT);
     }
-    if level == IPPROTO_IP && sk.family == AF_INET {
+    if ipv4 {
         let on = flag_value(val);
         let datagram = is_inet_datagram(sk);
         let known = sk.common.with_opts(|o| {
@@ -482,8 +519,23 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
     let common = &sk.common;
     match name {
         IPV6_UNICAST_HOPS => {
-            let hops = hops(crate::net::inet6::HOP_LIMIT)?;
-            common.with_opts(|o| o.ttl = hops);
+            let hops = hops(HOP_LIMIT)?;
+            common.with_opts(|o| o.hops = hops);
+        }
+        IPV6_TCLASS => {
+            let class = Control6::byte(val.get(..4).ok_or(EINVAL)?)?.unwrap_or(0);
+            common.with_opts(|o| o.traffic_class = class);
+        }
+        IPV6_RECVTCLASS => {
+            let on = on()?;
+            common.with_opts(|o| o.recvtclass = on);
+        }
+        // Without an address or an interface it takes the option back (RFC
+        // 3542 section 6).
+        IPV6_PKTINFO => {
+            let info = PktInfo6::parse(val)?;
+            let named = info.link.is_some() || info.source.is_some();
+            common.with_opts(|o| o.sticky = named.then_some(info));
         }
         IPV6_MULTICAST_HOPS => {
             let hops = hops(MULTICAST_HOPS_DEFAULT)?;
@@ -507,19 +559,24 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
         }
         IPV6_RECVERR => {
             let on = on()?;
-            common.with_opts(|o| o.recverr = on);
+            common.with_opts(|o| o.recverr6 = on);
         }
+        // What a bound socket's port is shared with is settled.
         IPV6_V6ONLY => {
             let on = on()?;
+            let name = sk.ops().try_local_name(sk)?;
+            if matches!(name, SockAddr::Inet6 { port, .. } if port != 0) {
+                return Err(EINVAL);
+            }
             common.with_opts(|o| o.v6only = on);
         }
         IPV6_RECVPKTINFO => {
             let on = on()?;
-            common.with_opts(|o| o.pktinfo = on);
+            common.with_opts(|o| o.pktinfo6 = on);
         }
         IPV6_RECVHOPLIMIT => {
             let on = on()?;
-            common.with_opts(|o| o.recvttl = on);
+            common.with_opts(|o| o.recvhops = on);
         }
         _ => return Err(ENOPROTOOPT),
     }
@@ -529,14 +586,16 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
 fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
     sk.common.with_opts(|o| {
         Ok(match name {
-            IPV6_UNICAST_HOPS => i32::from(o.ttl),
+            IPV6_UNICAST_HOPS => i32::from(o.hops),
+            IPV6_TCLASS => i32::from(o.traffic_class),
+            IPV6_RECVTCLASS => i32::from(o.recvtclass),
             IPV6_MULTICAST_HOPS => i32::from(o.multicast_hops),
             IPV6_MULTICAST_IF => o.multicast_if.map_or(0, Link::index),
             IPV6_MULTICAST_LOOP => i32::from(o.multicast_loop),
-            IPV6_RECVERR => i32::from(o.recverr),
+            IPV6_RECVERR => i32::from(o.recverr6),
             IPV6_V6ONLY => i32::from(o.v6only),
-            IPV6_RECVPKTINFO => i32::from(o.pktinfo),
-            IPV6_RECVHOPLIMIT => i32::from(o.recvttl),
+            IPV6_RECVPKTINFO => i32::from(o.pktinfo6),
+            IPV6_RECVHOPLIMIT => i32::from(o.recvhops),
             _ => return Err(ENOPROTOOPT),
         })
     })
@@ -584,7 +643,7 @@ fn reported(sk: &Socket, name: i32) -> Option<i32> {
     Some(i32::from(argument))
 }
 
-/// getsockopt(sk, level, name): the value, at most 16 bytes, in `out`.
+/// getsockopt(sk, level, name): the value, at most 20 bytes, in `out`.
 pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Result<(), i32> {
     if unix_protocol_level(sk, level) {
         return Err(EOPNOTSUPP);
@@ -611,28 +670,37 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         };
     }
     if level == IPPROTO_IPV6 && sk.family == AF_INET6 {
+        if name == IPV6_PKTINFO {
+            let info = sk.common.with_opts(|o| o.sticky);
+            out.put(&info.map_or([0; PktInfo6::SIZE], |info| info.option()));
+            return Ok(());
+        }
         out.put_int(get_ipv6(sk, name)?);
         return Ok(());
     }
-    if level == IPPROTO_IP && name == IP_TTL && sk.family == AF_INET {
+    let ipv4 = level == IPPROTO_IP && has_ipv4_options(sk);
+    if ipv4 && name == IP_TTL {
         out.put_int(i32::from(sk.common.ttl()));
         return Ok(());
     }
-    if level == IPPROTO_IP && name == IP_MTU_DISCOVER && sk.family == AF_INET {
+    if ipv4 && name == IP_MTU_DISCOVER {
         out.put_int(i32::from(sk.common.with_opts(|o| o.pmtudisc)));
         return Ok(());
     }
     // The path MTU to a connected socket's peer (IP_MTU(2const)); Linux
     // answered ENOTCONN without one.
-    if level == IPPROTO_IP && name == IP_MTU && sk.family == AF_INET {
-        let SockAddr::Inet { addr, .. } = sk.ops().peer_name(sk)? else {
-            return Err(ENOTCONN);
+    if ipv4 && name == IP_MTU {
+        let peer = match sk.ops().peer_name(sk)? {
+            SockAddr::Inet { addr, .. } => Some(addr),
+            SockAddr::Inet6 { addr, .. } => Ip::from(addr).as_v4(),
+            _ => None,
         };
+        let addr = peer.ok_or(ENOTCONN)?;
         let mode = sk.common.with_opts(|o| o.pmtudisc);
         out.put_int(crate::net::path_mtu(addr, mode) as i32);
         return Ok(());
     }
-    if level == IPPROTO_IP && sk.family == AF_INET {
+    if ipv4 {
         let datagram = is_inet_datagram(sk);
         let on = sk.common.with_opts(|o| match name {
             IP_RECVERR => Some(o.recverr),

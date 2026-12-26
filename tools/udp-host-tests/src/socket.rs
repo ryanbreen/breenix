@@ -10,7 +10,7 @@ pub mod addr {
 }
 pub mod object {
     use super::addr::SockAddr;
-    use super::control::{ControlList, PktInfo, PktInfo6};
+    use super::control::{Control6, ControlList, PktInfo, PktInfo6};
     use super::icmp::IcmpSock;
     use super::icmp6::Icmp6Sock;
     use super::opts::SockOpts;
@@ -189,12 +189,13 @@ pub mod object {
         }
     }
     pub struct OptBuf {
-        pub bytes: [u8; 16],
+        pub bytes: [u8; Self::MAX],
         pub len: usize,
     }
     impl OptBuf {
+        pub const MAX: usize = PktInfo6::SIZE;
         pub fn new() -> Self {
-            Self { bytes: [0; 16], len: 0 }
+            Self { bytes: [0; Self::MAX], len: 0 }
         }
         pub fn put(&mut self, value: &[u8]) {
             self.bytes[..value.len()].copy_from_slice(value);
@@ -212,7 +213,7 @@ pub mod object {
         pub rights: Vec<()>,
         pub cred: (),
         pub info: Option<PktInfo>,
-        pub info6: Option<PktInfo6>,
+        pub control6: Control6,
     }
     pub struct RecvMsg {
         pub cap: usize,
@@ -250,6 +251,8 @@ pub mod wait {
         panic!("host harness cannot certify blocking waits")
     }
 }
+#[path = "../../../kernel/src/socket/addr6.rs"]
+pub mod addr6;
 #[path = "../../../kernel/src/socket/control.rs"]
 pub mod control;
 #[path = "../../../kernel/src/socket/datagram.rs"]

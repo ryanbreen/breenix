@@ -66,6 +66,8 @@ pub mod ethernet;
 pub mod flow;
 #[path = "../../../kernel/src/net/icmp.rs"]
 pub mod icmp;
+#[path = "../../../kernel/src/net/ip.rs"]
+pub mod ip;
 #[path = "../../../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 #[path = "../../../kernel/src/net/pmtu.rs"]

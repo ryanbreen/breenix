@@ -11,23 +11,24 @@ use crate::net::ipv6::{self, Addr, Ipv6Packet, Payload};
 use crate::net::{icmpv6, inet6, nd_timer, ndisc, FRAMES, NOW_MS, OFFLINE};
 use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
-use crate::socket::control::PktInfo6;
+use crate::socket::control::{Control6, PktInfo6};
 use crate::socket::icmp::set_ping_groups;
 use crate::socket::object::{OptBuf, RecvMsg, SendMsg, Socket};
 use crate::socket::opts;
 use crate::socket::{icmp6, opts::*};
 use std::sync::atomic::Ordering;
 
-const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
-const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x09];
+pub(super) const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+pub(super) const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x09];
 /// RFC 4291 appendix A: the MAC with ff:fe in its middle and the
 /// universal/local bit inverted.
-const OWN: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x50, 0x54, 0, 0xff, 0xfe, 0x12, 0x34, 0x56];
-const PEER: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
-const GLOBAL: Addr = [0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-const ETH: u32 = 2;
-const UDP: u8 = 17;
-const MSG_ERRQUEUE: u32 = 0x2000;
+pub(super) const OWN: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x50, 0x54, 0, 0xff, 0xfe, 0x12, 0x34, 0x56];
+pub(super) const PEER: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
+pub(super) const GLOBAL: Addr = [0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+pub(super) const ETH: u32 = 2;
+/// A protocol for experiments (RFC 3692), which no host has.
+const UNKNOWN: u8 = 253;
+pub(super) const MSG_ERRQUEUE: u32 = 0x2000;
 const MSG_TRUNC: u32 = 0x20;
 
 fn at(addr: Addr, scope_id: u32) -> SockAddr {
@@ -35,7 +36,7 @@ fn at(addr: Addr, scope_id: u32) -> SockAddr {
 }
 
 /// An ICMPv6 message with its checksum.
-fn sealed(src: Addr, dst: Addr, mut message: Vec<u8>) -> Vec<u8> {
+pub(super) fn sealed(src: Addr, dst: Addr, mut message: Vec<u8>) -> Vec<u8> {
     icmpv6::seal(&src, &dst, &mut message);
     message
 }
@@ -49,12 +50,12 @@ fn echo(kind: u8, ident: u16, payload: &[u8]) -> Vec<u8> {
 }
 
 /// A packet from the wire.
-fn arrive(src: Addr, dst: Addr, next: u8, hop_limit: u8, payload: &[u8]) {
+pub(super) fn arrive(src: Addr, dst: Addr, next: u8, hop_limit: u8, payload: &[u8]) {
     let to = if ipv6::is_multicast(&dst) { ipv6::group_mac(&dst) } else { MAC };
     inet6::receive(&to, &ipv6::build(&src, &dst, next, hop_limit, payload).unwrap());
 }
 
-fn arrive_icmp(src: Addr, dst: Addr, hop_limit: u8, message: Vec<u8>) {
+pub(super) fn arrive_icmp(src: Addr, dst: Addr, hop_limit: u8, message: Vec<u8>) {
     arrive(src, dst, ipv6::ICMPV6, hop_limit, &sealed(src, dst, message));
 }
 
@@ -73,12 +74,12 @@ fn link_option(kind: u8, mac: [u8; 6]) -> Vec<u8> {
 }
 
 /// The frames sent since the last call, as (destination MAC, packet).
-fn frames() -> Vec<([u8; 6], Vec<u8>)> {
+pub(super) fn frames() -> Vec<([u8; 6], Vec<u8>)> {
     core::mem::take(&mut *FRAMES.lock().unwrap())
 }
 
 /// Move the clock on by `ms` and run what is due.
-fn after(ms: u64) {
+pub(super) fn after(ms: u64) {
     NOW_MS.fetch_add(ms, Ordering::Relaxed);
     nd_timer::run();
 }
@@ -101,7 +102,7 @@ fn probing() {
 }
 
 /// Take `eth0` down and up, and wait out duplicate address detection.
-fn fresh() {
+pub(super) fn fresh() {
     probing();
     after(1000);
     assert_eq!(inet6::own().map(|own| own.status), Some(ndisc::Status::Valid));
@@ -109,7 +110,7 @@ fn fresh() {
 }
 
 /// Have `PEER` answer for its address.
-fn resolve_peer() {
+pub(super) fn resolve_peer() {
     let options = link_option(2, PEER_MAC);
     arrive_icmp(PEER, OWN, 255, neighbor(136, 0x60, PEER, &options));
 }
@@ -122,8 +123,9 @@ fn socket() -> Arc<Socket> {
 }
 
 fn send(sk: &Arc<Socket>, data: &[u8], dest: Option<SockAddr>, info6: Option<PktInfo6>) -> Result<usize, i32> {
+    let control6 = Control6 { info: info6, ..Control6::default() };
     let mut msg = SendMsg {
-        data, dest, flags: 0, nonblock: true, rights: Vec::new(), cred: (), info: None, info6,
+        data, dest, flags: 0, nonblock: true, rights: Vec::new(), cred: (), info: None, control6,
     };
     sk.ops().sendmsg(sk, &mut msg)
 }
@@ -145,17 +147,17 @@ fn numbers(sent: &[([u8; 6], Vec<u8>)], to: [u8; 6]) -> Vec<u8> {
     requests.map(|(mac, packet)| { assert_eq!(*mac, to); packet[47] }).collect()
 }
 
-fn set(sk: &Arc<Socket>, name: i32, value: i32) -> Result<(), i32> {
+pub(super) fn set(sk: &Arc<Socket>, name: i32, value: i32) -> Result<(), i32> {
     opts::setsockopt(sk, IPPROTO_IPV6, name, &value.to_ne_bytes())
 }
 
-fn get(sk: &Arc<Socket>, name: i32) -> Result<i32, i32> {
+pub(super) fn get(sk: &Arc<Socket>, name: i32) -> Result<i32, i32> {
     let mut out = OptBuf::new();
     opts::getsockopt(sk, IPPROTO_IPV6, name, &mut out)?;
     Ok(i32::from_ne_bytes(out.bytes[..4].try_into().unwrap()))
 }
 
-fn control(msg: &RecvMsg) -> Vec<(i32, i32, Vec<u8>)> {
+pub(super) fn control(msg: &RecvMsg) -> Vec<(i32, i32, Vec<u8>)> {
     msg.control.as_slice().iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect()
 }
 
@@ -181,7 +183,10 @@ fn walk(first: u8, payload: &[u8]) -> Vec<u8> {
 #[test]
 fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
     let parse = |bytes: &[u8]| Ipv6Packet::parse(bytes, Link::Ethernet).map(|ip| match ip.payload() {
-        Payload::Icmp { message, fragment } => format!("icmp {} {fragment}", message.len()),
+        Payload::Upper { next, message, fragment } => {
+            let name = if next == ipv6::ICMPV6 { "icmp" } else { "udp" };
+            format!("{name} {} {fragment}", message.len())
+        }
         Payload::Discard => "discard".into(),
         Payload::Problem { code, pointer, multicast } => format!("problem {code} {pointer} {multicast}"),
     });
@@ -201,7 +206,8 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
     is(58, &[], "icmp 0 false");
     is(59, &[1, 2, 3], "discard");
     // Next headers this host has no protocol for point at the field that named them.
-    is(UDP, &[0; 8], "problem 1 6 false");
+    is(UNKNOWN, &[0; 8], "problem 1 6 false");
+    is(ipv6::UDP, &[0; 8], "udp 8 false");
     is(60, &[6, 0, 1, 4, 0, 0, 0, 0], "problem 1 40 false");
     // Options: padding and what may be skipped, then the two top bits.
     is(0, &[58, 0, 5, 2, 0, 0, 1, 0, 9], "icmp 1 false");
@@ -263,8 +269,8 @@ fn duplicate_address_detection_precedes_the_address() {
     // RFC 4862 5.4.2: from ::, to the solicited-node group, with hop limit 255.
     assert_eq!(*to, [0x33, 0x33, 0xff, 0x12, 0x34, 0x56]);
     let ip = Ipv6Packet::parse(packet, Link::Ethernet).unwrap();
-    assert_eq!((ip.src, ip.dst, ip.hop_limit), (ipv6::UNSPECIFIED, ipv6::solicited_node(&OWN), 255));
-    let Payload::Icmp { message, .. } = ip.payload() else { panic!() };
+    assert_eq!((ip.src, ip.dst, ip.marks.hop_limit), (ipv6::UNSPECIFIED, ipv6::solicited_node(&OWN), 255));
+    let Payload::Upper { next: ipv6::ICMPV6, message, .. } = ip.payload() else { panic!() };
     assert!(icmpv6::intact(&ip, message));
     assert_eq!((message[0], &message[8..24]), (135, &OWN[..]));
     assert_eq!(message[24..26], [14, 1], "RFC 7527's nonce, and no source address option");
@@ -322,9 +328,9 @@ fn solicitations_are_answered_only_when_valid() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, PEER_MAC);
     let ip = Ipv6Packet::parse(&sent[0].1, Link::Ethernet).unwrap();
-    let Payload::Icmp { message, .. } = ip.payload() else { panic!() };
+    let Payload::Upper { next: ipv6::ICMPV6, message, .. } = ip.payload() else { panic!() };
     assert!(icmpv6::intact(&ip, message));
-    assert_eq!((ip.src, ip.dst, ip.hop_limit), (OWN, PEER, 255));
+    assert_eq!((ip.src, ip.dst, ip.marks.hop_limit), (OWN, PEER, 255));
     assert_eq!(message[..5], [136, 0, message[2], message[3], 0x60], "solicited and override");
     assert_eq!((&message[8..24], &message[24..32]), (&OWN[..], &link_option(2, MAC)[..]));
     // Another node's duplicate address detection is told on the all-nodes group.
@@ -538,9 +544,9 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
         let sent = frames();
         assert_eq!((sent.len(), sent[0].0), (1, PEER_MAC));
         let ip = Ipv6Packet::parse(&sent[0].1, Link::Ethernet).unwrap();
-        let Payload::Icmp { message, .. } = ip.payload() else { panic!() };
+        let Payload::Upper { next: ipv6::ICMPV6, message, .. } = ip.payload() else { panic!() };
         assert!(icmpv6::intact(&ip, message));
-        assert_eq!((ip.src, ip.dst, ip.hop_limit), (OWN, PEER, 64));
+        assert_eq!((ip.src, ip.dst, ip.marks.hop_limit), (OWN, PEER, 64));
         assert_eq!((message[0], &message[4..]), (129, &echo(129, 5, b"abc")[4..]));
     };
     reply(OWN);
@@ -565,10 +571,10 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
     // An unknown protocol draws one Parameter Problem, not one per packet; a
     // multicast one is dropped.
     after(1000);
-    arrive(PEER, ipv6::ALL_NODES, UDP, 64, &[0; 8]);
+    arrive(PEER, ipv6::ALL_NODES, UNKNOWN, 64, &[0; 8]);
     assert!(frames().is_empty());
     for _ in 0..5 {
-        arrive(PEER, OWN, UDP, 64, &[7; 1400]);
+        arrive(PEER, OWN, UNKNOWN, 64, &[7; 1400]);
     }
     let sent = frames();
     assert_eq!(sent.len(), 1);
@@ -815,7 +821,7 @@ fn icmpv6_errors_reach_the_socket_whose_echo_they_quote() {
         assert_eq!(sk.common.take_error(), expected);
     }
     let quoted = ipv6::build(&OWN, &PEER, 58, 1, &sealed(OWN, PEER, echo(128, ident(&sk), b""))).unwrap();
-    for (len, at, byte) in [(47, 0, 0x60), (48, 0, 0x45), (48, 6, UDP), (48, 40, 129), (48, 5, 7), (0, 0, 0)] {
+    for (len, at, byte) in [(47, 0, 0x60), (48, 0, 0x45), (48, 6, ipv6::UDP), (48, 40, 129), (48, 5, 7), (0, 0, 0)] {
         let mut bytes = quoted.clone();
         if byte != 0 {
             bytes[at] = byte;
@@ -842,7 +848,7 @@ fn ipv6_options_keep_linuxs_ranges_and_the_rest_are_refused() {
         assert_eq!(get(&sk, name), Ok(default));
         assert_eq!(opts::setsockopt(&sk, 41, name, &[1]), Err(EINVAL), "an int, not a byte");
     }
-    for (name, default) in [(IPV6_RECVERR, 0), (IPV6_RECVPKTINFO, 0), (IPV6_RECVHOPLIMIT, 0), (IPV6_V6ONLY, 1)] {
+    for (name, default) in [(IPV6_RECVERR, 0), (IPV6_RECVPKTINFO, 0), (IPV6_RECVHOPLIMIT, 0), (IPV6_RECVTCLASS, 0), (IPV6_V6ONLY, 0)] {
         assert_eq!(get(&sk, name), Ok(default));
         for (value, stored) in [(0, 0), (7, 1)] {
             set(&sk, name, value).unwrap();
@@ -853,9 +859,13 @@ fn ipv6_options_keep_linuxs_ranges_and_the_rest_are_refused() {
     assert_eq!((set(&sk, IPV6_MULTICAST_IF, 7), set(&sk, IPV6_MULTICAST_IF, -1)), (Err(ENODEV), Err(ENODEV)));
     set(&sk, IPV6_MULTICAST_IF, 2).unwrap();
     assert_eq!(get(&sk, IPV6_MULTICAST_IF), Ok(2));
+    // RFC 3542 section 6.5: 0 to 255, and -1 for the default of 0.
+    for (value, result, stored) in [(0xb8, Ok(()), 0xb8), (256, Err(EINVAL), 0xb8), (-1, Ok(()), 0)] {
+        assert_eq!((set(&sk, IPV6_TCLASS, value), get(&sk, IPV6_TCLASS)), (result, Ok(stored)));
+    }
     // Documented stubs: IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP, IPV6_MTU_DISCOVER,
-    // IPV6_MTU, IPV6_PKTINFO, IPV6_RECVTCLASS, IPV6_TCLASS.
-    for name in [20, 21, 23, 24, 50, 66, 67] {
+    // and IPV6_MTU.
+    for name in [20, 21, 23, 24] {
         assert_eq!((set(&sk, name, 1), get(&sk, name)), (Err(ENOPROTOOPT), Err(ENOPROTOOPT)));
     }
     // An IPv4 socket refuses them, and this one refuses IPv4's options.

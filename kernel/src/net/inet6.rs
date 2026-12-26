@@ -17,9 +17,9 @@ use super::config_rows::{self, Inet6Row};
 use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
-use super::ipv6::{self, Addr, Ipv6Packet, Payload};
+use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
 use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
-use super::{counters, dhcp, ethernet, nd_timer, TxError};
+use super::{counters, dhcp, ethernet, nd_timer, udp, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 
@@ -27,7 +27,7 @@ use crate::sync::IrqSpinLock;
 /// recommended default, which RFC 4861 section 6.3.2 has a host use.
 pub const HOP_LIMIT: u8 = 64;
 
-/// The least time between two Parameter Problem messages (RFC 4443 section
+/// The least time between two error messages to other hosts (RFC 4443 section
 /// 2.4(f) requires a limit and leaves its form open).
 const ERROR_INTERVAL_MS: u64 = 100;
 
@@ -56,6 +56,36 @@ pub fn own() -> Option<Own> {
 /// `own`, once it may be used.
 pub fn own_valid() -> Option<Addr> {
     own().filter(|own| own.status == Status::Valid).map(|own| own.addr)
+}
+
+/// Whether `addr` is `eth0`'s, tentative or not.
+pub fn has(addr: &Addr) -> bool {
+    own().is_some_and(|own| own.addr == *addr)
+}
+
+/// Whether `addr` is `eth0`'s and may be used.
+pub fn is_own(addr: &Addr) -> bool {
+    own_valid() == Some(*addr)
+}
+
+/// Whether a packet to the unicast address `dst`, another host's, has a way
+/// out; with `on_link`, one without a router.
+pub fn reaches(dst: &Addr, _on_link: bool) -> bool {
+    ipv6::is_link_local(dst)
+}
+
+/// The address to send from to `dst`, while there is one to use.
+pub fn source_to(_dst: &Addr) -> Option<Addr> {
+    own_valid()
+}
+
+/// The most a packet to `dst` may have.
+pub fn path_mtu(dst: &Addr) -> u32 {
+    if *dst == ipv6::LOOPBACK || is_own(dst) {
+        LOOPBACK_MTU
+    } else {
+        super::config().mtu.into()
+    }
 }
 
 /// Whether `eth0` has IPv6 groups to receive.
@@ -180,18 +210,28 @@ fn member(addr: &Addr, own: &Addr) -> bool {
     [ipv6::ALL_NODES, ipv6::INTERFACE_ALL_NODES, ipv6::solicited_node(own)].contains(addr)
 }
 
-/// Send `message`, a sealed ICMPv6 message from `src` to `dst`. An address of
-/// this host's own is delivered here; anything else goes to `eth0`'s link.
-/// With `loop_back`, a group this host is in gets a copy here too
-/// (IPV6_MULTICAST_LOOP). A packet waiting for its neighbor's hardware address
+/// Who a packet is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// This host, which answers another.
+    Host,
+    /// A socket. With `loop_back`, a group this host is in gets a copy here too
+    /// (IPV6_MULTICAST_LOOP).
+    Socket { loop_back: bool },
+}
+
+/// Send `message`, of the protocol `next` and with its checksum, from `src` to
+/// `dst`. An address of this host's own is delivered here; anything else goes
+/// to `eth0`'s link. A packet waiting for its neighbor's hardware address
 /// counts as sent. The caller drains the loopback queue once its locks are
 /// free.
 pub fn output(
     src: &Addr,
     dst: &Addr,
-    hop_limit: u8,
+    next: u8,
+    marks: Marks,
     message: &[u8],
-    loop_back: bool,
+    sender: Sender,
 ) -> Result<(), TxError> {
     let own = own_valid();
     let link = if *dst == ipv6::LOOPBACK { Link::Loopback } else { Link::Ethernet };
@@ -201,7 +241,7 @@ pub fn output(
     if ipv6::HEADER_SIZE + message.len() > mtu {
         return Err(TxError::MsgSize);
     }
-    let packet = || ipv6::build(src, dst, ipv6::ICMPV6, hop_limit, message);
+    let packet = || ipv6::build(src, dst, next, marks, message);
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
         if !config.loopback_up {
@@ -221,11 +261,11 @@ pub fn output(
         let packet = packet()?;
         // The interface-local scope stays on the host (RFC 4291 section 2.7),
         // and so does a packet with no hop to spend.
-        let stays = ipv6::group_scope(dst) <= 1 || hop_limit == 0;
+        let stays = ipv6::group_scope(dst) <= 1 || marks.hop_limit == 0;
         if !stays {
             transmit(&ipv6::group_mac(dst), &packet)?;
         }
-        if loop_back && member(dst, &own) {
+        if sender == (Sender::Socket { loop_back: true }) && member(dst, &own) {
             let copied = super::enqueue_local_packet(packet, link);
             if stays {
                 return copied;
@@ -234,8 +274,7 @@ pub fn output(
         return Ok(());
     }
     let (packet, now) = (packet()?, now_ms());
-    // Requests are sockets' (`icmp6.rs`); this host itself only answers.
-    let asked = message.first() == Some(&icmpv6::ECHO_REQUEST);
+    let asked = sender != Sender::Host;
     let (sent, due) = with_nd(|nd| (nd.send(src, dst, packet, asked, now), nd.next_due()));
     match sent {
         Sent::Now(mac, packet) => {
@@ -270,7 +309,7 @@ pub fn receive(mac: &[u8; 6], data: &[u8]) {
         return;
     }
     let kind = match ip.payload() {
-        Payload::Icmp { message, .. } => message.first().copied(),
+        Payload::Upper { next: ipv6::ICMPV6, message, .. } => message.first().copied(),
         _ => None,
     };
     // Another node with this host's address is told of by its advertisement;
@@ -294,11 +333,15 @@ pub fn handle_local(data: &[u8], link: Link) -> Handled {
 
 fn handle(ip: &Ipv6Packet) -> Handled {
     match ip.payload() {
-        Payload::Icmp { message, fragment } => return handle_icmp(ip, message, fragment),
+        Payload::Upper { next: ipv6::UDP, message, .. } => return udp::handle_udp6(ip, message),
+        Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
         Payload::Discard => {}
         Payload::Problem { code, pointer, multicast } => {
-            if multicast || !ipv6::is_multicast(&ip.dst) {
-                complain(ip, code, pointer);
+            let kind = (icmpv6::PARAMETER_PROBLEM, code);
+            if multicast {
+                answer_error(ip, kind, pointer);
+            } else {
+                complain(ip, kind, pointer);
             }
         }
     }
@@ -339,7 +382,10 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
             // one of this host's addresses if a socket here sent it.
             let ours = |quote: &Quote| quote.src == ip.dst && !ipv6::is_multicast(&ip.dst);
             if let Some(quote) = Quote::of(message).filter(ours) {
-                let Some(watchers) = Watchers::of(quote.ident) else {
+                let Some(ident) = quote.echo_ident() else {
+                    return udp::udp_icmp6_error(ip, &quote);
+                };
+                let Some(watchers) = Watchers::of(ident) else {
                     return Handled::Retry;
                 };
                 watchers.report(ip, &quote);
@@ -371,24 +417,33 @@ fn answer_echo(ip: &Ipv6Packet, message: &[u8]) {
     reply.extend_from_slice(message);
     reply[0] = icmpv6::ECHO_REPLY;
     icmpv6::seal(&src, &ip.src, &mut reply);
-    let _ = output(&src, &ip.src, HOP_LIMIT, &reply, false);
+    let _ = output(&src, &ip.src, ipv6::ICMPV6, HOP_LIMIT.into(), &reply, Sender::Host);
 }
 
-/// Tell `ip`'s sender that this host could not process it: a Parameter
-/// Problem (RFC 4443 section 3.4), at most one per `ERROR_INTERVAL_MS`.
-fn complain(ip: &Ipv6Packet, code: u8, pointer: u32) {
+/// Tell `ip`'s sender that this host could not process it, unless it went to a
+/// group (RFC 4443 section 2.4(e)).
+pub fn complain(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
+    if !ipv6::is_multicast(&ip.dst) {
+        answer_error(ip, kind, word);
+    }
+}
+
+/// Answer `ip` with the ICMPv6 error of type and code `kind`, at most one per
+/// `ERROR_INTERVAL_MS` over the wire.
+fn answer_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
     if !ip.draws_errors() {
         return;
     }
     let Some(src) = answers_from(ip) else { return };
-    let (last, now) = (LAST_ERROR_MS.load(Ordering::Relaxed), now_ms());
-    let due = now >= last.saturating_add(ERROR_INTERVAL_MS);
-    if !due || LAST_ERROR_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-        return;
+    if ip.link != Link::Loopback {
+        let (last, now) = (LAST_ERROR_MS.load(Ordering::Relaxed), now_ms());
+        let due = now >= last.saturating_add(ERROR_INTERVAL_MS);
+        if !due || LAST_ERROR_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return;
+        }
     }
-    let kind = (icmpv6::PARAMETER_PROBLEM, code);
-    if let Ok(error) = icmpv6::error(&src, &ip.src, kind, pointer, ip.bytes) {
-        let _ = output(&src, &ip.src, HOP_LIMIT, &error, false);
+    if let Ok(error) = icmpv6::error(&src, &ip.src, kind, word, ip.bytes) {
+        let _ = output(&src, &ip.src, ipv6::ICMPV6, HOP_LIMIT.into(), &error, Sender::Host);
     }
 }
 

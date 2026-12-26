@@ -3,33 +3,28 @@
 //! under an identifier the kernel chose, and receives the replies to them and
 //! the errors they drew.
 //!
-//! A link-local address needs its link, so a send to one takes
-//! the link from `sin6_scope_id`, IPV6_PKTINFO, SO_BINDTODEVICE, or the
-//! address the socket is bound to. Where ipv6(7) leaves an errno open, it is
-//! the one Linux gave.
-//!
+
 //! Lock order: `icmp.rs`'s, whose registry this shares.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::addr::SockAddr;
+use super::addr6::{bindable, marks, source_for};
 use super::datagram::{
-    poll_bits, scope_of, takes_from, Address, Arrival, ErrorQueue, PacketQueue, Report, Wants,
-    MSG_ERRQUEUE,
+    forgets_errors, named, poll_bits, scope_of, takes_from, too_big, Arrival, ErrorQueue,
+    PacketQueue, Report, Wants, MSG_ERRQUEUE,
 };
 use super::icmp::{self, enter, forget_closed, free_ident, with_registry};
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
-use super::opts::{IPPROTO_IPV6, IPV6_RECVERR};
 use super::wait::wait_until;
 use crate::net::icmpv6::{self, Quote, ECHO_REQUEST, MESSAGE_HEADER};
-use crate::net::inet6;
+use crate::net::inet6::{self, Sender};
 use crate::net::interface::Link;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, ICMPV6, LOOPBACK, UNSPECIFIED};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EADDRNOTAVAIL, EAFNOSUPPORT, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOBUFS, ENODEV,
-    ENOTCONN, EOPNOTSUPP, EPIPE,
+    EAFNOSUPPORT, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOBUFS, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 const AF_INET6: u16 = 10;
@@ -47,8 +42,8 @@ struct State {
     peer: Option<(Addr, u16)>,
     /// The socket's identifier, once it has one.
     ident: Option<u16>,
-    rx: PacketQueue<Addr>,
-    errors: ErrorQueue<Addr>,
+    rx: PacketQueue,
+    errors: ErrorQueue,
 }
 
 impl State {
@@ -118,7 +113,7 @@ impl Watchers {
             let queued = sock.with_state(|s| {
                 takes_from(sk, ip.link)
                     && s.matches(&ip.dst, &ip.src)
-                    && s.rx.push_back(sk.common.rcvbuf(), &arrival, (ip.src, 0), &[message]).is_ok()
+                    && s.rx.push_back(sk.common.rcvbuf(), &arrival, (ip.src.into(), 0), &[message]).is_ok()
             });
             if queued {
                 sk.common.notify_readable();
@@ -132,9 +127,9 @@ impl Watchers {
             let arrival = Arrival::of_v6(ip);
             let report = Report {
                 cause: quote.cause,
-                offender: Some(ip.src),
+                offender: Some(ip.src.into()),
                 arrival: &arrival,
-                to: (quote.dst, 0),
+                to: (quote.dst.into(), 0),
                 payload: quote.message,
             };
             let told = sock.with_state(|s| {
@@ -149,114 +144,11 @@ impl Watchers {
     }
 }
 
-/// The one of `links` they agree on, if any names one; EINVAL when they
-/// differ.
-fn agreed(links: &[Option<Link>]) -> Result<Option<Link>, i32> {
-    let mut named = links.iter().flatten();
-    let first = named.next().copied();
-    if named.any(|link| Some(*link) != first) {
-        return Err(EINVAL);
-    }
-    Ok(first)
-}
-
-/// The address to send from to `dst`, whose `sin6_scope_id` is `scope_id`,
-/// for a socket at `local` (`::` while unbound) and a send with `msg`'s
-/// IPV6_PKTINFO.
-fn source_for(
-    sk: &Socket,
-    dst: &Addr,
-    scope_id: u32,
-    local: Addr,
-    msg: Option<&SendMsg>,
-) -> Result<Addr, i32> {
-    let info = msg.and_then(|msg| msg.info6);
-    let group = ipv6::is_multicast(dst);
-    if *dst == UNSPECIFIED {
-        return Err(ENETUNREACH);
-    }
-    if ipv6::is_v4_mapped(dst) {
-        return Err(EINVAL);
-    }
-    let own = inet6::own();
-    let own_addr = own.map(|own| own.addr);
-    // RFC 3542 section 6.1: the source has to be on the interface named with
-    // it.
-    if let Some(source) = info.and_then(|info| info.source) {
-        let at = match source {
-            LOOPBACK => Link::Loopback,
-            _ if Some(source) == own_addr => Link::Ethernet,
-            _ => return Err(EINVAL),
-        };
-        agreed(&[Some(at), info.and_then(|info| info.link)])?;
-    }
-    let source = info.and_then(|info| info.source).or((local != UNSPECIFIED).then_some(local));
-    let named = agreed(&[sk.common.device(), info.and_then(|info| info.link)])?;
-    if *dst == LOOPBACK {
-        return match source {
-            _ if named == Some(Link::Ethernet) => Err(ENETUNREACH),
-            None | Some(LOOPBACK) => Ok(LOOPBACK),
-            Some(_) => Err(ENETUNREACH),
-        };
-    }
-    let named = named
-        .or_else(|| group.then(|| sk.common.with_opts(|o| o.multicast_if)).flatten())
-        .or_else(|| source.filter(ipv6::is_link_local).map(|_| Link::Ethernet));
-    let link = if scope_of(dst, Link::Ethernet) == 0 {
-        // Of the rest, only a wider group has a way out.
-        if !group {
-            return Err(ENETUNREACH);
-        }
-        named.unwrap_or(Link::Ethernet)
-    } else {
-        match (i32::try_from(scope_id).ok().and_then(Link::from_index), named) {
-            (None, None) if scope_id == 0 => return Err(EINVAL),
-            (None, Some(named)) if scope_id == 0 => named,
-            (scoped, named) if named.is_some() && scoped != named => return Err(EINVAL),
-            (scoped, _) => scoped.ok_or(ENETUNREACH)?,
-        }
-    };
-    let own = own.filter(|_| link == Link::Ethernet).ok_or(ENETUNREACH)?;
-    if inet6::own_valid() != Some(own.addr) {
-        return Err(EADDRNOTAVAIL);
-    }
-    match source {
-        // `::1` stays on this host.
-        Some(LOOPBACK) if *dst == own.addr => Ok(LOOPBACK),
-        Some(LOOPBACK) => Err(EINVAL),
-        _ => Ok(own.addr),
-    }
-}
-
 /// The parts of an address given to this socket.
 fn parts(addr: &SockAddr) -> Result<(Addr, u16, u32), i32> {
     match addr {
         SockAddr::Inet6 { addr, port, scope_id } => Ok((*addr, *port, *scope_id)),
         _ => Err(EAFNOSUPPORT),
-    }
-}
-
-/// Whether a socket may be bound to `addr`: `::`, `::1`, or `eth0`'s address
-/// with its link named.
-fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
-    if ipv6::is_multicast(addr) || ipv6::is_v4_mapped(addr) {
-        return Err(EINVAL);
-    }
-    if *addr == UNSPECIFIED || *addr == LOOPBACK {
-        return Ok(());
-    }
-    if !ipv6::is_link_local(addr) {
-        return Err(EADDRNOTAVAIL);
-    }
-    let scoped = match scope_id {
-        0 => None,
-        index => Some(i32::try_from(index).ok().and_then(Link::from_index).ok_or(ENODEV)?),
-    };
-    let link = agreed(&[scoped, sk.common.device()])?.ok_or(EINVAL)?;
-    if link == Link::Ethernet && inet6::own_valid() == Some(*addr) {
-        Ok(())
-    } else {
-        Err(EADDRNOTAVAIL)
     }
 }
 
@@ -329,7 +221,8 @@ impl ProtoOps for Icmp6Sock {
             // Connecting to `::` is connecting to this host.
             let dst = if addr == UNSPECIFIED { LOOPBACK } else { addr };
             let local = self.with_state(|s| s.local);
-            let source = source_for(sk, &dst, scope_id, local, None)?;
+            let sticky = sk.common.with_opts(|o| o.sticky);
+            let source = source_for(sk, &dst, scope_id, local, sticky, 0)?;
             self.identify(sk)?;
             self.with_state(|s| {
                 s.peer = Some((dst, port));
@@ -364,7 +257,8 @@ impl ProtoOps for Icmp6Sock {
                 (addr, scope_of(&addr, Link::Ethernet))
             }
         };
-        let src = source_for(sk, &dst, scope_id, local, Some(msg))?;
+        let info = msg.control6.info.or_else(|| sk.common.with_opts(|o| o.sticky));
+        let src = source_for(sk, &dst, scope_id, local, info, msg.flags)?;
         let ident = self.identify(sk)?;
         // The identifier and the checksum are the kernel's.
         let mut message = Vec::new();
@@ -372,10 +266,16 @@ impl ProtoOps for Icmp6Sock {
         message.extend_from_slice(msg.data);
         message[4..6].copy_from_slice(&ident.to_be_bytes());
         icmpv6::seal(&src, &dst, &mut message);
-        let (hop_limit, loop_back) = sk.common.with_opts(|o| {
-            (if ipv6::is_multicast(&dst) { o.multicast_hops } else { o.ttl }, o.multicast_loop)
-        });
-        inet6::output(&src, &dst, hop_limit, &message, loop_back).map_err(crate::net::TxError::errno)?;
+        let marks = marks(sk, dst.into(), &msg.control6);
+        let sender = Sender::Socket { loop_back: sk.common.with_opts(|o| o.multicast_loop) };
+        let sent = inet6::output(&src, &dst, ICMPV6, marks, &message, sender)
+            .map_err(crate::net::TxError::errno);
+        if sent == Err(EMSGSIZE) {
+            too_big(sk, (dst.into(), 0), |report| {
+                self.with_state(|s| report.tell(sk, &mut s.errors, s.peer.is_some()))
+            });
+        }
+        sent?;
         crate::net::drain_loopback_queue();
         Ok(msg.data.len())
     }
@@ -413,12 +313,14 @@ impl ProtoOps for Icmp6Sock {
 
     /// The port is the socket's identifier.
     fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
-        Ok(self.with_state(|s| s.local_ip().named(s.ident.unwrap_or(0), Link::Ethernet)))
+        Ok(self.with_state(|s| {
+            named(true, s.local_ip().into(), s.ident.unwrap_or(0), Link::Ethernet)
+        }))
     }
 
     fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
         let (addr, port) = self.with_state(|s| s.peer).ok_or(ENOTCONN)?;
-        Ok(addr.named(port, Link::Ethernet))
+        Ok(named(true, addr.into(), port, Link::Ethernet))
     }
 
     fn poll(&self, sk: &Socket) -> u16 {
@@ -428,7 +330,7 @@ impl ProtoOps for Icmp6Sock {
     }
 
     fn option_set(&self, sk: &Socket, level: i32, name: i32) {
-        if (level, name) == (IPPROTO_IPV6, IPV6_RECVERR) && !sk.common.recverr() {
+        if forgets_errors(sk, level, name) {
             self.with_state(|s| s.errors.clear());
         }
     }

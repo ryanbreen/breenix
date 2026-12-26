@@ -1,0 +1,262 @@
+//! What the IPv6 sockets of each protocol do alike with an address: which one a
+//! socket may be bound to, which one a packet is sent from, and which IP
+//! version a socket of both speaks (ipv6(7)).
+//!
+//! A link-local address needs its link, so a send to one takes the link from
+//! `sin6_scope_id`, IPV6_PKTINFO, SO_BINDTODEVICE, or the address the socket is
+//! bound to. Where ipv6(7) leaves an errno open, it is the one Linux gave.
+
+use super::addr::SockAddr;
+use super::control::{Control6, PktInfo, PktInfo6};
+use super::datagram::{scope_of, source_for as source_for_v4};
+use super::object::Socket;
+use crate::net::inet6;
+use crate::net::interface::{Link, NetConfig};
+use crate::net::ip::Ip;
+use crate::net::ipv6::{self, Addr, Marks, LOOPBACK, UNSPECIFIED};
+use crate::syscall::errno::{
+    EADDRNOTAVAIL, EAFNOSUPPORT, EINVAL, ENETUNREACH, ENODEV,
+};
+
+const AF_INET6: u16 = 10;
+const LOCALHOST_V4: [u8; 4] = [127, 0, 0, 1];
+/// send(2).
+const MSG_DONTROUTE: u32 = 0x4;
+
+/// An address given to an IP socket, as its family writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub addr: Ip,
+    pub port: u16,
+    /// `sin6_scope_id`, and 0 for an IPv4 socket.
+    pub scope_id: u32,
+}
+
+impl Name {
+    /// `addr` for a socket of `sk`'s family. EAFNOSUPPORT for one of another.
+    pub fn of(sk: &Socket, addr: &SockAddr) -> Result<Self, i32> {
+        match *addr {
+            SockAddr::Inet { addr, port } | SockAddr::UnspecInet { addr, port }
+                if sk.family != AF_INET6 =>
+            {
+                Ok(Self { addr: addr.into(), port, scope_id: 0 })
+            }
+            SockAddr::Inet6 { addr, port, scope_id } if sk.family == AF_INET6 => {
+                Ok(Self { addr: addr.into(), port, scope_id })
+            }
+            _ => Err(EAFNOSUPPORT),
+        }
+    }
+
+    /// The name of a peer the socket already has.
+    pub fn kept(addr: Ip, port: u16) -> Self {
+        Self { addr, port, scope_id: scope_of(addr.as_v6(), Link::Ethernet) }
+    }
+
+    /// The host this names as a destination, for a socket at `local`: its
+    /// version's loopback address for a wildcard.
+    fn host(&self, local: Ip) -> Ip {
+        if !self.addr.is_any() {
+            self.addr
+        } else if self.addr.is_v4() || local.is_v4() {
+            LOCALHOST_V4.into()
+        } else {
+            LOOPBACK.into()
+        }
+    }
+}
+
+/// The one of `links` they agree on, if any names one; EINVAL when they
+/// differ.
+fn agreed(links: &[Option<Link>]) -> Result<Option<Link>, i32> {
+    let mut named = links.iter().flatten();
+    let first = named.next().copied();
+    if named.any(|link| Some(*link) != first) {
+        return Err(EINVAL);
+    }
+    Ok(first)
+}
+
+/// The link of a nonzero `sin6_scope_id`.
+fn scoped(scope_id: u32) -> Option<Link> {
+    i32::try_from(scope_id).ok().and_then(Link::from_index)
+}
+
+/// Where a send goes from and to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    pub src: Ip,
+    pub dst: Ip,
+}
+
+/// What a send says about its way, beyond the destination.
+#[derive(Clone, Copy, Default)]
+pub struct Asked<'a> {
+    pub flags: u32,
+    pub info: Option<&'a PktInfo>,
+    pub info6: Option<PktInfo6>,
+}
+
+/// The way to `to` for a socket at `local` (its family's wildcard while
+/// unbound). The version is the destination's: an IPv6 socket reaches an IPv4
+/// host by its IPv4-mapped address, unless it is IPV6_V6ONLY or bound to an
+/// IPv6 address (ENETUNREACH).
+pub fn way(
+    config: &NetConfig,
+    sk: &Socket,
+    to: &Name,
+    local: Ip,
+    asked: &Asked,
+) -> Result<Way, i32> {
+    let dst = to.host(local);
+    let info6 = asked.info6.or_else(|| sk.common.with_opts(|o| o.sticky));
+    let Some(v4) = dst.as_v4() else {
+        if local.is_v4() {
+            return Err(ENETUNREACH);
+        }
+        let src = source_for(sk, dst.as_v6(), to.scope_id, *local.as_v6(), info6, asked.flags)?;
+        return Ok(Way { src: src.into(), dst });
+    };
+    let mut over = asked.info.copied();
+    let mut from = local.as_v4();
+    if sk.family == AF_INET6 {
+        if sk.common.with_opts(|o| o.v6only) || !(local.is_v4() || local.is_any()) {
+            return Err(ENETUNREACH);
+        }
+        from = from.or(Some([0; 4]));
+        if let Some(info) = info6 {
+            over = Some(info.over_v4()?);
+        }
+    }
+    let from = from.ok_or(ENETUNREACH)?;
+    let src = source_for_v4(config, sk, v4, from, asked.flags, over.as_ref())?;
+    Ok(Way { src: src.into(), dst })
+}
+
+/// The address to send from to `dst`, whose `sin6_scope_id` is `scope_id`,
+/// for a socket at `local` (`::` while unbound) and a send with `flags` and
+/// IPV6_PKTINFO `info`.
+pub fn source_for(
+    sk: &Socket,
+    dst: &Addr,
+    scope_id: u32,
+    local: Addr,
+    info: Option<PktInfo6>,
+    flags: u32,
+) -> Result<Addr, i32> {
+    let group = ipv6::is_multicast(dst);
+    if *dst == UNSPECIFIED {
+        return Err(ENETUNREACH);
+    }
+    if ipv6::is_v4_mapped(dst) {
+        return Err(EINVAL);
+    }
+    // RFC 3542 section 6.1: the source has to be on the interface named with
+    // it.
+    if let Some(source) = info.and_then(|info| info.source) {
+        let at = match source {
+            LOOPBACK => Link::Loopback,
+            _ if inet6::has(&source) => Link::Ethernet,
+            _ => return Err(EINVAL),
+        };
+        agreed(&[Some(at), info.and_then(|info| info.link)])?;
+    }
+    let source = info.and_then(|info| info.source).or((local != UNSPECIFIED).then_some(local));
+    let named = agreed(&[sk.common.device(), info.and_then(|info| info.link)])?;
+    if *dst == LOOPBACK {
+        return match source {
+            _ if named == Some(Link::Ethernet) => Err(ENETUNREACH),
+            None | Some(LOOPBACK) => Ok(LOOPBACK),
+            // A link-local address does not leave its link.
+            Some(source) if ipv6::is_link_local(&source) => Err(ENETUNREACH),
+            Some(source) => Ok(source),
+        };
+    }
+    let named = named
+        .or_else(|| group.then(|| sk.common.with_opts(|o| o.multicast_if)).flatten())
+        .or_else(|| source.filter(ipv6::is_link_local).map(|_| Link::Ethernet));
+    let link = if scope_of(dst, Link::Ethernet) == 0 {
+        named.unwrap_or(Link::Ethernet)
+    } else {
+        match (scoped(scope_id), named) {
+            (None, None) if scope_id == 0 => return Err(EINVAL),
+            (None, Some(named)) if scope_id == 0 => named,
+            (scoped, named) if named.is_some() && scoped != named => return Err(EINVAL),
+            (scoped, _) => scoped.ok_or(ENETUNREACH)?,
+        }
+    };
+    let own = inet6::is_own(dst);
+    if link != Link::Ethernet || !inet6::on() {
+        return Err(ENETUNREACH);
+    }
+    if !own && !group && !inet6::reaches(dst, flags & MSG_DONTROUTE != 0) {
+        return Err(ENETUNREACH);
+    }
+    match source {
+        Some(LOOPBACK) if own => Ok(LOOPBACK),
+        // `::1` stays on this host.
+        Some(LOOPBACK) => Err(EINVAL),
+        Some(source) if inet6::is_own(&source) => Ok(source),
+        Some(_) => Err(EADDRNOTAVAIL),
+        None => inet6::source_to(dst).ok_or(EADDRNOTAVAIL),
+    }
+}
+
+/// Whether an IPv6 socket may be bound to `addr`: `::`, `::1`, or one of
+/// `eth0`'s addresses, with its link named if it is link-local.
+pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
+    if ipv6::is_multicast(addr) || ipv6::is_v4_mapped(addr) {
+        return Err(EINVAL);
+    }
+    if *addr == UNSPECIFIED || *addr == LOOPBACK {
+        return Ok(());
+    }
+    let link = if ipv6::is_link_local(addr) {
+        let scoped = match scope_id {
+            0 => None,
+            index => Some(scoped(index).ok_or(ENODEV)?),
+        };
+        agreed(&[scoped, sk.common.device()])?.ok_or(EINVAL)?
+    } else {
+        sk.common.device().unwrap_or(Link::Ethernet)
+    };
+    if link == Link::Ethernet && inet6::is_own(addr) {
+        Ok(())
+    } else {
+        Err(EADDRNOTAVAIL)
+    }
+}
+
+/// Whether a TCP or UDP socket may be bound to `name`. An IPV6_V6ONLY socket
+/// takes no IPv4-mapped address (EINVAL).
+pub fn check_bind(sk: &Socket, name: &Name) -> Result<(), i32> {
+    let Some(v4) = name.addr.as_v4() else {
+        return bindable(sk, name.addr.as_v6(), name.scope_id);
+    };
+    if sk.family == AF_INET6 && sk.common.with_opts(|o| o.v6only) {
+        return Err(EINVAL);
+    }
+    let config = crate::net::config();
+    let known = name.addr.is_any()
+        || crate::net::is_local_addr_in(&config, v4)
+        || sk.kind == SOCK_DGRAM && crate::net::is_broadcast_addr_in(&config, v4);
+    if known { Ok(()) } else { Err(EADDRNOTAVAIL) }
+}
+
+const SOCK_DGRAM: u16 = 2;
+
+/// The hop limit and the traffic class of a packet to `dst`: what the send
+/// asked for, and otherwise what the socket's options say. An IPv4 packet has
+/// IP_TTL alone.
+pub fn marks(sk: &Socket, dst: Ip, control: &Control6) -> Marks {
+    sk.common.with_opts(|o| {
+        if dst.is_v4() {
+            return Marks::from(o.ttl);
+        }
+        let hops = if ipv6::is_multicast(dst.as_v6()) { o.multicast_hops } else { o.hops };
+        Marks {
+            hop_limit: control.hop_limit.unwrap_or(hops),
+            traffic_class: control.traffic_class.unwrap_or(o.traffic_class),
+        }
+    })
+}

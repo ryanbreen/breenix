@@ -4,9 +4,10 @@ use alloc::{string::String, vec::Vec};
 // across UIDs. Resolving a PID's descriptor still requires may_inspect.
 pub(super) fn udp() -> Result<Vec<u8>, i32> {
     use crate::{
-        net::socket_rows::{Inet, INET},
+        net::{ip::Ip, socket_rows::{Inet, INET}},
         socket,
     };
+    const AF_INET: u16 = 2;
     let mut out = copy_header(INET)?;
     for (slot, socket) in socket::udp::bound_sockets()?
         .iter()
@@ -16,8 +17,9 @@ pub(super) fn udp() -> Result<Vec<u8>, i32> {
         let socket::object::SocketProto::Udp(udp) = &socket.proto else {
             continue;
         };
-        if let Some((local, peer, tx, rx)) = udp.endpoints() {
-            Inet::udp(local, peer, tx, rx).append(
+        if let Some((local, peer, tx, rx)) = udp.endpoints().filter(|_| socket.family == AF_INET) {
+            let v4 = |(addr, port): (Ip, u16)| (addr.v4_part(), port);
+            Inet::udp(v4(local), peer.map(v4), tx, rx).append(
                 &mut out,
                 slot,
                 socket.common.uid,
