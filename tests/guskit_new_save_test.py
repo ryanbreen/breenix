@@ -39,7 +39,7 @@ def stand_ins(source, methods):
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
     for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
-    methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
+    methods = methods.replace('session.core.begin(ops);', 'session.core.submit(DrawOp::Clear);')
     # Nor do they have templates: a new drawing is bare paper.
     methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
     methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')

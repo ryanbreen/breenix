@@ -6,7 +6,8 @@ balloons, and a page of outlines to color in. A click on one opens it, or the ar
 closes the sheet.
 
 What opens is a new drawing with no name, as after New. Nothing done to it reaches the template, which is part of the
-program and not a file: it opens the same way every time, and Save asks for a name. If the drawing that is open has
+program and not a file: it opens the same way every time. Save puts the drawing in a new file, under the first free name
+of `untitled-1.png`, `untitled-2.png`, and so on, and Save As asks for a name. If the drawing that is open has
 changes, choosing a template first asks about them, exactly as New does. A template nobody has drawn on yet asks nothing.
 
 The pictures use what a hand has: every shape, thin and thick lines, plain colors, all the textures, and many of the
@@ -28,7 +29,16 @@ on a small, a narrow, and a large canvas.
 New from Template works in a session, whoever chooses it, and as with New everybody gets the new drawing. The machine
 where it was chosen clears the drawing and sends the picture as it would a text: each part is a `DrawOp::Letters`,
 the pixels it covers and their paint ([Text in Gus Kit](guskit-text.md#in-a-session)). So the pictures are the same on
-every side, no new message is needed, and one Undo takes the template off the paper. A template takes 20 to 80 KiB on a canvas of
-usual size, and about 250 KiB on one of 2400 by 1350, a quarter of what a connection's queue holds.
+every side, no new message is needed, and one Undo takes the template off the paper. The first part is one bare pixel,
+which says that all of them belong to the drawing that this machine has just cleared.
+
+When two people open templates at the same moment, everybody gets the one that the host hears of last, whole. The host
+refuses what is still to come of the other one (`libs/libcollab/src/sheets.rs`), so it has to have this Gus Kit too.
+Nobody loses a drawing: each one that was replaced goes to `Gus Kit Versions`, with what somebody still had in hand on it. A
+save that was under way goes on for the old drawing, and the template gets neither its name nor the leave to write
+over its file.
+
+A template takes 20 to 80 KiB on a canvas of usual size, and about 250 KiB on one of 2400 by 1350, a quarter of what a
+connection's queue holds.
 
 When a session has ended, New and New from Template begin a drawing of this window's own, and it can be drawn on at once.

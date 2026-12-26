@@ -322,7 +322,7 @@ impl App {
     fn status_kind(&self) -> StatusKind {
         match self.status() {
             SAVED => StatusKind::Success,
-            SAVED_STILL => StatusKind::Note,
+            SAVED_STILL | file_io::EARLIER_SAVED | file_io::EARLIER_KEPT => StatusKind::Note,
             text if text == CORNERS || self.file_busy() || text != self.message => StatusKind::Note,
             _ => StatusKind::Error,
         }
@@ -350,16 +350,22 @@ impl App {
         let image = self.whole().clone();
         self.keeper.keep(&image, self.file.as_deref(), Instant::now());
     }
-    /// Keep the drawing that somebody in the session cleared for a new one, with what this user has in
-    /// hand on it if somebody else did, and the last state of a session that ended. Returns whether there was a new one.
+    /// Keep each drawing that somebody in the session cleared for a new one, and the last state of a session that
+    /// ended. What this user has in hand stays with the drawing it was begun on. Returns whether there was a new one.
     fn keep_session(&mut self) -> bool {
         let Some(session) = &mut self.session else { return false };
-        let ended = session.core.model.state == "disconnected";
-        let (own, cleared) = (session.core.model.id, session.core.model.cleared.take());
-        let new = cleared.is_some();
-        if let Some((by, mut image)) = cleared {
-            // What is in hand at this user's own New was begun after it.
-            if Some(by) != own { for op in self.let_go(usize::MAX).0.iter().flatten() { collab::draw(&mut image, op); } }
+        let model = &mut session.core.model;
+        let ended = model.state == "disconnected";
+        let cleared = std::mem::take(&mut model.cleared);
+        let new = !cleared.is_empty();
+        // This window's drawing was the first that somebody else cleared after this user's own last New. With that
+        // New still on its way to the host, nobody has cleared it.
+        let mine = if model.begins() { cleared.len() } else { cleared.iter().rposition(|(by, _)| Some(*by) == model.id).map_or(0, |own| own + 1) };
+        for (i, (_, mut image)) in cleared.into_iter().enumerate() {
+            if i == mine {
+                for op in self.let_go(usize::MAX).0.iter().flatten() { collab::draw(&mut image, op); }
+                self.file_io.leave();
+            }
             if image.digest() != self.clean { self.keeper.keep(&image, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
             // The file holds the drawing that was cleared: a save of the new one asks.
@@ -424,12 +430,10 @@ impl App {
         // Nobody has drawn on it yet, so there is no work to lose.
         self.clean = drawing.digest();
         if let Some(session) = &mut self.session {
-            session.core.submit(DrawOp::Clear);
-            // A host clears at once, and what it cleared is kept already.
-            session.core.model.cleared = None;
-            session.core.submit_stroke(ops);
+            session.core.begin(ops);
         } else { self.history.push(drawing); }
         self.keeper.next_drawing();
+        self.file_io.leave();
         self.file = None; self.known = None; self.message.clear();
         self.layout.scroll.set_offset(0, 0);
     }
@@ -699,6 +703,8 @@ impl App {
                 self.layout.scroll.set_offset(0, 0);
             }
             Ok(file_io::Completion::Exists { path, seen }) => self.ask_replace(path, seen),
+            // The drawing that is here now has no file by it.
+            Ok(file_io::Completion::Earlier(what)) => self.message = what.into(),
             Err(e) => self.message = e,
         }
     }
@@ -2211,6 +2217,81 @@ mod tests {
         pointer.key(&mut app, 25, "p", Modifiers::default());
         for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(&mut app, pressed, (l.canvas_x + x, l.canvas_y + 20)); }
         assert!(app.dirty());
+    }
+    /// Two others open templates at the same moment, before this window hears of either. Everybody gets the last one
+    /// whole and nothing of the other. The drawing that was here is kept with the stroke in hand on it, and a save of
+    /// it that was under way gives the template neither its name nor the leave to write over its file.
+    #[test]
+    fn two_templates_at_once_leave_one_whole_and_lose_nothing_of_the_drawing_before() {
+        /// Send that many bytes, and no more.
+        struct Part<'a>(&'a mut collab::Core, u32, usize);
+        impl libcollab::queue::Transport for Part<'_> {
+            type Error = ();
+            fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
+                let n = bytes.len().min(self.2);
+                if n == 0 { return Err(libcollab::queue::SendError::WouldBlock); }
+                self.0.receive(self.1, &bytes[..n]);
+                self.2 -= n;
+                Ok(n)
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("guskit-two-templates-{}", std::process::id()));
+        // How much of the first template is with the host when the second one comes: its Clear, or some of its parts.
+        // Nothing can be begun while a save is under way.
+        for (first, saving) in [(12, false), (12, true), (20_000, false), (20_000, true)] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (mut app, mut pointer) = writing_app();
+            app.keeper = Keeper::new(dir.join(versions::FOLDER));
+            let (l, size) = (app.layout, (app.width, app.height));
+            let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+            let mut host = joined(&mut app);
+            let mut other = collab::Core::join("Mother");
+            host.connect(8);
+            for _ in 0..3 { carry(&mut other, 1, &mut host, 8); carry(&mut host, 8, &mut other, 1); }
+            app.choose(Choice::Tool(1));
+            pointer.click(&mut app, at(300, 300));
+            exchange(&mut app, &mut host);
+            carry(&mut host, 8, &mut other, 1);
+            let saved = app.canvas().digest();
+            let mut drawn = app.canvas().clone();
+            if saving { app.save_to(Some(dir.join("mine.png")), Over::Ask); } else {
+                pointer.button(&mut app, true, at(20, 20));
+                pointer.move_to(&mut app, at(60, 30));
+                for op in app.ops(app.stroke.as_ref().unwrap()) { collab::draw(&mut drawn, &op); }
+            }
+
+            let picture = |i: usize| templates::TEMPLATES[i].ops(size, &app.faces);
+            other.begin(picture(0));
+            other.flush(1, &mut Part(&mut host, 8, first));
+            assert!(host.model.peer.log().len() > 1);
+            host.begin(picture(2));
+            let last = sheet::picture(&templates::TEMPLATES[2], size, &app.faces);
+            for _ in 0..3 { carry(&mut host, 8, &mut other, 1); carry(&mut other, 1, &mut host, 8); }
+            exchange(&mut app, &mut host);
+            assert!(app.keep_session() && app.stroke.is_none());
+            for core in [&host, &other, &app.session.as_ref().unwrap().core] {
+                assert!(core.model.canvas.same(&last) && core.model.whole().same(&last), "{} after {first} bytes", core.model.name);
+            }
+            // What the one who lost the race has kept is his whole template.
+            assert!(other.model.cleared.last().unwrap().1.same(&sheet::picture(&templates::TEMPLATES[0], size, &app.faces)));
+
+            app.keeper.finish().unwrap();
+            let digest = |path: PathBuf| {
+                let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(path).run() else { panic!() };
+                image.digest()
+            };
+            if saving {
+                app.start_file_io();
+                while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
+                assert_eq!((app.status(), app.status_kind()), (file_io::EARLIER_SAVED, StatusKind::Note));
+                assert!(app.file.is_none() && app.known.is_none() && app.dirty());
+                assert_eq!(digest(dir.join("mine.png")), saved);
+            }
+            let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| digest(e.unwrap().path())).collect();
+            assert!(kept.contains(&drawn.digest()), "the drawing with its stroke is not among the {} that were kept", kept.len());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// A join leaves the window alone until the host's whole drawing is here, and one that fails says why
     /// and leaves it alone for good.

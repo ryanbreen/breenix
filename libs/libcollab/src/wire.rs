@@ -102,6 +102,15 @@ pub enum DrawOp {
         points: Vec<(i16, i16)>,
     },
 }
+impl DrawOp {
+    /// What the parts of one stroke, one text, or one picture share.
+    pub fn gesture(&self) -> Option<u32> {
+        match self {
+            Self::StrokeSegment { gesture, .. } | Self::Textured { gesture, .. } | Self::Letters { gesture, .. } => Some(*gesture),
+            _ => None,
+        }
+    }
+}
 /// How many textures there are; 0 is a plain color.
 pub const TEXTURES: u8 = 11;
 /// The widest line, in pixels.

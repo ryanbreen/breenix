@@ -44,7 +44,7 @@ impl Sheet {
     /// Place the cards over a window of that size, as large as they all fit there.
     pub fn lay_out(&mut self, window: Rect, theme: &Theme) {
         let (pad, sp, count) = (theme.dialog.pad, theme.space, TEMPLATES.len() as i32);
-        let (title, message, name) = (text::line_height_at(theme.text.heading, theme), text::line_height_at(theme.text.body, theme), Self::name_height(theme));
+        let (title, message, name) = (text::line_height_at(theme.text.title, theme), text::line_height_at(theme.text.body, theme), Self::name_height(theme));
         let (head, foot) = (pad + title + sp.xs + message + sp.l, sp.m + theme.dialog.button_height + pad);
         let (across, down) = (window.w - 2 * (sp.m + pad), window.h - 2 * sp.m - head - foot);
         let gap = sp.l;
@@ -57,7 +57,7 @@ impl Sheet {
         let (w, rows) = (wide(columns), (count + columns - 1) / columns);
         let h = w * SHAPE.1 / SHAPE.0;
         // The title is as wide as the narrowest sheet.
-        let inner = (columns * w + (columns - 1) * gap).max(text::text_width_at(TITLE.as_bytes(), theme.text.heading, theme) + 2).min(across);
+        let inner = (columns * w + (columns - 1) * gap).max(text::text_width_at(TITLE.as_bytes(), theme.text.title, theme) + 2).min(across);
         self.panel = centered(window, inner + 2 * pad, head + rows * (h + name) + (rows - 1) * gap + foot);
         let left = self.panel.x + (self.panel.w - columns * w - (columns - 1) * gap) / 2;
         for (i, card) in (0..count).zip(&mut self.cards) {
@@ -67,7 +67,7 @@ impl Sheet {
         self.cancel.rect = Rect::new(self.panel.right() - pad - button, self.panel.bottom() - pad - theme.dialog.button_height, button, theme.dialog.button_height);
         (self.window, self.columns) = (window, columns as usize);
     }
-    fn name_height(theme: &Theme) -> i32 { theme.space.s + text::line_height_at(theme.text.body, theme) }
+    fn name_height(theme: &Theme) -> i32 { theme.space.s + text::line_height_at(theme.text.title, theme) }
     /// A card's picture and its name.
     fn whole(&self, card: Rect, theme: &Theme) -> Rect { Rect::new(card.x, card.y, card.w, card.h + Self::name_height(theme)) }
     /// How large the cards' pictures are, in device pixels.
@@ -112,8 +112,8 @@ impl Sheet {
         draw_backdrop(fb, self.window, theme);
         draw_panel(fb, self.panel, theme);
         let (x, y, room) = (self.panel.x + pad, self.panel.y + pad, self.panel.w - 2 * pad);
-        text::draw_text_medium_at(fb, text::fit(TITLE, room, theme.text.heading, theme).as_bytes(), x, y, theme.text.heading, theme.text_primary, theme);
-        let y = y + text::line_height_at(theme.text.heading, theme) + theme.space.xs;
+        text::draw_text_medium_at(fb, text::fit(TITLE, room, theme.text.title, theme).as_bytes(), x, y, theme.text.title, theme.text_primary, theme);
+        let y = y + text::line_height_at(theme.text.title, theme) + theme.space.xs;
         text::draw_text_at(fb, text::fit(MESSAGE, room, theme.text.body, theme).as_bytes(), x, y, theme.text.body, theme.text_secondary, theme);
         for (i, card) in self.cards.into_iter().enumerate() {
             let chosen = i == self.chosen;
@@ -124,8 +124,8 @@ impl Sheet {
                 Some(picture) => blit::blit(fb, picture, card.x * scale, card.y * scale),
                 None => shapes::fill_rect(fb, card.x, card.y, card.w, card.h, Color::rgb(255, 255, 255)),
             }
-            let name = Rect::new(card.x, card.y + card.h + theme.space.s, card.w, text::line_height_at(theme.text.body, theme));
-            text::draw_in(fb, TEMPLATES[i].name, &name, text::Align::Center, theme.text.body, if chosen { theme.text_primary } else { theme.text_secondary }, theme);
+            let name = Rect::new(card.x, card.y + card.h + theme.space.s, card.w, text::line_height_at(theme.text.title, theme));
+            text::draw_in(fb, TEMPLATES[i].name, &name, text::Align::Center, theme.text.title, theme.text_primary, theme);
         }
         self.cancel.draw(fb, theme);
     }

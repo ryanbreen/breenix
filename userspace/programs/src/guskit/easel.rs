@@ -124,18 +124,22 @@ impl<'a> Easel<'a> {
         // A whole number of them goes round.
         let whole: f32 = lengths.iter().sum();
         let count = (whole / self.long(long) as f32 / 2.0).round().max(1.0) * 2.0;
-        // The points on both sides of the line, that far along it.
-        let sides = |along: f32| {
-            let (mut i, mut rest) = (0, along % whole);
+        let at = |along: f32| {
+            let (mut i, mut rest) = (0, along.rem_euclid(whole));
             while rest > lengths[i] && i + 1 < path.len() { rest -= lengths[i]; i += 1; }
-            let (a, b, length) = (path[i], next(i), lengths[i].max(1.0));
-            let (dx, dy) = ((b.0 - a.0) as f32 / length, (b.1 - a.1) as f32 / length);
-            let (x, y) = (a.0 as f32 + dx * rest, a.1 as f32 + dy * rest);
-            [((x - dy * half).round() as i32, (y + dx * half).round() as i32), ((x + dy * half).round() as i32, (y - dx * half).round() as i32)]
+            let (a, b, part) = (path[i], next(i), rest / lengths[i].max(1.0));
+            (a.0 as f32 + (b.0 - a.0) as f32 * part, a.1 as f32 + (b.1 - a.1) as f32 * part)
+        };
+        // The points on both sides of the line, that far along it. Which way it goes there is measured over a stretch:
+        // between two points a few whole pixels apart it would be far off at the ends of a wide dash.
+        let sides = |along: f32| {
+            let ((x, y), a, b) = (at(along), at(along - half / 3.0), at(along + half / 3.0));
+            let length = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
+            let (dx, dy) = ((b.0 - a.0) / length * half, (b.1 - a.1) / length * half);
+            [((x - dy).round() as i32, (y + dx).round() as i32), ((x + dy).round() as i32, (y - dx).round() as i32)]
         };
         for i in 0..count as i32 / 2 {
-            let at = |part: i32| sides((i * 6 + part) as f32 * whole / count / 3.0);
-            let [a, b, c, d] = [at(0), at(1), at(2), at(3)];
+            let [a, b, c, d] = [0, 1, 2, 3].map(|part| sides((i * 6 + part) as f32 * whole / count / 3.0));
             self.shape(POLYGON, 1, Style::Filled, &[a[0], b[0], c[0], d[0], d[1], c[1], b[1], a[1]], paint);
         }
         self
