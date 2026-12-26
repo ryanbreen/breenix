@@ -9,7 +9,7 @@
 //!
 //! The pieces are made a few in each frame (`scene::tiles`), those in the middle of the view first. Until one is made, it
 //! shows as it was at the last zoom, larger or smaller than that, or as bare paper.
-use super::{canvas::{textures::Paint, Canvas, Run}, libgfx, living::{self, stacked, Fills, Kind, Living}, paint::kind, scene::{tiles::{self, Patch, Tiles, SIDE}, Drawing, Thing}, shapes, view::{Look, View, BLOCK}, Clip, Color, Point, Surface};
+use super::{canvas::{textures::Paint, Canvas, Run}, libgfx, living::{self, stacked, Fills, Kind, Living}, paint::kind, scene::{tiles::{self, Patch, Tiles, PIECES, SIDE}, Drawing, Thing}, shapes, view::{Look, View, BLOCK}, Clip, Color, Point, Surface};
 use super::cursors::overlap;
 use libcollab::wire::{Area, Id};
 use std::time::{Duration, Instant};
@@ -19,8 +19,6 @@ const STEPS: [i32; 3] = [BLOCK, 45, 32];
 /// How long a frame makes pieces: while the view moves, where the next frame must not be late, and otherwise.
 const MOVING: Duration = Duration::from_millis(5);
 const STILL: Duration = Duration::from_millis(12);
-/// The most pieces along a side of the sheet that are worth having ahead: a surface is no larger than that.
-const MOST: i32 = 16384 / SIDE;
 /// The most pixels of the front. A frame with more texels goes on it a band at a time.
 const FRONT: i32 = 2 << 20;
 
@@ -178,8 +176,8 @@ impl Screen {
         let level = view.level();
         // It gets larger in three steps on the way out to the next level, for a new one means a copy of what is there.
         let step = STEPS.into_iter().find(|step| *step <= view.n()).unwrap_or(1);
-        let most = |need: i32| ((need - 2) * view.n() + step - 1) / step + 3;
-        let size = if view.n() > BLOCK { need } else { (most(need.0).min(MOST.max(need.0)), most(need.1).min(MOST.max(need.1))) };
+        let ahead = view.pieces(step);
+        let size = if view.n() > BLOCK || ahead.0 * ahead.1 > PIECES { need } else { (ahead.0.max(need.0), ahead.1.max(need.1)) };
         let fits = self.sheet.as_ref().is_some_and(|s| s.level == level && s.across >= need.0 && s.down >= need.1 && s.across * s.down <= 2 * size.0 * size.1);
         let mut old = None;
         if !fits {

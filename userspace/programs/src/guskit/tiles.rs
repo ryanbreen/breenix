@@ -17,6 +17,9 @@ use std::sync::Arc;
 pub const SIDE: i32 = 128;
 /// The highest level: a sixteenth of true size.
 pub const LEVELS: u8 = 4;
+/// The most pieces of the drawing on the graphics card at once. That is 56 MB: the program has 192, and QEMU's graphics card takes no surface of more than
+/// 16,384 pages.
+pub const PIECES: i32 = 900;
 /// The side of a cell, and how many of them lie side by side in a piece.
 const CELL: i32 = 32;
 const CELLS: i32 = SIDE / CELL;

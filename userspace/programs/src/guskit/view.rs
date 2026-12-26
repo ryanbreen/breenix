@@ -4,7 +4,7 @@
 //! texels (`scene::tiles`): one is a pixel of the drawing, or from far off a square of 2 to the power of `level` of them.
 //! `BLOCK` texels fill `n` device pixels, a whole number, and the view moves by whole device pixels. So each texel keeps
 //! the device pixels it has while the view moves, and nothing shimmers.
-use super::{canvas::Point, Clip};
+use super::{canvas::Point, scene::tiles::{LEVELS, PIECES, SIDE}, Clip};
 use libcollab::wire::{self, Area};
 use std::time::{Duration, Instant};
 
@@ -85,12 +85,18 @@ impl View {
     /// Zoom as near to that as whole numbers let it.
     fn set_size(&mut self, percent: f64) {
         let size = percent.clamp(LEAST, MOST) / 100.0 * f64::from(self.scale);
-        let highest = super::scene::tiles::LEVELS;
-        self.level = (0..highest).find(|level| size * f64::from(1 << level) > 0.5 + 1e-9).unwrap_or(highest);
+        self.level = (0..LEVELS).find(|level| size * f64::from(1 << level) > 0.5 + 1e-9).unwrap_or(LEVELS);
         self.n = (size * f64::from(BLOCK << self.level)).round().max(f64::from(BLOCK / 2)) as i32;
+    }
+    /// The pieces that `n` device pixels for each `BLOCK` texels show in the window at most, and one more on each side.
+    pub fn pieces(&self, n: i32) -> Point {
+        let of = |room: i32| (room * BLOCK / n + 2 + SIDE - 1) / SIDE + 3;
+        (of(self.window.w), of(self.window.h))
     }
     /// After a change of the corner, of the zoom, or of the window.
     fn fix(&mut self) {
+        // In a very large window, texels twice as large keep the pieces few.
+        while self.level < LEVELS && { let (across, down) = self.pieces(self.n); across * down > PIECES } { (self.level, self.n) = (self.level + 1, 2 * self.n); }
         let size = self.size();
         let keep = |corner: f64, room: i32| { let half = f64::from(room) / size / 2.0; (corner + half).clamp(f64::from(-FARTHEST), f64::from(FARTHEST)) - half };
         self.corner = (keep(self.corner.0, self.window.w), keep(self.corner.1, self.window.h));
@@ -309,6 +315,22 @@ mod tests {
             let (middle, percent) = view.middle();
             assert!((middle.0 + 1234).abs() <= 20 && (middle.1 - 98_765).abs() <= 20 && (percent / view.exact() - 1.0).abs() < 0.001);
             assert!(view.n > BLOCK / 2 && (view.level == 0 || view.n <= BLOCK), "{view:?}");
+        }
+    }
+    /// However large the window is, the pieces that it shows fit in one surface, and the zoom is what it should be.
+    #[test]
+    fn a_very_large_window_shows_larger_texels() {
+        for size in [(2292, 1186), (3600, 1900), (4900, 2700)] {
+            for percent in 10..200 {
+                let mut view = View::new(Clip::new(260, 80, 900, 700), 2);
+                view.show((-1234, 98_765), percent.into());
+                view.set_window(Clip::new(260, 80, size.0, size.1));
+                let (across, down) = view.pieces(view.n);
+                assert!(across * down <= PIECES && (view.percent() - percent).abs() <= 1, "{view:?}");
+                let shown = view.texels(view.window);
+                let need = |at: i32, size: i32| (at + size - 1).div_euclid(SIDE) + 3 - at.div_euclid(SIDE);
+                assert!(need(shown.x, shown.w) <= across && need(shown.y, shown.h) <= down, "{view:?}: {shown:?}");
+            }
         }
     }
     /// What lies under the pointer stays there on the way in and out, however often.

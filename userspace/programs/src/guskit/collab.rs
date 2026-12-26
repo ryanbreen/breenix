@@ -96,6 +96,8 @@ impl Model {
             }
             Message::PeerJoined { peer, name } => {
                 if Some(*peer) != self.id {
+                    // Who left a moment ago is back.
+                    if self.status == format!("{} left", String::from_utf8_lossy(name)) { self.status.clear(); }
                     self.peers
                         .insert(*peer, String::from_utf8_lossy(name).into_owned());
                 }
