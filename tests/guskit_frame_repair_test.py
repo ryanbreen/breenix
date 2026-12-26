@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from guskit_layout_test import LABEL_SIZE, ROOT, source, strokes
+from guskit_layout_test import LABEL_SIZE, ROOT, drawing, source
 from gt710_gr_live_unwind_test import item
 
 
@@ -18,12 +18,6 @@ class FrameRepair(unittest.TestCase):
         app = source('userspace/programs/src/guskit.rs')
         code = (ROOT / 'tests/fixtures/guskit_layout.rs').read_text().split('fn sample(')[0]
         code = code.replace('mod breengel { pub mod tree { pub use libbui::tree::*; } }', '')
-        start = code.index('#[derive(Clone)] struct Canvas;')
-        end = code.index('struct Model ', start)
-        code = code[:start] + ('#[path="' + str(ROOT / 'userspace/programs/src/guskit/canvas.rs')
-                                 + '"] mod canvas;\nuse canvas::Canvas;\n') + code[end:]
-        code = code.replace('width:usize,height:usize,tool:', 'image:Canvas,width:usize,height:usize,tool:')
-        code = code.replace('fn canvas(&self)->&Canvas {&Canvas}', 'fn canvas(&self)->&Canvas {&self.image}')
         start = code.index('struct Window ')
         end = code.index('mod node {', start)
         code = code[:start] + code[end:]
@@ -31,6 +25,7 @@ class FrameRepair(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs')
                             + '\n}\nmod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout:Layout,damage:Option<Clip>,')
+        code = drawing(code, app)
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(')
                             for name in ['stroke_bounds', 'content_damage']))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines()
@@ -48,7 +43,7 @@ class FrameRepair(unittest.TestCase):
             && self.clips.iter().all(|r| (x as i32)>=r.x && (y as i32)>=r.y
                 && (x as i32)<r.x+r.w && (y as i32)<r.y+r.h) {''')
         code = code.replace('f.pixels[py as usize*f.width+px as usize]=c', 'f.put_pixel(px as usize,py as usize,c)')
-        code = strokes(code, app) + LABEL_SIZE
+        code += LABEL_SIZE + 'use std::time::Instant;'
         code += (ROOT / 'tests/fixtures/guskit_frame_repair.rs').read_text()
         with tempfile.TemporaryDirectory(prefix='guskit-frame-repair-') as tmp:
             path = Path(tmp)

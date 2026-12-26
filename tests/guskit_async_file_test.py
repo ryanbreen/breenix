@@ -26,15 +26,15 @@ class AsyncFiles(unittest.TestCase):
         io_module = io_module.replace('std::fs::read(&path)', 'crate::check::blocked_read(&path)')
         io_module = io_module.replace('std::fs::read(file)', 'crate::check::blocked_read(file)')
         io_module = io_module.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
-        frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw {') + ' else { false };'
-        frame = frame.replace('&mut win', 'win').replace('&mut app', 'app')
+        frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw') + ' else { false };'
+        frame = frame.replace(' || moves && app.living.due(now)', '').replace('&mut win', 'win').replace('&mut app', 'app')
         code = (ROOT / 'tests/fixtures/guskit_async_file.rs').read_text()
         code = code.replace('// FILE_IO_MODULE', nest_file_module(io_module) if io_module else '')
         code = code.replace('// FILE_IO_FIELD', 'file_io: file_io::State, known: Option<file_io::Known>,' if io_module else '')
         code = code.replace('// FILE_IO_INIT', 'file_io: file_io::State::default(), known: None,' if io_module else '')
         code = code.replace('// FILE_METHODS', methods)
         code = code.replace('// DELIVER', item(window, '    fn deliver('))
-        code = code.replace('// PRESENT_FRAME', item(app, 'fn present_frame(') + '\n' + item(app, 'fn union('))
+        code = code.replace('// PRESENT_FRAME', item(app, 'fn present_frame('))
         code = code.replace('// FRAME', frame)
         code = code.replace('// BUSY_CHECK', 'if app.file_busy() { std::thread::yield_now(); }' if io_module else '')
         code = code.replace('// POLL', 'app.poll_file_io();' if 'fn poll_file_io(' in app else '')

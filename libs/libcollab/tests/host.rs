@@ -30,7 +30,7 @@ fn version_mismatch_is_refused() {
 fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     let mut h = HostCore::new(4, 3);
     for conn in 1..=3 { join(&mut h, conn); }
-    let presence = Presence { at: Some((3, 2)), tool: 1, size: 0, color: [1, 2, 3], points: vec![(0, 0), (3, 2)] };
+    let presence = Presence { at: Some((3, 2)), tool: 1, size: 0, color: [1, 2, 3], texture: 0, points: vec![(0, 0), (3, 2)] };
     let shown = |conn, peer, presence: &Presence| Output::Presence { conn, peer, data: encode(&Message::Presence { peer, presence: presence.clone() }).unwrap() };
     let seen = frame(1, Message::Seen { peer: 1 });
     // Whoever it says it is from, it is from its own connection.
@@ -64,6 +64,15 @@ fn invalid_coordinates_are_refused_without_apply() {
     join(&mut h, 1); join(&mut h, 2);
     let out = send(&mut h, 1, op(1, 4));
     assert_eq!(out, vec![frame(1, Message::Refused { local: 1, reason: b"invalid-coords".to_vec() })]);
+    // Nor does a texture, with a tool, a size, or a gesture that is none.
+    let textured = |gesture, tool, radius, x1| Message::Op { local: 2, op: DrawOp::Textured { gesture, tool, radius, texture: 9, color: [1; 3], x0: 0, y0: 0, x1, y1: 2 } };
+    for (n, wrong) in [textured(1, 6, 2, 3), textured(1, 1, 3, 3), textured(0, 1, 2, 3), textured(1, 1, 2, 4)].into_iter().enumerate() {
+        let mut h = HostCore::new(4, 3);
+        join(&mut h, 1);
+        send(&mut h, 1, op(1, 3));
+        assert_eq!(send(&mut h, 1, wrong), vec![frame(1, Message::Refused { local: 2, reason: b"invalid-coords".to_vec() })], "{n}");
+        assert_eq!(h.log().len(), 1);
+    }
     let out = send(&mut h, 1, op(2, 3));
     assert!(out.contains(&frame(1, Message::Ack { local: 2, global: 1 })));
 }

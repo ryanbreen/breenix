@@ -134,7 +134,7 @@ impl Box64 {
         if b.is_empty() { Box64::EMPTY } else { b }
     }
 
-    fn union(&self, o: &Box64) -> Box64 {
+    pub(crate) fn union(&self, o: &Box64) -> Box64 {
         Box64 { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
     }
 

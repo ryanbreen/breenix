@@ -1,13 +1,16 @@
 //! Gus Kit's palette of tools: the toolkit's icon buttons for the tools and the brush sizes, the
-//! colour well, the popover the well opens, and the tooltip that names what the pointer rests on.
+//! color well and the texture well, the popover each of them opens, and the tooltip that names what
+//! the pointer rests on.
 //!
-//! What the popover holds is Gus Kit's own (`paint` draws it at `Layout`'s rectangles): the hue
+//! What a popover holds is Gus Kit's own (`paint` draws it at `Layout`'s rectangles): the hue
 //! bar and the saturation and value square, which follow a drag until its release, and the
-//! swatches, which act on a release. While the popover is open the pointer is its alone, so the
+//! swatches, which act on a release. A texture's swatch closes its popover too: the next press
+//! draws. While the popover is open the pointer is its alone, so the
 //! press that closes it neither chooses a tool nor draws.
-use libbui::widget::{icon_button::IconButton, popover::{Popover, PopoverEvent}, tooltip::Tooltip, Widget};
+use libbui::widget::{icon_button::IconButton, popover::{Popover, PopoverEvent}, tooltip::{Hint, Tooltip}, Widget};
 use libbui::{shortcut::Shortcut, tree::Node, InputState, KeyInput, Rect, Theme, WidgetEvent};
 use libgfx::{color::Color, surface::Surface};
+use super::canvas::textures::{Paint, TEXTURES};
 use super::layout::{Layout, BRUSH_RADII};
 use super::NAMES;
 
@@ -27,9 +30,10 @@ const SIZES: [(&str, u8, fn(&mut Surface, Rect, Color)); 3] = [
     ("Large", b'3', |fb, r, c| dot(fb, 2, r, c)),
 ];
 
-/// What a click, a drag, or a key chose. A swatch is one of the presets, then a recent colour.
+/// What a click, a drag, or a key chose. A swatch is one of the presets, then a recent color, and a
+/// texture is one of `TEXTURES`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice { Tool(usize), Size(usize), Hue(u16), Shade(u8, u8), Swatch(usize) }
+pub enum Choice { Tool(usize), Size(usize), Hue(u16), Shade(u8, u8), Swatch(usize), Texture(usize) }
 
 /// The tool or the size a letter or a digit chooses: the keys the tooltips show.
 pub fn shortcut(ascii: u8) -> Option<Choice> {
@@ -41,13 +45,20 @@ pub fn shortcut(ascii: u8) -> Option<Choice> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part { Hue, Shade, Swatch(usize) }
 
-/// What the palette's controls show: the tool, the size, the colour, whether the popover is
-/// open, and the control the pointer is on, and whether it is held down there.
+/// Which well's popover is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Well { Color, Texture }
+
+/// What the palette's controls show: the tool, the size, the color and the texture, whose popover
+/// is open, and the control the pointer is on, and whether it is held down there.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Controls { tool: usize, size: usize, color: [u8; 3], open: bool, touched: Option<(usize, bool)> }
+pub struct Controls { tool: usize, size: usize, paint: Paint, open: Option<Well>, touched: Option<(usize, bool)> }
 impl Controls {
-    /// Whether the well's popover is open, and whether the pointer is over the well.
-    pub fn well(&self) -> (bool, bool) { (self.open, self.touched.is_some_and(|(i, _)| i == TOOLS.len() + SIZES.len())) }
+    /// Whether a well's popover is open, and whether the pointer is over the well.
+    pub fn well(&self, well: Well) -> (bool, bool) {
+        let at = TOOLS.len() + SIZES.len() + usize::from(well == Well::Texture);
+        (self.open == Some(well), self.touched.is_some_and(|(i, _)| i == at))
+    }
 }
 
 /// What a choice or the pointer changes on the screen: the palette's controls, and the
@@ -71,9 +82,9 @@ impl<P: Copy + PartialEq> Look<P> {
 pub struct Panel {
     tools: [IconButton; 7],
     sizes: [IconButton; 3],
-    /// The well's clicks; its colour is painted over the whole of it.
-    well: IconButton,
-    popover: Option<Popover>,
+    /// The wells' clicks; the color and the texture are painted over the whole of them.
+    wells: [IconButton; 2],
+    popover: Option<(Well, Popover)>,
     held: Option<Part>,
     /// The swatch under the pointer.
     over: Option<usize>,
@@ -87,28 +98,33 @@ impl Panel {
         Self {
             tools: core::array::from_fn(|i| button(TOOLS[i], l.tools[i])),
             sizes: core::array::from_fn(|i| button(SIZES[i], l.sizes[i])),
-            well: IconButton::new(l.logical(l.well), "Color", |_, _, _| {}),
+            wells: [(l.well, "Color"), (l.texture_well, "Texture")].map(|(r, name)| IconButton::new(l.logical(r), name, |_, _, _| {})),
             popover: None, held: None, over: None, tooltip: Tooltip::new(l.client), down: false,
         }
     }
     /// Follow a new layout, the open popover with it.
     pub fn lay_out(&mut self, l: &Layout, theme: &Theme) {
         for (button, r) in self.tools.iter_mut().zip(l.tools).chain(self.sizes.iter_mut().zip(l.sizes)) { button.set_rect(l.logical(r)); }
-        self.well.set_rect(l.logical(l.well));
+        for (well, r) in self.wells.iter_mut().zip([l.well, l.texture_well]) { well.set_rect(l.logical(r)); }
         self.tooltip.set_rect(l.client);
-        if self.popover.is_some() { self.popover = Some(l.open_popover(theme)); }
+        if let Some((well, popover)) = &mut self.popover { *popover = l.open_popover(*well == Well::Texture, theme); }
     }
-    fn buttons(&self) -> impl Iterator<Item = &IconButton> { self.tools.iter().chain(&self.sizes).chain([&self.well]) }
+    fn buttons(&self) -> impl Iterator<Item = &IconButton> { self.tools.iter().chain(&self.sizes).chain(&self.wells) }
 
     pub fn is_open(&self) -> bool { self.popover.is_some() }
+    pub fn shows(&self, well: Well) -> bool { self.popover.as_ref().is_some_and(|(of, _)| *of == well) }
     /// The swatch under the pointer.
     pub fn over(&self) -> Option<usize> { self.over }
-    pub fn open(&mut self, l: &Layout, theme: &Theme) {
+    pub fn open(&mut self, well: Well, l: &Layout, theme: &Theme) {
         // The pointer is the popover's from now on.
         self.leave();
-        self.popover = Some(l.open_popover(theme));
+        self.popover = Some((well, l.open_popover(well == Well::Texture, theme)));
     }
-    fn close(&mut self) { (self.popover, self.held, self.over) = (None, None, None); }
+    fn close(&mut self) {
+        // A swatch's name goes with it.
+        self.leave();
+        self.popover = None;
+    }
 
     /// The left button and the pointer, `at` its device pixel: the hue bar has a column for
     /// each. Returns what they chose.
@@ -117,17 +133,24 @@ impl Panel {
         let mut choice = None;
         for (i, button) in self.tools.iter_mut().enumerate() { if button.update(input) == WidgetEvent::Clicked { choice = Some(Choice::Tool(i)); } }
         for (i, button) in self.sizes.iter_mut().enumerate() { if button.update(input) == WidgetEvent::Clicked { choice = Some(Choice::Size(i)); } }
-        let opens = self.well.update(input) == WidgetEvent::Clicked;
-        self.tooltip.update(input, self.tools.iter().chain(&self.sizes).chain([&self.well]).map(IconButton::hint));
-        if opens { self.open(l, theme); }
+        let mut opens = None;
+        for (button, well) in self.wells.iter_mut().zip([Well::Color, Well::Texture]) { if button.update(input) == WidgetEvent::Clicked { opens = Some(well); } }
+        self.tooltip.update(input, self.tools.iter().chain(&self.sizes).chain(&self.wells).map(IconButton::hint));
+        if let Some(well) = opens { self.open(well, l, theme); }
         choice
     }
     /// The pointer while the popover is open.
     fn pick(&mut self, input: &InputState, at: (i32, i32), l: &Layout) -> Option<Choice> {
-        if self.popover.as_mut()?.update(input) == PopoverEvent::Closed { self.close(); return None; }
-        let swatch = l.presets.iter().chain(&l.recent).position(|r| r.contains(at.0, at.1));
+        let (well, popover) = self.popover.as_mut()?;
+        let textures = *well == Well::Texture;
+        if popover.update(input) == PopoverEvent::Closed { self.close(); return None; }
+        let swatch = if textures { l.textures.iter().position(|r| r.contains(at.0, at.1)) } else { l.presets.iter().chain(&l.recent).position(|r| r.contains(at.0, at.1)) };
+        if textures {
+            let names = TEXTURES.iter().zip(&l.textures).map(|(t, r)| Hint { control: l.logical(*r), text: t.name, shortcut: Shortcut::NONE });
+            self.tooltip.update(input, names);
+        }
         if input.mouse_pressed {
-            self.held = if l.hue.contains(at.0, at.1) { Some(Part::Hue) } else if l.sv.contains(at.0, at.1) { Some(Part::Shade) } else { swatch.map(Part::Swatch) };
+            self.held = if textures { swatch.map(Part::Swatch) } else if l.hue.contains(at.0, at.1) { Some(Part::Hue) } else if l.sv.contains(at.0, at.1) { Some(Part::Shade) } else { swatch.map(Part::Swatch) };
         }
         let held = self.held.filter(|_| input.mouse_down || input.mouse_released);
         if !input.mouse_down { self.held = None; }
@@ -136,30 +159,32 @@ impl Panel {
         match held? {
             Part::Hue => Some(Choice::Hue(l.hue_at(at.0))),
             Part::Shade => { let (s, v) = l.sv_at(at.0, at.1); Some(Choice::Shade(s, v)) }
-            Part::Swatch(i) => (input.mouse_released && swatch == Some(i)).then_some(Choice::Swatch(i)),
+            Part::Swatch(i) if !input.mouse_released || swatch != Some(i) => None,
+            Part::Swatch(i) if textures => { self.close(); Some(Choice::Texture(i)) }
+            Part::Swatch(i) => Some(Choice::Swatch(i)),
         }
     }
     /// A key: Escape closes the popover. Returns whether it did.
     pub fn key(&mut self, input: &KeyInput<'_>) -> bool {
-        let closed = self.popover.as_mut().is_some_and(|p| p.key(input) == PopoverEvent::Closed);
+        let closed = self.popover.as_mut().is_some_and(|(_, p)| p.key(input) == PopoverEvent::Closed);
         if closed { self.close(); }
         closed
     }
     /// The pointer left the window, or something else has it now.
     pub fn leave(&mut self) {
         let outside = InputState::from_raw(-1, -1, 0, 0, 0);
-        for button in self.tools.iter_mut().chain(&mut self.sizes).chain([&mut self.well]) { button.update(&outside); }
+        for button in self.tools.iter_mut().chain(&mut self.sizes).chain(&mut self.wells) { button.update(&outside); }
         self.tooltip.update(&outside, []);
         (self.held, self.over) = (None, None);
     }
 
-    pub fn controls(&self, tool: usize, size: usize, color: [u8; 3]) -> Controls {
+    pub fn controls(&self, tool: usize, size: usize, paint: Paint) -> Controls {
         let touched = self.buttons().map(IconButton::touched).enumerate().find(|(_, (over, _))| *over).map(|(i, (_, pressed))| (i, pressed));
-        Controls { tool, size, color, open: self.is_open(), touched }
+        Controls { tool, size, paint, open: self.popover.as_ref().map(|(well, _)| *well), touched }
     }
     /// What shows now, with `colors` in the popover.
     pub fn look<P: Copy + PartialEq>(&self, controls: Controls, colors: P, theme: &Theme) -> Look<P> {
-        Look { controls, popover: self.popover.as_ref().map(|p| (p.covers(theme), colors, self.over)), tooltip: self.tooltip.covers(theme) }
+        Look { controls, popover: self.popover.as_ref().map(|(_, p)| (p.covers(theme), colors, self.over)), tooltip: self.tooltip.covers(theme) }
     }
 
     /// Draw the tool and size buttons on a surface that shows the window from `top` down.
@@ -174,14 +199,14 @@ impl Panel {
         let of = |buttons: &'_ [IconButton], chosen: usize| buttons.iter().enumerate().map(|(i, b)| { let mut b = b.clone(); b.set_selected(i == chosen); b }).collect::<Vec<_>>();
         of(&self.tools, tool).into_iter().chain(of(&self.sizes, size))
     }
-    pub fn draw_popover(&self, fb: &mut Surface, theme: &Theme) { if let Some(p) = &self.popover { p.draw(fb, theme); } }
+    pub fn draw_popover(&self, fb: &mut Surface, theme: &Theme) { if let Some((_, p)) = &self.popover { p.draw(fb, theme); } }
 
     /// The buttons' nodes, `tool-<name>` and `size-<name>`, and the popover's and the tooltip's
     /// while they show, in logical units.
     pub fn nodes(&self, tool: usize, size: usize, window: Rect, theme: &Theme) -> Vec<Node> {
         let keys = NAMES.iter().map(|n| format!("tool-{n}")).chain(SIZES.iter().map(|s| format!("size-{}", s.0.to_ascii_lowercase())));
         let mut nodes: Vec<Node> = keys.zip(self.selected(tool, size)).map(|(key, b)| b.tree_node(&key, Some("root"), window)).collect();
-        if let Some(p) = &self.popover { nodes.push(p.tree_node("color-popover", Some("root"), window)); }
+        if let Some((well, p)) = &self.popover { nodes.push(p.tree_node(if *well == Well::Texture { "texture-popover" } else { "color-popover" }, Some("root"), window)); }
         nodes.extend(self.tooltip.tree_nodes("tooltip", Some("root"), window, theme));
         nodes
     }

@@ -8,7 +8,7 @@ use bgl::{pipeline, DeclaredFixture, Instance};
 use libbreenix::gpu::{self, abi};
 
 use crate::device;
-use crate::surface::{Box64, Format, Surface, SurfaceError};
+use crate::surface::{Box64, Format, Rect, Surface, SurfaceError};
 use crate::work;
 
 /// A resource a blit can sample.
@@ -175,4 +175,59 @@ pub fn blit_scaled(dst: &mut Surface, src: &dyn Source, x: i32, y: i32, n: i32) 
         top = bottom;
     }
     dst.mark(whole);
+}
+
+/// Copy parts of `src`: each rectangle takes the pixels from the source place beside it on, each of
+/// them an `n × n` square. They share a draw as far as its work allows, so a shape of many rows
+/// filled from one picture costs little more than a rectangle. A part leaves out what the
+/// source does not have.
+pub fn blit_parts(dst: &mut Surface, src: &dyn Source, parts: &[(Rect, (i32, i32))], n: i32) {
+    if n < 1 {
+        return;
+    }
+    let (n, clip) = (n as i64, dst.clip_box());
+    let premultiplied = src.format().premultiplied && dst.format().premultiplied;
+    let (pipe, flags) = if n == 1 { (pipeline::COPY, 0) } else { (pipeline::COPY_SCALED, if premultiplied { 0 } else { gpu::abi::draw::SOURCE_OPAQUE }) };
+    let most = (abi::limits::WORK / 2 / abi::draw::steps(pipe).expect("copy weight")) as i64;
+    let texture = src.resource();
+    let draw = |dst: &mut Surface, instances: &mut alloc::vec::Vec<Instance>, whole: &mut Box64| {
+        if !instances.is_empty() {
+            work::add(instances.len() as u64);
+            dst.submit(|c| c.draw(pipe, flags, texture, 0, 0, instances));
+            dst.mark(*whole);
+        }
+        instances.clear();
+        *whole = Box64::EMPTY;
+    };
+    let (mut instances, mut whole, mut taken) = (alloc::vec::Vec::new(), Box64::EMPTY, 0);
+    for &(r, (sx, sy)) in parts {
+        let (x, y, sx, sy) = (r.x as i64, r.y as i64, sx as i64, sy as i64);
+        // What the source has, on the destination.
+        let there = Box64 { x0: x - sx * n, y0: y - sy * n, x1: x + (src.width() as i64 - sx) * n, y1: y + (src.height() as i64 - sy) * n };
+        let v = Box64::of(r.x, r.y, r.w, r.h).intersect(&there).intersect(&clip);
+        if v.is_empty() {
+            continue;
+        }
+        let rows = (most / (v.x1 - v.x0)).max(1);
+        let mut top = v.y0;
+        while top < v.y1 {
+            let band = Box64 { y0: top, y1: (top + rows).min(v.y1), ..v };
+            let area = (band.x1 - band.x0) * (band.y1 - band.y0);
+            if taken + area > most {
+                draw(dst, &mut instances, &mut whole);
+                taken = 0;
+            }
+            let (kx, ky) = ((band.x0 - x) / n, (band.y0 - y) / n);
+            let values = if n == 1 { [sx - x, sy - y, i64::from(!premultiplied), 0, 0] } else { [x + kx * n, y + ky * n, sx + kx, sy + ky, n] };
+            let mut params = [0u32; 16];
+            for (slot, v) in params.iter_mut().zip(values) {
+                *slot = v as i32 as u32;
+            }
+            instances.push(Instance { rect: band.corners(), params });
+            whole = if whole.is_empty() { band } else { whole.union(&band) };
+            taken += area;
+            top = band.y1;
+        }
+    }
+    draw(dst, &mut instances, &mut whole);
 }

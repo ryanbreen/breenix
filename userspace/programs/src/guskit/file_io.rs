@@ -44,7 +44,8 @@ pub enum Request {
     Open(PathBuf),
 }
 pub enum Completion {
-    Saved { path: PathBuf, clean: [u8; 32], known: Known },
+    /// `still` if what moves in the drawing does not move in the file.
+    Saved { path: PathBuf, clean: [u8; 32], known: Known, still: bool },
     Opened { path: PathBuf, image: Canvas, message: String, known: Known },
     /// Another file is at the save's path, and was left alone: ask what to do about it.
     Exists { path: PathBuf, seen: Seen },
@@ -134,7 +135,10 @@ impl Drawing {
             SaveResult::Failed(e) | SaveResult::Unconfirmed(e) => Err(e.to_string()),
         }
     }
-    fn saved(&self, path: &Path, known: Known) -> Completion { Completion::Saved { path: path.into(), clean: self.image.digest(), known } }
+    fn saved(&self, path: &Path, known: Known) -> Completion {
+        let still = self.image.materials().is_some() && !files::keeps_movement(&path.to_string_lossy());
+        Completion::Saved { path: path.into(), clean: self.image.digest(), known, still }
+    }
     /// What is at `file`: nothing, this very drawing, which is then saved already, or another.
     fn found(&self, path: &Path, file: &Path) -> Result<Option<Completion>, String> {
         /// A file larger than this is no drawing of ours, and is not read to compare it.
@@ -152,7 +156,7 @@ impl Drawing {
         };
         // Another program's encoding of the same picture is the same drawing.
         let same = bytes == self.bytes || files::decode(&path.to_string_lossy(), &bytes, 0, 0)
-            .is_ok_and(|(image, _)| image.dimensions() == (self.width, self.height) && image.pixels() == self.image.pixels());
+            .is_ok_and(|(image, _)| image.dimensions() == (self.width, self.height) && image.same(&self.image));
         let digest = sha256(&bytes);
         if same {
             // Nothing was written: the file is as much this window's own as it was.

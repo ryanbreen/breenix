@@ -3,14 +3,16 @@
 //! The palette's sizes follow the look's grid: the toolkit theme's content inset is one step
 //! and its spacing the gap between neighbouring controls, and a control row is three steps.
 //! The brush radii are drawing sizes in image pixels.
-//! The tools, the brush sizes, and the colour well sit in a palette down the window's left
-//! edge; the image takes the rest, below a one-row status line. The well opens the picker in a
+//! The tools, the brush sizes, the color well, and the texture well sit in a palette down the
+//! window's left edge; the image takes the rest, below a one-row status line. The well opens the picker in a
 //! popover over the image: the hue bar, the saturation and value square, the preset swatches,
-//! and the recent colours, sized from the same grid. The toolkit places the popover beside the
+//! and the recent colors, sized from the same grid. The texture well opens a popover of its own, with
+//! a swatch of each texture. The toolkit places the popover beside the
 //! well and inside the window's current client, so a resize lays it out again; a client with no
 //! room for its full height gets a shorter one. An image larger than its view scrolls:
 //! `canvas_part` and `point` map between the image and the window through the scroll view's
 //! offset, in image pixels.
+use super::canvas::textures::TEXTURES;
 use libbui::{widget::{menu_bar::bar_height, popover::{Popover, Side}, scroll_bar::ScrollBar, scroll_view::ScrollView}, Rect, Theme};
 
 /// The look's grid, in logical units.
@@ -32,13 +34,17 @@ impl Grid {
 
 /// The brush and eraser radii, in image pixels, that the three sizes paint.
 pub const BRUSH_RADII: [i32; 3] = [2, 5, 10];
-/// Swatches per row in the full picker, and tools per row in the palette.
+/// Swatches per row in the full picker and among the textures, and tools per row in the palette.
 const COLUMNS: i32 = 4;
 /// Where each tool sits in the palette's grid: the four that paint freely, then the shapes.
 const TOOL_PLACES: [i32; 7] = [0, 1, 4, 5, 6, 3, 2];
 /// The hues the bar offers: it is at least this many device pixels wide, so that each has a
 /// column.
 const HUES: i32 = 360;
+
+/// A texture's swatch, in logical units, which are the image's pixels: large enough for two courses
+/// of bricks.
+const TEXTURE: (i32, i32) = (64, 48);
 
 /// What differs between the full picker and the short ones, in logical units.
 struct Picker {
@@ -66,6 +72,12 @@ pub struct Layout {
     pub colors_header: Rect,
     /// The current colour; a click opens the picker.
     pub well: Rect,
+    pub textures_header: Rect,
+    /// The current texture; a click opens the textures.
+    pub texture_well: Rect,
+    /// The popover that opens beside the texture well, and the swatches in it.
+    pub texture_popover: Rect,
+    pub textures: [Rect; TEXTURES.len()],
     /// The popover that opens beside the well, and in it the hue bar, the square, a preview of
     /// the colour chosen, the preset swatches, and the recent colours.
     pub popover: Rect,
@@ -119,6 +131,9 @@ impl Layout {
         let colors_header = r(left, y, inner, header);
         y += header;
         let well = r(left, y, inner, row);
+        let textures_header = r(left, y + row + step, inner, header);
+        let texture_anchor = Rect::new(left, y + row + step + header, inner, row);
+        let texture_well = r(texture_anchor.x, texture_anchor.y, texture_anchor.w, texture_anchor.h);
         // The picker: the hue bar across its top; under it the square, and beside the square a
         // column with the preview, the sixteen presets, and the eight recent colours.
         let rows = |n: i32, h: i32| n * (h + gap) - gap;
@@ -151,7 +166,7 @@ impl Layout {
         let anchor = Rect::new(left, y, inner, row);
         let place = |p: &Picker| {
             let size = (bar + 2 * step, step + header + step + p.height + step);
-            beside_well(anchor, size, client, top + row, theme).rect()
+            beside_well("Color", anchor, size, client, top + row, theme).rect()
         };
         let clear = |p: &Picker| {
             let (panel, covered) = (place(p), place(p).intersection(anchor));
@@ -186,6 +201,14 @@ impl Layout {
         let recent = core::array::from_fn(|i| grid(y, i));
         let popover = r(popover.x, popover.y, popover.w, popover.h);
         let palette = r(x0, hue_y, bar, sv_y + picker.square - hue_y);
+        let lines = (TEXTURES.len() as i32 + COLUMNS - 1) / COLUMNS;
+        let size = (COLUMNS * (TEXTURE.0 + gap) - gap + 2 * step, lines * (TEXTURE.1 + gap) - gap + 2 * step);
+        let panel = beside_well("Texture", texture_anchor, size, client, top + row, theme).rect();
+        let textures = core::array::from_fn(|i| {
+            let (column, line) = (i as i32 % COLUMNS, i as i32 / COLUMNS);
+            r(panel.x + step + column * (TEXTURE.0 + gap), panel.y + step + line * (TEXTURE.1 + gap), TEXTURE.0, TEXTURE.1)
+        });
+        let texture_popover = r(panel.x, panel.y, panel.w, panel.h);
         let canvas_x = side + step;
         // A bar in the margin clears the hairline round the image.
         let line = theme.border_width.max(1);
@@ -194,6 +217,7 @@ impl Layout {
             scale, grid: g, client,
             sidebar: r(0, top, side, 4096),
             tools_header, tools, sizes_header, sizes, colors_header, well,
+            textures_header, texture_well, texture_popover, textures,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
             status: r(canvas_x, top, 4096, row),
             canvas_x: canvas_x * scale,
@@ -210,10 +234,12 @@ impl Layout {
     pub fn logical(&self, r: Rect) -> Rect { Rect::new(r.x / self.scale, r.y / self.scale, r.w / self.scale, r.h / self.scale) }
     /// A rectangle in logical units, in device pixels.
     pub fn device(&self, r: Rect) -> Rect { Rect::new(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale) }
-    /// The popover the well opens, its panel at `popover`.
-    pub fn open_popover(&self, theme: &Theme) -> Popover {
-        let size = self.logical(self.popover);
-        beside_well(self.logical(self.well), (size.w, size.h), self.client, self.canvas_y / self.scale, theme)
+    /// The popover the well opens, its panel at `popover`, or the texture well's, at
+    /// `texture_popover`.
+    pub fn open_popover(&self, textures: bool, theme: &Theme) -> Popover {
+        let (well, panel) = if textures { (self.texture_well, self.texture_popover) } else { (self.well, self.popover) };
+        let size = self.logical(panel);
+        beside_well(if textures { "Texture" } else { "Color" }, self.logical(well), (size.w, size.h), self.client, self.canvas_y / self.scale, theme)
     }
     pub fn canvas(&self, width: usize, height: usize) -> Rect {
         self.canvas_part(0, 0, width as i32, height as i32)
@@ -265,14 +291,14 @@ impl Layout {
         self.knob(self.sv, at(sat), side - at(val))
     }
     /// The rows the palette's controls take, from the menu bar down, in device pixels: what a
-    /// change of tool, size or colour repaints.
+    /// change of tool, size, color, or texture repaints.
     pub fn controls(&self) -> Rect {
-        let bottom = self.well.y + self.well.h + self.grid.step * self.scale;
+        let bottom = self.texture_well.y + self.texture_well.h + self.grid.step * self.scale;
         Rect::new(0, self.sidebar.y, self.sidebar.w, bottom - self.sidebar.y)
     }
 }
-/// The colour well's popover, right of the well where that has the room, and below `top`, where
-/// the status line ends.
-fn beside_well(well: Rect, size: (i32, i32), client: Rect, top: i32, theme: &Theme) -> Popover {
-    Popover::open("Color", well, Side::Right, size, Rect::new(0, top, client.w, client.h - top), theme)
+/// A well's popover, right of the well where that has the room, and below `top`, where the status
+/// line ends.
+fn beside_well(name: &str, well: Rect, size: (i32, i32), client: Rect, top: i32, theme: &Theme) -> Popover {
+    Popover::open(name, well, Side::Right, size, Rect::new(0, top, client.w, client.h - top), theme)
 }

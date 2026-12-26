@@ -6,7 +6,7 @@ extern crate self as libbui;
 #[path = "../userspace/programs/src/guskit/canvas.rs"] mod canvas;
 #[path = "../userspace/programs/src/guskit/collab.rs"] mod collab;
 #[path = "../userspace/programs/src/guskit/node.rs"] mod node;
-use canvas::{Canvas, Radius};
+use canvas::{textures::{Paint, TEXTURES}, Canvas, Radius};
 use collab::Core;
 use libcollab::{queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, DrawOp, Message}};
 use serde_json::json;
@@ -113,11 +113,11 @@ fn undo_removes_a_whole_freehand_gesture_and_preserves_other_peers() {
         remote(&mut host,7,1,pencil(70,[1,2,3]));
         let before=host.model.canvas.clone();
         let points: Vec<_>=(0..60).map(|x|(x,10)).collect();
-        host.submit_stroke(collab::stroke(tool,0,[4,5,6],&points));
+        host.submit_stroke(collab::stroke(tool,0,Paint::plain([4,5,6]),&points));
         assert_eq!(host.model.undo_depth(),1,"one gesture is one undo entry");
         host.submit(DrawOp::Undo);
         assert_eq!(host.model.canvas.pixels(),before.pixels(),"whole gesture undone");
-        host.submit_stroke(collab::stroke(tool,0,[7,8,9],&points));
+        host.submit_stroke(collab::stroke(tool,0,Paint::plain([7,8,9]),&points));
         host.submit(DrawOp::Undo);
         assert_eq!(host.model.canvas.pixels(),before.pixels(),"next gesture is independent");
     }
@@ -243,4 +243,63 @@ fn join_adopts_a_document_larger_than_the_old_view_limit() {
     peer.receive(1,&encode(&Message::Welcome {peer:1,width:1148,height:454}).unwrap());
     assert_eq!((peer.model.width(),peer.model.height()),(1148,454));
     assert_eq!(peer.model.state,"syncing");
+}
+
+/// Carry what `from` has to say to `to`, whose connection `from` is.
+fn carry(from: &mut Core, conn: u32, to: &mut Core, back: u32) {
+    struct Wire<'a>(&'a mut Core, u32);
+    impl Transport for Wire<'_> {
+        type Error = ();
+        fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, SendError<()>> { self.0.receive(self.1, bytes); Ok(bytes.len()) }
+    }
+    while from.pending(conn) { from.flush(conn, &mut Wire(to, back)); }
+}
+#[test]
+fn every_texture_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
+    assert_eq!(usize::from(libcollab::wire::TEXTURES), TEXTURES.len());
+    let mut before = Canvas::new(200, 120);
+    before.textured(3, &[(150, 5), (190, 60)], 2, Paint { texture: 10, color: [40, 200, 60] });
+    let mut host = Core::host("Father", before, 200, 120);
+    let mut child = Core::join("Child");
+    let sync = |host: &mut Core, child: &mut Core, conn| for _ in 0..4 { carry(child, 1, host, conn); carry(host, conn, child, 1); };
+    host.connect(7);
+    sync(&mut host, &mut child, 7);
+    for (i, texture) in (0..TEXTURES.len() as u8).enumerate() {
+        let paint = Paint { texture, color: [20 * i as u8, 200, 255 - 9 * i as u8] };
+        for tool in 0..6 {
+            let points = [(10 + 13 * i as i32, 10 + 15 * tool as i32), (30 + 12 * i as i32, 20 + 14 * tool as i32), (25 + 11 * i as i32, 30 + 13 * tool as i32)];
+            // The one who draws sees the stroke whole; what everyone keeps is drawn from its segments.
+            let ops = collab::stroke(tool, i % 3, paint, &points);
+            let mut mine = host.model.canvas.clone();
+            if texture != 0 { mine.textured(tool as u8, &points, [2, 5, 10][i % 3], paint); }
+            let who = if tool % 2 == 0 { &mut host } else { &mut child };
+            who.submit_stroke(ops);
+            sync(&mut host, &mut child, 7);
+            assert!(texture == 0 || host.model.canvas.same(&mine), "{texture} with tool {tool} changes at its release");
+            assert_eq!(host.model.canvas.digest(), child.model.canvas.digest(), "{texture} with tool {tool}");
+        }
+    }
+    host.submit(DrawOp::Undo);
+    child.submit(DrawOp::Undo);
+    let mut late = Core::join("Mother");
+    host.connect(8);
+    for _ in 0..4 { sync(&mut host, &mut child, 7); sync(&mut host, &mut late, 8); }
+    assert!(late.model.canvas.materials().is_some());
+    assert!(late.model.canvas.same(&host.model.canvas) && child.model.canvas.same(&host.model.canvas));
+}
+#[test]
+fn a_first_copy_with_a_wrong_layer_ends_the_join() {
+    let mut canvas = Canvas::new(8, 8);
+    canvas.textured(3, &[(1, 1), (5, 5)], 2, Paint { texture: 9, color: [0; 3] });
+    let good = canvas.to_bytes();
+    let mut unknown = good.clone();
+    *unknown.last_mut().unwrap() = 3;
+    for (bytes, joins) in [(good.clone(), true), (unknown, false), (good[..good.len() - 1].to_vec(), false), (good[..100].to_vec(), false)] {
+        let mut peer = Core::join("Child");
+        peer.receive(1, &encode(&Message::Welcome { peer: 1, width: 8, height: 8 }).unwrap());
+        peer.receive(1, &encode(&Message::SyncChunk { offset: 0, data: bytes }).unwrap());
+        peer.receive(1, &encode(&Message::SyncEnd).unwrap());
+        assert_eq!(peer.model.state == "connected", joins, "{}", peer.model.state);
+        assert!(!joins || peer.model.canvas.same(&canvas));
+    }
 }

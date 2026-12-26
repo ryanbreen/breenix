@@ -24,7 +24,14 @@ mod save_barrier {
     }
 }
 // FILE_IO_MODULE
+// Nothing moves on these canvases.
+mod living {pub fn cover(rects:Vec<super::Clip>,_:usize)->Vec<super::Clip> {rects}}
+#[derive(Default)] struct Living {frames:Vec<Clip>}
+impl Living {fn advance(&mut self,_:Instant)->bool {false}}
+impl App {fn moving(&self)->Vec<Clip> {vec![]}}
+use std::time::Instant;
 struct App {
+    living:Living,
     width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
     // FILE_IO_FIELD
 }
@@ -85,7 +92,7 @@ fn scenario(open:bool,save_as:bool) {
     let expected=image.digest();
     let ui=std::thread::spawn(move || {
         let blank=Canvas::new(8,6);
-        let mut app=App{width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
+        let mut app=App{living:Living::default(),width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};
@@ -94,7 +101,7 @@ fn scenario(open:bool,save_as:bool) {
             Handled::Redraw
         });
         // A refused presentation must not let pending I/O escape.
-        win.fail=true;assert!(present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).is_err());
+        win.fail=true;assert!(present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0,true).is_err());
         assert!(!OBS.lock().unwrap().entered);win.fail=false;
         frame(&mut win,&mut app);
         // A second save during I/O must be refused visibly, not replace the job.

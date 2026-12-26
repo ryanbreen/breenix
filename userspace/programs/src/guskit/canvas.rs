@@ -1,7 +1,15 @@
 //! Pure RGB canvas. Coordinates outside the canvas are clipped.
+//!
+//! What moves lies in a second layer beside the pixels, which a canvas has only while something on
+//! it does: the number of each pixel's material (`materials`), or 0. The pixel's color is then the
+//! one that the material was painted with.
 extern crate alloc;
 use self::alloc::{sync::Arc, vec, vec::Vec};
 use core::cell::OnceCell;
+
+#[path = "textures.rs"] pub mod textures;
+#[path = "materials.rs"] pub mod materials;
+use textures::Paint;
 
 pub type Color = [u8; 3];
 pub type Point = (i32, i32);
@@ -14,7 +22,7 @@ pub enum Radius {
     Large,
 }
 impl Radius {
-    fn pixels(self) -> i64 {
+    pub fn pixels(self) -> i64 {
         match self {
             Self::Small => 2,
             Self::Medium => 5,
@@ -23,11 +31,22 @@ impl Radius {
     }
 }
 
+/// The materials of a canvas, one number for each pixel, and how many of them are not 0: never none.
+#[derive(Clone)]
+struct Layer { cells: Arc<Vec<u8>>, count: usize }
+
+/// Some neighbouring pixels in a row that have one color and one material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run { pub x: usize, pub y: usize, pub width: usize, pub color: Color, pub material: u8 }
+
 #[derive(Clone)]
 pub struct Canvas {
     width: usize,
     height: usize,
+    /// Where its first pixel lies on the drawing it is a part of, which the textures are fixed to.
+    origin: Point,
     pixels: Arc<Vec<u8>>,
+    layer: Option<Layer>,
     digest: OnceCell<[u8; 32]>,
 }
 impl Canvas {
@@ -36,6 +55,8 @@ impl Canvas {
         Self {
             width,
             height,
+            origin: (0, 0),
+            layer: None,
             pixels: Arc::new(vec![
                 255;
                 width
@@ -57,6 +78,11 @@ impl Canvas {
             let new = y * width * 3;
             grown.pixels_mut()[new..new + self.width * 3].copy_from_slice(&self.pixels[old..old + self.width * 3]);
         }
+        if let Some(layer) = &self.layer {
+            let mut cells = vec![0; width * height];
+            for (new, old) in cells.chunks_exact_mut(width).zip(layer.cells.chunks_exact(self.width)) { new[..self.width].copy_from_slice(old); }
+            grown.layer = Some(Layer { cells: Arc::new(cells), count: layer.count });
+        }
         *self = grown;
     }
     pub fn dimensions(&self) -> (usize, usize) { (self.width, self.height) }
@@ -67,52 +93,105 @@ impl Canvas {
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
-    pub fn render_runs(&self, mut emit: impl FnMut(usize, usize, usize, Color)) {
+    /// The number of each pixel's material, while anything on the canvas moves.
+    pub fn materials(&self) -> Option<&[u8]> { self.layer.as_ref().map(|layer| layer.cells.as_slice()) }
+    /// Whether there is a material of that number.
+    pub fn knows(material: u8) -> bool { materials::of(material).is_some() }
+    /// Give every pixel its material, 0 for none. Returns whether there is one known number for
+    /// each of them; if not, nothing changes.
+    pub(crate) fn set_materials(&mut self, cells: Vec<u8>) -> bool {
+        if cells.len() != self.width * self.height || cells.iter().any(|&m| m != 0 && !Self::knows(m)) { return false; }
+        self.digest.take();
+        let count = cells.iter().filter(|&&m| m != 0).count();
+        self.layer = (count > 0).then(|| Layer { cells: Arc::new(cells), count });
+        true
+    }
+    /// The picture's RGB bytes, with what moves as it looks at the start of its loop.
+    pub fn still(&self) -> Vec<u8> {
+        let mut rgb = self.pixels.to_vec();
+        let mut tiles: [Option<Vec<u8>>; materials::MATERIALS.len()] = [const { None }; materials::MATERIALS.len()];
+        self.living_runs(|run| {
+            let Some(material) = materials::of(run.material) else { return };
+            let (tile, side) = (tiles[usize::from(run.material) - 1].get_or_insert_with(|| material.tile()(0)), material.side as usize);
+            for x in run.x..run.x + run.width {
+                let i = (run.y * self.width + x) * 3;
+                rgb[i..i + 3].copy_from_slice(&material.shade(tile[run.y % side * side + x % side], run.color));
+            }
+        });
+        rgb
+    }
+    /// The whole canvas in one piece, for somebody who joins: the pixels, and the materials after
+    /// them if anything moves.
+    pub fn to_bytes(&self) -> Vec<u8> { [self.pixels.as_slice(), self.materials().unwrap_or(&[])].concat() }
+    /// The canvas of that size that `to_bytes` gave; `None` for bytes that are none.
+    pub fn from_bytes(width: usize, height: usize, bytes: &[u8]) -> Option<Self> {
+        let (pixels, materials) = bytes.split_at_checked(width * height * 3)?;
+        let mut canvas = Self::new(width, height);
+        canvas.pixels_mut().copy_from_slice(pixels);
+        (materials.is_empty() || canvas.set_materials(materials.to_vec())).then_some(canvas)
+    }
+    /// White everywhere.
+    pub fn clear(&mut self) {
+        self.pixels_mut().fill(255);
+        self.layer = None;
+    }
+    /// Whether the other shows the same picture, movement included.
+    pub fn same(&self, other: &Self) -> bool { self.pixels == other.pixels && self.materials() == other.materials() }
+    /// Whether the other is this very image, by where the two are kept.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels) && self.materials().map(<[u8]>::as_ptr) == other.materials().map(<[u8]>::as_ptr)
+    }
+    fn color(&self, x: usize, y: usize) -> Color {
+        let i = (y * self.width + x) * 3;
+        [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]]
+    }
+    /// What it takes of the history's room.
+    fn bytes(&self) -> usize { self.pixels.len() + self.layer.as_ref().map_or(0, |layer| layer.cells.len()) }
+
+    /// Give the runs of the pixels that differ from those of `previous`, an image of the same size,
+    /// or of all of them. Returns whether there were any.
+    pub fn each_run(&self, previous: Option<&Self>, mut emit: impl FnMut(Run)) -> bool {
+        let previous = previous.filter(|p| (p.width, p.height) == (self.width, self.height));
+        let layer = self.materials();
+        let old_layer = previous.and_then(|p| p.materials());
+        if previous.is_some_and(|p| self.is(p)) { return false; }
+        let mut any = false;
         for y in 0..self.height {
+            let (cells, colors) = (y * self.width..(y + 1) * self.width, y * self.width * 3..(y + 1) * self.width * 3);
+            let (row, materials) = (&self.pixels[colors.clone()], layer.map(|l| &l[cells.clone()]));
+            let old = previous.map(|p| (&p.pixels[colors.clone()], old_layer.map(|l| &l[cells.clone()])));
+            if old == Some((row, materials)) { continue; }
+            let material = |x: usize| materials.map_or(0, |m| m[x]);
+            let changed = |x: usize| old.is_none_or(|(old, m)| row[x * 3..x * 3 + 3] != old[x * 3..x * 3 + 3] || material(x) != m.map_or(0, |m| m[x]));
             let mut x = 0;
             while x < self.width {
-                let i = (y * self.width + x) * 3;
-                let color = [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]];
-                let start = x;
+                if !changed(x) { x += 1; continue; }
+                let (start, color, kind) = (x, [row[x * 3], row[x * 3 + 1], row[x * 3 + 2]], material(x));
                 x += 1;
-                while x < self.width {
-                    let j = (y * self.width + x) * 3;
-                    if self.pixels[j..j + 3] != color { break; }
-                    x += 1;
-                }
-                emit(start, y, x - start, color);
+                while x < self.width && row[x * 3..x * 3 + 3] == color && material(x) == kind && changed(x) { x += 1; }
+                emit(Run { x: start, y, width: x - start, color, material: kind });
+                any = true;
             }
         }
+        any
     }
     /// Emit only pixels that differ from the image already on a retained target.
     pub fn render_changes(&self, previous: &Self, mut emit: impl FnMut(usize, usize, usize, Color)) -> bool {
-        if Arc::ptr_eq(&self.pixels, &previous.pixels) { return false; }
-        if self.width != previous.width || self.height != previous.height {
-            self.render_runs(emit);
-            return true;
-        }
-        let mut changed = false;
-        for y in 0..self.height {
-            let row = y * self.width * 3;
-            let end = row + self.width * 3;
-            if self.pixels[row..end] == previous.pixels[row..end] { continue; }
+        self.each_run(Some(previous), |run| emit(run.x, run.y, run.width, run.color))
+    }
+    /// The runs of what moves, unless nothing does.
+    pub fn living_runs(&self, mut emit: impl FnMut(Run)) {
+        let Some(cells) = self.materials() else { return };
+        for (y, row) in cells.chunks_exact(self.width).enumerate() {
             let mut x = 0;
-            while x < self.width {
-                let i = row + x * 3;
-                if self.pixels[i..i + 3] == previous.pixels[i..i + 3] { x += 1; continue; }
-                let color = [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]];
-                let start = x;
-                x += 1;
-                while x < self.width {
-                    let j = row + x * 3;
-                    if self.pixels[j..j + 3] != color || self.pixels[j..j + 3] == previous.pixels[j..j + 3] { break; }
-                    x += 1;
-                }
-                emit(start, y, x - start, color);
-                changed = true;
+            while let Some(skip) = row[x..].iter().position(|&m| m != 0) {
+                let start = x + skip;
+                let (color, material) = (self.color(start, y), row[start]);
+                x = start + 1;
+                while x < self.width && row[x] == material && self.color(x, y) == color { x += 1; }
+                emit(Run { x: start, y, width: x - start, color, material });
             }
         }
-        changed
     }
     /// Copy a bounded patch for a temporary stroke preview, preserving RGB bytes.
     pub fn region(&self, x: usize, y: usize, width: usize, height: usize) -> Self {
@@ -124,6 +203,12 @@ impl Canvas {
             patch.pixels_mut()[row * width * 3..(row + 1) * width * 3]
                 .copy_from_slice(&self.pixels[start..start + width * 3]);
         }
+        patch.origin = (self.origin.0 + x as i32, self.origin.1 + y as i32);
+        if let Some(cells) = self.materials() {
+            let mut part = Vec::with_capacity(width * height);
+            for row in y..y + height { part.extend_from_slice(&cells[row * self.width + x..][..width]); }
+            patch.set_materials(part);
+        }
         patch
     }
     pub fn preview(&self, points: &[Point], draw: impl FnOnce(&mut Self, &[Point])) -> Self {
@@ -132,13 +217,36 @@ impl Canvas {
         image
     }
     pub fn digest(&self) -> [u8; 32] {
-        *self.digest.get_or_init(|| libpixcheck::sha256(&self.pixels))
+        *self.digest.get_or_init(|| match self.materials() {
+            None => libpixcheck::sha256(&self.pixels),
+            Some(cells) => libpixcheck::sha256(&[self.pixels.as_slice(), cells].concat()),
+        })
     }
     fn put(&mut self, x: i64, y: i64, color: Color) {
         if x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
             let i = (y as usize * self.width + x as usize) * 3;
             if self.pixels[i..i + 3] != color { self.pixels_mut()[i..i + 3].copy_from_slice(&color); }
+            if self.layer.is_some() { self.set_material(i / 3, 0); }
         }
+    }
+    /// Put a pixel of `paint` there, on the canvas, in the color that the paint has at that place.
+    fn put_paint(&mut self, x: i64, y: i64, color: Color, material: u8) {
+        self.put(x, y, color);
+        if material != 0 && x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
+            self.set_material(y as usize * self.width + x as usize, material);
+        }
+    }
+    fn set_material(&mut self, i: usize, material: u8) {
+        let size = self.width * self.height;
+        if self.layer.is_none() && material == 0 { return; }
+        let layer = self.layer.get_or_insert_with(|| Layer { cells: Arc::new(vec![0; size]), count: 0 });
+        let old = layer.cells[i];
+        if old != material {
+            self.digest.take();
+            Arc::make_mut(&mut layer.cells)[i] = material;
+            layer.count = layer.count + usize::from(material != 0) - usize::from(old != 0);
+        }
+        if layer.count == 0 { self.layer = None; }
     }
     fn trace(&mut self, a: Point, b: Point, mut stamp: impl FnMut(&mut Self, i64, i64)) {
         let (mut x, mut y) = (a.0 as i64, a.1 as i64);
@@ -206,19 +314,8 @@ impl Canvas {
     }
     /// Circle: midpoint outline centred at the press, with floor Euclidean radius.
     pub fn circle(&mut self, press: Point, release: Point, color: Color) {
-        let dx = release.0 as i64 - press.0 as i64;
-        let dy = release.1 as i64 - press.1 as i64;
-        let n = (dx as i128 * dx as i128 + dy as i128 * dy as i128) as u128;
-        let (mut lo, mut hi) = (0u128, 1u128 << 33);
-        while lo + 1 < hi {
-            let m = (lo + hi) / 2;
-            if m * m <= n {
-                lo = m;
-            } else {
-                hi = m;
-            }
-        }
-        let (mut x, mut y, mut err) = (lo as i64, 0i64, 1 - lo as i64);
+        let r = distance(press, release);
+        let (mut x, mut y, mut err) = (r, 0i64, 1 - r);
         while x >= y {
             for (ox, oy) in [
                 (x, y),
@@ -242,39 +339,139 @@ impl Canvas {
         }
     }
     /// Fill: replace the pressed pixel's four-connected colour region.
-    pub fn fill(&mut self, point: Point, color: Color) {
-        let (x, y) = point;
+    pub fn fill(&mut self, point: Point, color: Color) { self.fill_with(point, Paint::plain(color)); }
+    /// The region of one paint round the pressed pixel: a wall of bricks is one region, whichever of
+    /// its shades was pressed, and what moves is not one with a plain area of its color.
+    fn fill_with(&mut self, (x, y): Point, paint: Paint) {
         if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
             return;
         }
-        let index = (y as usize * self.width + x as usize) * 3;
-        let target = [
-            self.pixels[index],
-            self.pixels[index + 1],
-            self.pixels[index + 2],
-        ];
-        if target == color {
-            return;
-        }
-        let mut stack = vec![(x as usize, y as usize)];
-        self.put(x as i64, y as i64, color);
+        let (x, y) = (x as usize, y as usize);
+        let cell = |c: &Self, i: usize| c.materials().map_or(0, |cells| cells[i]);
+        let kind = cell(self, y * self.width + x);
+        let place = |(x, y): (usize, usize), origin: Point| (x as i32 + origin.0, y as i32 + origin.1);
+        let origin = self.origin;
+        let now = if kind == 0 {
+            // The guess looks at places on the drawing, as the textures do.
+            let (ox, oy) = (origin.0 as usize, origin.1 as usize);
+            textures::guess((ox..ox + self.width, oy..oy + self.height), |x, y| self.color(x - ox, y - oy), (x + ox, y + oy))
+        } else {
+            Paint::plain(self.color(x, y))
+        };
+        let material = paint.material();
+        if kind == material && (paint == now || material != 0 && materials::base(material, paint.color) == now.color) { return; }
+        let mut seen = vec![false; self.width * self.height];
+        let mut filled = vec![false; self.width * self.height];
+        seen[y * self.width + x] = true;
+        let (mut stack, mut specks) = (vec![(x, y)], Vec::new());
         while let Some((x, y)) = stack.pop() {
+            let i = y * self.width + x;
+            let at = place((x, y), origin);
+            // The paper that shows through crayon is no edge: what lies past a speck of it counts.
+            if cell(self, i) == kind && self.color(x, y) == now.fill(at.0, at.1) {
+                filled[i] = true;
+                self.put_paint(x as i64, y as i64, paint.fill(at.0, at.1), material);
+            } else {
+                specks.push((x, y));
+            }
             for (nx, ny) in [
                 (x.wrapping_sub(1), y),
                 (x + 1, y),
                 (x, y.wrapping_sub(1)),
                 (x, y + 1),
             ] {
-                if nx < self.width && ny < self.height {
-                    let i = (ny * self.width + nx) * 3;
-                    if self.pixels[i..i + 3] == target {
-                        if self.pixels[i..i + 3] != color { self.pixels_mut()[i..i + 3].copy_from_slice(&color); }
-                        stack.push((nx, ny));
-                    }
+                if nx < self.width && ny < self.height && !core::mem::replace(&mut seen[ny * self.width + nx], true) {
+                    let at = place((nx, ny), origin);
+                    if now.leaves(at.0, at.1) || cell(self, ny * self.width + nx) == kind && self.color(nx, ny) == now.fill(at.0, at.1) { stack.push((nx, ny)); }
                 }
             }
         }
+        // A speck goes with the crayon all round it.
+        for (x, y) in specks {
+            let inside = |x: usize, y: usize| x >= self.width || y >= self.height || filled[y * self.width + x];
+            if inside(x.wrapping_sub(1), y) && inside(x + 1, y) && inside(x, y.wrapping_sub(1)) && inside(x, y + 1) {
+                let at = place((x, y), origin);
+                self.put_paint(x as i64, y as i64, paint.fill(at.0, at.1), material);
+            }
+        }
     }
+    /// Draw with a texture. The brush stamps its disc, and so do the pencil, whose one pixel would
+    /// show nothing of a texture, with the smallest disc, and the line, along its length. The
+    /// rectangle and the circle are painted whole, and the fill fills.
+    pub fn textured(&mut self, tool: u8, points: &[Point], radius: i32, paint: Paint) {
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return };
+        match tool {
+            0 => self.stamp(points, Radius::Small.pixels() as i32, paint),
+            1 => self.stamp(points, radius, paint),
+            2 => self.stamp(&[first, last], radius, paint),
+            3 | 4 => for (y, x) in area(tool, first, last, (self.width, self.height)) {
+                for x in x { self.put_fill(x, y, paint); }
+            },
+            _ => self.fill_with(first, paint),
+        }
+    }
+    fn put_fill(&mut self, x: i32, y: i32, paint: Paint) {
+        self.put_paint(x.into(), y.into(), paint.fill(x + self.origin.0, y + self.origin.1), paint.material());
+    }
+    /// Stamp a disc of the paint along the path.
+    fn stamp(&mut self, points: &[Point], radius: i32, paint: Paint) {
+        let reach = paint.reach(radius);
+        let material = paint.material();
+        let mut last: Option<(i64, i64)> = None;
+        let mut stamp = |c: &mut Self, x: i64, y: i64| {
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let far = dx * dx + dy * dy;
+                    if far > reach * reach { continue; }
+                    let (px, py) = (x + i64::from(dx), y + i64::from(dy));
+                    // The stamp before this one has painted what it was at least as near to, and all
+                    // that it covered of a paint that is as thick at its edge.
+                    if let Some((lx, ly)) = last {
+                        let before = (px - lx).pow(2) + (py - ly).pow(2);
+                        if before <= i64::from(if reach == radius { reach * reach } else { far }) { continue; }
+                    }
+                    if px < 0 || py < 0 || px >= c.width as i64 || py >= c.height as i64 { continue; }
+                    let at = (px as i32 + c.origin.0, py as i32 + c.origin.1);
+                    if let Some(color) = paint.stroke(at.0, at.1, far, radius) { c.put_paint(px, py, color, material); }
+                }
+            }
+            last = Some((x, y));
+        };
+        let Some(&first) = points.first() else { return };
+        self.trace(first, first, &mut stamp);
+        for pair in points.windows(2) { self.trace(pair[0], pair[1], &mut stamp); }
+    }
+}
+
+/// The rows of the area that a textured rectangle (tool 3) or circle (4) between two points paints
+/// on an image of that size: each row, and its columns.
+pub fn area(tool: u8, a: Point, b: Point, (width, height): (usize, usize)) -> Vec<(i32, core::ops::Range<i32>)> {
+    let within = |from: i64, to: i64, end: usize| from.max(0) as i32..(to + 1).clamp(0, end as i64) as i32;
+    let (ax, ay, bx, by): (i64, i64, i64, i64) = (a.0.into(), a.1.into(), b.0.into(), b.1.into());
+    let r = distance(a, b);
+    let (rows, circle) = if tool == 4 { (within(ay - r, ay + r, height), true) } else { (within(ay.min(by), ay.max(by), height), false) };
+    rows.map(|y| {
+        // The disc's edge is the outline that a plain circle draws.
+        let half = if circle { floor_sqrt((r * r + r - (i64::from(y) - ay).pow(2)) as u128) } else { 0 };
+        (y, if circle { within(ax - half, ax + half, width) } else { within(ax.min(bx), ax.max(bx), width) })
+    }).filter(|(_, x)| !x.is_empty()).collect()
+}
+/// The whole part of the distance between two points.
+fn distance(a: Point, b: Point) -> i64 {
+    let (dx, dy) = (b.0 as i64 - a.0 as i64, b.1 as i64 - a.1 as i64);
+    floor_sqrt((dx as i128 * dx as i128 + dy as i128 * dy as i128) as u128)
+}
+fn floor_sqrt(n: u128) -> i64 {
+    let (mut lo, mut hi) = (0u128, 1u128 << 33);
+    while lo + 1 < hi {
+        let m = (lo + hi) / 2;
+        if m * m <= n {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    lo as i64
 }
 
 /// Completed canvas states. Push once when an operation is complete, including
@@ -296,7 +493,8 @@ impl History {
     }
     pub fn grow(&mut self, width: usize, height: usize) {
         let (w,h) = self.canvas().dimensions();
-        let bytes = width.max(w).saturating_mul(height.max(h)).saturating_mul(3);
+        let each = if core::iter::once(&self.base).chain(&self.past).chain(&self.future).any(|c| c.layer.is_some()) { 4 } else { 3 };
+        let bytes = width.max(w).saturating_mul(height.max(h)).saturating_mul(each);
         // Retain the current drawing even when it alone exceeds the budget.
         // Discard old snapshots before allocating padded replacements.
         while self.states() > 1 && bytes.saturating_mul(self.states()) > Self::BYTE_BUDGET { self.drop_oldest(); }
@@ -316,7 +514,7 @@ impl History {
         self.future.clear();
         self.past.push(canvas);
         while self.states() > 1 && (self.past.len() > 32 ||
-            core::iter::once(&self.base).chain(self.past.iter()).map(|c| c.pixels.len()).sum::<usize>() > Self::BYTE_BUDGET) {
+            core::iter::once(&self.base).chain(self.past.iter()).map(Canvas::bytes).sum::<usize>() > Self::BYTE_BUDGET) {
             self.drop_oldest();
         }
     }

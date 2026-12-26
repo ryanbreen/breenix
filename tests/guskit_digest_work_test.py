@@ -9,6 +9,9 @@ class DigestWork(unittest.TestCase):
     def test_metadata_reuses_hashes_and_canvas_snapshots(self):
         revision=os.environ.get('GUSKIT_DIGEST_BASELINE')
         source=(subprocess.check_output(['git','show',f'{revision}:userspace/programs/src/guskit/canvas.rs'],cwd=ROOT,text=True) if revision else (ROOT/'userspace/programs/src/guskit/canvas.rs').read_text()).replace('//!','//')
+        # Its own modules lie beside it.
+        for name in ['textures.rs','materials.rs']:
+            source=source.replace(f'"{name}"',f'"{ROOT/"userspace/programs/src/guskit"/name}"')
         dirty=item((ROOT/'userspace/programs/src/guskit.rs').read_text(),'    fn dirty(')
         run_host(self,r'''
 #[cfg(test)] mod check {

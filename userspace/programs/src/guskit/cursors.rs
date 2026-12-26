@@ -5,7 +5,7 @@
 //! place in the time that the news of it took, fades once it is still or off the image, and goes at
 //! once with its person. `step` gives the part of the window that this changed, and nothing while
 //! nothing moves.
-use super::{canvas::{Canvas, Point}, layout::BRUSH_RADII, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
+use super::{canvas::{textures::Paint, Canvas, Point}, layout::BRUSH_RADII, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
 use libcollab::wire::Presence;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -99,7 +99,7 @@ impl Cursor {
     fn stroke(&self) -> Stroke<'_> {
         // What a fill will reach shows once it is done.
         let points = if self.presence.tool == 5 { &[] } else { &self.points[..] };
-        Stroke { tool: self.presence.tool.into(), size: self.presence.size.into(), color: self.presence.color, points }
+        Stroke { tool: self.presence.tool.into(), size: self.presence.size.into(), paint: paint(&self.presence), points }
     }
     fn at(&self, now: Instant) -> (f32, f32) {
         let part = (now.duration_since(self.since).as_secs_f32() / self.glide.as_secs_f32()).min(1.0);
@@ -204,8 +204,8 @@ impl Cursors {
         for peer in &news {
             let Some(presence) = model.pointers.get(peer) else { continue };
             let cursor = self.others.entry(*peer).or_insert_with(|| Cursor::new(now, model.peers.get(peer).map_or("", |name| name)));
-            let before = (cursor.presence.tool, cursor.presence.size, cursor.presence.color, std::mem::take(&mut cursor.points));
-            let was = Stroke { tool: before.0.into(), size: before.1.into(), color: before.2, points: if before.0 == 5 { &[] } else { &before.3 } };
+            let before = (cursor.presence.tool, cursor.presence.size, paint(&cursor.presence), std::mem::take(&mut cursor.points));
+            let was = Stroke { tool: before.0.into(), size: before.1.into(), paint: before.2, points: if before.0 == 5 { &[] } else { &before.3 } };
             cursor.take(now, presence);
             add(was.change(&cursor.stroke(), size).map(|part| place.window(part)));
         }
@@ -260,6 +260,7 @@ impl Cursors {
     }
 }
 
+fn paint(presence: &Presence) -> Paint { Paint { texture: presence.texture, color: presence.color } }
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }
 /// `part` of `whole` parts of `a`, and `b` for the rest.
 fn mix(a: [u8; 3], b: [u8; 3], part: u32, whole: u32) -> [u8; 3] {

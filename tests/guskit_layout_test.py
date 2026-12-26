@@ -29,13 +29,16 @@ def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
     return text
 
 
-def strokes(code, app):
-    """Give a fixture with the production canvas the production strokes over the image too."""
-    code = code.replace('    fn draw_strokes(&self,_:&mut Surface,_:(i32,i32)) {}\n', ''.join(
-        item(app, f'    fn {name}') + '\n' for name in ['stroke_of', 'draw_stroke(', 'draw_strokes(']))
-    code = code.replace('// CURSOR_METHODS', "fn strokes(&self)->impl Iterator<Item=Stroke<'_>> {std::iter::empty()}")
+def drawing(code, app):
+    """Give a fixture the production canvas, and what is painted over it: strokes, textures, and what moves."""
+    guskit = ROOT / 'userspace/programs/src/guskit'
+    code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;')
+    code = code.replace('// APP_METHODS', '// APP_METHODS\n' + '\n'.join(item(app, f'    fn {name}') for name in [
+        'paint(', 'stroke_of', 'draw_stroke(', 'draw_strokes(', 'strokes(', 'moving(', 'swatch(', 'prepare_living(']))
     cursors = source('userspace/programs/src/guskit/cursors.rs')
-    return code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs') + '\n}\nuse stroke::Stroke;\n' + item(cursors, 'pub fn overlap(')
+    return (code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs')
+            + '\n}\nuse {stroke::Stroke, canvas::{materials, textures::{Paint, TEXTURES}}, living::{Fills, Kind}, panel::Well};\n'
+            + '\n'.join([item(cursors, 'pub fn overlap(')] + [item(app, f'fn {name}(') for name in ['kind', 'ground', 'textured']]))
 
 
 class GusKitLayout(unittest.TestCase):
@@ -43,11 +46,12 @@ class GusKitLayout(unittest.TestCase):
         app = source('userspace/programs/src/guskit.rs')
         code = (ROOT / 'tests/fixtures/guskit_layout.rs').read_text()
         layout = source('userspace/programs/src/guskit/layout.rs') if 'mod layout;' in app else ''
+        code = drawing(code, app)
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + layout + '\n}\nuse layout::Layout;' if layout else '')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,' if layout else '')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale, 800*scale, 600*scale), damage: None,' if layout else '')
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose']))
-        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'publish']))
+        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'union', 'draw_label', 'render', 'publish']))
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
@@ -65,6 +69,7 @@ edition = "2021"
 libbui = {{ path = "{ROOT / 'libs/libbui'}" }}
 libgfx = {{ path = "{ROOT / 'libs/libgfx'}" }}
 libbreenix = {{ path = "{ROOT / 'libs/libbreenix'}" }}
+libpixcheck = {{ path = "{ROOT / 'libs/libpixcheck'}" }}
 serde_json = "=1.0.154"
 ''')
             env = dict(os.environ, CARGO_BUILD_JOBS='4',

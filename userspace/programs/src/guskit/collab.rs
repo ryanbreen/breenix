@@ -1,5 +1,5 @@
 //! Gus Kit's sequenced canvas and bounded session driver.
-use super::canvas::{Canvas, Point, Radius};
+use super::canvas::{textures::Paint, Canvas, Point, Radius};
 use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
@@ -74,14 +74,11 @@ impl Model {
                 self.state = "syncing";
             }
             Message::SyncChunk { offset, data } => {
-                if *offset as usize + data.len() > self.width * self.height * 3 {
+                if *offset as usize + data.len() > self.width * self.height * 4 {
                     return Err("canvas-size");
                 }
             }
             Message::SyncEnd => {
-                if self.peer.base_canvas().len() != self.width * self.height * 3 {
-                    return Err("canvas-size");
-                }
                 self.state = "connected";
             }
             Message::PeerJoined { peer, name } => {
@@ -130,12 +127,7 @@ impl Model {
         Ok(())
     }
     fn replay(&mut self) -> Result<(), &'static str> {
-        let base = self.peer.base_canvas();
-        if base.len() != self.width * self.height * 3 {
-            return Err("canvas-size");
-        }
-        let mut canvas = Canvas::new(self.width, self.height);
-        canvas.pixels_mut().copy_from_slice(base);
+        let mut canvas = Canvas::from_bytes(self.width, self.height, self.peer.base_canvas()).ok_or("canvas-size")?;
         for msg in libcollab::live_ops(self.peer.log()) {
             if let Message::Apply { op, .. } = msg {
                 draw(&mut canvas, &op);
@@ -233,7 +225,9 @@ fn draw(c: &mut Canvas, op: &DrawOp) {
             color,
         ),
         DrawOp::Fill { x, y, color } => c.fill(p(x, y), color),
-        DrawOp::Clear => c.pixels_mut().fill(255),
+        DrawOp::Textured { tool, radius: r, texture, color, x0, y0, x1, y1, .. } =>
+            c.textured(tool, &[p(x0, y0), p(x1, y1)], radius(r).pixels() as i32, Paint { texture, color }),
+        DrawOp::Clear => c.clear(),
         DrawOp::Undo => {}
     }
 }
@@ -245,13 +239,26 @@ pub fn in_progress(tool: usize, points: &[Point]) -> Vec<(i16, i16)> {
     path.iter().step_by(step).chain([&last]).map(|&(x, y)| (x as i16, y as i16)).collect()
 }
 /// Convert a completed gesture to wire operations, one per polyline segment.
-pub fn stroke(tool: usize, size: usize, color: [u8; 3], points: &[Point]) -> Vec<DrawOp> {
+pub fn stroke(tool: usize, size: usize, paint: Paint, points: &[Point]) -> Vec<DrawOp> {
     let Some(&(x, y)) = points.first() else {
         return Vec::new();
     };
     let &(last_x, last_y) = points.last().unwrap();
+    let color = paint.color;
     let (x0, y0, x1, y1) = (x as i16, y as i16, last_x as i16, last_y as i16);
     let radius = [2, 5, 10][size];
+    let segments = || -> Vec<(Point, Point)> {
+        if points.len() == 1 { vec![(points[0], points[0])] } else { points.windows(2).map(|p| (p[0], p[1])).collect() }
+    };
+    if !paint.is_plain() && tool != 6 {
+        // A shape is one segment, from its press to its release.
+        let parts = if tool < 2 { segments() } else { vec![((x, y), (last_x, last_y))] };
+        // The session gives each its gesture as it leaves.
+        return parts.into_iter().map(|(a, b)| DrawOp::Textured {
+            gesture: 0, tool: tool as u8, radius, texture: paint.texture, color,
+            x0: a.0 as i16, y0: a.1 as i16, x1: b.0 as i16, y1: b.1 as i16,
+        }).collect();
+    }
     match tool {
         2 => vec![DrawOp::Line {
             x0,
@@ -286,12 +293,7 @@ pub fn stroke(tool: usize, size: usize, color: [u8; 3], points: &[Point]) -> Vec
             color,
         }],
         _ => {
-            let segments: Vec<_> = if points.len() == 1 {
-                vec![(points[0], points[0])]
-            } else {
-                points.windows(2).map(|p| (p[0], p[1])).collect()
-            };
-            segments
+            segments()
                 .into_iter()
                 .map(|(a, b)| {
                     let (x0, y0, x1, y1) = (a.0 as i16, a.1 as i16, b.0 as i16, b.1 as i16);
@@ -338,7 +340,7 @@ impl Core {
         let host = HostCore::session(
             width as u16,
             height as u16,
-            canvas.pixels().to_vec(),
+            canvas.to_bytes(),
             name.as_bytes().to_vec(),
         );
         let mut core = Self {
@@ -396,6 +398,8 @@ impl Core {
                     DrawOp::StrokeSegment { gesture,tool:1,x0,y0,x1,y1,radius,color },
                 DrawOp::Eraser { x0,y0,x1,y1,radius } =>
                     DrawOp::StrokeSegment { gesture,tool:6,x0,y0,x1,y1,radius,color:[255;3] },
+                DrawOp::Textured { tool,radius,texture,color,x0,y0,x1,y1,.. } =>
+                    DrawOp::Textured { gesture,tool,radius,texture,color,x0,y0,x1,y1 },
                 other => other,
             };
             self.submit(segment);
