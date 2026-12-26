@@ -17,7 +17,8 @@ fn op(local: u32, x: i16) -> Message {
 
 #[test]
 fn version_mismatch_is_refused() {
-    for (version, reason) in [(1, "this session needs the newer Gus Kit"), (VERSION + 1, "the host needs the newer Gus Kit")] {
+    // Version 2 knew no letters.
+    for (version, reason) in [(1, "this session needs the newer Gus Kit"), (2, "this session needs the newer Gus Kit"), (VERSION + 1, "the host needs the newer Gus Kit")] {
         let mut h = HostCore::new(4, 3);
         h.connect(1);
         let out = send(&mut h, 1, Message::Hello { version, name: vec![] });
@@ -39,7 +40,7 @@ fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     assert_eq!(h.presence(presence.clone()), (1..=3).map(|conn| shown(conn, 0, &presence)).collect::<Vec<_>>());
     for wrong in [
         Presence { at: Some((4, 0)), ..presence.clone() }, Presence { points: vec![(0, -1)], ..presence.clone() },
-        Presence { tool: 8, ..presence.clone() }, Presence { size: 3, ..presence.clone() },
+        Presence { tool: 9, ..presence.clone() }, Presence { size: 3, ..presence.clone() },
     ] {
         assert_eq!(send(&mut h, 1, Message::Presence { peer: 1, presence: wrong }), vec![seen.clone()]);
     }
@@ -67,7 +68,7 @@ fn invalid_coordinates_are_refused_without_apply() {
     // Nor does a texture, with a tool, a size, or a gesture that is none.
     let textured = |gesture, tool, radius, x1| Message::Op { local: 2, op: DrawOp::Textured { gesture, tool, radius, texture: 9, color: [1; 3], x0: 0, y0: 0, x1, y1: 2 } };
     // Nor do letters that reach past the canvas.
-    let letters = |x, y| Message::Op { local: 2, op: DrawOp::Letters { gesture: 1, texture: 0, color: [1; 3], x, y, width: 2, height: 2, coverage: vec![0xf3] } };
+    let letters = |x, y| Message::Op { local: 2, op: DrawOp::Letters { gesture: 1, texture: 0, color: [1; 3], x, y, width: 2, height: 2, coverage: [0xf3].into() } };
     for (n, wrong) in [textured(1, 6, 2, 3), textured(1, 1, 3, 3), textured(0, 1, 2, 3), textured(1, 1, 2, 4), letters(3, 1), letters(2, 2), letters(-1, 0)].into_iter().enumerate() {
         let mut h = HostCore::new(4, 3);
         join(&mut h, 1);

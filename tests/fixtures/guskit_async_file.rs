@@ -28,10 +28,12 @@ mod save_barrier {
 mod living {pub fn cover(rects:Vec<super::Clip>,_:usize)->Vec<super::Clip> {rects}}
 #[derive(Default)] struct Living {frames:Vec<Clip>}
 impl Living {fn advance(&mut self,_:Instant)->bool {false}}
-impl App {fn moving(&self)->Vec<Clip> {vec![]}}
+impl App {fn moving(&self)->Vec<Clip> {vec![]} fn wobble(&mut self,_:Instant)->Option<Clip> {None}}
+struct Jiggle;
+impl Jiggle {fn wake(&self,_:Instant)->Option<std::time::Duration> {None}}
 use std::time::Instant;
 struct App {
-    living:Living,
+    living:Living,jiggle:Jiggle,
     width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
     // FILE_IO_FIELD
 }
@@ -92,7 +94,7 @@ fn scenario(open:bool,save_as:bool) {
     let expected=image.digest();
     let ui=std::thread::spawn(move || {
         let blank=Canvas::new(8,6);
-        let mut app=App{living:Living::default(),width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
+        let mut app=App{living:Living::default(),jiggle:Jiggle,width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};

@@ -37,10 +37,11 @@ def stand_ins(source, methods):
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
     still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
-    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'self.place_text();']:
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_text() { return; }']:
         methods = methods.replace(left_out, '')
     methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
-    return methods + '\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
+    # No session here has an answer to wait for.
+    return methods + '\nfn whole(&self)->&Canvas {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
 
 
 def file_module():

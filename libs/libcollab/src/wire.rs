@@ -1,6 +1,6 @@
 //! Pure, length-delimited collaboration messages. Integers are little-endian.
 extern crate alloc;
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -88,7 +88,8 @@ pub enum DrawOp {
         color: [u8; 3],
         x: i16, y: i16,
         width: u16, height: u16,
-        coverage: Vec<u8>,
+        /// Shared by every copy of the operation, of which a session keeps several.
+        coverage: Arc<[u8]>,
     },
 }
 /// How many textures there are; 0 is a plain color.
@@ -105,13 +106,14 @@ pub struct Presence {
     pub size: u8,
     pub color: [u8; 3],
     pub texture: u8,
-    /// The stroke in progress, from its press; empty without one.
+    /// The stroke in progress, from its press; empty without one. A hand that pulls has its press and
+    /// where it is now.
     pub points: Vec<(i16, i16)>,
 }
 impl Presence {
     /// Whether every value is one that a Gus Kit with an image of that size sends.
     pub fn valid(&self, width: usize, height: usize) -> bool {
-        self.tool <= 7 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
+        self.tool <= 8 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
             x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height
         })
     }
@@ -475,7 +477,7 @@ fn get_drawop(tag: u8, r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
             if !crate::coverage::fits(coverage, width, height) {
                 return Err(DecodeError::BadValue);
             }
-            DrawOp::Letters { gesture, texture, color, x, y, width, height, coverage: coverage.to_vec() }
+            DrawOp::Letters { gesture, texture, color, x, y, width, height, coverage: coverage.into() }
         }
         _ => return Err(DecodeError::UnknownType(tag)),
     })

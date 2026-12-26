@@ -16,7 +16,7 @@ use super::layout::{Layout, BRUSH_RADII, SIZES as LETTERS};
 use super::NAMES;
 
 /// Each tool's label and key, and its drawing.
-const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 8] = [
+const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 9] = [
     ("Pen", b'p', |fb, r, c| icon(fb, 0, r, c)),
     ("Brush", b'b', |fb, r, c| icon(fb, 1, r, c)),
     ("Line", b'l', |fb, r, c| icon(fb, 2, r, c)),
@@ -25,6 +25,7 @@ const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 8] = [
     ("Fill", b'f', |fb, r, c| icon(fb, 5, r, c)),
     ("Eraser", b'e', |fb, r, c| icon(fb, 6, r, c)),
     ("Text", b't', |fb, r, c| icon(fb, 7, r, c)),
+    ("Pull slime and lava", b'h', |fb, r, c| icon(fb, 8, r, c)),
 ];
 const SIZES: [(&str, u8, fn(&mut Surface, Rect, Color)); 3] = [
     ("Small", b'1', |fb, r, c| dot(fb, 0, r, c)),
@@ -86,7 +87,7 @@ impl<P: Copy + PartialEq> Look<P> {
 }
 
 pub struct Panel {
-    tools: [IconButton; 8],
+    tools: [IconButton; 9],
     sizes: [IconButton; 3],
     /// The wells' clicks; what they show is painted over the whole of them.
     wells: [IconButton; 3],
@@ -288,6 +289,11 @@ fn drawing(tool: usize) -> Vec<Shape> {
         7 => vec![
             solid(vec![[2.2, 2.2], [13.8, 2.2], [13.8, 5.6], [12.5, 5.6], [11.9, 3.8], [8.9, 3.8], [8.9, 12.7], [10.7, 12.9], [10.7, 13.9],
                 [5.3, 13.9], [5.3, 12.9], [7.1, 12.7], [7.1, 3.8], [4.1, 3.8], [3.5, 5.6], [2.2, 5.6]]),
+        ],
+        // Pull: an open hand.
+        8 => vec![
+            stroke([5.1, 9.0], [4.5, 4.4], 1.8), stroke([7.3, 8.0], [7.1, 2.6], 1.8), stroke([9.5, 8.0], [9.9, 2.8], 1.8), stroke([11.7, 9.0], [12.5, 4.9], 1.8),
+            round(4.2, 7.4, 8.4, 7.0, 2.6), stroke([1.9, 8.9], [5.6, 12.4], 1.9),
         ],
         // Eraser: a block, its rubber end bare, on the line it clears.
         _ => vec![

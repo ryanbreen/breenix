@@ -244,6 +244,19 @@ mod text {
     pub struct Faces;
     impl Faces { pub fn list(&self) -> &[Face] { &[] } }
 }
+/// Nobody pulls at anything here.
+mod jiggle {
+    use super::{living::Living, Clip, Color, Point, Surface};
+    #[allow(dead_code)] // The pointers' own code fills it in; the app reads it.
+    pub struct Pull { pub owner: u8, pub press: Point, pub at: Point }
+    pub const OWN: u8 = u8::MAX;
+    #[derive(Default)]
+    pub struct Jiggle { region: Option<Clip> }
+    impl Jiggle {
+        pub fn prepare(&mut self, _: &Surface, _: &Living) -> Result<(), String> { Ok(()) }
+        pub fn draw(&self, _: &mut Surface, _: (i32, i32), _: i32, _: std::time::Instant, _: impl Fn(u8) -> Color) { assert!(self.region.is_none()) }
+    }
+}
 fn draw_label(
     _: &mut Surface,
     _: Option<&mut CachedFont>,
@@ -264,7 +277,8 @@ impl Picker {
     fn draw(&self, _: &mut Surface, _: &Theme) {}
 }
 
-const NAMES: [&str; 8] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text"];
+const NAMES: [&str; 9] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull"];
+const PULL: usize = 8;
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
 /// A window that shows the whole image, and is no smaller than the smallest client, which the
@@ -290,6 +304,7 @@ struct App {
     texture: u8,
     living: living::Living,
     shown: u32,
+    jiggle: jiggle::Jiggle,
     window: (u32, u32),
     stroke: Option<Vec<Point>>,
     text: Option<Text>,
@@ -323,6 +338,7 @@ impl App {
             texture: 0,
             living: living::Living::default(),
             shown: 0,
+            jiggle: jiggle::Jiggle::default(),
             window: (window_size().0 as u32, window_size().1 as u32),
             stroke: None,
             text: None,

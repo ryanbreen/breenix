@@ -30,13 +30,14 @@ launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 `scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
 These permission and firewall decisions are made by the operator in macOS.
 
-Both sides need the same version of the session protocol, which is 2
+Both sides need the same version of the session protocol, which is 3
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 
 When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
-([Saving in Gus Kit](guskit-saving.md)).
+([Saving in Gus Kit](guskit-saving.md)). What somebody drew or wrote just before
+the end, which the host had not answered yet, stays in that person's drawing.
 
 Everybody sees the same textures, and lava and slime move on every side
 ([Textures in Gus Kit](guskit-textures.md)). A text goes to the others as
@@ -59,6 +60,9 @@ either. At most two of each person's messages are on the way to a machine
 without its answer, so a slow network shows the pointer less often instead of
 holding up the drawing. The host passes the messages on to everybody else and
 drops one that points outside the image.
+
+A hand that pulls at slime or lava goes the same way, and each Gus Kit works out
+the wobble by itself ([Pulling slime and lava](guskit-jiggle.md)).
 
 In a session, Gus Kit waits for its window, the others, and the next thing due
 at once (`Window::wait_dispatch_or`), so your own stroke follows the pointer

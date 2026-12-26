@@ -4,8 +4,8 @@ use crate::wire::{self, DrawOp, Message, Presence};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
-/// for the pointers and for the tools that come with textures, text, and slime.
-pub const VERSION: u16 = 2;
+/// for the pointers and the textures, and version 3 for text and the hand that pulls.
+pub const VERSION: u16 = 3;
 
 /// Why a join with version `theirs` is refused, for its user to read.
 fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
@@ -312,6 +312,7 @@ impl HostCore {
             op,
         };
         self.log.push(message.clone());
+        crate::forget_undone(&mut self.log);
         for (&conn, c) in &self.connections {
             if c.peer.is_some() {
                 Self::frame(conn, message.clone(), out);

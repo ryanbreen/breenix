@@ -27,7 +27,7 @@ class AsyncFiles(unittest.TestCase):
         io_module = io_module.replace('std::fs::read(file)', 'crate::check::blocked_read(file)')
         io_module = io_module.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
         frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw') + ' else { false };'
-        frame = frame.replace(' || moves && app.living.due(now)', '').replace('&mut win', 'win').replace('&mut app', 'app')
+        frame = frame.replace(' || moves && due', '').replace('&mut win', 'win').replace('&mut app', 'app')
         code = (ROOT / 'tests/fixtures/guskit_async_file.rs').read_text()
         code = code.replace('// FILE_IO_MODULE', nest_file_module(io_module) if io_module else '')
         code = code.replace('// FILE_IO_FIELD', 'file_io: file_io::State, known: Option<file_io::Known>,' if io_module else '')

@@ -5,7 +5,7 @@
 //! place in the time that the news of it took, fades once it is still or off the image, and goes at
 //! once with its person. `step` gives the part of the window that this changed, and nothing while
 //! nothing moves.
-use super::{canvas::{textures::Paint, Canvas, Point}, layout::BRUSH_RADII, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
+use super::{canvas::{textures::Paint, Canvas, Point}, jiggle::Pull, layout::BRUSH_RADII, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
 use libcollab::wire::Presence;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -223,6 +223,11 @@ impl Cursors {
         damage.map(|d| overlap(d, Clip::new(view.x, view.y, view.w, view.h))).filter(|d| !d.is_empty())
     }
 
+    /// Where the others hold the Pull tool down.
+    pub fn pulls(&self) -> impl Iterator<Item = Pull> + '_ {
+        self.others.iter().filter(|(_, cursor)| usize::from(cursor.presence.tool) == super::PULL)
+            .filter_map(|(&owner, cursor)| Some(Pull { owner, press: *cursor.points.first()?, at: *cursor.points.last()? }))
+    }
     /// The strokes that the others are drawing.
     pub fn strokes(&self) -> impl Iterator<Item = Stroke<'_>> { self.others.values().map(Cursor::stroke) }
 
@@ -232,7 +237,7 @@ impl Cursors {
         let s = place.scale;
         for (peer, cursor) in &self.others {
             let Some(Shown { tip: (x, y), level, ring, label }) = cursor.shown else { continue };
-            let color = COLORS[usize::from(*peer) % COLORS.len()];
+            let color = color_of(*peer);
             // Only a plain fill can be translucent, so the rest fades into the image's own color there.
             let under = average(image, (cursor.to.0 as usize, cursor.to.1 as usize));
             let faded = |c: [u8; 3]| rgb(mix(c, under, level, LEVELS));
@@ -259,8 +264,10 @@ impl Cursors {
     }
 }
 
+/// A person's color, by the number the session gave them.
+pub fn color_of(peer: u8) -> [u8; 3] { COLORS[usize::from(peer) % COLORS.len()] }
 /// The points of a stroke that is drawn as it grows: what a fill will reach shows once it is done, and
-/// a text comes whole.
+/// a text comes whole. A hand that pulls draws nothing.
 fn drawn(tool: u8, points: &[Point]) -> &[Point] { if tool == 5 || tool > 6 { &[] } else { points } }
 fn paint(presence: &Presence) -> Paint { Paint { texture: presence.texture, color: presence.color } }
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }

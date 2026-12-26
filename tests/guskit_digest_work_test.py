@@ -28,7 +28,7 @@ mod counted_hash {pub fn sha256(b:&[u8])->[u8;32] {super::HASH_BYTES.fetch_add(b
 #[allow(dead_code)] mod canvas {use super::counted_hash as libpixcheck;CANVAS}
 use canvas::{Canvas,History,Radius};
 struct App {history:History,clean:[u8;32]}
-impl App {fn canvas(&self)->&Canvas {self.history.canvas()} DIRTY}
+impl App {fn canvas(&self)->&Canvas {self.history.canvas()} fn whole(&self)->&Canvas {self.canvas()} DIRTY}
 fn metadata(app:&App) {assert_eq!(app.canvas().digest(),libpixcheck::sha256(app.canvas().pixels()));let _=app.dirty();}
 #[test] fn frames_reuse_completed_image() {
  let base=Canvas::new(1148,454);let bytes=base.pixels().len();let clean=libpixcheck::sha256(base.pixels());

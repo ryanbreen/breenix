@@ -41,7 +41,7 @@ impl Keeper {
     pub fn keep(&mut self, image: &Canvas, file: Option<&Path>, now: Instant) {
         if self.folder.is_none() || self.last == Some(image.digest()) { return; }
         self.last = Some(image.digest());
-        if image.pixels().iter().all(|&b| b == 255) { return; }
+        if image.is_blank() { return; }
         self.at = Some(now);
         // A newer state takes the place of one still waiting.
         self.queue.retain(|copy| copy.drawing != self.drawing);
