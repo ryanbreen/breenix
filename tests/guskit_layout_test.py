@@ -12,6 +12,7 @@ import unittest
 from gt710_gr_live_unwind_test import item
 
 ROOT = Path(__file__).resolve().parents[1]
+LABEL_SIZE = 'const LABEL_SIZE:f32=12.0;'
 
 
 def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
@@ -28,6 +29,15 @@ def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
     return text
 
 
+def strokes(code, app):
+    """Give a fixture with the production canvas the production strokes over the image too."""
+    code = code.replace('    fn draw_strokes(&self,_:&mut Surface,_:(i32,i32)) {}\n', ''.join(
+        item(app, f'    fn {name}') + '\n' for name in ['stroke_of', 'draw_stroke(', 'draw_strokes(']))
+    code = code.replace('// CURSOR_METHODS', "fn strokes(&self)->impl Iterator<Item=Stroke<'_>> {std::iter::empty()}")
+    cursors = source('userspace/programs/src/guskit/cursors.rs')
+    return code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs') + '\n}\nuse stroke::Stroke;\n' + item(cursors, 'pub fn overlap(')
+
+
 class GusKitLayout(unittest.TestCase):
     def test_scaled_drawing_bounds_and_tool_centres(self):
         app = source('userspace/programs/src/guskit.rs')
@@ -36,12 +46,12 @@ class GusKitLayout(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + layout + '\n}\nuse layout::Layout;' if layout else '')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,' if layout else '')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale, 800*scale, 600*scale), damage: None,' if layout else '')
-        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose', 'stroke_bounds']))
+        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose']))
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'publish']))
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
-        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')))
+        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')) + '\n' + LABEL_SIZE)
         with tempfile.TemporaryDirectory(prefix='guskit-layout-') as tmp:
             path = Path(tmp)
             (path / 'src').mkdir()

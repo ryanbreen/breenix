@@ -9,6 +9,8 @@
 
 use libbreenix::errno::Errno;
 use libbreenix::error::Error;
+use libbreenix::io::{self, PollFd};
+use libbreenix::types::{Fd, OwnedFd};
 use libbreenix::window::{self, abi};
 use libgfx::ttf_font::CachedFont;
 use libgfx::surface::{Format, Surface};
@@ -529,6 +531,52 @@ impl Window {
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
         Ok(count)
+    }
+
+    /// A descriptor that polls readable while an event waits, for `wait_dispatch_or`.
+    pub fn event_fd(&self) -> Result<OwnedFd, Error> {
+        window::with_id(abi::op::EVENT_FD, self.id).map(|fd| OwnedFd::new(Fd::from_raw(fd)))
+    }
+
+    /// Like `wait_dispatch`, but what ends the wait is any of `fds`: this window's `event_fd`, and
+    /// whatever else its owner waits for, as sockets. Returns 0 when it ends with no event.
+    pub fn wait_dispatch_or(&mut self, timeout_ns: u64, fds: &mut [PollFd], mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
+        let epoch = self.ui_stamp.epoch;
+        let mut raw = self.read(false, 0)?;
+        // A step of a stepped clock may have timers for `deliver`.
+        let stepped = self.clock_participant.is_some() && self.ui_stamp.epoch != epoch;
+        if raw.is_empty() && !stepped {
+            self.wait_or(timeout_ns, fds)?;
+            raw = self.read(false, 0)?;
+        }
+        crate::clipboard::speak_for(self.id);
+        let count = self.deliver(&raw, &mut handler);
+        self.acknowledge_clock()?;
+        Ok(count)
+    }
+
+    /// Wait for one of `fds`, the next timer or frame, or the end of `timeout_ns`.
+    fn wait_or(&self, timeout_ns: u64, fds: &mut [PollFd]) -> Result<(), Error> {
+        let began = std::time::Instant::now();
+        loop {
+            let left = timeout_ns.saturating_sub(began.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            let stamp = crate::clock::stamp();
+            // A stepped clock wakes no descriptor, so it is looked at each millisecond.
+            let stepped = self.clock_participant.is_some();
+            let wait = if stepped {
+                if stamp.epoch != self.ui_stamp.epoch { return Ok(()); }
+                left.min(1_000_000)
+            } else {
+                let timer = self.timers.next_deadline().saturating_mul(1_000_000);
+                let frame = if self.animating { self.ui_stamp.now_ns.saturating_add(16_000_000) } else { u64::MAX };
+                left.min(timer.min(frame).saturating_sub(stamp.now_ns))
+            };
+            match io::poll_ns(fds, Some(wait)) {
+                Ok(0) if stepped && left > wait => {}
+                Ok(_) | Err(Error::Os(Errno::EINTR)) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// The queued events, without waiting. Polled events are not handled: they never move the

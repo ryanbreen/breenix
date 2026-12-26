@@ -1,5 +1,5 @@
 use libcollab::host::{Event, HostCore, Output, VERSION};
-use libcollab::wire::{decode, encode, DrawOp, Message};
+use libcollab::wire::{decode, encode, DrawOp, Message, Presence};
 
 fn send(h: &mut HostCore, conn: u32, msg: Message) -> Vec<Output> {
     h.bytes(conn, &encode(&msg).unwrap())
@@ -17,11 +17,36 @@ fn op(local: u32, x: i16) -> Message {
 
 #[test]
 fn version_mismatch_is_refused() {
+    for (version, reason) in [(1, "this session needs the newer Gus Kit"), (VERSION + 1, "the host needs the newer Gus Kit")] {
+        let mut h = HostCore::new(4, 3);
+        h.connect(1);
+        let out = send(&mut h, 1, Message::Hello { version, name: vec![] });
+        assert!(out.contains(&frame(1, Message::JoinRefused { reason: reason.into() })));
+        assert!(out.contains(&Output::Event(Event::Close { conn: 1, reason: reason.into() })));
+    }
+}
+
+#[test]
+fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     let mut h = HostCore::new(4, 3);
-    h.connect(1);
-    let out = send(&mut h, 1, Message::Hello { version: VERSION + 1, name: vec![] });
-    assert!(out.contains(&frame(1, Message::JoinRefused { reason: b"version".to_vec() })));
-    assert!(out.contains(&Output::Event(Event::Close { conn: 1, reason: b"version".to_vec() })));
+    for conn in 1..=3 { join(&mut h, conn); }
+    let presence = Presence { at: Some((3, 2)), tool: 1, size: 0, color: [1, 2, 3], points: vec![(0, 0), (3, 2)] };
+    let shown = |conn, peer, presence: &Presence| Output::Presence { conn, peer, data: encode(&Message::Presence { peer, presence: presence.clone() }).unwrap() };
+    let seen = frame(1, Message::Seen { peer: 1 });
+    // Whoever it says it is from, it is from its own connection.
+    let out = send(&mut h, 1, Message::Presence { peer: 3, presence: presence.clone() });
+    assert_eq!(out, vec![seen.clone(), shown(2, 1, &presence), shown(3, 1, &presence), Output::Event(Event::Presence { peer: 1, presence: presence.clone() })]);
+    assert_eq!(h.presence(presence.clone()), (1..=3).map(|conn| shown(conn, 0, &presence)).collect::<Vec<_>>());
+    for wrong in [
+        Presence { at: Some((4, 0)), ..presence.clone() }, Presence { points: vec![(0, -1)], ..presence.clone() },
+        Presence { tool: 7, ..presence.clone() }, Presence { size: 3, ..presence.clone() },
+    ] {
+        assert_eq!(send(&mut h, 1, Message::Presence { peer: 1, presence: wrong }), vec![seen.clone()]);
+    }
+    assert!(h.log().is_empty());
+    // Before it joined, a connection says nothing but its name.
+    h.connect(4);
+    assert!(send(&mut h, 4, Message::Presence { peer: 4, presence }).contains(&Output::Event(Event::Close { conn: 4, reason: b"protocol".to_vec() })));
 }
 
 #[test]

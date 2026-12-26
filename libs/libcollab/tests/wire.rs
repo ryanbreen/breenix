@@ -1,4 +1,4 @@
-use libcollab::wire::{decode, encode, DecodeError, DrawOp, Message};
+use libcollab::wire::{decode, encode, DecodeError, DrawOp, Message, Presence, MAX_POINTS};
 
 fn messages() -> Vec<Message> {
     let ops = vec![
@@ -19,6 +19,8 @@ fn messages() -> Vec<Message> {
         Message::Ack { local: 3, global: 4 }, Message::Refused { local: 3, reason: b"no".to_vec() },
         Message::PeerJoined { peer: 2, name: b"Bob".to_vec() },
         Message::PeerLeft { peer: 2, reason: b"bye".to_vec() }, Message::Bye,
+        Message::Presence { peer: 2, presence: Presence { at: Some((7, 8)), tool: 1, size: 2, color: [1, 2, 3], points: vec![(4, 5), (7, 8)] } },
+        Message::Presence { peer: 2, presence: Presence::default() }, Message::Seen { peer: 2 },
     ];
     for op in ops { messages.push(Message::Op { local: 3, op: op.clone() }); messages.push(Message::Apply { global: 4, peer: 2, local: 3, op }); }
     messages
@@ -46,4 +48,13 @@ fn malformed_frames_return_typed_errors() {
     assert_eq!(decode(&[0, 1, 0, 0]), Err(DecodeError::BadMagic));
     assert_eq!(decode(&[0xbc, 2, 0, 0]), Err(DecodeError::BadLength));
     assert_eq!(decode(&[0xbc, 255, 0, 0]), Err(DecodeError::UnknownType(255)));
+    let mut presence = encode(&Message::Presence { peer: 1, presence: Presence { points: vec![(0, 0); MAX_POINTS], ..Presence::default() } }).unwrap();
+    presence[4 + 1] = 2; // Neither on the image nor off it.
+    assert_eq!(decode(&presence), Err(DecodeError::BadValue));
+    presence[4 + 1] = 0;
+    let count = 4 + 11;
+    presence[count..count + 2].copy_from_slice(&(MAX_POINTS as u16 + 1).to_le_bytes());
+    assert_eq!(decode(&presence), Err(DecodeError::BadValue));
+    presence[count..count + 2].copy_from_slice(&(MAX_POINTS as u16 - 1).to_le_bytes());
+    assert_eq!(decode(&presence), Err(DecodeError::BadLength));
 }

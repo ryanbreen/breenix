@@ -103,3 +103,33 @@ fn canvas_sync_is_generated_on_demand_below_low_water() {
     assert!(ended);
     assert_eq!(rebuilt, canvas);
 }
+
+#[test]
+fn only_the_newest_presence_waits_and_it_waits_behind_the_drawing() {
+    let mut q = OutputQueues::new();
+    q.connect(1);
+    let mut t = Fake { chunk: 100, blocked: 1, ..Fake::default() };
+    q.enqueue(1, b"stroke ").unwrap();
+    q.presence(1, 2, b"a1 ".to_vec());
+    q.presence(1, 3, b"b1 ".to_vec());
+    q.flush(1, &mut t).unwrap();
+    q.presence(1, 2, b"a2 ".to_vec());
+    q.flush(1, &mut t).unwrap();
+    assert_eq!(t.received[&1], b"stroke a2 b1 ");
+    // Two unanswered ones of a person are on the way at most, and one more waits without asking
+    // the socket to be writable.
+    for frame in [b"a3 ", b"a4 ", b"a5 "] { q.presence(1, 2, frame.to_vec()); q.flush(1, &mut t).unwrap(); }
+    assert_eq!(t.received[&1], b"stroke a2 b1 a3 ");
+    assert!(!q.wants_write(1));
+    q.seen(1, 2);
+    assert!(q.wants_write(1));
+    // The rest of a frame that began goes before a stroke, and a person who left is told of no more.
+    t.chunk = 1;
+    t.received.clear();
+    q.flush(1, &mut t).unwrap();
+    q.enqueue(1, b"stroke").unwrap();
+    q.presence(1, 3, b"b2 ".to_vec());
+    q.forget(3);
+    while q.wants_write(1) { q.flush(1, &mut t).unwrap(); }
+    assert_eq!(t.received[&1], b"a5 stroke");
+}

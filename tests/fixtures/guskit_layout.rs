@@ -125,19 +125,25 @@ struct Model {name:String,state:String}
 impl node::Collaboration for Model {fn collab_value(&self)->serde_json::Value {serde_json::Value::Null}}
 struct Core {model:Model}
 struct Session {core:Core}
+// Nobody else is in these windows' sessions.
+struct Cursors;
+impl Cursors {
+    fn draw(&self,_:&mut Surface,_:&Canvas,_:impl FnMut(&mut Surface,&str,i32,Clip,Color)) {}
+    // CURSOR_METHODS
+}
 struct App {
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
     controls:Option<(panel::Controls,Surface)>, panel:panel::Panel, window:(u32,u32),
     canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,asking:Option<(Dialog,std::path::PathBuf)>,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
-    file:Option<PathBuf>,
+    file:Option<PathBuf>,cursors:Cursors,tree_stale:bool,
     // APP_LAYOUT_FIELD
 }
 type Point=(i32,i32);
 impl App {
     fn canvas(&self)->&Canvas {&Canvas}
-    fn draw_stroke(&self,_:&mut Canvas,_:&[Point]) {}
+    fn draw_strokes(&self,_:&mut Surface,_:(i32,i32)) {}
     fn status(&self)->&str {&self.message}
     fn color(&self)->[u8;3] {self.selected_color.unwrap_or_else(||node::hsv_to_rgb(self.hue,self.sat,self.val))}
     fn undo_depth(&self)->usize {0}
@@ -159,6 +165,7 @@ impl Window {
     fn width(&self)->u32 {800*self.scale}
     fn height(&self)->u32 {600*self.scale}
     fn display_path(&self)->&str {"font.ttf"}
+    fn tree_reader_count(&self)->u64 {0}
     fn set_tree(&mut self,t:libbui::tree::Tree) {self.tree=Some(t)}
 }
 mod node {
@@ -172,7 +179,7 @@ fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,panel:opened(scale),window:(800*scale,600*scale),canvas_surface:None,picker:None,asking:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
         session_dialog:Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").with_form(session_form()).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())}),
-        message:"Ready".into(),file:None,
+        message:"Ready".into(),file:None,cursors:Cursors,tree_stale:true,
         // APP_LAYOUT_INIT
     };
     let mut fb=Surface::new((800*scale) as usize,(600*scale) as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;

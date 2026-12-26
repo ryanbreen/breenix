@@ -105,8 +105,8 @@ fn live_font_change_advances_the_session_clock_before_waiting_for_reload() {
 #[test]
 fn guskit_uses_window_dispatch_and_publishes_tree() {
     let source = include_str!("../userspace/programs/src/guskit.rs");
-    assert!(source.contains("win.dispatch("));
-    assert!(source.contains("session.poll(10)"));
+    assert!(source.contains("win.wait_dispatch_or("));
+    assert!(source.contains("session.poll(0)"), "the session's sockets are in the window's wait, never in one that hides its events");
     assert!(include_str!("../userspace/programs/Cargo.toml").contains("libcollab"));
     assert!(source.contains("win.set_tree("));
     // The look sizes the layout and the first window, so it is chosen before either, not
