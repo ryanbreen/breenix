@@ -1013,9 +1013,9 @@ impl Live<'_> {
                     Node::Link { target } => {
                         prepare.push_str(&format!("ln -s {} {stage}\n", quote(target)));
                     }
-                    Node::Dir { mode, uid, gid } => prepare.push_str(&format!(
-                        "mkdir {stage}\nchown {uid}:{gid} {stage}\nchmod {mode} {stage}\n"
-                    )),
+                    Node::Dir { mode, uid, gid } => {
+                        prepare.push_str(&make_directory(&stage, mode, *uid, *gid))
+                    }
                     Node::Other => return Err("unsupported file type".into()),
                 }
                 first.insert(&new.inode, stage.clone());
@@ -1059,6 +1059,17 @@ impl Live<'_> {
         self.script(&format!("rm -f {}\nsync\n", quote(&self.state(PENDING))))?;
         Ok(record)
     }
+}
+
+/// The commands for a new directory. Root's gets no chown: root makes it, and on a machine
+/// whose chown fails (Wonderland's before December 25, 2026), the sync that repairs it can
+/// then bring a directory too. The inventory after it checks the owner.
+pub(super) fn make_directory(stage: &str, mode: &str, uid: u32, gid: u32) -> String {
+    let owner = match (uid, gid) {
+        (0, 0) => String::new(),
+        _ => format!("chown {uid}:{gid} {stage}\n"),
+    };
+    format!("mkdir {stage}\n{owner}chmod {mode} {stage}\n")
 }
 
 /// The ustar header of a file, as POSIX pax defines the format.

@@ -580,6 +580,8 @@ struct Output {
     wide: *mut u32,
     cap: usize,
     n: usize,
+    /// The formats of en_US.UTF-8 for %c, %x, and %X, not those of C.
+    us: bool,
 }
 impl Output {
     unsafe fn put(&mut self, c: u8) -> bool {
@@ -787,6 +789,9 @@ unsafe fn format(out: &mut Output, fmt: *const u8, t: &Tm) -> bool {
             continue;
         }
         let composite: &[u8] = match c {
+            b'c' if out.us => b"%a %d %b %Y %r %Z\0",
+            b'x' if out.us => b"%m/%d/%Y\0",
+            b'X' if out.us => b"%r\0",
             b'c' => b"%a %b %e %H:%M:%S %Y\0",
             b'D' | b'x' => b"%m/%d/%y\0",
             b'r' => b"%I:%M:%S %p\0",
@@ -842,11 +847,15 @@ unsafe fn format(out: &mut Output, fmt: *const u8, t: &Tm) -> bool {
 }
 #[no_mangle]
 pub unsafe extern "C" fn strftime(s: *mut u8, n: usize, fmt: *const u8, t: *const Tm) -> usize {
+    narrow(s, n, fmt, t, super::objects::us_time())
+}
+unsafe fn narrow(s: *mut u8, n: usize, fmt: *const u8, t: *const Tm, us: bool) -> usize {
     let mut out = Output {
         narrow: s,
         wide: null_mut(),
         cap: n,
         n: 0,
+        us,
     };
     if !format(&mut out, fmt, &*t) || !out.put(0) {
         return 0;
@@ -861,10 +870,9 @@ pub unsafe extern "C" fn strftime_l(
     n: usize,
     fmt: *const u8,
     t: *const Tm,
-    _locale: *mut core::ffi::c_void,
+    locale: *mut core::ffi::c_void,
 ) -> usize {
-    // Breenix uses the POSIX LC_TIME data for both C and C.UTF-8.
-    strftime(s, n, fmt, t)
+    narrow(s, n, fmt, t, super::objects::us_time_l(locale))
 }
 
 #[no_mangle]
@@ -876,6 +884,7 @@ pub unsafe extern "C" fn wcsftime(s: *mut u32, n: usize, fmt: *const u32, t: *co
         wide: s,
         cap: n,
         n: 0,
+        us: super::objects::us_time(),
     };
     let mut i = 0;
     while *fmt.add(i) != 0 {

@@ -4,12 +4,18 @@ use core::ptr::{addr_of_mut, null_mut};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 // Breenix category numbers, mirrored in include/locale.h: 0-6 in the order
-// POSIX.1-2024 <locale.h> lists the categories. A locale is one bit per category,
-// at 1 << category, set when that category is C.UTF-8 rather than C.
+// POSIX.1-2024 <locale.h> lists the categories. A locale is two bits per category: at
+// 1 << category, set when the category has UTF-8 rather than the bytes of C, and at
+// US << category, set besides when it is en_US.UTF-8 rather than C.UTF-8.
 const LC_ALL: i32 = 0;
 const LC_CTYPE: usize = 2;
+const LC_MESSAGES: usize = 3;
+const LC_MONETARY: usize = 4;
+const LC_NUMERIC: usize = 5;
+const LC_TIME: usize = 6;
 const CATEGORIES: usize = 7;
 const ALL_MASK: u32 = 0x7e;
+const US: u32 = 1 << 8;
 static GLOBAL: AtomicU32 = AtomicU32::new(0);
 const NAMES: [&[u8]; CATEGORIES] = [
     b"LC_ALL",
@@ -22,6 +28,7 @@ const NAMES: [&[u8]; CATEGORIES] = [
 ];
 const C: &[u8] = b"C\0";
 const UTF8: &[u8] = b"C.UTF-8\0";
+const US_UTF8: &[u8] = b"en_US.UTF-8\0";
 static mut QUERY: [u8; 512] = [0; 512];
 #[repr(C)]
 struct Locale {
@@ -35,14 +42,26 @@ unsafe fn bytes<'a>(s: *const u8) -> &'a [u8] {
     }
     core::slice::from_raw_parts(s, n)
 }
-fn parse(name: &[u8]) -> Option<bool> {
+/// The bits of the locale `name` in a category, before the shift by the category.
+fn parse(name: &[u8]) -> Option<u32> {
     match name {
-        b"C" | b"POSIX" => Some(false),
-        b"C.UTF-8" | b"C.utf8" => Some(true),
+        b"C" | b"POSIX" => Some(0),
+        b"C.UTF-8" | b"C.utf8" => Some(1),
+        b"en_US.UTF-8" | b"en_US.utf8" => Some(1 | US),
         _ => None,
     }
 }
-fn environment(cat: usize) -> Option<bool> {
+fn put(bits: u32, cat: usize, value: u32) -> u32 {
+    bits & !((1 | US) << cat) | value << cat
+}
+fn name_of(bits: u32, cat: usize) -> &'static [u8] {
+    match bits >> cat & (1 | US) {
+        0 => C,
+        1 => UTF8,
+        _ => US_UTF8,
+    }
+}
+fn environment(cat: usize) -> Option<u32> {
     for name in [NAMES[LC_ALL as usize], NAMES[cat], b"LANG".as_slice()] {
         if let Some(value) = crate::env::getenv_bytes(name) {
             if !value.is_empty() {
@@ -50,7 +69,7 @@ fn environment(cat: usize) -> Option<bool> {
             }
         }
     }
-    Some(false)
+    Some(0)
 }
 fn selected() -> u32 {
     unsafe {
@@ -75,6 +94,18 @@ pub(super) fn encoding() -> Charset {
 pub(super) unsafe fn encoding_l(p: *mut c_void) -> Charset {
     ctype(bits_l(p))
 }
+fn is_us(bits: u32, cat: usize) -> bool {
+    bits & US << cat != 0
+}
+pub(super) fn us_time() -> bool {
+    is_us(selected(), LC_TIME)
+}
+pub(super) unsafe fn us_time_l(p: *mut c_void) -> bool {
+    is_us(bits_l(p), LC_TIME)
+}
+pub(super) fn groups_digits() -> bool {
+    is_us(selected(), LC_NUMERIC)
+}
 unsafe fn bits_l(p: *mut c_void) -> u32 {
     if p.is_null() || p as usize == usize::MAX {
         GLOBAL.load(Ordering::Acquire)
@@ -84,17 +115,11 @@ unsafe fn bits_l(p: *mut c_void) -> u32 {
 }
 unsafe fn result(bits: u32, cat: i32) -> *mut u8 {
     if cat != LC_ALL {
-        return if bits & (1 << cat) == 0 {
-            C.as_ptr() as *mut u8
-        } else {
-            UTF8.as_ptr() as *mut u8
-        };
+        return name_of(bits, cat as usize).as_ptr() as *mut u8;
     }
-    if bits == 0 {
-        return C.as_ptr() as *mut u8;
-    }
-    if bits == ALL_MASK {
-        return UTF8.as_ptr() as *mut u8;
+    let first = name_of(bits, 1);
+    if (2..CATEGORIES).all(|cat| name_of(bits, cat) == first) {
+        return first.as_ptr() as *mut u8;
     }
     let out = &mut *addr_of_mut!(QUERY);
     let mut n = 0;
@@ -109,7 +134,7 @@ unsafe fn result(bits: u32, cat: i32) -> *mut u8 {
         }
         out[n] = b'=';
         n += 1;
-        let value = if bits & (1 << cat) == 0 { C } else { UTF8 };
+        let value = name_of(bits, cat);
         for &c in &value[..value.len() - 1] {
             out[n] = c;
             n += 1;
@@ -132,11 +157,7 @@ fn apply(mut bits: u32, mask: u32, name: &[u8]) -> Option<u32> {
                 return None;
             }
             found |= 1 << cat;
-            if parse(&assignment[at + 1..])? {
-                bits |= 1 << cat;
-            } else {
-                bits &= !(1 << cat);
-            }
+            bits = put(bits, cat, parse(&assignment[at + 1..])?);
         }
         return if found == ALL_MASK { Some(bits) } else { None };
     }
@@ -144,16 +165,12 @@ fn apply(mut bits: u32, mask: u32, name: &[u8]) -> Option<u32> {
         if mask & (1 << cat) == 0 {
             continue;
         }
-        let utf8 = if name.is_empty() {
+        let value = if name.is_empty() {
             environment(cat)?
         } else {
             parse(name)?
         };
-        if utf8 {
-            bits |= 1 << cat;
-        } else {
-            bits &= !(1 << cat);
-        }
+        bits = put(bits, cat, value);
     }
     Some(bits)
 }
@@ -274,7 +291,7 @@ const UNSPEC: u8 = if cfg!(target_arch = "aarch64") {
 } else {
     127
 };
-static mut CONVENTIONS: Lconv = Lconv {
+const POSIX: Lconv = Lconv {
     decimal_point: b".\0".as_ptr(),
     thousands_sep: b"\0".as_ptr(),
     grouping: b"\0".as_ptr(),
@@ -300,9 +317,49 @@ static mut CONVENTIONS: Lconv = Lconv {
     int_p_sign_posn: UNSPEC,
     int_n_sign_posn: UNSPEC,
 };
+/// The values that Debian 13 shows for en_US.UTF-8, in LC_NUMERIC and LC_MONETARY.
+const fn conventions(numeric: bool, monetary: bool) -> Lconv {
+    let mut values = POSIX;
+    if numeric {
+        values.thousands_sep = b",\0".as_ptr();
+        values.grouping = b"\x03\0".as_ptr();
+    }
+    if !monetary {
+        return values;
+    }
+    Lconv {
+        int_curr_symbol: b"USD \0".as_ptr(),
+        currency_symbol: b"$\0".as_ptr(),
+        mon_decimal_point: b".\0".as_ptr(),
+        mon_thousands_sep: b",\0".as_ptr(),
+        mon_grouping: b"\x03\0".as_ptr(),
+        negative_sign: b"-\0".as_ptr(),
+        int_frac_digits: 2,
+        frac_digits: 2,
+        p_cs_precedes: 1,
+        p_sep_by_space: 0,
+        n_cs_precedes: 1,
+        n_sep_by_space: 0,
+        p_sign_posn: 1,
+        n_sign_posn: 1,
+        int_p_cs_precedes: 1,
+        int_p_sep_by_space: 1,
+        int_n_cs_precedes: 1,
+        int_n_sep_by_space: 1,
+        int_p_sign_posn: 1,
+        int_n_sign_posn: 1,
+        ..values
+    }
+}
+static mut CONVENTIONS: [[Lconv; 2]; 2] = [
+    [conventions(false, false), conventions(false, true)],
+    [conventions(true, false), conventions(true, true)],
+];
 #[no_mangle]
 pub extern "C" fn localeconv() -> *mut Lconv {
-    addr_of_mut!(CONVENTIONS)
+    let bits = selected();
+    let (numeric, monetary) = (is_us(bits, LC_NUMERIC), is_us(bits, LC_MONETARY));
+    unsafe { addr_of_mut!(CONVENTIONS[numeric as usize][monetary as usize]) }
 }
 
 // Item numbers, mirrored in include/langinfo.h: consecutive from 1 in the order
@@ -328,10 +385,11 @@ const YESEXPR: i32 = 77;
 const NOEXPR: i32 = 78;
 const CRNCYSTR: i32 = 79;
 
-fn info(item: i32, encoding: Charset) -> *mut u8 {
+fn info(item: i32, bits: u32) -> *mut u8 {
     use super::calendar::{day_info, month_info};
     // The values are the POSIX locale's (POSIX.1-2024 XBD 7.3), which C.UTF-8 shares
-    // apart from its codeset.
+    // apart from its codeset. en_US.UTF-8 has its own formats, answers, and separators.
+    let us = |cat| is_us(bits, cat);
     let text: &[u8] = match item {
         DAY_1..=14 => return day_info((item - DAY_1) as usize, true),
         ABDAY_1..=21 => return day_info((item - ABDAY_1) as usize, false),
@@ -341,7 +399,7 @@ fn info(item: i32, encoding: Charset) -> *mut u8 {
         ABMON_1..=57 => return month_info((item - ABMON_1) as usize, false),
         ABALTMON_1..=69 => return month_info((item - ABALTMON_1) as usize, false),
         CODESET => {
-            if encoding == Charset::Utf8 {
+            if ctype(bits) == Charset::Utf8 {
                 b"UTF-8\0"
             } else {
                 // The C locale maps each byte 0x00-0xFF to U+0000-U+00FF and back; this
@@ -349,6 +407,13 @@ fn info(item: i32, encoding: Charset) -> *mut u8 {
                 b"ISO-8859-1\0"
             }
         }
+        D_T_FMT if us(LC_TIME) => b"%a %d %b %Y %r %Z\0",
+        D_FMT if us(LC_TIME) => b"%m/%d/%Y\0",
+        T_FMT if us(LC_TIME) => b"%r\0",
+        THOUSEP if us(LC_NUMERIC) => b",\0",
+        YESEXPR if us(LC_MESSAGES) => b"^[+1yY]\0",
+        NOEXPR if us(LC_MESSAGES) => b"^[-0nN]\0",
+        CRNCYSTR if us(LC_MONETARY) => b"-$\0",
         D_T_FMT => b"%a %b %e %H:%M:%S %Y\0",
         D_FMT => b"%m/%d/%y\0",
         T_FMT => b"%H:%M:%S\0",
@@ -358,7 +423,7 @@ fn info(item: i32, encoding: Charset) -> *mut u8 {
         RADIXCHAR => b".\0",
         YESEXPR => b"^[yY]\0",
         NOEXPR => b"^[nN]\0",
-        // No eras or alternative digits, and THOUSEP is empty. CRNCYSTR is empty
+        // No eras or alternative digits. In C, THOUSEP is empty, and CRNCYSTR is empty
         // because the currency symbol is (POSIX.1-2024 <langinfo.h> allows "" then).
         ERA..=ALT_DIGITS | THOUSEP | CRNCYSTR => b"\0",
         _ => b"\0",
@@ -367,11 +432,11 @@ fn info(item: i32, encoding: Charset) -> *mut u8 {
 }
 #[no_mangle]
 pub extern "C" fn nl_langinfo(item: i32) -> *mut u8 {
-    info(item, encoding())
+    info(item, selected())
 }
 #[no_mangle]
 pub unsafe extern "C" fn nl_langinfo_l(item: i32, p: *mut c_void) -> *mut u8 {
-    info(item, encoding_l(p))
+    info(item, bits_l(p))
 }
 /// POSIX.1-2024 getlocalename_l: the name of one category of a locale object.
 #[no_mangle]
@@ -388,7 +453,7 @@ mod tests {
     use core::ffi::CStr;
 
     #[test]
-    fn all_locale_objects_use_dot_radix_without_grouping() {
+    fn c_locale_objects_use_dot_radix_without_grouping() {
         // Each category independently selects C or C.UTF-8. Aliases and the
         // environment resolve to the same bit patterns as the named locales.
         for selection in 0..(1 << (CATEGORIES - 1)) {
@@ -416,6 +481,65 @@ mod tests {
                     .is_empty());
             }
         }
+    }
+
+    /// The values are those that a program sees on Debian 13.
+    #[test]
+    fn en_us_has_its_own_conventions() {
+        let text = |p: *const u8| unsafe { CStr::from_ptr(p.cast()) }.to_str().unwrap();
+        let name = |bits| text(unsafe { result(bits, LC_ALL) });
+        let all = apply(0, ALL_MASK, b"en_US.utf8").unwrap();
+        assert_eq!(name(all), "en_US.UTF-8");
+        assert_eq!(ctype(all), Charset::Utf8);
+        let mixed = apply(all, 1 << LC_TIME, b"C.UTF-8").unwrap();
+        let mixed = apply(mixed, 1 << LC_NUMERIC, b"POSIX").unwrap();
+        let aggregate = "LC_COLLATE=en_US.UTF-8;LC_CTYPE=en_US.UTF-8;LC_MESSAGES=en_US.UTF-8;\
+                         LC_MONETARY=en_US.UTF-8;LC_NUMERIC=C;LC_TIME=C.UTF-8";
+        assert_eq!(name(mixed), aggregate);
+        assert_eq!(apply(0, ALL_MASK, aggregate.as_bytes()), Some(mixed));
+        assert_eq!(apply(0, ALL_MASK, b"en_US"), None);
+
+        let items = |bits| {
+            [D_T_FMT, D_FMT, T_FMT, T_FMT_AMPM, THOUSEP, YESEXPR, NOEXPR, CRNCYSTR]
+                .map(|item| text(info(item, bits)))
+        };
+        let us = [
+            "%a %d %b %Y %r %Z", "%m/%d/%Y", "%r", "%I:%M:%S %p", ",", "^[+1yY]", "^[-0nN]", "-$",
+        ];
+        assert_eq!(items(all), us);
+        let c = ["%a %b %e %H:%M:%S %Y", "%m/%d/%y", "%H:%M:%S", "%I:%M:%S %p", ""];
+        assert_eq!(items(mixed), [&c[..], &us[5..]].concat()[..]);
+
+        let conventions = |bits| {
+            let mut locale = Locale { bits };
+            unsafe {
+                let previous = uselocale((&mut locale as *mut Locale).cast());
+                let values = &*localeconv();
+                uselocale(previous);
+                let strings = [
+                    values.decimal_point, values.thousands_sep, values.grouping,
+                    values.int_curr_symbol, values.currency_symbol, values.mon_decimal_point,
+                    values.mon_thousands_sep, values.mon_grouping, values.positive_sign,
+                    values.negative_sign,
+                ];
+                let numbers = [
+                    values.int_frac_digits, values.frac_digits, values.p_cs_precedes,
+                    values.p_sep_by_space, values.n_cs_precedes, values.n_sep_by_space,
+                    values.p_sign_posn, values.n_sign_posn, values.int_p_cs_precedes,
+                    values.int_p_sep_by_space, values.int_n_cs_precedes, values.int_n_sep_by_space,
+                    values.int_p_sign_posn, values.int_n_sign_posn,
+                ];
+                (strings.map(text), numbers)
+            }
+        };
+        let money = ["USD ", "$", ".", ",", "\x03", "", "-"];
+        let places = [2, 2, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+        let (strings, numbers) = conventions(all);
+        assert_eq!((strings[..3].concat(), &strings[3..], numbers), (".,\x03".into(), &money[..], places));
+        let (strings, numbers) = conventions(mixed);
+        assert_eq!((strings[..3].concat(), &strings[3..], numbers), (".".into(), &money[..], places));
+        let (strings, numbers) = conventions(put(0, LC_NUMERIC, 1 | US));
+        assert_eq!((strings.concat(), numbers), (".,\x03".into(), [UNSPEC; 14]));
     }
 
     // The C headers and these constants must agree; parse the headers' #defines.

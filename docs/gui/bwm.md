@@ -80,8 +80,9 @@ between columns, as the window under it asks.
 
 A pointer can report motion faster than a large window repaints. bwm takes the motions as they come, and publishes and repaints
 the dragged window once per frame, at its newest place.
-That repaint is one submission to the GPU, however many windows, titles, and buttons it covers: each submission is a
-round trip through the device, so sending each piece alone made a drag slower with every window open.
+That repaint is one batch for the GPU, whatever windows, titles, and buttons it covers: each submission is a
+round trip through the device, so sending each piece alone made a drag slower with every window open. Most batches are
+one submission. libgfx splits one at 1,024 draws, before some changes to the glyph atlas, and when the device refuses it.
 
 The login screen's bwm and the suites' desktops read each new client's first frame back from the screen and compare
 it, which the boot milestones require. They wait while a window is moved or resized, or a drag's label shows. bwm in a
