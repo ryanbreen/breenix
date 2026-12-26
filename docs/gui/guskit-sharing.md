@@ -61,7 +61,8 @@ the end, which the host had not answered yet, stays in that person's drawing.
 A stroke, a polygon, or a text that was still in progress can be finished, and
 Undo goes on taking back that person's own steps, also those from the session.
 
-New in a session begins a new drawing for everybody. What somebody else still
+New in a session begins a new drawing for everybody, and so does New from
+Template ([Templates in Gus Kit](guskit-templates.md)). What somebody else still
 has in hand stays with the old one, in that person's `Gus Kit Versions`.
 
 A shape is the same pixels on every side ([Lines and shapes in Gus Kit](guskit-shapes.md)).
