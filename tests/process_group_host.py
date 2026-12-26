@@ -30,6 +30,13 @@ signals = (ROOT / "kernel/src/syscall/signal.rs").read_text()
 survivors = "\n".join(item(signals, signature) for signature in (
     "pub(crate) fn signal_survivors(", "fn send_while_asked(", "fn send_to_survivors(",
 ))
+sched = (ROOT / "kernel/src/syscall/sched.rs").read_text()
+thread = (ROOT / "kernel/src/task/thread.rs").read_text()
+policy = item(thread, "pub struct SchedPolicy") + "\n" + item(thread, "impl SchedPolicy")
+limits = (ROOT / "kernel/src/process/limits.rs").read_text()
+limits = "\n".join(line for line in limits.splitlines() if line.startswith(("pub const NICE:", "pub const RTPRIO:")))
+permission = "static POLICY_CHANGE: crate::sync::SpinLock<()> = crate::sync::SpinLock::new(());\n" + "\n".join(
+    item(sched, signature) for signature in ("fn target(", "fn apply("))
 threadless = signals.index("static THREADLESS_ASKS")
 survivors += "\n" + signals[threadless:signals.index("\n\n", threadless)]
 harness = r'''
@@ -74,6 +81,11 @@ pub struct Process {
     pub cred: credentials::ProcessCredentials,
     pub cwd: SharedDirs,
     pub published_identity: std::cell::Cell<(u32, u32, u32)>,
+    pub pgid: ProcessId,
+    pub nice: i8,
+    pub limits: process::limits::Limits,
+    pub main_thread: Option<task::thread::Thread>,
+    pub signals: task::thread::Signals,
 }
 impl Process {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
@@ -98,9 +110,14 @@ struct PreparedExecImage { image: credentials::ExecIdentity, cred: credentials::
 pub struct Manager { processes: BTreeMap<ProcessId, Process>, designated_init: Option<ProcessId> }
 impl Manager {
     fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Process)> {
-        assert_eq!(tid, 7);
-        self.processes.live_row(&ProcessId(10)).map(|r| (ProcessId(10), r))
+        let row = ProcessId(if tid == 7 { 10 } else { tid });
+        self.processes.live_row(&row).map(|r| (row, r))
     }
+    fn find_process_by_thread_mut(&mut self, tid: u64) -> Option<(ProcessId, &mut Process)> {
+        let row = ProcessId(if tid == 7 { 10 } else { tid });
+        self.processes.live_row_mut(&row).map(|r| (row, r))
+    }
+    fn get_process(&self, pid: ProcessId) -> Option<&Process> { self.processes.live_row(&pid) }
     // Job-control signaling is outside this fixture's child-list and identity cases.
     fn mark_groups_orphaned_by_exit(&mut self, _: ProcessId, _: &ChildList) -> bool { false }
 METHODS
@@ -123,6 +140,11 @@ fn row(group: u64, child_ids: &[u64]) -> Process {
         cred: credentials::ProcessCredentials::root(),
         cwd: SharedDirs::new(),
         published_identity: std::cell::Cell::new((0, 0, 0)),
+        pgid: ProcessId(group),
+        nice: 0,
+        limits: Default::default(),
+        main_thread: None,
+        signals: Default::default(),
     }
 }
 fn manager() -> Manager {
@@ -152,8 +174,24 @@ pub mod task {
             assert_ne!(crate::per_cpu::HOLDS.get(), 0, "the CPU can change");
             3
         }
+        // Each thread has the policy that its last change gave it.
+        thread_local!(static POLICY: std::cell::Cell<super::thread::SchedPolicy> =
+            const { std::cell::Cell::new(super::thread::SchedPolicy::DEFAULT) });
+        pub fn sched_policy(_: u64) -> Option<super::thread::SchedPolicy> { Some(POLICY.get()) }
+        pub fn set_sched_policy(_: u64, to: super::thread::SchedPolicy) -> bool { POLICY.set(to); true }
+        pub fn note_nice(_: i8) {}
     }
     pub mod thread {
+        #[derive(Clone, Copy)]
+POLICY
+        pub struct Thread { pub id: u64, pub sched: SchedPolicy }
+        #[derive(Default)]
+        pub struct Signals { pub thread: Own }
+        #[derive(Default)]
+        pub struct Own { pub usage: Usage }
+        #[derive(Default)]
+        pub struct Usage(std::cell::Cell<i8>);
+        impl Usage { pub fn set_nice(&self, nice: i8) { self.0.set(nice) } }
         #[derive(Default)]
         pub struct ThreadSignals { pub survivor_asks: std::sync::atomic::AtomicU32 }
         // An idle CPU runs no thread.
@@ -274,7 +312,14 @@ SURVIVORS
     }
 }
 pub mod process {
-    pub use crate::{capability, credentials};
+    pub use crate::{capability, credentials, Manager as ProcessManager, Process, ProcessId};
+    pub mod limits {
+LIMITS
+        pub struct Rlimit { pub soft: u64 }
+        #[derive(Default)]
+        pub struct Limits(pub [u64; 16]);
+        impl Limits { pub fn get(&self, which: usize) -> Rlimit { Rlimit { soft: self.0[which] } } }
+    }
     pub fn manager() -> std::sync::MutexGuard<'static, Option<crate::Manager>> {
         static STATE: std::sync::Mutex<Option<crate::Manager>> = std::sync::Mutex::new(None);
         STATE.lock().unwrap()
@@ -292,7 +337,69 @@ pub mod process {
     }
 }
 pub mod syscall {
-    pub mod errno { pub const EINTR: i32 = 4; pub const EINVAL: i32 = 22; pub const EPERM: i32 = 1; pub const ESRCH: i32 = 3; pub const ECHILD: i32 = 10; pub const ENOMEM: i32 = 12; }
+    pub mod errno { pub const EACCES: i32 = 13; pub const EINTR: i32 = 4; pub const EINVAL: i32 = 22; pub const EPERM: i32 = 1; pub const ESRCH: i32 = 3; pub const ECHILD: i32 = 10; pub const ENOMEM: i32 = 12; }
+    #[path = "PRIORITY_PATH"]
+    pub mod priority;
+    #[allow(dead_code)]
+    #[path = "SCHED_ATTR_PATH"]
+    pub mod sched_attr;
+    pub mod futex { pub fn pi_priority_changed(_: u64) {} }
+    mod sched {
+        use super::errno::{EINVAL, EPERM, ESRCH};
+        use super::{sched_attr, SyscallResult};
+        use crate::task::thread::SchedPolicy;
+        use crate::{ProcessId, ProcessRowMap};
+        const RT_PRIORITY_MIN: i32 = 1;
+        const RT_PRIORITY_MAX: i32 = 99;
+PERMISSION
+        /// Processes 10, the caller, and 20 of one user, 20 at nice 10, with these limits.
+        fn pair(which: usize, caller: u64, target: u64) {
+            let mut manager = crate::manager();
+            for (pid, limit) in [(10, caller), (20, target)] {
+                let row = manager.processes.live_row_mut(&ProcessId(pid)).unwrap();
+                row.cred.setuid(1000).unwrap();
+                row.limits.0[which] = limit;
+                row.nice = 10;
+            }
+            *crate::process::manager() = Some(manager);
+        }
+        fn nice() -> i8 { crate::process::manager().as_ref().unwrap().get_process(ProcessId(20)).unwrap().nice }
+        /// RLIMIT_NICE of the process that a call names is 20 less the lowest nice value that it
+        /// may get without CAP_SYS_NICE. The caller's own does not matter.
+        #[test]
+        fn the_targets_limit_bounds_its_nice_value() {
+            use crate::process::limits::NICE;
+            let setpriority = |nice: i64| super::priority::sys_setpriority(0, 20, nice as u64);
+            let setattr = |nice| apply(20, Some(0), None, 0, Some(nice));
+            for (caller, target, lowest) in [(0, 25, -5), (u64::MAX, 0, 10), (40, 12, 8), (0, 40, -20), (0, u64::MAX, -20)] {
+                for wanted in -20..=19i8 {
+                    let may = wanted >= lowest;
+                    pair(NICE, caller, target);
+                    let (done, result) = if may { (SyscallResult::Ok(0), wanted) } else { (SyscallResult::Err(13), 10) };
+                    assert_eq!((setpriority(wanted.into()), nice()), (done, result), "{caller} {target} {wanted}");
+                    pair(NICE, caller, target);
+                    assert_eq!((setattr(wanted), nice()), (if may { Ok(0) } else { Err(1) }, result), "{caller} {target} {wanted}");
+                }
+            }
+            // With the capability no limit counts.
+            pair(NICE, 0, 0);
+            crate::process::manager().as_mut().unwrap().processes.live_row_mut(&ProcessId(10)).unwrap().cred =
+                crate::credentials::ProcessCredentials::root();
+            assert_eq!((setpriority(-20), nice()), (SyscallResult::Ok(0), -20));
+        }
+        /// RLIMIT_RTPRIO of the thread that a call names bounds its real-time priority.
+        #[test]
+        fn the_targets_limit_bounds_its_real_time_priority() {
+            for (caller, target, highest) in [(0, 20, 20), (20, 0, 0), (99, 5, 5), (0, 99, 99)] {
+                for wanted in 1..=99 {
+                    pair(crate::process::limits::RTPRIO, caller, target);
+                    crate::task::scheduler::set_sched_policy(20, SchedPolicy::DEFAULT);
+                    let expected = if wanted <= highest { Ok(0) } else { Err(1) };
+                    assert_eq!(apply(20, Some(1), None, wanted, None), expected, "{caller} {target} {wanted}");
+                }
+            }
+        }
+    }
     #[derive(Debug, PartialEq)]
     pub enum SyscallResult { Ok(u64), Err(u64) }
     pub mod handlers {
@@ -508,9 +615,14 @@ for key, text in {
     "CAPABILITY_PATH": str(ROOT / "kernel/src/process/capability.rs"),
     "CREDENTIALS_PATH": str(ROOT / "kernel/src/process/credentials.rs"),
     "ATTRS_PATH": str(ROOT / "kernel/src/fs/attrs.rs"),
+    "PRIORITY_PATH": str(ROOT / "kernel/src/syscall/priority.rs"),
+    "SCHED_ATTR_PATH": str(ROOT / "kernel/src/syscall/sched_attr.rs"),
+    "LIMITS": limits,
+    "\nPOLICY\n": "\n" + policy + "\n",
     "METHODS": methods,
     "ROW_MAP": row_map,
     "CHANGE": change,
+    "PERMISSION": permission,
     "SURVIVORS": survivors,
     "REAPER_STATE": reaper,
 }.items():

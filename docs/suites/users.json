@@ -386,7 +386,7 @@
         },
         {
           "id": "sched-attr",
-          "title": "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)"
+          "title": "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value past its RLIMIT_NICE (EPERM)"
         },
         {
           "id": "sched-clamp",

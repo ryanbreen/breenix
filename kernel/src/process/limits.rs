@@ -15,6 +15,7 @@ pub const MEMLOCK: usize = 8;
 pub const AS: usize = 9;
 pub const SIGPENDING: usize = 11;
 pub const MSGQUEUE: usize = 12;
+pub const NICE: usize = 13;
 pub const RTPRIO: usize = 14;
 pub const COUNT: usize = 16;
 pub const INFINITY: u64 = u64::MAX;
@@ -37,8 +38,9 @@ fn defaults() -> [Rlimit; COUNT] {
         hard: crate::ipc::MAX_FDS as u64,
     };
     limits[CORE].soft = 0;
-    // No real-time priority without privilege, as on Linux.
+    // No real-time priority and no lower nice value without privilege, as on Linux.
     limits[RTPRIO] = Rlimit { soft: 0, hard: 0 };
+    limits[NICE] = Rlimit { soft: 0, hard: 0 };
     limits[SIGPENDING] = Rlimit {
         soft: DEFAULT_SIGPENDING,
         hard: DEFAULT_SIGPENDING,

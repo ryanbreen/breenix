@@ -95,8 +95,9 @@ pub fn sys_getpriority(which: u64, who: u64) -> SyscallResult {
 ///
 /// As Linux does: ESRCH when nothing matches; for each match, EPERM unless the
 /// caller is privileged or its effective user ID is the target's real or
-/// effective user ID, and EACCES for lowering a nice value unprivileged. The
-/// call reports the last such refusal, or success when every match changed.
+/// effective user ID, and EACCES for lowering a nice value unprivileged further than
+/// the target's RLIMIT_NICE lets it. The call reports the last such refusal, or
+/// success when every match changed.
 pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
     let nice = (nice as i32).clamp(NICE_MIN, NICE_MAX) as i8;
     let result = with_caller(|manager, caller_pid, cred| {
@@ -109,7 +110,9 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
             }
             if !cred.may_renice(&process.cred) {
                 outcome = Err(EPERM as u64);
-            } else if nice < process.nice && !cred.has(crate::process::capability::SYS_NICE) {
+            } else if !cred.has(crate::process::capability::SYS_NICE)
+                && !super::sched_attr::may_nice(process.nice, nice, process.limits.get(crate::process::limits::NICE).soft)
+            {
                 outcome = Err(EACCES as u64);
             } else {
                 process.nice = nice;

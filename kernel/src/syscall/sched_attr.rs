@@ -48,6 +48,13 @@ pub const SCHED_FLAG_ALL: u64 = SCHED_FLAG_RESET_ON_FORK
 /// The top of the utilization range (sched_setattr(2): 1024 is 100%).
 pub const UTIL_MAX: u32 = 1024;
 
+/// Whether a caller without CAP_SYS_NICE may give the nice value `new` to a process that
+/// has `old`, and `limit` as its soft RLIMIT_NICE: a higher one always, and a
+/// lower one down to 20 - `limit` (getrlimit(2)).
+pub fn may_nice(old: i8, new: i8, limit: u64) -> bool {
+    new >= old || (20 - i64::from(new)) as u64 <= limit
+}
+
 /// SCHED_OTHER, SCHED_FIFO, SCHED_RR, SCHED_BATCH, and SCHED_IDLE (sched(7)).
 const OTHER: u8 = 0;
 const FIFO: u8 = 1;

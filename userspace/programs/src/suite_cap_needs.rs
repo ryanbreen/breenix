@@ -21,11 +21,15 @@ const EINVAL: i64 = 22;
 /// _LINUX_CAPABILITY_VERSION_1 and _3 (capget(2)).
 const V1: u32 = 0x1998_0330;
 const V3: u32 = 0x2008_0522;
-/// CAP_CHOWN, CAP_SYS_ADMIN, the last capability, and the two data words of a
-/// full set.
+/// CAP_CHOWN and CAP_SYS_ADMIN.
 const CHOWN: u64 = 0;
 const SYS_ADMIN: u64 = 21;
+/// CAP_SYSLOG in the second word, and syslog(2)'s SYSLOG_ACTION_SIZE_UNREAD.
+const SYSLOG_HIGH: u32 = 1 << (34 - 32);
+const SIZE_UNREAD: u64 = 10;
+/// The last capability.
 const LAST_CAP: u64 = 40;
+/// The two data words of a full set.
 const FULL: [u32; 2] = [u32::MAX, 0x1ff];
 /// PR_CAP_AMBIENT's operations (libc crate).
 const IS_SET: u64 = 1;
@@ -307,6 +311,13 @@ pub(super) fn cap_changes() -> CaseResult {
         ok("chown after the drop, which leaves the other sets", chown(&file, UA, UA))?;
         let after = cat_after_exec("/proc/self/status")?;
         for key in ["CapPrm", "CapEff", "CapBnd"] { shows(&after, key, "000001fffffffffe")?; }
+
+        // The kernel's log is CAP_SYSLOG's alone.
+        for (what, words, may) in [("CAP_SYS_ADMIN", [1 << SYS_ADMIN, 0], false), ("CAP_SYSLOG", [0, SYSLOG_HIGH], true)] {
+            ok("one effective capability", capset(V3, 0, [[words[0], FULL[0], 0], [words[1], FULL[1], 0]]))?;
+            let unread = sc(nr::SYSLOG, &[SIZE_UNREAD, 0, 0]);
+            want(if may { unread >= 0 } else { unread == -EPERM }, format!("the size of the log with {what} alone gave {unread}"))?;
+        }
 
         ok("giving up each capability", capset(V3, 0, NONE))?;
         refused("root's chown without a capability", chown(&file, UB, UB), EPERM)?;

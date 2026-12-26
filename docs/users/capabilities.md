@@ -49,11 +49,17 @@ A check reads the caller's effective set, and where a document says "root" it me
   real user ID 0, and with none for another user.
 - **Processes**: CAP_KILL, CAP_SETUID, CAP_SETGID, CAP_SYS_NICE, and CAP_SYS_RESOURCE. To inspect another process takes the same
   IDs and a permitted set that holds the target's, or CAP_SYS_PTRACE.
+  Without CAP_SYS_NICE, RLIMIT_RTPRIO and RLIMIT_NICE of the thread that a call is about, and not the caller's,
+  say how high its real-time priority and how low its nice value may go. The second is 20 less the limit, both
+  limits start at 0, and sched_setattr(2) refuses more with EPERM where setpriority(2) gives EACCES.
 - **IPC**: CAP_IPC_OWNER passes the permissions of a System V object, CAP_SYS_ADMIN changes or removes one, and CAP_IPC_LOCK
   locks memory past the limit.
 - **Operations of the system** (`Operation::capability` in `kernel/src/process/privilege.rs`): one capability each, such as CAP_NET_ADMIN
   for an interface, CAP_NET_BIND_SERVICE for a port below 1024, CAP_SYS_CHROOT, CAP_SYS_BOOT, and CAP_SYS_TIME. What only
   Breenix has, such as the seat and the trace, takes CAP_SYS_ADMIN.
+- **The kernel's log**: CAP_SYSLOG, and CAP_SYS_ADMIN does not do instead. capabilities(7) lists it from the time
+  before Linux 2.6.37, when it covered this too. Debian 13 refuses syslog(2) and `/proc/kmsg` to a process with
+  CAP_SYS_ADMIN alone.
 
 Two checks are about who the user is, and not about a privilege, so they still compare user ID 0: a local socket that takes
 connections from root alone (`SO_BREENIX_ROOT_ONLY`), and the owner of the file that orders a power-off.
