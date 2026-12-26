@@ -505,7 +505,8 @@ impl App {
     fn can_undo(&self) -> bool { self.joining.is_none() && (self.select.changes().is_some() ||!self.can_start_session() || self.polygon.is_some() || self.undo_depth() > 0) }
     fn redo_depth(&self) -> usize { if self.session.is_some() || self.joining.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str {
-        if !self.message.is_empty() && (!matches!(self.message.as_str(), SAVED | SAVED_STILL) || !self.dirty()) { return &self.message; }
+        let holds = match self.message.as_str() { "" => false, SAVED | SAVED_STILL => !self.dirty(), shelf::SAVED => self.whole().state() == self.pictures.own.saved, _ => true };
+        if holds { return &self.message; }
         if let Some(joining) = &self.joining { return &joining.status; }
         self.visit_over().or_else(|| Some(self.session.as_ref()?.core.model.status.as_str())).unwrap_or("")
     }
@@ -976,7 +977,7 @@ impl App {
                 let window = self.logical_window();
                 return self.pictures.own.ask_replace(path, seen, image, window, Theme::active());
             }
-            (Some(Errand::Save(_)), Ok(_)) => { self.pictures.own.refresh(); self.message = shelf::SAVED.into(); }
+            (Some(Errand::Save(image)), Ok(_)) => { self.pictures.own.refresh(); self.pictures.own.saved = image.state(); self.message = shelf::SAVED.into(); }
             (Some(Errand::Open), Ok(file_io::Completion::Opened { image, .. })) => { self.message.clear(); self.begin_own(image); }
             (_, result) => self.apply_drawing_result(result),
         }
@@ -2957,6 +2958,9 @@ mod tests {
         let_work_end(&mut app);
         assert_eq!((app.status(), app.status_kind()), (shelf::SAVED, StatusKind::Success));
         assert!(app.file.is_none() && app.known.is_none() && app.clean == clean && app.dirty() && app.canvas().same(&drawn));
+        app.put(pen(&[(5, 5), (9, 9)], [1, 2, 3]));
+        assert!(app.status().is_empty(), "what is drawn after that is in no template");
+        app.action(UNDO);
         let path = home.join(shelf::FOLDER).join("Miez- 1-2 \u{1f431}.png");
         assert!(picture_in(&path).same(&drawn));
 

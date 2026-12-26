@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
 pub use super::versions::TEMPLATES as FOLDER;
-/// What the status line says once a template is saved.
+/// What the status line says once a template is saved, until the drawing changes.
 pub const SAVED: &str = "Saved as a template";
 /// The answers of this module's dialogs.
 pub const CANCEL: u32 = 1;
@@ -67,6 +67,8 @@ pub struct Shelf {
     /// Whether the folder has to be read again.
     stale: bool,
     pub errand: Option<Errand>,
+    /// What the last one that was saved held.
+    pub saved: [u8; 32],
     pub asking: Option<(Dialog, Ask)>,
     /// The template that is to be opened once the drawing here may go.
     pub wanted: Option<PathBuf>,
