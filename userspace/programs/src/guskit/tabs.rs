@@ -119,6 +119,7 @@ impl App {
         page.visit.as_ref().map(|visit| visit.drawing.clone()).or_else(|| file_name(self.file_at(i))).unwrap_or_else(|| page.name.clone())
     }
     /// The name of the drawing in front.
+    #[cfg(test)]
     pub fn drawing_name(&self) -> String { self.name_at(self.tabs.front) }
     /// What its tab says: the name, and whose it is.
     fn label_at(&self, i: usize) -> String {

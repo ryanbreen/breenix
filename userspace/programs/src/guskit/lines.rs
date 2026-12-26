@@ -82,6 +82,7 @@ pub struct Lines {
 }
 impl Lines {
     pub fn new(key: u64) -> Self { Self { key, ..Self::default() } }
+    #[cfg(test)]
     pub fn key(&self) -> u64 { self.key }
     /// Have a line that a member's Gus Kit took or began. `rest` is what came on it so far.
     pub fn add(&mut self, socket: TcpStream, member: usize, dialed: bool, key: u64, rest: &[u8], now: Instant) {
