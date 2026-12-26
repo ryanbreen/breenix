@@ -119,12 +119,18 @@ pub fn ready(word: &AtomicU64, told: &AtomicU64) -> bool {
     waiting(word, told)
 }
 
+/// Held while one reader takes what waits. An open's updates and its matches are in two
+/// words, and two readers that share it would otherwise get one kind each.
+static TAKING: IrqSpinLock<()> = IrqSpinLock::new(());
+
 /// What read(2) gives: the kinds of interrupt in the low byte, and above it how
 /// many came since the last read. None when there was none.
 fn take(word: &AtomicU64, told: &AtomicU64) -> Option<u64> {
     count_updates(word);
+    let taking = TAKING.lock();
     let updates = word.fetch_and(ON | NUMBER, Ordering::AcqRel) >> NUMBER_BITS & MOST;
     let alarms = tell(told, MATCHES.load(Ordering::Acquire));
+    drop(taking);
     if updates + alarms == 0 {
         return None;
     }

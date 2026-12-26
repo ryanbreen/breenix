@@ -65,12 +65,14 @@ struct Relatives {
 }
 
 /// The signals owed for the parents that ended, the oldest first: each the signal,
-/// and the parent's process and real user IDs. One needs no memory, since an exit
-/// cannot be refused any (E1-13b). A later one that is refused it is not sent.
+/// and the parent's process and real user IDs. An exit cannot be refused memory
+/// (E1-13b), so one has its room here, and a later one that is refused it is owed as a
+/// bit of `nameless` (signal 1 is bit 0), without the parent's IDs.
 #[derive(Default)]
 struct ParentDeaths {
     first: Option<(u32, u32, u32)>,
     later: alloc::collections::VecDeque<(u32, u32, u32)>,
+    nameless: u64,
 }
 
 impl ReaperState {
@@ -117,16 +119,22 @@ impl ReaperState {
             deaths.first = Some((signal, pid, uid));
         } else if deaths.later.try_reserve(1).is_ok() {
             deaths.later.push_back((signal, pid, uid));
+        } else {
+            deaths.nameless |= 1 << (signal - 1);
         }
     }
 
     /// The oldest signal owed for the end of a parent, and that parent's process and
-    /// real user IDs. Each is owed once.
+    /// real user IDs, which are 0 where no memory was left for them. Each is owed once.
     pub fn take_parent_death(&self) -> Option<(u32, u32, u32)> {
         let mut deaths = self.shared.parent_deaths.lock();
-        let death = deaths.first.take();
-        deaths.first = deaths.later.pop_front();
-        death
+        if let Some(death) = deaths.first.take() {
+            deaths.first = deaths.later.pop_front();
+            return Some(death);
+        }
+        let nameless = deaths.nameless;
+        deaths.nameless &= nameless.wrapping_sub(1);
+        (nameless != 0).then(|| (nameless.trailing_zeros() + 1, 0, 0))
     }
 
     pub fn is_subreaper(&self) -> bool {

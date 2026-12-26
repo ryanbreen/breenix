@@ -11,8 +11,9 @@ mod rtc_alarm;
 mod init_slept;
 
 use rtc_alarm::{
-    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, program, report, tm, wake_time,
-    Kind, Programmed, Tm, WkAlrm, ALARM_REGISTERS, DAY, STATUS_B, STATUS_C, STATUS_D,
+    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, program, program_counter, report,
+    tm, wake_time, Kind, Programmed, Tm, WkAlrm, ALARM_REGISTERS, COUNTER_CLEAR, COUNTER_MASK, COUNTER_MATCH,
+    COUNTER_STATUS, DAY, STATUS_B, STATUS_C, STATUS_D,
     RTC_AIE_OFF, RTC_AIE_ON, RTC_ALM_READ, RTC_ALM_SET, RTC_WKALM_RD, RTC_WKALM_SET,
 };
 use watchdog_state::{
@@ -300,6 +301,94 @@ fn k62_a_new_alarm_time_loses_no_match_and_never_looks_off() {
         let mut cmos = Cmos { stuck: Some(ALARM_REGISTERS[1]), ..Cmos::new(BCD_24H, matched) };
         assert_eq!(cmos.program(Some([5, 30, 23]), Some(true)), done(false, false));
         assert_eq!(cmos.registers[usize::from(STATUS_B)], BCD_24H);
+    }
+}
+
+/// The clock can reach a new second at any step of a change that something holds up.
+/// Only a second that the whole old or the whole new alarm names sets the flag, however
+/// the two are mixed, and the old alarm's match is never left for the new one.
+#[test]
+fn k62_no_half_written_alarm_matches() {
+    const ON: u8 = BCD_24H | 0x20;
+    const ANY: i32 = -1;
+    let alarms = [[10, 20, 3], [11, 21, 4], [ANY, 20, 4], [11, ANY, 3], [10, ANY, ANY], [ANY, ANY, ANY]];
+    let hits = |alarm: [i32; 3], now: [i32; 3]| alarm.iter().zip(now).all(|(&byte, at)| byte == ANY || byte == at);
+    let seconds = (0..8).map(|mix| [10 + (mix & 1), 20 + (mix >> 1 & 1), 3 + (mix >> 2)]);
+    for (old, new, now, was_on, day) in seconds.flat_map(|now| alarms.into_iter().flat_map(move |old| {
+        alarms.into_iter().flat_map(move |new| [(false, 0), (true, 0), (true, 0x15)].map(|(on, day)| (old, new, now, on, day)))
+    })) {
+        // The step after which the clock shows `now`, a day that the old alarm's day is not.
+        for at in 0..12 {
+            let mut registers = [0; 14];
+            let status = if was_on { ON } else { BCD_24H };
+            registers[usize::from(STATUS_B)] = status;
+            registers[usize::from(STATUS_D)] = 0x80 | day;
+            for (register, byte) in ALARM_REGISTERS.into_iter().zip(daily_bytes(old, status)) {
+                registers[usize::from(register)] = byte;
+            }
+            let (mut step, shown) = (0, daily_bytes(now, status));
+            let done = program(&mut |register, value| {
+                let held = &mut registers[usize::from(register)];
+                let answer = match value {
+                    Some(value) => { *held = value; value }
+                    None if register == STATUS_C => std::mem::take(held),
+                    None => *held,
+                };
+                if step == at && registers[usize::from(STATUS_D)] & 0x3f == 0
+                    && ALARM_REGISTERS.into_iter().zip(shown).all(|(register, byte)| {
+                        let alarm = registers[usize::from(register)];
+                        alarm & 0xc0 == 0xc0 || alarm == byte
+                    }) {
+                    registers[usize::from(STATUS_C)] = 0xa0;
+                }
+                step += 1;
+                answer
+            }, Some(new), Some(true));
+            let told = done.matched || registers[usize::from(STATUS_C)] != 0;
+            let whole = (was_on && day == 0 && hits(old, now)) || hits(new, now);
+            assert!(whole || !told, "{old:?} to {new:?}, on {was_on}, day {day:#x}: {now:?} at step {at} counts");
+        }
+    }
+}
+
+/// The PL031 counts on while its alarm changes. A match of an alarm that was off is not
+/// told of, one of an alarm that was on is told of once, and the new alarm's own match is
+/// lost only if the clock was there before the change ended, when the request is refused.
+#[test]
+fn k62_a_counter_alarm_leaves_no_match_to_the_next() {
+    const NOW: u32 = 1_000;
+    // What `program_counter` said, and whether the interrupt status is set afterwards,
+    // when the clock begins second NOW + 1 after step `at`.
+    let change = |was_on: bool, old: u32, new: u32, enable: Option<bool>, at: u32| {
+        let (mut count, mut alarm, mut mask, mut status, mut step) = (NOW, old, u32::from(was_on), 0, 0);
+        let told = program_counter(&mut |register, value| {
+            let answer = match (register, value) {
+                (COUNTER_MATCH, Some(value)) => { alarm = value; value }
+                (COUNTER_MASK, Some(value)) => { mask = value; value }
+                (COUNTER_CLEAR, Some(1)) => { status = 0; 1 }
+                (COUNTER_MASK, None) => mask,
+                (COUNTER_STATUS, None) => status,
+                other => panic!("{other:x?}"),
+            };
+            if step == at {
+                count += 1;
+                status |= u32::from(count == alarm);
+            }
+            step += 1;
+            answer
+        }, Some(new), enable);
+        assert_eq!((alarm, mask), (new, u32::from(enable.unwrap_or(was_on))));
+        (told, status != 0)
+    };
+    for at in 0..6 {
+        for enable in [None, Some(true)] {
+            assert_eq!(change(false, NOW + 1, NOW + 20, enable, at), (false, false), "a match while off, at step {at}");
+            // Step 1 writes the match register, so the old alarm can match before that only,
+            // and step 3 is the last one of a change that found no match.
+            assert_eq!(change(true, NOW + 1, NOW + 20, enable, at), (at == 0, false), "at step {at}");
+            let (told, set) = change(true, NOW + 20, NOW + 1, enable, at);
+            assert_eq!(told as u32 + set as u32, u32::from((1..4).contains(&at)), "the new alarm's match at step {at}");
+        }
     }
 }
 

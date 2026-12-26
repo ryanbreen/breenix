@@ -197,6 +197,42 @@ fn a_reader_that_was_held_up_tells_of_no_match_again() {
     assert_eq!(rtc_tick::tell(&told, 8), 1);
 }
 
+/// Two readers share an open that an update and an alarm wait for. One read gives both,
+/// and the other finds nothing. The two race over many such opens, in step.
+#[test]
+fn an_update_and_an_alarm_that_wait_are_one_record() {
+    const OPENS: usize = 200_000;
+    let _turn = CLOCK.lock();
+    let opens: Vec<Open> = (0..OPENS).map(|_| Open::counting(START)).collect();
+    rtc::ALARM_ON.set(true);
+    rtc::MATCHES.set(true);
+    rtc::CLOCK.set(Some(START + 1));
+    assert!(opens.iter().all(Open::ready));
+    rtc::ALARM_ON.set(false);
+    let begun = [const { AtomicU64::new(0) }; 2];
+    let race = |me: usize| {
+        rtc::ALARM_ON.set(true);
+        rtc::CLOCK.set(Some(START + 1));
+        opens.iter().enumerate().map(|(at, open)| {
+            if at % 16 == 0 {
+                begun[me].fetch_add(1, Ordering::AcqRel);
+                while begun[1 - me].load(Ordering::Acquire) < begun[me].load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            }
+            open.read()
+        }).collect::<Vec<_>>()
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let other = scope.spawn(|| race(1));
+        (race(0), other.join().unwrap())
+    });
+    rtc::ALARM_ON.set(false);
+    let whole = [(Ok(0x2b0), Err(11)), (Err(11), Ok(0x2b0))];
+    let split = first.into_iter().zip(second).filter(|both| !whole.contains(both)).count();
+    assert_eq!(split, 0, "of {OPENS} opens gave each reader a part");
+}
+
 #[test]
 fn a_read_waits_for_the_alarm_until_it_is_turned_off() {
     let _turn = CLOCK.lock();

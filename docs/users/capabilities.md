@@ -52,11 +52,18 @@ other set-ID programs run without their privilege and so refuse. <!-- claim-lint
 
 `PR_SET_PDEATHSIG` names a signal that the process gets when its parent ends, 0 for none, and `PR_GET_PDEATHSIG` reads
 it. A number that is no signal is EINVAL. A fork's child starts without one. An exec keeps it, except the exec of a
-set-ID program, and a change of the effective user or group ID clears it. A new parent, such as init, counts like the first:
-its end gives the signal again, and two that end close together give two. The signal is the one that the setting names
-when the parent ends. siginfo_t has SI_USER and the parent's process and real user IDs. In Breenix the parent
-is the process and not the thread that made the child, so the end of one thread of the parent sends nothing, and the
-signal comes as long as any thread of the child runs. A chain of processes that ask for SIGKILL ends one after another.
+set-ID program, and a change of the effective user or group ID clears it.
+
+The parent is the thread that made the child, and not its process: the signal comes when that thread ends, also while
+other threads of the process run. One of those is the child's parent then, and its end gives the signal again, as does the
+end of a subreaper or init that adopts the child later. PR_SET_PDEATHSIG(2const) says so, and a process on Debian 13 whose
+first, second, and third thread ended in turn gave its child three signals. A program that wants the signal
+at the end of the whole process makes the child in a thread that stays until then, such as the first.
+
+The signal is the one that the setting names when the parent ends, and it comes as long as any thread of the child runs.
+siginfo_t has SI_USER and the process and real user IDs of the parent. Two parents that end close together give two signals.
+Without memory to note the second, it still comes, with 0 for both IDs. A chain of processes that ask for SIGKILL ends
+one after another.
 `kernel/src/process/process.rs` (`ReaperState`) keeps the setting and `kernel/src/syscall/signal.rs`
 (`signal_survivors`) sends the signals. `tests/process_group_host.py` and `tests/subreaper_reparent.rs` hold the rules.
 

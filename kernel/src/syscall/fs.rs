@@ -3640,6 +3640,8 @@ fn handle_procfs_getdents64(
         &crate::fs::procfs::PID_DIR_ENTRIES
     } else if dir_path == "/proc/block" {
         &["cache"]
+    } else if dir_path == "/proc/xhci" {
+        &crate::fs::procfs::XHCI_DIR_ENTRIES
     } else if dir_path == "/proc/driver" {
         &crate::fs::procfs::DRIVER_DIR_ENTRIES
     } else if dir_path == "/proc/breenix" {

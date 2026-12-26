@@ -191,11 +191,19 @@ pub struct Programmed {
     pub held: bool,
 }
 
+/// A seconds byte that no clock shows, in binary or in BCD, and that is no don't-care
+/// code: an alarm with it matches nothing.
+const NEVER: u8 = 0x7f;
+
 /// Change the PC RTC's alarm: its time (`daily_fields`), then its interrupt; an
 /// absent argument keeps its setting. `cmos` reads a register, or writes it. The
-/// caller has the registers to itself for the whole change, and for a new time no
-/// update comes meanwhile, so nobody sees an alarm that stays on as off, and a match
-/// is the old alarm's before the change and the new one's after it.
+/// caller has the registers to itself for the whole change, so nobody sees an alarm
+/// that stays on as off.
+///
+/// An update of the clock can come at any step, when something such as a system
+/// management interrupt holds the caller up. The seconds byte is `NEVER` while the
+/// others change, so a match is the whole old alarm's before the flag is read, or the
+/// whole new one's after it.
 pub fn program(
     cmos: &mut dyn FnMut(u8, Option<u8>) -> u8,
     fields: Option<[i32; 3]>,
@@ -207,6 +215,9 @@ pub fn program(
     if !on {
         cmos(STATUS_B, Some(status & !AIE));
     }
+    if fields.is_some() {
+        cmos(ALARM_REGISTERS[0], Some(NEVER));
+    }
     // The flag is set while the interrupt is off too, and is then nobody's match.
     let matched = cmos(STATUS_C, None) & AF != 0 && was_on;
     let mut held = true;
@@ -216,7 +227,7 @@ pub fn program(
             cmos(STATUS_D, Some(0));
         }
         let bytes = daily_bytes(fields, status);
-        for (register, byte) in ALARM_REGISTERS.into_iter().zip(bytes) {
+        for (register, byte) in ALARM_REGISTERS.into_iter().zip(bytes).rev() {
             cmos(register, Some(byte));
         }
         held = ALARM_REGISTERS.map(|register| cmos(register, None)) == bytes;
@@ -225,6 +236,39 @@ pub fn program(
         cmos(STATUS_B, Some(status | AIE));
     }
     Programmed { matched, held }
+}
+
+/// PL031 TRM, the offsets of its alarm's registers: the match register, the interrupt
+/// mask (bit 0 enables the interrupt), the raw interrupt status, which a match sets
+/// whether or not the interrupt is on, and the interrupt clear register.
+pub const COUNTER_MATCH: usize = 0x004;
+pub const COUNTER_MASK: usize = 0x010;
+pub const COUNTER_STATUS: usize = 0x014;
+pub const COUNTER_CLEAR: usize = 0x01c;
+
+/// Change the PL031's alarm: its time, then its interrupt; an absent argument keeps its
+/// setting. `pl031` reads a register, or writes it. Returns whether the alarm was on
+/// and had matched.
+///
+/// The clock counts on meanwhile. The status is read once the match register has its
+/// new value, from when on the old alarm cannot match, so no match of an alarm that was
+/// off is left for the new one. It is cleared only if it was set, so a match that the new
+/// alarm has just after the read stays.
+pub fn program_counter(
+    pl031: &mut dyn FnMut(usize, Option<u32>) -> u32,
+    at: Option<u32>,
+    enable: Option<bool>,
+) -> bool {
+    let was_on = pl031(COUNTER_MASK, None) & 1 != 0;
+    if let Some(at) = at {
+        pl031(COUNTER_MATCH, Some(at));
+    }
+    let matched = pl031(COUNTER_STATUS, None) & 1 != 0;
+    if matched {
+        pl031(COUNTER_CLEAR, Some(1));
+    }
+    pl031(COUNTER_MASK, Some(u32::from(enable.unwrap_or(was_on))));
+    matched && was_on
 }
 
 /// The don't-care code in a PC RTC alarm byte: its top two bits set.

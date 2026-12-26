@@ -327,17 +327,47 @@ pub(crate) fn signal_orphaned_group(pgid: ProcessId) {
 /// (`ProcessManager::settle_exit_children`). Must be called with no process-manager
 /// lock held.
 ///
-/// A SIGKILL sent here ends its process on this thread's stack, and that exit calls
-/// this again. The call inside returns at once, and the loop outside sends what that
-/// exit owes, so a chain of processes that each die with their parent takes the stack
-/// of one exit inside another, however long it is.
+/// A SIGKILL sent here ends its process on this stack, and that exit calls this
+/// again. The call inside returns at once, and the loop outside sends what that exit
+/// owes, so a chain of processes that each die with their parent takes the stack of one
+/// exit inside another, however long it is.
 pub(crate) fn signal_survivors() {
+    match crate::arch_without_interrupts(crate::task::thread::share_current_thread_signals) {
+        Some(thread) => send_while_asked(&thread.survivor_asks),
+        // A CPU without a thread, such as ARM64's idle loop, sends too, and stays in it
+        // for as long: a switch would not come back to what it left.
+        None => {
+            crate::per_cpu::preemption_hold();
+            send_while_asked(&THREADLESS_ASKS[crate::task::scheduler::current_cpu()]);
+            crate::per_cpu::preemption_release();
+        }
+    }
+}
+
+/// `ThreadSignals::survivor_asks` for each CPU while it runs no thread.
+static THREADLESS_ASKS: [core::sync::atomic::AtomicU32; crate::task::scheduler::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; crate::task::scheduler::MAX_CPUS];
+
+/// Send what is owed, or leave it to the call that this one interrupts or is made from.
+/// `asks` counts the calls since that one began, and it ends only once it has looked
+/// after the last of them: an interrupt can end a process after the look that found
+/// nothing. Only one thread, or one CPU without a thread, uses `asks`.
+fn send_while_asked(asks: &core::sync::atomic::AtomicU32) {
     use core::sync::atomic::Ordering::Relaxed;
-    let thread = crate::arch_without_interrupts(crate::task::thread::share_current_thread_signals);
-    let sending = thread.as_ref().map(|thread| &thread.signalling_survivors);
-    if sending.is_some_and(|sending| sending.swap(true, Relaxed)) {
+    if asks.fetch_add(1, Relaxed) != 0 {
         return;
     }
+    let mut answered = 1;
+    loop {
+        send_to_survivors();
+        match asks.compare_exchange(answered, 0, Relaxed, Relaxed) {
+            Ok(_) => return,
+            Err(now) => answered = now,
+        }
+    }
+}
+
+fn send_to_survivors() {
     loop {
         signal_orphaned_groups();
         // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
@@ -348,9 +378,6 @@ pub(crate) fn signal_survivors() {
         };
         let info = SigInfo::sender(crate::signal::constants::SI_USER, parent, uid);
         let _ = send_signal_to_process(pid, sig, Sender::Kernel, info);
-    }
-    if let Some(sending) = sending {
-        sending.store(false, Relaxed);
     }
 }
 

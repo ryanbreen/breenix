@@ -81,8 +81,9 @@ While the alarm interrupt is on (`RTC_AIE_ON`, or `RTC_WKALM_SET` with `enabled`
 the alarm, and poll(2) and select(2) say when it has come. The low byte is `RTC_IRQF | RTC_AF`, with `RTC_UF` as well
 when a second began since the last read, and above it is the number of both. The alarm is the clock's, so each open of
 the device is told of a match once, however many processes read it, and only of those after it was opened. A match
-that nobody has read waits, also one that came before the alarm was turned off or set anew. This too is a look at the
-clock each millisecond while somebody waits, and none otherwise. `rtcwake -m on` waits so.
+that nobody has read waits, also one that came before the alarm was turned off or set anew, and what matched while the
+alarm was off is nobody's. An update and a match that both wait are one record, for one of the readers that share an
+open. This too is a look at the clock each millisecond while somebody waits, and none otherwise. `rtcwake -m on` waits so.
 
 A readv(2) takes one such number and spreads its bytes over the buffers. `/proc/driver/rtc` has the clock's time and
 date, the alarm's, and whether the alarm is on and has matched.
@@ -120,9 +121,11 @@ watched, since such a machine runs Breenix itself and has no sleep states.
 - The PC RTC's alarm bytes are moved in register A's quiet window: straight after its update-in-progress flag
   reads clear, with interrupts masked and the CMOS lock held, and the lock released between attempts. Each attempt
   is timed with the TSC, and one that took the window's 244 us or more is repeated; each transfer here is safe to
-  repeat. A new time is written in one window: a match of the old alarm is counted for the readers and cleared, a
-  day-of-month qualifier in register D that firmware may have left is cleared, and the bytes are written and read
-  back. An interrupt that is on and stays on is not turned off for this, so no reader is told that the alarm is off;
+  repeat. A new time is written in one window: the seconds byte takes a value that no clock shows, a match of the old
+  alarm is counted for the readers and cleared, a day-of-month qualifier in register D that firmware may have left is
+  cleared, and the bytes are written, the seconds last, and read back. So an update that falls into an attempt that took
+  too long finds the whole old alarm, one that matches nothing, or the whole new one, and never a mix.
+  An interrupt that is on and stays on is not turned off for this, so no reader is told that the alarm is off;
   one that is off is turned on last. An attempt that finds no window within 3 ms, or whose bytes differ, starts the
   next of three. After three failed attempts the request is EIO: the alarm is unchanged when no attempt began
   writing, and otherwise its interrupt is left off. A read takes two windows and reports the bytes only when both
