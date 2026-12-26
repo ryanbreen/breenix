@@ -126,6 +126,11 @@ pub struct Write {
     pub scissor: Option<[i32; 4]>,
 }
 
+/// The pixels of the target that the last frame shows.
+pub fn shown_pixels() -> Vec<u32> {
+    TARGETS.with_borrow(|t| t[&SHOWN.get()].px.clone())
+}
+
 /// The writes of a stream, in order.
 pub fn writes(words: &[u32]) -> Vec<Write> {
     use gpu_abi::{draw, stream::cmd};

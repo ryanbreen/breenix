@@ -428,7 +428,8 @@ impl Target {
 
     fn execute(&self, words: &[u32], source: Option<&Target>) -> Result<(), i64> {
         let ctx = self.context.id;
-        if let Some(src) = source {
+        // The source's own context has it attached from when it was made.
+        if let Some(src) = source.filter(|src| !Arc::ptr_eq(&src.context, &self.context)) {
             let serial = with_core(|c| c.serial()).ok_or(ENODEV)?;
             let request = dev::ctx_attach(Tag::Sync(serial), ctx, src.id).ok_or(ENOMEM)?;
             let answer = replay_request(serial, request, ctx, &[src.id], &[])?;
@@ -506,8 +507,6 @@ impl Target {
             encode::translate(&mut enc,&mut objects,words,&bindings,encode::Extras {
                 vertex_buffer: vb, scratch: [scratch,scratch_texture], data:0,data_width:0,flip_y:FLIP_Y,
                 corrupt:None,suppress:None,swap:None });
-            // Private copies use Sync tags, outside the foreground Submit drain.
-            if platform_config::is_qemu() { enc.completion_read(self.id, (self.width * 4).next_multiple_of(256)); }
             Chunks::Virgl(enc.finish().ok_or(ENOMEM)?)
         };
         let mut requests = Vec::new();

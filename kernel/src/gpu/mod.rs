@@ -167,10 +167,10 @@ static NATIVE_STARTING: AtomicBool = AtomicBool::new(false);
 /// is unchanged.
 static EVENTS: AtomicU64 = AtomicU64::new(0);
 static WAITERS: WaitQueue = WaitQueue::new();
-/// Counts sends, queued progress transfers and native worker handoffs. `kgpu`
-/// blocks only while it is unchanged since kgpu chose its deadline: a send made after that
-/// would otherwise wait for that deadline, because an SVGA3 device raises no interrupt and
-/// only kgpu polls it for the answers; a queued transfer would wait for it too.
+/// Counts sends and native worker handoffs. `kgpu` blocks only while it is unchanged
+/// since kgpu chose its deadline: a send made after that would otherwise wait for that
+/// deadline, because an SVGA3 device raises no interrupt and only kgpu polls it for the
+/// answers.
 static SENT: AtomicU64 = AtomicU64::new(0);
 static ISR: AtomicU64 = AtomicU64::new(0);
 /// The control queue's notification address, and whether requests were queued since it
@@ -599,9 +599,6 @@ struct Res {
     reading: bool,
     /// The CPU-side owner of this exclusion; device requests may outlive it.
     cpu_reading: bool,
-    /// The context of a queued progress transfer reading this target. It excludes CPU
-    /// access only; GPU writes of any context may follow it.
-    progress_context: Option<u32>,
     window_sealed: bool,
     /// The kernel screen's context this resource is attached to for observing it as a
     /// retained binding (`screen::observation_context`), or 0.
@@ -768,10 +765,16 @@ pub fn init() {
             core.queue_size = dev.queue_size();
             core.dev = Some(Device::Virgl(dev));
             if let Some(mode) = host_mode().filter(|m| m.width.max(m.height) <= core.caps.max_width) {
-                core.display.modes = alloc::vec![display::PANEL_MODES[0], mode].into();
-                let screens = u64::from(mode.width) * u64::from(mode.height) * 4 * 12;
-                quota::LARGE_SCREEN.store(screens.saturating_sub(MEMORY_QUOTA), Ordering::Release);
-                crate::serial_println!("[gpu] display {}x{} at scale {} (from fw_cfg)", mode.width, mode.height, mode.scale);
+                let mut modes = Vec::new();
+                if modes.try_reserve_exact(2).is_ok() {
+                    modes.extend([display::PANEL_MODES[0], mode]);
+                    core.display.modes = modes.into();
+                    let screens = u64::from(mode.width) * u64::from(mode.height) * 4 * 12;
+                    quota::LARGE_SCREEN.store(screens.saturating_sub(MEMORY_QUOTA), Ordering::Release);
+                    crate::serial_println!("[gpu] display {}x{} at scale {} (from fw_cfg)", mode.width, mode.height, mode.scale);
+                } else {
+                    crate::serial_println!("[gpu] no memory for the {}x{} mode from fw_cfg", mode.width, mode.height);
+                }
             }
         }
         Err(e) => {
@@ -2294,30 +2297,31 @@ enum CompletionWait {
     Presentation,
 }
 
-/// Sleep between checks. A fence caller makes at most five checks to survive a
-/// late worker wake; physical content queries sleep until the accepted latch.
+/// Sleep between checks. On a device that raises no interrupt when its work is done, a
+/// fence caller makes at most five timed checks to survive a late worker wake; physical
+/// content queries sleep until the accepted latch.
 fn wait_for_completion<T>(deadline: Option<u64>, interruptible: bool, mode: CompletionWait,
     mut f: impl FnMut(&mut Core) -> Option<T>) -> Result<T, Stop> {
     let start = now_ns();
     let mut checks = 0;
+    let timed = matches!(dev::backend(), abi::backend::SVGA3D_DX | abi::backend::GK208);
     loop {
         let seen = EVENTS.load(Ordering::Acquire);
         let found = with_core(|c| {
-            if mode == CompletionWait::Fence && checks < 5 {
+            if mode == CompletionWait::Fence && (!timed || checks < 5) {
                 c.poll_traced(#[cfg(target_arch = "x86_64")] None);
                 checks += 1;
             }
-            let found = f(c);
-            // VirGL's completion-driven counterpart can need a fenced transfer.
-            if found.is_none() { c.progress_readback(); }
-            found
+            f(c)
         }).flatten();
         if let Some(found) = found { return Ok(found); }
         if deadline.is_some_and(|d| now_ns() >= d) { return Err(Stop::Timeout); }
         if interruptible && crate::syscall::check_signals_for_wait().is_some() { return Err(Stop::Interrupted); }
-        wake_reaper();
+        // An interrupt wakes this caller and kgpu, so kgpu need only learn once that a
+        // caller waits, and nobody has to look at set times.
+        if timed || checks <= 1 { wake_reaper(); }
         let probe = if mode == CompletionWait::Fence {
-            completion_timing::caller_probe(start, checks, now_ns())
+            timed.then(|| completion_timing::caller_probe(start, checks, now_ns())).flatten()
         } else if mode == CompletionWait::Presentation {
             Some(dev::presentation_probe(true).filter(|&at| at > now_ns())
                 .unwrap_or_else(|| now_ns().saturating_add(100_000)))
@@ -2364,7 +2368,6 @@ fn wait_for_traced<T>(deadline: Option<u64>, interruptible: bool, mut f: impl Fn
             let found = f(c);
             #[cfg(target_arch = "x86_64")]
             drop(inspect_phase);
-            if found.is_none() { c.progress_readback(); }
             // Native poll has refilled available slots. Hand any remaining
             // queued continuation to kgpu rather than spending the caller's
             // spin window waiting to publish that continuation too.
@@ -3100,9 +3103,8 @@ fn warm_next() -> Option<u64> {
     } else {
         let mut enc = encode::Enc::new();
         encode::warm_pipeline(&mut enc, &mut objects, vb, scratch, scratch_texture, wire::format::B8G8R8A8_UNORM, FLIP_Y, pipeline);
-        // Warm requests are Sync tags, outside progress_readback's Submit
-        // search. Complete their scratch draw without depending on other work.
-        if platform_config::is_parallels() || platform_config::is_qemu() { enc.completion_read(scratch, 256); }
+        // Complete the scratch draw without depending on other work.
+        if platform_config::is_parallels() { enc.completion_read(scratch, 256); }
         enc.finish().filter(|v| !v.is_empty()).map(Chunks::Virgl)
     };
     with_core(|c| {
@@ -3460,7 +3462,6 @@ fn new_res(owner: u64, kind_: u32, format_: u32, width: u32, height: u32, size: 
         lost: false,
         reading: false,
         cpu_reading: false,
-        progress_context: None,
         window_sealed: false,
         observed_in: 0,
         composition: None,
@@ -4829,9 +4830,8 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         if written.iter().any(|rid| c.resources.get(rid).is_some_and(|r| r.window_sealed)) {
             return Some(Err(breengel_abi::errno::EBUSY as i64));
         }
-        // Progress DMA has no CPU consumer. Later GPU writes can follow it;
-        // ordinary CPU readbacks still exclude writes until observation finishes.
-        if progress::cpu_read_excludes(&c.resources, &written) {
+        // A readback excludes writes until observation finishes.
+        if written.iter().any(|rid| c.resources.get(rid).is_some_and(|r| r.reading)) {
             #[cfg(target_arch = "x86_64")]
             c.trace_admission(id, 6, trace);
             return None;
@@ -4948,7 +4948,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     // streams use immutable vertices; mutable data/copy scratch still needs completion.
     let fixed_quads = platform_config::is_parallels() && !svga && !FLIP_Y && plan.drawn <= 64;
     // The SVGA3D DX translation makes its own vertex, constant, data and scratch surfaces.
-    let vertex_range = match if native || svga || fixed_quads { Ok(None) } else { vertex_buffer_for(tgid, id, writer.serial, encode::vertex_bytes(plan.drawn + u64::from(corrupt.is_some()))) } {
+    let vertex_range = match if native || svga || fixed_quads { Ok(None) } else { vertex_buffer_for(tgid, id, writer.serial, encode::vertex_bytes(plan.drawn + plan.copied + u64::from(corrupt.is_some()))) } {
         Ok(vb) => vb,
         Err(e) => {
             release_slot(false);
@@ -5259,7 +5259,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         translate(&mut sizing, &mut sized_objects);
         let chunk_charge = match warm_bytes.and_then(|warm| {
             sizing.backing_bytes().and_then(|bytes| bytes.checked_add(warm))
-                .and_then(|bytes| bytes.checked_add(pages(encode::vertex_bytes(plan.drawn + u64::from(corrupt.is_some()))))).ok_or(ENOMEM)
+                .and_then(|bytes| bytes.checked_add(pages(encode::vertex_bytes(plan.drawn + plan.copied + u64::from(corrupt.is_some()))))).ok_or(ENOMEM)
         }).and_then(|bytes| Charge::new(tgid, bytes, true))
             .and_then(|charge| Arc::try_new(charge).map_err(|_| ENOMEM)) {
             Ok(charge) => charge,

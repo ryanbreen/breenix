@@ -449,7 +449,7 @@ pub(crate) struct PrioritySnapshot {
 pub(crate) fn priority_snapshot() -> PrioritySnapshot {
     let cr8: u64;
     // SAFETY: CR8 is readable at CPL0 and the read has no side effects.
-    unsafe { core::arch::asm!("mov {}, cr8", out(reg) cr8, options(nomem, nostack, preserves_flags)) };
+    unsafe { core::arch::asm!("mov {}, cr8", out(reg) cr8, options(nomem, nostack)) };
     PrioritySnapshot {
         cr8: cr8 as u8,
         ppr: read(0xa0) as u8,

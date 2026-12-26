@@ -4487,8 +4487,6 @@ const RETURN_LEASE_DEFINITION: &[(&str, &str, usize)] = &[
 const RETURN_LEASE_PRODUCTION_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_frame", 1),
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_leaf_frame", 1),
-    // #583: a dropped GuardedStack gives back its user stack's external leaves.
-    ("kernel/src/memory/frame_allocator.rs", "fn release_external_leaf_frame", 1),
     // E1-6: a slab page goes back with no logging, under its cache lock.
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_slab_frame", 1),
     // E1-8: a contiguous run whose claim is refused part way returns the
@@ -7931,7 +7929,6 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     let fork = source(sources, "kernel/src/process/fork.rs");
     let interrupts = source(sources, "kernel/src/interrupts.rs");
     let arm_exception = source(sources, "kernel/src/arch_impl/aarch64/exception.rs");
-    let stack = source(sources, "kernel/src/memory/stack.rs");
     let manager = source(sources, "kernel/src/process/manager.rs");
     let arm_elf = source(sources, "kernel/src/arch_impl/aarch64/elf.rs");
 
@@ -8039,7 +8036,13 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     }
     // B42/B43 delete the v1 window/compositor external-span registrar.
     // x86-64 fbmmap uses the ordinary map_page custody checked above.
-    if stack.matches("register_external_leaf_frame(frame)?;").count() != 2 {
+    // An external frame is never given back, so only the clock's page is one.
+    let registrars: Vec<_> = sources
+        .iter()
+        .filter(|(_, text)| text.contains("register_external_leaf_frame("))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if registrars != ["kernel/src/memory/frame_allocator.rs", "kernel/src/time/user_clock.rs"] {
         return Err(());
     }
 

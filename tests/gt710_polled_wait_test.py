@@ -89,7 +89,6 @@ fn catalogue_mask()->u32{31}
 fn core()->Core{Core{stalled:false,dev:Some(Device),subs:BTreeMap::new(),syncs:BTreeMap::new(),quarantined_at:None,last_progress:0,contexts:BTreeMap::new(),backlog:VecDeque::new()}}
 impl Core {
  fn poll_traced(&mut self,_:Option<&SubmitTrace>){POLLS.with(|v|v.set(v.get()+1));}
- fn progress_readback(&mut self){}
  // DEADLINE
 }
 fn now_ns()->u64{CLOCK.with(Cell::get)}

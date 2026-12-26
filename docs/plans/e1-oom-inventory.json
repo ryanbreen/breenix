@@ -3676,6 +3676,17 @@
   {
    "file": "kernel/src/gpu/mod.rs",
    "owner": "E1-19",
+   "error": "none: the display keeps the panel's modes, and the serial console says so",
+   "rollback": "nothing to roll back: the new list is not published",
+   "functions": [
+    "init"
+   ],
+   "status": "converted",
+   "reason": "The extend by two modes follows a try_reserve_exact of two."
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
    "error": "none: release_spare returns false and every row stays",
    "rollback": "per table: the six tables and the backlog are each replaced independently. A refused one keeps its memory and rows, every successful replacement stands, and the call returns false when any was refused",
    "functions": [
@@ -4617,6 +4628,28 @@
    "reason": "No allocating call remains in return_lease."
   },
   {
+   "file": "kernel/src/memory/frame_allocator.rs",
+   "owner": "E1-4",
+   "error": "none: without the table each CPU takes the shared path",
+   "rollback": "nothing to roll back: the table is not published",
+   "functions": [
+    "init_cpu_page_caches"
+   ],
+   "status": "converted",
+   "reason": "The extend follows a try_reserve_exact of one slot for each CPU."
+  },
+  {
+   "file": "kernel/src/memory/frame_meta.rs",
+   "owner": "E1-4",
+   "error": "none: the boot stops when the range set has no page left",
+   "rollback": "nothing to roll back: nothing uses the frames yet",
+   "functions": [
+    "Builder::open"
+   ],
+   "status": "converted",
+   "reason": "The insert is Option::insert, which allocates nothing. The pages come from the range set."
+  },
+  {
    "file": "kernel/src/memory/heap_index.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -4827,7 +4860,7 @@
    "functions": [
     "GuardedStack::map_stack_pages",
     "GuardedStack::new",
-    "allocate_stack_with_privilege"
+    "allocate_stack"
    ],
    "status": "converted",
    "reason": "The frame records are reserved with try_reserve_exact before the first frame is taken."
@@ -5567,6 +5600,17 @@
    "functions": [
     "Validator::acquire"
    ]
+  },
+  {
+   "file": "kernel/src/sound/mod.rs",
+   "owner": "E1-19",
+   "error": "none: a full voice makes the write wait, or gives EAGAIN",
+   "rollback": "nothing to roll back: the frames taken are playing",
+   "functions": [
+    "File::write_with_status"
+   ],
+   "status": "converted",
+   "reason": "The push is Voice::push, which copies into the voice's fixed array of frames."
   },
   {
    "file": "kernel/src/syscall/blocking_io_oracle.rs",

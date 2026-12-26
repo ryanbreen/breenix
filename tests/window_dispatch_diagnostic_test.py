@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DispatchDiagnostic(unittest.TestCase):
     def test_idle_timeout_and_other_errors(self):
         source = (ROOT / 'libs/breengel/src/window.rs').read_text()
-        read = item(source, '    fn read(')
+        read = item(source, '    fn read(') + item(source, '    fn next_frame_ns(')
         diagnostic = item(source, '    fn read_error(') if '    fn read_error(' in source else ''
         fixture = r'''
 #[derive(Debug)] enum Errno { ETIMEDOUT, EIO }
@@ -63,7 +63,8 @@ impl Participant { fn page(&self) -> Self { Self }
  fn wake_generation(&self) -> u32 { 0 }
  fn wait(&self, _: u32, _: u64) {}
 }
-struct Window { id: u64, clock_participant: Option<Participant>, timers: Timers,
+const HIDDEN_LOOK_NS: u64 = 100_000_000;
+struct Window { id: u64, hidden: bool, looked_ns: u64, clock_participant: Option<Participant>, timers: Timers,
  animating: bool, clock_redraw: bool, ui_stamp: clock::Stamp }
 impl Window {
  fn finish_pending(&mut self) -> Result<(), Error> { Ok(()) }
@@ -71,12 +72,16 @@ impl Window {
  // DIAGNOSTIC
 }
 fn main() {
- let mut win = Window { id: 42, clock_participant: None, timers: Timers,
+ let mut win = Window { id: 42, hidden: false, looked_ns: 0, clock_participant: None, timers: Timers,
   animating: false, clock_redraw: false, ui_stamp: clock::stamp() };
  match std::env::args().nth(1).as_deref() {
   Some("eio") => assert!(matches!(win.read(true, 100_000_000), Err(Error::Os(Errno::EIO)))),
   Some("drew" | "drew-long") => {
    (win.animating, win.ui_stamp.now_ns) = (true, 100_000_000);
+   assert!(matches!(win.read(true, u64::MAX), Ok(events) if events.is_empty()));
+  }
+  Some("hidden") => {
+   (win.animating, win.hidden) = (true, true);
    assert!(matches!(win.read(true, u64::MAX), Ok(events) if events.is_empty()));
   }
   Some("infinite") => assert!(matches!(win.read_error("idle-read-events", true, u64::MAX, Error::Os(Errno::ETIMEDOUT)), Error::Os(Errno::ETIMEDOUT))),
@@ -98,7 +103,7 @@ fn main() {
             subprocess.run(compiler + ['-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             timeout = subprocess.run([str(path / 'check')], capture_output=True, text=True, check=True)
             self.assertNotIn('WINDOW_READ_ERROR', timeout.stderr)
-            for mode in ['drew', 'drew-long']:
+            for mode in ['drew', 'drew-long', 'hidden']:
                 with self.subTest(mode=mode):
                     subprocess.run([str(path / 'check'), mode], check=True)
             for mode, errno, timeout_ns in [('eio', 'EIO', '100000000'),

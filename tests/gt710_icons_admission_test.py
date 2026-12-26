@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
-from gpu_core_source import gpu_core_source, progress_module
+from gpu_core_source import gpu_core_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,13 +82,13 @@ struct ContextState {state:CtxState,dropped:bool,inflight:VecDeque<(u64,u64)>,de
 impl ContextState {
  // RESERVE_FENCE
 }
-struct Resource {dropped:bool,lost:bool,window_sealed:bool,reading:bool,progress_context:Option<()>,holds:u32,writers:u32,accepted:Vec<Arc<window_targets::Writer>>}
+struct Resource {dropped:bool,lost:bool,window_sealed:bool,reading:bool,holds:u32,writers:u32,accepted:Vec<Arc<window_targets::Writer>>}
 struct Core {stalled:bool,dev:Option<Device>,backlog:VecDeque<()>,contexts:BTreeMap<u32,ContextState>,resources:BTreeMap<u32,Resource>,serial:u64,doorbells:u64}
 impl Core {
  fn trace_admission(&self,_:u32,_:usize,_:Option<&SubmitTrace>){}
  fn new()->Self{Self{stalled:false,dev:Some(Device{outstanding:0}),backlog:VecDeque::new(),
   contexts:BTreeMap::from([(1,ContextState{state:CtxState::Live,dropped:false,inflight:VecDeque::new(),depth:None,busy:false,issued:0,done_upto:0,early:Rows::new(),outcomes:Rows::new()})]),
-  resources:BTreeMap::from([(7,Resource{dropped:false,lost:false,window_sealed:false,reading:false,progress_context:None,holds:0,writers:0,accepted:Vec::new()})]),serial:0,doorbells:0}}
+  resources:BTreeMap::from([(7,Resource{dropped:false,lost:false,window_sealed:false,reading:false,holds:0,writers:0,accepted:Vec::new()})]),serial:0,doorbells:0}}
  fn serial(&mut self)->u64{self.serial+=1;self.serial}
  fn device_fence(&self)->u64{self.serial+1}
  fn release_depth(&mut self,id:u32){self.contexts.get_mut(&id).unwrap().depth=None;}
@@ -101,7 +101,6 @@ impl Core {
    self.dev.as_mut().unwrap().outstanding-=1;
   }
  }
- fn progress_readback(&mut self){}
 }
 thread_local! {
  static CLOCK:Cell<u64>=const{Cell::new(0)};
@@ -166,7 +165,6 @@ fn main(){
 }
 '''.replace('// WAIT', wait).replace('// NATIVE_PAUSE',item((ROOT/'kernel/src/gpu/arch.rs').read_text(),'pub(super) fn poll_pause(')).replace('// ADMISSION', admission).replace('// CALLER', caller).replace('// RESERVE_FENCE', reserve_fence).replace(
             'ROWS', str(ROOT/'kernel/src/gpu/rows.rs'))
-        fixture += progress_module('    type Rows<K, V> = BTreeMap<K, V>;\n    type Res = Resource;')
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-icons-admission-') as directory:
             folder = Path(directory)

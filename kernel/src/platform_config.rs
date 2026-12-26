@@ -244,6 +244,9 @@ impl LiveBootMemory {
     fn probe(virtual_address: u64, phys: u64) -> Result<(), ProbeError> {
         let par: u64 = crate::arch_without_interrupts(|| {
             let par: u64;
+            // SAFETY: the instructions translate an address and read the
+            // answer. They store nothing, and PAR_EL1 is this CPU's, with its
+            // interrupts masked.
             unsafe {
                 core::arch::asm!(
                     "at s1e1w, {va}", "isb", "mrs {par}, par_el1",
@@ -271,7 +274,8 @@ impl LiveBootMemory {
     }
 }
 
-// The boot builders keep each page exclusively reserved from the firmware map.
+// SAFETY: `probe` found the direct-map address writable, normal memory,
+// and mapped to `phys`. The kernel keeps its direct map.
 #[cfg(target_arch = "aarch64")]
 unsafe impl RangeStorage for LiveBootMemory {
     fn storage_page(&self, phys: u64) -> Option<NonNull<u8>> {
@@ -305,7 +309,8 @@ impl TableMemory for LiveBootMemory {
     }
 }
 
-// The kernel is still alone on the boot CPU, with the loader's TTBR0 active.
+// SAFETY: both use the loader's identity map in TTBR0, which is active
+// until `from_hardware_config` returns, and `probe` asks for the page itself.
 #[cfg(target_arch = "aarch64")]
 unsafe impl BootMemory for LiveBootMemory {
     fn probe_identity_write(&self, page: u64) -> Result<(), ProbeError> {
@@ -313,7 +318,7 @@ unsafe impl BootMemory for LiveBootMemory {
     }
 
     unsafe fn map_buffer(&self, range: PhysRange) -> NonNull<u8> {
-        debug_assert_ne!(range.start, 0);
+        // SAFETY: the caller's range does not start at 0.
         unsafe { NonNull::new_unchecked(range.start as *mut u8) }
     }
 }

@@ -47,20 +47,21 @@ pub fn program(cpu: usize) {
         // SAFETY: CR0.CD with NW clear is no-fill cache mode; WBINVD writes the
         // caches back; toggling CR4.PGE flushes the TLBs, global entries
         // included. The PAT MSR exists (CPUID). Interrupts are masked between
-        // the steps.
+        // the steps. A move to or from a control register leaves the arithmetic
+        // flags undefined (SDM vol. 2B, MOV), so none claims `preserves_flags`.
         unsafe {
             let cr0: u64;
             let cr4: u64;
-            core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
-            core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+            core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+            core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
             let no_fill = (cr0 | 1 << 30) & !(1 << 29);
-            core::arch::asm!("mov cr0, {}", in(reg) no_fill, options(nostack, preserves_flags));
+            core::arch::asm!("mov cr0, {}", in(reg) no_fill, options(nostack));
             core::arch::asm!("wbinvd", options(nostack, preserves_flags));
             flush_tlb(cr4);
             Msr::new(IA32_PAT).write(LAYOUT);
             core::arch::asm!("wbinvd", options(nostack, preserves_flags));
             flush_tlb(cr4);
-            core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags));
+            core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nostack));
             if Msr::new(IA32_PAT).read() == LAYOUT && cpu < 64 {
                 PROGRAMMED.fetch_or(1 << cpu, Ordering::AcqRel);
             }
@@ -76,10 +77,10 @@ pub fn program(cpu: usize) {
 unsafe fn flush_tlb(cr4: u64) {
     const PGE: u64 = 1 << 7;
     if cr4 & PGE != 0 {
-        core::arch::asm!("mov cr4, {}", in(reg) cr4 & !PGE, options(nostack, preserves_flags));
-        core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
+        core::arch::asm!("mov cr4, {}", in(reg) cr4 & !PGE, options(nostack));
+        core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack));
     } else {
-        core::arch::asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack, preserves_flags));
+        core::arch::asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
     }
 }
 
@@ -91,7 +92,7 @@ pub fn flush_after_type_change() {
         // SAFETY: WBINVD and a TLB flush of this CPU, with its own CR4.
         unsafe {
             let cr4: u64;
-            core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+            core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
             core::arch::asm!("wbinvd", options(nostack, preserves_flags));
             flush_tlb(cr4);
         }

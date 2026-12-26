@@ -767,6 +767,10 @@ impl core::ops::IndexMut<usize> for PageTable {
 // FrameAllocator trait
 // =============================================================================
 
+/// The trait of the same name in the `x86_64` crate, with its contract.
+///
+/// # Safety
+/// `allocate_frame` returns only frames that nothing uses, each to one caller.
 pub unsafe trait FrameAllocator<S = Size4KiB> {
     fn allocate_frame(&mut self) -> Option<PhysFrame<S>>;
 }
