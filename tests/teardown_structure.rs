@@ -4489,8 +4489,6 @@ const RETURN_LEASE_DEFINITION: &[(&str, &str, usize)] = &[
 const RETURN_LEASE_PRODUCTION_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_frame", 1),
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_leaf_frame", 1),
-    // #583: a dropped GuardedStack gives back its user stack's external leaves.
-    ("kernel/src/memory/frame_allocator.rs", "fn release_external_leaf_frame", 1),
     // E1-6: a slab page goes back with no logging, under its cache lock.
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_slab_frame", 1),
     // E1-8: a contiguous run whose claim is refused part way returns the

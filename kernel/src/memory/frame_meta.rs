@@ -41,8 +41,8 @@ pub const ST_FREE: u32 = 2;
 const ST_UNTRACKED: u32 = 3;
 pub const STATE_MASK: u32 = 0b11;
 const GENERATION_MASK: u32 = 0x3fff_ffff;
-/// `leaf_refs` of a frame whose mappings its owner holds outside process
-/// page tables (`mark_external`).
+/// `leaf_refs` of a frame that its owner keeps for good and whose mappings are
+/// not counted (`mark_external`).
 pub const LEAF_EXTERNAL: u32 = u32::MAX;
 const NO_FRAME: u64 = u64::MAX;
 
@@ -593,11 +593,16 @@ impl FrameMetaMap {
     /// The return and a mapping acquire each write their own word and then
     /// read the other's, the four operations `SeqCst`: this step writes the state word
     /// and `free_finish` reads `leaf_refs`; `leaf_count` writes `leaf_refs`
-    /// and `leaf_confirm` reads the state word. So at least one side sees the
-    /// other: the acquire backs out of a free frame, or the return finds the
+    /// and `leaf_confirm` reads the state word. So at least one side reads what
+    /// the other wrote or a later value (A4 in docs/UNSAFE.md): the acquire
+    /// backs out of a free frame, or the return finds the
     /// reference and moves the frame back (the store-then-load pattern of Dekker's
     /// mutual exclusion, Dijkstra EWD123, 1965; Lamport 1979 defines the
     /// sequential-consistency order it needs).
+    ///
+    /// Until `free_finish` the frame reads free although its owner may keep
+    /// it, and a claim would succeed. It is on no free list then, and only
+    /// a frame just taken off one is claimed (I3).
     pub fn free_begin(&self, pfn: u64, generation: Option<u32>) -> Result<FreeStep, ReturnOutcome> {
         let meta = self.entry(pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
         loop {
@@ -747,8 +752,11 @@ impl FrameMetaMap {
         self.entry(pfn).map_or(0, FrameMeta::leaf_refs)
     }
 
-    /// Mark a live frame as held outside process page tables. `Ok(false)`
-    /// means the frame is not allocator memory.
+    /// Mark a live frame that nothing maps as one whose mappings are not
+    /// counted. Nothing takes the mark away, so the frame is never given back
+    /// (I9 in docs/UNSAFE.md): a return could not know about a mapping, or
+    /// about one that `acquire_leaf` has allowed and that is not in its table
+    /// yet. `Ok(false)` means the frame is not allocator memory.
     pub fn mark_external(&self, pfn: u64) -> Result<bool, &'static str> {
         let Some(meta) = self.entry(pfn) else {
             return Ok(false);
@@ -772,15 +780,6 @@ impl FrameMetaMap {
                 return Ok(true);
             }
         }
-    }
-
-    /// Clear an external mark so the frame can be returned.
-    pub fn clear_external(&self, pfn: u64) -> Result<(), ReturnOutcome> {
-        let meta = self.entry(pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
-        meta.leaf_refs
-            .compare_exchange(LEAF_EXTERNAL, 0, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| ReturnOutcome::RefusedLiveLeaf)
     }
 
     /// Claim the 2^order frames of a block the buddy handed out at `pfn`,

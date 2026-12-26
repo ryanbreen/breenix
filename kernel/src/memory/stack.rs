@@ -37,7 +37,7 @@ pub struct GuardedStack {
     privilege: ThreadPrivilege,
     /// Physical frames backing the stack, in ascending virtual-page order:
     /// page `i` of the stack is `frames[i]`. A user stack's frames are each
-    /// registered as an external leaf. Dropping the stack returns them.
+    /// registered as an external leaf. Dropping a kernel stack returns them.
     frames: alloc::vec::Vec<PhysFrame>,
 }
 
@@ -301,22 +301,20 @@ impl GuardedStack {
         true
     }
 
-    /// Give back one of a stack's frames: a user stack's through its external
-    /// leaf mark, any other directly.
+    /// Give back one of a kernel stack's frames. A user stack's is an external
+    /// leaf, whose mappings nothing counts, so it is kept for good. No caller
+    /// makes a user stack here: a process's stack is pages that its page table
+    /// owns (`process_memory::map_new_user_stack`).
     fn return_frame(privilege: ThreadPrivilege, frame: PhysFrame) {
-        if privilege == ThreadPrivilege::User {
-            let _ = crate::memory::frame_allocator::release_external_leaf_frame(frame);
-        } else {
+        if privilege == ThreadPrivilege::Kernel {
             crate::memory::frame_allocator::deallocate_frame(frame);
         }
     }
 }
 
 impl Drop for GuardedStack {
-    /// Return the stack's frames (issue #583). The owner drops a stack once
-    /// its thread is done with it and, for a user stack, after the process
-    /// page tables that mapped it are gone, since a table drops an external
-    /// leaf's mapping without returning the frame.
+    /// Return a kernel stack's frames (issue #583). The owner drops a stack
+    /// once its thread is done with it.
     fn drop(&mut self) {
         for (index, frame) in core::mem::take(&mut self.frames).into_iter().enumerate() {
             if self.unmap_stack_page(index, frame) {

@@ -67,12 +67,12 @@ on.x86_64 = { from = "x86_64 0.15.4, structures::paging::FrameAllocator, Safety:
 on.aarch64 = { from = "kernel/src/memory/arch_stub.rs, FrameAllocator, Safety (our own trait)", backed = ["argued"] }
 
 [A4]
-say = "When two processors each write a word of their own and then read the other's, all four SeqCst, at least one reads what the other wrote."
-on.x86_64 = { from = "core::sync::atomic, Ordering::SeqCst, and C++20 [atomics.order]: one total order of all SeqCst operations", backed = ["argued"] }
-on.aarch64 = { from = "core::sync::atomic, Ordering::SeqCst, and C++20 [atomics.order]: one total order of all SeqCst operations", backed = ["argued"] }
+say = "When two processors each write a word of their own and then read the other's, all four SeqCst, at least one reads what the other wrote, or what a later write of that word left there."
+on.x86_64 = { from = "core::sync::atomic, Ordering::SeqCst, and C++20 [atomics.order]: one total order of all SeqCst operations, in which a read gives the last write before it or a later one", backed = ["argued"] }
+on.aarch64 = { from = "core::sync::atomic, Ordering::SeqCst, and C++20 [atomics.order]: one total order of all SeqCst operations, in which a read gives the last write before it or a later one", backed = ["argued"] }
 
 [I1]
-say = "A page that a boot builder takes out of the range set is in no range of the set afterwards, and is not taken again."
+say = "A page that a boot builder took out of the range set, and that `restore_carved_page` has not put back, is in no range of the set and is not taken again."
 owner = "boot_ranges.rs"
 state = ["RangeSet"]
 breakers = ["append_page", "grow", "insert", "insert_raw", "replace", "remove", "carve", "carve_mapped_page", "restore_carved_page", "retain_below", "release_pending", "build", "arm64_direct_map.rs::extend"]
@@ -81,7 +81,8 @@ backed = [
   "proved: Kani a_rounded_range_holds_only_whole_pages, every range",
   "tested: uefi_handoff.rs::every_map_of_three_short_ranges_gives_each_page_once, every map of three ranges within six pages",
   "tested: uefi_handoff.rs::fragmented_x86_ranges_grow_and_carve_the_highest_aligned_fit, one set of two storage pages",
-  "argued: longer sets, and the pages that arm64_direct_map gives back when it runs short",
+  "tested: uefi_handoff.rs::e1_2_tables_cover_only_ram_with_minimal_leaves_or_leave_the_low_pool, one direct map that runs short and puts back the 3 pages it took",
+  "argued: longer sets, and that only `extend` puts pages back, before any of them is a table, so no page that a use of unsafe keeps is among them",
 ]
 
 [I2]
@@ -93,34 +94,36 @@ rests = ["I3", "I8"]
 backed = [
   "tested: buddy_zones.rs::every_short_sequence_gives_each_frame_one_owner, every sequence of 3 operations with 2 classes and of 4 allocations or frees, on every range within 8 frames",
   "tested: buddy_zones.rs::invariants_hold_after_each_of_100000_operations_seed_e1080010, one random sequence over 1,024 frames, two zones, and two page caches",
-  "proved: Kani a_block_cut_from_a_range_is_aligned_and_inside, every range",
-  "proved: Kani the_order_of_a_run_is_the_smallest_that_holds_it, every length",
+  "proved: Kani a_block_cut_from_a_range_is_aligned_and_inside, every range that is not empty",
+  "proved: Kani the_order_of_a_run_is_the_smallest_that_holds_it, every length but 0, which `take_run` refuses first",
   "argued: blocks of 2 MiB and more in every order, and that each caller returns the block it got",
 ]
 
 [I3]
-say = "From its claim to its return a frame's state is Allocated, and nobody can claim it in between."
+say = "A claimed frame is not claimed again until a return of it has succeeded, and its state is Allocated in between, except while a return is at work: that sets it to Free, and sets it back when it is refused."
 owner = "frame_meta.rs"
 state = ["FrameMeta::state_gen"]
-breakers = ["claim", "claim_block", "free_begin", "free_finish", "retire", "transition_block", "split_block", "build"]
+breakers = ["claim", "claim_block", "free_begin", "free_finish", "retire", "transition_block", "split_block", "build", "frame_allocator.rs::allocate_claimed", "frame_allocator.rs::allocate_frames_ahead", "frame_allocator.rs::allocate_run", "frame_allocator.rs::alloc_pages", "frame_allocator_tests.rs::stale_lease_fixture"]
 rests = ["I5"]
 backed = [
   "proved: Kani a_claimed_frame_was_free_and_unmapped, one claim alone, from every value of the state and the mapping count",
   "proved: Kani a_returned_frame_was_allocated_and_unmapped, one return alone, from every value of the state, the count, the flags, and the order",
+  "proved: Kani a_return_that_finds_a_mapping_puts_the_frame_back, one return alone, from every value of the state and the count, and every count that it finds after the first step",
   "argued: two claims at once, where one compare_exchange wins",
+  "argued: a claim while a return is at work, which the state would allow. The five callers claim only frames that they just took off a free list, and such a frame is on none",
 ]
 
 [I4]
 say = "A frame is not given back while its count of page table mappings is above 0."
 owner = "frame_meta.rs"
 state = ["FrameMeta::leaf_refs", "FrameMeta::state_gen"]
-breakers = ["free_begin", "free_finish", "leaf_observe", "leaf_count", "leaf_confirm", "acquire_leaf", "decref_leaf", "mark_external", "clear_external", "claim"]
+breakers = ["free_begin", "free_finish", "leaf_observe", "leaf_count", "leaf_confirm", "acquire_leaf", "decref_leaf", "mark_external", "claim"]
 rests = ["A4"]
 backed = [
   "tested: buddy_zones.rs::a_mapping_racing_a_frame_return_has_one_winner_in_10_orders, every order of whole steps",
   "tested: buddy_zones.rs::a_mapping_racing_a_block_return_has_one_winner, two orders",
   "tested: buddy_zones.rs::a_delayed_acquire_does_not_attach_to_the_next_allocation, one order",
-  "argued: the orders of the single loads and stores inside a step, and that every process mapping is counted before it is in a table",
+  "argued: the orders of the single loads and stores inside a step, the later writes that A4 allows, and that every process mapping is counted before it is in a table",
 ]
 
 [I5]
@@ -215,14 +218,16 @@ breakers = [
 backed = ["argued"]
 
 [I9]
-say = "A frame marked external is given back only after no process page table maps it."
-owner = "callers of register_external_leaf_frame, release_external_leaf_frame"
-breakers = [
-  "memory/frame_allocator.rs",
-  "memory/stack.rs",
-  "time/user_clock.rs",
+say = "A frame that is marked external is never given back."
+owner = "frame_meta.rs"
+state = ["FrameMeta::leaf_refs"]
+breakers = ["mark_external", "claim", "free_begin", "free_finish", "check_block", "transition_block", "leaf_count", "leaf_confirm", "decref_leaf", "build"]
+backed = [
+  "proved: Kani a_returned_frame_was_allocated_and_unmapped, one return alone, from every value of the state, the count, the flags, and the order",
+  "proved: Kani an_external_mark_stays, each other operation alone on one frame, from every value of its other words",
+  "tested: buddy_zones.rs::a_delayed_acquire_does_not_attach_to_the_next_allocation, one mapping that comes late",
+  "argued: operations at once. `leaf_confirm` takes off only what `leaf_count` added, and a frame with a count refuses the mark",
 ]
-backed = ["argued"]
 
 [I10]
 say = "The ranges given to the boot builders hold no page of the kernel's image, its boot stacks, its boot page tables, or the device tree."
@@ -259,13 +264,25 @@ the next change to one of those files can end it.
 that was freed. The drivers keep the frames for good when they cannot tell that
 the device has stopped. We read each path that does free one.
 
-**Mappings that are not counted (I9).** User stacks that the kernel makes and the
-page with the clock are marked external. For them the allocator cannot see
-whether a table still maps the frame.
+**Mappings that are not counted (I9).** The page with the clock is marked
+external, and the allocator cannot see which tables map it. To wait until none
+does would not be enough: a processor could have been allowed to map the frame and
+not have done it yet. So nothing takes the mark away. A frame marked by mistake is
+lost, and is not given to somebody else. The clock's frame is the only one marked
+today.
+
+**A return at work (I3).** Between its two steps a return has set the frame to
+Free, and it may still be refused. In that time the state would let anybody claim
+the frame. What prevents it is that only frames from a free list are claimed. A
+mapping that is dropped in that time is not counted down, and the frame is lost.
 
 **The race of a return with a mapping (I4).** The tests run the steps of the two
 in every order, each step whole. The step that ends a return is a loop of loads
-and exchanges, and no test stops between those.
+and exchanges, and no test stops between those. A4 also lets one side read a later
+value than the one that the other wrote. A later state is Free again, or Allocated
+from the same return, which then reads the count once more, or a later claim's,
+with another generation. A later count has the other mappings in it, and each of
+them takes off only what it added.
 
 **Interrupts.** The zone locks and the page caches' locks are taken with
 interrupts masked, and a handler that needs a frame waits for no lock that its

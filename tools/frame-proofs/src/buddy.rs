@@ -17,12 +17,14 @@ fn a_block_cut_from_a_range_is_aligned_and_inside() {
     }
 }
 
-/// `take_run` asks for the smallest block that holds the run.
+/// `take_run` asks for the smallest block that holds the run. It has refused a
+/// run of 0 before. The order of more than 2^63 frames is 64, so the block's
+/// size needs a wider number.
 #[kani::proof]
 fn the_order_of_a_run_is_the_smallest_that_holds_it() {
     let count: u64 = kani::any();
-    kani::assume(count != 0 && count <= 1 << 63);
+    kani::assume(count != 0);
     let order = ceil_log2(count);
-    assert!(1u64 << order >= count);
-    assert!(order == 0 || 1u64 << (order - 1) < count);
+    assert!(1u128 << order >= count.into());
+    assert!(order == 0 || 1u128 << (order - 1) < count.into());
 }

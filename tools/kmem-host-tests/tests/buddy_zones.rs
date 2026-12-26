@@ -949,7 +949,8 @@ fn a_mapping_racing_a_frame_return_has_one_winner_in_10_orders() {
 /// A mapping acquire that observed a frame live, then stalled while the
 /// frame was returned and handed to a new owner, does not attach to the new
 /// allocation: its confirm fails and its count is backed out, whether the
-/// new owner keeps the frame counted or marks it external.
+/// new owner keeps the frame counted or marks it external. A frame marked
+/// external is never given back.
 #[test]
 fn a_delayed_acquire_does_not_attach_to_the_next_allocation() {
     let world = one_zone(1024, Mobility::Movable);
@@ -969,7 +970,9 @@ fn a_delayed_acquire_does_not_attach_to_the_next_allocation() {
         assert_eq!((meta.state(), meta.generation()), (ST_ALLOCATED, second));
         if external {
             assert_eq!(meta.leaf_refs(), frame_meta::LEAF_EXTERNAL);
-            assert_eq!(world.map.clear_external(pfn), Ok(()));
+            assert_eq!(world.map.retire(pfn, second), ReturnOutcome::RefusedLiveLeaf);
+            assert_eq!((meta.state(), meta.leaf_refs()), (ST_ALLOCATED, frame_meta::LEAF_EXTERNAL));
+            continue;
         }
         assert_eq!(meta.leaf_refs(), 0, "external {external}: the stale count was not backed out");
         assert_eq!(world.map.retire(pfn, second), ReturnOutcome::Returned);

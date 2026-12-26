@@ -483,7 +483,8 @@ pub fn is_oom_simulation_active() -> bool {
 }
 
 /// Register allocator-backed memory that remains owned outside process page
-/// tables. Mapping code does not choose this class: the owning allocator site
+/// tables, for good: a marked frame is never given back (`mark_external`).
+/// Mapping code does not choose this class: the owning allocator site
 /// marks the frame before any user descriptor can be published.
 pub(crate) fn register_external_leaf_frame(frame: PhysFrame) -> Result<(), &'static str> {
     let Some(meta) = frame_meta() else {
@@ -494,21 +495,6 @@ pub(crate) fn register_external_leaf_frame(frame: PhysFrame) -> Result<(), &'sta
     } else {
         Err("external leaf frame is outside allocator memory")
     }
-}
-
-/// Return a frame `register_external_leaf_frame` marked. Its owner calls this
-/// once the process page tables that mapped the frame are gone: a table drops
-/// an external leaf's mapping without returning the frame. Those mappings are
-/// not counted, so nothing here can refuse a return that comes too early (I9
-/// in docs/UNSAFE.md).
-pub(crate) fn release_external_leaf_frame(frame: PhysFrame) -> ReturnOutcome {
-    let cleared = frame_meta().map_or(Err(ReturnOutcome::RefusedUntracked), |meta| {
-        meta.clear_external(pfn(frame))
-    });
-    if let Err(outcome) = cleared {
-        return counted(outcome);
-    }
-    return_lease(current_lease_for_frame(frame))
 }
 
 /// The metadata entry of an allocated frame, whose page-cache descriptor

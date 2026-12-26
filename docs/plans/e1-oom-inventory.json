@@ -4617,6 +4617,28 @@
    "reason": "No allocating call remains in return_lease."
   },
   {
+   "file": "kernel/src/memory/frame_allocator.rs",
+   "owner": "E1-4",
+   "error": "none: without the table each CPU takes the shared path",
+   "rollback": "nothing to roll back: the table is not published",
+   "functions": [
+    "init_cpu_page_caches"
+   ],
+   "status": "converted",
+   "reason": "The extend follows a try_reserve_exact of one slot for each CPU."
+  },
+  {
+   "file": "kernel/src/memory/frame_meta.rs",
+   "owner": "E1-4",
+   "error": "none: the boot stops when the range set has no page left",
+   "rollback": "nothing to roll back: nothing uses the frames yet",
+   "functions": [
+    "Builder::open"
+   ],
+   "status": "converted",
+   "reason": "The insert is Option::insert, which allocates nothing. The pages come from the range set."
+  },
+  {
    "file": "kernel/src/memory/heap_index.rs",
    "owner": "E1-12",
    "error": "ENOMEM",

@@ -248,6 +248,7 @@ impl RangeSet {
         Err(RangeError::NoFit)
     }
 
+    /// Put back a page that `carve_mapped_page` took and that nothing uses.
     #[cfg(any(target_arch = "aarch64", test))]
     pub(super) fn restore_carved_page(&mut self, phys: u64) {
         self.insert_raw(Entry { range: PhysRange::new(phys, phys + PAGE_SIZE), pending: false });
