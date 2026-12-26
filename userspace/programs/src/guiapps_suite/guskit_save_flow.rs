@@ -1,4 +1,5 @@
-//! Finish an interrupted save before sending an ordinary input action.
+//! Finish an interrupted save, which Space on the question's Replace starts, before sending an
+//! ordinary input action.
 use libuitest::input::Modifier;
 use serde_json::Value;
 
@@ -20,7 +21,7 @@ pub(super) fn finish(
     disarm_recovery: impl FnOnce(),
     mut phase: impl FnMut(&str),
 ) -> Result<(), String> {
-    let key_result = app.key_wait_node(31, &[Modifier::Ctrl], "status", |value| {
+    let key_result = app.key_wait_node(57, &[], "status", |value| {
         value["dirty"] == true
             && value["message"]
                 .as_str()

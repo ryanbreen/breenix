@@ -1,23 +1,41 @@
 //! File work starts only after the requesting input's busy frame commits.
-use super::{canvas::Canvas, save_barrier};
+//!
+//! A save writes over a file only after the user has agreed to replace that very file, and the
+//! old one goes to the versions folder first (`versions`). Any other file it finds at its path,
+//! also one another machine puts there while it runs, stays, and the save comes back as `Exists`.
+use super::{canvas::Canvas, save_barrier, versions::{self, Publish, Seen, Stat}};
 use breengel::job::Job;
+use libbreenix::atomic_file::{SaveResult, StdOperations};
 use std::path::{Path, PathBuf};
 
 #[path = "files.rs"]
 mod files;
+/// The bytes of the file `name` that holds `image`.
+pub fn encode(name: &str, image: &Canvas) -> Result<Vec<u8>, String> {
+    let (width, height) = image.dimensions();
+    files::encode(name, image, width, height)
+}
 
+/// What a save does about a file at its path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// Leave it, and ask, unless it holds this very drawing.
+    Ask,
+    /// The user agreed to replace this one.
+    Replace(Seen),
+    /// Leave it, and save under the next free name.
+    KeepBoth,
+}
 pub enum Request {
-    Save { path: Option<PathBuf>, image: Canvas, width: usize, height: usize },
-    /// Save to a path the picker chose; `replace` is whether the user agreed to replace a file
-    /// there. Without it, a file already there is kept.
-    SaveTo { path: PathBuf, image: Canvas, width: usize, height: usize, replace: bool },
+    /// Save to `path`, or for a drawing with no name to the first free "untitled-1.png".
+    Save { path: Option<PathBuf>, image: Canvas, width: usize, height: usize, over: Over },
     Open(PathBuf),
 }
 pub enum Completion {
     Saved { path: PathBuf, clean: [u8; 32] },
     Opened { path: PathBuf, image: Canvas, message: String },
-    /// A new save found a file at its path, which it left alone: ask before replacing it.
-    Exists(PathBuf),
+    /// Another file is at the save's path, and was left alone: ask what to do about it.
+    Exists { path: PathBuf, seen: Seen },
 }
 const OPENING: &str = "Loading";
 impl Request {
@@ -26,7 +44,7 @@ impl Request {
     pub fn run(self) -> Result<Completion, String> {
         let what = match &self {
             Self::Open(_) => None,
-            Self::Save { path: Some(path), .. } | Self::SaveTo { path, .. } => Some(format!("Save {}", path.display())),
+            Self::Save { path: Some(path), .. } => Some(format!("Save {}", path.display())),
             Self::Save { path: None, .. } => Some("Save".into()),
         };
         let Some(what) = what else { return self.perform() };
@@ -39,82 +57,83 @@ impl Request {
                 let (image, message) = files::decode(&path.to_string_lossy(), &bytes, 0, 0)?;
                 Ok(Completion::Opened { path, image, message: message.unwrap_or_default() })
             }
-            Self::SaveTo { path, image, width, height, replace } => {
+            Self::Save { path, image, width, height, over } => {
+                let named = path.is_some();
+                let path = path.unwrap_or_else(|| {
+                    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join("untitled-1.png")
+                });
                 let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
-                // A new file is created by this save alone and written through that handle, so a
-                // file another writer puts at the name, before or during the save, is left
-                // as it is; the save then asks, as for a file the listing showed.
-                if !replace {
-                    let file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                        Ok(file) => file,
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(Completion::Exists(path)),
-                        Err(e) => return Err(e.to_string()),
-                    };
-                    return Ok(if write_created(file, &path, &bytes)? {
-                        Completion::Saved { path, clean: image.digest() }
-                    } else {
-                        Completion::Exists(path)
-                    });
+                let drawing = Drawing { image, width, height, bytes };
+                match over {
+                    Over::Ask if named => drawing.save(path, None),
+                    Over::Replace(seen) => drawing.save(path, Some(seen)),
+                    // Each try refuses a taken name, so a name another writer takes meanwhile is
+                    // passed over too.
+                    Over::Ask | Over::KeepBoth => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let first = (!named).then(|| name.clone()).into_iter();
+                        let untitled = (2u64..).map(|n| format!("untitled-{n}.png")).take_while(|_| !named);
+                        for name in first.chain(untitled).chain(versions::next_names(&name)) {
+                            let path = path.with_file_name(name);
+                            if path.symlink_metadata().is_ok() { continue; }
+                            if let Some(saved) = drawing.publish(&path, &path, None)? { return Ok(saved); }
+                        }
+                        Err("no free file name".into())
+                    }
                 }
-                match save_barrier::save(&path, &bytes) {
-                    libbreenix::atomic_file::SaveResult::Saved => Ok(Completion::Saved { path, clean: image.digest() }),
-                    libbreenix::atomic_file::SaveResult::Failed(e) | libbreenix::atomic_file::SaveResult::Unconfirmed(e) => Err(e.to_string()),
-                }
-            }
-            Self::Save { path: Some(path), image, width, height } => {
-                let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
-                match save_barrier::save(&path, &bytes) {
-                    libbreenix::atomic_file::SaveResult::Saved => Ok(Completion::Saved { path, clean: image.digest() }),
-                    libbreenix::atomic_file::SaveResult::Failed(e) | libbreenix::atomic_file::SaveResult::Unconfirmed(e) => Err(e.to_string()),
-                }
-            }
-            Self::Save { path: None, image, width, height } => {
-                // Reserve the first free name atomically, retaining existing drawings.
-                use std::io::Write;
-                let bytes = files::encode("untitled.png", &image, width, height)?;
-                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-                for n in 1u64.. {
-                    let path = home.join(format!("untitled-{n}.png"));
-                    let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                        Ok(file) => file,
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                        Err(e) => return Err(e.to_string()),
-                    };
-                    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-                    drop(file);
-                    if let Err(e) = result { let _ = std::fs::remove_file(&path); return Err(e.to_string()); }
-                    std::fs::File::open(&home).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
-                    return Ok(Completion::Saved { path, clean: image.digest() });
-                }
-                Err("no free untitled filename".into())
             }
         }
     }
 }
 
-/// Writes a new file through the handle that created it, then reports whether `path` still names
-/// that file. False means another writer's file took the name, and it was left as it is. A share
-/// whose file numbers follow the name is checked by size as well.
-fn write_created(mut file: std::fs::File, path: &Path, bytes: &[u8]) -> Result<bool, String> {
-    use std::{io::Write, os::unix::fs::MetadataExt};
-    let holds = |file: &std::fs::File| -> std::io::Result<bool> {
-        let (open, named) = (file.metadata()?, std::fs::symlink_metadata(path)?);
-        Ok((open.dev(), open.ino(), open.len()) == (named.dev(), named.ino(), named.len()))
-    };
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        if holds(&file).unwrap_or(false) { let _ = std::fs::remove_file(path); }
-        return Err(e.to_string());
+/// A drawing on its way to a file.
+struct Drawing { image: Canvas, width: usize, height: usize, bytes: Vec<u8> }
+impl Drawing {
+    /// Save to `path`, replacing only the file there that the user agreed to replace.
+    fn save(&self, path: PathBuf, seen: Option<Seen>) -> Result<Completion, String> {
+        // A link keeps its name, and the file it leads to is the one saved.
+        let file = if path.is_symlink() { std::fs::canonicalize(&path).map_err(|e| e.to_string())? } else { path.clone() };
+        if seen.is_none() {
+            if let Some(found) = self.found(&path, &file)? { return Ok(found); }
+        }
+        match self.publish(&path, &file, seen)? {
+            Some(saved) => Ok(saved),
+            None => self.found(&path, &file)?.ok_or_else(|| "another program is changing this file; save again".into()),
+        }
     }
-    match holds(&file) {
-        Ok(true) => {}
-        Ok(false) => return Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("{} was moved or removed during the save", path.display())),
-        Err(e) => return Err(e.to_string()),
+    /// Write to `file`, called `path` by the user; `None` if a file they did not agree to replace
+    /// is there.
+    fn publish(&self, path: &Path, file: &Path, seen: Option<Seen>) -> Result<Option<Completion>, String> {
+        let when = breengel::local_time::in_file_name(breengel::local_time::now());
+        let mut publish = Publish::new(StdOperations, seen, when);
+        match save_barrier::save(&mut publish, file, &self.bytes) {
+            SaveResult::Saved => Ok(Some(self.saved(path))),
+            SaveResult::Failed(_) if publish.taken => Ok(None),
+            SaveResult::Failed(e) | SaveResult::Unconfirmed(e) => Err(e.to_string()),
+        }
     }
-    drop(file);
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::File::open(dir).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
-    Ok(true)
+    fn saved(&self, path: &Path) -> Completion { Completion::Saved { path: path.into(), clean: self.image.digest() } }
+    /// What is at `file`: nothing, this very drawing, which is then saved already, or another.
+    fn found(&self, path: &Path, file: &Path) -> Result<Option<Completion>, String> {
+        /// A file larger than this is no drawing of ours, and is not read to compare it.
+        const LARGEST: u64 = 64 << 20;
+        let there = match std::fs::metadata(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            there => there.map_err(|e| e.to_string())?,
+        };
+        if !there.is_file() { return Err("this name belongs to a folder or a device".into()); }
+        let path = path.to_path_buf();
+        if there.len() > LARGEST { return Ok(Some(Completion::Exists { path, seen: Stat::of(file).map_err(|e| e.to_string())?.seen() })); }
+        let bytes = match std::fs::read(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            bytes => bytes.map_err(|e| e.to_string())?,
+        };
+        // Another program's encoding of the same picture is the same drawing.
+        let same = bytes == self.bytes || files::decode(&path.to_string_lossy(), &bytes, 0, 0)
+            .is_ok_and(|(image, _)| image.dimensions() == (self.width, self.height) && image.pixels() == self.image.pixels());
+        if same { return Ok(Some(self.saved(&path))); }
+        Ok(Some(Completion::Exists { path, seen: Seen::Bytes(libbreenix::crypto::sha256::sha256(&bytes)) }))
+    }
 }
 
 #[derive(Default)]
@@ -159,23 +178,88 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    /// Another writer renames its file onto the name after this save created it and before the
-    /// save writes: the other file is kept, and the save reports that the name is taken.
+    use super::*;
+    use super::super::versions::FOLDER;
+
+    fn listed(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).filter(|e| e.path().is_file())
+            .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap())).collect();
+        files.sort();
+        files
+    }
+    /// The one file kept in `dir`'s versions folder, as (name's start, its bytes).
+    fn versions(dir: &Path) -> Vec<Vec<u8>> {
+        listed(&dir.join(FOLDER)).into_iter().map(|(name, bytes)| {
+            assert!(name.starts_with("cat (") && name.ends_with(".png"), "{name}");
+            bytes
+        }).collect()
+    }
+
+    /// A save finds the other machine's file, asks, and replaces only the file it asked about; every
+    /// drawing that had the name is kept.
     #[test]
-    fn a_new_save_keeps_a_file_renamed_onto_its_name_after_creating_it() {
-        let dir = std::env::temp_dir().join(format!("guskit-new-save-{}", std::process::id()));
+    fn a_save_replaces_only_the_file_it_asked_about_and_keeps_every_other() {
+        let dir = std::env::temp_dir().join(format!("guskit-replace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("drawing.png");
-        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-        std::fs::write(dir.join("other"), b"other").unwrap();
-        std::fs::rename(dir.join("other"), &path).unwrap();
-        assert_eq!(super::write_created(created, &path, b"\x89PNG ours"), Ok(false));
-        assert_eq!(std::fs::read(&path).unwrap(), b"other");
-        let fresh = dir.join("fresh.png");
-        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&fresh).unwrap();
-        assert_eq!(super::write_created(created, &fresh, b"\x89PNG ours"), Ok(true));
-        assert_eq!(std::fs::read(&fresh).unwrap(), b"\x89PNG ours");
+        let path = dir.join("cat.png");
+        let picture = |x: i32| { let mut c = Canvas::new(8, 8); c.pencil(&[(x, 1)], [9, 9, 9]); c };
+        let save = |x: i32, over: Over| Request::Save { path: Some(path.clone()), image: picture(x), width: 8, height: 8, over }.run();
+        let bytes = |x: i32| files::encode("cat.png", &picture(x), 8, 8).unwrap();
+        let exists = |result: Result<Completion, String>| match result { Ok(Completion::Exists { seen, .. }) => seen, _ => panic!("the save did not ask") };
+        let saved = |result: Result<Completion, String>| match result { Ok(Completion::Saved { path, .. }) => path, Err(e) => panic!("{e}"), _ => panic!("asked") };
+
+        saved(save(1, Over::Ask));
+        let written = Stat::of(&path).unwrap();
+        saved(save(1, Over::Ask));
+        assert_eq!(Stat::of(&path).unwrap(), written, "the same drawing is not written again");
+
+        let seen = exists(save(2, Over::Ask));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes(1));
+        // The other machine saves while the question is open: Replace was not about that file.
+        std::fs::write(&path, bytes(3)).unwrap();
+        let seen_now = exists(save(2, Over::Replace(seen)));
+        assert_eq!((listed(&dir), dir.join(FOLDER).exists()), (vec![("cat.png".into(), bytes(3))], false));
+        saved(save(2, Over::Replace(seen_now)));
+        assert_eq!((listed(&dir), versions(&dir)), (vec![("cat.png".into(), bytes(2))], vec![bytes(3)]));
+
+        // The listing's file, by its size and time.
+        let there = std::fs::metadata(&path).unwrap();
+        let modified = std::os::unix::fs::MetadataExt::mtime(&there);
+        exists(save(4, Over::Replace(Seen::Listed { size: there.len() + 1, modified: Some(modified) })));
+        saved(save(4, Over::Replace(Seen::Listed { size: there.len(), modified: Some(modified) })));
+        let mut kept = versions(&dir);
+        kept.sort();
+        let mut both = vec![bytes(2), bytes(3)];
+        both.sort();
+        assert_eq!((listed(&dir), kept), (vec![("cat.png".into(), bytes(4))], both));
+
+        assert_eq!(saved(save(5, Over::KeepBoth)), dir.join("cat 2.png"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes(4));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Both machines save the same new name at once: the second to finish finds the first's file.
+    /// And with no versions folder to be had, the save stops, the old file as it was.
+    #[test]
+    fn a_name_taken_during_the_save_is_kept_and_no_folder_means_no_save() {
+        let dir = std::env::temp_dir().join(format!("guskit-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cat.png");
+        let mut ops = Publish::new(StdOperations, None, "now".into());
+        let (temp, _) = libbreenix::atomic_file::Operations::create_temp(&mut ops, &path).unwrap();
+        std::fs::write(&path, b"theirs").unwrap();
+        assert!(libbreenix::atomic_file::Operations::rename(&mut ops, &temp, &path).is_err() && ops.taken);
+        std::fs::remove_file(temp).unwrap();
+        assert_eq!(listed(&dir), [("cat.png".into(), b"theirs".to_vec())]);
+
+        std::fs::write(dir.join(FOLDER), b"a file has the folder's name").unwrap();
+        let before = listed(&dir);
+        let seen = Seen::Bytes(libbreenix::crypto::sha256::sha256(b"theirs"));
+        let result = Request::Save { path: Some(path), image: Canvas::new(8, 8), width: 8, height: 8, over: Over::Replace(seen) }.run();
+        assert!(result.err().is_some_and(|e| e.contains("cat.png") && e.contains(FOLDER)));
+        assert_eq!(listed(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

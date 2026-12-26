@@ -224,14 +224,6 @@ pub fn shortcuts() -> CaseResult {
 }
 
 pub fn save_open() -> CaseResult {
-    // Discard a new, unsaved canvas to close the process without ending the
-    // case's single session. Reopening must recover the saved stroke instead.
-    fn close(t: &mut App) -> Result<(), String> {
-        t.key(49, &[Modifier::Ctrl])?;
-        t.key(16, &[Modifier::Ctrl])?;
-        t.wait_node("confirm", |_| true)?;
-        dont_save(t)
-    }
     let files = ["/tmp/a.bmp", "/tmp/a.png"];
     for file in files {
         match std::fs::remove_file(file) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
@@ -246,19 +238,28 @@ pub fn save_open() -> CaseResult {
         t.wait_node("status", |v| v["dirty"] == true)?;
         t.key(31, &[Modifier::Ctrl])?;
         t.wait_node("status", |v| v["dirty"] == false && v["message"] == "Saved")?;
-        close(&mut t)?;
+        t.close_exit()?;
         t.launch_next(argv, title(file))?;
         expect(&mut t, &image)?;
-        close(&mut t)?;
+        t.close_exit()?;
     }
     Ok(t.finish()?)
+}
+
+/// Another drawing, one white pixel.
+const PNG: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,248,255,255,63,0,5,254,2,254,13,239,70,184,0,0,0,0,73,69,78,68,174,66,96,130];
+/// Answer Save's question about a file there with Replace: Tab moves from Keep Both, the default,
+/// round to it, and Space presses it.
+fn replace(t: &mut App) -> Result<(), String> {
+    t.wait_node("replace", |_| true)?;
+    t.key(15, &[])?;
+    t.key(57, &[])
 }
 
 pub fn save_fails_cleanly() -> CaseResult {
     use std::os::unix::fs::PermissionsExt;
     const DIR: &str = "/tmp/guskit-denied";
     const FILE: &str = "/tmp/guskit-denied/a.png";
-    const PNG: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,248,255,255,63,0,5,254,2,254,13,239,70,184,0,0,0,0,73,69,78,68,174,66,96,130];
     match std::fs::remove_dir_all(DIR) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
     std::fs::create_dir_all(DIR).map_err(|e| e.to_string())?;
     std::fs::set_permissions(DIR, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
@@ -268,6 +269,7 @@ pub fn save_fails_cleanly() -> CaseResult {
     stroke(&mut t, 10)?;
     t.wait_node("status", |v| v["dirty"] == true)?;
     t.key(31, &[Modifier::Ctrl])?;
+    replace(&mut t)?;
     t.wait_node("status", |v| v["dirty"] == true && v["message"].as_str().is_some_and(|s| !s.is_empty() && s != "Saved"))?;
     if std::fs::read(FILE).map_err(|e| e.to_string())? != PNG { return Err("failed save changed PNG".into()); }
     for entry in std::fs::read_dir(DIR).map_err(|e| e.to_string())? {
@@ -288,8 +290,11 @@ pub fn open_malformed() -> CaseResult {
     stroke(&mut t, 10)?;
     let mut image = Expected::white(); image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
-    // The picker starts in the drawing's folder; once it is listed, Down selects bad.png.
-    t.key(24, &[Modifier::Ctrl])?; t.wait_node("open", |v| v["loading"] == false)?;
+    // Open asks about the unsaved stroke first; Tab and Space answer Don't Save. The picker starts
+    // in the drawing's folder; once it is listed, Down selects bad.png.
+    t.key(24, &[Modifier::Ctrl])?; t.wait_node("confirm", |_| true)?;
+    t.key(15, &[])?; t.key(57, &[])?;
+    t.wait_node("open", |v| v["loading"] == false)?;
     t.key(108, &[])?; t.key(28, &[])?;
     t.wait_node("status", |v| v["message"].as_str().is_some_and(|s| s.starts_with("PNG decode:")))?;
     expect(&mut t, &image)?;
@@ -328,11 +333,39 @@ fn save_as(t: &mut App, path: &str) -> Result<(), String> {
     t.key(28, &[])
 }
 
-fn close_saved(t: &mut App) -> Result<(), String> {
-    t.key(49, &[Modifier::Ctrl])?;
-    t.key(16, &[Modifier::Ctrl])?;
-    t.wait_node("confirm", |_| true)?;
-    dont_save(t)
+/// What a save does when another machine saved on the share: it asks, keeps both by default, and
+/// replaces only the file it asked about, which goes among the versions.
+fn smb_questions(t: &mut App, dir: &str) -> Result<(), String> {
+    let read = |path: &str| std::fs::read(path).map_err(|e| e.to_string());
+    let write = |path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string());
+    let (cat, second, versions) = (format!("{dir}/cat.png"), format!("{dir}/cat 2.png"), format!("{dir}/Gus Kit Versions"));
+    save_as(t, &cat)?;
+    t.wait_node("status", |v| v["file"] == cat && v["message"] == "Saved")?;
+    let ours = read(&cat)?;
+    // The other machine saves; the drawing here did not change, and saving it again asks all the same.
+    write(&cat, PNG)?;
+    t.key(31, &[Modifier::Ctrl])?;
+    t.wait_node("replace", |_| true)?;
+    t.key(28, &[])?;
+    t.wait_node("status", |v| v["file"] == second && v["dirty"] == false && v["message"] == "Saved")?;
+    if read(&cat)? != PNG || read(&second)? != ours { return Err("Keep Both did not keep both".into()); }
+    // Both save at once: theirs lands while the question about ours is open, so it asks again.
+    write(&second, PNG)?;
+    t.key(31, &[Modifier::Ctrl])?;
+    t.wait_node("replace", |_| true)?;
+    let mut theirs = PNG.to_vec();
+    theirs.push(0);
+    write(&second, &theirs)?;
+    replace(t)?;
+    t.wait_node("replace", |_| true)?;
+    if read(&second)? != theirs || std::path::Path::new(&versions).exists() { return Err("Replace took a file it did not ask about".into()); }
+    replace(t)?;
+    t.wait_node("status", |v| v["file"] == second && v["message"] == "Saved")?;
+    let kept = directory_names(&versions)?;
+    let name = kept.first().and_then(|n| n.to_str()).unwrap_or_default();
+    if kept.len() != 1 || !name.starts_with("cat 2 (") || !name.ends_with(").png") { return Err(format!("unexpected versions: {kept:?}")); }
+    if read(&second)? != ours || read(&format!("{versions}/{name}"))? != theirs { return Err("the replaced drawing was not kept".into()); }
+    Ok(())
 }
 
 pub fn smb_save_open() -> CaseResult {
@@ -353,12 +386,13 @@ pub fn smb_save_open() -> CaseResult {
         save_as(&mut t, &file)?;
         t.wait_node("status", |v| v["file"] == file && v["dirty"] == false && v["message"] == "Saved")?;
     }
-    close_saved(&mut t)?;
+    smb_questions(&mut t, &folder.0)?;
+    t.close_exit()?;
     for ext in ["png", "bmp"] {
         let file = format!("{}/drawing.{ext}", folder.0);
         t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
         expect(&mut t, &image)?;
-        close_saved(&mut t)?;
+        t.close_exit()?;
     }
     t.finish()?;
     std::fs::remove_dir_all(&folder.0).map_err(|e| e.to_string())?;
@@ -399,6 +433,7 @@ pub fn smb_save_fails_cleanly() -> CaseResult {
     image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
     t.key(31, &[Modifier::Ctrl])?;
+    replace(&mut t)?;
     t.wait_node("status", |v| v["file"] == FILE && v["dirty"] == true && v["message"].as_str().is_some_and(|s| !s.is_empty() && s != "Saved"))?;
     expect(&mut t, &image)?;
     if directory_names("/mnt/guskit-ro")? != names { return Err("read-only save changed directory entries".into()); }
@@ -460,7 +495,7 @@ pub fn smb_share_gone() -> CaseResult {
     phase("save-done");
     let before = std::fs::read(&file).map_err(|e| e.to_string())?;
     let names = directory_names(&dir)?;
-    close_saved(&mut t)?;
+    t.close_exit()?;
     phase("close-done");
     t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
     t.wait_node("status", |v| v["file"] == file && v["dirty"] == false)?;
@@ -517,6 +552,9 @@ pub fn smb_share_gone() -> CaseResult {
         Ok(())
     });
     phase("interrupted-save-begin");
+    t.key(31, &[Modifier::Ctrl])?;
+    t.wait_node("replace", |_| true)?;
+    t.key(15, &[])?;
     save_flow::finish(&mut t,
         || watcher.join().map_err(|_| "save interruption watcher panicked")?,
         || restart.0 = None,

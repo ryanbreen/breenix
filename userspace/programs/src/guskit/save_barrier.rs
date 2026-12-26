@@ -1,5 +1,5 @@
 //! Deterministic interruption of an app save in a suite-mode boot.
-use libbreenix::atomic_file::{self, Operations, SaveResult, StdOperations};
+use libbreenix::atomic_file::{self, Operations, SaveResult};
 use std::{fs, io, path::{Path, PathBuf}};
 
 #[path = "save_wait.rs"] mod save_wait;
@@ -7,24 +7,25 @@ use save_wait::wait;
 
 const REQUEST: &str = "/run/breenix/guskit-save-barrier";
 
-pub fn save(path: &Path, bytes: &[u8]) -> SaveResult {
+/// Save through `ops`, held up where a test asks.
+pub fn save(ops: &mut impl Operations, path: &Path, bytes: &[u8]) -> SaveResult {
     if cfg!(target_os = "breenix") && libbreenix::test_control::state().is_ok_and(|state| state == 1) {
         if let Ok(request) = fs::read_to_string(REQUEST) {
             if let Some((dest, control)) = request.trim_end().split_once('\n') {
                 if Path::new(dest) == path {
                     return atomic_file::save_with(&mut Barrier {
-                        inner: StdOperations, control: control.into(), partial: false,
+                        inner: ops, control: control.into(), partial: false,
                     }, path, bytes);
                 }
             }
         }
     }
-    atomic_file::save(path, bytes)
+    atomic_file::save_with(ops, path, bytes)
 }
 
 
-struct Barrier<O> { inner: O, control: PathBuf, partial: bool }
-impl<O: Operations> Operations for Barrier<O> {
+struct Barrier<'a, O> { inner: &'a mut O, control: PathBuf, partial: bool }
+impl<O: Operations> Operations for Barrier<'_, O> {
     type File = O::File;
     fn create_temp(&mut self, dest: &Path) -> io::Result<(PathBuf, Self::File)> {
         self.inner.create_temp(dest)
@@ -64,7 +65,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("guskit-host-save-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("drawing.png");
-        let result = save(&path, b"drawing");
+        let result = save(&mut atomic_file::StdOperations, &path, b"drawing");
         let bytes = fs::read(&path);
         fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(result, SaveResult::Saved));

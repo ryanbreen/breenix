@@ -202,7 +202,9 @@ with the share reachable, `/mnt/shared` is the empty, root-owned directory,
 and a save there fails with "Permission denied".
 
 Gus Kit's Open and Save As start in the open drawing's folder, or in the
-home folder when no drawing is open, and list `Shared` as a folder.
+home folder when no drawing is open, and list `Shared` as a folder. A save
+that replaces a drawing keeps the old one, as
+[Saving in Gus Kit](gui/guskit-saving.md) says.
 
 To give a second Mac's VM the same share, write a share file with only the
 share's own credentials, name it in the site file you build that Mac's VM

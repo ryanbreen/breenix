@@ -12,7 +12,7 @@ use std::path::PathBuf;
 #[allow(dead_code)] #[path="CANVAS"] mod canvas;
 #[path="FILES"] mod files;
 mod libbreenix {#[allow(dead_code)] #[path="ATOMIC"] pub mod atomic_file;}
-use libbreenix::atomic_file as save_barrier;
+mod save_barrier {pub use super::libbreenix::atomic_file::save_with as save;}
 use canvas::{Canvas,History};
 FILE_MODULE
 struct App {file_io:file_io::State,width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String}
@@ -27,7 +27,7 @@ DRAIN
   app.open_file(path.clone());finish_file(&mut app);
   assert_eq!(app.canvas().pixels(),image.pixels(),"opening cropped the drawing");
   assert_eq!((app.width,app.height),(12,9));
-  app.save_to(path.clone(),true);finish_file(&mut app);assert_eq!(app.message,"Saved");
+  let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen));finish_file(&mut app);assert_eq!(app.message,"Saved");
   let bytes=std::fs::read(path).unwrap();let (again,_)=files::decode(name,&bytes,12,9).unwrap();
   assert_eq!(again.pixels(),image.pixels(),"resaving lost off-screen pixels");
  }

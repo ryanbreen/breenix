@@ -1,0 +1,39 @@
+# Saving in Gus Kit
+
+Gus Kit never loses a drawing to a save, a new drawing, or a closed window.
+
+## A file that is already there
+
+Save and Save As ask before they write over a file that holds another drawing:
+
+- **Keep Both**, the default, saves under the next free name ("cat 2.png") and goes on with that name.
+- **Replace** saves under the name. The old drawing goes to a folder "Gus Kit Versions" beside it first,
+  with the date and time in its name: "cat (Dec 25, 7.32.10 PM).png". If it cannot go there, the save stops
+  and says so, and the old file stays as it was.
+- **Cancel** saves nothing.
+
+Save asks nothing when no file has the name, or when the file there already holds this drawing.
+
+What another machine saves to a shared folder counts too. Replace is about the one file the question was
+about: when another file has come since, Save asks again. A save writes a temporary file, renames the old
+drawing to its version, and gives the new one the name with a rename that refuses to replace anything
+(`RENAME_NOREPLACE`, which the SMB server decides in one step). So when two machines save the same name at
+the same moment, the second one to finish asks. If the share goes away in the middle, the save fails with the
+reason, and the drawing stays open with its unsaved changes. When that happens after the old drawing was
+renamed, the message says where it is.
+
+A version keeps its name's characters except those a share or a Mac refuses, which become "-".
+
+## A drawing nobody saved
+
+While a drawing has unsaved changes, a copy goes to "Gus Kit Versions" in the home folder, at once and then at
+most once a minute. Each drawing has one file there, named after its own file or "Unsaved drawing", with the
+time of its first copy. New, Open, Join, a session that ends, Don't Save, and closing the window each leave the
+last state there, and so does somebody else's New in a session. An empty canvas leaves nothing. The copies are
+written on a thread of their own, and a copy that fails is reported once in the status line.
+
+**File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes anything
+from any of these folders.
+
+The code is `guskit/versions.rs` (names, and the save that keeps the old drawing), `guskit/file_io.rs` (when a
+save asks), and `guskit/keeper.rs` (unsaved drawings).

@@ -27,7 +27,8 @@
 //!
 //! `PickerEvent::Open` carries the file chosen, `PickerEvent::Save` a new path to write without
 //! replacing anything there, `PickerEvent::Replace` a path whose file the user agreed to
-//! replace, and `PickerEvent::Cancel` closes the picker. The folder's listing can be older than
+//! replace, `PickerEvent::KeepBoth` a path whose file stays while the app saves under the next
+//! free name beside it, and `PickerEvent::Cancel` closes the picker. The folder's listing can be older than
 //! the disk, so an app writes a `Save` path only if no file is there by then; when one is, it
 //! shows the picker again with [`FilePicker::ask_replace`]. The last folder shown is
 //! [`FilePicker::folder`], for the app to start its next picker there.
@@ -98,6 +99,9 @@ pub enum PickerEvent {
     Save(Vec<u8>),
     /// Write over the file at this path: the user agreed to replace it.
     Replace(Vec<u8>),
+    /// Leave the file at this path as it is and write a new one beside it, under the next free
+    /// name.
+    KeepBoth(Vec<u8>),
     /// The user closed the picker without choosing.
     Cancel,
 }
@@ -671,7 +675,7 @@ impl FilePicker {
                 PickerEvent::None
             }
             Some(false) => {
-                // The toolkit's own question: Replace is destructive, and Cancel the default.
+                // The toolkit's own question: Replace is destructive, and Keep Both the default.
                 let dialog = Dialog::replace_existing(&lossy(name)).open(self.window, &self.theme);
                 self.question = Some((dialog, Asking::Replace(target.to_vec())));
                 PickerEvent::None
@@ -699,6 +703,7 @@ impl FilePicker {
         self.redraw = true;
         match (asking, id) {
             (Asking::Replace(target), replace::REPLACE) => PickerEvent::Replace(target),
+            (Asking::Replace(target), replace::KEEP_BOTH) => PickerEvent::KeepBoth(target),
             (Asking::NewFolder, YES) => {
                 let name = dialog.text(0).trim().as_bytes().to_vec();
                 let folder = self.browser.folder().to_vec();
