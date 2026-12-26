@@ -151,7 +151,7 @@ rules. Ensure orderly shutdown flushes queued data in sequence before the FIN.
 [RFC 9293 §3.7.4](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.7.4).
 
 In PR 4, set `TCP_NODELAY` with an integer value of 1 on the connected
-[bssh](../../userspace/programs/src/bssh.rs) fd and on each accepted
+bssh fd and on each accepted
 [bsshd](../../userland/bsshd/src/bsshd.rs) fd before the first SSH write.
 Report option failures through the respective connection error path. The choice
 applies for the transport's lifetime, covering handshake, short exec

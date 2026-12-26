@@ -62,5 +62,5 @@ fn supervised_desktop_errors_are_not_hidden_by_stdout_filtering() {
     assert!(source.contains("const DESKTOP: &str = \"bdm\";"));
     assert!(source.contains("let desktop = entry.def.name == DESKTOP && desktop_log_receipt(line);"));
     assert!(source.contains("if output.stream == \"stdout\" && readiness"));
-    assert!(source.contains("else if (output.stream == \"stdout\" && oracle) || desktop"));
+    assert!(source.contains("} else if desktop {"));
 }

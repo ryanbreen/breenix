@@ -10,8 +10,6 @@ mod init_slept;
 mod init_bwm_environment;
 mod init_network;
 
-#[cfg(target_arch = "aarch64")]
-use libbreenix::fs;
 use libbreenix::process::spawnv;
 use libbreenix::process::{getpid, spawn, waitpid};
 
@@ -132,7 +130,7 @@ fn main() {
     // command operands to the client before decoding boot-mode strings.
     if std::process::id() != 1 && !matches!(
         std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
-        Some("service-io-check" | "bssh-oracle" | "network-settings" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
+        Some("service-io-check" | "network-settings" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
     ) {
         let result = bu_initctl::main(std::env::args_os());
         std::process::exit(i32::from(result != std::process::ExitCode::SUCCESS));
@@ -144,12 +142,6 @@ fn main() {
     // The boot step that applies the saved network settings, run as a child.
     if std::env::args().nth(1).as_deref() == Some("network-settings") {
         std::process::exit(i32::from(!init_network::apply_saved_settings()));
-    }
-    // The service table runs the loopback SSH check as `init bssh-oracle`, a child that
-    // must not repeat PID 1's boot work or its start-up line.
-    if std::env::args().nth(1).as_deref() == Some("bssh-oracle") {
-        run_bssh_pubkey_oracle();
-        return;
     }
     let mode = std::env::args().nth(1);
     let sequence_entry = mode.as_deref() == Some("sequence");
@@ -282,8 +274,6 @@ fn run_boot_checks() {
 
 /// Machine checks that follow the ARM supervisor's first pass.
 fn finish_boot_checks() {
-    #[cfg(target_arch = "aarch64")]
-    run_bssh_autorun_if_enabled();
     #[cfg(target_arch = "aarch64")]
     run_init_group_refusal_probe("quiesce");
 }
@@ -470,7 +460,7 @@ fn run_desktop_suite(pid: u64, path: &str, args: Vec<String>) -> ! {
             || std::fs::read_to_string("/run/breenix/ntp-state").ok()
                 .and_then(|state| state.split_whitespace().next()?.parse::<u64>().ok())
                 .is_some_and(|syncs| syncs > 0);
-        let boot_reaped = boot_child.is_none() && supervisor.ssh_boot_oracle_reaped();
+        let boot_reaped = boot_child.is_none();
         if !clock_ready && waited_ms >= 30_000 {
             print!("SUITE gui-apps ERROR initial clock synchronization incomplete waited_ms={}\n", waited_ms);
             supervisor.poweroff();
@@ -740,73 +730,6 @@ fn run_trace_diag_probe_if_enabled() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-fn run_bssh_autorun_if_enabled() {
-    let build_enabled = option_env!("BREENIX_BSSH_AUTORUN") == Some("1");
-    if !build_enabled || fs::access("/etc/bssh_autorun.enabled", fs::F_OK).is_err() {
-        return;
-    }
-
-    // The peers and the account are site values, so the build environment names them.
-    let (Some(hosts), Some(user)) = (
-        option_env!("BREENIX_BSSH_AUTORUN_HOSTS"),
-        option_env!("BREENIX_BSSH_AUTORUN_USER"),
-    ) else {
-        print!("[init] bssh autorun: BREENIX_BSSH_AUTORUN_HOSTS (comma-separated) or BREENIX_BSSH_AUTORUN_USER was not set at build time\n");
-        return;
-    };
-
-    print!("[init] bssh autorun enabled by build environment and /etc gate\n");
-
-    let ts = libbreenix::types::Timespec {
-        tv_sec: 15,
-        tv_nsec: 0,
-    };
-    let _ = libbreenix::time::nanosleep(&ts);
-
-    for host in hosts.split(',').filter(|host| !host.is_empty()) {
-        run_bssh_exec_autorun(host, user);
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn run_bssh_exec_autorun(host: &str, user: &str) {
-    let path = b"/usr/bin/bssh\0";
-    let arg0 = b"bssh\0";
-    let port = b"22\0";
-    let auth = b"--publickey\0";
-    let exec = b"--exec\0";
-    let command = b"uname\0";
-
-    let host_arg = format!("{host}\0");
-    let user_arg = format!("{user}\0");
-
-    let argv = [
-        arg0.as_ptr(),
-        host_arg.as_ptr(),
-        port.as_ptr(),
-        user_arg.as_ptr(),
-        auth.as_ptr(),
-        exec.as_ptr(),
-        command.as_ptr(),
-        core::ptr::null(),
-    ];
-
-    print!("[init] bssh autorun starting host={}\n", host);
-    match spawnv(path, argv.as_ptr()) {
-        Ok(child_pid) => {
-            print!(
-                "[init] bssh autorun spawned host={} pid={}\n",
-                host,
-                child_pid.raw()
-            );
-        }
-        Err(e) => {
-            print!("[init] Warning: failed to start bssh autorun: {}\n", e);
-        }
-    }
-}
-
 /// The boot script is done: give the console's text the screen, which ends the
 /// boot splash (`KDSETMODE(KD_TEXT)` on tty1, `docs/console/contract.md` section 7).
 fn console_text_mode() {
@@ -986,101 +909,6 @@ fn run_fork_smoke() {
             print!("[FORK_SMOKE:SPAWN_FAILED {}]\n", error);
         }
     }
-}
-
-/// The loopback SSH oracle's client key: a test-only key pair generated when the
-/// test image is built, authorized in that image only, for its test account and for
-/// root. The persistent install carries neither half.
-const TEST_IDENTITY: &str = "/etc/breenix/test-ssh/id_ed25519";
-/// The test image's SSH account (scripts/create_ext2_disk.sh) and the start of the
-/// `id` line its session prints.
-const TEST_ACCOUNT: &[u8] = b"sshtest\0";
-const TEST_ID: &str = "uid=2000(sshtest) gid=2000(sshtest)";
-
-/// Run bssh against the local sshd as `user`. Returns its exit status and its
-/// standard output, which is also passed on to init's.
-fn bssh_arm(user: &[u8], extra: &[&[u8]]) -> (i32, String) {
-    use libbreenix::io;
-    use libbreenix::types::Fd;
-    let mut argv: Vec<*const u8> = vec![
-        b"bssh\0".as_ptr(),
-        b"127.0.0.1\0".as_ptr(),
-        b"22\0".as_ptr(),
-        user.as_ptr(),
-        b"--identity\0".as_ptr(),
-        b"/etc/breenix/test-ssh/id_ed25519\0".as_ptr(),
-    ];
-    argv.extend(extra.iter().map(|arg| arg.as_ptr()));
-    argv.push(core::ptr::null());
-    let Ok((read_end, write_end)) = io::pipe() else { return (-1, String::new()) };
-    let pid = match libbreenix::process::fork() {
-        Ok(libbreenix::process::ForkResult::Child) => {
-            let _ = io::close(read_end);
-            let _ = io::dup2(write_end, Fd::STDOUT);
-            let _ = io::close(write_end);
-            init_services::default_signals();
-            let _ = libbreenix::process::execv(b"/usr/bin/bssh\0", argv.as_ptr());
-            libbreenix::process::exit(127);
-        }
-        Ok(libbreenix::process::ForkResult::Parent(pid)) => pid,
-        Err(_) => {
-            let _ = io::close(read_end);
-            let _ = io::close(write_end);
-            return (-1, String::new());
-        }
-    };
-    let _ = io::close(write_end);
-    let mut output = Vec::new();
-    let mut buffer = [0u8; 512];
-    while let Ok(n) = io::read(read_end, &mut buffer) {
-        if n == 0 || output.len() > 64 * 1024 {
-            break;
-        }
-        output.extend_from_slice(&buffer[..n]);
-    }
-    let _ = io::close(read_end);
-    let _ = io::write(Fd::STDOUT, &output);
-    let mut status = 0;
-    let code = match waitpid(pid.raw() as i32, &mut status, 0) {
-        Ok(_) if libbreenix::process::wifexited(status) => libbreenix::process::wexitstatus(status),
-        _ => -1,
-    };
-    (code, String::from_utf8_lossy(&output).into_owned())
-}
-
-// Run the actual CLI arms and require a dedicated USERAUTH_FAILURE status (77)
-// for each refusal: a forged signature, and root, whose authorized keys list the
-// test key but whom sshd refuses. The account arm's session prints `id`.
-fn run_bssh_pubkey_oracle() {
-    if !std::path::Path::new(TEST_IDENTITY).exists() {
-        print!("[BSSH_PUBKEY_ORACLE:not-run:no test identity]\n");
-        return;
-    }
-    let _ = libbreenix::time::sleep_ms(1000);
-    let (right, _) = bssh_arm(TEST_ACCOUNT, &[b"--smoke\0"]);
-    let (wrong, _) = bssh_arm(TEST_ACCOUNT, &[b"--publickey-wrong\0", b"--smoke\0"]);
-    let (root, _) = bssh_arm(b"root\0", &[b"--smoke\0"]);
-    let (id_status, id_output) = bssh_arm(TEST_ACCOUNT, &[b"--exec\0", b"id\0"]);
-    let marker = if right == 0 && wrong == 77 {
-        "[BSSH_PUBKEY_ORACLE:right=ok:wrong=refused:PASS]".to_string()
-    } else {
-        format!("[BSSH_PUBKEY_ORACLE:FAIL:right={}:wrong={}]", right, wrong)
-    };
-    let id_matches = id_output.lines().any(|line| line.trim_start().starts_with(TEST_ID));
-    let account = if root == 77 && id_status == 0 && id_matches {
-        "[BSSH_ACCOUNT_ORACLE:root=refused:id=sshtest:PASS]".to_string()
-    } else {
-        format!("[BSSH_ACCOUNT_ORACLE:FAIL:root={}:id-status={}:id-matches={}]", root, id_status, id_matches)
-    };
-    // The refused arms leave sshd reporting their handshake failures, which can
-    // interleave with ordinary stdout. Flush first, then write the markers with one
-    // system call each, so the serial transcript carries each whole line whatever
-    // sshd has written so far (#1849).
-    use std::io::Write;
-    let mut stdout = std::io::stdout().lock();
-    let _ = stdout.flush();
-    let _ = libbreenix::io::write(libbreenix::types::Fd::STDOUT, format!("\n{}\n", marker).as_bytes());
-    let _ = libbreenix::io::write(libbreenix::types::Fd::STDOUT, format!("\n{}\n", account).as_bytes());
 }
 
 /// On a persistent install, bring the machine state store (SSH host keys,

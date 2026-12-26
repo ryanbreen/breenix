@@ -345,7 +345,7 @@ mod tests {
 
     impl Tree {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("bssh-store-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!("ssh-store-{}-{}", name, std::process::id()));
             let _ = fs::remove_dir_all(&root);
             for dir in ["etc", "home", ".breenix-shared/etc", ".breenix-shared/var/lib/accounts/pending"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
@@ -417,8 +417,8 @@ mod tests {
         assert_eq!(tree.read("etc/shadow"), "root:$6$console:::::::\noperator:!:::::::\n");
         assert_eq!(fs::metadata(tree.root.join("etc/shadow")).unwrap().mode() & 0o777, 0o600);
         assert!(!tree.root.join(STORE).join(PENDING).join("operator").exists());
-        let mut authorizer = account::FileAuthorizer::new(&tree.root);
-        assert!(super::super::auth::Authorizer::authorized(&mut authorizer, "operator", &operator.public_key_blob()));
+        let account = crate::accounts::session::validate(&tree.root, "operator").unwrap().account;
+        assert!(account::authorized_keys(&tree.root, &account).unwrap().contains(&operator.public_key_blob()));
         // A second boot leaves the files as they were.
         let passwd = tree.read("etc/passwd");
         let report = reconcile(&tree.root, true).unwrap().unwrap();

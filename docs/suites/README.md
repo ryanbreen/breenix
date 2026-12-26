@@ -1696,7 +1696,7 @@ it, stop that boot and pass it as `--previous-boot` to the next one. A fixture c
 end of file and recorded them. Root's console-leak check ends at a sentinel typed
 on the console after that report, so anything init wrote onto the console for the
 service comes before the sentinel. The ssh-keys category marks its temporary
-authorized key with the same marker as its comment. It pins bssh's host key in a
+authorized key with the same marker as its comment. It pins the host key for the machine's own ssh in a
 `/tmp` file of the run's own, whose entry carries the marker, and cleanup removes
 both.
 
@@ -2381,7 +2381,7 @@ Its `kernel-checks` milestone's categories have cases: `credentials` (7), `files
 layout category has 5 cases, and accounts has 18 cases covering the library and
 installed administration tools ([account protocol](../users/accounts.md)).
 The login milestone's `login` (9) and `ssh` (7) and the admin milestone's `su` (7) and `sudo`
-(10) categories run the installed getty, login, su, sudo, passwd, sshd and bssh as per-case
+(10) categories run the installed getty, login, su, sudo, passwd, sshd, and ssh as per-case
 accounts ([logins and administration](../users/login.md), "The users suite's categories").
 The operator-login milestone's `operator` category (6) is host-run on the persistent install
 (design section 5); its cases are below.
