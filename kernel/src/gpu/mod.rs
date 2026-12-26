@@ -765,10 +765,16 @@ pub fn init() {
             core.queue_size = dev.queue_size();
             core.dev = Some(Device::Virgl(dev));
             if let Some(mode) = host_mode().filter(|m| m.width.max(m.height) <= core.caps.max_width) {
-                core.display.modes = alloc::vec![display::PANEL_MODES[0], mode].into();
-                let screens = u64::from(mode.width) * u64::from(mode.height) * 4 * 12;
-                quota::LARGE_SCREEN.store(screens.saturating_sub(MEMORY_QUOTA), Ordering::Release);
-                crate::serial_println!("[gpu] display {}x{} at scale {} (from fw_cfg)", mode.width, mode.height, mode.scale);
+                let mut modes = Vec::new();
+                if modes.try_reserve_exact(2).is_ok() {
+                    modes.extend([display::PANEL_MODES[0], mode]);
+                    core.display.modes = modes.into();
+                    let screens = u64::from(mode.width) * u64::from(mode.height) * 4 * 12;
+                    quota::LARGE_SCREEN.store(screens.saturating_sub(MEMORY_QUOTA), Ordering::Release);
+                    crate::serial_println!("[gpu] display {}x{} at scale {} (from fw_cfg)", mode.width, mode.height, mode.scale);
+                } else {
+                    crate::serial_println!("[gpu] no memory for the {}x{} mode from fw_cfg", mode.width, mode.height);
+                }
             }
         }
         Err(e) => {

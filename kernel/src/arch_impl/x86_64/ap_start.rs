@@ -350,7 +350,7 @@ extern "C" fn ap_entry(cpu: u64) -> ! {
             cr3 = in(reg) MASTER_CR3.load(Ordering::Acquire),
             cr4 = in(reg) BSP_CR4.load(Ordering::Relaxed),
             cr0 = in(reg) BSP_CR0.load(Ordering::Relaxed),
-            options(nostack, preserves_flags)
+            options(nostack)
         );
     }
     // Claim the start before touching anything shared. A boot processor that

@@ -518,3 +518,7 @@ fn largest_block(pfn: u64, end: u64) -> u8 {
 pub fn ceil_log2(count: u64) -> u8 {
     (64 - (count - 1).leading_zeros()) as u8
 }
+
+#[cfg(kani)]
+#[path = "../../../tools/frame-proofs/src/buddy.rs"]
+mod proofs;

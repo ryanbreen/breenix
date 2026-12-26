@@ -179,10 +179,14 @@ mod user_clock {
         }
 
         for _ in 0..3 {
-            let seq = page.sequence.load(Ordering::Acquire);
+            // The page is read-only here, and `core::sync::atomic` defines only
+            // small relaxed loads of such memory. The fence orders the fields
+            // after this load.
+            let seq = page.sequence.load(Ordering::Relaxed);
             if seq & 1 != 0 {
                 continue;
             }
+            fence(Ordering::Acquire);
             let offset_seconds = page.realtime_seconds.load(Ordering::Relaxed);
             let offset_nanos = page.realtime_nanos.load(Ordering::Relaxed);
             let slew_start = page.slew_start.load(Ordering::Relaxed);

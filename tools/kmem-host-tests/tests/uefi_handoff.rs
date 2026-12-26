@@ -340,7 +340,8 @@ struct Page([u8; 4096]);
 
 #[derive(Default)]
 struct Memory {
-    pages: RefCell<BTreeMap<u64, Box<Page>>>,
+    /// Never freed, as `RangeStorage` asks.
+    pages: RefCell<BTreeMap<u64, NonNull<Page>>>,
     map_base: u64,
     map_shadow: u64,
     root: u64,
@@ -360,8 +361,8 @@ unsafe impl RangeStorage for Memory {
         let mut pages = self.pages.borrow_mut();
         let page = pages
             .entry(phys)
-            .or_insert_with(|| Box::new(Page([0; 4096])));
-        NonNull::new(page.0.as_mut_ptr())
+            .or_insert_with(|| NonNull::from(Box::leak(Box::new(Page([0; 4096])))));
+        Some(page.cast())
     }
 }
 
@@ -749,6 +750,37 @@ fn fragmented_x86_ranges_grow_and_carve_the_highest_aligned_fit() {
     );
     assert_eq!(pool.carve(0x1_0000, 4096, u64::MAX), Err(RangeError::NoFit));
     assert_eq!(pool.total_bytes(), 200 * 0x8000 - 3 * 4096);
+}
+
+/// Every map of three ranges within six pages, overlaps and repeats included:
+/// the set holds each page of the map but the one it keeps itself in, and
+/// carves give each of them once.
+#[test]
+fn every_map_of_three_short_ranges_gives_each_page_once() {
+    const FIRST: u64 = 0x100;
+    let range = |bits: u32| PhysRange::new((FIRST + u64::from(bits.trailing_zeros())) * 4096, (FIRST + 32 - u64::from(bits.leading_zeros())) * 4096);
+    let pages = |range: PhysRange| (range.start / 4096 - FIRST..range.end / 4096 - FIRST).fold(0u32, |set, page| set | 1 << page);
+    // One number for each range: its pages as bits, all next to each other.
+    let ranges: Vec<u32> = (0..6u32).flat_map(|start| (start + 1..=6).map(move |end| (1 << end) - (1 << start))).collect();
+    assert_eq!(ranges.len(), 21);
+    let memory = Memory::default();
+    for map in (0..21 * 21 * 21).map(|n| [ranges[n % 21], ranges[n / 21 % 21], ranges[n / 441]]) {
+        for (bytes, align) in [(4096, 4096), (0x2000, 4096), (0x2000, 0x2000)] {
+            let mut set = boot_ranges::from_x86(&memory, map.into_iter().map(range)).unwrap();
+            let mut left = set.iter().map(pages).fold(0, |all, range| {
+                assert_eq!(all & range, 0, "{map:?}: two ranges share a page");
+                all | range
+            });
+            let kept = (map[0] | map[1] | map[2]) ^ left;
+            assert_eq!(kept.count_ones(), 1, "{map:?}: one page of the map, and no other, is not in the set");
+            while let Ok(cut) = set.carve(bytes, align, u64::MAX) {
+                assert_eq!((cut.len(), cut.start % align), (bytes, 0));
+                assert_eq!(left & pages(cut), pages(cut), "{map:?}: a page is given twice");
+                left &= !pages(cut);
+                assert_eq!(set.iter().map(pages).fold(0, |all, range| all | range), left);
+            }
+        }
+    }
 }
 
 fn memory_fdt(ranges: impl IntoIterator<Item = PhysRange>) -> Vec<u8> {
