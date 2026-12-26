@@ -54,7 +54,7 @@ pub fn interface_list() -> io::Result<Vec<u8>> {
         types::Fd,
     };
     use std::{
-        net::{Ipv4Addr, UdpSocket},
+        net::{Ipv4Addr, Ipv6Addr, UdpSocket},
         os::fd::AsRawFd,
     };
 
@@ -74,6 +74,15 @@ pub fn interface_list() -> io::Result<Vec<u8>> {
             if flags.half() & netdev::IFF_UP != 0 {
                 write!(expected, "{} ", Ipv4Addr::from(row.ip()))?;
             }
+        }
+    }
+    // proc(5): address, index, prefix, scope, flags, and name. hostname(1) -I
+    // leaves out the link-local addresses, whose scope is 20.
+    for line in fs::read_to_string("/proc/net/if_inet6")?.lines() {
+        let row: Vec<_> = line.split_ascii_whitespace().collect();
+        if row.len() == 6 && row[3] != "20" && row[5] != "lo" {
+            let bits = u128::from_str_radix(row[0], 16).map_err(io::Error::other)?;
+            write!(expected, "{} ", Ipv6Addr::from(bits))?;
         }
     }
     if expected.is_empty() {

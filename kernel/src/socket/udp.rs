@@ -566,7 +566,7 @@ impl ProtoOps for UdpSock {
                 Name::kept(addr, port)
             };
             let asked =
-                Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info };
+                Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
             let wildcard = Ip::any(sk.family == AF_INET6);
             let way = way_from(config, sk, &to, s.local, s.source, wildcard, &asked)?;
             let header = Header {

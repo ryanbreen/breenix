@@ -52,28 +52,28 @@ impl Control {
     }
 }
 
-/// The control messages that go with one received packet.
+/// The control messages that go with one received packet, the first `len` of
+/// `items`. Most packets have none, and an empty place costs one store.
 pub struct ControlList {
-    items: [Control; MESSAGES],
+    items: [Option<Control>; MESSAGES],
     len: usize,
 }
 
 impl ControlList {
     pub const fn new() -> Self {
-        let empty = Control { level: 0, kind: 0, len: 0, data: [0; DATA_MAX] };
-        Self { items: [empty; MESSAGES], len: 0 }
+        Self { items: [const { None }; MESSAGES], len: 0 }
     }
 
     /// Add a message of at most `DATA_MAX` bytes.
     pub fn push(&mut self, level: i32, kind: i32, data: &[u8]) {
-        let item = &mut self.items[self.len];
-        *item = Control { level, kind, len: data.len(), data: [0; DATA_MAX] };
+        let mut item = Control { level, kind, len: data.len(), data: [0; DATA_MAX] };
         item.data[..data.len()].copy_from_slice(data);
+        self.items[self.len] = Some(item);
         self.len += 1;
     }
 
-    pub fn as_slice(&self) -> &[Control] {
-        &self.items[..self.len]
+    pub fn iter(&self) -> impl Iterator<Item = &Control> {
+        self.items.iter().map_while(Option::as_ref)
     }
 }
 

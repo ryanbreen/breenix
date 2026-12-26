@@ -1170,7 +1170,7 @@ fn deliver_rights(
 /// fit is cut short, and one whose header does not fit ends the list.
 fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, bool), i32> {
     let mut used = 0;
-    for item in control.as_slice() {
+    for item in control.iter() {
         let left = room - used;
         if left < CMSG_HDR {
             return Ok((used, true));

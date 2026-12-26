@@ -95,7 +95,7 @@ pub struct Way {
 pub struct Asked<'a> {
     pub flags: u32,
     pub info: Option<&'a PktInfo>,
-    pub info6: Option<PktInfo6>,
+    pub info6: Option<&'a PktInfo6>,
 }
 
 /// The way to `to` for a socket at `local` (its family's wildcard while
@@ -110,7 +110,7 @@ pub fn way(
     asked: &Asked,
 ) -> Result<Way, i32> {
     let dst = to.host(local);
-    let info6 = || asked.info6.or_else(|| sk.common.with_opts(|o| o.sticky));
+    let info6 = || asked.info6.copied().or_else(|| sk.common.with_opts(|o| o.sticky));
     let Some(v4) = dst.as_v4() else {
         if local.is_v4() {
             return Err(ENETUNREACH);

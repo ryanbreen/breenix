@@ -166,7 +166,7 @@ pub(super) fn get(sk: &Arc<Socket>, name: i32) -> Result<i32, i32> {
 }
 
 pub(super) fn control(msg: &RecvMsg) -> Vec<(i32, i32, Vec<u8>)> {
-    msg.control.as_slice().iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect()
+    msg.control.iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect()
 }
 
 fn ident(sk: &Arc<Socket>) -> u16 {
