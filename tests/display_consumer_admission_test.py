@@ -28,8 +28,11 @@ pub mod gpu {
     pub struct Caps { pub status: u32 }
     #[derive(Clone, Copy)]
     pub struct Mode { pub width: u32, pub height: u32, pub scale: u32 }
-    pub struct Modes { pub current: u32, pub modes: [Mode; 1] }
+    pub struct Modes { pub current: u32, pub modes: [Mode; 1], pub max_width: u32, pub max_height: u32 }
     impl Modes {
+        pub fn mode_list(&self) -> impl Iterator<Item = (u32, Mode)> + '_ {
+            (0..).zip(self.modes)
+        }
         pub fn current_mode(&self) -> Option<Mode> {
             self.modes.get(self.current as usize).copied()
         }
@@ -41,7 +44,7 @@ pub mod gpu {
     }
     pub fn modes() -> (i64, Modes) {
         assert!(READY.load(Ordering::SeqCst), "MODES called before native CAPS admission");
-        (0, Modes {current:0, modes:[Mode {width:2560,height:1600,scale:2}]})
+        (0, Modes {current:0, modes:[Mode {width:2560,height:1600,scale:2}], max_width:2560, max_height:1600})
     }
 }
 ''')
@@ -56,19 +59,34 @@ pub fn modes() -> Result<libbreenix::gpu::Modes, i64> {
             rustc('--crate-name', 'bgl', '--crate-type', 'rlib', str(p / 'bgl.rs'), *extern, '-o', str(p / 'libbgl.rlib'))
             extern += ['--extern', 'bgl=' + str(p / 'libbgl.rlib')]
             programs = ROOT / 'userspace/programs/src'
-            fbset = (ROOT / 'userland/fbset/src/lib.rs').read_text()
-            modes = fbset.split('fn modes()', 1)[1].split('\n}', 1)[0]
+            # fbset asks bu-sys, whose Breenix side has the two requests.
+            def display(source):
+                return 'fn display()' + (ROOT / 'userland' / source).read_text().split('fn display()', 1)[1].split('\n}', 1)[0] + '\n}\n'
             usb = (programs / 'usb_pointer_check.rs').read_text().split('fn screen_size()', 1)[1].split('\nfn observe()', 1)[0]
             fixtures = {'fbset': '''
-use libbreenix::gpu::{self, Modes};
-mod bu_run {
-    pub fn fail(_: &str, message: impl std::fmt::Display, status: i32) -> ! {
-        eprintln!("{message}");
-        std::process::exit(status)
+type Failure = String;
+mod bu_diag { pub fn file_error(e: &std::io::Error) -> String { e.to_string() } }
+mod console {
+    use libbreenix::gpu;
+    use std::io::{Error, Result};
+    pub struct Mode { pub width: u32, pub height: u32, pub scale: u32 }
+    pub struct Display { pub modes: Vec<Mode>, pub current: usize, pub max_width: u32, pub max_height: u32 }
+    pub ''' + display('crates/bu-sys/src/console/breenix.rs') + '''}
+use console::Display;
+''' + display('fbset/src/breenix.rs') + '''
+fn main() {
+    match display() {
+        Ok(d) => {
+            let m = &d.modes[d.current];
+            assert_eq!((m.width, m.height, m.scale, d.max_width, d.max_height), (2560, 1600, 2, 2560, 1600));
+        }
+        Err(message) => {
+            assert!(message.starts_with("fbset: GPU admission failed"), "{message}");
+            std::process::exit(1)
+        }
     }
 }
-fn main() { assert_eq!(modes().current_mode().unwrap().width, 2560); }
-fn modes()''' + modes + '\n}',
+''',
                         'usb': 'fn sample()' + usb + '\nfn main() { assert_eq!(sample().is_err(), std::env::var_os("REFUSE_CAPS").is_some()); }'}
             probe = (programs / 'probe.rs').read_text()
             for name, start, result, tail in [
