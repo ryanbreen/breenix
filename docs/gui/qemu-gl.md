@@ -69,6 +69,27 @@ The fork's `tests/breenix/test_cocoa_command_keys.py` checks this on a built bun
 `QEMU_GL_BINARY`. It sends the events inside its own QEMU process, off screen, and needs no
 Accessibility permission.
 
+## How a frame reaches the window
+
+A thread of its own in the fork's Cocoa display hands each frame to the window, so the thread that
+answers events never waits for the display:
+
+- at most one frame is pending. A newer frame replaces one that was not shown yet, and the last one is
+  always shown;
+- a frame is handed over as soon as the guest flushes it, with at most two on their way to the glass at
+  60 Hz and three at 120 Hz;
+- the guest can be one frame ahead of the display. The fence of a present that would put it further
+  ahead completes once the display has caught up, so the compositor runs at the pace the display takes,
+  and its other scanout is free to draw into. No present is held for more than about 100 ms, so a covered
+  or hidden window, or one that shows QEMU's own console, doesn't stop the guest.
+
+Up to bundle b8, the window's main thread waited for the display once every 16 ms. A 60 Hz display
+takes a frame every 16.7 ms, so with an app that draws all the time (Bounce) the waits piled up, and
+events were answered seconds late: the beach ball. A 120 Hz display hid it.
+
+The fork's `tests/breenix/test_cocoa_frames.py` checks this on a built bundle, named by
+`QEMU_GL_BINARY`, off screen and with no guest software.
+
 ## Host renderer attestation
 
 The run records host renderer evidence. The pinned fork's renderer attestation makes QEMU's VirGL glue write
