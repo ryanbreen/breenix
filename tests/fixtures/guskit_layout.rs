@@ -21,6 +21,7 @@ mod libgfx {
 
         /// No material here is in as many pieces as take a veil.
         pub fn blit_over(_: &mut super::super::Surface, _: &super::super::Surface, _: i32, _: i32) { unreachable!() }
+        pub fn blit_over_parts(_: &mut super::super::Surface, _: &super::super::Surface, _: &[(super::super::Clip,(i32,i32))]) { unreachable!() }
         pub fn blit_parts(dst: &mut super::super::Surface, src: &super::super::Surface, parts: &[(super::super::Clip,(i32,i32))], n:i32) {
             for &(r,(sx,sy)) in parts {
                 dst.rects.push([r.x as i64,r.y as i64,r.w as i64,r.h as i64]);

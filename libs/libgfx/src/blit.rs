@@ -136,14 +136,17 @@ pub fn blit_straight(dst: &mut Surface, src: &dyn Source, x: i32, y: i32) {
     blend(dst, src, x, y, pipeline::OVER_STRAIGHT);
 }
 
+fn over_flags(dst: &Surface, src: &dyn Source) -> u32 {
+    (if src.format().premultiplied { 0 } else { gpu::abi::draw::SOURCE_OPAQUE }) | if dst.format().premultiplied { 0 } else { gpu::abi::draw::DESTINATION_OPAQUE }
+}
+
 fn blend(dst: &mut Surface, src: &dyn Source, x: i32, y: i32, pipe: u32) {
     let (whole, v) = placed(dst, src, x, y, 1);
     if v.is_empty() {
         return;
     }
     work::add(1);
-    let flags = if pipe == pipeline::OVER && !src.format().premultiplied { gpu::abi::draw::SOURCE_OPAQUE } else { 0 }
-        | if !dst.format().premultiplied { gpu::abi::draw::DESTINATION_OPAQUE } else { 0 };
+    let flags = if pipe == pipeline::OVER { over_flags(dst, src) } else if dst.format().premultiplied { 0 } else { gpu::abi::draw::DESTINATION_OPAQUE };
     sampled(dst, pipe, src.resource(), v, &[v.x0, v.y0, v.x0 - x as i64, v.y0 - y as i64], flags);
     dst.mark(whole);
 }
@@ -185,9 +188,25 @@ pub fn blit_parts(dst: &mut Surface, src: &dyn Source, parts: &[(Rect, (i32, i32
     if n < 1 {
         return;
     }
-    let (n, clip) = (n as i64, dst.clip_box());
     let premultiplied = src.format().premultiplied && dst.format().premultiplied;
     let (pipe, flags) = if n == 1 { (pipeline::COPY, 0) } else { (pipeline::COPY_SCALED, if premultiplied { 0 } else { gpu::abi::draw::SOURCE_OPAQUE }) };
+    sample_parts(dst, src, parts, n, pipe, flags, |[x, y], [ox, oy], [sx, sy]| {
+        if n == 1 { [sx - x, sy - y, i64::from(!premultiplied), 0, 0] } else { [ox, oy, sx, sy, n as i64] }
+    });
+}
+
+/// Source-over of parts of a premultiplied source, each as `blit_parts` takes it, in their order:
+/// where two of them meet the later one lies over the earlier.
+pub fn blit_over_parts(dst: &mut Surface, src: &dyn Source, parts: &[(Rect, (i32, i32))]) {
+    let flags = over_flags(dst, src);
+    sample_parts(dst, src, parts, 1, pipeline::OVER, flags, |_, [ox, oy], [sx, sy]| [ox, oy, sx, sy, 0]);
+}
+
+/// Draw parts of `src` with one pipeline. `values` makes an instance's parameters from the place of
+/// its rectangle, the first pixel it draws, and the source's pixel there.
+fn sample_parts(dst: &mut Surface, src: &dyn Source, parts: &[(Rect, (i32, i32))], n: i32, pipe: u32, flags: u32,
+                values: impl Fn([i64; 2], [i64; 2], [i64; 2]) -> [i64; 5]) {
+    let (n, clip) = (n as i64, dst.clip_box());
     let most = (abi::limits::WORK / 2 / abi::draw::steps(pipe).expect("copy weight")) as i64;
     let texture = src.resource();
     let draw = |dst: &mut Surface, instances: &mut alloc::vec::Vec<Instance>, whole: &mut Box64| {
@@ -218,9 +237,8 @@ pub fn blit_parts(dst: &mut Surface, src: &dyn Source, parts: &[(Rect, (i32, i32
                 taken = 0;
             }
             let (kx, ky) = ((band.x0 - x) / n, (band.y0 - y) / n);
-            let values = if n == 1 { [sx - x, sy - y, i64::from(!premultiplied), 0, 0] } else { [x + kx * n, y + ky * n, sx + kx, sy + ky, n] };
             let mut params = [0u32; 16];
-            for (slot, v) in params.iter_mut().zip(values) {
+            for (slot, v) in params.iter_mut().zip(values([x, y], [x + kx * n, y + ky * n], [sx + kx, sy + ky])) {
                 *slot = v as i32 as u32;
             }
             instances.push(Instance { rect: band.corners(), params });

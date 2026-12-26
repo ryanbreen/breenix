@@ -50,7 +50,7 @@ const TEXT:usize=7;
 const PULL:usize=8;
 #[derive(Clone,Copy)] struct Jiggle {held:Option<(canvas::Point,canvas::Point)>}
 impl Jiggle {
-    fn prepare(&mut self,_:&Surface,_:&living::Living)->Result<(),String> {Ok(())}
+    fn prepare(&mut self,_:&Surface,_:&mut living::Living)->Result<(),String> {Ok(())}
     fn draw(&self,_:&mut Surface,_:(i32,i32),_:i32,_:std::time::Instant,_:impl Fn(u8)->Color) {}
     fn wake(&self,_:std::time::Instant)->Option<std::time::Duration> {None}
 }

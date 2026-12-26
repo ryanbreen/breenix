@@ -1,10 +1,10 @@
 //! What moves, on the screen: the materials' tiles as GPU pictures, and the parts of the window
 //! that they fill.
 //!
-//! A frame copies the tile of its moment into the parts, on the GPU. The CPU computes a tile only
-//! the first time around its loop, and finds the parts again only when the canvas changes. While
+//! A frame copies the tile of its moment into the parts, on the GPU, and the bubbles over it. The
+//! CPU computes a block of a tile only when a part first shows it, once in each picture, and finds the parts again only when the canvas changes. While
 //! nothing moves there is no tile, no part, and no time at which anything is due.
-use super::{canvas::{materials::{self, FRAMES, FRAME_MS}, textures::Paint, Canvas, Run}, libgfx, shapes, union, Clip, Color, Surface};
+use super::{canvas::{materials::{self, Material, BLOCK, BLOCKS, BUBBLES, FRAMES, FRAME_MS, LARGEST, LAYERS, SHAPES, SIDE}, textures::Paint, Canvas, Run}, libgfx, shapes, union, Clip, Color, Surface};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -12,16 +12,28 @@ use std::time::{Duration, Instant};
 pub type Kind = (u8, [u8; 3]);
 /// The colors of materials that move at once; an area of one more keeps its plain color.
 const KINDS: usize = 24;
-/// The pixels of tiles that keep a whole loop: 64 MiB of them. A tile beyond that keeps one moment,
-/// which it draws again for each frame.
-const KEPT: usize = 16 << 20;
+/// The pixels of tiles that keep a whole loop: 96 MiB of them, of which lava takes 64. A tile beyond
+/// that, or on a machine with little memory left, moves in larger steps, and so has fewer pictures.
+const KEPT: usize = 24 << 20;
+/// How many pictures such a step passes over.
+const STEP: usize = 4;
+/// Whether so many pixels take at most half of the memory that the machine has left: what another program
+/// or the desktop cannot get, it ends for.
+fn affords(pixels: usize) -> bool {
+    let left = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
+        text.lines().find_map(|line| line.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<usize>().ok())
+    });
+    left.is_none_or(|kib| pixels * 4 / 512 <= kib)
+}
 /// The pieces of a material that a frame copies one by one. One in more of them, as under a scribble
 /// of crayon, is copied whole, and then the still pixels on it through a veil.
 const PIECES: usize = 256;
 /// The materials that may have a veil, each a picture as large as the canvas.
 const VEILS: usize = 4;
-/// The moments beside each other in a tile's picture.
-const ACROSS: usize = 16;
+/// The pictures of a tile that lie beside each other on its surface.
+const ACROSS: usize = 8;
+/// The side of the square that holds a bubble's shape.
+const SHAPE: i32 = 2 * LARGEST + 1;
 
 /// Put `runs` that lie on each other together: a filled rectangle is one part however high it is.
 pub fn parts(runs: impl IntoIterator<Item = Run>) -> Vec<(Kind, Vec<Clip>)> {
@@ -90,25 +102,108 @@ impl Fills {
     }
 }
 
-/// A tile's picture: a grid of the moments it keeps.
+/// A tile's surface: a grid of the pictures it keeps.
 struct Tile {
     surface: Surface,
-    side: usize,
-    /// The moment that each place in the grid holds.
-    holds: Vec<Option<u32>>,
+    /// Whether it was made for a whole loop, and which of its pictures it shows: each, or one in `STEP`.
+    whole: bool,
+    step: usize,
+    /// For each place in the grid the picture there, and which of its blocks are drawn, one bit each.
+    holds: Vec<(usize, u64)>,
+    /// The shapes of the bubbles, transparent round them, at each scale that shows any.
+    sheets: Vec<(i32, Surface)>,
 }
+const _: () = assert!(BLOCKS == u64::BITS as usize);
 impl Tile {
-    fn new(side: usize, moments: usize) -> Result<Self, String> {
-        let surface = Surface::new(side * moments.min(ACROSS), side * moments.div_ceil(ACROSS), libgfx::surface::Format::BGRX)
-            .map_err(|e| format!("material surface: {e}"))?;
-        Ok(Self { surface, side, holds: vec![None; moments] })
+    fn new(pictures: usize, whole: bool, step: usize) -> Result<Self, String> {
+        let side = SIDE as usize;
+        let surface = Surface::new(side * pictures.min(ACROSS), side * pictures.div_ceil(ACROSS), libgfx::surface::Format::BGRX).map_err(|e| format!("material surface: {e}"))?;
+        Ok(Self { surface, whole, step, holds: vec![(usize::MAX, 0); pictures], sheets: Vec::new() })
     }
-    /// Where a moment has its place in the grid.
-    fn place(&self, frame: u32) -> (usize, i32, i32) {
-        let i = frame as usize % self.holds.len();
-        (i, (i % ACROSS * self.side) as i32, (i / ACROSS * self.side) as i32)
+    /// The picture that a moment shows, and how far it is shifted.
+    fn shows(&self, material: &Material, frame: u32) -> (usize, (i32, i32)) {
+        let (picture, shift) = (material.shows)(frame);
+        (picture - picture % self.step, shift)
     }
-    fn pixels(&self) -> usize { self.side * self.side * self.holds.len() }
+    /// Where a picture has its place in the grid.
+    fn place(&self, picture: usize) -> (usize, i32, i32) {
+        let i = picture / self.step % self.holds.len();
+        (i, (i % ACROSS) as i32 * SIDE, (i / ACROSS) as i32 * SIDE)
+    }
+    /// The bubbles' shapes, beside each other, `scale` pixels for each of theirs.
+    fn draw_sheet(&mut self, material: &Material, color: [u8; 3], scale: i32) -> Result<(), String> {
+        let (w, h) = (SHAPE * scale * SHAPES as i32, SHAPE * scale);
+        let mut sheet = Surface::new(w as usize, h as usize, libgfx::surface::Format::BGRA_PREMULTIPLIED).map_err(|e| format!("bubble surface: {e}"))?;
+        sheet.batch(|fb| {
+            shapes::clear_rects(fb, &[Clip::new(0, 0, w, h)]);
+            let mut fills = Fills::default();
+            for (shape, y, x) in (0..SHAPES).flat_map(|shape| (0..SHAPE * SHAPE).map(move |i| (shape, i / SHAPE, i % SHAPE))) {
+                let Some(level) = materials::shape_at(shape, x - LARGEST, y - LARGEST) else { continue };
+                fills.add(fb, Clip::new((shape as i32 * SHAPE + x) * scale, y * scale, scale, scale), material.shade(level, color));
+            }
+            fills.draw(fb);
+        });
+        self.sheets.push((scale, sheet));
+        Ok(())
+    }
+    /// Draw the blocks of a picture that `parts` of the canvas show and that it does not have yet,
+    /// at most so many.
+    fn draw_blocks(&mut self, (material, color): (&Material, [u8; 3]), maker: &mut materials::Tile, frame: u32, parts: &[Clip], most: usize) {
+        let (picture, shift) = self.shows(material, frame);
+        let (place, x, y) = self.place(picture);
+        let (held, done) = &mut self.holds[place];
+        if *held != picture { (*held, *done) = (picture, 0); }
+        let mut missing = 0u64;
+        for part in parts { on_tiles(*part, shift, BLOCK, |_, (u, v)| missing |= 1 << materials::number((u / BLOCK, v / BLOCK))); }
+        missing &= !*done;
+        if missing == 0 { return; }
+        let mut rects = vec![Vec::new(); material.levels()];
+        for n in (0..BLOCKS as i32).filter(|n| missing >> n & 1 == 1).take(most) {
+            *done |= 1 << n;
+            let block = (n % (SIDE / BLOCK), n / (SIDE / BLOCK));
+            for (row, levels) in maker(picture, block).chunks_exact(BLOCK as usize).enumerate() {
+                layers(levels, |level, from, to| rects[usize::from(level)].push(Clip::new(x + block.0 * BLOCK + from, y + block.1 * BLOCK + row as i32, to - from, 1)));
+            }
+        }
+        self.surface.batch(|fb| for (level, rects) in rects.iter().enumerate() {
+            let c = material.shade(level as u8, color);
+            shapes::fill_rects(fb, rects, Color::rgb(c[0], c[1], c[2]));
+        });
+    }
+    fn pixels(&self) -> usize { self.holds.len() * (SIDE * SIDE) as usize }
+}
+
+/// Split `part` of the canvas where a tile, or with BLOCK for `size` a block of one, ends. `to` gets
+/// each piece and where on the tile it begins, which is `(right, down)` farther than on the canvas.
+fn on_tiles(part: Clip, (right, down): (i32, i32), size: i32, mut to: impl FnMut(Clip, (i32, i32))) {
+    let mut left = part.x;
+    while left < part.x + part.w {
+        let u = (left + right).rem_euclid(SIDE);
+        let w = (size - u % size).min(part.x + part.w - left);
+        let mut top = part.y;
+        while top < part.y + part.h {
+            let (_, v) = materials::fold(left + right, top + down, 1);
+            let h = (size - v % size).min(part.y + part.h - top);
+            to(Clip::new(left, top, w, h), (u, v));
+            top += h;
+        }
+        left += w;
+    }
+}
+/// Give the stretches that show a row when each level is drawn over the lower ones: about half as
+/// many as it has runs.
+fn layers(levels: &[u8], mut to: impl FnMut(u8, i32, i32)) {
+    let (mut open, mut x): (Vec<(u8, i32)>, i32) = Default::default();
+    for run in levels.chunk_by(|a, b| a == b) {
+        let mut from = x;
+        while let Some((level, start)) = open.pop_if(|(level, _)| *level > run[0]) {
+            to(level, start, x);
+            from = start;
+        }
+        if open.last().is_none_or(|(level, _)| *level < run[0]) { open.push((run[0], from)); }
+        x += run.len() as i32;
+    }
+    for (level, start) in open { to(level, start, x); }
 }
 
 /// A still texture over a part of the canvas, for a shape that is being drawn with it: dragging the
@@ -210,7 +305,7 @@ impl Living {
     pub fn draw_canvas(&mut self, picture: &mut Surface) -> Result<(), String> {
         let Some(mut found) = self.found.take() else { return Ok(()) };
         self.tiles.retain(|kind, tile| tile.holds.len() == 1 || found.parts.iter().any(|(of, _)| of == kind));
-        let ready = found.parts.iter().try_for_each(|(kind, _)| self.prepare(*kind, true));
+        let ready = found.parts.iter().enumerate().try_for_each(|(i, (kind, parts))| self.prepare(*kind, found.veiled.get(i).map_or(parts, |veiled| &veiled.areas), 1, true));
         let ready = ready.and_then(|()| self.draw_veils(&mut found, picture));
         picture.batch(|fb| for (i, (kind, parts)) in found.parts.iter().enumerate() {
             let (Some(veiled), Some(veil)) = (found.veiled.get(i), self.veils.get(i)) else {
@@ -250,55 +345,58 @@ impl Living {
         self.tiles.retain(|kind, _| kinds.contains(kind) || found.is_some_and(|f| f.parts.iter().any(|(of, _)| of == kind)));
         if self.tiles.is_empty() { self.makers.clear(); }
     }
-    /// Have the tile of this moment ready to draw, with room for its `whole` loop if that is worth it.
-    pub fn prepare(&mut self, kind: Kind, whole: bool) -> Result<(), String> {
+    /// Have this moment of a kind ready to draw in `parts` of the canvas, `scale` pixels for each of
+    /// theirs, with room for its `whole` loop if that is worth it.
+    pub fn prepare(&mut self, kind: Kind, parts: &[Clip], scale: i32, whole: bool) -> Result<(), String> {
         let Some(material) = materials::of(kind.0) else { return Ok(()) };
-        let side = material.side as usize;
-        let kept: usize = self.tiles.values().filter(|tile| tile.holds.len() > 1).map(Tile::pixels).sum();
-        let moments = if whole && kept + side * side * FRAMES as usize <= KEPT { FRAMES as usize } else { 1 };
-        if self.tiles.get(&kind).is_none_or(|tile| tile.holds.len() < moments) { self.tiles.insert(kind, Tile::new(side, moments)?); }
+        if self.tiles.get(&kind).is_none_or(|tile| whole && !tile.whole) {
+            let kept: usize = self.tiles.values().filter(|tile| tile.holds.len() > 1).map(Tile::pixels).sum();
+            let fits = |pictures: usize| { let pixels = pictures * (SIDE * SIDE) as usize; kept + pixels <= KEPT && affords(pixels) };
+            let (pictures, step) = match material.pictures {
+                _ if !whole => (1, 1),
+                all if fits(all) => (all, 1),
+                all if all >= STEP && fits(all / STEP) => (all / STEP, STEP),
+                all => (1, all.min(STEP)),
+            };
+            self.tiles.insert(kind, Tile::new(pictures, whole, step)?);
+        }
         let Some(tile) = self.tiles.get_mut(&kind) else { return Ok(()) };
-        let (place, x, y) = tile.place(self.frame);
-        if tile.holds[place] == Some(self.frame) { return Ok(()); }
-        let levels = self.makers.entry(kind.0).or_insert_with(|| material.tile())(self.frame);
-        let mut rects = vec![Vec::new(); material.levels()];
-        for (row, levels) in levels.chunks_exact(side).enumerate() {
-            let mut from = 0;
-            for run in levels.chunk_by(|a, b| a == b) {
-                rects[usize::from(run[0])].push(Clip::new(x + from, y + row as i32, run.len() as i32, 1));
-                from += run.len() as i32;
+        if material.bubbles && tile.sheets.iter().all(|(s, _)| *s != scale) { tile.draw_sheet(material, kind.1, scale)?; }
+        let maker = self.makers.entry(kind.0).or_insert_with(|| material.tile());
+        tile.draw_blocks((material, kind.1), maker, self.frame, parts, BLOCKS);
+        // Half of the next picture, so that no frame has a whole one to draw.
+        if whole && tile.holds.len() > 1 {
+            let now = tile.shows(material, self.frame).0;
+            if let Some(next) = (1..FRAMES).map(|i| (self.frame + i) % FRAMES).find(|&f| tile.shows(material, f).0 != now) {
+                tile.draw_blocks((material, kind.1), maker, next, parts, BLOCKS / 2);
             }
         }
-        tile.surface.batch(|fb| for (level, rects) in rects.iter().enumerate() {
-            let c = material.shade(level as u8, kind.1);
-            shapes::fill_rects(fb, rects, Color::rgb(c[0], c[1], c[2]));
-        });
-        tile.holds[place] = Some(self.frame);
         Ok(())
     }
-    /// Draw a prepared kind into `parts` of the canvas, whose first pixel is at `origin`, `scale`
-    /// pixels for each.
+    /// Draw a kind into `parts` of the canvas, for which it is prepared. The canvas's first pixel is
+    /// at `origin`, `scale` pixels for each.
     pub fn draw(&self, fb: &mut Surface, kind: Kind, parts: &[Clip], origin: (i32, i32), scale: i32) {
-        let Some(tile) = self.tiles.get(&kind) else { return };
-        let (_, x, y) = tile.place(self.frame);
-        let side = tile.side as i32;
+        let (Some(material), Some(tile)) = (materials::of(kind.0), self.tiles.get(&kind)) else { return };
+        let (picture, shift) = tile.shows(material, self.frame);
+        let (_, x, y) = tile.place(picture);
+        let on = |r: Clip| Clip::new(origin.0 + r.x * scale, origin.1 + r.y * scale, r.w * scale, r.h * scale);
         let mut copies = Vec::with_capacity(parts.len());
-        for part in parts {
-            // The tile lies side by side from the canvas's first pixel on.
-            let mut top = part.y;
-            while top < part.y + part.h {
-                let bottom = ((top.div_euclid(side) + 1) * side).min(part.y + part.h);
-                let mut left = part.x;
-                while left < part.x + part.w {
-                    let right = ((left.div_euclid(side) + 1) * side).min(part.x + part.w);
-                    let at = Clip::new(origin.0 + left * scale, origin.1 + top * scale, (right - left) * scale, (bottom - top) * scale);
-                    copies.push((at, (x + left.rem_euclid(side), y + top.rem_euclid(side))));
-                    left = right;
-                }
-                top = bottom;
-            }
-        }
+        for part in parts { on_tiles(*part, shift, SIDE, |piece, (u, v)| copies.push((on(piece), (x + u, y + v)))); }
         libgfx::blit::blit_parts(fb, &tile.surface, &copies, scale);
+        let Some((_, sheet)) = tile.sheets.iter().find(|(s, _)| *s == scale) else { return };
+        let Some(all) = parts.iter().copied().reduce(union) else { return };
+        let near = |from: i32, size: i32| (from - LARGEST).div_euclid(BUBBLES) - 1..=(from + size + LARGEST).div_euclid(BUBBLES);
+        for layer in 0..LAYERS {
+            copies.clear();
+            for bubble in materials::cells(layer, near(all.x, all.w), near(all.y, all.h)).filter_map(|(i, j)| materials::bubble(i, j, self.frame)) {
+                let reach = materials::radius(bubble.shape);
+                let round = Clip::new(bubble.x - reach, bubble.y - reach, 2 * reach + 1, 2 * reach + 1);
+                for r in parts.iter().map(|part| overlap(*part, round)).filter(|r| !r.is_empty()) {
+                    copies.push((on(r), ((bubble.shape as i32 * SHAPE + LARGEST + r.x - bubble.x) * scale, (LARGEST + r.y - bubble.y) * scale)));
+                }
+            }
+            libgfx::blit::blit_over_parts(fb, sheet, &copies);
+        }
     }
 
     /// Have a still texture ready on `part` of a canvas of that size.

@@ -109,13 +109,13 @@ impl Canvas {
     /// The picture's RGB bytes, with what moves as it looks at the start of its loop.
     pub fn still(&self) -> Vec<u8> {
         let mut rgb = self.pixels.to_vec();
-        let mut tiles: [Option<Vec<u8>>; materials::MATERIALS.len()] = [const { None }; materials::MATERIALS.len()];
+        let mut looks = [const { None }; materials::MATERIALS.len()];
         self.living_runs(|run| {
             let Some(material) = materials::of(run.material) else { return };
-            let (tile, side) = (tiles[usize::from(run.material) - 1].get_or_insert_with(|| material.tile()(0)), material.side as usize);
+            let look = looks[usize::from(run.material) - 1].get_or_insert_with(|| material.moment(0));
             for x in run.x..run.x + run.width {
                 let i = (run.y * self.width + x) * 3;
-                rgb[i..i + 3].copy_from_slice(&material.shade(tile[run.y % side * side + x % side], run.color));
+                rgb[i..i + 3].copy_from_slice(&material.shade(look(x as i32, run.y as i32), run.color));
             }
         });
         rgb

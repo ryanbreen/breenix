@@ -168,6 +168,16 @@ mod libgfx {
             }
         }
 
+        pub fn blit_over_parts(dst: &mut Surface, src: &Surface, parts: &[(crate::Clip, (i32, i32))]) {
+            PRIMITIVES.with(|n| n.set(n.get() + 1));
+            for &(r, (sx, sy)) in parts {
+                for (x, y) in (0..r.h).flat_map(|y| (0..r.w).map(move |x| (x, y))) {
+                    let color = src.pixels[(sy + y) as usize * src.width + (sx + x) as usize];
+                    if color != crate::CLEAR { dst.store(r.x + x, r.y + y, color); }
+                }
+            }
+        }
+
         pub fn blit_parts(dst: &mut Surface, src: &Surface, parts: &[(crate::Clip, (i32, i32))], n: i32) {
             PRIMITIVES.with(|n| n.set(n.get() + 1));
             for &(r, (sx, sy)) in parts {
@@ -638,13 +648,13 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         let mut expected = picture.pixels.clone();
         for (number, color) in [(1, None), (2, Some(slime.color))] {
             let material = canvas::materials::of(number).unwrap();
-            let (side, levels) = (material.side as usize, material.tile()(living.frame()));
+            let mut look = material.moment(living.frame());
             let mut pieces = 0;
             image.living_runs(|run| if run.material == number {
                 pieces += 1;
                 assert!(color.is_none_or(|c| c == run.color));
                 for x in run.x..run.x + run.width {
-                    let c = material.shade(levels[run.y % side * side + x % side], run.color);
+                    let c = material.shade(look(x as i32, run.y as i32), run.color);
                     expected[run.y * WIDTH + x] = Color::rgb(c[0], c[1], c[2]);
                 }
             });

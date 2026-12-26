@@ -81,14 +81,15 @@ pub fn hash(x: i32, y: i32, seed: u32) -> u32 {
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     h ^ (h >> 15)
 }
-/// Smooth noise of 0 to 255 whose bumps are about `w` by `h` pixels; with `wrap`, in cells, it
-/// repeats.
-pub fn noise(x: i32, y: i32, (w, h): (i32, i32), wrap: Option<(i32, i32)>, seed: u32) -> i32 {
+/// Smooth noise of 0 to 255 whose bumps are about `w` by `h` pixels.
+fn noise(x: i32, y: i32, size: (i32, i32), seed: u32) -> i32 { noise_on(x, y, size, seed, |i, j| (i, j)) }
+/// The same on a tile that repeats: `fold` finds the cell on it that lies at another one's place.
+pub fn noise_on(x: i32, y: i32, (w, h): (i32, i32), seed: u32, fold: impl Fn(i32, i32) -> (i32, i32)) -> i32 {
     let (cx, cy) = (x.div_euclid(w), y.div_euclid(h));
     let ease = |part: i32, of: i32| { let t = part * 256 / of; t * t / 256 * (768 - 2 * t) / 256 };
     let (tx, ty) = (ease(x.rem_euclid(w), w), ease(y.rem_euclid(h), h));
     let at = |i: i32, j: i32| {
-        let (i, j) = wrap.map_or((cx + i, cy + j), |(w, h)| ((cx + i).rem_euclid(w), (cy + j).rem_euclid(h)));
+        let (i, j) = fold(cx + i, cy + j);
         (hash(i, j, seed) & 255) as i32
     };
     let row = |j: i32| at(0, j) * (256 - tx) + at(1, j) * tx;
@@ -112,13 +113,13 @@ fn pale(c: Color, part: i32) -> Color { if luma(c) > 224 { shadow(c, part * 2 / 
 /// cannot leak through it.
 fn bare(x: i32, y: i32) -> bool {
     let h = hash(x, y, 7);
-    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dy)| hash(x + dx, y + dy, 7) < h) && noise(x + y, y - x, (17, 3), None, 11) + noise(x, y, (3, 3), None, 12) / 2 < 170
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dy)| hash(x + dx, y + dy, 7) < h) && noise(x + y, y - x, (17, 3), 11) + noise(x, y, (3, 3), 12) / 2 < 170
 }
 
 /// Wax over rough paper, in strokes that lean.
 fn crayon(x: i32, y: i32, c: Color) -> Color {
-    let streak = noise(x + y, y - x, (19, 3), None, 13);
-    let tooth = noise(x, y, (3, 2), None, 17);
+    let streak = noise(x + y, y - x, (19, 3), 13);
+    let tooth = noise(x, y, (3, 2), 17);
     match streak * 3 + tooth {
         ..=230 => pale(c, 78),
         231..=330 => pale(c, 36),
@@ -128,7 +129,7 @@ fn crayon(x: i32, y: i32, c: Color) -> Color {
 }
 /// Soft and dusty: grains of three strengths of the color.
 fn chalk(x: i32, y: i32, c: Color) -> Color {
-    let cloud = noise(x, y, (13, 6), None, 19);
+    let cloud = noise(x, y, (13, 6), 19);
     let grain = (hash(x, y, 23) & 255) as i32;
     match cloud * 2 + grain {
         ..=240 => pale(c, 150),
@@ -204,7 +205,7 @@ fn wood(x: i32, y: i32, c: Color) -> Color {
     let (dx, dy) = ((end - kx) * 3 / 8, v - ky);
     let away = isqrt(dx * dx + dy * dy);
     if away <= 1 { return deep(c, 128); }
-    let ring = (away * 11 + v * 7 + noise(along, y, (26, 9), None, 59) / 4 + noise(along, y, (7, 2), None, 61) / 12).rem_euclid(44);
+    let ring = (away * 11 + v * 7 + noise(along, y, (26, 9), 59) / 4 + noise(along, y, (7, 2), 61) / 12).rem_euclid(44);
     // One board in two is a little darker.
     match ring { 0..=7 => deep(c, 74), 8..=15 => deep(c, 34), 26..=32 => pale(c, 26), 33.. if plank >> 9 & 1 == 1 => deep(c, 16), _ => c }
 }

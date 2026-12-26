@@ -110,23 +110,26 @@ impl App {
         let moves = self.living.follow(&canvas);
         let size = canvas.dimensions();
         let (mut kinds, mut walls) = (Vec::new(), Vec::new());
+        // A swatch shows a material as it is round the canvas's first pixel, and the well is as large.
+        let (well, swatch, s) = (self.layout.texture_well, self.layout.textures[0], self.layout.scale);
+        let swatch = Clip::new(0, 0, well.w.max(swatch.w) / s + 1, well.h.max(swatch.h) / s + 1);
         for stroke in self.strokes().filter(|s| s.tool != 6) {
-            if let Some(kind) = kind(stroke.paint) { kinds.push(kind); } else if stroke.is_area() {
+            if let Some(kind) = kind(stroke.paint) { kinds.extend(stroke.bounds(size).map(|part| (kind, part))); } else if stroke.is_area() {
                 walls.extend(stroke.bounds(size).map(|part| (stroke.paint, part)));
             }
         }
-        if self.panel.shows(Well::Texture) { kinds.extend((0..TEXTURES.len()).filter_map(|i| kind(self.swatch(i)))); }
+        if self.panel.shows(Well::Texture) { kinds.extend((0..TEXTURES.len()).filter_map(|i| Some((kind(self.swatch(i))?, swatch)))); }
         // The well shows the texture chosen, still.
-        kinds.extend(kind(self.paint()));
-        self.living.keep(&kinds);
-        for &kind in &kinds { self.living.prepare(kind, false)?; }
+        kinds.extend(kind(self.paint()).map(|kind| (kind, swatch)));
+        self.living.keep(&kinds.iter().map(|(kind, _)| *kind).collect::<Vec<_>>());
         if walls.is_empty() { self.living.drop_walls(); }
         for (paint, part) in walls { self.living.prepare_wall(paint, part, size)?; }
         if moves && (changed || self.shown != self.living.frame()) {
             if let Some((_, picture)) = &mut self.canvas_surface { self.living.draw_canvas(picture)?; }
             self.shown = self.living.frame();
         }
-        if let Some((_, picture)) = &self.canvas_surface { self.jiggle.prepare(picture, &self.living)?; }
+        for (kind, part) in kinds { self.living.prepare(kind, &[part], s, false)?; }
+        if let Some((_, picture)) = &self.canvas_surface { self.jiggle.prepare(picture, &mut self.living)?; }
         Ok(())
     }
 }

@@ -144,7 +144,7 @@ impl Jiggle {
 
     /// Draw the image as it is pulled into its own picture, from `picture`, which is the image as it
     /// was drawn, at the moment that `living` is at.
-    pub fn prepare(&mut self, picture: &Surface, living: &Living) -> Result<(), String> {
+    pub fn prepare(&mut self, picture: &Surface, living: &mut Living) -> Result<(), String> {
         let size = (picture.width(), picture.height());
         let Some(region) = self.region.map(|r| within(r, size)).filter(|r| !r.is_empty() && !self.bodies.is_empty()) else { return Ok(()) };
         let surface = |(w, h): (usize, usize), format| Surface::new(w, h, format).map_err(|e| format!("pulled surface: {e}"));
@@ -152,6 +152,7 @@ impl Jiggle {
         if !fits(&self.stage) { self.stage = Some(surface(size, libgfx::surface::Format::BGRX)?); }
         if !fits(&self.bent) { self.bent = Some(surface(size, libgfx::surface::Format::BGRA_PREMULTIPLIED)?); }
         let (Some(stage), Some(bent)) = (&mut self.stage, &mut self.bent) else { return Ok(()) };
+        for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, _), _)| *material != 0) { living.prepare(*kind, parts, 1, false)?; }
         // The image without the pieces, and what is round them in their places.
         stage.batch(|fb| {
             libgfx::blit::blit_parts(fb, picture, &[(region, (region.x, region.y))], 1);
