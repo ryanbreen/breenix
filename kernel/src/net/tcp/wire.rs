@@ -58,14 +58,14 @@ impl From<u8> for IpFields {
 /// 9293 section 3.1, RFC 8200 section 8.1), not folded. The prefix of an
 /// IPv4-mapped address adds 0xffff, which is 0 in a one's complement sum.
 pub fn pseudo_header(src: Ip, dst: Ip, len: usize) -> u64 {
-    let sum = super::checksum_words(0, src.as_v6());
-    super::checksum_words(sum, dst.as_v6()) + u64::from(PROTOCOL_TCP) + (len as u64 & 0xffff)
+    let sum = super::checksum_words(0, &src.as_v6());
+    super::checksum_words(sum, &dst.as_v6()) + u64::from(PROTOCOL_TCP) + (len as u64 & 0xffff)
 }
 
 fn is_local(addr: Ip) -> bool {
     match addr.as_v4() {
         Some(v4) => net::is_local_addr_in(&net::config(), v4),
-        None => *addr.as_v6() == ipv6::LOOPBACK || inet6::is_own(addr.as_v6()),
+        None => addr.as_v6() == ipv6::LOOPBACK || inet6::is_own(&addr.as_v6()),
     }
 }
 
@@ -108,7 +108,7 @@ pub fn source(from: Ip, remote: Ip, device: Option<Link>) -> Result<Ip, i32> {
     let Some(v4) = remote.as_v4() else {
         // TCP does not speak to groups (RFC 9293 section 3.9.2.3).
         return match remote {
-            _ if ipv6::is_multicast(remote.as_v6()) => Err(ENETUNREACH),
+            _ if ipv6::is_multicast(&remote.as_v6()) => Err(ENETUNREACH),
             _ if from.is_any() => Err(EADDRNOTAVAIL),
             _ => Ok(from),
         };
@@ -128,7 +128,7 @@ pub fn send(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         return net::send_ipv4_from(src, dst, PROTOCOL_TCP, marks.hop_limit, segment).is_ok();
     }
-    inet6::output(src.as_v6(), dst.as_v6(), ipv6::TCP, marks, segment, inet6::Sender::Tcp).is_ok()
+    inet6::output(&src.as_v6(), &dst.as_v6(), ipv6::TCP, marks, segment, inet6::Sender::Tcp).is_ok()
 }
 
 /// Hand the way out to `dst` a head and fragments, when it can gather them.
@@ -146,7 +146,7 @@ pub fn send_fragments(
     if mss.is_some() {
         return Err(BatchError::Unavailable);
     }
-    inet6::send_tcp_fragments(src.as_v6(), dst.as_v6(), marks, head, fragments)
+    inet6::send_tcp_fragments(&src.as_v6(), &dst.as_v6(), marks, head, fragments)
 }
 
 /// The most data one segmentation batch to `dst` carries. IPv6 has none.

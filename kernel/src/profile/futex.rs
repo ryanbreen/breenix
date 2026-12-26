@@ -8,7 +8,7 @@ use super::{current_ids, now, write, Window, GATE};
 use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
 use crate::syscall::SyscallResult;
 
-const CAPACITY: usize = 1 << 17;
+const CAPACITY: usize = 96 << 10;
 const QUEUED: u32 = 1;
 const COMPLETED: u32 = 2;
 

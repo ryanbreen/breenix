@@ -50,7 +50,8 @@ impl Name {
 
     /// The name of a peer the socket already has.
     pub fn kept(addr: Ip, port: u16) -> Self {
-        Self { addr, port, scope_id: scope_of(addr.as_v6(), Link::Ethernet) }
+        let scope_id = if addr.is_v4() { 0 } else { scope_of(&addr.as_v6(), Link::Ethernet) };
+        Self { addr, port, scope_id }
     }
 
     /// The host this names as a destination, for a socket at `local`: its
@@ -109,12 +110,12 @@ pub fn way(
     asked: &Asked,
 ) -> Result<Way, i32> {
     let dst = to.host(local);
-    let info6 = asked.info6.or_else(|| sk.common.with_opts(|o| o.sticky));
+    let info6 = || asked.info6.or_else(|| sk.common.with_opts(|o| o.sticky));
     let Some(v4) = dst.as_v4() else {
         if local.is_v4() {
             return Err(ENETUNREACH);
         }
-        let src = source_for(sk, dst.as_v6(), to.scope_id, *local.as_v6(), info6, asked.flags)?;
+        let src = source_for(sk, &dst.as_v6(), to.scope_id, local.as_v6(), info6(), asked.flags)?;
         return Ok(Way { src: src.into(), dst });
     };
     let mut over = asked.info.copied();
@@ -124,7 +125,7 @@ pub fn way(
             return Err(ENETUNREACH);
         }
         from = from.or(Some([0; 4]));
-        if let Some(info) = info6 {
+        if let Some(info) = info6() {
             over = Some(info.over_v4()?);
         }
     }
@@ -231,7 +232,7 @@ pub fn bindable(sk: &Socket, addr: &Addr, scope_id: u32) -> Result<(), i32> {
 /// takes no IPv4-mapped address (EINVAL).
 pub fn check_bind(sk: &Socket, name: &Name) -> Result<(), i32> {
     let Some(v4) = name.addr.as_v4() else {
-        return bindable(sk, name.addr.as_v6(), name.scope_id);
+        return bindable(sk, &name.addr.as_v6(), name.scope_id);
     };
     if sk.family == AF_INET6 && sk.common.with_opts(|o| o.v6only) {
         return Err(EINVAL);
@@ -253,7 +254,7 @@ pub fn marks(sk: &Socket, dst: Ip, control: &Control6) -> Marks {
         if dst.is_v4() {
             return Marks::from(o.ttl);
         }
-        let hops = if ipv6::is_multicast(dst.as_v6()) { Some(o.multicast_hops) } else { o.hops };
+        let hops = if ipv6::is_multicast(&dst.as_v6()) { Some(o.multicast_hops) } else { o.hops };
         Marks {
             hop_limit: control.hop_limit.or(hops).unwrap_or_else(inet6::hop_limit),
             traffic_class: control.traffic_class.unwrap_or(o.traffic_class),

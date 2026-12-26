@@ -38,9 +38,9 @@ pub fn flow(local: (Ip, u16), peer: (Ip, u16)) -> Flow {
         bytes[10..12].copy_from_slice(&theirs);
         return Flow { bytes, len: 12 };
     }
-    bytes[..16].copy_from_slice(local.0.as_v6());
+    bytes[..16].copy_from_slice(&local.0.as_v6());
     bytes[16..18].copy_from_slice(&ours);
-    bytes[18..34].copy_from_slice(peer.0.as_v6());
+    bytes[18..34].copy_from_slice(&peer.0.as_v6());
     bytes[34..].copy_from_slice(&theirs);
     Flow { bytes, len: Flow::MAX }
 }

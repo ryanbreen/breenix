@@ -27,7 +27,7 @@ pub(super) fn at(addr: Addr, port: u16, scope_id: u32) -> SockAddr {
 const V4: [u8; 4] = [10, 0, 2, 15];
 
 fn mapped(v4: [u8; 4]) -> Addr {
-    *Ip::from(v4).as_v6()
+    Ip::from(v4).as_v6()
 }
 
 /// A socket bound to `addr`, and its port.

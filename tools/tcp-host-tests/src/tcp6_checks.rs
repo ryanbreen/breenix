@@ -38,7 +38,7 @@ fn on_link(addr: Addr, port: u16) -> SockAddr {
 }
 
 fn mapped(addr: [u8; 4], port: u16) -> SockAddr {
-    v6(*Ip::v4(addr).as_v6(), port)
+    v6(Ip::v4(addr).as_v6(), port)
 }
 
 fn bound(family: u16, addr: SockAddr, v6only: bool) -> Result<Arc<Socket>, i32> {

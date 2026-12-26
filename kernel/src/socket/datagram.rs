@@ -64,8 +64,8 @@ pub fn scope_of(addr: &ipv6::Addr, link: Link) -> u32 {
 /// packet on `link`. An IPv4 address is IPv4-mapped to an IPv6 socket.
 pub fn named(v6: bool, addr: Ip, port: u16, link: Link) -> SockAddr {
     if v6 {
-        let scope_id = scope_of(addr.as_v6(), link);
-        SockAddr::Inet6 { addr: *addr.as_v6(), port, scope_id }
+        let addr = addr.as_v6();
+        SockAddr::Inet6 { addr, port, scope_id: scope_of(&addr, link) }
     } else {
         SockAddr::Inet { addr: addr.v4_part(), port }
     }
@@ -176,7 +176,7 @@ impl Wants {
         }
         // An IPv4 packet's address is IPv4-mapped here (RFC 3542 section 6).
         if self.pktinfo6 {
-            let info = PktInfo6::bytes(arrival.link, *arrival.dst.as_v6());
+            let info = PktInfo6::bytes(arrival.link, arrival.dst.as_v6());
             control.push(IPPROTO_IPV6, IPV6_PKTINFO, &info);
         }
         let ttl = i32::from(arrival.ttl).to_ne_bytes();
@@ -399,9 +399,10 @@ impl QueuedError {
         let name = &mut bytes[16..];
         if let Some(offender) = self.offender {
             if v6 {
-                let scope = scope_of(offender.as_v6(), self.arrival.link);
+                let offender = offender.as_v6();
+                let scope = scope_of(&offender, self.arrival.link);
                 name[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
-                name[8..24].copy_from_slice(offender.as_v6());
+                name[8..24].copy_from_slice(&offender);
                 name[24..28].copy_from_slice(&scope.to_ne_bytes());
             } else {
                 name[..2].copy_from_slice(&AF_INET.to_ne_bytes());
@@ -461,7 +462,7 @@ pub fn forgets_errors(sk: &Socket, level: i32, name: i32) -> bool {
 pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
     let mtu = match to.0.as_v4() {
         Some(dst) => crate::net::path_mtu(dst, sk.common.with_opts(|o| o.pmtudisc)),
-        None => crate::net::inet6::path_mtu(to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
+        None => crate::net::inet6::path_mtu(&to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
     };
     let arrival = Arrival {
         link: Link::Ethernet,

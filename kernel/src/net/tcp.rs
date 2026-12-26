@@ -2791,7 +2791,7 @@ fn tuple_key(id: &ConnectionId) -> flow::Flow {
 
 fn listener_key(addr: Ip, port: u16) -> [u8; 18] {
     let mut key = [0; 18];
-    key[..16].copy_from_slice(addr.as_v6());
+    key[..16].copy_from_slice(&addr.as_v6());
     key[16..].copy_from_slice(&port.to_be_bytes());
     key
 }

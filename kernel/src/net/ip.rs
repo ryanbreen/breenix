@@ -5,17 +5,22 @@
 
 use super::ipv6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Ip(ipv6::Addr);
+/// The two halves of the IPv6 address as numbers, so that a copy or a comparison
+/// takes two registers. This kernel's targets load an array of bytes one by one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ip([u64; 2]);
+
+/// The upper half of the lower number, for an IPv4-mapped address.
+const MAPPED: u64 = 0xffff;
 
 impl Ip {
     /// `0.0.0.0`.
     pub const ANY_V4: Self = Self::v4([0; 4]);
     /// `::`.
-    pub const ANY_V6: Self = Self(ipv6::UNSPECIFIED);
+    pub const ANY_V6: Self = Self([0; 2]);
 
-    pub const fn v4([a, b, c, d]: [u8; 4]) -> Self {
-        Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d])
+    pub const fn v4(addr: [u8; 4]) -> Self {
+        Self([0, MAPPED << 32 | u32::from_be_bytes(addr) as u64])
     }
 
     /// The wildcard of a socket of this version.
@@ -28,7 +33,7 @@ impl Ip {
     }
 
     pub fn is_v4(&self) -> bool {
-        ipv6::is_v4_mapped(&self.0)
+        self.0[0] == 0 && self.0[1] >> 32 == MAPPED
     }
 
     pub fn as_v4(&self) -> Option<[u8; 4]> {
@@ -37,12 +42,12 @@ impl Ip {
 
     /// The last four bytes: the address, when `is_v4`.
     pub fn v4_part(&self) -> [u8; 4] {
-        [self.0[12], self.0[13], self.0[14], self.0[15]]
+        (self.0[1] as u32).to_be_bytes()
     }
 
     /// The address as an IPv6 socket names it.
-    pub fn as_v6(&self) -> &ipv6::Addr {
-        &self.0
+    pub fn as_v6(&self) -> ipv6::Addr {
+        (u128::from(self.0[0]) << 64 | u128::from(self.0[1])).to_be_bytes()
     }
 
     /// Whether this is either version's wildcard.
@@ -59,7 +64,14 @@ impl From<[u8; 4]> for Ip {
 
 impl From<ipv6::Addr> for Ip {
     fn from(addr: ipv6::Addr) -> Self {
-        Self(addr)
+        let number = u128::from_be_bytes(addr);
+        Self([(number >> 64) as u64, number as u64])
+    }
+}
+
+impl core::fmt::Debug for Ip {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::net::Ipv6Addr::from(self.as_v6()).fmt(f)
     }
 }
 

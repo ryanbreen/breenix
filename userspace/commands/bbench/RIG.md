@@ -403,7 +403,7 @@ The futex caller table counts syscall entries by operation and ELF symbol from
 the saved EL0 PC. The two libc syscall wrappers use the saved link register to
 resolve their caller when possible. A contended wait reached the wait queue,
 and a contended wake woke at least one waiter. Futex entries have their own
-131,072-record capacity and drop count, independent of the PC sample rings.
+98,304-record capacity and drop count, independent of the PC sample rings.
 
 Access (ruling DEV-126, review of #3397): on a `profile` kernel, syscall 520
 checks no credentials, so any process can start a capture and read system-wide

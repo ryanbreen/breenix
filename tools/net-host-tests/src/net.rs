@@ -43,10 +43,6 @@ pub mod ip;
 mod ipv6 {
     pub const MIN_MTU: usize = 1280;
     pub type Addr = [u8; 16];
-    pub const UNSPECIFIED: Addr = [0; 16];
-    pub fn is_v4_mapped(addr: &Addr) -> bool {
-        addr[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
-    }
 }
 #[allow(dead_code)] // The packet sockets use the rest.
 #[path = "../../../kernel/src/net/link_layer.rs"]
