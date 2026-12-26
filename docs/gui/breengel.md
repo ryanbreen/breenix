@@ -124,6 +124,9 @@ here, intersected with the surface and the clip.
 
 The pixels of the half-open rectangle `(x, y, w, h)`. Nothing when `w ≤ 0` or `h ≤ 0`.
 
+`fill_rects(fb, rects, color)` does that for each of `rects`, in one draw. `clear_rects(fb, rects)` makes their
+pixels transparent instead, on a surface with premultiplied alpha.
+
 ### 5.2 `draw_rect(fb, x, y, w, h, color)`
 
 The one-pixel perimeter: the pixels of `(x, y, w, h)` that are not in `(x + 1, y + 1, w − 2, h − 2)`.
@@ -252,6 +255,8 @@ Row `i` of `(x, y, w, h)` (`0 ≤ i < h`) is one colour; each channel is
   (section 2) and then blended with `over`.
 - `blit_scaled(dst, src, x, y, n)`, `n ≥ 1`: source pixel `(i, j)` fills the `n × n` square at
   `(x + i·n, y + j·n)`.
+- `blit_parts(dst, src, parts, n)`: each of `parts`, a rectangle of `dst` and a pixel of `src`, shows `src` from
+  that pixel on, `n × n` pixels for each, in one draw. What lies outside `src` is left as it is.
 
 ### 5.9 Uploaded rows and single pixels
 
@@ -277,6 +282,7 @@ accumulates one bounding rectangle, the union of every mark since it was last ta
 | `draw_line(x0, y0, x1, y1)` | `(min(x0, x1), min(y0, y1), |x1 − x0| + 1, |y1 − y0| + 1)` |
 | `fill_circle`, `draw_circle` `(cx, cy, r ≥ 0)` | `(cx − r, cy − r, 2r + 1, 2r + 1)` |
 | blits at `(x, y)` of a `w × h` source, scale `n` | `(x, y, w·n, h·n)` |
+| `fill_rects`, `clear_rects`, `blit_parts` | the union of the visible rectangles |
 | uploaded row copy at `(x, y)` of `k` whole pixels | `(x, y, k, 1)` |
 | `clear` | the clip |
 | text | the union of every drawn glyph's bitmap rectangle |

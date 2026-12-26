@@ -10,7 +10,7 @@ use libbreenix::gpu::{self, abi};
 
 use crate::color::Color;
 use crate::device::{self, Table};
-use crate::surface::{word, Box64, Surface};
+use crate::surface::{word, Box64, Rect, Surface};
 use crate::work;
 
 /// One instance of a shape pipeline over `visible`, with parameters `params`.
@@ -319,4 +319,31 @@ fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, al
     }
     send(fb, &mut instances);
     fb.mark(whole);
+}
+
+/// The pixels of all of `rects`, one `solid` instance for each that is visible: a picture of few
+/// colors is a few draws, however many rectangles it has.
+pub fn fill_rects(fb: &mut Surface, rects: &[Rect], color: Color) {
+    solid_rects(fb, rects, word(color));
+}
+
+/// Make the pixels of all of `rects` transparent, on a surface with premultiplied alpha.
+pub fn clear_rects(fb: &mut Surface, rects: &[Rect]) {
+    solid_rects(fb, rects, 0);
+}
+
+fn solid_rects(fb: &mut Surface, rects: &[Rect], word: u32) {
+    let clip = fb.clip_box();
+    for rects in rects.chunks(1 << 14) {
+        let mut whole = Box64::EMPTY;
+        let visible: alloc::vec::Vec<[i32; 4]> = rects.iter().map(|r| Box64::of(r.x, r.y, r.w, r.h).intersect(&clip)).filter(|r| !r.is_empty())
+            .inspect(|r| whole = if whole.is_empty() { *r } else { whole.union(r) })
+            .map(|r| r.corners()).collect();
+        if visible.is_empty() {
+            continue;
+        }
+        work::add(visible.len() as u64);
+        fb.submit(|c| c.solid(word, &visible));
+        fb.mark(whole);
+    }
 }
