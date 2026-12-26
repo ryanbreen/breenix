@@ -32,7 +32,7 @@ grid, cursor, attributes, scrollback, keyboard mode, pending accent and Caps Loc
 
 | Node | Device number (major, minor) | What it is |
 |---|---|---|
-| `/dev/tty0` | 4, 0 | The foreground terminal at the time of each operation: writes, reads and ioctls go to whichever VT is in the foreground then |
+| `/dev/tty0` | 4, 0 | The foreground terminal at the time of each operation: writes, reads and ioctls go to whichever VT is in the foreground then. Root's at 0600 |
 | `/dev/tty1` .. `/dev/tty8` | 4, 1 .. 4, 8 | Six login terminals and two spares |
 | `/dev/console` | 5, 1 | tty1: the same device as `/dev/tty1` |
 | `/dev/tty` | 5, 0 | The caller's controlling terminal: a VT, tty1 through `/dev/console`, or a pseudo-terminal; ENXIO without one |

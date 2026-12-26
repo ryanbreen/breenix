@@ -178,8 +178,8 @@ impl DeviceType {
     /// data sinks and sources, the controlling terminal and the multiplexor
     /// are for everyone; the console and the screens are root's; a virtual
     /// terminal is root's and writable by the tty group until a login gives it
-    /// to an account, and `/dev/tty0` reports the foreground terminal's; the
-    /// clock is read-only.
+    /// to an account; `/dev/tty0` stays root's, because its descriptor follows
+    /// the foreground to other accounts' terminals; the clock is read-only.
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
         let (permissions, gid) = match self {
             DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => return disks::attrs(),
@@ -191,7 +191,8 @@ impl DeviceType {
             DeviceType::Kmsg => (kmsg::MODE, 0),
             DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
             DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound => (0o600, 0),
-            DeviceType::Tty0 | DeviceType::Vt(_) => return vt_attrs(self.terminal().unwrap_or(0)),
+            DeviceType::Tty0 => (0o600, TTY_GID),
+            DeviceType::Vt(n) => return vt_attrs(usize::from(*n)),
             DeviceType::Seat => return seat::attrs(),
             DeviceType::Rtc => (0o444, 0),
         };
