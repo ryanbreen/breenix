@@ -349,13 +349,7 @@ pub fn exit_qemu(exit_code: QemuExitCode) {
     {
         let _ = exit_code;
         // PSCI SYSTEM_OFF causes QEMU to exit cleanly with -no-reboot
-        unsafe {
-            core::arch::asm!(
-                "hvc #0",
-                in("x0") 0x8400_0008u64,
-                options(nomem, nostack, noreturn),
-            );
-        }
+        arch_impl::aarch64::psci::system_off();
     }
 }
 

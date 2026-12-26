@@ -21,8 +21,8 @@ class ArmRebootPanic(unittest.TestCase):
                                        ("system_off", "0x84000008")]:
             self.assertRegex(psci, rf"pub fn {operation}\(\)\s*\{{\s*power_call\({function_id}\);")
         self.assertIn('"hvc #0"', psci)
-        self.assertIn('"hvc #0"', code(ARM / "smp.rs"))
-        self.assertRegex(psci, r'inout\("x0"\)\s*function_id\s*=>\s*_')
+        self.assertIn("super::psci::call(PSCI_CPU_ON_64,", code(ARM / "smp.rs"))
+        self.assertRegex(psci, r'inout\("x0"\)\s*function_id\s*=>\s*status')
         self.assertNotRegex(psci, r"lock\(|alloc::|format!|serial|log::")
         reboot = code(ROOT / "kernel/src/syscall/reboot.rs")
         reboot = reboot[reboot.index("pub fn sys_reboot("):reboot.index("\nfn power_token(")]

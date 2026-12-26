@@ -22,10 +22,6 @@ breakpoint_entry:
     ; disabling interrupts for the entire register save sequence
     cli
 
-    ; Breakpoint exception doesn't push error code
-    ; Push dummy error code for uniform stack frame
-    push qword 0
-
     ; Save all general purpose registers
     push rax
     push rcx
@@ -45,9 +41,9 @@ breakpoint_entry:
     
     ; CRITICAL: Check if we came from userspace and need to swap GS
     ; Get CS from interrupt frame to check privilege level
-    ; Frame layout after pushes: [r15...rax][error_code][RIP][CS][RFLAGS][RSP][SS]
-    ; CS is at RSP + 15*8 + 8 + 8 (15 saved regs + error code + RIP)
-    mov rax, [rsp + SAVED_REGS_SIZE + 16]  ; Get CS
+    ; Frame layout after pushes: [r15...rax][RIP][CS][RFLAGS][RSP][SS]
+    ; CS is at RSP + 15*8 + 8 (15 saved regs + RIP)
+    mov rax, [rsp + SAVED_REGS_SIZE + 8]   ; Get CS
     and rax, 3                              ; Check privilege level (RPL bits)
     cmp rax, 3                              ; Ring 3?
     jne .skip_swapgs_entry                  ; If not from userspace, skip swapgs
@@ -61,12 +57,14 @@ breakpoint_entry:
     
     ; Call the Rust breakpoint handler
     ; Pass pointer to saved registers and frame as argument
+    ; The CPU aligned RSP to 16 bytes, and the frame and registers are 20 words,
+    ; so RSP is aligned at the call. #BP has no error code; a dummy would undo that.
     mov rdi, rsp
     call rust_breakpoint_handler
     
     ; Check if we need to swap GS back before returning
     ; Frame layout is same as above
-    mov rax, [rsp + SAVED_REGS_SIZE + 16]  ; Get CS again
+    mov rax, [rsp + SAVED_REGS_SIZE + 8]   ; Get CS again
     and rax, 3                              ; Check privilege level (RPL bits)
     cmp rax, 3                              ; Ring 3?
     jne .skip_swapgs_exit                   ; If not returning to userspace, skip swapgs
@@ -96,9 +94,6 @@ breakpoint_entry:
     pop rdx
     pop rcx
     pop rax
-    
-    ; Remove dummy error code
-    add rsp, 8
-    
+
     ; Return from interrupt
     iretq
