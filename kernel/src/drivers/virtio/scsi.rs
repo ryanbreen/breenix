@@ -9,7 +9,7 @@
 use super::block::{self, monotonic_now_ns, Channel, VirtioBlockDevice, SECTOR_SIZE};
 use super::blk_queue::{Limits, MAX_CHAINS, MAX_SEGMENTS, FRAME_BYTES};
 use super::pci_x86::{Transport, VERSION_1};
-use super::scsi_command::{self, Command, Disk, Judgment, Unit, Verdict, ANSWER_BYTES};
+use super::scsi_command::{self, Command, Disk, Unit, Verdict};
 use crate::drivers::pci::Device as PciDevice;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -109,10 +109,7 @@ fn ask(channel: &Channel, unit: Unit, command: Command, data: &mut [u8]) -> Resu
     let started = monotonic_now_ns();
     let mut again = 0;
     loop {
-        let answer: [u8; ANSWER_BYTES] = channel.poll_command(&scsi_command::request(unit, 0, &command), data)?;
-        // Such an answer may be shorter than there is room for.
-        let Judgment { verdict, .. } = scsi_command::judge(&answer, false);
-        match verdict {
+        match channel.poll_command(&scsi_command::request(unit, 0, &command), data)? {
             Verdict::Again if again < MAX_AGAIN => again += 1,
             Verdict::Later if monotonic_now_ns().saturating_sub(started) < READY_LIMIT_NS => {
                 let from = monotonic_now_ns();

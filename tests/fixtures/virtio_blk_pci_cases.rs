@@ -230,9 +230,15 @@ fn setup_disk(scsi: Option<scsi_command::Disk>) {
     });
 }
 
+/// The driver polls: the device has done its work by the next look at the ring.
+static POLLED: AtomicBool = AtomicBool::new(false);
+
 /// shared_publish: just before writer W's own publish, with W's chain
 /// staged, a reader on sectors 200..208 stages and publishes its chain.
 pub(crate) fn before_masked_section() {
+    if POLLED.load(Ordering::SeqCst) {
+        device_complete_all();
+    }
     if !SHARED_PUBLISH.load(Ordering::SeqCst) {
         return;
     }
@@ -267,7 +273,7 @@ fn shared_publish() {
     setup();
     let device = dev();
     // The device starts clean: the first flush covers nothing yet written.
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     assert_eq!(device_log(), [(request_type::FLUSH, 0)]);
     let guard = device.request_gate.admit(0, 8, true).unwrap();
     SHARED_PUBLISH.store(true, Ordering::SeqCst);
@@ -282,7 +288,7 @@ fn shared_publish() {
         "the write did not reach the device: {log:?}"
     );
     // fsync after the completed write.
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     let flushes = device_log()
         .iter()
         .filter(|(kind, _)| *kind == request_type::FLUSH)
@@ -326,7 +332,7 @@ fn flush_turn() {
         Ordering::SeqCst,
     );
     *PARK_HOOK.lock().unwrap() = Some(flush_park);
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     *PARK_HOOK.lock().unwrap() = None;
     assert_eq!(
         OVERTAKER.load(Ordering::SeqCst),
@@ -343,7 +349,7 @@ fn flush_turn() {
     // A flush that cannot wait gives its turn back.
     let held = gate.try_admit(0, 8, true).unwrap();
     CAN_SLEEP.store(false, Ordering::SeqCst);
-    assert!(device.flush().is_err());
+    assert!(device.flush(0).is_err());
     CAN_SLEEP.store(true, Ordering::SeqCst);
     let entry = gate
         .try_admit(200, 208, true)
@@ -362,7 +368,7 @@ fn release_write_blocker() {
         // A flush (thread 2) queues behind the held write and is killed
         // while it waits.
         0 => block_wait_host::as_thread(2, || {
-            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.flush());
+            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.flush(0));
             assert!(flush.is_err());
         }),
         1 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
@@ -431,7 +437,7 @@ fn killed_commit() {
         drop(section);
         let held = device.request_gate.try_admit(0, 8, true).unwrap();
         assert_eq!(device.write_sectors(0, &[0x5a; 512]), Err(crate::block::read_failure::KILLED_ERROR));
-        assert_eq!(device.flush(), Err(crate::block::read_failure::KILLED_ERROR));
+        assert_eq!(device.flush(0), Err(crate::block::read_failure::KILLED_ERROR));
         device.request_gate.release(held);
     });
     assert_eq!(PARKS.load(Ordering::SeqCst), 2);
@@ -504,7 +510,7 @@ fn scsi_disk() {
     let mut back = vec![0; data.len()];
     assert_eq!(device.read_sectors(40, &mut back), Ok(()));
     assert_eq!(back, data);
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
     assert_eq!(device_log(), [(0x2a, 40), (0x2a, 48), (0x2a, 56), (0x28, 40), (0x28, 48), (0x28, 56), (0x35, 0)]);
 
     // A busy disk is asked again, and the data is whole.
@@ -512,32 +518,52 @@ fn scsi_disk() {
     trouble(&[BUSY, BUSY, NO_TROUBLE, BUSY]);
     assert_eq!(device.write_sectors(100, &data), Ok(()));
     assert_eq!(on_disk(100, data.len()), data);
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(0), Ok(()));
 
-    // A reset between a write and its flush: the next flush says so, once.
+    // A reset between a write and its flush: the next flush of each holder of
+    // the disk says so, whichever is the first. One that opens it then is not
+    // told.
+    let (root, home) = (device.losses(), device.losses());
     assert_eq!(device.write_sectors(200, &data), Ok(()));
     trouble(&[WAS_RESET]);
     assert_eq!(device.read_sectors(100, &mut back), Ok(()));
     assert_eq!(back, data[..back.len()]);
-    assert!(device.flush().unwrap_err().contains("may have lost"));
-    assert_eq!(device.flush(), Ok(()));
+    for known in [root, home, root] {
+        assert!(device.flush(known).unwrap_err().contains("may have lost"));
+    }
+    assert_eq!(device.flush(device.losses()), Ok(()));
     // One after a flush lost nothing.
+    let known = device.losses();
     trouble(&[WAS_RESET]);
     assert_eq!(device.read_sectors(100, &mut back), Ok(()));
     assert_eq!(device.write_sectors(100, &data), Ok(()));
-    assert_eq!(device.flush(), Ok(()));
+    assert_eq!(device.flush(known), Ok(()));
     // The flush itself may be the command that learns of the reset.
     assert_eq!(device.write_sectors(100, &data), Ok(()));
     trouble(&[WAS_RESET]);
-    assert!(device.flush().is_err());
-    assert_eq!(device.flush(), Ok(()));
+    assert!(device.flush(known).is_err());
+    let known = device.losses();
+    assert_eq!(device.flush(known), Ok(()));
     // An error that comes after a write's answer belongs to the next flush.
     assert_eq!(device.write_sectors(300, &data), Ok(()));
     trouble(&[DEFERRED]);
     assert_eq!(device.write_sectors(400, &data), Ok(()));
     assert_eq!(on_disk(400, data.len()), data);
-    assert!(device.flush().is_err());
-    assert_eq!(device.flush(), Ok(()));
+    assert!(device.flush(known).is_err());
+    let known = device.losses();
+    assert_eq!(device.flush(known), Ok(()));
+    // A flush that failed is news to the others too, and its error is its own.
+    let (known, other) = (device.losses(), device.losses());
+    assert_eq!(device.write_sectors(300, &data), Ok(()));
+    trouble(&[MEDIUM]);
+    assert!(device.flush(known).unwrap_err().contains("medium"));
+    let known = device.losses();
+    assert_eq!(device.flush(known), Ok(()));
+    assert!(device.flush(other).unwrap_err().contains("may have lost"));
+    // Nothing is left to flush, and the next flush says it all the same.
+    trouble(&[DEFERRED]);
+    assert_eq!(device.read_sectors(100, &mut back), Ok(()));
+    assert!(device.flush(known).is_err());
 
     // Errors, each of the command that had it: a bad block, a transfer that
     // moved too little, and a disk that never does what it is told.
@@ -549,6 +575,17 @@ fn scsi_disk() {
     assert!(device.write_sectors(100, &data).unwrap_err().contains("again and again"));
     trouble(&[Trouble { response: 3, done: false, ..NO_TROUBLE }]);
     assert!(device.read_sectors(500, &mut back).unwrap_err().contains("gone"));
+    // At start too, the data of a recovered error is the command's.
+    trouble(&[Trouble { status: 2, sense: [0x70, 1, 0x17, 0], ..NO_TROUBLE }, MEDIUM]);
+    let request = scsi_command::request(scsi_command::Unit { target: 3, lun: 2 }, 0, &scsi_command::Command::read(400, 1));
+    let mut sector = [0; 512];
+    POLLED.store(true, Ordering::SeqCst);
+    assert_eq!(device.channel.poll_command(&request, &mut sector), Ok(Verdict::Good));
+    assert_eq!(sector, data[..512]);
+    let mut sector = [0; 512];
+    assert!(matches!(device.channel.poll_command(&request, &mut sector), Ok(Verdict::Failed(_))));
+    assert_eq!(sector, [0; 512]);
+    POLLED.store(false, Ordering::SeqCst);
     trouble(&[]);
     assert_eq!(device.write_sectors(100, &data), Ok(()));
     assert_eq!(on_disk(100, data.len()), data);

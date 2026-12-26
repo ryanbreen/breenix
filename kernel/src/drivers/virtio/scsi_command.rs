@@ -298,8 +298,11 @@ pub fn caching(data: &[u8]) -> (bool, Option<bool>) {
 ///
 /// A write that the disk completed may still be in its write cache, which a
 /// reset empties. The disk then says once, to whichever command comes next,
-/// that it was reset. The file system learns it from its next flush, which
+/// that it was reset. A file system learns it from its next flush, which
 /// fails: it asked for those writes to be on the medium, and they may not be.
+/// Several file systems can share the disk, on partitions of it, and nothing
+/// here says whose writes are gone. So the losses are counted, and each holder
+/// of the disk compares the count with the one it began with.
 pub struct Disk {
     unit: Unit,
     /// The write cache is on, or the disk does not say.
@@ -310,6 +313,9 @@ pub struct Disk {
     writes_out: AtomicU32,
     /// Completed writes may be gone since the last flush.
     lost: AtomicBool,
+    /// How often that happened, and the last of these that a holder was told of.
+    losses: AtomicU32,
+    told: AtomicU32,
 }
 
 impl Disk {
@@ -320,7 +326,34 @@ impl Disk {
             unflushed: AtomicBool::new(false),
             writes_out: AtomicU32::new(0),
             lost: AtomicBool::new(false),
+            losses: AtomicU32::new(0),
+            told: AtomicU32::new(0),
         }
+    }
+
+    /// The losses that a new holder of the disk begins with. One that nobody was
+    /// told of is not among them: the writes may be of a holder that is gone.
+    pub fn told(&self) -> u32 {
+        self.told.load(Ordering::Acquire)
+    }
+
+    /// Whether completed writes may be gone since the losses were `known`.
+    pub fn lost_since(&self, known: u32) -> bool {
+        let losses = self.losses.load(Ordering::Acquire);
+        if losses != known {
+            self.told.fetch_max(losses, Ordering::AcqRel);
+        }
+        losses != known
+    }
+
+    /// Whether a loss has come since the last flush.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// The same, and the flush has ended.
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::AcqRel)
     }
 
     /// The request for `kind` (a `request_type`) of `bytes` bytes at `sector`.
@@ -350,17 +383,18 @@ impl Disk {
         // The other writes that are out may have been completed before the
         // reset, with their answers not read yet.
         let at_risk = self.unflushed.load(Ordering::Relaxed) || self.writes_out.load(Ordering::Relaxed) > 0;
-        if lost == Lost::Write || lost == Lost::Cache && self.cached && at_risk {
-            self.lost.store(true, Ordering::Relaxed);
+        // After a flush that failed, the disk may drop what it could not write,
+        // and carry out the next one.
+        let unwritten = kind == request_type::FLUSH && matches!(verdict, Verdict::Failed(_)) && at_risk;
+        if lost == Lost::Write || lost == Lost::Cache && self.cached && at_risk || unwritten {
+            self.lost.store(true, Ordering::Release);
+            self.losses.fetch_add(1, Ordering::AcqRel);
         }
         if verdict == Verdict::Good {
             if kind == request_type::OUT {
                 self.unflushed.store(true, Ordering::Relaxed);
             } else if kind == request_type::FLUSH {
                 self.unflushed.store(false, Ordering::Relaxed);
-                if self.lost.swap(false, Ordering::Relaxed) {
-                    return Verdict::Failed("the SCSI disk was reset and may have lost completed writes");
-                }
             }
         }
         verdict

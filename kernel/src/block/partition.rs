@@ -15,6 +15,8 @@ pub struct Partition {
     first: u64,
     sectors: u64,
     stats: Option<&'static Stats>,
+    /// The disk's losses when this was opened (`BlockDevice::flush_since`).
+    known_losses: u32,
 }
 
 impl Partition {
@@ -29,7 +31,8 @@ impl Partition {
         }
         let disk: Arc<dyn BlockDevice> = Arc::from(disk);
         let stats = stats::of(disk.extent().disk, first);
-        Ok(Self { disk, first, sectors, stats })
+        let known_losses = disk.losses();
+        Ok(Self { disk, first, sectors, stats, known_losses })
     }
 
     /// A partition-relative view sharing the same fenced backend.
@@ -39,7 +42,8 @@ impl Partition {
             return Err("the fixture slice does not fit its partition");
         }
         let first = self.first + first;
-        Ok(Self { disk: self.disk.clone(), first, sectors, stats: stats::of(self.disk.extent().disk, first) })
+        let stats = stats::of(self.disk.extent().disk, first);
+        Ok(Self { disk: self.disk.clone(), first, sectors, stats, known_losses: self.known_losses })
     }
 
     #[cfg(any(target_arch = "x86_64", test))]
@@ -166,7 +170,15 @@ impl BlockDevice for Partition {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.disk.flush()
+        self.flush_since(self.known_losses)
+    }
+
+    fn flush_since(&self, known: u32) -> Result<(), BlockError> {
+        self.disk.flush_since(known)
+    }
+
+    fn losses(&self) -> u32 {
+        self.disk.losses()
     }
 }
 
@@ -224,6 +236,35 @@ mod tests {
             part.write_blocks(0, 2, &[7u8; 1024]).unwrap();
             assert_eq!(stats::of(part.extent().disk, 10).unwrap().fields()[4], 1);
         }
+    }
+
+    /// A disk with this many losses, all of them told to some holder.
+    struct Forgetful(Arc<core::sync::atomic::AtomicU32>);
+
+    impl BlockDevice for Forgetful {
+        fn read_block(&self, _: u64, _: &mut [u8]) -> Result<(), BlockError> { Ok(()) }
+        fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> { Ok(()) }
+        fn block_size(&self) -> usize { 512 }
+        fn num_blocks(&self) -> u64 { 100 }
+        fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+        fn flush_since(&self, known: u32) -> Result<(), BlockError> {
+            if self.losses() == known { Ok(()) } else { Err(BlockError::IoError) }
+        }
+        fn losses(&self) -> u32 { self.0.load(core::sync::atomic::Ordering::Relaxed) }
+    }
+
+    #[test]
+    fn each_partition_is_told_of_a_loss_of_the_disk_they_share() {
+        let losses = Arc::new(core::sync::atomic::AtomicU32::new(3));
+        let whole = Partition::new(Box::new(Forgetful(losses.clone())), 0, 100).unwrap();
+        let (one, two) = (whole.slice(0, 50).unwrap(), whole.slice(50, 50).unwrap());
+        assert_eq!((one.flush(), two.flush()), (Ok(()), Ok(())), "a loss from before they were opened");
+        losses.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        for _ in 0..2 {
+            assert_eq!((one.flush(), two.flush()), (Err(BlockError::IoError), Err(BlockError::IoError)));
+        }
+        let again = Partition::new(Box::new(Forgetful(losses)), 0, 50).unwrap();
+        assert_eq!(again.flush(), Ok(()));
     }
 
     #[test]

@@ -740,9 +740,9 @@ impl Channel {
 
     /// Give the device one SCSI request that reads `data.len()` bytes, a frame
     /// at most, and poll for its answer: at start, before anything else uses the
-    /// channel. Data comes with an answer whose status is GOOD.
-    #[cfg(not(test))]
-    pub(super) fn poll_command(&self, request: &[u8], data: &mut [u8]) -> Result<[u8; ANSWER_BYTES], &'static str> {
+    /// channel. Data comes when the command was carried out, which one with a
+    /// recovered error was too.
+    pub(super) fn poll_command(&self, request: &[u8], data: &mut [u8]) -> Result<Verdict, &'static str> {
         let kind = if data.is_empty() { request_type::FLUSH } else { request_type::IN };
         let slot = self.with_engine(|engine| {
             let slot = engine.reserve(self.next_completion_token()).ok_or(WEDGED_ERROR)?;
@@ -767,14 +767,15 @@ impl Channel {
             }
             core::hint::spin_loop();
         }
-        let mut answer = [0; ANSWER_BYTES];
         self.with_engine(|engine| {
+            let mut answer = [0; ANSWER_BYTES];
             engine.answer(&mut DirectMap, slot, &mut answer)?;
-            let good = answer[10] == 0 && answer[11] == 0;
-            engine.finish_command(&mut DirectMap, slot, if good { Some(data) } else { None })
+            // Such an answer may be shorter than there is room for.
+            let verdict = scsi_command::judge(&answer, false).verdict;
+            engine.finish_command(&mut DirectMap, slot, (verdict == Verdict::Good).then_some(data))?;
+            Ok::<_, RequestError>(verdict)
         })
-        .map_err(|_| "a SCSI request was not returned")?;
-        Ok(answer)
+        .map_err(|_| "a SCSI request was not returned")
     }
 
     /// The device may use its queues.
@@ -1098,7 +1099,8 @@ impl VirtioBlockDevice {
         if failure.is_none() && kind == request_type::FLUSH {
             self.writes_pending.store(false, Ordering::Release);
         }
-        if failure.is_some() && kind == request_type::FLUSH {
+        let lost = kind == request_type::FLUSH && self.scsi.as_ref().is_some_and(scsi_command::Disk::take_lost);
+        if lost || failure.is_some() && kind == request_type::FLUSH {
             // What the disk holds of the writes before is not known.
             if let Some(cache) = &self.cache {
                 cache.clear();
@@ -1150,7 +1152,23 @@ impl VirtioBlockDevice {
     /// without FLUSH advertises writethrough operation by the VirtIO block
     /// ABI. The flush holds the whole device, so it waits for the writes in
     /// flight and later requests wait for it.
-    pub fn flush(&self) -> Result<(), &'static str> {
+    ///
+    /// It is for one holder of the disk, which opened it when `losses` was
+    /// `known`, and fails if completed writes may be gone since, whoever's flush
+    /// was the first to come after that.
+    pub fn flush(&self, known: u32) -> Result<(), &'static str> {
+        let flushed = self.flush_cache();
+        let lost = self.scsi.as_ref().is_some_and(|disk| disk.lost_since(known));
+        flushed?;
+        if lost { Err("the SCSI disk may have lost completed writes") } else { Ok(()) }
+    }
+
+    /// The losses of completed writes that a new holder of the disk begins with.
+    pub fn losses(&self) -> u32 {
+        self.scsi.as_ref().map_or(0, scsi_command::Disk::told)
+    }
+
+    fn flush_cache(&self) -> Result<(), &'static str> {
         if crate::block::hardware_disk_read_only(crate::block::HardwareDisk::Virtio(self as *const Self as usize)) { return Ok(()); }
         if !self.flush_supported {
             return Ok(());
@@ -1159,7 +1177,8 @@ impl VirtioBlockDevice {
         self.channel.completion_ready(guard.io)?;
         // A write sets this flag before it builds a chain; admission
         // excludes writes while it is read.
-        if !self.writes_pending.load(Ordering::Acquire) { return Ok(()); }
+        let lost = self.scsi.as_ref().is_some_and(scsi_command::Disk::lost);
+        if !self.writes_pending.load(Ordering::Acquire) && !lost { return Ok(()); }
         self.transfer(guard, 0, Data::Flush)
     }
 
