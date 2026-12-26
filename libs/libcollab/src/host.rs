@@ -387,6 +387,11 @@ impl HostCore {
                 gesture != 0 && tool <= 5 && matches!(radius, 2 | 5 | 10) && texture < crate::wire::TEXTURES
                     && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
             }
+            DrawOp::Letters { gesture, texture, x, y, width, height, ref coverage, .. } => {
+                gesture != 0 && texture < crate::wire::TEXTURES && point(x.into(), y.into())
+                    && crate::coverage::fits(coverage, width, height)
+                    && point(i32::from(x) + i32::from(width) - 1, i32::from(y) + i32::from(height) - 1)
+            }
             DrawOp::Pencil { x0, y0, x1, y1, .. }
             | DrawOp::Brush { x0, y0, x1, y1, .. }
             | DrawOp::Eraser { x0, y0, x1, y1, .. }

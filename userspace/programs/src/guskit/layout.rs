@@ -7,12 +7,13 @@
 //! window's left edge; the image takes the rest, below a one-row status line. The well opens the picker in a
 //! popover over the image: the hue bar, the saturation and value square, the preset swatches,
 //! and the recent colors, sized from the same grid. The texture well opens a popover of its own, with
-//! a swatch of each texture. The toolkit places the popover beside the
+//! a swatch of each texture. While the Text tool is chosen, a well with the letters' font and size takes
+//! the place of the brush sizes, and opens a third popover to choose them in. The toolkit places the popover beside the
 //! well and inside the window's current client, so a resize lays it out again; a client with no
 //! room for its full height gets a shorter one. An image larger than its view scrolls:
 //! `canvas_part` and `point` map between the image and the window through the scroll view's
 //! offset, in image pixels.
-use super::canvas::textures::TEXTURES;
+use super::{canvas::textures::TEXTURES, panel::Well};
 use libbui::{widget::{menu_bar::bar_height, popover::{Popover, Side}, scroll_bar::ScrollBar, scroll_view::ScrollView}, Rect, Theme};
 
 /// The look's grid, in logical units.
@@ -32,12 +33,15 @@ impl Grid {
     }
 }
 
+/// The sizes a text comes in, in image pixels to the em: multiples of eight, the pixels of an em of the
+/// pixel font.
+pub const SIZES: [i32; 8] = [16, 24, 32, 48, 64, 96, 144, 240];
 /// The brush and eraser radii, in image pixels, that the three sizes paint.
 pub const BRUSH_RADII: [i32; 3] = [2, 5, 10];
 /// Swatches per row in the full picker and among the textures, and tools per row in the palette.
 const COLUMNS: i32 = 4;
 /// Where each tool sits in the palette's grid: the four that paint freely, then the shapes.
-const TOOL_PLACES: [i32; 7] = [0, 1, 4, 5, 6, 3, 2];
+const TOOL_PLACES: [i32; 8] = [0, 1, 4, 5, 6, 3, 2, 7];
 /// The hues the bar offers: it is at least this many device pixels wide, so that each has a
 /// column.
 const HUES: i32 = 360;
@@ -45,6 +49,11 @@ const HUES: i32 = 360;
 /// A texture's swatch, in logical units, which are the image's pixels: large enough for two courses
 /// of bricks.
 const TEXTURE: (i32, i32) = (64, 48);
+/// A font's name and the height of a letter size's button, in logical units, and in how many columns
+/// the fonts stand.
+const FONT: (i32, i32) = (136, 32);
+const LETTER_H: i32 = 40;
+const FONT_COLUMNS: i32 = 2;
 
 /// What differs between the full picker and the short ones, in logical units.
 struct Picker {
@@ -66,9 +75,15 @@ pub struct Layout {
     /// The palette down the left edge, to the window's foot.
     pub sidebar: Rect,
     pub tools_header: Rect,
-    pub tools: [Rect; 7],
+    pub tools: [Rect; 8],
     pub sizes_header: Rect,
     pub sizes: [Rect; 3],
+    /// The font and size of a text, in the sizes' place; a click opens the fonts.
+    pub letters_well: Rect,
+    /// The popover that opens beside it, and in it the fonts and the letters' sizes.
+    pub letters_popover: Rect,
+    pub fonts: [Rect; 12],
+    pub letters: [Rect; SIZES.len()],
     pub colors_header: Rect,
     /// The current colour; a click opens the picker.
     pub well: Rect,
@@ -127,6 +142,8 @@ impl Layout {
         let size_w = (inner - 2 * gap) / 3;
         let size_h = (4 * step).max(2 * BRUSH_RADII[2] + 1 + 2 * gap);
         let sizes = core::array::from_fn(|i| r(left + i as i32 * (size_w + gap), y, size_w, size_h));
+        let letters_anchor = Rect::new(left, y, inner, size_h);
+        let letters_well = r(left, y, inner, size_h);
         y += size_h + step;
         let colors_header = r(left, y, inner, header);
         y += header;
@@ -209,6 +226,19 @@ impl Layout {
             r(panel.x + step + column * (TEXTURE.0 + gap), panel.y + step + line * (TEXTURE.1 + gap), TEXTURE.0, TEXTURE.1)
         });
         let texture_popover = r(panel.x, panel.y, panel.w, panel.h);
+        let ((font_w, font_h), lines) = (FONT, 12 / FONT_COLUMNS);
+        let fonts_w = FONT_COLUMNS * (font_w + gap) - gap;
+        let size = (fonts_w + 2 * step, lines * (font_h + gap) + LETTER_H + 3 * step);
+        let panel = beside_well("Letters", letters_anchor, size, client, top + row, theme).rect();
+        let (x0, y0) = (panel.x + step, panel.y + step);
+        let fonts = core::array::from_fn(|i| {
+            let (column, line) = (i as i32 % FONT_COLUMNS, i as i32 / FONT_COLUMNS);
+            r(x0 + column * (font_w + gap), y0 + line * (font_h + gap), font_w, font_h)
+        });
+        let count = SIZES.len() as i32;
+        let letter_w = (fonts_w - (count - 1) * gap) / count;
+        let letters = core::array::from_fn(|i| r(x0 + i as i32 * (letter_w + gap), y0 + lines * (font_h + gap) + step, letter_w, LETTER_H));
+        let letters_popover = r(panel.x, panel.y, panel.w, panel.h);
         let canvas_x = side + step;
         // A bar in the margin clears the hairline round the image.
         let line = theme.border_width.max(1);
@@ -218,6 +248,7 @@ impl Layout {
             sidebar: r(0, top, side, 4096),
             tools_header, tools, sizes_header, sizes, colors_header, well,
             textures_header, texture_well, texture_popover, textures,
+            letters_well, letters_popover, fonts, letters,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
             status: r(canvas_x, top, 4096, row),
             canvas_x: canvas_x * scale,
@@ -234,12 +265,16 @@ impl Layout {
     pub fn logical(&self, r: Rect) -> Rect { Rect::new(r.x / self.scale, r.y / self.scale, r.w / self.scale, r.h / self.scale) }
     /// A rectangle in logical units, in device pixels.
     pub fn device(&self, r: Rect) -> Rect { Rect::new(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale) }
-    /// The popover the well opens, its panel at `popover`, or the texture well's, at
-    /// `texture_popover`.
-    pub fn open_popover(&self, textures: bool, theme: &Theme) -> Popover {
-        let (well, panel) = if textures { (self.texture_well, self.texture_popover) } else { (self.well, self.popover) };
+    /// The popover that a well opens: the color well's at `popover`, the texture well's at
+    /// `texture_popover`, and the letters' at `letters_popover`.
+    pub fn open_popover(&self, well: Well, theme: &Theme) -> Popover {
+        let (name, well, panel) = match well {
+            Well::Color => ("Color", self.well, self.popover),
+            Well::Texture => ("Texture", self.texture_well, self.texture_popover),
+            Well::Letters => ("Letters", self.letters_well, self.letters_popover),
+        };
         let size = self.logical(panel);
-        beside_well(if textures { "Texture" } else { "Color" }, self.logical(well), (size.w, size.h), self.client, self.canvas_y / self.scale, theme)
+        beside_well(name, self.logical(well), (size.w, size.h), self.client, self.canvas_y / self.scale, theme)
     }
     pub fn canvas(&self, width: usize, height: usize) -> Rect {
         self.canvas_part(0, 0, width as i32, height as i32)

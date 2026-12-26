@@ -97,8 +97,7 @@ impl Cursor {
         Self { name, width: None, presence: Presence::default(), points: Vec::new(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
     }
     fn stroke(&self) -> Stroke<'_> {
-        // What a fill will reach shows once it is done.
-        let points = if self.presence.tool == 5 { &[] } else { &self.points[..] };
+        let points = drawn(self.presence.tool, &self.points);
         Stroke { tool: self.presence.tool.into(), size: self.presence.size.into(), paint: paint(&self.presence), points }
     }
     fn at(&self, now: Instant) -> (f32, f32) {
@@ -205,7 +204,7 @@ impl Cursors {
             let Some(presence) = model.pointers.get(peer) else { continue };
             let cursor = self.others.entry(*peer).or_insert_with(|| Cursor::new(now, model.peers.get(peer).map_or("", |name| name)));
             let before = (cursor.presence.tool, cursor.presence.size, paint(&cursor.presence), std::mem::take(&mut cursor.points));
-            let was = Stroke { tool: before.0.into(), size: before.1.into(), paint: before.2, points: if before.0 == 5 { &[] } else { &before.3 } };
+            let was = Stroke { tool: before.0.into(), size: before.1.into(), paint: before.2, points: drawn(before.0, &before.3) };
             cursor.take(now, presence);
             add(was.change(&cursor.stroke(), size).map(|part| place.window(part)));
         }
@@ -260,6 +259,9 @@ impl Cursors {
     }
 }
 
+/// The points of a stroke that is drawn as it grows: what a fill will reach shows once it is done, and
+/// a text comes whole.
+fn drawn(tool: u8, points: &[Point]) -> &[Point] { if tool == 5 || tool > 6 { &[] } else { points } }
 fn paint(presence: &Presence) -> Paint { Paint { texture: presence.texture, color: presence.color } }
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }
 /// `part` of `whole` parts of `a`, and `b` for the rest.

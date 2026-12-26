@@ -207,6 +207,8 @@ mod shapes {
 
     pub fn clear_rects(surface: &mut Surface, rects: &[Clip]) { fill_rects(surface, rects, super::CLEAR); }
 
+    pub fn shade(surface: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color, _: u8) { fill_rect(surface, x, y, w, h, color); }
+
     #[allow(clippy::too_many_arguments)]
     pub fn shade_rounded(surface: &mut Surface, x: i32, y: i32, w: i32, h: i32, _: i32, _: [i32; 4], color: Color, _: u8) {
         fill_rect(surface, x, y, w, h, color);
@@ -218,6 +220,30 @@ fn union(a: Clip, b: Clip) -> Clip {
 }
 
 struct CachedFont;
+impl CachedFont {
+    fn metrics(&self, size: f32) -> Metrics { Metrics { ascender: size } }
+}
+struct Metrics { ascender: f32 }
+mod ttf_font {
+    use super::{CachedFont, Color, Surface};
+    pub fn draw_text(_: &mut Surface, _: &mut CachedFont, _: &str, _: i32, _: i32, _: f32, _: Color) -> i32 { 0 }
+    pub fn text_width(_: &mut CachedFont, _: &str, _: f32) -> i32 { 0 }
+}
+/// No text is being written here, and there are no fonts to write one in.
+#[derive(Clone, Copy)]
+struct Text;
+impl Text {
+    fn bounds(&self) -> Clip { unreachable!() }
+    fn frame(&self) -> Clip { unreachable!() }
+    fn caret(&self) -> Option<Clip> { unreachable!() }
+    fn selected(&self) -> Vec<Clip> { unreachable!() }
+}
+mod text {
+    pub struct Face { pub name: &'static str, pub drawn: std::cell::RefCell<super::CachedFont> }
+    #[derive(Default)]
+    pub struct Faces;
+    impl Faces { pub fn list(&self) -> &[Face] { &[] } }
+}
 fn draw_label(
     _: &mut Surface,
     _: Option<&mut CachedFont>,
@@ -238,7 +264,7 @@ impl Picker {
     fn draw(&self, _: &mut Surface, _: &Theme) {}
 }
 
-const NAMES: [&str; 7] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser"];
+const NAMES: [&str; 8] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text"];
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
 /// A window that shows the whole image, and is no smaller than the smallest client, which the
@@ -266,6 +292,10 @@ struct App {
     shown: u32,
     window: (u32, u32),
     stroke: Option<Vec<Point>>,
+    text: Option<Text>,
+    faces: text::Faces,
+    font: usize,
+    letters: usize,
     palette: Option<(u16, Surface)>,
     controls: Option<(panel::Controls, Surface)>,
     canvas_surface: Option<(Canvas, Surface)>,
@@ -295,6 +325,10 @@ impl App {
             shown: 0,
             window: (window_size().0 as u32, window_size().1 as u32),
             stroke: None,
+            text: None,
+            faces: text::Faces,
+            font: 0,
+            letters: 0,
             palette: None,
             controls: None,
             canvas_surface: None,
@@ -305,7 +339,7 @@ impl App {
         }
     }
 
-    fn canvas(&self) -> &Canvas {
+    fn picture(&self) -> &Canvas {
         &self.image
     }
     /// The open dialog draws itself through the toolkit, outside these pixel checks.
@@ -380,7 +414,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
         "one palette copy and one canvas copy"
     );
     let expected = app
-        .canvas()
+        .picture()
         .preview(app.stroke.as_ref().unwrap(), |canvas, points| {
             app.draw_stroke(canvas, points)
         });
@@ -388,7 +422,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
 
     app.stroke = None;
     render(&mut surface, &mut app);
-    assert_canvas(&surface, app.canvas());
+    assert_canvas(&surface, app.picture());
 }
 
 #[test]
@@ -532,8 +566,8 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     assert!(app.cursors.step(start + Duration::from_secs(9), &mut host.model, place, |_| 0).is_some());
     app.damage = None;
     render(&mut kept, &mut app);
-    assert_canvas(&kept, app.canvas());
-    assert!(host.model.peer.log().is_empty() && host.model.canvas.pixels() == app.canvas().pixels());
+    assert_canvas(&kept, app.picture());
+    assert!(host.model.peer.log().is_empty() && host.model.canvas.pixels() == app.picture().pixels());
 }
 
 #[test]
@@ -609,7 +643,7 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         (app.tool, app.texture, app.stroke, app.damage) = (tool, texture, Some(vec![(620, 60), (700, 90), (660, 120)]), None);
         app.image = Canvas::new(WIDTH, HEIGHT);
         render(&mut kept, &mut app);
-        let expected = app.canvas().preview(app.stroke.as_ref().unwrap(), |canvas, points| app.draw_stroke(canvas, points));
+        let expected = app.picture().preview(app.stroke.as_ref().unwrap(), |canvas, points| app.draw_stroke(canvas, points));
         assert_canvas(&kept, &expected);
     }
 }

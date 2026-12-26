@@ -33,11 +33,11 @@ def file_methods(source, names):
 
 
 def stand_ins(source, methods):
-    # These fixtures have no scroll view, picker, kept copies, or name for what a save says.
+    # These fixtures have no scroll view, picker, text being written, kept copies, or name for what a save says.
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
     still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
-    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;']:
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'self.place_text();']:
         methods = methods.replace(left_out, '')
     methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
     return methods + '\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'

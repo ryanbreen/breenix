@@ -1,6 +1,7 @@
 #![no_std]
 
 //! Pure collaboration protocol types and framing.
+pub mod coverage;
 pub mod endpoint;
 pub mod host;
 pub mod queue;
@@ -31,11 +32,12 @@ pub fn live_ops(log: &[wire::Message]) -> alloc::vec::Vec<wire::Message> {
     live
 }
 
-/// Drawing identity: segmented freehand gestures and textured ones use the issuer's first local id;
+/// Drawing identity: segmented freehand gestures, textured ones, and a text's parts use the issuer's
+/// first local id;
 /// other drawing operations retain their unique global identity.
 pub fn gesture_key(message: &wire::Message) -> Option<(u8, bool, u64)> {
     match message {
-        wire::Message::Apply { peer, op: wire::DrawOp::StrokeSegment { gesture, .. } | wire::DrawOp::Textured { gesture, .. }, .. } =>
+        wire::Message::Apply { peer, op: wire::DrawOp::StrokeSegment { gesture, .. } | wire::DrawOp::Textured { gesture, .. } | wire::DrawOp::Letters { gesture, .. }, .. } =>
             Some((*peer, true, u64::from(*gesture))),
         wire::Message::Apply { peer, global, .. } => Some((*peer, false, *global)),
         _ => None,

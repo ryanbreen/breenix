@@ -29,12 +29,44 @@ def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
     return text
 
 
+# No text is written in these fixtures, and there are no fonts to write one in.
+NO_TEXT = 'shown:0,text:None,faces:text::Faces,font:0,letters:0,'
+TEXT = """
+#[derive(Clone,Copy)] struct Text;
+impl Text {
+    fn bounds(&self)->Clip {unreachable!()}
+    fn frame(&self)->Clip {unreachable!()}
+    fn text(&self)->String {unreachable!()}
+    fn cursor(&self)->usize {unreachable!()}
+    fn selection(&self)->Option<(usize,usize)> {unreachable!()}
+    fn restyle(&mut self,_:&text::Faces,_:usize,_:usize) {}
+}
+mod text {
+    pub struct Face {pub name:&'static str}
+    pub struct Faces;
+    impl Faces {pub fn list(&self)->&[Face] {&[]} pub fn load(&mut self) {}}
+}
+const TEXT:usize=7;
+use layout::SIZES;
+fn draw_name(_:&mut Surface,_:&text::Face,_:Rect,_:Color) {}
+fn draw_word(_:&mut Surface,_:&text::Face,_:&str,_:Rect,_:i32,_:Color) {}
+impl App {
+    fn picture(&self)->&Canvas {self.canvas()}
+    fn draw_text_marks(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
+    fn place_text(&mut self) {}
+    fn write_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
+}
+"""
+
+
 def drawing(code, app):
     """Give a fixture the production canvas, and what is painted over it: strokes, textures, and what moves."""
     guskit = ROOT / 'userspace/programs/src/guskit'
     code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;')
     code = code.replace('// APP_METHODS', '// APP_METHODS\n' + '\n'.join(item(app, f'    fn {name}') for name in [
         'paint(', 'stroke_of', 'draw_stroke(', 'draw_strokes(', 'strokes(', 'moving(', 'swatch(', 'prepare_living(']))
+    code = code.replace('shown:u32,', 'shown:u32,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,')
+    code = code.replace('shown:0,', NO_TEXT) + TEXT
     cursors = source('userspace/programs/src/guskit/cursors.rs')
     return (code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs')
             + '\n}\nuse {stroke::Stroke, canvas::{materials, textures::{Paint, TEXTURES}}, living::{Fills, Kind}, panel::Well};\n'

@@ -38,6 +38,24 @@ pub fn texture(bounds: [i64; 4], number: usize, name: &str, chosen: bool) -> Nod
     if chosen { n.flags.push(Flag::Selected); }
     n
 }
+/// The well of the letters' font and size, which opens the fonts.
+pub fn letters_well(bounds: [i64; 4], font: &str, size: i32, open: bool) -> Node {
+    node("letters-well", Role::Button, bounds, json!({"font":font,"size":size,"open":open}))
+}
+/// A font in the popover, `font-` and its number, or a size of letters, `letters-` and its pixels.
+pub fn letters(bounds: [i64; 4], key: &str, name: &str, chosen: bool) -> Node {
+    let mut n = node(key, Role::Button, bounds, Value::Null);
+    n.name = name.into();
+    if chosen { n.flags.push(Flag::Selected); }
+    n
+}
+/// The text that is being written: its letters, and the characters that the caret and the
+/// selection stand at.
+pub fn text(bounds: [i64; 4], text: &str, caret: usize, selection: Option<(usize, usize)>) -> Node {
+    let mut n = node("text", Role::Textfield, bounds, json!({"text":text,"caret":caret,"selection":selection.map(|(a, b)| [a, b])}));
+    n.flags.extend([Flag::Focused, Flag::Editable]);
+    n
+}
 /// The sixteen preset colours: four greys from black to white, then twelve hues at full
 /// saturation, thirty degrees apart.
 pub fn preset(index: usize) -> [u8; 3] {

@@ -11,6 +11,7 @@ or a color leaves the tool as it is.
 | Fill | The area of one paint round the press: a wall of bricks is one area, whichever of its shades was pressed |
 | Line | As wide as the brush size chosen |
 | Rectangle and circle | Painted whole, not only the outline |
+| Text | Letters of it ([Text in Gus Kit](guskit-text.md)) |
 | Eraser | No difference |
 
 A texture takes the color chosen, with lighter and darker shades of it. Lava always looks like lava.

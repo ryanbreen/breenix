@@ -288,6 +288,33 @@ fn every_texture_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
     assert!(late.model.canvas.same(&host.model.canvas) && child.model.canvas.same(&host.model.canvas));
 }
 #[test]
+fn a_text_is_the_same_picture_on_both_sides_and_one_undo_takes_all_of_it() {
+    let mut before = Canvas::new(200, 120);
+    before.textured(3, &[(20, 5), (90, 60)], 2, Paint { texture: 10, color: [40, 200, 60] });
+    let blank = before.digest();
+    let mut host = Core::host("Father", before, 200, 120);
+    let mut child = Core::join("Child");
+    let sync = |host: &mut Core, child: &mut Core| for _ in 0..4 { carry(child, 1, host, 7); carry(host, 7, child, 1); };
+    host.connect(7);
+    sync(&mut host, &mut child);
+    for texture in 0..TEXTURES.len() as u8 {
+        // Two parts of one text, partly over what moves, with soft edges.
+        let part = |y: i16| DrawOp::Letters { gesture: 0, texture, color: [250, 90, 30], x: 10, y, width: 150, height: 40,
+            coverage: libcollab::coverage::pack(&(0..150 * 40).map(|i| (i / 7 % 16) as u8).collect::<Vec<_>>()) };
+        child.submit_stroke(vec![part(12), part(52)]);
+        sync(&mut host, &mut child);
+        assert_ne!(child.model.canvas.digest(), blank);
+        assert_eq!(host.model.canvas.digest(), child.model.canvas.digest(), "{texture}");
+        child.submit(DrawOp::Undo);
+        sync(&mut host, &mut child);
+        assert_eq!((host.model.canvas.digest(), child.model.canvas.digest()), (blank, blank), "{texture}");
+    }
+    // One whose letters are not as many as its pixels ends its writer's connection, and changes nothing.
+    child.submit(DrawOp::Letters { gesture: 1, texture: 0, color: [0; 3], x: 0, y: 0, width: 9, height: 9, coverage: vec![0xff, 9] });
+    sync(&mut host, &mut child);
+    assert!(host.model.peers.is_empty() && host.model.canvas.digest() == blank);
+}
+#[test]
 fn a_first_copy_with_a_wrong_layer_ends_the_join() {
     let mut canvas = Canvas::new(8, 8);
     canvas.textured(3, &[(1, 1), (5, 5)], 2, Paint { texture: 9, color: [0; 3] });
