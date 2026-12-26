@@ -2780,6 +2780,17 @@ fn handle_devfs_open(
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
         return open_input(Some(false), Some(admission), flags, namespace_node, reserved, None);
     }
+    // Sound is the seat's too. An assignment since the admission silences the
+    // voice as one after the open does.
+    #[cfg(target_arch = "aarch64")]
+    if device.device_type == devfs::DeviceType::Sound {
+        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
+        return match crate::sound::File::open(admission) {
+            Ok(object) => install_object(object, flags, namespace_node, reserved),
+            Err(e) => SyscallResult::Err(e),
+        };
+    }
     if !cred.may(device.device_type.attrs(), wanted) {
         return SyscallResult::Err(13); // EACCES
     }
@@ -3136,6 +3147,27 @@ fn open_input(
     match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
         Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
             Ok(fd) => SyscallResult::Ok(fd as u64), Err(e) => SyscallResult::Err(e as u64),
+        },
+        None => SyscallResult::Err(3),
+    }
+}
+
+/// Give the calling process a descriptor on a new open of `object`.
+#[cfg(target_arch = "aarch64")]
+fn install_object(
+    object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>, flags: u32,
+    namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
+) -> SyscallResult {
+    let entry = match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
+        Ok(entry) => entry.with_inode(namespace_node),
+        Err(e) => return SyscallResult::Err(e),
+    };
+    let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
+    let mut guard = crate::process::manager();
+    match guard.as_mut().and_then(|pm| pm.find_process_by_thread_mut(tid)) {
+        Some((_, process)) => match install_descriptor(&mut process.fd_table, reserved, entry) {
+            Ok(fd) => SyscallResult::Ok(fd as u64),
+            Err(e) => SyscallResult::Err(e as u64),
         },
         None => SyscallResult::Err(3),
     }

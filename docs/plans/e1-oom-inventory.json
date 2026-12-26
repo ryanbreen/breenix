@@ -640,7 +640,6 @@
     "find_network_devices",
     "find_virtio_block_devices",
     "find_virtio_net_devices",
-    "find_virtio_sound_devices",
     "matching_devices"
    ]
   },
@@ -721,15 +720,6 @@
    "functions": [
     "VirtioPciDevice::probe",
     "enumerate_virtio_pci_devices"
-   ]
-  },
-  {
-   "file": "kernel/src/drivers/virtio/sound.rs",
-   "owner": "E1-19",
-   "error": "a counted drop, or the call's errno",
-   "rollback": "before the driver publishes the unit of work",
-   "functions": [
-    "init"
    ]
   },
   {
@@ -5567,16 +5557,6 @@
    "functions": [
     "Validator::acquire"
    ]
-  },
-  {
-   "file": "kernel/src/syscall/audio.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
-   "functions": [
-    "sys_audio_write"
-   ],
-   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/blocking_io_oracle.rs",

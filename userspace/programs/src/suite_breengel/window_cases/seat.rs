@@ -7,6 +7,7 @@ use crate::*;
 use super::composition::{give_back, take_over};
 use super::kit::*;
 use abi::{op, Plain};
+use libbreenix::audio::Output;
 use libbreenix::errno::Errno;
 use libbreenix::error::Error;
 use libbreenix::fs;
@@ -14,7 +15,7 @@ use libbreenix::seat::Seat;
 use libbreenix::syscall::nr;
 
 const EACCES: i64 = 13;
-const EIO: i64 = 5;
+const ENOENT: i64 = 2;
 const SECTION: &str = "17.4";
 
 /// The seat, assigned for one case and given back to root when the case ends, however it
@@ -74,15 +75,13 @@ fn errno_of(e: &Error) -> i64 {
     }
 }
 
-fn audio_init() -> i64 {
-    // SAFETY: audio_init takes no pointer.
-    unsafe { raw::syscall0(nr::AUDIO_INIT) as i64 }
-}
-
-fn audio_write() -> i64 {
-    let silence = [0u8; 4];
-    // SAFETY: `silence` is live for the call.
-    unsafe { raw::syscall2(nr::AUDIO_WRITE, silence.as_ptr() as u64, silence.len() as u64) as i64 }
+/// Sound, or None on a boot without a sound device, which has no `/dev/sound`.
+fn open_sound() -> Result<Option<Output>, i64> {
+    match Output::open() {
+        Ok(output) => Ok(Some(output)),
+        Err(e) if errno_of(&e) == ENOENT => Ok(None),
+        Err(e) => Err(-errno_of(&e)),
+    }
 }
 
 fn claim() -> Result<u64, i64> {
@@ -119,7 +118,10 @@ fn refused(who: &str, mode: u32) -> Result<(), String> {
     errno(take_over(), EPERM as i64, "TAKE_OVER_DISPLAY")?;
     errno(claim().err().unwrap_or(0), EPERM as i64, "CLAIM_COMPOSITOR")?;
     errno(open_events().err().unwrap_or(0), EACCES, "open of /dev/input/events")?;
-    errno(audio_init(), EPERM as i64, "AUDIO_INIT")
+    match open_sound() {
+        Ok(None) => Ok(()),
+        opened => errno(opened.err().unwrap_or(0), EACCES, "open of /dev/sound"),
+    }
 }
 
 pub(super) fn seat_unowned_refused() -> CaseResult {
@@ -151,12 +153,7 @@ pub(super) fn seat_owner_admitted() -> CaseResult {
         if r != 0 { return Err(format!("{who}'s RELEASE_COMPOSITOR {}", outcome(r))); }
         let events = open_events().map_err(|r| format!("{who}'s open of /dev/input/events {}", outcome(r)))?;
         let _ = io::close(events);
-        // Admitted to the device: 0, or EIO where this boot has no sound device.
-        match audio_init() {
-            0 => Ok(()),
-            r if r == -EIO => Ok(()),
-            r => Err(format!("{who}'s AUDIO_INIT {}; the seat admits it to the device", outcome(r))),
-        }
+        open_sound().map(|_| ()).map_err(|r| format!("{who}'s open of /dev/sound {}", outcome(r)))
     }))
 }
 
@@ -172,8 +169,10 @@ pub(super) fn seat_assign_revokes() -> CaseResult {
             Ok(fd) => fd,
             Err(r) => return stop(format!("open of /dev/input/events {}", outcome(r))),
         };
-        let audio = audio_init();
-        if audio != 0 && audio != -EIO { return stop(format!("AUDIO_INIT {}", outcome(audio))); }
+        let sound = match open_sound() {
+            Ok(sound) => sound,
+            Err(r) => return stop(format!("open of /dev/sound {}", outcome(r))),
+        };
         let _ = io::write(Fd::STDOUT, b"held\n");
         // Events already queued are read through; the assignment ends the stream.
         let mut batch = vec![0u8; 32 * 256];
@@ -184,7 +183,9 @@ pub(super) fn seat_assign_revokes() -> CaseResult {
                 Err(e) => break -errno_of(&e),
             }
         };
-        let said = format!("read {last}\naudio {}\ngive {}\nrelease {}\n", audio_write(), give_back(), release());
+        // Without a sound device there is nothing to take back.
+        let sound = sound.map_or(-(EPERM as i64), |sound| sound.write(&[0; 2]).map_or_else(|e| -errno_of(&e), |n| n as i64));
+        let said = format!("read {last}\nsound {sound}\ngive {}\nrelease {}\n", give_back(), release());
         let _ = io::write(Fd::STDOUT, said.as_bytes());
         let mut hold = [0u8; 1];
         let _ = io::read(Fd::STDIN, &mut hold);
@@ -205,8 +206,8 @@ pub(super) fn seat_assign_revokes() -> CaseResult {
     };
     let read = reply(&mut owner, "read").cite(SECTION)?;
     ensure(read == 0, SECTION, format!("the old owner's input reader {} after the assignment; it reads end of file", outcome(read)))?;
-    let audio = reply(&mut owner, "audio").cite(SECTION)?;
-    want_errno(audio, EPERM, SECTION, "the old owner's AUDIO_WRITE after the assignment")?;
+    let sound = reply(&mut owner, "sound").cite(SECTION)?;
+    want_errno(sound, EPERM, SECTION, "the old owner's write to /dev/sound after the assignment")?;
     let give = reply(&mut owner, "give").cite(SECTION)?;
     want_errno(give, EPERM, "18", "the old owner's GIVE_BACK_DISPLAY after the assignment")?;
     let released = reply(&mut owner, "release").cite(SECTION)?;

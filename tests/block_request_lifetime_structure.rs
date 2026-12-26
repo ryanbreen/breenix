@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 /// The separately named xHCI console-readiness wait below is the only addition.
 /// Retiring the Linux-derived USB driver removed its command and transfer
 /// completion waits, so the population fell from 10 to 8.
-// AHCI, two NVMe waits, four virtio waits and the xHCI ready wait.
-// 77689dd3 removed the ninth wait with the unused legacy GPU driver.
-const DRIVER_COMPLETION_WAIT_POPULATION: usize = 8;
+// AHCI, two NVMe waits, two virtio waits, and the xHCI ready wait.
+// 77689dd3 removed the ninth wait with the unused legacy GPU driver, and
+// the sound drivers' two went with their gates (#591).
+const DRIVER_COMPLETION_WAIT_POPULATION: usize = 6;
 const INTERRUPTIBLE_WAIT: &str = ".wait_timeout(";
 const UNINTERRUPTIBLE_WAIT: &str = ".wait_timeout_uninterruptible(";
 const OBSERVED_UNINTERRUPTIBLE_WAIT: &str = ".wait_timeout_uninterruptible_observed(";
@@ -454,15 +455,15 @@ const KEEP_LOCKED_IDENTIFIER: &str = "keep_locked";
 
 /// Adding a guard `wedge()` call site must force explicit review of every
 /// abandoned-request path rather than silently expanding the quarantine set.
-// One NVMe, two virtio-blk MMIO, one virtio-blk PCI and four sound
-// abandonments. The AHCI slot-zero retirement path now uses controller
+// One NVMe, two virtio-blk MMIO, and one virtio-blk PCI abandonment. The sound
+// device has one owner, which abandons nothing (#591). The AHCI slot-zero retirement path now uses controller
 // recovery and quarantines the failed port instead of wedging a guard.
-const DRIVER_GUARD_WEDGE_CALL_POPULATION: usize = 8;
+const DRIVER_GUARD_WEDGE_CALL_POPULATION: usize = 4;
 
 /// An abandoned request keeps its gate locked past guard drop and must also
 /// latch `wedged` so later lockers are refused. The started-write transfer
 /// has a separately pinned owner and must precede queue publication.
-const DRIVER_ABANDONED_RANGE_POPULATION: usize = 5;
+const DRIVER_ABANDONED_RANGE_POPULATION: usize = 3;
 const BLOCK_MMIO_SOURCE: &str = "kernel/src/drivers/virtio/block_mmio.rs";
 const RELEASE_ON_DROP_FALSE_ASSIGNMENT: &str = "release_on_drop = false";
 const WEDGED_STORE_CALL: &str = ".wedged.store(";

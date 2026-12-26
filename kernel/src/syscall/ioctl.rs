@@ -148,6 +148,13 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
                 Err(e) => SyscallResult::Err(e),
             };
         }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(sound) = object.as_any().downcast_ref::<crate::sound::File>() {
+            return match sound.ioctl(request, arg) {
+                Ok(n) => SyscallResult::Ok(n),
+                Err(e) => SyscallResult::Err(e),
+            };
+        }
         if let Some(input) = object.as_any().downcast_ref::<crate::input::stream::InputFile>() {
             return match input.ioctl(request, arg) {
                 Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e),

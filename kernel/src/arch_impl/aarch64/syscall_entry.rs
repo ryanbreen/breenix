@@ -1078,12 +1078,6 @@ fn dispatch_syscall_enum(
             result_to_u64(crate::syscall::pointer::sys_get_mouse_pos(arg1, arg2))
         }
 
-        // Audio syscalls
-        SyscallNumber::AudioInit => result_to_u64(crate::syscall::audio::sys_audio_init()),
-        SyscallNumber::AudioWrite => {
-            result_to_u64(crate::syscall::audio::sys_audio_write(arg1, arg2))
-        }
-
         // Display takeover
         SyscallNumber::TakeOverDisplay => {
             result_to_u64(crate::syscall::handlers::sys_take_over_display())

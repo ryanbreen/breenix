@@ -20,7 +20,7 @@ struct Site {
 const SITES: [Site; 11] = [
     Site { file: "kernel/src/drivers/virtio/net_pci.rs", function: "pub fn receive(", index: "used.idx", covered: "used.ring" },
     Site { file: "kernel/src/drivers/virtio/net_pci.rs", function: "pub fn reclaim_tx_completed(", index: "used.idx", covered: "used.ring" },
-    Site { file: "kernel/src/drivers/virtio/sound_mmio.rs", function: "fn drain_queue_completion(", index: "used.idx", covered: "used.ring" },
+    Site { file: "kernel/src/drivers/virtio/sound_mmio.rs", function: "fn take_used(", index: "used.idx", covered: "used.ring" },
     // The caller reads the response once this function has returned.
     Site { file: "kernel/src/drivers/virtio/gpu_mmio.rs", function: "fn send_command(", index: "used.idx", covered: "break;" },
     Site { file: "kernel/src/drivers/virtio/input_mmio.rs", function: "fn poll_completions(", index: "read_volatile(used_idx)", covered: "used_ring.add" },

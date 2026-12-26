@@ -27,57 +27,15 @@ use breenish_js::string::StringPool;
 use breenish_js::value::JsValue;
 use breenish_js::Context;
 use keys::Key;
-use libbreenix::audio;
-use libbreenix::synth;
 
 // ---------------------------------------------------------------------------
-// Terminal bell (short chime on a completion miss)
+// Terminal bell
 // ---------------------------------------------------------------------------
 
-/// Play a short bell/chime tone for tab completion feedback.
-/// Lazily initializes audio on first call; silently does nothing if audio
-/// is unavailable.
-fn play_bell() {
-    static mut AUDIO_OK: Option<bool> = None;
-
-    let ok = unsafe {
-        if let Some(v) = AUDIO_OK {
-            v
-        } else {
-            let v = audio::init().is_ok();
-            AUDIO_OK = Some(v);
-            v
-        }
-    };
-    if !ok {
-        return;
-    }
-
-    // Bell: 880 Hz (A5), ~60ms, exponential-ish decay
-    const SAMPLE_RATE: u32 = 44100;
-    const DURATION_SAMPLES: u32 = SAMPLE_RATE * 60 / 1000; // 2646 samples
-    const FREQ: u32 = 880;
-    // Phase increment per sample: freq * 65536 / sample_rate
-    const PHASE_INC: u32 = FREQ * 65536 / SAMPLE_RATE; // ~1306
-
-    let mut samples = [0i16; (DURATION_SAMPLES as usize) * 2]; // stereo
-    let mut phase: u32 = 0;
-
-    for i in 0..DURATION_SAMPLES as usize {
-        let idx = ((phase >> 8) & 0xFF) as usize;
-        let raw = synth::SINE_TABLE[idx] as i32;
-
-        // Envelope: linear decay over the full duration (simulates a bell strike)
-        let env = ((DURATION_SAMPLES as usize - i) * 256 / DURATION_SAMPLES as usize) as i32;
-        // Keep volume moderate (1/4 of full scale)
-        let sample = ((raw * env) >> 10) as i16;
-
-        samples[i * 2] = sample;
-        samples[i * 2 + 1] = sample;
-        phase = phase.wrapping_add(PHASE_INC);
-    }
-
-    let _ = audio::write_samples(&samples);
+/// Ring the terminal's bell, for a completion that finds nothing.
+fn ring_bell() {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(b"\x07").and_then(|()| out.flush());
 }
 
 // ---------------------------------------------------------------------------
@@ -1600,7 +1558,7 @@ impl LineEditor {
                             || std::env::vars_os().map(|(name, _)| name),
                         );
                         if items.is_empty() {
-                            play_bell();
+                            ring_bell();
                         } else {
                             if items.len() > 1 {
                                 pending = Some(items);
