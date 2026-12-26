@@ -132,6 +132,8 @@ struct Tile {
     frame: u32,
     /// Whether it was made for a view from near.
     near: bool,
+    /// When to look for more room, if the graphics card had none for what it should keep.
+    again: Option<Instant>,
     /// The shapes of the bubbles, transparent round them, at each scale that shows any.
     sheets: Vec<(i32, Surface)>,
     far: Option<Far>,
@@ -143,7 +145,7 @@ impl Tile {
         let (side, pictures) = (material.side as usize, keeps.pictures(material));
         let across = across(material.side);
         let surface = Surface::new(side * pictures.min(across), side * pictures.div_ceil(across), libgfx::surface::Format::BGRX).map_err(|e| format!("material surface: {e}"))?;
-        Ok(Self { surface, keeps, side: material.side, holds: vec![(usize::MAX, 0); pictures], now: Vec::new(), frame: u32::MAX, near: true, sheets: Vec::new(), far: None })
+        Ok(Self { surface, keeps, side: material.side, holds: vec![(usize::MAX, 0); pictures], now: Vec::new(), frame: u32::MAX, near: true, again: None, sheets: Vec::new(), far: None })
     }
     /// Copy what another tile of the material has of the pictures that this one keeps.
     fn take_over(&mut self, old: Tile, material: &Material) {
@@ -599,19 +601,22 @@ impl Living {
     fn hold(&mut self, kind: Kind, material: &Material, whole: bool) -> Result<(), String> {
         // From far off, where the sheet of the drawing is large, the larger steps are too small to see.
         let near = self.far.is_none();
-        if self.tiles.get(&dye(kind)).is_some_and(|tile| !whole || tile.keeps != Keeps::Few && tile.near == near) { return Ok(()); }
+        let now = Instant::now();
+        if self.tiles.get(&dye(kind)).is_some_and(|tile| !whole || tile.keeps != Keeps::Few && tile.near == near && tile.again.is_none_or(|again| now < again)) { return Ok(()); }
         let kept: usize = self.tiles.iter().filter(|(of, tile)| **of != dye(kind) && matches!(tile.keeps, Keeps::All | Keeps::Rough)).map(|(_, tile)| tile.pixels()).sum();
         let fits = |keeps: Keeps, room: usize| { let pixels = keeps.pixels(material); kept + pixels <= room && affords(pixels) };
         let most = if !whole { Keeps::Few } else if near && self.refused == 0 && fits(Keeps::All, KEPT) { Keeps::All } else if self.refused < 2 && fits(Keeps::Rough, KEPT + ROUGH) { Keeps::Rough } else { Keeps::FewRough };
         // Where the graphics card has no more room, a smaller one does.
-        let mut keeps = [Keeps::All, Keeps::Rough, Keeps::FewRough].into_iter().skip_while(|keeps| *keeps != most);
-        let old = self.tiles.remove(&dye(kind));
-        let mut made = match old {
-            Some(tile) if tile.keeps == most => return { self.tiles.insert(dye(kind), Tile { near, ..tile }); Ok(()) },
-            _ => Tile::new(material, keeps.next().unwrap_or(most)),
-        };
-        for less in keeps { if made.is_err() { made = Tile::new(material, less); } }
-        let mut tile = Tile { near, ..made? };
+        let mut old = self.tiles.remove(&dye(kind));
+        let mut made = Err(String::new());
+        for keeps in [Keeps::All, Keeps::Rough, Keeps::FewRough, Keeps::Few].into_iter().skip_while(|keeps| *keeps != most) {
+            // The card frees what the last zoom needed a little later, so there is more before long.
+            let again = (keeps != most).then(|| now + Duration::from_secs(1));
+            if let Some(tile) = old.take_if(|tile| tile.keeps == keeps) { self.tiles.insert(dye(kind), Tile { near, again, ..tile }); return Ok(()); }
+            made = Tile::new(material, keeps).map(|tile| Tile { near, again, ..tile });
+            if made.is_ok() { break; }
+        }
+        let mut tile = made?;
         if let Some(old) = old { tile.take_over(old, material); }
         self.tiles.insert(dye(kind), tile);
         Ok(())
