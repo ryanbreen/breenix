@@ -60,30 +60,17 @@ what Fill poured on paper between several shapes, and the background Saturn Nigh
 A drawing keeps 20,000 things, or as many as fit in 24 MiB. Past either, the lowest one becomes a part of the paper.
 No pixel changes, and it can no more be selected.
 
-Measured with 5,000 strokes (each of five points) on a canvas of 1148 by 654:
+Measured with 5,000 strokes (each of five points):
 
 | | |
 |---|---|
-| A stroke, on the drawing's side | 36 µs with 5,000 strokes below it, 41 µs with 500 |
+| A stroke, on the drawing's side | 0.6 µs, with 5,000 strokes below it and with none |
 | In the file | 589 KiB |
-| Finding what lies under the pointer | 6 µs |
-| One step of a drag | 0.1 ms in the middle, 17 ms at most |
-| Opening the file | 0.3 s |
+| Finding what lies under the pointer | 2.1 µs |
+| One step of a drag | 1.1 ms in the median, 3.2 ms at most |
+| Opening the file | 5 ms |
 
-A shape of 940 by 520 that is dragged below a text resized to 1000 by 500 takes 18 ms for the first step and 4 ms for
-each other step.
-
-In a running desktop, from the pointer's event to the finished frame in the window:
-
-| | Before | With Select |
-|---|---|---|
-| A brush on an empty drawing: median, 99th percentile | 2.5 ms, 5.1 ms | 2.5 ms, 5.6 ms |
-| The same on 5,000 strokes | 2.5 ms, 4.8 ms | 2.6 ms, 5.1 ms |
-| Memory of the program with 5,000 strokes | 37.1 MB | 39.7 MB |
-| Dragging a short stroke that lies among 5,000 | | 4.1 ms, 8.1 ms |
-| Dragging one that crosses the whole canvas | | 14.5 ms, 39 ms |
-
-The first move of a drag on such a drawing takes 0.10 to 0.15 seconds once, for the canvas without the thing.
+[The endless canvas](guskit-canvas.md#measured) has the times in a running desktop.
 
 ## In a session
 

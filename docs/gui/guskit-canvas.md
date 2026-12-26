@@ -75,6 +75,30 @@ middle first, and shows bare paper or what the last zoom had until then. A new z
 smaller at once and then sharpens. Slime and lava are drawn under holes in the pieces, and from far off as one small tile
 of the pattern that repeats.
 
+**One surface has all of it.** The pieces lie on one surface of at most 56 MB, because QEMU's graphics card takes none of
+more than 16,384 separate pages. In a window that is so large that it would show more, a square is twice as wide.
+
 ## Measured
 
-MEASURED
+In a running desktop on ARM64 in QEMU, with a window of 1148 by 639 at twice the pixels. "Before" is a canvas of 3000 by 2200
+that the window scrolls over. Each pair is the median and the 99th percentile.
+
+| | Before | Now |
+|---|---|---|
+| Making a frame while the view moves over 5,000 strokes, at 100% | 6.4 ms, 8.4 ms | 3.7 ms, 13 ms |
+| The same at 400% | | 2.7 ms, 7.5 ms |
+| The same at 50% | | 4.8 ms, 14 ms |
+| The same at 25% | | 7.3 ms, 26 ms |
+| Making a frame of lava as paper, at 100%, 41%, 11%, and 5% | | 3.1, 7.3, 7.5, and 8.0 ms, and 10 ms or 11 ms |
+| The same while the view moves | | 2.2, 6.9, 8.7, and 9.4 ms, and 7 to 17 ms |
+| From the pointer's event to a brush's frame, on an empty drawing | 1.2 ms, 5 ms | 1.6 ms, 5 ms |
+| The same on 5,000 strokes | 1.2 ms, 5.3 ms | 1.5 ms, 7.3 ms |
+| Memory of the program with nothing drawn, and with 5,000 strokes | 9.4 MB, 27 MB | 4.9 MB, 9.2 MB |
+| The same with 5,000 strokes spread over 100,000 pixels | | 7.2 MB |
+
+Lava shows a new picture 60 times a second at every one of those zooms. A moving view shows one every 8 ms in the median, and over
+5,000 strokes at 25% one of a hundred frames comes later than the screen's 60 a second. The surfaces on the graphics card
+take 34 to 110 MB of the 192 MB that a program may have.
+
+On the drawing's side alone, a fill that finds its edge round 78 million pixels takes 0.11 s, one that colors the paper
+0.5 ms, and a file of two dots 16,777,216 pixels apart is 84 KiB.
