@@ -1,5 +1,6 @@
-//! Path MTU discovery's per-destination estimates (RFC 1191), and the
-//! IP_MTU_DISCOVER modes that use them (IP_MTU_DISCOVER(2const)).
+//! Path MTU discovery's per-destination estimates (RFC 1191, and RFC 8201 for
+//! IPv6), and the IP_MTU_DISCOVER modes that use them
+//! (IP_MTU_DISCOVER(2const)), which are IPV6_MTU_DISCOVER's too (ipv6(7)).
 //!
 //! An estimate is learned from a Datagram Too Big report (ICMP destination
 //! unreachable, code 4) that quotes a datagram one of this host's sockets
@@ -9,7 +10,13 @@
 //! largest plateau below the quoted datagram's length; section 6.3: an
 //! estimate is forgotten after ten minutes, so a path that grew is found again.
 //!
+//! IPv6's report always names the next hop's MTU, and an estimate does not
+//! fall below IPv6's minimum (RFC 8201 section 4).
+//!
 //! Pure state; `net/mod.rs` holds one table behind a lock.
+
+use super::ip::Ip;
+use super::ipv6;
 
 /// IP_MTU_DISCOVER's values (the libc crate's IP_PMTUDISC_*).
 pub const DONT: u8 = 0;
@@ -19,6 +26,11 @@ pub const PROBE: u8 = 3;
 
 /// RFC 791: each internet module forwards a datagram of 68 octets whole.
 pub const MIN_MTU: u16 = 68;
+
+/// The least estimate of a path to `dst`.
+fn least(dst: Ip) -> u16 {
+    if dst.is_v4() { MIN_MTU } else { ipv6::MIN_MTU as u16 }
+}
 
 /// RFC 1191 section 6.3's suggested lifetime of an estimate, in nanoseconds.
 pub const LIFETIME_NS: u64 = 10 * 60 * 1_000_000_000;
@@ -65,7 +77,7 @@ pub fn plan(mode: u8, total: usize, link_mtu: u16, path_mtu: u16) -> Send {
 
 #[derive(Clone, Copy, Debug)]
 struct Entry {
-    dst: [u8; 4],
+    dst: Ip,
     mtu: u16,
     /// Monotonic nanoseconds; 0 for a free slot.
     learned_at: u64,
@@ -84,10 +96,10 @@ impl Default for Table {
 
 impl Table {
     pub const fn new() -> Self {
-        Self { entries: [Entry { dst: [0; 4], mtu: 0, learned_at: 0 }; ENTRIES] }
+        Self { entries: [Entry { dst: Ip::ANY_V4, mtu: 0, learned_at: 0 }; ENTRIES] }
     }
 
-    fn live(&self, dst: [u8; 4], now: u64) -> Option<usize> {
+    fn live(&self, dst: Ip, now: u64) -> Option<usize> {
         self.entries.iter().position(|entry| {
             entry.learned_at != 0
                 && entry.dst == dst
@@ -96,7 +108,7 @@ impl Table {
     }
 
     /// The estimate for `dst`, if a live one is known.
-    pub fn get(&self, dst: [u8; 4], now: u64) -> Option<u16> {
+    pub fn get(&self, dst: Ip, now: u64) -> Option<u16> {
         self.live(dst, now).map(|at| self.entries[at].mtu)
     }
 
@@ -104,10 +116,10 @@ impl Table {
     /// a next hop of `next_hop_mtu` (0 from an older router). Returns the new
     /// estimate when it fell, which is when sockets are told of it; None when
     /// the report is ignored: it would raise the estimate, does not shrink the
-    /// datagram it quotes, or names an MTU below 68. claim-lint:ok: tools/net-host-tests/src/link_needs_checks.rs
+    /// datagram it quotes, or names an MTU below `least`. claim-lint:ok: tools/net-host-tests/src/link_needs_checks.rs
     /// checks each refusal.
-    pub fn learn(&mut self, dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16, now: u64) -> Option<u16> {
-        let mtu = if next_hop_mtu == 0 {
+    pub fn learn(&mut self, dst: Ip, quoted_len: u16, next_hop_mtu: u16, now: u64) -> Option<u16> {
+        let mtu = if next_hop_mtu == 0 && dst.is_v4() {
             PLATEAUS.into_iter().find(|&plateau| plateau < quoted_len)?
         } else {
             next_hop_mtu
@@ -122,9 +134,10 @@ impl Table {
     /// from a report it checked: a TCP connection that accepted a reduction
     /// sizes for at least 552 bytes, which may equal the length of the
     /// segment the report quotes. Returns the new estimate when it fell. An
-    /// `mtu` that would raise the estimate or is below 68 leaves it as it was.
-    pub fn lower(&mut self, dst: [u8; 4], mtu: u16, now: u64) -> Option<u16> {
-        if mtu < MIN_MTU {
+    /// `mtu` that would raise the estimate or is below `least` leaves it as it
+    /// was.
+    pub fn lower(&mut self, dst: Ip, mtu: u16, now: u64) -> Option<u16> {
+        if mtu < least(dst) {
             return None;
         }
         let now = now.max(1);

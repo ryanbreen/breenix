@@ -1,7 +1,21 @@
-//! Image conversion for Gus Kit's RGB canvas.
+//! A drawing as a picture file, and back.
 //!
-//! A file shows one still frame of what moves on the canvas (`Canvas::still`). A PNG has the rest
-//! in a chunk of its own, `MOVES`, which every other program passes over:
+//! The picture is the smallest one with everything that is drawn (`Drawing::used`), one still frame of what moves
+//! (`Canvas::still`). Of paper that was colored and has nothing on it, it is a piece (`SWATCH`). It is made and written
+//! `STRIP` rows at a time, so that a picture of any size takes little memory. A PNG has the drawing itself in a chunk of its
+//! own, `THINGS`, which every other program passes over:
+//!
+//! | bytes | what |
+//! | --- | --- |
+//! | 1 | the layout's version, 2 |
+//! | 1 | how much smaller the picture is than the drawing: 2 to the power of this |
+//! | 4 | the sum of the picture (`Sum`) |
+//! | 4, 4, 4 | the place in the middle of the view, and its zoom in 256ths of true size |
+//! | the rest | the drawing (`Drawing::to_bytes`), whose paper leaves out what a picture of its own size shows |
+//!
+//! Files of before are 4096 pixels on a side at most and show all of the paper that a window had. In their `THINGS`,
+//! version 1, the CRC-32 of the still picture's RGB bytes comes before the drawing. Older ones have what moves in
+//! `MOVES`:
 //!
 //! | bytes | what |
 //! | --- | --- |
@@ -10,30 +24,48 @@
 //! | 4 | the CRC-32 of the still picture's RGB bytes |
 //! | 5 or 8 each | runs that cover the image row by row: a material's number or 0, the pixels, and for a material the RGB color it was painted with |
 //!
-//! What was drawn, so that it can still be taken and moved, is in another, `THINGS`:
-//!
-//! | bytes | what |
-//! | --- | --- |
-//! | 1 | the layout's version, 1 |
-//! | 4 | the CRC-32 of the still picture's RGB bytes |
-//! | the rest | the drawing (`Drawing::to_bytes`), whose paper leaves out what the picture shows |
-//!
-//! A drawing with more pixels than a picture from elsewhere may have (`MOST`) has that chunk also when all of it is
-//! paper, for it to open again.
-//!
-//! Integers are big-endian, as elsewhere in a PNG. A chunk that says anything else, or belongs to
-//! another picture, is left out, and the still picture opens.
-use super::{scene::Drawing, Canvas};
+//! Integers are big-endian, as elsewhere in a PNG. A chunk that says anything else, or belongs to another picture, is left
+//! out, and the still picture opens.
+use super::{scene::{pack::{FIRST, LAYOUT}, Drawing}, Canvas};
 use libimg::crc::{crc32, crc32_parts};
+use libcollab::wire::Area;
+use std::cell::RefCell;
 
 /// Ancillary, private, and not safe to copy into a picture that another program changed.
 const MOVES: &[u8; 4] = b"gkMT";
 const THINGS: &[u8; 4] = b"gkOB";
 const SIGNATURE: usize = 8;
-/// The longest side of a picture, and the most pixels of one that no Gus Kit drew. Four megapixels keep an imported RGB
-/// state within 12 MiB. History has its own byte budget; a phone photo is refused without replacing the drawing.
-const LONGEST: u64 = 4096;
-const MOST: u64 = 4 << 20;
+/// The rows of a picture that are in memory at once.
+const STRIP: i32 = 64;
+/// The longest side of a picture, and the most pixels of one: what our own reader takes, and other programs open.
+const LONGEST: u32 = 16_384;
+const LARGEST: u64 = 16_777_216;
+/// The picture of paper with nothing on it.
+const SWATCH: (i32, i32) = (640, 400);
+
+/// Where somebody looks on a drawing: the place in the middle, and the zoom in 256ths of true size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look { pub at: (i32, i32), pub zoom: u32 }
+
+impl Default for Look { fn default() -> Self { Self { at: (0, 0), zoom: 256 } } }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Nothing is drawn.
+    Empty,
+    /// No picture can be that large. A smaller one can carry the drawing.
+    TooLarge(i32, i32),
+    Other(String),
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("There is nothing to save yet. Draw something first"),
+            Self::TooLarge(w, h) => write!(f, "The drawing is {w} by {h} pixels, too large for a picture"),
+            Self::Other(why) => f.write_str(why),
+        }
+    }
+}
 
 fn format(name: &str) -> Result<&str, String> {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
@@ -42,54 +74,45 @@ fn format(name: &str) -> Result<&str, String> {
         _ => Err("unsupported image extension".into()),
     }
 }
+/// Whether a picture can have that size.
+fn is_picture(w: i32, h: i32) -> bool { w as u32 <= LONGEST && h as u32 <= LONGEST && i64::from(w) * i64::from(h) <= LARGEST as i64 }
 
-/// Put a chunk before the last one, IEND, which is empty. `body` starts with the chunk's name.
-fn put_chunk(png: &mut Vec<u8>, body: &[u8]) {
-    let mut chunk = (body.len() as u32 - 4).to_be_bytes().to_vec();
-    chunk.extend_from_slice(body);
-    chunk.extend_from_slice(&crc32(body).to_be_bytes());
-    png.splice(png.len() - 12..png.len() - 12, chunk);
+/// What a chunk says to belong to a picture: the CRC-32 of those of its strips.
+#[derive(Default)]
+struct Sum(Vec<u8>);
+impl Sum {
+    fn add(&mut self, strip: &[u8]) { self.0.extend_from_slice(&crc32(strip).to_be_bytes()); }
+    fn of(rgb: &[u8], width: u32) -> u32 {
+        let mut sum = Self::default();
+        for strip in rgb.chunks((width as usize * 3 * STRIP as usize).max(1)) { sum.add(strip); }
+        crc32(&sum.0)
+    }
 }
 
-pub(super) fn encode(name: &str, canvas: &Drawing, width: usize, height: usize) -> Result<Vec<u8>, String> {
-    let (w, h) = (u32::try_from(width).map_err(|e| e.to_string())?, u32::try_from(height).map_err(|e| e.to_string())?);
-    match format(name)? {
-        "bmp" => Ok(libimg::bmp::encode_bmp_24(w, h, &canvas.still())),
-        _ => {
-            let still = canvas.still();
-            let pixels = still.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            let mut png = libimg_encode::encode(&libimg::png::Image { width: w, height: h, pixels }).map_err(|e| format!("PNG encode: {e:?}"))?;
-            if canvas.materials().is_some() {
-                let mut body = MOVES.to_vec();
-                body.push(1);
-                for n in [w, h, crc32(&still)] { body.extend_from_slice(&n.to_be_bytes()); }
-                let mut run: Option<(u8, [u8; 3], u32)> = None;
-                let mut put = |run: Option<(u8, [u8; 3], u32)>| {
-                    let Some((material, color, count)) = run else { return };
-                    body.push(material);
-                    body.extend_from_slice(&count.to_be_bytes());
-                    if material != 0 { body.extend_from_slice(&color); }
-                };
-                for (&material, p) in canvas.materials().unwrap_or(&[]).iter().zip(canvas.pixels().chunks_exact(3)) {
-                    let color = if material == 0 { [0; 3] } else { [p[0], p[1], p[2]] };
-                    match &mut run {
-                        Some((m, c, count)) if (*m, *c) == (material, color) => *count += 1,
-                        _ => { put(run); run = Some((material, color, 1)); }
-                    }
-                }
-                put(run);
-                put_chunk(&mut png, &body);
-            }
-            if canvas.has_things() || u64::from(w) * u64::from(h) > MOST {
-                let mut body = THINGS.to_vec();
-                body.push(1);
-                body.extend_from_slice(&crc32(&still).to_be_bytes());
-                body.extend_from_slice(&canvas.to_bytes(Some(&still)));
-                put_chunk(&mut png, &body);
-            }
-            Ok(png)
-        }
-    }
+/// The bytes of the file `name` that holds a drawing. One that is too large for a picture is refused, unless `smaller`
+/// says that the picture may be as much smaller as it must: the drawing in it is whole.
+pub(super) fn encode(name: &str, drawing: &Drawing, look: Look, smaller: bool) -> Result<Vec<u8>, Error> {
+    let format = format(name).map_err(Error::Other)?;
+    if drawing.is_bare() { return Err(Error::Empty); }
+    let used = drawing.used().unwrap_or(Area::new(look.at.0 - SWATCH.0 / 2, look.at.1 - SWATCH.1 / 2, SWATCH.0, SWATCH.1));
+    // From the square that has the first pixel to the one that has the last, wherever these begin on the drawing.
+    let size = |far: u8| ((used.x + used.w - 1 >> far) - (used.x >> far) + 1, (used.y + used.h - 1 >> far) - (used.y >> far) + 1);
+    let far = if is_picture(used.w, used.h) { 0 } else if smaller && format == "png" { (1..31).find(|&far| { let (w, h) = size(far); is_picture(w, h) }).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
+    if format == "bmp" { return Ok(libimg::bmp::encode_bmp_24(used.w as u32, used.h as u32, &drawing.part(used).still())); }
+    let (w, h) = size(far);
+    let sum = RefCell::new(Sum::default());
+    let strips = (0..h).step_by(STRIP as usize).map(|y| {
+        let rgb = drawing.part_from(Area::new(used.x >> far, (used.y >> far) + y, w, STRIP.min(h - y)), far).still();
+        sum.borrow_mut().add(&rgb);
+        rgb
+    });
+    let things = || {
+        let mut body = vec![LAYOUT, far];
+        for n in [crc32(&sum.borrow().0), look.at.0 as u32, look.at.1 as u32, look.zoom] { body.extend_from_slice(&n.to_be_bytes()); }
+        body.extend_from_slice(&drawing.to_bytes((far == 0).then_some(used)));
+        vec![(*THINGS, body)]
+    };
+    libimg_encode::encode((w as u32, h as u32, strips, things)).map_err(|e| Error::Other(format!("PNG encode: {e:?}")))
 }
 /// Whether a file of that name keeps what moves.
 pub fn keeps_movement(name: &str) -> bool { format(name) == Ok("png") }
@@ -110,11 +133,11 @@ fn take<'a>(name: &[u8; 4], png: &'a [u8]) -> (std::borrow::Cow<'a, [u8]>, Optio
     }
     (png.into(), None)
 }
+fn word(b: &[u8]) -> Option<u32> { Some(u32::from_be_bytes(b.try_into().ok()?)) }
 /// The materials that a `MOVES` chunk gives the pixels of `still`, and those pixels with the colors
 /// the materials were painted with; `None` unless it was made for that picture.
 fn moves(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let (head, mut runs) = body.split_at_checked(13)?;
-    let word = |b: &[u8]| Some(u32::from_be_bytes(b.try_into().ok()?));
     if head[0] != 1 || word(&head[1..5])? != width || word(&head[5..9])? != height || word(&head[9..13])? != crc32(still) { return None; }
     let (mut cells, mut rgb) = (Vec::with_capacity(still.len() / 3), still.to_vec());
     while !runs.is_empty() {
@@ -134,16 +157,33 @@ fn moves(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<(Vec<u8>,
     (cells.len() * 3 == rgb.len()).then_some((cells, rgb))
 }
 
-/// The drawing in a `THINGS` chunk, if it was made for that picture and gives it again, pixel for pixel.
-fn things(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<Drawing> {
-    let (head, bytes) = body.split_at_checked(5)?;
-    if head[0] != 1 || head[1..] != crc32(still).to_be_bytes() { return None; }
-    Drawing::from_bytes(width as usize, height as usize, bytes, Some(still)).filter(|drawing| drawing.still() == still)
+/// The drawing in a `THINGS` chunk, and where its maker looked, if it was made for that picture.
+fn things(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<Opened> {
+    let shown = ((width as i32, height as i32), still);
+    match *body.first()? {
+        FIRST => {
+            let (head, bytes) = body.split_at_checked(5)?;
+            if head[1..] != crc32(still).to_be_bytes() { return None; }
+            let (drawing, corner) = Drawing::from_bytes(FIRST, bytes, Some(shown))?;
+            Some(Opened { drawing, look: Some(middle(corner, width, height)) })
+        }
+        LAYOUT => {
+            let (head, bytes) = body.split_at_checked(18)?;
+            if word(&head[2..6])? != Sum::of(still, width) { return None; }
+            let (drawing, _) = Drawing::from_bytes(LAYOUT, bytes, (head[1] == 0).then_some(shown))?;
+            Some(Opened { drawing, look: Some(Look { at: (word(&head[6..10])? as i32, word(&head[10..14])? as i32), zoom: word(&head[14..18])? }) })
+        }
+        _ => None,
+    }
 }
+fn middle((x, y): (i32, i32), width: u32, height: u32) -> Look { Look { at: (x + width as i32 / 2, y + height as i32 / 2), zoom: 256 } }
 
-/// Passing 0 for width or height selects the native image dimension.
-pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(Drawing, Option<String>), String> {
-    // Inspect dimensions before the decoder allocates its native-size buffers.
+/// A drawing from a file, and where to look on it if the file says so.
+pub struct Opened { pub drawing: Drawing, pub look: Option<Look> }
+
+pub fn decode(name: &str, bytes: &[u8]) -> Result<Opened, String> {
+    // Inspect dimensions before the decoder allocates its native-size buffers: an image that is too large is refused
+    // without replacing the drawing.
     let native = match format(name)? {
         "bmp" if bytes.len() >= 26 && &bytes[..2] == b"BM" => {
             if u32::from_le_bytes(bytes[14..18].try_into().unwrap()) == 12 {
@@ -160,43 +200,28 @@ pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(
                   u64::from(u32::from_be_bytes(bytes[20..24].try_into().unwrap())))),
         _ => None,
     };
-    if let Some((w,h)) = native {
-        // The window can be larger than a photo may be, and what was drawn there opens again.
-        let own = || format(name) == Ok("png") && matches!(take(THINGS, bytes).0, std::borrow::Cow::Owned(_));
-        if w > LONGEST || h > LONGEST || w * h > MOST && !own() {
-            return Err(format!("Image {w}x{h} exceeds document memory limit (4096 per side, 4 megapixels); drawing unchanged"));
-        }
+    if let Some((w, h)) = native {
+        if w > LONGEST.into() || h > LONGEST.into() || w * h > LARGEST { return Err(format!("Image {w}x{h} is too large ({LONGEST} per side, 16 megapixels); drawing unchanged")); }
     }
-    let (w, h, rgb, cells) = match format(name)? {
-        "bmp" => { let image = libimg::bmp::decode_bmp(bytes).map_err(|e| format!("BMP decode: {e:?}"))?; (image.width, image.height, image.rgb, None) },
+    let (w, h, rgb) = match format(name)? {
+        "bmp" => { let image = libimg::bmp::decode_bmp(bytes).map_err(|e| format!("BMP decode: {e:?}"))?; (image.width, image.height, image.rgb) },
         _ => {
             let (rest, drawn) = take(THINGS, bytes);
             let (picture, chunk) = take(MOVES, &rest);
             let image = libimg::png::decode(&picture).map_err(|e| format!("PNG decode: {e:?}"))?;
             // Decoded PNG is premultiplied BGRA; composite transparent pixels on white.
             let rgb: Vec<u8> = image.pixels.chunks_exact(4).flat_map(|p| [p[2].saturating_add(255-p[3]), p[1].saturating_add(255-p[3]), p[0].saturating_add(255-p[3])]).collect();
-            let whole = (width == 0 || width == image.width as usize) && (height == 0 || height == image.height as usize);
-            if let Some(drawing) = drawn.filter(|_| whole).and_then(|body| things(body, image.width, image.height, &rgb)) { return Ok((drawing, None)); }
-            match chunk.and_then(|body| moves(body, image.width, image.height, &rgb)) {
-                Some((cells, rgb)) => (image.width, image.height, rgb, Some(cells)),
-                None => (image.width, image.height, rgb, None),
+            let (w, h) = (image.width, image.height);
+            drop(image);
+            if let Some(opened) = drawn.and_then(|body| things(body, w, h, &rgb)) { return Ok(opened); }
+            if let Some((cells, rgb)) = chunk.and_then(|body| moves(body, w, h, &rgb)) {
+                let mut canvas = Canvas::from_pixels(w as usize, h as usize, &rgb).ok_or("PNG decode: size")?;
+                canvas.set_materials(cells);
+                return Ok(Opened { drawing: Drawing::on_paper(&canvas), look: Some(middle((0, 0), w, h)) });
             }
+            (w, h, rgb)
         }
     };
-    let width = if width == 0 { w as usize } else { width };
-    let height = if height == 0 { h as usize } else { height };
-    let mut canvas = Canvas::new(width, height);
-    let copy_width = width.min(w as usize) * 3;
-    for y in 0..height.min(h as usize) {
-        canvas.pixels_mut()[y * width * 3..y * width * 3 + copy_width].copy_from_slice(&rgb[y * w as usize * 3..y * w as usize * 3 + copy_width]);
-    }
-    if let Some(cells) = cells {
-        let mut there = vec![0; width * height];
-        for (to, from) in there.chunks_exact_mut(width).zip(cells.chunks_exact(w as usize)) {
-            to[..copy_width / 3].copy_from_slice(&from[..copy_width / 3]);
-        }
-        canvas.set_materials(there);
-    }
-    let message = (w as usize > width || h as usize > height).then(|| format!("cropped from {w}x{h}"));
-    Ok((canvas.into(), message))
+    let drawing = Canvas::from_pixels(w as usize, h as usize, &rgb).and_then(|canvas| Drawing::of_picture(canvas.into())).ok_or("the image has no pixels")?;
+    Ok(Opened { drawing, look: None })
 }

@@ -1,9 +1,9 @@
-//! The templates: pictures to start from. Each is a recipe that draws itself on the canvas there is (`super::easel`),
-//! so nothing that happens to a drawing ever reaches the template it came from.
+//! The templates: pictures to start from. Each is a recipe that draws itself on the part of an empty drawing that the view
+//! shows (`super::easel`), so nothing that happens to a drawing ever reaches the template it came from.
 //!
 //! The order is the one in which the sheet shows them (`super::sheet`).
 use super::{canvas::textures::Paint, easel::{of, plain, Easel, Spot, PIXEL}, text::Faces};
-use libcollab::wire::DrawOp;
+use libcollab::wire::{Area, DrawOp};
 
 #[path = "saturn.rs"] mod saturn;
 
@@ -12,9 +12,9 @@ pub struct Template {
     draw: fn(&mut Easel),
 }
 impl Template {
-    /// What draws it on white paper of that size.
-    pub fn ops(&self, size: (usize, usize), faces: &Faces) -> Vec<DrawOp> {
-        let mut easel = Easel::new(size, faces);
+    /// What draws it on that part of white paper.
+    pub fn ops(&self, area: Area, faces: &Faces) -> Vec<DrawOp> {
+        let mut easel = Easel::new(area, faces);
         (self.draw)(&mut easel);
         easel.into_ops()
     }

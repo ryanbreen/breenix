@@ -2661,7 +2661,7 @@ fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> Sy
     let Some(entry) = crate::fs::procfs::file_entry(path) else {
         return SyscallResult::Err(super::errno::ENOENT as u64);
     };
-    let content = match crate::fs::procfs::open_entry(entry.entry_type) {
+    let content = match crate::fs::procfs::open_entry(entry.entry_type, flags & 3 != O_WRONLY) {
         Ok(c) => c,
         Err(errno) => return SyscallResult::Err(errno.unsigned_abs() as u64),
     };

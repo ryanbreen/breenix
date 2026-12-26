@@ -6,8 +6,8 @@ window makes them part of the drawing. One Undo then takes back the whole text. 
 
 While a text is being written, the keyboard is the text's own: no letter chooses a tool, and Command Z takes back
 typing. Return, the arrow keys, Home, End, Backspace, Shift with the arrows, a double-click on a word, and copy,
-cut, and paste work as in the desktop's text fields. A drag from inside the frame moves the text. A line that
-reaches the canvas's right edge goes on below.
+cut, and paste work as in the desktop's text fields. A drag from inside the frame moves the text. A line goes on
+below once it is as long as the window was wide when the text was begun.
 
 **Letters**, which takes the place of Size while Text is chosen, has twelve fonts, each name written in its own,
 and eight sizes from 16 to 240 pixels. The current color and texture apply, so letters can be brick, or lava that
@@ -32,8 +32,7 @@ other side needs no such font and both pictures are the same. The coverage goes 
 operations that one Undo takes back together, and Gus Kit declines a text of more than 512 KiB:
 it stays open to be made smaller or given up, and until then no save, New, or close goes on without it.
 
-The receiver checks everything before it draws: a part of the area must lie on the canvas, the runs must fill exactly that
-area, and the texture must be a known one. Anything else ends the connection and changes nothing.
+The receiver checks everything before it draws: the runs must fill exactly the area, and the texture must be a known one. Anything else ends the connection and changes nothing.
 
 The others see a text
 once it is done, not while it is written. The host puts it in its place among what the others draw. A save before

@@ -180,6 +180,39 @@ pub fn blit_scaled(dst: &mut Surface, src: &dyn Source, x: i32, y: i32, n: i32) 
     dst.mark(whole);
 }
 
+/// The part `from` of the source fills the rectangle `to`, whatever the two sizes are: a larger one repeats pixels,
+/// and one that is smaller both ways has the mean of those that fall on each of its own, which is opaque. Which these are
+/// depends on the two rectangles alone and not on the clip, so a part that is drawn again meets what is round it.
+pub fn blit_stretched(dst: &mut Surface, src: &dyn Source, to: Rect, from: Rect) {
+    if to.w < 1 || to.h < 1 || from.w < 1 || from.h < 1 {
+        return;
+    }
+    // The box filter writes no alpha, so a plain copy, which a transparent source may need, is not its work.
+    let shrinks = from.w >= to.w && from.h >= to.h && (from.w, from.h) != (to.w, to.h);
+    let (pipe, cost) = if shrinks {
+        let bin = (from.w as u64).div_ceil(to.w as u64) * (from.h as u64).div_ceil(to.h as u64);
+        (pipeline::BOX_FILTER, 16384 + bin * abi::draw::steps(pipeline::BOX_FILTER).expect("box filter weight"))
+    } else {
+        (pipeline::NEAREST_SCALED, abi::draw::steps(pipeline::NEAREST_SCALED).expect("nearest weight"))
+    };
+    let whole = Box64::of(to.x, to.y, to.w, to.h);
+    let v = whole.intersect(&dst.clip_box());
+    if v.is_empty() {
+        return;
+    }
+    let flags = if src.format().premultiplied && dst.format().premultiplied { 0 } else { gpu::abi::draw::SOURCE_OPAQUE };
+    let params = [to.x, to.y, to.w, to.h, from.x, from.y, from.w, from.h].map(i64::from);
+    let rows = ((abi::limits::WORK / 2 / cost) as i64 / (v.x1 - v.x0)).max(1);
+    let mut top = v.y0;
+    while top < v.y1 {
+        let band = Box64 { y0: top, y1: (top + rows).min(v.y1), ..v };
+        work::add(1);
+        sampled(dst, pipe, src.resource(), band, &params, flags);
+        top = band.y1;
+    }
+    dst.mark(whole);
+}
+
 /// Copy parts of `src`: each rectangle takes the pixels from the source place beside it on, each of
 /// them an `n × n` square. They share a draw as far as its work allows, so a shape of many rows
 /// filled from one picture costs little more than a rectangle. A part leaves out what the

@@ -2,6 +2,7 @@
 #![no_std]
 extern crate alloc;
 pub mod deflate;
+mod strips;
 use alloc::vec::Vec;
 use libimg::{crc::crc32_parts, work};
 use libimg::png::{Image, PngError, PngError::*};
@@ -24,12 +25,15 @@ fn straight(c: u8, a: u8) -> u8 {
         ((c as u32 * 255 + a as u32 / 2) / a as u32) as u8
     }
 }
-/// Encode premultiplied BGRA as depth-8 RGB or RGBA, filter zero, one IDAT.
+/// What `encode` makes a file of.
+pub trait Picture { fn file(self) -> Result<Vec<u8>, PngError>; }
+/// Premultiplied BGRA becomes depth-8 RGB or RGBA, filter zero, one IDAT.
 /// claim-lint:ok: docs/gui/breengel.md sections 7, 8 and 13 and docs/gui/gpu.md section 2 specify this contract.
-/// Returns TooLarge before inspecting pixels or allocating for invalid dimensions.
-pub fn encode(image: &Image) -> Result<Vec<u8>, PngError> {
-    encode_with(image, crate::deflate::zlib_compress)
+impl Picture for &Image {
+    fn file(self) -> Result<Vec<u8>, PngError> { encode_with(self, crate::deflate::zlib_compress) }
 }
+/// Returns TooLarge before inspecting pixels or allocating for invalid dimensions.
+pub fn encode(picture: impl Picture) -> Result<Vec<u8>, PngError> { picture.file() }
 /// Lossless compact PNGs for retained evidence; authored reference bytes keep encode().
 pub fn encode_compact(image: &Image) -> Result<Vec<u8>, PngError> {
     encode_with(image, crate::deflate::zlib_compact)

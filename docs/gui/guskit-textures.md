@@ -15,7 +15,8 @@ or a color leaves the tool as it is.
 
 A texture takes the color chosen, with lighter and darker shades of it. Lava always looks like lava.
 
-A pattern belongs to the canvas, not to the stroke, so two strokes side by side join without a seam.
+A pattern belongs to the canvas, not to the stroke, so two strokes side by side join without a seam. Fill on open paper gives
+the texture to all of the paper ([The endless canvas](guskit-canvas.md#fill)).
 
 ## What stays still
 
@@ -26,9 +27,8 @@ goes up by one. What it sounds like is one entry more ([Sounds in Gus Kit](guski
 
 ## What moves
 
-The canvas holds a second layer beside its pixels, one material number for each (0 stays still), and there is
-no layer while nothing moves. The pixel under a material holds the color it was painted with. The layer belongs
-to the canvas: undo, the digest that a session compares, the fill, the eraser, and painting over it all treat it.
+Each piece of the drawing that is made for the view holds a second layer beside its pixels, one material number for each
+(0 stays still), and there is no layer while nothing moves. The pixel under a material holds the color it was painted with.
 
 How a material looks is a function of place, color, and time (`guskit/materials.rs`). It is drawn for the screen
 and never stored. A new material is one entry in `MATERIALS` and one function, which knows nothing of the shape
@@ -44,32 +44,37 @@ there is one, a frame copies its shape over the skin, and none of them repeat.
 `guskit/living.rs` puts it on the screen:
 
 - The CPU computes a tile in blocks of 64 by 64 pixels, each once in each picture, and only where the drawing shows
-  it. A frame computes about 16 of them, and where one is not there yet it shows the picture of up to 8 moments before.
-  From the second time round the loop a frame is copies on the GPU. Tiles take at most 96 MiB, of which lava
-  takes 64, and none more than half of the memory that the machine has left. A material that this leaves no room
-  for moves in steps four times as large and keeps a quarter of the pictures.
-- A material in more than 256 pieces, as under a scribble of crayon, is copied whole, and the still pixels go
-  over it from a picture with holes. So a frame costs about the same however the lava is cut up.
-- A canvas full of lava or slime shows 60 frames a second. In its first seconds, while the pictures are computed, one
-  full of lava shows between 30 and 60.
+  it. A frame computes up to 12 of them, and where one is not there yet it shows the picture of up to 24 moments before.
+  Every fourth picture comes first, so that lava moves in larger steps for a second or two and then in the small ones.
+  When all of a loop is there a frame is copies on the GPU.
+- Tiles that keep a whole loop take at most 80 MiB, of which lava takes 64, and none more than half of the memory that
+  the machine has left. A material that this leaves no room for moves in steps four times as large and keeps a quarter of
+  the pictures. So does each one where a pixel of the drawing is smaller than one of the screen: a step is too small to see
+  there, and the drawing itself needs the room, for
+  the kernel gives a program 192 MiB for the GPU.
+- A frame that the GPU has no room for is made again whole, with smaller tiles from then on.
+- What moves most in a piece of the view is copied over all of it, and the still pixels go over that from a picture with
+  holes. So a frame costs about the same however the lava is cut up.
+- From far off, bubbles are too many to copy each, and a tile shows as a few pixels. A frame then draws one tile with its
+  bubbles, makes it as small as it shows, and lays that side by side. So lava and slime move at every zoom.
 - Only the parts of the window where something moves are drawn again.
 - A drawing where nothing moves has no timer, no layer, and no tile. The panel shows a texture still; in the
   open popover lava and slime move.
-- While the window is minimized, or one window covers all of it, nothing is drawn. The desktop has no event for
-  that, so Gus Kit asks for the list of windows four times a second, and only while something moves.
+- While the window is minimized, or nothing of it shows on the screen, nothing is drawn. Gus Kit asks four times a
+  second whether that is so (`Window::hidden`), and only while something moves.
 - At most 24 combinations of material and color move at once. An area of one more shows its plain color.
 
 ## In a session
 
-A drawing operation carries the texture with the color, and the first copy sent to somebody who joins carries the
-layer. A texture or a material that this Gus Kit does not know, or a layer of the wrong size, is refused before
-it is used. Each side runs its own clock, so the lava is the same shape on both but not at the same moment.
+A drawing operation carries the texture with the color. One that this Gus Kit does not know is refused before it is used. Each side runs its own clock, so the lava is the same shape on both but not at the same moment.
 
 ## In a file
 
-A PNG holds one moment as its picture, which every program can show, and a chunk that brings the movement back
-in Gus Kit. The chunk is `gkMT`: ancillary, private, and unsafe to copy, so a program that changes the picture
-drops it. All numbers are big-endian:
+A PNG holds one moment as its picture, which every program can show, and the drawing itself beside it, which moves again in Gus
+Kit ([Selecting, moving, and resizing](guskit-select.md#in-a-file)).
+
+Files from before Gus Kit remembered shapes have what moves in a chunk `gkMT` instead, and still open. It is ancillary,
+private, and unsafe to copy, so a program that changes the picture drops it. All numbers are big-endian:
 
 | Bytes | |
 |---|---|

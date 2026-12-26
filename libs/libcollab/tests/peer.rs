@@ -1,8 +1,8 @@
-use libcollab::{host::{HostCore, Output, VERSION}, live_ops, peer::{PeerCore, Response}, wire::{decode, encode, DrawOp, Message, Paint, Picture}};
+use libcollab::{host::{HostCore, Output, VERSION}, live_ops, peer::{PeerCore, Response}, wire::{decode, encode, DrawOp, Message, Paint}};
 
 #[test]
 fn join_replays_base_and_log_including_undo() {
-    let mut host = HostCore::with_drawing(Picture::new((0, 0), 2, 2), vec![1, 2, 3, 4]);
+    let mut host = HostCore::with_drawing(vec![1, 2, 3, 4]);
     host.submit(DrawOp::Clear);
     host.submit(DrawOp::Undo);
     host.submit(DrawOp::Fill { gesture: 1, at: (1, 1), paint: Paint { texture: 0, color: [3, 2, 1] } });

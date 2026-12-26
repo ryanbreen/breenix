@@ -7,6 +7,7 @@
 
 use alloc::vec::Vec;
 
+use super::fragment6::Fragment;
 use super::icmpv6;
 use super::interface::Link;
 use super::TxError;
@@ -26,20 +27,24 @@ pub const LOOPBACK: Addr = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 /// section 2.7.1).
 pub const ALL_NODES: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 pub const INTERFACE_ALL_NODES: Addr = [0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// `ff02::2`, the link's routers (the same section).
+pub const ALL_ROUTERS: Addr = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 
 // Next Header values (the libc crate's IPPROTO_* numbers).
 const HOP_BY_HOP: u8 = 0;
 const ROUTING: u8 = 43;
-const FRAGMENT: u8 = 44;
+pub const FRAGMENT: u8 = 44;
 pub const ICMPV6: u8 = 58;
+pub const TCP: u8 = 6;
+pub const UDP: u8 = 17;
 const NO_NEXT_HEADER: u8 = 59;
 const DESTINATION_OPTIONS: u8 = 60;
 /// Where the fixed header names the first of them.
-const NEXT_HEADER_AT: usize = 6;
+pub const NEXT_HEADER_AT: usize = 6;
 
 // Parameter Problem codes (RFC 4443 section 3.4).
 const ERRONEOUS_FIELD: u8 = 0;
-const UNRECOGNIZED_NEXT_HEADER: u8 = 1;
+pub const UNRECOGNIZED_NEXT_HEADER: u8 = 1;
 const UNRECOGNIZED_OPTION: u8 = 2;
 
 pub fn is_multicast(addr: &Addr) -> bool {
@@ -82,16 +87,48 @@ pub fn group_mac(addr: &Addr) -> [u8; 6] {
 /// pseudo-header of RFC 8200 section 8.1. 0 for a message whose own checksum
 /// is right.
 pub fn checksum(src: &Addr, dst: &Addr, next: u8, message: &[u8]) -> u16 {
-    let mut sum = message.len() as u64 + u64::from(next);
-    for part in [&src[..], &dst[..], message] {
-        for pair in part.chunks(2) {
-            sum += u64::from(u16::from_be_bytes([pair[0], pair.get(1).copied().unwrap_or(0)]));
-        }
-    }
+    !fold(pseudo_sum(src, dst, next, message.len()) + sum(message))
+}
+
+/// The pseudo-header's part of `checksum`, for a message of `len` bytes.
+pub fn pseudo_sum(src: &Addr, dst: &Addr, next: u8, len: usize) -> u64 {
+    let fields = [len as u32, u32::from(next)];
+    sum(src) + sum(dst) + fields.iter().map(|field| u64::from(field.to_be())).sum::<u64>()
+}
+
+/// The one's complement sum of `bytes`, not folded and in the machine's byte
+/// order, which `fold` turns around: the sum's bytes only change places with
+/// the order they are read in (RFC 1071 section 2).
+fn sum(bytes: &[u8]) -> u64 {
+    let (words, rest) = bytes.as_chunks::<4>();
+    let mut last = [0; 4];
+    last[..rest.len()].copy_from_slice(rest);
+    let words = words.iter().map(|word| u64::from(u32::from_ne_bytes(*word))).sum::<u64>();
+    words + u64::from(u32::from_ne_bytes(last))
+}
+
+/// `sum` as the 16 bits of a checksum field, before it is inverted.
+fn fold(mut sum: u64) -> u16 {
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
-    !(sum as u16)
+    (sum as u16).to_be()
+}
+
+/// The fields of a packet's header that its sender may choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marks {
+    pub hop_limit: u8,
+    /// The differentiated services codepoint and, in the low two bits, ECN's
+    /// (RFC 8200 section 7).
+    pub traffic_class: u8,
+}
+
+impl From<u8> for Marks {
+    /// A packet of the default class with this hop limit.
+    fn from(hop_limit: u8) -> Self {
+        Self { hop_limit, traffic_class: 0 }
+    }
 }
 
 /// Write the header of a packet with `payload_len` bytes after it.
@@ -100,14 +137,15 @@ pub fn write_header(
     src: &Addr,
     dst: &Addr,
     next: u8,
-    hop_limit: u8,
+    marks: Marks,
     payload_len: u16,
 ) {
     header.fill(0);
-    header[0] = 0x60;
+    header[0] = 0x60 | marks.traffic_class >> 4;
+    header[1] = marks.traffic_class << 4;
     header[4..6].copy_from_slice(&payload_len.to_be_bytes());
     header[NEXT_HEADER_AT] = next;
-    header[7] = hop_limit;
+    header[7] = marks.hop_limit;
     header[8..24].copy_from_slice(src);
     header[24..].copy_from_slice(dst);
 }
@@ -117,12 +155,12 @@ pub fn build(
     src: &Addr,
     dst: &Addr,
     next: u8,
-    hop_limit: u8,
+    marks: impl Into<Marks>,
     payload: &[u8],
 ) -> Result<Vec<u8>, TxError> {
     let len = u16::try_from(payload.len()).map_err(|_| TxError::MsgSize)?;
     let mut header = [0; HEADER_SIZE];
-    write_header(&mut header, src, dst, next, hop_limit, len);
+    write_header(&mut header, src, dst, next, marks.into(), len);
     let mut packet = Vec::new();
     packet.try_reserve_exact(HEADER_SIZE + payload.len()).map_err(|_| TxError::NoBufs)?;
     packet.extend_from_slice(&header);
@@ -135,9 +173,11 @@ pub fn build(
 pub struct Ipv6Packet<'a> {
     pub src: Addr,
     pub dst: Addr,
-    pub hop_limit: u8,
+    pub marks: Marks,
     /// The interface it arrived on.
     pub link: Link,
+    /// Whether it came in fragments.
+    pub reassembled: bool,
     /// The header and the payload its length gives, without link padding.
     pub bytes: &'a [u8],
 }
@@ -145,11 +185,15 @@ pub struct Ipv6Packet<'a> {
 /// What a packet's extension headers lead to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Payload<'a> {
-    Icmp {
+    /// A message of the protocol `next`: ICMPv6, TCP, or UDP.
+    Upper {
+        next: u8,
         message: &'a [u8],
-        /// A Fragment header came before it (an atomic fragment, RFC 6946).
+        /// It came in fragments, or in one that is all of it (RFC 6946).
         fragment: bool,
     },
+    /// A part of a packet, whose data is the rest of this one.
+    Part(Fragment),
     /// Drop the packet without an answer.
     Discard,
     /// The sender is told, by a Parameter Problem message with this code and
@@ -162,14 +206,31 @@ impl<'a> Ipv6Packet<'a> {
     /// It refuses another version and a payload `data` does not hold. A payload
     /// length of 0 is an empty payload: jumbograms (RFC 2675) are not taken.
     pub fn parse(data: &'a [u8], link: Link) -> Option<Self> {
+        let packet = Self::parse_header(data, link)?;
+        let bytes = data.get(..HEADER_SIZE + packet.payload_len())?;
+        Some(Self { bytes, ..packet })
+    }
+
+    /// The header at the start of `data`, whose payload the caller finds:
+    /// `bytes` is all of `data`.
+    pub fn parse_header(data: &'a [u8], link: Link) -> Option<Self> {
         let header = data.first_chunk::<HEADER_SIZE>()?;
         if header[0] >> 4 != 6 {
             return None;
         }
-        let payload = usize::from(u16::from_be_bytes([header[4], header[5]]));
-        let bytes = data.get(..HEADER_SIZE + payload)?;
         let addr = |at: usize| -> Addr { core::array::from_fn(|n| header[at + n]) };
-        Some(Self { src: addr(8), dst: addr(24), hop_limit: header[7], link, bytes })
+        let marks = Marks { hop_limit: header[7], traffic_class: header[0] << 4 | header[1] >> 4 };
+        Some(Self { src: addr(8), dst: addr(24), marks, link, reassembled: false, bytes: data })
+    }
+
+    /// The length of the payload, by the header.
+    pub fn payload_len(&self) -> usize {
+        usize::from(u16::from_be_bytes([self.bytes[4], self.bytes[5]]))
+    }
+
+    /// The protocol of what follows the header.
+    pub fn first(&self) -> u8 {
+        self.bytes[NEXT_HEADER_AT]
     }
 
     /// Walk the extension headers, in order, as RFC 8200 section 4 has a
@@ -179,7 +240,7 @@ impl<'a> Ipv6Packet<'a> {
         let mut next = self.bytes[NEXT_HEADER_AT];
         // Where `next` was named, and where the header it names starts.
         let (mut named_at, mut at) = (NEXT_HEADER_AT, HEADER_SIZE);
-        let mut fragment = false;
+        let mut fragment = self.reassembled;
         loop {
             let rest = &self.bytes[at..];
             let unrecognized = Payload::Problem {
@@ -188,7 +249,7 @@ impl<'a> Ipv6Packet<'a> {
                 multicast: false,
             };
             match next {
-                ICMPV6 => return Payload::Icmp { message: rest, fragment },
+                ICMPV6 | TCP | UDP => return Payload::Upper { next, message: rest, fragment },
                 NO_NEXT_HEADER => return Payload::Discard,
                 HOP_BY_HOP if at != HEADER_SIZE => return unrecognized,
                 HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT => {}
@@ -209,10 +270,13 @@ impl<'a> Ipv6Packet<'a> {
                 }
                 ROUTING => {}
                 FRAGMENT => {
-                    // The offset and the M flag: a part of a packet is not
-                    // reassembled.
-                    if u16::from_be_bytes([header[2], header[3]]) & 0xfff9 != 0 {
+                    let Some(header) = header.first_chunk() else {
                         return Payload::Discard;
+                    };
+                    let part = Fragment::of(header, at, named_at);
+                    if part.offset != 0 || part.more {
+                        // No sender cuts a packet that it already cut.
+                        return if fragment { Payload::Discard } else { Payload::Part(part) };
                     }
                     fragment = true;
                 }
@@ -242,6 +306,18 @@ impl<'a> Ipv6Packet<'a> {
         }
         next != ICMPV6 || self.bytes.get(at).is_some_and(|&kind| icmpv6::draws_errors(kind))
     }
+}
+
+/// Whether `rest`, whose first header is `next`, reaches past the extension
+/// headers.
+pub fn shows_upper(mut next: u8, mut rest: &[u8]) -> bool {
+    while matches!(next, HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT) {
+        let Some(header) = extension(next, rest) else {
+            return false;
+        };
+        (next, rest) = (header[0], &rest[header.len()..]);
+    }
+    next == NO_NEXT_HEADER || !rest.is_empty()
 }
 
 /// The extension header `kind` at the start of `rest`, unless it is cut short.

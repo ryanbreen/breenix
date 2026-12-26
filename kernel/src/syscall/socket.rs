@@ -21,7 +21,7 @@ use crate::socket::addr::{read_sockaddr, write_sockaddr, SockAddr};
 use crate::socket::object::{
     caller_ucred, socket_from_fd, OptBuf, RecvMsg, SendMsg, Socket, SocketProto, UCred,
 };
-use crate::socket::{control::{ControlList, PktInfo, PktInfo6}, datagram::MSG_ERRQUEUE};
+use crate::socket::{control::{Control6, ControlList, PktInfo, PktInfo6}, datagram::MSG_ERRQUEUE};
 use crate::socket::{icmp, icmp6, opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
 
 const AF_UNIX: u16 = 1;
@@ -232,9 +232,8 @@ fn discard_rights(rights: impl IntoIterator<Item = FileDescriptor>) {
 /// Linux's order: the family's range (EAFNOSUPPORT), the type's (EINVAL),
 /// then the family's own checks. AF_INET has raw sockets for ICMP alone
 /// (raw(7)) and ICMP datagram sockets (icmp(7)), which `icmp::open` admits
-/// callers to. AF_INET6 has ICMPv6 datagram sockets alone: TCP, UDP, and raw
-/// sockets over IPv6 are stubs that answer EAFNOSUPPORT, as a host without
-/// them does. AF_UNIX takes SOCK_RAW as SOCK_DGRAM.
+/// callers to. AF_INET6 is alike (ipv6(7)), without raw sockets. AF_UNIX
+/// takes SOCK_RAW as SOCK_DGRAM.
 fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), i32> {
     if !(0..AF_MAX).contains(&family) {
         return Err(EAFNOSUPPORT);
@@ -243,26 +242,25 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
         return Err(EINVAL);
     }
     match family as u16 {
-        AF_INET => {
+        family @ (AF_INET | AF_INET6) => {
             if !(0..IPPROTO_MAX).contains(&protocol) {
                 return Err(EINVAL);
             }
-            let (want, number) = match kind {
-                SOCK_STREAM => (IPPROTO_TCP, 6),
-                SOCK_DGRAM if protocol == IPPROTO_ICMP => (IPPROTO_ICMP, 1),
-                SOCK_DGRAM => (IPPROTO_UDP, 17),
+            let icmp = if family == AF_INET { IPPROTO_ICMP } else { IPPROTO_ICMPV6 };
+            let want = match kind {
+                SOCK_STREAM => IPPROTO_TCP,
+                SOCK_DGRAM if protocol == icmp => icmp,
+                SOCK_DGRAM => IPPROTO_UDP,
+                SOCK_RAW if family == AF_INET6 => return Err(ESOCKTNOSUPPORT),
                 // raw(7): a raw socket names its protocol, which 0 does not.
                 SOCK_RAW if protocol == 0 => return Err(EPROTONOSUPPORT),
-                SOCK_RAW => (IPPROTO_ICMP, 1),
+                SOCK_RAW => icmp,
                 _ => return Err(ESOCKTNOSUPPORT),
             };
             if protocol != 0 && protocol != want {
                 return Err(EPROTONOSUPPORT);
             }
-            Ok((AF_INET, kind, number))
-        }
-        AF_INET6 if kind == SOCK_DGRAM && protocol == IPPROTO_ICMPV6 => {
-            Ok((AF_INET6, kind, protocol as u16))
+            Ok((family, kind, want as u16))
         }
         AF_UNIX => {
             if protocol != 0 && protocol != PROTO_UNIX {
@@ -292,12 +290,14 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
 fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
     let (family, kind, protocol) = check_kind(family, kind, protocol)?;
     match (family, kind) {
-        (AF_INET, SOCK_STREAM) => {
-            Socket::new(AF_INET, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
+        (AF_INET | AF_INET6, SOCK_STREAM) => {
+            Socket::new(family, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
         }
         (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind),
-        (AF_INET, _) => Socket::new(AF_INET, SOCK_DGRAM, protocol, SocketProto::Udp(UdpSock::new()?)),
-        (AF_INET6, _) => icmp6::open(),
+        (AF_INET6, _) if i32::from(protocol) == IPPROTO_ICMPV6 => icmp6::open(),
+        (AF_INET | AF_INET6, _) => {
+            Socket::new(family, SOCK_DGRAM, protocol, SocketProto::Udp(UdpSock::new()?))
+        }
         (AF_PACKET, _) => crate::socket::packet::open(kind, protocol),
         _ => Socket::new(AF_UNIX, kind, 0, SocketProto::Unix(UnixSock::new(kind))),
     }
@@ -536,7 +536,7 @@ pub fn sys_setsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
         }
         // Only the option's own bytes are read, so a value that ends at the
         // end of a page is never read past.
-        let mut value = [0u8; 16];
+        let mut value = [0u8; OptBuf::MAX];
         // ipv6(7)'s options are IPv6 sockets'; to another they are unknown.
         let n = if level as i32 == opts::IPPROTO_IPV6 && sk.family != AF_INET6 {
             len as usize
@@ -648,7 +648,7 @@ fn send_all(
                 rights: control.rights,
                 cred,
                 info: control.info,
-                info6: control.info6,
+                control6: control.control6,
             };
             send_once(sk, &mut msg)
         });
@@ -1003,12 +1003,13 @@ struct SendControl {
     /// caller's table.
     rights: Vec<FileDescriptor>,
     info: Option<PktInfo>,
-    info6: Option<PktInfo6>,
+    control6: Control6,
 }
 
 /// Read a sendmsg control buffer: SCM_RIGHTS on an AF_UNIX socket, IP_PKTINFO
-/// on an IPv4 datagram one, and IPV6_PKTINFO on an IPv6 one. A malformed header, or another type at
-/// the level of either, is EINVAL; messages at other levels are ignored.
+/// on an IP datagram one, and IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_TCLASS on
+/// an IPv6 one. A malformed header, or another type at the level of any of
+/// them, is EINVAL; messages at other levels are ignored.
 fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendControl, i32> {
     if controllen == 0 {
         return Ok(SendControl::default());
@@ -1019,8 +1020,11 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
     let buffer = copy_in(control, controllen as usize)?;
     let mut fds = [0; SCM_MAX_FD];
     let mut fd_count = 0;
-    let (mut info, mut info6) = (None, None);
-    let datagram = sk.family == AF_INET && sk.kind != SOCK_STREAM;
+    let (mut info, mut control6) = (None, Control6::default());
+    let datagram = match sk.family {
+        AF_INET => sk.kind != SOCK_STREAM,
+        family => family == AF_INET6 && matches!(sk.proto, SocketProto::Udp(_)),
+    };
     let mut at = 0usize;
     while at + CMSG_HDR <= buffer.len() {
         let len = u64::from_ne_bytes(buffer[at..at + 8].try_into().map_err(|_| EINVAL)?) as usize;
@@ -1048,14 +1052,17 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
             }
             info = Some(PktInfo::parse(&buffer[at + CMSG_HDR..at + len])?);
         } else if level == opts::IPPROTO_IPV6 && sk.family == AF_INET6 {
-            if kind != opts::IPV6_PKTINFO {
-                return Err(EINVAL);
+            let data = &buffer[at + CMSG_HDR..at + len];
+            match kind {
+                opts::IPV6_PKTINFO => control6.info = Some(PktInfo6::parse(data)?),
+                opts::IPV6_HOPLIMIT => control6.hop_limit = Some(Control6::byte(data)?),
+                opts::IPV6_TCLASS => control6.traffic_class = Some(Control6::byte(data)?),
+                _ => return Err(EINVAL),
             }
-            info6 = Some(PktInfo6::parse(&buffer[at + CMSG_HDR..at + len])?);
         }
         at += cmsg_align(len);
     }
-    Ok(SendControl { rights: clone_send_rights(&fds[..fd_count])?, info, info6 })
+    Ok(SendControl { rights: clone_send_rights(&fds[..fd_count])?, info, control6 })
 }
 
 fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {
@@ -1163,7 +1170,7 @@ fn deliver_rights(
 /// fit is cut short, and one whose header does not fit ends the list.
 fn write_control(control: &ControlList, at: u64, room: usize) -> Result<(usize, bool), i32> {
     let mut used = 0;
-    for item in control.as_slice() {
+    for item in control.iter() {
         let left = room - used;
         if left < CMSG_HDR {
             return Ok((used, true));

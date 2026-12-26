@@ -16,22 +16,11 @@ pub const ISN_SECRET_LEN: usize = 32;
 /// ISNs advance with time; F is a keyed pseudorandom function, here BLAKE2s
 /// keyed with the boot-time secret (RFC 7693 section 2.5), so the ISNs of
 /// different 4-tuples are unrelated: one connection's ISN does not predict
-/// another's without the key.
-pub fn isn(
-    secret: &[u8; ISN_SECRET_LEN],
-    local_ip: [u8; 4],
-    local_port: u16,
-    remote_ip: [u8; 4],
-    remote_port: u16,
-    now_us: u64,
-) -> u32 {
-    let mut tuple = [0u8; 12];
-    tuple[..4].copy_from_slice(&local_ip);
-    tuple[4..6].copy_from_slice(&local_port.to_be_bytes());
-    tuple[6..10].copy_from_slice(&remote_ip);
-    tuple[10..].copy_from_slice(&remote_port.to_be_bytes());
+/// another's without the key. `tuple` is the 4-tuple as `flow::Flow` writes
+/// it, of either IP version.
+pub fn isn(secret: &[u8; ISN_SECRET_LEN], tuple: &[u8], now_us: u64) -> u32 {
     let mut hash = Blake2s::new(4, secret);
-    hash.update(&tuple);
+    hash.update(tuple);
     let mut f = [0u8; 4];
     hash.finalize(&mut f);
     // M wraps with the 32-bit sequence space.
@@ -82,17 +71,9 @@ impl IsnKey {
     /// The ISN for a connection on this 4-tuple at `now_us`: `isn` under the
     /// key once it is set, and before that the 4-microsecond clock plus a
     /// fresh draw.
-    pub fn isn(
-        &self,
-        pool: &impl Pool,
-        local_ip: [u8; 4],
-        local_port: u16,
-        remote_ip: [u8; 4],
-        remote_port: u16,
-        now_us: u64,
-    ) -> u32 {
+    pub fn isn(&self, pool: &impl Pool, tuple: &[u8], now_us: u64) -> u32 {
         match self.key(pool) {
-            Ok(secret) => isn(secret, local_ip, local_port, remote_ip, remote_port, now_us),
+            Ok(secret) => isn(secret, tuple, now_us),
             Err(offset) => ((now_us / 4) as u32).wrapping_add(offset),
         }
     }

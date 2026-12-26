@@ -2468,9 +2468,9 @@ fn test_tcp_socket_creation() -> TestResult {
     // peer only while the connection is open: this one was never opened, so,
     // as on Linux for a socket in TCP_CLOSE, it has none.
     let conn_id = crate::net::tcp::ConnectionId {
-        local_ip: [127, 0, 0, 1],
+        local_ip: [127, 0, 0, 1].into(),
         local_port: 8080,
-        remote_ip: [127, 0, 0, 1],
+        remote_ip: [127, 0, 0, 1].into(),
         remote_port: 12345,
     };
     let connected = TcpSock::connected(conn_id);
@@ -3421,9 +3421,9 @@ fn tcp_accept_waits_for_final_ack() -> TestResult {
     let server_ip = crate::net::config().ip_addr;
     let client_ip = [192, 0, 2, 1];
     let child_id = tcp::ConnectionId {
-        local_ip: server_ip,
+        local_ip: server_ip.into(),
         local_port: LISTEN_PORT,
-        remote_ip: client_ip,
+        remote_ip: client_ip.into(),
         remote_port: CLIENT_PORT,
     };
     let inject = |seq: u32, ack: u32, flags: tcp::TcpFlags, corrupt: bool| {

@@ -97,7 +97,7 @@ fn host(port: u16) -> Result<App, String> {
     App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", b"--host", port.to_string().as_bytes(), b"--name", HOST.as_bytes()], &title(HOST))
 }
 fn join(t: &mut App, port: u16, name: &str) -> Result<(), String> {
-    t.launch_next(&[b"/usr/bin/guskit", b"--join", port.to_string().as_bytes(), b"--name", name.as_bytes()], &title(name))?;
+    t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", b"--join", port.to_string().as_bytes(), b"--name", name.as_bytes()], &title(name))?;
     attach(t, name)?;
     t.wait_node("collab", |v| v["state"] == "connected" && v["name"] == name)
 }
@@ -280,11 +280,12 @@ pub fn silent_host() -> CaseResult {
     let barrier = SequencingBarrier::hold(t.window())?;
     t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"90x60", b"--join", b"23707", b"--name", PEER.as_bytes()], "Gus Kit")?;
     t.wait_node("status", |v| v["message"] == "Joining: waiting for the host")?;
-    t.expect_node("canvas", |v| v["width"] == 90 && v["height"] == 60)?;
+    t.expect_node("collab", |v| v["state"] != "connected")?;
     drop(barrier);
     attach(&mut t, PEER)?;
-    // Nobody has drawn on what came, so there is nothing to save.
-    t.wait_node("canvas", |v| v["width"] == 200 && v["height"] == 120)?;
+    // The host's window does not change what this one shows, and nobody has drawn, so there is nothing to save.
+    t.wait_node("collab", |v| v["state"] == "connected")?;
+    t.expect_node("canvas", |v| v["width"] == 90 && v["height"] == 60 && v["used"].is_null())?;
     t.wait_node("status", |v| v["message"] == "" && v["dirty"] == false)?;
     Ok(t.finish()?)
 }

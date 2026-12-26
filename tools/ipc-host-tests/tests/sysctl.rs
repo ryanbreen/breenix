@@ -10,6 +10,14 @@ pub mod sysctl;
 mod irq_safe_mutex {
     pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
+mod net {
+    pub mod inet6 {
+        pub static KEY: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
+        pub fn set_key(key: [u8; 16]) {
+            *KEY.lock().unwrap() = Some(key);
+        }
+    }
+}
 mod fs {
     pub mod procfs {
         pub use crate::sysctl;
@@ -198,7 +206,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
     writable.sort();
     assert_eq!(
         writable,
-        ["ctrl-alt-del", "domainname", "hostname", "ping_group_range", "printk"]
+        ["ctrl-alt-del", "domainname", "hostname", "ping_group_range", "printk", "stable_secret"]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
     assert_eq!(Sys::children("/proc/sys").count(), 4);
@@ -212,6 +220,23 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
 }
 
 /// icmp(7): two group ids, inclusive. The refusals are those Linux gave.
+#[test]
+fn the_key_of_ipv6_addresses_is_an_address_only_root_sees() {
+    let node = *Sys::ALL.iter().find(|n| n.name() == "stable_secret").unwrap();
+    assert_eq!(node.path(), "/proc/sys/net/ipv6/conf/default/stable_secret");
+    assert!(node.secret() && !Sys::PingGroupRange.secret());
+    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    process::privilege::ROOT.set(false);
+    assert_eq!(write(b"2001:db8::1\n"), Err(errno::EPERM as u64));
+    process::privilege::ROOT.set(true);
+    for bad in [&b""[..], b"\n", b"1", b"192.0.2.1", b"::1 ::2", b"\xff"] {
+        assert_eq!(write(bad), Err(errno::EINVAL as u64));
+    }
+    assert_eq!(*net::inet6::KEY.lock().unwrap(), None);
+    write(b"::0102\n").unwrap();
+    assert_eq!(net::inet6::KEY.lock().unwrap().unwrap()[13..], [0, 1, 2]);
+}
+
 #[test]
 fn ping_group_range_is_two_groups_only_root_sets() {
     let node = *Sys::ALL.iter().find(|n| n.name() == "ping_group_range").unwrap();

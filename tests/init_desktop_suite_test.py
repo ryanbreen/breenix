@@ -131,7 +131,6 @@ fn check_test_controls(_: u64) { event("controls"); }
 fn run_shell_mode() -> ! { panic!("unexpected shell") }
 fn run_console_mode() -> ! { panic!("unexpected console") }
 fn run_desktop_mode() -> ! { panic!("unexpected desktop") }
-fn run_bssh_pubkey_oracle() { panic!("unexpected oracle") }
 pub fn reap_forever() -> ! { event("blocked"); panic!("blocked") }
 fn getpid() -> Result<libbreenix::process::Pid, String> { Ok(libbreenix::process::Pid) }
 pub mod std {
@@ -256,7 +255,6 @@ pub mod init_services {
    assert_eq!(name, "shares");
    Some(if self.ticks < 2 || crate::STALLED.load(crate::Ordering::Relaxed) { "running" } else { "done" })
   }
-  pub fn ssh_boot_oracle_reaped(&self) -> bool { true }
   pub fn tick_child(&mut self, pid: Option<i32>) -> Option<i32> {
    if pid.is_none() { self.tick(); return None; }
    assert_eq!(pid, Some(9)); self.watched += 1; crate::event("supervise");

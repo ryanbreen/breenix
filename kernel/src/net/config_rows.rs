@@ -117,11 +117,15 @@ pub fn arp_row(
 
 // The libc crate's IFA_F_* address flags (rtnetlink(7)).
 pub const IFA_F_DADFAILED: u8 = 0x08;
+pub const IFA_F_DEPRECATED: u8 = 0x20;
 pub const IFA_F_TENTATIVE: u8 = 0x40;
 pub const IFA_F_PERMANENT: u8 = 0x80;
-// The scope values Linux printed for `::1` and for a link-local address.
+// The scope values Linux printed for a global address, `::1`, a link-local
+// address, and a site-local one.
+pub const SCOPE_GLOBAL: u8 = 0;
 pub const SCOPE_HOST: u8 = 0x10;
 pub const SCOPE_LINK: u8 = 0x20;
+pub const SCOPE_SITE: u8 = 0x40;
 
 /// One line of /proc/net/if_inet6 (proc_pid_net(5)): the address, and in hex
 /// the interface's index, the prefix length, the scope, and the flags.
@@ -141,6 +145,45 @@ pub fn if_inet6_row(out: &mut String, row: &Inet6Row) -> Result<(), i32> {
         }
         let Inet6Row { index, prefix, scope, flags, device, .. } = row;
         writeln!(out, " {index:02x} {prefix:02x} {scope:02x} {flags:02x} {device:>8}")
+    })
+}
+
+/// A route of IPv6's. `via` is `::` when the destination is on the link.
+#[derive(Clone, Copy)]
+pub struct Route6 {
+    pub dst: [u8; 16],
+    pub len: u8,
+    pub via: [u8; 16],
+    pub metric: u32,
+    pub flags: u32,
+}
+
+// The libc crate's RTF_* flags: up, through a gateway, the default, made by an
+// advertisement, one that ends, one with no next hop, and one to this host.
+pub const RTF6_UP: u32 = 0x1;
+pub const RTF6_GATEWAY: u32 = 0x2;
+pub const RTF6_DEFAULT: u32 = 0x1_0000;
+pub const RTF6_ADDRCONF: u32 = 0x4_0000;
+pub const RTF6_EXPIRES: u32 = 0x40_0000;
+pub const RTF6_NONEXTHOP: u32 = 0x20_0000;
+pub const RTF6_LOCAL: u32 = 0x8000_0000;
+
+/// One line of /proc/net/ipv6_route: the destination and its prefix length, a
+/// source this stack has no use for, the gateway, and the metric, references,
+/// uses, and flags, all in hex.
+pub fn ipv6_route_row(out: &mut String, route: &Route6, device: &str) -> Result<(), i32> {
+    append(out, 160, |out| {
+        let Route6 { dst, len, via, metric, flags } = route;
+        for (addr, len) in [(dst, Some(*len)), (&[0; 16], Some(0)), (via, None)] {
+            for byte in addr {
+                write!(out, "{byte:02x}")?;
+            }
+            match len {
+                Some(len) => write!(out, " {len:02x} ")?,
+                None => out.write_char(' ')?,
+            }
+        }
+        writeln!(out, "{metric:08x} {:08x} {:08x} {flags:08x} {device:>8}", 1, 0)
     })
 }
 

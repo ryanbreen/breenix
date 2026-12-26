@@ -3,12 +3,28 @@
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 
-pub const INET: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+use super::ip::Ip;
+
+const INET: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+const INET6: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
 pub const UNIX: &str = "Num RefCount Protocol Flags Type St Inode Path\n";
 
-type Endpoint = ([u8; 4], u16);
+/// The heading of the tables of IPv4 sockets, or of IPv6 ones.
+pub fn heading(v6: bool) -> &'static str {
+    if v6 { INET6 } else { INET }
+}
 
-#[derive(Default)]
+type Endpoint = (Ip, u16);
+
+/// An address as its table prints it: 32 bits at a time, each in the
+/// processor's order.
+fn address(out: &mut String, (addr, port): Endpoint, v6: bool) -> core::fmt::Result {
+    for word in addr.as_v6().chunks_exact(4).skip(if v6 { 0 } else { 3 }) {
+        write!(out, "{:08X}", u32::from_le_bytes([word[0], word[1], word[2], word[3]]))?;
+    }
+    write!(out, ":{port:04X} ")
+}
+
 pub struct Inet {
     pub local: Endpoint,
     pub peer: Endpoint,
@@ -22,24 +38,30 @@ pub struct Inet {
 }
 
 impl Inet {
-    pub fn udp(local: Endpoint, peer: Option<Endpoint>, tx: usize, rx: usize) -> Self {
-        Self {
-            local,
-            peer: peer.unwrap_or_default(),
-            state: if peer.is_some() { 1 } else { 7 },
-            tx,
-            rx,
-            ..Self::default()
-        }
+    /// A socket at `local` in `state`, with no peer and nothing queued.
+    pub fn new(local: Endpoint, state: u8) -> Self {
+        let peer = (Ip::ANY_V6, 0);
+        Self { local, peer, state, tx: 0, rx: 0, timer: 0, ticks: 0, retries: 0, probes: 0 }
     }
 
-    pub fn append(&self, out: &mut String, slot: usize, uid: u32, ino: u64) -> Result<(), i32> {
+    pub fn udp(local: Endpoint, peer: Option<Endpoint>, tx: usize, rx: usize) -> Self {
+        let mut row = Self { tx, rx, ..Self::new(local, 7) };
+        if let Some(peer) = peer {
+            (row.peer, row.state) = (peer, 1);
+        }
+        row
+    }
+
+    /// Append the row, of an IPv6 socket's table when `v6`.
+    pub fn append(&self, out: &mut String, slot: usize, uid: u32, ino: u64, v6: bool) -> Result<(), i32> {
         // Includes full width counters, slot and inode even at usize::MAX.
-        out.try_reserve(192).map_err(|_| 12)?;
-        writeln!(out, "{slot:4}: {:08X}:{:04X} {:08X}:{:04X} {:02X} {:08X}:{:08X} {:02X}:{:08X} {:08X} {uid} {} {ino}",
-            u32::from_le_bytes(self.local.0), self.local.1,
-            u32::from_le_bytes(self.peer.0), self.peer.1, self.state,
-            self.tx, self.rx, self.timer, self.ticks, self.retries, self.probes).map_err(|_| 12)
+        out.try_reserve(if v6 { 240 } else { 192 }).map_err(|_| 12)?;
+        write!(out, "{slot:4}: ")
+            .and_then(|()| address(out, self.local, v6))
+            .and_then(|()| address(out, self.peer, v6))
+            .and_then(|()| writeln!(out, "{:02X} {:08X}:{:08X} {:02X}:{:08X} {:08X} {uid} {} {ino}",
+                self.state, self.tx, self.rx, self.timer, self.ticks, self.retries, self.probes))
+            .map_err(|_| 12)
     }
 }
 

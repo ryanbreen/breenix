@@ -64,17 +64,28 @@ pub mod memory {
 
 #[path = "../../../kernel/src/net/socket_rows.rs"]
 mod socket_rows;
+use net::ip;
 
 #[test]
 fn udp_states_and_unix_names() {
     use socket_rows::*;
-    let mut text = String::from(INET);
-    let mut row = Inet::udp(([127,0,0,1], 53), None, 5, 7);
-    row.append(&mut text, 0, 1000, 42).unwrap();
-    assert!(text.contains("0100007F:0035 00000000:0000 07 00000005:00000007 00:00000000 00000000 1000 0 42"));
-    row = Inet::udp(([0;4], 60), Some(([127,0,0,1], 53)), 0, 0);
-    row.append(&mut text, 1, 2, 99).unwrap();
+    let v4 = |addr: [u8; 4], port: u16| (ip::Ip::from(addr), port);
+    let mut text = String::from(heading(false));
+    let mut row = Inet::udp(v4([127,0,0,1], 53), None, 5, 7);
+    row.append(&mut text, 0, 1000, 42, false).unwrap();
+    assert_eq!(text.lines().nth(1), Some("   0: 0100007F:0035 00000000:0000 07 00000005:00000007 00:00000000 00000000 1000 0 42"));
+    row = Inet::udp(v4([0;4], 60), Some(v4([127,0,0,1], 53)), 0, 0);
+    row.append(&mut text, 1, 2, 99, false).unwrap();
     assert!(text.contains("0100007F:0035 01 "));
+    // As Linux printed them, but for the width of the columns after the
+    // retransmissions.
+    let mut text = String::from(heading(true));
+    let loopback: [u8; 16] = core::array::from_fn(|at| u8::from(at == 15));
+    Inet::udp((loopback.into(), 7002), None, 0, 0).append(&mut text, 0, 0, 20173490, true).unwrap();
+    Inet::udp(v4([127,0,0,1], 58923), Some(v4([127,0,0,1], 7002)), 0, 0).append(&mut text, 1, 0, 20173491, true).unwrap();
+    assert_eq!(text, "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:1B5A 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 20173490
+   1: 0000000000000000FFFF00000100007F:E62B 0000000000000000FFFF00000100007F:1B5A 01 00000000:00000000 00:00000000 00000000 0 0 20173491\n");
     let mut bytes = UNIX.as_bytes().to_vec();
     unix_row(&mut bytes, 2, 3, 1, 71, true, false, true, b"svc\0x\n").unwrap();
     assert!(bytes.ends_with(b"00000003 00000000 00010000 0001 01 71 @svc@x?\n"));

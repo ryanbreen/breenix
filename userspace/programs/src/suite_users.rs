@@ -124,7 +124,10 @@ static SUITE: Suite = suite(
             case("inet6-loopback", "A user in ping_group_range pings ::1 with ICMPv6 echo requests alone, under the kernel's identifier, and is told the reply's address, interface, and hop limit", suite_net_ipv6::loopback),
             case("inet6-link", "/proc/net/if_inet6 lists ::1 and the link-local address made from eth0's hardware address, which joins its groups, answers this host, and needs its interface named (EINVAL)", suite_net_ipv6::link),
             case("inet6-neighbor", "An echo request to a link-local address nobody has sends three neighbor solicitations (RFC 4861) and is reported unreachable (EHOSTUNREACH)", suite_net_ipv6::neighbor),
-            case("inet6-stubs", "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)", suite_net_ipv6::stubs),
+            case("inet6-udp", "UDP over ::1 carries IPV6_PKTINFO, the hop limit, and the traffic class both ways, sends 65527 bytes as fragments or refuses them under IPV6_DONTFRAG (EMSGSIZE), and reports a closed port (ECONNREFUSED)", suite_net_ipv6::udp),
+            case("inet6-tcp", "TCP over ::1 echoes 300,000 bytes, names both ends, is listed in /proc/net/tcp6, and refuses a closed port (ECONNREFUSED)", suite_net_ipv6::tcp),
+            case("inet6-dual", "Sockets bound to :: serve IPv4 too and see its addresses mapped, until IPV6_V6ONLY leaves the IPv4 port to another socket (ipv6(7))", suite_net_ipv6::dual),
+            case("inet6-stubs", "Raw IPv6 sockets are a stub (ESOCKTNOSUPPORT), and so are IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP (ENOPROTOOPT)", suite_net_ipv6::stubs),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
             case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
             case("mount-bind", "A bind mount shows a directory at a second place, a move takes the mount and its open files along, and a program that runs through it keeps it busy (EBUSY) and has its flags at /proc/<pid>/exe", suite_mount::bind_and_move),
@@ -263,7 +266,7 @@ static SUITE: Suite = suite(
         case("logout-tty-restored", "After logout getty returns the terminal to root at 0620 and records the logout", logout_tty_restored),
         case("logout-revokes-terminal", "A descriptor the old session kept on the line reads end of file, cannot write and cannot reopen it once getty serves the next login", logout_revokes_terminal),
     ]),
-    category("ssh", "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and loopback bssh", &[
+    category("ssh", "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and ssh over loopback", &[
         case("openssh-operator", "The boot host's OpenSSH, pinning this boot's host key strictly, logs in as the operator account with the operator's key", openssh_operator),
         case("openssh-root-refused", "The boot host's OpenSSH is refused root with the operator's key, and the same key logs in as the operator account", openssh_root_refused),
         case("vi-hangup", "An SSH session terminates vi by SIGHUP after init ignored it", ssh_vi_hangup),

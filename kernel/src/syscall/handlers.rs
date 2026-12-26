@@ -3171,10 +3171,10 @@ pub fn sys_poll(fds_ptr: u64, nfds: u64, timeout: i32) -> SyscallResult {
 }
 
 /// A blocking `poll()` shorter than this does not get the informational timeout
-/// line. `bssh` and `bsshd` poll connected TCP fds on a 100 ms cadence
-/// (`bssh.rs:160`, `bssh.rs:515`, `bsshd.rs:344` -- 3 of the 3 `io::poll`
-/// calls in those two programs) and time out on most calls by design, so a
-/// line each would be noise. 101 would exclude them too: what 120 is, is the
+/// line. A program that looks at a connected TCP fd again and again, 100 ms
+/// at a time, as Breenix's first SSH client and server did, times out on
+/// most calls by design, so a line each would be noise. 101 would exclude
+/// that too: what 120 is, is the
 /// LARGEST bound that still ADMITS `poll_tcp_oracle`'s stage 1, which asks for
 /// exactly 120 ms.
 ///

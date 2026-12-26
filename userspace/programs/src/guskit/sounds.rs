@@ -7,7 +7,7 @@
 #[path = "sounds/synth.rs"]
 mod synth;
 
-use super::{jiggle::OWN, settings, App, Point, PULL, REDO, SELECT, SIDEBAR, SOUNDS, TEXT, UNDO};
+use super::{jiggle::OWN, settings, App, Point, ERASER, FILL, PULL, REDO, SELECT, SIDEBAR, SOUNDS, TEXT, UNDO};
 use libbreenix::audio::Output;
 use libcollab::wire::{Change, Id};
 use std::path::PathBuf;
@@ -27,8 +27,6 @@ const AGAIN: Duration = Duration::from_secs(3);
 /// The steps of the synthesizer in one write: 2.7 ms.
 const WRITE: usize = 4;
 const LINE: usize = 2;
-const FILL: usize = 5;
-const ERASER: usize = 6;
 
 /// What each texture is of, by its place in `TEXTURES`. One that has no entry yet sounds like paper.
 const OF: [Sound; 11] = [
@@ -105,18 +103,19 @@ impl Sounds {
     }
     fn play(&mut self, cue: Cue) { if self.on { self.cues.push(cue); } }
 
-    /// Take in what moves now, on an image so many pixels wide.
-    fn look(&mut self, movers: Vec<Mover>, wide: f32) {
+    /// Take in what moves now. `pan` says how far to the side a place of the drawing is, and `large` how large a pixel of
+    /// it shows.
+    fn look(&mut self, movers: Vec<Mover>, large: f32, pan: impl Fn(f32) -> f32) {
         let mut cues = std::mem::take(&mut self.cues);
         let mut known = Vec::with_capacity(movers.len());
         for Mover { key, sound, at, size, gain, travel, then, held } in movers {
             let old = self.known.iter().position(|k| (k.hand.key, k.hand.sound) == (key, sound)).map(|i| self.known.swap_remove(i));
             let was = old.as_ref().map_or(0.0, |k| k.hand.travel);
-            let came = old.as_ref().map_or(0.0, |k| (at[0] - k.hand.at[0]).hypot(at[1] - k.hand.at[1]));
+            let came = old.as_ref().map_or(0.0, |k| (at[0] - k.hand.at[0]).hypot(at[1] - k.hand.at[1]) * large);
             // What nobody holds any more is still as loud as it was in the hand.
             let gain = if held { gain } else { old.as_ref().map_or(gain, |k| k.hand.gain) };
             if !held && old.as_ref().is_some_and(|k| k.held) { cues.extend(then); }
-            let hand = Hand { key, sound, at, travel: travel.unwrap_or(was + came), size, gain, pan: aside(at[0], wide) };
+            let hand = Hand { key, sound, at, travel: travel.unwrap_or(was + came), size, gain, pan: pan(at[0]) };
             known.push(Known { hand, then, held });
         }
         // What is left has gone, and whoever had it let go.
@@ -195,12 +194,13 @@ impl App {
     pub fn hear(&mut self) {
         let splashes = self.jiggle.splashes();
         if !self.sounds.on { return; }
-        let wide = self.width as f32;
+        let view = self.view;
+        let aside = move |x: f32| aside(view.exact_spot((x, 0.0)).0 - view.window.x as f32, view.window.w as f32);
         let mut movers = Vec::new();
         let mut draws = |owner: u8, tool: usize, texture: u8, width: i32, points: &[Point], gain: f32, then: bool| {
             let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
             let at = [last.0 as f32, last.1 as f32];
-            let then = then.then(|| put(tool, texture, (at[0] - first.0 as f32).hypot(at[1] - first.1 as f32).max(20.0), gain, aside(at[0], wide))).flatten();
+            let then = then.then(|| put(tool, texture, (at[0] - first.0 as f32).hypot(at[1] - first.1 as f32).max(20.0), gain, aside(at[0]))).flatten();
             // A fill has nothing to hear until it is done.
             let voices = if tool == FILL && then.is_some() { [Some((Sound::Paper, 0.0)), None] } else { voices(tool, texture) };
             for (i, (sound, part)) in voices.into_iter().flatten().enumerate() {
@@ -215,23 +215,23 @@ impl App {
         // What the Select tool moves or pulls at, by the pointer; an arrow key moves the middle of it.
         let mine = self.select.changes().map(|(id, change)| (OWN, (id, change), self.select.drags().then_some(self.aim), 1.0));
         let theirs = self.cursors.hands().filter_map(|(owner, presence, _)| { let (id, change) = presence.held.as_ref()?; Some((owner, (*id, change), presence.at, OTHERS)) });
-        movers.extend(mine.into_iter().chain(theirs).filter_map(|(owner, held, at, gain)| self.drags(owner, held, at, gain)));
+        movers.extend(mine.into_iter().chain(theirs).filter_map(|(owner, held, at, gain)| self.drags(owner, held, at, gain, aside)));
         for body in self.jiggle.sways() {
             let sound = if body.lava { Sound::Lava } else { Sound::Slime };
             let gain = if body.held == Some(OWN) { 1.0 } else { OTHERS };
-            let then = Some(Cue::Lands { sound, size: body.size, gain, pan: aside(body.at[0], wide) });
+            let then = Some(Cue::Lands { sound, size: body.size, gain, pan: aside(body.at[0]) });
             movers.push(Mover { key: 1 << 32 | u64::from(body.id), sound, at: body.at, size: 12.0, gain, travel: Some(body.way), then, held: body.held.is_some() });
         }
-        for (owner, at) in splashes { self.sounds.play(Cue::Splash { gain: if owner == OWN { 1.0 } else { OTHERS }, pan: aside(at.0 as f32, wide) }); }
-        self.sounds.look(movers, wide);
+        for (owner, at) in splashes { self.sounds.play(Cue::Splash { gain: if owner == OWN { 1.0 } else { OTHERS }, pan: aside(at.0 as f32) }); }
+        self.sounds.look(movers, view.middle().1 as f32 / 100.0, aside);
     }
     /// A thing of the drawing in somebody's hand. Another look is nothing to hear.
-    fn drags(&self, owner: u8, (id, change): (Id, &Change), at: Option<Point>, gain: f32) -> Option<Mover> {
+    fn drags(&self, owner: u8, (id, change): (Id, &Change), at: Option<Point>, gain: f32, aside: impl Fn(f32) -> f32) -> Option<Mover> {
         if matches!(change, Change::Look(_) | Change::Remove) { return None; }
         let (now, thing) = (self.shown(id)?.place(), self.canvas().thing(id)?);
-        let (sound, wide, extent) = (of(thing.paint().texture), self.width as f32, now.w.max(now.h) as f32);
+        let (sound, extent) = (of(thing.paint().texture), now.w.max(now.h) as f32);
         let at = at.map_or([now.x as f32 + now.w as f32 / 2.0, now.y as f32 + now.h as f32 / 2.0], |at| [at.0 as f32, at.1 as f32]);
-        let then = Some(Cue::Lands { sound, size: extent, gain: gain * 0.6, pan: aside(at[0], wide) });
+        let then = Some(Cue::Lands { sound, size: extent, gain: gain * 0.6, pan: aside(at[0]) });
         Some(Mover { key: 2 << 32 | u64::from(owner), sound, at, size: (extent / 8.0).clamp(4.0, 40.0), gain, travel: None, then, held: true })
     }
     /// What this user drew is on the drawing now.
@@ -330,11 +330,11 @@ mod tests {
         slime(&mut app);
         let mut ear = Ear::new(&mut app);
         app.tool = SELECT;
-        let (id, _) = app.select.take(app.canvas(), None, (100, 100)).unwrap();
+        let id = app.canvas().shows((100, 100), 0).unwrap();
         let thing = app.canvas().thing(id).map(|thing| (**thing).clone()).unwrap();
         app.select.press(id, Grip::Move, (100, 100), thing, None);
         assert!(ear.turn(&mut app) < QUIET, "a press alone");
-        let go = |app: &mut App, ear: &mut Ear, i: i32| { app.aim = (100 + 6 * i, 100); app.select.go(app.aim, false, app.canvas().picture()); ear.turn(app) };
+        let go = |app: &mut App, ear: &mut Ear, i: i32| { app.aim = (100 + 6 * i, 100); app.select.go(app.aim, false, &app.view); app.bring_up(); ear.turn(app) };
         let own: f32 = (0..40).map(|i| go(&mut app, &mut ear, i)).sum();
         assert_eq!(ear.sounds(), [Sound::Slime]);
         assert!((0..60).map(|_| ear.turn(&mut app)).last().unwrap() < QUIET, "a hand that waits");
@@ -361,12 +361,11 @@ mod tests {
     fn what_another_one_draws_is_heard_too_and_quieter() {
         let mut app = canvas_area_app(1);
         let mut ear = Ear::new(&mut app);
-        let (width, height) = (app.width, app.height);
         app.stroke = Some(vec![(50, 50)]);
         let own: f32 = (0..40).map(|i| { app.reach((50 + 9 * i, 60)); ear.turn(&mut app) }).sum();
         app.stroke = None;
         for _ in 0..30 { ear.turn(&mut app); }
-        app.session = Some(collab::session_fixture(collab::Core::host("Host", Drawing::new(width, height))));
+        app.session = Some(collab::session_fixture(collab::Core::host("Host", Drawing::default())));
         let mut show = |app: &mut App, points: Vec<Point>, tool: u8| {
             let model = &mut app.session.as_mut().unwrap().core.model;
             model.pointers.insert(3, libcollab::wire::Presence { tool, points, ..Default::default() });

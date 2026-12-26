@@ -1,16 +1,42 @@
 //! The control messages (cmsg(3)) the IP datagram sockets give and take:
 //! SCM_TIMESTAMP (socket(7)), IP_PKTINFO, IP_TTL, and IP_RECVERR (ip(7)), and
-//! IPV6_PKTINFO, IPV6_HOPLIMIT, and IPV6_RECVERR (ipv6(7)).
+//! IPV6_PKTINFO, IPV6_HOPLIMIT, IPV6_TCLASS, and IPV6_RECVERR (ipv6(7), RFC
+//! 3542).
 //! The syscall layer copies them; AF_UNIX's SCM_RIGHTS stay with it.
 
 use crate::net::interface::Link;
+use crate::net::ip::Ip;
 use crate::syscall::errno::{EINVAL, ENODEV};
+
+/// What a send's IPv6 control messages choose for its packet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Control6 {
+    pub info: Option<PktInfo6>,
+    /// What IPV6_HOPLIMIT and IPV6_TCLASS say (`byte`). Without the message,
+    /// the socket's options decide.
+    pub hop_limit: Option<Option<u8>>,
+    pub traffic_class: Option<Option<u8>>,
+}
+
+impl Control6 {
+    /// The value of an IPV6_HOPLIMIT or IPV6_TCLASS message, an int of 0 to
+    /// 255. None is -1, the kernel's default whatever the socket's options say
+    /// (RFC 3542 sections 6.3 and 6.5), and any other is EINVAL.
+    pub fn byte(data: &[u8]) -> Result<Option<u8>, i32> {
+        let value = i32::from_ne_bytes(data.try_into().map_err(|_| EINVAL)?);
+        if value == -1 {
+            return Ok(None);
+        }
+        u8::try_from(value).map(Some).map_err(|_| EINVAL)
+    }
+}
 
 /// The longest message here: IPV6_RECVERR's struct sock_extended_err (16
 /// bytes) and the struct sockaddr_in6 (28) after it.
 const DATA_MAX: usize = 44;
-/// A received packet has at most one of each of the four.
-const MESSAGES: usize = 4;
+/// The most a received packet has: its time, its address as each version's
+/// message tells it, its hop limit, its traffic class, and an error.
+const MESSAGES: usize = 6;
 
 #[derive(Clone, Copy)]
 pub struct Control {
@@ -26,28 +52,28 @@ impl Control {
     }
 }
 
-/// The control messages that go with one received packet.
+/// The control messages that go with one received packet, the first `len` of
+/// `items`. Most packets have none, and an empty place costs one store.
 pub struct ControlList {
-    items: [Control; MESSAGES],
+    items: [Option<Control>; MESSAGES],
     len: usize,
 }
 
 impl ControlList {
     pub const fn new() -> Self {
-        let empty = Control { level: 0, kind: 0, len: 0, data: [0; DATA_MAX] };
-        Self { items: [empty; MESSAGES], len: 0 }
+        Self { items: [const { None }; MESSAGES], len: 0 }
     }
 
     /// Add a message of at most `DATA_MAX` bytes.
     pub fn push(&mut self, level: i32, kind: i32, data: &[u8]) {
-        let item = &mut self.items[self.len];
-        *item = Control { level, kind, len: data.len(), data: [0; DATA_MAX] };
+        let mut item = Control { level, kind, len: data.len(), data: [0; DATA_MAX] };
         item.data[..data.len()].copy_from_slice(data);
+        self.items[self.len] = Some(item);
         self.len += 1;
     }
 
-    pub fn as_slice(&self) -> &[Control] {
-        &self.items[..self.len]
+    pub fn iter(&self) -> impl Iterator<Item = &Control> {
+        self.items.iter().map_while(Option::as_ref)
     }
 }
 
@@ -119,6 +145,24 @@ impl PktInfo6 {
             index => Some(Link::from_index(index).ok_or(ENODEV)?),
         };
         Ok(Self { link, source: (source != [0; 16]).then_some(source) })
+    }
+
+    /// The structure as IPV6_PKTINFO's option gives it back.
+    pub fn option(&self) -> [u8; Self::SIZE] {
+        let mut data = [0; Self::SIZE];
+        data[..16].copy_from_slice(&self.source.unwrap_or([0; 16]));
+        data[16..].copy_from_slice(&self.link.map_or(0, Link::index).to_ne_bytes());
+        data
+    }
+
+    /// The IPv4 message of a send over IPv4 by an IPv6 socket, whose source is
+    /// an IPv4-mapped address. EINVAL for an IPv6 source.
+    pub fn over_v4(&self) -> Result<PktInfo, i32> {
+        let source = match self.source {
+            Some(source) => Some(Ip::from(source).as_v4().ok_or(EINVAL)?),
+            None => None,
+        };
+        Ok(PktInfo { link: self.link, source: source.filter(|source| *source != [0; 4]) })
     }
 
     /// The message a receive gives.

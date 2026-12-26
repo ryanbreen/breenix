@@ -4,8 +4,9 @@
 
 **Size** in the side panel sets the thickness for every tool that draws a line: the pen, the brush, the eraser, the
 line, the rectangle, the circle, and the polygon. The three buttons (keys 1, 2, and 3) are 5, 11, and 21 pixels, and
-the slider goes from 1 to 100, in steps of one pixel at the thin end and larger ones at the fat end. The number
-stands beside the heading, and while the slider moves, a round spot beside it shows the true size on the canvas.
+the slider goes from 1 to 100, in steps of one pixel at the thin end and larger ones at the fat end. These are pixels of the
+drawing at every zoom. The number stands beside the heading, and while the slider moves, a round spot beside it shows how large that is in
+the view.
 
 Each tool remembers its own size. The brush and the eraser start at 5 pixels and the others at 1. A texture needs
 room to show, so with one a line is at least 5 pixels thick.
@@ -68,8 +69,7 @@ the shape is finished, it lies over what was drawn before it.
 
 A shape travels as one operation, `DrawOp::Shape`: the tool, its thickness, style, texture, color, and corners. A
 receiver refuses one with an unknown tool or texture, more than 2,048 corners, a number of corners that does not fit the
-tool, or a place that nothing of the canvas is near, and it changes nothing then. A
-thick line near the edge reaches past it and is cut off there. What the others see while a shape is drawn carries the
-same fields.
+tool, or a place beyond [the farthest one](guskit-canvas.md#going-about), and it changes nothing then. What the others see
+while a shape is drawn carries the same fields.
 
 Both sides need the same version of the session protocol ([Sharing a Gus Kit canvas](guskit-sharing.md)).

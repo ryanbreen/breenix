@@ -1,10 +1,12 @@
 //! What UDP and ICMP sockets share: received packets with what their control
-//! messages tell, ip(7)'s error queue, and where a send may go. The queues are
-//! IPv4's and IPv6's alike: `Address` is what differs.
+//! messages tell, ip(7)'s error queue, and where a send may go. An IPv6 socket
+//! may hold packets of both versions (ipv6(7)), so the queues keep an `Ip`, and
+//! the socket's family says how an address is named.
 //!
 //! The queues are part of a socket's state, under its protocol's lock. What
 //! takes an interface-table lock (`Arrival::of`) runs before that lock.
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -12,11 +14,12 @@ use super::addr::SockAddr;
 use super::control::{ControlList, PktInfo, PktInfo6};
 use super::object::{RecvMsg, Socket};
 use super::opts::{
-    IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PKTINFO, IPV6_RECVERR, IP_PKTINFO, IP_RECVERR,
-    IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
+    IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT, IPV6_PKTINFO, IPV6_RECVERR, IPV6_TCLASS, IP_PKTINFO,
+    IP_RECVERR, IP_TTL, SOL_SOCKET, SO_TIMESTAMP,
 };
 use crate::net::icmp::Cause;
 use crate::net::interface::{Link, NetConfig};
+use crate::net::ip::Ip;
 use crate::net::ipv4::Ipv4Packet;
 use crate::net::ipv6::{self, Ipv6Packet};
 use crate::syscall::errno::{EACCES, EAGAIN, EINVAL, EMSGSIZE, ENETUNREACH, ENOMEM};
@@ -43,50 +46,6 @@ const POLLERR: u16 = 0x8;
 const POLLHUP: u16 = 0x10;
 const POLLRDHUP: u16 = 0x2000;
 
-/// An IP version's addresses, and what its control messages say about a
-/// packet.
-pub trait Address: Copy {
-    const ANY: Self;
-    /// IP_RECVERR or IPV6_RECVERR: the level and type of an error's message.
-    const RECVERR: (i32, i32);
-    /// `ee_origin` of an error that arrived.
-    const ORIGIN: u8;
-    /// The socket address of `self` on `link`.
-    fn named(self, port: u16, link: Link) -> SockAddr;
-    fn tell_pktinfo(arrival: &Arrival<Self>, control: &mut ControlList);
-    fn tell_ttl(arrival: &Arrival<Self>, control: &mut ControlList);
-    /// The size of an error's message with `offender`, if one reported it,
-    /// whose socket address goes to `out`.
-    fn put_offender(offender: Option<Self>, link: Link, out: &mut [u8; EXTENDED_MAX - 16]) -> usize;
-}
-
-impl Address for [u8; 4] {
-    const ANY: Self = ANY;
-    const RECVERR: (i32, i32) = (IPPROTO_IP, IP_RECVERR);
-    const ORIGIN: u8 = SO_EE_ORIGIN_ICMP;
-
-    fn named(self, port: u16, _link: Link) -> SockAddr {
-        SockAddr::Inet { addr: self, port }
-    }
-
-    fn tell_pktinfo(arrival: &Arrival, control: &mut ControlList) {
-        let info = PktInfo::bytes(arrival.link, arrival.local, arrival.dst);
-        control.push(IPPROTO_IP, IP_PKTINFO, &info);
-    }
-
-    fn tell_ttl(arrival: &Arrival, control: &mut ControlList) {
-        control.push(IPPROTO_IP, IP_TTL, &i32::from(arrival.ttl).to_ne_bytes());
-    }
-
-    fn put_offender(offender: Option<Self>, _link: Link, out: &mut [u8; EXTENDED_MAX - 16]) -> usize {
-        if let Some(offender) = offender {
-            out[..2].copy_from_slice(&AF_INET.to_ne_bytes());
-            out[4..8].copy_from_slice(&offender);
-        }
-        16
-    }
-}
-
 /// The `sin6_scope_id` that goes with `addr` in a packet on `link`: its link's
 /// index where the address needs one, and 0 elsewhere (ipv6(7)). `lo` has no
 /// link-local address, so one in a packet there is this host's own, whose link
@@ -101,44 +60,38 @@ pub fn scope_of(addr: &ipv6::Addr, link: Link) -> u32 {
     }
 }
 
-impl Address for ipv6::Addr {
-    const ANY: Self = ipv6::UNSPECIFIED;
-    const RECVERR: (i32, i32) = (IPPROTO_IPV6, IPV6_RECVERR);
-    const ORIGIN: u8 = SO_EE_ORIGIN_ICMP6;
-
-    fn named(self, port: u16, link: Link) -> SockAddr {
-        SockAddr::Inet6 { addr: self, port, scope_id: scope_of(&self, link) }
-    }
-
-    fn tell_pktinfo(arrival: &Arrival<Self>, control: &mut ControlList) {
-        control.push(IPPROTO_IPV6, IPV6_PKTINFO, &PktInfo6::bytes(arrival.link, arrival.dst));
-    }
-
-    fn tell_ttl(arrival: &Arrival<Self>, control: &mut ControlList) {
-        control.push(IPPROTO_IPV6, IPV6_HOPLIMIT, &i32::from(arrival.ttl).to_ne_bytes());
-    }
-
-    fn put_offender(offender: Option<Self>, link: Link, out: &mut [u8; EXTENDED_MAX - 16]) -> usize {
-        if let Some(offender) = offender {
-            out[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
-            out[8..24].copy_from_slice(&offender);
-            out[24..28].copy_from_slice(&scope_of(&offender, link).to_ne_bytes());
-        }
-        28
+/// The socket address of `addr` for a socket of the family `v6` says, in a
+/// packet on `link`. An IPv4 address is IPv4-mapped to an IPv6 socket.
+pub fn named(v6: bool, addr: Ip, port: u16, link: Link) -> SockAddr {
+    if v6 {
+        let addr = addr.as_v6();
+        SockAddr::Inet6 { addr, port, scope_id: scope_of(&addr, link) }
+    } else {
+        SockAddr::Inet { addr: addr.v4_part(), port }
     }
 }
 
 /// How a packet came in.
 #[derive(Clone, Copy)]
-pub struct Arrival<A = [u8; 4]> {
+pub struct Arrival {
     pub link: Link,
-    pub dst: A,
-    /// `dst`, or for a broadcast the address of the interface it arrived on.
-    local: A,
-    pub broadcast: bool,
+    pub dst: Ip,
+    /// Of an IPv4 packet: `dst`, or for a broadcast the address of the
+    /// interface it arrived on.
+    local: [u8; 4],
+    /// Sent to a broadcast address or a multicast group, whose packets go to
+    /// each socket bound to receive them.
+    pub to_many: bool,
+    /// The TTL or the hop limit.
     ttl: u8,
-    /// CLOCK_REALTIME: seconds and nanoseconds.
-    time: (i64, i64),
+    traffic_class: u8,
+    /// CLOCK_REALTIME, in nanoseconds.
+    time: u64,
+}
+
+fn now() -> u64 {
+    let (seconds, nanos) = crate::time::get_real_time_ns();
+    seconds as u64 * 1_000_000_000 + nanos as u64
 }
 
 impl Arrival {
@@ -147,24 +100,24 @@ impl Arrival {
         let broadcast = crate::net::is_broadcast_addr_in(&config, ip.dst_ip);
         Self {
             link: ip.link,
-            dst: ip.dst_ip,
+            dst: ip.dst_ip.into(),
             local: if broadcast { config.ip_addr } else { ip.dst_ip },
-            broadcast,
+            to_many: broadcast,
             ttl: ip.ttl,
-            time: crate::time::get_real_time_ns(),
+            traffic_class: ip.tos,
+            time: now(),
         }
     }
-}
 
-impl Arrival<ipv6::Addr> {
     pub fn of_v6(ip: &Ipv6Packet) -> Self {
         Self {
             link: ip.link,
-            dst: ip.dst,
-            local: ip.dst,
-            broadcast: false,
-            ttl: ip.hop_limit,
-            time: crate::time::get_real_time_ns(),
+            dst: ip.dst.into(),
+            local: ANY,
+            to_many: ipv6::is_multicast(&ip.dst),
+            ttl: ip.marks.hop_limit,
+            traffic_class: ip.marks.traffic_class,
+            time: now(),
         }
     }
 }
@@ -172,33 +125,77 @@ impl Arrival<ipv6::Addr> {
 /// The control messages a socket asked for.
 #[derive(Clone, Copy)]
 pub struct Wants {
+    /// The socket is an IPv6 one. It is told what its IPv4 options ask of an
+    /// IPv4 packet, too.
+    v6: bool,
     timestamp: bool,
     pktinfo: bool,
     ttl: bool,
+    pktinfo6: bool,
+    hop_limit: bool,
+    traffic_class: bool,
 }
 
 impl Wants {
     pub fn of(sk: &Socket) -> Self {
+        let v6 = sk.family == AF_INET6;
         sk.common.with_opts(|o| Self {
+            v6,
             timestamp: o.timestamp,
             pktinfo: o.pktinfo,
             ttl: o.recvttl,
+            pktinfo6: v6 && o.pktinfo6,
+            hop_limit: v6 && o.recvhops,
+            traffic_class: v6 && o.recvtclass,
         })
     }
 
-    fn tell<A: Address>(self, arrival: &Arrival<A>, control: &mut ControlList) {
+    /// The messages about an error this host found: no packet arrived.
+    fn without_packet(self) -> Self {
+        Self { v6: self.v6, timestamp: self.timestamp, ..Self::NONE }
+    }
+
+    const NONE: Self = Self {
+        v6: false,
+        timestamp: false,
+        pktinfo: false,
+        ttl: false,
+        pktinfo6: false,
+        hop_limit: false,
+        traffic_class: false,
+    };
+
+    fn tell(self, arrival: &Arrival, control: &mut ControlList) {
         if self.timestamp {
             // struct timeval.
             let mut time = [0; 16];
-            time[..8].copy_from_slice(&arrival.time.0.to_ne_bytes());
-            time[8..].copy_from_slice(&(arrival.time.1 / 1_000).to_ne_bytes());
+            let micros = arrival.time / 1_000;
+            time[..8].copy_from_slice(&(micros / 1_000_000).to_ne_bytes());
+            time[8..].copy_from_slice(&(micros % 1_000_000).to_ne_bytes());
             control.push(SOL_SOCKET, SO_TIMESTAMP, &time);
         }
-        if self.pktinfo {
-            A::tell_pktinfo(arrival, control);
+        // An IPv4 packet's address is IPv4-mapped here (RFC 3542 section 6).
+        if self.pktinfo6 {
+            let info = PktInfo6::bytes(arrival.link, arrival.dst.as_v6());
+            control.push(IPPROTO_IPV6, IPV6_PKTINFO, &info);
         }
-        if self.ttl {
-            A::tell_ttl(arrival, control);
+        let ttl = i32::from(arrival.ttl).to_ne_bytes();
+        if arrival.dst.is_v4() {
+            if self.pktinfo {
+                let info = PktInfo::bytes(arrival.link, arrival.local, arrival.dst.v4_part());
+                control.push(IPPROTO_IP, IP_PKTINFO, &info);
+            }
+            if self.ttl {
+                control.push(IPPROTO_IP, IP_TTL, &ttl);
+            }
+            return;
+        }
+        if self.hop_limit {
+            control.push(IPPROTO_IPV6, IPV6_HOPLIMIT, &ttl);
+        }
+        if self.traffic_class {
+            let class = i32::from(arrival.traffic_class).to_ne_bytes();
+            control.push(IPPROTO_IPV6, IPV6_TCLASS, &class);
         }
     }
 }
@@ -211,15 +208,16 @@ pub enum Refused {
     NoMemory,
 }
 
-/// The bytes of `parts`, joined.
-fn copy(parts: &[&[u8]]) -> Result<Vec<u8>, Refused> {
+/// The bytes of `parts`, joined. The vector is exactly as long, so boxing it
+/// allocates nothing.
+fn copy(parts: &[&[u8]]) -> Result<Box<[u8]>, Refused> {
     let mut data = Vec::new();
     data.try_reserve_exact(parts.iter().map(|part| part.len()).sum())
         .map_err(|_| Refused::NoMemory)?;
     for part in parts {
         data.extend_from_slice(part);
     }
-    Ok(data)
+    Ok(data.into_boxed_slice())
 }
 
 /// Copy `data` to the message as far as it fits, flagging what does not.
@@ -233,21 +231,21 @@ fn give(data: &[u8], msg: &mut RecvMsg) -> Result<usize, i32> {
     Ok(n)
 }
 
-struct Packet<A> {
-    src: (A, u16),
-    arrival: Arrival<A>,
-    data: Vec<u8>,
+struct Packet {
+    src: (Ip, u16),
+    arrival: Arrival,
+    data: Box<[u8]>,
 }
 
 /// Received packets, in order. A queue admits packets until what it holds,
 /// with each packet's overhead, exceeds the receive buffer.
-pub struct PacketQueue<A = [u8; 4]> {
-    packets: VecDeque<Packet<A>>,
+pub struct PacketQueue {
+    packets: VecDeque<Packet>,
     bytes: usize,
 }
 
-impl<A: Address> PacketQueue<A> {
-    const OVERHEAD: usize = core::mem::size_of::<Packet<A>>();
+impl PacketQueue {
+    const OVERHEAD: usize = core::mem::size_of::<Packet>();
 
     pub const fn new() -> Self {
         Self { packets: VecDeque::new(), bytes: 0 }
@@ -270,8 +268,8 @@ impl<A: Address> PacketQueue<A> {
     pub fn push_back(
         &mut self,
         limit: usize,
-        arrival: &Arrival<A>,
-        src: (A, u16),
+        arrival: &Arrival,
+        src: (Ip, u16),
         parts: &[&[u8]],
     ) -> Result<(), Refused> {
         if self.bytes > limit {
@@ -293,7 +291,7 @@ impl<A: Address> PacketQueue<A> {
             Ok(n) => n,
             Err(errno) => return Some(Err(errno)),
         };
-        msg.from = Some(packet.src.0.named(packet.src.1, packet.arrival.link));
+        msg.from = Some(named(wants.v6, packet.src.0, packet.src.1, packet.arrival.link));
         wants.tell(&packet.arrival, &mut msg.control);
         if msg.flags & MSG_PEEK == 0 {
             self.packets.pop_front();
@@ -304,31 +302,31 @@ impl<A: Address> PacketQueue<A> {
 
     #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
     pub fn count(&self, data: &[u8]) -> usize {
-        self.packets.iter().filter(|packet| packet.data == data).count()
+        self.packets.iter().filter(|packet| *packet.data == *data).count()
     }
 }
 
 /// An error about a packet this socket sent.
-struct QueuedError<A> {
+struct QueuedError {
     cause: Cause,
     /// Who reported it, unless this host found it.
-    offender: Option<A>,
-    arrival: Arrival<A>,
+    offender: Option<Ip>,
+    arrival: Arrival,
     /// Where the packet was going.
-    to: (A, u16),
+    to: (Ip, u16),
     /// What the report quotes of the packet's payload.
-    data: Vec<u8>,
+    data: Box<[u8]>,
 }
 
 /// ip(7)'s error queue, under IP_RECVERR or IPV6_RECVERR: what MSG_ERRQUEUE receives. Bounded
 /// as `PacketQueue` is, and apart from it.
-pub struct ErrorQueue<A = [u8; 4]> {
-    errors: VecDeque<QueuedError<A>>,
+pub struct ErrorQueue {
+    errors: VecDeque<QueuedError>,
     bytes: usize,
 }
 
-impl<A: Address> ErrorQueue<A> {
-    const OVERHEAD: usize = core::mem::size_of::<QueuedError<A>>();
+impl ErrorQueue {
+    const OVERHEAD: usize = core::mem::size_of::<QueuedError>();
 
     pub const fn new() -> Self {
         Self { errors: VecDeque::new(), bytes: 0 }
@@ -343,7 +341,7 @@ impl<A: Address> ErrorQueue<A> {
         self.bytes = 0;
     }
 
-    fn push(&mut self, limit: usize, report: &Report<A>) -> Result<(), Refused> {
+    fn push(&mut self, limit: usize, report: &Report) -> Result<(), Refused> {
         if self.bytes > limit {
             return Err(Refused::Full);
         }
@@ -354,7 +352,7 @@ impl<A: Address> ErrorQueue<A> {
             cause: report.cause,
             offender: report.offender,
             // The report was not sent to an address the socket uses.
-            arrival: Arrival { local: A::ANY, ..*report.arrival },
+            arrival: Arrival { local: ANY, ..*report.arrival },
             to: report.to,
             data,
         });
@@ -367,14 +365,14 @@ impl<A: Address> ErrorQueue<A> {
     pub fn take(&mut self, sk: &Socket, msg: &mut RecvMsg, wants: Wants) -> Result<usize, i32> {
         let error = self.errors.front().ok_or(EAGAIN)?;
         // Only a report arrived, from an interface and with a TTL.
-        let arrived = error.offender.is_some();
-        let wants = Wants { pktinfo: wants.pktinfo && arrived, ttl: wants.ttl && arrived, ..wants };
+        let wants = if error.offender.is_some() { wants } else { wants.without_packet() };
         let n = give(&error.data, msg)?;
         msg.out_flags |= MSG_ERRQUEUE;
-        msg.from = Some(error.to.0.named(error.to.1, error.arrival.link));
+        msg.from = Some(named(wants.v6, error.to.0, error.to.1, error.arrival.link));
         wants.tell(&error.arrival, &mut msg.control);
-        let (extended, len) = error.extended();
-        msg.control.push(A::RECVERR.0, A::RECVERR.1, &extended[..len]);
+        let (extended, len) = error.extended(wants.v6);
+        let (level, kind) = if wants.v6 { (IPPROTO_IPV6, IPV6_RECVERR) } else { (IPPROTO_IP, IP_RECVERR) };
+        msg.control.push(level, kind, &extended[..len]);
         if let Some(error) = self.errors.pop_front() {
             self.bytes -= error.data.len() + Self::OVERHEAD;
         }
@@ -384,40 +382,59 @@ impl<A: Address> ErrorQueue<A> {
     }
 }
 
-impl<A: Address> QueuedError<A> {
+impl QueuedError {
     /// ip(7)'s struct sock_extended_err, and the offender's socket address
-    /// where SO_EE_OFFENDER finds it, with their length.
-    fn extended(&self) -> ([u8; EXTENDED_MAX], usize) {
+    /// where SO_EE_OFFENDER finds it, with their length: a struct sockaddr_in6
+    /// for an IPv6 socket.
+    fn extended(&self, v6: bool) -> ([u8; EXTENDED_MAX], usize) {
         let mut bytes = [0; EXTENDED_MAX];
-        let origin = if self.offender.is_some() { A::ORIGIN } else { SO_EE_ORIGIN_LOCAL };
+        let origin = match self.offender {
+            None => SO_EE_ORIGIN_LOCAL,
+            Some(offender) if offender.is_v4() => SO_EE_ORIGIN_ICMP,
+            Some(_) => SO_EE_ORIGIN_ICMP6,
+        };
         bytes[..4].copy_from_slice(&self.cause.errno.to_ne_bytes());
         bytes[4..7].copy_from_slice(&[origin, self.cause.kind, self.cause.code]);
         bytes[8..12].copy_from_slice(&self.cause.mtu.to_ne_bytes());
-        let mut offender = [0; EXTENDED_MAX - 16];
-        let len = A::put_offender(self.offender, self.arrival.link, &mut offender);
-        bytes[16..].copy_from_slice(&offender);
-        (bytes, 16 + len)
+        let name = &mut bytes[16..];
+        if let Some(offender) = self.offender {
+            if v6 {
+                let offender = offender.as_v6();
+                let scope = scope_of(&offender, self.arrival.link);
+                name[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
+                name[8..24].copy_from_slice(&offender);
+                name[24..28].copy_from_slice(&scope.to_ne_bytes());
+            } else {
+                name[..2].copy_from_slice(&AF_INET.to_ne_bytes());
+                name[4..8].copy_from_slice(&offender.v4_part());
+            }
+        }
+        (bytes, if v6 { EXTENDED_MAX } else { 32 })
     }
 }
 
 /// An error about a packet one of this host's sockets sent.
-pub struct Report<'a, A = [u8; 4]> {
+pub struct Report<'a> {
     pub cause: Cause,
     /// Who reported it by ICMP, unless this host found it. The send returns the
     /// latter.
-    pub offender: Option<A>,
-    pub arrival: &'a Arrival<A>,
-    pub to: (A, u16),
+    pub offender: Option<Ip>,
+    pub arrival: &'a Arrival,
+    pub to: (Ip, u16),
     pub payload: &'a [u8],
 }
 
-impl<A: Address> Report<'_, A> {
-    /// Tell the socket that sent the packet. With IP_RECVERR each error is
-    /// queued and pending; without it, only a hard error on a connected socket
-    /// is pending (udp(7), raw(7)). Returns whether there is something to wake
-    /// it for.
-    pub fn tell(&self, sk: &Socket, errors: &mut ErrorQueue<A>, connected: bool) -> bool {
-        let (recverr, rcvbuf) = sk.common.with_opts(|o| (o.recverr, o.rcvbuf));
+impl Report<'_> {
+    /// Tell the socket that sent the packet. With IP_RECVERR or IPV6_RECVERR
+    /// each error is queued and pending; without it, only a hard error on a
+    /// connected socket is pending (udp(7), raw(7)). Returns whether there is
+    /// something to wake it for.
+    pub fn tell(&self, sk: &Socket, errors: &mut ErrorQueue, connected: bool) -> bool {
+        let v4 = self.to.0.is_v4();
+        let (recverr, rcvbuf) = sk.common.with_opts(|o| {
+            // An IPv6 socket's packets over IPv4 are under either option.
+            (sk.family == AF_INET6 && o.recverr6 || v4 && o.recverr, o.rcvbuf)
+        });
         if recverr {
             // One that does not fit is still the socket's pending error.
             let _ = errors.push(rcvbuf, self);
@@ -431,20 +448,30 @@ impl<A: Address> Report<'_, A> {
     }
 }
 
-/// A send to `to` fails with EMSGSIZE: the socket's IP_MTU_DISCOVER mode
-/// refuses to fragment it, and it is over the MTU the report carries: the
-/// path's for DO, the interface's for PROBE. `tell` gives the report of that
-/// to the socket.
-pub fn too_big(sk: &Socket, to: ([u8; 4], u16), tell: impl FnOnce(&Report) -> bool) {
-    let mode = sk.common.with_opts(|o| o.pmtudisc);
-    let mtu = crate::net::path_mtu(to.0, mode);
+/// Whether `sk` has neither IP_RECVERR nor IPV6_RECVERR any more: turning one
+/// off forgets the errors queued (`ProtoOps::option_set`).
+pub fn forgets_errors(sk: &Socket, level: i32, name: i32) -> bool {
+    matches!((level, name), (IPPROTO_IP, IP_RECVERR) | (IPPROTO_IPV6, IPV6_RECVERR))
+        && sk.common.with_opts(|o| !o.recverr && !o.recverr6)
+}
+
+/// A send to `to` fails with EMSGSIZE: the socket's IP_MTU_DISCOVER or
+/// IPV6_MTU_DISCOVER mode refuses to fragment it, and it is over the MTU the
+/// report carries: the path's for DO, the interface's for PROBE. `tell` gives
+/// the report of that to the socket.
+pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
+    let mtu = match to.0.as_v4() {
+        Some(dst) => crate::net::path_mtu(dst, sk.common.with_opts(|o| o.pmtudisc)),
+        None => crate::net::inet6::path_mtu(&to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
+    };
     let arrival = Arrival {
         link: Link::Ethernet,
-        dst: ANY,
+        dst: Ip::ANY_V4,
         local: ANY,
-        broadcast: false,
+        to_many: false,
         ttl: 0,
-        time: crate::time::get_real_time_ns(),
+        traffic_class: 0,
+        time: now(),
     };
     let cause = Cause { kind: 0, code: 0, errno: EMSGSIZE, hard: false, mtu };
     if tell(&Report { cause, offender: None, arrival: &arrival, to, payload: &[] }) {

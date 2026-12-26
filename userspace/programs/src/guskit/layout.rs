@@ -4,17 +4,17 @@
 //! and its spacing the gap between neighbouring controls, and a control row is three steps.
 //! The line widths are drawing sizes in image pixels.
 //! The tools, the line's sizes with the slider between them, the color well, the texture well, and for a
-//! shape its styles sit in a palette down the window's left edge; the image takes the rest, below a one-row status line. The well opens the picker in a
-//! popover over the image: the hue bar, the saturation and value square, the preset swatches,
+//! shape its styles sit in a palette down the window's left edge; the drawing takes the rest, below a one-row status line
+//! with the zoom's control at its end. The well opens the picker in a
+//! popover over the drawing: the hue bar, the saturation and value square, the preset swatches,
 //! and the recent colors, sized from the same grid. The texture well opens a popover of its own, with
 //! a swatch of each texture. While the Text tool is chosen, a well with the letters' font and size takes
 //! the place of the brush sizes, and opens a third popover to choose them in. The toolkit places the popover beside the
 //! well and inside the window's current client, so a resize lays it out again; a client with no
-//! room for its full height gets a shorter one. An image larger than its view scrolls:
-//! `canvas_part` and `point` map between the image and the window through the scroll view's
-//! offset, in image pixels.
+//! room for its full height gets a shorter one. Which part of the drawing shows in `view` is not decided here
+//! (`super::view`).
 use super::{canvas::textures::TEXTURES, panel::Well};
-use libbui::{widget::{menu_bar::bar_height, popover::{Popover, Side}, scroll_bar::ScrollBar, scroll_view::ScrollView}, Rect, Theme};
+use libbui::{widget::{menu_bar::bar_height, popover::{Popover, Side}}, Rect, Theme};
 
 /// The look's grid, in logical units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +61,11 @@ const TEXTURE: (i32, i32) = (64, 48);
 const FONT: (i32, i32) = (136, 32);
 const LETTER_H: i32 = 40;
 const FONT_COLUMNS: i32 = 2;
+
+/// How wide the zoom's buttons and its number are, in logical units: wide enough for a child's hand.
+const ZOOM: [i32; 3] = [44, 54, 44];
+/// The least height of the row that they are in.
+const HEAD: i32 = 34;
 
 /// What differs between the full picker and the short ones, in logical units.
 struct Picker {
@@ -121,12 +126,10 @@ pub struct Layout {
     pub sv: Rect,
     pub preview: Rect,
     pub status: Rect,
-    pub canvas_x: i32,
-    pub canvas_y: i32,
-    /// The backdrop kept right of and below the image's view, with room for a scroll bar.
-    pub margin: i32,
-    /// The image's scroll view, in logical units, which are the image's pixels.
-    pub scroll: ScrollView,
+    /// The zoom's control at the end of the status line: farther off, the percent, and nearer.
+    pub zoom: [Rect; 3],
+    /// The part of the window that shows the drawing, to the window's right edge and its foot, and its corner.
+    pub view: Rect,
     /// A hairline's width: the toolkit's border, at the display's scale.
     pub line: i32,
 }
@@ -146,6 +149,7 @@ impl Layout {
         let r = |x: i32, y, w, h| Rect::new((people + x) * scale, y * scale, w * scale, h * scale);
         // Content starts under the menu bar, as tall as the look makes it.
         let top = bar_height(theme);
+        let head = row.max(HEAD);
         // The palette is sixteen steps wide; its controls keep one step from each side.
         let side = 16 * step;
         let (left, inner) = (step, side - 2 * step);
@@ -168,7 +172,7 @@ impl Layout {
         let slider_y = y + size_h + gap;
         let slider = r(left, slider_y, inner, header);
         let card = MAX_LINE + 4 * step;
-        let size_card = r(side + step, (slider_y + header - card).max(top + row), card, card);
+        let size_card = r(side + step, (slider_y + header - card).max(top + head), card, card);
         let letters_anchor = Rect::new(left, y, inner, size_h);
         let letters_well = r(left, y, inner, size_h);
         y = slider_y + header + step;
@@ -213,7 +217,7 @@ impl Layout {
         let anchor = Rect::new(left, y, inner, row);
         let place = |p: &Picker| {
             let size = (bar + 2 * step, step + header + step + p.height + step);
-            beside_well("Color", anchor, size, client, top + row, theme).rect()
+            beside_well("Color", anchor, size, client, top + head, theme).rect()
         };
         let clear = |p: &Picker| {
             let (panel, covered) = (place(p), place(p).intersection(anchor));
@@ -250,7 +254,7 @@ impl Layout {
         let palette = r(x0, hue_y, bar, sv_y + picker.square - hue_y);
         let lines = (TEXTURES.len() as i32 + COLUMNS - 1) / COLUMNS;
         let size = (COLUMNS * (TEXTURE.0 + gap) - gap + 2 * step, lines * (TEXTURE.1 + gap) - gap + 2 * step);
-        let panel = beside_well("Texture", texture_anchor, size, client, top + row, theme).rect();
+        let panel = beside_well("Texture", texture_anchor, size, client, top + head, theme).rect();
         let textures = core::array::from_fn(|i| {
             let (column, line) = (i as i32 % COLUMNS, i as i32 / COLUMNS);
             r(panel.x + step + column * (TEXTURE.0 + gap), panel.y + step + line * (TEXTURE.1 + gap), TEXTURE.0, TEXTURE.1)
@@ -259,7 +263,7 @@ impl Layout {
         let ((font_w, font_h), lines) = (FONT, 12 / FONT_COLUMNS);
         let fonts_w = FONT_COLUMNS * (font_w + gap) - gap;
         let size = (fonts_w + 2 * step, lines * (font_h + gap) + LETTER_H + 3 * step);
-        let panel = beside_well("Letters", letters_anchor, size, client, top + row, theme).rect();
+        let panel = beside_well("Letters", letters_anchor, size, client, top + head, theme).rect();
         let (x0, y0) = (panel.x + step, panel.y + step);
         let fonts = core::array::from_fn(|i| {
             let (column, line) = (i as i32 % FONT_COLUMNS, i as i32 / FONT_COLUMNS);
@@ -269,28 +273,29 @@ impl Layout {
         let letter_w = (fonts_w - (count - 1) * gap) / count;
         let letters = core::array::from_fn(|i| r(x0 + i as i32 * (letter_w + gap), y0 + lines * (font_h + gap) + step, letter_w, LETTER_H));
         let letters_popover = r(panel.x, panel.y, panel.w, panel.h);
-        let canvas_x = side + step;
-        // A bar in the margin clears the hairline round the image.
         let line = theme.border_width.max(1);
-        let margin = step.max(ScrollBar::DEFAULT_WIDTH + line);
-        let mut layout = Self {
+        let (canvas_x, canvas_y) = ((people + side) * scale, (top + head) * scale);
+        let mut right = (client_w - step).max(side + step + ZOOM.iter().sum::<i32>());
+        let mut zoom = ZOOM.map(|_| Rect::new(0, 0, 0, 0));
+        for (of, wide) in zoom.iter_mut().zip(ZOOM).rev() {
+            right -= wide;
+            *of = r(right, top, wide, head - line);
+        }
+        Self {
             scale, grid: g, client: Rect::new(people, 0, client_w, client_h), people: r(-people, top, people, 4096),
             sidebar: r(0, top, side, 4096),
             tools_header, tools, sizes_header, sizes, slider, size_card, colors_header, well, styles_header, styles,
             textures_header, texture_well, texture_popover, textures,
             letters_well, letters_popover, fonts, letters,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
-            status: r(canvas_x, top, 4096, row),
-            canvas_x: (people + canvas_x) * scale,
-            canvas_y: (top + row) * scale,
-            margin: margin * scale,
-            scroll: ScrollView::new(Rect::new(0, 0, 0, 0)),
+            status: r(side + step, top, (right - side - 2 * step).max(0), head),
+            zoom,
+            view: Rect::new(canvas_x, canvas_y, (width as i32 - canvas_x).max(0), (height as i32 - canvas_y).max(0)),
             line: line * scale,
-        };
-        let (w, h) = layout.content_size(width, height);
-        layout.scroll = ScrollView::new(Rect::new(people + canvas_x, top + row, w as i32 + margin, h as i32 + margin)).with_gutter(margin);
-        layout
+        }
     }
+    /// The zoom's control, all of it.
+    pub fn zoom_control(&self) -> Rect { let [first, _, last] = self.zoom; Rect::new(first.x, first.y, last.right() - first.x, first.h) }
     /// A rectangle in device pixels, in logical units.
     pub fn logical(&self, r: Rect) -> Rect { Rect::new(r.x / self.scale, r.y / self.scale, r.w / self.scale, r.h / self.scale) }
     /// A rectangle in logical units, in device pixels.
@@ -304,27 +309,7 @@ impl Layout {
             Well::Letters => ("Letters", self.letters_well, self.letters_popover),
         };
         let size = self.logical(panel);
-        beside_well(name, self.logical(well), (size.w, size.h), self.client, self.canvas_y / self.scale, theme)
-    }
-    pub fn canvas(&self, width: usize, height: usize) -> Rect {
-        self.canvas_part(0, 0, width as i32, height as i32)
-    }
-    /// Where a part of the image lies in the window.
-    pub fn canvas_part(&self, x: i32, y: i32, w: i32, h: i32) -> Rect {
-        let (x0, y0) = self.scroll.offset();
-        Rect::new(self.canvas_x + (x - x0) * self.scale, self.canvas_y + (y - y0) * self.scale, w * self.scale, h * self.scale)
-    }
-    /// The part of a window of that size that shows the image.
-    pub fn view(&self, width: i32, height: i32) -> Rect {
-        Rect::new(self.canvas_x, self.canvas_y, (width - self.canvas_x - self.margin).max(0), (height - self.canvas_y - self.margin).max(0))
-    }
-    pub fn content_size(&self, width: u32, height: u32) -> (usize, usize) {
-        let (view, scale) = (self.view(width as i32, height as i32), self.scale as u32);
-        ((view.w as u32).div_ceil(scale) as usize, (view.h as u32).div_ceil(scale) as usize)
-    }
-    pub fn point(&self, x: i32, y: i32, width: usize, height: usize) -> Option<(i32, i32)> {
-        let r = self.canvas(width, height);
-        r.contains(x, y).then_some(((x - r.x) / self.scale, (y - r.y) / self.scale))
+        beside_well(name, self.logical(well), (size.w, size.h), self.client, self.view.y / self.scale, theme)
     }
     /// The hue under a device column of the bar: device pixels, so a finer display offers
     /// finer hues, and each of the 360 hues has a column at scale 1 and 2. A drag past an end

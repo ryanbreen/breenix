@@ -6,6 +6,8 @@
 //! at its path, also one another machine puts there while it runs, stays, and the save comes back
 //! as `Exists`.
 use super::{canvas::Canvas, scene::{self, Drawing}, save_barrier, versions::{self, Publish, Seen, Stat}};
+use files::Error;
+pub use files::Look;
 use breengel::job::Job;
 use libbreenix::atomic_file::{SaveResult, StdOperations};
 use libbreenix::crypto::sha256::sha256;
@@ -13,11 +15,11 @@ use std::path::{Path, PathBuf};
 
 #[path = "files.rs"]
 mod files;
-/// The bytes of the file `name` that holds `image`.
-pub fn encode(name: &str, image: &Drawing) -> Result<Vec<u8>, String> {
-    let (width, height) = image.dimensions();
-    files::encode(name, image, width, height)
-}
+/// The bytes of the PNG `name` that holds `image` whole, however far that goes: its picture is as much smaller as it must be.
+pub fn encode(name: &str, image: &Drawing, look: Look) -> Result<Vec<u8>, String> { files::encode(name, image, look, true).map_err(|e| e.to_string()) }
+
+/// Whether a file at that path can hold the drawing itself beside its picture.
+pub fn holds_all(path: &Path) -> bool { files::keeps_movement(&path.to_string_lossy()) }
 
 /// What a save does about a file at its path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,16 +39,23 @@ pub struct Known {
     /// This window wrote it, so the next save over it keeps no version.
     ours: bool,
 }
+/// The drawing that a question of a save is about, once another one has taken its place: where its user looked on it, and
+/// its file.
+pub struct Left { pub image: Drawing, pub look: Look, pub file: Option<PathBuf>, pub known: Option<Known> }
 pub enum Request {
     /// Save to `path`, or for a drawing with no name to the first free "untitled-1.png". `known` is
-    /// for the drawing's own file alone.
-    Save { path: Option<PathBuf>, image: Drawing, width: usize, height: usize, over: Over, known: Option<Known> },
+    /// for the drawing's own file alone. `look` is where its user looks, and `smaller` says that a drawing that is too large
+    /// for a picture may have a smaller one.
+    Save { path: Option<PathBuf>, image: Drawing, look: Look, smaller: bool, over: Over, known: Option<Known> },
     Open(PathBuf),
 }
 pub enum Completion {
     /// `still` if what moves in the drawing does not move in the file.
     Saved { path: PathBuf, clean: [u8; 32], known: Known, still: bool },
-    Opened { path: PathBuf, image: Drawing, message: String, known: Known },
+    Opened { path: PathBuf, image: Drawing, look: Option<Look>, known: Known },
+    /// The drawing `of` is that large, more than a picture can be: ask whether to save a smaller one. `left` if another
+    /// drawing has taken its place meanwhile.
+    TooLarge { path: Option<PathBuf>, over: Over, size: (i32, i32), of: Box<Left>, left: bool },
     /// Another file is at the save's path, and was left alone: ask what to do about it.
     Exists { path: PathBuf, seen: Seen },
     /// The save of a drawing whose place another one took meanwhile is over: what became of it.
@@ -72,16 +81,23 @@ impl Request {
         match self {
             Self::Open(path) => {
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let (image, message) = files::decode(&path.to_string_lossy(), &bytes, 0, 0)?;
+                let files::Opened { drawing: image, look } = files::decode(&path.to_string_lossy(), &bytes)?;
                 let known = Known { digest: sha256(&bytes), ours: false };
-                Ok(Completion::Opened { path, image, message: message.unwrap_or_default(), known })
+                Ok(Completion::Opened { path, image, look, known })
             }
-            Self::Save { path, image, width, height, over, known } => {
+            Self::Save { path, image, look, smaller, over, known } => {
                 let named = path.is_some();
                 let path = path.unwrap_or_else(|| {
                     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join("untitled-1.png")
                 });
-                let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
+                let bytes = match files::encode(&path.to_string_lossy(), &image, look, smaller) {
+                    Ok(bytes) => bytes,
+                    Err(Error::TooLarge(w, h)) => {
+                        let path = named.then_some(path);
+                        return Ok(Completion::TooLarge { of: Box::new(Left { image, look, file: path.clone(), known }), path, over, size: (w, h), left: false });
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
                 let drawing = Saving { image, bytes, known };
                 match over {
                     Over::Ask if named => drawing.save(path, None),
@@ -141,7 +157,7 @@ impl Saving {
         }
     }
     fn saved(&self, path: &Path, known: Known) -> Completion {
-        let still = self.image.materials().is_some() && !files::keeps_movement(&path.to_string_lossy());
+        let still = !files::keeps_movement(&path.to_string_lossy()) && self.image.moves();
         Completion::Saved { path: path.into(), clean: self.image.state(), known, still }
     }
     /// What is at `file`: nothing, this very drawing, which is then saved already, or another.
@@ -161,7 +177,7 @@ impl Saving {
         };
         // Another encoding of what this save would write is the same drawing. A picture that only looks like it is not:
         // it can lack a shape that lies hidden, or have one that was removed.
-        let holds = |bytes: &[u8]| files::decode(&path.to_string_lossy(), bytes, 0, 0).ok().map(|(image, _)| (image.dimensions(), image.state()));
+        let holds = |bytes: &[u8]| files::decode(&path.to_string_lossy(), bytes).ok().map(|opened| opened.drawing.state());
         let same = bytes == self.bytes || holds(&bytes).is_some_and(|there| holds(&self.bytes) == Some(there));
         let digest = sha256(&bytes);
         if same {
@@ -207,6 +223,7 @@ impl State {
         Some(match result {
             Ok(Completion::Saved { .. }) if left => Ok(Completion::Earlier(EARLIER_SAVED)),
             Ok(Completion::Exists { .. }) if left => Ok(Completion::Earlier(EARLIER_KEPT)),
+            Ok(Completion::TooLarge { path, over, size, of, .. }) => Ok(Completion::TooLarge { path, over, size, of, left }),
             result => result,
         })
     }
@@ -251,9 +268,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cat.png");
-        let picture = |x: i32| { let mut c = Canvas::new(8, 8); c.pencil(&[(x, 1)], [9, 9, 9]); Drawing::from(c) };
-        let save = |x: i32, over: Over| Request::Save { path: Some(path.clone()), image: picture(x), width: 8, height: 8, over, known: None }.run();
-        let bytes = |x: i32| files::encode("cat.png", &picture(x), 8, 8).unwrap();
+        let picture = |x: i32| { let mut c = Canvas::new(8, 8); c.pencil(&[(x, 1)], [9, 9, 9]); Drawing::on_paper(&c) };
+        let save = |x: i32, over: Over| Request::Save { path: Some(path.clone()), image: picture(x), look: Look::default(), smaller: false, over, known: None }.run();
+        let bytes = |x: i32| files::encode("cat.png", &picture(x), Look::default(), false).unwrap();
         let exists = |result: Result<Completion, String>| match result { Ok(Completion::Exists { seen, .. }) => seen, _ => panic!("the save did not ask") };
         let saved = |result: Result<Completion, String>| match result { Ok(Completion::Saved { path, .. }) => path, Err(e) => panic!("{e}"), _ => panic!("asked") };
 
@@ -338,7 +355,9 @@ mod tests {
         std::fs::write(dir.join(FOLDER), b"a file has the folder's name").unwrap();
         let before = listed(&dir);
         let seen = Seen::Bytes(sha256(b"theirs"));
-        let result = Request::Save { path: Some(path), image: Drawing::new(8, 8), width: 8, height: 8, over: Over::Replace(seen), known: None }.run();
+        let mut dot = Canvas::new(1, 1);
+        dot.pencil(&[(0, 0)], [9; 3]);
+        let result = Request::Save { path: Some(path), image: Drawing::on_paper(&dot), look: Look::default(), smaller: false, over: Over::Replace(seen), known: None }.run();
         assert!(result.err().is_some_and(|e| e.contains("cat.png") && e.contains(FOLDER)));
         assert_eq!(listed(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();

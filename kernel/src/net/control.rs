@@ -262,6 +262,13 @@ pub fn proc_net_snmp() -> Result<String, i32> {
     Ok(out)
 }
 
+/// /proc/net/snmp6.
+pub fn proc_net_snmp6() -> Result<String, i32> {
+    let mut out = String::new();
+    counters::snmp6(&mut out)?;
+    Ok(out)
+}
+
 /// The interfaces' current names.
 pub fn names() -> interface::Names {
     let _guard = super::net_lock_guard();
@@ -283,12 +290,11 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
     let mut out = String::new();
     if device().mac.is_some() {
         let (added, joined) = (&list.0[..list.1], inet6::groups());
-        let joined = joined.as_ref().map_or(&[][..], |groups| &groups[..]);
-        let only_joined = joined.iter().filter(|mac| !added.contains(mac));
-        for mac in added.iter().chain(only_joined) {
-            let users = (added.contains(mac), joined.contains(mac));
+        let only_joined = joined.filter(|mac| !added.contains(mac));
+        for mac in added.iter().copied().chain(only_joined) {
+            let users = (added.contains(&mac), inet6::listens(&mac));
             let (index, name) = (Link::Ethernet.index(), names.text(Link::Ethernet));
-            config_rows::dev_mcast_row(&mut out, index, name, *mac, users)?;
+            config_rows::dev_mcast_row(&mut out, index, name, mac, users)?;
         }
     }
     Ok(out)
@@ -299,6 +305,13 @@ pub fn proc_net_if_inet6() -> Result<String, i32> {
     let names = names();
     let loopback_up = super::config().loopback_up;
     inet6::if_inet6(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
+}
+
+/// /proc/net/ipv6_route: IPv6's routes.
+pub fn proc_net_ipv6_route() -> Result<String, i32> {
+    let names = names();
+    let loopback_up = super::config().loopback_up;
+    inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
 }
 
 /// /proc/net/igmp: its heading alone (`config_rows::IGMP`).

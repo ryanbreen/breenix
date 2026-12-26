@@ -4,24 +4,28 @@
 //! A thing is what somebody drew with a tool: a stroke, a shape, or a text. It is kept as what it was drawn with, its
 //! points and its paint, and so it is painted again, pixel for pixel, wherever it goes and however large it gets. What
 //! was poured into it and what was erased from it are marks on it (`Mark`), which go with it. All places are signed
-//! numbers of pixels on a drawing that has no size and no edge: the canvas, which a window shows and a file has, is the
-//! part of it from `Drawing::corner` on.
+//! numbers of pixels on a drawing that has no size and no edge, and nothing here is kept for paper on which nobody drew:
+//! two dots far apart are two dots.
 //!
-//! The canvas is always what its things and the paper give (`Drawing::render`). A stroke is only painted over it, and a
-//! change of a thing paints again those that touch its old and its new place, which the boxes round 64 things each
-//! find (`Chunk`). So all sides of a shared drawing, and somebody who opens a file or joins, have the same pixels.
+//! Its pixels are what its things and the paper give, wherever somebody looks (`Drawing::part`, and `Drawing::paint` also
+//! from far off). The boxes round 64 things each find those that touch a place (`Chunk`). So all sides of a shared
+//! drawing, and somebody who opens a file or joins, have the same pixels.
 //!
-//! What lies on the paper itself is no thing: the picture that a drawing began with, what was poured on open paper, and
-//! the oldest things of a drawing that has more of them than `MOST` or takes more memory for them than `ROOM`. These
-//! look as before, and can no more be taken alone.
-use super::canvas::{shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Kept};
+//! The paper has one paint without an end (`Scene::base`), which a fill on open paper changes. What lies on it and is no
+//! thing is kept in pieces: what was poured between several things, a background (`Rest::Paper`), and the oldest things of
+//! a drawing that has more of them than `MOST` or takes more memory for them than `ROOM`. These look as before, and can no
+//! more be taken alone.
+use super::canvas::{BARE, shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Color, Kept};
 use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, Rest, BEFORE}};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 #[path = "pour.rs"] mod pour;
-#[path = "pack.rs"] mod pack;
-#[path = "lift.rs"] pub mod lift;
+#[path = "pack.rs"] pub mod pack;
+#[path = "tiles.rs"] pub mod tiles;
+#[path = "image.rs"] pub mod image;
+use image::Image;
+#[cfg(test)] #[allow(unused_imports)] pub use pour::LIMIT;
 
 /// The most things of a drawing, and the most bytes that they take.
 const MOST: usize = 20_000;
@@ -30,6 +34,18 @@ const ROOM: usize = 24 << 20;
 const TILE: i32 = 64;
 /// The things that share one box to find them by.
 const CHUNK: usize = 64;
+/// The most pixels of a thing with marks that is made whole, once, and of a region that is filled pixel by pixel. What is
+/// larger is made as far as it is asked for.
+const WHOLE: i64 = 1 << 21;
+const EXACT: i64 = 1 << 23;
+/// An area in parts of at most `WHOLE` pixels, row by row.
+fn parts(a: Area) -> impl Iterator<Item = Area> {
+    let wide = a.w.clamp(1, (WHOLE / 16) as i32);
+    let high = (WHOLE / i64::from(wide)) as i32;
+    (0..a.h).step_by(high as usize).flat_map(move |y| (0..a.w).step_by(wide as usize).map(move |x| Area::new(a.x + x, a.y + y, wide.min(a.w - x), high.min(a.h - y))))
+}
+fn pixels(a: Area) -> i64 { i64::from(a.w.max(0)) * i64::from(a.h.max(0)) }
+fn all_rows(a: Area) -> Vec<Row> { (a.y..a.y + a.h).map(|y| (y, a.x..a.x + a.w)).collect() }
 
 impl From<wire::Paint> for Paint { fn from(p: wire::Paint) -> Self { Self { texture: p.texture, color: p.color } } }
 impl From<Paint> for wire::Paint { fn from(p: Paint) -> Self { Self { texture: p.texture, color: p.color } } }
@@ -52,6 +68,8 @@ enum Form {
     Shape(u8, Arc<[Point]>),
     /// Parts of the drawing, and how much of each of their pixels the letters cover.
     Letters(Arc<[(Area, Arc<[u8]>)]>),
+    /// A picture from elsewhere.
+    Picture(Arc<Image>),
 }
 /// What happened to a thing since it was drawn, when it lay in the box `base`.
 #[derive(Clone)]
@@ -64,29 +82,35 @@ enum What {
 }
 
 /// What a thing paints, one after another.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Layer {
     Rows { paint: Paint, anchor: Point, rows: Vec<Row> },
     /// How much of each pixel of an area is painted, of 15.
     Levels { paint: Paint, anchor: Point, area: Area, levels: Vec<u8> },
+    /// What some rows show of a picture that fills the box `to`.
+    Colors { from: Arc<Image>, to: Area, rows: Vec<Row> },
+}
+/// The part of some rows, which are in order, in a window.
+fn cut(rows: &[Row], window: &Within) -> Vec<Row> {
+    let from = rows.partition_point(|row| row.0 < window.1.start);
+    rows[from..].iter().take_while(|row| row.0 < window.1.end)
+        .map(|(y, x)| (*y, x.start.max(window.0.start)..x.end.min(window.0.end))).filter(|(_, x)| x.start < x.end).collect()
 }
 impl Layer {
     fn moved(&self, (dx, dy): Point) -> Self {
         let to = |a: &Point| (a.0 + dx, a.1 + dy);
+        let lines = |rows: &[Row]| rows.iter().map(|(y, x)| (y + dy, x.start + dx..x.end + dx)).collect();
         match self {
-            Self::Rows { paint, anchor, rows } => Self::Rows { paint: *paint, anchor: to(anchor), rows: rows.iter().map(|(y, x)| (y + dy, x.start + dx..x.end + dx)).collect() },
+            Self::Rows { paint, anchor, rows } => Self::Rows { paint: *paint, anchor: to(anchor), rows: lines(rows) },
+            Self::Colors { from, to, rows } => Self::Colors { from: from.clone(), to: to.moved((dx, dy)), rows: lines(rows) },
             Self::Levels { paint, anchor, area, levels } => Self::Levels { paint: *paint, anchor: to(anchor), area: area.moved((dx, dy)), levels: levels.clone() },
         }
     }
     /// The part of it in a window.
     fn cut(&self, window: &Within) -> Option<Self> {
         match self {
-            Self::Rows { paint, anchor, rows } => {
-                let from = rows.partition_point(|row| row.0 < window.1.start);
-                let rows: Vec<Row> = rows[from..].iter().take_while(|row| row.0 < window.1.end)
-                    .map(|(y, x)| (*y, x.start.max(window.0.start)..x.end.min(window.0.end))).filter(|(_, x)| x.start < x.end).collect();
-                (!rows.is_empty()).then_some(Self::Rows { paint: *paint, anchor: *anchor, rows })
-            }
+            Self::Rows { paint, anchor, rows } => Some(cut(rows, window)).filter(|rows| !rows.is_empty()).map(|rows| Self::Rows { paint: *paint, anchor: *anchor, rows }),
+            Self::Colors { from, to, rows } => Some(cut(rows, window)).filter(|rows| !rows.is_empty()).map(|rows| Self::Colors { from: from.clone(), to: *to, rows }),
             Self::Levels { paint, anchor, area, levels } => {
                 let part = area.shared(Area::new(window.0.start, window.1.start, window.0.end - window.0.start, window.1.end - window.1.start));
                 if part.is_empty() { return None; }
@@ -101,16 +125,24 @@ impl Layer {
     fn paint(&self, canvas: &mut Canvas, corner: Point) {
         match self {
             Self::Rows { paint, anchor, rows } => canvas.paint_rows(corner, rows, *paint, *anchor),
+            Self::Colors { from, to, rows } => for (y, x) in rows { canvas.color_row(corner, *y, x.start, &from.row(*to, *y, x.clone())); },
             Self::Levels { paint, anchor, area, levels } => {
                 let runs = levels.chunk_by(|a, b| a == b).map(|run| (run[0], run.len()));
                 canvas.letters_from((area.x - corner.0, area.y - corner.1), area.w as usize, runs, *paint, (anchor.0 - corner.0, anchor.1 - corner.1));
             }
         }
     }
+    /// The rows of what it paints.
+    fn painted(&self) -> Vec<Row> {
+        match self {
+            Self::Rows { rows, .. } | Self::Colors { rows, .. } => rows.clone(),
+            Self::Levels { area, levels, .. } => rows_of(*area, |i| levels[i] > 0),
+        }
+    }
     /// Whether it paints any pixel of some rows.
     fn meets(&self, of: &[Row]) -> bool {
         match self {
-            Self::Rows { rows, .. } => {
+            Self::Rows { rows, .. } | Self::Colors { rows, .. } => {
                 let mut next = 0;
                 rows.iter().any(|(y, x)| {
                     while of.get(next).is_some_and(|(row, taken)| (*row, taken.end) <= (*y, x.start)) { next += 1; }
@@ -127,6 +159,37 @@ impl Layer {
         }
     }
 }
+
+fn many(rows: &[Row]) -> i64 { rows.iter().map(|(_, x)| i64::from(x.end - x.start)).sum() }
+/// Where the first row of `of` lies in some rows that are in order.
+fn from_first(rows: &[Row], of: &[Row]) -> usize { of.first().map_or(rows.len(), |first| rows.partition_point(|row| row.0 < first.0)) }
+/// The pixels that two lists of rows have in common. Here and below, rows are in order, and no two of a list touch.
+fn both(a: &[Row], b: &[Row]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut next = from_first(b, a);
+    for (y, x) in &a[from_first(a, b)..] {
+        while b.get(next).is_some_and(|(row, taken)| (*row, taken.end) <= (*y, x.start)) { next += 1; }
+        if next == b.len() { break; }
+        rows.extend(b[next..].iter().take_while(|(row, taken)| row == y && taken.start < x.end).map(|(_, taken)| (*y, x.start.max(taken.start)..x.end.min(taken.end))));
+    }
+    rows
+}
+/// Those of the first that the second does not have.
+fn without(a: &[Row], b: &[Row]) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(a.len());
+    let mut next = from_first(b, a);
+    for (y, x) in a {
+        while b.get(next).is_some_and(|(row, taken)| (*row, taken.end) <= (*y, x.start)) { next += 1; }
+        let mut from = x.start;
+        for (_, taken) in b[next..].iter().take_while(|(row, taken)| row == y && taken.start < x.end) {
+            if taken.start > from { rows.push((*y, from..taken.start)); }
+            from = taken.end;
+        }
+        if from < x.end { rows.push((*y, from..x.end)); }
+    }
+    rows
+}
+fn all_of(a: Vec<Row>, b: Vec<Row>) -> Vec<Row> { shape::joined([a, b].concat()) }
 
 /// Cells of a rectangle of the drawing, a value for each pixel.
 struct Grid<T> { area: Area, cells: Vec<T> }
@@ -147,15 +210,18 @@ impl<T: Copy> Grid<T> {
         [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), i.checked_sub(w), Some(i + w).filter(|&i| i < n)].into_iter().flatten()
     }
     /// The rows of the cells that are so.
-    fn rows(&self, is: impl Fn(usize) -> bool) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if self.area.is_empty() { return rows; }
-        for (j, start) in (0..self.cells.len()).step_by(self.area.w as usize).enumerate() {
-            let line: Vec<bool> = (start..start + self.area.w as usize).map(&is).collect();
-            super::canvas::each_stretch(&line, |x| rows.push((self.area.y + j as i32, self.area.x + x.start as i32..self.area.x + x.end as i32)));
-        }
-        rows
+    fn rows(&self, is: impl Fn(usize) -> bool) -> Vec<Row> { rows_of(self.area, is) }
+}
+/// The rows of those pixels of an area, by their numbers, that are so.
+fn rows_of(area: Area, is: impl Fn(usize) -> bool) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if area.is_empty() { return rows; }
+    let wide = area.w as usize;
+    for (j, y) in (area.y..area.y + area.h).enumerate() {
+        let line: Vec<bool> = (j * wide..(j + 1) * wide).map(&is).collect();
+        super::canvas::each_stretch(&line, |x| rows.push((y, area.x + x.start as i32..area.x + x.end as i32)));
     }
+    rows
 }
 
 /// The numbers of an area's pixels, row by row, that some rows have.
@@ -183,6 +249,24 @@ struct Cells {
     /// For letters, how much of a pixel they cover.
     levels: Option<Vec<u8>>,
 }
+impl Cells {
+    /// The rows of each slot, under the line and on top.
+    fn slots(&self) -> [BTreeMap<Slot, Vec<Row>>; 2] {
+        let area = self.top.area;
+        [&self.under, &self.top.cells].map(|slots| {
+            let mut rows: BTreeMap<Slot, Vec<Row>> = BTreeMap::new();
+            for (j, line) in slots.chunks_exact(area.w.max(1) as usize).enumerate() {
+                let mut x = area.x;
+                for run in line.chunk_by(|a, b| a == b) {
+                    let end = x + run.len() as i32;
+                    if run[0] != 0 { rows.entry(run[0]).or_default().push((area.y + j as i32, x..end)); }
+                    x = end;
+                }
+            }
+            rows
+        })
+    }
+}
 #[derive(Clone)]
 pub struct Thing {
     form: Form,
@@ -198,8 +282,15 @@ pub struct Thing {
     /// How far it was moved in all.
     shift: Point,
     marks: Vec<Mark>,
-    /// What a thing with marks paints, and where its box lay when that was found.
+    /// What a thing with marks paints, unless it is larger than `WHOLE`, and where its box lay when that was found.
     made: OnceLock<(Point, Arc<Vec<Layer>>)>,
+    /// The smallest area with all that it paints, `None` for nothing, found likewise.
+    extent: OnceLock<(Point, Option<Area>)>,
+    /// How it is from far off, where it lies now, for the distance that was asked for first.
+    small: OnceLock<(Far, Arc<Thing>)>,
+    /// The SHA-256 of what it is, once somebody asked for the drawing's. A thing on a drawing never changes: another one
+    /// takes its place (`Scene::set`).
+    digest: OnceLock<[u8; 32]>,
 }
 impl Thing {
     fn new(form: Form, look: &Look) -> Option<Self> {
@@ -218,28 +309,38 @@ impl Thing {
             }
             Form::Shape(_, points) => Area::round(points.iter().copied())?,
             Form::Letters(parts) => parts.iter().map(|part| part.0).reduce(Area::with)?,
+            Form::Picture(image) => { let (w, h) = image.size(); Area::new(0, 0, w, h) }
         };
+        // Its box is one that a message and a file can say.
+        if !fits(from) { return None; }
         // A line has no inside.
         let inside = if matches!(form, Form::Shape(3 | 4 | 9, _)) { look.inside.map(ink) } else { None };
-        if look.line.is_none() && inside.is_none() { return None; }
+        if look.line.is_none() && inside.is_none() && !matches!(form, Form::Picture(_)) { return None; }
         Some(Self {
             form, width: look.width, line: look.line.map(ink), whole: false, inside, edge: look.edge.map(|(by, paint)| (by, ink(paint))),
-            from, to: from, shift: (0, 0), marks: Vec::new(), made: OnceLock::new(),
+            from, to: from, shift: (0, 0), marks: Vec::new(), made: OnceLock::new(), extent: OnceLock::new(), small: OnceLock::new(), digest: OnceLock::new(),
         })
     }
+    /// A picture that lies in a box.
+    fn picture(image: Image, to: Area) -> Option<Self> {
+        let thing = Self::new(Form::Picture(image.into()), &Look { width: 1, line: None, inside: None, edge: None })?;
+        Some(Self { to, ..thing })
+    }
+    /// After a change of its form, its size, its paint, or its marks.
+    fn renewed(mut self) -> Self { (self.made, self.extent, self.small) = Default::default(); self }
     /// How it looks: the paint of its line and the one inside it.
     pub fn look(&self) -> Look {
         Look { width: self.width, line: self.line.map(|ink| ink.paint.into()), inside: self.inside.map(|ink| ink.paint.into()), edge: self.edge.map(|(by, ink)| (by, ink.paint.into())) }
     }
-    /// The number of the tool that draws such a thing: 1 for every stroke.
-    pub fn tool(&self) -> usize { match &self.form { Form::Stroke(_) => 1, Form::Shape(tool, _) => usize::from(*tool), Form::Letters(_) => 7 } }
+    /// The number of the tool that draws such a thing: 1 for every stroke, and none for a picture from elsewhere.
+    pub fn tool(&self) -> Option<usize> { match &self.form { Form::Stroke(_) => Some(1), Form::Shape(tool, _) => Some(usize::from(*tool)), Form::Letters(_) => Some(7), Form::Picture(_) => None } }
     /// The box round its points, which a resize changes.
     pub fn place(&self) -> Area { self.to }
     pub fn shift(&self) -> Point { self.shift }
     fn is_dot(&self) -> bool { matches!(&self.form, Form::Stroke(points) if points.iter().all(|p| *p == points[0])) }
     /// Whether it can be made wider, and higher: a level line has no height to stretch.
     pub fn stretches(&self) -> (bool, bool) {
-        let any = self.is_dot() || matches!(self.form, Form::Letters(_));
+        let any = self.is_dot() || matches!(self.form, Form::Letters(_) | Form::Picture(_));
         (any || self.from.w > 1, any || self.from.h > 1)
     }
     /// The points of a line or a polygon, where they are now.
@@ -261,26 +362,15 @@ impl Thing {
     }
     /// Whether the thing itself is in a small area, whatever lies over it there.
     pub fn covers(&self, spot: Area) -> bool {
-        self.layers(&within(spot)).iter().any(|layer| match layer { Layer::Rows { .. } => true, Layer::Levels { levels, .. } => levels.iter().any(|&l| l > 3) })
-    }
-    /// How far it goes at the least, instead of `by`, for some of it to show in an area. `None` if it shows nowhere.
-    pub fn nearest(&self, by: Point, area: Area) -> Option<Point> {
-        if self.covers(area.moved((-by.0, -by.1))) { return Some(by); }
-        let shows = self.all().into_iter().flat_map(|layer| match layer {
-            Layer::Rows { rows, .. } => rows,
-            Layer::Levels { area, levels, .. } => { let of = Grid { area, cells: levels }; of.rows(|i| of.cells[i] > 3) }
-        });
-        // From the nearest pixel of each row to the area.
-        let off = |from: i32, to: i32, low: i32, size: i32| (low - to).max(0) + (low + size - 1 - from).min(0);
-        shows.map(|(y, x)| (by.0 + off(x.start + by.0, x.end - 1 + by.0, area.x, area.w), by.1 + off(y + by.1, y + by.1, area.y, area.h)))
-            .min_by_key(|to| i64::from(to.0 - by.0).pow(2) + i64::from(to.1 - by.1).pow(2))
+        self.layers(&within(spot)).iter().any(|layer| match layer { Layer::Levels { levels, .. } => levels.iter().any(|&l| l > 3), _ => true })
     }
     /// Whether the other is this very thing, in the same place with the same look.
     pub fn same(&self, other: &Self) -> bool {
         let form = match (&self.form, &other.form) {
             (Form::Stroke(a), Form::Stroke(b)) => Arc::ptr_eq(a, b) || a == b,
             (Form::Shape(of, a), Form::Shape(to, b)) => of == to && (Arc::ptr_eq(a, b) || a == b),
-            (Form::Letters(a), Form::Letters(b)) => Arc::ptr_eq(a, b),
+            (Form::Letters(a), Form::Letters(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Form::Picture(a), Form::Picture(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
         let marks = self.marks.len() == other.marks.len() && self.marks.iter().zip(&other.marks).all(|(a, b)| a.base == b.base && match (&a.what, &b.what) {
@@ -295,7 +385,7 @@ impl Thing {
     /// How far its line reaches beyond its box.
     pub fn reach(&self) -> i32 {
         let line = |by: u8| self.line.map_or(0, |ink| shape::reach(i32::from(self.width) + 2 * i32::from(by), ink.paint) + 1);
-        match self.form { Form::Letters(_) => 0, _ if self.is_dot() && size(self.from) != size(self.to) => 0, _ => line(self.edge.map_or(0, |e| e.0)) }
+        match self.form { Form::Letters(_) | Form::Picture(_) => 0, _ if self.is_dot() && size(self.from) != size(self.to) => 0, _ => line(self.edge.map_or(0, |e| e.0)) }
     }
     /// An area with all that it paints.
     pub fn bounds(&self) -> Area { self.to.wider(self.reach()) }
@@ -313,6 +403,8 @@ impl Thing {
         160 + match &self.form {
             Form::Stroke(points) | Form::Shape(_, points) => points.len() * 8,
             Form::Letters(parts) => parts.iter().map(|p| 40 + p.1.len()).sum(),
+            // As large as a file may be, and none comes to it. A history counts it (`Scene::beside`).
+            Form::Picture(_) => 0,
         } + self.marks.iter().map(|mark| 64 + match &mark.what { What::Cut { points, .. } => points.len() * 8, What::Pour { rows, .. } => rows.len() * 12 }).sum::<usize>()
     }
 
@@ -325,7 +417,7 @@ impl Thing {
             Form::Stroke(points) => Path::Through(points.iter().map(at).collect()),
             Form::Shape(4, _) => Path::oval(corner, size(self.to)),
             Form::Shape(tool, points) => Path::of(usize::from(*tool), &points.iter().map(at).collect::<Vec<_>>()),
-            Form::Letters(_) => return None,
+            Form::Letters(_) | Form::Picture(_) => return None,
         })
     }
     /// The rows that its line or its inside paints with an ink there.
@@ -373,10 +465,15 @@ impl Thing {
     /// What it paints in a window, one layer over the other.
     pub fn layers(&self, window: &Within) -> Vec<Layer> {
         if !self.marks.is_empty() {
-            let (at, layers) = self.made.get_or_init(|| ((self.to.x, self.to.y), Arc::new(self.marked())));
+            if pixels(self.bounds()) > WHOLE { return self.marked(window); }
+            let (at, layers) = self.made.get_or_init(|| ((self.to.x, self.to.y), Arc::new(self.marked(&within(self.bounds())))));
             let by = (self.to.x - at.0, self.to.y - at.1);
             let before = (window.0.start - by.0..window.0.end - by.0, window.1.start - by.1..window.1.end - by.1);
             return layers.iter().filter_map(|layer| layer.cut(&before)).map(|layer| if by == (0, 0) { layer } else { layer.moved(by) }).collect();
+        }
+        if let Form::Picture(image) = &self.form {
+            let part = self.to.shared(Area::new(window.0.start, window.1.start, window.0.end - window.0.start, window.1.end - window.1.start));
+            return if part.is_empty() { Vec::new() } else { vec![Layer::Colors { from: image.clone(), to: self.to, rows: all_rows(part) }] };
         }
         if let Some(Grid { area, cells: levels }) = self.letters(window) {
             let Some(ink) = self.line.filter(|_| levels.iter().any(|&l| l != 0)) else { return Vec::new() };
@@ -388,24 +485,113 @@ impl Thing {
             (!rows.is_empty()).then(|| Layer::Rows { paint: ink.paint, anchor: self.anchor(&ink), rows })
         }).collect()
     }
-    /// All that it paints, wherever that is.
-    pub fn all(&self) -> Vec<Layer> { self.layers(&within(self.bounds())) }
-    /// What a thing with marks paints.
-    fn marked(&self) -> Vec<Layer> {
-        let cells = self.cells();
-        let mut layers = Vec::new();
-        for slots in [&cells.under, &cells.top.cells] {
-            let mut rows: BTreeMap<Slot, Vec<Row>> = BTreeMap::new();
-            let area = cells.top.area;
-            for (j, line) in slots.chunks_exact(area.w.max(1) as usize).enumerate() {
-                let mut x = area.x;
-                for run in line.chunk_by(|a, b| a == b) {
-                    let end = x + run.len() as i32;
-                    if run[0] != 0 { rows.entry(run[0]).or_default().push((area.y + j as i32, x..end)); }
-                    x = end;
-                }
+    /// Whether rows are all that it takes to say what it paints. Letters, a spray, and what has marks go by each pixel.
+    fn is_light(&self) -> bool {
+        self.marks.is_empty() && match self.form { Form::Picture(_) => true, Form::Letters(_) => false, _ => ![self.line, self.edge.map(|e| e.1)].into_iter().flatten().any(|ink| ink.paint.thins()) }
+    }
+    /// The part of an area that it can paint on, in parts that take little memory to make.
+    fn parts(&self, area: Area) -> impl Iterator<Item = Area> + use<> {
+        let area = area.shared(self.bounds());
+        let light = self.is_light();
+        Some(area).filter(|area| light && !area.is_empty()).into_iter().chain(Some(area).filter(|_| !light).into_iter().flat_map(parts))
+    }
+    /// The rows of all that it paints in an area.
+    fn painted(&self, area: Area) -> Vec<Row> {
+        shape::joined(self.parts(area).flat_map(|part| self.layers(&within(part))).flat_map(|layer| layer.painted()).collect())
+    }
+    /// Whether it paints any pixel of some rows, which are in order and lie in an area.
+    fn meets(&self, area: Area, rows: &[Row]) -> bool {
+        self.parts(area).any(|part| {
+            let rows = cut(rows, &within(part));
+            !rows.is_empty() && self.layers(&within(part)).iter().any(|layer| layer.meets(&rows))
+        })
+    }
+    /// The rows of an area that have each of its paints: those under its line, and those of the line and over it.
+    fn slots(&self, area: Area) -> [BTreeMap<Slot, Vec<Row>>; 2] {
+        let area = area.shared(self.bounds());
+        let window = within(area);
+        let mut all = [BTreeMap::new(), BTreeMap::new()];
+        if area.is_empty() { return all; }
+        if self.is_light() {
+            let rows = |slot, ink: Option<Ink>| ink.map_or_else(Vec::new, |ink| self.rows(ink, slot, &window));
+            let line = if matches!(self.form, Form::Picture(_)) { all_rows(area.shared(self.to)) } else { rows(LINE, self.line) };
+            all[0].insert(INSIDE, rows(INSIDE, self.inside));
+            all[1].insert(EDGE, without(&rows(EDGE, self.edge.map(|e| e.1)), &line));
+            all[1].insert(LINE, line);
+        } else {
+            // One that is made whole is as it was made, in whatever part of it somebody looks.
+            let whole = pixels(self.bounds()) <= WHOLE;
+            for part in parts(if whole { self.bounds() } else { area }) {
+                for (all, new) in all.iter_mut().zip(self.cells(part).slots()) { for (slot, rows) in new { all.entry(slot).or_default().extend(rows); } }
             }
+            for rows in all.iter_mut().flat_map(BTreeMap::values_mut) { *rows = cut(&shape::joined(std::mem::take(rows)), &window); }
+        }
+        for all in &mut all { all.retain(|_, rows| !rows.is_empty()); }
+        all
+    }
+    /// The part of its bounds that its letters can reach in another size, for a text that has much bare room beside them;
+    /// all of them for any other thing.
+    fn reached(&self) -> Area {
+        let (all, from, to) = (self.bounds(), self.from, self.to);
+        let Form::Letters(parts) = &self.form else { return all };
+        if !self.marks.is_empty() || size(from) == size(to) || pixels(all) <= WHOLE { return all; }
+        let mut found: Option<Area> = None;
+        for (part, bytes) in parts.iter().filter(|part| part.0.w > 0) {
+            let mut at = 0;
+            for (level, count) in coverage::runs(bytes) {
+                let (first, last) = (at, at + count as i32 - 1);
+                at = last + 1;
+                if level == 0 || count == 0 { continue; }
+                let rows = first / part.w..=last / part.w;
+                let (x, w) = if rows.start() == rows.end() { (first % part.w, last - first + 1) } else { (0, part.w) };
+                let run = Area::new(part.x + x, part.y + rows.start(), w, rows.end() - rows.start() + 1);
+                found = Some(found.map_or(run, |all| all.with(run)));
+            }
+        }
+        let Some(found) = found else { return Area::default() };
+        // A pixel takes its level from the letters' pixels beside its place.
+        let along = |at: i32, size: i32, from: (i32, i32), to: (i32, i32)| {
+            let place = |n: i32| (i64::from(n) * i64::from(to.1) / i64::from(from.1)) as i32;
+            let (start, end) = (place(at - from.0 - 2), place(at - from.0 + size + 2));
+            (to.0 + start, end - start)
+        };
+        let ((x, w), (y, h)) = (along(found.x, found.w, (from.x, from.w), (to.x, to.w)), along(found.y, found.h, (from.y, from.h), (to.y, to.h)));
+        Area::new(x, y, w, h).wider(1).shared(all)
+    }
+    /// What it can reach in strips along its height or its width, for whoever looks from a side for the first of it.
+    fn strips(&self, across: bool) -> impl DoubleEndedIterator<Item = Area> {
+        let all = self.reached();
+        let (long, wide) = if across { (all.w, all.h) } else { (all.h, all.w) };
+        let step = if pixels(all) <= WHOLE { long.max(1) } else { ((WHOLE / 2 / i64::from(wide.max(1))) as i32).max(16) };
+        (0..(long + step - 1) / step).map(move |i| {
+            let (at, size) = (i * step, step.min(long - i * step));
+            if across { Area::new(all.x + at, all.y, size, all.h) } else { Area::new(all.x, all.y + at, all.w, size) }
+        })
+    }
+    /// The smallest area with all that it paints.
+    pub fn extent(&self) -> Option<Area> {
+        let (at, area) = self.extent.get_or_init(|| {
+            let part = |strip: Area| self.parts(strip).flat_map(|part| self.layers(&within(part))).filter_map(|layer| extent(&layer.painted())).reduce(Area::with);
+            // From each side to the first of it.
+            let (top, foot) = (self.strips(false).find_map(part), self.strips(false).rev().find_map(part));
+            let area = top.zip(foot).map(|(top, foot)| {
+                let sides = if self.strips(false).nth(1).is_none() { top } else { [self.strips(true).find_map(part), self.strips(true).rev().find_map(part)].into_iter().flatten().fold(top, Area::with) };
+                let all = top.with(foot).with(sides);
+                Area::new(sides.x, all.y, sides.w, all.h)
+            });
+            ((self.to.x, self.to.y), area)
+        });
+        area.map(|a| a.moved((self.to.x - at.0, self.to.y - at.1)))
+    }
+    /// What a thing with marks paints in a window.
+    fn marked(&self, window: &Within) -> Vec<Layer> {
+        let cells = self.cells(self.bounds().shared(Area::new(window.0.start, window.1.start, window.0.end - window.0.start, window.1.end - window.1.start)));
+        if cells.top.area.is_empty() { return Vec::new(); }
+        let mut layers = Vec::new();
+        let area = cells.top.area;
+        for (slots, rows) in [&cells.under, &cells.top.cells].into_iter().zip(cells.slots()) {
             for (slot, rows) in rows {
+                if let (LINE, Form::Picture(image)) = (slot, &self.form) { layers.push(Layer::Colors { from: image.clone(), to: self.to, rows }); continue; }
                 let Some(ink) = self.ink(slot) else { continue };
                 let (paint, anchor) = (ink.paint, self.anchor(&ink));
                 layers.push(match &cells.levels {
@@ -416,15 +602,18 @@ impl Thing {
         }
         layers
     }
-    /// Every pixel of it, with its marks.
-    fn cells(&self) -> Cells {
-        let area = self.bounds();
+    /// Every pixel of it in an area, with its marks.
+    fn cells(&self, area: Area) -> Cells {
+        let whole = area == self.bounds() && pixels(area) <= WHOLE;
         let window = within(area);
         let mut cells = Cells { top: Grid::new(area, 0), under: Vec::new(), solid: Vec::new(), levels: None };
         let mut under = Grid::new(area, 0);
         if let Some(ink) = self.inside { under.set(&self.rows(ink, INSIDE, &window), INSIDE); }
         let mut solid = Grid::new(area, false);
-        if let Some(Grid { cells: levels, .. }) = self.letters(&window) {
+        if matches!(self.form, Form::Picture(_)) {
+            cells.top.cells.fill(LINE);
+            solid.cells.fill(true);
+        } else if let Some(Grid { cells: levels, .. }) = self.letters(&window) {
             for (top, level) in cells.top.cells.iter_mut().zip(&levels) { if *level > 0 { *top = LINE; } }
             solid.cells = levels.iter().map(|&level| level > 0).collect();
             cells.levels = Some(levels);
@@ -459,7 +648,7 @@ impl Thing {
                     if *over {
                         for (n, _) in poured.cells.iter().enumerate().filter(|(_, p)| **p) { if same || solid.cells[n] { cells.top.cells[n] = slot; } }
                     } else {
-                        if !same { settle(&mut poured, &solid); }
+                        if !same && whole { settle(&mut poured, &solid); }
                         for (n, _) in poured.cells.iter().enumerate().filter(|(_, p)| **p) { under.cells[n] = slot; }
                     }
                 }
@@ -472,23 +661,34 @@ impl Thing {
 
     /// The same thing after a change, unless it is none that such a thing can have.
     pub fn changed(&self, change: &Change) -> Option<Self> {
+        let new = self.made_so(change)?;
+        // In another size it can lie wholly where something was erased from it. Nobody could take it again there, and what
+        // was erased stays so: it keeps the size that it has.
+        let hides = !matches!(change, Change::Look(_)) && size(new.to) != size(self.to) && new.marks.iter().any(|mark| matches!(mark.what, What::Cut { .. })) && !new.shows();
+        (!hides || !self.shows()).then_some(new)
+    }
+    fn made_so(&self, change: &Change) -> Option<Self> {
         let mut new = self.clone();
         match change {
             Change::Place { to, shift } => {
                 let (wide, high) = self.stretches();
                 new.to = Area { w: if wide { to.w } else { self.to.w }, h: if high { to.h } else { self.to.h }, ..*to };
                 new.shift = *shift;
+                if !fits(new.to) { return None; }
+                new.small.take();
                 let by = (new.to.x - self.to.x, new.to.y - self.to.y);
-                if size(new.to) != size(self.to) || by != (shift.0 - self.shift.0, shift.1 - self.shift.1) { new.made = OnceLock::new(); }
+                if size(new.to) != size(self.to) || by != (shift.0 - self.shift.0, shift.1 - self.shift.1) { new = new.renewed(); }
             }
             Change::Points(points) => {
                 let Form::Shape(tool @ (2 | 9), old) = &self.form else { return None };
                 if *tool == 2 && points.len() != 2 || points.len() != old.len() { return None; }
                 new.form = Form::Shape(*tool, points.clone());
-                let to = Area::round(points.iter().copied())?;
-                (new.from, new.to, new.made) = (to, to, OnceLock::new());
+                let to = Area::round(points.iter().copied()).filter(|to| fits(*to))?;
+                (new.from, new.to) = (to, to);
+                new = new.renewed();
                 new.keep_marks(self.to);
             }
+            Change::Look(_) if matches!(self.form, Form::Picture(_)) => return None,
             Change::Look(look) => {
                 let ink = |old: Option<Ink>, paint: Option<wire::Paint>| paint.map(|paint| old.filter(|ink| ink.paint == paint.into()).unwrap_or(Ink { paint: paint.into(), since: self.shift }));
                 new.width = look.width;
@@ -510,7 +710,7 @@ impl Thing {
                 let (line, inside) = (new.line != self.line, new.inside != self.inside);
                 if line { new.whole = false; }
                 new.marks.retain(|mark| match mark.what { What::Pour { over, .. } => !(if over { line } else { inside }), What::Cut { .. } => true });
-                new.made = OnceLock::new();
+                new = new.renewed();
             }
             Change::Remove => return None,
         }
@@ -525,12 +725,43 @@ impl Thing {
         }
     }
     fn with(&self, mark: Mark) -> Self {
-        let mut new = Self { made: OnceLock::new(), ..self.clone() };
+        let mut new = self.clone().renewed();
         new.marks.push(mark);
         new
     }
     /// Whether it paints anything.
-    fn shows(&self) -> bool { !self.all().is_empty() }
+    fn shows(&self) -> bool { self.strips(false).flat_map(|strip| self.parts(strip)).any(|part| !self.layers(&within(part)).is_empty()) }
+    /// The same thing seen from far off, without the specks of a grain.
+    fn far_off(&self, Far { far, least }: Far) -> Self {
+        let less = |n: i32| n >> far;
+        let small = |a: Area| { let (x, y) = (less(a.x), less(a.y)); Area::new(x, y, less(a.x + a.w - 1) + 1 - x, less(a.y + a.h - 1) + 1 - y) };
+        let ink = |ink: Ink| { let (x, y) = self.anchor(&ink); Ink { since: (-less(x), -less(y)), ..ink } };
+        let points = |points: &[Point]| {
+            let mut points: Vec<Point> = points.iter().map(|p| { let (x, y) = self.now(*p); (less(x), less(y)) }).collect();
+            points.dedup();
+            points
+        };
+        let to = small(self.to);
+        let (form, from) = match &self.form {
+            Form::Stroke(path) if !self.is_dot() => { let path = points(path); let round = Area::round(path.iter().copied()).unwrap_or(to); (Form::Stroke(path.into()), round) }
+            Form::Shape(tool @ (2 | 3 | 9), path) => { let path: Vec<Point> = path.iter().map(|p| { let (x, y) = self.now(*p); (less(x), less(y)) }).collect(); let round = Area::round(path.iter().copied()).unwrap_or(to); (Form::Shape(*tool, path.into()), round) }
+            form => (form.clone(), self.from),
+        };
+        let to = if matches!(self.form, Form::Stroke(_) | Form::Shape(2 | 3 | 9, _)) && !self.is_dot() { from } else { to };
+        let half = (1 << far) / 2;
+        Self {
+            form, from, to, shift: (0, 0), whole: true, line: self.line.map(ink), inside: self.inside.map(ink),
+            width: less(i32::from(self.width) + half).max(least.into()) as u8,
+            edge: self.edge.map(|(by, of)| (less(i32::from(by) + half) as u8, ink(of))).filter(|(by, _)| *by > 0),
+            marks: self.marks.iter().map(|mark| Mark { base: mark.base, what: match &mark.what { What::Pour { rows, ink: of, over } => What::Pour { rows: rows.clone(), ink: ink(*of), over: *over }, cut => cut.clone() } }).collect(),
+            made: OnceLock::new(), extent: OnceLock::new(), small: OnceLock::new(), digest: OnceLock::new(),
+        }
+    }
+}
+/// Whether a box is one that a message and a file can say, all of it.
+fn fits(a: Area) -> bool {
+    const FAR: std::ops::RangeInclusive<i32> = -wire::FAR..=wire::FAR;
+    [a.x, a.y, a.x.saturating_add(a.w), a.y.saturating_add(a.h)].iter().all(|n| FAR.contains(n)) && a.w <= wire::FAR && a.h <= wire::FAR
 }
 impl What {
     /// The same in another box, for good.
@@ -545,9 +776,13 @@ impl What {
                     let (first, last) = (moved((a.x, a.y), from, to), moved((a.x + a.w - 1, a.y + a.h - 1), from, to));
                     Area::new(first.0, first.1, last.0 + 1 - first.0, last.1 + 1 - first.1).wider(2)
                 });
-                let mut grid = Grid::new(area, false);
-                stretch(rows, from, to, &mut grid);
-                Self::Pour { rows: grid.rows(|i| grid.cells[i]).into(), ink: *ink, over: *over }
+                // Some of its rows at a time, for it can be large.
+                let new: Vec<Row> = (area.y..area.y + area.h).step_by(64).flat_map(|y| {
+                    let mut grid = Grid::new(Area::new(area.x, y, area.w, 64.min(area.y + area.h - y)), false);
+                    stretch(rows, from, to, &mut grid);
+                    grid.rows(|i| grid.cells[i])
+                }).collect();
+                Self::Pour { rows: new.into(), ink: *ink, over: *over }
             }
         }
     }
@@ -556,16 +791,16 @@ fn size(a: Area) -> Point { (a.w, a.h) }
 fn pair(a: Area) -> shape::Box2 { ((a.x, a.y), size(a)) }
 /// Where a point of something in one box lies once that fills another.
 fn moved((x, y): Point, from: Area, to: Area) -> Point { (along(x, (from.x, from.w), (to.x, to.w)), along(y, (from.y, from.h), (to.y, to.h))) }
-/// Set the cells whose places in the box `from` are among `rows`, once that fills the box `to`.
+/// Set the cells whose places in the box `from` are among `rows`, which are in order, once that fills the box `to`.
 fn stretch(rows: &[Row], from: Area, to: Area, grid: &mut Grid<bool>) {
-    let Some(area) = extent(rows) else { return };
-    let mut old = Grid::new(area, false);
-    old.set(rows, true);
     let part = grid.area;
     let columns: Vec<i32> = (part.x..part.x + part.w).map(|x| along(x, (to.x, to.w), (from.x, from.w))).collect();
     for (j, line) in grid.cells.chunks_exact_mut(part.w.max(1) as usize).enumerate() {
         let y = along(part.y + j as i32, (to.y, to.h), (from.y, from.h));
-        for (cell, x) in line.iter_mut().zip(&columns) { *cell = old.get((*x, y)).unwrap_or(false); }
+        for (_, x) in rows[rows.partition_point(|row| row.0 < y)..].iter().take_while(|row| row.0 == y) {
+            let (first, end) = (columns.partition_point(|at| *at < x.start), columns.partition_point(|at| *at < x.end));
+            line[first..end].fill(true);
+        }
     }
 }
 /// Make what was poured between lines meet them again after a resize, which leaves the lines as wide as they were: a
@@ -631,35 +866,98 @@ fn scaled(unpacked: impl Fn(Area) -> Grid<u8>, from: Area, to: Area, part: Area)
 struct Chunk {
     area: Area,
     things: Vec<(Id, Area, Arc<Thing>)>,
-    /// The SHA-256 of what each thing is, once somebody asked for the drawing's.
-    digests: OnceLock<Vec<[u8; 32]>>,
 }
 impl Chunk {
     /// After every change of its things.
     fn measure(&mut self) {
         self.area = self.things.iter().map(|t| t.1).reduce(Area::with).unwrap_or_default();
-        self.digests.take();
+    }
+}
+/// A piece of the paper, `TILE` pixels on a side: all of it one paint that starts at an anchor of the drawing, or a color
+/// for each pixel. So an area takes memory for its edge, however large it is.
+#[derive(Clone)]
+enum Piece { One(Paint, Point), Each(Canvas) }
+impl Piece {
+    fn area((i, j): Point) -> Area { Area::new(i * TILE, j * TILE, TILE, TILE) }
+    fn bare() -> Self { Self::Each(Canvas::bare(TILE as usize, TILE as usize)) }
+    /// Its pixels, to change some of them.
+    fn each(&mut self, at: Point) -> &mut Canvas {
+        if let Self::One(paint, anchor) = *self {
+            let mut canvas = Canvas::new(TILE as usize, TILE as usize);
+            let area = Self::area(at);
+            canvas.paint_rows((area.x, area.y), &all_rows(area), paint, anchor);
+            *self = Self::Each(canvas);
+        }
+        match self { Self::Each(canvas) => canvas, Self::One(..) => unreachable!("just made") }
+    }
+    fn is_bare(&self) -> bool { matches!(self, Self::Each(canvas) if canvas.is_bare()) }
+    /// Whether the pixel with that number is bare.
+    fn is_bare_at(&self, i: usize) -> bool { matches!(self, Self::Each(canvas) if canvas.cell(i).0 == BARE) }
+    /// The smallest part of it with all that is painted.
+    fn painted(&self) -> Option<Within> { match self { Self::One(..) => Some((0..TILE, 0..TILE)), Self::Each(canvas) => canvas.painted() } }
+    fn moves(&self) -> bool { match self { Self::One(paint, _) => paint.material() != 0, Self::Each(canvas) => canvas.materials().is_some_and(|cells| cells.iter().any(|&m| m != 0 && m != BARE)) } }
+    fn digest(&self) -> [u8; 32] {
+        match self {
+            Self::One(paint, (x, y)) => libpixcheck::sha256(&[&[paint.texture][..], &paint.color, &x.to_le_bytes(), &y.to_le_bytes()].concat()),
+            Self::Each(canvas) => canvas.digest(),
+        }
+    }
+    /// Paint it on a canvas with its first pixel at `corner`, as from far off, as far as an area of that reaches.
+    fn paint(&self, canvas: &mut Canvas, at: Point, corner: Point, area: Area, far: u8) {
+        let first = (at.0 * TILE >> far, at.1 * TILE >> far);
+        match self {
+            // From farther than a whole piece is one pixel.
+            Self::One(paint, anchor) => canvas.paint_rows(corner, &all_rows(Area::new(first.0, first.1, (TILE >> far).max(1), (TILE >> far).max(1)).shared(area)), *paint, (anchor.0 >> far, anchor.1 >> far)),
+            Self::Each(piece) => {
+                let (at, on) = ((first.0 - corner.0, first.1 - corner.1), within(area.moved((-corner.0, -corner.1))));
+                if far == 0 { canvas.copy(piece, at, &on); } else { canvas.copy(&piece.smaller(far.min(TILE.ilog2() as u8)), at, &on); }
+            }
+        }
+    }
+}
+/// The pieces of the paper on which something other than its paint is, by their places in `TILE`s.
+#[derive(Clone, Default)]
+struct Paper {
+    pieces: BTreeMap<Point, Arc<Piece>>,
+    /// The SHA-256 of all of them, once somebody asked for the drawing's.
+    digest: OnceLock<[u8; 32]>,
+}
+impl std::ops::Deref for Paper { type Target = BTreeMap<Point, Arc<Piece>>; fn deref(&self) -> &Self::Target { &self.pieces } }
+impl From<BTreeMap<Point, Arc<Piece>>> for Paper { fn from(pieces: BTreeMap<Point, Arc<Piece>>) -> Self { Self { pieces, digest: OnceLock::new() } } }
+impl Paper {
+    /// The pieces, to change some of them.
+    fn change(paper: &mut Arc<Self>) -> &mut BTreeMap<Point, Arc<Piece>> {
+        let paper = Arc::make_mut(paper);
+        paper.digest.take();
+        &mut paper.pieces
     }
 }
 /// Where a thing is in the order.
 type Spot = (usize, usize);
 
 /// What a drawing has. A copy shares all of it, so that a history can keep many.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Scene {
-    /// The pieces of the paper that are not white, by their places in `TILE`s.
-    paper: Arc<BTreeMap<Point, Arc<Canvas>>>,
+    /// What the paper is painted with wherever nothing else is, without an end.
+    base: Paint,
+    /// What else was painted on the paper itself.
+    paper: Arc<Paper>,
     chunks: Vec<Arc<Chunk>>,
     count: usize,
     weight: usize,
     /// The number of the last operation that this user did alone.
     last: u32,
-    /// The things that somebody in the session removed: what comes of one of them after that is nothing any more.
-    gone: Arc<BTreeSet<Id>>,
+    /// For each person the number of the last thing that they began, and whether somebody has removed it: what still
+    /// comes of that one is nothing any more. Whoever begins another has finished the one before it.
+    open: BTreeMap<u8, (u32, bool)>,
     /// The parts of a drawing that is put under this one, while not all of them are here: the thing that they would be,
     /// by the number of the first, and their bytes.
     coming: Option<(Id, Arc<Vec<Arc<[u8]>>>)>,
 }
+impl Default for Scene {
+    fn default() -> Self { Self { base: WHITE, paper: Arc::default(), chunks: Vec::new(), count: 0, weight: 0, last: 0, open: BTreeMap::new(), coming: None } }
+}
+const WHITE: Paint = Paint { texture: 0, color: [255; 3] };
 impl Scene {
     fn each(&self, area: Area) -> impl DoubleEndedIterator<Item = (Spot, &(Id, Area, Arc<Thing>))> {
         self.chunks.iter().enumerate().filter(move |(_, chunk)| chunk.area.touches(area))
@@ -670,7 +968,8 @@ impl Scene {
         self.chunks.iter().enumerate().rev().find_map(|(c, chunk)| Some((c, chunk.things.iter().rposition(|t| t.0 == id)?)))
     }
     pub fn thing(&self, id: Id) -> Option<&Arc<Thing>> { let (c, i) = self.find(id)?; Some(&self.chunks[c].things[i].2) }
-    fn push(&mut self, id: Id, thing: Thing) {
+    fn push(&mut self, id: Id, mut thing: Thing) {
+        thing.digest.take();
         if self.chunks.last().is_none_or(|chunk| chunk.things.len() >= CHUNK) { self.chunks.push(Arc::default()); }
         let chunk = Arc::make_mut(self.chunks.last_mut().expect("just made"));
         self.weight += thing.weight();
@@ -678,7 +977,8 @@ impl Scene {
         chunk.things.push((id, thing.bounds(), Arc::new(thing)));
         chunk.measure();
     }
-    fn set(&mut self, (c, i): Spot, thing: Thing) {
+    fn set(&mut self, (c, i): Spot, mut thing: Thing) {
+        thing.digest.take();
         let chunk = Arc::make_mut(&mut self.chunks[c]);
         self.weight = self.weight + thing.weight() - chunk.things[i].2.weight();
         chunk.things[i] = (chunk.things[i].0, thing.bounds(), Arc::new(thing));
@@ -702,112 +1002,227 @@ impl Scene {
         self.weight += thing.weight();
         self.count += 1;
     }
-    /// Change the paper in an area, piece by piece: each with its corner.
-    fn paper(&mut self, area: Area, new: bool, mut to: impl FnMut(&mut Canvas, Point)) {
-        let paper = Arc::make_mut(&mut self.paper);
-        for j in area.y.div_euclid(TILE)..=(area.y + area.h - 1).div_euclid(TILE) {
+    /// Paint some rows of the paper, which are in order.
+    fn paper(&mut self, rows: &[Row], paint: Paint) {
+        let all = Arc::new(Piece::One(paint, (0, 0)));
+        // By the piece's row, each of its rows once for all that lie on it.
+        for rows in rows.chunk_by(|a, b| a.0.div_euclid(TILE) == b.0.div_euclid(TILE)) {
+            let Some(area) = extent(rows) else { continue };
+            let j = area.y.div_euclid(TILE);
+            let paper = Paper::change(&mut self.paper);
             for i in area.x.div_euclid(TILE)..=(area.x + area.w - 1).div_euclid(TILE) {
-                if new { paper.entry((i, j)).or_insert_with(|| Arc::new(Canvas::new(TILE as usize, TILE as usize))); }
-                if let Some(tile) = paper.get_mut(&(i, j)) {
-                    to(Arc::make_mut(tile), (i * TILE, j * TILE));
-                    if tile.is_blank() { paper.remove(&(i, j)); }
-                }
+                let (from, to) = (i * TILE, (i + 1) * TILE);
+                if !rows.iter().any(|(_, x)| x.start < to && x.end > from) { continue; }
+                // No two of the rows have a pixel in common.
+                if rows.iter().filter(|(_, x)| x.start <= from && x.end >= to).count() == TILE as usize { paper.insert((i, j), all.clone()); continue; }
+                let piece = paper.entry((i, j)).or_insert_with(|| Arc::new(Piece::bare()));
+                Arc::make_mut(piece).each((i, j)).paint_rows((from, j * TILE), rows, paint, (0, 0));
             }
         }
     }
-    /// Paint the lowest things on the paper while there are too many. That changes no pixel.
-    fn press(&mut self) {
-        while self.count > MOST || self.weight > ROOM && self.count > 1 {
+    /// Bare some rows of the paper.
+    fn wipe(&mut self, rows: &[Row]) {
+        let Some(area) = extent(rows) else { return };
+        let met: Vec<Point> = self.pieces(area).map(|(at, _)| at).collect();
+        if met.is_empty() { return; }
+        let paper = Paper::change(&mut self.paper);
+        for at in met {
+            let Some(piece) = paper.get_mut(&at) else { continue };
+            let area = Piece::area(at);
+            // The path went by it.
+            if cut(rows, &within(area)).is_empty() { continue; }
+            Arc::make_mut(piece).each(at).wipe((area.x, area.y), rows);
+            if piece.is_bare() { paper.remove(&at); }
+        }
+    }
+    /// The pieces of the paper that touch an area, without looking for each that could.
+    fn pieces(&self, area: Area) -> impl Iterator<Item = (Point, &Arc<Piece>)> {
+        let (left, right) = (area.x.div_euclid(TILE), (area.x + area.w - 1).div_euclid(TILE));
+        let (top, foot) = (area.y.div_euclid(TILE), (area.y + area.h - 1).div_euclid(TILE));
+        let few = !area.is_empty() && i64::from(right - left + 1) * i64::from(foot - top + 1) <= self.paper.len() as i64;
+        let near = few.then(|| (top..=foot).flat_map(move |j| (left..=right).map(move |i| (i, j))).filter_map(|at| Some((at, self.paper.get(&at)?))));
+        let all = (!few && !area.is_empty()).then(|| self.paper.iter().map(|(at, tile)| (*at, tile)).filter(move |((i, j), _)| (left..=right).contains(i) && (top..=foot).contains(j)));
+        near.into_iter().flatten().chain(all.into_iter().flatten())
+    }
+    /// Paint the lowest things on the paper while there are more than `most`, or more than one that take more memory than
+    /// `room`. That changes no pixel.
+    fn press(&mut self, most: usize, room: usize) {
+        while self.count > most || self.weight > room && self.count > 1 {
             let (_, thing) = self.remove((0, 0));
-            self.paper(thing.bounds(), true, |tile, corner| {
-                for layer in thing.layers(&within(Area::new(corner.0, corner.1, TILE, TILE))) { layer.paint(tile, corner); }
-            });
-        }
-    }
-    /// Paint all that lies in an area onto a canvas with its first pixel at `corner`: the paper, and `which` of the things.
-    fn paint(&self, canvas: &mut Canvas, corner: Point, area: Area, which: impl Fn(Spot, Id) -> bool) {
-        if area.is_empty() { return; }
-        let window = within(area);
-        for j in area.y.div_euclid(TILE)..=(area.y + area.h - 1).div_euclid(TILE) {
-            for i in area.x.div_euclid(TILE)..=(area.x + area.w - 1).div_euclid(TILE) {
-                let tile = Area::new(i * TILE, j * TILE, TILE, TILE);
-                match self.paper.get(&(i, j)) {
-                    Some(piece) => {
-                        let on = within(area.moved((-corner.0, -corner.1)));
-                        canvas.copy(piece, (tile.x - corner.0, tile.y - corner.1), &on);
+            let pieces = Paper::change(&mut self.paper);
+            // A row of pieces at a time.
+            let bounds = thing.bounds();
+            for j in bounds.y.div_euclid(TILE)..=(bounds.y + bounds.h - 1).div_euclid(TILE) {
+                let mut rows: BTreeMap<i32, Vec<Row>> = BTreeMap::new();
+                for (y, x) in thing.painted(Area::new(bounds.x, j * TILE, bounds.w, TILE)) {
+                    for i in x.start.div_euclid(TILE)..=(x.end - 1).div_euclid(TILE) { rows.entry(i).or_default().push((y, x.start.max(i * TILE)..x.end.min((i + 1) * TILE))); }
+                }
+                for (i, rows) in rows {
+                    let at = (i, j);
+                    let area = Piece::area(at);
+                    let layers = thing.layers(&within(area));
+                    if let Some(Layer::Rows { paint, anchor, rows }) = layers.last() {
+                        if many(rows) == pixels(area) { pieces.insert(at, Arc::new(Piece::One(*paint, if paint.is_plain() { (0, 0) } else { *anchor }))); continue; }
                     }
-                    None => {
-                        let part = tile.shared(area);
-                        let rows: Vec<Row> = (part.y..part.y + part.h).map(|y| (y, part.x..part.x + part.w)).collect();
-                        canvas.paint_rows(corner, &rows, Paint::plain([255; 3]), (0, 0));
-                    }
+                    let old = pieces.entry(at).or_insert_with(|| Arc::new(Piece::bare()));
+                    // As it shows on the paper: the soft edge of a letter has some of that.
+                    let mut shown = Canvas::new(TILE as usize, TILE as usize);
+                    shown.paint_rows((area.x, area.y), &all_rows(area), self.base, (0, 0));
+                    old.paint(&mut shown, at, (area.x, area.y), area, 0);
+                    for layer in layers { layer.paint(&mut shown, (area.x, area.y)); }
+                    let old = Arc::make_mut(old).each(at);
+                    for (y, x) in rows { old.copy(&shown, (0, 0), &(x.start - area.x..x.end - area.x, y - area.y..y - area.y + 1)); }
                 }
             }
         }
-        for (spot, (id, _, thing)) in self.each(area) {
-            if !which(spot, *id) { continue; }
-            for layer in thing.layers(&window) { layer.paint(canvas, corner); }
+    }
+    /// Paint all that lies in an area onto a canvas with its first pixel at `corner`. The places are those that `from` has.
+    fn paint(&self, canvas: &mut Canvas, corner: Point, area: Area, from: Far) {
+        self.paint_things(canvas, corner, area, from, Cover::new(area), self.each(near(area, from.far)).rev().map(|(_, (.., thing))| &**thing));
+    }
+    /// Paint the paper and some things, which come with the topmost first, but for what `cover` hides already.
+    fn paint_things<'a>(&self, canvas: &mut Canvas, corner: Point, area: Area, from: Far, mut cover: Cover, things: impl Iterator<Item = &'a Thing>) {
+        if area.is_empty() { return; }
+        // Until nothing below shows: where much was drawn over much, that is soon.
+        let mut shown = Vec::new();
+        for thing in things {
+            if cover.is_full() { break; }
+            cover.keep(layers(thing, area, from), &mut shown);
+        }
+        if !cover.is_full() {
+            canvas.paint_rows(corner, &all_rows(area), self.base, (0, 0));
+            self.paint_pieces(canvas, corner, area, from.far);
+        }
+        for layer in shown.iter().rev() { layer.paint(canvas, corner); }
+    }
+    fn paint_pieces(&self, canvas: &mut Canvas, corner: Point, area: Area, far: u8) {
+        for (at, piece) in self.pieces(near(area, far)) { piece.paint(canvas, at, corner, area, far); }
+    }
+    /// The bytes that it takes beside another one, which shares most of it: its paper, its things, and their pictures.
+    fn beside(&self, other: &Self) -> usize {
+        let paper = if Arc::ptr_eq(&other.paper, &self.paper) { 0 } else {
+            // Its list of pieces is its own, too.
+            self.paper.iter().map(|(at, piece)| 32 + match &**piece { Piece::Each(canvas) if other.paper.get(at).is_none_or(|old| !Arc::ptr_eq(old, piece)) => canvas.bytes(), _ => 0 }).sum()
+        };
+        let first = self.chunks.iter().zip(&other.chunks).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        let last = self.chunks[first..].iter().rev().zip(other.chunks[first..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        let things = |scene: &Self| -> Vec<Arc<Thing>> { scene.chunks[first..scene.chunks.len() - last].iter().flat_map(|chunk| &chunk.things).map(|thing| thing.2.clone()).collect() };
+        let picture = |thing: &Thing| if let Form::Picture(image) = &thing.form { Some(image.clone()) } else { None };
+        let theirs = things(other);
+        let (known, pictures): (BTreeSet<_>, BTreeSet<_>) = (theirs.iter().map(Arc::as_ptr).collect(), theirs.iter().filter_map(|thing| picture(thing)).map(|image| Arc::as_ptr(&image)).collect());
+        paper + things(self).iter().filter(|thing| !known.contains(&Arc::as_ptr(thing)))
+            .map(|thing| thing.weight() + picture(thing).filter(|image| !pictures.contains(&Arc::as_ptr(image))).map_or(0, |image| image.bytes())).sum::<usize>()
+    }
+}
+/// How a drawing is looked at: a pixel stands for a square of 2 to the power of `far`, and no line is thinner than `least`
+/// of them.
+#[derive(Clone, Copy, PartialEq)]
+struct Far { far: u8, least: u8 }
+const TRUE_SIZE: Far = Far { far: 0, least: 1 };
+/// Which pixels of an area something hides that is wholly opaque there.
+struct Cover { area: Area, cells: Vec<bool>, left: usize }
+impl Cover {
+    fn new(area: Area) -> Self { let n = pixels(area) as usize; Self { area, cells: vec![false; n], left: n } }
+    fn is_full(&self) -> bool { self.left == 0 }
+    /// Add those of a thing's layers that show, the topmost first, and hide what is under them.
+    fn keep(&mut self, layers: Vec<Layer>, to: &mut Vec<Layer>) {
+        for layer in layers.into_iter().rev() {
+            let (Layer::Rows { rows, .. } | Layer::Colors { rows, .. }) = &layer else { to.push(layer); continue };
+            let before = self.left;
+            each_part(self.area, rows, |part| for cell in &mut self.cells[part] { self.left -= usize::from(!std::mem::replace(cell, true)); });
+            if self.left < before { to.push(layer); }
         }
     }
-    /// The bytes of the paper that `before` does not share.
-    fn paper_bytes(&self, before: Option<&Self>) -> usize {
-        self.paper.iter().filter(|(at, tile)| before.and_then(|b| b.paper.get(at)).is_none_or(|old| !Arc::ptr_eq(old, tile))).map(|(_, tile)| Canvas::bytes(tile)).sum()
-    }
+}
+/// The part of the drawing that an area shows from far off, with what is no thinner than a pixel or two there.
+fn near(a: Area, far: u8) -> Area { Area::new(a.x << far, a.y << far, a.w << far, a.h << far).wider(4 << far) }
+/// What a thing paints in an area as from far off.
+fn layers(thing: &Thing, area: Area, from: Far) -> Vec<Layer> {
+    if from == TRUE_SIZE { return thing.layers(&within(area)); }
+    // What was poured into a thing and erased from it takes long to find, and is the same for all areas.
+    if thing.marks.is_empty() { return thing.far_off(from).layers(&within(area)); }
+    let (of, small) = thing.small.get_or_init(|| (from, Arc::new(thing.far_off(from))));
+    if *of == from { small.layers(&within(area)) } else { thing.far_off(from).layers(&within(area)) }
 }
 
-/// A drawing: what a window shows of it, and what it has.
-#[derive(Clone)]
+/// A drawing.
+#[derive(Clone, Default)]
 pub struct Drawing {
-    canvas: Canvas,
     scene: Scene,
-    /// Where the canvas's first pixel lies on the drawing.
-    corner: Point,
-    /// `state`, once somebody asked for it.
+    /// `state` and `used`, once somebody asked for them.
     state: OnceLock<[u8; 32]>,
-}
-impl std::ops::Deref for Drawing {
-    type Target = Canvas;
-    fn deref(&self) -> &Canvas { &self.canvas }
+    used: OnceLock<Option<Area>>,
 }
 impl Kept for Drawing {
-    fn canvas(&self) -> &Canvas { &self.canvas }
-    fn grow(&mut self, width: usize, height: usize) { self.grow(width, height); }
-    fn bytes(&self, before: Option<&Self>) -> usize { Canvas::bytes(&self.canvas) + self.scene.paper_bytes(before.map(|b| &b.scene)) }
-    fn state(&self) -> [u8; 32] { self.state() }
+    fn beside(&self, other: &Self) -> usize { self.scene.beside(&other.scene) }
 }
 impl Drawing {
-    pub fn new(width: usize, height: usize) -> Self { Self { canvas: Canvas::new(width, height), scene: Scene::default(), corner: (0, 0), state: OnceLock::new() } }
-    pub fn canvas(&self) -> &Canvas { &self.canvas }
-    /// Whether anything on it can be taken, or something on its paper moves from where it was drawn.
-    pub fn has_things(&self) -> bool { self.scene.count > 0 || self.canvas.has_anchors() }
-    /// Whether nothing is on it, also nothing that is as white as the paper.
-    pub fn is_empty(&self) -> bool { self.scene.count == 0 && self.scene.paper.is_empty() }
-    /// The part of the drawing that the canvas is.
-    pub fn picture(&self) -> Area { let (w, h) = self.canvas.dimensions(); Area::new(self.corner.0, self.corner.1, w as i32, h as i32) }
-    pub fn grow(&mut self, width: usize, height: usize) {
-        let (w, h) = self.canvas.dimensions();
-        self.canvas.grow(width, height);
-        // Things can lie partly beyond the old edge.
-        let all = self.picture();
-        for new in [Area::new(all.x + w as i32, all.y, all.w - w as i32, all.h), Area::new(all.x, all.y + h as i32, all.w, all.h - h as i32)] { self.again(new); }
+    /// A picture from elsewhere on white paper, as a thing that can be moved.
+    pub fn of_picture(image: Image) -> Option<Self> {
+        let mut drawing = Self::default();
+        let (w, h) = image.size();
+        let thing = Thing::picture(image, Area::new(0, 0, w, h))?;
+        drawing.scene.last = 1;
+        drawing.scene.push(Id { peer: BEFORE, local: 1 }, thing);
+        Some(drawing)
     }
-    /// The canvas as all of its things and the paper give it.
-    #[cfg(test)]
-    #[allow(dead_code)] // Only the tests of the drawing itself compare with it.
-    pub fn render(&self) -> Canvas {
-        let mut canvas = Canvas::new(self.canvas.dimensions().0, self.canvas.dimensions().1);
-        self.scene.paint(&mut canvas, self.corner, self.picture(), |_, _| true);
-        canvas
+    /// What the paper is painted with where nothing else is.
+    pub fn base(&self) -> Paint { self.scene.base }
+    /// Whether it is as a new one: white paper with nothing on it, not even what is as white as that.
+    pub fn is_empty(&self) -> bool { self.scene.count == 0 && self.scene.paper.is_empty() && self.scene.base == WHITE }
+    /// Whether there is nothing to see or to save: the paper is as in a new drawing, and all that was drawn is wiped out.
+    pub fn is_bare(&self) -> bool {
+        self.scene.base == WHITE && !self.scene.paper.values().any(|tile| tile.painted().is_some()) && !self.scene.chunks.iter().flat_map(|chunk| &chunk.things).any(|(_, _, thing)| thing.extent().is_some())
     }
-    /// Paint an area again.
-    fn again(&mut self, area: Area) {
-        let area = area.shared(self.picture());
-        self.scene.paint(&mut self.canvas, self.corner, area, |_, _| true);
+    /// The smallest area with everything that is drawn, also what is as white as the paper; `None` while nothing is.
+    pub fn used(&self) -> Option<Area> {
+        *self.used.get_or_init(|| {
+            let mut all: Option<Area> = None;
+            for ((i, j), tile) in self.scene.paper.iter() {
+                let area = Area::new(i * TILE, j * TILE, TILE, TILE);
+                if all.is_some_and(|all| all.shared(area) == area) { continue; }
+                let Some((x, y)) = tile.painted() else { continue };
+                let part = Area::new(area.x + x.start, area.y + y.start, x.end - x.start, y.end - y.start);
+                all = Some(all.map_or(part, |all| all.with(part)));
+            }
+            // The outermost ones first, for nearly all others to lie within these.
+            let things: Vec<&(Id, Area, Arc<Thing>)> = self.scene.chunks.iter().flat_map(|chunk| &chunk.things).collect();
+            let far = [things.iter().min_by_key(|t| t.1.x), things.iter().min_by_key(|t| t.1.y), things.iter().max_by_key(|t| t.1.x + t.1.w), things.iter().max_by_key(|t| t.1.y + t.1.h)];
+            for (_, bounds, thing) in far.into_iter().flatten().chain(&things) {
+                if all.is_some_and(|all| all.shared(*bounds) == *bounds) { continue; }
+                if let Some(part) = thing.extent() { all = Some(all.map_or(part, |all| all.with(part))); }
+            }
+            all
+        })
     }
-    /// The canvas without some things.
-    pub fn lifted(&self, but: &[Id]) -> Canvas {
-        let mut canvas = self.canvas.clone();
-        for area in but.iter().filter_map(|id| self.scene.thing(*id)).map(|thing| thing.bounds().shared(self.picture())) { self.scene.paint(&mut canvas, self.corner, area, |_, id| !but.contains(&id)); }
+    /// Whether any of it moves.
+    pub fn moves(&self) -> bool {
+        let kind = |paint: Paint| paint.material() != 0;
+        let inks = |thing: &Thing| {
+            let marks = thing.marks.iter().filter_map(|mark| match &mark.what { What::Pour { ink, .. } => Some(*ink), _ => None });
+            marks.chain([thing.line, thing.inside, thing.edge.map(|(_, ink)| ink)].into_iter().flatten()).any(|ink| kind(ink.paint))
+        };
+        kind(self.scene.base) || self.scene.chunks.iter().flat_map(|chunk| &chunk.things).any(|(_, _, thing)| inks(thing))
+            || self.scene.paper.values().any(|piece| piece.moves())
+    }
+    /// The box of the thing, or the piece of the paper, that is nearest to a place.
+    pub fn nearest(&self, at: Point) -> Option<Area> {
+        let away = |a: &Area| {
+            let of = |at: i32, from: i32, size: i32| i64::from((from - at).max(at - from - size + 1).max(0));
+            let (x, y) = (of(at.0, a.x, a.w), of(at.1, a.y, a.h));
+            x * x + y * y
+        };
+        let pieces = self.scene.paper.keys().map(|(i, j)| Area::new(i * TILE, j * TILE, TILE, TILE));
+        self.scene.chunks.iter().flat_map(|chunk| &chunk.things).map(|thing| thing.1).chain(pieces).min_by_key(away)
+    }
+    /// Whether anything can show in an area, by the boxes of what is drawn.
+    pub fn reaches(&self, area: Area) -> bool { self.scene.each(area).next().is_some() || self.scene.pieces(area).next().is_some() }
+    /// The pixels of a part of it.
+    pub fn part(&self, area: Area) -> Canvas { self.part_from(area, 0) }
+    /// The same seen from so far off that a pixel stands for a square of 2 to the power of `far`, by its places there.
+    pub fn part_from(&self, area: Area, far: u8) -> Canvas {
+        let mut canvas = Canvas::far_off(area.w.max(0) as usize, area.h.max(0) as usize, far);
+        self.scene.paint(&mut canvas, (area.x, area.y), area, Far { far, least: 1 });
         canvas
     }
 
@@ -818,7 +1233,10 @@ impl Drawing {
     }
     /// Do an operation: `id` is who did it, and its number among what they did.
     pub fn act(&mut self, id: Id, op: &DrawOp) {
-        self.state.take();
+        self.changes();
+        // The number of the operation that began what this one goes on with.
+        let begins = id.local.wrapping_sub(match op { DrawOp::Stroke { part, .. } | DrawOp::Letters { part, .. } => *part, _ => 0 });
+        if self.scene.open.get(&id.peer).is_none_or(|open| open.0 != begins) { self.scene.open.insert(id.peer, (begins, false)); }
         match op {
             DrawOp::Stroke { tool: 6, look, points, .. } => self.erase(points, look.width),
             DrawOp::Stroke { part, look, points, .. } => match self.begun(id, *part) {
@@ -834,53 +1252,21 @@ impl Drawing {
             },
             DrawOp::Fill { at, paint, .. } => self.pour(*at, (*paint).into()),
             DrawOp::Change { thing, change } => {
-                if *change == Change::Remove && thing.peer != BEFORE { Arc::make_mut(&mut self.scene.gone).insert(*thing); }
+                if *change == Change::Remove { if let Some(open) = self.scene.open.get_mut(&thing.peer).filter(|open| open.0 == thing.local) { open.1 = true; } }
                 let Some(spot) = self.scene.find(*thing) else { return };
-                let old = self.scene.chunks[spot.0].things[spot.1].2.clone();
-                let after = old.changed(change);
-                let areas = [Some(old.bounds()), after.as_ref().map(Thing::bounds)];
-                match (after, change) {
-                    (Some(new), _) => self.scene.set(spot, new),
-                    (None, Change::Remove) => { self.scene.remove(spot); }
-                    _ => return,
-                }
-                match areas {
-                    [Some(a), Some(b)] if a.wider(1).touches(b) => self.again(a.with(b)),
-                    areas => for area in areas.into_iter().flatten() { self.again(area); },
+                match self.scene.chunks[spot.0].things[spot.1].2.changed(change) {
+                    Some(new) => self.scene.set(spot, new),
+                    None if *change == Change::Remove => { self.scene.remove(spot); }
+                    None => {}
                 }
             }
-            DrawOp::Clear => {
-                self.scene = Scene { last: self.scene.last, ..Scene::default() };
-                self.canvas.clear();
-            }
+            DrawOp::Clear => self.scene = Scene { last: self.scene.last, ..Scene::default() },
             DrawOp::Put { part, rest, bytes, .. } => self.put(id, *part, *rest, bytes),
             DrawOp::Begin { .. } | DrawOp::Undo => {}
         }
-        self.scene.press();
+        self.scene.press(MOST, ROOM);
     }
-    /// All things become paper. That changes no pixel.
-    fn press(&mut self) {
-        /// So many pieces of the paper, each way, are painted at once: a thing that lies on many is worked out once for them.
-        const BLOCK: i32 = 16;
-        let mut touched: BTreeMap<Point, BTreeSet<Point>> = BTreeMap::new();
-        let places = |from: i32, size: i32| from.div_euclid(TILE)..=(from + size - 1).div_euclid(TILE);
-        for (_, area, _) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) {
-            for j in places(area.y, area.h) { for i in places(area.x, area.w) { touched.entry((i.div_euclid(BLOCK), j.div_euclid(BLOCK))).or_default().insert((i, j)); } }
-        }
-        let mut paper = (*self.scene.paper).clone();
-        for ((x, y), tiles) in touched {
-            let side = BLOCK * TILE;
-            let area = Area::new(x * side, y * side, side, side);
-            let mut block = Canvas::new(side as usize, side as usize);
-            self.scene.paint(&mut block, (area.x, area.y), area, |_, _| true);
-            for (i, j) in tiles {
-                let mut tile = Canvas::new(TILE as usize, TILE as usize);
-                tile.copy(&block, (area.x - i * TILE, area.y - j * TILE), &(0..TILE, 0..TILE));
-                if tile.is_blank() { paper.remove(&(i, j)); } else { paper.insert((i, j), Arc::new(tile)); }
-            }
-        }
-        self.scene = Scene { paper: Arc::new(paper), chunks: Vec::new(), count: 0, weight: 0, ..self.scene.clone() };
-    }
+    fn changes(&mut self) { (self.state, self.used) = Default::default(); }
     /// Take a part of the drawing `bytes` (`Self::to_bytes`), and with the last one put that under all that is here: the
     /// things, and what was poured on the paper. One that is none, or that lacks a part, puts nothing there.
     fn put(&mut self, id: Id, part: u32, rest: Rest, bytes: &Arc<[u8]>) {
@@ -890,41 +1276,35 @@ impl Drawing {
         if parts.iter().map(|part| part.len()).sum::<usize>() + bytes.len() > wire::MAX_PUT { return; }
         Arc::make_mut(&mut parts).push(bytes.clone());
         if rest == Rest::More { self.scene.coming = Some((first, parts)); return; }
-        let Some(mut put) = Self::from_bytes(1, 1, &parts.concat(), None) else { return };
-        if rest == Rest::Paper { put.press(); }
+        let Some((Self { scene: mut put, .. }, _)) = Self::from_bytes(pack::LAYOUT, &parts.concat(), None) else { return };
+        if rest == Rest::Paper { put.press(0, 0); }
         // The numbers of its things are the same on every side, and far from those of what is drawn with a tool.
         let mut next = local.wrapping_mul(MOST as u32 + 1);
-        let mut chunks = put.scene.chunks;
-        for chunk in &mut chunks { for thing in &mut Arc::make_mut(chunk).things { next = next.wrapping_add(1); thing.0 = Id { peer: id.peer, local: next | 1 << 31 }; } }
-        chunks.append(&mut self.scene.chunks);
-        self.scene.chunks = chunks;
-        self.scene.count += put.scene.count;
-        self.scene.weight += put.scene.weight;
-        let paper = Arc::make_mut(&mut put.scene.paper);
-        for (at, over) in self.scene.paper.iter() {
-            let Some(tile) = paper.get_mut(at) else { paper.insert(*at, over.clone()); continue };
-            let tile = Arc::make_mut(tile);
-            over.each_run(None, |run| {
-                let paint = if run.material != 0 { Paint::moving(run.material, run.color) } else { (run.color != [255; 3]).then_some(Paint::plain(run.color)) };
+        for chunk in &mut put.chunks { for thing in &mut Arc::make_mut(chunk).things { next = next.wrapping_add(1); thing.0 = Id { peer: id.peer, local: next | 1 << 31 }; } }
+        put.chunks.append(&mut self.scene.chunks);
+        // Somebody has painted all of the paper meanwhile, or else some of it.
+        if self.scene.base != WHITE { (put.base, put.paper) = (self.scene.base, Arc::default()); }
+        let paper = Paper::change(&mut put.paper);
+        for (at, piece) in self.scene.paper.iter() {
+            let (Some(tile), Piece::Each(over)) = (paper.get_mut(at), &**piece) else { paper.insert(*at, piece.clone()); continue };
+            let tile = Arc::make_mut(tile).each(*at);
+            over.each_run(None, |run| if run.material != BARE {
                 let (x, y) = (run.x as i32, run.y as i32);
-                if let Some(paint) = paint { tile.paint_rows((0, 0), &[(y, x..x + run.width as i32)], paint, run.anchor); }
+                tile.copy(over, (0, 0), &(x..x + run.width as i32, y..y + 1));
             });
         }
-        self.scene.paper = put.scene.paper;
-        self.again(self.picture());
+        self.scene = Scene { chunks: put.chunks, base: put.base, paper: put.paper, count: self.scene.count + put.count, weight: self.scene.weight + put.weight, ..self.scene.clone() };
     }
     /// The thing that an operation begins or goes on with, and where that is: `None` once somebody has removed it. One
     /// that was erased meanwhile, or that has become paper, begins again under its number, for the rest to be one thing.
     fn begun(&self, id: Id, part: u32) -> Option<(Id, Option<Spot>)> {
         if part == 0 { return Some((id, None)); }
         let first = Id { local: id.local.checked_sub(part)?, ..id };
-        (!self.scene.gone.contains(&first)).then(|| (first, self.scene.find(first)))
+        (!self.scene.open.get(&id.peer).is_some_and(|open| *open == (first.local, true))).then(|| (first, self.scene.find(first)))
     }
     /// Put a new thing on top of all others.
     fn add(&mut self, id: Id, thing: Option<Thing>) {
-        let Some(thing) = thing else { return };
-        for layer in thing.layers(&within(self.picture())) { layer.paint(&mut self.canvas, self.corner); }
-        self.scene.push(id, thing);
+        if let Some(thing) = thing { self.scene.push(id, thing); }
     }
     fn go_on(&mut self, spot: Spot, more: &[Point]) {
         let old = &self.scene.chunks[spot.0].things[spot.1].2;
@@ -936,36 +1316,30 @@ impl Drawing {
         new.marks = old.marks.clone();
         new.keep_marks(old.to);
         (new.line, new.edge, new.whole, new.shift) = (old.line, old.edge, old.whole, old.shift);
-        let area = old.bounds().with(new.bounds());
         self.scene.set(spot, new);
-        self.again(area);
     }
     fn write_on(&mut self, spot: Spot, area: Area, coverage: &Arc<[u8]>) {
         let old = &self.scene.chunks[spot.0].things[spot.1].2;
         let Form::Letters(parts) = &old.form else { return };
-        let mut new = Thing { form: Form::Letters(parts.iter().cloned().chain([(area, coverage.clone())]).collect()), made: OnceLock::new(), ..(**old).clone() };
+        let mut new = Thing { form: Form::Letters(parts.iter().cloned().chain([(area, coverage.clone())]).collect()), ..(**old).clone() }.renewed();
         new.from = old.from.with(area);
         // The new part is as much larger as the first ones are by now.
         let (first, last) = (moved((new.from.x, new.from.y), old.from, old.to), moved((new.from.x + new.from.w - 1, new.from.y + new.from.h - 1), old.from, old.to));
         new.to = Area::new(first.0, first.1, last.0 + 1 - first.0, last.1 + 1 - first.1);
         new.keep_marks(old.to);
-        let area = old.bounds().with(new.bounds());
-        self.scene.set(spot, new);
-        self.again(area);
+        if fits(new.to) { self.scene.set(spot, new); }
     }
     /// Bare the paper along a path, and take that from every thing there.
     fn erase(&mut self, points: &Arc<[Point]>, width: u8) {
         let Some(area) = Area::round(points.iter().copied()).map(|a| a.wider(i32::from(width) + 1)) else { return };
-        let white = Paint::plain([255; 3]);
-        let rows = shape::stroke(points, width.into(), white, &within(area));
-        let met: Vec<(Spot, Thing)> = self.scene.each(area).filter(|(_, (_, _, thing))| thing.layers(&within(area)).iter().any(|layer| layer.meets(&rows)))
+        let rows = shape::stroke(points, width.into(), WHITE, &within(area));
+        let met: Vec<(Spot, Thing)> = self.scene.each(area).filter(|(_, (_, _, thing))| thing.meets(area, &rows))
             .map(|(spot, (_, _, thing))| (spot, thing.with(Mark { base: thing.to, what: What::Cut { points: points.clone(), width } }))).collect();
         // From the last on, for the places of those before it to stay.
         for (spot, thing) in met.into_iter().rev() {
             if thing.shows() { self.scene.set(spot, thing); } else { self.scene.remove(spot); }
         }
-        self.scene.paper(area, false, |tile, corner| tile.paint_rows(corner, &rows, white, (0, 0)));
-        self.canvas.paint_rows(self.corner, &rows, white, (0, 0));
+        self.scene.wipe(&rows);
     }
 
     /// The topmost thing that shows within `near` pixels of a place, the nearer the better.
@@ -980,7 +1354,7 @@ impl Drawing {
     pub fn around(&self, at: Point) -> Option<Id> {
         let spot = Area::new(at.0, at.1, 1, 1);
         self.scene.each(spot).rev().find(|(_, (_, _, thing))| match &thing.form {
-            Form::Letters(_) => true,
+            Form::Letters(_) | Form::Picture(_) => true,
             Form::Shape(3 | 4 | 9, _) => thing.path((0, 0)).is_some_and(|path| !path.inside(&within(spot)).is_empty()),
             _ => false,
         }).map(|(_, (id, ..))| *id)
@@ -995,6 +1369,6 @@ impl Drawing {
             for thing in &mut Arc::make_mut(chunk).things { next += 1; thing.0 = Id { peer: BEFORE, local: next }; }
         }
         self.scene.last = next;
-        self.scene.gone = Arc::default();
+        self.scene.open.clear();
     }
 }

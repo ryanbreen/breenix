@@ -1,13 +1,13 @@
 //! Transport-independent host sequencing for collaboration sessions.
 extern crate alloc;
-use crate::{sheets::{Sheets, REPLACED}, wire::{self, DrawOp, Message, Picture, Presence}, Live};
+use crate::{sheets::{Sheets, REPLACED}, wire::{self, DrawOp, Message, Presence, Sight}, Live};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
 /// for the pointers and the textures, version 3 for text and the hand that pulls, version 4 for
-/// lines of any width, polygons, and filled shapes, version 5 for a drawing that knows its things, and version 6 for
-/// templates of one's own.
-pub const VERSION: u16 = 6;
+/// lines of any width, polygons, and filled shapes, version 5 for a drawing that knows its things, version 6 for
+/// templates of one's own. Version 7 is for a drawing without an end.
+pub const VERSION: u16 = 7;
 
 /// Why a join with version `theirs` is refused, for its user to read.
 pub fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
@@ -48,7 +48,8 @@ struct Connection {
 
 /// Owns protocol state only; callers send frames and perform requested closes.
 pub struct HostCore {
-    picture: Picture,
+    /// Where the host looks, for whoever joins to begin there.
+    pub sight: Sight,
     connections: BTreeMap<u32, Connection>,
     global: u64,
     host_local: u32,
@@ -60,15 +61,14 @@ pub struct HostCore {
     session_name: Option<Vec<u8>>,
 }
 
+impl Default for HostCore {
+    fn default() -> Self { Self::with_drawing(Vec::new()) }
+}
 impl HostCore {
-    pub fn new(picture: Picture) -> Self {
-        Self::with_drawing(picture, Vec::new())
-    }
-
-    pub fn with_drawing(picture: Picture, base: Vec<u8>) -> Self {
+    pub fn with_drawing(base: Vec<u8>) -> Self {
         assert!(u32::try_from(base.len()).is_ok(), "canvas too large");
         Self {
-            picture,
+            sight: Sight::default(),
             connections: BTreeMap::new(),
             global: 0,
             host_local: 0,
@@ -82,8 +82,8 @@ impl HostCore {
     }
 
     /// Socket sessions defer snapshot and log production to their bounded queues.
-    pub fn session(picture: Picture, base: Vec<u8>, name: Vec<u8>) -> Self {
-        let mut host = Self::with_drawing(picture, base);
+    pub fn session(base: Vec<u8>, name: Vec<u8>) -> Self {
+        let mut host = Self::with_drawing(base);
         host.session_name = Some(name);
         host
     }
@@ -214,9 +214,7 @@ impl HostCore {
                     conn,
                     Message::Welcome {
                         peer,
-                        corner: (self.picture.0.x, self.picture.0.y),
-                        width: self.picture.0.w as u32,
-                        height: self.picture.0.h as u32,
+                        sight: self.sight,
                         bytes: self.base.len() as u32,
                     },
                     out,
@@ -295,7 +293,7 @@ impl HostCore {
             }
             (Some(peer), Message::Presence { presence, .. }) => {
                 Self::frame(conn, Message::Seen { peer }, out);
-                if self.picture.takes_presence(&presence) {
+                if presence.valid() {
                     self.show(Some(conn), peer, presence.clone(), out);
                     out.push(Output::Event(Event::Presence { peer, presence }));
                 }
@@ -369,7 +367,7 @@ impl HostCore {
     }
 
     fn refusal(&mut self, peer: u8, op: &DrawOp) -> Option<&'static [u8]> {
-        if !self.picture.takes(op) {
+        if !op.valid() {
             return Some(b"invalid-coords");
         }
         if *op == DrawOp::Undo && self.live.depth(peer) == 0 {

@@ -36,6 +36,14 @@ mod interface_checks;
 mod fragment;
 #[path = "../../../kernel/src/net/pmtu.rs"]
 mod pmtu;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/ip.rs"]
+pub mod ip;
+/// What the path MTUs and their addresses read of IPv6's.
+mod ipv6 {
+    pub const MIN_MTU: usize = 1280;
+    pub type Addr = [u8; 16];
+}
 #[allow(dead_code)] // The packet sockets use the rest.
 #[path = "../../../kernel/src/net/link_layer.rs"]
 mod link_layer;

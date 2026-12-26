@@ -6,6 +6,7 @@
 //! the card itself only ever opens it.
 use super::{canvas::Canvas, file_io, scene::Drawing, libgfx, shelf::{Look, Own, Shelf}, templates::{Template, TEMPLATES}, text::Faces};
 use libbui::{input::{InputState, Key, KeyInput}, shortcut::Shortcut, text, tree::{Flag, Node, Role}, widget::{button::Button, context_menu::ContextMenu, dialog::{centered, draw_backdrop, draw_panel, Kind}, menu_panel::{MenuEvent, MenuItem}, scroll_bar::ScrollBar, scroll_view::ScrollView, Widget}, Rect, Theme};
+use libcollab::wire::Area;
 use libgfx::{blit::{self, Source, Texture}, color::Color, surface::Surface};
 use std::path::PathBuf;
 
@@ -333,8 +334,9 @@ impl Pictures {
 /// A template's picture in that size, as a PNG: drawn larger, as it opens, and then each pixel the mean of the ones it stands for.
 fn small(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Result<Vec<u8>, String> {
     let by = DRAWN.div_ceil(w);
-    let drawn = (w * by, h * by);
-    shrink(&picture(template, drawn, faces).still(), drawn, (w, h)).ok_or("template picture: size")?
+    let (from_w, from_h) = (w * by, h * by);
+    let still = picture(template, (from_w, from_h), faces).part(Area::new(0, 0, from_w as i32, from_h as i32)).still();
+    shrink(&still, (from_w, from_h), (w, h)).ok_or("template picture: size")?
 }
 /// Those pixels in a smaller size, or a larger one, each the mean of the ones it stands for, as a PNG.
 pub fn shrink(still: &[u8], (from_w, from_h): (usize, usize), (w, h): (usize, usize)) -> Option<Result<Vec<u8>, String>> {
@@ -348,11 +350,12 @@ pub fn shrink(still: &[u8], (from_w, from_h): (usize, usize), (w, h): (usize, us
             rgb.extend(sums.map(|sum| (sum / (rows.len() * columns.len())) as u8));
         }
     }
-    Some(file_io::encode("small.png", &Canvas::from_pixels(w, h, &rgb)?.into()))
+    let small = Drawing::of_picture(Canvas::from_pixels(w, h, &rgb)?.into())?;
+    Some(file_io::encode("small.png", &small, file_io::Look::default()))
 }
-/// A template on paper of that size.
+/// A template on a piece of paper of that size.
 pub fn picture(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Drawing {
-    let mut drawing = Drawing::new(w, h);
-    for op in template.ops((w, h), faces) { drawing.act_alone(&op); }
+    let mut drawing = Drawing::default();
+    for op in template.ops(Area::new(0, 0, w as i32, h as i32), faces) { drawing.act_alone(&op); }
     drawing
 }

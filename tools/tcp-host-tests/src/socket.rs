@@ -2,8 +2,12 @@
 //! peer. Other protocol adapters, FD lookup and sleeping are outside this fixture.
 #![allow(dead_code)]
 
+#[path = "../../../kernel/src/socket/addr6.rs"]
+pub mod addr6;
 #[path = "../../../kernel/src/socket/control.rs"]
 pub mod control;
+#[path = "../../../kernel/src/socket/datagram.rs"]
+pub mod datagram;
 #[path = "../../../kernel/src/socket/object.rs"]
 pub mod object;
 #[path = "../../../kernel/src/socket/opts.rs"]
@@ -14,11 +18,13 @@ pub mod owner;
 pub mod tcp;
 
 pub mod addr {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum SockAddr {
         Unspec,
+        UnspecInet { addr: [u8; 4], port: u16 },
         Unix,
         Inet { addr: [u8; 4], port: u16 },
+        Inet6 { addr: [u8; 16], port: u16, scope_id: u32 },
     }
     /// `from` points to a `SockAddr`, or is 0 for memory that cannot be read.
     pub fn read_sockaddr(from: u64, _: u32, _: u16) -> Result<SockAddr, i32> {
@@ -195,9 +201,6 @@ pub mod icmp {
     }
 }
 
-pub mod datagram {
-    pub const MSG_ERRQUEUE: u32 = 0x2000;
-}
 
 pub mod packet {
     pub type PacketSock = super::UnusedProtocol<false>;

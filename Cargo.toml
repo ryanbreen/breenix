@@ -215,9 +215,6 @@ name = "breengel_census_test"
 name = "breengel_gpu_only"
 
 [[test]]
-name = "bssh_auth_close_structure"
-
-[[test]]
 name = "bsh_path"
 
 [[test]]
