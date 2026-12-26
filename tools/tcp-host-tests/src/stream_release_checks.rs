@@ -92,6 +92,8 @@ fn segment(port: u16, seq: u32, ack: u32, flags: u8, payload: &[u8]) {
         dst_ip: LOCAL_IP,
         link: crate::net::interface::Link::Ethernet,
         payload: &wire,
+        ttl: 64,
+        tos: 0,
     };
     handle_tcp(&ip, wire.as_slice());
     drain_deferred_tx();

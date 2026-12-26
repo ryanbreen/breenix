@@ -128,6 +128,8 @@ fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
         dst_ip: net::LOCAL_IP,
         link: crate::net::interface::Link::Ethernet,
         payload: &[],
+        ttl: 64,
+        tos: 0,
     };
     tcp::handle_tcp(
         &ip,
@@ -353,6 +355,8 @@ fn connection_reads_release_fragment_admission() {
         dst_ip: net::LOCAL_IP,
         link: crate::net::interface::Link::Ethernet,
         payload: &segment,
+        ttl: 64,
+        tos: 0,
     };
     tcp::handle_tcp(&ip, segment.as_slice());
     assert_eq!(first.read(96 * 64), 96 * 64);

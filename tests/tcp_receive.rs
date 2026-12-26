@@ -120,6 +120,7 @@ pub mod socket {
     pub mod object {
         pub struct Socket {
             pub common: Common,
+            pub family: u16,
         }
         pub struct Common {
             pub uid: u32,
@@ -149,10 +150,51 @@ pub mod ipv4 {
     pub const IPV4_HEADER_MIN_SIZE: usize = 20;
     pub const DEFAULT_TTL: u8 = 64;
     pub const PROTOCOL_TCP: u8 = 6;
-    pub struct Ipv4Packet {
+    pub struct Ipv4Packet<'a> {
         pub src_ip: [u8; 4],
         pub dst_ip: [u8; 4],
         pub link: super::interface::Link,
+        pub payload: &'a [u8],
+    }
+}
+#[path = "../kernel/src/net/ip.rs"]
+pub mod ip;
+#[allow(dead_code)] // TCP names its header and its addresses.
+#[path = "../kernel/src/net/ipv6.rs"]
+pub mod ipv6;
+pub mod icmpv6 {
+    pub fn draws_errors(_: u8) -> bool {
+        unreachable!("no ICMPv6 runs here")
+    }
+}
+#[allow(dead_code)] // `ipv6::build` can fail; nothing here calls it.
+pub enum TxError {
+    NoBufs,
+    MsgSize,
+}
+/// These checks run over IPv4. tools/tcp-host-tests has IPv6's.
+pub mod inet6 {
+    use super::ipv6::{Addr, Marks};
+    use super::{packet, BatchError};
+
+    pub enum Sender {
+        #[allow(dead_code)] // Built, and read by the kernel's own output.
+        Socket { loop_back: bool },
+    }
+    pub fn is_own(_: &Addr) -> bool {
+        unreachable!()
+    }
+    pub fn output(_: &Addr, _: &Addr, _: u8, _: Marks, _: &[u8], _: Sender) -> Result<(), ()> {
+        unreachable!()
+    }
+    pub fn send_tcp_fragments(
+        _: &Addr,
+        _: &Addr,
+        _: Marks,
+        _: packet::Head,
+        _: &packet::Fragments,
+    ) -> Result<(), BatchError> {
+        unreachable!()
     }
 }
 #[allow(dead_code)] // TCP names only its links.
@@ -356,6 +398,7 @@ fn receive(id: ConnectionId, seq: u32, ack: u32, flags: TcpFlags, options: &[u8]
             src_ip: PEER,
             dst_ip: LOCAL,
             link: interface::Link::Loopback,
+            payload: &packet,
         },
         packet.as_slice(),
     );
@@ -363,9 +406,9 @@ fn receive(id: ConnectionId, seq: u32, ack: u32, flags: TcpFlags, options: &[u8]
 
 fn handshake(port: u16, seq: u32, options: &[u8]) -> (ConnectionId, u32, Vec<u8>) {
     let id = ConnectionId {
-        local_ip: LOCAL,
+        local_ip: LOCAL.into(),
         local_port: port,
-        remote_ip: PEER,
+        remote_ip: PEER.into(),
         remote_port: 44000,
     };
     let listener =
@@ -453,7 +496,7 @@ fn receive_path_scales_only_after_syn_and_reopens_a_closed_window() {
         keepalive: None,
         reuse: false,
         device: None,
-        ttl: 64,
+        fields: 64.into(),
         nodelay: false,
         oobinline: false,
         signals_urgent: false,
@@ -533,7 +576,7 @@ fn receive_path_read_preserves_pending_ack_unless_window_closed() {
         keepalive: None,
         reuse: false,
         device: None,
-        ttl: 64,
+        fields: 64.into(),
         nodelay: false,
         oobinline: false,
         signals_urgent: false,
@@ -647,7 +690,7 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
         keepalive: None,
         reuse: false,
         device: None,
-        ttl: 64,
+        fields: 64.into(),
         nodelay: false,
         oobinline: false,
         signals_urgent: false,
@@ -683,9 +726,9 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
 fn syn_ack_leaves_while_the_syn_is_processed() {
     let _serial = serial();
     let id = ConnectionId {
-        local_ip: LOCAL,
+        local_ip: LOCAL.into(),
         local_port: 40100,
-        remote_ip: PEER,
+        remote_ip: PEER.into(),
         remote_port: 44100,
     };
     tcp::tcp_listen(LOCAL, 40100, 4, 1, false, ipv4::DEFAULT_TTL, 212_992, None).unwrap();

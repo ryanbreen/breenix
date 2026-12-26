@@ -4,11 +4,15 @@
 //! `lock` and run one at a time, each on its own local port.
 
 use crate::net::tcp::{self, ConnectionId, SenderInfo, TcpHeader};
-use crate::net::LOCAL_IP;
+use crate::net::ip::Ip;
+use crate::net::ipv6::{self, Addr};
+use crate::net::{inet6, LOCAL_IP};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 pub const PEER_IP: [u8; 4] = [10, 0, 2, 2];
+/// The scripted peer over IPv6, on the same link.
+pub const PEER6: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
 pub const PEER_PORT: u16 = 5001;
 /// The MSS both ends offer, and so the connection's SMSS.
@@ -173,7 +177,12 @@ const ACK: u8 = 0x10;
 const PSH: u8 = 0x08;
 const URG: u8 = 0x20;
 
-pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'static str> {
+pub fn ip_output(
+    src: impl Into<Ip>,
+    dst: impl Into<Ip>,
+    segment: &[u8],
+) -> Result<(), &'static str> {
+    let (src, dst) = (src.into(), dst.into());
     if REFUSE.load(Ordering::SeqCst) {
         return Err("No buffer space");
     }
@@ -181,7 +190,10 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
         return result;
     }
     assert!(
-        (src, dst) == (LOCAL_IP, PEER_IP) || (src, dst) == (LOOPBACK_IP, LOOPBACK_IP),
+        (src, dst) == (LOCAL_IP.into(), PEER_IP.into())
+            || (src, dst) == (LOOPBACK_IP.into(), LOOPBACK_IP.into())
+            || (src, dst) == (inet6::LOCAL6.into(), PEER6.into())
+            || src == dst && src == ipv6::LOOPBACK.into(),
         "a segment left for an address no check uses"
     );
     assert_eq!(
@@ -246,12 +258,14 @@ impl Flow {
 
     pub fn connect_prepared(local_port: u16) -> Flow {
         let id = tcp::tcp_connect_socket(
-            [0; 4],
-            local_port,
-            PEER_IP,
-            PEER_PORT,
+            tcp::Ends {
+                at: [0; 4].into(),
+                port: local_port,
+                from: [0; 4].into(),
+                remote: (PEER_IP.into(), PEER_PORT),
+            },
             crate::process::process::ProcessId(1),
-            64,
+            64u8,
             tcp::DEFAULT_RCVBUF,
             tcp::Claim::default(),
         )
@@ -423,13 +437,12 @@ impl Flow {
         segment.extend_from_slice(payload);
         let checksum = tcp::tcp_checksum(self.id.remote_ip, self.id.local_ip, &segment);
         segment[16..18].copy_from_slice(&checksum.to_be_bytes());
-        let ip = crate::net::ipv4::Ipv4Packet {
-            src_ip: self.id.remote_ip,
-            dst_ip: self.id.local_ip,
+        let ip = tcp::Arrived {
+            src: self.id.remote_ip,
+            dst: self.id.local_ip,
             link: crate::net::interface::Link::Ethernet,
-            payload: &segment,
         };
-        tcp::handle_tcp(&ip, segment.as_slice());
+        tcp::handle_tcp(ip, segment.as_slice());
     }
 }
 

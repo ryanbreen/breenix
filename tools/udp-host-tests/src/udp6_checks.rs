@@ -377,6 +377,34 @@ fn sends_binds_and_the_sticky_option_refuse_what_they_must() {
     assert_eq!(value_len(IPPROTO_IPV6, IPV6_PKTINFO, 64), 20);
 }
 
+/// A TCP segment goes to TCP, unless a group got it, and an error that quotes
+/// one of this host's is TCP's too, with the segment's sequence number.
+#[test]
+fn tcp_segments_and_their_errors_go_to_tcp() {
+    use crate::net::tcp::{ConnectionId, ERRORS, SEGMENTS};
+    let _serial = serial();
+    fresh();
+    SEGMENTS.lock().unwrap().clear();
+    let segment = [&[0x1f, 0x40, 0x04, 0xd2, 1, 2, 3, 4][..], &[0; 12]].concat();
+    arrive(PEER, OWN, ipv6::TCP, 64, &segment);
+    arrive(PEER, ipv6::ALL_NODES, ipv6::TCP, 64, &segment);
+    assert_eq!(core::mem::take(&mut *SEGMENTS.lock().unwrap()), [segment.clone()]);
+
+    let ours = ipv6::build(&OWN, &PEER, ipv6::TCP, 64, &segment).unwrap();
+    for (kind, code) in [(1, 3), (2, 0), (3, 0)] {
+        let error = icmpv6::error(&PEER, &OWN, (kind, code), 0, &ours).unwrap();
+        arrive(PEER, OWN, ipv6::ICMPV6, 64, &error);
+    }
+    let id = ConnectionId {
+        local_ip: OWN.into(),
+        local_port: 8000,
+        remote_ip: PEER.into(),
+        remote_port: 1234,
+    };
+    let errors = core::mem::take(&mut *ERRORS.lock().unwrap());
+    assert_eq!(errors, [(id, 0x0102_0304, crate::errno::EHOSTUNREACH)]);
+}
+
 /// Cut, long, and random packets: none stops this host, and none reaches a
 /// socket unless its checksum holds.
 #[test]

@@ -178,6 +178,22 @@ impl Neighbor {
         }
     }
 
+    /// A packet goes to it, the interface's `sends`th: its hardware address,
+    /// unless that is still asked for. One that was not confirmed for a while
+    /// is to be confirmed (section 7.3.3).
+    fn used_at(&mut self, now: u64, sends: u64) -> Option<[u8; 6]> {
+        self.used = sends;
+        match self.state {
+            State::Incomplete { .. } => return None,
+            State::Reachable { until } if now < until => {}
+            State::Reachable { .. } | State::Stale => {
+                self.state = State::Delay { due: now + DELAY_FIRST_PROBE_MS };
+            }
+            State::Delay { .. } | State::Probe { .. } => {}
+        }
+        Some(self.mac)
+    }
+
     /// When `poll` next has something to do for it.
     fn due(&self) -> Option<u64> {
         match self.state {
@@ -326,19 +342,23 @@ impl Ndisc {
             neighbor.state = State::Incomplete { sent: 0, due: now };
         }
         neighbor.asked |= asked;
-        neighbor.used = sends;
-        match neighbor.state {
-            State::Incomplete { .. } => {
-                neighbor.hold(packet);
-                return Sent::Held;
-            }
-            State::Reachable { until } if now < until => {}
-            State::Reachable { .. } | State::Stale => {
-                neighbor.state = State::Delay { due: now + DELAY_FIRST_PROBE_MS };
-            }
-            State::Delay { .. } | State::Probe { .. } => {}
+        if let Some(mac) = neighbor.used_at(now, sends) {
+            return Sent::Now(mac, packet);
         }
-        Sent::Now(neighbor.mac, packet)
+        neighbor.hold(packet);
+        Sent::Held
+    }
+
+    /// The hardware address to send a packet from `src` to `dst` now. None
+    /// when it is not known, or `src` may not be used: `send` says which, and
+    /// starts to find it out.
+    pub fn known(&mut self, src: &Addr, dst: &Addr, now: u64) -> Option<[u8; 6]> {
+        if self.own() != Some(Own { addr: *src, status: Status::Valid }) {
+            return None;
+        }
+        self.sends += 1;
+        let sends = self.sends;
+        self.find(dst)?.used_at(now, sends)
     }
 
     /// Handle `message`, a solicitation in `ip`, and give the advertisement it

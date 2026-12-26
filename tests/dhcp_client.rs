@@ -27,6 +27,12 @@ pub mod interface;
 pub mod ipv4;
 #[path = "../kernel/src/net/udp.rs"]
 pub mod udp;
+#[path = "../kernel/src/net/ip.rs"]
+pub mod ip;
+#[path = "../kernel/src/net/ipv6.rs"]
+pub mod ipv6;
+#[path = "../kernel/src/net/icmpv6.rs"]
+pub mod icmpv6;
 #[derive(Debug)]
 pub enum TxError {
     NoBufs,
@@ -39,7 +45,24 @@ pub mod tcp {
     }
 }
 pub mod icmp {
-    pub struct Quote;
+    #[derive(Clone, Copy, Debug)]
+    pub struct Cause {
+        pub kind: u8,
+        pub code: u8,
+        pub errno: i32,
+        pub hard: bool,
+        pub mtu: u32,
+    }
+    pub struct Quote {
+        pub cause: Cause,
+        pub src: [u8; 4],
+        pub dst: [u8; 4],
+    }
+    impl Quote {
+        pub fn udp(&self) -> Option<(u16, u16, &[u8])> {
+            None
+        }
+    }
     pub struct IcmpPacket;
     impl IcmpPacket {
         pub fn parse(_: &[u8]) -> Option<Self> {
@@ -58,11 +81,17 @@ pub mod socket {
             NoReceiver,
             RegistryBusy,
         }
-        use crate::{icmp::Quote, socket::datagram::Arrival};
-        pub fn deliver(_: &Arrival, _: u16, _: [u8; 4], _: u16, _: &[u8]) -> Delivery {
+        use crate::{icmp::Cause, ip::Ip, socket::datagram::Arrival};
+        pub struct Returned<'a> {
+            pub cause: Cause,
+            pub src: (Ip, u16),
+            pub dst: (Ip, u16),
+            pub payload: &'a [u8],
+        }
+        pub fn deliver(_: &Arrival, _: u16, _: Ip, _: u16, _: &[u8]) -> Delivery {
             Delivery::NoReceiver
         }
-        pub fn report(_: &Arrival, _: [u8; 4], _: &Quote) -> Delivery {
+        pub fn report(_: &Arrival, _: Ip, _: &Returned) -> Delivery {
             Delivery::Taken
         }
     }
@@ -70,6 +99,9 @@ pub mod socket {
         pub struct Arrival;
         impl Arrival {
             pub fn of(_: &crate::ipv4::Ipv4Packet) -> Self {
+                Self
+            }
+            pub fn of_v6(_: &crate::ipv6::Ipv6Packet) -> Self {
                 Self
             }
         }
@@ -81,6 +113,7 @@ pub mod inet6 {
         true
     }
     pub fn refresh() {}
+    pub fn complain(_: &crate::ipv6::Ipv6Packet, _: (u8, u8), _: u32) {}
 }
 pub mod arp {
     pub const ARP_OP_REQUEST: u16 = 1;

@@ -325,7 +325,6 @@ impl Head {
         &mut self.storage[self.start..old]
     }
 
-    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     pub fn bytes(&self) -> &[u8] {
         &self.storage[self.start..]
     }

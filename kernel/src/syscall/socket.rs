@@ -232,9 +232,8 @@ fn discard_rights(rights: impl IntoIterator<Item = FileDescriptor>) {
 /// Linux's order: the family's range (EAFNOSUPPORT), the type's (EINVAL),
 /// then the family's own checks. AF_INET has raw sockets for ICMP alone
 /// (raw(7)) and ICMP datagram sockets (icmp(7)), which `icmp::open` admits
-/// callers to. AF_INET6 has UDP and ICMPv6 datagram sockets; TCP and raw
-/// sockets over IPv6 are stubs that answer EAFNOSUPPORT, as a host without
-/// them does. AF_UNIX takes SOCK_RAW as SOCK_DGRAM.
+/// callers to. AF_INET6 is alike (ipv6(7)), without raw sockets. AF_UNIX
+/// takes SOCK_RAW as SOCK_DGRAM.
 fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), i32> {
     if !(0..AF_MAX).contains(&family) {
         return Err(EAFNOSUPPORT);
@@ -243,29 +242,25 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
         return Err(EINVAL);
     }
     match family as u16 {
-        AF_INET => {
+        family @ (AF_INET | AF_INET6) => {
             if !(0..IPPROTO_MAX).contains(&protocol) {
                 return Err(EINVAL);
             }
-            let (want, number) = match kind {
-                SOCK_STREAM => (IPPROTO_TCP, 6),
-                SOCK_DGRAM if protocol == IPPROTO_ICMP => (IPPROTO_ICMP, 1),
-                SOCK_DGRAM => (IPPROTO_UDP, 17),
+            let icmp = if family == AF_INET { IPPROTO_ICMP } else { IPPROTO_ICMPV6 };
+            let want = match kind {
+                SOCK_STREAM => IPPROTO_TCP,
+                SOCK_DGRAM if protocol == icmp => icmp,
+                SOCK_DGRAM => IPPROTO_UDP,
+                SOCK_RAW if family == AF_INET6 => return Err(ESOCKTNOSUPPORT),
                 // raw(7): a raw socket names its protocol, which 0 does not.
                 SOCK_RAW if protocol == 0 => return Err(EPROTONOSUPPORT),
-                SOCK_RAW => (IPPROTO_ICMP, 1),
+                SOCK_RAW => icmp,
                 _ => return Err(ESOCKTNOSUPPORT),
             };
             if protocol != 0 && protocol != want {
                 return Err(EPROTONOSUPPORT);
             }
-            Ok((AF_INET, kind, number))
-        }
-        AF_INET6 if kind == SOCK_DGRAM && protocol == IPPROTO_ICMPV6 => {
-            Ok((AF_INET6, kind, protocol as u16))
-        }
-        AF_INET6 if kind == SOCK_DGRAM && matches!(protocol, 0 | IPPROTO_UDP) => {
-            Ok((AF_INET6, kind, IPPROTO_UDP as u16))
+            Ok((family, kind, want as u16))
         }
         AF_UNIX => {
             if protocol != 0 && protocol != PROTO_UNIX {
@@ -295,8 +290,8 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
 fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
     let (family, kind, protocol) = check_kind(family, kind, protocol)?;
     match (family, kind) {
-        (AF_INET, SOCK_STREAM) => {
-            Socket::new(AF_INET, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
+        (AF_INET | AF_INET6, SOCK_STREAM) => {
+            Socket::new(family, SOCK_STREAM, protocol, SocketProto::Tcp(TcpSock::new()))
         }
         (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind),
         (AF_INET6, _) if i32::from(protocol) == IPPROTO_ICMPV6 => icmp6::open(),

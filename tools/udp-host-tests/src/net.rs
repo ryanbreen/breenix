@@ -80,9 +80,45 @@ pub mod control {
 }
 #[path = "../../../kernel/src/net/udp.rs"]
 pub mod udp;
+/// TCP's own checks are tools/tcp-host-tests. Here its input is recorded.
 pub mod tcp {
-    pub fn handle_tcp(_: &super::ipv4::Ipv4Packet, _: &[u8]) {
-        unreachable!()
+    use super::ip::Ip;
+    use super::ipv6::Ipv6Packet;
+
+    /// The IPv6 segments handed up, and the errors for this host's.
+    pub static SEGMENTS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+    pub static ERRORS: std::sync::Mutex<Vec<(ConnectionId, u32, i32)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ConnectionId {
+        pub local_ip: Ip,
+        pub local_port: u16,
+        pub remote_ip: Ip,
+        pub remote_port: u16,
+    }
+
+    /// Either version's packet.
+    pub trait Packet {
+        fn record(&self, segment: &[u8]);
+    }
+    impl Packet for &super::ipv4::Ipv4Packet<'_> {
+        fn record(&self, _: &[u8]) {
+            unreachable!()
+        }
+    }
+    impl Packet for &Ipv6Packet<'_> {
+        fn record(&self, segment: &[u8]) {
+            SEGMENTS.lock().unwrap().push(segment.to_vec());
+        }
+    }
+
+    pub fn handle_tcp(ip: impl Packet, segment: &[u8]) {
+        ip.record(segment);
+    }
+
+    pub fn handle_unreachable(id: &ConnectionId, seq: u32, errno: i32) {
+        ERRORS.lock().unwrap().push((*id, seq, errno));
     }
 
     /// The connection a TCP report quotes, as (MSS, first unacknowledged
@@ -105,6 +141,40 @@ pub mod dhcp {
     }
     pub fn receive(_: &super::ipv4::Ipv4Packet) -> bool {
         false
+    }
+}
+/// The device takes whole frames only.
+pub enum BatchError {
+    Unavailable,
+}
+pub fn gathers() -> bool {
+    false
+}
+pub fn send_gathered(
+    _: &[u8; 6],
+    _: u16,
+    _: packet::Head,
+    _: &packet::Fragments,
+    _: Option<u16>,
+) -> Result<(), BatchError> {
+    unreachable!("the device does not gather")
+}
+/// The parts of a gathered segment. No device here gathers one.
+pub mod packet {
+    pub struct Head(core::convert::Infallible);
+    impl Head {
+        pub fn bytes(&self) -> &[u8] {
+            match self.0 {}
+        }
+        pub fn prepend(&mut self, _: usize) -> &mut [u8] {
+            match self.0 {}
+        }
+    }
+    pub struct Fragments(core::convert::Infallible);
+    impl Fragments {
+        pub fn len(&self) -> usize {
+            match self.0 {}
+        }
     }
 }
 #[path = "../../../kernel/src/net/config_rows.rs"]

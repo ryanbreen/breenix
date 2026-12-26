@@ -32,6 +32,7 @@ const HOP_BY_HOP: u8 = 0;
 const ROUTING: u8 = 43;
 const FRAGMENT: u8 = 44;
 pub const ICMPV6: u8 = 58;
+pub const TCP: u8 = 6;
 pub const UDP: u8 = 17;
 const NO_NEXT_HEADER: u8 = 59;
 const DESTINATION_OPTIONS: u8 = 60;
@@ -179,7 +180,7 @@ pub struct Ipv6Packet<'a> {
 /// What a packet's extension headers lead to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Payload<'a> {
-    /// A message of the protocol `next`: ICMPv6 or UDP.
+    /// A message of the protocol `next`: ICMPv6, TCP, or UDP.
     Upper {
         next: u8,
         message: &'a [u8],
@@ -198,15 +199,31 @@ impl<'a> Ipv6Packet<'a> {
     /// It refuses another version and a payload `data` does not hold. A payload
     /// length of 0 is an empty payload: jumbograms (RFC 2675) are not taken.
     pub fn parse(data: &'a [u8], link: Link) -> Option<Self> {
+        let packet = Self::parse_header(data, link)?;
+        let bytes = data.get(..HEADER_SIZE + packet.payload_len())?;
+        Some(Self { bytes, ..packet })
+    }
+
+    /// The header at the start of `data`, whose payload the caller finds:
+    /// `bytes` is all of `data`.
+    pub fn parse_header(data: &'a [u8], link: Link) -> Option<Self> {
         let header = data.first_chunk::<HEADER_SIZE>()?;
         if header[0] >> 4 != 6 {
             return None;
         }
-        let payload = usize::from(u16::from_be_bytes([header[4], header[5]]));
-        let bytes = data.get(..HEADER_SIZE + payload)?;
         let addr = |at: usize| -> Addr { core::array::from_fn(|n| header[at + n]) };
         let marks = Marks { hop_limit: header[7], traffic_class: header[0] << 4 | header[1] >> 4 };
-        Some(Self { src: addr(8), dst: addr(24), marks, link, bytes })
+        Some(Self { src: addr(8), dst: addr(24), marks, link, bytes: data })
+    }
+
+    /// The length of the payload, by the header.
+    pub fn payload_len(&self) -> usize {
+        usize::from(u16::from_be_bytes([self.bytes[4], self.bytes[5]]))
+    }
+
+    /// The protocol of what follows the header.
+    pub fn first(&self) -> u8 {
+        self.bytes[NEXT_HEADER_AT]
     }
 
     /// Walk the extension headers, in order, as RFC 8200 section 4 has a
@@ -225,7 +242,7 @@ impl<'a> Ipv6Packet<'a> {
                 multicast: false,
             };
             match next {
-                ICMPV6 | UDP => return Payload::Upper { next, message: rest, fragment },
+                ICMPV6 | TCP | UDP => return Payload::Upper { next, message: rest, fragment },
                 NO_NEXT_HEADER => return Payload::Discard,
                 HOP_BY_HOP if at != HEADER_SIZE => return unrecognized,
                 HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT => {}

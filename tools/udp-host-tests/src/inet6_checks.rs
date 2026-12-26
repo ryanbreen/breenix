@@ -208,7 +208,7 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
     // Next headers this host has no protocol for point at the field that named them.
     is(UNKNOWN, &[0; 8], "problem 1 6 false");
     is(ipv6::UDP, &[0; 8], "udp 8 false");
-    is(60, &[6, 0, 1, 4, 0, 0, 0, 0], "problem 1 40 false");
+    is(60, &[UNKNOWN, 0, 1, 4, 0, 0, 0, 0], "problem 1 40 false");
     // Options: padding and what may be skipped, then the two top bits.
     is(0, &[58, 0, 5, 2, 0, 0, 1, 0, 9], "icmp 1 false");
     is(60, &[58, 0, 0x1e, 1, 0, 0, 0, 0, 9], "icmp 1 false");

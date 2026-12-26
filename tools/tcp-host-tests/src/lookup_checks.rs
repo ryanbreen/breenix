@@ -40,9 +40,9 @@ fn socket_connect_stream_reservation_precedes_syn_and_publication() {
         port: PEER_PORT,
     };
     let id = ConnectionId {
-        local_ip: LOCAL_IP,
+        local_ip: LOCAL_IP.into(),
         local_port: port,
-        remote_ip: PEER_IP,
+        remote_ip: PEER_IP.into(),
         remote_port: PEER_PORT,
     };
     let entry = std::mem::size_of::<crate::net::packet::Fragment>();
@@ -171,6 +171,8 @@ fn deliver(dst: [u8; 4], port: u16, peer_port: u16, seq: u32, ack: u32, flags: T
         dst_ip: dst,
         link: crate::net::interface::Link::Ethernet,
         payload: &wire,
+        ttl: 64,
+        tos: 0,
     };
     handle_tcp(&ip, wire.as_slice());
 }
@@ -189,9 +191,11 @@ fn port_hash(port: u16) -> u64 {
 }
 
 fn listener_hash(ip: [u8; 4], port: u16) -> u64 {
-    let mut key = [0; 6];
-    key[..4].copy_from_slice(&ip);
-    key[4..].copy_from_slice(&port.to_be_bytes());
+    // The IPv4-mapped address, then the port.
+    let mut key = [0; 18];
+    key[10..12].fill(0xff);
+    key[12..16].copy_from_slice(&ip);
+    key[16..].copy_from_slice(&port.to_be_bytes());
     fixture_hash::hash(&[0; 16], &key)
 }
 
@@ -260,9 +264,9 @@ fn indexed_demux_and_bind_consult_only_their_buckets() {
     deliver(alt, listen_port, PEER_PORT, 19, 0, TcpFlags::syn());
     for (local_ip, wanted) in [(LOCAL_IP, exact), (alt, wildcard)] {
         let id = ConnectionId {
-            local_ip,
+            local_ip: local_ip.into(),
             local_port: listen_port,
-            remote_ip: PEER_IP,
+            remote_ip: PEER_IP.into(),
             remote_port: PEER_PORT,
         };
         assert_eq!(lookup_probe::parent(&id), Some(wanted));
@@ -271,9 +275,9 @@ fn indexed_demux_and_bind_consult_only_their_buckets() {
     assert_eq!(tcp_get_state(&other), None);
     assert_eq!(
         tcp_get_state(&ConnectionId {
-            local_ip: alt,
+            local_ip: alt.into(),
             local_port: listen_port,
-            remote_ip: PEER_IP,
+            remote_ip: PEER_IP.into(),
             remote_port: PEER_PORT
         }),
         Some(TcpState::SynReceived)
@@ -322,9 +326,9 @@ fn reservation_failure_keeps_all_memberships() {
     assert_unchanged();
 
     let child = ConnectionId {
-        local_ip: LOCAL_IP,
+        local_ip: LOCAL_IP.into(),
         local_port: 15012,
-        remote_ip: PEER_IP,
+        remote_ip: PEER_IP.into(),
         remote_port: PEER_PORT,
     };
     fail(Index::Bind, || {

@@ -11,6 +11,7 @@
 //!   does not wait for the setup it interrupted.
 //! - Each ephemeral-port search starts at its own draw from the pool.
 
+use crate::tcp_ident_checks::tuple;
 use crate::tcp_ident::{bind_ephemeral, isn, IsnKey, Pool, EPHEMERAL_FIRST, EPHEMERAL_LAST, ISN_SECRET_LEN};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -86,8 +87,8 @@ fn no_isn_key_is_drawn_before_the_pool_is_ready() {
     let pool = TestPool::new(false);
     let key = IsnKey::new();
     let now = 1_000_000;
-    let a = key.isn(&pool, LOCAL, 40000, REMOTE, 22, now);
-    let b = key.isn(&pool, LOCAL, 40000, REMOTE, 22, now);
+    let a = key.isn(&pool, &tuple(LOCAL, 40000, REMOTE, 22), now);
+    let b = key.isn(&pool, &tuple(LOCAL, 40000, REMOTE, 22), now);
     assert!(pool.key_draws(false).is_empty(), "an ISN key was drawn from an unready pool");
     // Before readiness an offset serves one connection: two connections on one
     // 4-tuple at one instant do not share an offset.
@@ -95,12 +96,12 @@ fn no_isn_key_is_drawn_before_the_pool_is_ready() {
 
     pool.ready.set(true);
     let now = 9_000_000;
-    let after = key.isn(&pool, LOCAL, 40000, REMOTE, 22, now);
+    let after = key.isn(&pool, &tuple(LOCAL, 40000, REMOTE, 22), now);
     let keys = pool.key_draws(true);
     assert_eq!(keys.len(), 1, "one key drawn once the pool is ready");
-    assert_eq!(after, isn(&keys[0], LOCAL, 40000, REMOTE, 22, now));
+    assert_eq!(after, isn(&keys[0], &tuple(LOCAL, 40000, REMOTE, 22), now));
     // It is kept: the same 4-tuple advances with the 4-microsecond clock.
-    assert_eq!(key.isn(&pool, LOCAL, 40000, REMOTE, 22, now + 400), after.wrapping_add(100));
+    assert_eq!(key.isn(&pool, &tuple(LOCAL, 40000, REMOTE, 22), now + 400), after.wrapping_add(100));
     assert_eq!(pool.key_draws(true).len(), 1, "the key was drawn again");
 }
 
@@ -114,11 +115,11 @@ fn a_handshake_interrupting_key_setup_does_not_wait_for_it() {
         // connect() is setting the key up when a SYN for a listener arrives on
         // the same CPU and its handler asks for an ISN.
         *pool.during_key_draw.borrow_mut() = Some(Box::new(move || {
-            nested.set(Some(key.isn(pool, LOCAL, 22, REMOTE, 40000, 5_000_000)));
+            nested.set(Some(key.isn(pool, &tuple(LOCAL, 22, REMOTE, 40000), 5_000_000)));
         }));
-        let outer = key.isn(pool, LOCAL, 40000, REMOTE, 22, 5_000_000);
+        let outer = key.isn(pool, &tuple(LOCAL, 40000, REMOTE, 22), 5_000_000);
         let keys = pool.key_draws(true);
-        let later = key.isn(pool, LOCAL, 40000, REMOTE, 22, 5_000_004);
+        let later = key.isn(pool, &tuple(LOCAL, 40000, REMOTE, 22), 5_000_004);
         let _ = tx.send((outer, nested.get(), keys, later, pool.key_draws(true).len()));
     });
     let (outer, nested, keys, later, key_draws) = rx
@@ -126,7 +127,7 @@ fn a_handshake_interrupting_key_setup_does_not_wait_for_it() {
         .expect("the interrupting handshake waited for the key setup it interrupted");
     assert!(nested.is_some(), "the interrupting handshake got no ISN");
     assert_eq!(keys.len(), 1);
-    assert_eq!(outer, isn(&keys[0], LOCAL, 40000, REMOTE, 22, 5_000_000));
+    assert_eq!(outer, isn(&keys[0], &tuple(LOCAL, 40000, REMOTE, 22), 5_000_000));
     assert_eq!(later, outer.wrapping_add(1), "the key set up was kept");
     assert_eq!(key_draws, 1);
 }

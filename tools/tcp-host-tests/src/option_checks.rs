@@ -41,12 +41,12 @@ fn deliver(link: Link, peer_port: u16, port: u16, seq: u32, ack: u32, flags: Tcp
     let segment = tcp::build_tcp_packet_with_checksum(
         PEER_IP, LOCAL_IP, peer_port, port, seq, ack, flags, u16::MAX, &[],
     );
-    let ip = Ipv4Packet { src_ip: PEER_IP, dst_ip: LOCAL_IP, link, payload: &segment };
+    let ip = Ipv4Packet { src_ip: PEER_IP, dst_ip: LOCAL_IP, link, payload: &segment, ttl: 64, tos: 0 };
     tcp::handle_tcp(&ip, segment.as_slice());
 }
 
 fn flow(port: u16, peer_port: u16) -> ConnectionId {
-    ConnectionId { local_ip: LOCAL_IP, local_port: port, remote_ip: PEER_IP, remote_port: peer_port }
+    ConnectionId { local_ip: LOCAL_IP.into(), local_port: port, remote_ip: PEER_IP.into(), remote_port: peer_port }
 }
 
 fn connected(sk: &Arc<Socket>, port: u16) -> ConnectionId {

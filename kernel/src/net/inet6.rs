@@ -19,7 +19,8 @@ use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
 use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
-use super::{counters, dhcp, ethernet, nd_timer, udp, TxError};
+use super::packet::{Fragments, Head};
+use super::{counters, dhcp, ethernet, nd_timer, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 
@@ -290,12 +291,63 @@ pub fn output(
     }
 }
 
+/// Send a TCP segment, `head` and `fragments`, to a neighbor whose hardware
+/// address is known, when `eth0`'s device gathers a frame from its parts.
+pub fn send_tcp_fragments(
+    src: &Addr,
+    dst: &Addr,
+    marks: Marks,
+    mut head: Head,
+    fragments: &Fragments,
+) -> Result<(), BatchError> {
+    let len = head.bytes().len() + fragments.len();
+    if !super::gathers()
+        || *dst == ipv6::LOOPBACK
+        || is_own(dst)
+        || ipv6::HEADER_SIZE + len > path_mtu(dst) as usize
+    {
+        return Err(BatchError::Unavailable);
+    }
+    let len = u16::try_from(len).map_err(|_| BatchError::Unavailable)?;
+    let now = now_ms();
+    let (mac, due) = with_nd(|nd| (nd.known(src, dst, now), nd.next_due()));
+    let mac = mac.ok_or(BatchError::Unavailable)?;
+    nd_timer::note(due);
+    let header = head.prepend(ipv6::HEADER_SIZE).first_chunk_mut();
+    let header = header.ok_or(BatchError::Unavailable)?;
+    ipv6::write_header(header, src, dst, ipv6::TCP, marks, len);
+    super::send_gathered(&mac, ethernet::ETHERTYPE_IPV6, head, fragments, None)
+}
+
+/// Whether `ip`, in a frame to `mac`, is a TCP segment for this host right
+/// behind the header, which TCP may take from the frame's buffers itself.
+/// `receive` takes the others.
+#[cfg(target_arch = "aarch64")]
+pub fn takes_tcp(mac: &[u8; 6], ip: &Ipv6Packet, available: usize) -> bool {
+    ip.first() == ipv6::TCP
+        && !ipv6::is_multicast(&ip.dst)
+        && ipv6::HEADER_SIZE + ip.payload_len() <= available
+        && own().is_some_and(|own| admits(mac, ip, None, &own))
+}
+
 /// Receive `data`, the payload of a frame `eth0` took that was sent to `mac`.
 /// A packet whose delivery would have to be offered again is lost, as IPv4's
 /// is.
 pub fn receive(mac: &[u8; 6], data: &[u8]) {
     let Some(own) = own() else { return };
     let Some(ip) = Ipv6Packet::parse(data, Link::Ethernet) else { return };
+    let kind = match ip.payload() {
+        Payload::Upper { next: ipv6::ICMPV6, message, .. } => message.first().copied(),
+        _ => None,
+    };
+    if admits(mac, &ip, kind, &own) {
+        let _ = handle(&ip);
+    }
+}
+
+/// Whether this host, at `own`, takes `ip` from a frame to `mac`. `kind` is the
+/// type of the ICMPv6 message it carries.
+fn admits(mac: &[u8; 6], ip: &Ipv6Packet, kind: Option<u8>, own: &Own) -> bool {
     let group = ipv6::is_multicast(&ip.dst);
     // Drop what is not from this link and for this host. The interface-local
     // scope has no wire (RFC 4291 section 2.7), and a packet to one host
@@ -306,24 +358,17 @@ pub fn receive(mac: &[u8; 6], data: &[u8]) {
         || group && ipv6::group_scope(&ip.dst) <= 1
         || !group && mac[0] & 1 != 0
     {
-        return;
+        return false;
     }
-    let kind = match ip.payload() {
-        Payload::Upper { next: ipv6::ICMPV6, message, .. } => message.first().copied(),
-        _ => None,
-    };
     // Another node with this host's address is told of by its advertisement;
     // whatever else comes from that address is forged.
     if ip.src == own.addr && kind != Some(ndisc::NEIGHBOR_ADVERTISEMENT) {
-        return;
+        return false;
     }
     // Until the address is this host's, only neighbor discovery reaches it
     // (RFC 4862 section 5.4).
     let discovery = matches!(kind, Some(ndisc::NEIGHBOR_SOLICITATION | ndisc::NEIGHBOR_ADVERTISEMENT));
-    if !group && own.status != Status::Valid && !discovery {
-        return;
-    }
-    let _ = handle(&ip);
+    group || own.status == Status::Valid || discovery
 }
 
 /// Receive a packet from the loopback queue. `Retry` is `ipv4`'s.
@@ -334,6 +379,9 @@ pub fn handle_local(data: &[u8], link: Link) -> Handled {
 fn handle(ip: &Ipv6Packet) -> Handled {
     match ip.payload() {
         Payload::Upper { next: ipv6::UDP, message, .. } => return udp::handle_udp6(ip, message),
+        // TCP does not answer what a group got (RFC 9293 section 3.9.2.3).
+        Payload::Upper { next: ipv6::TCP, .. } if ipv6::is_multicast(&ip.dst) => {}
+        Payload::Upper { next: ipv6::TCP, message, .. } => tcp::handle_tcp(ip, message),
         Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
         Payload::Discard => {}
         Payload::Problem { code, pointer, multicast } => {
@@ -382,6 +430,14 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
             // one of this host's addresses if a socket here sent it.
             let ours = |quote: &Quote| quote.src == ip.dst && !ipv6::is_multicast(&ip.dst);
             if let Some(quote) = Quote::of(message).filter(ours) {
+                if let Some((local_port, remote_port, seq)) = quote.tcp() {
+                    if quote.cause.kind == icmpv6::DESTINATION_UNREACHABLE {
+                        let (local_ip, remote_ip) = (quote.src.into(), quote.dst.into());
+                        let id = tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port };
+                        tcp::handle_unreachable(&id, seq, quote.cause.errno);
+                    }
+                    return Handled::Done;
+                }
                 let Some(ident) = quote.echo_ident() else {
                     return udp::udp_icmp6_error(ip, &quote);
                 };

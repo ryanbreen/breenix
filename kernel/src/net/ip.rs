@@ -5,7 +5,7 @@
 
 use super::ipv6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ip(ipv6::Addr);
 
 impl Ip {
@@ -94,5 +94,11 @@ impl From<Ip> for Bound {
     /// An address that is not `::`, where IPV6_V6ONLY says nothing.
     fn from(addr: Ip) -> Self {
         Self { addr, v6only: false }
+    }
+}
+
+impl From<[u8; 4]> for Bound {
+    fn from(addr: [u8; 4]) -> Self {
+        Ip::v4(addr).into()
     }
 }

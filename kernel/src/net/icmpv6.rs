@@ -87,7 +87,8 @@ pub struct Quote<'a> {
 }
 
 /// What a quote has to return of a packet's message to say whose it was: the
-/// header of an echo request or of a UDP datagram.
+/// header of an echo request or of a UDP datagram, or a TCP segment's ports and
+/// sequence number.
 const QUOTED: usize = 8;
 
 impl<'a> Quote<'a> {
@@ -121,6 +122,15 @@ impl<'a> Quote<'a> {
     /// The identifier of a quoted echo request.
     pub fn echo_ident(&self) -> Option<u16> {
         (self.next == ICMPV6 && self.message[0] == ECHO_REQUEST).then(|| echo_ident(self.message))
+    }
+
+    /// The source port, destination port, and sequence number of a quoted TCP
+    /// segment.
+    pub fn tcp(&self) -> Option<(u16, u16, u32)> {
+        let (header, _) = self.message.split_first_chunk::<QUOTED>()?;
+        let [a, b, c, d, seq @ ..] = *header;
+        (self.next == ipv6::TCP)
+            .then(|| (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), u32::from_be_bytes(seq)))
     }
 
     /// The source port, destination port, and returned payload of a quoted UDP
