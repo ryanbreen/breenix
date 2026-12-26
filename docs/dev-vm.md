@@ -223,15 +223,17 @@ with, and make the link once there, as "Run it on another Mac" below says.
 ## Gus Kit's port
 
 ```sh
-scripts/devvm.sh start                      # port 7890 of the Mac goes to Gus Kit
+scripts/devvm.sh start                      # port 7890 of the Mac goes to Gus Kit, if it is free
 scripts/devvm.sh start --collab-host 17890  # another port; the guest still listens on 7890
 scripts/devvm.sh start --no-collab-host     # none: nobody can join what is open here
 ```
 
 Others who draw with you reach your Gus Kit at that port of the Mac, bound on
-`0.0.0.0` (the LAN and other interfaces). When something else on the Mac has the
-port, `start` says so and starts nothing. The forward is set when QEMU starts,
-so to change it, `stop` and `start` again. `status` reads QEMU's own arguments
+`0.0.0.0` (the LAN and other interfaces). When something else on the Mac has port
+7890, the VM starts without the forward, and `start` ends with a line that says
+so and what to do. When a port that you chose with `--collab-host` is taken,
+nothing starts. The forward is set when QEMU starts, so to change it, `stop` and
+`start` again. `status` reads QEMU's own arguments
 and prints either `collaboration: 0.0.0.0:N -> guest 7890` or `collaboration:
 off`. Gus Kit listens there when the VM has a file with the user group, and
 answers only the computers in that file, or while a session is hosted, which

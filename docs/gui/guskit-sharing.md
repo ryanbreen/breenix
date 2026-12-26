@@ -32,6 +32,7 @@ member, and yourself first. Below each name is the drawing that the member has
 open, by its file's name, or "Untitled". A round avatar with the letter and the
 color of a member stands on the drawing that this member looks at. Members and
 drawings come and go by themselves: Gus Kit asks each member every two seconds.
+When the window is too low for all of them, the sidebar scrolls.
 
 - A click on another member's drawing opens it, and both draw in it live. What
   you have open is put aside with its steps of undo, others may stay in it, and
@@ -90,8 +91,9 @@ is forwarded, so the file names the Macs, not the guests.
 
 ### Start the desktop
 
-`scripts/devvm.sh start` forwards port 7890 of the Mac to Gus Kit ([the
-development VM](../dev-vm.md#gus-kits-port)). A throwaway desktop needs the
+`scripts/devvm.sh start` forwards port 7890 of the Mac to Gus Kit, unless
+something else has that port ([the development
+VM](../dev-vm.md#gus-kits-port)). A throwaway desktop needs the
 option:
 
 ```sh

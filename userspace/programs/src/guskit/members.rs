@@ -8,7 +8,7 @@
 //! So one that does not answer holds up neither the window nor the others.
 use libcollab::{endpoint::COLLAB_PORT, host::VERSION, wire::{self, Message, Open, MAX_NAME}};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -70,7 +70,12 @@ pub enum Said {
     Open(Vec<Open>),
 }
 #[derive(Default)]
-struct Heard { said: Said, addresses: Vec<[u8; 4]> }
+struct Heard {
+    said: Said,
+    /// What the name stands for, and which of those answered last.
+    addresses: Vec<[u8; 4]>,
+    answers: Option<[u8; 4]>,
+}
 #[derive(Default)]
 struct Shared { heard: Mutex<Vec<Heard>> }
 impl Shared {
@@ -92,21 +97,22 @@ impl Asker {
         Self { shared }
     }
     pub fn said(&self) -> Vec<Said> { self.shared.heard().iter().map(|heard| heard.said.clone()).collect() }
-    /// Where a member's computer is, as its name was looked up last.
-    pub fn address(&self, i: usize) -> Option<[u8; 4]> { self.shared.heard().get(i)?.addresses.first().copied() }
+    /// Where a member's Gus Kit is: of the addresses that the name stands for, the one that answered last.
+    pub fn address(&self, i: usize) -> Option<[u8; 4]> { self.shared.heard().get(i)?.answers }
     /// Whether one of the names in the file stands for that address.
     pub fn knows(&self, address: [u8; 4]) -> bool { self.shared.heard().iter().any(|heard| heard.addresses.contains(&address)) }
     #[cfg(test)]
     pub fn told(said: Vec<(Said, [u8; 4])>) -> Self {
-        let heard = said.into_iter().map(|(said, address)| Heard { said, addresses: vec![address] }).collect();
+        let heard = said.into_iter().map(|(said, address)| Heard { said, addresses: vec![address], answers: Some(address) }).collect();
         Self { shared: Arc::new(Shared { heard: Mutex::new(heard) }) }
     }
 }
 
 fn ask_on(shared: &Shared, i: usize, member: &Member) {
-    let (mut line, mut looked, mut late) = (None, None::<Instant>, false);
+    let (mut line, mut looked, mut late) = (None::<Line>, None::<Instant>, false);
     loop {
         let began = Instant::now();
+        let mut places = Vec::new();
         if line.is_none() {
             let known = shared.heard()[i].addresses.clone();
             // A name keeps its last address until it has another one.
@@ -115,13 +121,16 @@ fn ask_on(shared: &Shared, i: usize, member: &Member) {
                 look_up(member).unwrap_or(known)
             } else { known };
             shared.heard()[i].addresses.clone_from(&addresses);
-            line = addresses.iter().find_map(|&address| TcpStream::connect_timeout(&SocketAddr::from((address, member.port)), LIMIT).ok());
+            places = addresses.iter().map(|&address| SocketAddrV4::new(address.into(), member.port)).collect();
         }
-        let answer = line.as_mut().map_or(Err(Silence::Gone), |line| ask(line, Instant::now() + LIMIT));
-        match answer {
-            Ok(said) => { late = false; shared.tell(i, said); }
+        match ask_at(line.take(), &places, LIMIT) {
+            Ok((there, said)) => {
+                late = false;
+                let mut heard = shared.heard();
+                (heard[i].said, heard[i].answers) = (said, Some(there.0.ip().octets()));
+                line = Some(there);
+            }
             Err(why) => {
-                line = None;
                 // One answer that came late is no reason to take somebody off the list.
                 if why == Silence::Gone || late { shared.tell(i, Said::Away); }
                 late = why == Silence::Late;
@@ -139,6 +148,23 @@ fn look_up(member: &Member) -> Option<Vec<[u8; 4]>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Silence { Gone, Late }
 
+/// A connection, and where it goes.
+type Line = (SocketAddrV4, TcpStream);
+
+/// Ask on the connection that there is, or else at each place until one answers, which takes at most `limit` at each. One
+/// that takes the connection can still have nobody who answers.
+fn ask_at(line: Option<Line>, places: &[SocketAddrV4], limit: Duration) -> Result<(Line, Said), Silence> {
+    let mut why = Silence::Gone;
+    let new = places.iter().filter_map(|&at| Some((at, TcpStream::connect_timeout(&at.into(), limit).ok()?)));
+    for (at, mut stream) in line.into_iter().chain(new) {
+        match ask(&mut stream, Instant::now() + limit) {
+            Ok(said) => return Ok(((at, stream), said)),
+            Err(Silence::Late) => why = Silence::Late,
+            Err(Silence::Gone) => {}
+        }
+    }
+    Err(why)
+}
 /// Ask once. QEMU takes a connection for a guest that has nobody there, so an answer alone counts.
 fn ask(line: &mut TcpStream, until: Instant) -> Result<Said, Silence> {
     line.write_all(&wire::encode(&Message::Ask { version: VERSION }).map_err(|_| Silence::Gone)?).map_err(|_| Silence::Gone)?;
@@ -212,5 +238,28 @@ mod tests {
         assert_eq!(ask(&mut silent, within(50)), Err(Silence::Late));
         assert_eq!(ask(&mut TcpStream::connect(address).unwrap(), within(5000)), Err(Silence::Gone));
         answers.join().unwrap();
+    }
+    /// A name stands for three places: nobody is at the first, the second takes the connection and says nothing, and the
+    /// third answers. A drawing is opened at the one that answered, which is asked again on the same connection.
+    #[test]
+    fn the_place_that_answers_is_the_member_s() {
+        let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = |listener: &TcpListener| match listener.local_addr().unwrap() { SocketAddr::V4(at) => at, SocketAddr::V6(_) => unreachable!() };
+        let (nobody, silent, there) = (at(&bind()), bind(), bind());
+        let places = [nobody, at(&silent), at(&there)];
+        let answers = std::thread::spawn(move || {
+            let (mut line, _) = there.accept().unwrap();
+            for _ in 0..2 {
+                line.read_exact(&mut [0; 6]).unwrap();
+                line.write_all(&wire::encode(&Message::Answer { version: VERSION, drawings: Vec::new() }).unwrap()).unwrap();
+            }
+        });
+        let limit = Duration::from_millis(300);
+        let (line, said) = ask_at(None, &places, limit).unwrap();
+        assert_eq!((line.0, said), (places[2], Said::Open(Vec::new())));
+        assert_eq!(ask_at(Some(line), &[], limit).unwrap().0.0, places[2]);
+        answers.join().unwrap();
+        assert_eq!(ask_at(None, &places[..2], limit).unwrap_err(), Silence::Late);
+        assert_eq!(ask_at(None, &places[..1], limit).unwrap_err(), Silence::Gone);
     }
 }

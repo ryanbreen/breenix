@@ -9,7 +9,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 pub const VERSION: u16 = 5;
 
 /// Why a join with version `theirs` is refused, for its user to read.
-fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
+pub fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
     match theirs.cmp(&VERSION) {
         core::cmp::Ordering::Equal => None,
         core::cmp::Ordering::Less => Some(b"this session needs the newer Gus Kit"),

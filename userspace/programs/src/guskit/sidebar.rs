@@ -1,8 +1,8 @@
 //! The sidebar down the window's left edge, while a file names the user group (`members`): for each member, oneself
 //! first, the drawings that are open there, and on each a round avatar for everybody who looks at it. It has the look
-//! of the file manager's sidebar. `group` says what is in it.
+//! of the file manager's sidebar. `group` says what is in it. With more rows than room it scrolls.
 use super::{libgfx, Color, Rect, Surface, Theme};
-use libbui::{drawing, text, tree::{Flag, Node, Role}, widget::file_browser::icons::{self, mix, Icon, Palette}};
+use libbui::{drawing, text, tree::{Flag, Node, Role}, widget::{file_browser::icons::{self, mix, Icon, Palette}, scroll_bar::ScrollBar, scroll_view::ScrollView}, InputState};
 use serde_json::{json, Value};
 
 /// An avatar, how far the next one lies over it, and the edge that keeps the two apart; at most so many stand in a row.
@@ -38,22 +38,58 @@ impl Row {
 }
 
 /// What the sidebar shows, and the row under the pointer.
-#[derive(Default)]
 pub struct Sidebar {
     rows: Vec<Row>,
+    /// How far the rows are scrolled, and the bar for it while there are more than it has room for.
+    pub scroll: ScrollView,
+    /// The pointer, while it is over the sidebar.
+    pointer: Option<(i32, i32)>,
     over: Option<Place>,
     /// The drawing that a press is on.
     held: Option<Place>,
 }
+impl Default for Sidebar {
+    fn default() -> Self { Self { rows: Vec::new(), scroll: ScrollView::new(Rect::new(0, 0, 0, 0)), pointer: None, over: None, held: None } }
+}
 impl Sidebar {
-    /// Show those; returns whether anything changed.
-    pub fn show(&mut self, rows: Vec<Row>) -> bool {
-        let changed = rows != self.rows;
+    /// Show those in `r`; returns whether anything changed.
+    pub fn show(&mut self, rows: Vec<Row>, r: Rect, theme: &Theme) -> bool {
+        if rows == self.rows { return false; }
         self.rows = rows;
-        changed
+        self.lay_out(r, theme);
+        true
     }
-    /// Each row's place under one another in `r`, in logical units.
-    fn places(&self, r: Rect, theme: &Theme) -> Vec<Rect> {
+    /// The rows have `r` from now on. They stay scrolled as far as they reach.
+    pub fn lay_out(&mut self, r: Rect, theme: &Theme) {
+        // The rule at the right edge stays.
+        self.scroll.set_rect(Rect::new(r.x, r.y, r.w - theme.border_width, r.h));
+        let foot = |w| self.places_in(Rect::new(r.x, 0, w, r.h), theme).last().map_or(0, |at| at.bottom() + theme.space.m);
+        // A bar takes room, and a note then more lines.
+        let height = Some(foot(r.w)).filter(|&h| h <= r.h).unwrap_or_else(|| foot(r.w - ScrollBar::DEFAULT_WIDTH));
+        self.scroll.set_content(0, height);
+        self.look_under(r, theme);
+    }
+    /// Another row can be under the pointer.
+    fn look_under(&mut self, r: Rect, theme: &Theme) { self.over = self.pointer.and_then(|(x, y)| self.at(r, x, y, theme)); }
+    /// Whether the pointer is over the sidebar, which then has the wheel.
+    pub fn is_under(&self) -> bool { self.pointer.is_some() }
+    /// The wheel; returns whether the rows moved.
+    pub fn wheel(&mut self, r: Rect, up: i32, theme: &Theme) -> bool {
+        let moved = self.scroll.wheel(0, up);
+        self.look_under(r, theme);
+        moved
+    }
+    /// The pointer over the scroll bar; returns whether that has it, and whether that shows.
+    pub fn slide(&mut self, input: &InputState) -> (bool, bool) { (self.scroll.update(input), self.scroll.last_update_redraw()) }
+    /// Each row's place in `r` as it is scrolled, in logical units.
+    fn places(&self, r: Rect, theme: &Theme) -> Vec<Rect> { self.places_in(self.within(r), theme) }
+    /// Where the rows go in `r`: beside the bar, if there is one, and from above the edge once they are scrolled.
+    fn within(&self, r: Rect) -> Rect {
+        let bar = if self.scroll.can_scroll() { ScrollBar::DEFAULT_WIDTH } else { 0 };
+        Rect::new(r.x, r.y - self.scroll.offset().1, r.w - bar, r.h)
+    }
+    /// The rows under one another from the top of `r`.
+    fn places_in(&self, r: Rect, theme: &Theme) -> Vec<Rect> {
         let mut y = r.y;
         self.rows.iter().enumerate().map(|(i, row)| {
             let (over, h, under) = match &row.item {
@@ -68,12 +104,15 @@ impl Sidebar {
         }).collect()
     }
     fn at(&self, r: Rect, x: i32, y: i32, theme: &Theme) -> Option<Place> {
+        if !r.contains(x, y) { return None; }
         self.rows.iter().zip(self.places(r, theme)).find(|(_, at)| at.contains(x, y)).and_then(|(row, _)| match row.item { Item::Drawing { place, .. } => Some(place), _ => None })
     }
     /// The pointer is there, or left; returns whether that shows.
     pub fn hover(&mut self, r: Rect, at: Option<(i32, i32)>, theme: &Theme) -> bool {
-        let over = at.and_then(|(x, y)| self.at(r, x, y, theme));
-        std::mem::replace(&mut self.over, over) != over
+        let before = self.over;
+        self.pointer = at;
+        self.look_under(r, theme);
+        before != self.over
     }
     pub fn press(&mut self, r: Rect, (x, y): (i32, i32), theme: &Theme) { self.held = self.at(r, x, y, theme); }
     pub fn holds(&self) -> bool { self.held.is_some() }
@@ -87,7 +126,12 @@ impl Sidebar {
         let back = theme.sidebar.back;
         drawing::fill_rect(fb, r.x, r.y, r.w, r.h, back);
         drawing::fill_rect(fb, r.right() - 1, r.y, 1, r.h, theme.separator);
+        self.scroll.draw_with(fb, theme, |fb| self.draw_rows(fb, r, theme));
+    }
+    fn draw_rows(&self, fb: &mut Surface, r: Rect, theme: &Theme) {
+        let (back, within) = (theme.sidebar.back, self.within(r));
         for (row, at) in self.rows.iter().zip(self.places(r, theme)) {
+            if at.bottom() <= r.y { continue; }
             if at.y >= r.bottom() { break; }
             let x = at.x + theme.space.m;
             let put = |fb: &mut Surface, words: &str, x: i32, at: &Rect, right: i32, size: f32, color: Color| {
@@ -97,7 +141,7 @@ impl Sidebar {
             match &row.item {
                 Item::Member => put(fb, &row.text, x, &at, at.right(), theme.text.caption, theme.text_secondary),
                 Item::Away => put(fb, &row.text, x, &at, at.right(), theme.text.caption, mix(back, theme.text_secondary, 190)),
-                Item::Note => for (i, line) in lines(&row.text, r, theme).iter().enumerate() {
+                Item::Note => for (i, line) in lines(&row.text, within, theme).iter().enumerate() {
                     put(fb, line, x, &Rect::new(at.x, at.y + i as i32 * LINE, at.w, LINE), at.right(), theme.text.small, theme.text_secondary);
                 },
                 Item::Drawing { place, faces, shown } => {
@@ -137,6 +181,7 @@ impl Sidebar {
                 }
             });
         }
+        nodes.extend(self.scroll.bar_nodes("sidebar", r, theme));
         nodes
     }
 }
@@ -163,7 +208,7 @@ mod tests {
         let drawing = |place, name: &str| Row::new(Item::Drawing { place, faces: Vec::new(), shown: false }, name);
         let rows = vec![Row::new(Item::Member, "Alex"), drawing((0, 1), "fish.png"), Row::new(Item::Member, "Sam"), drawing((1, 1), "Untitled"), Row::new(Item::Away, "Kim is away"),
             Row::new(Item::Member, "Pat"), Row::new(Item::Note, "Pat has a newer Gus Kit. Update this one to see the drawings.")];
-        assert!(sidebar.show(rows.clone()) && !sidebar.show(rows));
+        assert!(sidebar.show(rows.clone(), r, theme) && !sidebar.show(rows, r, theme) && !sidebar.scroll.can_scroll());
         let places = sidebar.places(r, theme);
         // One under the other, inside the sidebar, and a note takes the lines that it needs.
         assert!(places.windows(2).all(|p| p[0].bottom() <= p[1].y) && places.iter().all(|at| at.x >= r.x && at.right() < r.right()));
@@ -174,5 +219,40 @@ mod tests {
             sidebar.press(r, at(from), theme);
             assert_eq!((sidebar.release(r, at(to), theme), sidebar.holds()), (clicked, false));
         }
+    }
+    /// A full group in a low window: the wheel and the bar bring each drawing under the pointer, and none shows or takes a
+    /// click outside the sidebar.
+    #[test]
+    fn more_members_than_there_is_room_for_scroll() {
+        let (theme, r) = (&Theme::current(), Rect::new(0, 24, 196, 576));
+        let mut sidebar = Sidebar::default();
+        let rows: Vec<Row> = (0..16).flat_map(|i| [Row::new(Item::Member, format!("Member {i}")), Row::new(Item::Drawing { place: (i, 1), faces: Vec::new(), shown: false }, "Untitled")]).collect();
+        sidebar.show(rows.clone(), r, theme);
+        let (last, inside) = ((15, 1), |sidebar: &Sidebar| sidebar.places(r, theme)[31]);
+        assert!(sidebar.scroll.can_scroll() && inside(&sidebar).y > r.bottom());
+        // Beside the bar, and not under it.
+        assert!(sidebar.places(r, theme).iter().all(|at| at.right() <= sidebar.scroll.view().right()));
+        assert!(!sidebar.hover(r, Some((50, 25)), theme) && sidebar.is_under());
+        while sidebar.wheel(r, -1, theme) {}
+        let at = inside(&sidebar);
+        assert!(at.y > r.y && at.bottom() <= r.bottom());
+        sidebar.press(r, (at.x + 5, at.y + 5), theme);
+        assert_eq!(sidebar.release(r, (at.x + 5, at.y + 5), theme), Some(last));
+        // The row that the wheel brought under the pointer is the one that lights up.
+        sidebar.hover(r, Some((at.x + 5, at.y + 5)), theme);
+        assert_eq!(sidebar.over, Some(last));
+        assert!(sidebar.wheel(r, 1, theme) && sidebar.over != Some(last));
+        // What is scrolled off lies over the menu bar, and is not there for a press.
+        while sidebar.wheel(r, -1, theme) {}
+        assert!(sidebar.at(r, at.x + 5, 10, theme).is_none());
+        let nodes = sidebar.nodes(r, theme);
+        assert!(nodes.iter().any(|n| n.key == "sidebar/scroll") && nodes.iter().find(|n| n.key == "drawing-0-1").is_some_and(|n| n.clip[3] == 0));
+        // A drag of the thumb goes back to the first, and rows that fit leave nothing scrolled.
+        let bar = r.right() - 5;
+        for (x, y, now, before) in [(bar, r.bottom() - 10, 1, 0), (bar, r.y - 500, 1, 1), (bar, r.y - 500, 0, 1)] { assert!(sidebar.slide(&InputState::from_raw(x, y, now, before, 0)).0); }
+        assert_eq!(sidebar.scroll.offset(), (0, 0));
+        sidebar.wheel(r, -5, theme);
+        sidebar.show(rows[..4].to_vec(), r, theme);
+        assert!(!sidebar.scroll.can_scroll() && sidebar.scroll.offset() == (0, 0));
     }
 }

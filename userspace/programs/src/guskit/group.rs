@@ -5,7 +5,7 @@
 //! aside meanwhile, with its steps of undo and with those who are in it, and a click brings it back. An answer and the
 //! sidebar have a list of drawings for each member, though there is only one today.
 use super::{collab::{Core, Session}, cursors::{color_at, Cursors}, door::{Door, Visitor}, file_io, joining::Joining, members::{self, Asker, Member, Said}, settings, sidebar::{Face, Item, Place, Row, Sidebar},
-    App, Clip, Drawing, Event, Handled, History, Layout, MenuBar, Panel, Rect, Theme};
+    App, Clip, Drawing, Event, Handled, History, InputState, Layout, MenuBar, Panel, Rect, Theme};
 use libbreenix::{io::{poll_events::POLLIN, PollFd}, types::Fd};
 use libcollab::{endpoint::COLLAB_PORT, host::VERSION, wire::{Id, Open, Presence, BEFORE, MAX_HERE, MAX_NAME}};
 use std::path::{Path, PathBuf};
@@ -71,6 +71,13 @@ impl Group {
         group.filter(|g| g.shown).map(|_| with(Theme::active().sidebar.width)).filter(|l| l.content_size(width, height).0 as i32 >= ROOM).unwrap_or_else(|| with(0))
     }
 }
+/// The title of a window with another's drawing: its name, and whose it is. Where both are too long for a title, each
+/// keeps about half of it.
+fn title_of(drawing: &str, member: &str) -> String {
+    let room = libbreenix::window::abi::limits::MAX_TITLE - " ()".len();
+    let member = super::cut(member, room.saturating_sub(drawing.len()).max(room / 2));
+    format!("{} ({member})", super::cut(drawing, room - member.len()))
+}
 /// A name as a line shows it and an answer has it.
 fn plain(name: &str) -> String {
     let mut name = name.replace(char::is_control, "\u{fffd}");
@@ -93,7 +100,7 @@ impl App {
     /// The window's title among the members: the drawing's name, and whose it is.
     pub fn title_among(&self) -> Option<String> {
         let group = self.group.as_ref()?;
-        if self.visiting() { return group.visit.as_ref().map(|v| format!("{} ({})", v.drawing, v.member)); }
+        if self.visiting() { return group.visit.as_ref().map(|v| title_of(&v.drawing, &v.member)); }
         (!group.door.open).then(|| super::window_title(None, self.file.as_deref()))
     }
     /// What the status line says of another's drawing whose owner is gone.
@@ -153,26 +160,32 @@ impl App {
         rows
     }
 
+    /// Whether somebody can join the own drawing now. A shape in the hand and a file on its way are about the drawing
+    /// without a session. A join of this user's own is no reason to wait: two who open each other's drawing at the same
+    /// moment would wait for one another.
+    fn lets_in(&self) -> bool { self.is_away() || self.session.is_some() || !self.select.drags() && !self.file_busy() }
     /// The members' turn in the window's loop: answer who asks, let in who joins, and go on with the drawing that is
     /// put aside. Returns whether the sidebar changed.
     pub fn attend(&mut self, now: Instant) -> bool {
         if self.group.is_none() { return false; }
         let open = self.open_here();
-        // A shape in the hand and a file on its way are about the drawing without a session.
-        let ready = self.joining.is_none() && (self.is_away() || self.session.is_some() || !self.select.drags() && !self.file_busy());
+        let ready = self.lets_in();
         let Some(group) = &mut self.group else { return false };
         group.door.listen(now);
         let visitors = group.door.turn(now, ready, |address| group.asker.knows(address), || open);
         for visitor in visitors { self.welcome(visitor); }
         self.mind_aside(now);
-        let rows = self.people();
-        self.group.as_mut().is_some_and(|group| group.bar.show(rows))
+        let (rows, r) = (self.people(), self.sidebar());
+        self.group.as_mut().is_some_and(|group| group.bar.show(rows, r, Theme::active()))
     }
-    /// What the window's loop waits for beside the session in the window: its events, and the members.
+    /// What the window's loop waits for beside the session in the window, or the one that is being joined: its events, and
+    /// the members.
     pub fn others_wait(&self, window: Fd) -> Vec<PollFd> {
         let mut fds = vec![PollFd::new(window, POLLIN)];
         let Some(group) = &self.group else { return fds };
         fds.extend(group.aside.iter().filter_map(|aside| aside.session.as_ref()).flat_map(|s| s.waits(window)));
+        // Somebody can join the drawing that is still here.
+        fds.extend(self.session.iter().filter(|_| self.joining.is_some()).flat_map(|s| s.waits(window)));
         fds.extend(group.door.waits());
         fds
     }
@@ -288,6 +301,11 @@ impl App {
         let r = l.logical(l.people);
         Rect::new(r.x, r.y, r.w, window.h - r.y)
     }
+    /// The sidebar has another size or other type.
+    pub fn lay_out_people(&mut self) {
+        let r = self.sidebar();
+        if let Some(group) = self.group.as_mut() { group.bar.lay_out(r, Theme::active()); }
+    }
     pub fn draw_people(&self, fb: &mut super::Surface, theme: &Theme) {
         if let Some(group) = self.group.as_ref().filter(|_| self.layout.people.w > 0) { group.bar.draw(fb, self.sidebar(), theme); }
     }
@@ -308,6 +326,21 @@ pub fn pointer(app: &mut App, menu: &MenuBar, delivered: &breengel::Delivered, r
     // What a press began elsewhere keeps the pointer until its release.
     let free = !(menu.is_open() || app.covered() || app.panel.is_open() || app.panel.down || app.stroke.is_some() || app.select.drags() || app.jiggle.held.is_some() || app.layout.scroll.held());
     let bar = &mut app.group.as_mut()?.bar;
+    let now = delivered.time_ns / 1_000_000;
+    // The sidebar's own scroll bar and the wheel over it, as `scroll_image` has the image's.
+    let dragged = bar.scroll.held();
+    let (taken, moved) = match delivered.event {
+        Event::Scroll { delta_y, .. } if free && bar.is_under() => (true, bar.wheel(r, delta_y, theme)),
+        Event::Timer { id: super::PEOPLE, .. } => (true, bar.scroll.tick(now)),
+        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if free || dragged => bar.slide(&InputState::from_raw(x / s, y / s, u32::from(pressed), u32::from(!pressed), now)),
+        Event::MouseMove { x, y } if free || dragged => bar.slide(&InputState::from_raw(x / s, y / s, u32::from(dragged), u32::from(dragged), now)),
+        Event::PointerLeave { .. } if dragged => (true, false),
+        Event::MouseMove { .. } | Event::PointerLeave { .. } | Event::PointerCancel => bar.slide(&InputState::from_raw(-1, -1, 0, u32::from(dragged), now)),
+        _ => (false, false),
+    };
+    if moved { let part = app.people_damage(); super::invalidate(app, redraw, part); }
+    if taken { return Some(if moved { Handled::Redraw } else { Handled::NoChange }); }
+    let bar = &mut app.group.as_mut()?.bar;
     let mut click = None;
     let (at, holds) = match delivered.event {
         Event::MouseMove { x, y } | Event::MouseButton { button: breengel::buttons::LEFT, x, y, .. } => (Some((x / s, y / s)).filter(|&(x, y)| free && r.contains(x, y)), bar.holds()),
@@ -324,12 +357,12 @@ pub fn pointer(app: &mut App, menu: &MenuBar, delivered: &breengel::Delivered, r
     if at.is_none() && !holds { return None; }
     // A pointer that came here left the palette, and its tooltip.
     let left = super::change_panel(app, redraw, Panel::leave);
-    Some(if hovers || left || click.is_some() { Handled::Redraw } else { Handled::NoChange })
+    Some(if moved || hovers || left || click.is_some() { Handled::Redraw } else { Handled::NoChange })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{super::{collab, keeper::Keeper, layout, tests::canvas_area_app, unsaved, versions, SELECT}, *};
+    use super::{super::{collab, keeper::Keeper, layout, tests::{canvas_area_app, carry}, unsaved, versions, SELECT}, *};
     use libcollab::wire::DrawOp;
 
     const PAINT: super::super::canvas::textures::Paint = super::super::canvas::textures::Paint { texture: 0, color: [200, 30, 40] };
@@ -346,18 +379,9 @@ mod tests {
         app
     }
     /// Carry what each side has to say to the other.
-    fn exchange(app: &mut App, host: &mut Core) {
-        use libcollab::queue::{SendError, Transport};
-        struct Wire<'a>(&'a mut Core, u32);
-        impl Transport for Wire<'_> {
-            type Error = ();
-            fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, SendError<()>> { self.0.receive(self.1, bytes); Ok(bytes.len()) }
-        }
-        let core = &mut app.session.as_mut().unwrap().core;
-        for _ in 0..3 {
-            while core.pending(1) { core.flush(1, &mut Wire(host, 7)); }
-            while host.pending(7) { host.flush(7, &mut Wire(core, 1)); }
-        }
+    fn exchange(app: &mut App, host: &mut Core) { trade(&mut app.session.as_mut().unwrap().core, 1, host, 7); }
+    fn trade(one: &mut Core, to: u32, other: &mut Core, back: u32) {
+        for _ in 0..3 { carry(one, to, other, back); carry(other, back, one, to); }
     }
     /// Show Sam's drawing, as a click on it does once all of it is here.
     fn visit(app: &mut App) -> Core {
@@ -477,6 +501,56 @@ mod tests {
         let state = app.whole().state();
         app.close_session();
         assert!(app.session.is_none() && app.whole().state() == state && app.dirty());
+    }
+    /// Two members click each other's drawing at the same moment. Each lets the other in while its own join is on its way,
+    /// and then each looks at the other's drawing.
+    #[test]
+    fn two_who_open_each_other_s_drawing_do_not_wait_for_one_another() {
+        let mut app = alex([open("fish.png", &["Sam"]), Said::Away, Said::Away]);
+        app.put(line((5, 5), (50, 60)));
+        let own = app.whole().state();
+        app.joining = Some(Joining::new(collab::session_fixture(Core::join("Alex")), Instant::now()));
+        assert!(app.lets_in());
+        // Sam joins, as `welcome` has it.
+        app.share(None);
+        let mut sam = Core::join("Sam");
+        app.session.as_mut().unwrap().core.connect(1);
+        trade(&mut app.session.as_mut().unwrap().core, 1, &mut sam, 1);
+        assert!(sam.model.complete && sam.model.canvas.state() == own && app.joining.is_some() && !app.is_away());
+        // Then Sam's drawing is here. The own one is aside, with Sam in it.
+        app.joining = None;
+        visit(&mut app);
+        assert!(app.visiting() && app.open_here()[0].here == [b"Sam".to_vec()]);
+        app.go_to((1, OWN));
+        assert!(app.whole().state() == own && app.live().is_some());
+    }
+    /// A visitor's New is a drawing without a name, and the others hear that of it at once.
+    #[test]
+    fn a_visitor_s_new_drawing_is_listed_without_the_old_name() {
+        let mut app = alex([Said::Away, Said::Away, Said::Away]);
+        app.put(line((5, 5), (50, 60)));
+        (app.file, app.clean) = (Some("boat.png".into()), app.whole().state());
+        app.share(None);
+        let mut sam = Core::join("Sam");
+        app.session.as_mut().unwrap().core.connect(1);
+        trade(&mut app.session.as_mut().unwrap().core, 1, &mut sam, 1);
+        assert_eq!(app.open_here()[0].name, b"boat.png");
+        sam.begin(Vec::new());
+        trade(&mut app.session.as_mut().unwrap().core, 1, &mut sam, 1);
+        assert!(app.keep_session() && app.canvas().is_blank());
+        assert_eq!((app.open_here()[0].name.as_slice(), app.title()), (UNTITLED.as_bytes(), "Gus Kit".into()));
+    }
+    /// The kernel refuses a longer title, and Gus Kit ends then.
+    #[test]
+    fn a_title_has_room_for_the_drawing_and_for_whose_it_is() {
+        let most = libbreenix::window::abi::limits::MAX_TITLE;
+        let long = "\u{e9}".repeat(MAX_NAME / 2);
+        assert_eq!(title_of(&"x".repeat(60), "Sam"), format!("{} (Sam)", "x".repeat(58)));
+        assert_eq!(title_of("a.png", &long[..56]), format!("a.png ({})", &long[..56]));
+        for (drawing, member) in [(&long[..], &long[..]), (&long, "Sam"), ("fish.png", &long), ("", &long)] {
+            let title = title_of(drawing, member);
+            assert!(title.len() <= most && title.len() + 4 > most, "{title}: {}", title.len());
+        }
     }
     #[test]
     fn a_setting_leaves_the_others_as_they_are() {

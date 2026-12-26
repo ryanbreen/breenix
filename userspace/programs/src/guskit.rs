@@ -37,18 +37,19 @@ use keeper::Keeper;
 use versions::Seen;
 use canvas::{textures::TEXTURES, Canvas, History, Point};
 
+/// As much of a name as has room in a title.
+fn cut(name: &str, room: usize) -> &str {
+    let mut end = name.len().min(room);
+    while !name.is_char_boundary(end) { end -= 1; }
+    &name[..end]
+}
 /// The window's title: the session's name while there is one, else the drawing's file name.
 fn window_title(session: Option<&str>, file: Option<&Path>) -> String {
-    let cut = |name: &str, room: usize| {
-        let mut end = name.len().min(room);
-        while !name.is_char_boundary(end) { end -= 1; }
-        name[..end].to_owned()
-    };
     let room = libbreenix::window::abi::limits::MAX_TITLE;
     if let Some(name) = session { return format!("Gus Kit ({})", cut(name, room - "Gus Kit ()".len())); }
     // A control character in a file's name is not part of a title.
     let name = file.and_then(Path::file_name).map(|n| n.to_string_lossy().replace(char::is_control, "\u{fffd}"));
-    name.map_or_else(|| "Gus Kit".into(), |n| cut(&n, room))
+    name.map_or_else(|| "Gus Kit".into(), |n| cut(&n, room).into())
 }
 
 /// Why a session on `port` could not start.
@@ -144,6 +145,8 @@ const SAVED_STILL: &str = "Saved as a still picture; a PNG keeps lava and slime 
 const SCROLL: u64 = 1;
 /// The timer that shows a tooltip once the pointer has rested.
 const TIP: u64 = 2;
+/// `SCROLL`, for the sidebar's own scroll bar.
+const PEOPLE: u64 = 3;
 
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog around a form, its
 /// fields checked by `session_dialog`'s model.
@@ -277,6 +280,7 @@ impl App {
         self.layout.scroll.set_content(self.width as i32, self.height as i32);
         self.layout.scroll.set_offset(across, down);
         self.panel.lay_out(&self.layout, Theme::active());
+        self.lay_out_people();
         self.cursors.measure_again();
         let window = self.logical_window();
         if let Some(p) = &mut self.picker { p.set_window(window, Theme::active()); }
@@ -553,6 +557,8 @@ impl App {
             self.keeper.next_drawing();
             // The file holds the drawing that was cleared: a save of the new one asks.
             self.known = None;
+            // The other members are told the name of the drawing that is here now, which has none.
+            if self.group.is_some() { self.file = None; }
         }
         if ended { self.keep(); }
         new
@@ -1846,6 +1852,7 @@ fn main() {
         if let Some(shape) = shape.news() { let _ = breengel::drag::pointer(win.id(), shape); }
         if let Some(delay_ms) = app.layout.scroll.wake() { win.timer(SCROLL, delay_ms, 0); }
         if let Some(delay_ms) = app.panel.tooltip.wake() { win.timer(TIP, delay_ms, 0); }
+        if let Some(delay_ms) = app.group.as_mut().and_then(|group| group.bar.scroll.wake()) { win.timer(PEOPLE, delay_ms, 0); }
         if let Some((width, height)) = resize {
             match win.apply_resize(width, height) {
                 Ok(()) => app.resize_view(width, height),
@@ -2181,7 +2188,7 @@ mod tests {
         assert_eq!(app.tool, 1);
     }
     /// Carry what `from` has to say to `to`, whose connection `from` is.
-    fn carry(from: &mut collab::Core, conn: u32, to: &mut collab::Core, back: u32) {
+    pub(super) fn carry(from: &mut collab::Core, conn: u32, to: &mut collab::Core, back: u32) {
         use libcollab::queue::{SendError, Transport};
         struct Wire<'a>(&'a mut collab::Core, u32);
         impl Transport for Wire<'_> {

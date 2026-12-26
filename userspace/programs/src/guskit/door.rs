@@ -1,8 +1,9 @@
 //! The session's port while a file names the user group (`members`). Whoever comes from a member's address may ask what is
-//! open here, which joins nothing, or join the drawing: that connection goes to the drawing's session. A connection from
-//! any other address is closed without a word.
+//! open here, which joins nothing, or join the drawing: that connection goes to the drawing's session. A join with another
+//! version of the protocol is refused here, so that it begins no session. A connection from any other address is closed
+//! without a word.
 use libbreenix::{io::{self, poll_events, PollFd}, types::OwnedFd};
-use libcollab::{host::VERSION, net::TcpTransport, queue::{OutputQueues, SendError, Transport}, wire::{self, Message, Open}};
+use libcollab::{host::{version_refusal, VERSION}, net::TcpTransport, queue::{OutputQueues, SendError, Transport}, wire::{self, Message, Open}};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -22,11 +23,14 @@ struct Caller {
     /// The answer, as far as it has not gone out.
     out: Vec<u8>,
     joins: bool,
+    /// Whether the connection ends once `out` has gone out.
+    refused: bool,
 }
 impl Caller {
-    fn new(since: Instant, named: bool) -> Self { Self { since, named, bytes: Vec::new(), out: Vec::new(), joins: false } }
+    fn new(since: Instant, named: bool) -> Self { Self { since, named, bytes: Vec::new(), out: Vec::new(), joins: false, refused: false } }
     /// Take in what came. Returns false if it is not a question or a join, which ends the connection.
     fn take(&mut self, now: Instant, bytes: &[u8], open: &[Open]) -> bool {
+        if self.refused { return true; }
         self.bytes.extend_from_slice(bytes);
         while !self.joins {
             match wire::decode(&self.bytes) {
@@ -35,8 +39,15 @@ impl Caller {
                     self.since = now;
                     self.out = wire::encode(&Message::Answer { version: VERSION, drawings: open.to_vec() }).unwrap_or_default();
                 }
-                // The session reads this one again, and answers another version.
-                Ok(Some((Message::Hello { .. }, _))) => self.joins = true,
+                // The session reads this one again.
+                Ok(Some((Message::Hello { version, .. }, _))) => match version_refusal(version) {
+                    None => self.joins = true,
+                    Some(reason) => {
+                        (self.refused, self.since) = (true, now);
+                        self.out.extend(wire::encode(&Message::JoinRefused { reason: reason.to_vec() }).unwrap_or_default());
+                        return true;
+                    }
+                },
                 Ok(None) => return self.bytes.len() <= LONGEST,
                 _ => return false,
             }
@@ -109,7 +120,8 @@ impl Door {
                     Err(SendError::Other(_)) => gone.push(id),
                 }
             }
-            if !caller.joins && now.duration_since(caller.since) >= IDLE { gone.push(id); }
+            let told = caller.refused && caller.out.is_empty();
+            if told || !caller.joins && now.duration_since(caller.since) >= IDLE { gone.push(id); }
         }
         for id in gone { self.callers.remove(&id); transport.close(id); }
         let joining: Vec<u32> = self.callers.iter().filter(|(_, caller)| ready && caller.joins).map(|(&id, _)| id).collect();
@@ -136,6 +148,13 @@ mod tests {
         }
         // A join goes on to the session as it came.
         assert!(caller.take(now, &hello, &open) && caller.joins && caller.bytes == hello);
+        // One with another version is told why, and is no join, so that no session begins for it.
+        for (version, why) in [(VERSION - 1, "this session needs the newer Gus Kit"), (VERSION + 1, "the host needs the newer Gus Kit")] {
+            let mut caller = Caller::new(now, true);
+            let hello = wire::encode(&Message::Hello { version, name: b"Sam".to_vec() }).unwrap();
+            assert!(caller.take(now, &hello, &open) && caller.take(now, b"more", &open) && caller.refused && !caller.joins);
+            assert_eq!(wire::decode(&caller.out), Ok(Some((Message::JoinRefused { reason: why.into() }, caller.out.len()))));
+        }
         // Two questions without room for an answer, what is no question, and one that never ends.
         let twice = [&ask[..], &ask].concat();
         let long = [&[0xbc, 1, 255, 255][..], &[7; LONGEST]].concat();
