@@ -656,6 +656,9 @@ pub struct Scene {
     last: u32,
     /// The things that somebody in the session removed: what comes of one of them after that is nothing any more.
     gone: Arc<BTreeSet<Id>>,
+    /// The parts of a drawing that is put under this one, while not all of them are here: the thing that they would be,
+    /// by the number of the first, and their bytes.
+    coming: Option<(Id, Arc<Vec<Arc<[u8]>>>)>,
 }
 impl Scene {
     fn each(&self, area: Area) -> impl DoubleEndedIterator<Item = (Spot, &(Id, Area, Arc<Thing>))> {
@@ -850,9 +853,55 @@ impl Drawing {
                 self.scene = Scene { last: self.scene.last, ..Scene::default() };
                 self.canvas.clear();
             }
+            DrawOp::Put { part, more, bytes, .. } => self.put(id, *part, *more, bytes),
+            DrawOp::Press { .. } => self.press(),
             DrawOp::Begin { .. } | DrawOp::Undo => {}
         }
         self.scene.press();
+    }
+    /// All things become paper. That changes no pixel.
+    fn press(&mut self) {
+        /// So many pieces of the paper, each way, are painted at once: a thing that lies on many is worked out once for them.
+        const BLOCK: i32 = 16;
+        let mut touched: BTreeMap<Point, BTreeSet<Point>> = BTreeMap::new();
+        let places = |from: i32, size: i32| from.div_euclid(TILE)..=(from + size - 1).div_euclid(TILE);
+        for (_, area, _) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) {
+            for j in places(area.y, area.h) { for i in places(area.x, area.w) { touched.entry((i.div_euclid(BLOCK), j.div_euclid(BLOCK))).or_default().insert((i, j)); } }
+        }
+        let mut paper = (*self.scene.paper).clone();
+        for ((x, y), tiles) in touched {
+            let side = BLOCK * TILE;
+            let area = Area::new(x * side, y * side, side, side);
+            let mut block = Canvas::new(side as usize, side as usize);
+            self.scene.paint(&mut block, (area.x, area.y), area, |_, _| true);
+            for (i, j) in tiles {
+                let mut tile = Canvas::new(TILE as usize, TILE as usize);
+                tile.copy(&block, (area.x - i * TILE, area.y - j * TILE), &(0..TILE, 0..TILE));
+                if tile.is_blank() { paper.remove(&(i, j)); } else { paper.insert((i, j), Arc::new(tile)); }
+            }
+        }
+        self.scene = Scene { paper: Arc::new(paper), chunks: Vec::new(), count: 0, weight: 0, ..self.scene.clone() };
+    }
+    /// Take a part of the drawing `bytes` (`Self::to_bytes`), and with the last one put that under all that is here. One that is none,
+    /// or that lacks a part, puts nothing there.
+    fn put(&mut self, id: Id, part: u32, more: bool, bytes: &Arc<[u8]>) {
+        let Some(local) = id.local.checked_sub(part) else { return };
+        let first = Id { local, ..id };
+        let mut parts = match self.scene.coming.take() { Some((of, parts)) if of == first && parts.len() == part as usize => parts, _ if part == 0 => Arc::default(), _ => return };
+        if parts.iter().map(|part| part.len()).sum::<usize>() + bytes.len() > wire::MAX_PUT { return; }
+        Arc::make_mut(&mut parts).push(bytes.clone());
+        if more { self.scene.coming = Some((first, parts)); return; }
+        let Some(put) = Self::from_bytes(1, 1, &parts.concat(), None) else { return };
+        // The numbers of its things are the same on every side, and far from those of what is drawn with a tool.
+        let mut next = local.wrapping_mul(MOST as u32 + 1);
+        let mut chunks = put.scene.chunks;
+        for chunk in &mut chunks { for thing in &mut Arc::make_mut(chunk).things { next = next.wrapping_add(1); thing.0 = Id { peer: id.peer, local: next | 1 << 31 }; } }
+        chunks.append(&mut self.scene.chunks);
+        self.scene.chunks = chunks;
+        self.scene.count += put.scene.count;
+        self.scene.weight += put.scene.weight;
+        Arc::make_mut(&mut self.scene.paper).extend(put.scene.paper.iter().map(|(at, tile)| (*at, tile.clone())));
+        self.again(self.picture());
     }
     /// The thing that an operation begins or goes on with, and where that is: `None` once somebody has removed it. One
     /// that was erased meanwhile, or that has become paper, begins again under its number, for the rest to be one thing.

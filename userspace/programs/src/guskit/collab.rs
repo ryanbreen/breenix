@@ -272,6 +272,14 @@ pub fn look(width: i32, style: Style, paint: Paint) -> Look {
     };
     Look { width: width as u8, line: line.map(Into::into), inside: inside.map(Into::into), edge: None }
 }
+/// The operations that put all of a drawing on another one's paper, or none if it is too large for that.
+pub fn whole(drawing: &Drawing) -> Vec<DrawOp> {
+    let bytes = drawing.to_bytes(None);
+    if bytes.len() > wire::MAX_PUT { return Vec::new(); }
+    let parts = bytes.chunks(wire::MAX_PART);
+    let last = parts.len() - 1;
+    parts.zip(0..).map(|(bytes, part)| DrawOp::Put { gesture: 0, part, more: part as usize != last, bytes: bytes.into() }).collect()
+}
 /// The operations of a finished gesture: one, unless a stroke has more points than an operation carries. The session
 /// gives them their gesture.
 pub fn stroke(tool: usize, width: i32, style: Style, paint: Paint, points: &[Point]) -> Vec<DrawOp> {

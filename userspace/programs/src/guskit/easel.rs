@@ -7,7 +7,8 @@
 //!
 //! All that a recipe draws becomes the operations that a hand with the tools would send, so each of its shapes, lines,
 //! and words can be taken with Select. A session sends these as it does any others, and one Undo takes all of them back.
-//! The ground alone is poured on the paper, for it lies under every place where somebody means the paper.
+//! The ground alone is poured on the paper, for it lies under every place where somebody means the paper, and so is all
+//! of a background (`press`).
 use super::{canvas::{shape::{self, CIRCLE, POLYGON}, textures::Paint, Point}, letters::{self, Glyphs, Setting}, text::Faces};
 use libcollab::wire::{self, DrawOp, Look};
 
@@ -106,6 +107,8 @@ impl<'a> Easel<'a> {
         self.ops.push(DrawOp::Fill { gesture: 0, at: (0, 0), paint: paint.into() });
         self
     }
+    /// All that is drawn so far becomes a part of the paper, as a background that Select does not take.
+    pub fn press(&mut self) -> &mut Self { self.ops.push(DrawOp::Press { gesture: 0 }); self }
     /// A line from corner to corner.
     pub fn line(&mut self, points: &[Spot], width: i32, paint: Paint) -> &mut Self { let points = self.spots(points); self.drawn(&points, width, paint) }
     /// A round line through the points.
