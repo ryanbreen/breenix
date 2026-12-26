@@ -1047,7 +1047,8 @@ impl App {
         let places = breengel::folders::places(&home);
         let (window, theme) = (self.logical_window(), Theme::active());
         self.picker = Some(if save_as {
-            let name = self.file.as_deref().and_then(Path::file_name).map_or_else(|| b"Untitled.png".to_vec(), |n| n.as_bytes().to_vec());
+            let name = self.file.as_deref().and_then(Path::file_name).map(|n| n.as_bytes().to_vec())
+                .or_else(|| versions::file_name(&self.name_at(self.tabs.front), ".png").map(String::into_bytes)).unwrap_or_else(|| b"Untitled.png".to_vec());
             FilePicker::save(window, "Save As", places, &home, &start, save_kinds(), &name, theme)
         } else {
             FilePicker::open(window, places, &home, &start, image_kinds(), theme)

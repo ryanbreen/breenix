@@ -492,6 +492,8 @@ pub(super) mod tests {
         assert_eq!((sam.tabs.pages.len(), alex.drawing_name(), alex.dirty(), alex.whole().state() == moon), (2, "moon (copy)".into(), true, true));
         assert_eq!((alex.status(), alex.status_kind()), ("Sam closed this drawing. This copy is yours, not saved yet", StatusKind::Note));
         assert_eq!(faces(&alex)[0], on("moon (copy)", &["Alex"]));
+        alex.action(super::super::SAVE_AS);
+        assert_eq!(alex.picker.take().unwrap().name(), "moon (copy).png");
         alex.action(UNDO);
         assert!(alex.whole().state() != moon && alex.can_undo() == (alex.undo_depth() > 0));
         // The computer of the other goes, and what is behind another tab stays as well.

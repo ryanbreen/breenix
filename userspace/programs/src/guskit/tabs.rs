@@ -306,7 +306,7 @@ impl App {
             let Some(Visit { member, drawing, .. }) = self.tabs.pages[i].visit.take() else { continue };
             let closed = self.session_at(i).is_none_or(|s| s.core.model.reason.as_deref() == Some("disconnected"));
             self.own_again_at(i);
-            self.tabs.pages[i].name = self.free_name(&format!("{drawing} (copy)"));
+            self.tabs.pages[i].name = self.free_name(&format!("{} (copy)", drawing.strip_suffix(".png").or(drawing.strip_suffix(".bmp")).unwrap_or(&drawing)));
             let blank = Drawing::default().state();
             let what = if closed { format!("{member} closed this drawing") } else { format!("{member} is away") };
             let Parts { file, clean, message, .. } = self.parts(i);
