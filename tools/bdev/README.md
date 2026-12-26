@@ -161,6 +161,9 @@ with Breenix's own programs, and the shared C library and its loader, `/lib/libc
 commit; the path of either library names both. A whole
 userland needs a commit whose `scripts/create_ext2_disk.sh` has `--root`.
 
+Every sync also brings the files that programs read and no build makes, the fonts of `fonts/` and
+Wonderland's text orders, where the box lacks one or has another.
+
 At its end a sync names each process that still runs a replaced file, a program or a
 library, and `--status` lists them under `outdated`. Restart those to use the new files.
 

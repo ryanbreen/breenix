@@ -49,6 +49,10 @@ const OLD_CORPUS: &str = "/usr/libexec/breenix/libc/bin";
 pub(super) const ORDERS: &str = "/usr/share/wonderland/orders";
 /// Its place in the checkout. An older Wonderland has none.
 const ORDERS_SOURCE: &str = "userland/data/collation/orders";
+/// The fonts, which programs read when they run too: each sync brings those that the box lacks
+/// or has otherwise.
+pub(super) const FONTS: &str = "/usr/share/fonts";
+const FONTS_SOURCE: &str = "fonts";
 
 /// The shared C library and the loader that maps it. Programs of the box's own compiler use
 /// them. A sync of the whole userland builds both, and one of these names builds them alone.
@@ -189,7 +193,7 @@ pub(super) struct Sync {
     /// The Wonderland commit of this sync's programs.
     #[serde(default)]
     pub wonderland: String,
-    /// The programs this sync is limited to, and the path of the text orders if they go too.
+    /// The programs this sync is limited to, and the paths of the text orders and fonts that go too.
     /// Such a sync leaves the box's commit alone.
     pub only: Vec<String>,
     pub changes: Vec<Change>,
@@ -656,6 +660,24 @@ impl Live<'_> {
             .stdin(file)
             .output()?;
         checked(output, &format!("upload {path}")).map(drop)
+    }
+
+    /// The SHA-256 of each file that no build makes, by its path, and what names the box's toolchain.
+    pub fn data(&self) -> Result<(BTreeMap<String, String>, String)> {
+        let said = String::from_utf8(self.script(&format!(
+            "set +f\nfor file in {} {}/*.ttf; do\n\
+             if [ -f \"$file\" ]; then sha256sum \"$file\"; fi\n\
+             done\nset -f\necho\ncat {}\n",
+            quote(&self.at(ORDERS)),
+            quote(&self.at(FONTS)),
+            quote(&self.at(&format!("{TOOLCHAIN}/CURRENT")))
+        ))?)?;
+        let (files, current) = said.split_once("\n\n").unwrap_or(("", said.trim_start()));
+        let digest = |line: &str| {
+            let (digest, path) = line.split_once("  ")?;
+            Some((path.strip_prefix(self.root)?.to_owned(), digest.to_owned()))
+        };
+        Ok((files.lines().filter_map(digest).collect(), current.to_owned()))
     }
 
     /// The running programs that hold a file which the box has replaced or removed, as the
@@ -1244,6 +1266,34 @@ fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) ->
     Ok(())
 }
 
+/// The files that no build makes: the path on a box of each and its place in the checkout. An older
+/// commit can lack them.
+fn data(source: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut found = Vec::new();
+    let orders = source.join(ORDERS_SOURCE);
+    if orders.is_file() {
+        found.push((ORDERS.to_owned(), orders));
+    }
+    let fonts = source.join(FONTS_SOURCE);
+    if fonts.is_dir() {
+        for entry in fs::read_dir(fonts)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string();
+            let name = name.map_err(|_| "a font's name is not UTF-8")?;
+            if name.ends_with(".ttf") {
+                found.push((format!("{FONTS}/{name}"), entry.path()));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Whether a path that a sync is limited to is one that `data` gives.
+fn is_data(name: &str) -> bool {
+    name == ORDERS || name.starts_with(FONTS)
+}
+
 /// Lay out the programs in `programs` under `root`, and list their owners in `owners`. With
 /// `whole`, the architecture, the other files of an image go there too. A directory `lib` in
 /// `programs` becomes /lib.
@@ -1265,14 +1315,13 @@ pub(super) fn lay_out(
         [&script[..], &[root, programs, table]].concat()
     };
     step(source, &search_path(), Some(owners), &words)?;
-    // A commit from before the image had the text orders does not lay them out.
-    let orders = source.join(ORDERS_SOURCE);
-    if orders.is_file() {
-        let to = PathBuf::from(format!("{root}{ORDERS}"));
-        let directory = to.parent().ok_or("no directory for the text orders")?;
+    // Only a whole image's recipe lays them out, and an old one does not have the text orders.
+    for (path, file) in data(source)? {
+        let to = PathBuf::from(format!("{root}{path}"));
+        let directory = to.parent().ok_or("no directory for a data file")?;
         fs::create_dir_all(directory)?;
         fs::set_permissions(directory, fs::Permissions::from_mode(0o755))?;
-        fs::write(&to, fs::read(orders)?)?;
+        fs::write(&to, fs::read(file)?)?;
         fs::set_permissions(&to, fs::Permissions::from_mode(0o644))?;
     }
     let libraries = Path::new(programs).join("lib");
@@ -1578,8 +1627,8 @@ pub(super) fn require(repo: &Path, placeholder: &str, kernel: &str, commit: &str
 }
 
 /// Build the userland as the image does, without the kernel or network. With named commands,
-/// build and lay out only their programs. The path of the text orders names nothing to build,
-/// and the path of a library both of them.
+/// build and lay out only their programs. The path of the text orders or of a font names nothing
+/// to build, and the path of a library both of them.
 pub(super) fn build(
     source: &Path,
     arch: &str,
@@ -1594,12 +1643,12 @@ pub(super) fn build(
     let library = |name: &String| LIBRARIES.contains(&name.as_str());
     let named: Vec<_> = only
         .iter()
-        .filter(|name| *name != ORDERS && !library(name))
+        .filter(|name| !is_data(name) && !library(name))
         .collect();
     recipe.extend(named.iter().flat_map(|name| ["-p", name.as_str()]));
     recipe.extend(["--stage", &programs]);
     let state = git_state(source)?;
-    if only != [ORDERS] {
+    if only.is_empty() || !only.iter().all(|name| is_data(name)) {
         step(source, &path, None, &["scripts/rust-fork.sh", "sync"])?;
     }
     if only.is_empty() || !named.is_empty() {
@@ -1770,19 +1819,12 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             .filter(|name| is_commit(name));
         let kernel = kernel.unwrap_or(image.commit);
         // One request asks for both, so the second costs a sync no round trip.
-        let orders = quote(&live.at(ORDERS));
-        let said = String::from_utf8(live.script(&format!(
-            "if [ -f {orders} ]; then sha256sum < {orders}; else echo; fi\n\
-             cat {}\n",
-            quote(&live.at(&format!("{TOOLCHAIN}/CURRENT")))
-        ))?)?;
-        let (orders, current) = said.split_once('\n').ok_or("the box said nothing")?;
-        let arch = toolchain_arch(toolchain_id(current)?).to_owned();
-        let orders = orders.split(' ').next().unwrap_or_default().to_owned();
-        found = Some((record, kernel, arch, orders));
+        let (has, current) = live.data()?;
+        let arch = toolchain_arch(toolchain_id(&current)?).to_owned();
+        found = Some((record, kernel, arch, has));
         Ok(())
     })?;
-    let (record, kernel, arch, orders) = found.ok_or("the box said nothing")?;
+    let (record, kernel, arch, has) = found.ok_or("the box said nothing")?;
     if let Some(commit) = &named {
         if let Some(warning) = kernel_warning(repo, &kernel, commit) {
             eprintln!("bdev: warning: {warning}");
@@ -1821,19 +1863,18 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     let placeholder = ["show", "HEAD:libs/libbreenix/Cargo.toml"];
     let placeholder = output(&source.join(WONDERLAND), &placeholder)?;
     require(repo, &placeholder, &kernel, &commit)?;
-    // A sync of some programs brings the text orders too, if the box's differ.
-    let with_orders = |mut only: Vec<String>| -> Result<Vec<String>> {
-        let file = source.join(ORDERS_SOURCE);
-        if file.is_file()
-            && format!("{:x}", Sha256::digest(fs::read(file)?)) != orders
-            && !only.iter().any(|name| name == ORDERS)
-        {
-            only.push(ORDERS.into());
+    // A sync of some programs brings the text orders and the fonts too, where the box's differ.
+    let with_data = |mut only: Vec<String>| -> Result<Vec<String>> {
+        for (path, file) in data(&source)? {
+            let digest = format!("{:x}", Sha256::digest(fs::read(file)?));
+            if has.get(&path) != Some(&digest) && !only.contains(&path) {
+                only.push(path);
+            }
         }
         Ok(only)
     };
     let (sources, only, built) = if whole || !only.is_empty() {
-        let only = if whole { only } else { with_orders(only)? };
+        let only = if whole { only } else { with_data(only)? };
         // The build does not wait for what only the record needs.
         let (found, built) = std::thread::scope(|scope| {
             let found = scope.spawn(|| sources(&source, false).map_err(|error| error.to_string()));
@@ -1843,7 +1884,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         (found.map_err(|_| "a thread panicked")??, only, built?)
     } else {
         let sources = sources(&source, true)?;
-        let only = with_orders(changed(&source, &record, &wonderland, &sources)?)?;
+        let only = with_data(changed(&source, &record, &wonderland, &sources)?)?;
         if only.is_empty() {
             eprintln!("bdev: no program differs in Wonderland {wonderland}");
             report(&record, None)?;

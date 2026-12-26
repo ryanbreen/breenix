@@ -1,5 +1,5 @@
 use super::userland::*;
-use super::{git, BoxPaths};
+use super::{git, BoxPaths, TOOLCHAIN};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1082,7 +1082,7 @@ fn a_build_may_see_origin_main_move_but_not_its_own_sources() {
 }
 
 #[test]
-fn the_text_orders_go_without_a_build_and_by_themselves() {
+fn the_text_orders_and_a_new_font_go_without_a_build_and_by_themselves() {
     let files = tempfile::tempdir().unwrap();
     let repo = files.path();
     git(repo, &["init", "-q"]).unwrap();
@@ -1094,12 +1094,18 @@ fn the_text_orders_go_without_a_build_and_by_themselves() {
     ];
     let old = commit(repo, &old);
     git(repo, &["update-ref", "refs/remotes/origin/main", &old]).unwrap();
-    let only = [ORDERS.to_owned()];
+    let font = format!("{FONTS}/New.ttf");
+    let only = [ORDERS.to_owned(), font.clone()];
     let (_built, tree) = build(repo, "aarch64", &only).unwrap();
     // An older Wonderland has no such file.
     assert!(!tree.contains_key(ORDERS));
 
-    commit(repo, &[("userland/data/collation/orders", "a b c")]);
+    let data = [
+        ("userland/data/collation/orders", "a b c"),
+        ("fonts/New.ttf", "letters"),
+        ("fonts/LICENSE-New", "terms"),
+    ];
+    commit(repo, &data);
     let (built, mut wanted) = build(repo, "aarch64", &only).unwrap();
     let Node::File { mode, uid, gid, .. } = &wanted[ORDERS].node else {
         panic!("{:?}", wanted[ORDERS]);
@@ -1122,14 +1128,24 @@ fn the_text_orders_go_without_a_build_and_by_themselves() {
         };
         let first = changes();
         let paths: Vec<_> = first.iter().map(|change| change.path.as_str()).collect();
-        assert_eq!(paths, ["/usr/share", "/usr/share/wonderland", ORDERS]);
-        let next = sync("next", "base", &[ORDERS], first);
+        let expected = ["/usr/share", FONTS, &font, "/usr/share/wonderland", ORDERS];
+        assert_eq!(paths, expected);
+        let next = sync("next", "base", &[ORDERS, &font], first);
         let (record, _) = live.record(&image("base")).unwrap();
         live.install(record, next, built.path(), BTreeMap::new())
             .unwrap();
         let text = fs::read_to_string(fixture.path("box").join(&ORDERS[1..])).unwrap();
         assert_eq!(text, "a b c");
         assert_eq!(changes(), []);
+        // The next sync reads that the box has both.
+        let current = fixture.path("box").join(&TOOLCHAIN[1..]);
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("CURRENT"), "id\n").unwrap();
+        let (has, current) = live.data().unwrap();
+        assert_eq!(current, "id\n");
+        let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+        let expected = [(font.clone(), digest("letters")), (ORDERS.into(), digest("a b c"))];
+        assert_eq!(has, BTreeMap::from(expected));
     });
 }
 
