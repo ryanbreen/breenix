@@ -70,10 +70,21 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 `RTC_UIE_ON` makes `/dev/rtc0` readable at each new second of the clock, for that open of it and what is
 duplicated from it, until `RTC_UIE_OFF`. A read(2) waits for one and gives an unsigned long, or an unsigned int to a
 shorter buffer: `RTC_IRQF | RTC_UF` in the low byte, and above it how many seconds began since the last read.
-O_NONBLOCK gives EAGAIN instead of a wait. Without `RTC_UIE_ON` a read is EINVAL, since the alarm gives nothing to
-read, and a read that waits ends with EINVAL at an `RTC_UIE_OFF`. Setting the clock is no new second. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
+O_NONBLOCK gives EAGAIN instead of a wait. While both this and the alarm are off a read is EINVAL, and a read that
+waits ends with EINVAL when the last of them is turned off. Setting the clock is no new second. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
 (`kernel/src/time/rtc_tick.rs`), and a clock that nobody waits for is not looked at. On Parallels and VMware
 both requests are EINVAL.
+
+## The alarm's interrupt
+
+While the alarm interrupt is on (`RTC_AIE_ON`, or `RTC_WKALM_SET` with `enabled`), a read(2) of `/dev/rtc0` waits for
+the alarm, and poll(2) and select(2) say when it has come. The low byte is `RTC_IRQF | RTC_AF`, with `RTC_UF` as well
+when a second began since the last read, and above it is the number of both. The alarm is the clock's, so each open of
+the device is told of a match once, and only of those after it was opened. A match that came before the alarm was
+turned off or set anew can still be read. This too is a look at the clock each millisecond while somebody waits, and
+none otherwise. `rtcwake -m on` waits so.
+
+`/proc/driver/rtc` has the clock's time and date, the alarm's, and whether the alarm is on and has matched.
 
 ## The clock after the computer slept
 
@@ -125,7 +136,7 @@ watched, since such a machine runs Breenix itself and has no sleep states.
   interrupt clear register. Of the read requests only `RTC_WKALM_RD` reads register C, and only while the alarm
   is enabled; the latch keeps the match for later reads.
 - Breenix takes no RTC interrupt. The I/O APIC input stays masked on x86, and Breenix enables no GIC input for
-  the PL031, so an alarm only sets its flag. Breenix does not set the ACPI RTC wake enable (`RTC_EN`) and does
+  the PL031, so an alarm only sets its flag, which a reader that waits looks at. Breenix does not set the ACPI RTC wake enable (`RTC_EN`) and does
   not change what firmware left there. <!-- claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs init masks each pin; no kernel source names PM1 enable or the PL031 SPI -->
 - On Parallels and VMware the six alarm requests are EINVAL until the firmware clock catch-up.
 
@@ -159,6 +170,8 @@ The folder describes `/dev/rtc0`, and is there when the device is. Each file is 
 - `tools/devtime-host-tests`: the request numbers, struct layouts, support flags, the keepalive flag, time left
   and state, calendar conversion, the next time of day, which alarms each clock can hold, and the PC RTC alarm
   bytes in each data and hour mode.
+- `tests/rtc_cmos_test.rs`: the word that a read of `/dev/rtc0` gives for a new second, for the alarm, and for both, that
+  each reader gets a match once, and that a read with both interrupts off is EINVAL.
 - `tools/sysfs-host-tests`: `k63_watchdog_class_files`, `k62_rtc_class_files`, and
   `k62_rtc_class_without_a_time_an_alarm_or_a_clock`.
 - Guest cases in the users suite, selected together as `--case devtime-needs`: `proc-dev/watchdog-status`,

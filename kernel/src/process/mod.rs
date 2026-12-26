@@ -695,7 +695,7 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
     crate::task::process_task::reclaim_deferred_process_resources();
 
     if orphaned {
-        crate::syscall::signal::signal_orphaned_groups();
+        crate::syscall::signal::signal_survivors();
     }
 
     if report_claimed {

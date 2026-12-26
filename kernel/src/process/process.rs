@@ -49,17 +49,28 @@ impl ProcessId {
     }
 }
 
-/// Subreaper state belongs to a process, shared by its thread rows. Exec keeps
-/// this state; a fork gets a fresh, clear state (prctl(2)).
+/// What a process asked for about the ends of its relatives: to adopt orphans, and
+/// a signal when its parent ends. It belongs to the process, shared by its thread
+/// rows. Exec keeps this state; a fork gets a fresh, clear state (prctl(2)).
 pub struct ReaperState {
-    child_subreaper: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
+    shared: alloc::sync::Arc<Relatives>,
+}
+
+#[derive(Default)]
+struct Relatives {
+    child_subreaper: core::sync::atomic::AtomicBool,
+    /// PR_SET_PDEATHSIG(2const), 0 for none.
+    death_signal: core::sync::atomic::AtomicU32,
+    /// The parent that ended, its real user ID above its process ID, until
+    /// `take_parent_death`. 0 for none.
+    ended_parent: core::sync::atomic::AtomicU64,
 }
 
 impl ReaperState {
     /// A new process's clear state, refused before the process is published
     /// when it cannot be allocated (E1-13).
     pub fn try_new_process() -> Result<Self, alloc::alloc::AllocError> {
-        Ok(Self { child_subreaper: alloc::sync::Arc::try_new(core::sync::atomic::AtomicBool::new(false))? })
+        Ok(Self { shared: alloc::sync::Arc::try_new(Relatives::default())? })
     }
 
     pub fn try_fork_child(&self) -> Result<Self, alloc::alloc::AllocError> {
@@ -67,15 +78,47 @@ impl ReaperState {
     }
 
     pub fn share_thread(&self) -> Self {
-        Self { child_subreaper: self.child_subreaper.clone() }
+        Self { shared: self.shared.clone() }
+    }
+
+    /// Whether both rows are threads of one process.
+    pub fn same_process(&self, other: &Self) -> bool {
+        alloc::sync::Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub fn death_signal(&self) -> u32 {
+        self.shared.death_signal.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_death_signal(&self, signal: u32) {
+        self.shared.death_signal.store(signal, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The parent, process `pid` of real user `uid`, has ended. Returns whether the
+    /// process wants a signal for it.
+    pub fn parent_ended(&self, pid: u32, uid: u32) -> bool {
+        let wanted = self.death_signal() != 0;
+        if wanted {
+            let parent = u64::from(uid) << 32 | u64::from(pid);
+            self.shared.ended_parent.store(parent, core::sync::atomic::Ordering::Relaxed);
+        }
+        wanted
+    }
+
+    /// The signal owed for the end of a parent, and that parent's process and real
+    /// user IDs. It is owed once.
+    pub fn take_parent_death(&self) -> Option<(u32, u32, u32)> {
+        let parent = self.shared.ended_parent.swap(0, core::sync::atomic::Ordering::Relaxed);
+        let signal = self.death_signal();
+        (parent != 0 && signal != 0).then_some((signal, parent as u32, (parent >> 32) as u32))
     }
 
     pub fn is_subreaper(&self) -> bool {
-        self.child_subreaper.load(core::sync::atomic::Ordering::Relaxed)
+        self.shared.child_subreaper.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn set_subreaper(&self, enabled: bool) {
-        self.child_subreaper.store(enabled, core::sync::atomic::Ordering::Relaxed);
+        self.shared.child_subreaper.store(enabled, core::sync::atomic::Ordering::Relaxed);
     }
 }
 

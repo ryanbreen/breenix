@@ -20,6 +20,15 @@ mod rtc {
         LOOKING.with_borrow_mut(|looking| looking());
         now
     }
+    thread_local!(pub static ALARM_ON: Cell<bool> = const { Cell::new(false) });
+    // The alarm matches at the next look.
+    thread_local!(pub static MATCHES: Cell<bool> = const { Cell::new(false) });
+    pub fn look_at_alarm() -> bool {
+        if ALARM_ON.get() && MATCHES.replace(false) {
+            super::rtc_tick::alarm_matched();
+        }
+        ALARM_ON.get()
+    }
 }
 use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -39,6 +48,7 @@ fn count(word: &AtomicU64, now: u64) -> Result<u64, u64> {
 
 fn counting(from: u64) -> AtomicU64 {
     let word = AtomicU64::new(0);
+    rtc_tick::open(&word);
     rtc::CLOCK.set(Some(from));
     rtc_tick::start(&word).unwrap();
     word
@@ -48,6 +58,7 @@ fn counting(from: u64) -> AtomicU64 {
 fn each_update_is_one_interrupt_until_it_is_read() {
     let _turn = CLOCK.lock();
     let word = AtomicU64::new(0);
+    rtc_tick::open(&word);
     rtc::CLOCK.set(None); // An update is in progress.
     assert_eq!(rtc_tick::start(&word), None);
     assert!(!rtc_tick::ready(&word));
@@ -102,6 +113,67 @@ fn turning_the_interrupt_off_ends_a_wait() {
     assert_eq!((read, waits), (Err(22), 2));
     let word = counting(START);
     assert_eq!(rtc_tick::read(&word, false, || Err(4)), Err(4));
+}
+
+/// rtc(4): the low byte has the kinds of interrupt, RTC_IRQF with RTC_AF, RTC_UF, or
+/// both, and the bytes above it how many there were.
+#[test]
+fn an_alarm_is_read_once_by_each_open_that_was_there() {
+    let _turn = CLOCK.lock();
+    let (first, second) = (AtomicU64::new(0), AtomicU64::new(0));
+    rtc_tick::open(&first);
+    rtc_tick::open(&second);
+    let read = |word: &AtomicU64| rtc_tick::read(word, true, || panic!("a wait"));
+    assert_eq!(read(&first), Err(22), "both interrupts are off");
+    rtc::ALARM_ON.set(true);
+    assert_eq!(read(&first), Err(11));
+    assert!(!rtc_tick::ready(&first));
+    rtc::MATCHES.set(true);
+    assert!(rtc_tick::ready(&first) && rtc_tick::ready(&second));
+    let late = AtomicU64::new(0);
+    rtc_tick::open(&late);
+    assert!(!rtc_tick::ready(&late), "an open is not told of an earlier match");
+    assert_eq!(read(&first), Ok(0x1a0));
+    assert_eq!(read(&first), Err(11));
+    // A match stays readable once the alarm is off, and RTC_UIE_ON and OFF keep it.
+    rtc::ALARM_ON.set(false);
+    rtc::CLOCK.set(Some(START));
+    rtc_tick::start(&second).unwrap();
+    rtc_tick::stop(&second);
+    assert_eq!(read(&second), Ok(0x1a0));
+    assert_eq!(read(&second), Err(22));
+    // Both kinds between two reads.
+    rtc_tick::start(&first).unwrap();
+    rtc::ALARM_ON.set(true);
+    rtc::MATCHES.set(true);
+    rtc::CLOCK.set(Some(START + 2));
+    assert_eq!(read(&first), Ok(0x3b0));
+    // The word's number of the last match goes past its end.
+    for _ in 0..300 {
+        rtc::MATCHES.set(true);
+        assert_eq!(read(&first), Ok(0x1a0));
+    }
+    rtc::ALARM_ON.set(false);
+}
+
+#[test]
+fn a_read_waits_for_the_alarm_until_it_is_turned_off() {
+    let _turn = CLOCK.lock();
+    let word = AtomicU64::new(0);
+    rtc_tick::open(&word);
+    rtc::ALARM_ON.set(true);
+    let mut waits = 0;
+    let read = rtc_tick::read(&word, false, || {
+        waits += 1;
+        rtc::MATCHES.set(waits == 3);
+        Ok(())
+    });
+    assert_eq!((read, waits), (Ok(0x1a0), 3));
+    let read = rtc_tick::read(&word, false, || {
+        rtc::ALARM_ON.set(false);
+        Ok(())
+    });
+    assert_eq!(read, Err(22));
 }
 
 /// One reader has looked at the clock and is held up. Another one looks a second

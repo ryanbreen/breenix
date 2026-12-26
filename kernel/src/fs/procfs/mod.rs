@@ -207,6 +207,10 @@ pub enum ProcEntryType {
     XhciCounters,
     /// /proc/xhci/pointers - attached USB HID pointer interfaces
     XhciPointers,
+    /// /proc/driver - what drivers tell in files of their own
+    DriverDir,
+    /// /proc/driver/rtc - the hardware clock and its alarm
+    DriverRtc,
     /// /proc/block - block statistics directory
     BlockDir,
     /// /proc/block/cache - buffer cache counters
@@ -359,6 +363,8 @@ impl ProcEntryType {
             ProcEntryType::XhciTrace => "trace",
             ProcEntryType::XhciCounters => "counters",
             ProcEntryType::XhciPointers => "pointers",
+            ProcEntryType::DriverDir => "driver",
+            ProcEntryType::DriverRtc => "rtc",
             ProcEntryType::BlockDir => "block",
             ProcEntryType::BlockCache => "cache",
             ProcEntryType::NetDir => "net",
@@ -486,6 +492,8 @@ impl ProcEntryType {
             ProcEntryType::XhciTrace => "/proc/xhci/trace",
             ProcEntryType::XhciCounters => "/proc/xhci/counters",
             ProcEntryType::XhciPointers => "/proc/xhci/pointers",
+            ProcEntryType::DriverDir => "/proc/driver",
+            ProcEntryType::DriverRtc => "/proc/driver/rtc",
             ProcEntryType::BlockDir => "/proc/block",
             ProcEntryType::BlockCache => "/proc/block/cache",
             ProcEntryType::NetDir => "/proc/net",
@@ -615,6 +623,8 @@ impl ProcEntryType {
             ProcEntryType::XhciTrace => 301,
             ProcEntryType::XhciCounters => 302,
             ProcEntryType::XhciPointers => 303,
+            ProcEntryType::DriverDir => 310,
+            ProcEntryType::DriverRtc => 311,
             ProcEntryType::BlockDir => 600,
             ProcEntryType::BlockCache => 601,
             ProcEntryType::NetDir => 400,
@@ -694,6 +704,7 @@ impl ProcEntryType {
                 | ProcEntryType::TraceTeardownDir
                 | ProcEntryType::BreenixDir
                 | ProcEntryType::XhciDir
+                | ProcEntryType::DriverDir
                 | ProcEntryType::BlockDir
                 | ProcEntryType::NetDir
                 | ProcEntryType::Holds(_, Hold::Fd | Hold::FdInfo | Hold::Ns)
@@ -823,6 +834,9 @@ pub fn init() {
         XhciTrace,
         XhciCounters,
         XhciPointers,
+
+        DriverDir,
+        DriverRtc,
 
         BlockDir,
         BlockCache,
@@ -1001,6 +1015,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::XhciTrace
                     | ProcEntryType::XhciCounters
                     | ProcEntryType::XhciPointers
+                    | ProcEntryType::DriverRtc
                     | ProcEntryType::BlockCache
                     | ProcEntryType::NetPnp
                     | ProcEntryType::NetArp
@@ -1407,6 +1422,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::XhciDir => {
             listing(list_xhci_entries()?)
         }
+        ProcEntryType::DriverDir => listing(list_names(["rtc"], copy_text)?),
+        ProcEntryType::DriverRtc => text(generate_driver_rtc()),
         ProcEntryType::XhciTrace => text(xhci::generate_xhci_trace()),
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),
         ProcEntryType::XhciPointers => xhci::generate_xhci_pointers().map(String::into_bytes),
@@ -1986,6 +2003,22 @@ fn generate_partitions() -> Result<String, i32> {
         reports::partition(&mut out, disk.node.major, disk.node.minor, disk.bytes,
             disk.node.device_type.name()).map_err(oom)?;
     }
+    Ok(out.finish())
+}
+
+/// The clock and its alarm as rtc(4)'s requests give them (`time::rtc_alarm::report`).
+fn generate_driver_rtc() -> Result<String, i32> {
+    use crate::time::{rtc, rtc_alarm};
+    const EIO: i32 = -5;
+    let mut out = Text::default();
+    if rtc::alarm_kind().is_some() {
+        let (now, alarm, at) = crate::syscall::ioctl::rtc_alarm_state(true).map_err(|_| EIO)?;
+        rtc_alarm::report(&mut out, &rtc_alarm::tm(now), Some((&at, alarm.enabled, alarm.pending)))
+    } else {
+        let now = rtc::read_rtc_time().map_err(|_| EIO)?;
+        rtc_alarm::report(&mut out, &rtc_alarm::tm(now), None)
+    }
+    .map_err(oom)?;
     Ok(out.finish())
 }
 

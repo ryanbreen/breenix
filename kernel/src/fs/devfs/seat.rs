@@ -82,6 +82,7 @@ pub fn change_metadata(mode: Option<u32>, owner: Option<(u32, u32)>, cred: &Cred
     }
     if let Some(mode) = mode {
         METADATA.lock().2 = mode & 0o7777;
+        crate::tty::times::SEAT.was_changed();
     }
     if let Some((uid, gid)) = owner {
         let (old_uid, old_gid, mode) = *METADATA.lock();
@@ -119,6 +120,7 @@ fn reassign(uid: u32, gid: u32, mode: u32) {
         *metadata = (uid, gid, mode);
         GENERATION.fetch_add(1, Ordering::SeqCst);
     }
+    crate::tty::times::SEAT.begin();
     crate::window::ops::seat_revoked();
     revoke_display();
     crate::input::stream::seat_revoked();

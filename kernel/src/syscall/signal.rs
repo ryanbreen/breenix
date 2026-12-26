@@ -323,13 +323,27 @@ pub(crate) fn signal_orphaned_group(pgid: ProcessId) {
     let _ = send_signal_to_process_group(pgid, SIGCONT, Sender::Kernel, SigInfo::kernel());
 }
 
+/// Send the signals an exit owes those it left behind
+/// (`ProcessManager::settle_exit_children`). Must be called with no process-manager
+/// lock held.
+pub(crate) fn signal_survivors() {
+    signal_orphaned_groups();
+    // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
+    while let Some((pid, sig, parent, uid)) =
+        crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()
+    {
+        let info = SigInfo::sender(crate::signal::constants::SI_USER, parent, uid);
+        let _ = send_signal_to_process(pid, sig, Sender::Kernel, info);
+    }
+}
+
 /// Send SIGHUP and SIGCONT to each process group an exit marked as orphaned
 /// (`ProcessManager::mark_groups_orphaned_by_exit`), one group per
 /// PROCESS_MANAGER hold, with no list built (E1-13b). A group another exit
 /// marked meanwhile is signalled here too, and that exit's own pass finds it
 /// taken; each marked group is signalled once. Must be called with no
 /// process-manager lock held.
-pub(crate) fn signal_orphaned_groups() {
+fn signal_orphaned_groups() {
     while let Some(pgid) = crate::process::with_process_manager(|manager| manager.take_orphaned_group()).flatten() {
         signal_orphaned_group(pgid);
     }

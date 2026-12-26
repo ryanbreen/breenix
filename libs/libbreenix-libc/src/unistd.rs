@@ -575,7 +575,7 @@ pub unsafe extern "C" fn times(buf: *mut u8) -> i64 {
     r
 }
 
-/// The child-subreaper extensions, and prctl(2)'s requests about capabilities,
+/// The child-subreaper extensions, and prctl(2)'s requests about a parent's end, capabilities,
 /// no_new_privs, and seccomp. Each reads the arguments its page gives it, and an unsupported
 /// request does not read any (C17 7.16.1.1).
 #[no_mangle]
@@ -583,14 +583,15 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
     use libbreenix::process as pr;
     let longs = match option {
         pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS | pr::PR_GET_SECCOMP => 0,
-        pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS | pr::PR_SET_SECCOMP => 1,
+        pr::PR_GET_PDEATHSIG => 0,
+        pr::PR_SET_PDEATHSIG | pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS | pr::PR_SET_SECCOMP => 1,
         pr::PR_SET_NO_NEW_PRIVS | pr::PR_GET_NO_NEW_PRIVS | pr::PR_CAP_AMBIENT => 4,
         _ => { set_errno(ENOSYS); return -1; }
     };
     let mut given = [0u64; 4];
     match option {
         pr::PR_SET_CHILD_SUBREAPER => given[0] = args.arg::<i32>() as u64,
-        pr::PR_GET_CHILD_SUBREAPER => given[0] = args.arg::<*mut i32>() as u64,
+        pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_PDEATHSIG => given[0] = args.arg::<*mut i32>() as u64,
         _ => for slot in &mut given[..longs] { *slot = args.arg::<i64>() as u64; }
     }
     // PR_SET_SECCOMP(2const): the filter mode (2) has a struct sock_fprog
