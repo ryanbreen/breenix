@@ -1,8 +1,8 @@
 //! Logical document limits and initial client size.
 /// The rows of a window the menu, the tools and the palette take, at least.
 const TOOLS: usize = 176;
-// The largest client permitted by the window ABI, at scale 1, minus the tools.
-pub const MAX_WIDTH: usize = libbreenix::window::abi::limits::MAX_DIMENSION as usize;
+/// The largest picture. Two people who share one must have the same limit, so it stays when windows may be larger.
+pub const MAX_WIDTH: usize = 4096;
 pub const MAX_HEIGHT: usize = MAX_WIDTH - TOOLS;
 /// The smallest client the first window gets, in logical pixels: the palette and the picker
 /// fit in it under the 3 looks.

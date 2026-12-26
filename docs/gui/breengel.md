@@ -1069,7 +1069,7 @@ Application-frame gaps do not define the device period.
 - Window ids, commit ids, composite serials and input serials are 64-bit, start at 1 and are never reused
   within a boot. Every live window operation on a destroyed id is ENOENT, including GPU
   ACQUIRE without publishing a buffer. Retired ops 14/21 remain ENOSYS: they no longer resolve ids.
-- A window is 1 to 4,096 pixels on each side (EINVAL outside). A title is valid UTF-8 of at most 64 bytes
+- A window is 1 to 8,192 pixels on each side (EINVAL outside). A title is valid UTF-8 of at most 64 bytes
   (EINVAL otherwise) and is stored and listed byte for byte. A process may own at most 16 windows; the
   seventeenth `CREATE` is EAGAIN and leaves the first sixteen unaffected.
 - A new window's buffers are all zero. `LIST` reports registered windows only; `DESTROY` removes a window <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->

@@ -177,7 +177,7 @@ is valid only for targets (EINVAL for textures or buffers). Scanout targets are 
 only targets created with this flag get the device's `SCANOUT` bind, and `PRESENT` refuses a target
 created without it with EINVAL. Targets are B8G8R8A8 or R8G8B8A8; textures add R8; sides are 1 to
 `max_width`. Buffers are 1 byte to 128 MiB.
-ENOMEM past 192 MiB of guest backing per process; EAGAIN past 256 resource handles. A new resource is
+ENOMEM past 192 MiB of guest backing per process, or 12 screens if they are larger; EAGAIN past 256 resource handles. A new resource is
 attached to every context of the process, and a new context to every resource.
 
 **`UPLOAD` (64 bytes):** `context: u64`, `resource: u64`, `x, y, width, height: u32` at 16, `pixels: u64`

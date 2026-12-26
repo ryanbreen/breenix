@@ -12,8 +12,9 @@ key known before the first login and a launcher detached from its shell.
   devvm.sh kernel                      build this checkout's kernel for the VM's next start
   devvm.sh upgrade --sha COMMIT [--wonderland W]
                                        replace the stopped VM's system and kernel, keeping home
-  devvm.sh start [--no-display] [--collab-host [PORT]]
-                                       boot, detached, and wait for SSH; --collab-host also
+  devvm.sh start [--no-display] [--collab-host [PORT]] [--resolution WxH[@SCALE]]
+                                       boot, detached, and wait for SSH, in a window that fills
+                                       the screen, or shows WxH pixels; --collab-host also
                                        forwards PORT (7890) on every interface to Gus Kit
   devvm.sh provision --toolchain VERSION
                                        install the toolchain and btest's account
@@ -43,6 +44,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / name) for name in ('scripts', 'scripts/devbox', 'scripts/metal')]
 import devvm_share  # noqa: E402
+import mac_screen  # noqa: E402
 from metal_persist import intent  # noqa: E402
 import toolchain  # noqa: E402
 import vm_site  # noqa: E402
@@ -446,12 +448,17 @@ def ssh_answers(port):
         return False
 
 
-def start(vm, display=True, collab_port=None):
-    """Boot the VM. A collab_port forwards that host port, on every interface, to Gus Kit's 7890."""
+def start(vm, display=True, collab_port=None, resolution=None):
+    """Boot the VM. A collab_port forwards that host port, on every interface, to Gus Kit's 7890.
+
+    Its window shows a guest of that resolution, or else of the one that fills the screen. If the
+    screen cannot be read, the guest has its own 2560x1600."""
     command = [LAUNCHER, 'qemu', 'boot', '--run-dir', vm.run.resolve(), '--mode', 'desktop',
                '--memory-mib', str(MEMORY_MIB), '--ssh-port', str(vm.port)]
     if not display:
         command.append('--no-display')
+    elif resolution := resolution or mac_screen.window_resolution():
+        command += ['--resolution', resolution]
     if collab_port is not None:
         if not 1 <= collab_port <= 65535:
             raise ValueError('--collab-host needs a port from 1 to 65535')
@@ -794,6 +801,7 @@ def main():
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
     starting.add_argument('--collab-host', nargs='?', const=COLLAB_PORT, type=int, metavar='PORT')
+    starting.add_argument('--resolution', metavar='WxH[@SCALE]')
     sending = commands.add_parser('send').add_mutually_exclusive_group(required=True)
     sending.add_argument('--host')
     sending.add_argument('--home', type=Path)
@@ -813,7 +821,7 @@ def main():
         elif args.command == 'upgrade':
             upgrade(vm, args.sha, args.wonderland)
         elif args.command == 'start':
-            start(vm, not args.no_display, args.collab_host)
+            start(vm, not args.no_display, args.collab_host, args.resolution)
         elif args.command == 'send':
             send(vm, args.host, args.home and args.home.resolve())
         elif args.command == 'receive':

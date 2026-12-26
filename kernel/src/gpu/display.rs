@@ -9,7 +9,8 @@ use alloc::borrow::Cow;
 
 const EBUSY: i64 = 16;
 
-/// Virtual panel modes (section 1.7): 1280x800 at scale 1 and 2560x1600 at scale 2.
+/// Virtual panel modes (section 1.7): 1280x800 at scale 1 and 2560x1600 at scale 2, whose place
+/// the mode that QEMU's launcher asks for takes (`host_mode`).
 pub(super) const PANEL_MODES: [abi::Mode; 2] = [
     abi::Mode { width: 1280, height: 800, scale: 1, reserved: 0 },
     abi::Mode { width: 2560, height: 1600, scale: 2, reserved: 0 },

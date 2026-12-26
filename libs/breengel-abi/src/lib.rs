@@ -102,8 +102,8 @@ pub mod errno {
 
 /// The limits of sections 17.2, 17.3 and 19.2.
 pub mod limits {
-    /// A window is 1 to 4,096 pixels on each side.
-    pub const MAX_DIMENSION: u32 = 4096;
+    /// A window is 1 to 8,192 pixels on each side, so it can fill the largest screen.
+    pub const MAX_DIMENSION: u32 = 8192;
     /// A title is at most 64 bytes of UTF-8.
     pub const MAX_TITLE: usize = 64;
     /// A process owns at most 16 windows.

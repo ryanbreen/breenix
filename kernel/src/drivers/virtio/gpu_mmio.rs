@@ -337,22 +337,15 @@ fn record_mmio_irq_state(base: u64, slot: u32) {
 static mut REQUESTED_WIDTH: u32 = 0;
 static mut REQUESTED_HEIGHT: u32 = 0;
 
-/// Read desired resolution from fw_cfg opt/breenix/resolution (e.g. "1728x1080")
+/// Read desired resolution from fw_cfg opt/breenix/resolution (e.g. "1728x1080").
+/// One larger than this driver's framebuffer is for the GPU core alone.
 pub fn load_resolution_from_fw_cfg() {
-    if let Some(res) = crate::drivers::fw_cfg::read_string("opt/breenix/resolution") {
-        if let Some(idx) = res.find('x') {
-            if let (Ok(w), Ok(h)) = (res[..idx].parse::<u32>(), res[idx + 1..].parse::<u32>()) {
-                if w > 0 && h > 0 && w <= FB_MAX_WIDTH && h <= FB_MAX_HEIGHT {
-                    unsafe {
-                        REQUESTED_WIDTH = w;
-                        REQUESTED_HEIGHT = h;
-                    }
-                    crate::serial_println!("[virtio-gpu] fw_cfg resolution: {}x{}", w, h);
-                    return;
-                }
-            }
+    if let Some(mode) = crate::gpu::host_mode().filter(|m| m.width <= FB_MAX_WIDTH && m.height <= FB_MAX_HEIGHT) {
+        unsafe {
+            REQUESTED_WIDTH = mode.width;
+            REQUESTED_HEIGHT = mode.height;
         }
-        crate::serial_println!("[virtio-gpu] fw_cfg resolution invalid: {:?}", res);
+        crate::serial_println!("[virtio-gpu] fw_cfg resolution: {}x{}", mode.width, mode.height);
     }
 }
 

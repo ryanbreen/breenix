@@ -14,6 +14,15 @@ scripts/devvm.sh status
 scripts/devvm.sh stop             # sync the guest, quit QEMU, keep the disks
 ```
 
+The window opens on the screen with the menu bar and fills what the menu bar and the Dock
+leave, with its title bar. It is an ordinary window; Control-Command-F gives the full
+screen of macOS. The guest gets one pixel for each pixel of the screen under the
+window, so nothing is stretched: a display that macOS shows as 2056 by 1329 points at 2x
+has a guest of about 4112x2516. `start --resolution 2560x1600` names a fixed size instead, and `@1` or
+`@2` after it the scale of the desktop. The size is read once, at `start`. If the screen
+cannot be read, as in a login over SSH, the guest is 2560x1600, which is also what
+suite boots have.
+
 Everything lives in `~/Library/Caches/breenix-devvm/aarch64/`, or in
 `BREENIX_DEVVM_DIR` when that is set:
 

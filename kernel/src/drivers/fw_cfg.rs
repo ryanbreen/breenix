@@ -6,7 +6,7 @@
 //! signature reads "QEMU".
 //!
 //! Usage from run.sh:
-//!   -fw_cfg name=opt/breenix/resolution,string=1728x1080
+//!   -fw_cfg name=opt/breenix/resolution,string=1728x1080   (or 3456x2160@2, with its scale)
 
 #[cfg(target_arch = "aarch64")]
 use crate::arch_impl::aarch64::mmio::{read8, write16};
