@@ -175,8 +175,13 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         Ok(path) => path,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    if empty && path.is_empty() {
-        return if fd == AT_FDCWD { by_cwd(change) } else { by_handle(fd, change) };
+    // path_resolution(7): an empty path is ENOENT, whatever `fd` holds.
+    if path.is_empty() {
+        return match (empty, fd) {
+            (false, _) => SyscallResult::Err(ENOENT as u64),
+            (true, AT_FDCWD) => by_cwd(change),
+            (true, _) => by_handle(fd, change),
+        };
     }
     let cred = match Credentials::current(false) {
         Ok(cred) => cred,

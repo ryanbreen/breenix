@@ -4683,7 +4683,10 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         Err(e) => return SyscallResult::Err(e as u64),
     };
 
-    if empty && path.is_empty() {
+    if path.is_empty() {
+        if !empty {
+            return SyscallResult::Err(super::errno::ENOENT as u64);
+        }
         return match super::metadata::empty_path_inode(dirfd, &cred) {
             Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
             Err(errno) => SyscallResult::Err(errno),
