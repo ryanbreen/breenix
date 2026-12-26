@@ -170,7 +170,7 @@ fn explicit_clock_step_keeps_all_requested_frames() {
             path = Path(scratch) / 'animation'
             path.with_suffix('.rs').write_text(harness)
             subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '-O', '--test', path.with_suffix('.rs'),
-                            *rustc_dependencies('breengel', 'libbreenix', 'libbui', 'libgfx', 'serde_json'), '-o', path], check=True)
+                            *rustc_dependencies('breengel', 'libbreenix', 'libbui', 'libgfx', 'libjson'), '-o', path], check=True)
             env = os.environ.copy()
             env.pop('BREENIX_UI_CLOCK', None)
             subprocess.run([*fixture_command(path), '--test-threads', '1'], env=env, check=True)

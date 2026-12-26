@@ -3,7 +3,7 @@
 //! size or colour of the window manager's chrome is written here (ruling DEV-541(4)).
 use libbui::tree::{Flag, Role, Tree};
 use libpixcheck::{Frame, Options, Predicate, Rect};
-use serde_json::json;
+use libjson::json;
 
 /// Match a captured front with the generation pinned by a completed composite.
 pub fn front_matches(captured: u64, before: u64, after: u64, projected_commit: u64, projected_generation: u64) -> bool {
@@ -123,7 +123,7 @@ fn covers(tree: &Tree, id: u64) -> Result<Vec<[i64; 4]>, String> {
     for other in tree.children.iter().filter(|n| n.role == Role::Window && n.flags.contains(&Flag::Visible)
         && n.value["z"].as_u64().is_some_and(|other| other > z)) {
         let paint: Vec<i64> = other.value["paint"].as_array().ok_or("tree-mismatch desktop window paint missing")?
-            .iter().filter_map(serde_json::Value::as_i64).collect();
+            .iter().filter_map(libjson::Value::as_i64).collect();
         hidden.push(paint.try_into().map_err(|_| "tree-mismatch desktop window paint is not a rectangle")?);
     }
     hidden.extend(tree.children.iter().filter(|n| n.key == "pointer").map(|n| n.bounds));

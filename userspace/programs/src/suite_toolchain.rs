@@ -4,7 +4,7 @@ use breenix_suite::suite::{case, case_diagnostic, case_ms_left, category, runnin
 use libbreenix::crypto::rand::getrandom_bytes;
 use libbreenix::crypto::sha256::{sha256, Sha256};
 use libbreenix::{io, signal, types::Fd};
-use serde_json::Value;
+use libjson::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -427,7 +427,7 @@ fn sysroot_manifest() -> CaseResult {
     let manifest_path = root.join(MANIFEST);
     let manifest = io_at(&manifest_path, fs::read_to_string(&manifest_path))?;
     let record_path = root.join(RECORD);
-    let record: Value = serde_json::from_slice(&io_at(&record_path, fs::read(&record_path))?)
+    let record: Value = libjson::from_slice(&io_at(&record_path, fs::read(&record_path))?)
         .map_err(|error| format!("invalid toolchain image build record: {error}"))?;
     let commit = record["commit"]
         .as_str()
@@ -651,7 +651,7 @@ fn cc_hello_over_ssh() -> CaseResult {
             let directory = Path::new(&account.home).join(format!(".toolchain-{nonce}"));
             let binary = directory.join("hello");
             let receipt = directory.join("result.json");
-            let record: Value = serde_json::from_slice(&io_at(&receipt, fs::read(&receipt))?)
+            let record: Value = libjson::from_slice(&io_at(&receipt, fs::read(&receipt))?)
                 .map_err(|error| format!("invalid toolchain SSH result: {error}"))?;
             if record["nonce"] != nonce || record["uid"] != account.uid {
                 return Err("toolchain SSH result has the wrong nonce or fixture uid".into());
@@ -1134,7 +1134,7 @@ fn assembler_object_runs() -> CaseResult {
         let elf_name = format!("{name}.elf");
         let elf = case.corpus.join(&elf_name);
         let path = case.corpus.join(format!("{name}.link.json"));
-        let receipt: Value = serde_json::from_slice(&io_at(&path, fs::read(&path))?)
+        let receipt: Value = libjson::from_slice(&io_at(&path, fs::read(&path))?)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let inputs = receipt["inputObjects"]
             .as_object()
@@ -1505,7 +1505,7 @@ fn c11_atomics() -> CaseResult {
 fn c11_constraint_diagnostics() -> CaseResult {
     let fixtures = c11_fixtures()?;
     let path = fixtures.join("constraints.json");
-    let manifest: Value = serde_json::from_slice(&io_at(&path, fs::read(&path))?)
+    let manifest: Value = libjson::from_slice(&io_at(&path, fs::read(&path))?)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     let mut guest = manifest["guest"]
         .as_object()
@@ -1685,7 +1685,7 @@ fn libc_category() -> CaseResult {
 
 fn compare_libc_results(scratch: &Scratch, category: &str) -> CaseResult {
     let path = Path::new("/").join(CORPUS).join("libc-suite/libc.json");
-    let manifest: Value = serde_json::from_slice(&io_at(&path, fs::read(&path))?)
+    let manifest: Value = libjson::from_slice(&io_at(&path, fs::read(&path))?)
         .map_err(|error| format!("invalid libc manifest: {error}"))?;
     let cases = manifest["categories"].as_array()
         .and_then(|categories| categories.iter().find(|entry| entry["id"] == category))
@@ -1975,7 +1975,7 @@ fn release_workload_scratch() -> Result<(), String> {
 fn workload_sources() -> CaseResult {
     let fixture = workload_fixture();
     let record_path = Path::new("/").join(RECORD);
-    let record: Value = serde_json::from_slice(&io_at(&record_path, fs::read(&record_path))?)
+    let record: Value = libjson::from_slice(&io_at(&record_path, fs::read(&record_path))?)
         .map_err(|error| format!("{}: {error}", record_path.display()))?;
     let inputs = record["workloadInputs"].as_object()
         .ok_or("the toolchain build record has no workloadInputs: toolchain/c-workload-on-box was not staged")?;

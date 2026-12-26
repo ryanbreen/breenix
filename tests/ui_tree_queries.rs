@@ -6,7 +6,7 @@ pub mod tree;
 #[path = "../libs/libuitest/src/tree.rs"]
 mod queries;
 use tree::{Flag, Node, Role, Tree};
-use serde_json::json;
+use libjson::json;
 
 fn sample() -> Tree {
     Tree { root: Node { key: "root".into(), parent: None, role: Role::Window,
@@ -43,7 +43,7 @@ fn truncation_flagged() {
     assert!(parsed.root.flags.contains(&Flag::Truncated));
     assert_eq!(parsed.children, tree.children[..1]);
     let end = page.iter().position(|&b| b == 0).unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&page[..end]).unwrap();
+    let value: libjson::Value = libjson::from_slice(&page[..end]).unwrap();
     assert_eq!(value["children"].as_array().unwrap().len(), 1);
     assert!(tree.write(&mut [0; 16]).is_err());
 }

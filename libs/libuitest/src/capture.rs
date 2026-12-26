@@ -139,7 +139,7 @@ pub fn pixels(arena: &mut Arena, check: &str, width: u32, height: u32, pixels: &
 /// The marker is the root value of a NUL-terminated UTF-8 node, not a later
 /// metadata read. This small node precedes 22.5's full widget-tree writer.
 pub fn root(generation: Generation, width: u32, height: u32) -> Vec<u8> {
-    let mut bytes = serde_json::json!({"key":"root","parent":null,"role":"window","name":"capture",
+    let mut bytes = libjson::json!({"key":"root","parent":null,"role":"window","name":"capture",
         "value":{"commit":generation.commit,"producer":generation.producer},
         "bounds":[0,0,width,height],"clip":[0,0,width,height],"flags":["enabled","visible"]}).to_string().into_bytes();
     bytes.push(0);
@@ -147,7 +147,7 @@ pub fn root(generation: Generation, width: u32, height: u32) -> Vec<u8> {
 }
 pub fn root_marker(tree: &[u8]) -> Result<[u8; capture_marker::MARKER_BYTES], String> {
     let end = tree.iter().position(|&b| b == 0).ok_or("unterminated capture tree")?;
-    let root: serde_json::Value = serde_json::from_slice(&tree[..end]).map_err(|e| format!("capture tree: {e}"))?;
+    let root: libjson::Value = libjson::from_slice(&tree[..end]).map_err(|e| format!("capture tree: {e}"))?;
     if root["key"] != "root" || root["role"] != "window" || !root["parent"].is_null() { return Err("capture tree lacks root window".into()); }
     let commit = root["value"]["commit"].as_u64().ok_or("capture root commit")?;
     let producer = root["value"]["producer"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or("capture root producer")?;

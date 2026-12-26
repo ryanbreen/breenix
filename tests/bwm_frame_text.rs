@@ -12,7 +12,7 @@ mod frame_text;
 
 use tree::{Node, Role, Tree};
 
-fn page(role: Role, value: serde_json::Value) -> Vec<u8> {
+fn page(role: Role, value: libjson::Value) -> Vec<u8> {
     let tree = Tree { root: Node { key: "grid".into(), parent: None, role,
         name: "Terminal".into(), value, bounds: [0, 0, 640, 480],
         clip: [0, 0, 640, 480], flags: vec![] }, children: vec![] };
@@ -39,9 +39,9 @@ fn extracts_terminal_cursor_row_from_captured_page() {
 
 #[test]
 fn rejects_malformed_terminal_values() {
-    for value in [serde_json::json!({}), serde_json::json!({"cursor": [0, -1], "lines": [""]}),
-        serde_json::json!({"cursor": [0, 1], "lines": [""]}),
-        serde_json::json!({"cursor": [0, 0], "lines": [7]})] {
+    for value in [libjson::json!({}), libjson::json!({"cursor": [0, -1], "lines": [""]}),
+        libjson::json!({"cursor": [0, 1], "lines": [""]}),
+        libjson::json!({"cursor": [0, 0], "lines": [7]})] {
         let tree = Tree::parse(&page(Role::Terminal, value)).unwrap();
         assert_eq!(frame_text::cursor_row(&tree), None);
     }

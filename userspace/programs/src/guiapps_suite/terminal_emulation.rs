@@ -1,13 +1,13 @@
 use breenix_suite::suite::CaseResult;
 use libuitest::App;
-use serde_json::json;
+use libjson::json;
 
 fn run<const N: usize>(name: &str, lines: [&str; N], red: bool, cursor: [usize; 2]) -> CaseResult {
     let mut t = App::launch(&[b"/usr/bin/bterm"], "Terminal")?;
     t.type_line(&format!("/usr/libexec/breenix/vt-script_test {name}"))?;
     // One wait, from the command to the whole screen, so a mismatch reports the grid it saw.
     let start = libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos();
-    let mut seen = serde_json::Value::Null;
+    let mut seen = libjson::Value::Null;
     loop {
     let result = t.expect_node("grid", |v| {
         seen = v.clone();

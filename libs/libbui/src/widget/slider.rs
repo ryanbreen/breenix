@@ -266,7 +266,7 @@ impl super::Widget for Slider {
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> crate::tree::Node {
         use crate::tree::{Flag, Role};
         let mut n = super::node(key, parent, Role::Slider, &self.name, self.rect, clip);
-        n.value = serde_json::json!({"value": self.mapped_value(), "min": self.min_val, "max": self.max_val});
+        n.value = libjson::json!({"value": self.mapped_value(), "min": self.min_val, "max": self.max_val});
         super::flag(&mut n, Flag::Enabled, self.enabled);
         super::flag(&mut n, Flag::Focused, self.focused);
         super::flag(&mut n, Flag::Pressed, self.hold.is_some());

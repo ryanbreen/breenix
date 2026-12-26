@@ -17,7 +17,7 @@ fn require(ok: bool, detail: impl Into<String>) -> Result<(), String> {
         Err(detail.into())
     }
 }
-fn entry(live: &LivePointer<'_>, id: u64) -> Result<serde_json::Value, String> {
+fn entry(live: &LivePointer<'_>, id: u64) -> Result<libjson::Value, String> {
     Ok(crate::tree::node(&live.tree(id)?, "entry")?.value.clone())
 }
 fn launch(session: &mut Session, pair: bool) -> Result<u64, String> {

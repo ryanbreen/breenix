@@ -1,9 +1,9 @@
-use serde_json::Value;
+use libjson::Value;
 
 #[test]
 fn case_sizes_from_x0_9() {
     let profile: Value =
-        serde_json::from_str(include_str!("../toolchain/rust-host/x0/9.json")).unwrap();
+        libjson::from_str(include_str!("../toolchain/rust-host/x0/9.json")).unwrap();
     let runs = profile["crates"].as_object().expect("X0.9 crate profiles");
     let suite = include_str!("../userspace/programs/src/suite_rust_host.rs");
 

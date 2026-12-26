@@ -951,21 +951,17 @@ pub fn order() -> CaseResult {
 }
 
 pub fn bitmap_text() -> CaseResult {
-    use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
+    use console_font::{FontWeight, RasterHeight};
     let _case = begin()?;
     let ctx = context()?;
     let t = scanout_target(format::B8G8R8A8, 67, 61)?;
-    // §8.1's literal A table, followed by the independent crate's 16 px A cells.
+    // §8.1's literal A table, followed by the console font's 16 px A cell.
     let rows = [0x0eu8, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11];
     let small = tex(ctx, format::R8, 1, 7, &rows)?;
-    let raster = get_raster('A', FontWeight::Regular, RasterHeight::Size16)
+    let raster = console_font::glyph('A', FontWeight::Regular, RasterHeight::Size16)
         .ok_or_else(|| fail_msg("reference bitmap A missing".to_string()))?;
     let (rw, rh) = (raster.width() as u32, raster.height() as u32);
-    let cells: Vec<u8> = raster
-        .raster()
-        .iter()
-        .flat_map(|r| r.iter().copied())
-        .collect();
+    let cells: Vec<u8> = raster.rows().flatten().copied().collect();
     let large = tex(ctx, format::R8, rw, rh, &cells)?;
     for scale in [1, 2, 3] {
         draw_frame(

@@ -25,7 +25,7 @@ def function(path, name):
 
 class Controls(unittest.TestCase):
     def execute(self, source, *extra_dependencies):
-        args = rustc_dependencies('breengel', 'serde_json', *extra_dependencies)
+        args = rustc_dependencies('breengel', 'libjson', *extra_dependencies)
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch)
             (path / 'test.rs').write_text(source)
@@ -190,7 +190,7 @@ impl App {
 
     def test_peer_checks_share_one_tree_snapshot(self):
         self.execute('''
-use serde_json::{json,Value};
+use libjson::{json,Value};
 use breengel::tree::{Tree,Node,Role};
 struct Expected;impl Expected{fn digest(&self)->String{"expected".into()}}
 pub struct App{tree:Tree,reads:usize}
@@ -206,7 +206,7 @@ fn node(key:&str,value:Value)->Node{Node{key:key.into(),parent:Default::default(
 
 
     def test_answer_replay_does_not_recapture_the_same_tree(self):
-        self.execute('''use serde_json::{json,Value};
+        self.execute('''use libjson::{json,Value};
 use breengel::tree::{Tree,Node,Role};
 pub enum Op {Stroke{y:usize,color:[u8;3]},Undo}
 pub struct Submitted {owner:&'static str,id:u64,op:Op,refusal:Option<&'static str>}

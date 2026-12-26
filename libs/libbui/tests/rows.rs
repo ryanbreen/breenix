@@ -34,7 +34,7 @@ fn five_thousand_rows_report_only_those_in_view() {
     assert!(visible.contains(&2500) && visible.len() <= 14, "{visible:?}");
     assert_eq!(rows.len(), visible.len());
     assert_eq!(rows[0].key, format!("list/row-{}", visible.start));
-    assert_eq!(nodes[0].value, serde_json::json!({"count": 5000, "first": visible.start, "selected": null}));
+    assert_eq!(nodes[0].value, libjson::json!({"count": 5000, "first": visible.start, "selected": null}));
     // The window's tree page holds it whole.
     let tree = Tree { root: nodes.remove(0), children: nodes };
     let mut page = vec![0; 16 * 1024];

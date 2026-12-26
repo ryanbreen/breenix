@@ -47,7 +47,7 @@ fn state_front(id: u64, stamp: Stamp, ticks: u64, fires: u64, missed: u64, previ
         break (commit, meta, after);
     };
     let end = tree.iter().position(|&b| b == 0).ok_or("timer tree lacks terminator")?;
-    let tree: serde_json::Value = serde_json::from_slice(&tree[..end]).map_err(|e| e.to_string())?;
+    let tree: libjson::Value = libjson::from_slice(&tree[..end]).map_err(|e| e.to_string())?;
     let value = &tree["value"];
     let mut position = 0_i64;
     let mut velocity = 0_i64;

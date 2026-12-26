@@ -7,7 +7,7 @@ pub const RELATIVE: &str = "ui-testing/coordinate-pattern.png";
 pub const PIN: &str = "244b7ddb41d62cfb5969a036c3141662592798e5505cdce5dcddb829a64d87d9";
 
 pub fn definition(case: &str) -> Value {
-    serde_json::json!({"version":1, "case":case, "check":"pattern", "kind":"stored",
+    libjson::json!({"version":1, "case":case, "check":"pattern", "kind":"stored",
         "source":{"kind":"surface"}, "at":{"checkpoint":"after-pattern", "requires":[]},
         "reference":{"path":RELATIVE, "sha256":PIN},
         "regions":[{"name":"all", "x":0, "y":0, "w":4, "h":4}],
@@ -48,7 +48,7 @@ pub fn png_reference_at(root: &Path) -> Result<(), String> {
 
 pub fn schema_binding() -> Result<(), String> {
     let mut definition = definition("frames/schema-binding");
-    definition["source"] = serde_json::json!({"kind":"window", "window":"never-opened"});
+    definition["source"] = libjson::json!({"kind":"window", "window":"never-opened"});
     let check = schema::validate(&definition, &schema::Context { frame:Some((4,4)), formulas:&[], previous:None })?;
     let mut bindings = Bindings::default();
     bindings.checkpoint("after-pattern");

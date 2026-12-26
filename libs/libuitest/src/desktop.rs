@@ -6,7 +6,7 @@ use crate::input::{click_target, exposed_region};
 use crate::tree::{find, Node, Query, Role, Tree};
 use libbui::tree::Flag;
 use libpixcheck::Frame;
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 fn node<'a>(tree: &'a Tree, key: &str) -> Result<&'a Node, String> {
     find(tree, &Query { key: Some(key), ..Query::default() })

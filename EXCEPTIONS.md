@@ -45,7 +45,7 @@ The Classpath exception, version 2.0, unchanged. The SPDX License List has it as
 | C library, with its headers and start files | `libs/libbreenix-libc`, `toolchain/include` |
 | Runtime parts and the linker script | `toolchain/brt`, `libs/bunwind`, `userspace/programs/linker.ld` |
 | Interface definitions | `libs/input-abi`, `libs/breengel-abi`, `libs/gpu-abi`, `libs/ufs-abi` |
-| GUI libraries | `libs/breengel`, `libs/libbui`, `libs/libgfx`, `libs/libgfx-pixel`, `libs/libfont`, `libs/libimg`, `libs/libicon`, `libs/libclipboard`, `libs/bgl`, `libs/libpixcheck` |
+| GUI libraries | `libs/breengel`, `libs/libbui`, `libs/libgfx`, `libs/libgfx-pixel`, `libs/libfont`, `libs/libimg`, `libs/libicon`, `libs/libclipboard`, `libs/bgl`, `libs/libpixcheck`, `libs/libjson`, `libs/console-font` |
 
 So a program that links them may have any license, such as Apache-2.0 alone or a
 proprietary one, and may be given to others under terms of its author's choice.

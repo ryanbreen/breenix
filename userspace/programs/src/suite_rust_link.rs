@@ -2,7 +2,7 @@
 use breenix_suite::suite::{case, category, suite, CaseError, CaseResult, Suite};
 use libbreenix::crypto::sha256::Sha256;
 use libbreenix::signal::SIGABRT;
-use serde_json::Value;
+use libjson::Value;
 use std::fs;
 use std::io::Read;
 use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
@@ -58,7 +58,7 @@ fn io_at<T>(path: &Path, result: std::io::Result<T>) -> Result<T, String> {
 fn read_json(name: &str) -> Result<Value, CaseError> {
     let path = Path::new(FIXTURE).join(name);
     let bytes = io_at(&path, fs::read(&path))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("{name}: {error}").into())
+    libjson::from_slice(&bytes).map_err(|error| format!("{name}: {error}").into())
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, CaseError> {

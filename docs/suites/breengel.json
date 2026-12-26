@@ -246,13 +246,13 @@
         },
         {
           "id": "noto-ascii",
-          "title": "noto-sans-mono-bitmap draws every printable ASCII character matching its reference cell",
-          "expect": "A 16x20 picture on black (#000000) background; antialiased text '~' starts near x=0, y=2 in the 16-pixel Noto Sans Mono cell; each grey channel equals the pinned bitmap coverage, which need not reach white."
+          "title": "The console font draws every printable ASCII character matching its reference cell",
+          "expect": "A 16x20 picture on black (#000000) background; antialiased text '~' starts near x=0, y=2 in the 16-pixel console font cell; each grey channel equals the pinned bitmap coverage, which need not reach white."
         },
         {
           "id": "noto-coverage",
           "title": "Bitmap coverage blends with the background by the alpha contract",
-          "expect": "A 16x16 picture on blue-grey (#14283C) background; the text '&', brown-orange (#C86432), starting near x=0, y=0, font size 16; antialiased Noto Sans Mono."
+          "expect": "A 16x16 picture on blue-grey (#14283C) background; the text '&', brown-orange (#C86432), starting near x=0, y=0, font size 16; antialiased console font."
         },
         {
           "id": "ttf-glyph",

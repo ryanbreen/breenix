@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='boot-ribbon-capture-') as tmp:
     (path / 'Cargo.toml').write_text('\n'.join([
         '[package]', 'name="boot-ribbon-capture-check"', 'version="0.1.0"',
         'edition="2021"', '[dependencies]', 'spin="0.9.8"',
-        'noto-sans-mono-bitmap={version="0.3",default-features=false,features=["size_16","size_20","size_24","size_32","regular","bold","unicode-basic-latin","unicode-latin-1-supplement","unicode-specials"]}',
+        f'console-font={{path="{ROOT}/libs/console-font"}}',
     ]))
     # Deliberately disjoint alternatives let the independent oracle use a simple
     # line search, without sharing the production marker matcher.

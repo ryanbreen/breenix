@@ -502,9 +502,9 @@ impl Fixture {
         }
     }
 
-    fn record(&self) -> serde_json::Value {
+    fn record(&self) -> libjson::Value {
         let path = self.path("box/var/lib/btest/userland-sync.json");
-        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+        libjson::from_slice(&fs::read(path).unwrap()).unwrap()
     }
 }
 

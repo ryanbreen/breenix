@@ -52,7 +52,7 @@ class FrameRepair(unittest.TestCase):
             deps = '\n'.join(f'{name} = {{ path = "{ROOT / "libs" / name}" }}'
                              for name in ['libbui', 'libgfx', 'libbreenix', 'libpixcheck'])
             (path / 'Cargo.toml').write_text('[package]\nname="guskit-frame-repair-check"\nversion="0.0.0"\nedition="2021"\n[workspace]\n[dependencies]\n'
-                                           + deps + '\nserde_json="=1.0.154"\n')
+                                           + deps + f'\nlibjson={{path="{ROOT}/libs/libjson"}}\nserde_json={{package="libjson-old-name",path="{ROOT}/libs/libjson/old-name"}}\n')
             env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
                        CARGO_TARGET_DIR=str(ROOT / 'tools/ui-host-tests/target'))
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []

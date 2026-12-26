@@ -291,6 +291,7 @@ class PortableRootTest(unittest.TestCase):
                 'sha256.rs': 'libs/libbreenix/src/crypto/sha256.rs',
                 'breenfs_crc32c.rs': 'kernel/src/fs/breenfs/crc32c.rs',
                 'breenfs_siphash.rs': 'kernel/src/random/siphash.rs',
+                'ascii-20-regular.bin': 'libs/console-font/src/tables/ascii-20-regular.bin',
             }
             for name, relative in sources.items():
                 source = repo / relative

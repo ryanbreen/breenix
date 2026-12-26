@@ -1,5 +1,5 @@
 use super::tail::Tail;
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 pub fn lines(tail: &Tail, offset: usize, visible: usize) -> Value {
     let rows: Vec<_> = (offset..tail.line_count().min(offset.saturating_add(visible)))

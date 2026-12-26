@@ -8,5 +8,4 @@ license = "GPL-2.0-only"
 structopt = { version = "0.3", default-features = false }
 anyhow     = "1.0"
 glob       = "0.3"
-serde      = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+libjson    = { path = "../libs/libjson" }

@@ -190,7 +190,7 @@ impl<'a> LivePointer<'a> {
         }
     }
     /// The desktop's structure at the current scene, for `expect_desktop`.
-    pub fn desktop_snapshot(&self) -> Result<serde_json::Value, String> {
+    pub fn desktop_snapshot(&self) -> Result<libjson::Value, String> {
         crate::desktop_snapshot(&self.desktop_tree()?)
     }
     /// Move to a part of the desktop by its key (`close-7`, `app-7`, `clock`), as bwm reports it

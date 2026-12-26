@@ -6,7 +6,7 @@
 //! ended owner asks for.
 use super::*;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
+use console_font::{FontWeight, RasterHeight};
 
 const BG: u32 = 0xff181512;
 const FG: u32 = 0xffe8edf2;
@@ -306,7 +306,7 @@ impl Console {
             Ok::<_, i64>((id, c.epoch, c.display.modes[display::KERNEL_MODE]))
         })
         .ok_or(ENODEV)??;
-        let gw = get_raster_width(FontWeight::Regular, RasterHeight::Size16) as u32;
+        let gw = RasterHeight::Size16.width() as u32;
         let target = resource(
             ctx,
             kind::TARGET,
@@ -339,8 +339,8 @@ impl Console {
         .flatten()
         .ok_or(EIO)?;
         for ch in 32u8..=126 {
-            if let Some(g) = get_raster(ch as char, FontWeight::Regular, RasterHeight::Size16) {
-                for (y, row) in g.raster().iter().enumerate() {
+            if let Some(g) = console_font::glyph(ch as char, FontWeight::Regular, RasterHeight::Size16) {
+                for (y, row) in g.rows().enumerate() {
                     pages.write(y * pitch as usize + (ch - 32) as usize * gw as usize, row);
                 }
             }

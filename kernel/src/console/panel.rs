@@ -1,7 +1,7 @@
 //! Retained suite status panel; only its reserved rows are published on a change.
 use alloc::vec::Vec;
 use core::ops::Range;
-use noto_sans_mono_bitmap::RasterHeight;
+use console_font::RasterHeight;
 use super::{raster::{self, Font, Layout}, ribbon::Ribbon, status::{self, PanelGeometry, PanelMode, Rect, SuiteStatus}};
 
 #[derive(Clone, PartialEq, Eq)]

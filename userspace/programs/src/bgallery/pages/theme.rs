@@ -147,7 +147,7 @@ impl page::Page for Page {
         for (i, (name, r, item)) in self.items.iter().enumerate() {
             let mut n = page::node(format!("{parent}/theme-{i}"), parent, Role::Image, name, *r, clip);
             if let Item::Swatch(c) = item {
-                n.value = serde_json::Value::String(hex(*c));
+                n.value = libjson::Value::String(hex(*c));
             }
             out.push(n);
         }

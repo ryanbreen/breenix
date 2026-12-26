@@ -1,5 +1,5 @@
 use libuitest::input::{self, Delivery, Modifier};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 use std::cell::{Cell, RefCell};
 
 #[path = "../../../libs/libuitest/src/blocking_action.rs"]
