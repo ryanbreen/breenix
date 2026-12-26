@@ -927,6 +927,8 @@ impl Drawing {
         }).map(|(_, (id, ..))| *id)
     }
     pub fn thing(&self, id: Id) -> Option<&Arc<Thing>> { self.scene.thing(id) }
+    /// The number that `settle` gives a thing.
+    pub fn number(&self, id: Id) -> Option<u32> { self.scene.chunks.iter().flat_map(|chunk| &chunk.things).position(|thing| thing.0 == id).map(|at| at as u32 + 1) }
     /// Number the things from 1 in their order, as each side of a session does when it begins.
     pub fn settle(&mut self) {
         let mut next = 0;

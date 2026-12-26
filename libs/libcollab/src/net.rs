@@ -86,19 +86,27 @@ impl TcpTransport {
         self.connections.insert(id, fd);
         Ok(id)
     }
-    pub fn accept(&mut self) -> Result<u32, Error> {
+    /// Take the next connection, and with it the address that it comes from.
+    pub fn accept(&mut self) -> Result<(u32, [u8; 4]), Error> {
+        let mut from = SockAddrIn::new([0; 4], 0);
         let fd = OwnedFd::new(socket::accept(
             self.listener.as_ref().ok_or(Error::Os(Errno::EBADF))?.fd(),
-            None,
+            Some(&mut from),
         )?);
         let flags = io::fcntl_getfl(fd.fd())?;
         io::fcntl_setfl(fd.fd(), flags as i32 | io::status_flags::O_NONBLOCK)?;
         keep_alive(fd.fd())?;
+        Ok((self.adopt(fd)?, from.addr))
+    }
+    /// Go on with a connection that another transport took.
+    pub fn adopt(&mut self, fd: OwnedFd) -> Result<u32, Error> {
         let id = self.next;
         self.next = self.next.checked_add(1).ok_or(Error::Os(Errno::EMFILE))?;
         self.connections.insert(id, fd);
         Ok(id)
     }
+    /// Give a connection away, for another transport to `adopt`.
+    pub fn take(&mut self, conn: u32) -> Option<OwnedFd> { self.connections.remove(&conn) }
     pub fn close(&mut self, conn: u32) {
         self.connections.remove(&conn);
     }

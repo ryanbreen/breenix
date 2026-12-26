@@ -265,6 +265,27 @@ pub enum Message {
     Seen {
         peer: u8,
     },
+    /// What is open there? Whoever asks joins nothing, and may ask again on the same connection.
+    Ask {
+        version: u16,
+    },
+    /// The answer: the drawings that are open here. What another version has after its number is left out.
+    Answer {
+        version: u16,
+        drawings: Vec<Open>,
+    },
+}
+/// A drawing that somebody has open, and the names of those who look at it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Open { pub id: u32, pub name: Vec<u8>, pub here: Vec<Vec<u8>> }
+/// An answer has at most so many drawings, so many people at each, and so many bytes in a name.
+pub const MAX_OPEN: usize = 64;
+pub const MAX_HERE: usize = 16;
+pub const MAX_NAME: usize = 64;
+fn put_name(name: &[u8], b: &mut Vec<u8>) {
+    let name = &name[..name.len().min(MAX_NAME)];
+    b.push(name.len() as u8);
+    b.extend_from_slice(name);
 }
 /// A whole number in as few bytes as it needs: seven bits in each, the lowest first, and the eighth says that
 /// another follows. Its sign is the lowest bit of all.
@@ -405,6 +426,21 @@ fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
         Message::Seen { peer } => {
             b.push(*peer);
             14
+        }
+        Message::Ask { version } => {
+            b.extend_from_slice(&version.to_le_bytes());
+            15
+        }
+        Message::Answer { version, drawings } => {
+            b.extend_from_slice(&version.to_le_bytes());
+            b.push(drawings.len().min(MAX_OPEN) as u8);
+            for Open { id, name, here } in drawings.iter().take(MAX_OPEN) {
+                put_count(*id, b);
+                put_name(name, b);
+                b.push(here.len().min(MAX_HERE) as u8);
+                for name in here.iter().take(MAX_HERE) { put_name(name, b); }
+            }
+            16
         }
     }
 }
@@ -576,8 +612,32 @@ fn get_message(tag: u8, r: &mut Reader<'_>) -> Result<Message, DecodeError> {
             presence: get_presence(r)?,
         },
         14 => Message::Seen { peer: r.u8()? },
+        15 => {
+            let version = u16::from_le_bytes(r.array()?);
+            r.rest();
+            Message::Ask { version }
+        }
+        16 => {
+            let version = u16::from_le_bytes(r.array()?);
+            let drawings = if version == crate::host::VERSION { get_open(r)? } else { r.rest(); Vec::new() };
+            Message::Answer { version, drawings }
+        }
         _ => return Err(DecodeError::UnknownType(tag)),
     })
+}
+
+fn get_name(r: &mut Reader<'_>) -> Result<Vec<u8>, DecodeError> {
+    let len = usize::from(r.u8()?);
+    if len > MAX_NAME { return Err(DecodeError::BadValue); }
+    Ok(r.take(len)?.to_vec())
+}
+fn get_open(r: &mut Reader<'_>) -> Result<Vec<Open>, DecodeError> {
+    let some = |r: &mut Reader<'_>, most: usize| Some(usize::from(r.u8()?)).filter(|&n| n <= most).ok_or(DecodeError::BadValue);
+    (0..some(r, MAX_OPEN)?).map(|_| {
+        let (id, name) = (r.count()?, get_name(r)?);
+        let here = (0..some(r, MAX_HERE)?).map(|_| get_name(r)).collect::<Result<_, _>>()?;
+        Ok(Open { id, name, here })
+    }).collect()
 }
 
 /// Encode a message, rejecting payloads that cannot fit in the wire length.
@@ -603,7 +663,7 @@ pub fn decode(bytes: &[u8]) -> Result<Option<(Message, usize)>, DecodeError> {
         return Ok(None);
     }
     let tag = bytes[1];
-    if !(1..=14).contains(&tag) {
+    if !(1..=16).contains(&tag) {
         return Err(DecodeError::UnknownType(tag));
     }
     let len = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;

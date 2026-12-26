@@ -257,13 +257,15 @@ impl Panel {
         Look { controls, card, popover: self.popover.as_ref().map(|(_, p)| (p.covers(theme), colors, self.over)), tooltip: self.tooltip.covers(theme) }
     }
 
-    /// Draw the buttons and the slider on a surface that shows the window from `top` down.
-    pub fn draw_controls(&self, fb: &mut Surface, top: i32, chosen: Chosen, theme: &Theme) {
+    /// Draw the buttons and the slider on a surface that shows the window from `left` and `top` on.
+    pub fn draw_controls(&self, fb: &mut Surface, (left, top): (i32, i32), chosen: Chosen, theme: &Theme) {
         for (_, mut button) in self.selected(chosen) {
+            button.rect.x -= left;
             button.rect.y -= top;
             button.draw(fb, theme);
         }
         if let Some(mut slider) = self.slider(chosen) {
+            slider.rect.x -= left;
             slider.rect.y -= top;
             slider.draw(fb, theme);
         }

@@ -7,7 +7,7 @@
 #[path = "sounds/synth.rs"]
 mod synth;
 
-use super::{jiggle::OWN, App, Point, PULL, REDO, SELECT, SOUNDS, TEXT, UNDO};
+use super::{jiggle::OWN, settings, App, Point, PULL, REDO, SELECT, SIDEBAR, SOUNDS, TEXT, UNDO};
 use libbreenix::audio::Output;
 use libcollab::wire::{Change, Id};
 use std::path::PathBuf;
@@ -76,10 +76,6 @@ struct News { hands: Option<Vec<Hand>>, cues: Vec<Cue> }
 struct Shared { news: Mutex<News>, wake: Condvar }
 impl Shared { fn news(&self) -> MutexGuard<'_, News> { self.news.lock().unwrap_or_else(PoisonError::into_inner) } }
 
-/// The setting's file, under the user's home, and the line in it.
-const FILE: &str = ".config/breenix/guskit";
-const OFF: &str = "sounds=off";
-
 #[derive(Default)]
 pub struct Sounds {
     /// Whether there are any, which the menu item turns.
@@ -96,8 +92,8 @@ pub struct Sounds {
 impl Sounds {
     /// On, unless the user turned them off, now or in an earlier run.
     pub fn new(home: PathBuf) -> Self {
-        let file = home.join(FILE);
-        let off = std::fs::read_to_string(&file).is_ok_and(|text| text.lines().any(|line| line == OFF));
+        let file = home.join(settings::FILE);
+        let off = settings::get(&file, "sounds").as_deref() == Some("off");
         Self { on: !off, file: Some(file), ..Self::default() }
     }
     /// Turn them on or off, and keep that for the next run.
@@ -105,8 +101,7 @@ impl Sounds {
         self.on = !self.on;
         if !self.on { self.say(Vec::new(), Vec::new()); }
         let Some(file) = &self.file else { return Ok(()) };
-        let text = if self.on { "sounds=on\n".into() } else { format!("{OFF}\n") };
-        file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, text)).map_err(|e| format!("Sounds: this choice was not saved: {e}"))
+        settings::put(file, "sounds", if self.on { "on" } else { "off" }).map_err(|e| format!("Sounds: this choice was not saved: {e}"))
     }
     fn play(&mut self, cue: Cue) { if self.on { self.cues.push(cue); } }
 
@@ -189,6 +184,7 @@ impl App {
     pub fn command(&mut self, action: u16) {
         match action {
             SOUNDS => return if let Err(why) = self.sounds.turn() { self.message = why; },
+            SIDEBAR => return self.turn_sidebar(),
             UNDO => self.sounds.play(Cue::Undo { gain: 1.0 }),
             REDO => self.sounds.play(Cue::Redo { gain: 1.0 }),
             _ => {}
@@ -318,7 +314,7 @@ mod tests {
         while app.jiggle.busy() || ear.synth.sounds() { ear.turn(&mut app); }
 
         let home = std::env::temp_dir().join(format!("guskit-sounds-{}", std::process::id()));
-        app.sounds.file = Some(home.join(FILE));
+        app.sounds.file = Some(home.join(settings::FILE));
         app.command(SOUNDS);
         app.command(UNDO);
         assert!(pull(&mut app, &mut ear) < QUIET && app.message.is_empty(), "{}", app.message);

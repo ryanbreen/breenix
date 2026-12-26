@@ -68,11 +68,15 @@ impl Polygon {
 use panel::Chosen;
 mod jiggle {pub const OWN:u8=u8::MAX;}
 use jiggle::OWN;
-fn color_of(_:u8)->[u8;3] {unreachable!()}
+impl Cursors {fn color(&self,_:u8)->[u8;3] {unreachable!()}}
 use layout::{LINES,SIZES};
 fn draw_name(_:&mut Surface,_:&text::Face,_:Rect,_:Color) {}
 fn draw_word(_:&mut Surface,_:&text::Face,_:&str,_:Rect,_:i32,_:Color) {}
 impl App {
+    // Nor is there a user group.
+    fn draw_people(&self,_:&mut Surface,_:&Theme) {}
+    fn people_nodes(&self)->Vec<libbui::tree::Node> {Vec::new()}
+    fn drawing_name(&self)->String {self.file.as_ref().map_or("Untitled".into(),|file|file.display().to_string())}
     fn picture(&self)->&Canvas {self.canvas()}
     fn whole(&self)->&Drawing {self.canvas()}
     fn select_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
