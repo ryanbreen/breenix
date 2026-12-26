@@ -243,8 +243,6 @@ pub const ETHERNET_MSS: u16 = 1460;
 /// this only balances per-segment cost against the window: four full segments fit
 /// in the largest window a connection advertises.
 pub const LOOPBACK_MSS: u16 = 16384;
-/// The peer's MSS when its SYN carries no MSS option (RFC 9293 3.7.1).
-const DEFAULT_PEER_MSS: u16 = 536;
 
 /// Fallback receive budget for callers without a socket.
 pub const DEFAULT_RCVBUF: usize = 106_496;
@@ -1033,7 +1031,7 @@ pub struct TcpConnection {
     tx_pool_retry_ms: Option<u64>,
     /// Bytes at the front of `tx_buffer` that have been sent.
     tx_sent: usize,
-    /// Maximum segment size
+    /// The most data a segment to the peer carries, and one from it.
     pub mss: u16,
     recv_mss: u16,
     /// Process ID that owns this connection (for cleanup on process exit)
@@ -1395,6 +1393,13 @@ impl TcpConnection {
     pub fn set_buffer_sizes(&mut self, rcvbuf: usize, sndbuf: usize) {
         self.rcv_cap = rcvbuf.max(1);
         self.snd_cap = sndbuf.max(1);
+    }
+
+    /// Take what the socket's options say of the packets of this connection,
+    /// whose handshake begins.
+    fn start_as(&mut self, fields: &IpFields) {
+        self.marks = fields.to(self.id.remote_ip);
+        self.mss = self.mss.min(fields.path_mss(self.id.remote_ip));
     }
 
     /// A connection in `state` whose first sequence number is `initial_seq`:
@@ -2153,8 +2158,9 @@ impl TcpConnection {
         }
         self.sack_permitted = header.sack_permitted;
         self.take_peer_window(header);
-        // Still `recv_mss`, unless `limit_mss` has lowered it since our SYN.
-        self.mss = self.mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
+        // What the path takes (`start_as`, `limit_mss`), and now the peer.
+        let peer = header.mss_option.unwrap_or_else(|| wire::default_mss(self.id.remote_ip));
+        self.mss = self.mss.min(peer).max(1);
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));
@@ -3299,6 +3305,8 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         conn.claim.reuse = options.reuse;
         conn.claim.device = options.device;
         conn.marks = options.fields.to(conn.id.remote_ip);
+        // As with the interface's MTU, a larger one is for later connections.
+        conn.mss = conn.mss.min(options.fields.most_mss(conn.id.remote_ip));
         conn.signals_urgent = options.signals_urgent;
         if options.oobinline != conn.oobinline {
             conn.oobinline = options.oobinline;
@@ -4154,11 +4162,11 @@ fn handle_syn_for_listener(
     child.recv_shift = header.window_shift.map(|_| {
         window_shift(child.rcv_cap.min(child.rx_fragment_space()))
     });
+    child.start_as(&listener.fields);
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
     child.claim = listener.claim;
-    child.marks = listener.fields.to(src_ip);
     child.v6_socket = listener.v6_socket;
     let seg = child.segment(isn, TcpFlags::syn_ack());
     let mut stack = [0; SYN_OPTION_CAPACITY];
@@ -4300,7 +4308,7 @@ fn connect(
     let isn = generate_isn(&conn_id);
     let mut conn = TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid);
     let recv_mss = conn.recv_mss;
-    conn.marks = fields.to(remote_ip);
+    conn.start_as(&fields);
     conn.claim = claim;
     conn.rcv_cap = (rcvbuf / 2).max(1);
     let shift = window_shift(conn.rcv_cap.min(conn.rx_fragment_space()));

@@ -99,12 +99,17 @@ fn datagrams_cross_this_host_with_their_ancillary_data() {
         assert_eq!((&back.data[..], back.from), (&b"back"[..], Some(at(dst, port, scope))));
     }
     // Options set the class and the hop limit; a send's messages come first,
-    // and -1 leaves either to the option (RFC 3542 sections 6.3 and 6.5).
+    // and -1 is the kernel's default (RFC 3542 sections 6.3 and 6.5).
     set(&client, IPV6_TCLASS, 0xb9).unwrap();
     set(&client, IPV6_UNICAST_HOPS, 7).unwrap();
     let int = |value: i32| Control6::byte(&value.to_ne_bytes());
-    for (hops, class, expected) in [(-1, -1, (7, 0xb9)), (3, 2, (3, 2)), (0, 0, (0, 0))] {
-        let marks = Control6 { info: None, hop_limit: int(hops).unwrap(), traffic_class: int(class).unwrap() };
+    let some = |value| Some(int(value).unwrap());
+    let cases = [
+        (None, None, (7, 0xb9)), (some(-1), None, (64, 0xb9)), (None, some(-1), (7, 0)),
+        (some(3), some(2), (3, 2)), (some(0), some(0), (0, 0)),
+    ];
+    for (hop_limit, traffic_class, expected) in cases {
+        let marks = Control6 { info: None, hop_limit, traffic_class };
         send_with(&client, b"", Some(at(LOOPBACK, port, 0)), marks).unwrap();
         let msg = received(&server);
         assert_eq!(control(&msg), told(LOOPBACK, Link::Loopback, expected.0, expected.1));
@@ -120,7 +125,7 @@ fn datagrams_cross_the_link_with_a_checksum() {
     let (sk, port) = bound(OWN, ETH);
     ask_everything(&sk);
     let dest = || Some(at(PEER, 700, ETH));
-    let ecn = Control6 { traffic_class: Some(1), ..Control6::default() };
+    let ecn = Control6 { traffic_class: Some(Some(1)), ..Control6::default() };
     assert_eq!(send_with(&sk, b"odd", dest(), ecn), Ok(3));
     resolve_peer();
     let sent = frames();

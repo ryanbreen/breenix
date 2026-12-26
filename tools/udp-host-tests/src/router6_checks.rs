@@ -292,10 +292,56 @@ fn the_best_router_that_answers_is_taken() {
         after(1000);
     }
     assert_ne!(via(), first);
+    // A better one goes first before anything else is known of it, and not
+    // once it was silent. When it answers again, that is forgotten.
+    fresh();
+    let asks = ipv6::group_mac(&ipv6::solicited_node(&SECOND));
+    hear(ROUTER, advert(0, low, 1800, &[&link_option(1, ROUTER_MAC), &own]));
+    after(1000);
+    after(1000);
+    assert_eq!(via(), ROUTER_MAC);
+    hear(SECOND, advert(0, high, 1800, &[]));
+    assert_eq!(via(), asks);
+    for _ in 0..4 {
+        after(1000);
+    }
+    assert_eq!(via(), ROUTER_MAC);
+    hear(SECOND, advert(0, high, 1800, &[&link_option(1, SECOND_MAC)]));
+    assert_eq!(via(), SECOND_MAC);
     // One that stops forwarding is dropped.
     hear(ROUTER, advert(0, 0, 0, &[]));
     hear(SECOND, advert(0, 0, 0, &[]));
     assert!(!inet6::reaches(&FAR, false));
+}
+
+/// RFC 4861 section 7.2.5: a router that became a host says so when it
+/// answers for its address.
+#[test]
+fn a_router_that_became_a_host_is_dropped() {
+    let _serial = serial();
+    fresh();
+    usual();
+    hear(SECOND, advert(0, 0x18, 1800, &[&link_option(1, SECOND_MAC)]));
+    after(1000);
+    after(1000);
+    let via = |dst: Addr| sent_to(dst).unwrap().1;
+    let answer = |flags: u8, mac: [u8; 6]| {
+        arrive_icmp(ROUTER, OWN, 255, neighbor(136, flags, ROUTER, &link_option(2, mac)));
+    };
+    let mut redirect = vec![137, 0, 0, 0, 0, 0, 0, 0];
+    redirect.extend_from_slice(&ROUTER);
+    redirect.extend_from_slice(&FAR);
+    answer(0xe0, ROUTER_MAC);
+    // One that may not change the entry changes nothing else either.
+    answer(0x40, PEER_MAC);
+    assert_eq!(via(FAR), ROUTER_MAC);
+    answer(0x60, ROUTER_MAC);
+    assert_eq!(via(FAR), SECOND_MAC);
+    // The same for one that another router named.
+    arrive_icmp(SECOND, made()[0].addr, 255, redirect);
+    assert_eq!(via(FAR), ROUTER_MAC);
+    answer(0x60, ROUTER_MAC);
+    assert_eq!((via(FAR), via(ROUTER)), (SECOND_MAC, ROUTER_MAC), "still a neighbor");
 }
 
 /// RFC 4861 sections 8.1 and 8.3.

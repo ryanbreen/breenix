@@ -23,9 +23,7 @@ use super::datagram::named;
 use super::object::{deliver_or_stash, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::{now_ns, wait_until};
 use crate::net::interface::Link;
-use crate::net::inet6;
 use crate::net::ip::{Bound, Ip};
-use crate::net::ipv6::Marks;
 use crate::net::tcp::{self, Claim, ConnectionId, Ends, IpFields, ListenerId, RecvInto, RecvResult};
 use crate::syscall::errno;
 
@@ -383,14 +381,13 @@ fn binding(sk: &Socket, addr: Ip) -> Bound {
     Bound { addr, v6only: sk.common.with_opts(|o| o.v6only) }
 }
 
-/// What the socket's options say of its packets' headers.
+/// What the socket's options say of its packets.
 fn fields(sk: &Socket) -> IpFields {
     sk.common.with_opts(|o| IpFields {
         ttl: o.ttl,
-        v6: Marks {
-            hop_limit: o.hops.unwrap_or_else(inet6::hop_limit),
-            traffic_class: o.traffic_class & !ECN,
-        },
+        hops: o.hops,
+        traffic_class: o.traffic_class & !ECN,
+        fit: o.fit(),
     })
 }
 

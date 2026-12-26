@@ -88,7 +88,7 @@ pub fn link_mtu() -> u16 {
     told.and_then(|mtu| u16::try_from(mtu).ok()).map_or(own, |mtu| mtu.min(own))
 }
 
-/// How a datagram meets a path too narrow for it (ipv6(7)).
+/// How a packet meets a path too narrow for it (ipv6(7)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fit {
     /// One of `pmtu`'s modes. No router cuts an IPv6 packet, so DONT is WANT
@@ -101,7 +101,8 @@ pub struct Fit {
 impl Fit {
     /// Cut for the path.
     pub const CUT: Self = Self { mode: pmtu::WANT, most: u32::MAX };
-    /// Whole, whatever the path is said to take: TCP sizes its own segments.
+    /// Whole, whatever the path is said to take: TCP sizes its own segments
+    /// (`tcp::IpFields::path_mss`).
     const WHOLE: Self = Self { mode: pmtu::PROBE, most: u32::MAX };
 }
 

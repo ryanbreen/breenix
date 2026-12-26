@@ -1055,8 +1055,8 @@ fn read_control(sk: &Socket, control: u64, controllen: u64) -> Result<SendContro
             let data = &buffer[at + CMSG_HDR..at + len];
             match kind {
                 opts::IPV6_PKTINFO => control6.info = Some(PktInfo6::parse(data)?),
-                opts::IPV6_HOPLIMIT => control6.hop_limit = Control6::byte(data)?,
-                opts::IPV6_TCLASS => control6.traffic_class = Control6::byte(data)?,
+                opts::IPV6_HOPLIMIT => control6.hop_limit = Some(Control6::byte(data)?),
+                opts::IPV6_TCLASS => control6.traffic_class = Some(Control6::byte(data)?),
                 _ => return Err(EINVAL),
             }
         }

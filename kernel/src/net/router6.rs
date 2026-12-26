@@ -94,7 +94,8 @@ pub struct Router {
     pub until: u64,
     /// RFC 4191's: 1 is high, 0 medium, and -1 low.
     pub preference: i8,
-    /// How often it was silent when it was asked for its hardware address.
+    /// How often it was silent when it was asked for its hardware address,
+    /// since it last answered.
     failures: u32,
 }
 
@@ -279,9 +280,7 @@ impl Routes {
 
     fn router(&mut self, addr: &Addr, flags: u8, lifetime: u64, now: u64) {
         if lifetime == 0 {
-            self.routers.iter_mut().filter(|slot| slot.is_some_and(|router| router.addr == *addr)).for_each(|slot| *slot = None);
-            self.redirects.iter_mut().filter(|slot| slot.is_some_and(|redirect| redirect.hop == *addr)).for_each(|slot| *slot = None);
-            return;
+            return self.not_a_router(addr);
         }
         // One that forwards is found.
         self.solicit_at = None;
@@ -341,9 +340,11 @@ impl Routes {
 
     /// Where a packet to the unicast address `dst` goes first (section 5.2):
     /// to itself when it is on the link, and otherwise to a router. Of the
-    /// routers, one whose hardware address is known goes first, and then the
-    /// one it likes most (RFC 4191 section 3.2); of silent ones, the one that
-    /// was asked the least, so each has its turn (section 6.3.6).
+    /// routers, one that can be reached goes first, as one does of which
+    /// nothing is known, and then the one with the highest preference (RFC 4191
+    /// section 3.2); of silent ones, the one that was asked the least, so each
+    /// has its turn (section 6.3.6). Between equals, one whose hardware address
+    /// is known saves asking for it.
     pub fn next_hop(&self, dst: &Addr, now: u64, known: impl Fn(&Addr) -> bool) -> Option<Addr> {
         if ipv6::is_link_local(dst) {
             return Some(*dst);
@@ -355,8 +356,27 @@ impl Routes {
             return Some(*dst);
         }
         self.routers(now)
-            .min_by_key(|router| (!known(&router.addr), router.failures, -router.preference))
+            .min_by_key(|router| {
+                let known = known(&router.addr);
+                (if known { 0 } else { router.failures }, -router.preference, !known)
+            })
             .map(|router| router.addr)
+    }
+
+    /// `addr` does not forward packets, or not any more: none goes through it
+    /// (sections 6.3.5 and 7.2.5). One that is itself the destination is still
+    /// on the link.
+    pub fn not_a_router(&mut self, addr: &Addr) {
+        self.routers.iter_mut().filter(|slot| slot.is_some_and(|router| router.addr == *addr)).for_each(|slot| *slot = None);
+        let through = |redirect: Redirect| redirect.hop == *addr && redirect.dst != *addr;
+        self.redirects.iter_mut().filter(|slot| slot.is_some_and(through)).for_each(|slot| *slot = None);
+    }
+
+    /// `hop` answered.
+    pub fn reachable(&mut self, hop: &Addr) {
+        for router in self.routers.iter_mut().flatten().filter(|router| router.addr == *hop) {
+            router.failures = 0;
+        }
     }
 
     /// `hop` did not answer.

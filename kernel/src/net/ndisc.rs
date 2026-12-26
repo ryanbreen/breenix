@@ -29,6 +29,7 @@ const NONCE: u8 = 14;
 const OPTION: usize = router6::OPTION;
 
 // An advertisement's flags (section 4.4).
+const ROUTER: u8 = 0x80;
 const SOLICITED: u8 = 0x40;
 const OVERRIDE: u8 = 0x20;
 
@@ -527,18 +528,12 @@ impl Ndisc {
         let Some(neighbor) = self.find(&target) else {
             return;
         };
-        if matches!(neighbor.state, State::Incomplete { .. }) {
-            if let Some(mac) = options.link_address {
-                neighbor.mac = mac;
-                neighbor.state = State::Stale;
-                if solicited {
-                    neighbor.state = State::Reachable { until };
-                }
-            }
+        let incomplete = matches!(neighbor.state, State::Incomplete { .. });
+        if incomplete && options.link_address.is_none() {
             return;
         }
-        let changed = options.link_address.filter(|mac| *mac != neighbor.mac);
-        if changed.is_some() && flags & OVERRIDE == 0 {
+        let changed = options.link_address.filter(|mac| incomplete || *mac != neighbor.mac);
+        if changed.is_some() && !incomplete && flags & OVERRIDE == 0 {
             if matches!(neighbor.state, State::Reachable { .. }) {
                 neighbor.state = State::Stale;
             }
@@ -549,8 +544,13 @@ impl Ndisc {
         }
         if solicited {
             neighbor.state = State::Reachable { until };
+            self.routes.reachable(&target);
         } else if changed.is_some() {
             neighbor.state = State::Stale;
+        }
+        // A router that became a host says so here alone.
+        if flags & ROUTER == 0 {
+            self.routes.not_a_router(&target);
         }
     }
 

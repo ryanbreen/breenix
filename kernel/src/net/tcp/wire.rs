@@ -1,11 +1,12 @@
 //! What TCP asks of IP: the one place in TCP where the two versions differ.
 
+use super::super::inet6::{self, Fit};
 use super::super::interface::Link;
 use super::super::ip::Ip;
 use super::super::ipv4::{Ipv4Packet, IPV4_HEADER_MIN_SIZE, PROTOCOL_TCP};
 use super::super::ipv6::{self, Ipv6Packet, Marks};
 use super::super::packet::{Fragments, Head};
-use super::super::{inet6, BatchError};
+use super::super::BatchError;
 use super::{ETHERNET_MSS, LOOPBACK_MSS, TCP_HEADER_MIN_SIZE};
 use crate::net;
 use crate::syscall::errno::{EADDRNOTAVAIL, ENETUNREACH};
@@ -30,28 +31,59 @@ impl From<&Ipv6Packet<'_>> for Arrived {
     }
 }
 
-/// What a socket's options put in the header of its packets: IP_TTL in an IPv4
-/// one, and IPV6_UNICAST_HOPS and IPV6_TCLASS in an IPv6 one.
+/// What a socket's options say of its packets: IP_TTL of IPv4 ones, and the
+/// rest of IPv6 ones.
 #[derive(Clone, Copy, Debug)]
 pub struct IpFields {
     pub ttl: u8,
-    pub v6: Marks,
+    /// IPV6_UNICAST_HOPS. None is the default, which a router can set.
+    pub hops: Option<u8>,
+    /// IPV6_TCLASS.
+    pub traffic_class: u8,
+    /// IPV6_MTU_DISCOVER and IPV6_MTU.
+    pub fit: Fit,
 }
 
 impl IpFields {
+    /// What goes in the header of a packet to `remote`.
     pub fn to(&self, remote: Ip) -> Marks {
         if remote.is_v4() {
-            self.ttl.into()
-        } else {
-            self.v6
+            return self.ttl.into();
         }
+        Marks {
+            hop_limit: self.hops.unwrap_or_else(inet6::hop_limit),
+            traffic_class: self.traffic_class,
+        }
+    }
+
+    /// The most data a segment to `remote` may carry on the path as it is known
+    /// (RFC 8201 section 5.4). An IPv4 connection learns that of its path itself.
+    pub fn path_mss(&self, remote: Ip) -> u16 {
+        if remote.is_v4() { u16::MAX } else { data_in(inet6::path_mtu(&remote.as_v6(), self.fit)) }
+    }
+
+    /// The most data IPV6_MTU lets a segment to `remote` carry.
+    pub fn most_mss(&self, remote: Ip) -> u16 {
+        if remote.is_v4() { u16::MAX } else { data_in(self.fit.most) }
     }
 }
 
 impl From<u8> for IpFields {
     fn from(ttl: u8) -> Self {
-        Self { ttl, v6: ttl.into() }
+        Self { ttl, hops: Some(ttl), traffic_class: 0, fit: Fit::CUT }
     }
+}
+
+/// The TCP data in an IPv6 packet of `mtu` bytes.
+fn data_in(mtu: u32) -> u16 {
+    let headers = (ipv6::HEADER_SIZE + TCP_HEADER_MIN_SIZE) as u16;
+    u16::try_from(mtu).unwrap_or(u16::MAX).saturating_sub(headers).max(1)
+}
+
+/// The MSS of a peer at `remote` whose SYN has no MSS option (RFC 9293 section
+/// 3.7.1): what the least MTU of its version leaves.
+pub fn default_mss(remote: Ip) -> u16 {
+    if remote.is_v4() { 536 } else { data_in(ipv6::MIN_MTU as u32) }
 }
 
 /// The pseudo-header's part of the checksum of a segment of `len` bytes (RFC
@@ -74,7 +106,8 @@ pub fn local_of(dst: Ip) -> Ip {
     dst.as_v4().map_or(dst, |v4| net::local_ip_of_inbound(&net::config(), v4).into())
 }
 
-/// The MSS this host offers for a connection with `remote`.
+/// The MSS this host offers for a connection with `remote`, which the path does
+/// not change (RFC 8201 section 5.4).
 pub fn local_mss(remote: Ip) -> u16 {
     if is_local(remote) {
         LOOPBACK_MSS

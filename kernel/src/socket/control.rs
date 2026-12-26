@@ -12,16 +12,16 @@ use crate::syscall::errno::{EINVAL, ENODEV};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Control6 {
     pub info: Option<PktInfo6>,
-    /// IPV6_HOPLIMIT.
-    pub hop_limit: Option<u8>,
-    /// IPV6_TCLASS.
-    pub traffic_class: Option<u8>,
+    /// What IPV6_HOPLIMIT and IPV6_TCLASS say (`byte`). Without the message,
+    /// the socket's options decide.
+    pub hop_limit: Option<Option<u8>>,
+    pub traffic_class: Option<Option<u8>>,
 }
 
 impl Control6 {
     /// The value of an IPV6_HOPLIMIT or IPV6_TCLASS message, an int of 0 to
-    /// 255; -1 leaves it to the socket (RFC 3542 sections 6.3 and 6.5), and any
-    /// other is EINVAL.
+    /// 255. None is -1, the kernel's default whatever the socket's options say
+    /// (RFC 3542 sections 6.3 and 6.5), and any other is EINVAL.
     pub fn byte(data: &[u8]) -> Result<Option<u8>, i32> {
         let value = i32::from_ne_bytes(data.try_into().map_err(|_| EINVAL)?);
         if value == -1 {

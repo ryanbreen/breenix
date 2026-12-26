@@ -10,6 +10,7 @@ use super::addr::SockAddr;
 use super::control::{Control6, PktInfo, PktInfo6};
 use super::datagram::{scope_of, source_for as source_for_v4};
 use super::object::Socket;
+use super::opts::MULTICAST_HOPS_DEFAULT;
 use crate::net::inet6;
 use crate::net::interface::{Link, NetConfig};
 use crate::net::ip::Ip;
@@ -254,10 +255,12 @@ pub fn marks(sk: &Socket, dst: Ip, control: &Control6) -> Marks {
         if dst.is_v4() {
             return Marks::from(o.ttl);
         }
-        let hops = if ipv6::is_multicast(&dst.as_v6()) { Some(o.multicast_hops) } else { o.hops };
+        let group = ipv6::is_multicast(&dst.as_v6());
+        let hops = if group { Some(o.multicast_hops) } else { o.hops };
+        let default = || if group { MULTICAST_HOPS_DEFAULT } else { inet6::hop_limit() };
         Marks {
-            hop_limit: control.hop_limit.or(hops).unwrap_or_else(inet6::hop_limit),
-            traffic_class: control.traffic_class.unwrap_or(o.traffic_class),
+            hop_limit: control.hop_limit.unwrap_or(hops).unwrap_or_else(default),
+            traffic_class: control.traffic_class.unwrap_or(Some(o.traffic_class)).unwrap_or(0),
         }
     })
 }

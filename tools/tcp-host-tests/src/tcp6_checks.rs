@@ -6,7 +6,7 @@ use crate::errno::{
     EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EHOSTUNREACH, EINPROGRESS, EINVAL, ENETUNREACH,
 };
 use crate::harness::{self, PEER6, PEER_IP, PEER_PORT};
-use crate::net::inet6::{LOCAL6, MARKS};
+use crate::net::inet6::{HOP_LIMITS, LEARNED, LOCAL6, MARKS};
 use crate::net::interface::Link;
 use crate::net::ip::Ip;
 use crate::net::ipv6::{Addr, Marks, LOOPBACK, UNSPECIFIED};
@@ -14,8 +14,11 @@ use crate::net::tcp::{self, Arrived, ConnectionId, TcpFlags, TcpState};
 use crate::net::LOCAL_IP;
 use crate::socket::addr::SockAddr;
 use crate::socket::object::{RecvMsg, SendMsg, Socket, SocketProto};
-use crate::socket::opts::{self, IPPROTO_IPV6, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY};
+use crate::socket::opts::{
+    self, IPPROTO_IPV6, IPV6_MTU, IPV6_MTU_DISCOVER, IPV6_PKTINFO, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY,
+};
 use crate::socket::tcp::TcpSock;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 const ETH0: u32 = 2;
@@ -123,10 +126,69 @@ fn a_connection_to_a_link_local_peer_carries_data_both_ways() {
     harness::take_sent(port);
     deliver(there, here, 101, ack, TcpFlags::ack(), b"over IPv6");
     assert_eq!(read(&sk, 64), Ok(b"over IPv6".to_vec()));
-    // The peer's SYN+ACK had no MSS option, so it takes 536 bytes at a time.
-    assert_eq!(write(&sk, &[7; 600]), Ok(600));
+    // The peer's SYN+ACK had no MSS option, so it takes what IPv6's least MTU
+    // leaves at a time (RFC 9293 section 3.7.1).
+    assert_eq!(write(&sk, &[7; 1300]), Ok(1300));
     let sizes: Vec<_> = harness::take_sent(port).iter().map(|sent| sent.len).filter(|len| *len != 0).collect();
-    assert_eq!(sizes, [536]);
+    assert_eq!(sizes, [1220]);
+}
+
+/// RFC 8201 section 5.4, and ipv6(7)'s IPV6_MTU and IPV6_MTU_DISCOVER: a
+/// connection starts with segments its path and its socket take, and still
+/// offers its peer what the interface takes.
+#[test]
+fn a_connection_starts_within_the_path_and_ipv6_mtu() {
+    let _clock = harness::lock(1000);
+    let smss = |local_port, remote_port| {
+        let id = ConnectionId { local_ip: LOCAL6.into(), local_port, remote_ip: PEER6.into(), remote_port };
+        tcp::tcp_sender_info(&id).unwrap().smss
+    };
+    let connect = |port, options: &[(i32, i32)]| {
+        let sk = bound(10, v6(UNSPECIFIED, port), false).unwrap();
+        options.iter().for_each(|(name, value)| set(&sk, *name, *value).unwrap());
+        assert_eq!(sk.ops().connect(&sk, &on_link(PEER6, PEER_PORT), true), Err(EINPROGRESS));
+        assert_eq!(harness::take_sent(port)[0].mss, Some(1440));
+        (smss(port, PEER_PORT), sk)
+    };
+    // A SYN that offers 1440 bytes.
+    let accept = |port, options: &[(i32, i32)]| {
+        let sk = bound(10, v6(UNSPECIFIED, port), false).unwrap();
+        sk.ops().listen(&sk, 4).unwrap();
+        options.iter().for_each(|(name, value)| set(&sk, *name, *value).unwrap());
+        let (src, dst): (Ip, Ip) = (PEER6.into(), LOCAL6.into());
+        let mut syn = tcp::build_tcp_packet(6100, port, 100, 0, TcpFlags::syn(), u16::MAX, &[2, 4, 5, 0xa0]);
+        syn[12] = 0x60;
+        let sum = tcp::tcp_checksum(src, dst, &syn);
+        syn[16..18].copy_from_slice(&sum.to_be_bytes());
+        tcp::handle_tcp(Arrived { link: Link::Ethernet, src, dst }, syn.as_slice());
+        assert_eq!(harness::take_sent(port)[0].mss, Some(1440));
+        smss(port, 6100)
+    };
+    assert_eq!((connect(16071, &[]).0, accept(16072, &[])), (1440, 1440));
+    LEARNED.store(1300, Ordering::Relaxed);
+    let on_path = (connect(16073, &[]).0, accept(16074, &[]), connect(16075, &[(IPV6_MTU_DISCOVER, 3)]).0);
+    LEARNED.store(u32::MAX, Ordering::Relaxed);
+    assert_eq!(on_path, (1240, 1240, 1440), "PROBE does not look at the path's");
+    let asked = [(IPV6_MTU, 1280)];
+    assert_eq!((connect(16076, &asked).0, accept(16077, &asked)), (1220, 1220));
+    // One that is open takes it from then on.
+    let (before, sk) = connect(16078, &[]);
+    set(&sk, IPV6_MTU, 1400).unwrap();
+    assert_eq!((before, smss(16078, PEER_PORT)), (1440, 1340));
+}
+
+/// RFC 3542 section 6.2: a TCP socket's address is bind's to choose.
+#[test]
+fn ipv6_pktinfo_gives_a_tcp_socket_no_address() {
+    let _clock = harness::lock(1000);
+    let sk = socket(10);
+    let info = |addr: Addr, index: u32| {
+        let value = [&addr[..], &index.to_ne_bytes()[..]].concat();
+        opts::setsockopt(&sk, IPPROTO_IPV6, IPV6_PKTINFO, &value)
+    };
+    assert_eq!((info(LOCAL6, 0), info(LOCAL6, ETH0), info(UNSPECIFIED, ETH0)), (Err(EINVAL), Err(EINVAL), Ok(())));
+    // The interface it may name.
+    assert_eq!(sk.ops().connect(&sk, &v6(PEER6, PEER_PORT), true), Err(EINPROGRESS));
 }
 
 /// RFC 8200 section 8.3: 40 bytes of header and 20 of TCP leave 1440 of a
@@ -193,12 +255,16 @@ fn an_ipv6_socket_reaches_an_ipv4_peer_by_its_mapped_address() {
     let _clock = harness::lock(1000);
     let sk = bound(10, v6(UNSPECIFIED, 16031), false).unwrap();
     let peer = mapped(PEER_IP, PEER_PORT);
+    let asked = HOP_LIMITS.load(Ordering::Relaxed);
     assert_eq!(sk.ops().connect(&sk, &peer, true), Err(EINPROGRESS));
     let syn = harness::take_sent(16031).pop().expect("a SYN");
     let (here, there) = ((LOCAL_IP.into(), 16031), (PEER_IP.into(), PEER_PORT));
     deliver(there, here, 100, syn.seq.wrapping_add(1), TcpFlags::syn_ack(), &[]);
     assert_eq!(sk.ops().peer_name(&sk), Ok(peer));
     assert_eq!(sk.ops().try_local_name(&sk), Ok(mapped(LOCAL_IP, 16031)));
+    // Its options change nothing of IPv6's, whose locks it leaves alone.
+    opts::setsockopt(&sk, opts::IPPROTO_TCP, opts::TCP_NODELAY, &1i32.to_ne_bytes()).unwrap();
+    assert_eq!(HOP_LIMITS.load(Ordering::Relaxed), asked);
 
     let only = bound(10, v6(UNSPECIFIED, 16032), true).unwrap();
     assert_eq!(only.ops().connect(&only, &peer, true), Err(ENETUNREACH));

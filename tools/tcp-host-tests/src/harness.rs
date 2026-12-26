@@ -142,6 +142,8 @@ pub struct Sent {
     pub len: usize,
     /// The window field, unscaled.
     pub window: u16,
+    /// The MSS option's value.
+    pub mss: Option<u16>,
     /// The SACK option's blocks (RFC 2018 §3), as (left edge, right edge).
     pub sack: Vec<(u32, u32)>,
 }
@@ -210,6 +212,7 @@ pub fn ip_output(
         flags: header.flags.to_byte(),
         len: payload.len(),
         window: header.window_size,
+        mss: header.mss_option,
         sack: sack_blocks(segment),
     });
     Ok(())

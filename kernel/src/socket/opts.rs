@@ -96,7 +96,7 @@ pub const IPV6_TCLASS: i32 = 67;
 const IPPROTO_ICMPV6: u16 = 58;
 /// A multicast packet stays on its link unless told otherwise (RFC 3493
 /// section 5.2).
-const MULTICAST_HOPS_DEFAULT: u8 = 1;
+pub(super) const MULTICAST_HOPS_DEFAULT: u8 = 1;
 
 pub const IPPROTO_TCP: i32 = 6;
 pub const TCP_NODELAY: i32 = 1;
@@ -236,7 +236,7 @@ impl SockOpts {
         }
     }
 
-    /// How the socket's IPv6 datagrams meet an MTU too small for them.
+    /// How the socket's IPv6 packets meet an MTU too small for them.
     pub fn fit(&self) -> Fit {
         let refuses = self.dontfrag6 && self.pmtudisc6 < IP_PMTUDISC_DO;
         Fit {
@@ -555,9 +555,13 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
             common.with_opts(|o| o.recvtclass = on);
         }
         // Without an address or an interface it takes the option back (RFC
-        // 3542 section 6).
+        // 3542 section 6). A TCP connection keeps one address, which bind
+        // gives it, so its socket takes none here (section 6.2).
         IPV6_PKTINFO => {
             let info = PktInfo6::parse(val)?;
+            if info.source.is_some() && is_tcp(sk) {
+                return Err(EINVAL);
+            }
             let named = info.link.is_some() || info.source.is_some();
             common.with_opts(|o| o.sticky = named.then_some(info));
         }

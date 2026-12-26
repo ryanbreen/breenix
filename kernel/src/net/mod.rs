@@ -1990,8 +1990,8 @@ pub fn ip_output_as(
 }
 
 /// Path MTU estimates (RFC 1191) learned from Datagram Too Big reports that
-/// quote this host's UDP and ICMP datagrams; TCP keeps its own per
-/// connection.
+/// quote this host's datagrams, and from those a TCP connection accepted. An
+/// IPv6 connection starts from its path's; an IPv4 one finds its own.
 static PATH_MTU: Mutex<pmtu::Table> = Mutex::new(pmtu::Table::new());
 
 fn monotonic_ns() -> u64 {

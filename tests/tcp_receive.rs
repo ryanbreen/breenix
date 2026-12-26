@@ -183,6 +183,19 @@ pub mod inet6 {
     pub enum Sender {
         Tcp,
     }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Fit {
+        pub most: u32,
+    }
+    impl Fit {
+        pub const CUT: Self = Self { most: u32::MAX };
+    }
+    pub fn path_mtu(_: &Addr, _: Fit) -> u32 {
+        unreachable!()
+    }
+    pub fn hop_limit() -> u8 {
+        unreachable!()
+    }
     pub fn link_mtu() -> u16 {
         unreachable!()
     }

@@ -83,8 +83,13 @@ pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
 pub mod inet6 {
     use super::ipv6::{self, Addr, Marks};
     use super::{packet, BatchError, TxError};
+    use core::sync::atomic::{AtomicU32, Ordering};
 
+    /// How often the default hop limit was asked for, which takes the lock of
+    /// neighbor discovery.
+    pub static HOP_LIMITS: AtomicU32 = AtomicU32::new(0);
     pub fn hop_limit() -> u8 {
+        HOP_LIMITS.fetch_add(1, Ordering::Relaxed);
         64
     }
     pub fn link_mtu() -> u16 {
@@ -94,11 +99,17 @@ pub mod inet6 {
     /// The fields of the last segment that left.
     pub static MARKS: std::sync::Mutex<Option<Marks>> = std::sync::Mutex::new(None);
 
-    /// What a datagram socket asks of its output.
+    /// What a socket asks of its output.
+    #[derive(Clone, Copy, Debug)]
     pub struct Fit {
         pub mode: u8,
         pub most: u32,
     }
+    impl Fit {
+        pub const CUT: Self = Self { mode: 1, most: u32::MAX };
+    }
+    /// The MTU learned of the path to the peer.
+    pub static LEARNED: AtomicU32 = AtomicU32::new(u32::MAX);
     pub enum Sender {
         Tcp,
     }
@@ -118,9 +129,14 @@ pub mod inet6 {
     pub fn source_to(_dst: &Addr) -> Option<Addr> {
         Some(LOCAL6)
     }
-    pub fn path_mtu(_dst: &Addr, fit: Fit) -> u32 {
-        assert_eq!(fit.mode, 1, "TCP's socket did not change it");
-        fit.most.min(1500)
+    pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
+        let probes = fit.mode == 3;
+        let path = match *dst {
+            ipv6::LOOPBACK | LOCAL6 => super::interface::LOOPBACK_MTU,
+            _ if probes => link_mtu().into(),
+            _ => LEARNED.load(Ordering::Relaxed).min(link_mtu().into()),
+        };
+        path.min(fit.most)
     }
     pub fn output(
         src: &Addr,
