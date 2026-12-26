@@ -202,9 +202,13 @@ fn saturn(e: &mut Easel) {
     let place = |e: &mut Easel| { e.at(690, 218, 10).turn(-17); };
     place(e);
     rings(e, 180.0);
-    // The planet's shadow on the far side of the rings.
-    let from = |r: i32| 180.0 + (1170.0 / r as f32).acos().to_degrees();
-    for (inner, outer, color) in RINGS { ring(e, (inner, outer), (from(outer), from(inner)), 275.0, mix(0x05060E, color, 120)); }
+    // The planet's shadow on the far side of the rings, which has a soft edge.
+    for (width, light) in [(1150.0, 700), (1125.0, 480), (1100.0, 290), (1075.0, 130)] {
+        let from = |r: i32| 180.0 + f32::acos(width / r as f32).to_degrees();
+        // A little wider than the rings, for none of them to shine through where two meet.
+        for (inner, outer, color) in RINGS { ring(e, (inner - 9, outer + 9), (from(outer), from(inner)), 275.0, mix(0x05060E, color, light)); }
+        ring(e, (1944, 2036), (from(2036), from(1944)), 275.0, 0x0A0B18);
+    }
     // The globe, from its dark edge to where the sun stands: each time a smaller part of it, and lighter.
     const SHADES: i32 = 28;
     for shade in 0..=SHADES {
