@@ -1444,7 +1444,7 @@ scripts/boot-interactive.sh --mode suite --suite rust-std
 `libc` measures the libc effort in `docs/efforts/path.json`: Breenix's own clean-room C
 library, `libs/libbreenix-libc`, as C programs see it. Its 245 cases cover eight categories,
 one per milestone: `stdio` (35), `string-stdlib` (33), `math` (35), `locale-wchar` (27),
-`dirent-glob` (23), `getopt-env` (31), `pthread` (39), and `posix-sys` (18). The contract is ISO
+`dirent-glob` (23), `getopt-env` (32), `pthread` (42), and `posix-sys` (18). The contract is ISO
 C17 and POSIX.1-2024, with Linux's ABI where POSIX leaves a choice open; each title names the
 rule its case checks, and titles that measure a Linux choice say so.
 
