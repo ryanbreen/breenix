@@ -44,7 +44,8 @@ pub struct Question {
 impl Question {
     /// Ask about the drawing called `name` (absent for a drawing not yet saved), over `window`.
     pub fn ask(pending: Pending, name: Option<&str>, window: Rect, theme: &Theme) -> Self {
-        Self { dialog: Dialog::unsaved_changes(name, "drawing").open(window, theme), pending, phase: Phase::Asking }
+        let kept = format!("If you don\u{2019}t save, a copy stays in \u{201c}{}\u{201d}.", super::versions::FOLDER);
+        Self { dialog: Dialog::unsaved_changes(name, "drawing").message(&kept).open(window, theme), pending, phase: Phase::Asking }
     }
 
     /// The step an answer leads to; `named` is whether the drawing has a file to save to.

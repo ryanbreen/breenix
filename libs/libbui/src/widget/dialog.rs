@@ -208,6 +208,12 @@ impl Dialog {
         .button(replace::KEEP_BOTH, "Keep Both", Kind::Default)
     }
 
+    /// Say `message` below the question instead.
+    pub fn message(mut self, message: &str) -> Self {
+        self.message = message.into();
+        self
+    }
+
     /// Add a button to the right of those before it. A second default demotes the first to a
     /// plain button.
     pub fn button(mut self, id: u32, label: &str, kind: Kind) -> Self {
