@@ -49,8 +49,8 @@ Breenix in earnest in May 2025. The decade before that was mostly me fooling
 around.
 
 I split the work into 25 efforts, from getting the kernel to boot all the way to
-building Breenix on Breenix. Each has milestones, and a milestone counts only
-when something measurable passes. The table shows how many milestones each
+Breenix building its own C tools. Each has milestones, and a milestone counts
+only when something measurable passes. The table shows how many milestones each
 effort has, not how many are done.
 [Effort definitions and measurement](docs/efforts/README.md) ·
 [Main effort plan](docs/efforts/path.json)
@@ -87,10 +87,11 @@ The server has its own list of six: bring-up (4 milestones), userspace (5),
 networking (9), storage (3), local console (4), and graphics on its GT 710 (28).
 [Bare-metal plan](docs/efforts/metal.json)
 
-The last time we recorded every suite was December 10, 2026. ARM64 finished at
+The last full runs we recorded are from December 10, 2026. ARM64 finished at
 3,035 of 3,035 cases, after we fixed two that failed the first time through. The
-server passed 2,860 of 2,865. The other five passed on later boots, but one
-graphics suite was still using more memory than we allow it.
+server passed 2,860 of 2,865, in the 18 suites that run together there. The
+other five passed on later boots, but one graphics suite was still using more
+memory than we allow it.
 [ARM64 run](docs/plans/arm64-regression-20261210.md) ·
 [R240 run](docs/plans/r240-regression-20261210.md)
 
