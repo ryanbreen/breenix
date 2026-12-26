@@ -90,10 +90,9 @@ _start:
     msr daifset, #0xf
 
     // Read CPU ID from MPIDR_EL1 (Aff0 field, bits 7:0)
-    // Use callee-saved register to preserve across calls
-    mrs x19, mpidr_el1
-    and x19, x19, #0xFF
-    cbnz x19, secondary_cpu_entry   // CPUs 1+ go to parking loop
+    mrs x0, mpidr_el1
+    and x0, x0, #0xFF
+    cbnz x0, secondary_cpu_entry    // CPUs 1+ take x0 as their number
 
     // CPU 0 continues to existing boot path...
 
@@ -992,18 +991,15 @@ secondary_cpu_entry:
     //   x0 = context_id (cpu_id, passed by release_cpu)
     //   MMU off, caches off, interrupts masked (DAIF set)
     //
-    // For the spin-table fallback (non-PSCI), we also branch here from _start
-    // with x19 = cpu_id. In that case we may be at EL2.
+    // For the spin-table fallback (non-PSCI), we also branch here from _start,
+    // with cpu_id in x0 too. In that case we may be at EL2.
 
     // Mask all interrupts (should already be masked by PSCI, but be safe)
     msr daifset, #0xf
 
-    // Save cpu_id in callee-saved register
-    // PSCI passes it in x0; spin-table path has it in x19
-    // Check if x19 is already set (non-zero means spin-table path)
-    cbnz x19, 1f
-    mov x19, x0              // PSCI path: cpu_id from x0
-1:
+    // Keep cpu_id in a callee-saved register. PSCI sets only x0: x19 and the
+    // others can hold anything here.
+    mov x19, x0
 
     // Compute relocation delta: on VMware, the kernel is loaded at a different
     // physical address than the linker expects (RAM at 0x80000000 vs link at

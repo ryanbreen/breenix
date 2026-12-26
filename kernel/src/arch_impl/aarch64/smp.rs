@@ -245,34 +245,12 @@ pub fn bringup_progress() -> u64 {
 ///
 /// Returns PSCI status: 0 = SUCCESS, negative = error.
 fn psci_cpu_on(target_cpu: u64, entry_point: u64, context_id: u64) -> i64 {
-    let ret: i64;
-    unsafe {
-        core::arch::asm!(
-            "hvc #0",
-            inout("x0") PSCI_CPU_ON_64 => ret,
-            in("x1") target_cpu,
-            in("x2") entry_point,
-            in("x3") context_id,
-            options(nomem, nostack),
-        );
-    }
-    ret
+    super::psci::call(PSCI_CPU_ON_64, [target_cpu, entry_point, context_id])
 }
 
 /// PSCI CPU_ON with 32-bit function ID via HVC.
 fn psci_cpu_on_32(target_cpu: u64, entry_point: u64, context_id: u64) -> i64 {
-    let ret: i64;
-    unsafe {
-        core::arch::asm!(
-            "hvc #0",
-            inout("x0") PSCI_CPU_ON_32 => ret,
-            in("x1") target_cpu,
-            in("x2") entry_point,
-            in("x3") context_id,
-            options(nomem, nostack),
-        );
-    }
-    ret
+    super::psci::call(PSCI_CPU_ON_32, [target_cpu, entry_point, context_id])
 }
 
 /// PSCI AFFINITY_INFO via HVC, asking about affinity level 0 of `mpidr`.
@@ -280,17 +258,7 @@ fn psci_cpu_on_32(target_cpu: u64, entry_point: u64, context_id: u64) -> i64 {
 /// Returns 0 (ON), 1 (OFF) or 2 (ON_PENDING) for a processor the firmware
 /// knows, INVALID_PARAMETERS for an MPIDR that names no processor.
 fn psci_affinity_info(mpidr: u64) -> i64 {
-    let ret: i64;
-    unsafe {
-        core::arch::asm!(
-            "hvc #0",
-            inout("x0") PSCI_AFFINITY_INFO_64 => ret,
-            in("x1") mpidr,
-            in("x2") 0u64,
-            options(nomem, nostack),
-        );
-    }
-    ret
+    super::psci::call(PSCI_AFFINITY_INFO_64, [mpidr, 0, 0])
 }
 
 /// Count the processors PSCI knows by asking AFFINITY_INFO about every
