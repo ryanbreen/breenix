@@ -1,10 +1,15 @@
 //! Shared process-control extensions in the C library's reserved BR namespace,
-//! prctl(2)'s requests about capabilities and no_new_privs
+//! prctl(2)'s signal for the end of a parent, its requests about capabilities and no_new_privs
 //! (`syscall::capability`) and about seccomp filters (`syscall::seccomp`), and
 //! its PR_SCHED_CORE, which Breenix does not support.
 
 use super::errno::{EINVAL, ENOSYS, ESRCH};
 use super::{userptr::copy_to_user, SyscallResult};
+
+/// PR_SET_PDEATHSIG(2const) and PR_GET_PDEATHSIG(2const): the signal that the caller
+/// gets when its parent ends (rust-lang libc crate, 1 and 2).
+const PR_SET_PDEATHSIG: u32 = 1;
+const PR_GET_PDEATHSIG: u32 = 2;
 
 const PR_SET_CHILD_SUBREAPER: u64 = 0x42520007;
 const PR_GET_CHILD_SUBREAPER: u64 = 0x42520008;
@@ -39,6 +44,11 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
     if let Some(answer) = super::seccomp::prctl(option as u32, arg, arg2) {
         return answer;
     }
+    match option as u32 {
+        PR_SET_PDEATHSIG => return result(set_death_signal(arg)),
+        PR_GET_PDEATHSIG => return result(death_signal(arg)),
+        _ => (),
+    }
     match option {
         o if o as u32 as u64 == PR_SCHED_CORE => return SyscallResult::Err(EINVAL as u64),
         PR_SET_LOGIN_TAG => return result(crate::process::login_tag::set(arg)),
@@ -49,16 +59,10 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
     if option != PR_SET_CHILD_SUBREAPER && option != PR_GET_CHILD_SUBREAPER {
         return SyscallResult::Err(ENOSYS as u64);
     }
-    let Some(tid) = crate::task::scheduler::current_thread_id() else {
-        return SyscallResult::Err(ESRCH as u64);
+    let state = match caller_state() {
+        Ok(state) => state,
+        Err(errno) => return SyscallResult::Err(errno),
     };
-    // Drop PM before copying to userspace: a copy may fault and resolve CoW.
-    let state = {
-        let guard = crate::process::manager();
-        guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid))
-            .map(|(_, row)| row.reaper.share_thread())
-    };
-    let Some(state) = state else { return SyscallResult::Err(ESRCH as u64) };
     if option == PR_SET_CHILD_SUBREAPER {
         state.set_subreaper(arg != 0);
         SyscallResult::Ok(0)
@@ -69,6 +73,29 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
             Err(errno) => SyscallResult::Err(errno),
         }
     }
+}
+
+/// The caller's `ReaperState`. PM is dropped before a caller copies to userspace: a
+/// copy may fault and resolve CoW.
+fn caller_state() -> Result<crate::process::process::ReaperState, u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let guard = crate::process::manager();
+    guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid))
+        .map(|(_, row)| row.reaper.share_thread())
+        .ok_or(ESRCH as u64)
+}
+
+fn set_death_signal(signal: u64) -> Result<u64, u64> {
+    if signal > u64::from(crate::signal::constants::NSIG) {
+        return Err(EINVAL as u64);
+    }
+    caller_state()?.set_death_signal(signal as u32);
+    Ok(0)
+}
+
+fn death_signal(at: u64) -> Result<u64, u64> {
+    let signal = caller_state()?.death_signal();
+    copy_to_user(at as *mut i32, &(signal as i32)).map(|()| 0)
 }
 
 fn result(r: Result<u64, u64>) -> SyscallResult {

@@ -19,6 +19,7 @@ pub mod pty;
 pub mod revoke;
 pub mod slave_read;
 pub mod termios;
+pub mod times;
 pub mod vt_ioctl;
 
 // Re-export for external use

@@ -159,6 +159,9 @@ pub struct PtyPair {
     /// opener of the master, changed by grantpt, checked by a slave open.
     slave_metadata: spin::Mutex<(u32, u32, u32)>,
 
+    /// When the slave was last read, written, and changed.
+    pub times: crate::tty::times::Times,
+
     /// The terminal's session and foreground process group.
     pub ctl: spin::Mutex<TermCtl>,
 
@@ -200,6 +203,7 @@ impl PtyPair {
                 .map_err(|_| crate::syscall::errno::ENOMEM)?),
             master_output_stopped: AtomicBool::new(false),
             slave_metadata: spin::Mutex::new((uid, gid, SLAVE_MODE)),
+            times: crate::tty::times::Times::begun(),
             ctl: spin::Mutex::new(TermCtl::new()),
             master_readers: WaitQueue::new(),
             slave_readers: WaitQueue::new(),
@@ -218,6 +222,7 @@ impl PtyPair {
         let mut metadata = self.slave_metadata.lock();
         metadata.0 = uid;
         metadata.2 = SLAVE_MODE;
+        self.times.was_changed();
     }
 
     /// Change slave metadata through an open slave descriptor. The permission
@@ -243,6 +248,7 @@ impl PtyPair {
             *metadata = (if owner == u32::MAX { uid } else { owner },
                 if group == u32::MAX { gid } else { group }, old_mode & !0o6000);
         }
+        self.times.was_changed();
         Ok(())
     }
 

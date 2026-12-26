@@ -45,7 +45,10 @@ pub fn read(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool, op
             let taken = ldisc.read(&mut line[..count]);
             drop(ldisc);
             // They made room, also when their copy faults.
-            if taken != Ok(0) { pair.master_writers.notify_all(); }
+            if taken != Ok(0) {
+                pair.times.was_read();
+                pair.master_writers.notify_all();
+            }
             return match taken.and_then(|n| super::copy_read(buf_ptr, &line[..n])) {
                 Ok(n) => SyscallResult::Ok(n as u64),
                 Err(EOF_MARKER) => SyscallResult::Ok(0),

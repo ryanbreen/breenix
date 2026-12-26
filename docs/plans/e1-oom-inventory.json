@@ -2230,7 +2230,6 @@
     "list_names",
     "list_task_entries",
     "list_trace_entries",
-    "list_xhci_entries",
     "listing",
     "lookup",
     "read_entry",
@@ -5206,6 +5205,17 @@
    ],
    "status": "converted",
    "reason": "try_new and try_fork_child build every shared field fallibly; add_child and cmdline_of push into room reserved first. push_vma moved to memory/address_space.rs with E2.8 (Mapping::push_vma)."
+  },
+  {
+   "file": "kernel/src/process/process.rs",
+   "owner": "E1-13",
+   "error": "none: an exit cannot be refused",
+   "rollback": "the first signal owed for a parent's end has its own room; a later one that is refused memory is owed as a bit, and names no parent",
+   "functions": [
+    "ReaperState::parent_ended"
+   ],
+   "status": "converted",
+   "reason": "parent_ended reserves the room in its queue with try_reserve before it pushes."
   },
   {
    "file": "kernel/src/process/seccomp.rs",

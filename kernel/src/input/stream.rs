@@ -443,6 +443,7 @@ impl IpcFile for InputFile {
                     }
                 }
                 result?;
+                crate::tty::times::SEAT.was_read();
                 return Ok(bytes.len() as u64);
             }
             drop(gate);

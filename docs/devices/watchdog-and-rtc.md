@@ -70,10 +70,23 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 `RTC_UIE_ON` makes `/dev/rtc0` readable at each new second of the clock, for that open of it and what is
 duplicated from it, until `RTC_UIE_OFF`. A read(2) waits for one and gives an unsigned long, or an unsigned int to a
 shorter buffer: `RTC_IRQF | RTC_UF` in the low byte, and above it how many seconds began since the last read.
-O_NONBLOCK gives EAGAIN instead of a wait. Without `RTC_UIE_ON` a read is EINVAL, since the alarm gives nothing to
-read, and a read that waits ends with EINVAL at an `RTC_UIE_OFF`. Setting the clock is no new second. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
+O_NONBLOCK gives EAGAIN instead of a wait. While both this and the alarm are off a read is EINVAL, and a read that
+waits ends with EINVAL when the last of them is turned off. Setting the clock is no new second. Breenix takes no interrupt from the clock, so a reader that waits looks at it each millisecond
 (`kernel/src/time/rtc_tick.rs`), and a clock that nobody waits for is not looked at. On Parallels and VMware
 both requests are EINVAL.
+
+## The alarm's interrupt
+
+While the alarm interrupt is on (`RTC_AIE_ON`, or `RTC_WKALM_SET` with `enabled`), a read(2) of `/dev/rtc0` waits for
+the alarm, and poll(2) and select(2) say when it has come. The low byte is `RTC_IRQF | RTC_AF`, with `RTC_UF` as well
+when a second began since the last read, and above it is the number of both. The alarm is the clock's, so each open of
+the device is told of a match once, however many processes read it, and only of those after it was opened. A match
+that nobody has read waits, also one that came before the alarm was turned off or set anew, and what matched while the
+alarm was off is nobody's. An update and a match that both wait are one record, for one of the readers that share an
+open. This too is a look at the clock each millisecond while somebody waits, and none otherwise. `rtcwake -m on` waits so.
+
+A readv(2) takes one such number and spreads its bytes over the buffers. `/proc/driver/rtc` has the clock's time and
+date, the alarm's, and whether the alarm is on and has matched.
 
 ## The clock after the computer slept
 
@@ -108,13 +121,16 @@ watched, since such a machine runs Breenix itself and has no sleep states.
 - The PC RTC's alarm bytes are moved in register A's quiet window: straight after its update-in-progress flag
   reads clear, with interrupts masked and the CMOS lock held, and the lock released between attempts. Each attempt
   is timed with the TSC, and one that took the window's 244 us or more is repeated; each transfer here is safe to
-  repeat. A new time is written in one window: the alarm interrupt is turned off, a day-of-month qualifier in
-  register D that firmware may have left is cleared, and the bytes are written. They are read back in a later
-  window. A write or read-back that finds no window within 3 ms, or bytes that differ, starts the next of three
-  attempts. After three failed attempts the request is EIO: the alarm is unchanged when no attempt began writing,
-  and otherwise its interrupt is left off. A read takes two
-  windows and reports the bytes only when both agree. The alarm code writes a bare register number to the index
-  port 0x70, as the calendar reads do, and does not read the port.
+  repeat. A new time is written in one window: the seconds byte takes a value that no clock shows, a match of the old
+  alarm is counted for the readers and cleared, a day-of-month qualifier in register D that firmware may have left is
+  cleared, and the bytes are written, the seconds last, and read back. So an update that falls into an attempt that took
+  too long finds the whole old alarm, one that matches nothing, or the whole new one, and never a mix.
+  An interrupt that is on and stays on is not turned off for this, so no reader is told that the alarm is off;
+  one that is off is turned on last. An attempt that finds no window within 3 ms, or whose bytes differ, starts the
+  next of three. After three failed attempts the request is EIO: the alarm is unchanged when no attempt began
+  writing, and otherwise its interrupt is left off. A read takes two windows and reports the bytes only when both
+  agree. The alarm code writes a bare register number to the index port 0x70, as the calendar reads do, and does not
+  read the port.
 - `RTC_ALM_READ` and `RTC_WKALM_RD` report the alarm's time. On the PC RTC that is the first moment at or after
   now that matches the alarm bytes; if a byte holds the don't-care code, or register D holds a day-of-month
   qualifier, that field (for a qualifier, the date) reads -1. On the PL031 it is the match register, which may lie
@@ -125,7 +141,7 @@ watched, since such a machine runs Breenix itself and has no sleep states.
   interrupt clear register. Of the read requests only `RTC_WKALM_RD` reads register C, and only while the alarm
   is enabled; the latch keeps the match for later reads.
 - Breenix takes no RTC interrupt. The I/O APIC input stays masked on x86, and Breenix enables no GIC input for
-  the PL031, so an alarm only sets its flag. Breenix does not set the ACPI RTC wake enable (`RTC_EN`) and does
+  the PL031, so an alarm only sets its flag, which a reader that waits looks at. Breenix does not set the ACPI RTC wake enable (`RTC_EN`) and does
   not change what firmware left there. <!-- claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs init masks each pin; no kernel source names PM1 enable or the PL031 SPI -->
 - On Parallels and VMware the six alarm requests are EINVAL until the firmware clock catch-up.
 
@@ -157,8 +173,11 @@ The folder describes `/dev/rtc0`, and is there when the device is. Each file is 
 ## Tests
 
 - `tools/devtime-host-tests`: the request numbers, struct layouts, support flags, the keepalive flag, time left
-  and state, calendar conversion, the next time of day, which alarms each clock can hold, and the PC RTC alarm
-  bytes in each data and hour mode.
+  and state, calendar conversion, the next time of day, which alarms each clock can hold, the PC RTC alarm
+  bytes in each data and hour mode, and the change of that alarm, which loses no match.
+- `tests/rtc_cmos_test.rs`: the word that a read of `/dev/rtc0` gives for a new second, for the alarm, and for both, that
+  each open gets a match once, however many wait and whoever reads, and that a read with both interrupts off is EINVAL.
+- `tools/regular-read-host-tests`: readv(2) of the clock takes one number for all its buffers.
 - `tools/sysfs-host-tests`: `k63_watchdog_class_files`, `k62_rtc_class_files`, and
   `k62_rtc_class_without_a_time_an_alarm_or_a_clock`.
 - Guest cases in the users suite, selected together as `--case devtime-needs`: `proc-dev/watchdog-status`,

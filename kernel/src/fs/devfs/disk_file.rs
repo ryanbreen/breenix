@@ -308,7 +308,7 @@ impl IpcFile for DiskFile {
 
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
         let (major, minor) = self.node.numbers();
-        crate::syscall::fs::fill_device_stat(st, self.device_type().inode(), disks::rdev(major, minor), disks::attrs());
+        crate::syscall::fs::fill_device_stat(st, self.device_type(), disks::rdev(major, minor));
         st.st_blksize = 4096;
     }
 

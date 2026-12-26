@@ -335,6 +335,8 @@ pub(crate) struct OpenFileDescription {
     /// Shared across dup and fork: the /dev/kmsg sequence, the /proc/sys write
     /// offset, or the seconds counted for /dev/rtc0 (`time::rtc_tick`).
     pub(crate) stream_cursor: AtomicU64,
+    /// Shared across dup and fork: the clock's alarms that readers of /dev/rtc0 know of.
+    pub(crate) alarms_told: AtomicU64,
     pub(crate) flock: spin::Once<Arc<crate::fs::flock::FileLocks>>,
     /// A regular file opened with write access counts in its file's writers
     /// until its last descriptor closes (ETXTBSY, docs/plans/e3-page-cache.md 10.3).
@@ -350,6 +352,7 @@ impl OpenFileDescription {
             vt: None,
             status: AtomicU32::new(status),
             stream_cursor: AtomicU64::new(0),
+            alarms_told: AtomicU64::new(0),
             flock: spin::Once::new(),
             writer: spin::Once::new(),
             mount: spin::Once::new(),

@@ -693,6 +693,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     match device_type.terminal().and_then(crate::tty::driver::vt) {
                         Some(tty) => {
                             tty.write_bytes(&buffer);
+                            crate::tty::times::vt_was_written(tty.vt(), buffer.len());
                             SyscallResult::Ok(buffer.len() as u64)
                         }
                         None => SyscallResult::Err(6), // ENXIO
@@ -783,6 +784,7 @@ fn write_to_stdio(fd: u64, buffer: &[u8]) -> SyscallResult {
     // - ONLCR (newline -> carriage return + newline conversion)
     // - Direct output of control characters like \r
     let bytes_written = crate::tty::write_output(buffer);
+    crate::tty::times::vt_was_written(1, bytes_written);
 
     SyscallResult::Ok(bytes_written as u64)
 }
@@ -3687,6 +3689,10 @@ fn change_credentials(
         // Commit one process-wide identity under the same PM acquisition.
         // A clone cannot slip between the caller and sibling updates.
         let group = caller.thread_group_id.unwrap_or(pid.as_u64());
+        // PR_SET_PDEATHSIG(2const): another effective ID clears the setting.
+        if (caller.cred.euid, caller.cred.egid) != (credentials.euid, credentials.egid) {
+            caller.reaper.set_death_signal(0);
+        }
         for (peer, row) in manager.iter_processes_mut() {
             if peer == pid
                 || (!row.is_terminated() && row.thread_group_id.unwrap_or(peer.as_u64()) == group)

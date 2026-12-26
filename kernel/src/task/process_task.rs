@@ -1720,7 +1720,7 @@ impl ProcessScheduler {
             crate::process::acct::kick();
 
             if orphaned {
-                crate::syscall::signal::signal_orphaned_groups();
+                crate::syscall::signal::signal_survivors();
             }
 
             if let Some(tid) = signal_wake {

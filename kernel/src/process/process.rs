@@ -49,17 +49,41 @@ impl ProcessId {
     }
 }
 
-/// Subreaper state belongs to a process, shared by its thread rows. Exec keeps
-/// this state; a fork gets a fresh, clear state (prctl(2)).
+/// What a process asked for about the ends of its relatives: to adopt orphans, and
+/// a signal when its parent ends. It belongs to the process, shared by its thread
+/// rows. Exec keeps this state; a fork gets a fresh, clear state (prctl(2)).
 pub struct ReaperState {
-    child_subreaper: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
+    shared: alloc::sync::Arc<Relatives>,
+}
+
+struct Relatives {
+    child_subreaper: core::sync::atomic::AtomicBool,
+    /// PR_SET_PDEATHSIG(2const), 0 for none.
+    death_signal: core::sync::atomic::AtomicU32,
+    /// PROCESS_MANAGER is held at each use, so nobody waits for this lock.
+    parent_deaths: crate::sync::SpinLock<ParentDeaths>,
+}
+
+/// The signals owed for the parents that ended, the oldest first: each the signal,
+/// and the parent's process and real user IDs. An exit cannot be refused memory
+/// (E1-13b), so one has its room here, and a later one that is refused it is owed as a
+/// bit of `nameless` (signal 1 is bit 0), without the parent's IDs.
+#[derive(Default)]
+struct ParentDeaths {
+    first: Option<(u32, u32, u32)>,
+    later: alloc::collections::VecDeque<(u32, u32, u32)>,
+    nameless: u64,
 }
 
 impl ReaperState {
     /// A new process's clear state, refused before the process is published
     /// when it cannot be allocated (E1-13).
     pub fn try_new_process() -> Result<Self, alloc::alloc::AllocError> {
-        Ok(Self { child_subreaper: alloc::sync::Arc::try_new(core::sync::atomic::AtomicBool::new(false))? })
+        Ok(Self { shared: alloc::sync::Arc::try_new(Relatives {
+            child_subreaper: Default::default(),
+            death_signal: Default::default(),
+            parent_deaths: crate::sync::SpinLock::new(Default::default()),
+        })? })
     }
 
     pub fn try_fork_child(&self) -> Result<Self, alloc::alloc::AllocError> {
@@ -67,15 +91,58 @@ impl ReaperState {
     }
 
     pub fn share_thread(&self) -> Self {
-        Self { child_subreaper: self.child_subreaper.clone() }
+        Self { shared: self.shared.clone() }
+    }
+
+    /// Whether both rows are threads of one process.
+    pub fn same_process(&self, other: &Self) -> bool {
+        alloc::sync::Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub fn death_signal(&self) -> u32 {
+        self.shared.death_signal.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_death_signal(&self, signal: u32) {
+        self.shared.death_signal.store(signal, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The parent, process `pid` of real user `uid`, has ended: the process is owed the
+    /// signal that it asks for now, if any, whatever it asks for later.
+    pub fn parent_ended(&self, pid: u32, uid: u32) {
+        let signal = self.death_signal();
+        if signal == 0 {
+            return;
+        }
+        let mut deaths = self.shared.parent_deaths.lock();
+        if deaths.first.is_none() {
+            deaths.first = Some((signal, pid, uid));
+        } else if deaths.later.try_reserve(1).is_ok() {
+            deaths.later.push_back((signal, pid, uid));
+        } else {
+            deaths.nameless |= 1 << (signal - 1);
+        }
+    }
+
+    /// The oldest signal owed for the end of a parent, and that parent's process and
+    /// real user IDs, which are 0 where no memory was left for them. Each is owed once.
+    pub fn take_parent_death(&self) -> Option<(u32, u32, u32)> {
+        let mut deaths = self.shared.parent_deaths.lock();
+        if let Some(death) = deaths.first.take() {
+            deaths.first = deaths.later.pop_front();
+            return Some(death);
+        }
+        let nameless = deaths.nameless;
+        deaths.nameless &= nameless.wrapping_sub(1);
+        (nameless != 0).then(|| (nameless.trailing_zeros() + 1, 0, 0))
     }
 
     pub fn is_subreaper(&self) -> bool {
-        self.child_subreaper.load(core::sync::atomic::Ordering::Relaxed)
+        self.shared.child_subreaper.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn set_subreaper(&self, enabled: bool) {
-        self.child_subreaper.store(enabled, core::sync::atomic::Ordering::Relaxed);
+        self.shared.child_subreaper.store(enabled, core::sync::atomic::Ordering::Relaxed);
     }
 }
 

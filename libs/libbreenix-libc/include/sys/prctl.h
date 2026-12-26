@@ -4,6 +4,8 @@
  * exec and is not inherited by fork.
  * Request IDs are our reserved "BR" namespace (ASCII B=0x42, R=0x52 in the
  * implementation's execution character set), followed by an ordinal.
+ * PR_SET_PDEATHSIG takes a signal as a long, and PR_GET_PDEATHSIG an int *; both
+ * have the numbers prctl(2) publishes.
  * The requests about capabilities, no_new_privs, and seccomp keep the numbers
  * and the long arguments prctl(2) publishes; PR_SET_SECCOMP's second one is
  * a struct sock_fprog *. Other requests return ENOSYS. */
@@ -12,8 +14,6 @@
 
 #include <__breenix/features.h>
 
-#define PR_SET_PDEATHSIG 0x42520001
-#define PR_GET_PDEATHSIG 0x42520002
 #define PR_GET_DUMPABLE 0x42520003
 #define PR_SET_DUMPABLE 0x42520004
 #define PR_SET_NAME 0x42520005
@@ -21,6 +21,8 @@
 #define PR_SET_CHILD_SUBREAPER 0x42520007
 #define PR_GET_CHILD_SUBREAPER 0x42520008
 
+#define PR_SET_PDEATHSIG 1
+#define PR_GET_PDEATHSIG 2
 #define PR_GET_SECCOMP 21
 #define PR_SET_SECCOMP 22
 #define PR_CAPBSET_READ 23

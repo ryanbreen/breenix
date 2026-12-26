@@ -593,6 +593,10 @@ pub(crate) fn read_or_prepare(
             read.ready(d.termios(), buf.len(), buffer.available(), !buffer.is_empty(), now_ns())
         });
         if ready || (canonical && buffer.eof_ready()) || (is_nonblocking && buffer.available() != 0) {
+            // It takes bytes or an end of file, unless it asked for none or its time is over.
+            if !buf.is_empty() && !buffer.is_empty() {
+                crate::tty::times::vt_was_read(1);
+            }
             if !canonical { return Ok(buffer.read_mode(buf, false)); }
             return Ok(buffer.read_bytes(buf));
         }
@@ -638,7 +642,12 @@ impl VtInput {
         if read.ready(d.termios(), buf.len(), d.bytes_available(), d.has_data(), now_ns())
             || (is_nonblocking && d.has_data())
         {
-            return Ok(d.read(buf).unwrap_or(0));
+            let taken = d.read(buf);
+            if taken != Ok(0) {
+                crate::tty::times::vt_was_read(self.number);
+            }
+            // An error is an end of file.
+            return Ok(taken.unwrap_or(0));
         }
         if is_nonblocking { return Err(PrepareOutcome::Mismatch); }
         Err(self.readers.begin_wait_if(

@@ -72,7 +72,7 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
                 return Ok((st, SyntheticNode::Named));
             }
             let device = devfs::lookup(&path[5..]).ok_or(ENOENT as u64)?;
-            fill_device_stat(&mut st, device.device_type.inode(), device.rdev(), device.device_type.attrs());
+            fill_device_stat(&mut st, device.device_type, device.rdev());
         }
         _ => fill_proc(&mut st, path)?,
     }

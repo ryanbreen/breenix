@@ -114,6 +114,15 @@ impl TtyRef {
     }
 }
 
+/// The times of the caller's controlling terminal.
+pub fn times() -> Option<super::times::Shown> {
+    let id = crate::process::with_process_manager(|pm| Caller::find(pm).ok()?.ctty)??;
+    match TtyRef::resolve(id)? {
+        TtyRef::Vt(terminal) => super::times::vt(terminal.vt()).map(super::times::Times::shown),
+        TtyRef::Pty(pair) => Some(pair.times.shown()),
+    }
+}
+
 /// The calling process, as the terminal requests see it.
 pub(super) struct Caller {
     /// Its thread group's ID, which is its process ID.

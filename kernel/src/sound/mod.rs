@@ -335,7 +335,7 @@ impl IpcFile for File {
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
         let device = crate::fs::devfs::DeviceType::Sound;
         if let Some(node) = crate::fs::devfs::lookup_by_inode(device.inode()) {
-            crate::syscall::fs::fill_device_stat(st, device.inode(), node.rdev(), device.attrs());
+            crate::syscall::fs::fill_device_stat(st, device, node.rdev());
         }
     }
 

@@ -11,6 +11,10 @@ use crate::types::{Fd, Pid, Tid};
 pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
 pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
 
+/// prctl(2)'s signal for the end of the parent, with its published numbers.
+pub const PR_SET_PDEATHSIG: i32 = 1;
+pub const PR_GET_PDEATHSIG: i32 = 2;
+
 /// prctl(2)'s requests about capabilities and no_new_privs
 /// (`docs/users/capabilities.md`), with their published numbers (rust-lang
 /// libc crate), also in sys/prctl.h.

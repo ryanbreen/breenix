@@ -48,6 +48,25 @@ credentials carries it:
 No call clears it. The value is on the `NoNewPrivs` line of `/proc/<pid>/status`. Under it, `su`, `sudo`, `passwd`, and the
 other set-ID programs run without their privilege and so refuse. <!-- claim-lint:ok: userspace/programs/src/suite_cap_needs.rs nnp_set_id runs set-ID copies, root's included, under the attribute -->
 
+## The signal for the end of a parent
+
+`PR_SET_PDEATHSIG` names a signal that the process gets when its parent ends, 0 for none, and `PR_GET_PDEATHSIG` reads
+it. A number that is no signal is EINVAL. A fork's child starts without one. An exec keeps it, except the exec of a
+set-ID program, and a change of the effective user or group ID clears it.
+
+The parent is the thread that made the child, and not its process: the signal comes when that thread ends, also while
+other threads of the process run. One of those is the child's parent then, and its end gives the signal again, as does the
+end of a subreaper or init that adopts the child later. PR_SET_PDEATHSIG(2const) says so, and a process on Debian 13 whose
+first, second, and third thread ended in turn gave its child three signals. A program that wants the signal
+at the end of the whole process makes the child in a thread that stays until then, such as the first.
+
+The signal is the one that the setting names when the parent ends, and it comes as long as any thread of the child runs.
+siginfo_t has SI_USER and the process and real user IDs of the parent. Two parents that end close together give two signals.
+Without memory to note the second, it still comes, with 0 for both IDs. A chain of processes that ask for SIGKILL ends
+one after another.
+`kernel/src/process/process.rs` (`ReaperState`) keeps the setting and `kernel/src/syscall/signal.rs`
+(`signal_survivors`) sends the signals. `tests/process_group_host.py` and `tests/subreaper_reparent.rs` hold the rules.
+
 ## C and Rust
 
 `<sys/prctl.h>` gives these requests their published numbers and passes them `long` arguments. Its earlier

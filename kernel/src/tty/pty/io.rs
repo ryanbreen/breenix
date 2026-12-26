@@ -125,6 +125,7 @@ pub fn write_slave(pair: &Arc<PtyPair>, data: &[u8], nonblocking: bool, opened: 
                     drop(ring);
                     drop(ldisc);
                     done += written;
+                    pair.times.was_written();
                     pair.master_readers.notify_all();
                     continue;
                 }
