@@ -464,6 +464,8 @@ pub struct ThreadSignals {
     /// without PROCESS_MANAGER.
     pub row_ended: AtomicBool,
     pub row_reaped: AtomicBool,
+    /// The thread is in `syscall::signal::signal_survivors`. Only it uses this.
+    pub signalling_survivors: AtomicBool,
     /// What system call entry does for this thread before the call runs: its
     /// seccomp filters. They are the thread's own, and only it adds one.
     pub entry: crate::process::seccomp::EntryHook,

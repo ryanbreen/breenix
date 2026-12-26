@@ -326,14 +326,31 @@ pub(crate) fn signal_orphaned_group(pgid: ProcessId) {
 /// Send the signals an exit owes those it left behind
 /// (`ProcessManager::settle_exit_children`). Must be called with no process-manager
 /// lock held.
+///
+/// A SIGKILL sent here ends its process on this thread's stack, and that exit calls
+/// this again. The call inside returns at once, and the loop outside sends what that
+/// exit owes, so a chain of processes that each die with their parent takes the stack
+/// of one exit inside another, however long it is.
 pub(crate) fn signal_survivors() {
-    signal_orphaned_groups();
-    // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
-    while let Some((pid, sig, parent, uid)) =
-        crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()
-    {
+    use core::sync::atomic::Ordering::Relaxed;
+    let thread = crate::arch_without_interrupts(crate::task::thread::share_current_thread_signals);
+    let sending = thread.as_ref().map(|thread| &thread.signalling_survivors);
+    if sending.is_some_and(|sending| sending.swap(true, Relaxed)) {
+        return;
+    }
+    loop {
+        signal_orphaned_groups();
+        // PR_SET_PDEATHSIG(2const): si_pid is the parent that ended.
+        let Some((pid, sig, parent, uid)) =
+            crate::process::with_process_manager(|manager| manager.take_parent_death()).flatten()
+        else {
+            break;
+        };
         let info = SigInfo::sender(crate::signal::constants::SI_USER, parent, uid);
         let _ = send_signal_to_process(pid, sig, Sender::Kernel, info);
+    }
+    if let Some(sending) = sending {
+        sending.store(false, Relaxed);
     }
 }
 

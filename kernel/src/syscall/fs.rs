@@ -433,7 +433,7 @@ fn install_descriptor(
         crate::fs::devfs::kmsg::open(&entry.open_description().stream_cursor);
     }
     if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) {
-        crate::time::rtc_tick::open(&entry.open_description().stream_cursor);
+        crate::time::rtc_tick::open(&entry.open_description().alarms_told);
     }
     match reserved {
         Some(slot) => slot.install(table, entry),
@@ -3640,6 +3640,8 @@ fn handle_procfs_getdents64(
         &crate::fs::procfs::PID_DIR_ENTRIES
     } else if dir_path == "/proc/block" {
         &["cache"]
+    } else if dir_path == "/proc/driver" {
+        &crate::fs::procfs::DRIVER_DIR_ENTRIES
     } else if dir_path == "/proc/breenix" {
         &["testing", "ext2", "frames", "pci-drivers"]
     } else if dir_path == "/proc/console" || (cfg!(target_arch = "x86_64") && dir_path == "/proc/fbcon") {

@@ -26,9 +26,21 @@ fn item<'a>(source: &'a str, signature: &str) -> &'a str {
 
 fn reaper_state() -> String {
     let relatives = item(PROCESS, "struct Relatives");
-    format!("{}\n#[derive(Default)]\n{relatives}\n{}",
+    let deaths = item(PROCESS, "struct ParentDeaths");
+    format!("{}\n{relatives}\n#[derive(Default)]\n{deaths}\n{}",
         item(PROCESS, "pub struct ReaperState"), item(PROCESS, "impl ReaperState"))
 }
+
+const SYNC: &str = r#"
+#[allow(dead_code)]
+pub mod sync {
+    pub struct SpinLock<T>(std::sync::Mutex<T>);
+    impl<T> SpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+    }
+}
+"#;
 
 /// `Process::new(` and its fallible form `Process::try_new(` (E1-13).
 fn process_new_count(source: &str) -> usize {
@@ -44,7 +56,7 @@ fn run_production(source: String) {
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("cases.rs");
     // The production constructors allocate fallibly (E1-13).
-    fs::write(&path, format!("#![feature(allocator_api)]\n{source}")).unwrap();
+    fs::write(&path, format!("#![feature(allocator_api)]\n{SYNC}\n{source}")).unwrap();
     let result = Command::new("rustc")
         .args(["--edition=2021", "-Dwarnings", "--test"])
         .arg(&path).arg("-o").arg(dir.join("cases"))
@@ -153,8 +165,9 @@ fn requests() {{
         assert!(row.same_process(&row.share_thread()));
         let child = row.try_fork_child().unwrap();
         assert!(child.death_signal() == 0 && !child.same_process(row));
-        assert!(!child.parent_ended(10, 0) && child.take_parent_death().is_none());
-        assert!(row.parent_ended(10, 1000));
+        child.parent_ended(10, 0);
+        assert_eq!(child.take_parent_death(), None);
+        row.parent_ended(10, 1000);
         assert_eq!(row.take_parent_death(), Some((64, 10, 1000)));
         assert_eq!(row.take_parent_death(), None);
     }}

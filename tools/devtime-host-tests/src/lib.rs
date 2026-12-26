@@ -11,8 +11,8 @@ mod rtc_alarm;
 mod init_slept;
 
 use rtc_alarm::{
-    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, report, tm, wake_time, Kind, Tm,
-    WkAlrm, DAY,
+    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, program, report, tm, wake_time,
+    Kind, Programmed, Tm, WkAlrm, ALARM_REGISTERS, DAY, STATUS_B, STATUS_C, STATUS_D,
     RTC_AIE_OFF, RTC_AIE_ON, RTC_ALM_READ, RTC_ALM_SET, RTC_WKALM_RD, RTC_WKALM_SET,
 };
 use watchdog_state::{
@@ -229,6 +229,78 @@ fn k62_cmos_alarm_bytes() {
     assert_eq!(daily_fields(&[-1, 4, 3, 0, 0, 0, 0, 0, 0], false), None);
     assert_eq!(daily_fields(&[0, 0, 24, 0, 0, 0, 0, 0, 0], true), None);
     assert_eq!(daily_fields(&[-2, 0, 0, 0, 0, 0, 0, 0, 0], true), None);
+}
+
+/// The registers of a PC RTC, and register B as each write left it.
+struct Cmos {
+    registers: [u8; 14],
+    status_b: Vec<u8>,
+    /// A register whose bytes do not hold.
+    stuck: Option<u8>,
+}
+
+impl Cmos {
+    fn new(status_b: u8, matched: bool) -> Self {
+        let mut registers = [0; 14];
+        registers[usize::from(STATUS_B)] = status_b;
+        registers[usize::from(STATUS_C)] = if matched { 0xa0 } else { 0 };
+        Self { registers, status_b: Vec::new(), stuck: None }
+    }
+
+    fn program(&mut self, fields: Option<[i32; 3]>, enable: Option<bool>) -> Programmed {
+        program(&mut |register, value| {
+            let held = &mut self.registers[usize::from(register)];
+            match value {
+                Some(value) => {
+                    if register == STATUS_B {
+                        self.status_b.push(value);
+                    }
+                    if self.stuck != Some(register) {
+                        *held = value;
+                    }
+                    value
+                }
+                // MC146818A: reading register C clears its flags.
+                None if register == STATUS_C => std::mem::take(held),
+                None => *held,
+            }
+        }, fields, enable)
+    }
+
+    fn alarm(&self) -> [u8; 3] {
+        ALARM_REGISTERS.map(|register| self.registers[usize::from(register)])
+    }
+}
+
+/// Setting a PC RTC's alarm again leaves its interrupt on throughout, and a match that
+/// came before the change is counted.
+#[test]
+fn k62_a_new_alarm_time_loses_no_match_and_never_looks_off() {
+    const ON: u8 = BCD_24H | 0x20;
+    let done = |matched, held| Programmed { matched, held };
+    for matched in [false, true] {
+        for enable in [None, Some(true)] {
+            let mut cmos = Cmos::new(ON, matched);
+            cmos.registers[usize::from(STATUS_D)] = 0x92; // The 12th of the month, in BCD.
+            assert_eq!(cmos.program(Some([5, 30, 23]), enable), done(matched, true));
+            assert_eq!((cmos.alarm(), cmos.registers[usize::from(STATUS_D)]), ([0x05, 0x30, 0x23], 0));
+            assert!(cmos.status_b.iter().all(|&status| status == ON), "{:x?}", cmos.status_b);
+        }
+        // The flag of an alarm that was off is nobody's match, and is gone when it is turned on.
+        let mut cmos = Cmos::new(BCD_24H, matched);
+        assert_eq!(cmos.program(None, Some(true)), done(false, true));
+        assert_eq!((cmos.status_b, cmos.registers[usize::from(STATUS_C)]), (vec![ON], 0));
+        let mut cmos = Cmos::new(BCD_24H, matched);
+        assert_eq!(cmos.program(Some([1, 2, 3]), None), done(false, true));
+        assert_eq!((cmos.alarm(), cmos.registers[usize::from(STATUS_B)]), ([1, 2, 3], BCD_24H));
+        let mut cmos = Cmos::new(ON, matched);
+        assert_eq!(cmos.program(None, Some(false)), done(matched, true));
+        assert_eq!(cmos.registers[usize::from(STATUS_B)], BCD_24H);
+        // An alarm that is off is not turned on for bytes that did not hold.
+        let mut cmos = Cmos { stuck: Some(ALARM_REGISTERS[1]), ..Cmos::new(BCD_24H, matched) };
+        assert_eq!(cmos.program(Some([5, 30, 23]), Some(true)), done(false, false));
+        assert_eq!(cmos.registers[usize::from(STATUS_B)], BCD_24H);
+    }
 }
 
 /// sysfs `wakealarm`: the moment an enabled alarm will next match, absent for

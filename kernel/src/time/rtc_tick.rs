@@ -6,22 +6,21 @@
 //! clock each millisecond instead, and nobody looks when nobody waits. What one
 //! open of the device has counted is one word of its open file description: the
 //! top bit says that counting is on, the next 23 count the updates since the last
-//! read, 8 have the number of the last alarm match that it was told of, and the low
-//! 32 the number of the last update seen.
+//! read, and the low 40 have the number of the last update seen.
 //!
 //! An update's number is the clock's second, less what setting the clock has added
 //! to it. So it goes up by one at each update, whatever the clock is set to and
-//! however long nobody looked. The alarm is the clock's and not the open's, so its
-//! matches are counted once for all (`rtc::look_at_alarm`), and an open is told of
-//! those that come after it. Of 256 matches that nobody read it is told nothing.
+//! however long nobody looked.
+//!
+//! The alarm is the clock's and not the open's, so its matches since the boot are
+//! counted once for all (`rtc::look_at_alarm`). Another word of the description,
+//! `told`, has how many of them its readers know of.
 use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const ON: u64 = 1 << 63;
-const NUMBER: u64 = (1 << 32) - 1;
-const ALARM_SHIFT: u32 = 32;
-const ALARM: u64 = 0xff << ALARM_SHIFT;
-const COUNT_SHIFT: u32 = 40;
+const NUMBER_BITS: u32 = 40;
+const NUMBER: u64 = (1 << NUMBER_BITS) - 1;
 const MOST: u64 = (1 << 23) - 1;
 /// linux/rtc.h's RTC_IRQF, RTC_UF, and RTC_AF: the low byte of what read(2) gives.
 const INTERRUPT: u64 = 0x80;
@@ -54,15 +53,11 @@ pub fn set_clock(to: u64, write: impl FnOnce()) -> Option<()> {
 
 /// Count from now on. None, and nothing changes, while the clock could be in an update.
 pub fn start(word: &AtomicU64) -> Option<()> {
-    look(|now| change(word, |old| ON | old & ALARM | now))
+    look(|now| word.store(ON | now, Ordering::Release))
 }
 
 pub fn stop(word: &AtomicU64) {
-    change(word, |old| old & ALARM);
-}
-
-fn change(word: &AtomicU64, to: impl Fn(u64) -> u64) {
-    let _ = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| Some(to(old)));
+    word.store(0, Ordering::Release);
 }
 
 /// How often the alarm has matched since the boot.
@@ -73,14 +68,16 @@ pub fn alarm_matched() {
     MATCHES.fetch_add(1, Ordering::AcqRel);
 }
 
-fn matches() -> u64 {
-    MATCHES.load(Ordering::Acquire) << ALARM_SHIFT & ALARM
+/// A new open is told of the matches from now on.
+pub fn open(told: &AtomicU64) {
+    super::rtc::look_at_alarm();
+    told.store(MATCHES.load(Ordering::Acquire), Ordering::Release);
 }
 
-/// The word of a new open, which is told of the matches from now on.
-pub fn open(word: &AtomicU64) {
-    super::rtc::look_at_alarm();
-    word.store(matches(), Ordering::Release);
+/// How many of the first `matches` the readers do not know of, which they now do.
+/// `told` never goes back: another reader can have been told of later ones.
+pub fn tell(told: &AtomicU64, matches: u64) -> u64 {
+    matches.saturating_sub(told.fetch_max(matches, Ordering::AcqRel))
 }
 
 fn is_on(word: &AtomicU64) -> bool {
@@ -95,7 +92,7 @@ fn seen(word: u64, now: u64) -> u64 {
         more if more <= NUMBER / 2 => more,
         _ => 1,
     };
-    ON | word & ALARM | ((word >> COUNT_SHIFT & MOST) + more).min(MOST) << COUNT_SHIFT | now
+    ON | ((word >> NUMBER_BITS & MOST) + more).min(MOST) << NUMBER_BITS | now
 }
 
 fn count_updates(word: &AtomicU64) {
@@ -107,30 +104,27 @@ fn count_updates(word: &AtomicU64) {
     }
 }
 
-fn waiting(word: &AtomicU64) -> bool {
-    let word = word.load(Ordering::Acquire);
-    word >> COUNT_SHIFT & MOST != 0 || word & ALARM != matches()
+fn waiting(word: &AtomicU64, told: &AtomicU64) -> bool {
+    word.load(Ordering::Acquire) >> NUMBER_BITS & MOST != 0
+        || told.load(Ordering::Acquire) < MATCHES.load(Ordering::Acquire)
 }
 
 /// Whether a read would find an interrupt. The clock is not looked at again for
 /// one that already waits.
-pub fn ready(word: &AtomicU64) -> bool {
-    if !waiting(word) {
+pub fn ready(word: &AtomicU64, told: &AtomicU64) -> bool {
+    if !waiting(word, told) {
         count_updates(word);
         super::rtc::look_at_alarm();
     }
-    waiting(word)
+    waiting(word, told)
 }
 
 /// What read(2) gives: the kinds of interrupt in the low byte, and above it how
 /// many came since the last read. None when there was none.
-fn take(word: &AtomicU64) -> Option<u64> {
+fn take(word: &AtomicU64, told: &AtomicU64) -> Option<u64> {
     count_updates(word);
-    let matches = matches();
-    let old = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| Some(old & (ON | NUMBER) | matches))
-        .unwrap_or_else(|old| old);
-    let updates = old >> COUNT_SHIFT & MOST;
-    let alarms = (matches >> ALARM_SHIFT).wrapping_sub(old >> ALARM_SHIFT) & 0xff;
+    let updates = word.fetch_and(ON | NUMBER, Ordering::AcqRel) >> NUMBER_BITS & MOST;
+    let alarms = tell(told, MATCHES.load(Ordering::Acquire));
     if updates + alarms == 0 {
         return None;
     }
@@ -143,12 +137,13 @@ fn take(word: &AtomicU64) -> Option<u64> {
 /// while counting and the alarm are both off, also when that happens during the wait.
 pub fn read(
     word: &AtomicU64,
+    told: &AtomicU64,
     nonblocking: bool,
     mut wait: impl FnMut() -> Result<(), u64>,
 ) -> Result<u64, u64> {
     loop {
         let alarm_on = super::rtc::look_at_alarm();
-        if let Some(interrupts) = take(word) {
+        if let Some(interrupts) = take(word, told) {
             return Ok(interrupts);
         }
         if !is_on(word) && !alarm_on {

@@ -113,11 +113,12 @@ Descriptions opened afterwards, getty's reopened line among them, are unaffected
 
 stat(2) of a terminal gives the time of its last input and of its last output (`kernel/src/tty/times.rs`): a read that
 takes bytes, or an end of file, from `/dev/pts/N`, `/dev/ttyN`, `/dev/console`, or `/dev/tty` moves the access time,
-and a write that puts bytes moves the modification time and the status change time, which chmod and chown move too. The
+and a write that puts bytes moves the modification time and the status change time, which chmod and chown move too. A
+write to a console that TIOCCONS redirects moves the times of the terminal that takes the bytes. The
 screen keyboard's stream moves the access time of `/dev/seat0`. `w` and `who -u` count the idle time from the
 access time. A terminal starts with the time it was made, or the time of the start of the kernel. The times are whole
 seconds, and a read or write stores one only when the second has changed, so a busy terminal does one load and one
-compare for each call.
+compare for each read, and two of each for each write.
 
 ## Locale and time zone
 

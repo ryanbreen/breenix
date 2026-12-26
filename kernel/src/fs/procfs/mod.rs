@@ -733,6 +733,9 @@ pub const PID_DIR_ENTRIES: [&str; 21] = [
     "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality", "ns", "mounts",
 ];
 
+/// The names in /proc/driver.
+pub const DRIVER_DIR_ENTRIES: [&str; 1] = ["rtc"];
+
 /// A procfs entry node
 #[derive(Debug, Clone)]
 pub struct ProcEntry {
@@ -1422,7 +1425,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::XhciDir => {
             listing(list_xhci_entries()?)
         }
-        ProcEntryType::DriverDir => listing(list_names(["rtc"], copy_text)?),
+        ProcEntryType::DriverDir => listing(list_names(DRIVER_DIR_ENTRIES, copy_text)?),
         ProcEntryType::DriverRtc => text(generate_driver_rtc()),
         ProcEntryType::XhciTrace => text(xhci::generate_xhci_trace()),
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),

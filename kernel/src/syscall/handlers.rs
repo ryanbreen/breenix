@@ -642,7 +642,6 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
                     return SyscallResult::Err(e as u64);
                 }
-                terminal_was_written(1, &buffer);
             }
             write_to_stdio(fd, &buffer)
         }
@@ -672,11 +671,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             use crate::fs::devfs::DeviceType;
             if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
                 use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
-                let number = tty.vt();
                 if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
                     return SyscallResult::Err(e as u64);
                 }
-                terminal_was_written(number, &buffer);
             }
             if matches!(device_type, DeviceType::Console | DeviceType::Tty0) {
                 if let Some(result) = crate::tty::vt_ioctl::redirected_write(&buffer, is_nonblocking) {
@@ -694,6 +691,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     match device_type.terminal().and_then(crate::tty::driver::vt) {
                         Some(tty) => {
                             tty.write_bytes(&buffer);
+                            crate::tty::times::vt_was_written(tty.vt(), buffer.len());
                             SyscallResult::Ok(buffer.len() as u64)
                         }
                         None => SyscallResult::Err(6), // ENXIO
@@ -725,13 +723,6 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     }
     result
-}
-
-/// A write of `bytes` goes to virtual terminal `number`.
-fn terminal_was_written(number: usize, bytes: &[u8]) {
-    if let Some(times) = crate::tty::times::vt(number).filter(|_| !bytes.is_empty()) {
-        times.was_written();
-    }
 }
 
 /// Write to one open description, including EOF selection for an append.
@@ -791,6 +782,7 @@ fn write_to_stdio(fd: u64, buffer: &[u8]) -> SyscallResult {
     // - ONLCR (newline -> carriage return + newline conversion)
     // - Direct output of control characters like \r
     let bytes_written = crate::tty::write_output(buffer);
+    crate::tty::times::vt_was_written(1, bytes_written);
 
     SyscallResult::Ok(bytes_written as u64)
 }

@@ -65,13 +65,16 @@ mod tty {
 }
 
 #[derive(Debug, PartialEq)]
-enum Sink { Serial(Vec<u8>), Screen, Slave }
+enum Sink { Serial(Vec<u8>), Screen, Slave, Written(usize, usize) }
 thread_local! { static EVENTS: RefCell<Vec<Sink>> = const {RefCell::new(Vec::new())}; }
 fn event(s: Sink) { EVENTS.with(|v| v.borrow_mut().push(s)); }
 mod syscall { #[derive(Debug, PartialEq)] pub enum SyscallResult { Ok(u64), Err(u64) } }
 mod fs { pub mod devfs {
     pub fn redirect_serial_write(b: &[u8]) { crate::event(crate::Sink::Serial(b.to_vec())) }
 }}
+mod times {
+    pub fn vt_was_written(vt: usize, bytes: usize) { crate::event(crate::Sink::Written(vt, bytes)) }
+}
 mod revoke { pub fn vt_revoked_since(_: usize, _: u64) -> bool { false } }
 struct Pair;
 impl Pair {
@@ -80,11 +83,10 @@ impl Pair {
 }
 struct Screen;
 impl Screen {
-    fn vt(&self) -> usize { 1 }
+    fn vt(&self) -> usize { 3 }
     fn write_redirected(&self, _: &[u8], nb: bool, _: u64) -> Result<(), i32> {
-        assert!(nb);
         event(Sink::Screen);
-        Err(11)
+        if nb { Err(11) } else { Ok(()) }
     }
 }
 mod pty { pub mod io {
@@ -177,19 +179,24 @@ mod delivery {
         use syscall::SyscallResult::{Err, Ok};
         let pair = Arc::new(Pair);
         let screen = Arc::new(Screen);
-        for (target, nb, result, leg) in [
-            (Target::Slave(Arc::downgrade(&pair), 0), true, Err(11), Sink::Slave),
-            (Target::Slave(Arc::downgrade(&pair), 0), false, Ok(1), Sink::Slave),
-            (Target::Screen(Arc::downgrade(&screen), 0), true, Err(11), Sink::Screen),
+        // Only a write that is taken moves the times of the terminal it goes to
+        // (`write_slave` moves those of a pseudo-terminal).
+        for (target, nb, result, legs) in [
+            (Target::Slave(Arc::downgrade(&pair), 0), true, Err(11), vec![Sink::Slave]),
+            (Target::Slave(Arc::downgrade(&pair), 0), false, Ok(1), vec![Sink::Slave]),
+            (Target::Screen(Arc::downgrade(&screen), 0), true, Err(11), vec![Sink::Screen]),
+            (Target::Screen(Arc::downgrade(&screen), 0), false, Ok(3), vec![Sink::Screen, Sink::Written(3, 3)]),
         ] {
             REDIRECT.lock().0 = Some(target);
             assert_eq!(vt_ioctl::redirected_write(b"abc", nb), Some(result));
-            EVENTS.with(|events| assert_eq!(events.take(), [Sink::Serial(b"abc".to_vec()), leg]));
+            let expected: Vec<_> = [Sink::Serial(b"abc".to_vec())].into_iter().chain(legs).collect();
+            EVENTS.with(|events| assert_eq!(events.take(), expected));
         }
     }
 
     #[test]
     fn login_settings() {
+        use termios::{cc, iflag, lflag, oflag};
         let mut t = termios::Termios {
             c_iflag: 0, c_oflag: 0, c_lflag: 0, c_cflag: 0, c_line: 0,
             c_cc: [0; termios::cc::NCCS], c_ispeed: 0, c_ospeed: 0,

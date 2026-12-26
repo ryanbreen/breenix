@@ -170,7 +170,10 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 }
                 DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => { revents |= events & events::POLLOUT; }
                 DeviceType::Rtc => {
-                    if fd_entry.readable() && crate::time::rtc_tick::ready(&fd_entry.open_description().stream_cursor) {
+                    let description = fd_entry.open_description();
+                    if fd_entry.readable()
+                        && crate::time::rtc_tick::ready(&description.stream_cursor, &description.alarms_told)
+                    {
                         revents |= events & events::POLLIN;
                     }
                 }

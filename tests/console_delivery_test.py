@@ -24,8 +24,8 @@ def build():
     attrs = (ROOT / "libs/libbreenix/src/termios.rs").read_text()
     source = source.replace("@termios", attrs[attrs.index("pub mod lflag"):attrs.index("/// Linux TCGETS")])
     getty = (ROOT / "userland/crates/bu-login/src/getty.rs").read_text()
-    start = getty.index("\n", getty.index("check(termios::tcgetattr("))
-    return source.replace("@login", getty[start:getty.index("check(termios::tcsetattr(", start)])
+    start = getty.index("\n", getty.index("check(bu_sys::terminal_attributes("))
+    return source.replace("@login", getty[start:getty.index("check(bu_sys::set_terminal_attributes(", start)])
 
 
 if __name__ == "__main__":

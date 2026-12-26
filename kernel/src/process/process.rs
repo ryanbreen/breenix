@@ -56,21 +56,32 @@ pub struct ReaperState {
     shared: alloc::sync::Arc<Relatives>,
 }
 
-#[derive(Default)]
 struct Relatives {
     child_subreaper: core::sync::atomic::AtomicBool,
     /// PR_SET_PDEATHSIG(2const), 0 for none.
     death_signal: core::sync::atomic::AtomicU32,
-    /// The parent that ended, its real user ID above its process ID, until
-    /// `take_parent_death`. 0 for none.
-    ended_parent: core::sync::atomic::AtomicU64,
+    /// PROCESS_MANAGER is held at each use, so nobody waits for this lock.
+    parent_deaths: crate::sync::SpinLock<ParentDeaths>,
+}
+
+/// The signals owed for the parents that ended, the oldest first: each the signal,
+/// and the parent's process and real user IDs. One needs no memory, since an exit
+/// cannot be refused any (E1-13b). A later one that is refused it is not sent.
+#[derive(Default)]
+struct ParentDeaths {
+    first: Option<(u32, u32, u32)>,
+    later: alloc::collections::VecDeque<(u32, u32, u32)>,
 }
 
 impl ReaperState {
     /// A new process's clear state, refused before the process is published
     /// when it cannot be allocated (E1-13).
     pub fn try_new_process() -> Result<Self, alloc::alloc::AllocError> {
-        Ok(Self { shared: alloc::sync::Arc::try_new(Relatives::default())? })
+        Ok(Self { shared: alloc::sync::Arc::try_new(Relatives {
+            child_subreaper: Default::default(),
+            death_signal: Default::default(),
+            parent_deaths: crate::sync::SpinLock::new(Default::default()),
+        })? })
     }
 
     pub fn try_fork_child(&self) -> Result<Self, alloc::alloc::AllocError> {
@@ -94,23 +105,28 @@ impl ReaperState {
         self.shared.death_signal.store(signal, core::sync::atomic::Ordering::Relaxed);
     }
 
-    /// The parent, process `pid` of real user `uid`, has ended. Returns whether the
-    /// process wants a signal for it.
-    pub fn parent_ended(&self, pid: u32, uid: u32) -> bool {
-        let wanted = self.death_signal() != 0;
-        if wanted {
-            let parent = u64::from(uid) << 32 | u64::from(pid);
-            self.shared.ended_parent.store(parent, core::sync::atomic::Ordering::Relaxed);
+    /// The parent, process `pid` of real user `uid`, has ended: the process is owed the
+    /// signal that it asks for now, if any, whatever it asks for later.
+    pub fn parent_ended(&self, pid: u32, uid: u32) {
+        let signal = self.death_signal();
+        if signal == 0 {
+            return;
         }
-        wanted
+        let mut deaths = self.shared.parent_deaths.lock();
+        if deaths.first.is_none() {
+            deaths.first = Some((signal, pid, uid));
+        } else if deaths.later.try_reserve(1).is_ok() {
+            deaths.later.push_back((signal, pid, uid));
+        }
     }
 
-    /// The signal owed for the end of a parent, and that parent's process and real
-    /// user IDs. It is owed once.
+    /// The oldest signal owed for the end of a parent, and that parent's process and
+    /// real user IDs. Each is owed once.
     pub fn take_parent_death(&self) -> Option<(u32, u32, u32)> {
-        let parent = self.shared.ended_parent.swap(0, core::sync::atomic::Ordering::Relaxed);
-        let signal = self.death_signal();
-        (parent != 0 && signal != 0).then_some((signal, parent as u32, (parent >> 32) as u32))
+        let mut deaths = self.shared.parent_deaths.lock();
+        let death = deaths.first.take();
+        deaths.first = deaths.later.pop_front();
+        death
     }
 
     pub fn is_subreaper(&self) -> bool {

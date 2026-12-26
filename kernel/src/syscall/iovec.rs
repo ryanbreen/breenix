@@ -6,7 +6,7 @@ use super::iovec_range::{positioned_offset, snapshot_vectors, vector_prefix, IoV
 use super::userptr::{copy_from_user, read_user_bytes, write_user_prefix};
 use super::SyscallResult;
 use alloc::vec::Vec;
-use crate::fs::devfs::disk_file::DiskFile;
+use crate::fs::devfs::{disk_file::DiskFile, DeviceType};
 use crate::ipc::fd::{status_flags::O_APPEND, FileDescriptor, RegularFile};
 use crate::ipc::object::IpcFile;
 use crate::ipc::FdKind;
@@ -214,6 +214,19 @@ fn read_disk_vectors(entry: &FileDescriptor, disk: &DiskFile, ptr: u64, count: u
     disk.read_vectors(len, &mut |bytes| super::device_io::deliver(&vectors, bytes).map(|_| ()))
 }
 
+/// One record of `device` for the whole call (readv(2)): the buffers after the first
+/// would each wait for a record of their own.
+fn read_record_vectors(entry: &FileDescriptor, device: DeviceType, ptr: u64, count: u64) -> Result<u64, u64> {
+    let (vectors, len) = user_vectors(ptr, count)?;
+    if !entry.readable() {
+        return Err(errno::EBADF as u64);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    super::device_io::Target::Device(device).read(entry, 0, &vectors, len)
+}
+
 pub fn sys_preadv(fd: i32, ptr: u64, count: i32, offset: i64) -> SyscallResult {
     transfer_result(transfer_at(fd, ptr, count, offset, false))
 }
@@ -312,6 +325,9 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
             }
             if let Some(disk) = open_disk(&entry) {
                 return transfer_result(read_disk_vectors(&entry, disk, iov_ptr, iovcnt));
+            }
+            if let FdKind::Device(device @ (DeviceType::Kmsg | DeviceType::Rtc)) = entry.kind {
+                return transfer_result(read_record_vectors(&entry, device, iov_ptr, iovcnt));
             }
         }
         Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),
