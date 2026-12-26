@@ -1,0 +1,13 @@
+[package]
+name = "frame-proofs"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+
+[workspace]
+
+[dependencies]
+arm64-boot-contract = { path = "../../libs/arm64-boot-contract" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

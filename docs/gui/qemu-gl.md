@@ -16,7 +16,8 @@ or SHA-256 in the script, and the bundle's `PINS` file lists them.
 
 QEMU itself comes from the private [breenix-qemu repository](https://github.com/ryanbreen/breenix-qemu),
 at the full `QEMU_COMMIT` in the recipe. It contains the UTM release and patch set, renderer
-attestation, renderer worker, ANGLE blob cache, and Command key routing. Authenticated GitHub git
+attestation, renderer worker, ANGLE blob cache, Command key routing, and since b12 fences that
+Metal reports and submissions that share a command buffer. Authenticated GitHub git
 access is required to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
 LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching recipe.
 

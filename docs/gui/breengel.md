@@ -1001,7 +1001,7 @@ Argument structures (offsets in bytes):
 - `Title`: `id: u64 @0`, `ptr: u64 @8`, `len: u32 @16`, reserved `@20`.
 - `List`: `ptr: u64 @0` (an array of `WinInfo`), `capacity: u32 @8`, reserved `@12`.
 - `WinInfo` (128): `id: u64 @0`, `owner: u32 @8` (pid), `flags: u32 @12` (bit 0 registered, 1 visible,
-  2 minimized, 3 focused), `width: u32 @16`, `height: u32 @20`, `x: i32 @24`, `y: i32 @28`, `z: u32 @32`,
+  2 minimized, 3 focused, 4 covered), `width: u32 @16`, `height: u32 @20`, `x: i32 @24`, `y: i32 @28`, `z: u32 @32`,
   `title_len: u32 @36`, `title: [u8; 64] @40`, `commit_id: u64 @104`, `pixel_gen: u64 @112`,
   `backend: u32 @120`, `owner_uid: u32 @124` (the owner's effective uid when the list was taken,
   `u32::MAX` if the owner has exited).
@@ -1021,7 +1021,8 @@ Argument structures (offsets in bytes):
   `timeout_ns: u64 @24`, *out* `lost: u64 @32`.
 - `WriteEvents`: `id: u64 @0`, `ptr: u64 @8`, `count: u32 @16`, reserved `@20`.
 - `Geometry`: `id: u64 @0`, `x: i32 @8`, `y: i32 @12`, `z: u32 @16`, `flags: u32 @20` (bit 0 visible,
-  bit 1 minimized, bit 2 focused).
+  bit 1 minimized, bit 2 focused, bit 3 covered: other windows, the app bar, or the screen's edges
+  hide all of the client). Covered changes no frame, and does not advance the scene version.
 - `MapBuffers`: `id: u64 @0`, *out* `buffer: [u64; 3] @8`, *out* `stride: u32 @32`, reserved `@36`.
 - `Capture`: `id: u64 @0`, `dst: u64 @8`, `dst_len: u64 @16`, `tree_dst: u64 @24` (0 for none),
   `tree_len: u64 @32`, *out* `commit_id: u64 @40`, *out* `width: u32 @48`, *out* `height: u32 @52`. Pixels are

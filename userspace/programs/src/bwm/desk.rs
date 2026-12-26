@@ -88,6 +88,8 @@ pub(super) struct Window {
     /// Detected by title prefix \x01.
     pub(super) chromeless: bool,
     pub(super) published_stack: Option<(u32, bool, bool)>,
+    /// Whether its last published place says that nothing of its client shows.
+    pub(super) covered: std::sync::atomic::AtomicBool,
     /// The control the pointer is over, and whether it is held down there.
     pub(super) hovered: Option<Control>,
     pub(super) held: bool,
@@ -451,31 +453,12 @@ pub(super) fn sync_windows(
                     info.flags & win_flags::FOCUSED != 0,
                 ))
             },
+            covered: std::sync::atomic::AtomicBool::new(false),
         });
         added = true;
     }
 
     removed || added || changed
-}
-
-/// Publish each window's place: its content position, its stacking (z from the bottom) and
-/// whether it is shown or minimized. Called after any change to them.
-pub(super) fn update_kernel_z_order(windows: &[Window], stack: &Stack) {
-    use libbreenix::window::abi::geometry_flags;
-    // Clear the previous focus before publishing the next one, including when
-    // discovery order differs from stacking order.
-    for focused_pass in [false, true] {
-        for win in windows {
-            if let Some((z, minimized, focused)) = stack.state(win.window_id) {
-                if focused != focused_pass { continue; }
-                let flags = if minimized { geometry_flags::MINIMIZED } else { geometry_flags::VISIBLE }
-                    | if focused { geometry_flags::FOCUSED } else { 0 };
-                let _ = libbreenix::window::set_geometry(
-                    win.window_id, win.content_x(), win.content_y(), z, flags,
-                );
-            }
-        }
-    }
 }
 
 /// Iterate metadata in the policy's bottom-to-top order.

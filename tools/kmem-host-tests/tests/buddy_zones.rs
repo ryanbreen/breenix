@@ -109,6 +109,106 @@ fn invariants_hold_after_each_of_100000_operations_seed_e1080010() {
     }
 }
 
+/// The choices of one run. `next` moves to the following run: the last
+/// choice that can still grow does, and those after it begin again.
+#[derive(Default)]
+struct Choices {
+    taken: Vec<(u64, u64)>,
+    at: usize,
+}
+
+impl Choices {
+    /// A number below `n`.
+    fn below(&mut self, n: u64) -> u64 {
+        if self.at == self.taken.len() {
+            self.taken.push((0, n));
+        }
+        self.at += 1;
+        self.taken[self.at - 1].0
+    }
+
+    fn next(&mut self) -> bool {
+        self.at = 0;
+        while self.taken.pop_if(|(choice, n)| *choice + 1 == *n).is_some() {}
+        self.taken.last_mut().map(|last| last.0 += 1).is_some()
+    }
+}
+
+/// Every sequence of a few operations on a zone within one aligned block of 8
+/// frames, for every range seeded there: `alloc` of each order, `take_run` of
+/// each other length, `take_frame` of each frame, and the free of each thing
+/// taken before. After each step, no frame has two owners or none: the free
+/// blocks on the lists and what is handed out cover the range exactly once.
+#[test]
+fn every_short_sequence_gives_each_frame_one_owner() {
+    const FRAMES: u64 = 8;
+    let world = one_zone(FRAMES, Mobility::Movable);
+    let map = &world.map;
+    let bits = |pfn: u64, count: u64| ((1u32 << count) - 1) << (pfn - BASE);
+    let mut runs = 0u32;
+    for (steps, classes, orders_only) in [(3, 2, false), (4, 2, true)] {
+        let mut pick = Choices::default();
+        loop {
+            runs += 1;
+            for pfn in BASE..BASE + FRAMES {
+                map.entry(pfn).unwrap().set_flags(0, 0);
+            }
+            let mut buddy = buddy::Buddy::new(DMA32 as u8);
+            let start = pick.below(FRAMES);
+            let end = BASE + start + 1 + pick.below(FRAMES - start);
+            let start = BASE + start;
+            buddy.seed(map, start, end, Mobility::from_u8(pick.below(classes) as u8));
+            let mut held: Vec<(u64, u64)> = Vec::new();
+            for _ in 0..steps {
+                // Orders 0 to 3, runs of 3, 5, 6, and 7, and each frame.
+                let fresh = if orders_only { 4 } else { 8 + FRAMES };
+                let what = pick.below(fresh + held.len() as u64);
+                let took = match what {
+                    _ if what >= fresh => {
+                        let (pfn, count) = held.swap_remove((what - fresh) as usize);
+                        buddy.free_range(map, pfn, pfn + count);
+                        None
+                    }
+                    0..4 => {
+                        let class = Mobility::from_u8(pick.below(classes) as u8);
+                        buddy.alloc(map, what as u8, class).map(|pfn| (pfn, 1 << what))
+                    }
+                    4..8 => {
+                        let count = [3, 5, 6, 7][what as usize - 4];
+                        let class = Mobility::from_u8(pick.below(classes) as u8);
+                        buddy.take_run(map, count, class).map(|pfn| (pfn, count))
+                    }
+                    _ => {
+                        let pfn = BASE + what - 8;
+                        buddy.take_frame(map, pfn).then_some((pfn, 1))
+                    }
+                };
+                if let Some((pfn, count)) = took {
+                    assert!(start <= pfn && pfn + count <= end, "{:?}: outside the zone", pick.taken);
+                    held.push((pfn, count));
+                }
+                let mut owned = 0u32;
+                let mut own = |pfn: u64, count: u64| {
+                    assert_eq!(owned & bits(pfn, count), 0, "{:?}: a frame has two owners", pick.taken);
+                    owned |= bits(pfn, count);
+                };
+                held.iter().for_each(|&(pfn, count)| own(pfn, count));
+                let mut free = 0;
+                buddy.for_each_free(map, |pfn, order, _| {
+                    own(pfn, 1 << order);
+                    free += 1u64 << order;
+                });
+                assert_eq!(owned, bits(start, end - start), "{:?}: a frame is lost", pick.taken);
+                assert_eq!(buddy.free_frames(), free, "{:?}: the count of free frames", pick.taken);
+            }
+            if !pick.next() {
+                break;
+            }
+        }
+    }
+    println!("{runs} sequences");
+}
+
 /// The blocks seeding cuts `[start, end)` into: each the largest naturally
 /// aligned block that fits.
 fn maximal_blocks(mut start: u64, end: u64) -> Vec<(u64, u8)> {
@@ -849,7 +949,8 @@ fn a_mapping_racing_a_frame_return_has_one_winner_in_10_orders() {
 /// A mapping acquire that observed a frame live, then stalled while the
 /// frame was returned and handed to a new owner, does not attach to the new
 /// allocation: its confirm fails and its count is backed out, whether the
-/// new owner keeps the frame counted or marks it external.
+/// new owner keeps the frame counted or marks it external. A frame marked
+/// external is never given back.
 #[test]
 fn a_delayed_acquire_does_not_attach_to_the_next_allocation() {
     let world = one_zone(1024, Mobility::Movable);
@@ -869,7 +970,9 @@ fn a_delayed_acquire_does_not_attach_to_the_next_allocation() {
         assert_eq!((meta.state(), meta.generation()), (ST_ALLOCATED, second));
         if external {
             assert_eq!(meta.leaf_refs(), frame_meta::LEAF_EXTERNAL);
-            assert_eq!(world.map.clear_external(pfn), Ok(()));
+            assert_eq!(world.map.retire(pfn, second), ReturnOutcome::RefusedLiveLeaf);
+            assert_eq!((meta.state(), meta.leaf_refs()), (ST_ALLOCATED, frame_meta::LEAF_EXTERNAL));
+            continue;
         }
         assert_eq!(meta.leaf_refs(), 0, "external {external}: the stale count was not backed out");
         assert_eq!(world.map.retire(pfn, second), ReturnOutcome::Returned);

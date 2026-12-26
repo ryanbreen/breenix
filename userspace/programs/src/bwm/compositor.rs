@@ -1058,6 +1058,27 @@ fn content_rect(layer: &Layer, windows: &[wabi::SceneWindow]) -> Option<(u64, [i
     (w > 0 && h > 0).then_some((s.sample, [x, y, x + w, y + h]))
 }
 
+/// The windows of `layers` that show no pixel of their client above the app bar, whose first
+/// row is `bottom`: the outlines of the windows over them, corners as they are drawn, the bar,
+/// and the screen's edges hide it all.
+pub fn covered(layers: &[Layer], [width, bottom]: [i32; 2], scale: i32) -> Vec<u64> {
+    let client = |layer: &Layer| { let [x, y, w, h] = layer.content; [x, y, x + w, y + h] };
+    let painted: Vec<Vec<[i32; 4]>> = layers.iter().map(|layer| match layer.frame {
+        Some(frame) => look::active().outline(frame.rect, scale),
+        None => vec![client(layer)],
+    }).collect();
+    let shows = |(index, layer): (usize, &Layer)| {
+        let Some(on_screen) = intersect(client(layer), [0, 0, width, bottom]) else { return false };
+        let mut open: Vec<_> = painted[index].iter().filter_map(|&r| intersect(r, on_screen)).collect();
+        for &cover in painted[index + 1..].iter().flatten().filter(|&&r| intersect(r, on_screen).is_some()) {
+            subtract_rect(&mut open, cover);
+        }
+        !open.is_empty()
+    };
+    layers.iter().enumerate().filter(|&(index, layer)| layer.window_id != 0 && !shows((index, layer)))
+        .map(|(_, layer)| layer.window_id).collect()
+}
+
 /// The bounding rectangle of `rects`, when the slice holds at least one.
 fn bounds(rects: &[[i32; 4]]) -> Option<[i32; 4]> {
     rects.iter().copied().reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])

@@ -124,10 +124,12 @@ flush before free, the slow path's step-2 span drain, vmap growth in place and P
 `bus_address` refusals, and one layer per layout over E1-9's grid), the buddy allocator, zones and per-CPU
 page caches (`tests/buddy_zones.rs`: invariants after a seeded workload, fragmentation and mobility grouping,
 the `DMA32` reserves, watermarks, page-cache batches, classes and remote drains, the OOM path and block-lease
-returns; `tests/buddy_runs.rs`: 2 MiB and exact runs after the frontier, and AHCI's placement under a 32-bit
+returns, and every short sequence of operations on 8 frames; `tests/buddy_runs.rs`: 2 MiB and exact runs after the frontier, and AHCI's placement under a 32-bit
 limit), and the driver call guard (`tests/driver_dma.rs`: each driver takes device memory through `dma::alloc`).
 Run them with
-`cargo test --manifest-path tools/kmem-host-tests/Cargo.toml`. The block-cache shrinker's
+`cargo test --manifest-path tools/kmem-host-tests/Cargo.toml`. What the frame allocator's unsafe
+code relies on, and how to run its Kani proofs (`tools/frame-proofs`), is in
+[UNSAFE.md](UNSAFE.md). The block-cache shrinker's
 test is in `block-host-tests`.
 
 The page cache's pure modules (`docs/plans/e3-page-cache.md`, E3-1) are the radix

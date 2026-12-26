@@ -139,7 +139,7 @@ pub fn init(cpu: usize) -> Result<Backend, &'static str> {
         });
         // The firmware may have left protection keys enabled. This contract
         // defers PKRU until user-access ordering is implemented.
-        asm!("mov cr4, {}", in(reg) Cr4::read_raw() & !(1 << 22), options(nostack, preserves_flags));
+        asm!("mov cr4, {}", in(reg) Cr4::read_raw() & !(1 << 22), options(nostack));
     }
     if use_xsave {
         xsetbv(layout.user);

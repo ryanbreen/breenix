@@ -208,7 +208,6 @@ impl Device { fn outstanding(&self) -> u32 { 0 } }
 pub struct Core { backlog: Vec<()>, stalled: bool, dev: Option<Device> }
 impl Core {
     fn poll_traced(&mut self) {}
-    fn progress_readback(&mut self) {}
 }
 fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
     let passes = PASSES.fetch_add(1, Ordering::SeqCst) + 1;
