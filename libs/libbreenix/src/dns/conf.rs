@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(names(&read("search ."), "host"), ["host"]);
         assert_eq!(names(&read(""), "host.test"), ["host.test"]);
         // What gets too long with a domain is asked for without.
-        let long = ["x".repeat(63); 3].map(|label| label + ".").concat() + &"y".repeat(60);
+        let long = ("x".repeat(63) + ".").repeat(3) + &"y".repeat(60);
         assert_eq!(names(&read("search domain.test"), &long), [long.clone()]);
         assert_eq!(names(&read("search domain.test"), &"z".repeat(300)), [""; 0]);
     }
