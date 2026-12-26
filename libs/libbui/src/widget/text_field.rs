@@ -720,7 +720,7 @@ impl super::Widget for TextField {
         let mut n = super::node(key, parent, Role::Textfield, &self.name, self.rect, clip);
         n.value = match &self.content {
             Content::Plain(text) => text.as_str().into(),
-            Content::Secret(secret) => serde_json::json!({"secret": true, "length": secret.chars()}),
+            Content::Secret(secret) => libjson::json!({"secret": true, "length": secret.chars()}),
         };
         super::flag(&mut n, Flag::Enabled, self.enabled);
         super::flag(&mut n, Flag::Focused, self.focused);
@@ -735,7 +735,7 @@ impl super::Widget for TextField {
         if self.focused && self.enabled {
             let caret = Rect::new(self.cursor_x(), self.rect.y, 1, self.rect.h);
             let mut n = super::node(&alloc::format!("{key}/caret"), Some(key), Role::Text, "Caret", caret, self.rect.intersection(clip));
-            n.value = serde_json::json!({"at": self.cursor, "selection": self.selection().map(|(a, b)| [a, b])});
+            n.value = libjson::json!({"at": self.cursor, "selection": self.selection().map(|(a, b)| [a, b])});
             nodes.push(n);
         }
         nodes

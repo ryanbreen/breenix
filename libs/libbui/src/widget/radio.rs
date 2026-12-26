@@ -181,7 +181,7 @@ impl Widget for RadioGroup {
     fn update(&mut self, input: &InputState) -> Self::Event { RadioGroup::update(self, input) }
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> Node {
         let mut n = super::node(key, parent, Role::Canvas, &self.name, self.rect, clip);
-        n.value = serde_json::json!(self.selected);
+        n.value = libjson::json!(self.selected);
         super::flag(&mut n, Flag::Enabled, self.enabled);
         super::flag(&mut n, Flag::Focused, self.focused);
         n

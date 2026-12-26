@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 pub struct Row<'a> {
     pub name: &'a str,

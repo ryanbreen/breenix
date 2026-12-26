@@ -9,9 +9,9 @@ fn append(path: &str, text: &str) -> Result<(), String> {
     file.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }
 
-fn rows(lines: &[&str]) -> serde_json::Value {
-    serde_json::Value::Array(lines.iter().enumerate().map(|(i, text)|
-        serde_json::json!({"n": i + 1, "text": text, "match": false})).collect())
+fn rows(lines: &[&str]) -> libjson::Value {
+    libjson::Value::Array(lines.iter().enumerate().map(|(i, text)|
+        libjson::json!({"n": i + 1, "text": text, "match": false})).collect())
 }
 
 pub fn tail() -> CaseResult {
@@ -36,9 +36,9 @@ pub fn follow() -> CaseResult {
     let initial: String = (1..=100).map(|n| format!("line {n}\n")).collect();
     std::fs::write(path, initial).map_err(|e| e.to_string())?;
     let mut t = App::launch(&[b"/usr/bin/blog", path.as_bytes()], "Log Viewer")?;
-    t.wait_node("lines", |v| v["total"] == 100 && v["rows"].as_array().is_some_and(|r| r.last() == Some(&serde_json::json!({"n": 100, "text": "line 100", "match": false}))))?;
+    t.wait_node("lines", |v| v["total"] == 100 && v["rows"].as_array().is_some_and(|r| r.last() == Some(&libjson::json!({"n": 100, "text": "line 100", "match": false}))))?;
     append(path, "line 101\n")?;
-    t.wait_node("lines", |v| v["total"] == 101 && v["rows"].as_array().is_some_and(|r| r.last() == Some(&serde_json::json!({"n": 101, "text": "line 101", "match": false}))))?;
+    t.wait_node("lines", |v| v["total"] == 101 && v["rows"].as_array().is_some_and(|r| r.last() == Some(&libjson::json!({"n": 101, "text": "line 101", "match": false}))))?;
     t.key(33, &[])?;
     t.wait_node("status", |v| v["follow"] == false && v["state"] == "open")?;
     let offset = std::cell::Cell::new(None);

@@ -8,7 +8,7 @@ use guskit_expect::Expected;
 impl save_flow::SaveFlow for App {
     fn key_wait_node(
         &mut self, code: u16, modifiers: &[Modifier], node: &str,
-        predicate: fn(&serde_json::Value) -> bool,
+        predicate: fn(&libjson::Value) -> bool,
     ) -> Result<(), String> {
         App::key_wait_node(self, code, modifiers, node, predicate)
     }
@@ -17,7 +17,7 @@ impl save_flow::SaveFlow for App {
         App::key(self, code, modifiers)
     }
 
-    fn wait_node(&mut self, node: &str, predicate: fn(&serde_json::Value) -> bool) -> Result<(), String> {
+    fn wait_node(&mut self, node: &str, predicate: fn(&libjson::Value) -> bool) -> Result<(), String> {
         App::wait_node(self, node, predicate)
     }
 }
@@ -54,8 +54,8 @@ pub(super) fn pick_green(t: &mut App) -> Result<[u8; 3], String> {
     chosen.get().ok_or_else(|| "the status line shows no green".into())
 }
 /// A colour of hue 120 that is not grey: red and blue equal, and below green.
-fn green(color: &serde_json::Value) -> Option<[u8; 3]> {
-    let c: [u8; 3] = serde_json::from_value(color.clone()).ok()?;
+fn green(color: &libjson::Value) -> Option<[u8; 3]> {
+    let c: [u8; 3] = libjson::FromJson::from_json(color.clone()).ok()?;
     (c[0] == c[2] && c[1] > c[0]).then_some(c)
 }
 fn tool(t: &mut App, name: &str) -> Result<(), String> {

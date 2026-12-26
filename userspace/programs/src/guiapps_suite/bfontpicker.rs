@@ -108,7 +108,7 @@ const COMMAND: &str = "echo Font comparison 12345";
 /// drawn after the row `output`: the prompt is the text before `command` on the row
 /// above `output`, the cursor's row reads as that prompt (a row reads without its
 /// trailing blanks), and the cursor stands just past it.
-fn at_prompt_after(value: &serde_json::Value, command: &str, output: &str) -> bool {
+fn at_prompt_after(value: &libjson::Value, command: &str, output: &str) -> bool {
     let Some(lines) = value["lines"].as_array() else { return false };
     let (Some(x), Some(y)) = (value["cursor"][0].as_u64(), value["cursor"][1].as_u64()) else { return false };
     let Some(row) = lines.iter().rposition(|line| line.as_str().is_some_and(|line| line.trim() == output)) else { return false };

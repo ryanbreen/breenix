@@ -1,0 +1,11 @@
+[package]
+name = "libjson"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
+description = "JSON for Breenix's programs and tools: a value, reading, writing, and a macro"
+
+[workspace]
+
+[lib]
+crate-type = ["rlib"]

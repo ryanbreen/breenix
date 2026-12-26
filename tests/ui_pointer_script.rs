@@ -25,7 +25,7 @@ impl Backend for Fake {
             parent: None,
             role: tree::Role::Button,
             name: String::new(),
-            value: serde_json::Value::Null,
+            value: libjson::Value::Null,
             bounds: [10, 20, 100, 40],
             clip: [20, 30, 80, 20],
             flags: vec![tree::Flag::Visible],

@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use libjson::{Map, Value};
 
 #[path = "../libs/libuitest/src/schema.rs"]
 mod frame_schema;
@@ -156,7 +156,7 @@ fn category_host_runners(suite: &str) -> &'static [&'static str] {
 fn read_manifest(path: &Path, errors: &mut Vec<String>) -> Option<Manifest> {
     let at = path.file_name().unwrap().to_string_lossy().to_string();
     let source = fs::read_to_string(path).unwrap_or_default();
-    let value: Value = match serde_json::from_str(&source) {
+    let value: Value = match libjson::from_str(&source) {
         Ok(value) => value,
         Err(error) => {
             errors.push(format!("{at}: not JSON: {error}"));
@@ -1215,7 +1215,7 @@ fn c_case_table(source: &str) -> Result<Vec<String>, String> {
 #[test]
 fn libc_c_case_tables_match_the_manifest() {
     let root = repo_root();
-    let manifest: Value = serde_json::from_str(&fs::read_to_string(root.join("docs/suites/libc.json")).unwrap()).unwrap();
+    let manifest: Value = libjson::from_str(&fs::read_to_string(root.join("docs/suites/libc.json")).unwrap()).unwrap();
     let mut errors = Vec::new();
     for category in manifest["categories"].as_array().unwrap() {
         let id = category["id"].as_str().unwrap();
@@ -1282,7 +1282,7 @@ fn sdk_guest_reads(source: &str) -> Vec<String> {
 #[test]
 fn sdk_host_records_match_the_manifest_and_the_guest() {
     let root = repo_root();
-    let manifest: Value = serde_json::from_str(&fs::read_to_string(root.join("docs/suites/sdk.json")).unwrap()).unwrap();
+    let manifest: Value = libjson::from_str(&fs::read_to_string(root.join("docs/suites/sdk.json")).unwrap()).unwrap();
     let mut ids = Vec::new();
     for category in manifest["categories"].as_array().unwrap() {
         for case in category["cases"].as_array().unwrap() {
@@ -1302,7 +1302,7 @@ fn sdk_host_records_match_the_manifest_and_the_guest() {
 #[test]
 fn filesystem_read_cases_match_the_guest() {
     let root = repo_root();
-    let manifest: Value = serde_json::from_str(
+    let manifest: Value = libjson::from_str(
         &fs::read_to_string(root.join("docs/suites/filesystem.json")).unwrap()).unwrap();
     let read = manifest["categories"].as_array().unwrap().iter()
         .find(|category| category["id"] == "read").unwrap();
@@ -1336,7 +1336,7 @@ fn filesystem_enospc_cases_match_the_guest() {
 #[test]
 fn filesystem_test_root_case_matches_the_guest() {
     let root = repo_root();
-    let value: Value = serde_json::from_str(&fs::read_to_string(root.join("docs/suites/filesystem.json")).unwrap()).unwrap();
+    let value: Value = libjson::from_str(&fs::read_to_string(root.join("docs/suites/filesystem.json")).unwrap()).unwrap();
     let category = value["categories"].as_array().unwrap().iter().find(|c| c["id"] == "test-root").unwrap();
     assert_eq!(category["root"], "breenfs");
     let mut errors = Vec::new();
@@ -1410,9 +1410,9 @@ fn case_expect_is_optional_bounded_text_and_other_unknown_keys_are_refused() {
     let dir = std::env::temp_dir().join(format!("suite-expect-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let read = |extra: Value| {
-        let mut case = serde_json::json!({"id": "a", "title": "A"});
+        let mut case = libjson::json!({"id": "a", "title": "A"});
         case.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        let value = serde_json::json!({
+        let value = libjson::json!({
             "id": "s", "title": "S", "area": "A", "summary": "S.",
             "binary": "/sbin/suite-s",
             "categories": [{"id": "now", "title": "Now", "cases": [case]}]
@@ -1423,24 +1423,24 @@ fn case_expect_is_optional_bounded_text_and_other_unknown_keys_are_refused() {
         assert!(read_manifest(&path, &mut errors).is_some());
         errors
     };
-    assert!(read(serde_json::json!({})).is_empty());
-    let unknown = read(serde_json::json!({"foo": "ignored?"}));
+    assert!(read(libjson::json!({})).is_empty());
+    let unknown = read(libjson::json!({"foo": "ignored?"}));
     assert!(unknown.iter().any(|e| e.contains("unexpected key \"foo\"")), "{unknown:?}");
     for good in ["Green (#00FF00) square.".to_string(), "x".repeat(300), "é".repeat(300)] {
-        let errors = read(serde_json::json!({"expect": good}));
+        let errors = read(libjson::json!({"expect": good}));
         assert!(errors.is_empty(), "{errors:?}");
     }
-    let unknown = read(serde_json::json!({"expect": "Green (#00FF00) square.", "foo": 1}));
+    let unknown = read(libjson::json!({"expect": "Green (#00FF00) square.", "foo": 1}));
     assert!(unknown.iter().any(|e| e.contains("unexpected key \"foo\"")), "{unknown:?}");
-    for bad in [Value::Null, Value::Bool(true), serde_json::json!(42), serde_json::json!([]),
-                serde_json::json!(""), serde_json::json!("   "), serde_json::json!("x".repeat(301)),
-                serde_json::json!("é".repeat(301))] {
-        let errors = read(serde_json::json!({"expect": bad}));
+    for bad in [Value::Null, Value::Bool(true), libjson::json!(42), libjson::json!([]),
+                libjson::json!(""), libjson::json!("   "), libjson::json!("x".repeat(301)),
+                libjson::json!("é".repeat(301))] {
+        let errors = read(libjson::json!({"expect": bad}));
         assert!(!errors.is_empty(), "accepted {bad}");
     }
-    assert!(read(serde_json::json!({"expectEnd": "A black end screen."})).is_empty());
-    for bad in [Value::Null, serde_json::json!(""), serde_json::json!("x".repeat(301))] {
-        let errors = read(serde_json::json!({"expectEnd": bad}));
+    assert!(read(libjson::json!({"expectEnd": "A black end screen."})).is_empty());
+    for bad in [Value::Null, libjson::json!(""), libjson::json!("x".repeat(301))] {
+        let errors = read(libjson::json!({"expectEnd": bad}));
         assert!(!errors.is_empty(), "accepted end description {bad}");
     }
     fs::remove_dir_all(dir).unwrap();
@@ -1583,7 +1583,7 @@ fn suites_using_time_or_concurrency_require_timing_metadata() {
     for entry in fs::read_dir(root.join("docs/suites")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|ext| ext != "json") { continue; }
-        let manifest: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let manifest: Value = libjson::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         if is_skeleton_value(&manifest) { continue; }
         if manifest.get("hostRunner") == Some(&Value::Bool(true)) {
             checked += 1;
@@ -1707,7 +1707,7 @@ fn effort_target_errors(path: &Value) -> Vec<String> {
 fn effort_targets_are_known_and_ordered() {
     let root = repo_root();
     let path: Value =
-        serde_json::from_str(&fs::read_to_string(root.join("docs/efforts/path.json")).unwrap()).unwrap();
+        libjson::from_str(&fs::read_to_string(root.join("docs/efforts/path.json")).unwrap()).unwrap();
     let errors = effort_target_errors(&path);
     assert!(errors.is_empty(), "docs/efforts/path.json targets:\n{}", errors.join("\n"));
     let listed = path["efforts"].as_array().unwrap().iter().filter(|e| e.get("targets").is_some()).count();
@@ -1716,34 +1716,34 @@ fn effort_targets_are_known_and_ordered() {
 
 #[test]
 fn effort_target_lists_are_checked() {
-    let check = |effort: Value| effort_target_errors(&serde_json::json!({ "efforts": [effort] }));
-    assert!(check(serde_json::json!({"needsGpu": true})).is_empty());
-    for value in [serde_json::json!(false), serde_json::json!("true"), Value::Null, serde_json::json!(1)] {
-        assert_eq!(check(serde_json::json!({"needsGpu": value})).len(), 1);
+    let check = |effort: Value| effort_target_errors(&libjson::json!({ "efforts": [effort] }));
+    assert!(check(libjson::json!({"needsGpu": true})).is_empty());
+    for value in [libjson::json!(false), libjson::json!("true"), Value::Null, libjson::json!(1)] {
+        assert_eq!(check(libjson::json!({"needsGpu": value})).len(), 1);
     }
-    let profiles = serde_json::json!([{ "id": "hw", "measure": { "profiles": "first-userspace" } }]);
-    assert!(check(serde_json::json!({ "id": "a" })).is_empty());
-    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "x86-metal"], "targetsNote": "later" }))
+    let profiles = libjson::json!([{ "id": "hw", "measure": { "profiles": "first-userspace" } }]);
+    assert!(check(libjson::json!({ "id": "a" })).is_empty());
+    assert!(check(libjson::json!({ "id": "a", "targets": ["arm64-qemu", "x86-metal"], "targetsNote": "later" }))
         .is_empty());
-    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu"], "milestones": profiles })).is_empty());
+    assert!(check(libjson::json!({ "id": "a", "targets": ["arm64-qemu"], "milestones": profiles })).is_empty());
     for bad in [
-        serde_json::json!({ "id": "a", "targetsNote": "no list" }),
-        serde_json::json!({ "id": "a", "targets": [] }),
-        serde_json::json!({ "id": "a", "targets": "arm64-qemu" }),
-        serde_json::json!({ "id": "a", "targets": ["qemu"] }),
-        serde_json::json!({ "id": "a", "targets": ["x86-64"] }),
-        serde_json::json!({ "id": "a", "targets": ["x86-metal"] }),
-        serde_json::json!({ "id": "a", "targets": ["x86-metal", "arm64-qemu"] }),
-        serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "arm64-qemu"] }),
-        serde_json::json!({ "id": "a", "targets": ["arm64-qemu"], "targetsNote": "" }),
-        serde_json::json!({ "id": "a", "targets": ["arm64-qemu"], "targetsNote": "two\nlines" }),
+        libjson::json!({ "id": "a", "targetsNote": "no list" }),
+        libjson::json!({ "id": "a", "targets": [] }),
+        libjson::json!({ "id": "a", "targets": "arm64-qemu" }),
+        libjson::json!({ "id": "a", "targets": ["qemu"] }),
+        libjson::json!({ "id": "a", "targets": ["x86-64"] }),
+        libjson::json!({ "id": "a", "targets": ["x86-metal"] }),
+        libjson::json!({ "id": "a", "targets": ["x86-metal", "arm64-qemu"] }),
+        libjson::json!({ "id": "a", "targets": ["arm64-qemu", "arm64-qemu"] }),
+        libjson::json!({ "id": "a", "targets": ["arm64-qemu"], "targetsNote": "" }),
+        libjson::json!({ "id": "a", "targets": ["arm64-qemu"], "targetsNote": "two\nlines" }),
     ] {
         assert_eq!(check(bad.clone()).len(), 1, "{bad}");
     }
 }
 
 fn read_definition(root: &Path, file: &str) -> Value {
-    serde_json::from_str(&fs::read_to_string(root.join(file)).unwrap()).unwrap()
+    libjson::from_str(&fs::read_to_string(root.join(file)).unwrap()).unwrap()
 }
 
 /// Validate the independent stream without changing the main path's planned suite semantics.
@@ -1782,19 +1782,19 @@ fn metal_definition_errors(root: &Path, main: &Value, metal: &Value, boot: &Valu
         if !is_id(id) || !milestones.insert(id) {
             errors.push(format!("duplicate or invalid metal boot milestone {id:?}"));
         }
-        if milestone.get("stub").is_some_and(|stub| stub != true) {
+        if milestone.get("stub").is_some_and(|stub| *stub != true) {
             errors.push(format!("{id}: stub must be true or absent when finalized"));
         }
         let shapes = milestone["bootShapes"].as_array();
         if !shapes.is_some_and(|shapes| !shapes.is_empty()
             && shapes.iter().all(|shape| matches!(shape.as_str(), Some("ramdisk" | "install" | "disk-root" | "persistent")))
-            && shapes.iter().collect::<HashSet<_>>().len() == shapes.len()) {
+            && shapes.iter().filter_map(Value::as_str).collect::<HashSet<_>>().len() == shapes.len()) {
             errors.push(format!("{id}: bootShapes must name unique supported boot shapes"));
         }
         if let Some(boot_modes) = milestone.get("bootModes") {
             if !boot_modes.as_array().is_some_and(|names| !names.is_empty()
                 && names.iter().all(|name| name.as_str().is_some_and(|name| modes.contains_key(name)))
-                && names.iter().collect::<HashSet<_>>().len() == names.len()) {
+                && names.iter().filter_map(Value::as_str).collect::<HashSet<_>>().len() == names.len()) {
                 errors.push(format!("{id}: bootModes must name unique supported boot modes"));
             }
         }
@@ -1846,7 +1846,7 @@ fn metal_definition_errors(root: &Path, main: &Value, metal: &Value, boot: &Valu
     }
     for effort in metal["efforts"].as_array().unwrap() {
         let id = effort["id"].as_str().unwrap_or("");
-        if !id.starts_with("metal-") || effort["targets"] != serde_json::json!(["x86-metal"]) {
+        if !id.starts_with("metal-") || effort["targets"] != libjson::json!(["x86-metal"]) {
             errors.push(format!("{id}: metal effort requires metal- id and exactly x86-metal"));
         }
         let mut own_ids = HashSet::new();
@@ -1866,7 +1866,7 @@ fn metal_definition_errors(root: &Path, main: &Value, metal: &Value, boot: &Valu
                     errors.push(format!("{id}/{mid}: unknown suite {suite}"));
                     continue;
                 }
-                let manifest: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+                let manifest: Value = libjson::from_str(&fs::read_to_string(file).unwrap()).unwrap();
                 let known: HashSet<&str> = manifest["categories"].as_array().unwrap().iter()
                     .map(|c| c["id"].as_str().unwrap()).collect();
                 let categories = measure.get("categories").and_then(Value::as_array);
@@ -1931,7 +1931,7 @@ fn metal_stream_is_independent_and_resolves_its_measures() {
         .map(Result::unwrap).map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .map(|path| {
-            let manifest: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+            let manifest: Value = libjson::from_str(&fs::read_to_string(path).unwrap()).unwrap();
             format!("SUITE {} DONE", manifest["id"].as_str().unwrap())
         }).collect();
     assert_eq!(suite_markers, expected_markers.iter().map(String::as_str).collect());
@@ -1941,9 +1941,9 @@ fn metal_stream_is_independent_and_resolves_its_measures() {
         assert!(metal["efforts"][4]["milestones"].as_array().unwrap().iter()
             .any(|m| m["measure"]["bootPath"] == id));
         let shapes = if id == "console-login" {
-            serde_json::json!(["ramdisk", "install", "disk-root"])
+            libjson::json!(["ramdisk", "install", "disk-root"])
         } else {
-            serde_json::json!(["ramdisk", "install", "disk-root", "persistent"])
+            libjson::json!(["ramdisk", "install", "disk-root", "persistent"])
         };
         assert_eq!(milestone(id)["bootShapes"], shapes);
     }
@@ -1954,7 +1954,7 @@ fn metal_stream_is_independent_and_resolves_its_measures() {
     // (scripts/metal/metal_score.py, Vigil's BreenixBootPath). The x86 panic handler prints
     // `KERNEL PANIC: <message>` and `panic location: ...` rather than Rust's `panicked at`,
     // so the metal stream also matches that banner (9d9eb34d).
-    assert_eq!(boot["fatal"], serde_json::json!([
+    assert_eq!(boot["fatal"], libjson::json!([
         "panicked at kernel/src/|KERNEL PANIC[:!]",
         "!!! SOFT LOCKUP DETECTED !!!",
         "^BREENIX_ROOT_MOUNT_FATAL errno=[0-9]+$",
@@ -1966,6 +1966,14 @@ fn metal_stream_is_independent_and_resolves_its_measures() {
         "the root mount fatal record changed; update the metal fatal pattern with it");
 }
 
+/// The value at `path`, whose steps are names and list indices after slashes.
+fn at<'a>(root: &'a mut Value, path: &str) -> &'a mut Value {
+    path.split('/').skip(1).fold(root, |value, step| match step.parse::<usize>() {
+        Ok(index) => &mut value[index],
+        Err(_) => value.get_mut(step).unwrap_or_else(|| panic!("{path}: no {step}")),
+    })
+}
+
 #[test]
 fn metal_definition_contract_rejects_invalid_inputs() {
     let root = repo_root();
@@ -1974,22 +1982,22 @@ fn metal_definition_contract_rejects_invalid_inputs() {
     let boot = read_definition(&root, "docs/metal/boot-path.json");
     for (pointer, value) in [
         ("/efforts/0/id", main["efforts"][0]["id"].clone()),
-        ("/efforts/0/targets", serde_json::json!(["x86-metal", "x86"])),
+        ("/efforts/0/targets", libjson::json!(["x86-metal", "x86"])),
         ("/efforts/0/targets", Value::Null),
-        ("/efforts/0/milestones/0/measure/bootPath", serde_json::json!("missing")),
-        ("/efforts/1/milestones/3/measure/suite", serde_json::json!("missing")),
-        ("/efforts/1/milestones/3/measure/categories", serde_json::json!(["missing"])),
+        ("/efforts/0/milestones/0/measure/bootPath", libjson::json!("missing")),
+        ("/efforts/1/milestones/3/measure/suite", libjson::json!("missing")),
+        ("/efforts/1/milestones/3/measure/categories", libjson::json!(["missing"])),
     ] {
         let mut bad = metal.clone();
-        *bad.pointer_mut(pointer).unwrap() = value;
+        *at(&mut bad, pointer) = value;
         assert!(!metal_definition_errors(&root, &main, &bad, &boot).is_empty(), "{pointer}");
     }
     for value in [
-        serde_json::json!([]),
-        serde_json::json!(["sutie"]),
-        serde_json::json!(["shell", "shell"]),
-        serde_json::json!("shell"),
-        serde_json::json!([null]),
+        libjson::json!([]),
+        libjson::json!(["sutie"]),
+        libjson::json!(["shell", "shell"]),
+        libjson::json!("shell"),
+        libjson::json!([null]),
     ] {
         let mut bad = boot.clone();
         bad["milestones"][0]["bootModes"] = value;
@@ -2002,22 +2010,22 @@ fn metal_definition_contract_rejects_invalid_inputs() {
     }
     assert!(metal_definition_errors(&root, &main, &metal, &finalized).is_empty());
     for (pointer, value) in [
-        ("/milestones/0/bootShapes", serde_json::json!(["unknown"])),
+        ("/milestones/0/bootShapes", libjson::json!(["unknown"])),
         ("/milestones/0", {
             let mut invalid = boot["milestones"][0].clone();
-            invalid["stub"] = serde_json::json!("true");
+            invalid["stub"] = libjson::json!("true");
             invalid
         }),
-        ("/scoring", serde_json::json!("arch")),
-        ("/gateArch", serde_json::json!("aarch64")),
-        ("/milestones/0/stages/x86_64/0/host", serde_json::json!("missing")),
-        ("/milestones/1/stages/x86_64/0", serde_json::json!("ARM64 kernel starting")),
-        ("/milestones/1/stages", serde_json::json!({"desktop": ["Kernel entry point"]})),
-        ("/milestones/2/stages", serde_json::json!({})),
-        ("/firsts/0/stage", serde_json::json!("missing")),
+        ("/scoring", libjson::json!("arch")),
+        ("/gateArch", libjson::json!("aarch64")),
+        ("/milestones/0/stages/x86_64/0/host", libjson::json!("missing")),
+        ("/milestones/1/stages/x86_64/0", libjson::json!("ARM64 kernel starting")),
+        ("/milestones/1/stages", libjson::json!({"desktop": ["Kernel entry point"]})),
+        ("/milestones/2/stages", libjson::json!({})),
+        ("/firsts/0/stage", libjson::json!("missing")),
     ] {
         let mut bad = boot.clone();
-        *bad.pointer_mut(pointer).unwrap() = value;
+        *at(&mut bad, pointer) = value;
         assert!(!metal_definition_errors(&root, &main, &metal, &bad).is_empty(), "{pointer}");
     }
 }
@@ -2051,7 +2059,7 @@ fn reported_setup_and_case_observation_preserve_the_table() {
 
 #[test]
 fn collection_metadata_is_optional_and_strict() {
-    let mut manifest = serde_json::json!({"id":"demo", "title":"Demo", "area":"gui",
+    let mut manifest = libjson::json!({"id":"demo", "title":"Demo", "area":"gui",
         "summary":"Collection fixture", "binary":"/sbin/suite-demo",
         "categories":[{"id":"c","title":"C","cases":[{"id":"a","title":"A"}]}]});
     let dir = std::env::temp_dir().join(format!("suite-collects-{}", std::process::id()));
@@ -2064,15 +2072,15 @@ fn collection_metadata_is_optional_and_strict() {
         errors
     };
     assert!(validate(&manifest).is_empty());
-    manifest["categories"][0]["cases"][0]["collects"] = serde_json::json!(true);
+    manifest["categories"][0]["cases"][0]["collects"] = libjson::json!(true);
     assert!(validate(&manifest).is_empty());
-    for invalid in [serde_json::json!(false), serde_json::json!(null),
-        serde_json::json!("true"), serde_json::json!(1)] {
+    for invalid in [libjson::json!(false), libjson::json!(null),
+        libjson::json!("true"), libjson::json!(1)] {
         manifest["categories"][0]["cases"][0]["collects"] = invalid;
         assert!(validate(&manifest).iter().any(|error| error.contains("collects")));
     }
     manifest["categories"][0]["cases"][0].as_object_mut().unwrap().remove("collects");
-    manifest["categories"][0]["cases"][0]["unknown"] = serde_json::json!(true);
+    manifest["categories"][0]["cases"][0]["unknown"] = libjson::json!(true);
     assert!(validate(&manifest).iter().any(|error| error.contains("unexpected key \"unknown\"")));
     fs::remove_dir_all(dir).unwrap();
 }
@@ -2080,12 +2088,12 @@ fn collection_metadata_is_optional_and_strict() {
 #[test]
 fn aggregate_is_optional_and_strict_and_unknown_keys_stay_rejected() {
     let root = repo_root();
-    let manifest: Value = serde_json::from_str(&fs::read_to_string(root.join("docs/suites/ui-testing.json")).unwrap()).unwrap();
+    let manifest: Value = libjson::from_str(&fs::read_to_string(root.join("docs/suites/ui-testing.json")).unwrap()).unwrap();
     let dir = std::env::temp_dir().join(format!("suite-aggregate-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("ui-testing.json");
     let validate = |value: &Value| {
-        fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        fs::write(&path, value.to_string()).unwrap();
         let mut errors = Vec::new();
         assert!(read_manifest(&path, &mut errors).is_some());
         errors
@@ -2094,18 +2102,18 @@ fn aggregate_is_optional_and_strict_and_unknown_keys_stay_rejected() {
     value.as_object_mut().unwrap().remove("aggregate");
     assert!(validate(&value).is_empty());
     for valid in ["after E22 22.8", "after E0 0.0", "after E123 456.789"] {
-        value["aggregate"] = serde_json::json!(valid);
+        value["aggregate"] = libjson::json!(valid);
         assert!(validate(&value).is_empty(), "{valid}");
     }
-    for invalid in [serde_json::json!(null), serde_json::json!(true), serde_json::json!(22),
-        serde_json::json!("after E22 22"), serde_json::json!("after E 22.8"),
-        serde_json::json!("after E22 22x8"), serde_json::json!("after E22 22.8\n"),
-        serde_json::json!(" after E22 22.8"), serde_json::json!("after E22 22.8 extra")] {
+    for invalid in [libjson::json!(null), libjson::json!(true), libjson::json!(22),
+        libjson::json!("after E22 22"), libjson::json!("after E 22.8"),
+        libjson::json!("after E22 22x8"), libjson::json!("after E22 22.8\n"),
+        libjson::json!(" after E22 22.8"), libjson::json!("after E22 22.8 extra")] {
         value["aggregate"] = invalid.clone();
         assert!(validate(&value).iter().any(|error| error.contains("aggregate")), "{invalid}");
     }
     value = manifest;
-    value["unknown"] = serde_json::json!(true);
+    value["unknown"] = libjson::json!(true);
     assert!(validate(&value).iter().any(|error| error.contains("unexpected key \"unknown\"")));
     fs::remove_dir_all(dir).unwrap();
 }
@@ -2167,10 +2175,10 @@ fn session_case_declarations_preserve_the_case_table() {
 
 #[test]
 fn frame_checks_are_optional_and_strict() {
-    let mut manifest = serde_json::json!({"id":"ui-testing", "title":"UI test framework",
+    let mut manifest = libjson::json!({"id":"ui-testing", "title":"UI test framework",
         "area":"gui", "summary":"Schema fixture", "binary":"/sbin/suite-ui-testing",
         "categories":[{"id":"frames","title":"Frames","cases":[{"id":"mask","title":"Masks"}]}]});
-    let rows: Value = serde_json::from_str(include_str!("fixtures/frame-schema-v1.json")).unwrap();
+    let rows: Value = libjson::from_str(include_str!("fixtures/frame-schema-v1.json")).unwrap();
     let dir = std::env::temp_dir().join(format!("suite-frames-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("ui-testing.json");
@@ -2182,16 +2190,16 @@ fn frame_checks_are_optional_and_strict() {
     };
     let baseline_errors = validate(&manifest);
     assert!(baseline_errors.is_empty(), "{baseline_errors:?}");
-    manifest["frameChecks"] = serde_json::json!([rows[0]["check"]]);
+    manifest["frameChecks"] = libjson::json!([rows[0]["check"]]);
     let checked = validate_frame_checks(&manifest["frameChecks"], None, frame_cases::FORMULAS).unwrap();
     assert_eq!(checked[0].definition, rows[0]["check"]);
     assert!(validate(&manifest).is_empty(), "a valid frameChecks entry must be admitted: {:?}", validate(&manifest));
-    for invalid in [serde_json::json!({}), serde_json::json!([{"version":2}])] {
+    for invalid in [libjson::json!({}), libjson::json!([{"version":2}])] {
         manifest["frameChecks"] = invalid;
         assert!(!validate(&manifest).is_empty());
     }
-    manifest["frameChecks"] = serde_json::json!([]);
-    manifest["unknownFrameKey"] = serde_json::json!(true);
+    manifest["frameChecks"] = libjson::json!([]);
+    manifest["unknownFrameKey"] = libjson::json!(true);
     assert!(validate(&manifest).iter().any(|e|e.contains("unknownFrameKey")));
     fs::remove_dir_all(dir).unwrap();
 }
@@ -2225,7 +2233,7 @@ fn frame_schema_guest_and_host_agree_over_fixtures() {
 #[test]
 fn network_shares_manifest_declares_ufs_and_smb_cases() {
     let path = repo_root().join("docs/suites/network-shares.json");
-    let value: Value = serde_json::from_str(&fs::read_to_string(&path).expect("network-shares manifest")).unwrap();
+    let value: Value = libjson::from_str(&fs::read_to_string(&path).expect("network-shares manifest")).unwrap();
     let mut errors = Vec::new();
     let manifest = read_manifest(&path, &mut errors).expect("valid manifest");
     assert!(errors.is_empty(), "{}", errors.join("\n"));
@@ -2250,7 +2258,7 @@ fn network_shares_manifest_declares_ufs_and_smb_cases() {
 
 #[test]
 fn guskit_manifest_includes_smb_save_cases() {
-    let value: Value = serde_json::from_str(&fs::read_to_string(repo_root().join("docs/suites/gui-apps.json")).unwrap()).unwrap();
+    let value: Value = libjson::from_str(&fs::read_to_string(repo_root().join("docs/suites/gui-apps.json")).unwrap()).unwrap();
     let category = value["categories"].as_array().unwrap().iter().find(|c| c["id"] == "guskit").unwrap();
     let cases = category["cases"].as_array().unwrap();
     for id in ["smb-save-open", "smb-save-fails-cleanly", "smb-share-gone"] {
@@ -2260,7 +2268,7 @@ fn guskit_manifest_includes_smb_save_cases() {
 
 #[test]
 fn guskit_step_selects_smb_save_cases() {
-    let value: Value = serde_json::from_str(&fs::read_to_string(repo_root().join("docs/gui/gt710-step-23-5.json")).unwrap()).unwrap();
+    let value: Value = libjson::from_str(&fs::read_to_string(repo_root().join("docs/gui/gt710-step-23-5.json")).unwrap()).unwrap();
     let cases = value["cases"].as_array().unwrap();
     for id in ["guskit/smb-save-open", "guskit/smb-save-fails-cleanly", "guskit/smb-share-gone"] {
         assert!(cases.iter().any(|c| c == id), "missing {id}");
@@ -2337,10 +2345,10 @@ fn toolchain_manifest_registers_c17_libc_cases() {
 
 #[test]
 fn arm_selection_unchanged() {
-    let path: Value = serde_json::from_str(&fs::read_to_string(repo_root().join("docs/efforts/path.json")).unwrap()).unwrap();
+    let path: Value = libjson::from_str(&fs::read_to_string(repo_root().join("docs/efforts/path.json")).unwrap()).unwrap();
     let effort = path["efforts"].as_array().unwrap().iter().find(|e| e["id"] == "toolchain").unwrap();
     let c11 = effort["milestones"].as_array().unwrap().iter().find(|m| m["id"] == "c11").unwrap();
-    assert_eq!(c11["measure"]["categories"], serde_json::json!(["c11"]));
+    assert_eq!(c11["measure"]["categories"], libjson::json!(["c11"]));
     let source = fs::read_to_string(repo_root().join("userspace/programs/src/fixture/toolchain-cc-cases-aarch64")).unwrap();
     assert_eq!(source.lines().count(), 30);
 }
@@ -2486,7 +2494,7 @@ fn llvm_manifest_matches_table() {
     assert_eq!(manifest.categories[0].entry.id, "llvm");
     // One case per corpus object (each one llc run, ruling 68's regroup of a
     // composite case over 30 s), in expect.json order, then the linked program.
-    let expect: serde_json::Value = serde_json::from_str(
+    let expect: libjson::Value = libjson::from_str(
         &fs::read_to_string(root.join("toolchain/rust-host/k4/corpus/expect.json")).unwrap(),
     ).unwrap();
     let mut expected: Vec<String> = expect["objects"].as_array().unwrap().iter()

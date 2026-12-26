@@ -26,6 +26,12 @@ row_map = "\n".join(item(manager, signature) for signature in (
     "trait ProcessRowMap", "impl ProcessRowMap for",
 ))
 change = item(handlers, "fn change_credentials(")
+signals = (ROOT / "kernel/src/syscall/signal.rs").read_text()
+survivors = "\n".join(item(signals, signature) for signature in (
+    "pub(crate) fn signal_survivors(", "fn send_while_asked(", "fn send_to_survivors(",
+))
+threadless = signals.index("static THREADLESS_ASKS")
+survivors += "\n" + signals[threadless:signals.index("\n\n", threadless)]
 harness = r'''
 #![feature(allocator_api)]
 extern crate alloc;
@@ -41,6 +47,13 @@ impl ProcessId {
 mod child_list;
 use child_list::ChildList;
 REAPER_STATE
+pub mod sync {
+    pub struct SpinLock<T>(std::sync::Mutex<T>);
+    impl<T> SpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+    }
+}
 pub mod fs {
     #[path = "ATTRS_PATH"]
     pub mod attrs;
@@ -126,12 +139,156 @@ pub mod tracing { pub mod providers { pub mod teardown {
     pub fn record_init_reparent(_: usize, _: bool) {}
 } } }
 pub fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T { f() }
-pub mod task { pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(7) } } }
+pub mod per_cpu {
+    thread_local!(pub static HOLDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    pub fn preemption_hold() { HOLDS.set(HOLDS.get() + 1); }
+    pub fn preemption_release() { HOLDS.set(HOLDS.get() - 1); }
+}
+pub mod task {
+    pub mod scheduler {
+        pub const MAX_CPUS: usize = 8;
+        pub fn current_thread_id() -> Option<u64> { Some(7) }
+        pub fn current_cpu() -> usize {
+            assert_ne!(crate::per_cpu::HOLDS.get(), 0, "the CPU can change");
+            3
+        }
+    }
+    pub mod thread {
+        #[derive(Default)]
+        pub struct ThreadSignals { pub survivor_asks: std::sync::atomic::AtomicU32 }
+        // An idle CPU runs no thread.
+        thread_local!(pub static IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        pub fn share_current_thread_signals() -> Option<std::sync::Arc<ThreadSignals>> {
+            static CURRENT: std::sync::OnceLock<std::sync::Arc<ThreadSignals>> = std::sync::OnceLock::new();
+            (!IDLE.get()).then(|| CURRENT.get_or_init(Default::default).clone())
+        }
+    }
+}
+/// The system's allocator, which refuses this thread memory while `REFUSED` is set.
+struct Memory;
+thread_local!(static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+unsafe impl std::alloc::GlobalAlloc for Memory {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if REFUSED.get() { std::ptr::null_mut() } else { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) { std::alloc::System.dealloc(at, layout) }
+}
+#[global_allocator]
+static MEMORY: Memory = Memory;
+pub mod signal { pub mod constants { pub const SI_USER: i32 = 0; } }
+/// The senders of what an exit owes, with a SIGKILL that ends its process at once, on
+/// the stack of the sender, as `kill_process_now` does.
+mod survivors {
+    use crate::{process::with_process_manager, ProcessId, ProcessRowMap};
+    use std::cell::Cell;
+    thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
+    thread_local!(static DEEPEST: Cell<u32> = const { Cell::new(0) });
+    struct SigInfo;
+    impl SigInfo { fn sender(_: i32, _: u32, _: u32) -> Self { Self } }
+    enum Sender { Kernel }
+    fn signal_orphaned_groups() {}
+    fn send_signal_to_process(pid: ProcessId, sig: u32, Sender::Kernel: Sender, _: SigInfo) {
+        assert_eq!(sig, 9);
+        DEPTH.set(DEPTH.get() + 1);
+        DEEPEST.set(DEEPEST.get().max(DEPTH.get()));
+        exit(pid);
+        DEPTH.set(DEPTH.get() - 1);
+    }
+    fn exit(pid: ProcessId) {
+        with_process_manager(|manager| {
+            manager.processes.live_row_mut(&pid).unwrap().terminated = true;
+            manager.settle_exit_children(pid, true)
+        });
+        signal_survivors();
+    }
+SURVIVORS
+    /// A thread has an interrupt whose return ends another CPU's process, 500, just after
+    /// any one of the looks at what is owed, the last one included. The child of that
+    /// process gets its SIGKILL all the same.
+    #[test]
+    fn an_exit_that_interrupts_the_sender_is_answered() {
+        for idle in [false, true] {
+            crate::task::thread::IDLE.set(idle);
+            let mut interrupted = 0;
+            for look in 1.. {
+                let mut manager = crate::manager();
+                for (pid, child) in [(400, 401), (500, 501)] {
+                    manager.processes.insert(ProcessId(pid), crate::row(pid, &[child]));
+                    manager.processes.insert(ProcessId(child), crate::row(child, &[]));
+                    manager.processes.live_row(&ProcessId(child)).unwrap().reaper.set_death_signal(9);
+                }
+                *crate::process::manager() = Some(manager);
+                crate::process::AFTER_LOOK.set(Some((look, || exit(ProcessId(500)))));
+                exit(ProcessId(400));
+                if crate::process::AFTER_LOOK.take().is_some() {
+                    break;
+                }
+                interrupted = look;
+                let state = crate::process::manager();
+                for child in [401, 501] {
+                    assert!(state.as_ref().unwrap().processes.live_row(&ProcessId(child)).unwrap().terminated,
+                        "{child} got no signal, with the interrupt after look {look}, idle {idle}");
+                }
+            }
+            // The exits of 400 and 401, and a look that finds 401 and one that finds nothing.
+            assert!(interrupted >= 4, "{interrupted}");
+        }
+        crate::task::thread::IDLE.set(false);
+        assert_eq!(crate::per_cpu::HOLDS.get(), 0);
+    }
+    /// A chain of processes, each of which asked for SIGKILL at its parent's end, on a
+    /// thread and on a CPU without one.
+    #[test]
+    fn a_chain_that_dies_with_its_first_process_takes_the_stack_of_one_exit() {
+        for idle in [false, true] {
+            crate::task::thread::IDLE.set(idle);
+            end_a_chain();
+        }
+        crate::task::thread::IDLE.set(false);
+    }
+    fn end_a_chain() {
+        let chain = 100..400;
+        let mut manager = crate::manager();
+        for pid in chain.clone() {
+            let next: &[u64] = if pid + 1 < chain.end { &[pid + 1] } else { &[] };
+            manager.processes.insert(ProcessId(pid), crate::row(pid, next));
+            manager.processes.live_row(&ProcessId(pid)).unwrap().reaper.set_death_signal(9);
+        }
+        *crate::process::manager() = Some(manager);
+        // The second time, the thread is not taken to be sending still.
+        for first in [350, 100] {
+            exit(ProcessId(first));
+            let state = crate::process::manager();
+            for pid in chain.clone() {
+                let ended = state.as_ref().unwrap().processes.live_row(&ProcessId(pid)).unwrap().terminated;
+                assert_eq!(ended, pid >= first, "process {pid} after {first}");
+            }
+            assert_eq!(DEEPEST.get(), 1);
+            drop(state);
+            if first == 350 {
+                let mut state = crate::process::manager();
+                let row = state.as_mut().unwrap().processes.live_row_mut(&ProcessId(349)).unwrap();
+                row.children = Default::default();
+            }
+        }
+    }
+}
 pub mod process {
     pub use crate::{capability, credentials};
     pub fn manager() -> std::sync::MutexGuard<'static, Option<crate::Manager>> {
         static STATE: std::sync::Mutex<Option<crate::Manager>> = std::sync::Mutex::new(None);
         STATE.lock().unwrap()
+    }
+    // What an interrupt does after so many more looks at the process table.
+    thread_local!(pub static AFTER_LOOK: std::cell::Cell<Option<(u32, fn())>> = const { std::cell::Cell::new(None) });
+    pub fn with_process_manager<R>(f: impl FnOnce(&mut crate::Manager) -> R) -> Option<R> {
+        let found = manager().as_mut().map(f);
+        match AFTER_LOOK.take() {
+            Some((1, interrupt)) => interrupt(),
+            Some((more, interrupt)) => AFTER_LOOK.set(Some((more - 1, interrupt))),
+            None => (),
+        }
+        found
     }
 }
 pub mod syscall {
@@ -276,11 +433,55 @@ fn a_child_is_signalled_at_the_end_of_each_parent_it_has() {
     want(&m, 20, 15);
     m.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
     assert!(!m.settle_exit_children(ProcessId(10), true));
+    // A process whose first thread has ended runs on in another one, and the signal
+    // names the process.
     let mut m = manager();
+    let peer = m.processes.live_row(&ProcessId(20)).unwrap().reaper.share_thread();
+    let mut thread = row(20, &[]);
+    thread.reaper = peer;
+    m.processes.insert(ProcessId(22), thread);
     want(&m, 20, 15);
+    m.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
     assert!(m.settle_exit_children(ProcessId(10), true));
-    want(&m, 20, 0);
-    assert_eq!(m.take_parent_death(), None, "turned off before it was sent");
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 15, 10, 0)));
+    assert_eq!(m.take_parent_death(), None);
+    // Two parents end before anybody sends. Each owes the signal that was asked for
+    // at its end, whatever the child asks for afterwards.
+    let mut m = manager();
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().parent = Some(ProcessId(30));
+    m.processes.live_row(&ProcessId(30)).unwrap().reaper.set_subreaper(true);
+    want(&m, 20, 40);
+    for (parent, next) in [(10, 41), (30, 0)] {
+        for thread in [parent, parent + 1] {
+            m.processes.live_row_mut(&ProcessId(thread)).into_iter().for_each(|row| row.terminated = true);
+        }
+        assert!(m.settle_exit_children(ProcessId(parent), true));
+        want(&m, 20, next);
+    }
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 40, 10, 0)));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 41, 30, 0)));
+    assert_eq!(m.take_parent_death(), None);
+}
+/// Without memory a signal for a parent's end is owed all the same, and names no parent.
+#[test]
+fn no_signal_for_a_parents_end_is_lost_without_memory() {
+    let child = ReaperState::try_new_process().unwrap();
+    let ends = |parent, signal| {
+        child.set_death_signal(signal);
+        child.parent_ended(parent, 5);
+    };
+    assert_eq!(child.take_parent_death(), None); // The lock of the shim takes memory once.
+    REFUSED.set(true);
+    for (parent, signal) in [(10, 15), (11, 9), (12, 64), (13, 1), (14, 9)] {
+        ends(parent, signal);
+    }
+    let owed: [_; 5] = std::array::from_fn(|_| child.take_parent_death());
+    REFUSED.set(false);
+    assert_eq!(owed, [Some((15, 10, 5)), Some((1, 0, 0)), Some((9, 0, 0)), Some((64, 0, 0)), None]);
+    // With memory each has its parent again.
+    ends(20, 9);
+    ends(21, 9);
+    assert_eq!([(); 3].map(|()| child.take_parent_death()), [Some((9, 20, 5)), Some((9, 21, 5)), None]);
 }
 #[test]
 fn orphans_go_to_nearest_live_subreaper_and_then_init() {
@@ -310,6 +511,7 @@ for key, text in {
     "METHODS": methods,
     "ROW_MAP": row_map,
     "CHANGE": change,
+    "SURVIVORS": survivors,
     "REAPER_STATE": reaper,
 }.items():
     harness = harness.replace(key, text)

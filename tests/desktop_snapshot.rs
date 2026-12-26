@@ -13,7 +13,7 @@ use libbui::tree::{Flag, Tree};
 use libpixcheck::{Format, Frame};
 use libuitest::desktop::{client_pixels, desktop_point, expect_desktop};
 use libuitest::desktop_snapshot;
-use serde_json::json;
+use libjson::json;
 use stack::Stack;
 
 const SCREEN: [i64; 2] = [400, 300];

@@ -7,7 +7,7 @@ use libbreenix::accounts as ac;
 use libuitest::input::Modifier;
 use libuitest::tree::Tree;
 use libuitest::App;
-use serde_json::Value;
+use libjson::Value;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -538,7 +538,7 @@ fn ip_json(args: &[&str]) -> Result<Value, String> {
     if !out.status.success() {
         return Err(format!("ip {args:?}: {}", out.status));
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("ip {args:?}: {e}"))
+    libjson::from_slice(&out.stdout).map_err(|e| format!("ip {args:?}: {e}"))
 }
 
 /// eth0's configuration as the case found it: its IPv4 address, the default
@@ -718,11 +718,11 @@ pub fn network_pane() -> CaseResult {
     let mut t = launch("network", 0)?;
     let tree = t.wait_tree(|tree| has_address(tree, &boot.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == state.as_str()))?;
     let n = network(&tree).ok_or("network pane missing")?;
-    if n["dhcp"]["address"] != serde_json::json!(client.get("address")) {
+    if n["dhcp"]["address"] != libjson::json!(client.get("address")) {
         return Err(format!("the pane's DHCP client {} is not /proc/breenix/dhcp's {client:?}", n["dhcp"]).into());
     }
     let pnp_servers: Vec<&str> = pnp.lines().filter_map(|l| l.strip_prefix("nameserver ")).collect();
-    if n["pnp"]["proto"] != proto_of(&pnp) || n["pnp"]["nameservers"] != serde_json::json!(pnp_servers) {
+    if n["pnp"]["proto"] != proto_of(&pnp) || n["pnp"]["nameservers"] != libjson::json!(pnp_servers) {
         return Err(format!("the pane's /proc/net/pnp state {} is not {pnp:?}", n["pnp"]).into());
     }
     if n["gateway"]["address"] != boot.gateway.to_string().as_str() || n["gateway"]["dev"] != ETH0 || n["hostname"] != current_hostname()?.as_str() {
@@ -730,7 +730,7 @@ pub fn network_pane() -> CaseResult {
     }
     let resolv = String::from_utf8_lossy(&read_optional(RESOLV_CONF)?.unwrap_or_default()).into_owned();
     let listed: Vec<&str> = resolv.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).map(str::trim).collect();
-    if n["nameservers"] != serde_json::json!(listed) {
+    if n["nameservers"] != libjson::json!(listed) {
         return Err(format!("the pane's name servers {} are not resolv.conf's {listed:?}", n["nameservers"]).into());
     }
     for key in ["use-dhcp", "set-static", "set-dns", "set-hostname"] {
@@ -776,7 +776,7 @@ pub fn network_settings() -> CaseResult {
     // The name servers.
     open(&mut t, "set-dns")?;
     change(&mut t, &[&NET_DNS.join(" "), NET_PASS], false, "Name servers set")?;
-    t.wait_tree(|tree| network(tree).is_some_and(|v| v["nameservers"] == serde_json::json!(NET_DNS)))?;
+    t.wait_tree(|tree| network(tree).is_some_and(|v| v["nameservers"] == libjson::json!(NET_DNS)))?;
 
     // A reboot: the host name and eth0 are as the boot made them, and /run
     // is empty. The boot step then brings the saved settings back. A case
@@ -1086,7 +1086,7 @@ pub fn datetime_pane() -> CaseResult {
     let mut t = launch("datetime", 0)?;
     let tree = t.wait_tree(|tree| {
         datetime(tree).is_some_and(|v| {
-            v["zone"]["name"] == serde_json::json!(zone) && v["network_time"] == on && v["servers"] == serde_json::json!(servers) && v["service"]["state"] == state.as_str()
+            v["zone"]["name"] == libjson::json!(zone) && v["network_time"] == on && v["servers"] == libjson::json!(servers) && v["service"]["state"] == state.as_str()
         })
     })?;
     let d = datetime(&tree).ok_or("date and time pane missing")?;
@@ -1281,7 +1281,7 @@ pub fn network_time() -> CaseResult {
     }
     change(&mut t, &[&wanted.join(" "), TIME_PASS], false, "Network time is on")?;
     let tree = t.wait_tree(|tree| {
-        datetime(tree).is_some_and(|v| v["network_time"] == true && v["servers"] == serde_json::json!(wanted) && v["service"]["starts"].as_u64().is_some_and(|n| n > starts))
+        datetime(tree).is_some_and(|v| v["network_time"] == true && v["servers"] == libjson::json!(wanted) && v["service"]["starts"].as_u64().is_some_and(|n| n > starts))
     })?;
     let service = datetime(&tree).map(|v| v["service"].clone()).unwrap_or(Value::Null);
     if !matches!(service["state"].as_str(), Some("running" | "waiting" | "backoff")) {

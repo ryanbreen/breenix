@@ -891,17 +891,23 @@ impl ProcessManager {
         let Some(gone) = self.processes.live_row(&exiting) else { return false };
         let pid = gone.thread_group_id.unwrap_or(exiting.as_u64()) as u32;
         let mut marked = false;
-        for child in children.iter().filter_map(|child| self.processes.live_row(child)) {
+        for child in children.iter() {
+            let Some(row) = self.processes.live_row(child) else { continue };
             // A thread's row is on the list of the thread that made it.
-            if !child.is_terminated() && !child.reaper.same_process(&gone.reaper) {
-                marked |= child.reaper.parent_ended(pid, gone.cred.uid);
+            if row.reaper.death_signal() == 0 || row.reaper.same_process(&gone.reaper) {
+                continue;
+            }
+            // A process runs on after its first thread, whose row stays on the list.
+            if !row.is_terminated() || self.thread_group_peer_ids(*child).next().is_some() {
+                row.reaper.parent_ended(pid, gone.cred.uid);
+                marked = true;
             }
         }
         marked
     }
 
-    /// The next process marked by `mark_parent_ended`, its mark cleared: its ID, the
-    /// signal, and the ended parent's process and real user IDs.
+    /// The next signal owed by `mark_parent_ended`, once: the process, the signal, and
+    /// the ended parent's process and real user IDs.
     pub fn take_parent_death(&self) -> Option<(ProcessId, u32, u32, u32)> {
         self.processes.iter().filter(|(_, row)| !row.is_terminated()).find_map(|(pid, row)| {
             let (signal, parent, uid) = row.reaper.take_parent_death()?;

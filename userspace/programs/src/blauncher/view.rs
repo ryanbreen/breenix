@@ -198,7 +198,7 @@ impl View {
         let bounds = Rect::new(0, 0, self.size.0, self.size.1);
         let mut value = node::value(&self.found(), &self.errors, self.search.text(), self.list.selected(),
             self.list.visible(), self.focused, &self.font.0, self.font.1);
-        value["error"] = serde_json::json!(self.status.message().map(|(_, error)| error));
+        value["error"] = libjson::json!(self.status.message().map(|(_, error)| error));
         let theme = Theme::active();
         let mut children = self.search.tree_nodes("search", Some("apps"), bounds, theme);
         children.extend(self.list.tree_nodes("programs", Some("apps"), bounds, theme));

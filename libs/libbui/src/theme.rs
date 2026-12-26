@@ -300,7 +300,7 @@ pub struct Theme {
     /// The space an app keeps between its window's edges and its content
     /// (`layout::content_rect`, ruling DEV-545).
     pub content_inset: i32,
-    /// If true, use the anti-aliased Noto Sans Mono 16px font.
+    /// If true, use the anti-aliased 16px console font.
     /// If false, use the 5x7 bitmap font at scale=1.
     pub use_bitmap_font: bool,
     pub text: TypeScale,

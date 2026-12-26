@@ -1,9 +1,9 @@
 //! A text on its way into the drawing: what is typed, where it stands, and how it looks there. It
 //! becomes part of the drawing in one step, as the operations `ops` gives; until then `picture` is
 //! the drawing with those very operations done, so what shows is what will be drawn.
-use super::{canvas::{textures::Paint, Canvas, Point}, collab, layout::SIZES, letters::{Glyphs, Setting}, ttf_font::{CachedFont, Font}, union, Clip};
+use super::{canvas::{textures::Paint, Canvas, Point}, collab, layout::SIZES, letters::{self, Glyphs, Setting}, ttf_font::{CachedFont, Font}, union, Clip};
 use libbui::{shortcut::standard, Key, KeyInput};
-use libcollab::{coverage, wire::DrawOp};
+use libcollab::wire::DrawOp;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -54,7 +54,7 @@ impl Faces {
     }
     pub fn list(&self) -> &[Face] { self.list.as_deref().unwrap_or_default() }
     /// The font of that number, and the others after it for what it has no letter for.
-    fn first(&self, number: usize) -> Vec<&libfont::Font> {
+    pub fn first(&self, number: usize) -> Vec<&libfont::Font> {
         let list = self.list();
         list.iter().skip(number).chain(list.iter().take(number)).map(|face| &*face.font).collect()
     }
@@ -129,27 +129,10 @@ impl Text {
         self.shown = None;
     }
 
-    /// What it takes to draw it, a part at a time where it is much; none if it has no letters. An
-    /// error says that it takes more than `most` bytes.
+    /// What it takes to draw it; none if it has no letters. An error says that it takes more than `most` bytes.
     pub fn ops(&self, paint: Paint, most: usize) -> Result<Vec<DrawOp>, &'static str> {
-        let Some((area, levels)) = &self.ink else { return Ok(Vec::new()) };
-        let width = area.w as usize;
-        let (mut ops, mut rest, mut sent) = (Vec::new(), vec![(0, area.h as usize)], 0);
-        while let Some((from, to)) = rest.pop() {
-            let coverage = coverage::pack(&levels[from * width..to * width]);
-            if coverage.len() > coverage::MAX_BYTES && to - from > 1 {
-                let middle = (from + to) / 2;
-                rest.extend([(middle, to), (from, middle)]);
-                continue;
-            }
-            sent += coverage.len();
-            if sent > most { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
-            // The session gives each its gesture as it leaves.
-            ops.push(DrawOp::Letters {
-                gesture: 0, texture: paint.texture, color: paint.color,
-                x: area.x as i16, y: (area.y + from as i32) as i16, width: width as u16, height: (to - from) as u16, coverage: coverage.into(),
-            });
-        }
+        let ops = self.ink.as_ref().map_or_else(Vec::new, |(area, levels)| letters::ops(*area, levels, paint));
+        if letters::sent(&ops) > most { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
         Ok(ops)
     }
     /// Bring `picture` up to date with the drawing under it and the paint.

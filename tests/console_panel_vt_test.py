@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='console-panel-vt-') as tmp:
     manifest = '\n'.join([
         '[package]', 'name="console-panel-vt-check"', 'version="0.1.0"', 'edition="2021"',
         '[dependencies]',
-        'noto-sans-mono-bitmap={version="0.3",default-features=false,features=["size_16","size_20","size_24","size_32","regular","bold","unicode-basic-latin","unicode-latin-1-supplement","unicode-latin-extended-a","unicode-specials"]}',
+        f'console-font={{path="{ROOT}/libs/console-font"}}',
     ])
     (path / 'Cargo.toml').write_text(manifest)
     modules = 'extern crate alloc;\n'

@@ -591,7 +591,7 @@ class FlashPathTest(unittest.TestCase):
              patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(runner.build('20261128T000000Z-metal', 'a' * 40, live=True, paired_tools=True), 0)
         stub = [path for path in pushed if 'efi-stub' in path.parts]
-        self.assertIn('breenfs_siphash.rs', [path.name for path in stub])
+        self.assertLessEqual({'breenfs_siphash.rs', 'ascii-20-regular.bin'}, {path.name for path in stub})
         self.assertEqual([str(path) for path in pushed if not path.is_file()], [])
 
     def test_stub_manifest_resolves_outside_a_checkout(self):

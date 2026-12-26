@@ -635,7 +635,7 @@ fn ssh_vi_hangup() -> CaseResult {
         }
         fs::create_dir_all(work)?;
         symlink("/bin/vi", format!("{stage}/bin/vi"))?;
-        let mut manifest: serde_json::Value = serde_json::from_str(
+        let mut manifest: libjson::Value = libjson::from_str(
             include_str!("../../../userland/vi/suite/manifest.json")).expect("vi manifest");
         let cases = manifest["cases"].as_array_mut().unwrap();
         cases.retain(|case| case["id"] == "hangup");
@@ -663,7 +663,7 @@ fn ssh_vi_hangup() -> CaseResult {
         let cmd = format!("/usr/bin/btest __case-supervisor {stage} hangup");
         let run = bssh(&user.name, Some(&cmd))?;
         run.exited(0)?;
-        let pass = run.output.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        let pass = run.output.lines().filter_map(|line| libjson::from_str::<libjson::Value>(line).ok())
             .any(|report| report["passed"] == 1 && report["failed"] == 0
                 && report["cases"][0]["id"] == "hangup" && report["cases"][0]["status"] == "pass");
         want(pass, run.tail())

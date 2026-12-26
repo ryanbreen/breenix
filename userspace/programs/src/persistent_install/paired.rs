@@ -509,7 +509,7 @@ fn reconcile_btest(
         return Ok(());
     }
     let installed = state.read(OsStr::new("installed.json")).map_err(io_error)?;
-    let Ok(serde_json::Value::Object(mut records)) = serde_json::from_slice(&installed) else {
+    let Ok(libjson::Value::Object(mut records)) = libjson::from_slice(&installed) else {
         return Ok(());
     };
     let uploaded = match &phase {
@@ -536,7 +536,7 @@ fn reconcile_btest(
         }
         dir.read(receipt.leaf()).map_err(io_error)?
     };
-    let image: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let image: libjson::Value = libjson::from_slice(&bytes).map_err(|e| e.to_string())?;
     let Some(commit) = image["commit"]
         .as_str()
         .filter(|s| s.len() == 40 && is_hex(s))
@@ -567,7 +567,7 @@ fn reconcile_btest(
             // together so rollback cannot mistake an older install for a live one.
             if let Some(hash) = record["sha256"].as_str() {
                 if hash.len() == 64 && is_hex(hash) && hash != row.digest {
-                    retired.push(serde_json::json!({
+                    retired.push(libjson::json!({
                         "commit": commit, "history": records.remove(name).unwrap()
                     }));
                 }
@@ -602,14 +602,14 @@ fn reconcile_btest(
             return Err("reconcile interrupted btest publication before retiring installs".into());
         }
         records
-            .entry(".retired")
-            .or_insert_with(|| serde_json::json!([]))
+            .entry(".retired".into())
+            .or_insert_with(|| libjson::json!([]))
             .as_array_mut()
             .ok_or("invalid btest retirement history")?
             .extend(retired);
-        let bytes = serde_json::to_vec(&records).map_err(|err| err.to_string())?;
+        let text = libjson::Value::from(records).to_string();
         state
-            .write(OsStr::new("installed.json"), &bytes, info.mode & 0o777)
+            .write(OsStr::new("installed.json"), text.as_bytes(), info.mode & 0o777)
             .map_err(io_error)?;
     }
     Ok(())
@@ -724,7 +724,7 @@ fn apply(
             deleted.push(display_path(path));
         }
         let report =
-            serde_json::json!({"carried": carried, "deletedOnBox": deleted, "onBox": on_box})
+            libjson::json!({"carried": carried, "deletedOnBox": deleted, "onBox": on_box})
                 .to_string();
         work.write(report_name, report.as_bytes(), 0o600)
             .map_err(io_error)?;
@@ -1161,7 +1161,7 @@ pub(crate) fn verify_runtime_fixture(path: &Path, rust: &Path) -> Result<(), Str
 
 /// The toolchain version the draft selects: its ID, its directory in shared
 /// /opt/breenix/rust and its parsed MANIFEST.json.
-fn selected_manifest(root: &Dir, rust: &Dir) -> Result<(String, Dir, serde_json::Value), String> {
+fn selected_manifest(root: &Dir, rust: &Dir) -> Result<(String, Dir, libjson::Value), String> {
     let selected = field(root, SELECTION).map_err(|err| format!("/{SELECTION}: {err}"))?;
     let id = version_id(&selected)?;
     let place = format!("/opt/breenix/rust/{id}");
@@ -1171,8 +1171,8 @@ fn selected_manifest(root: &Dir, rust: &Dir) -> Result<(String, Dir, serde_json:
     let bytes = version
         .read(OsStr::new("MANIFEST.json"))
         .map_err(|err| format!("{place}/MANIFEST.json: {err}"))?;
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let manifest: libjson::Value =
+        libjson::from_slice(&bytes).map_err(|err| err.to_string())?;
     if manifest["id"].as_str() != Some(id) {
         return Err(format!("toolchain manifest does not identify {id}"));
     }
@@ -1180,7 +1180,7 @@ fn selected_manifest(root: &Dir, rust: &Dir) -> Result<(String, Dir, serde_json:
 }
 
 /// The manifest's runtime rows as `(<name>, facts)`, each naming one file directly in /lib.
-fn runtime_rows(manifest: &serde_json::Value) -> Result<Vec<(&str, &serde_json::Value)>, String> {
+fn runtime_rows(manifest: &libjson::Value) -> Result<Vec<(&str, &libjson::Value)>, String> {
     let runtime = manifest["runtime"]
         .as_object()
         .ok_or("missing toolchain runtime inventory")?;

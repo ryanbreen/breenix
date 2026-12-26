@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 pub enum State<'a> {
     Pending,

@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use libjson::{json, Value};
 use libvt::{TermEmu, FG_COLOR, BG_COLOR};
 
 pub fn terminal_value(vt: &TermEmu, active_tab: usize, tab_count: usize, font_path: &str, font_size: f32) -> Value {

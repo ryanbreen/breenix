@@ -62,7 +62,7 @@ fn window_size(w: i32, h: i32) -> (u32, u32, u32) {
 
 fn root(name: &str, win: &Window) -> Node {
     let b = [0, 0, i64::from(win.width()), i64::from(win.height())];
-    Node { key: "root".into(), parent: None, role: Role::Window, name: name.into(), value: serde_json::Value::Null, bounds: b, clip: b, flags: vec![Flag::Enabled, Flag::Visible] }
+    Node { key: "root".into(), parent: None, role: Role::Window, name: name.into(), value: libjson::Value::Null, bounds: b, clip: b, flags: vec![Flag::Enabled, Flag::Visible] }
 }
 
 /// Logical nodes to device units.
@@ -297,7 +297,7 @@ fn run_info(path: &Path) -> Result<(), String> {
         if redraw {
             redraw = false;
             let b = [0, 0, i64::from(win.width()), i64::from(win.height())];
-            let name = Node { key: "name".into(), parent: Some("root".into()), role: Role::Label, name: info.name(), value: serde_json::json!({"kind": info.kind, "size": info.size_line(), "mode": format!("{:o}", info.mode & 0o7777), "owner": info.owner, "group": info.group}), bounds: b, clip: b, flags: vec![Flag::Visible] };
+            let name = Node { key: "name".into(), parent: Some("root".into()), role: Role::Label, name: info.name(), value: libjson::json!({"kind": info.kind, "size": info.size_line(), "mode": format!("{:o}", info.mode & 0o7777), "owner": info.owner, "group": info.group}), bounds: b, clip: b, flags: vec![Flag::Visible] };
             let tree = Tree { root: root(&title, &win), children: vec![name] };
             if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, local_time::offset, local_time::hours_24(), Theme::active())) {
                 eprintln!("bfiles: presentation refused: {e}");

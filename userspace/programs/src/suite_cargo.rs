@@ -2,7 +2,7 @@
 use breenix_suite::suite::{case, case_ms_left, category, suite, CaseError, CaseResult, Suite};
 use libbreenix::process::{self, ForkResult, WNOHANG};
 use libbreenix::signal::{self, SIGKILL};
-use serde_json::Value;
+use libjson::Value;
 use std::fs;
 use std::io;
 use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
@@ -110,7 +110,7 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
 fn read_expectation() -> Result<Value, String> {
     let path = Path::new(CORPUS).join("expect.json");
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+    libjson::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn run_step(step: &Value, expected: &Value, workspace: &Path) -> Result<(), String> {
@@ -170,7 +170,7 @@ fn run_step(step: &Value, expected: &Value, workspace: &Path) -> Result<(), Stri
 fn run_workload(name: &str, workspace: &Path) -> Result<(), String> {
     let source = Path::new(CORPUS).join(name);
     copy_tree(&source, workspace).map_err(|error| format!("{}: {error}", source.display()))?;
-    let plan: Value = serde_json::from_str(INVOCATIONS).map_err(|error| error.to_string())?;
+    let plan: Value = libjson::from_str(INVOCATIONS).map_err(|error| error.to_string())?;
     let expected = read_expectation()?;
     run_step(&plan[name]["build"], &expected[name]["build"], workspace)?;
     if name == "offline-path-workspace" {

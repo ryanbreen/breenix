@@ -1,6 +1,6 @@
 //! The per-run table and JSON, and `diff` between two runs' JSON.
 use super::rows::Sample;
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 /// A bbench row: the rig's Breenix value the calibration gate compares with,
 /// and Linux's paired median (hl-buddy-20261206-a), in the row's unit.

@@ -521,7 +521,7 @@ mod rehearsal {
             id: &str,
             retained: &[&str],
             upload: impl FnOnce(&Path),
-        ) -> Result<serde_json::Value, String> {
+        ) -> Result<libjson::Value, String> {
             self.deploy_with(model, id, retained, upload, || ())
         }
 
@@ -532,7 +532,7 @@ mod rehearsal {
             retained: &[&str],
             upload: impl FnOnce(&Path),
             before_publish: impl FnOnce(),
-        ) -> Result<serde_json::Value, String> {
+        ) -> Result<libjson::Value, String> {
             let deploy = self.home().join(".breenix-flash").join(id);
             fs::create_dir(&deploy).unwrap();
             fs::set_permissions(&deploy, fs::Permissions::from_mode(0o700)).unwrap();
@@ -557,8 +557,8 @@ mod rehearsal {
             );
             upload(&objects);
             let applied = self.paired(model, &["apply", id])?;
-            let receipt: serde_json::Value =
-                serde_json::from_str(applied.lines().last().unwrap()).unwrap();
+            let receipt: libjson::Value =
+                libjson::from_str(applied.lines().last().unwrap()).unwrap();
             let keys: BTreeSet<_> = receipt
                 .as_object()
                 .unwrap()
@@ -648,8 +648,8 @@ mod rehearsal {
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::write(dir.join("bin/rustc"), b"rustc").unwrap();
         fs::set_permissions(dir.join("bin/rustc"), fs::Permissions::from_mode(0o755)).unwrap();
-        let facts = |bytes: &[u8]| serde_json::json!({"size": bytes.len(), "mode": "0755", "sha256": digest(bytes)});
-        let manifest = serde_json::json!({
+        let facts = |bytes: &[u8]| libjson::json!({"size": bytes.len(), "mode": "0755", "sha256": digest(bytes)});
+        let manifest = libjson::json!({
             "id": id, "fork_commit": "0".repeat(40), "files": {"bin/rustc": facts(b"rustc")},
             "runtime": {"/lib/ld-breenix.so": facts(loader), "/lib/libc.so": facts(libc)},
         });
@@ -1049,7 +1049,7 @@ mod rehearsal {
             })
             .unwrap();
         for key in ["carried", "deletedOnBox"] {
-            assert_eq!(receipt[key], serde_json::json!([]), "{receipt}");
+            assert_eq!(receipt[key], libjson::json!([]), "{receipt}");
         }
         assert!(!model
             .roots

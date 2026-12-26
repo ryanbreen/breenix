@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
 use core::sync::atomic::AtomicU8;
 #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
-use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
+use console_font::{FontWeight, RasterHeight};
 use virgl::emergency::{Command, Queue};
 #[cfg(target_arch = "x86_64")]
 mod native;
@@ -530,9 +530,8 @@ fn expected(layout: Layout, x: usize, y: usize) -> u32 {
         return BG;
     }
     let glyph = SHOWN[row * COLS + column].load(Ordering::Relaxed);
-    let a = get_raster(glyph as char, FontWeight::Regular, RasterHeight::Size16)
-        .and_then(|r| r.raster().get(dy).and_then(|l| l.get(dx)).copied())
-        .unwrap_or(0) as u32;
+    let a = console_font::glyph(glyph as char, FontWeight::Regular, RasterHeight::Size16)
+        .map_or(0, |cell| cell.coverage(dx, dy)) as u32;
     let (f, b) = (FG.to_le_bytes(), BG.to_le_bytes());
     let mut out = [0u8; 4];
     for i in 0..4 {

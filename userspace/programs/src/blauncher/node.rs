@@ -1,5 +1,5 @@
 use super::catalog::{Entry, Mode, ParseError};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 use std::ops::Range;
 
 /// The launcher's state: the query, how many programs it found, and the ones in view.

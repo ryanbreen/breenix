@@ -20,6 +20,10 @@ fn check(ok: bool, message: &str) -> io::Result<()> {
         Err(error(message))
     }
 }
+/// Give scancode `scan` the keycode `code`. An e0 scancode has 128 added to its second byte.
+fn assign(dev: &Console, scan: u8, code: u8) -> io::Result<()> {
+    bu_sys::console::set_keycode(&dev.0, scan.into(), code.into())
+}
 fn os(e: libbreenix::error::Error) -> io::Error {
     io::Error::other(e.to_string())
 }
@@ -131,8 +135,8 @@ impl Fixture {
             }
             "setkeycodes" => {
                 cmd.arg("-C").arg("/dev/tty7");
-                dev.assign(0xef, 0)?;
-                dev.assign(0x59, 0)?;
+                assign(dev, 0xef, 0)?;
+                assign(dev, 0x59, 0)?;
             }
             "kbd_mode" => {
                 cmd.stdin(dev.0.try_clone()?);
@@ -147,7 +151,7 @@ impl Fixture {
                 bu_vt::switch(&dev.0, SPARE as u8)?;
                 dev.set_mode(K_XLATE)?;
                 if id == "keys" {
-                    dev.assign(UP, 200)?
+                    assign(dev, UP, 200)?
                 }
             }
             _ => return Err(error("unknown keyboard fixture")),
@@ -312,7 +316,7 @@ impl Fixture {
         }
         for (scan, code) in SCANS.into_iter().zip(self.codes) {
             if dev.code(scan).ok() != Some(code) {
-                result = result.and(dev.assign(scan, code));
+                result = result.and(assign(dev, scan, code));
             }
         }
         result = result.and(dev.set_mode(self.mode));

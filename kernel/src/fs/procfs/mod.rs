@@ -733,6 +733,11 @@ pub const PID_DIR_ENTRIES: [&str; 21] = [
     "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality", "ns", "mounts",
 ];
 
+/// The names in /proc/xhci.
+pub const XHCI_DIR_ENTRIES: [&str; 3] = ["trace", "counters", "pointers"];
+/// The names in /proc/driver.
+pub const DRIVER_DIR_ENTRIES: [&str; 1] = ["rtc"];
+
 /// A procfs entry node
 #[derive(Debug, Clone)]
 pub struct ProcEntry {
@@ -1163,24 +1168,6 @@ pub fn list_trace_entries() -> Result<Vec<&'static str>, i32> {
     Ok(names)
 }
 
-/// List entries in the /proc/xhci directory
-pub fn list_xhci_entries() -> Result<Vec<String>, i32> {
-    let procfs = PROCFS.lock();
-    let entries = procfs
-        .entries
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.entry_type,
-                ProcEntryType::XhciTrace
-                    | ProcEntryType::XhciCounters
-                    | ProcEntryType::XhciPointers
-            )
-        })
-        .map(|e| e.entry_type.name());
-    list_names(entries, copy_text)
-}
-
 /// The /proc/breenix counter files listed only in that directory.
 fn breenix_counter_file(entry: &ProcEntryType) -> bool {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -1419,10 +1406,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             text(crate::log_buffer::read_all().map_err(oom))
         },
         ProcEntryType::Mounts => holds::own_mounts().map_err(|e| -(e as i32)),
-        ProcEntryType::XhciDir => {
-            listing(list_xhci_entries()?)
-        }
-        ProcEntryType::DriverDir => listing(list_names(["rtc"], copy_text)?),
+        ProcEntryType::XhciDir => listing(list_names(XHCI_DIR_ENTRIES, copy_text)?),
+        ProcEntryType::DriverDir => listing(list_names(DRIVER_DIR_ENTRIES, copy_text)?),
         ProcEntryType::DriverRtc => text(generate_driver_rtc()),
         ProcEntryType::XhciTrace => text(xhci::generate_xhci_trace()),
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),

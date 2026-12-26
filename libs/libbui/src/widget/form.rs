@@ -1101,7 +1101,7 @@ impl Form {
     pub fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, theme: &Theme) -> Vec<Node> {
         let mut root = super::node(key, parent, Role::Canvas, "", self.rect, clip);
         super::flag(&mut root, Flag::Enabled, self.enabled);
-        root.value = serde_json::json!({ "focus": self.focus, "height": self.height, "offset": self.view.offset().1 });
+        root.value = libjson::json!({ "focus": self.focus, "height": self.height, "offset": self.view.offset().1 });
         let mut nodes = alloc::vec![root];
         let (window, clip) = (clip, self.view.view().intersection(clip));
         let text = |key: String, role, name: &str, at: Rect| super::node(&key, Some(&nodes[0].key), role, name, at, clip);
@@ -1113,7 +1113,7 @@ impl Form {
             if let Some(list) = &section.list {
                 let at = format!("{key}/{}", list.key);
                 let mut n = text(at.clone(), Role::List, &list.name, self.view.place(section.card));
-                n.value = serde_json::json!({ "count": list.items.len(), "selected": list.selected.and_then(|i| list.items.get(i)).map(|i| i.key.as_str()) });
+                n.value = libjson::json!({ "count": list.items.len(), "selected": list.selected.and_then(|i| list.items.get(i)).map(|i| i.key.as_str()) });
                 super::flag(&mut n, Flag::Focused, self.focus.as_ref() == Some(&list.key));
                 parts.push(n);
                 for (i, item) in list.items.iter().enumerate() {

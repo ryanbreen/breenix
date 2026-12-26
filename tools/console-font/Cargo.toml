@@ -1,0 +1,15 @@
+[package]
+name = "console-font-gen"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+publish = false
+description = "Draws the console font of libs/console-font from strokes and curves"
+
+[workspace]
+
+[dependencies]
+
+# Its test draws the whole font.
+[profile.dev]
+opt-level = 3

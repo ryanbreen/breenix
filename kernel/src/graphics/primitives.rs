@@ -577,7 +577,7 @@ fn draw_glyph_direct(
         let bg_bytes = bg.to_pixel_bytes(bpp, is_bgr);
         let mut buffer = canvas.buffer_mut();
 
-        for (gy, row) in glyph.raster().iter().enumerate() {
+        for (gy, row) in glyph.rows().enumerate() {
             let row_offset = (y + gy) * stride_bytes + x * bpp;
             if row_offset + glyph_w * bpp > buffer.len() {
                 break;
@@ -601,7 +601,7 @@ fn draw_glyph_direct(
         // We read the background region first, then blend and write.
         let mut buffer = canvas.buffer_mut();
 
-        for (gy, row) in glyph.raster().iter().enumerate() {
+        for (gy, row) in glyph.rows().enumerate() {
             let row_offset = (y + gy) * stride_bytes + x * bpp;
             if row_offset + glyph_w * bpp > buffer.len() {
                 break;

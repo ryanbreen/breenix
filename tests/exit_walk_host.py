@@ -155,6 +155,15 @@ pub mod task {
 
 @@REAPER_STATE@@
 
+pub mod sync {
+    /// Each test has its rows to itself, and the standard Mutex may ask for memory.
+    pub struct SpinLock<T>(std::cell::RefCell<T>);
+    impl<T> SpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(std::cell::RefCell::new(value)) }
+        pub fn lock(&self) -> std::cell::RefMut<'_, T> { self.0.borrow_mut() }
+    }
+}
+
 @@JOB@@
 
 pub const SIGKILL: u32 = 9;
@@ -340,7 +349,8 @@ fn group_kill_meets_rows_created_exiting_and_reaped_during_the_walk() {
 
 /// An exit with every allocation refused completes: its children go to init,
 /// whose list has no spare room, the process group the exit leaves orphaned
-/// with a stopped member is found once, and the group kill ends each peer.
+/// with a stopped member is found once, a child that asked for it is owed its
+/// signal, and the group kill ends each peer.
 #[test]
 fn an_exit_with_every_allocation_refused_completes() {
     // Process 20 (session 5, parent 5) exits. Its children 21 and 22 are in
@@ -358,6 +368,7 @@ fn an_exit_with_every_allocation_refused_completes() {
     with_rows(|rows| {
         add_children(rows, 1, &[2]);
         add_children(rows, 20, &[21, 22]);
+        rows[&ProcessId(22)].reaper.set_death_signal(15);
         rows.get_mut(&ProcessId(20)).unwrap().terminated = true;
     });
     let mut groups = Vec::with_capacity(4);
@@ -374,6 +385,7 @@ fn an_exit_with_every_allocation_refused_completes() {
         assert_eq!(rows[&ProcessId(21)].parent, Some(ProcessId(1)));
         assert_eq!(rows[&ProcessId(22)].parent, Some(ProcessId(1)));
         assert!(rows[&ProcessId(20)].children.iter().next().is_none());
+        assert_eq!(rows[&ProcessId(22)].reaper.take_parent_death(), Some((15, 20, 0)));
     });
     let mut killed = kills();
     killed.sort();

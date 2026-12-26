@@ -82,7 +82,10 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
             if super::revoke::vt_revoked_since(tty.vt(), opened) { return None; }
             crate::fs::devfs::redirect_serial_write(bytes);
             Some(match tty.write_redirected(bytes, nonblocking, opened) {
-                Ok(()) => SyscallResult::Ok(bytes.len() as u64),
+                Ok(()) => {
+                    super::times::vt_was_written(tty.vt(), bytes.len());
+                    SyscallResult::Ok(bytes.len() as u64)
+                }
                 Err(e) => SyscallResult::Err(e as u64),
             })
         }

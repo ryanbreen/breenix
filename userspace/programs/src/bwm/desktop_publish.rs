@@ -49,11 +49,11 @@ impl Publisher {
             let mut tree = super::desktop_tree::build(stack, windows.iter().map(state),
                 &super::chrome::desktop_bars(windows, clock, font), pointer, screen, before.scene_version);
             // The look bwm draws with, so a reference picture can say which look it shows.
-            tree.root.value["look"] = serde_json::json!(super::config::look().name);
+            tree.root.value["look"] = libjson::json!(super::config::look().name);
             if let Some(((words, count, copying), rect)) = label {
                 let bounds = bounds(rect);
                 tree.children.push(Node { key: "drag-label".into(), parent: Some("desktop".into()), role: Role::Status, name: words,
-                    value: serde_json::json!({"count": count, "copy": copying}), bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] });
+                    value: libjson::json!({"count": count, "copy": copying}), bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] });
             }
             let mut after = abi::CompositorStatus::default();
             window::call(op::COMPOSITOR_STATUS, &mut after).map_err(|e| e.to_string())?;

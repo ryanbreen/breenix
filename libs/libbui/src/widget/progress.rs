@@ -287,7 +287,7 @@ impl Widget for ProgressBar {
     fn update(&mut self, input: &InputState) -> Self::Event { ProgressBar::update(self, input) }
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> Node {
         let mut n = super::node(key, parent, Role::Progressbar, self.title.as_deref().unwrap_or(""), self.rect, clip);
-        n.value = serde_json::json!({"fraction": self.fraction(), "detail": self.detail});
+        n.value = libjson::json!({"fraction": self.fraction(), "detail": self.detail});
         super::flag(&mut n, Flag::Enabled, self.enabled);
         n
     }

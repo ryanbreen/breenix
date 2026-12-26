@@ -5,7 +5,7 @@
 //! its parent by key. Only a window's value has an `id` and a `z`.
 use super::stack::Stack;
 use breengel::tree::{Flag, Node, Role, Tree};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 /// A rectangle of the tree: x, y, width, and height in screen pixels.
 pub(super) type Bounds = [i64; 4];

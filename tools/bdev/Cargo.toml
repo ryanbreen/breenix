@@ -9,7 +9,6 @@ publish = false
 
 [dependencies]
 bsync = { path = "../bsync" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+libjson = { path = "../../libs/libjson" }
 sha2 = "0.10"
 tempfile = "3"

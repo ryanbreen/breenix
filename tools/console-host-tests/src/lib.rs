@@ -379,7 +379,7 @@ mod raster_tests {
             })
             .collect()
     }
-    use noto_sans_mono_bitmap::RasterHeight;
+    use console_font::RasterHeight;
 
     const SIZE_16: Font = Font::new(RasterHeight::Size16);
 

@@ -365,7 +365,7 @@ pub fn desktop_control() -> CaseResult {
     check(s.serial() != 0, "desktop control has no completed composite")?;
     // An empty desktop: no window, both bars at the screen's edges, each drawn.
     let tree = d.tree()?;
-    libuitest::desktop::expect_desktop(&serde_json::json!({"windows": [], "buttons": []}),
+    libuitest::desktop::expect_desktop(&libjson::json!({"windows": [], "buttons": []}),
         &libuitest::desktop_snapshot(&tree)?)?;
     let (w, h) = (i64::from(d.width), i64::from(d.height));
     for key in ["taskbar", "appbar"] {
@@ -457,17 +457,17 @@ pub fn chrome() -> CaseResult {
     let tree = d.tree()?;
     let snapshot = libuitest::desktop_snapshot(&tree)?;
     let [lower, upper] = [&snapshot["windows"][0], &snapshot["windows"][1]];
-    libuitest::desktop::expect_desktop(&serde_json::json!({"windows": [
+    libuitest::desktop::expect_desktop(&libjson::json!({"windows": [
         {"owner": a.child.pid, "focused": false, "minimized": false},
         {"owner": b.child.pid, "focused": true, "minimized": false}]}), &snapshot)?;
-    let rect = |row: &serde_json::Value, field: &str| -> Result<[i32; 4], String> {
+    let rect = |row: &libjson::Value, field: &str| -> Result<[i32; 4], String> {
         row[field].as_array().filter(|r| r.len() == 4)
             .map(|r| core::array::from_fn(|i| r[i].as_i64().unwrap_or(i64::MIN) as i32))
             .ok_or_else(|| format!("desktop window {field} missing: {row}"))
     };
     let at = |x: i32, y: i32| s.pixel(x, y);
     // A spot in a title bar left of its centred title, one bar height in from the frame's edge.
-    let title_spot = |row: &serde_json::Value| -> Result<(i32, i32), String> {
+    let title_spot = |row: &libjson::Value| -> Result<(i32, i32), String> {
         let [x, y, _, h] = rect(row, "title_bar")?;
         Ok((x + h, y + h / 2))
     };
@@ -475,7 +475,7 @@ pub fn chrome() -> CaseResult {
     // The lower window's spot must be clear of the upper window and its shadow.
     let paint: Vec<i64> = tree.children.iter().find(|n| n.key == format!("window-{}", b.id))
         .and_then(|n| n.value["paint"].as_array())
-        .map(|r| r.iter().filter_map(serde_json::Value::as_i64).collect()).unwrap_or_default();
+        .map(|r| r.iter().filter_map(libjson::Value::as_i64).collect()).unwrap_or_default();
     let (px, py) = (i64::from(lower_spot.0), i64::from(lower_spot.1));
     check(paint.len() == 4 && !(px >= paint[0] && px < paint[0] + paint[2] && py >= paint[1] && py < paint[1] + paint[3]),
         &format!("the lower title bar's spot {lower_spot:?} lies under the upper window's paint {paint:?}"))?;
@@ -1171,7 +1171,7 @@ fn desktop_reference(scale: u32) -> CaseResult {
         check(tree.root.bounds == [0, 0, i64::from(target.width), i64::from(target.height)],
             &format!("desktop {:?} is not the {}x{} reference mode", tree.root.bounds, target.width, target.height))?;
         let snapshot = libuitest::desktop_snapshot(&tree)?;
-        libuitest::desktop::expect_desktop(&serde_json::json!({
+        libuitest::desktop::expect_desktop(&libjson::json!({
             "windows": [
                 {"title": "WM client 11", "owner": a.child.pid, "focused": false, "minimized": false},
                 {"title": "WM client 23", "owner": b.child.pid, "focused": true, "minimized": false}],

@@ -21,7 +21,7 @@ use breenix_logo::{self as logo, Frame, Milestone, PixelFormat, Surface};
 use core::fmt::Write;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
-use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
+use console_font::{FontWeight, RasterHeight};
 use spin::Mutex;
 
 // ---------------------------------------------------------------------------
@@ -624,11 +624,12 @@ impl Look {
         let mut x = width / 2 - text.len() as i32 * glyph_width / 2;
         let bpp = self.layout.bytes_per_pixel;
         for c in text.chars() {
-            let Some(glyph) = get_raster(c, FontWeight::Regular, size).or_else(|| get_raster('?', FontWeight::Regular, size))
+            let Some(glyph) = console_font::glyph(c, FontWeight::Regular, size)
+                .or_else(|| console_font::glyph('?', FontWeight::Regular, size))
             else {
                 continue;
             };
-            for (dy, glyph_row) in glyph.raster().iter().enumerate() {
+            for (dy, glyph_row) in glyph.rows().enumerate() {
                 let y = top + dy as i32;
                 if y < rows.start as i32 || y >= rows.end as i32 {
                     continue;

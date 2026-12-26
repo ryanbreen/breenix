@@ -3,7 +3,7 @@
 
 use breenix_suite::suite::{case, category, suite, CaseError, CaseResult, Suite};
 use libbreenix::{crypto::sha256::sha256, errno::Errno, error::Error, io, process, types::OwnedFd};
-use serde_json::Value;
+use libjson::Value;
 use std::ffi::{c_void, CString};
 use std::fs::{self, File};
 use std::io::Read;
@@ -86,7 +86,7 @@ fn run(path: &str, args: &[String], capture: bool) -> Result<(i32, Vec<u8>), Cas
 
 fn expectations() -> Result<Value, CaseError> {
     let path = format!("{FIXTURE}/corpus/expect.json");
-    serde_json::from_slice(&fs::read(path).map_err(fail)?).map_err(fail)
+    libjson::from_slice(&fs::read(path).map_err(fail)?).map_err(fail)
 }
 fn compile(entry: &Value, output: &str) -> CaseResult {
     let input = entry["input"].as_str().ok_or_else(|| fail("missing input"))?;

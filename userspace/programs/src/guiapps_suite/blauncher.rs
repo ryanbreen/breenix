@@ -9,7 +9,7 @@ pub fn open() -> CaseResult {
             let name = fields.next().ok_or("catalog name missing")?;
             let description = fields.next().ok_or("catalog description missing")?;
             let mode = fields.next().ok_or("catalog mode missing")?;
-            Ok(serde_json::json!({"name": name, "description": description, "mode": mode}))
+            Ok(libjson::json!({"name": name, "description": description, "mode": mode}))
         }).collect::<Result<_, &str>>()?;
     if rows.is_empty() { return Err("shipped catalog is empty".into()); }
     let mut t = App::hotkey(&[libbreenix::input::key::LEFT_SUPER, libbreenix::input::key::LEFT_SUPER], "\u{1}Launcher")?;
@@ -29,7 +29,7 @@ pub fn no_results() -> CaseResult {
     std::fs::write("/tmp/blauncher-empty", "Alpha\tFirst\tgui\t/bin/a\n").map_err(|e| e.to_string())?;
     let mut t = App::launch(&[b"/usr/bin/blauncher", b"--catalog", b"/tmp/blauncher-empty"], "\u{1}Launcher")?;
     t.type_text("missing")?;
-    t.wait_node("apps", |v| v["rows"] == serde_json::json!([]) && v["empty"] == "No matches")?;
+    t.wait_node("apps", |v| v["rows"] == libjson::json!([]) && v["empty"] == "No matches")?;
     Ok(t.finish()?)
 }
 
@@ -51,7 +51,7 @@ pub fn launch_gui() -> CaseResult {
     use breenix_suite::suite::control::observations::during;
     const ACK: &str = "/usr/libexec/breenix/ack-app_test";
     let nonce = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos());
-    let expected = serde_json::json!([ACK, "--window", "Ack", "a", "b c", "--nonce", nonce]);
+    let expected = libjson::json!([ACK, "--window", "Ack", "a", "b c", "--nonce", nonce]);
     let _ = during("launcher-ack-unlink", || std::fs::remove_file("/tmp/ack-app.jsonl"));
     during("launcher-catalog-write", || {
         std::fs::write("/tmp/blauncher-gui", format!("Ack\tFixture\tgui\t{ACK}\t--window\tAck\ta\tb c\t--nonce\t{nonce}\n"))
@@ -63,7 +63,7 @@ pub fn launch_gui() -> CaseResult {
     let records = during("launcher-ack-read", || std::fs::read_to_string("/tmp/ack-app.jsonl")).map_err(|e| e.to_string())?;
     let lines: Vec<_> = records.lines().collect();
     if lines.len() != 1 { return Err(format!("expected one acknowledgment: {records:?}").into()); }
-    let record: serde_json::Value = serde_json::from_str(lines[0]).map_err(|e| e.to_string())?;
+    let record: libjson::Value = libjson::from_str(lines[0]).map_err(|e| e.to_string())?;
     if record["argv"] != expected {
         return Err(format!("unexpected acknowledgment: {record}").into());
     }

@@ -4,6 +4,7 @@ use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
     queue::{OutputQueues, Transport},
+    sheets::{self, Sheets},
     wire::{self, DrawOp, Message, Presence, MAX_POINTS},
 };
 use std::cell::OnceCell;
@@ -26,8 +27,11 @@ pub struct Model {
     pub canvas: Canvas,
     pub status: String,
     pub id: Option<u8>,
-    /// Who began a new drawing, and the one before it, for the app to keep.
-    pub cleared: Option<(u8, Canvas)>,
+    /// Who began a new drawing, and the one before it, for the app to keep: each one since the app last took
+    /// them, for several can come at once.
+    pub cleared: Vec<(u8, Canvas)>,
+    /// Which drawing the operations so far were for, as the host tells it.
+    sheets: Sheets,
     /// `whole`, where it is not `canvas`, until either changes.
     ahead: OnceCell<Option<Canvas>>,
     width: usize,
@@ -53,7 +57,8 @@ impl Model {
             canvas,
             status: String::new(),
             id: if role == "host" { Some(0) } else { None },
-            cleared: None,
+            cleared: Vec::new(),
+            sheets: Sheets::default(),
             ahead: OnceCell::new(),
             width,
             height,
@@ -122,6 +127,10 @@ impl Model {
                 self.disconnect("disconnected");
                 return Ok(());
             }
+            Message::Refused { local, reason } if reason == sheets::REPLACED => {
+                let op = self.peer.submission(*local).and_then(|s| s.op.as_ref());
+                if let (Some(me), Some(op)) = (self.id, op) { self.sheets.takes(me, op); }
+            }
             _ => {}
         }
         let apply = match &msg { Message::Apply { peer, op, .. } => Some((*peer, op.clone())), _ => None };
@@ -129,13 +138,26 @@ impl Model {
         let replay = end || matches!(msg, Message::Apply { op: DrawOp::Undo, .. });
         self.ahead.take();
         self.peer.receive(msg).map_err(|_| "protocol")?;
+        // The drawing that a new one replaces, with what this user did to it that the host will not take any more.
+        let mut old = None;
+        if let Some((peer, op)) = &apply {
+            let clears = *op == DrawOp::Clear && self.state != "syncing";
+            let sent = if clears && Some(*peer) != self.id { self.waiting() } else { Vec::new() };
+            self.sheets.takes(*peer, op);
+            if clears {
+                let taken: BTreeSet<u32> = self.waiting().into_iter().map(|(local, _)| local).collect();
+                let mut before = self.canvas.clone();
+                for (_, op) in sent.iter().filter(|(local, _)| !taken.contains(local)) { draw(&mut before, op); }
+                old = Some((*peer, before));
+            }
+        }
         if self.state == "syncing" {
             // It is drawn once, when all of it is here.
         } else if replay {
             self.replay()?;
             self.complete |= end;
-        } else if let Some((peer, op)) = apply {
-            if op == DrawOp::Clear { self.cleared = Some((peer, self.canvas.clone())); }
+        } else if let Some((_, op)) = apply {
+            self.cleared.extend(old);
             draw(&mut self.canvas, &op);
         }
         Ok(())
@@ -158,17 +180,25 @@ impl Model {
     /// save writes, and what would be lost with the session.
     pub fn whole(&self) -> &Canvas { self.ahead.get_or_init(|| self.with_waiting()).as_ref().unwrap_or(&self.canvas) }
     fn with_waiting(&self) -> Option<Canvas> {
-        let waiting = self.peer.waiting();
+        let waiting = self.waiting();
         if waiting.is_empty() { return None; }
-        if waiting.iter().any(|(_, op)| **op == DrawOp::Undo) {
+        if waiting.iter().any(|(_, op)| *op == DrawOp::Undo) {
             let mut log = self.peer.log().to_vec();
-            for (local, op) in waiting { log.push(Message::Apply { global: log.len() as u64 + 1, peer: self.id?, local, op: op.clone() }); }
+            for (local, op) in waiting { log.push(Message::Apply { global: log.len() as u64 + 1, peer: self.id?, local, op }); }
             return self.drawn(&log);
         }
         let mut canvas = self.canvas.clone();
-        for (_, op) in waiting { draw(&mut canvas, op); }
+        for (_, op) in waiting { draw(&mut canvas, &op); }
         Some(canvas)
     }
+    /// What this user did that the host has not answered yet, without what it will refuse: the rest of what
+    /// was for a drawing that somebody replaced.
+    fn waiting(&self) -> Vec<(u32, DrawOp)> {
+        let (me, mut sheets) = (self.id.unwrap_or(0), self.sheets.clone());
+        self.peer.waiting().into_iter().filter(|(_, op)| sheets.takes(me, op)).map(|(local, op)| (local, op.clone())).collect()
+    }
+    /// Whether this user began a new drawing that the host has not cleared for yet.
+    pub fn begins(&self) -> bool { self.peer.waiting().iter().any(|(_, op)| **op == DrawOp::Clear) }
     pub fn undo_depth(&self) -> usize {
         libcollab::live_ops(self.peer.log())
             .iter()
@@ -186,7 +216,7 @@ impl Model {
         };
         self.pointers.clear();
         // The host will not answer any more, and the drawing is this user's own now.
-        let waiting: Vec<_> = self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect();
+        let waiting = self.waiting();
         self.ahead.take();
         self.peer.disconnect();
         for (local, op) in waiting { self.log_alone(local, op); }
@@ -471,6 +501,15 @@ impl Core {
             };
             self.submit(segment);
         }
+    }
+    /// Begin a new drawing with a picture on it, or with none. Whoever begins one at the same moment, everybody
+    /// gets one of the two whole.
+    pub fn begin(&mut self, picture: Vec<DrawOp>) {
+        self.submit(DrawOp::Clear);
+        // A host clears at once, and its app has kept what it cleared.
+        if self.host.is_some() { self.model.cleared.pop(); }
+        if picture.is_empty() { return; }
+        self.submit_stroke([sheets::opening(0)].into_iter().chain(picture).collect());
     }
     pub fn submit(&mut self, op: DrawOp) -> u32 {
         let id = self.model.peer.submit(op.clone());

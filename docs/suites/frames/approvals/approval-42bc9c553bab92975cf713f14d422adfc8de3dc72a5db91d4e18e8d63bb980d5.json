@@ -1,0 +1,17 @@
+{
+  "candidates": "c0af3be9ddf53fced6636adb55794a125f1f2e037366e9ed8621ab4dc73937ca",
+  "by": "agent",
+  "entries": [
+    {
+      "suite": "breengel",
+      "case": "panel/kernel-screens",
+      "checkpoint": "intent",
+      "mode": "2560x1600",
+      "sha256": "9bdf342c737b6aea17b0466bae885fc01168333f8b7425297c8b92061106d1f9",
+      "verdict": "approve",
+      "decided_at": "2026-12-26T11:29:03-05:00",
+      "evidence": "Recorded again because the console font changed to libs/console-font. The case passed in an ARM64 QEMU boot at 76fa716e2cfc1f3fdaf910b420f403cc6027d23d. 4096000 of 4096000 pixels equal the frame that tests/console_fixed_picture_test.py renders on the host with the same console renderer and inputs. Looked at by the agent: the text is upright, whole, and in the new font, with nothing else on the picture.",
+      "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help."
+    }
+  ]
+}

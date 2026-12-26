@@ -1,4 +1,4 @@
-use serde_json::Value;
+use libjson::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,7 @@ fn markers(value: &Value, found: &mut Vec<String>) {
 #[test]
 fn boot_markers_are_preserved_in_bwm_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let catalog: Value = serde_json::from_slice(&fs::read(root.join("docs/boot-path.json")).unwrap()).unwrap();
+    let catalog: Value = libjson::from_slice(&fs::read(root.join("docs/boot-path.json")).unwrap()).unwrap();
     let mut expected = Vec::new();
     markers(&catalog, &mut expected);
     assert!(!expected.is_empty(), "no bwm markers found in boot catalog");

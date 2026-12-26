@@ -12,7 +12,7 @@ class LaunchOutcome(unittest.TestCase):
     def test_system_check_completes_before_clean_close(self):
         with tempfile.TemporaryDirectory(prefix='desktop-outcome-') as tmp:
             path = Path(tmp)
-            (path / 'Cargo.toml').write_text(f'[package]\nname="desktop-outcome"\nversion="0.0.0"\nedition="2021"\n[dependencies]\nserde_json="1.0"\n[[bin]]\nname="desktop-outcome"\npath={str(ROOT / "tests/fixtures/desktop_launch_outcome.rs")!r}\n')
+            (path / 'Cargo.toml').write_text(f'[package]\nname="desktop-outcome"\nversion="0.0.0"\nedition="2021"\n[dependencies]\nlibjson={{path="{ROOT}/libs/libjson"}}\n[[bin]]\nname="desktop-outcome"\npath={str(ROOT / "tests/fixtures/desktop_launch_outcome.rs")!r}\n')
             result = subprocess.run(['cargo', 'run', '--offline', '--quiet',
                                      '--manifest-path', str(path / 'Cargo.toml')],
                                     env=dict(os.environ, CARGO_BUILD_JOBS='1', RUSTFLAGS='-Dwarnings'),

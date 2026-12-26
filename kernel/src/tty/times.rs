@@ -3,7 +3,8 @@
 //!
 //! A read by the terminal's user moves the access time, and a write to the terminal
 //! moves the modification time. Echo, kernel messages, and what the other end of a
-//! pseudo-terminal does move neither. The times are whole seconds, and a second is
+//! pseudo-terminal does move neither. A write is a change of the status too, so it
+//! moves that time as well (POSIX write). The times are whole seconds, and a second is
 //! stored once, so a busy terminal writes this memory once a second.
 use crate::console::vt::VT_COUNT;
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -32,6 +33,20 @@ pub static SEAT: Times = Times::unused();
 /// Virtual terminal `number`, counted from 1.
 pub fn vt(number: usize) -> Option<&'static Times> {
     VTS.get(number.checked_sub(1)?)
+}
+
+/// A read of virtual terminal `number` took bytes or an end of file.
+pub fn vt_was_read(number: usize) {
+    if let Some(times) = vt(number) {
+        times.was_read();
+    }
+}
+
+/// A write put `bytes` bytes on virtual terminal `number`.
+pub fn vt_was_written(number: usize, bytes: usize) {
+    if let Some(times) = vt(number).filter(|_| bytes != 0) {
+        times.was_written();
+    }
 }
 
 fn stamp(time: &AtomicI64) {
@@ -63,7 +78,6 @@ impl Times {
     pub fn begin(&self) {
         self.was_read();
         self.was_written();
-        self.was_changed();
     }
 
     pub fn was_read(&self) {
@@ -72,22 +86,24 @@ impl Times {
 
     pub fn was_written(&self) {
         stamp(&self.written);
+        self.was_changed();
     }
 
-    /// The owner, group, or mode is another one.
+    /// The owner, group, or mode is another one, or the terminal was written.
     pub fn was_changed(&self) {
         stamp(&self.changed);
     }
 
-    /// A write is a change of the status too (POSIX write).
     pub fn shown(&self) -> Shown {
         let boot = since_boot();
-        let or_boot = |time: i64, boot| if time == 0 { boot } else { time };
-        let written = self.written.load(Relaxed);
+        let or_boot = |time: &AtomicI64, boot| match time.load(Relaxed) {
+            0 => boot,
+            time => time,
+        };
         Shown {
-            accessed: or_boot(self.read.load(Relaxed), boot.accessed),
-            modified: or_boot(written, boot.modified),
-            changed: or_boot(self.changed.load(Relaxed).max(written), boot.changed),
+            accessed: or_boot(&self.read, boot.accessed),
+            modified: or_boot(&self.written, boot.modified),
+            changed: or_boot(&self.changed, boot.changed),
         }
     }
 }

@@ -82,11 +82,11 @@ mod fs {
     #[allow(dead_code)]
     #[path = ATTRS_PATH]
     pub mod attrs;
-    // The fixture opens no device; the lseek and vector arms match these.
+    // The lseek and vector arms match these.
     #[allow(dead_code)]
     pub mod devfs {
         #[derive(Clone, Copy)]
-        pub enum DeviceType { Kmsg, Null }
+        pub enum DeviceType { Kmsg, Null, Rtc }
         impl DeviceType {
             pub fn seek(self, _: i32) -> Result<u64, i32> { unreachable!() }
         }
@@ -343,19 +343,27 @@ mod syscall {
             descriptor_entry(fd)
         }
     }
-    // The fixture opens no device, so no descriptor selects these arms.
+    // The one device call here is readv(2) of the clock, which has one record.
     pub mod device_io {
-        use super::iovec_range::IoVec;
-        use crate::ipc::fd::FileDescriptor;
-        pub(in crate::syscall) enum Target {}
+        use super::iovec_range::{vector_prefix, IoVec};
+        use crate::{fs::devfs::DeviceType, ipc::fd::FileDescriptor};
+        pub(in crate::syscall) enum Target { Device(DeviceType) }
+        thread_local!(pub static RECORDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         impl Target {
             pub(in crate::syscall) fn of(_: &FileDescriptor) -> Option<Self> { None }
-            pub(in crate::syscall) fn access(&self, _: i64, _: bool) -> Result<(), u64> { match *self {} }
+            pub(in crate::syscall) fn access(&self, _: i64, _: bool) -> Result<(), u64> { unreachable!() }
             pub(in crate::syscall) fn write(
                 &self, _: u64, _: usize, _: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
-            ) -> Result<u64, u64> { match *self {} }
-            pub(in crate::syscall) fn read(&self, _: &FileDescriptor, _: u64, _: &[IoVec], _: usize) -> Result<u64, u64> {
-                match *self {}
+            ) -> Result<u64, u64> { unreachable!() }
+            pub(in crate::syscall) fn read(
+                &self, _: &FileDescriptor, _: u64, vectors: &[IoVec], len: usize,
+            ) -> Result<u64, u64> {
+                let Self::Device(DeviceType::Rtc) = self else { unreachable!() };
+                assert_eq!(RECORDS.replace(RECORDS.get() - 1), 1, "a second read would wait");
+                for (address, span) in vector_prefix(vectors, len.min(8)) {
+                    unsafe { core::ptr::copy(b"\x90\x01\0\0\0\0\0\x07"[span.clone()].as_ptr(), address as *mut u8, span.len()) };
+                }
+                Ok(len.min(8) as u64)
             }
         }
         pub(in crate::syscall) fn deliver(_: &[IoVec], _: &[u8]) -> Result<u64, u64> { unreachable!() }
@@ -674,6 +682,26 @@ fn vector_read_keeps_one_file_and_advances_only_its_cursor() {
     assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(0));
     DESCRIPTOR.with(|slot| slot.replace(Some(original)));
     assert_eq!(syscall::calls::sys_lseek(3, 0, SEEK_CUR), SyscallResult::Ok(4));
+}
+
+/// rtc(4): a read gives one long. Its bytes go to the buffers in turn, and the buffers
+/// after the first do not each wait for another interrupt.
+#[test]
+fn vector_read_of_the_clock_takes_one_record() {
+    use syscall::device_io::RECORDS;
+    let clock = FileDescriptor::new(FdKind::Device(fs::devfs::DeviceType::Rtc), 0);
+    DESCRIPTOR.with(|slot| slot.replace(Some(clock)));
+    let mut a = [0u8; 4];
+    let mut b = [0u8; 4];
+    let vectors = [
+        UserVector { base: a.as_mut_ptr() as u64, len: 4 },
+        UserVector { base: b.as_mut_ptr() as u64, len: 4 },
+    ];
+    RECORDS.set(1);
+    assert_eq!(syscall::iovec::sys_readv(3, vectors.as_ptr() as u64, 2), SyscallResult::Ok(8));
+    assert_eq!((a, b, RECORDS.get()), ([0x90, 1, 0, 0], [0, 0, 0, 7], 0));
+    let none = [UserVector { base: 0, len: 0 }];
+    assert_eq!(syscall::iovec::sys_readv(3, none.as_ptr() as u64, 1), SyscallResult::Ok(0));
 }
 
 #[test]
