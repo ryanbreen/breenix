@@ -89,8 +89,8 @@ impl Resize {
         } else if matches!(self.edge, Edge::Bottom | Edge::BottomLeft | Edge::BottomRight) {
             height = height.min(screen_h as i32 - px(look.appbar_height) - y).max((116 * scale) as i32);
         }
-        ((width - px(2 * look.border_width)).clamp(1, 4096) as u32,
-         (height - px(look.title_bar_height + 2 * look.border_width)).clamp(1, 4096) as u32)
+        ((width - px(2 * look.border_width)).max(1) as u32,
+         (height - px(look.title_bar_height + 2 * look.border_width)).max(1) as u32)
     }
 }
 

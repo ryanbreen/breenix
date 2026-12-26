@@ -26,7 +26,7 @@ impl GpuCore {
             width,
             height,
             bytes_per_pixel: 4,
-            stride_bytes: width * 4,
+            stride_bytes: screen::pitch(width),
             // B8G8R8A8: opaque.
             reserved: 0xff,
             bgr: true,
@@ -41,7 +41,7 @@ impl GpuCore {
         if let Some((width, height)) = screen::geometry() {
             layout.width = width;
             layout.height = height;
-            layout.stride_bytes = width * 4;
+            layout.stride_bytes = screen::pitch(width);
             layout.font = Font::for_display(width, height);
         }
         layout

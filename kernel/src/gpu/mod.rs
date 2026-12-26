@@ -73,6 +73,8 @@ use crate::gk208::timing::{Submit as SubmitTrace, submit_cost::Phase as SubmitPh
 mod present_answers;
 pub(crate) mod rows;
 mod display;
+#[cfg(target_arch = "aarch64")]
+mod host_mode;
 mod text_mode;
 mod progress;
 mod retire;
@@ -718,6 +720,19 @@ struct Core {
 // ---------------------------------------------------------------------------------------
 // Initialisation and the profile.
 
+/// The mode QEMU's launcher asks for, in place of the panel's 2560x1600. The device's own
+/// GET_DISPLAY_INFO follows the host window, so it is not asked: a boot that names no mode is
+/// 2560x1600 whatever window it has.
+#[cfg(target_arch = "aarch64")]
+pub fn host_mode() -> Option<abi::Mode> {
+    // Only QEMU's machine has the fw_cfg device.
+    if !crate::platform_config::is_qemu() { return None; }
+    let text = crate::drivers::fw_cfg::read_string("opt/breenix/resolution")?;
+    let mode = host_mode::parse(&text);
+    if mode.is_none() { crate::serial_println!("[gpu] fw_cfg resolution invalid: {:?}", text); }
+    mode
+}
+
 /// Find and initialise the virtio-gpu PCI device (QEMU's virtio-gpu-gl-pci, or Parallels'
 /// virtio-gpu when the launcher selects the core), read its profile, and route its
 /// interrupts. Called once from driver initialisation; an absent or failing device leaves
@@ -752,6 +767,12 @@ pub fn init() {
             arch::configure_irq(&dev);
             core.queue_size = dev.queue_size();
             core.dev = Some(Device::Virgl(dev));
+            if let Some(mode) = host_mode().filter(|m| m.width.max(m.height) <= core.caps.max_width) {
+                core.display.modes = alloc::vec![display::PANEL_MODES[0], mode].into();
+                let screens = u64::from(mode.width) * u64::from(mode.height) * 4 * 12;
+                quota::LARGE_SCREEN.store(screens.saturating_sub(MEMORY_QUOTA), Ordering::Release);
+                crate::serial_println!("[gpu] display {}x{} at scale {} (from fw_cfg)", mode.width, mode.height, mode.scale);
+            }
         }
         Err(e) => {
             core.status = abi::status::NO_DEVICE;

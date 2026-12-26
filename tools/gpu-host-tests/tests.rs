@@ -270,6 +270,24 @@ fn suite_backend_values_are_backend_specific() {
     assert!(backend_values(99).is_none());
 }
 
+#[path = "../../kernel/src/gpu/host_mode.rs"]
+mod host_mode;
+
+#[test]
+fn the_launchers_resolution_becomes_a_mode() {
+    let sides = |text| host_mode::parse(text).map(|m| (m.width, m.height, m.scale));
+    assert_eq!(sides("4112x2516@2"), Some((4112, 2516, 2)));
+    assert_eq!(sides("2560x1408@1"), Some((2560, 1408, 1)));
+    // Without a scale, that of the panel's own mode of the width.
+    assert_eq!(sides("2560x1600"), Some((2560, 1600, 2)));
+    assert_eq!(sides("1728x1080"), Some((1728, 1080, 1)));
+    assert_eq!(sides("1280x1024@2"), Some((1280, 1024, 2)));
+    // A side that no window can have, one too small for the login card at its scale, a scale the desktop has no size for, and no mode.
+    for text in ["8193x1600@2", "2560x100@2", "640x480@2", "1278x1024@2", "1280x1022@2", "2560x1600@3", "2560x1600@0", "2560x1600@", "2560", "x", "", "-1x800"] {
+        assert_eq!(sides(text), None, "{text}");
+    }
+}
+
 #[path = "../../kernel/src/gpu/text_mode.rs"]
 mod text_mode;
 

@@ -28,6 +28,7 @@ class DevVmTest(unittest.TestCase):
         shutil.copyfile(Path(__file__).with_name('devvm_launcher.py'), launcher)
         launcher.chmod(0o700)
         self.enterContext(patch.object(devvm, 'LAUNCHER', launcher))
+        self.screen = self.enterContext(patch.object(devvm.mac_screen, 'window_resolution', return_value=None))
 
     def test_relative_base_stays_absolute_in_connections(self):
         vm = devvm.DevVm(os.path.relpath(self.vm.base))
@@ -45,6 +46,27 @@ class DevVmTest(unittest.TestCase):
                 self.assertRaisesRegex(OSError, 'at launch'):
             devvm.start(self.vm)
         self.assertFalse(lock.exists())
+
+    def test_the_window_fills_the_screen_unless_a_size_is_named(self):
+        def launched(**options):
+            with patch.object(self.vm, 'processes', return_value=[]), \
+                    patch.object(devvm.subprocess, 'Popen', side_effect=OSError('at launch')) as popen, \
+                    self.assertRaisesRegex(OSError, 'at launch'):
+                devvm.start(self.vm, **options)
+            command = popen.call_args.args[0]
+            return command[command.index('--resolution') + 1] if '--resolution' in command else None
+
+        self.assertIsNone(launched())  # A screen that cannot be read leaves the guest its own size.
+        self.screen.return_value = '3456x2050@2'
+        self.assertEqual(launched(), '3456x2050@2')
+        self.assertEqual(launched(resolution='2560x1600'), '2560x1600')
+        self.assertIsNone(launched(display=False))
+
+    def test_a_resolution_has_a_pixel_for_each_of_the_screens(self):
+        self.assertEqual(devvm.mac_screen.resolution(2056, 1258, 2), '4112x2516@2')
+        self.assertEqual(devvm.mac_screen.resolution(1920.0, 1023.0, 1.0), '1920x1023@1')
+        self.assertIsNone(devvm.mac_screen.resolution(1920, 1023, 1.5))
+        self.assertIsNone(devvm.mac_screen.resolution(0, 0, 2))
 
     def test_live_queue_blocks_a_second_start_and_stop_cancels_it(self):
         vm = self.vm

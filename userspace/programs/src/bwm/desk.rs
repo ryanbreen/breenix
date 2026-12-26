@@ -141,10 +141,10 @@ impl Window {
         Place { x: self.x, y: self.y, size: (self.content_width() as u32, self.content_height() as u32) }
     }
 
-    /// The place that fills the room between the bars. A window is at most 4,096 pixels a side.
+    /// The place that fills the room between the bars. A window is at most 8,192 pixels a side.
     pub(super) fn full(&self) -> Place {
         let work = ui().layout.work;
-        let size = |room: usize, chrome: usize| room.saturating_sub(chrome).clamp(1, 4096) as u32;
+        let size = |room: usize, chrome: usize| room.saturating_sub(chrome).max(1) as u32;
         Place { x: work.x, y: work.y, size: (size(work.width, self.width - self.content_width()),
             size(work.height, self.height - self.content_height())) }
     }

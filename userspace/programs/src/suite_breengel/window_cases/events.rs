@@ -868,12 +868,12 @@ fn events_malformed_write() -> CaseResult {
     let mut zero_height = ev(kind::RESIZE_REQUESTED);
     zero_height.width = 32;
     let mut too_wide = zero_width;
-    too_wide.width = 4097;
+    too_wide.width = 8193;
     let mut too_tall = zero_height;
-    too_tall.height = 4097;
+    too_tall.height = 8193;
     let cases = [
         ("resize width 0", zero_width), ("resize height 0", zero_height),
-        ("resize width 4097", too_wide), ("resize height 4097", too_tall),
+        ("resize width 8193", too_wide), ("resize height 8193", too_tall),
         ("kind 0", ev(0)), ("first unassigned kind", ev(kind::LAST + 1)), ("FontChanged, which Breengel makes", ev(kind::FONT_CHANGED)),
         ("Resized, which the kernel makes", ev(kind::RESIZED)),
         ("ResizeFailed, which the kernel makes", ev(kind::RESIZE_FAILED)), ("CompositorChanged, which the kernel makes", ev(kind::COMPOSITOR_CHANGED)),

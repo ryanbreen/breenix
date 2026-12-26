@@ -14,6 +14,11 @@ use crate::tracing::providers::gpu::{gauge, GPU_RESOURCE_BYTES};
 
 use super::{with_core, EINVAL, ENODEV, ENOMEM, MEMORY_QUOTA};
 
+/// What a screen larger than 2560x1600 adds to the quota, which then holds 12 screens as it does
+/// at that size. bwm has three and its atlases, and a window that fills the screen has two, and
+/// two more while it changes size.
+pub(super) static LARGE_SCREEN: AtomicU64 = AtomicU64::new(0);
+
 /// One process's charged bytes: everything the quota limits, and the part of it that is
 /// `SUBMIT`'s copies and vertex storage (`COUNTERS.copy_bytes`; the rest is `resource_bytes`).
 #[derive(Default)]
@@ -47,7 +52,7 @@ impl QuotaCharge {
         quota
             .held
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                held.checked_add(bytes).filter(|&total| total <= MEMORY_QUOTA)
+                held.checked_add(bytes).filter(|&total| total <= MEMORY_QUOTA + LARGE_SCREEN.load(Ordering::Acquire))
             })
             .ok()?;
         if copy {

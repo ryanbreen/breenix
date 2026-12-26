@@ -1069,7 +1069,7 @@ Application-frame gaps do not define the device period.
 - Window ids, commit ids, composite serials and input serials are 64-bit, start at 1 and are never reused
   within a boot. Every live window operation on a destroyed id is ENOENT, including GPU
   ACQUIRE without publishing a buffer. Retired ops 14/21 remain ENOSYS: they no longer resolve ids.
-- A window is 1 to 4,096 pixels on each side (EINVAL outside). A title is valid UTF-8 of at most 64 bytes
+- A window is 1 to 8,192 pixels on each side (EINVAL outside). A title is valid UTF-8 of at most 64 bytes
   (EINVAL otherwise) and is stored and listed byte for byte. A process may own at most 16 windows; the
   seventeenth `CREATE` is EAGAIN and leaves the first sixteen unaffected.
 - A new window's buffers are all zero. `LIST` reports registered windows only; `DESTROY` removes a window <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
@@ -1400,7 +1400,7 @@ example is `LAST + 1` (23 after DragEnded), as required by W12.
 
 <!-- claim-lint:ok: Normative request validation specified by coordinator B41 and #2312. -->
 - `WRITE_EVENTS` (compositor only) queues events on one window's ring of 64. A kind outside 1 to 22, the kind
-  Breengel makes (`FontChanged`), a kind the kernel makes (`Resized`, `ResizeFailed`, `CompositorChanged`), a `ResizeRequested` whose width or height is outside 1 to 4,096 (section 17.2) or a
+  Breengel makes (`FontChanged`), a kind the kernel makes (`Resized`, `ResizeFailed`, `CompositorChanged`), a `ResizeRequested` whose width or height is outside 1 to 8,192 (section 17.2) or a
   `text_len` above 240 is EINVAL, and nothing in that call is delivered.
   Writing to a destroyed window is ENOENT.
   The unassigned-kind refusal example is `event_kind::LAST + 1`, following W12;

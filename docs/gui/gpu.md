@@ -779,7 +779,8 @@ rests on host-side evidence that the gate checks, recorded with every run:
 ### 1.7 Display modes, HiDPI and present
 
 - **Modes.** Every target offers 1280×800 (scale 1) and 2560×1600 (scale 2); `MODES` lists them with the
-  device's own maximum. The `gpu` suite tests both. Every GUI suite boot uses 2560×1600 at scale 2, and
+  device's own maximum. The development VM's launcher can ask for another mode in place of the second, in
+  fw_cfg's `opt/breenix/resolution`; no suite boot does. The `gpu` suite tests both. Every GUI suite boot uses 2560×1600 at scale 2, and
   1280×800 stays a tested mode (ruling R4). The mode is chosen by the guest (the scanout resource or screen
   target it creates); host window scaling is outside the guest's view and outside every claim.
 - **Scale.** The scale factor is published with the mode. BreenGL lays out in logical units and multiplies by
