@@ -178,12 +178,15 @@ fn kernel_main(boot_info: &'static mut bootloader_api::BootInfo) -> ! {
 
     // Get framebuffer and complete logger initialization
     log::info!("Setting up framebuffer...");
-    let framebuffer = boot_info.framebuffer.as_mut().unwrap();
-    let frame_buffer_info = framebuffer.info().clone();
-    let raw_frame_buffer = framebuffer.buffer_mut();
-
-    // Complete logger initialization with framebuffer
-    logger::init_framebuffer(raw_frame_buffer, frame_buffer_info);
+    match boot_info.framebuffer.as_mut() {
+        Some(framebuffer) => {
+            let info = framebuffer.info();
+            // Complete logger initialization with framebuffer
+            logger::init_framebuffer(framebuffer.buffer_mut(), info);
+        }
+        // The machine has no screen: the log and the console are the serial port's.
+        None => logger::init_without_screen(),
+    }
 
     log::info!("Initializing kernel systems...");
 

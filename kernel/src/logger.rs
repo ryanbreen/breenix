@@ -248,3 +248,9 @@ pub fn init_framebuffer(buffer: &'static mut [u8], info: bootloader_api::info::F
 
     log::info!("Logger fully initialized - output to both framebuffer and serial");
 }
+
+/// Complete initialization on a machine whose firmware gives no framebuffer.
+pub fn init_without_screen() {
+    COMBINED_LOGGER.fully_ready();
+    log::info!("Logger fully initialized - no framebuffer, output to serial");
+}
