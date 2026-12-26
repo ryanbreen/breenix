@@ -316,6 +316,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     if seen(l.people) { app.draw_people(fb, theme); }
     // The tabs name the drawings, and the row below says what last happened to the one in front, with the zoom at its end.
     if seen(l.tabs) { app.draw_tabs(fb, theme); }
+    shapes::fill_rect(fb, l.view.x, l.tabs.bottom(), l.view.w, r.y - l.tabs.bottom(), side);
     if seen(l.status) { app.draw_status(fb, theme); }
     if seen(l.zoom_control()) { app.draw_zoom(fb, font.as_mut(), theme, (strong, quiet)); }
     if app.panel.is_open() { app.draw_popover(fb, theme); }

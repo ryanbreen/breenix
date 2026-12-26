@@ -5,10 +5,9 @@ use super::{libgfx, Color, Rect, Surface, Theme};
 use libbui::{drawing, text, tree::{Flag, Node, Role}, widget::{file_browser::icons::{self, mix, Icon, Palette}, scroll_bar::ScrollBar, scroll_view::ScrollView}, InputState};
 use serde_json::{json, Value};
 
-/// An avatar, how far the next one lies over it, and the edge that keeps the two apart; at most so many stand in a row.
+/// An avatar, and how far the next one stands from it; at most so many stand in a row.
 const FACE: i32 = 18;
-const OVER: i32 = 4;
-const EDGE: i32 = 2;
+const BESIDE: i32 = 2;
 const FACES: usize = 4;
 /// The drawing's icon, a heading's height, and a line's of a note.
 const ICON: i32 = 16;
@@ -149,11 +148,11 @@ impl Sidebar {
                     if ground != back { drawing::rounded_rect(fb, at.x, at.y, at.w, at.h, theme.radius, ground); }
                     icons::draw(fb, Icon::Image, x, at.y + (at.h - ICON) / 2, ICON, &Palette::of(theme));
                     let faces = &faces[..faces.len().min(FACES)];
-                    let step = FACE - OVER;
+                    let step = FACE + BESIDE;
                     let first = at.right() - theme.space.s - if faces.is_empty() { 0 } else { FACE + (faces.len() as i32 - 1) * step };
                     put(fb, &row.text, x + ICON + theme.space.m, &at, first - theme.space.s, theme.text.body, theme.text_primary);
                     for (i, face) in faces.iter().enumerate() {
-                        avatar(fb, Rect::new(first + i as i32 * step, at.y + (at.h - FACE) / 2, FACE, FACE), face, (i > 0).then_some(ground), theme);
+                        avatar(fb, Rect::new(first + i as i32 * step, at.y + (at.h - FACE) / 2, FACE, FACE), face, theme);
                     }
                 }
             }
@@ -187,12 +186,10 @@ impl Sidebar {
 }
 /// A note's lines, in the sidebar's width.
 fn lines(note: &str, r: Rect, theme: &Theme) -> Vec<String> { text::wrap(note, r.w - 2 * (theme.space.s + theme.space.m), theme.text.small, theme) }
-/// A disc in the member's color with the first letter of the name, and an edge of the ground on the one that it lies over.
-fn avatar(fb: &mut Surface, at: Rect, face: &Face, over: Option<Color>, theme: &Theme) {
+/// A disc in the member's color with the first letter of the name.
+fn avatar(fb: &mut Surface, at: Rect, face: &Face, theme: &Theme) {
     let s = fb.ui_scale() as i32;
-    let mut disc = |by: i32, color| libgfx::smooth::disc(fb, (at.x - by) * s, (at.y - by) * s, (at.w + 2 * by) * s, color);
-    if let Some(ground) = over { disc(EDGE, ground); }
-    disc(0, Color::rgb(face.color[0], face.color[1], face.color[2]));
+    libgfx::smooth::disc(fb, at.x * s, at.y * s, at.w * s, Color::rgb(face.color[0], face.color[1], face.color[2]));
     let letter: String = face.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     text::draw_in(fb, &letter, &at, text::Align::Center, theme.text.caption, Color::rgb(255, 255, 255), theme);
 }

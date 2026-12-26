@@ -75,7 +75,7 @@ impl Question {
     pub fn ask(about: About<'_>) -> Self {
         let About { pending, unsaved: drawings, untitled, guests, returns, window, theme } = about;
         let kept = match pending {
-            Pending::Quit if returns => "What you don\u{2019}t save is open again as it is now the next time.".into(),
+            Pending::Quit if returns => "What you don\u{2019}t save opens again next time, as it is now.".into(),
             _ => format!("If you don\u{2019}t save, a copy stays in \u{201c}{}\u{201d}.", super::versions::FOLDER),
         };
         let with_guests = |text: String| guests.iter().fold(text, |text, guests| if text.is_empty() { guests.clone() } else { format!("{guests} {text}") });
