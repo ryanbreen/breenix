@@ -1,0 +1,6 @@
+# Copy this file, fill it in, and give the copy mode 0600. scripts/cloud/google-image reads it.
+HOST_NAME=breenix
+OPERATOR_USER=admin
+OPERATOR_SSH_PUBLIC_KEY=ssh-ed25519 AAAA... name@computer
+# For the login on the serial console: the output of `openssl passwd -6`. Without it no password works there.
+#OPERATOR_PASSWORD_HASH=

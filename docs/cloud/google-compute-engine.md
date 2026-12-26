@@ -74,3 +74,60 @@ HTTP requests that have the header `Metadata-Flavor: Google`. It is also the mac
 [time server](https://docs.cloud.google.com/compute/docs/instances/configure-ntp). Breenix takes the time and names
 from it. It does not read the metadata: the public key and the name of the machine are put into the image when the
 image is made.
+
+## The image
+
+`scripts/cloud/google-image` makes the disk and the tar file:
+
+```sh
+cp scripts/cloud/site.example ~/cloud-site && chmod 600 ~/cloud-site   # then fill it in
+scripts/lanes.py run --task 'cloud image' --branch main -- scripts/cloud/google-image --site ~/cloud-site --out ~/cloud-image
+```
+
+The programs and the kernel are the ones of the disk of the x86-64 server. The rest differs:
+
+- The disk has an EFI partition of 512 MiB, a BreenFS system, and a BreenFS file system for `/home`. The kernel starts
+  from `/EFI/BOOT/BOOTX64.EFI`, so the firmware needs no variable. The sizes are fixed when the image is made
+  (`--size-gb`, `--home-gb`): a larger disk leaves space at its end that nothing uses.
+- The site file gives the account's name, its public SSH key, and the name of the machine. The image has no other
+  account that can sign in. The test accounts, the test keys, and the suites of the test image are left out.
+- sshd takes public keys only. The login on the serial console needs a password, and without `OPERATOR_PASSWORD_HASH`
+  there is none, so that nobody can sign in there. The machine makes its SSH host key at its first start.
+- Names and the time come from the metadata server.
+- There is no login screen, and no login on a terminal other than the serial console.
+
+The account is in `wheel`, whose members use `sudo` without a password. A new kernel means a new image: the running
+system cannot write to the EFI partition.
+
+Google's pages describe the upload and the start of a machine. They are not part of the script, and cost money:
+
+```sh
+gcloud storage cp breenix.tar.gz gs://BUCKET/
+gcloud compute images create breenix --source-uri=gs://BUCKET/breenix.tar.gz --guest-os-features=UEFI_COMPATIBLE
+gcloud compute instances create NAME --zone=ZONE --machine-type=e2-micro --image=breenix
+gcloud compute instances get-serial-port-output NAME --zone=ZONE
+```
+
+## In QEMU
+
+`scripts/cloud/run-qemu --disk disk.raw` starts the disk on a machine that is like an `e2-micro`: an i440FX board with
+PIIX4, UEFI, two processors, 1 GB, a virtio SCSI disk, a virtio network card, a serial console, and no screen.
+`--interface legacy` gives both devices only the older interface, and `--queue 1024` makes their queues longer. QEMU's
+own DHCP server knows neither the netmask nor the routes of Google's network, so the script changes its answers on
+their way to the card. SSH is on port 2522 of the computer that runs QEMU.
+
+`scripts/cloud/forgetful-disk` serves the disk from memory that a power cut empties: what the machine wrote and did not
+flush is lost at random, in blocks of 4 KiB.
+
+What was seen on December 26, 2026, with emulated processors:
+
+| What | Result |
+|---|---|
+| Start | The login on the serial console, and sshd 6 seconds after the start of QEMU |
+| Memory after the start | 919 MB free of 961 MB |
+| Idle for 60 seconds | 1.2% of the two processors |
+| 200 MB over SSH, legacy and modern | The same checksum, 41 seconds up, 13 to 15 seconds down |
+| Power cuts in the middle of writes | 1785 synced files (130 MB) intact each time, and both file systems clean, with up to 2870 blocks lost |
+
+QEMU shows that the kernel follows the standards. These need the real machine: which interface and which queue sizes
+its devices have, the clock that it shows to a guest, its firmware, its network's leases, and its speed.

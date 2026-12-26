@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""The parts of the cloud image and of its QEMU machine that need neither a build nor a boot."""
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import vm_gpt
+
+
+def load(name):
+    loader = SourceFileLoader(name.replace('-', '_'), str(ROOT / 'scripts/cloud' / name))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+sys.dont_write_bytecode = True
+image, machine = load('google-image'), load('run-qemu')
+KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A' * 43 + ' someone@somewhere'
+
+
+class Site(unittest.TestCase):
+    def read(self, **fields):
+        values = {'HOST_NAME': 'web', 'OPERATOR_USER': 'admin', 'OPERATOR_SSH_PUBLIC_KEY': KEY, **fields}
+        with tempfile.NamedTemporaryFile('w') as file:
+            file.write(''.join(f'{key}={value}\n' for key, value in values.items()))
+            file.flush()
+            return image.read_site(file.name)
+
+    def test_no_password_works_unless_a_hash_is_given(self):
+        self.assertEqual(self.read()['password'], '!')
+        self.assertEqual(self.read()['NAME_SERVERS'], ['169.254.169.254'])
+        hashed = '$6$salt$' + 'a' * 86
+        self.assertEqual(self.read(OPERATOR_PASSWORD_HASH=hashed)['password'], hashed)
+
+    def test_a_password_a_private_key_and_a_wrong_field_are_refused(self):
+        for fields in ({'OPERATOR_PASSWORD_HASH': 'secret'}, {'OPERATOR_USER': 'root'}, {'HOST_NAME': 'a b'},
+                       {'OPERATOR_SSH_PUBLIC_KEY': '-----BEGIN OPENSSH PRIVATE KEY-----'}, {'PASSWORD': 'secret'}):
+            with self.assertRaises(ValueError):
+                self.read(**fields)
+
+
+class Disk(unittest.TestCase):
+    def test_the_partitions_fill_the_disk_and_the_table_reads_back(self):
+        layout = image.partitions(10 << 30, 2 << 30)
+        end = 2048
+        for role in image.ROLES:
+            _, first, count = layout['parts'][role]
+            self.assertEqual((first, first % 2048, count % 2048), (end, 0, 0))
+            end = first + count
+        self.assertLessEqual(end, layout['sectors'] - vm_gpt.TABLE_SECTORS - 1)
+        backup, primary = vm_gpt.copies(layout, image.ROLES)
+        self.assertEqual(primary[0][1], backup[0][1])
+        self.assertEqual(primary[1][0], 512)
+        self.assertEqual(backup[1][0], (layout['sectors'] - 1) * 512)
+
+    def test_a_machine_without_a_screen_starts_the_console_sshd_and_the_clock(self):
+        table = (ROOT / 'libs/libbreenix/src/service-tables/x86_64').read_text()
+        names = [line[1:-1] for line in image.services(table).splitlines() if line.startswith('[')]
+        self.assertEqual(names, ['syslogd', 'sshd', 'blogd', 'ntp', 'getty-console'])
+        self.assertIn('[sshd]\ncommand = /usr/sbin/sshd -D\nneeds = entropy\n', image.services(table))
+
+
+class Network(unittest.TestCase):
+    def answer(self, options):
+        payload = bytes(236) + b'\x63\x82\x53\x63' + options
+        udp = struct.pack('>HHHH', 67, 68, 8 + len(payload), 0x1234) + payload
+        header = bytearray(struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(udp), 1, 0, 64, 17, 0,
+                                       bytes((10, 0, 2, 2)), b'\xff' * 4))
+        struct.pack_into('>H', header, 10, machine.checksum(bytes(header)))
+        return bytes(12) + b'\x08\x00' + bytes(header) + udp
+
+    def test_a_dhcp_answer_gets_a_netmask_of_32_bits_and_the_routes(self):
+        router = bytes((10, 0, 2, 2))
+        frame = machine.like_google(self.answer(b'\x35\x01\x05\x01\x04\xff\xff\xff\x00\x03\x04' + router + b'\xff'))
+        self.assertEqual(machine.checksum(frame[14:34]), 0)
+        self.assertEqual(struct.unpack('>H', frame[16:18])[0], len(frame) - 14)
+        options = frame[42 + 240:]
+        self.assertTrue(options.startswith(b'\x35\x01\x05\x01\x04\xff\xff\xff\xff'))
+        self.assertIn(b'\x1a\x02' + struct.pack('>H', 1460), options)
+        self.assertIn(b'\x79\x0e\x20' + router + bytes(4) + b'\x00' + router, options)
+
+    def test_other_frames_pass_as_they_are(self):
+        for frame in (bytes(60), self.answer(b'\x35\x01\x06\xff')):
+            self.assertEqual(machine.like_google(frame), frame)
+
+
+if __name__ == '__main__':
+    unittest.main()

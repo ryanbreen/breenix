@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Make the disk of a Breenix machine on Google Compute Engine (docs/cloud/google-compute-engine.md, "The image").
+
+  google-image --site FILE --out DIR [--size-gb N] [--home-gb N] [--keep-tests] [--root EXT2 --uefi IMAGE]
+
+It writes DIR/disk.raw and DIR/breenix.tar.gz, the file that Compute Engine imports. Without --root and --uefi it
+first builds the programs and the kernel of this checkout, so run it in a build lane (docs/lanes.md). It needs
+e2fsprogs and mtools, and signs in nowhere.
+
+The site file has KEY=VALUE lines and mode 0600 (scripts/cloud/site.example):
+
+  OPERATOR_USER             the account that signs in, a member of wheel
+  OPERATOR_SSH_PUBLIC_KEY   its public key; more go into OPERATOR_SSH_PUBLIC_KEY_2 and so on
+  HOST_NAME                 the machine's name
+  OPERATOR_UID              1000 without it
+  OPERATOR_PASSWORD_HASH    a SHA-512-crypt hash, for the login on the serial console; no password works without it
+  NAME_SERVERS              addresses, with spaces between them; Google's own without it
+  SNTP_SERVERS              the same for the clock
+"""
+import argparse
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/metal')]
+import metal_image
+import metal_persist
+import metal_root
+import vm_gpt
+import vm_site
+
+GB = 1 << 30
+SECTOR = 512
+ESP_BYTES = 512 << 20
+ROLES = ('esp', 'breenfs-system', 'breenfs-home')
+# The metadata server answers DNS and NTP too (docs/cloud/google-compute-engine.md, "The network").
+GOOGLE = '169.254.169.254'
+FIELDS = {'OPERATOR_USER', 'OPERATOR_UID', 'OPERATOR_PASSWORD_HASH', 'HOST_NAME', 'NAME_SERVERS', 'SNTP_SERVERS'}
+# A machine without a screen starts neither the login screen nor the logins on its other terminals. The rest is for
+# test images, and for the shares of a home network.
+SERVICES_LEFT_OUT = {'bdm', 'bssh-oracle', 'shares', *(f'getty-tty{n}' for n in range(2, 7))}
+FIXTURES = '/etc/breenix/test-fixtures'
+# The test image's accounts, its private key, and the keys that its root takes. Never in a machine on the internet.
+SECRETS = ('/etc/breenix/test-ssh', '/etc/breenix/test-users', FIXTURES, '/root/.ssh')
+TESTS = ('/empty.txt', '/hello.txt', '/lines.txt', '/trunctest.txt', '/usr/libexec/breenix/test',
+         '/usr/libexec/breenix/deep')
+
+
+def read_site(path):
+    values = vm_site.read_private(path, 'cloud site')
+    unknown = [key for key in values if key not in FIELDS and not key.startswith('OPERATOR_SSH_PUBLIC_KEY')]
+    if unknown:
+        raise ValueError('unknown fields in the site file: ' + ', '.join(unknown))
+    # The account's name and keys are checked as the server's are.
+    metal_root.operator_fixture(values)
+    site = dict(user=values['OPERATOR_USER'].strip(), uid=int(values.get('OPERATOR_UID') or 1000),
+                keys=metal_root.operator_keys(values), password=values.get('OPERATOR_PASSWORD_HASH') or '!',
+                host=values.get('HOST_NAME', ''))
+    if site['uid'] not in metal_root.OPERATOR_UIDS:
+        raise ValueError('OPERATOR_UID is a number from 1000 to 60000')
+    if site['password'] != '!' and not metal_root.SHA512_CRYPT.fullmatch(site['password']):
+        raise ValueError('OPERATOR_PASSWORD_HASH is a SHA-512-crypt hash, not a password')
+    if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', site['host']):
+        raise ValueError('HOST_NAME has letters, digits, and hyphens')
+    for name in ('NAME_SERVERS', 'SNTP_SERVERS'):
+        site[name] = values.get(name, GOOGLE).split()
+        if not site[name] or any(not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z.:-]*', server) for server in site[name]):
+            raise ValueError(name + ' has addresses with spaces between them')
+    return site
+
+
+class Ext2:
+    """The seed's tree, changed with debugfs: nothing is mounted, and no owner is lost."""
+
+    def __init__(self, image):
+        self.image = image
+        self.debugfs, = metal_root.require_e2fsprogs('debugfs')
+
+    def ask(self, command):
+        return subprocess.run([self.debugfs, '-R', command, str(self.image)], check=True, capture_output=True).stdout
+
+    def exists(self, path):
+        return b'Inode:' in self.ask('stat ' + path)
+
+    def entries(self, path):
+        """The names in a folder, each with whether it is a folder."""
+        for line in self.ask('ls -p ' + path).decode(errors='surrogateescape').splitlines():
+            fields = line.split('/')
+            if len(fields) >= 7 and fields[1] != '0' and fields[5] not in ('.', '..'):
+                yield fields[5], fields[2].startswith('04')
+
+    def change(self, commands):
+        run = subprocess.run([self.debugfs, '-w', '-f', '-', str(self.image)], check=True, capture_output=True,
+                             input=('\n'.join(commands) + '\n').encode(errors='surrogateescape'))
+        problems = [line for line in run.stderr.decode(errors='replace').splitlines()
+                    if not re.match(r'debugfs [0-9]', line)]
+        if problems:
+            raise ValueError('debugfs: ' + problems[0])
+
+    def removal(self, path, folder):
+        if not folder:
+            return ['rm ' + path]
+        commands = []
+        for name, inner in self.entries(path):
+            commands += self.removal(f'{path}/{name}', inner)
+        return commands + ['rmdir ' + path]
+
+    def remove(self, path):
+        if self.exists(path):
+            self.change(self.removal(path, b'Type: directory' in self.ask('stat ' + path)))
+
+    def write(self, path, text, mode):
+        with tempfile.NamedTemporaryFile('w', dir=self.image.parent) as source:
+            source.write(text)
+            source.flush()
+            self.change(([f'rm {path}'] if self.exists(path) else []) + [
+                f'write {source.name} {path}', f'set_inode_field {path} mode 0{0o100000 | mode:o}',
+                f'set_inode_field {path} uid 0', f'set_inode_field {path} gid 0'])
+        if self.ask('cat ' + path).decode() != text:
+            raise ValueError('the image did not keep ' + path)
+
+
+def write_etc(root, name, text, mode):
+    """A file of /etc, and the copy of it that the system keeps to start afresh from."""
+    root.write('/etc/' + name, text, mode)
+    if root.exists('/usr/share/factory/etc'):
+        root.write('/usr/share/factory/etc/' + name, text, mode)
+
+
+def account_files(root, site):
+    """/etc/passwd, group, and shadow without the test accounts and with the operator's."""
+    fixtures = {'passwd': set(), 'group': set(), 'shadow': set()}
+    members = set()
+    for line in root.ask('cat ' + FIXTURES).decode().splitlines():
+        kind, _, value = line.partition(' ')
+        if kind == 'member':
+            members.add(tuple(value.split(' ')))
+        else:
+            fixtures[kind].add(value)
+    user, uid = site['user'], str(site['uid'])
+    added = {'passwd': f'{user}:x:{uid}:{uid}:{user}:/home/{user}:/bin/bsh', 'group': f'{user}:x:{uid}:',
+             'shadow': f'{user}:{site["password"]}:::::::'}
+    modes = {'passwd': 0o644, 'group': 0o644, 'shadow': 0o600}
+    for name, test_lines in fixtures.items():
+        lines = [line for line in root.ask('cat /etc/' + name).decode().splitlines() if line not in test_lines]
+        if not test_lines or len(lines) < 2:
+            raise ValueError('the root names no test account in ' + name)
+        fields = [line.split(':') for line in lines]
+        if any(field[0] == user or (name != 'shadow' and field[2] == uid) for field in fields):
+            raise ValueError('the image has an account with that name or number')
+        if name == 'group':
+            for field in fields:
+                kept = [who for who in field[3].split(',') if who and (field[0], who) not in members]
+                field[3] = ','.join(kept + ([user] if field[0] == 'wheel' else []))
+            lines = [':'.join(field) for field in fields]
+        if name == 'shadow' and any(field[1] not in ('!', '*') for field in fields):
+            raise ValueError('an account of the image has a password')
+        write_etc(root, name, '\n'.join(lines + [added[name]]) + '\n', modes[name])
+
+
+def services(table):
+    """The service table without the stanzas that this machine leaves out."""
+    stanzas = re.split(r'(?m)^(?=\[)', table)
+    kept = [stanza for stanza in stanzas[1:] if stanza[1:stanza.index(']')] not in SERVICES_LEFT_OUT]
+    # The comment above a stanza stands at the end of the one before it, so all comments go.
+    return ('# The services of a machine without a screen. Format: libs/libbreenix/src/services.rs.\n\n'
+            + '\n'.join(re.sub(r'(?m)^(?:#.*)?\n', '', stanza) for stanza in kept))
+
+
+def prepare_root(image, site, keep_tests):
+    root = Ext2(image)
+    account_files(root, site)
+    for path in SECRETS:
+        root.remove(path)
+    if not keep_tests:
+        for path in TESTS:
+            root.remove(path)
+        root.change(['rm /sbin/' + name for name, _ in root.entries('/sbin') if name.startswith('suite-')]
+                    + ['rm /usr/libexec/breenix/' + name for name, _ in root.entries('/usr/libexec/breenix')
+                       if '_test' in name])
+    lines = ''.join(f'nameserver {server}\n' for server in site['NAME_SERVERS'])
+    write_etc(root, 'resolv.conf', lines, 0o644)
+    write_etc(root, 'breenix/sntp-servers', '\n'.join(site['SNTP_SERVERS']) + '\n', 0o644)
+    write_etc(root, 'hostname', site['host'] + '\n', 0o644)
+    write_etc(root, 'hosts', f'127.0.0.1 localhost\n127.0.1.1 {site["host"]}\n', 0o644)
+    write_etc(root, 'breenix/services', services(root.ask('cat /etc/breenix/services').decode()), 0o644)
+
+
+def home_volume(output, size, site, tools, scratch):
+    """The volume for /home, with the operator's folder and public keys."""
+    tree = scratch / 'home'
+    keys = tree / site['user'] / '.ssh/authorized_keys'
+    keys.parent.mkdir(parents=True)
+    keys.write_text(''.join(key + '\n' for key in site['keys']))
+    tree.chmod(0o755)
+    owners = scratch / 'home-owners'
+    owner = f'{site["uid"]}:{site["uid"]}\t/{site["user"]}'
+    for path, mode, name in ((keys.parent.parent, 0o700, ''), (keys.parent, 0o700, '/.ssh'),
+                             (keys, 0o600, '/.ssh/authorized_keys')):
+        path.chmod(mode)
+        with owners.open('a') as listing:
+            listing.write(owner + name + '\n')
+    make_volume(output, size, tree, owners, tools)
+
+
+def make_volume(output, size, tree, owners, tools):
+    subprocess.run([str(tools / 'breenfs-mkfs'), '--populate', str(tree), '--owners', str(owners), '--size', str(size),
+                    str(output)], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(tools / 'breenfs-check'), '--full', str(output)], check=True, stdout=subprocess.DEVNULL)
+
+
+def esp_volume(output, files):
+    with output.open('wb') as volume:
+        volume.truncate(ESP_BYTES)
+    metal_image.run('mformat', '-i', str(output), '-F', '-T', str(ESP_BYTES // SECTOR), '-h', '255', '-s', '63',
+                    '-c', '8', '-H', str(metal_persist.FIRST_LBA), '-v', 'BREENIX', '::')
+    for folder in ('efi', 'efi/boot'):
+        metal_image.run('mmd', '-i', str(output), '::/' + folder)
+    for name, source in files.items():
+        metal_image.run('mcopy', '-i', str(output), str(source), '::/' + name)
+
+
+def copy_sparse(source, disk, offset):
+    with source.open('rb') as volume:
+        for chunk in iter(lambda: volume.read(1 << 20), b''):
+            if chunk.count(0) != len(chunk):
+                disk.seek(offset)
+                disk.write(chunk)
+            offset += len(chunk)
+
+
+def partitions(size, home):
+    """The three partitions, from sector 2048 to the last whole MiB before the second table."""
+    end = (size // SECTOR - vm_gpt.TABLE_SECTORS - 1) // 2048 * 2048
+    counts = {'esp': ESP_BYTES // SECTOR, 'breenfs-home': home // SECTOR}
+    counts['breenfs-system'] = end - metal_persist.FIRST_LBA - sum(counts.values())
+    parts, first = {}, metal_persist.FIRST_LBA
+    for role in ROLES:
+        parts[role] = [str(uuid.uuid4()), first, counts[role]]
+        first += counts[role]
+    return dict(parts=parts, diskGuid=str(uuid.uuid4()), sectors=size // SECTOR)
+
+
+def pack(disk, archive):
+    """disk.raw alone in a GNU tar file, compressed: the form that Compute Engine imports."""
+    info = tarfile.TarInfo('disk.raw')
+    info.size = disk.stat().st_size
+    info.mode = 0o644
+    with gzip.open(archive, 'wb', compresslevel=4) as output, \
+            tarfile.open(fileobj=output, mode='w', format=tarfile.GNU_FORMAT) as tar, disk.open('rb') as source:
+        tar.addfile(info, source)
+
+
+def build_inputs(scratch):
+    """The programs' ext2 root and the kernel's UEFI image, built in this checkout."""
+    logs = scratch / 'logs'
+    logs.mkdir()
+    brew = shutil.which('brew')
+    if brew:
+        prefix = subprocess.check_output([brew, '--prefix', 'make'], text=True).strip()
+        os.environ['PATH'] = f'{prefix}/libexec/gnubin:' + os.environ['PATH']
+    e2fs, _ = metal_root.require_e2fsprogs('debugfs', 'mke2fs')
+    environment = dict(os.environ, PATH=f'{Path(e2fs).parent}:{os.environ["PATH"]}',
+                       CARGO_HOME=os.environ.get('CARGO_HOME') or str(Path.home() / '.cargo'))
+    subprocess.run([sys.executable, str(ROOT / 'scripts/gate-artifacts.py'), '--metal', str(ROOT), str(logs)],
+                   cwd=ROOT, env=environment, umask=0o022, check=True)
+    messages = subprocess.run(['cargo', 'build', '--release', '--bin', 'qemu-uefi',
+                               '--message-format=json-render-diagnostics'],
+                              cwd=ROOT, env=environment, check=True, stdout=subprocess.PIPE, text=True).stdout
+    package, folders = None, {}
+    for message in map(json.loads, messages.splitlines()):
+        if message['reason'] == 'build-script-executed':
+            folders[message['package_id']] = Path(message['out_dir'])
+        elif message['reason'] == 'compiler-artifact' and message['target']['name'] == 'qemu-uefi':
+            package = message['package_id']
+    return ROOT / 'testdata/ext2.img', folders[package] / 'breenix-uefi.img'
+
+
+def breenfs_tools():
+    manifest = ROOT / 'tools/breenfs/Cargo.toml'
+    target = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'tools/breenfs/target')
+    subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path', str(manifest), '--target-dir',
+                    str(target), '--bin', 'breenfs-mkfs', '--bin', 'breenfs-check'], cwd=ROOT, check=True)
+    return target / 'release'
+
+
+def make(options, site, scratch):
+    if not shutil.which('mformat'):
+        raise ValueError('mtools is missing')
+    root, uefi = (options.root, options.uefi) if options.root else build_inputs(scratch)
+    tools = breenfs_tools()
+    layout = partitions(options.size_gb * GB, options.home_gb * GB)
+    guids = {role: guid for role, (guid, _, _) in layout['parts'].items()}
+    volumes = {role: scratch / (role + '.img') for role in ROLES}
+
+    system = volumes['breenfs-system']
+    shutil.copyfile(root, system)
+    if system.stat().st_size > layout['parts']['breenfs-system'][2] * SECTOR:
+        raise ValueError('the disk is too small for the programs')
+    prepare_root(system, site, options.keep_tests)
+    # The new volume has the size of the file that the ext2 tree is read from.
+    os.truncate(system, layout['parts']['breenfs-system'][2] * SECTOR)
+    debugfs, = metal_root.require_e2fsprogs('debugfs')
+    metal_root.convert_breenfs(system, tools, debugfs)
+    home_volume(volumes['breenfs-home'], layout['parts']['breenfs-home'][2] * SECTOR, site, tools, scratch)
+
+    files = metal_image.extract_esp(uefi, scratch / 'esp')
+    intent = scratch / 'ramdisk'
+    intent.write_bytes(metal_persist.intent('persistent', mount_guids=guids, mounts=[
+        (guids['breenfs-system'], '/', True), (guids['breenfs-home'], '/home', True)]))
+    esp_volume(volumes['esp'], {**files, 'ramdisk': intent})
+
+    disk = options.out / 'disk.raw'
+    with disk.open('xb') as output:
+        output.truncate(layout['sectors'] * SECTOR)
+        for role, (_, first, _) in layout['parts'].items():
+            copy_sparse(volumes[role], output, first * SECTOR)
+        output.seek(0)
+        output.write(vm_gpt.protective_mbr(layout['sectors']))
+        vm_gpt.write_copies(output, vm_gpt.copies(layout, ROLES))
+    pack(disk, options.out / 'breenix.tar.gz')
+    for path in (disk, options.out / 'breenix.tar.gz'):
+        print(f'{path}: {path.stat().st_size} bytes, sha256 {metal_image.sha256(path)}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--site', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True, help='a new folder')
+    parser.add_argument('--size-gb', type=int, default=10, help='the disk, in whole GB (10)')
+    parser.add_argument('--home-gb', type=int, default=2, help='the part of it for /home (2)')
+    parser.add_argument('--keep-tests', action='store_true', help='leave the test suites on the disk')
+    parser.add_argument('--root', type=Path, help='a built ext2 root, instead of a build')
+    parser.add_argument('--uefi', type=Path, help='the UEFI image of a built kernel')
+    options = parser.parse_args()
+    if bool(options.root) != bool(options.uefi):
+        parser.error('--root and --uefi go together')
+    if not 1 <= options.home_gb <= options.size_gb - 3:
+        parser.error('/home takes at least 1 GB, and leaves at least 3 for the system')
+    os.umask(0o077)
+    site = read_site(options.site)
+    options.out.mkdir()
+    options.out = options.out.resolve()
+    with tempfile.TemporaryDirectory(prefix='image-', dir=options.out) as scratch:
+        make(options, site, Path(scratch))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as problem:
+        detail = getattr(problem, 'stderr', None)
+        sys.exit(f'google-image: {problem}' + (f'\n{detail.decode(errors="replace")}' if detail else ''))
