@@ -39,7 +39,7 @@ fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     assert_eq!(h.presence(presence.clone()), (1..=3).map(|conn| shown(conn, 0, &presence)).collect::<Vec<_>>());
     for wrong in [
         Presence { at: Some((4, 0)), ..presence.clone() }, Presence { points: vec![(0, -1)], ..presence.clone() },
-        Presence { tool: 8, ..presence.clone() }, Presence { size: 3, ..presence.clone() },
+        Presence { tool: 9, ..presence.clone() }, Presence { size: 3, ..presence.clone() },
     ] {
         assert_eq!(send(&mut h, 1, Message::Presence { peer: 1, presence: wrong }), vec![seen.clone()]);
     }

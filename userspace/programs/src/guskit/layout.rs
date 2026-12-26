@@ -38,10 +38,12 @@ impl Grid {
 pub const SIZES: [i32; 8] = [16, 24, 32, 48, 64, 96, 144, 240];
 /// The brush and eraser radii, in image pixels, that the three sizes paint.
 pub const BRUSH_RADII: [i32; 3] = [2, 5, 10];
-/// Swatches per row in the full picker and among the textures, and tools per row in the palette.
+/// Swatches per row in the full picker and among the textures.
 const COLUMNS: i32 = 4;
-/// Where each tool sits in the palette's grid: the four that paint freely, then the shapes.
-const TOOL_PLACES: [i32; 8] = [0, 1, 4, 5, 6, 3, 2, 7];
+/// Tools per row in the palette, and how many rows they fill.
+const TOOLS: (i32, i32) = (3, 3);
+/// Where each tool sits in the palette's grid: those that paint freely, then the shapes, then the rest.
+const TOOL_PLACES: [i32; 9] = [0, 1, 3, 4, 5, 6, 2, 7, 8];
 /// The hues the bar offers: it is at least this many device pixels wide, so that each has a
 /// column.
 const HUES: i32 = 360;
@@ -75,7 +77,7 @@ pub struct Layout {
     /// The palette down the left edge, to the window's foot.
     pub sidebar: Rect,
     pub tools_header: Rect,
-    pub tools: [Rect; 8],
+    pub tools: [Rect; 9],
     pub sizes_header: Rect,
     pub sizes: [Rect; 3],
     /// The font and size of a text, in the sizes' place; a click opens the fonts.
@@ -133,9 +135,9 @@ impl Layout {
         let mut y = top + step;
         let tools_header = r(left, y, inner, header);
         y += header;
-        let (tool_w, tool_h) = ((inner - (COLUMNS - 1) * gap) / COLUMNS, row + gap);
-        let tools = TOOL_PLACES.map(|at| r(left + at % COLUMNS * (tool_w + gap), y + at / COLUMNS * (tool_h + gap), tool_w, tool_h));
-        y += 2 * tool_h + gap + step;
+        let (tool_w, tool_h) = ((inner - (TOOLS.0 - 1) * gap) / TOOLS.0, row + gap);
+        let tools = TOOL_PLACES.map(|at| r(left + at % TOOLS.0 * (tool_w + gap), y + at / TOOLS.0 * (tool_h + gap), tool_w, tool_h));
+        y += TOOLS.1 * (tool_h + gap) - gap + step;
         let sizes_header = r(left, y, inner, header);
         y += header;
         // Each size shows the disc it paints: four steps, or the largest disc and a gap round it.

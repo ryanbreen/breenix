@@ -60,6 +60,9 @@ without its answer, so a slow network shows the pointer less often instead of
 holding up the drawing. The host passes the messages on to everybody else and
 drops one that points outside the image.
 
+A hand that pulls at slime or lava goes the same way, and each Gus Kit works out
+the wobble by itself ([Pulling slime and lava](guskit-jiggle.md)).
+
 In a session, Gus Kit waits for its window, the others, and the next thing due
 at once (`Window::wait_dispatch_or`), so your own stroke follows the pointer
 about as closely as it does alone.

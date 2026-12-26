@@ -105,13 +105,14 @@ pub struct Presence {
     pub size: u8,
     pub color: [u8; 3],
     pub texture: u8,
-    /// The stroke in progress, from its press; empty without one.
+    /// The stroke in progress, from its press; empty without one. A hand that pulls has its press and
+    /// where it is now.
     pub points: Vec<(i16, i16)>,
 }
 impl Presence {
     /// Whether every value is one that a Gus Kit with an image of that size sends.
     pub fn valid(&self, width: usize, height: usize) -> bool {
-        self.tool <= 7 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
+        self.tool <= 8 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
             x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height
         })
     }

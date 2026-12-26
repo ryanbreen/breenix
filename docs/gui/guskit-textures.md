@@ -13,6 +13,7 @@ or a color leaves the tool as it is.
 | Rectangle and circle | Painted whole, not only the outline |
 | Text | Letters of it ([Text in Gus Kit](guskit-text.md)) |
 | Eraser | No difference |
+| Pull | Stretches slime and lava that are there, and paints nothing ([Pulling slime and lava](guskit-jiggle.md)) |
 
 A texture takes the color chosen, with lighter and darker shades of it. Lava always looks like lava.
 

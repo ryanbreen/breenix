@@ -29,8 +29,8 @@ def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
     return text
 
 
-# No text is written in these fixtures, and there are no fonts to write one in.
-NO_TEXT = 'shown:0,text:None,faces:text::Faces,font:0,letters:0,'
+# No text is written in these fixtures, there are no fonts to write one in, and nobody pulls.
+NO_TEXT = 'shown:0,jiggle:Jiggle{held:None},text:None,faces:text::Faces,font:0,letters:0,'
 TEXT = """
 #[derive(Clone,Copy)] struct Text;
 impl Text {
@@ -47,6 +47,16 @@ mod text {
     impl Faces {pub fn list(&self)->&[Face] {&[]} pub fn load(&mut self) {}}
 }
 const TEXT:usize=7;
+const PULL:usize=8;
+#[derive(Clone,Copy)] struct Jiggle {held:Option<(canvas::Point,canvas::Point)>}
+impl Jiggle {
+    fn prepare(&mut self,_:&Surface,_:&living::Living)->Result<(),String> {Ok(())}
+    fn draw(&self,_:&mut Surface,_:(i32,i32),_:i32,_:std::time::Instant,_:impl Fn(u8)->Color) {}
+    fn wake(&self,_:std::time::Instant)->Option<std::time::Duration> {None}
+}
+mod jiggle {pub const OWN:u8=u8::MAX;}
+use jiggle::OWN;
+fn color_of(_:u8)->[u8;3] {unreachable!()}
 use layout::SIZES;
 fn draw_name(_:&mut Surface,_:&text::Face,_:Rect,_:Color) {}
 fn draw_word(_:&mut Surface,_:&text::Face,_:&str,_:Rect,_:i32,_:Color) {}
@@ -55,6 +65,8 @@ impl App {
     fn draw_text_marks(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
     fn place_text(&mut self) {}
     fn write_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
+    fn pull_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
+    fn wobble(&mut self,_:std::time::Instant)->Option<Clip> {None}
 }
 """
 
@@ -65,7 +77,7 @@ def drawing(code, app):
     code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;')
     code = code.replace('// APP_METHODS', '// APP_METHODS\n' + '\n'.join(item(app, f'    fn {name}') for name in [
         'paint(', 'stroke_of', 'draw_stroke(', 'draw_strokes(', 'strokes(', 'moving(', 'swatch(', 'prepare_living(']))
-    code = code.replace('shown:u32,', 'shown:u32,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,')
+    code = code.replace('shown:u32,', 'shown:u32,jiggle:Jiggle,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,')
     code = code.replace('shown:0,', NO_TEXT) + TEXT
     cursors = source('userspace/programs/src/guskit/cursors.rs')
     return (code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs')

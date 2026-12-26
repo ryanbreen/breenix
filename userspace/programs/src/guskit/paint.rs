@@ -9,8 +9,8 @@
 //! What moves on the image (`super::living`) is drawn into the retained image once for each of its
 //! moments, so a frame shows the image as it does any other.
 use super::{
-    canvas::{materials, textures::{Paint, TEXTURES}}, chrome, cursors::{overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, Fills, Kind},
-    layout::SIZES, node, panel::Well, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Text, Theme,
+    canvas::{materials, textures::{Paint, TEXTURES}}, chrome, cursors::{color_of, overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, Fills, Kind},
+    jiggle::OWN, layout::SIZES, node, panel::Well, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Text, Theme,
     text::Face, ttf_font::{draw_text, text_width},
 };
 
@@ -126,6 +126,7 @@ impl App {
             if let Some((_, picture)) = &mut self.canvas_surface { self.living.draw_canvas(picture)?; }
             self.shown = self.living.frame();
         }
+        if let Some((_, picture)) = &self.canvas_surface { self.jiggle.prepare(picture, &self.living)?; }
         Ok(())
     }
 }
@@ -295,6 +296,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     }
     fb.push_clip(clip(view));
     libgfx::blit::blit_scaled(fb, &app.canvas_surface.as_ref().expect("canvas rendered above").1, r.x, r.y, l.scale);
+    app.jiggle.draw(fb, (r.x, r.y), s, std::time::Instant::now(), |owner| if owner == OWN { accent } else { rgb(color_of(owner)) });
     app.draw_strokes(fb, (r.x, r.y));
     app.draw_text_marks(fb, (r.x, r.y), accent);
     app.cursors.draw(fb, app.picture(), |fb, name, x, row, color| { draw_label(fb, font.as_mut(), LABEL_SIZE, name, x, row, color); });

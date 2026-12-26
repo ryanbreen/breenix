@@ -74,12 +74,19 @@ use status_row::StatusRow;
 use panel::{Choice, Panel, Well};
 #[path = "guskit/living.rs"] mod living;
 use living::Living;
+#[path = "guskit/piece.rs"] mod piece;
+#[path = "guskit/lattice.rs"] mod lattice;
+#[path = "guskit/bend.rs"] mod bend;
+#[path = "guskit/jiggle.rs"] mod jiggle;
+use jiggle::Jiggle;
 #[path = "guskit/letters.rs"] mod letters;
 #[path = "guskit/text.rs"] mod text;
 use text::{Faces, Text, Wrote};
-const NAMES: [&str; 8] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text"];
+const NAMES: [&str; 9] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull"];
 /// The tool that writes, by its place in `NAMES`.
 const TEXT: usize = 7;
+/// The hand that pulls slime and lava, and paints nothing.
+const PULL: usize = 8;
 const NEW: u16 = 1;
 const QUIT: u16 = 2;
 const UNDO: u16 = 3;
@@ -195,6 +202,8 @@ struct App {
     canvas_surface: Option<(Canvas, Surface)>,
     /// What moves on the screen, and its moment that `canvas_surface` shows.
     living: Living, shown: u32,
+    /// The slime and the lava that somebody pulls or that still wobbles.
+    jiggle: Jiggle,
     session: Option<collab::Session>,
     /// Where the others in the session point.
     cursors: Cursors,
@@ -662,7 +671,8 @@ impl App {
             return;
         }
         let at = if over || self.covered() || self.panel.is_open() { None } else { self.point(x, y) };
-        let points = collab::in_progress(self.tool, self.stroke.as_deref().unwrap_or_default());
+        let hand = self.jiggle.held.map(|(press, at)| [press, at]);
+        let points = collab::in_progress(self.tool, hand.as_ref().map_or_else(|| self.stroke.as_deref().unwrap_or_default(), |hand| &hand[..]));
         let mine = if at.is_none() && points.is_empty() { Presence::default() } else {
             Presence { at: at.map(|(x, y)| (x as i16, y as i16)), tool: self.tool as u8, size: self.size as u8, color: self.color(), texture: self.texture, points }
         };
@@ -679,6 +689,33 @@ impl App {
             let (size, raster) = libbui::text::scaled_font(cursors::LABEL_SIZE, l.scale as u32);
             font.as_mut().map_or_else(|| (name.len() * bitmap_font::metrics_at(raster).char_width) as i32, |font| ttf_font::text_width(font, name, size))
         })
+    }
+    /// The left button and the pointer over the image while the Pull tool is chosen.
+    fn pull_at(&mut self, input: &InputState, x: i32, y: i32) {
+        let on = self.point(x, y);
+        let slime = on.is_some_and(|(x, y)| self.canvas().materials().is_some_and(|m| m[y as usize * self.width + x as usize] != 0));
+        if slime || self.jiggle.held.is_some() { libbui::pointer::want(libbui::pointer::Shape::Hand); }
+        if input.mouse_pressed && self.session.as_ref().is_none_or(|s| s.core.model.state == "connected") { self.jiggle.held = on.map(|at| (at, at)); }
+        if !input.mouse_down { self.jiggle.held = None; }
+        // A hand that leaves the image pulls along its edge.
+        let r = self.layout.canvas(self.width, self.height);
+        let to = |v: i32, origin: i32, size: usize| (v - origin).div_euclid(self.layout.scale).clamp(0, size as i32 - 1);
+        if let Some((_, at)) = &mut self.jiggle.held { *at = (to(x, r.x, self.width), to(y, r.y, self.height)); }
+    }
+    /// Let the slime and the lava go on to `now`: to where the hands pull them, or back. Returns the part of the
+    /// window to draw again.
+    fn wobble(&mut self, now: Instant) -> Option<Clip> {
+        let part = self.jiggle.advance(now, (self.width, self.height))?;
+        let (w, h) = self.window;
+        let (r, view) = (self.layout.canvas_part(part.x, part.y, part.w, part.h), self.layout.view(w as i32, h as i32));
+        let shown = r.intersection(view);
+        Some(Clip::new(shown.x, shown.y, shown.w, shown.h)).filter(|r| !r.is_empty())
+    }
+    /// Take in who pulls at what now.
+    fn feel(&mut self, now: Instant) {
+        if self.covered() { self.jiggle.held = None; }
+        let picture = self.picture().clone();
+        self.jiggle.follow(now, &picture, self.cursors.pulls());
     }
     fn finish_stroke(&mut self) {
         let Some(points) = self.stroke.take() else { return };
@@ -742,7 +779,7 @@ impl App {
     fn choose(&mut self, choice: Choice) {
         match choice {
             Choice::Tool(i) => {
-                if i != self.tool { self.place_text(); }
+                if i != self.tool { self.place_text(); self.jiggle.held = None; }
                 self.tool = i;
                 if i == TEXT { self.faces.load(); }
             }
@@ -772,6 +809,7 @@ impl App {
         if let Some(choice) = self.panel.pointer(input, (x, y), &self.layout, Theme::active()) { self.choose(choice); }
         if open { return; }
         if self.tool == TEXT { return self.write_at(input, x, y); }
+        if self.tool == PULL { return self.pull_at(input, x, y); }
         if !input.mouse_pressed { return; }
         if self.session.as_ref().is_none_or(|s|s.core.model.state == "connected") { if let Some(point) = self.point(x, y) { self.stroke = Some(vec![point]); } }
     }
@@ -871,6 +909,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             Event::PointerCancel | Event::MouseButton { pressed: false, .. } => {
                 let before = app.look();
                 app.panel.leave();
+                app.jiggle.held = None;
                 if app.stroke.take().is_some() || before != app.look() { Handled::Redraw } else { Handled::NoChange }
             }
             _ => Handled::NoChange,
@@ -1012,6 +1051,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
         Event::PointerLeave { .. } | Event::PointerCancel => {
             let before = app.look();
             app.panel.leave();
+            app.jiggle.held = None;
             if let Some(text) = &mut app.text { text.release(); }
             if app.stroke.take().is_none() && before == app.look() { return Handled::NoChange; }
         },
@@ -1040,8 +1080,8 @@ fn scroll_image(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliver
     }
     // A text that is being written has the arrow keys.
     if app.text.is_some() && matches!(delivered.event, Event::KeyPress { .. }) { return None; }
-    // A stroke keeps the image still and the pointer to itself.
-    if app.stroke.is_some() { return matches!(delivered.event, Event::Scroll { .. }).then_some(Handled::NoChange); }
+    // A stroke keeps the image still and the pointer to itself, and so does a hand that pulls.
+    if app.stroke.is_some() || app.jiggle.held.is_some() { return matches!(delivered.event, Event::Scroll { .. }).then_some(Handled::NoChange); }
     // The open popover has the pointer.
     let open = app.panel.is_open();
     let shift = app.picking.held.shift;
@@ -1171,8 +1211,10 @@ fn present_frame(win: &mut Window, app: &mut App, menu: &MenuBar,
     };
     let mut parts: Vec<Clip> = if redraw { app.damage.map(inside).into_iter().collect() } else { Vec::new() };
     if redraw && parts.iter().all(Clip::is_empty) { parts = vec![whole]; }
-    let moving = app.moving();
-    if !moving.is_empty() && app.living.advance(Instant::now()) { parts.extend(moving.into_iter().map(inside)); }
+    let (moving, now) = (app.moving(), Instant::now());
+    if !moving.is_empty() && app.living.advance(now) { parts.extend(moving.into_iter().map(inside)); }
+    if app.jiggle.wake(now).is_some_and(|wait| wait.is_zero()) { parts.extend(app.wobble(now).map(inside)); }
+    if parts.is_empty() { return Ok(()); }
     let parts = living::cover(parts, 4);
     // ACQUIRE's replay is repair of this back buffer, not new frame
     // damage. Include it when drawing, but commit only this input's delta.
@@ -1201,7 +1243,7 @@ fn main() {
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(Path::new(std::ffi::OsStr::from_bytes(&breengel::folders::home())).join(versions::FOLDER)) };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(Path::new(std::ffi::OsStr::from_bytes(&breengel::folders::home())).join(versions::FOLDER)) };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -1237,8 +1279,11 @@ fn main() {
         menu.set_enabled(UNDO, app.session.is_some() || app.undo_depth() > 0); menu.set_enabled(REDO, app.redo_depth() > 0);
         // What moves goes on to its next moment, unless nobody can see it.
         let now = Instant::now();
-        let moves = !app.moving().is_empty() && !app.living.away(now, || out_of_sight(win.id()));
-        let presentation_failed = if redraw || moves && app.living.due(now) {
+        app.feel(now);
+        let (living, wobbles) = (!app.moving().is_empty(), app.jiggle.busy());
+        let moves = (living || wobbles) && !app.living.away(now, || out_of_sight(win.id()));
+        let due = living && app.living.due(now) || app.jiggle.wake(now).is_some_and(|wait| wait.is_zero());
+        let presentation_failed = if redraw || moves && due {
             match present_frame(&mut win, &mut app, &menu, &mut font, font_size, redraw) {
                 Ok(()) => { if redraw { app.tree_stale = false; } app.start_file_io() }
                 Err(e) => { eprintln!("Gus Kit presentation refused: {e}"); true }
@@ -1257,8 +1302,9 @@ fn main() {
         let wait = Duration::from_millis(if working { 16 } else { 100 });
         let now = Instant::now();
         // The first frame with something that moves has drawn it by now.
-        let next = (moves || !app.moving().is_empty() && !app.living.is_away()).then(|| app.living.wake(now));
-        let wait = app.cursors.wake(now).into_iter().chain(next).fold(wait, Duration::min);
+        let next = (living && moves || !app.moving().is_empty() && !app.living.is_away()).then(|| app.living.wake(now));
+        let wobble = app.jiggle.wake(now).filter(|_| !app.living.is_away());
+        let wait = app.cursors.wake(now).into_iter().chain(next).chain(wobble).fold(wait, Duration::min);
         let wait_ns = wait.as_nanos() as u64;
         // One wait for this window's events, the session's sockets, and the next thing due.
         let mut waits = app.session.as_ref().filter(|_| collaborating).map(|session| {
@@ -1353,7 +1399,7 @@ mod tests {
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:None,quit:false,panel:Panel::new(&smallest(scale)),file:None,
             known:None,message:String::new(),picker:None,picking:Picking::default(),
-            palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() }
+            palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() }
     }
 
 
@@ -1445,6 +1491,39 @@ mod tests {
                 apart_inside(&parts, short.popover, (right, foot), &format!("{what}, shorter"));
             }
         }
+    }
+
+    #[test]
+    fn a_pull_is_play_and_leaves_the_drawing_and_its_undo_alone() {
+        let mut app = canvas_area_app(1);
+        let (l, mut pointer) = (app.layout, Pointer::new());
+        let mut slime = Canvas::new(app.width, app.height);
+        slime.textured(4, &[(100, 100), (150, 100)], 2, canvas::textures::Paint { texture: 10, color: [60, 200, 70] });
+        app.drew(slime);
+        let (digest, undo, at) = (app.canvas().digest(), app.undo_depth(), |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y));
+        pointer.key(&mut app, 35, "h", Modifiers::default());
+        assert_eq!(app.tool, PULL);
+        let mut now = Instant::now();
+        let mut frame = |app: &mut App| { now += std::time::Duration::from_millis(16); app.feel(now); app.wobble(now) };
+        pointer.button(&mut app, true, at(130, 100));
+        frame(&mut app);
+        pointer.move_to(&mut app, at(260, 120));
+        let moved = (0..20).filter_map(|_| frame(&mut app)).last().expect("the window shows the piece pulled");
+        assert!(moved.x + moved.w > at(250, 0).0 && moved.x <= at(60, 0).0, "{moved:?}");
+        // Past the window's edge the hand goes on along the image's.
+        pointer.move_to(&mut app, (-500, 90_000));
+        assert_eq!(app.jiggle.held, Some(((130, 100), (0, app.height as i32 - 1))));
+        pointer.button(&mut app, false, at(260, 120));
+        assert_eq!(app.jiggle.held, None);
+        let frames = (0..600).take_while(|_| { frame(&mut app); app.jiggle.busy() }).count();
+        assert!((20..600).contains(&frames), "{frames} frames");
+        // A press beside the piece gives a splash, and nothing else.
+        pointer.click(&mut app, at(300, 300));
+        pointer.button(&mut app, true, at(300, 300));
+        assert!(frame(&mut app).is_some() && app.jiggle.busy());
+        pointer.button(&mut app, false, at(300, 300));
+        assert!((0..60).any(|_| { frame(&mut app); !app.jiggle.busy() }));
+        assert_eq!((app.canvas().digest(), app.undo_depth(), app.stroke.is_none()), (digest, undo, true));
     }
 
     /// The window's pointer events, as main's loop delivers them.
@@ -1904,6 +1983,10 @@ mod tests {
         assert_eq!(tell(&mut app, 181, (12, 6), false), [(Some((12, 6)), vec![])], "a stroke's end does not wait");
         assert_eq!(tell(&mut app, 300, (12, 6), true), [(None, vec![])], "a menu lies over the image");
         assert_eq!(tell(&mut app, 400, (12, 6), true), []);
+        // Where a hand took hold, and where it is now.
+        (app.tool, app.jiggle.held) = (PULL, Some(((3, 4), (12, 6))));
+        assert_eq!(tell(&mut app, 500, (12, 6), false), [(Some((12, 6)), vec![(3, 4), (12, 6)])]);
+        app.jiggle.held = None;
         // A stroke of any length fits a message, from its press to where it is now.
         let long: Vec<Point> = (0..5000).map(|i| (i % 300, i / 300)).collect();
         let points = collab::in_progress(1, &long);
@@ -1917,7 +2000,7 @@ mod tests {
             let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
                 confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
-                session:Some(collab::session_fixture(collab::Core::join("Peer"))),cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+                session:Some(collab::session_fixture(collab::Core::join("Peer"))),cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
             app.action(JOIN_SESSION);
             assert!(app.session_dialog.is_none(), "a pending join still owns its session");
             let core = &mut app.session.as_mut().unwrap().core;
@@ -1944,7 +2027,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // A press at the centre of a field's published (device) bounds focuses that field.
@@ -1970,7 +2053,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // bwm sends KeyPress, Text and KeyRelease for a physical printable key.
@@ -1999,7 +2082,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // App::type_text sends one TEXT source (libuitest app.rs/pointer_live.rs).
@@ -2065,7 +2148,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (1600, 1200), layout: Layout::new(2, 1600, 1200), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
         (app, menu())
     }
@@ -2374,7 +2457,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         // The main loop's work between events: the picker's folder reads, then the file write.
         let settle = |app: &mut App| {
@@ -2488,7 +2571,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         let l = app.layout;
         let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);
