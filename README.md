@@ -2,17 +2,18 @@
 
 Breenix is the operating system I've been fooling around with for a decade. The
 kernel is written in Rust, it aims for POSIX, and it boots two ways: on ARM64 in
-QEMU, and on a real x86-64 server.
+QEMU, and on [a real x86-64 server](docs/x86-execution-policy.md).
 
 It has a lot more than a kernel now. There's a desktop, a filesystem, a C
-library, users and permissions, a shell called `bsh`, and a C compiler that runs
-on Breenix itself. And I've created a completely new, Rust-only, zero-dependency
+library, [users and permissions](docs/users/design.md), a shell called
+[`bsh`](docs/user-guide/bsh-shell-guide.md), and a C compiler that runs on
+Breenix itself. And I've created a completely new, Rust-only, zero-dependency
 userland for it, [Wonderland](https://github.com/ryanbreen/wonderland), which is
-where the commands and the SSH server come from. These days we build it
-ourselves, from public documentation. It wasn't always that way, and
-[Why the GPL](#why-the-gpl) has that story.
-[Shell guide](docs/user-guide/bsh-shell-guide.md) · [Users design](docs/users/design.md) ·
-[x86 execution policy](docs/x86-execution-policy.md)
+where the commands and the SSH server come from.
+
+These days we build it ourselves, from public documentation. But given how
+extensively Breenix borrowed from and leaned on Linux along the way, it makes
+sense for it to be under the GPL. [Why the GPL](#why-the-gpl) has that story.
 
 ![The Breenix desktop with Terminal, Bounce, and Preferences open](docs/images/desktop/desktop.png)
 
@@ -26,12 +27,12 @@ through, then check that everything BreenFS said was saved is still there.
 [BreenFS design](docs/fs/breenfs-design.md) · [BreenFS format](docs/fs/breenfs-format.md) ·
 [Power-cut writer](docs/suites/README.md#filesystem-power-cut-writer)
 
-The desktop is ours too. BreenGL draws it, and `bwm` manages the windows.
-There's a terminal, an app launcher, Preferences, and Gus Kit, a drawing app.
+The desktop is ours too. [BreenGL](docs/gui/breengel.md) draws it, and
+[`bwm`](docs/gui/bwm.md) manages the windows. There's a terminal, an app
+launcher, Preferences, and Gus Kit, a drawing app.
 
 Gus Kit is extensively tested by my son, and it passes his eye test. He and I
 are its entire global power user community. We hold user group meetings.
-[BreenGL](docs/gui/breengel.md) · [Window manager](docs/gui/bwm.md)
 
 ![The blauncher app launcher open over the desktop](docs/images/desktop/launcher.png)
 
@@ -252,7 +253,10 @@ I began Breenix in November 2015. I wrote the older versions by hand, following
 Philipp Oppermann's tutorials, [Writing an OS in Rust](https://os.phil-opp.com), and
 toyed with taking them further, into network drivers, for example. When I brought
 Breenix back in May 2025, it started from the same tutorials. Every line since then
-has come from AI agents. Thank you, Philipp.
+has come from AI agents. My part has been
+[the decisions](https://github.com/ryanbreen/wonderland/blob/main/DECISIONS.md),
+including some that I got wrong. Thank you, Philipp, for starting so many of us out
+on this really cool journey of discovery.
 
 ## Contributing
 
