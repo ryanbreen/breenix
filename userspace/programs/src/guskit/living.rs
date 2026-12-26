@@ -4,7 +4,7 @@
 //! A frame copies the tile of its moment into the parts, on the GPU, and the bubbles over it. The
 //! CPU computes a block of a tile only when a part first shows it, once in each picture, and finds the parts again only when the canvas changes. While
 //! nothing moves there is no tile, no part, and no time at which anything is due.
-use super::{canvas::{materials::{self, Material, BLOCK, BLOCKS, BUBBLES, FRAMES, FRAME_MS, LARGEST, LAYERS, SHAPES, SIDE}, textures::Paint, Canvas, Run}, libgfx, shapes, union, Clip, Color, Surface};
+use super::{canvas::{materials::{self, Material, BLOCK, BLOCKS, BUBBLES, FRAMES, FRAME_MS, LARGEST, LAYERS, SHAPES, SIDE}, shape::Row, textures::Paint, Canvas, Run}, libgfx, shapes, union, Clip, Color, Surface};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,11 @@ pub fn parts(runs: impl IntoIterator<Item = Run>) -> Vec<(Kind, Vec<Clip>)> {
         here.push((k, all[k].1.len() - 1));
     }
     all
+}
+/// Rows as rectangles, those with the same columns under each other as one.
+pub fn stacked(rows: Vec<Row>) -> Vec<Clip> {
+    let runs = rows.into_iter().map(|(y, x)| Run { x: x.start as usize, y: y as usize, width: x.len(), color: [0; 3], material: 0 });
+    parts(runs).pop().map_or_else(Vec::new, |(_, parts)| parts)
 }
 /// At most `most` rectangles that cover `rects`, those joined that add the least to what they cover.
 pub fn cover(mut rects: Vec<Clip>, most: usize) -> Vec<Clip> {
@@ -209,6 +214,31 @@ fn layers(levels: &[u8], mut to: impl FnMut(u8, i32, i32)) {
 /// A still texture over a part of the canvas, for a shape that is being drawn with it: dragging the
 /// shape larger computes only the pixels that it did not have yet.
 struct Wall { paint: Paint, surface: Surface, done: Clip }
+/// A shape in progress in a still texture, as the window shows it and transparent round it. The specks
+/// that a wide line of spray paint has are too many to draw all again for each move of the pointer, and
+/// nearly all of them stay.
+pub struct Sketch { paint: Paint, part: Clip, surface: Surface, rows: Vec<Row> }
+impl Sketch {
+    /// Draw what of it lies in `parts` of the canvas, as `Living::draw` does.
+    pub fn draw(&self, fb: &mut Surface, parts: &[Clip], origin: (i32, i32), scale: i32) {
+        let copies: Vec<_> = parts.iter().map(|p| (Clip::new(origin.0 + p.x * scale, origin.1 + p.y * scale, p.w * scale, p.h * scale), ((p.x - self.part.x) * scale, (p.y - self.part.y) * scale))).collect();
+        libgfx::blit::blit_over_parts(fb, &self.surface, &copies);
+    }
+}
+/// What of `rows` is not in `of`, both in their order.
+fn without(rows: &[Row], of: &[Row]) -> Vec<Row> {
+    let (mut left, mut first) = (Vec::new(), 0);
+    for (y, x) in rows {
+        while of.get(first).is_some_and(|(row, taken)| (*row, taken.end) <= (*y, x.start)) { first += 1; }
+        let mut from = x.start;
+        for (_, taken) in of[first..].iter().take_while(|(row, taken)| row == y && taken.start < x.end) {
+            if taken.start > from { left.push((*y, from..taken.start)); }
+            from = from.max(taken.end);
+        }
+        if from < x.end { left.push((*y, from..x.end)); }
+    }
+    left
+}
 
 /// The canvas's parts that move, as they were found on it.
 struct Found {
@@ -245,6 +275,10 @@ pub struct Living {
     makers: BTreeMap<u8, materials::Tile>,
     tiles: BTreeMap<Kind, Tile>,
     walls: Vec<Wall>,
+    sketches: Vec<Sketch>,
+    /// The lines and the shapes in progress: each paint and the parts of the canvas that it fills, or
+    /// for a still texture the part where its sketch is, in the order of the sketches.
+    pub shapes: Vec<(Paint, Vec<Clip>)>,
     found: Option<Found>,
     /// The canvas's still pixels, transparent where a material in many pieces moves.
     veils: Vec<Surface>,
@@ -427,13 +461,34 @@ impl Living {
         *done = all;
         Ok(())
     }
-    /// Draw a prepared still texture into `parts` of the canvas, as `draw` does.
-    pub fn draw_wall(&self, fb: &mut Surface, paint: Paint, parts: &[Clip], origin: (i32, i32), scale: i32) {
-        let Some(wall) = self.walls.iter().find(|wall| wall.paint == paint) else { return };
-        let copies: Vec<_> = parts.iter().map(|p| (Clip::new(origin.0 + p.x * scale, origin.1 + p.y * scale, p.w * scale, p.h * scale), (p.x, p.y))).collect();
-        libgfx::blit::blit_parts(fb, &wall.surface, &copies, scale);
+    /// Have a sketch hold `rows` of the canvas in a still texture whose wall is prepared there. The window
+    /// shows `part` of the canvas, `scale` pixels for each of its.
+    pub fn sketch(&mut self, i: usize, paint: Paint, rows: Vec<Row>, part: Clip, scale: i32) -> Result<(), String> {
+        let Some(wall) = self.walls.iter().find(|wall| wall.paint == paint) else { return Ok(()) };
+        let on = |r: Clip| Clip::new((r.x - part.x) * scale, (r.y - part.y) * scale, r.w * scale, r.h * scale);
+        let (w, h) = (part.w * scale, part.h * scale);
+        if self.sketches.get(i).is_none_or(|old| (old.paint, old.part) != (paint, part) || old.surface.width() != w as usize) {
+            self.sketches.truncate(i);
+            let mut surface = Surface::new(w as usize, h as usize, libgfx::surface::Format::BGRA_PREMULTIPLIED).map_err(|e| format!("sketch surface: {e}"))?;
+            shapes::clear_rects(&mut surface, &[Clip::new(0, 0, w, h)]);
+            self.sketches.push(Sketch { paint, part, surface, rows: Vec::new() });
+        }
+        let old = &mut self.sketches[i];
+        let gone: Vec<Clip> = stacked(without(&old.rows, &rows)).into_iter().map(on).collect();
+        let new: Vec<_> = stacked(without(&rows, &old.rows)).into_iter().map(|r| (on(r), (r.x, r.y))).collect();
+        old.surface.batch(|fb| {
+            shapes::clear_rects(fb, &gone);
+            libgfx::blit::blit_parts(fb, &wall.surface, &new, scale);
+        });
+        old.rows = rows;
+        Ok(())
     }
-    pub fn drop_walls(&mut self) { self.walls.clear(); }
+    pub fn sketches(&self) -> std::slice::Iter<'_, Sketch> { self.sketches.iter() }
+    /// Drop all sketches but the first so many, and with the last one the walls.
+    pub fn keep_sketches(&mut self, many: usize) {
+        self.sketches.truncate(many);
+        if many == 0 { self.walls.clear(); }
+    }
 }
 
 /// Fill `part` of a canvas, whose first pixel is at `origin`, with a still texture.
@@ -473,10 +528,10 @@ mod tests {
         let lava = Paint { texture: 9, color: [1, 2, 3] };
         let slime = |color| Paint { texture: 10, color };
         let mut canvas = Canvas::new(120, 90);
-        canvas.textured(3, &[(4, 5), (60, 70)], 2, lava);
-        canvas.textured(4, &[(80, 40), (110, 40)], 2, slime([9, 200, 9]));
-        canvas.textured(1, &[(0, 80), (119, 60)], 5, slime([200, 9, 9]));
-        canvas.erase(&[(30, 30)], super::super::canvas::Radius::Large);
+        canvas.shape(&super::super::canvas::shape::Shape::new(3, super::super::canvas::shape::Style::Filled, 1, &[(4, 5), (60, 70)]), lava);
+        canvas.shape(&super::super::canvas::shape::Shape::new(4, super::super::canvas::shape::Style::Filled, 1, &[(80, 40), (110, 40)]), slime([9, 200, 9]));
+        canvas.stroke(&[(0, 80), (119, 60)], 11, slime([200, 9, 9]));
+        canvas.erase(&[(30, 30)], 21);
         let mut living = Living::default();
         assert!(living.follow(&canvas) && !living.areas().is_empty() && living.areas().len() <= 3);
         let mut times = vec![0u8; 120 * 90];
@@ -490,10 +545,25 @@ mod tests {
         }
         assert!(times.iter().zip(canvas.materials().unwrap()).all(|(&n, &m)| n == u8::from(m != 0)));
         let mut whole = Canvas::new(120, 90);
-        whole.textured(3, &[(4, 5), (60, 70)], 2, lava);
+        whole.shape(&super::super::canvas::shape::Shape::new(3, super::super::canvas::shape::Style::Filled, 1, &[(4, 5), (60, 70)]), lava);
         living.follow(&whole);
         assert_eq!(living.found.as_ref().unwrap().parts.iter().map(|(_, parts)| parts.len()).collect::<Vec<_>>(), [1]);
         whole.clear();
         assert!(!living.follow(&whole) && living.areas().is_empty());
+    }
+    /// What a sketch takes away and adds makes the rows before into the rows after.
+    #[test]
+    fn a_sketch_changes_by_just_the_pixels_that_differ() {
+        use super::super::canvas::shape::{Shape, Style};
+        let set = |rows: &[Row]| rows.iter().flat_map(|(y, x)| x.clone().map(move |x| (*y, x))).collect::<std::collections::BTreeSet<_>>();
+        for texture in [1, 3, 4] {
+            let rows = |x| Shape::new(3, Style::Outline, 12, &[(20, 20), (x, 60)]).layers(Paint { texture, color: [1, 2, 3] }, &(0..120, 0..90)).remove(0).1;
+            let (a, b) = (rows(70), rows(76));
+            for (a, b) in [(&a, &b), (&b, &a), (&a, &Vec::new()), (&Vec::new(), &a)] {
+                let left = without(a, b);
+                assert!(set(&left) == &set(a) - &set(b) && left.iter().map(|(_, x)| x.len()).sum::<usize>() == set(&left).len());
+            }
+            assert!(set(&without(&b, &a)).len() * 3 < set(&b).len());
+        }
     }
 }

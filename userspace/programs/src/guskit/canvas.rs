@@ -9,27 +9,12 @@ use core::cell::OnceCell;
 
 #[path = "textures.rs"] pub mod textures;
 #[path = "materials.rs"] pub mod materials;
+#[path = "shape.rs"] pub mod shape;
+use shape::{Row, Shape, Style, Within};
 use textures::Paint;
 
 pub type Color = [u8; 3];
 pub type Point = (i32, i32);
-
-/// Brush and eraser disc radii in pixels.
-#[derive(Clone, Copy)]
-pub enum Radius {
-    Small,
-    Medium,
-    Large,
-}
-impl Radius {
-    pub fn pixels(self) -> i64 {
-        match self {
-            Self::Small => 2,
-            Self::Medium => 5,
-            Self::Large => 10,
-        }
-    }
-}
 
 /// The materials of a canvas, one number for each pixel, and how many of them are not 0: never none.
 #[derive(Clone)]
@@ -259,101 +244,58 @@ impl Canvas {
         }
         if layer.count == 0 { self.layer = None; }
     }
-    fn trace(&mut self, a: Point, b: Point, mut stamp: impl FnMut(&mut Self, i64, i64)) {
-        let (mut x, mut y) = (a.0 as i64, a.1 as i64);
-        let (x1, y1) = (b.0 as i64, b.1 as i64);
-        let dx = (x1 - x).abs();
-        let dy = -(y1 - y).abs();
-        let sx = if x < x1 { 1 } else { -1 };
-        let sy = if y < y1 { 1 } else { -1 };
-        let mut err = dx + dy;
-        loop {
-            stamp(self, x, y);
-            if x == x1 && y == y1 {
-                break;
+    /// Paint some neighboring pixels of one row, which `Paint::fill` colors, at their place on the drawing.
+    fn paint_row(&mut self, (y, columns): Row, paint: Paint) {
+        let (x, y, count) = ((columns.start - self.origin.0) as usize, (y - self.origin.1) as usize, columns.len());
+        let first = y * self.width + x;
+        let (cells, colors) = (first..first + count, first * 3..(first + count) * 3);
+        if let Some(color) = paint.solid() {
+            if self.pixels[colors.clone()].chunks_exact(3).any(|c| c != color) {
+                for pixel in self.pixels_mut()[colors].chunks_exact_mut(3) { pixel.copy_from_slice(&color); }
             }
-            let e = 2 * err;
-            if e >= dy {
-                err += dy;
-                x += sx;
-            }
-            if e <= dx {
-                err += dx;
-                y += sy;
-            }
+        } else {
+            for (i, x) in columns.enumerate() { self.put((first % self.width + i) as i64, y as i64, paint.fill(x, y as i32 + self.origin.1)); }
+        }
+        if self.layer.is_some() || paint.material() != 0 { for i in cells { self.set_material(i, paint.material()); } }
+    }
+    /// The part of the drawing that it is.
+    fn within(&self) -> Within {
+        let (x, y) = self.origin;
+        (x..x + self.width as i32, y..y + self.height as i32)
+    }
+    /// Where points of its own lie on the drawing.
+    fn placed(&self, points: &[Point]) -> Vec<Point> { points.iter().map(|&(x, y)| (x + self.origin.0, y + self.origin.1)).collect() }
+    /// Paint along a path, with a round pen that is `width` pixels wide.
+    pub fn stroke(&mut self, points: &[Point], width: i32, paint: Paint) {
+        for row in shape::stroke(&self.placed(points), width, paint, &self.within()) { self.paint_row(row, paint); }
+    }
+    /// Paint a line or a shape.
+    pub fn shape(&mut self, shape: &Shape, paint: Paint) {
+        let points = self.placed(shape.points);
+        for (paint, rows) in (Shape { points: &points, ..*shape }).layers(paint, &self.within()) {
+            for row in rows { self.paint_row(row, paint); }
         }
     }
-    fn stroke(&mut self, points: &[Point], radius: i64, color: Color) {
-        let stamp = |c: &mut Self, x: i64, y: i64| {
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    if dx * dx + dy * dy <= radius * radius {
-                        c.put(x + dx, y + dy, color);
-                    }
-                }
-            }
-        };
-        if let Some(&first) = points.first() {
-            self.trace(first, first, stamp);
-            for pair in points.windows(2) {
-                self.trace(pair[0], pair[1], stamp);
-            }
-        }
+    /// Pencil: a line one pixel wide through the points.
+    pub fn pencil(&mut self, points: &[Point], color: Color) { self.stroke(points, 1, Paint::plain(color)); }
+    pub fn brush(&mut self, points: &[Point], width: i32, color: Color) { self.stroke(points, width, Paint::plain(color)); }
+    /// Eraser: a brush in the paper's white.
+    pub fn erase(&mut self, points: &[Point], width: i32) { self.brush(points, width, [255; 3]); }
+    fn thin(&mut self, tool: usize, points: [Point; 2], color: Color) {
+        self.shape(&Shape::new(tool, Style::Outline, 1, &points), Paint::plain(color));
     }
-    /// Pencil: one-pixel Bresenham polyline through the delivered points.
-    pub fn pencil(&mut self, points: &[Point], color: Color) {
-        self.stroke(points, 0, color);
-    }
-    /// Brush: stamp the selected disc along the Bresenham polyline.
-    pub fn brush(&mut self, points: &[Point], radius: Radius, color: Color) {
-        self.stroke(points, radius.pixels(), color);
-    }
-    /// Eraser: stamp the selected disc in the white background colour.
-    pub fn erase(&mut self, points: &[Point], radius: Radius) {
-        self.stroke(points, radius.pixels(), [255; 3]);
-    }
-    /// Line: one-pixel Bresenham segment from press to release.
-    pub fn line(&mut self, press: Point, release: Point, color: Color) {
-        self.trace(press, release, |c, x, y| c.put(x, y, color));
-    }
-    /// Rectangle: one-pixel outline with press and release as opposite corners.
-    pub fn rectangle(&mut self, a: Point, b: Point, color: Color) {
-        self.line(a, (b.0, a.1), color);
-        self.line((b.0, a.1), b, color);
-        self.line(b, (a.0, b.1), color);
-        self.line((a.0, b.1), a, color);
-    }
-    /// Circle: midpoint outline centred at the press, with floor Euclidean radius.
-    pub fn circle(&mut self, press: Point, release: Point, color: Color) {
-        let r = distance(press, release);
-        let (mut x, mut y, mut err) = (r, 0i64, 1 - r);
-        while x >= y {
-            for (ox, oy) in [
-                (x, y),
-                (y, x),
-                (-y, x),
-                (-x, y),
-                (-x, -y),
-                (-y, -x),
-                (y, -x),
-                (x, -y),
-            ] {
-                self.put(press.0 as i64 + ox, press.1 as i64 + oy, color);
-            }
-            y += 1;
-            if err < 0 {
-                err += 2 * y + 1;
-            } else {
-                x -= 1;
-                err += 2 * (y - x) + 1;
-            }
-        }
-    }
+    /// Line: one pixel wide, from press to release.
+    pub fn line(&mut self, press: Point, release: Point, color: Color) { self.thin(shape::LINE, [press, release], color); }
+    /// Rectangle: a one pixel wide outline with press and release as opposite corners.
+    pub fn rectangle(&mut self, a: Point, b: Point, color: Color) { self.thin(shape::RECTANGLE, [a, b], color); }
+    /// Circle: a one pixel wide outline round the press, with the whole part of the distance to the
+    /// release as its radius.
+    pub fn circle(&mut self, press: Point, release: Point, color: Color) { self.thin(shape::CIRCLE, [press, release], color); }
     /// Fill: replace the pressed pixel's four-connected colour region.
     pub fn fill(&mut self, point: Point, color: Color) { self.fill_with(point, Paint::plain(color)); }
     /// The region of one paint round the pressed pixel: a wall of bricks is one region, whichever of
     /// its shades was pressed, and what moves is not one with a plain area of its color.
-    fn fill_with(&mut self, (x, y): Point, paint: Paint) {
+    pub fn fill_with(&mut self, (x, y): Point, paint: Paint) {
         if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
             return;
         }
@@ -406,21 +348,6 @@ impl Canvas {
             }
         }
     }
-    /// Draw with a texture. The brush stamps its disc, and so do the pencil, whose one pixel would
-    /// show nothing of a texture, with the smallest disc, and the line, along its length. The
-    /// rectangle and the circle are painted whole, and the fill fills.
-    pub fn textured(&mut self, tool: u8, points: &[Point], radius: i32, paint: Paint) {
-        let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return };
-        match tool {
-            0 => self.stamp(points, Radius::Small.pixels() as i32, paint),
-            1 => self.stamp(points, radius, paint),
-            2 => self.stamp(&[first, last], radius, paint),
-            3 | 4 => for (y, x) in area(tool, first, last, (self.width, self.height)) {
-                for x in x { self.put_fill(x, y, paint); }
-            },
-            _ => self.fill_with(first, paint),
-        }
-    }
     fn put_fill(&mut self, x: i32, y: i32, paint: Paint) {
         self.put_paint(x.into(), y.into(), paint.fill(x + self.origin.0, y + self.origin.1), paint.material());
     }
@@ -447,65 +374,6 @@ impl Canvas {
             }
         }
     }
-    /// Stamp a disc of the paint along the path.
-    fn stamp(&mut self, points: &[Point], radius: i32, paint: Paint) {
-        let reach = paint.reach(radius);
-        let material = paint.material();
-        let mut last: Option<(i64, i64)> = None;
-        let mut stamp = |c: &mut Self, x: i64, y: i64| {
-            for dy in -reach..=reach {
-                for dx in -reach..=reach {
-                    let far = dx * dx + dy * dy;
-                    if far > reach * reach { continue; }
-                    let (px, py) = (x + i64::from(dx), y + i64::from(dy));
-                    // The stamp before this one has painted what it was at least as near to, and all
-                    // that it covered of a paint that is as thick at its edge.
-                    if let Some((lx, ly)) = last {
-                        let before = (px - lx).pow(2) + (py - ly).pow(2);
-                        if before <= i64::from(if reach == radius { reach * reach } else { far }) { continue; }
-                    }
-                    if px < 0 || py < 0 || px >= c.width as i64 || py >= c.height as i64 { continue; }
-                    let at = (px as i32 + c.origin.0, py as i32 + c.origin.1);
-                    if let Some(color) = paint.stroke(at.0, at.1, far, radius) { c.put_paint(px, py, color, material); }
-                }
-            }
-            last = Some((x, y));
-        };
-        let Some(&first) = points.first() else { return };
-        self.trace(first, first, &mut stamp);
-        for pair in points.windows(2) { self.trace(pair[0], pair[1], &mut stamp); }
-    }
-}
-
-/// The rows of the area that a textured rectangle (tool 3) or circle (4) between two points paints
-/// on an image of that size: each row, and its columns.
-pub fn area(tool: u8, a: Point, b: Point, (width, height): (usize, usize)) -> Vec<(i32, core::ops::Range<i32>)> {
-    let within = |from: i64, to: i64, end: usize| from.max(0) as i32..(to + 1).clamp(0, end as i64) as i32;
-    let (ax, ay, bx, by): (i64, i64, i64, i64) = (a.0.into(), a.1.into(), b.0.into(), b.1.into());
-    let r = distance(a, b);
-    let (rows, circle) = if tool == 4 { (within(ay - r, ay + r, height), true) } else { (within(ay.min(by), ay.max(by), height), false) };
-    rows.map(|y| {
-        // The disc's edge is the outline that a plain circle draws.
-        let half = if circle { floor_sqrt((r * r + r - (i64::from(y) - ay).pow(2)) as u128) } else { 0 };
-        (y, if circle { within(ax - half, ax + half, width) } else { within(ax.min(bx), ax.max(bx), width) })
-    }).filter(|(_, x)| !x.is_empty()).collect()
-}
-/// The whole part of the distance between two points.
-fn distance(a: Point, b: Point) -> i64 {
-    let (dx, dy) = (b.0 as i64 - a.0 as i64, b.1 as i64 - a.1 as i64);
-    floor_sqrt((dx as i128 * dx as i128 + dy as i128 * dy as i128) as u128)
-}
-fn floor_sqrt(n: u128) -> i64 {
-    let (mut lo, mut hi) = (0u128, 1u128 << 33);
-    while lo + 1 < hi {
-        let m = (lo + hi) / 2;
-        if m * m <= n {
-            lo = m;
-        } else {
-            hi = m;
-        }
-    }
-    lo as i64
 }
 
 /// Completed canvas states. Push once when an operation is complete, including

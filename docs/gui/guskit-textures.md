@@ -6,11 +6,9 @@ or a color leaves the tool as it is.
 
 | Tool | With a texture |
 |---|---|
-| Pen | The smallest brush, because one pixel shows nothing of a texture |
-| Brush | A stroke of it; crayon, chalk, and spray paint leave specks of the paper bare |
+| Pen, brush, and line | As wide as **Size** says, and at least 5 pixels, because less shows nothing of a texture; crayon, chalk, and spray paint leave specks of the paper bare |
 | Fill | The area of one paint round the press: a wall of bricks is one area, whichever of its shades was pressed |
-| Line | As wide as the brush size chosen |
-| Rectangle and circle | Painted whole, not only the outline |
+| Rectangle, circle, and polygon | Painted whole, until **Shape** says otherwise ([Lines and shapes in Gus Kit](guskit-shapes.md)) |
 | Text | Letters of it ([Text in Gus Kit](guskit-text.md)) |
 | Eraser | No difference |
 | Pull | Stretches slime and lava that are there, and paints nothing ([Pulling slime and lava](guskit-jiggle.md)) |

@@ -4,8 +4,9 @@ use crate::wire::{self, DrawOp, Message, Presence};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
-/// for the pointers and the textures, and version 3 for text and the hand that pulls.
-pub const VERSION: u16 = 3;
+/// for the pointers and the textures, version 3 for text and the hand that pulls, and version 4 for
+/// lines of any width, polygons, and filled shapes.
+pub const VERSION: u16 = 4;
 
 /// Why a join with version `theirs` is refused, for its user to read.
 fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
@@ -380,12 +381,12 @@ impl HostCore {
             x >= 0 && y >= 0 && x < i32::from(self.width) && y < i32::from(self.height)
         };
         match *op {
-            DrawOp::StrokeSegment { gesture, tool, x0, y0, x1, y1, radius, .. } => {
-                gesture != 0 && matches!(tool, 0 | 1 | 6) && matches!(radius, 2 | 5 | 10)
+            DrawOp::StrokeSegment { gesture, tool, x0, y0, x1, y1, width, .. } => {
+                gesture != 0 && matches!(tool, 0 | 1 | 6) && wire::is_width(width)
                     && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
             }
-            DrawOp::Textured { gesture, tool, radius, texture, x0, y0, x1, y1, .. } => {
-                gesture != 0 && tool <= 5 && matches!(radius, 2 | 5 | 10) && texture < crate::wire::TEXTURES
+            DrawOp::Textured { gesture, tool, width, texture, x0, y0, x1, y1, .. } => {
+                gesture != 0 && matches!(tool, 0 | 1 | 5) && wire::is_width(width) && texture < wire::TEXTURES
                     && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
             }
             DrawOp::Letters { gesture, texture, x, y, width, height, ref coverage, .. } => {
@@ -393,9 +394,16 @@ impl HostCore {
                     && crate::coverage::fits(coverage, width, height)
                     && point(i32::from(x) + i32::from(width) - 1, i32::from(y) + i32::from(height) - 1)
             }
+            DrawOp::Shape { tool, width, style, texture, ref points, .. } => {
+                let corners = match tool { 2..=4 => 2..=2, 9 => 2..=wire::MAX_CORNERS, _ => return false };
+                corners.contains(&points.len()) && wire::is_width(width) && style < wire::STYLES && texture < wire::TEXTURES
+                    && points.iter().all(|&(x, y)| point(x.into(), y.into()))
+            }
+            DrawOp::Brush { x0, y0, x1, y1, width, .. }
+            | DrawOp::Eraser { x0, y0, x1, y1, width } => {
+                wire::is_width(width) && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
+            }
             DrawOp::Pencil { x0, y0, x1, y1, .. }
-            | DrawOp::Brush { x0, y0, x1, y1, .. }
-            | DrawOp::Eraser { x0, y0, x1, y1, .. }
             | DrawOp::Line { x0, y0, x1, y1, .. } => {
                 point(x0.into(), y0.into()) && point(x1.into(), y1.into())
             }

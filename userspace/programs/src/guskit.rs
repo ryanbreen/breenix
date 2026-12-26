@@ -88,14 +88,22 @@ use living::Living;
 #[path = "guskit/bend.rs"] mod bend;
 #[path = "guskit/jiggle.rs"] mod jiggle;
 use jiggle::Jiggle;
+#[path = "guskit/polygon.rs"] mod polygon;
+use polygon::{Polygon, Step};
 #[path = "guskit/letters.rs"] mod letters;
 #[path = "guskit/text.rs"] mod text;
 use text::{Faces, Text, Wrote};
-const NAMES: [&str; 9] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull"];
+use canvas::shape::{regular, Style, POLYGON};
+use panel::Chosen;
+const NAMES: [&str; 10] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull", "polygon"];
+/// How wide each tool's line is until somebody chooses another width.
+const FIRST_WIDTHS: [i32; 10] = [1, layout::LINES[0], 1, 1, 1, 1, layout::LINES[0], 1, 1, 1];
 /// The tool that writes, by its place in `NAMES`.
 const TEXT: usize = 7;
 /// The hand that pulls slime and lava, and paints nothing.
 const PULL: usize = 8;
+/// What the status line says while a polygon is drawn.
+const CORNERS: &str = "Click the first corner or press Return to close it; Backspace takes back a corner";
 const NEW: u16 = 1;
 const QUIT: u16 = 2;
 const UNDO: u16 = 3;
@@ -180,13 +188,20 @@ struct App {
     window: (u32, u32),
     damage: Option<Clip>,
     width: usize, height: usize, history: History, clean: [u8; 32],
-    tool: usize, size: usize, hue: u16, sat: u8, val: u8,
+    tool: usize, hue: u16, sat: u8, val: u8,
+    /// How wide each tool's line is, and the style of its shapes, once somebody chose one.
+    widths: [i32; NAMES.len()], styles: [Option<Style>; NAMES.len()],
     /// A number in `TEXTURES`.
     texture: u8,
     /// The text that is being written, the fonts, and the one and the size chosen, by their places in
     /// the popover.
     text: Option<Text>, faces: Faces, font: usize, letters: usize,
-    stroke: Option<Vec<Point>>, selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], quit: bool,
+    /// The stroke between a press and its release: a path, or the two points of a line or a shape,
+    /// whose second one Shift may keep away from `aim`, where the pointer is.
+    stroke: Option<Vec<Point>>, aim: Point,
+    /// The polygon that is being drawn, from its first corner until it is closed.
+    polygon: Option<Polygon>,
+    selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], quit: bool,
     /// The unsaved-changes question, while one is open.
     confirm: Option<unsaved::Question>,
     /// The palette's buttons, the colour well's popover, and the tooltip.
@@ -282,6 +297,8 @@ impl App {
     }
     fn canvas(&self) -> &Canvas { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| &s.core.model.canvas) }
     fn undo_depth(&self) -> usize { self.session.as_ref().map_or_else(||self.history.undo_depth(),|s|s.core.model.undo_depth()) }
+    /// Undo takes back a polygon's corner before anything on the drawing.
+    fn can_undo(&self) -> bool { self.session.is_some() || self.polygon.is_some() || self.undo_depth() > 0 }
     fn redo_depth(&self) -> usize { if self.session.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str { if !self.message.is_empty() && (!matches!(self.message.as_str(), SAVED | SAVED_STILL) || !self.dirty()) { &self.message } else { self.session.as_ref().map_or("",|s|s.core.model.status.as_str()) } }
     /// What the status line's text is. A session's own news and work under way are notes; what is
@@ -290,7 +307,7 @@ impl App {
         match self.status() {
             SAVED => StatusKind::Success,
             SAVED_STILL => StatusKind::Note,
-            text if self.file_busy() || text != self.message => StatusKind::Note,
+            text if text == CORNERS || self.file_busy() || text != self.message => StatusKind::Note,
             _ => StatusKind::Error,
         }
     }
@@ -333,7 +350,7 @@ impl App {
         true
     }
     fn request_quit(&mut self) {
-        if self.place_text() { self.request(unsaved::Pending::Quit); }
+        if self.place_all() { self.request(unsaved::Pending::Quit); }
     }
     /// The window in logical units, which a dialog centres itself over.
     fn logical_window(&self) -> Rect {
@@ -483,20 +500,22 @@ impl App {
         let s = self.layout.scale;
         self.status_row(theme).draw(fb, (name_w + s - 1) / s, theme);
     }
-    /// Draw the tool and size buttons on the palette's retained surface.
+    /// Draw the buttons and the slider on the palette's retained surface.
     fn draw_controls(&self, fb: &mut Surface, theme: &Theme) {
-        self.panel.draw_controls(fb, self.layout.controls().y / self.layout.scale, self.tool, self.size, theme);
+        self.panel.draw_controls(fb, self.layout.controls().y / self.layout.scale, self.chosen(), theme);
     }
     fn draw_popover(&self, fb: &mut Surface, theme: &Theme) { self.panel.draw_popover(fb, theme); }
     fn draw_tooltip(&self, fb: &mut Surface, theme: &Theme) { self.panel.tooltip.draw(fb, theme); }
     /// What a choice in the palette, or the pointer over it, changes on the screen.
     fn look(&self) -> panel::Look<Colors> {
         let colors = (self.hue, self.sat, self.val, self.selected_color, self.recent, self.texture, (self.font, self.letters));
-        self.panel.look(self.panel.controls(self.tool, self.size, self.paint()), colors, Theme::active())
+        self.panel.look(self.panel.controls(self.chosen(), self.paint()), colors, self.layout.size_card, Theme::active())
     }
     fn action(&mut self, action: u16) {
-        // What a menu does is done to the drawing with the text on it, and Undo takes that back.
-        if !self.place_text() { return; }
+        // Undo takes back a corner while a polygon is drawn.
+        if action == UNDO && self.polygon.is_some() { return self.take_back(); }
+        // What a menu does is done to the drawing with what is in hand on it, and Undo takes that back.
+        if !self.place_all() { return; }
         match action {
             HOST_SESSION if self.can_start_session() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
             // Joining shows the host's drawing in place of this one, so it asks first.
@@ -685,9 +704,10 @@ impl App {
         }
         let at = if over || self.covered() || self.panel.is_open() { None } else { self.point(x, y) };
         let hand = self.jiggle.held.map(|(press, at)| [press, at]);
-        let points = collab::in_progress(self.tool, hand.as_ref().map_or_else(|| self.stroke.as_deref().unwrap_or_default(), |hand| &hand[..]));
+        let points = collab::in_progress(self.tool, hand.as_ref().map_or_else(|| self.drawing().unwrap_or_default(), |hand| &hand[..]));
+        let Chosen { width, style, .. } = self.chosen();
         let mine = if at.is_none() && points.is_empty() { Presence::default() } else {
-            Presence { at: at.map(|(x, y)| (x as i16, y as i16)), tool: self.tool as u8, size: self.size as u8, color: self.color(), texture: self.texture, points }
+            Presence { at: at.map(|(x, y)| (x as i16, y as i16)), tool: self.tool as u8, width: width as u8, style: style as u8, color: self.color(), texture: self.texture, points }
         };
         let Some(session) = &mut self.session else { return };
         if let Some(news) = self.cursors.news(now, mine, !session.core.model.peers.is_empty()) { session.core.show(news); }
@@ -730,15 +750,85 @@ impl App {
         let picture = self.picture().clone();
         self.jiggle.follow(now, &picture, self.cursors.pulls());
     }
-    fn finish_stroke(&mut self) {
-        let Some(points) = self.stroke.take() else { return };
-        let ops=collab::stroke(self.tool,self.size,self.paint(),&points);
-        if let Some(session)=&mut self.session {
+    /// The stroke goes on to `point`, or the shape's other end does, with Shift where it stays regular.
+    fn reach(&mut self, point: Point) {
+        self.aim = point;
+        let (tool, shift, size) = (self.tool, self.picking.held.shift, (self.width, self.height));
+        let Some(stroke) = &mut self.stroke else { return };
+        if matches!(tool, 0 | 1 | 5 | 6) { return stroke.push(point); }
+        stroke.truncate(1);
+        stroke.push(if shift { regular(tool, stroke[0], point, size) } else { point });
+    }
+    /// Shift went down or up; returns whether what is being drawn follows it.
+    fn turn(&mut self) -> bool {
+        let shape = self.stroke.as_ref().is_some_and(|points| !self.stroke_of(points).freehand());
+        if shape { self.reach(self.aim); }
+        let (shift, size) = (self.picking.held.shift, (self.width, self.height));
+        if let Some(polygon) = &mut self.polygon { polygon.turn(shift, size); }
+        shape || self.polygon.is_some()
+    }
+    fn finish_stroke(&mut self) { if let Some(points) = self.stroke.take() { self.put(&points); } }
+    /// Draw what the tool draws with those points: one step of undo.
+    fn put(&mut self, points: &[Point]) {
+        let Chosen { tool, width, style } = self.chosen();
+        let ops = collab::stroke(tool, width, style, self.paint(), points);
+        if let Some(session) = &mut self.session {
             session.core.submit_stroke(ops);
             return;
         }
-        let image = self.canvas().preview(&points, |image, points| self.draw_stroke(image, points));
+        let image = self.canvas().preview(points, |image, points| self.draw_stroke(image, points));
         self.drew(image);
+    }
+    /// The polygon becomes a part of the drawing, closed. One corner alone is none, and goes.
+    fn place_polygon(&mut self) {
+        let Some(polygon) = self.polygon.take() else { return };
+        if self.message == CORNERS { self.message.clear(); }
+        let corners = polygon.finished();
+        if corners.len() > 1 { self.put(&corners); }
+    }
+    /// The polygon's last corner goes, and with the first one the polygon.
+    fn take_back(&mut self) {
+        if self.polygon.as_mut().is_some_and(|p| p.back()) { return; }
+        self.polygon = None;
+        if self.message == CORNERS { self.message.clear(); }
+    }
+    /// What is in hand becomes a part of the drawing: a stroke whose button is still down, a polygon
+    /// that is not closed, and a text. Returns false if the text cannot; what was asked for must not go
+    /// on without it.
+    fn place_all(&mut self) -> bool {
+        self.finish_stroke();
+        self.place_polygon();
+        self.place_text()
+    }
+    /// The left button and the pointer over the image while the Polygon tool is chosen.
+    fn corner_at(&mut self, input: &InputState, x: i32, y: i32) {
+        let (on, shift, size) = (self.point(x, y), self.picking.held.shift, (self.width, self.height));
+        let Some(polygon) = &mut self.polygon else {
+            let ready = self.session.as_ref().is_none_or(|s| s.core.model.state == "connected");
+            if let Some(point) = on.filter(|_| input.mouse_pressed && ready) {
+                self.polygon = Some(Polygon::new(point, input.time_ms));
+                self.message = CORNERS.into();
+            }
+            return;
+        };
+        if let Some(point) = on { polygon.aim(point, shift, size); }
+        let step = if input.mouse_pressed && on.is_some() { polygon.press(input.time_ms) } else if input.mouse_released { polygon.release() } else { return };
+        match step {
+            Step::Open => {}
+            Step::Close => self.place_polygon(),
+            Step::Full => self.message = "A polygon has no more corners than this one; press Return to close it".into(),
+        }
+    }
+    /// A key for the polygon that is being drawn; returns whether it took it.
+    fn polygon_key(&mut self, input: &libbui::KeyInput<'_>) -> bool {
+        if self.polygon.is_none() || input.primary() { return false; }
+        match input.key {
+            libbui::Key::Enter => self.place_polygon(),
+            libbui::Key::Backspace | libbui::Key::Delete => self.take_back(),
+            libbui::Key::Escape => while self.polygon.is_some() { self.take_back(); },
+            _ => return false,
+        }
+        true
     }
     /// The drawing becomes `image`, which something painted with the color chosen.
     fn drew(&mut self, image: Canvas) {
@@ -795,17 +885,18 @@ impl App {
         match choice {
             Choice::Tool(i) => {
                 if i != self.tool {
-                    if !self.place_text() { return; }
-                    // A stroke is the tool's that began it.
-                    self.finish_stroke();
+                    // A stroke, a polygon, and a text are the tool's that began them.
+                    if !self.place_all() { return; }
                     self.jiggle.held = None;
                 }
                 self.tool = i;
                 if i == TEXT { self.faces.load(); }
             }
             // The letters have sizes of their own.
-            Choice::Size(_) if self.tool == TEXT => {}
-            Choice::Size(i) => self.size = i,
+            Choice::Size(_) if !self.chosen().has_width() => {}
+            Choice::Size(i) => self.widths[self.tool] = layout::LINES[i],
+            Choice::Width(width) => self.widths[self.tool] = width,
+            Choice::Style(style) => self.styles[self.tool] = Some(style),
             Choice::Font(i) => if i < self.faces.list().len() { self.font = i; },
             Choice::Letters(i) => self.letters = i,
             Choice::Texture(i) => self.texture = i as u8,
@@ -826,12 +917,14 @@ impl App {
     /// on the image starts a stroke, unless the colour popover was open: that press only closes it.
     fn pointer(&mut self, input: &InputState, x: i32, y: i32) {
         let open = self.panel.is_open();
-        if let Some(choice) = self.panel.pointer(input, (x, y), &self.layout, Theme::active()) { self.choose(choice); }
+        let chosen = self.chosen();
+        if let Some(choice) = self.panel.pointer(chosen, input, (x, y), &self.layout, Theme::active()) { self.choose(choice); }
         if open { return; }
         if self.tool == TEXT { return self.write_at(input, x, y); }
         if self.tool == PULL { return self.pull_at(input, x, y); }
+        if self.tool == POLYGON { return self.corner_at(input, x, y); }
         if !input.mouse_pressed { return; }
-        if self.session.as_ref().is_none_or(|s|s.core.model.state == "connected") { if let Some(point) = self.point(x, y) { self.stroke = Some(vec![point]); } }
+        if self.session.as_ref().is_none_or(|s|s.core.model.state == "connected") { if let Some(point) = self.point(x, y) { (self.stroke, self.aim) = (Some(vec![point]), point); } }
     }
 }
 fn menu() -> MenuBar {
@@ -880,14 +973,16 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     let l = app.layout;
     let canvas = l.canvas(app.width, app.height);
     let canvas_bounds = canvas.as_tree_rect();
-    let mut children = vec![node::canvas(canvas_bounds, app.width, app.height, app.canvas().digest()), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: ["small", "medium", "large"][app.size], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
+    let chosen = app.chosen();
+    let size = layout::LINES.iter().position(|&w| w == chosen.width).map_or_else(|| chosen.width.to_string(), |i| ["small", "medium", "large"][i].into());
+    let mut children = vec![node::canvas(canvas_bounds, app.width, app.height, app.canvas().digest()), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: &size, width: chosen.width, style: ["outline", "filled", "both"][chosen.style as usize], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
     children[0].clip = canvas.intersection(l.view(win.width() as i32, win.height() as i32)).as_tree_rect();
     if let Some(session)=&app.session { children.push(node::collab(bounds,&session.core.model)); }
     let logical = app.logical_window();
     let scaled = |mut n: Node| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n };
     children.extend(l.scroll.bar_nodes("canvas", logical, Theme::active()).into_iter().map(scaled));
     children.extend(menu.tree_nodes("menu", Some("root"), logical, Theme::active()).into_iter().map(scaled));
-    children.extend(app.panel.nodes(app.tool, app.size, logical, Theme::active()).into_iter().map(scaled));
+    children.extend(app.panel.nodes(chosen, logical, Theme::active()).into_iter().map(scaled));
     children.push(node::well(l.well.as_tree_rect(), app.color(), app.panel.shows(Well::Color)));
     children.push(node::texture_well(l.texture_well.as_tree_rect(), TEXTURES[usize::from(app.texture)].name, app.panel.shows(Well::Texture)));
     if app.panel.shows(Well::Texture) {
@@ -901,6 +996,7 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
             children.extend(layout::SIZES.iter().zip(l.letters).enumerate().map(|(i, (n, r))| node::letters(r.as_tree_rect(), &format!("letters-{n}"), &n.to_string(), i == app.letters)));
         }
     }
+    if let Some(polygon) = &app.polygon { children.push(node::polygon(canvas_bounds, polygon.corners(), polygon.closes())); }
     if let Some(text) = &app.text {
         let f = text.frame();
         children.push(node::text(l.canvas_part(f.x, f.y, f.w, f.h).as_tree_rect(), &text.text(), text.cursor(), text.selection()));
@@ -941,6 +1037,11 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             // Shift or Command held for a click in the picker, and for its next key.
             app.picking.held = Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo };
             app.picking.chord = None;
+            // Shift keeps what is being drawn regular from the moment it goes down.
+            if matches!(keycode, 42 | 54) {
+                app.picking.held.shift = true;
+                return if app.turn() { Handled::Redraw } else { Handled::NoChange };
+            }
             if matches!(keycode, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
                 return Handled::NoChange;
             }
@@ -966,6 +1067,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             // An open menu takes the keys, so Escape closes it before it closes the colour picker.
             else if menu.is_open() { if let MenuEvent::Activated(action) = delivered.event.key_input().map_or(MenuEvent::None, |input| menu.key(&input)) { app.action(action); } }
             else if delivered.event.key_input().is_some_and(|input| app.panel.key(&input)) {}
+            else if delivered.event.key_input().is_some_and(|input| app.polygon_key(&input)) {}
             // A text has the keyboard while it is written: plain typing arrives again as Event::Text, and
             // so does a Command chord's letter, which is none.
             else if app.text.is_some() && delivered.event.key_input().is_some_and(|input| {
@@ -1002,6 +1104,10 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             app.picking.held = Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo };
             return Handled::NoChange;
         },
+        Event::KeyRelease { keycode: 42 | 54, modifiers } => {
+            app.picking.held.shift = modifiers.shift;
+            if !app.turn() { return Handled::NoChange; }
+        },
         Event::Scroll { delta_y, .. } if app.picker.is_some() => {
             let picker = app.picker.as_mut().unwrap();
             let event = picker.wheel(delta_y);
@@ -1029,7 +1135,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             if !app.panel.is_open() { if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); } }
             if !was_open && !menu.is_open() {
                 app.pointer(&input, x, y);
-                if !pressed { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); }
+                if !pressed { if let Some(point) = app.point(x, y) { app.reach(point); } app.finish_stroke(); }
             }
         },
         Event::MouseMove { x,y } => {
@@ -1053,12 +1159,13 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
             else {
                 let (before, down) = (app.look(), app.panel.down);
-                let text = app.text.as_ref().map(Text::bounds);
+                let (text, corner) = (app.text.as_ref().map(Text::bounds), app.polygon.as_ref().map(Polygon::mark));
                 app.pointer(&InputState { mouse_down: down, ..input }, x, y);
                 // A fill is at its press alone.
                 if app.tool == 5 && app.stroke.is_some() { return Handled::NoChange; }
-                if let (Some(point), Some(stroke)) = (app.point(x,y), &mut app.stroke) { stroke.push(point); }
-                else if before == app.look() && text == app.text.as_ref().map(Text::bounds) { return Handled::NoChange; }
+                let drawn = app.point(x, y).filter(|_| app.stroke.is_some()).map(|point| app.reach(point)).is_some();
+                let same = text == app.text.as_ref().map(Text::bounds) && corner == app.polygon.as_ref().map(Polygon::mark);
+                if !drawn && same && before == app.look() { return Handled::NoChange; }
             }
         },
         // No row or button of a picker or a dialog is under a pointer outside the window.
@@ -1073,12 +1180,13 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             app.panel.leave();
             app.jiggle.held = None;
             if let Some(text) = &mut app.text { text.release(); }
+            if let Some(polygon) = &mut app.polygon { polygon.let_go(); }
             if app.stroke.take().is_none() && before == app.look() { return Handled::NoChange; }
         },
         _ => return Handled::NoChange,
     }
     menu.set_enabled(HOST_SESSION, app.can_start_session()); menu.set_enabled(JOIN_SESSION, app.can_start_session());
-    menu.set_enabled(UNDO, app.session.is_some() || app.undo_depth() > 0);
+    menu.set_enabled(UNDO, app.can_undo());
     menu.set_enabled(REDO, app.redo_depth() > 0);
     Handled::Redraw
 }
@@ -1172,6 +1280,7 @@ fn deliver(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, r
 fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
     let modal = menu.is_open() || app.covered();
     let before = app.stroke_bounds();
+    let drawn = app.stroke_points();
     let look = app.look();
     // What the status line shows, which a choice in the palette leaves as it was.
     let shown = (!matches!(delivered.event, Event::MouseMove { .. })).then(|| (app.status().to_owned(), app.file.clone()));
@@ -1182,7 +1291,9 @@ fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliv
             None
         } else {
             let l = app.layout;
-            let stroke = before.into_iter().chain(app.stroke_bounds()).map(|r| {
+            let grown = if matches!(delivered.event, Event::MouseMove { .. }) { app.grown(drawn) } else { None };
+            let parts = if grown.is_some() { [None, grown] } else { [before, app.stroke_bounds()] };
+            let stroke = parts.into_iter().flatten().map(|r| {
                 let r = l.canvas_part(r.x, r.y, r.w, r.h);
                 Clip::new(r.x,r.y,r.w,r.h)
             }).reduce(union);
@@ -1263,7 +1374,7 @@ fn main() {
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(Path::new(std::ffi::OsStr::from_bytes(&breengel::folders::home())).join(versions::FOLDER)) };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(Path::new(std::ffi::OsStr::from_bytes(&breengel::folders::home())).join(versions::FOLDER)) };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -1296,7 +1407,7 @@ fn main() {
         retitle(&mut title, app.title(), win.id(), libbreenix::window::set_title)
             .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         menu.set_enabled(HOST_SESSION, app.can_start_session()); menu.set_enabled(JOIN_SESSION, app.can_start_session());
-        menu.set_enabled(UNDO, app.session.is_some() || app.undo_depth() > 0); menu.set_enabled(REDO, app.redo_depth() > 0);
+        menu.set_enabled(UNDO, app.can_undo()); menu.set_enabled(REDO, app.redo_depth() > 0);
         // What moves goes on to its next moment, unless nobody can see it.
         let now = Instant::now();
         app.feel(now);
@@ -1416,7 +1527,7 @@ mod tests {
         let options = Options::parse(std::iter::empty()).unwrap();
         let image = Canvas::new(options.width, options.height);
         App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
-            clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
+            clean:image.digest(),history:History::new(image),tool:0,widths:FIRST_WIDTHS,styles:Default::default(),aim:(0,0),polygon:None,hue:0,sat:0,val:0,
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:None,quit:false,panel:Panel::new(&smallest(scale)),file:None,
             known:None,message:String::new(),picker:None,picking:Picking::default(),
             palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() }
@@ -1473,12 +1584,12 @@ mod tests {
                 let (right, foot) = (width * s, height * s);
                 let l = Layout::with_theme(scale, &theme, right as u32, foot as u32);
                 let mut controls = vec![l.tools_header, l.sizes_header, l.colors_header, l.well, l.textures_header, l.texture_well];
-                controls.extend(l.tools); controls.extend(l.sizes);
+                controls.extend(l.tools); controls.extend(l.sizes); controls.push(l.slider); controls.push(l.styles_header); controls.extend(l.styles);
                 apart_inside(&controls, l.sidebar, (right, foot), &what);
                 // The largest brush's disc fits its button, and the picker opens clear of the
                 // palette's controls and the status line, inside the client, and each swatch is
                 // a target there.
-                let d = (2 * layout::BRUSH_RADII[2] + 1) * s;
+                let d = layout::LINES[2] * s;
                 assert!(l.sizes.iter().all(|r| r.w >= d && r.h >= d));
                 let side = l.sidebar;
                 assert!(l.view(4096, 4096).x >= side.x + side.w);
@@ -1518,7 +1629,7 @@ mod tests {
         let mut app = canvas_area_app(1);
         let (l, mut pointer) = (app.layout, Pointer::new());
         let mut slime = Canvas::new(app.width, app.height);
-        slime.textured(4, &[(100, 100), (150, 100)], 2, canvas::textures::Paint { texture: 10, color: [60, 200, 70] });
+        slime.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(100, 100), (150, 100)]), canvas::textures::Paint { texture: 10, color: [60, 200, 70] });
         app.drew(slime);
         let (digest, undo, at) = (app.canvas().digest(), app.undo_depth(), |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y));
         pointer.key(&mut app, 35, "h", Modifiers::default());
@@ -1638,7 +1749,7 @@ mod tests {
         pointer.click(&mut app, at(40, 60));
         // The letters are tools' keys too, and 2 is a size's.
         for (key, text) in [(48, "b"), (18, "e"), (3, "2"), (28, "\r"), (38, "l"), (38, "l")] { pointer.key(&mut app, key, text, Modifiers::default()); }
-        assert_eq!((app.tool, app.size, app.text.as_ref().unwrap().text().as_str()), (TEXT, 0, "be2\nll"));
+        assert_eq!((app.tool, app.widths[TEXT], app.text.as_ref().unwrap().text().as_str()), (TEXT, 1, "be2\nll"));
         // Up from the end of the second line, and a letter there.
         pointer.key(&mut app, 103, "", Modifiers::default());
         pointer.key(&mut app, 45, "x", Modifiers::default());
@@ -1772,6 +1883,110 @@ mod tests {
     }
     /// A key for another tool ends the stroke as the button's release does, with the tool it was
     /// begun with.
+    /// An app with the Polygon tool in a red pen five pixels wide, and three corners clicked, the pointer
+    /// at a fourth place.
+    fn polygon_app() -> (App, Pointer, impl Fn(i32, i32) -> (i32, i32)) {
+        let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+        let l = app.layout;
+        let at = move |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        pointer.key(&mut app, 34, "g", Modifiers::default());
+        (app.widths[POLYGON], app.selected_color) = (5, Some([200, 30, 60]));
+        for (x, y) in [(50, 50), (150, 60), (120, 140)] { pointer.move_to(&mut app, at(x, y)); pointer.click(&mut app, at(x, y)); }
+        pointer.move_to(&mut app, at(60, 120));
+        (app, pointer, at)
+    }
+    fn polygon(app: &App, corners: &[Point]) -> Canvas {
+        let mut image = Canvas::new(app.width, app.height);
+        image.shape(&canvas::shape::Shape::new(POLYGON, Style::Outline, 5, corners), app.paint());
+        image
+    }
+    #[test]
+    fn a_polygon_grows_by_clicks_and_closes_by_its_first_corner_a_double_click_or_return() {
+        const THREE: [Point; 3] = [(50, 50), (150, 60), (120, 140)];
+        const FOUR: [Point; 4] = [(50, 50), (150, 60), (120, 140), (60, 120)];
+        for way in 0..4 {
+            let (mut app, mut pointer, at) = polygon_app();
+            let open = app.polygon.as_ref().unwrap();
+            assert_eq!((open.corners(), open.points(), open.closes(), app.undo_depth()), (&THREE[..], &FOUR[..], false, 0));
+            match way {
+                0 => {
+                    pointer.move_to(&mut app, at(55, 53));
+                    assert!(app.polygon.as_ref().unwrap().closes());
+                    pointer.click(&mut app, at(55, 53));
+                }
+                1 => for _ in 0..2 { pointer.click(&mut app, at(60, 120)); },
+                2 => pointer.key(&mut app, 28, "", Modifiers::default()),
+                // Taken back one by one, by Backspace or Undo, it is gone, and so is its hint.
+                _ => {
+                    for (left, key, text, ctrl) in [(2, 44, "z", true), (1, 14, "", false)] {
+                        pointer.key(&mut app, key, text, Modifiers { ctrl, ..Modifiers::default() });
+                        assert_eq!(app.polygon.as_ref().unwrap().corners(), &THREE[..left]);
+                    }
+                    pointer.key(&mut app, 14, "", Modifiers::default());
+                }
+            }
+            let shown = match way { 0 | 2 => polygon(&app, &THREE), 1 => polygon(&app, &FOUR), _ => Canvas::new(app.width, app.height) };
+            assert!(app.polygon.is_none() && app.canvas().same(&shown) && app.message.is_empty(), "way {way}");
+            assert_eq!(app.undo_depth(), usize::from(way < 3), "way {way}");
+        }
+    }
+    #[test]
+    fn an_unfinished_polygon_is_placed_by_what_would_lose_it_and_stays_open_through_the_rest() {
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+        let corners = [(50, 50), (150, 60), (120, 140)];
+        for way in 0..5 {
+            let (mut app, mut pointer, at) = polygon_app();
+            // A color, a width, a style, and a pointer that leaves the window keep it as it is.
+            for choice in [Choice::Swatch(6), Choice::Size(0), Choice::Style(Style::Outline)] { app.choose(choice); }
+            let (x, y) = at(-300, 0);
+            pointer.send(&mut app, Event::PointerLeave { x, y });
+            assert_eq!(app.polygon.as_ref().map(Polygon::corners), Some(&corners[..]));
+            match way {
+                0 => pointer.key(&mut app, 48, "b", Modifiers::default()),
+                1 => pointer.key(&mut app, 31, "s", ctrl),
+                2 => { pointer.send(&mut app, Event::CloseRequested); }
+                3 => app.action(HOST_SESSION),
+                // A side that is dragged when the tool changes is one of its sides.
+                _ => {
+                    pointer.button(&mut app, true, at(60, 120));
+                    pointer.move_to(&mut app, at(20, 100));
+                    pointer.key(&mut app, 25, "p", Modifiers::default());
+                }
+            }
+            let shown = if way < 4 { polygon(&app, &corners) } else { polygon(&app, &[&corners[..], &[(60, 120), (20, 100)]].concat()) };
+            assert!(app.polygon.is_none() && app.canvas().same(&shown) && app.undo_depth() == 1, "way {way}");
+            assert_eq!((app.confirm.is_some(), app.session_dialog.is_some(), app.quit), (way == 2, way == 3, false), "way {way}");
+        }
+        // One corner alone is no polygon, and a stroke whose button is down is saved with the rest.
+        let (mut app, mut pointer, at) = polygon_app();
+        pointer.key(&mut app, 1, "", Modifiers::default());
+        assert!(app.polygon.is_none() && !app.dirty());
+        pointer.key(&mut app, 25, "p", Modifiers::default());
+        pointer.button(&mut app, true, at(10, 10));
+        pointer.move_to(&mut app, at(40, 10));
+        pointer.send(&mut app, Event::CloseRequested);
+        assert!(app.confirm.is_some() && app.dirty() && app.undo_depth() == 1);
+    }
+    #[test]
+    fn shift_keeps_sides_at_steps_of_45_degrees_and_a_rectangle_square() {
+        let l = canvas_area_app(1).layout;
+        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let edge = canvas_area_app(1).height as i32 - 1;
+        for (tool, to, square) in [(2, (180, 110), (180, 100)), (2, (90, 180), (100, 180)), (2, (160, 150), (155, 155)), (2, (60, 50), (55, 55)),
+            (3, (180, 130), (180, 180)), (3, (60, 90), (60, 60)), (3, (700, edge), (edge, edge))] {
+            let (mut app, mut pointer) = (canvas_area_app(1), Pointer::new());
+            app.tool = tool;
+            pointer.button(&mut app, true, at(100, 100));
+            pointer.move_to(&mut app, at(to.0, to.1));
+            assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), to][..]));
+            // It turns as the key goes down and up, without the pointer.
+            pointer.send(&mut app, Event::KeyPress { ascii: 0, keycode: 42, modifiers: shift, text: String::new(), repeat: false });
+            assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), square][..]), "tool {tool} to {to:?}");
+            pointer.send(&mut app, Event::KeyRelease { keycode: 42, modifiers: Modifiers::default() });
+            assert_eq!(app.stroke.as_deref(), Some(&[(100, 100), to][..]));
+        }
+    }
     #[test]
     fn a_tool_s_key_in_the_middle_of_a_stroke_finishes_the_stroke() {
         let l = canvas_area_app(1).layout;
@@ -1787,7 +2002,7 @@ mod tests {
             pointer.move_to(&mut app, at(90, 60));
             if let Some((code, text)) = key { pointer.key(&mut app, code, text, Modifiers::default()); }
             pointer.button(&mut app, false, at(90, 60));
-            stroke::Stroke { tool: 0, size: 0, paint: canvas::textures::Paint { texture, color: [200, 30, 60] }, points: &[(50, 50), (90, 60)] }.draw(&mut ground);
+            stroke::Stroke { tool: 0, width: if texture == 0 { 1 } else { 5 }, style: Default::default(), paint: canvas::textures::Paint { texture, color: [200, 30, 60] }, points: &[(50, 50), (90, 60)] }.draw(&mut ground);
             assert!(app.canvas().same(&ground), "texture {texture}, key {key:?}");
             assert_eq!(app.undo_depth(), 2);
         }
@@ -1876,7 +2091,7 @@ mod tests {
     fn a_tool_s_tooltip_shows_after_half_a_second_and_a_key_hides_it() {
         let mut app = canvas_area_app(1);
         let (l, mut pointer) = (app.layout, Pointer::new());
-        let tip = |app: &App| app.panel.nodes(0, 0, Rect::new(0, 0, 4096, 4096), Theme::active()).into_iter().find(|n| n.key == "tooltip").map(|n| (n.name, n.value));
+        let tip = |app: &App| app.panel.nodes(app.chosen(), Rect::new(0, 0, 4096, 4096), Theme::active()).into_iter().find(|n| n.key == "tooltip").map(|n| (n.name, n.value));
         pointer.move_to(&mut app, centre(l.tools[1]));
         let delay = app.panel.tooltip.wake().expect("resting on a tool starts the timer");
         pointer.now_ms += delay;
@@ -2126,7 +2341,7 @@ mod tests {
         for end in [None, Some(libcollab::wire::Message::JoinRefused { reason: b"full".to_vec() }), Some(libcollab::wire::Message::Bye)] {
             let image = Canvas::new(20, 20);
             let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
-                tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+                tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
                 confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
             app.action(JOIN_SESSION);
@@ -2154,7 +2369,7 @@ mod tests {
     fn session_dialog_scaled_centres_focus_the_drawn_fields() {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
-            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
@@ -2180,7 +2395,7 @@ mod tests {
     fn session_dialog_inserts_physical_printable_keys_once() {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
-            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
@@ -2209,7 +2424,7 @@ mod tests {
     fn session_dialog_rejects_bad_address_after_tab_and_enter_text() {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
-            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
@@ -2275,7 +2490,7 @@ mod tests {
     fn unsaved_app(file: PathBuf) -> (App, MenuBar) {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (1600, 1200), layout: Layout::new(2, 1600, 1200), width:8,height:8,clean:image.digest(),history:History::new(image),
-            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
         (app, menu())
@@ -2518,7 +2733,7 @@ mod tests {
         let mut app = canvas_area_app(1);
         app.keeper = Keeper::new(dir.clone());
         let mut slime = app.canvas().clone();
-        slime.textured(4, &[(100, 100), (150, 100)], 2, canvas::textures::Paint { texture: 10, color: [255; 3] });
+        slime.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(100, 100), (150, 100)]), canvas::textures::Paint { texture: 10, color: [255; 3] });
         app.drew(slime);
         app.request_quit();
         app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
@@ -2604,7 +2819,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
-            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         // The main loop's work between events: the picker's folder reads, then the file write.
@@ -2718,7 +2933,7 @@ mod tests {
     fn passive_events_acknowledge_without_repainting_and_strokes_still_preview() {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
-            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            tool:0,widths:FIRST_WIDTHS,styles:Default::default(),hue:0,sat:0,val:0,stroke:None,aim:(0,0),polygon:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,texture:0,living:Living::default(),shown:0,jiggle:Jiggle::default(),text:None,faces:Faces::default(),font:0,letters:3,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         let l = app.layout;

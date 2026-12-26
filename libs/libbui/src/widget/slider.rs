@@ -42,6 +42,7 @@ struct Hold {
 }
 
 /// A horizontal slider with a normalized 0.0–1.0 internal value.
+#[derive(Clone)]
 pub struct Slider {
     enabled: bool,
     focused: bool,

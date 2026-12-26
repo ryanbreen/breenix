@@ -45,10 +45,16 @@ impl Paint {
     fn look(&self) -> &'static Look { &TEXTURES[usize::from(self.texture).min(TEXTURES.len() - 1)].look }
     /// The material it leaves on the canvas; 0 for one that does not move.
     pub fn material(&self) -> u8 { if let Look::Moves(material) = self.look() { *material } else { 0 } }
-    /// How far from the middle of its path a brush of that radius reaches.
-    pub fn reach(&self, radius: i32) -> i32 { if matches!(self.look(), Look::Spray(_)) { 2 * radius + 2 } else { radius } }
-    /// Whether a stroke of it leaves the paper bare at `(x, y)`, whatever the brush.
-    pub fn leaves(&self, x: i32, y: i32) -> bool { matches!(self.look(), Look::Grain(_) | Look::Spray(_)) && bare(x, y) }
+    /// The one color of an area filled with it, unless that differs from place to place.
+    pub fn solid(&self) -> Option<Color> { (self.is_plain() || self.material() != 0).then(|| self.fill(0, 0)) }
+    /// Whether a line of it thins out toward its edge, so that a pixel shows by its distance (`shows`).
+    pub fn thins(&self) -> bool { matches!(self.look(), Look::Spray(_)) }
+    /// How far from its path a line of that width reaches, doubled.
+    pub fn reach(&self, width: i32) -> i32 { if self.thins() { 2 * width + 2 } else { width } }
+    /// Whether a line of it leaves specks of the paper bare.
+    pub fn leaves_specks(&self) -> bool { matches!(self.look(), Look::Grain(_) | Look::Spray(_)) }
+    /// Whether it leaves the paper bare at `(x, y)`, however wide the line is.
+    pub fn leaves(&self, x: i32, y: i32) -> bool { self.leaves_specks() && bare(x, y) }
     /// The pixel at `(x, y)` of an area filled with it.
     pub fn fill(&self, x: i32, y: i32) -> Color {
         match self.look() {
@@ -57,21 +63,19 @@ impl Paint {
             Look::Moves(material) => materials::base(*material, self.color),
         }
     }
-    /// The pixel at `(x, y)` of a brush stroke, `far` the square of its distance from the middle of
-    /// a stamp with that radius; `None` where the paper shows.
-    pub fn stroke(&self, x: i32, y: i32, far: i32, radius: i32) -> Option<Color> {
-        let shows = match self.look() {
-            Look::Still(_) | Look::Moves(_) => true,
-            Look::Grain(_) => !bare(x, y),
-            Look::Spray(_) => {
-                // Solid in the middle, and down to a stray drop at the edge.
-                let (core, reach) = (radius * radius, self.reach(radius));
-                let part = (reach * reach - far) * 256 / (reach * reach - core).max(1);
-                if far <= core { !bare(x, y) } else { (hash(x, y, 31) & 255) as i32 * 256 < part * part }
-            }
-        };
-        shows.then(|| self.fill(x, y))
+    /// Whether a line of that width that thins out shows at `(x, y)`, `far` the square of its distance
+    /// from the path, doubled: it is solid in the middle, and down to a stray drop at the edge.
+    pub fn shows(&self, x: i32, y: i32, far: i64, width: i32) -> bool {
+        let (core, reach) = (i64::from(width).pow(2), i64::from(self.reach(width)).pow(2));
+        if far <= core { return !bare(x, y); }
+        let part = (reach - far) * 256 / (reach - core).max(1);
+        i64::from(hash(x, y, 31) & 255) * 256 < part * part
     }
+}
+/// The color of the outline round an area filled with `paint`: a darker shade of it, or on a color
+/// with no room below it a lighter one.
+pub fn edge(paint: Paint) -> Color {
+    deep(if paint.material() == 0 { paint.color } else { paint.fill(0, 0) }, 116)
 }
 
 /// A well-mixed number for a place.

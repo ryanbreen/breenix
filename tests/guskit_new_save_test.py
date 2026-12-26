@@ -33,11 +33,11 @@ def file_methods(source, names):
 
 
 def stand_ins(source, methods):
-    # These fixtures have no scroll view, picker, text being written, kept copies, or name for what a save says.
+    # These fixtures have no scroll view, picker, text or polygon in hand, kept copies, or name for what a save says.
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
     still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
-    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_text() { return; }']:
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
     methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
     # No session here has an answer to wait for.

@@ -47,9 +47,9 @@ fn malformed_and_unknown_formats_are_rejected() {
 fn lava_and_slime() -> Canvas {
     use canvas::textures::Paint;
     let mut canvas = Canvas::new(90, 50);
-    canvas.textured(4, &[(20, 25), (35, 25)], 2, Paint { texture: 9, color: [7; 3] });
-    canvas.textured(1, &[(50, 10), (88, 45)], 5, Paint { texture: 10, color: [250, 240, 30] });
-    canvas.textured(3, &[(60, 2), (80, 12)], 5, Paint { texture: 4, color: [180, 60, 40] });
+    canvas.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(20, 25), (35, 25)]), Paint { texture: 9, color: [7; 3] });
+    canvas.stroke(&[(50, 10), (88, 45)], 11, Paint { texture: 10, color: [250, 240, 30] });
+    canvas.shape(&canvas::shape::Shape::new(3, canvas::shape::Style::Filled, 1, &[(60, 2), (80, 12)]), Paint { texture: 4, color: [180, 60, 40] });
     canvas
 }
 

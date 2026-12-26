@@ -34,6 +34,9 @@ struct App {layout:Layout,damage:Option<Clip>,width:usize,height:usize,image:Can
 impl App {
  fn canvas(&self)->&Canvas {self.session.as_ref().map_or(&self.image,|s|&s.core.model.canvas)}
  fn stroke_bounds(&self)->Option<Clip> {self.stroke}
+ fn stroke_points(&self)->usize {0}
+ // Every stroke here changes as a whole.
+ fn grown(&self,_:usize)->Option<Clip> {None}
  // No text is being written.
  fn picture(&self)->&Canvas {self.canvas()}
  fn show_text(&mut self) {}

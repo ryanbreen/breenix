@@ -220,7 +220,7 @@ mod tests {
 
     fn piece(paint: Paint, (w, h): (usize, usize), at: Point, r: i32) -> Canvas {
         let mut canvas = Canvas::new(w, h);
-        canvas.textured(4, &[at, (at.0 + r, at.1)], 2, paint);
+        canvas.shape(&super::super::canvas::shape::Shape::new(4, super::super::canvas::shape::Style::Filled, 1, &[at, (at.0 + r, at.1)]), paint);
         canvas
     }
     /// Let everything go on by `ms`, and return the time then.
@@ -298,7 +298,7 @@ mod tests {
         }
         assert_eq!(super::super::piece::FOUND.get(), found);
         // What is painted on it, or on the ground that shows in its place, does count.
-        canvas.erase(&[(200, 200)], super::super::canvas::Radius::Large);
+        canvas.erase(&[(200, 200)], 21);
         go(&mut jiggle, &canvas, now, 16, &pulls);
         assert!(super::super::piece::FOUND.get() == found + 1 && jiggle.bodies.len() == 1);
     }

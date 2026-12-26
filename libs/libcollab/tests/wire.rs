@@ -1,17 +1,18 @@
 use libcollab::coverage;
-use libcollab::wire::{decode, encode, DecodeError, DrawOp, Message, Presence, MAX_POINTS, TEXTURES};
+use libcollab::wire::{decode, encode, DecodeError, DrawOp, Message, Presence, MAX_CORNERS, MAX_POINTS, TEXTURES};
 
 fn messages() -> Vec<Message> {
     let ops = vec![
-        DrawOp::StrokeSegment { gesture:3, tool:1, x0:1,y0:2,x1:3,y1:4,radius:5,color:[6,7,8] },
+        DrawOp::StrokeSegment { gesture:3, tool:1, x0:1,y0:2,x1:3,y1:4,width:5,color:[6,7,8] },
         DrawOp::Pencil { x0: 1, y0: 2, x1: 3, y1: 4, color: [5, 6, 7] },
-        DrawOp::Brush { x0: 1, y0: 2, x1: 3, y1: 4, radius: 5, color: [6, 7, 8] },
-        DrawOp::Eraser { x0: 1, y0: 2, x1: 3, y1: 4, radius: 5 },
+        DrawOp::Brush { x0: 1, y0: 2, x1: 3, y1: 4, width: 5, color: [6, 7, 8] },
+        DrawOp::Eraser { x0: 1, y0: 2, x1: 3, y1: 4, width: 5 },
         DrawOp::Line { x0: 1, y0: 2, x1: 3, y1: 4, color: [5, 6, 7] },
         DrawOp::Rectangle { x: 1, y: 2, width: 3, height: 4, color: [5, 6, 7] },
         DrawOp::Circle { x: 1, y: 2, radius: 3, color: [4, 5, 6] },
         DrawOp::Fill { x: 1, y: 2, color: [3, 4, 5] }, DrawOp::Clear, DrawOp::Undo,
-        DrawOp::Textured { gesture: 3, tool: 4, radius: 5, texture: 10, color: [6, 7, 8], x0: 1, y0: 2, x1: 3, y1: 4 },
+        DrawOp::Textured { gesture: 3, tool: 4, width: 5, texture: 10, color: [6, 7, 8], x0: 1, y0: 2, x1: 3, y1: 4 },
+        DrawOp::Shape { tool: 9, width: 100, style: 2, texture: 9, color: [6, 7, 8], points: vec![(1, 2), (30, 4), (5, 60)] },
         DrawOp::Letters { gesture: 3, texture: 9, color: [6, 7, 8], x: 1, y: 2, width: 100, height: 3, coverage: coverage::pack(&[[0; 98], [15; 98], [7; 98]].concat().iter().copied().chain([1, 2, 2, 0, 0, 0]).collect::<Vec<u8>>()).into() },
     ];
     let mut messages = vec![
@@ -22,7 +23,7 @@ fn messages() -> Vec<Message> {
         Message::Ack { local: 3, global: 4 }, Message::Refused { local: 3, reason: b"no".to_vec() },
         Message::PeerJoined { peer: 2, name: b"Bob".to_vec() },
         Message::PeerLeft { peer: 2, reason: b"bye".to_vec() }, Message::Bye,
-        Message::Presence { peer: 2, presence: Presence { at: Some((7, 8)), tool: 1, size: 2, color: [1, 2, 3], texture: 9, points: vec![(4, 5), (7, 8)] } },
+        Message::Presence { peer: 2, presence: Presence { at: Some((7, 8)), tool: 1, width: 2, style: 1, color: [1, 2, 3], texture: 9, points: vec![(4, 5), (7, 8)] } },
         Message::Presence { peer: 2, presence: Presence::default() }, Message::Seen { peer: 2 },
     ];
     for op in ops { messages.push(Message::Op { local: 3, op: op.clone() }); messages.push(Message::Apply { global: 4, peer: 2, local: 3, op }); }
@@ -55,16 +56,19 @@ fn malformed_frames_return_typed_errors() {
     presence[4 + 1] = 2; // Neither on the image nor off it.
     assert_eq!(decode(&presence), Err(DecodeError::BadValue));
     presence[4 + 1] = 0;
-    presence[4 + 11] = TEXTURES;
+    presence[4 + 12] = TEXTURES;
     assert_eq!(decode(&presence), Err(DecodeError::BadValue));
-    presence[4 + 11] = 0;
-    let count = 4 + 12;
+    presence[4 + 12] = 0;
+    let count = 4 + 13;
     presence[count..count + 2].copy_from_slice(&(MAX_POINTS as u16 + 1).to_le_bytes());
     assert_eq!(decode(&presence), Err(DecodeError::BadValue));
     presence[count..count + 2].copy_from_slice(&(MAX_POINTS as u16 - 1).to_le_bytes());
     assert_eq!(decode(&presence), Err(DecodeError::BadLength));
-    let textured = DrawOp::Textured { gesture: 1, tool: 1, radius: 2, texture: TEXTURES, color: [0; 3], x0: 0, y0: 0, x1: 0, y1: 0 };
+    let textured = DrawOp::Textured { gesture: 1, tool: 1, width: 2, texture: TEXTURES, color: [0; 3], x0: 0, y0: 0, x1: 0, y1: 0 };
     assert_eq!(decode(&encode(&Message::Op { local: 1, op: textured }).unwrap()), Err(DecodeError::BadValue));
+    // A polygon has only so many corners.
+    let corners = |n| decode(&encode(&Message::Op { local: 1, op: DrawOp::Shape { tool: 9, width: 1, style: 0, texture: 0, color: [0; 3], points: vec![(0, 0); n] } }).unwrap()).map(|_| ());
+    assert_eq!((corners(MAX_CORNERS), corners(MAX_CORNERS + 1)), (Ok(()), Err(DecodeError::BadValue)));
     // Letters come with a value for each pixel, and for no more, in no more bytes than may be.
     let letters = |texture, width, height, coverage: &[u8]| {
         let op = DrawOp::Letters { gesture: 1, texture, color: [0; 3], x: 0, y: 0, width, height, coverage: coverage.into() };

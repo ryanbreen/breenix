@@ -5,7 +5,7 @@
 //! place in the time that the news of it took, fades once it is still or off the image, and goes at
 //! once with its person. `step` gives the part of the window that this changed, and nothing while
 //! nothing moves.
-use super::{canvas::{textures::Paint, Canvas, Point}, jiggle::Pull, layout::BRUSH_RADII, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
+use super::{canvas::{shape::Style, textures::Paint, Canvas, Point}, jiggle::Pull, layout::LINES, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
 use libcollab::wire::Presence;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -61,7 +61,7 @@ pub struct Shown {
     tip: (i32, i32),
     /// Its opacity, of `LEVELS`.
     level: u32,
-    /// The brush or the eraser it holds, by its radius.
+    /// The wide pen it holds, by its radius.
     ring: Option<i32>,
     label: Rect,
 }
@@ -96,10 +96,7 @@ impl Cursor {
         let name = name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).take(NAME).collect();
         Self { name, width: None, presence: Presence::default(), points: Vec::new(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
     }
-    fn stroke(&self) -> Stroke<'_> {
-        let points = drawn(self.presence.tool, &self.points);
-        Stroke { tool: self.presence.tool.into(), size: self.presence.size.into(), paint: paint(&self.presence), points }
-    }
+    fn stroke(&self) -> Stroke<'_> { stroke(&self.presence, &self.points) }
     fn at(&self, now: Instant) -> (f32, f32) {
         let part = (now.duration_since(self.since).as_secs_f32() / self.glide.as_secs_f32()).min(1.0);
         (self.from.0 + (self.to.0 - self.from.0) * part, self.from.1 + (self.to.1 - self.from.1) * part)
@@ -133,7 +130,9 @@ impl Cursor {
         let (s, view, (x, y)) = (place.scale, place.view, self.at(now));
         let on = |origin: i32, v: f32| origin + (v * s as f32).round() as i32 + s / 2;
         let tip = (on(place.image.0, x), on(place.image.1, y));
-        let ring = matches!(self.presence.tool, 1 | 6).then(|| BRUSH_RADII[usize::from(self.presence.size)] * s + s / 2);
+        let width = i32::from(self.presence.width);
+        // The tools that draw no line send the thinnest.
+        let ring = (width >= LINES[0]).then_some(width * s / 2);
         let (w, h) = (self.width.unwrap_or(0) + 2 * LABEL_PAD * s, LABEL * s);
         // The label keeps inside the view, on the pointer's other side at its right and its foot.
         let beside = |tip: i32, by: i32, size: i32, end: i32| if tip + by * s + size > end { tip - 4 * s - size } else { tip + by * s };
@@ -203,8 +202,9 @@ impl Cursors {
         for peer in &news {
             let Some(presence) = model.pointers.get(peer) else { continue };
             let cursor = self.others.entry(*peer).or_insert_with(|| Cursor::new(now, model.peers.get(peer).map_or("", |name| name)));
-            let before = (cursor.presence.tool, cursor.presence.size, paint(&cursor.presence), std::mem::take(&mut cursor.points));
-            let was = Stroke { tool: before.0.into(), size: before.1.into(), paint: before.2, points: drawn(before.0, &before.3) };
+            let points = std::mem::take(&mut cursor.points);
+            let held = Presence { points: Vec::new(), ..cursor.presence };
+            let was = stroke(&held, &points);
             cursor.take(now, presence);
             add(was.change(&cursor.stroke(), size).map(|part| place.window(part)));
         }
@@ -268,7 +268,11 @@ impl Cursors {
 pub fn color_of(peer: u8) -> [u8; 3] { COLORS[usize::from(peer) % COLORS.len()] }
 /// The points of a stroke that is drawn as it grows: what a fill will reach shows once it is done, and
 /// a text comes whole. A hand that pulls draws nothing.
-fn drawn(tool: u8, points: &[Point]) -> &[Point] { if tool == 5 || tool > 6 { &[] } else { points } }
+fn drawn(tool: u8, points: &[Point]) -> &[Point] { if matches!(tool, 5 | 7 | 8) { &[] } else { points } }
+/// What it draws through `points`.
+fn stroke<'a>(presence: &Presence, points: &'a [Point]) -> Stroke<'a> {
+    Stroke { tool: presence.tool.into(), width: presence.width.into(), style: Style::of(presence.style), paint: paint(presence), points: drawn(presence.tool, points) }
+}
 fn paint(presence: &Presence) -> Paint { Paint { texture: presence.texture, color: presence.color } }
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }
 /// `part` of `whole` parts of `a`, and `b` for the rest.
