@@ -400,6 +400,16 @@ pub fn window(vt: usize) -> Option<(usize, usize, usize, usize)> {
     })?
 }
 
+/// The boot runs a suite: keep the bottom rows of the screen for its status panel.
+pub fn suite_boot() {
+    match font::reserve_suite_panel() {
+        Ok(()) => {}
+        // A boot without a display.
+        Err(error) if error == i64::from(crate::syscall::errno::ENODEV) => {}
+        Err(error) => say!(error, "{} no suite panel: errno {}", TAG, error),
+    }
+}
+
 /// Whether the console has drawn on the screen (the splash, then its text).
 pub fn owns_screen() -> bool {
     SPLASH_DRAWN.load(Ordering::Acquire)
@@ -630,6 +640,7 @@ pub fn init_early(buffer: &'static mut [u8], info: bootloader_api::info::FrameBu
         bgr: matches!(info.pixel_format, PixelFormat::Bgr),
         font: raster::Font::for_display(info.width, info.height),
         limit: None,
+        suite_panel: false,
     };
     // The splash, straight into the framebuffer: the shadow needs the heap,
     // which comes later (`attach`).
@@ -818,6 +829,7 @@ fn gop_display() -> Option<Display> {
         bgr: info.is_bgr,
         font: raster::Font::for_display(info.width, info.height),
         limit: None,
+        suite_panel: false,
     };
     if !matches!(layout.bytes_per_pixel, 3 | 4) {
         return None;

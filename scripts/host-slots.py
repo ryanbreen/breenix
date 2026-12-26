@@ -85,7 +85,6 @@ QUIET_MAX_WAIT_SECONDS = 2700
 # A boot's verdict is the first of these lines its serial prints; the record's
 # load_at_verdict is sampled then, not when a launcher showing the result lets go.
 DONE_LINE = re.compile(rb'^(?:SUITE \S+ DONE passed=|PROBE DONE\b|USERSPACE TEST REPORT DONE\b|RUN PATH DONE\b)')
-VMRUN = '/Applications/VMware Fusion.app/Contents/Public/vmrun'
 
 
 def command_output(argv):
@@ -94,37 +93,6 @@ def command_output(argv):
         return result.stdout.strip() if result.returncode == 0 else ''
     except (OSError, subprocess.TimeoutExpired):
         return ''
-
-
-def x86_vms():
-    """x86-64 QEMU guests running on this host, queued or not."""
-    return [{'vm': 'qemu-system-x86_64', 'pid': pid}
-            for pid in command_output(['pgrep', '-f', '^([^ ]*/)?qemu-system-x86_64( |$)']).splitlines()]
-
-
-def development_vm(pid):
-    """The development VM runs beside suite boots; its run directory holds this marker."""
-    command = command_output(['ps', '-ww', '-o', 'command=', '-p', pid])
-    run = re.search(r' -qmp unix:(\S+)/qmp\.sock,', command)
-    return run is not None and (Path(run[1]) / '.breenix-vm-keep').exists()
-
-
-def mac_vms():
-    """Include older/manual launches that do not yet participate in the queue."""
-    running = []
-    for binary in ('qemu-system-aarch64', 'qemu-system-x86_64'):
-        for pid in command_output(['pgrep', '-x', binary]).splitlines():
-            if not development_vm(pid):
-                running.append({'vm': binary, 'pid': pid})
-    if shutil.which('prlctl'):
-        for row in command_output(['prlctl', 'list', '--all']).splitlines():
-            if 'breenix' in row.lower() and any(state in row.lower().split() for state in ('running', 'paused', 'suspended', 'stopping')):
-                running.append({'vm': 'parallels', 'detail': row})
-    if Path(VMRUN).exists():
-        for row in command_output([VMRUN, 'list']).splitlines():
-            if 'breenix' in row.lower():
-                running.append({'vm': 'vmware', 'detail': row})
-    return running
 
 
 class Slots:
@@ -925,27 +893,21 @@ def supervise_worker(argv, parent):
                         pending['exclusive_wait_seconds'] = round(waited, 3)
                         pending['next_message'] = 0
                     holders = slots.snapshot()
-                    external = (mac_vms() if resource == 'mac-boot' else x86_vms() if resource == 'x86-boot' else []) if resource not in slots.held and not any(h.get('resource') == resource for h in holders) else []
                     bypass = pending['bypass']
-                    holder = None if external and not bypass else slots.try_acquire(resource, identity) if not bypass else {}
+                    holder = {} if bypass else slots.try_acquire(resource, identity)
                     if holder is None:
-                        # A peer can acquire while VM discovery runs. Refresh the
-                        # snapshot after contention, before naming the holder.
+                        # A peer can acquire after the snapshot. Refresh it before
+                        # naming the holder.
                         holders = slots.snapshot()
-                        if any(h.get('resource') == resource for h in holders):
-                            external = []
-                    observed = {'holders': holders, 'vms': external}
                     # Keep each holder identity once, with the age when first observed.
-                    for entry in holders + external:
-                        if not any(all(old.get(k) == entry.get(k) for k in ('pid', 'resource', 'started', 'vm', 'detail'))
+                    for entry in holders:
+                        if not any(all(old.get(k) == entry.get(k) for k in ('pid', 'resource', 'started'))
                                    for old in pending['observed']):
                             pending['observed'].append(entry)
                     waited = time.monotonic() - pending['since']
                     if holder is None:
                         if waited >= pending['next_message']:
                             description = describe(h for h in holders if h.get('resource') == resource)
-                            if external:
-                                description = 'unqueued VM ' + json.dumps(external, sort_keys=True)
                             if not description:
                                 description = 'earlier queued request or unavailable holder metadata'
                             print(f'[host-slot] waiting for {resource}: {description}; waited={waited:.1f}s', file=sys.stderr, flush=True)
@@ -955,7 +917,7 @@ def supervise_worker(argv, parent):
                                          **({'exclusive': pending['exclusive'], 'exclusive_wait_seconds': pending['exclusive_wait_seconds']} if pending['exclusive'] else {}),
                                          'bypass': bypass, 'load_at_enqueue': pending['load_at_enqueue'],
                                          'load_at_acquire': os.getloadavg(), 'observed_running': pending['observed'],
-                                         'running_at_acquire': observed, **identity}
+                                         'running_at_acquire': {'holders': holders}, **identity}
                     print(f'[host-slot] {"BYPASS" if bypass else "acquired"} {resource}; waited={waited:.1f}s load={os.getloadavg()}', file=sys.stderr, flush=True)
                     slots.dequeue(resource)
                     if bypass:

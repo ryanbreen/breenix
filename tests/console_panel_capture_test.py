@@ -48,7 +48,7 @@ impl Screen { REFRESH }
 #[test]
 fn first_restored_frame_includes_the_captured_done_and_elapsed_time() {
     let layout=raster::Layout { width:1280,height:800,bytes_per_pixel:4,stride_bytes:5120,
-        reserved:255,bgr:true,font:raster::Font::for_display(1280,800) };
+        reserved:255,bgr:true,font:raster::Font::for_display(1280,800), limit: None, suite_panel: true };
     for b in std::iter::repeat(b'x').take(8191).chain(b"\nSUITE console START cases=1\n".iter().copied()) {
         boot_ribbon::byte(b);
     }

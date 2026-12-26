@@ -707,7 +707,10 @@ primitive order and giving each new draw a fresh GPU destination snapshot. Inval
 nonzero unused parameters are EINVAL, code 21. Each blended draw reserves scratch for its
 write rectangle union in the target's format, and copies that union before drawing.
 The copy sees earlier draws in the same context. The estimate includes its copied pixels,
-in addition to the pipeline's fragment work. No blend uses fixed-function blending.
+in addition to the pipeline's fragment work. Blended draws of one BEGIN may share a copy that
+also takes the pixels between their write rectangles: each after the first is charged 65,536
+steps for them, or the target's pixels if it has fewer, up to 2²⁴ steps in one submission. No
+blend uses fixed-function blending.
 
 <!-- claim-lint:ok: Proposed budgets implementing docs/gui/gpu.md section 1.4.1. -->
 Per-fragment weights are: copy_scaled and nearest_scaled 8192; over and over_straight 128;

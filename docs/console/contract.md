@@ -255,12 +255,13 @@ pixels; the two extra pixel rows at the bottom of each cell are the cursor band.
   background colour.
 - The logo scale `k` (pixels per design unit, section 6) follows `S`: 2 for sizes 16 and 20, 3 for 24, 4 for
   32.
-- The kernel console reserves a bottom status panel on both architectures (B36,
-  docs/gui/breengel.md section 23.7). Apply the font selection above to the full display,
-  then set `rows = min(floor(panel_top / cell_height),255)`. Columns are unchanged.
+- On a boot that runs a suite, the kernel console reserves a bottom status panel on both
+  architectures (B36, docs/gui/breengel.md section 23.7). Apply the font selection above to
+  the full display, then set `rows = min(floor(panel_top / cell_height),255)`. Columns are
+  unchanged. Every other boot has no panel, and its rows are those of the full height.
   The text scroll region, main and alternate grids, `vcs`, `vcsa`, `TIOCGWINSZ` and cursor
   addressability end at those rows. Partial cell rows above the panel are background margin.
-  Keeping the panel reserved outside suite runs avoids resizing on START or DONE.
+  The kernel reserves the panel before PID 1 starts, so START and DONE resize nothing.
 - On `1280s` by `800s` whole-scale stage displays, the panel top is `704s`. Its exact
   rectangles, scaled text and colours are section 23.7's table; the thin ribbon is
   `(112s,772s,1152s,6s)`, with two-stage-unit gaps, replacing the old overlay band.
@@ -284,20 +285,21 @@ pixels; the two extra pixel rows at the bottom of each cell are the cursor band.
 The native panel needs `W>16G` and `H>=2L+48`, with positive glyph width and line
 height at least 6. Below these dimensions it is omitted and text uses the full height.
 The suite's `screen/size-class` and `screen/scanout-grid` checks derive the reserved
-text rows from this geometry after selecting the font from the full display.
+text rows from this geometry after selecting the font from the full display; they run in
+suite boots.
 The screen read-back check (section 8) must check the panel's pixels independently of
 the text raster, including background and segment gaps. It does not exempt the panel
 from read-back. No-suite appearance and serial-derived counts follow section 23.7.
 
-| Display | Where | `S` | Cell | Text grid | Panel top | `k` |
-|---|---|---|---|---|---|---|
-| 1024x768 | Native GOP | 16 | 7x18 | 146x38 | 684 | 2 |
-| 1280x800 | Stage scale 1 | 20 | 9x22 | 142x32 | 704 | 2 |
-| 1280x960 | Native raster | 20 | 9x22 | 142x39 | 868 | 2 |
-| 1280x1024 | Native raster | 20 | 9x22 | 142x42 | 932 | 2 |
-| 1920x1080 | Native raster | 24 | 11x26 | 174x37 | 980 | 3 |
-| 1920x1200 | Native raster | 24 | 11x26 | 174x42 | 1100 | 3 |
-| 2560x1600 | Stage scale 2 | 32 | 14x34 | 182x41 | 1408 | 4 |
+| Display | Where | `S` | Cell | Text grid | In a suite boot | Panel top | `k` |
+|---|---|---|---|---|---|---|---|
+| 1024x768 | Native GOP | 16 | 7x18 | 146x42 | 146x38 | 684 | 2 |
+| 1280x800 | Stage scale 1 | 20 | 9x22 | 142x36 | 142x32 | 704 | 2 |
+| 1280x960 | Native raster | 20 | 9x22 | 142x43 | 142x39 | 868 | 2 |
+| 1280x1024 | Native raster | 20 | 9x22 | 142x46 | 142x42 | 932 | 2 |
+| 1920x1080 | Native raster | 24 | 11x26 | 174x41 | 174x37 | 980 | 3 |
+| 1920x1200 | Native raster | 24 | 11x26 | 174x46 | 174x42 | 1100 | 3 |
+| 2560x1600 | Stage scale 2 | 32 | 14x34 | 182x47 | 182x41 | 1408 | 4 |
 
 The console enables the font crate's `size_20`, `size_24`, `size_32`, `bold`, `unicode-latin-1-supplement`
 and `unicode-latin-extended-a` features (V1).
@@ -441,7 +443,7 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   `setterm(1)` sends are in `docs/console/requests-capture.txt`. 14 and 4 follow the `VT_ACTIVATE`
   permission rule; 15 needs only the descriptor. A blanked VT is drawn in colour 0 with no text and no
   cursor, through the built-in font so no loaded glyph shows; its grid, `vcs`, and output go on as before.
-  The status panel stays: it is drawn only while a suite runs, and a blank covers the text grid, which
+  The status panel stays: it is there only in a suite boot, and a blank covers the text grid, which
   `/proc/console/check` reports as `console ink: 0` (section 8). Keys do not unblank it. A switch, a change
   of its `KDSETMODE` mode (including the text mode its graphics owner's exit restores), or subcode 4 does.
   Blanking follows display ownership: the kernel blanks only a screen it draws, so 14 fails with EBUSY

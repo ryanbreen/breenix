@@ -170,6 +170,64 @@ fn a_line_of_characters_takes_one_copy_and_one_draw_for_those_alike() {
     assert!(picture == meaning(&words));
 }
 
+/// A target and a source as large as a screen.
+struct Wide;
+const WIDE: u32 = 4096;
+impl encode::Bindings for Wide {
+    fn target(&self, h: u64) -> Option<encode::TargetRes> {
+        (h == 1).then_some(encode::TargetRes { id: TARGET, format: wire::format::B8G8R8A8_UNORM, info: TargetInfo { width: WIDE, height: WIDE, ..INFO } })
+    }
+    fn source(&self, _: u64) -> Option<encode::SourceRes> {
+        Some(encode::SourceRes { id: 30, format: wire::format::B8G8R8A8_UNORM, width: WIDE, height: WIDE })
+    }
+    fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { panic!("no buffer") }
+    fn buffer_word(&self, _: u64, _: u64) -> u32 { panic!("no buffer") }
+}
+impl stream::Resolver for Wide {
+    fn target(&self, h: u64) -> Option<TargetInfo> { encode::Bindings::target(self, h).map(|t| t.info) }
+    fn source(&self, _: u64) -> Option<SourceInfo> { Some(SourceInfo { width: WIDE, height: WIDE, format: format::B8G8R8A8, invalid: false }) }
+    fn buffer_size(&self, _: u64) -> Option<u64> { None }
+    fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { panic!("no buffer") }
+}
+
+/// The pixels of each copy that the encoded commands make.
+fn copied(words: &[u32]) -> Vec<u64> {
+    let mut enc = encode::Enc::new();
+    encode::translate(&mut enc, &mut encode::Objects::new(), words, &Wide, encode::Extras {
+        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
+    let mut sizes = Vec::new();
+    for chunk in enc.finish().unwrap() {
+        let mut at = 0;
+        while at < chunk.len() {
+            let head = chunk.word(at);
+            if head & 255 == ccmd::RESOURCE_COPY_REGION { sizes.push(u64::from(chunk.word(at + 11)) * u64::from(chunk.word(at + 12))); }
+            at += 1 + (head >> 16) as usize;
+        }
+    }
+    sizes
+}
+
+#[test]
+fn the_estimate_charges_what_the_copies_take() {
+    let corners = |pairs: usize, side: i32| {
+        let mut words = Vec::new();
+        stream::encode::begin(&mut words, 1);
+        for _ in 0..pairs {
+            for at in [0, side - 1] { over(&mut words, &[instance([at, at, at + 1, at + 1], 0, false)]); }
+        }
+        let plan = stream::validate(&words[..], &Wide).unwrap();
+        let sizes = copied(&words);
+        let charged = plan.estimate - plan.area * draw::steps(pipeline::OVER).unwrap();
+        assert!(sizes.iter().sum::<u64>() <= charged, "{pairs} pairs: {} copied and {charged} charged", sizes.iter().sum::<u64>());
+        sizes
+    };
+    assert_eq!(corners(1, 256), [256 * 256], "one copy for two draws takes what lies between them");
+    assert_eq!(corners(1, 300), [1, 1], "it is not worth more than another copy");
+    // Each pair lies on the last one, so it needs copies of its own.
+    let sizes = corners(600, 256);
+    assert_eq!(sizes.iter().filter(|&&size| size > 1).count(), 256, "a submission's copies take a bounded number of such pixels");
+}
+
 struct Random(u64);
 impl Random {
     fn below(&mut self, n: u32) -> u32 {
