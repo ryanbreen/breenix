@@ -9,7 +9,7 @@
 //! A piece has 16 cells, and only those are made again in which a thing that changed paints or painted. While somebody has
 //! things in hand, each cell that they come to keeps what lies under the lowest of them and what lies between and over them
 //! (`Lifted`), so that a move paints only the things in hand again.
-use super::{layers, near, Area, Canvas, Cover, Drawing, Far, Id, Layer, Paint, Point, Scene, Spot, Thing, TRUE_SIZE};
+use super::{layers, near, Area, Canvas, Cover, Drawing, Far, Id, Layer, Paint, Piece, Point, Scene, Spot, Thing, TRUE_SIZE};
 use libcollab::wire;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -177,7 +177,7 @@ impl Scene {
     fn changes(&self, held: &[(Id, Arc<Thing>)], other: &Self, held_there: &[(Id, Arc<Thing>)], changed: &mut Vec<Arc<Thing>>, areas: &mut Vec<Area>) -> bool {
         if self.base != other.base { return false; }
         if !Arc::ptr_eq(&self.paper, &other.paper) {
-            let mut add = |a: &BTreeMap<Point, Arc<Canvas>>, b: &BTreeMap<Point, Arc<Canvas>>| for (at, piece) in a {
+            let mut add = |a: &BTreeMap<Point, Arc<Piece>>, b: &BTreeMap<Point, Arc<Piece>>| for (at, piece) in a {
                 if b.get(at).is_none_or(|old| !Arc::ptr_eq(old, piece) && old.digest() != piece.digest()) { areas.push(Area::new(at.0 * super::TILE, at.1 * super::TILE, super::TILE, super::TILE)); }
             };
             add(&self.paper, &other.paper);

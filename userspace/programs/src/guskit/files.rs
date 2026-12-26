@@ -95,7 +95,8 @@ pub(super) fn encode(name: &str, drawing: &Drawing, look: Look, smaller: bool) -
     let format = format(name).map_err(Error::Other)?;
     if drawing.is_bare() { return Err(Error::Empty); }
     let used = drawing.used().unwrap_or(Area::new(look.at.0 - SWATCH.0 / 2, look.at.1 - SWATCH.1 / 2, SWATCH.0, SWATCH.1));
-    let size = |far: u8| ((used.w - 1 >> far) + 1, (used.h - 1 >> far) + 1);
+    // From the square that has the first pixel to the one that has the last, wherever these begin on the drawing.
+    let size = |far: u8| ((used.x + used.w - 1 >> far) - (used.x >> far) + 1, (used.y + used.h - 1 >> far) - (used.y >> far) + 1);
     let far = if is_picture(used.w, used.h) { 0 } else if smaller && format == "png" { (1..31).find(|&far| { let (w, h) = size(far); is_picture(w, h) }).unwrap_or(30) } else { return Err(Error::TooLarge(used.w, used.h)) };
     if format == "bmp" { return Ok(libimg::bmp::encode_bmp_24(used.w as u32, used.h as u32, &drawing.part(used).still())); }
     let (w, h) = size(far);

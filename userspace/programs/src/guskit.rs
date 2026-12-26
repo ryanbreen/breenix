@@ -281,6 +281,9 @@ struct App {
     picked: bool,
     /// The file the open question is about: Replace is about this one alone.
     seen: Option<(PathBuf, Seen)>,
+    /// The drawing that the open question or picker is about, once somebody else's new one has taken its place here: the
+    /// answer saves that one.
+    before: Option<file_io::Left>,
     /// Keeps the drawings nobody saved.
     keeper: Keeper,
     palette: Option<(u16, Surface)>,
@@ -314,7 +317,7 @@ impl App {
             text: None, faces: Faces::default(), font: 0, letters: 3, stroke: None, aim: (0, 0), polygon: None,
             selected_color: None, recent: [[0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255], [128, 128, 128]], quit: false,
             sheet: None, pictures: sheet::Pictures::default(), confirm: None, panel: Panel::new(&layout), file: None, known: None,
-            message: String::new(), picker: None, picking: Picking::default(), file_io: file_io::State::default(), asking: None, picked: false, seen: None, keeper: Keeper::default(),
+            message: String::new(), picker: None, picking: Picking::default(), file_io: file_io::State::default(), asking: None, picked: false, seen: None, before: None, keeper: Keeper::default(),
             palette: None, controls: None, living: Living::default(), progress: Progress::default(), jiggle: Jiggle::default(), sounds: Sounds::default(),
             select: Select::default(), hands: Vec::new(), session: None, joining: None, cursors: Cursors::default(), tree_stale: true, session_dialog: None, group: None,
         }
@@ -583,7 +586,7 @@ impl App {
             if i == mine {
                 let (hand, _) = self.let_go(usize::MAX, &image);
                 for op in hand.iter().flatten() { image.act_alone(op); }
-                self.leave_save();
+                self.leave_save(&image);
             }
             if image.state() != self.clean { self.keeper.keep(&image, look, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
@@ -678,6 +681,7 @@ impl App {
     /// That drawing, which `ops` draw on bare paper, takes the place of the one there is.
     fn begin_with(&mut self, drawing: Drawing, ops: Vec<DrawOp>) {
         self.deselect();
+        self.leave_save(&self.whole().clone());
         // The drawing that a session left behind when it ended is this window's own again.
         if self.live().is_none() { if let Some(ended) = self.session.take() { (self.history, self.cursors) = (History::new(ended.core.model.whole().clone()), self.fresh_cursors()); } }
         // Nobody has drawn on it yet, so there is no work to lose.
@@ -686,7 +690,6 @@ impl App {
             session.core.begin(ops);
         } else { self.history.push(drawing); }
         self.keeper.next_drawing();
-        self.leave_save();
         self.file = None; self.known = None; self.message.clear();
         self.look_home();
     }
@@ -796,9 +799,12 @@ impl App {
         // One that is too large for a picture has a smaller one beside it, which its card shows.
         if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), look: self.look_kept(), smaller: true, over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
     }
-    /// Another drawing takes the place of the one here, which a save under way was for. The save of a template goes on as
-    /// it is: whichever drawing is open, a taken name is asked about.
-    fn leave_save(&mut self) {
+    /// Another drawing takes the place of the one here, `image`, which a save under way or a question about one was for. The
+    /// save of a template goes on as it is: whichever drawing is open, a taken name is asked about.
+    fn leave_save(&mut self, image: &Drawing) {
+        if self.before.is_none() && (self.asking.is_some() || self.picker.is_some()) {
+            self.before = Some(file_io::Left { image: image.clone(), look: self.look_kept(), file: self.file.clone(), known: self.known });
+        }
         if !matches!(self.pictures.own.errand, Some(Errand::Save(_))) { self.file_io.leave(); }
     }
     /// The topmost dialog, which alone takes the keyboard and the pointer: the question about a
@@ -966,8 +972,15 @@ impl App {
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: Option<PathBuf>, over: Over, smaller: bool) {
+        if let Some(left) = self.before.take() { return self.save_left(left, path, over, smaller); }
         let known = self.known.filter(|_| path == self.file);
         self.request_file(file_io::Request::Save { path, image: self.whole().clone(), look: self.look_kept(), smaller, over, known });
+    }
+    /// Save the drawing that was here when the question came. The one that is here now stays without a file.
+    fn save_left(&mut self, left: file_io::Left, path: Option<PathBuf>, over: Over, smaller: bool) {
+        let file_io::Left { image, look, file, known } = left;
+        let known = known.filter(|_| path == file);
+        if self.request_file(file_io::Request::Save { path, image, look, smaller, over, known }) { self.file_io.leave(); }
     }
     /// Whether there is anything to save; the status line says so if not.
     fn can_save(&mut self) -> bool {
@@ -994,6 +1007,7 @@ impl App {
     }
     /// The unsaved-changes question comes back if the save it asked for got no name.
     fn unnamed(&mut self) {
+        self.before = None;
         let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.naming_cancelled());
         self.step(step);
     }
@@ -1044,7 +1058,8 @@ impl App {
                     (None, None) => self.look_home(),
                 }
             }
-            Ok(file_io::Completion::TooLarge { path, over, size }) => {
+            Ok(file_io::Completion::TooLarge { path, over, size, of, left }) => {
+                if left { self.before = Some(*of); }
                 if let Some(q) = &mut self.confirm { q.renaming(); }
                 self.message.clear();
                 self.asking = Some(Asking { dialog: Asking::too_large(size, self.logical_window()), path, large: Some(over) });
@@ -1105,7 +1120,7 @@ impl App {
         if !versions::is_folder(&folder) { self.picking.last = Some(folder.into_os_string().into_vec()); }
         self.picked = true;
         match event {
-            PickerEvent::Open(p) => self.open_file(path(p)),
+            PickerEvent::Open(p) => { self.before = None; self.open_file(path(p)); }
             PickerEvent::Save(p) => self.save_named(path(p), Over::Ask),
             PickerEvent::Replace(p) => {
                 let (dir, name) = libbui::widget::file_browser::path::split(&p);
@@ -3165,6 +3180,39 @@ mod tests {
             exchange(&mut app, &mut host);
         }
         std::fs::remove_dir_all(home).unwrap();
+    }
+    /// Whether a smaller picture will do is asked about one drawing. The answer saves that one, also when somebody else has
+    /// begun another meanwhile, or did while the save ran, and the new one has no part in it.
+    #[test]
+    fn an_answer_saves_the_drawing_that_the_question_was_about() {
+        let dir = std::env::temp_dir().join(format!("guskit-answer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for asked_first in [true, false] {
+            let mut app = canvas_area_app(1);
+            let mut host = joined(&mut app);
+            for at in [(-20_000, 3), (80_000, 500)] { app.put(pen(&[at], [200, 0, 0])); }
+            exchange(&mut app, &mut host);
+            let drawn = app.canvas().clone();
+            let path = dir.join(format!("dots-{asked_first}.png"));
+            app.save_named(path.clone(), Over::Ask);
+            if asked_first { let_work_end(&mut app); }
+            host.begin(Vec::new());
+            exchange(&mut app, &mut host);
+            assert!(app.keep_session() && app.canvas().is_bare());
+            let_work_end(&mut app);
+            app.put(pen(&[(5, 5)], [0, 0, 200]));
+            exchange(&mut app, &mut host);
+            assert!(app.asking.is_some() && !path.exists());
+            app.answer(DialogEvent::Chose(Asking::SMALLER));
+            let_work_end(&mut app);
+            assert!(picture_in(&path).same(&drawn) && app.file.is_none() && app.dirty() && app.status() == file_io::EARLIER_SAVED, "{asked_first}: {}", app.status());
+            // The next save is of what is here now.
+            app.save_named(dir.join(format!("new-{asked_first}.png")), Over::Ask);
+            let_work_end(&mut app);
+            assert!(picture_in(&dir.join(format!("new-{asked_first}.png"))).same(app.canvas()) && !app.dirty());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// A template of one's own opens in its own size with all of it in the view, wherever it lies, for everybody.
     #[test]

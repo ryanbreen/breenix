@@ -12,6 +12,8 @@ pub struct Image {
 impl From<Canvas> for Image { fn from(pixels: Canvas) -> Self { Self { pixels, half: OnceLock::new() } } }
 impl Image {
     pub fn pixels(&self) -> &Canvas { &self.pixels }
+    /// What it takes in memory.
+    pub fn bytes(&self) -> usize { self.pixels.bytes() + self.half.get().map_or(0, |half| half.bytes()) }
     pub fn size(&self) -> (i32, i32) { let (w, h) = self.pixels.dimensions(); (w as i32, h as i32) }
     fn half(&self) -> &Self {
         self.half.get_or_init(|| {

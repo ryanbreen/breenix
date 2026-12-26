@@ -38,10 +38,14 @@ to the endless paper, it colors the paper itself, everywhere, with the color or 
 one step. What was drawn keeps its own color, white strokes too. An outline whose inside is bare shows the paper, so its inside changes
 with it. The eraser bares the paper in the color that it has.
 
+A line across a shape divides it, however large the shape is: each part is filled alone, and both go along with the shape.
+In a picture from elsewhere, Fill stays inside the picture, also when what it fills there is as white as the paper round it.
+
 Slime and lava as paper move, and only what shows of them is drawn.
 
 The search for an edge goes by pieces of 128 by 128 pixels. A piece with nothing in it is one step, and beyond the last thing
-drawn there is only paper, so where the view is makes no difference.
+drawn there is only paper, so where the view is makes no difference. A region of more than 8 million pixels goes on by its
+rows in place of its pixels.
 
 ## The picture that is saved
 
@@ -52,7 +56,11 @@ What was wiped out or taken back does not count, and a white shape does. The col
 ## How it works
 
 `guskit/scene.rs` keeps the things of a drawing, with places as signed numbers, and the paper that was poured or came from an
-older file in pieces of 64 by 64 pixels. So the memory follows what was drawn, not how far apart it is.
+older file in pieces of 64 by 64 pixels. A piece that is all one paint is kept as that paint alone, so what is poured
+between lines takes memory for its edge. So the memory follows what was drawn, not how far apart it is.
+
+Undo keeps 32 steps, or as many as fit in 32 MiB beside the drawing as it is, pictures from elsewhere included. The last step
+always stays, however large the picture is that it took away.
 
 | File in `userspace/programs/src/guskit/` | |
 |---|---|

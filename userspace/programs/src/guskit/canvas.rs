@@ -512,13 +512,15 @@ pub struct History<T: Kept = Canvas> {
 }
 /// A state that a history keeps.
 pub trait Kept: Clone {
-    /// What it takes of the history's room beside the state before it.
-    fn bytes(&self, before: Option<&Self>) -> usize;
+    /// The bytes that it takes beside another state, which is kept anyway.
+    fn beside(&self, other: &Self) -> usize;
 }
 impl Kept for Canvas {
-    fn bytes(&self, _: Option<&Self>) -> usize { Canvas::bytes(self) }
+    fn beside(&self, other: &Self) -> usize { if self.is(other) { 0 } else { self.bytes() } }
 }
 impl<T: Kept> History<T> {
+    /// What the states may take beside the present one and the one before it. That one always stays, however large the
+    /// picture is that somebody has just removed.
     const BYTE_BUDGET: usize = 32 * 1024 * 1024;
     fn drop_oldest(&mut self) {
         if !self.past.is_empty() { self.base = self.past.remove(0); }
@@ -536,7 +538,7 @@ impl<T: Kept> History<T> {
         self.past.push(canvas);
         while self.states() > 1 && (self.past.len() > 32 || {
             let states: Vec<&T> = core::iter::once(&self.base).chain(self.past.iter()).collect();
-            states.iter().enumerate().map(|(i, state)| state.bytes(i.checked_sub(1).map(|i| states[i]))).sum::<usize>() > Self::BYTE_BUDGET
+            states[..states.len() - 1].windows(2).map(|pair| pair[0].beside(pair[1])).sum::<usize>() > Self::BYTE_BUDGET
         }) {
             self.drop_oldest();
         }

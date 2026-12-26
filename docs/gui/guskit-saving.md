@@ -39,6 +39,9 @@ The first save over a drawing that was opened from a file moves the opened one t
 for each time it is opened. The saves after it, and those of a drawing that began in this window, replace
 this window's own last save and add no version.
 
+A question is about one drawing. When somebody else in a session begins a new one while it is open, the answer still saves
+the drawing that it was about, and the new one stays without a file.
+
 In a session that somebody else hosts, a save has all that this window's user drew and wrote, also what the
 host has not answered yet.
 

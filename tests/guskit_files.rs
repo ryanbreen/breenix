@@ -185,3 +185,13 @@ fn the_paper_fills_what_lies_between_and_comes_back() {
         }
     }
 }
+/// A smaller picture has the first and the last of what is drawn, wherever a pixel of it starts.
+#[test]
+fn a_smaller_picture_has_both_ends() {
+    for (left, right) in [(1, 16_386), (0, 16_385), (-3, 16_384), (-16_385, 1)] {
+        let png = files::encode("x.png", &drawing([left, right].map(|x| ops::stroke(1, RED, &[(x, 0)]))), LOOK, true).unwrap();
+        let ((w, h), pixels) = seen(&png);
+        let shows = |x: usize| (0..h).any(|y| pixels[(y * w + x) * 3..][..3] != [255; 3]);
+        assert!(shows(0) && shows(w - 1) && w <= 16_384, "{left} to {right}: {w} by {h}");
+    }
+}

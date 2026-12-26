@@ -48,7 +48,9 @@ def stand_ins(source, methods):
     methods = re.sub(r'\n *let used = image.used\(\);', '', methods)
     methods = re.sub(r'\n *// A drawing opens as its user looked at it.*?\n                }', '', methods, flags=re.S).replace('path, image, look, known', 'path, image, known, ..')
     methods = methods.replace('look: self.look_kept()', 'look: files::Look { at: (0, 0), zoom: 256 }')
-    methods = re.sub(r'(Completion::TooLarge \{) path, over, size \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("too large"),', methods, flags=re.S)
+    methods = re.sub(r'(Completion::TooLarge \{) path, over, size, of, left \}\) => \{.*?\n            \}', r'\1 .. }) => panic!("too large"),', methods, flags=re.S)
+    # Nor can another drawing take the place of the one that a question is about.
+    methods = methods.replace('if let Some(left) = self.before.take() { return self.save_left(left, path, over, smaller); }', '')
     # Nor is there a user group, whose drawings the window could show.
     methods = re.sub(r'\n *// What another member.*\n *let own = .*\n( *)if own .*(\n\1 .*)+\n\1}', '', methods)
     methods = re.sub(r'self\.can_(host|join)\(\)', 'self.can_start_session()', methods).replace('self.come_back();', '').replace(' && self.group.is_none()', '')

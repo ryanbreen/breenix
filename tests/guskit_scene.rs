@@ -286,7 +286,11 @@ fn flat(canvas: &mut Canvas, op: &DrawOp) {
     canvas.stroke(points, look.width.into(), look.line.unwrap().into());
 }
 #[test]
-fn drawing_looks_as_it_did_on_the_canvas_alone() {
+fn drawing_looks_as_it_did_on_the_canvas_alone() { looks_as_on_a_canvas(); }
+/// The same when every fill goes by rows, as one of a very large region does.
+#[test]
+fn a_fill_by_rows_looks_as_one_by_pixels() { scene::LIMIT.set(0); looks_as_on_a_canvas(); }
+fn looks_as_on_a_canvas() {
     let size = (90, 70);
     let (mut fills, mut papers) = (0, 0);
     for seed in 0..200 {
@@ -518,7 +522,10 @@ fn used(drawing: &Drawing, area: Area) -> Option<Area> {
 /// The drawing that a file or a guest gets is the same, whatever happened to its things and wherever they lie, and what is
 /// used of it is what the pixels say.
 #[test]
-fn a_file_and_a_guest_get_the_same_drawing() {
+fn a_file_and_a_guest_get_the_same_drawing() { comes_back_the_same(); }
+#[test]
+fn a_drawing_filled_by_rows_comes_back_the_same() { scene::LIMIT.set(0); comes_back_the_same(); }
+fn comes_back_the_same() {
     let size = (90, 70);
     for seed in 0..150 {
         let mut dice = Dice(1000 + seed, seed % 4 == 0, (0, 0));
@@ -729,4 +736,135 @@ fn a_fill_takes_one_whole_paint_and_stops_at_another() {
     let mut frame = Drawing::default();
     for op in [ops::shape(9, 1, Some(ink), None, &[(0, 20), (20, 0), (40, 20), (20, 40)]), ops::fill((20, 20), green)] { frame.act_alone(&op); }
     assert_eq!((color(&frame, 20, 5), color(&frame, 1, 1), frame.base() == scene::Drawing::default().base()), ([1, 200, 3], [255; 3], true));
+}
+/// What a user erased stays erased, however small the thing gets on the way and however large afterwards. A size at which
+/// nothing of it would show is one that it does not get.
+#[test]
+fn what_was_erased_stays_erased_through_every_size() {
+    let red = Paint::plain([200, 0, 0]);
+    let mut drawing = Drawing::default();
+    drawing.act_alone(&ops::shape(3, 1, None, Some(red), &[(0, 0), (99, 99)]));
+    let id = drawing.around((50, 50)).unwrap();
+    drawing.act_alone(&ops::erase(99, &[(46, -20), (46, 120)]));
+    assert_eq!((color(&drawing, 20, 50), color(&drawing, 98, 50), drawing.used()), ([255; 3], [200, 0, 0], Some(Area::new(96, 0, 4, 100))));
+    for side in [1, 2, 3, 5, 10, 50] {
+        let mut now = drawing.clone();
+        for to in [Area::new(0, 0, side, side), Area::new(0, 0, 100, 100)] {
+            now.act_alone(&ops::place(id, to, (0, 0)));
+            assert!(now.used().is_some(), "{side}: something of it shows");
+        }
+        assert!(now.used() == drawing.used() && now.part(Area::new(0, 0, 100, 100)).same(&drawing.part(Area::new(0, 0, 100, 100))), "{side}");
+        again(&now);
+    }
+}
+/// A fill stops at a line that divides a shape, also in one so large that it goes by rows.
+#[test]
+fn a_fill_of_a_large_shape_stops_at_a_divider() {
+    let (ink, red, blue) = (Paint::plain([0; 3]), Paint::plain([200, 0, 0]), Paint::plain([0, 0, 200]));
+    let mut drawing = Drawing::default();
+    drawing.act_alone(&ops::shape(3, 5, Some(ink), None, &[(0, 0), (3_999, 2_999)]));
+    let id = drawing.shows((0, 1_000), 0).unwrap();
+    drawing.act_alone(&ops::shape(2, 5, Some(ink), None, &[(300, 0), (300, 2_999)]));
+    drawing.act_alone(&ops::fill((2_000, 1_500), red));
+    let at = |drawing: &Drawing| [(150, 1_500), (296, 5), (304, 5), (3_990, 2_990), (300, 1_500), (-50, 50)].map(|(x, y)| color(drawing, x, y));
+    assert_eq!(at(&drawing), [[255; 3], [255; 3], [200, 0, 0], [200, 0, 0], [0; 3], [255; 3]]);
+    drawing.act_alone(&ops::fill((150, 1_500), blue));
+    assert_eq!(at(&drawing), [[0, 0, 200], [0, 0, 200], [200, 0, 0], [200, 0, 0], [0; 3], [255; 3]]);
+    again(&drawing);
+    // Both go along with the shape that they are in.
+    drawing.act_alone(&ops::place(id, drawing.thing(id).unwrap().place().moved((10_000, 0)), (10_000, 0)));
+    assert_eq!([(10_150, 1_500), (13_990, 2_990), (2_000, 1_500)].map(|(x, y)| color(&drawing, x, y)), [[0, 0, 200], [200, 0, 0], [255; 3]]);
+}
+/// To measure a text that was pulled very large, or a line of spray paint across a large drawing, takes its strips and never
+/// a picture of all of it. The numbers are what is there.
+#[test]
+fn a_large_thing_is_measured_by_its_strips() {
+    let red = Paint::plain([200, 0, 0]);
+    let levels: Vec<u8> = (0..24 * 12).map(|i| if i % 24 == 0 || i % 24 == 20 { 15 } else { 0 }).collect();
+    let mut drawing = Drawing::default();
+    drawing.act_alone(&DrawOp::Letters { gesture: 1, part: 0, paint: red.into(), area: Area::new(0, 0, 24, 12), coverage: libcollab::coverage::pack(&levels).into() });
+    let id = drawing.shows((0, 5), 0).unwrap();
+    let start = Instant::now();
+    drawing.act_alone(&ops::place(id, Area::new(0, 0, 60_000, 30_000), (0, 0)));
+    let text = drawing.used().unwrap();
+    let after = start.elapsed();
+    assert!(text.x == 0 && text.y == 0 && text.h == 30_000 && (51_000..54_000).contains(&text.w), "{text:?}");
+    let mut drawing = Drawing::default();
+    let start = Instant::now();
+    drawing.act_alone(&stroke(40, Paint { texture: 3, ..red }, &[(0, 0), (30_000, 30_000)]));
+    let spray = drawing.used().unwrap();
+    println!("a text of 1,800 million pixels: {after:?}; spray paint across 900 million: {:?}", start.elapsed());
+    assert!(spray.x <= 0 && spray.x >= -41 && (30_000..30_082).contains(&spray.w) && (30_000..30_082).contains(&spray.h), "{spray:?}");
+    assert!(after < Duration::from_secs(12) && start.elapsed() < Duration::from_secs(12));
+}
+/// What is poured between four lines takes memory for its edge and not for its area, here, in a file, and with everybody.
+#[test]
+fn a_large_pour_between_lines_takes_its_edge() {
+    let (ink, red, blue) = (Paint::plain([0; 3]), Paint::plain([200, 0, 0]), Paint::plain([0, 0, 200]));
+    const FAR: i32 = 25_000;
+    let mut drawing = Drawing::default();
+    for ends in [[(0, 0), (FAR, 0)], [(FAR, 0), (FAR, FAR)], [(FAR, FAR), (0, FAR)], [(0, FAR), (0, 0)]] { drawing.act_alone(&ops::shape(2, 5, Some(ink), None, &ends)); }
+    for (paint, shows) in [(red, [200, 0, 0]), (blue, [0, 0, 200])] {
+        let empty = drawing.clone();
+        let start = Instant::now();
+        drawing.act_alone(&ops::fill((900, 900), paint));
+        println!("a pour of 625 million pixels: {:?}, {} KiB in a file, {} MiB here", start.elapsed(), drawing.to_bytes(None).len() >> 10, canvas::Kept::beside(&drawing, &empty) >> 20);
+        assert_eq!([(3, 3), (12_345, 23_456), (FAR - 3, FAR - 3), (0, 50), (-3, 50)].map(|(x, y)| color(&drawing, x, y)), [shows, shows, shows, [0; 3], [255; 3]]);
+        assert!(drawing.to_bytes(None).len() < 4 << 20 && canvas::Kept::beside(&drawing, &empty) < 64 << 20);
+    }
+    drawing = again(&drawing);
+    drawing.act_alone(&ops::erase(40, &[(9_000, 9_000)]));
+    assert_eq!((color(&drawing, 9_000, 9_000), color(&drawing, 9_050, 9_000)), ([255; 3], [0, 0, 200]));
+    again(&drawing);
+}
+/// A fill in a picture takes what is of its color there up to the picture's edge, wherever that lies, and no paper round it.
+#[test]
+fn a_fill_in_a_picture_ends_with_the_picture() {
+    let (red, green) = ([200, 0, 0], Paint::plain([0, 180, 0]));
+    // The last one is of more pixels than a fill goes through one by one.
+    for (w, h, color_of) in [(300, 200, red), (128, 128, red), (300, 200, [255; 3]), (4_096, 3_000, red)] {
+        let mut drawing = Drawing::of_picture(Canvas::from_pixels(w, h, &color_of.repeat(w * h)).unwrap().into()).unwrap();
+        let base = drawing.base();
+        let (w, h) = (w as i32, h as i32);
+        drawing.act_alone(&ops::fill((w / 2, h / 2), green));
+        for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w / 2, h / 2)] { assert_eq!(color(&drawing, x, y), [0, 180, 0], "{w} by {h} at {x}, {y}"); }
+        for (x, y) in [(-1, 5), (5, -1), (w, 5), (5, h)] { assert_eq!(color(&drawing, x, y), [255; 3], "{w} by {h} at {x}, {y}"); }
+        assert!(drawing.base() == base && drawing.used() == Some(Area::new(0, 0, w, h)));
+        again(&drawing);
+    }
+}
+/// To draw on a photo costs what is drawn: its pixels are read for the drawing's state once.
+#[test]
+fn a_stroke_on_a_photo_does_not_read_the_photo() {
+    let pixels: Vec<u8> = (0..1_400 * 1_000 * 3u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let mut drawing = Drawing::of_picture(Canvas::from_pixels(1_400, 1_000, &pixels).unwrap().into()).unwrap();
+    let time = |drawing: &Drawing| { let start = Instant::now(); let state = drawing.state(); (start.elapsed(), state) };
+    let (first, mut last) = time(&drawing);
+    let mut others = Vec::new();
+    for i in 0..9 {
+        let line = [(100 + i * 90, 100), (150 + i * 90, 800)];
+        drawing.act_alone(&if i % 3 == 0 { ops::erase(9, &line) } else { stroke(5, Paint::plain([i as u8; 3]), &line) });
+        let (took, state) = time(&drawing);
+        assert!(state != last);
+        (last, _) = (state, others.push(took));
+    }
+    let after = middle(others);
+    println!("the state of a drawing with a photo: {first:?}, and after each stroke {after:?}");
+    assert!(after * 10 < first, "{first:?}, {after:?}");
+}
+/// Undo keeps as many pictures as its memory is for, and always the last step, however large what that took away is.
+#[test]
+fn undo_counts_the_pictures_that_it_keeps() {
+    let photo = |i: u8| Drawing::of_picture(Canvas::from_pixels(2_048, 2_048, &[i, 90, 200].repeat(2_048 * 2_048)).unwrap().into()).unwrap();
+    let mut history = canvas::History::new(Drawing::default());
+    for i in 0..8 { history.push(photo(i)); }
+    // Each takes 12 MiB or more.
+    assert!((1..=4).contains(&history.undo_depth()), "{}", history.undo_depth());
+    // One that all states share counts once at most.
+    let mut history = canvas::History::new(photo(1));
+    for i in 0..20 { let mut next = history.canvas().clone(); next.act_alone(&stroke(3, Paint::plain([9; 3]), &[(i * 9, 5)])); history.push(next); }
+    assert_eq!(history.undo_depth(), 20);
+    let mut history = canvas::History::new(Drawing::of_picture(Canvas::from_pixels(4_096, 4_096, &vec![7; 4_096 * 4_096 * 3]).unwrap().into()).unwrap());
+    history.push(Drawing::default());
+    assert!(history.undo() && color(history.canvas(), 4_000, 4_000) == [7; 3]);
 }

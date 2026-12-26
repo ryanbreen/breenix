@@ -39,6 +39,9 @@ pub struct Known {
     /// This window wrote it, so the next save over it keeps no version.
     ours: bool,
 }
+/// The drawing that a question of a save is about, once another one has taken its place: where its user looked on it, and
+/// its file.
+pub struct Left { pub image: Drawing, pub look: Look, pub file: Option<PathBuf>, pub known: Option<Known> }
 pub enum Request {
     /// Save to `path`, or for a drawing with no name to the first free "untitled-1.png". `known` is
     /// for the drawing's own file alone. `look` is where its user looks, and `smaller` says that a drawing that is too large
@@ -50,8 +53,9 @@ pub enum Completion {
     /// `still` if what moves in the drawing does not move in the file.
     Saved { path: PathBuf, clean: [u8; 32], known: Known, still: bool },
     Opened { path: PathBuf, image: Drawing, look: Option<Look>, known: Known },
-    /// The drawing is that large, more than a picture can be: ask whether to save a smaller one.
-    TooLarge { path: Option<PathBuf>, over: Over, size: (i32, i32) },
+    /// The drawing `of` is that large, more than a picture can be: ask whether to save a smaller one. `left` if another
+    /// drawing has taken its place meanwhile.
+    TooLarge { path: Option<PathBuf>, over: Over, size: (i32, i32), of: Box<Left>, left: bool },
     /// Another file is at the save's path, and was left alone: ask what to do about it.
     Exists { path: PathBuf, seen: Seen },
     /// The save of a drawing whose place another one took meanwhile is over: what became of it.
@@ -88,7 +92,10 @@ impl Request {
                 });
                 let bytes = match files::encode(&path.to_string_lossy(), &image, look, smaller) {
                     Ok(bytes) => bytes,
-                    Err(Error::TooLarge(w, h)) => return Ok(Completion::TooLarge { path: named.then_some(path), over, size: (w, h) }),
+                    Err(Error::TooLarge(w, h)) => {
+                        let path = named.then_some(path);
+                        return Ok(Completion::TooLarge { of: Box::new(Left { image, look, file: path.clone(), known }), path, over, size: (w, h), left: false });
+                    }
                     Err(e) => return Err(e.to_string()),
                 };
                 let drawing = Saving { image, bytes, known };
@@ -216,6 +223,7 @@ impl State {
         Some(match result {
             Ok(Completion::Saved { .. }) if left => Ok(Completion::Earlier(EARLIER_SAVED)),
             Ok(Completion::Exists { .. }) if left => Ok(Completion::Earlier(EARLIER_KEPT)),
+            Ok(Completion::TooLarge { path, over, size, of, .. }) => Ok(Completion::TooLarge { path, over, size, of, left }),
             result => result,
         })
     }

@@ -21,7 +21,8 @@ let go before it.
 The topmost thing under the pointer is taken. An empty shape is taken by its edge, and by its inside when nothing else
 is there. The selected shape can be dragged also where something lies over it; a press there that moves nothing selects
 what lies on top. A shape in the color of what it lies on is one of its own, and Undo takes back that one alone. A line
-whose end is dragged never disappears in what was erased from it: some of it always shows, where a press finds it again.
+whose end is dragged, or a shape that gets smaller, never disappears in what was erased from it: it stops at the last size
+at which some of it shows, where a press finds it again. What was erased stays erased.
 
 A thing moves as it looks. What was poured into it with Fill goes with it, and what was erased from it stays erased.
 It keeps its place in the order: what lay over it still does, and what lay under it shows again. A larger shape gets more

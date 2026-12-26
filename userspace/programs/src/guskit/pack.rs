@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | the picture's corner | where its first pixel lies on the drawing |
 //! | the paper's paint | its texture and its color |
-//! | the pieces of the paper on which something else is | how many, and for each its place in 64ths, and runs of pixels, each as 8 times its length and its kind: 0 the paper's paint, 1 as the picture shows them, 2 one color, 3 a material with its color and the anchor of its pattern, and 4 a color for each |
+//! | the pieces of the paper on which something else is | how many, and for each its place in 64ths, and runs of pixels, each as 8 times its length and its kind: 0 the paper's paint, 1 as the picture shows them, 2 one color, 3 a material with its color and the anchor of its pattern, and 4 a color for each, or 5 for a piece that is all one paint, with that and its anchor |
 //! | the things, the lowest first | how many, and for each its form with its points, its letters, or its picture's size and pieces, its paints with how far it had moved when it got each, its box and how far it moved, and its marks |
 //!
 //! Files of before, when a picture had a size, have no paint for the paper, which was white (`FIRST`).
@@ -15,6 +15,8 @@ use super::super::canvas::BARE;
 use libcollab::wire::{put_area, put_count, put_int, put_paint, put_points, Reader};
 
 const PIXELS: usize = (TILE * TILE) as usize;
+/// What a piece that is all one paint begins with.
+const ALL_ONE: u32 = (PIXELS as u32) << 3 | 5;
 /// The layouts: without a paint for the paper, and with one.
 pub const FIRST: u8 = 1;
 pub const LAYOUT: u8 = 2;
@@ -39,9 +41,12 @@ impl Drawing {
         let shown = shown.map(|area| Showing { area, drawing: self, by: (0, 0) });
         put_paint(self.scene.base.into(), &mut b);
         put_count(self.scene.paper.len() as u32, &mut b);
-        for (at, tile) in self.scene.paper.iter() {
+        for (at, piece) in self.scene.paper.iter() {
             put_place(*at, &mut b);
-            put_tile(*at, tile, shown, &mut b);
+            match &**piece {
+                Piece::One(paint, anchor) => { put_count(ALL_ONE, &mut b); put_paint((*paint).into(), &mut b); put_place(*anchor, &mut b); }
+                Piece::Each(tile) => put_tile(*at, tile, shown, &mut b),
+            }
         }
         put_count(self.scene.count as u32, &mut b);
         for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { thing.put(shown, &mut b); }
@@ -53,9 +58,14 @@ impl Drawing {
         *self.state.get_or_init(|| {
             let mut b = Vec::new();
             put_paint(self.scene.base.into(), &mut b);
-            put_count(self.scene.paper.len() as u32, &mut b);
-            for (at, tile) in self.scene.paper.iter() { put_place(*at, &mut b); b.extend_from_slice(&tile.digest()); }
-            for chunk in &self.scene.chunks { b.extend(chunk.digests().iter().flatten()); }
+            // Each part keeps its own: a stroke over a photo takes the photo's no second time.
+            let paper = &self.scene.paper;
+            b.extend_from_slice(paper.digest.get_or_init(|| {
+                let mut b = Vec::new();
+                for (at, piece) in paper.iter() { put_place(*at, &mut b); b.extend_from_slice(&piece.digest()); }
+                libpixcheck::sha256(&b)
+            }));
+            for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { b.extend_from_slice(thing.digest()); }
             libpixcheck::sha256(&b)
         })
     }
@@ -72,10 +82,12 @@ impl Drawing {
             let at = r.point().ok()?;
             // A place that a pixel of the drawing can have.
             if at.0.abs().max(at.1.abs()) > wire::FAR / TILE { return None; }
-            paper.insert(at, Arc::new(tile(&mut r, at, shown)?));
+            let mut one = r.clone();
+            let piece = if one.count().ok()? == ALL_ONE { r = one; Piece::One(r.paint().ok()?.into(), r.point().ok()?) } else { Piece::Each(tile(&mut r, at, shown)?) };
+            paper.insert(at, Arc::new(piece));
         }
-        paper.retain(|_, tile| !tile.is_bare());
-        scene.paper = Arc::new(paper);
+        paper.retain(|_, piece: &mut Arc<Piece>| !piece.is_bare());
+        scene.paper = Arc::new(paper.into());
         for local in 1..=r.count().ok()? { scene.push(Id { peer: BEFORE, local }, Thing::take(&mut r, shown)?); scene.last = local; }
         if !r.is_done() { return None; }
         scene.press(MOST, ROOM);
@@ -95,9 +107,9 @@ impl Drawing {
             let mut tile = Canvas::bare(TILE as usize, TILE as usize);
             let corner = (at.0 * TILE, at.1 * TILE);
             for (y, x) in rows { tile.copy(picture, (-corner.0, -corner.1), &(x.start - corner.0..x.end.min(w as i32) - corner.0, y - corner.1..(y + 1).min(h as i32) - corner.1)); }
-            (at, Arc::new(tile))
-        }).collect();
-        drawing.scene.paper = Arc::new(pieces);
+            (at, Arc::new(Piece::Each(tile)))
+        }).collect::<BTreeMap<_, _>>();
+        drawing.scene.paper = Arc::new(pieces.into());
         drawing
     }
 }
@@ -137,11 +149,6 @@ fn put_tile((i, j): Point, tile: &Canvas, shown: Option<Showing<'_>>, b: &mut Ve
             Kind::Moves(color, material, anchor) => { head(3, b); b.push(*material); b.extend_from_slice(color); put_place(*anchor, b); }
         }
         i += 1;
-    }
-}
-impl Chunk {
-    fn digests(&self) -> &[[u8; 32]] {
-        self.digests.get_or_init(|| self.things.iter().map(|(_, _, thing)| { let mut b = Vec::new(); thing.put(None, &mut b); libpixcheck::sha256(&b) }).collect())
     }
 }
 fn tile(r: &mut Reader<'_>, (i, j): Point, shown: Option<Shown<'_>>) -> Option<Canvas> {
@@ -186,7 +193,24 @@ fn tile(r: &mut Reader<'_>, (i, j): Point, shown: Option<Shown<'_>>) -> Option<C
     Some(tile)
 }
 impl Thing {
+    fn digest(&self) -> &[u8; 32] {
+        self.digest.get_or_init(|| {
+            let mut b = Vec::new();
+            if let Form::Picture(image) = &self.form {
+                // It keeps its own, however often it is moved, drawn on, and erased.
+                b.push(8);
+                put_place(image.size(), &mut b);
+                b.extend_from_slice(&image.pixels().digest());
+            } else { self.put_form(None, &mut b); }
+            self.put_rest(&mut b);
+            libpixcheck::sha256(&b)
+        })
+    }
     fn put(&self, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
+        self.put_form(shown, b);
+        self.put_rest(b);
+    }
+    fn put_form(&self, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
         match &self.form {
             Form::Picture(image) => {
                 b.push(8);
@@ -209,6 +233,8 @@ impl Thing {
                 for (area, coverage) in parts.iter() { put_area(*area, b); put_count(coverage.len() as u32, b); b.extend_from_slice(coverage); }
             }
         }
+    }
+    fn put_rest(&self, b: &mut Vec<u8>) {
         let has = |on: bool, bit: u8| u8::from(on) << bit;
         b.extend_from_slice(&[self.width, has(self.line.is_some(), 0) | has(self.inside.is_some(), 1) | has(self.edge.is_some(), 2) | has(self.whole, 3)]);
         for ink in [self.line, self.inside].iter().flatten() { put_ink(ink, b); }
