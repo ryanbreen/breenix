@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 pub enum DecodeError {
     BadMagic,
     BadLength,
+    BadValue,
     UnknownType(u8),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,28 @@ pub enum DrawOp {
     Clear,
     Undo,
 }
+/// The most points of a stroke in progress that a message carries.
+pub const MAX_POINTS: usize = 2048;
+/// Where somebody points and what they are drawing: no part of the drawing. Each one replaces the
+/// one before it, so a receiver that gets only some of them still shows the newest state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// The image's pixel under the pointer, while it is on the image.
+    pub at: Option<(i16, i16)>,
+    pub tool: u8,
+    pub size: u8,
+    pub color: [u8; 3],
+    /// The stroke in progress, from its press; empty without one.
+    pub points: Vec<(i16, i16)>,
+}
+impl Presence {
+    /// Whether every value is one that a Gus Kit with an image of that size sends.
+    pub fn valid(&self, width: usize, height: usize) -> bool {
+        self.tool <= 6 && self.size <= 2 && self.at.iter().chain(&self.points).all(|&(x, y)| {
+            x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height
+        })
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Hello {
@@ -115,6 +138,15 @@ pub enum Message {
         reason: Vec<u8>,
     },
     Bye,
+    /// `peer` is whose presence it is; the host sets it.
+    Presence {
+        peer: u8,
+        presence: Presence,
+    },
+    /// The answer to one `Presence` of `peer`, which makes room for the next.
+    Seen {
+        peer: u8,
+    },
 }
 fn put_drawop(v: &DrawOp, b: &mut Vec<u8>) {
     match v {
@@ -289,6 +321,24 @@ fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
             11
         }
         Message::Bye => 12,
+        Message::Presence { peer, presence: p } => {
+            b.push(*peer);
+            b.push(p.at.is_some().into());
+            let (x, y) = p.at.unwrap_or_default();
+            for n in [x, y] { b.extend_from_slice(&n.to_le_bytes()); }
+            b.extend_from_slice(&[p.tool, p.size]);
+            b.extend_from_slice(&p.color);
+            b.extend_from_slice(&(p.points.len() as u16).to_le_bytes());
+            for &(x, y) in &p.points {
+                b.extend_from_slice(&x.to_le_bytes());
+                b.extend_from_slice(&y.to_le_bytes());
+            }
+            13
+        }
+        Message::Seen { peer } => {
+            b.push(*peer);
+            14
+        }
     }
 }
 struct Reader<'a> {
@@ -374,6 +424,23 @@ fn get_drawop(tag: u8, r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
         _ => return Err(DecodeError::UnknownType(tag)),
     })
 }
+fn get_presence(r: &mut Reader<'_>) -> Result<Presence, DecodeError> {
+    let here = r.u8()?;
+    let at = (i16::from_le_bytes(r.array()?), i16::from_le_bytes(r.array()?));
+    if here > 1 {
+        return Err(DecodeError::BadValue);
+    }
+    let (tool, size, color) = (r.u8()?, r.u8()?, r.array()?);
+    let count = usize::from(u16::from_le_bytes(r.array()?));
+    if count > MAX_POINTS {
+        return Err(DecodeError::BadValue);
+    }
+    let mut points = Vec::with_capacity(count);
+    for _ in 0..count {
+        points.push((i16::from_le_bytes(r.array()?), i16::from_le_bytes(r.array()?)));
+    }
+    Ok(Presence { at: (here == 1).then_some(at), tool, size, color, points })
+}
 fn get_message(tag: u8, r: &mut Reader<'_>) -> Result<Message, DecodeError> {
     Ok(match tag {
         1 => Message::Hello {
@@ -426,6 +493,11 @@ fn get_message(tag: u8, r: &mut Reader<'_>) -> Result<Message, DecodeError> {
             reason: r.rest().to_vec(),
         },
         12 => Message::Bye,
+        13 => Message::Presence {
+            peer: r.u8()?,
+            presence: get_presence(r)?,
+        },
+        14 => Message::Seen { peer: r.u8()? },
         _ => return Err(DecodeError::UnknownType(tag)),
     })
 }
@@ -453,7 +525,7 @@ pub fn decode(bytes: &[u8]) -> Result<Option<(Message, usize)>, DecodeError> {
         return Ok(None);
     }
     let tag = bytes[1];
-    if !(1..=12).contains(&tag) {
+    if !(1..=14).contains(&tag) {
         return Err(DecodeError::UnknownType(tag));
     }
     let len = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;

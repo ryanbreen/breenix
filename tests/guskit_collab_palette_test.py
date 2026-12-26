@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
-from guskit_layout_test import source as app_source
+from guskit_layout_test import LABEL_SIZE, source as app_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,12 +27,12 @@ class CollabPalette(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale, 800*scale, 600*scale), damage: None,')
-        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose', 'stroke_bounds']))
+        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose']))
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'publish']))
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
-        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')))
+        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')) + '\n' + LABEL_SIZE)
         scenario = r'''
 mod collab_palette {
     use libbui::tree::Tree;

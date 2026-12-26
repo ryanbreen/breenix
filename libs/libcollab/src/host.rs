@@ -1,9 +1,20 @@
 //! Transport-independent host sequencing for collaboration sessions.
 extern crate alloc;
-use crate::wire::{self, DrawOp, Message};
+use crate::wire::{self, DrawOp, Message, Presence};
 use alloc::{collections::BTreeMap, vec::Vec};
 
-pub const VERSION: u16 = 1;
+/// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
+/// for the pointers and for the tools that come with textures, text, and slime.
+pub const VERSION: u16 = 2;
+
+/// Why a join with version `theirs` is refused, for its user to read.
+fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
+    match theirs.cmp(&VERSION) {
+        core::cmp::Ordering::Equal => None,
+        core::cmp::Ordering::Less => Some(b"this session needs the newer Gus Kit"),
+        core::cmp::Ordering::Greater => Some(b"the host needs the newer Gus Kit"),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -11,6 +22,7 @@ pub enum Event {
     PeerJoined { peer: u8, name: Vec<u8> },
     PeerLeft { peer: u8, reason: Vec<u8> },
     Refused { local: u32, reason: Vec<u8> },
+    Presence { peer: u8, presence: Presence },
     Close { conn: u32, reason: Vec<u8> },
 }
 
@@ -19,6 +31,10 @@ pub enum Output {
     Frame { conn: u32, data: Vec<u8> },
     Event(Event),
     Sync { conn: u32 },
+    /// A `Presence` frame of `peer`, in place of an older one that `conn` has not been sent.
+    Presence { conn: u32, peer: u8, data: Vec<u8> },
+    /// `conn` has taken a presence of `peer`.
+    Seen { conn: u32, peer: u8 },
 }
 
 struct Connection {
@@ -141,12 +157,29 @@ impl HostCore {
         out
     }
 
+    /// Tell everybody where the host's user points. Nothing of it is kept.
+    pub fn presence(&self, presence: Presence) -> Vec<Output> {
+        let mut out = Vec::new();
+        self.show(None, 0, presence, &mut out);
+        out
+    }
+
+    /// Send `peer`'s presence to everybody but its own connection.
+    fn show(&self, from: Option<u32>, peer: u8, presence: Presence, out: &mut Vec<Output>) {
+        let data = wire::encode(&Message::Presence { peer, presence }).expect("bounded presence");
+        for (&conn, c) in &self.connections {
+            if Some(conn) != from && c.peer.is_some() {
+                out.push(Output::Presence { conn, peer, data: data.clone() });
+            }
+        }
+    }
+
     fn message(&mut self, conn: u32, message: Message, out: &mut Vec<Output>) {
         let peer = self.connections[&conn].peer;
         match (peer, message) {
             (None, Message::Hello { version, name }) => {
-                let reason = if version != VERSION {
-                    Some(&b"version"[..])
+                let reason = if let Some(reason) = version_refusal(version) {
+                    Some(reason)
                 } else if self
                     .connections
                     .values()
@@ -254,6 +287,14 @@ impl HostCore {
                     }
                 }
             }
+            (Some(peer), Message::Presence { presence, .. }) => {
+                Self::frame(conn, Message::Seen { peer }, out);
+                if presence.valid(self.width.into(), self.height.into()) {
+                    self.show(Some(conn), peer, presence.clone(), out);
+                    out.push(Output::Event(Event::Presence { peer, presence }));
+                }
+            }
+            (Some(_), Message::Seen { peer }) => out.push(Output::Seen { conn, peer }),
             (Some(_), Message::Bye) => self.disconnect(conn, b"disconnected", true, out),
             _ => self.disconnect(conn, b"protocol", true, out),
         }

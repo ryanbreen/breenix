@@ -7,7 +7,7 @@ use std::cell::Cell;
 #[allow(dead_code)] // The painter uses pixel regions and runs, beside the app's editing API.
 #[path = "../../../userspace/programs/src/guskit/canvas.rs"]
 mod canvas;
-use canvas::{Canvas, Point, Radius};
+use canvas::{Canvas, Point};
 
 #[allow(dead_code)] // The host exercises scale-one painting, not window creation.
 #[path = "../../../userspace/programs/src/guskit/dimensions.rs"]
@@ -23,6 +23,15 @@ use layout::Layout;
 #[path = "../../../userspace/programs/src/guskit/panel.rs"]
 mod panel;
 use panel::Panel;
+#[path = "../../../userspace/programs/src/guskit/stroke.rs"]
+mod stroke;
+#[allow(dead_code)] // A session's messages move the pointers; the app sends them.
+#[path = "../../../userspace/programs/src/guskit/collab.rs"]
+mod collab;
+#[allow(dead_code)] // The app sends its own presence and measures again in a new font.
+#[path = "../../../userspace/programs/src/guskit/cursors.rs"]
+mod cursors;
+#[allow(dead_code)] // The app's own damage asks where its stroke lies.
 #[path = "../../../userspace/programs/src/guskit/paint.rs"]
 mod paint;
 
@@ -114,6 +123,12 @@ mod libgfx {
         pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, _: i32, color: Color) {
             crate::shapes::fill_rect(fb, x, y, w, h, color);
         }
+
+        /// The outline's whole box, which is what its pointer may change.
+        #[allow(clippy::too_many_arguments)]
+        pub fn outline(fb: &mut Surface, _: u64, x: i32, y: i32, w: i32, h: i32, _: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
+            crate::shapes::fill_rect(fb, x, y, w, h, color);
+        }
     }
     pub mod blit {
         use crate::{Surface, BLITS, PRIMITIVES};
@@ -161,6 +176,15 @@ mod shapes {
             }
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn shade_rounded(surface: &mut Surface, x: i32, y: i32, w: i32, h: i32, _: i32, _: [i32; 4], color: Color, _: u8) {
+        fill_rect(surface, x, y, w, h, color);
+    }
+}
+fn union(a: Clip, b: Clip) -> Clip {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Clip::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
 }
 
 struct CachedFont;
@@ -214,6 +238,7 @@ struct App {
     picker: Option<Picker>,
     panel: Panel,
     file: Option<std::path::PathBuf>,
+    cursors: cursors::Cursors,
 }
 
 impl App {
@@ -238,6 +263,7 @@ impl App {
             picker: None,
             panel: Panel::new(&Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT)),
             file: None,
+            cursors: cursors::Cursors::default(),
         }
     }
 
@@ -390,4 +416,84 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
             "unchanged picker was rasterized before the input commit"
         );
     }
+}
+
+/// Carry what `from` has to say to `to`, whose connection `from` is.
+fn carry(from: &mut collab::Core, conn: u32, to: &mut collab::Core, back: u32) {
+    struct Wire<'a>(&'a mut collab::Core, u32);
+    impl libcollab::queue::Transport for Wire<'_> {
+        type Error = ();
+        fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
+            self.0.receive(self.1, bytes);
+            Ok(bytes.len())
+        }
+    }
+    while from.pending(conn) { from.flush(conn, &mut Wire(to, back)); }
+}
+
+#[test]
+fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
+    use libcollab::wire::Presence;
+    use std::time::{Duration, Instant};
+    let mut image = Canvas::new(WIDTH, HEIGHT);
+    image.brush(&[(10, 10), (700, 400)], canvas::Radius::Large, [90, 200, 30]);
+    let mut app = App::new(image.clone());
+    let mut host = collab::Core::host("Father", image, WIDTH, HEIGHT);
+    let mut guest = collab::Core::join("Child");
+    host.connect(7);
+    for _ in 0..4 { carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
+    let (r, (w, h)) = (app.layout.canvas(WIDTH, HEIGHT), window_size());
+    let place = cursors::Place { image: (r.x, r.y), view: app.layout.view(w as i32, h as i32), scale: 1 };
+    let start = Instant::now();
+    let mut kept = window();
+    render(&mut kept, &mut app);
+    let blue = |at, points: &[(i16, i16)], tool| Presence { at, tool, size: 2, color: [0, 0, 255], points: points.to_vec() };
+    let corner = Some((799, 423));
+    // When it comes, what it says, and whether a frame then changes something.
+    let news = [
+        (0, Some(blue(Some((50, 60)), &[], 1)), true),
+        (40, Some(blue(Some((90, 60)), &[(50, 60), (90, 60)], 1)), true),
+        (60, None, true), // Half way there.
+        (80, Some(blue(Some((90, 90)), &[(50, 60), (90, 60), (90, 90)], 1)), true),
+        (120, Some(blue(corner, &[(90, 60), (300, 200)], 4)), true),
+        (160, Some(blue(corner, &[], 1)), true),
+        (400, None, false), // It got there with the last message.
+        (500, None, false),
+        (2900, None, false),
+        (3300, None, true),
+        (3600, None, true),
+        (3700, None, false),
+        (4000, Some(blue(Some((5, 5)), &[], 6)), true),
+        (4100, Some(Presence::default()), true),
+        (4200, None, true),
+        (4500, None, true),
+        (4600, None, false),
+    ];
+    for (ms, presence, changes) in news {
+        if let Some(presence) = presence { guest.show(presence); carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
+        let damage = app.cursors.step(start + Duration::from_millis(ms), &mut host.model, place, |name| 7 * name.len() as i32);
+        assert_eq!(damage.is_some(), changes, "{ms} ms: {damage:?}");
+        // The window wakes for the next frame of a glide or a fade, once for the start of the fade,
+        // and for nothing when nothing moves.
+        let due = match ms { 400 | 500 | 2900 => Some(3160 - ms), 3600 | 3700 | 4500 | 4600 => None, _ => Some(16) };
+        assert_eq!(app.cursors.wake(start + Duration::from_millis(ms)), due.map(Duration::from_millis), "{ms} ms");
+        let mut whole = window();
+        app.damage = None;
+        render(&mut whole, &mut app);
+        if damage.is_some() {
+            app.damage = damage;
+            render(&mut kept, &mut app);
+        }
+        assert!(kept.pixels == whole.pixels, "{ms} ms: a frame that redraws {damage:?} misses a change");
+    }
+    // A pointer goes with its person, and none of this is in the drawing or in its log.
+    guest.show(blue(Some((9, 9)), &[], 0));
+    carry(&mut guest, 1, &mut host, 7);
+    assert!(app.cursors.step(start + Duration::from_secs(9), &mut host.model, place, |_| 0).is_some());
+    host.closed(7, "disconnected");
+    assert!(app.cursors.step(start + Duration::from_secs(9), &mut host.model, place, |_| 0).is_some());
+    app.damage = None;
+    render(&mut kept, &mut app);
+    assert_canvas(&kept, app.canvas());
+    assert!(host.model.peer.log().is_empty() && host.model.canvas.pixels() == app.canvas().pixels());
 }

@@ -27,7 +27,27 @@ struct Connection {
     len: usize,
     closed: bool,
     sync: Option<(Vec<u8>, usize)>,
+    presence: BTreeMap<u8, Latest>,
 }
+impl Connection {
+    /// Whose presence can go now: behind everything of the drawing.
+    fn next_presence(&self) -> Option<u8> {
+        if self.closed || self.sync.is_some() || !self.frames.is_empty() {
+            return None;
+        }
+        self.presence.iter().find(|(_, p)| p.frame.is_some() && p.flying < FLYING).map(|(&peer, _)| peer)
+    }
+}
+
+/// The newest unsent presence of one person, and how many were sent and not yet answered.
+#[derive(Default)]
+struct Latest {
+    frame: Option<Vec<u8>>,
+    flying: u8,
+}
+/// The presences of one person on the way to a connection. A slow network has these at most in
+/// front of a stroke, and drops the others.
+const FLYING: u8 = 2;
 
 #[derive(Default)]
 pub struct OutputQueues {
@@ -48,6 +68,25 @@ impl OutputQueues {
     }
     pub fn wants_write(&self, conn: u32) -> bool {
         self.queued(conn) != 0
+            || self.connections.get(&conn).is_some_and(|c| c.next_presence().is_some())
+    }
+    /// Send `frame` when nothing of the drawing waits, unless a newer one of `peer` comes first.
+    pub fn presence(&mut self, conn: u32, peer: u8, frame: Vec<u8>) {
+        if let Some(c) = self.connections.get_mut(&conn) {
+            c.presence.entry(peer).or_default().frame = Some(frame);
+        }
+    }
+    /// `conn` answered a presence of `peer`.
+    pub fn seen(&mut self, conn: u32, peer: u8) {
+        if let Some(p) = self.connections.get_mut(&conn).and_then(|c| c.presence.get_mut(&peer)) {
+            p.flying = p.flying.saturating_sub(1);
+        }
+    }
+    /// `peer` left: nobody is told where they pointed.
+    pub fn forget(&mut self, peer: u8) {
+        for c in self.connections.values_mut() {
+            c.presence.remove(&peer);
+        }
     }
     pub fn close_reason(&self, conn: u32) -> Option<&'static [u8]> {
         self.connections
@@ -148,6 +187,26 @@ impl OutputQueues {
                     if c.offset == frame.len() {
                         c.frames.pop_front();
                         c.offset = 0;
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        while let Some(peer) = c.next_presence() {
+            let latest = c.presence.get_mut(&peer).expect("found above");
+            let frame = latest.frame.take().expect("found above");
+            match transport.send(conn, &frame) {
+                Ok(0) | Err(SendError::WouldBlock) => {
+                    latest.frame = Some(frame);
+                    break;
+                }
+                Ok(n) => {
+                    latest.flying += 1;
+                    if n < frame.len() {
+                        // The rest of a frame that began goes before anything else.
+                        c.len = frame.len() - n;
+                        c.offset = n;
+                        c.frames.push_back(frame);
                     }
                 }
                 Err(e) => return Err(e),

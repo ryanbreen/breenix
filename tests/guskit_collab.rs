@@ -16,7 +16,7 @@ fn pencil(x: i16, color: [u8; 3]) -> DrawOp {
 }
 fn join(host: &mut Core, conn: u32, name: &str) {
     host.connect(conn);
-    host.receive(conn, &encode(&Message::Hello { version:1, name:name.as_bytes().to_vec() }).unwrap());
+    host.receive(conn, &encode(&Message::Hello { version:libcollab::host::VERSION, name:name.as_bytes().to_vec() }).unwrap());
 }
 fn remote(host: &mut Core, conn: u32, local: u32, op: DrawOp) {
     host.receive(conn, &encode(&Message::Op { local, op }).unwrap());
