@@ -25,7 +25,7 @@ const FONTS: [(&str, &str); 12] = [
 /// The most characters of one text.
 const MOST: usize = 500;
 /// The most bytes of letters that one text sends: a session's queue holds twice as many.
-const SENT: usize = 512 << 10;
+pub const SENT: usize = 512 << 10;
 /// How many edits Command Z takes back.
 const EDITS: usize = 100;
 /// What the frame round the text keeps from it, in image pixels.
@@ -130,8 +130,8 @@ impl Text {
     }
 
     /// What it takes to draw it, a part at a time where it is much; none if it has no letters. An
-    /// error says why it cannot be drawn.
-    pub fn ops(&self, paint: Paint) -> Result<Vec<DrawOp>, &'static str> {
+    /// error says that it takes more than `most` bytes.
+    pub fn ops(&self, paint: Paint, most: usize) -> Result<Vec<DrawOp>, &'static str> {
         let Some((area, levels)) = &self.ink else { return Ok(Vec::new()) };
         let width = area.w as usize;
         let (mut ops, mut rest, mut sent) = (Vec::new(), vec![(0, area.h as usize)], 0);
@@ -143,7 +143,7 @@ impl Text {
                 continue;
             }
             sent += coverage.len();
-            if sent > SENT { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
+            if sent > most { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
             // The session gives each its gesture as it leaves.
             ops.push(DrawOp::Letters {
                 gesture: 0, texture: paint.texture, color: paint.color,
@@ -156,7 +156,7 @@ impl Text {
     pub fn show(&mut self, drawing: &Canvas, paint: Paint) {
         if self.shown.as_ref().is_some_and(|(under, with, _)| under.is(drawing) && *with == paint) { return; }
         let mut picture = drawing.clone();
-        for op in self.ops(paint).unwrap_or_default() { collab::draw(&mut picture, &op); }
+        for op in self.ops(paint, SENT).unwrap_or_default() { collab::draw(&mut picture, &op); }
         self.shown = Some((drawing.clone(), paint, picture));
     }
     /// The drawing with the text on it.

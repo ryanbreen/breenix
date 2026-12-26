@@ -2,9 +2,9 @@
 //!
 //! The palette's sizes follow the look's grid: the toolkit theme's content inset is one step
 //! and its spacing the gap between neighbouring controls, and a control row is three steps.
-//! The brush radii are drawing sizes in image pixels.
-//! The tools, the brush sizes, the color well, and the texture well sit in a palette down the
-//! window's left edge; the image takes the rest, below a one-row status line. The well opens the picker in a
+//! The line widths are drawing sizes in image pixels.
+//! The tools, the line's sizes with the slider between them, the color well, the texture well, and for a
+//! shape its styles sit in a palette down the window's left edge; the image takes the rest, below a one-row status line. The well opens the picker in a
 //! popover over the image: the hue bar, the saturation and value square, the preset swatches,
 //! and the recent colors, sized from the same grid. The texture well opens a popover of its own, with
 //! a swatch of each texture. While the Text tool is chosen, a well with the letters' font and size takes
@@ -36,14 +36,18 @@ impl Grid {
 /// The sizes a text comes in, in image pixels to the em: multiples of eight, the pixels of an em of the
 /// pixel font.
 pub const SIZES: [i32; 8] = [16, 24, 32, 48, 64, 96, 144, 240];
-/// The brush and eraser radii, in image pixels, that the three sizes paint.
-pub const BRUSH_RADII: [i32; 3] = [2, 5, 10];
+/// How wide a line of each of the three sizes is, in image pixels.
+pub const LINES: [i32; 3] = [5, 11, 21];
+/// The widths that the slider stops at: each pixel while one more shows, and then every tenth part more.
+pub const WIDTHS: [i32; 32] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 17, 19, 21, 23, 25, 28, 31, 34, 38, 42, 46, 51, 56, 62, 68, 76, 88, MAX_LINE];
+/// The widest line.
+pub const MAX_LINE: i32 = 100;
 /// Swatches per row in the full picker and among the textures.
 const COLUMNS: i32 = 4;
 /// Tools per row in the palette, and how many rows they fill.
-const TOOLS: (i32, i32) = (3, 3);
+const TOOLS: (i32, i32) = (3, 4);
 /// Where each tool sits in the palette's grid: those that paint freely, then the shapes, then the rest.
-const TOOL_PLACES: [i32; 9] = [0, 1, 3, 4, 5, 6, 2, 7, 8];
+const TOOL_PLACES: [i32; 10] = [0, 1, 3, 4, 5, 7, 2, 8, 9, 6];
 /// The hues the bar offers: it is at least this many device pixels wide, so that each has a
 /// column.
 const HUES: i32 = 360;
@@ -77,9 +81,13 @@ pub struct Layout {
     /// The palette down the left edge, to the window's foot.
     pub sidebar: Rect,
     pub tools_header: Rect,
-    pub tools: [Rect; 9],
+    pub tools: [Rect; 10],
     pub sizes_header: Rect,
     pub sizes: [Rect; 3],
+    /// Every width between the sizes and beyond them, and the card that shows the one chosen while the
+    /// pointer is on any of these.
+    pub slider: Rect,
+    pub size_card: Rect,
     /// The font and size of a text, in the sizes' place; a click opens the fonts.
     pub letters_well: Rect,
     /// The popover that opens beside it, and in it the fonts and the letters' sizes.
@@ -92,6 +100,9 @@ pub struct Layout {
     pub textures_header: Rect,
     /// The current texture; a click opens the textures.
     pub texture_well: Rect,
+    /// A shape's three styles, for a tool that has them.
+    pub styles_header: Rect,
+    pub styles: [Rect; 3],
     /// The popover that opens beside the texture well, and the swatches in it.
     pub texture_popover: Rect,
     pub textures: [Rect; TEXTURES.len()],
@@ -132,27 +143,37 @@ impl Layout {
         let side = 16 * step;
         let (left, inner) = (step, side - 2 * step);
         let header = 2 * step;
+        // Each size shows the disc it paints: four steps, or the largest disc and a gap round it.
+        let size_h = (4 * step).max(LINES[2] + 2 * gap);
+        // The tools and the styles are a gap taller than a control row, or less in a client that is too
+        // short for all of the palette then.
+        let rest = top + 5 * (step + header) + header + size_h + 2 * row + TOOLS.1 * gap;
+        let (tool_w, tool_h) = ((inner - (TOOLS.0 - 1) * gap) / TOOLS.0, ((client_h - rest) / (TOOLS.1 + 1)).clamp(header, row + gap));
         let mut y = top + step;
         let tools_header = r(left, y, inner, header);
         y += header;
-        let (tool_w, tool_h) = ((inner - (TOOLS.0 - 1) * gap) / TOOLS.0, row + gap);
         let tools = TOOL_PLACES.map(|at| r(left + at % TOOLS.0 * (tool_w + gap), y + at / TOOLS.0 * (tool_h + gap), tool_w, tool_h));
         y += TOOLS.1 * (tool_h + gap) - gap + step;
         let sizes_header = r(left, y, inner, header);
         y += header;
-        // Each size shows the disc it paints: four steps, or the largest disc and a gap round it.
         let size_w = (inner - 2 * gap) / 3;
-        let size_h = (4 * step).max(2 * BRUSH_RADII[2] + 1 + 2 * gap);
         let sizes = core::array::from_fn(|i| r(left + i as i32 * (size_w + gap), y, size_w, size_h));
+        let slider_y = y + size_h + gap;
+        let slider = r(left, slider_y, inner, header);
+        let card = MAX_LINE + 4 * step;
+        let size_card = r(side + step, (slider_y + header - card).max(top + row), card, card);
         let letters_anchor = Rect::new(left, y, inner, size_h);
         let letters_well = r(left, y, inner, size_h);
-        y += size_h + step;
+        y = slider_y + header + step;
         let colors_header = r(left, y, inner, header);
         y += header;
         let well = r(left, y, inner, row);
         let textures_header = r(left, y + row + step, inner, header);
         let texture_anchor = Rect::new(left, y + row + step + header, inner, row);
         let texture_well = r(texture_anchor.x, texture_anchor.y, texture_anchor.w, texture_anchor.h);
+        let styles_y = texture_anchor.y + row + step;
+        let styles_header = r(left, styles_y, inner, header);
+        let styles = core::array::from_fn(|i| r(left + i as i32 * (tool_w + gap), styles_y + header, tool_w, tool_h));
         // The picker: the hue bar across its top; under it the square, and beside the square a
         // column with the preview, the sixteen presets, and the eight recent colours.
         let rows = |n: i32, h: i32| n * (h + gap) - gap;
@@ -248,7 +269,7 @@ impl Layout {
         let mut layout = Self {
             scale, grid: g, client,
             sidebar: r(0, top, side, 4096),
-            tools_header, tools, sizes_header, sizes, colors_header, well,
+            tools_header, tools, sizes_header, sizes, slider, size_card, colors_header, well, styles_header, styles,
             textures_header, texture_well, texture_popover, textures,
             letters_well, letters_popover, fonts, letters,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
@@ -328,9 +349,9 @@ impl Layout {
         self.knob(self.sv, at(sat), side - at(val))
     }
     /// The rows the palette's controls take, from the menu bar down, in device pixels: what a
-    /// change of tool, size, color, or texture repaints.
+    /// change of tool, size, color, texture, or style repaints.
     pub fn controls(&self) -> Rect {
-        let bottom = self.texture_well.y + self.texture_well.h + self.grid.step * self.scale;
+        let bottom = self.styles[0].bottom() + self.grid.step * self.scale;
         Rect::new(0, self.sidebar.y, self.sidebar.w, bottom - self.sidebar.y)
     }
 }

@@ -30,15 +30,25 @@ launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 `scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
 These permission and firewall decisions are made by the operator in macOS.
 
-Both sides need the same version of the session protocol, which is 3
+Both sides need the same version of the session protocol, which is 4
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
+
+The port is free again as soon as the host's Gus Kit is closed, so it can host
+again at once, whoever was still joined. When another program really is
+listening on the port, the dialog says so.
 
 When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)). What somebody drew or wrote just before
 the end, which the host had not answered yet, stays in that person's drawing.
+A stroke, a polygon, or a text that was still in progress can be finished, and
+Undo goes on taking back that person's own steps, also those from the session.
 
+New in a session begins a new drawing for everybody. What somebody else still
+has in hand stays with the old one, in that person's `Gus Kit Versions`.
+
+A shape is the same pixels on every side ([Lines and shapes in Gus Kit](guskit-shapes.md)).
 Everybody sees the same textures, and lava and slime move on every side
 ([Textures in Gus Kit](guskit-textures.md)). A text goes to the others as
 painted letters, so they need none of its fonts ([Text in Gus Kit](guskit-text.md)).
@@ -46,9 +56,10 @@ painted letters, so they need none of its fonts ([Text in Gus Kit](guskit-text.m
 ## Where the others point
 
 Over the image you see a pointer for everybody else in the session, in that
-person's color and with their name beside it. Somebody who holds the brush or
-the eraser also has a ring as large as what it paints. A stroke shows while it is drawn, and
-the finished one takes its place at the release. A fill shows once it is done.
+person's color and with their name beside it. Somebody whose tool draws a line of
+5 pixels or more also has a ring as large as what it paints. A stroke or a shape
+shows while it is drawn, a polygon from its first corner on, and the finished one
+takes its place. A fill shows once it is done.
 A pointer that rests for three seconds fades, as does one that leaves the
 image, and it goes at once when its person leaves the session.
 

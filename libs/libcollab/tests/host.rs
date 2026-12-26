@@ -31,7 +31,7 @@ fn version_mismatch_is_refused() {
 fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     let mut h = HostCore::new(4, 3);
     for conn in 1..=3 { join(&mut h, conn); }
-    let presence = Presence { at: Some((3, 2)), tool: 1, size: 0, color: [1, 2, 3], texture: 0, points: vec![(0, 0), (3, 2)] };
+    let presence = Presence { at: Some((3, 2)), tool: 1, width: 5, style: 0, color: [1, 2, 3], texture: 0, points: vec![(0, 0), (3, 2)] };
     let shown = |conn, peer, presence: &Presence| Output::Presence { conn, peer, data: encode(&Message::Presence { peer, presence: presence.clone() }).unwrap() };
     let seen = frame(1, Message::Seen { peer: 1 });
     // Whoever it says it is from, it is from its own connection.
@@ -40,7 +40,7 @@ fn a_presence_reaches_the_others_unlogged_and_a_wrong_one_nobody() {
     assert_eq!(h.presence(presence.clone()), (1..=3).map(|conn| shown(conn, 0, &presence)).collect::<Vec<_>>());
     for wrong in [
         Presence { at: Some((4, 0)), ..presence.clone() }, Presence { points: vec![(0, -1)], ..presence.clone() },
-        Presence { tool: 9, ..presence.clone() }, Presence { size: 3, ..presence.clone() },
+        Presence { tool: 10, ..presence.clone() }, Presence { width: 0, ..presence.clone() }, Presence { width: 101, ..presence.clone() }, Presence { style: 3, ..presence.clone() },
     ] {
         assert_eq!(send(&mut h, 1, Message::Presence { peer: 1, presence: wrong }), vec![seen.clone()]);
     }
@@ -65,11 +65,15 @@ fn invalid_coordinates_are_refused_without_apply() {
     join(&mut h, 1); join(&mut h, 2);
     let out = send(&mut h, 1, op(1, 4));
     assert_eq!(out, vec![frame(1, Message::Refused { local: 1, reason: b"invalid-coords".to_vec() })]);
-    // Nor does a texture, with a tool, a size, or a gesture that is none.
-    let textured = |gesture, tool, radius, x1| Message::Op { local: 2, op: DrawOp::Textured { gesture, tool, radius, texture: 9, color: [1; 3], x0: 0, y0: 0, x1, y1: 2 } };
+    // Nor does a texture, with a tool, a width, or a gesture that is none.
+    let textured = |gesture, tool, width, x1| Message::Op { local: 2, op: DrawOp::Textured { gesture, tool, width, texture: 9, color: [1; 3], x0: 0, y0: 0, x1, y1: 2 } };
+    // Nor does a shape, with a tool, a width, a style, or corners that are none.
+    let shape = |tool, width, style, points: &[(i16, i16)]| Message::Op { local: 2, op: DrawOp::Shape { tool, width, style, texture: 0, color: [1; 3], points: points.to_vec() } };
+    let corners = [(0, 0), (3, 0), (3, 2)];
     // Nor do letters that reach past the canvas.
     let letters = |x, y| Message::Op { local: 2, op: DrawOp::Letters { gesture: 1, texture: 0, color: [1; 3], x, y, width: 2, height: 2, coverage: [0xf3].into() } };
-    for (n, wrong) in [textured(1, 6, 2, 3), textured(1, 1, 3, 3), textured(0, 1, 2, 3), textured(1, 1, 2, 4), letters(3, 1), letters(2, 2), letters(-1, 0)].into_iter().enumerate() {
+    for (n, wrong) in [textured(1, 6, 2, 3), textured(1, 1, 0, 3), textured(1, 1, 101, 3), textured(0, 1, 2, 3), textured(1, 1, 2, 4), textured(1, 3, 2, 3),
+        shape(1, 1, 0, &corners[..2]), shape(9, 0, 0, &corners), shape(9, 101, 0, &corners), shape(9, 1, 3, &corners), shape(3, 1, 0, &corners), shape(9, 1, 0, &corners[..1]), shape(9, 1, 0, &[(0, 0), (3, 3)]), letters(3, 1), letters(2, 2), letters(-1, 0)].into_iter().enumerate() {
         let mut h = HostCore::new(4, 3);
         join(&mut h, 1);
         send(&mut h, 1, op(1, 3));

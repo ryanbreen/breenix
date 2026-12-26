@@ -13,13 +13,13 @@ pub fn canvas(bounds: [i64; 4], width: usize, height: usize, digest: [u8; 32]) -
 }
 
 pub struct Status<'a> {
-    pub tool: &'a str, pub size: &'a str, pub color: [u8; 3],
+    pub tool: &'a str, pub size: &'a str, pub width: i32, pub style: &'a str, pub color: [u8; 3],
     pub undo: usize, pub redo: usize, pub dirty: bool,
     pub file: Option<&'a str>, pub message: &'a str,
     pub font_path: &'a str, pub font_size: f32,
 }
 pub fn status(bounds: [i64; 4], s: &Status<'_>) -> Node {
-    node("status", Role::Status, bounds, json!({"tool":s.tool,"size":s.size,"color":s.color,
+    node("status", Role::Status, bounds, json!({"tool":s.tool,"size":s.size,"width":s.width,"style":s.style,"color":s.color,
         "undo":s.undo,"redo":s.redo,"dirty":s.dirty,"file":s.file,"message":s.message,
         "font":{"path":s.font_path,"size":s.font_size}}))
 }
@@ -48,6 +48,10 @@ pub fn letters(bounds: [i64; 4], key: &str, name: &str, chosen: bool) -> Node {
     n.name = name.into();
     if chosen { n.flags.push(Flag::Selected); }
     n
+}
+/// A polygon that is being drawn: the corners set so far, and whether a click would close it.
+pub fn polygon(bounds: [i64; 4], corners: &[(i32, i32)], closes: bool) -> Node {
+    node("polygon", Role::Canvas, bounds, json!({"corners":corners,"closes":closes}))
 }
 /// The text that is being written: its letters, and the characters that the caret and the
 /// selection stand at.

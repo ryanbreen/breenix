@@ -45,10 +45,16 @@ impl Paint {
     fn look(&self) -> &'static Look { &TEXTURES[usize::from(self.texture).min(TEXTURES.len() - 1)].look }
     /// The material it leaves on the canvas; 0 for one that does not move.
     pub fn material(&self) -> u8 { if let Look::Moves(material) = self.look() { *material } else { 0 } }
-    /// How far from the middle of its path a brush of that radius reaches.
-    pub fn reach(&self, radius: i32) -> i32 { if matches!(self.look(), Look::Spray(_)) { 2 * radius + 2 } else { radius } }
-    /// Whether a stroke of it leaves the paper bare at `(x, y)`, whatever the brush.
-    pub fn leaves(&self, x: i32, y: i32) -> bool { matches!(self.look(), Look::Grain(_) | Look::Spray(_)) && bare(x, y) }
+    /// The one color of an area filled with it, unless that differs from place to place.
+    pub fn solid(&self) -> Option<Color> { (self.is_plain() || self.material() != 0).then(|| self.fill(0, 0)) }
+    /// Whether a line of it thins out toward its edge, so that a pixel shows by its distance (`shows`).
+    pub fn thins(&self) -> bool { matches!(self.look(), Look::Spray(_)) }
+    /// How far from its path a line of that width reaches, doubled.
+    pub fn reach(&self, width: i32) -> i32 { if self.thins() { 2 * width + 2 } else { width } }
+    /// Whether a line of it leaves specks of the paper bare.
+    pub fn leaves_specks(&self) -> bool { matches!(self.look(), Look::Grain(_) | Look::Spray(_)) }
+    /// Whether it leaves the paper bare at `(x, y)`, however wide the line is.
+    pub fn leaves(&self, x: i32, y: i32) -> bool { self.leaves_specks() && bare(x, y) }
     /// The pixel at `(x, y)` of an area filled with it.
     pub fn fill(&self, x: i32, y: i32) -> Color {
         match self.look() {
@@ -57,21 +63,19 @@ impl Paint {
             Look::Moves(material) => materials::base(*material, self.color),
         }
     }
-    /// The pixel at `(x, y)` of a brush stroke, `far` the square of its distance from the middle of
-    /// a stamp with that radius; `None` where the paper shows.
-    pub fn stroke(&self, x: i32, y: i32, far: i32, radius: i32) -> Option<Color> {
-        let shows = match self.look() {
-            Look::Still(_) | Look::Moves(_) => true,
-            Look::Grain(_) => !bare(x, y),
-            Look::Spray(_) => {
-                // Solid in the middle, and down to a stray drop at the edge.
-                let (core, reach) = (radius * radius, self.reach(radius));
-                let part = (reach * reach - far) * 256 / (reach * reach - core).max(1);
-                if far <= core { !bare(x, y) } else { (hash(x, y, 31) & 255) as i32 * 256 < part * part }
-            }
-        };
-        shows.then(|| self.fill(x, y))
+    /// Whether a line of that width that thins out shows at `(x, y)`, `far` the square of its distance
+    /// from the path, doubled: it is solid in the middle, and down to a stray drop at the edge.
+    pub fn shows(&self, x: i32, y: i32, far: i64, width: i32) -> bool {
+        let (core, reach) = (i64::from(width).pow(2), i64::from(self.reach(width)).pow(2));
+        if far <= core { return !bare(x, y); }
+        let part = (reach - far) * 256 / (reach - core).max(1);
+        i64::from(hash(x, y, 31) & 255) * 256 < part * part
     }
+}
+/// The color of the outline round an area filled with `paint`: a darker shade of it, or on a color
+/// with no room below it a lighter one.
+pub fn edge(paint: Paint) -> Color {
+    deep(if paint.material() == 0 { paint.color } else { paint.fill(0, 0) }, 116)
 }
 
 /// A well-mixed number for a place.
@@ -81,14 +85,15 @@ pub fn hash(x: i32, y: i32, seed: u32) -> u32 {
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     h ^ (h >> 15)
 }
-/// Smooth noise of 0 to 255 whose bumps are about `w` by `h` pixels; with `wrap`, in cells, it
-/// repeats.
-pub fn noise(x: i32, y: i32, (w, h): (i32, i32), wrap: Option<(i32, i32)>, seed: u32) -> i32 {
+/// Smooth noise of 0 to 255 whose bumps are about `w` by `h` pixels.
+fn noise(x: i32, y: i32, size: (i32, i32), seed: u32) -> i32 { noise_on(x, y, size, seed, |i, j| (i, j)) }
+/// The same on a tile that repeats: `fold` finds the cell on it that lies at another one's place.
+pub fn noise_on(x: i32, y: i32, (w, h): (i32, i32), seed: u32, fold: impl Fn(i32, i32) -> (i32, i32)) -> i32 {
     let (cx, cy) = (x.div_euclid(w), y.div_euclid(h));
     let ease = |part: i32, of: i32| { let t = part * 256 / of; t * t / 256 * (768 - 2 * t) / 256 };
     let (tx, ty) = (ease(x.rem_euclid(w), w), ease(y.rem_euclid(h), h));
     let at = |i: i32, j: i32| {
-        let (i, j) = wrap.map_or((cx + i, cy + j), |(w, h)| ((cx + i).rem_euclid(w), (cy + j).rem_euclid(h)));
+        let (i, j) = fold(cx + i, cy + j);
         (hash(i, j, seed) & 255) as i32
     };
     let row = |j: i32| at(0, j) * (256 - tx) + at(1, j) * tx;
@@ -112,13 +117,13 @@ fn pale(c: Color, part: i32) -> Color { if luma(c) > 224 { shadow(c, part * 2 / 
 /// cannot leak through it.
 fn bare(x: i32, y: i32) -> bool {
     let h = hash(x, y, 7);
-    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dy)| hash(x + dx, y + dy, 7) < h) && noise(x + y, y - x, (17, 3), None, 11) + noise(x, y, (3, 3), None, 12) / 2 < 170
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dy)| hash(x + dx, y + dy, 7) < h) && noise(x + y, y - x, (17, 3), 11) + noise(x, y, (3, 3), 12) / 2 < 170
 }
 
 /// Wax over rough paper, in strokes that lean.
 fn crayon(x: i32, y: i32, c: Color) -> Color {
-    let streak = noise(x + y, y - x, (19, 3), None, 13);
-    let tooth = noise(x, y, (3, 2), None, 17);
+    let streak = noise(x + y, y - x, (19, 3), 13);
+    let tooth = noise(x, y, (3, 2), 17);
     match streak * 3 + tooth {
         ..=230 => pale(c, 78),
         231..=330 => pale(c, 36),
@@ -128,7 +133,7 @@ fn crayon(x: i32, y: i32, c: Color) -> Color {
 }
 /// Soft and dusty: grains of three strengths of the color.
 fn chalk(x: i32, y: i32, c: Color) -> Color {
-    let cloud = noise(x, y, (13, 6), None, 19);
+    let cloud = noise(x, y, (13, 6), 19);
     let grain = (hash(x, y, 23) & 255) as i32;
     match cloud * 2 + grain {
         ..=240 => pale(c, 150),
@@ -204,7 +209,7 @@ fn wood(x: i32, y: i32, c: Color) -> Color {
     let (dx, dy) = ((end - kx) * 3 / 8, v - ky);
     let away = isqrt(dx * dx + dy * dy);
     if away <= 1 { return deep(c, 128); }
-    let ring = (away * 11 + v * 7 + noise(along, y, (26, 9), None, 59) / 4 + noise(along, y, (7, 2), None, 61) / 12).rem_euclid(44);
+    let ring = (away * 11 + v * 7 + noise(along, y, (26, 9), 59) / 4 + noise(along, y, (7, 2), 61) / 12).rem_euclid(44);
     // One board in two is a little darker.
     match ring { 0..=7 => deep(c, 74), 8..=15 => deep(c, 34), 26..=32 => pale(c, 26), 33.. if plank >> 9 & 1 == 1 => deep(c, 16), _ => c }
 }

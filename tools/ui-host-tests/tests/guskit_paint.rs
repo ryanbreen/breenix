@@ -25,6 +25,9 @@ mod panel;
 use panel::{Panel, Well};
 #[path = "../../../userspace/programs/src/guskit/stroke.rs"]
 mod stroke;
+#[allow(dead_code)] // The app's pointer sets the corners.
+#[path = "../../../userspace/programs/src/guskit/polygon.rs"]
+mod polygon;
 #[allow(dead_code)] // A session's messages move the pointers; the app sends them.
 #[path = "../../../userspace/programs/src/guskit/collab.rs"]
 mod collab;
@@ -168,6 +171,16 @@ mod libgfx {
             }
         }
 
+        pub fn blit_over_parts(dst: &mut Surface, src: &Surface, parts: &[(crate::Clip, (i32, i32))]) {
+            PRIMITIVES.with(|n| n.set(n.get() + 1));
+            for &(r, (sx, sy)) in parts {
+                for (x, y) in (0..r.h).flat_map(|y| (0..r.w).map(move |x| (x, y))) {
+                    let color = src.pixels[(sy + y) as usize * src.width + (sx + x) as usize];
+                    if color != crate::CLEAR { dst.store(r.x + x, r.y + y, color); }
+                }
+            }
+        }
+
         pub fn blit_parts(dst: &mut Surface, src: &Surface, parts: &[(crate::Clip, (i32, i32))], n: i32) {
             PRIMITIVES.with(|n| n.set(n.get() + 1));
             for &(r, (sx, sy)) in parts {
@@ -278,6 +291,7 @@ impl Picker {
 }
 
 const NAMES: [&str; 9] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull"];
+const TEXT: usize = 7;
 const PULL: usize = 8;
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
@@ -294,7 +308,9 @@ struct App {
     width: usize,
     height: usize,
     tool: usize,
-    size: usize,
+    widths: [i32; 10],
+    styles: [Option<canvas::shape::Style>; 10],
+    polygon: Option<polygon::Polygon>,
     hue: u16,
     sat: u8,
     val: u8,
@@ -328,7 +344,9 @@ impl App {
             width: WIDTH,
             height: HEIGHT,
             tool: 0,
-            size: 0,
+            widths: [1, 5, 1, 1, 1, 1, 5, 1, 1, 1],
+            styles: Default::default(),
+            polygon: None,
             hue: 0,
             sat: 0,
             val: 0,
@@ -394,6 +412,14 @@ fn assert_canvas(surface: &Surface, canvas: &Canvas) {
     }
 }
 
+/// The image once the button is released.
+fn finished(app: &App) -> Canvas {
+    let panel::Chosen { tool, width, style } = app.chosen();
+    app.picture().preview(app.stroke.as_ref().unwrap(), |canvas, points| {
+        for op in collab::stroke(tool, width, style, app.paint(), points) { collab::draw(canvas, &op); }
+    })
+}
+
 #[test]
 fn canvas_redraw_keeps_primitive_and_copy_bounds() {
     let mut image = Canvas::new(WIDTH, HEIGHT);
@@ -429,12 +455,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
         2,
         "one palette copy and one canvas copy"
     );
-    let expected = app
-        .picture()
-        .preview(app.stroke.as_ref().unwrap(), |canvas, points| {
-            app.draw_stroke(canvas, points)
-        });
-    assert_canvas(&surface, &expected);
+    assert_canvas(&surface, &finished(&app));
 
     app.stroke = None;
     render(&mut surface, &mut app);
@@ -524,7 +545,7 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     use libcollab::wire::Presence;
     use std::time::{Duration, Instant};
     let mut image = Canvas::new(WIDTH, HEIGHT);
-    image.brush(&[(10, 10), (700, 400)], canvas::Radius::Large, [90, 200, 30]);
+    image.brush(&[(10, 10), (700, 400)], 21, [90, 200, 30]);
     let mut app = App::new(image.clone());
     let mut host = collab::Core::host("Father", image, WIDTH, HEIGHT);
     let mut guest = collab::Core::join("Child");
@@ -535,7 +556,7 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     let start = Instant::now();
     let mut kept = window();
     render(&mut kept, &mut app);
-    let blue = |at, points: &[(i16, i16)], tool| Presence { at, tool, size: 2, color: [0, 0, 255], texture: 0, points: points.to_vec() };
+    let blue = |at, points: &[(i16, i16)], tool| Presence { at, tool, width: 21, style: 0, color: [0, 0, 255], texture: 0, points: points.to_vec() };
     let corner = Some((799, 423));
     // When it comes, what it says, and whether a frame then changes something.
     let news = [
@@ -586,13 +607,63 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     assert!(host.model.peer.log().is_empty() && host.model.canvas.pixels() == app.picture().pixels());
 }
 
+/// A polygon that somebody leaves open hides no pen and no eraser, whoever holds it.
+#[test]
+fn an_unfinished_shape_hides_nobody_s_pen() {
+    use libcollab::wire::Presence;
+    let corners = [(100, 40), (600, 60), (560, 380), (80, 300)];
+    let path = [(200, 100), (420, 180), (300, 260)];
+    let sent = |tool: usize, width: i32, texture, color, points: &[Point]| Presence {
+        at: None, tool: tool as u8, width: width as u8, style: 1, color, texture, points: points.iter().map(|&(x, y)| (x as i16, y as i16)).collect(),
+    };
+    let blue = [20, 60, 230];
+    for (mine, (tool, texture)) in [true, false].into_iter().flat_map(|mine| [(0, 0), (1, 1), (1, 3), (1, 4), (1, 10), (6, 0)].map(|pen| (mine, pen))) {
+        // The canvas has the pen's own paint already, so what the polygon would hide is no change of it.
+        let paint = Paint { texture, color: [220, 40, 50] };
+        let pen = stroke::Stroke { tool, width: 21, style: canvas::shape::Style::Filled, paint, points: &path };
+        let mut image = Canvas::new(WIDTH, HEIGHT);
+        image.stroke(&path[..2], 21, pen.ink());
+        let mut app = App::new(image.clone());
+        let mut host = collab::Core::host("Father", image, WIDTH, HEIGHT);
+        let mut guest = collab::Core::join("Child");
+        host.connect(7);
+        for _ in 0..4 { carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
+        let r = app.layout.canvas(WIDTH, HEIGHT);
+        let place = cursors::Place { image: (r.x, r.y), view: app.layout.view(window_size().0 as i32, window_size().1 as i32), scale: 1 };
+        app.styles = [Some(canvas::shape::Style::Filled); 10];
+        app.widths = [21; 10];
+        if mine {
+            (app.tool, app.texture, app.selected_color, app.stroke) = (tool, texture, Some(paint.color), Some(path.to_vec()));
+            guest.show(sent(9, 1, 0, blue, &corners));
+        } else {
+            (app.tool, app.selected_color, app.stroke) = (9, Some(blue), Some(corners.to_vec()));
+            guest.show(sent(tool, 21, texture, paint.color, &path));
+        }
+        carry(&mut guest, 1, &mut host, 7);
+        app.cursors.step(std::time::Instant::now(), &mut host.model, place, |_| 0);
+        let mut shown = window();
+        render(&mut shown, &mut app);
+        let pixel = |x: i32, y: i32| shown.pixels[(r.y + y) as usize * shown.width + (r.x + x) as usize];
+        let whole = (0..WIDTH as i32, 0..HEIGHT as i32);
+        let rows = canvas::shape::stroke(&path, 21, pen.ink(), &whole);
+        assert!(rows.iter().map(|(_, x)| x.len()).sum::<usize>() > 5000);
+        let hidden = |c: Color| c == Color::rgb(blue[0], blue[1], blue[2]);
+        for (x, y) in rows.iter().flat_map(|(y, x)| x.clone().map(move |x| (x, *y))) {
+            let c = pen.ink().fill(x, y);
+            // What moves shows a shade of its color.
+            assert!(if texture == 10 { !hidden(pixel(x, y)) } else { pixel(x, y) == Color::rgb(c[0], c[1], c[2]) }, "tool {tool}, texture {texture}, mine {mine}: ({x}, {y})");
+        }
+        assert!(hidden(pixel(500, 300)), "the polygon shows round it");
+    }
+}
+
 #[test]
 fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
     use std::time::{Duration, Instant};
     let brick = Paint { texture: 4, color: [180, 60, 40] };
     let slime = Paint { texture: 10, color: [60, 200, 80] };
     let mut image = Canvas::new(WIDTH, HEIGHT);
-    image.textured(3, &[(300, 20), (500, 200)], 2, brick);
+    image.shape(&canvas::shape::Shape::new(3, canvas::shape::Style::Filled, 1, &[(300, 20), (500, 200)]), brick);
     let mut app = App::new(image);
     app.texture = 9;
     let start = Instant::now();
@@ -605,8 +676,8 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         (None, wall.clone(), 3, 5), (None, Some(vec![(100, 100), (90, 150)]), 4, 8), (None, wall.clone(), 3, 9), (None, wall, 1, 10),
         (Some(slime), None, 1, 9), (Some(Paint { texture: 9, ..slime }), Some(vec![(280, 180), (420, 260)]), 1, 10), (None, Some(vec![(420, 210)]), 6, 9),
     ].into_iter().enumerate() {
-        if let Some(paint) = image { app.image.textured(4, &[(420, 210), (520, 210)], 2, paint); }
-        (app.stroke, app.tool, app.texture, app.size) = (stroke, tool, texture, 2);
+        if let Some(paint) = image { app.image.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(420, 210), (520, 210)]), paint); }
+        (app.stroke, app.tool, app.texture, app.widths, app.styles) = (stroke, tool, texture, [21; 10], [Some(canvas::shape::Style::Filled); 10]);
         app.damage = None;
         app.living.advance(start + Duration::from_secs(step as u64));
         render(&mut kept, &mut app);
@@ -626,9 +697,9 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
     }
     // Lava and slime in many pieces, one across the other, show just what they do drawn piece by piece.
     let mut image = Canvas::new(WIDTH, HEIGHT);
-    image.textured(3, &[(20, 20), (400, 300)], 2, Paint { texture: 9, ..slime });
-    image.textured(3, &[(300, 120), (700, 400)], 2, slime);
-    for y in 0..9 { image.textured(1, &[(30, 30 + y * 40), (690, 60 + y * 40)], 5, Paint { texture: 1, color: [30, 90, 220] }); }
+    image.shape(&canvas::shape::Shape::new(3, canvas::shape::Style::Filled, 1, &[(20, 20), (400, 300)]), Paint { texture: 9, ..slime });
+    image.shape(&canvas::shape::Shape::new(3, canvas::shape::Style::Filled, 1, &[(300, 120), (700, 400)]), slime);
+    for y in 0..9 { image.stroke(&[(30, 30 + y * 40), (690, 60 + y * 40)], 11, Paint { texture: 1, color: [30, 90, 220] }); }
     let mut living = living::Living::default();
     living.advance(start);
     for moment in [0, 700, 1900] {
@@ -638,13 +709,13 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         let mut expected = picture.pixels.clone();
         for (number, color) in [(1, None), (2, Some(slime.color))] {
             let material = canvas::materials::of(number).unwrap();
-            let (side, levels) = (material.side as usize, material.tile()(living.frame()));
+            let mut look = material.moment(living.frame());
             let mut pieces = 0;
             image.living_runs(|run| if run.material == number {
                 pieces += 1;
                 assert!(color.is_none_or(|c| c == run.color));
                 for x in run.x..run.x + run.width {
-                    let c = material.shade(levels[run.y % side * side + x % side], run.color);
+                    let c = material.shade(look(x as i32, run.y as i32), run.color);
                     expected[run.y * WIDTH + x] = Color::rgb(c[0], c[1], c[2]);
                 }
             });
@@ -659,7 +730,6 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         (app.tool, app.texture, app.stroke, app.damage) = (tool, texture, Some(vec![(620, 60), (700, 90), (660, 120)]), None);
         app.image = Canvas::new(WIDTH, HEIGHT);
         render(&mut kept, &mut app);
-        let expected = app.picture().preview(app.stroke.as_ref().unwrap(), |canvas, points| app.draw_stroke(canvas, points));
-        assert_canvas(&kept, &expected);
+        assert_canvas(&kept, &finished(&app));
     }
 }

@@ -33,11 +33,11 @@ def file_methods(source, names):
 
 
 def stand_ins(source, methods):
-    # These fixtures have no scroll view, picker, text being written, kept copies, or name for what a save says.
+    # These fixtures have no scroll view, picker, text or polygon in hand, kept copies, or name for what a save says.
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
     still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
-    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_text() { return; }']:
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
     methods = re.sub(r'\{\n\s*session\.core\.submit\(DrawOp::Clear\);.*?\}', '{ session.core.submit(DrawOp::Clear); }', methods, flags=re.S)
     # No session here has an answer to wait for.
@@ -103,7 +103,7 @@ impl SessionDialog {fn new(_:session_dialog::Mode,_:())->Self {Self}}
 mod unsaved {pub enum Pending {Quit,New,Open,OpenVersion,Join}}
 struct Keeper; impl Keeper {fn folder(&self)->Option<&Path> {None}}
 const NEW:u16=1; const QUIT:u16=2; const UNDO:u16=3; const REDO:u16=4; const OPEN:u16=5; const SAVE:u16=6; const SAVE_AS:u16=7; const OPEN_VERSION:u16=10;
-struct App { keeper:Keeper,quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, known:Option<file_io::Known>, message:String, stroke:Option<Vec<(i32,i32)>> }
+struct App { keeper:Keeper,quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, known:Option<file_io::Known>, message:String }
 impl App {
     fn open_picker(&mut self, _:bool) { panic!("not opening picker"); }
     fn open_picker_in(&mut self, _:bool, _:Vec<u8>) { panic!("not opening picker"); }
@@ -126,7 +126,7 @@ DRAIN
     let original=files::encode("photo.png",&image,8,8).unwrap();
     std::fs::write(&path,&original).unwrap();
     std::fs::write(dir.join("untitled-1.png"),b"keep existing drawing").unwrap();
-    let mut app=App { keeper:Keeper,quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.digest(),history:History::new(image),file:None,known:None,message:String::new(),stroke:None };
+    let mut app=App { keeper:Keeper,quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.digest(),history:History::new(image),file:None,known:None,message:String::new() };
     app.open_file(path.clone()); finish_file(&mut app); assert!(app.message.is_empty());
     app.action(NEW);
     let drawn=app.history.canvas().preview(&[(5,5),(7,5)],|c,p|c.pencil(p,[7,8,9]));

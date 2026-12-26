@@ -47,9 +47,9 @@ fn malformed_and_unknown_formats_are_rejected() {
 fn lava_and_slime() -> Canvas {
     use canvas::textures::Paint;
     let mut canvas = Canvas::new(90, 50);
-    canvas.textured(4, &[(20, 25), (35, 25)], 2, Paint { texture: 9, color: [7; 3] });
-    canvas.textured(1, &[(50, 10), (88, 45)], 5, Paint { texture: 10, color: [250, 240, 30] });
-    canvas.textured(3, &[(60, 2), (80, 12)], 5, Paint { texture: 4, color: [180, 60, 40] });
+    canvas.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(20, 25), (35, 25)]), Paint { texture: 9, color: [7; 3] });
+    canvas.stroke(&[(50, 10), (88, 45)], 11, Paint { texture: 10, color: [250, 240, 30] });
+    canvas.shape(&canvas::shape::Shape::new(3, canvas::shape::Style::Filled, 1, &[(60, 2), (80, 12)]), Paint { texture: 4, color: [180, 60, 40] });
     canvas
 }
 
@@ -60,7 +60,7 @@ fn a_png_brings_the_movement_back_and_every_other_program_sees_a_picture() {
     assert!(files::decode("x.png", &png, 0, 0).unwrap().0.same(&canvas));
     // An opener that crops it, or shows it on a larger canvas, takes the layer along.
     let (larger, _) = files::decode("x.png", &png, 100, 60).unwrap();
-    assert_eq!(larger.region(0, 0, 90, 50).materials(), canvas.materials());
+    assert!(larger.dimensions() == (100, 60) && larger.materials().unwrap().chunks_exact(100).take(50).flat_map(|row| &row[..90]).eq(canvas.materials().unwrap()));
     // Without the chunk it is the still picture, as a BMP is.
     let still = canvas.still();
     assert!(still != canvas.pixels() && libimg::png::decode(&png).unwrap().pixels.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).eq(still.iter().copied()));

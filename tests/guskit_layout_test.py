@@ -30,7 +30,7 @@ def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
 
 
 # No text is written in these fixtures, there are no fonts to write one in, and nobody pulls.
-NO_TEXT = 'shown:0,jiggle:Jiggle{held:None},text:None,faces:text::Faces,font:0,letters:0,'
+NO_TEXT = 'shown:0,jiggle:Jiggle{held:None},text:None,faces:text::Faces,font:0,letters:0,polygon:None,'
 TEXT = """
 #[derive(Clone,Copy)] struct Text;
 impl Text {
@@ -50,21 +50,29 @@ const TEXT:usize=7;
 const PULL:usize=8;
 #[derive(Clone,Copy)] struct Jiggle {held:Option<(canvas::Point,canvas::Point)>}
 impl Jiggle {
-    fn prepare(&mut self,_:&Surface,_:&living::Living)->Result<(),String> {Ok(())}
+    fn prepare(&mut self,_:&Surface,_:&mut living::Living)->Result<(),String> {Ok(())}
     fn draw(&self,_:&mut Surface,_:(i32,i32),_:i32,_:std::time::Instant,_:impl Fn(u8)->Color) {}
     fn wake(&self,_:std::time::Instant)->Option<std::time::Duration> {None}
 }
+#[derive(Clone,Copy)] struct Polygon;
+impl Polygon {
+    fn points(&self)->&[Point] {unreachable!()}
+    fn corners(&self)->&[Point] {unreachable!()}
+    fn closes(&self)->bool {unreachable!()}
+}
+use panel::Chosen;
 mod jiggle {pub const OWN:u8=u8::MAX;}
 use jiggle::OWN;
 fn color_of(_:u8)->[u8;3] {unreachable!()}
-use layout::SIZES;
+use layout::{LINES,SIZES};
 fn draw_name(_:&mut Surface,_:&text::Face,_:Rect,_:Color) {}
 fn draw_word(_:&mut Surface,_:&text::Face,_:&str,_:Rect,_:i32,_:Color) {}
 impl App {
     fn picture(&self)->&Canvas {self.canvas()}
     fn draw_text_marks(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
-    fn place_text(&mut self)->bool {true}
-    fn finish_stroke(&mut self) {}
+    fn draw_corners(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
+    fn place_all(&mut self)->bool {true}
+    fn corner_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn write_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn pull_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn wobble(&mut self,_:std::time::Instant)->Option<Clip> {None}
@@ -77,13 +85,13 @@ def drawing(code, app):
     guskit = ROOT / 'userspace/programs/src/guskit'
     code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;')
     code = code.replace('// APP_METHODS', '// APP_METHODS\n' + '\n'.join(item(app, f'    fn {name}') for name in [
-        'paint(', 'stroke_of', 'draw_stroke(', 'draw_strokes(', 'strokes(', 'moving(', 'swatch(', 'prepare_living(']))
-    code = code.replace('shown:u32,', 'shown:u32,jiggle:Jiggle,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,')
+        'paint(', 'chosen(', 'drawing(', 'stroke_of', 'draw_strokes(', 'draw_parts(', 'strokes(', 'moving(', 'visible(', 'swatch(', 'prepare_living(']))
+    code = code.replace('shown:u32,', 'shown:u32,jiggle:Jiggle,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,polygon:Option<Polygon>,')
     code = code.replace('shown:0,', NO_TEXT) + TEXT
     cursors = source('userspace/programs/src/guskit/cursors.rs')
     return (code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs')
-            + '\n}\nuse {stroke::Stroke, canvas::{materials, textures::{Paint, TEXTURES}}, living::{Fills, Kind}, panel::Well};\n'
-            + '\n'.join([item(cursors, 'pub fn overlap(')] + [item(app, f'fn {name}(') for name in ['kind', 'ground', 'textured']]))
+            + '\n}\nuse {stroke::Stroke, canvas::{materials, shape::Style, textures::{Paint, TEXTURES}}, living::{stacked, Fills, Kind}, panel::Well};\n'
+            + '\n'.join([item(cursors, 'pub fn overlap(')] + [item(app, f'fn {name}(') for name in ['kind', 'ground', 'textured']] + [next(line for line in app.splitlines() if line.startswith('const MARK:'))]))
 
 
 class GusKitLayout(unittest.TestCase):
@@ -100,7 +108,7 @@ class GusKitLayout(unittest.TestCase):
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
-        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')) + '\n' + LABEL_SIZE)
+        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')) + '\nuse canvas::shape::POLYGON;' + LABEL_SIZE)
         with tempfile.TemporaryDirectory(prefix='guskit-layout-') as tmp:
             path = Path(tmp)
             (path / 'src').mkdir()

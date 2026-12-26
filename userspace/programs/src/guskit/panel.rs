@@ -1,22 +1,23 @@
-//! Gus Kit's palette of tools: the toolkit's icon buttons for the tools and the brush sizes, the
-//! color well and the texture well, and while the Text tool is chosen a well for its letters in the
-//! sizes' place, the popover each of them opens, and the tooltip that names what
-//! the pointer rests on.
+//! Gus Kit's palette of tools: the toolkit's icon buttons for the tools and the line's sizes, its slider
+//! for every size between them, the color well and the texture well, for a shape its styles, and while
+//! the Text tool is chosen a well for its letters in the sizes' place, the popover each of them opens,
+//! and the tooltip that names what the pointer rests on. While the pointer is on a size, a card beside
+//! the palette shows how wide the line is.
 //!
 //! What a popover holds is Gus Kit's own (`paint` draws it at `Layout`'s rectangles): the hue
 //! bar and the saturation and value square, which follow a drag until its release, and the
 //! swatches, which act on a release. A texture's swatch closes its popover too: the next press
 //! draws. The fonts and the letters' sizes stay open, to be tried on the text. While the popover is open the pointer is its alone, so the
 //! press that closes it neither chooses a tool nor draws.
-use libbui::widget::{icon_button::IconButton, popover::{Popover, PopoverEvent}, tooltip::{Hint, Tooltip}, Widget};
+use libbui::widget::{icon_button::IconButton, popover::{Popover, PopoverEvent}, slider::Slider, tooltip::{Hint, Tooltip}, Widget};
 use libbui::{shortcut::Shortcut, tree::Node, InputState, KeyInput, Rect, Theme, WidgetEvent};
 use libgfx::{color::Color, surface::Surface};
-use super::canvas::textures::{Paint, TEXTURES};
-use super::layout::{Layout, BRUSH_RADII, SIZES as LETTERS};
+use super::canvas::{shape::{self, Style}, textures::{Paint, TEXTURES}};
+use super::layout::{Layout, LINES, SIZES as LETTERS, WIDTHS};
 use super::NAMES;
 
 /// Each tool's label and key, and its drawing.
-const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 9] = [
+const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 10] = [
     ("Pen", b'p', |fb, r, c| icon(fb, 0, r, c)),
     ("Brush", b'b', |fb, r, c| icon(fb, 1, r, c)),
     ("Line", b'l', |fb, r, c| icon(fb, 2, r, c)),
@@ -26,6 +27,7 @@ const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 9] = [
     ("Eraser", b'e', |fb, r, c| icon(fb, 6, r, c)),
     ("Text", b't', |fb, r, c| icon(fb, 7, r, c)),
     ("Pull slime and lava", b'h', |fb, r, c| icon(fb, 8, r, c)),
+    ("Polygon", b'g', |fb, r, c| icon(fb, 9, r, c)),
 ];
 const SIZES: [(&str, u8, fn(&mut Surface, Rect, Color)); 3] = [
     ("Small", b'1', |fb, r, c| dot(fb, 0, r, c)),
@@ -36,10 +38,27 @@ const SIZES: [(&str, u8, fn(&mut Surface, Rect, Color)); 3] = [
 /// What the tooltips call the letters' sizes.
 const LETTER_NAMES: [&str; LETTERS.len()] = ["16 pixels", "24 pixels", "32 pixels", "48 pixels", "64 pixels", "96 pixels", "144 pixels", "240 pixels"];
 
-/// What a click, a drag, or a key chose. A swatch is one of the presets, then a recent color, and a
+/// The styles of a shape, by their places in `Style::ALL`.
+const STYLES: [(&str, &str, fn(&mut Surface, Rect, Color)); 3] = [
+    ("outline", "Outline", |fb, r, c| icon(fb, 10, r, c)),
+    ("filled", "Filled", |fb, r, c| icon(fb, 11, r, c)),
+    ("both", "Filled, with an outline", |fb, r, c| icon(fb, 12, r, c)),
+];
+
+/// The tool in use, how wide its line is, and the style of its shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chosen { pub tool: usize, pub width: i32, pub style: Style }
+impl Chosen {
+    /// Whether the tool draws a line.
+    pub fn has_width(&self) -> bool { !matches!(self.tool, 5 | super::TEXT | super::PULL) }
+    /// Whether the tool draws a shape that can be filled.
+    pub fn has_styles(&self) -> bool { matches!(self.tool, shape::RECTANGLE | shape::CIRCLE | shape::POLYGON) }
+}
+
+/// What a click, a drag, or a key chose. A width is in pixels. A swatch is one of the presets, then a recent color, and a
 /// texture is one of `TEXTURES`. A font and a size of letters are the popover's, by their places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice { Tool(usize), Size(usize), Hue(u16), Shade(u8, u8), Swatch(usize), Texture(usize), Font(usize), Letters(usize) }
+pub enum Choice { Tool(usize), Size(usize), Width(i32), Style(Style), Hue(u16), Shade(u8, u8), Swatch(usize), Texture(usize), Font(usize), Letters(usize) }
 
 /// The tool or the size a letter or a digit chooses: the keys the tooltips show.
 pub fn shortcut(ascii: u8) -> Option<Choice> {
@@ -55,11 +74,11 @@ enum Part { Hue, Shade, Swatch(usize) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Well { Color, Texture, Letters }
 
-/// What the palette's controls show: the tool, the size, the letters' font and size while the Text
-/// tool is chosen, the color and the texture, whose popover
-/// is open, and the control the pointer is on, and whether it is held down there.
+/// What the palette's controls show: the tool with its width and style, the letters' font and size
+/// while the Text tool is chosen, the color and the texture, whose popover is open, the control the
+/// pointer is on, and whether it is held down there; and the same of the slider.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Controls { tool: usize, size: usize, pub letters: Option<(usize, usize)>, paint: Paint, open: Option<Well>, touched: Option<(usize, bool)> }
+pub struct Controls { chosen: Chosen, slide: (bool, bool), pub letters: Option<(usize, usize)>, paint: Paint, open: Option<Well>, touched: Option<(usize, bool)> }
 impl Controls {
     /// Whether a well's popover is open, and whether the pointer is over the well.
     pub fn well(&self, well: Well) -> (bool, bool) {
@@ -72,14 +91,15 @@ impl Controls {
 /// popover and the tooltip, each with the part of the window it covers in logical units.
 /// `P` is the colours the popover shows.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Look<P> { controls: Controls, popover: Option<(Rect, P, Option<usize>)>, tooltip: Option<Rect> }
+pub struct Look<P> { controls: Controls, popover: Option<(Rect, P, Option<usize>)>, card: Option<(Rect, i32, Paint)>, tooltip: Option<Rect> }
 impl<P: Copy + PartialEq> Look<P> {
     /// What to paint again, in device pixels, once this has become `now`.
     pub fn damage(&self, now: &Self, l: &Layout) -> Option<Rect> {
         let controls = (self.controls != now.controls).then(|| l.controls());
         let popovers = (self.popover != now.popover).then(|| [self.popover, now.popover]).into_iter().flatten().flatten().map(|p| p.0);
         let tooltips = (self.tooltip != now.tooltip).then(|| [self.tooltip, now.tooltip]).into_iter().flatten().flatten();
-        controls.into_iter().chain(popovers.chain(tooltips).map(|r| l.device(r))).reduce(|a, b| {
+        let cards = (self.card != now.card).then(|| [self.card, now.card]).into_iter().flatten().flatten().map(|c| c.0);
+        controls.into_iter().chain(cards).chain(popovers.chain(tooltips).map(|r| l.device(r))).reduce(|a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             Rect::new(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
         })
@@ -87,8 +107,13 @@ impl<P: Copy + PartialEq> Look<P> {
 }
 
 pub struct Panel {
-    tools: [IconButton; 9],
+    tools: [IconButton; 10],
     sizes: [IconButton; 3],
+    /// Its value is a place in `WIDTHS`.
+    slider: Slider,
+    /// Whether the pointer is over the slider, and whether it holds the thumb.
+    slide: (bool, bool),
+    styles: [IconButton; 3],
     /// The wells' clicks; what they show is painted over the whole of them.
     wells: [IconButton; 3],
     /// The font and size of the letters, by their places in the popover, while the Text tool is
@@ -108,18 +133,22 @@ impl Panel {
         Self {
             tools: core::array::from_fn(|i| button(TOOLS[i], l.tools[i])),
             sizes: core::array::from_fn(|i| button(SIZES[i], l.sizes[i])),
+            slider: { let mut slider = Slider::new(l.logical(l.slider), 0.0, (WIDTHS.len() - 1) as f32).named("Size"); slider.set_step(1.0); slider },
+            slide: (false, false),
+            styles: core::array::from_fn(|i| IconButton::new(l.logical(l.styles[i]), STYLES[i].1, STYLES[i].2)),
             wells: [(l.well, "Color"), (l.texture_well, "Texture"), (l.letters_well, "Letters")].map(|(r, name)| IconButton::new(l.logical(r), name, |_, _, _| {})),
             letters: None, popover: None, held: None, over: None, tooltip: Tooltip::new(l.client), down: false,
         }
     }
     /// Follow a new layout, the open popover with it.
     pub fn lay_out(&mut self, l: &Layout, theme: &Theme) {
-        for (button, r) in self.tools.iter_mut().zip(l.tools).chain(self.sizes.iter_mut().zip(l.sizes)) { button.set_rect(l.logical(r)); }
+        for (button, r) in self.tools.iter_mut().zip(l.tools).chain(self.sizes.iter_mut().zip(l.sizes)).chain(self.styles.iter_mut().zip(l.styles)) { button.set_rect(l.logical(r)); }
+        self.slider.rect = l.logical(l.slider);
         for (well, r) in self.wells.iter_mut().zip([l.well, l.texture_well, l.letters_well]) { well.set_rect(l.logical(r)); }
         self.tooltip.set_rect(l.client);
         if let Some((well, popover)) = &mut self.popover { *popover = l.open_popover(*well, theme); }
     }
-    fn buttons(&self) -> impl Iterator<Item = &IconButton> { self.tools.iter().chain(&self.sizes).chain(&self.wells) }
+    fn buttons(&self) -> impl Iterator<Item = &IconButton> { self.tools.iter().chain(&self.sizes).chain(&self.wells).chain(&self.styles) }
     /// Show the letters' well with that font and size, or else the brush sizes.
     pub fn set_letters(&mut self, letters: Option<(usize, usize)>) {
         // What goes has the pointer no more.
@@ -143,16 +172,24 @@ impl Panel {
     }
 
     /// The left button and the pointer, `at` its device pixel: the hue bar has a column for
-    /// each. Returns what they chose.
-    pub fn pointer(&mut self, input: &InputState, at: (i32, i32), l: &Layout, theme: &Theme) -> Option<Choice> {
+    /// each. Returns what they chose, of what `chosen` leaves to choose.
+    pub fn pointer(&mut self, chosen: Chosen, input: &InputState, at: (i32, i32), l: &Layout, theme: &Theme) -> Option<Choice> {
         if self.is_open() { return self.pick(input, at, l); }
         let mut choice = None;
         for (i, button) in self.tools.iter_mut().enumerate() { if button.update(input) == WidgetEvent::Clicked { choice = Some(Choice::Tool(i)); } }
         let text = self.letters.is_some();
-        for (i, button) in self.sizes.iter_mut().enumerate().filter(|_| !text) { if button.update(input) == WidgetEvent::Clicked { choice = Some(Choice::Size(i)); } }
+        let (sizes, styles) = (chosen.has_width(), chosen.has_styles());
+        for (i, button) in self.sizes.iter_mut().enumerate().filter(|_| sizes) { if button.update(input) == WidgetEvent::Clicked { choice = Some(Choice::Size(i)); } }
+        for (button, style) in self.styles.iter_mut().zip(Style::ALL).filter(|_| styles) { if button.update(input) == WidgetEvent::Clicked { choice = Some(Choice::Style(style)); } }
+        if sizes {
+            self.slider.value = slider_value(chosen.width);
+            if let WidgetEvent::ValueChanged(at) = self.slider.update(input) { choice = Some(Choice::Width(WIDTHS[(at + 0.5) as usize])); }
+            let over = self.slider.rect.contains(input.mouse_x, input.mouse_y);
+            self.slide = (over && (!input.mouse_down || self.slide.1 || input.mouse_pressed), input.mouse_down && (self.slide.1 || input.mouse_pressed && over));
+        }
         let mut opens = None;
         for (button, well) in self.wells.iter_mut().zip([Well::Color, Well::Texture, Well::Letters]).filter(|(_, well)| text || *well != Well::Letters) { if button.update(input) == WidgetEvent::Clicked { opens = Some(well); } }
-        let sizes = self.sizes.iter().filter(|_| !text);
+        let sizes = self.sizes.iter().filter(|_| sizes).chain(self.styles.iter().filter(|_| styles));
         self.tooltip.update(input, self.tools.iter().chain(sizes).chain(&self.wells[..if text { 3 } else { 2 }]).map(IconButton::hint));
         if let Some(well) = opens { self.open(well, l, theme); }
         choice
@@ -197,55 +234,91 @@ impl Panel {
     /// The pointer left the window, or something else has it now.
     pub fn leave(&mut self) {
         let outside = InputState::from_raw(-1, -1, 0, 0, 0);
-        for button in self.tools.iter_mut().chain(&mut self.sizes).chain(&mut self.wells) { button.update(&outside); }
+        for button in self.tools.iter_mut().chain(&mut self.sizes).chain(&mut self.wells).chain(&mut self.styles) { button.update(&outside); }
+        self.slider.update(&outside);
+        self.slide = (false, false);
         self.tooltip.update(&outside, []);
         (self.held, self.over) = (None, None);
     }
 
-    pub fn controls(&self, tool: usize, size: usize, paint: Paint) -> Controls {
+    pub fn controls(&self, chosen: Chosen, paint: Paint) -> Controls {
         let touched = self.buttons().map(IconButton::touched).enumerate().find(|(_, (over, _))| *over).map(|(i, (_, pressed))| (i, pressed));
-        Controls { tool, size, letters: self.letters, paint, open: self.popover.as_ref().map(|(well, _)| *well), touched }
+        Controls { chosen, slide: self.slide, letters: self.letters, paint, open: self.popover.as_ref().map(|(well, _)| *well), touched }
     }
-    /// What shows now, with `colors` in the popover.
-    pub fn look<P: Copy + PartialEq>(&self, controls: Controls, colors: P, theme: &Theme) -> Look<P> {
-        Look { controls, popover: self.popover.as_ref().map(|(_, p)| (p.covers(theme), colors, self.over)), tooltip: self.tooltip.covers(theme) }
+    /// Whether the card shows: the pointer is on a size, or drags the slider wherever it goes.
+    pub fn sizing(&self, chosen: Chosen) -> bool {
+        chosen.has_width() && (self.slide.0 || self.slide.1 || self.sizes.iter().any(|b| b.touched().0))
+    }
+    /// What shows now, with `colors` in the popover, and the size in the `card`.
+    pub fn look<P: Copy + PartialEq>(&self, controls: Controls, colors: P, card: Rect, theme: &Theme) -> Look<P> {
+        let card = self.sizing(controls.chosen).then_some((card, controls.chosen.width, controls.paint));
+        Look { controls, card, popover: self.popover.as_ref().map(|(_, p)| (p.covers(theme), colors, self.over)), tooltip: self.tooltip.covers(theme) }
     }
 
-    /// Draw the tool and size buttons on a surface that shows the window from `top` down.
-    pub fn draw_controls(&self, fb: &mut Surface, top: i32, tool: usize, size: usize, theme: &Theme) {
-        for mut button in self.selected(tool, size) {
+    /// Draw the buttons and the slider on a surface that shows the window from `top` down.
+    pub fn draw_controls(&self, fb: &mut Surface, top: i32, chosen: Chosen, theme: &Theme) {
+        for (_, mut button) in self.selected(chosen) {
             button.rect.y -= top;
             button.draw(fb, theme);
         }
+        if let Some(mut slider) = self.slider(chosen) {
+            slider.rect.y -= top;
+            slider.draw(fb, theme);
+        }
     }
-    /// The tool and size buttons, the ones in use selected.
-    fn selected(&self, tool: usize, size: usize) -> impl Iterator<Item = IconButton> + '_ {
-        let of = |buttons: &'_ [IconButton], chosen: usize| buttons.iter().enumerate().map(|(i, b)| { let mut b = b.clone(); b.set_selected(i == chosen); b }).collect::<Vec<_>>();
-        of(&self.tools, tool).into_iter().chain(of(if self.letters.is_some() { &[] } else { &self.sizes }, size))
+    /// The buttons of the tools, the sizes, and the styles, as far as the tool has them, with their
+    /// keys in the tree, the ones in use selected. A tool that draws no line has its sizes greyed out.
+    fn selected(&self, chosen: Chosen) -> Vec<(String, IconButton)> {
+        let tools = NAMES.iter().zip(&self.tools).enumerate().map(|(i, (name, b))| (format!("tool-{name}"), b, i == chosen.tool, true));
+        let line = chosen.has_width();
+        let sizes = SIZES.iter().zip(&self.sizes).zip(LINES).filter(|_| self.letters.is_none())
+            .map(|((s, b), width)| (format!("size-{}", s.0.to_ascii_lowercase()), b, line && width == chosen.width, line));
+        let styles = STYLES.iter().zip(&self.styles).zip(Style::ALL).filter(|_| chosen.has_styles())
+            .map(|((s, b), style)| (format!("style-{}", s.0), b, style == chosen.style, true));
+        tools.chain(sizes).chain(styles).map(|(key, b, selected, enabled)| {
+            let mut b = b.clone();
+            b.set_selected(selected);
+            b.set_enabled(enabled);
+            (key, b)
+        }).collect()
+    }
+    /// The slider at the width of the line, unless the letters are in its place.
+    fn slider(&self, chosen: Chosen) -> Option<Slider> {
+        if self.letters.is_some() { return None; }
+        let mut slider = self.slider.clone();
+        slider.value = slider_value(chosen.width);
+        slider.set_enabled(chosen.has_width());
+        Some(slider)
     }
     pub fn draw_popover(&self, fb: &mut Surface, theme: &Theme) { if let Some((_, p)) = &self.popover { p.draw(fb, theme); } }
 
-    /// The buttons' nodes, `tool-<name>` and `size-<name>`, and the popover's and the tooltip's
-    /// while they show, in logical units.
-    pub fn nodes(&self, tool: usize, size: usize, window: Rect, theme: &Theme) -> Vec<Node> {
-        let keys = NAMES.iter().map(|n| format!("tool-{n}")).chain(SIZES.iter().map(|s| format!("size-{}", s.0.to_ascii_lowercase())));
-        let mut nodes: Vec<Node> = keys.zip(self.selected(tool, size)).map(|(key, b)| b.tree_node(&key, Some("root"), window)).collect();
+    /// The nodes of the buttons, `tool-<name>`, `size-<name>`, and `style-<name>`, and of the slider,
+    /// `size-slider`, whose value is a place in `WIDTHS`; and the popover's and the tooltip's while they
+    /// show, in logical units.
+    pub fn nodes(&self, chosen: Chosen, window: Rect, theme: &Theme) -> Vec<Node> {
+        let mut nodes: Vec<Node> = self.selected(chosen).into_iter().map(|(key, b)| b.tree_node(&key, Some("root"), window)).collect();
+        nodes.extend(self.slider(chosen).map(|s| s.tree_node("size-slider", Some("root"), window)));
         if let Some((well, p)) = &self.popover { nodes.push(p.tree_node(["color-popover", "texture-popover", "letters-popover"][*well as usize], Some("root"), window)); }
         nodes.extend(self.tooltip.tree_nodes("tooltip", Some("root"), window, theme));
         nodes
     }
 }
 
-/// The disc a brush size paints, at the image's scale, in the middle of `r`.
+/// Where the slider's thumb is for a width, or for the next one that it stops at.
+fn slider_value(width: i32) -> f32 {
+    WIDTHS.partition_point(|&w| w < width).min(WIDTHS.len() - 1) as f32 / (WIDTHS.len() - 1) as f32
+}
+
+/// The dot that a line of that size leaves, at the image's scale, in the middle of `r`.
 fn dot(fb: &mut Surface, size: usize, r: Rect, color: Color) {
     let s = fb.ui_scale() as i32;
-    let d = (2 * BRUSH_RADII[size] + 1) * s;
+    let d = LINES[size] * s;
     libgfx::smooth::disc(fb, r.x * s + (r.w * s - d) / 2, r.y * s + (r.h * s - d) / 2, d, color);
 }
 
 type Shape = Vec<[f32; 2]>;
 
-/// A tool's icon, on a sixteen-unit grid in the logical square `r`.
+/// The icon of a tool, or of a style after those, on a sixteen-unit grid in the logical square `r`.
 fn icon(fb: &mut Surface, tool: usize, r: Rect, color: Color) {
     let s = fb.ui_scale() as i32;
     let side = r.w * s;
@@ -295,6 +368,15 @@ fn drawing(tool: usize) -> Vec<Shape> {
             stroke([5.1, 9.0], [4.5, 4.4], 1.8), stroke([7.3, 8.0], [7.1, 2.6], 1.8), stroke([9.5, 8.0], [9.9, 2.8], 1.8), stroke([11.7, 9.0], [12.5, 4.9], 1.8),
             round(4.2, 7.4, 8.4, 7.0, 2.6), stroke([1.9, 8.9], [5.6, 12.4], 1.9),
         ],
+        // Polygon: five sides, none like another.
+        9 => {
+            const CORNERS: [[f32; 2]; 5] = [[7.4, 2.2], [13.9, 6.0], [11.7, 13.4], [4.0, 12.6], [2.0, 6.6]];
+            (0..5).map(|i| stroke(CORNERS[i], CORNERS[(i + 1) % 5], 1.6)).collect()
+        }
+        // Outline, filled, and both.
+        10 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0), hole(round(3.5, 3.5, 9.0, 9.0, 0.6))],
+        11 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0)],
+        12 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0), hole(round(3.3, 3.3, 9.4, 9.4, 0.8)), round(4.8, 4.8, 6.4, 6.4, 0.4)],
         // Eraser: a block, its rubber end bare, on the line it clears.
         _ => vec![
             slant(&[[1.9, -3.1], [13.1, -3.1], [14.1, -2.1], [14.1, 2.1], [13.1, 3.1], [1.9, 3.1], [0.9, 2.1], [0.9, -2.1]]),

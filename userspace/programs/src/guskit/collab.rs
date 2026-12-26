@@ -1,5 +1,5 @@
 //! Gus Kit's sequenced canvas and bounded session driver.
-use super::canvas::{textures::Paint, Canvas, Point, Radius};
+use super::canvas::{shape::{self, Shape, Style}, textures::Paint, Canvas, Point};
 use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
@@ -24,8 +24,8 @@ pub struct Model {
     pub canvas: Canvas,
     pub status: String,
     pub id: Option<u8>,
-    /// The drawing before somebody began a new one, for the app to keep.
-    pub cleared: Option<Canvas>,
+    /// Who began a new drawing, and the one before it, for the app to keep.
+    pub cleared: Option<(u8, Canvas)>,
     /// `whole`, where it is not `canvas`, until either changes.
     ahead: OnceCell<Option<Canvas>>,
     width: usize,
@@ -121,14 +121,14 @@ impl Model {
             }
             _ => {}
         }
-        let apply = match &msg { Message::Apply { op, .. } => Some(op.clone()), _ => None };
-        let replay = matches!(msg, Message::SyncEnd) || apply == Some(DrawOp::Undo);
+        let apply = match &msg { Message::Apply { peer, op, .. } => Some((*peer, op.clone())), _ => None };
+        let replay = matches!(msg, Message::SyncEnd | Message::Apply { op: DrawOp::Undo, .. });
         self.ahead.take();
         self.peer.receive(msg).map_err(|_| "protocol")?;
         if replay {
             self.replay()?;
-        } else if let Some(op) = apply {
-            if op == DrawOp::Clear { self.cleared = Some(self.canvas.clone()); }
+        } else if let Some((peer, op)) = apply {
+            if op == DrawOp::Clear { self.cleared = Some((peer, self.canvas.clone())); }
             draw(&mut self.canvas, &op);
         }
         Ok(())
@@ -176,29 +176,26 @@ impl Model {
         self.status = format!("disconnected: {reason}");
         self.pointers.clear();
         // The host will not answer any more, and the drawing is this user's own now.
-        if let Some(canvas) = self.with_waiting() { self.canvas = canvas; }
+        let waiting: Vec<_> = self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect();
         self.ahead.take();
         self.peer.disconnect();
+        for (local, op) in waiting { self.log_alone(local, op); }
+    }
+    /// Once the session has ended, put an operation of this user's in the log, as the host did before: so
+    /// it is drawn, and an undo takes it back.
+    fn log_alone(&mut self, local: u32, op: DrawOp) {
+        let global = self.peer.log().len() as u64 + 1;
+        // A join that ended before the host's drawing came has nothing to draw again, and stays as it is.
+        let _ = self.receive(Message::Apply { global, peer: self.id.unwrap_or(0), local, op });
     }
 }
 
-fn radius(value: u8) -> Radius {
-    match value {
-        2 => Radius::Small,
-        5 => Radius::Medium,
-        _ => Radius::Large,
-    }
-}
 pub fn draw(c: &mut Canvas, op: &DrawOp) {
     let p = |x: i16, y: i16| (i32::from(x), i32::from(y));
     match *op {
-        DrawOp::StrokeSegment { tool, x0, y0, x1, y1, radius: r, color, .. } => {
-            let points = [p(x0,y0),p(x1,y1)];
-            match tool {
-                0 => c.pencil(&points,color),
-                1 => c.brush(&points,radius(r),color),
-                _ => c.erase(&points,radius(r)),
-            }
+        DrawOp::StrokeSegment { tool, x0, y0, x1, y1, width, color, .. } => {
+            let points = [p(x0, y0), p(x1, y1)];
+            if tool == 6 { c.erase(&points, width.into()); } else { c.brush(&points, width.into(), color); }
         }
         DrawOp::Pencil {
             x0,
@@ -212,16 +209,16 @@ pub fn draw(c: &mut Canvas, op: &DrawOp) {
             y0,
             x1,
             y1,
-            radius: r,
+            width,
             color,
-        } => c.brush(&[p(x0, y0), p(x1, y1)], radius(r), color),
+        } => c.brush(&[p(x0, y0), p(x1, y1)], width.into(), color),
         DrawOp::Eraser {
             x0,
             y0,
             x1,
             y1,
-            radius: r,
-        } => c.erase(&[p(x0, y0), p(x1, y1)], radius(r)),
+            width,
+        } => c.erase(&[p(x0, y0), p(x1, y1)], width.into()),
         DrawOp::Line {
             x0,
             y0,
@@ -254,39 +251,53 @@ pub fn draw(c: &mut Canvas, op: &DrawOp) {
             color,
         ),
         DrawOp::Fill { x, y, color } => c.fill(p(x, y), color),
-        DrawOp::Textured { tool, radius: r, texture, color, x0, y0, x1, y1, .. } =>
-            c.textured(tool, &[p(x0, y0), p(x1, y1)], radius(r).pixels() as i32, Paint { texture, color }),
+        DrawOp::Textured { tool: 5, texture, color, x0, y0, .. } => c.fill_with(p(x0, y0), Paint { texture, color }),
+        DrawOp::Textured { width, texture, color, x0, y0, x1, y1, .. } =>
+            c.stroke(&[p(x0, y0), p(x1, y1)], width.into(), Paint { texture, color }),
+        DrawOp::Shape { tool, width, style, texture, color, ref points } => {
+            let points: Vec<Point> = points.iter().map(|&(x, y)| p(x, y)).collect();
+            c.shape(&Shape::new(tool.into(), Style::of(style), width.into(), &points), Paint { texture, color });
+        }
         DrawOp::Letters { texture, color, x, y, width, ref coverage, .. } =>
             c.letters(p(x, y), usize::from(width), libcollab::coverage::runs(coverage), Paint { texture, color }),
         DrawOp::Clear => c.clear(),
         DrawOp::Undo => {}
     }
 }
-/// A stroke in progress as it travels: a shape is its two ends, and one with more points than a
+/// A stroke in progress as it travels: a shape is its two ends or its corners, and one with more points than a
 /// message carries leaves some out.
 pub fn in_progress(tool: usize, points: &[Point]) -> Vec<(i16, i16)> {
     let Some((&last, path)) = points.split_last() else { return Vec::new() };
     let step = if (2..=5).contains(&tool) { path.len().max(1) } else { points.len().div_ceil(MAX_POINTS - 1) };
     path.iter().step_by(step).chain([&last]).map(|&(x, y)| (x as i16, y as i16)).collect()
 }
-/// Convert a completed gesture to wire operations, one per polyline segment.
-pub fn stroke(tool: usize, size: usize, paint: Paint, points: &[Point]) -> Vec<DrawOp> {
+/// Convert a completed gesture to wire operations: one for a shape, and one for each segment of a
+/// polyline.
+pub fn stroke(tool: usize, width: i32, style: Style, paint: Paint, points: &[Point]) -> Vec<DrawOp> {
     let Some(&(x, y)) = points.first() else {
         return Vec::new();
     };
     let &(last_x, last_y) = points.last().unwrap();
     let color = paint.color;
     let (x0, y0, x1, y1) = (x as i16, y as i16, last_x as i16, last_y as i16);
-    let radius = [2, 5, 10][size];
+    let width = width as u8;
+    let is_shape = matches!(tool, shape::LINE | shape::RECTANGLE | shape::CIRCLE | shape::POLYGON);
+    if is_shape && (tool == shape::POLYGON || width > 1 || style != Style::Outline || !paint.is_plain()) {
+        let points = if tool == shape::POLYGON { points.to_vec() } else { vec![(x, y), (last_x, last_y)] };
+        return vec![DrawOp::Shape {
+            tool: tool as u8, width, style: style as u8, texture: paint.texture, color,
+            points: points.into_iter().map(|(x, y)| (x as i16, y as i16)).collect(),
+        }];
+    }
     let segments = || -> Vec<(Point, Point)> {
         if points.len() == 1 { vec![(points[0], points[0])] } else { points.windows(2).map(|p| (p[0], p[1])).collect() }
     };
     if !paint.is_plain() && tool != 6 {
-        // A shape is one segment, from its press to its release.
-        let parts = if tool < 2 { segments() } else { vec![((x, y), (last_x, last_y))] };
+        // A fill is at its press.
+        let parts = if tool < 2 { segments() } else { vec![((x, y), (x, y))] };
         // The session gives each its gesture as it leaves.
         return parts.into_iter().map(|(a, b)| DrawOp::Textured {
-            gesture: 0, tool: tool as u8, radius, texture: paint.texture, color,
+            gesture: 0, tool: tool as u8, width, texture: paint.texture, color,
             x0: a.0 as i16, y0: a.1 as i16, x1: b.0 as i16, y1: b.1 as i16,
         }).collect();
     }
@@ -329,19 +340,19 @@ pub fn stroke(tool: usize, size: usize, paint: Paint, points: &[Point]) -> Vec<D
                 .map(|(a, b)| {
                     let (x0, y0, x1, y1) = (a.0 as i16, a.1 as i16, b.0 as i16, b.1 as i16);
                     match tool {
-                        0 => DrawOp::Pencil {
+                        0 if width == 1 => DrawOp::Pencil {
                             x0,
                             y0,
                             x1,
                             y1,
                             color,
                         },
-                        1 => DrawOp::Brush {
+                        0 | 1 => DrawOp::Brush {
                             x0,
                             y0,
                             x1,
                             y1,
-                            radius,
+                            width,
                             color,
                         },
                         _ => DrawOp::Eraser {
@@ -349,7 +360,7 @@ pub fn stroke(tool: usize, size: usize, paint: Paint, points: &[Point]) -> Vec<D
                             y0,
                             x1,
                             y1,
-                            radius,
+                            width,
                         },
                     }
                 })
@@ -424,13 +435,13 @@ impl Core {
         for op in ops {
             let segment = match op {
                 DrawOp::Pencil { x0,y0,x1,y1,color } =>
-                    DrawOp::StrokeSegment { gesture,tool:0,x0,y0,x1,y1,radius:2,color },
-                DrawOp::Brush { x0,y0,x1,y1,radius,color } =>
-                    DrawOp::StrokeSegment { gesture,tool:1,x0,y0,x1,y1,radius,color },
-                DrawOp::Eraser { x0,y0,x1,y1,radius } =>
-                    DrawOp::StrokeSegment { gesture,tool:6,x0,y0,x1,y1,radius,color:[255;3] },
-                DrawOp::Textured { tool,radius,texture,color,x0,y0,x1,y1,.. } =>
-                    DrawOp::Textured { gesture,tool,radius,texture,color,x0,y0,x1,y1 },
+                    DrawOp::StrokeSegment { gesture,tool:0,x0,y0,x1,y1,width:1,color },
+                DrawOp::Brush { x0,y0,x1,y1,width,color } =>
+                    DrawOp::StrokeSegment { gesture,tool:1,x0,y0,x1,y1,width,color },
+                DrawOp::Eraser { x0,y0,x1,y1,width } =>
+                    DrawOp::StrokeSegment { gesture,tool:6,x0,y0,x1,y1,width,color:[255;3] },
+                DrawOp::Textured { tool,width,texture,color,x0,y0,x1,y1,.. } =>
+                    DrawOp::Textured { gesture,tool,width,texture,color,x0,y0,x1,y1 },
                 DrawOp::Letters { texture,color,x,y,width,height,coverage,.. } =>
                     DrawOp::Letters { gesture,texture,color,x,y,width,height,coverage },
                 other => other,
@@ -444,7 +455,6 @@ impl Core {
         self.model.ahead.take();
         if self.model.state == "disconnected" {
             // Nobody else has this drawing now.
-            draw(&mut self.model.canvas, &op);
             self.model
                 .peer
                 .receive(Message::Refused {
@@ -452,6 +462,7 @@ impl Core {
                     reason: b"disconnected".to_vec(),
                 })
                 .expect("new submission");
+            self.model.log_alone(id, op);
         } else if let Some(host) = &mut self.host {
             let out = host.submit(op);
             self.outputs(out);

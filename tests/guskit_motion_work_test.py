@@ -25,7 +25,7 @@ class MotionWork(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')))
-        code += LABEL_SIZE + 'use canvas::Radius;'
+        code += LABEL_SIZE
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'union']))
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
@@ -55,7 +55,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 #[test] fn brush_motions() {
     let _guard=TEST_LOCK.lock().unwrap();
     for scale in [1,2] {
-        let mut app=App {width:200,height:120,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
+        let mut app=App {width:200,height:120,tool:1,widths:[5;10],styles:Default::default(),aim:(0,0),hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
             palette:None,controls:None,panel:panel::Panel::new(&Layout::new(scale,800*scale,600*scale)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
             file:None,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None,texture:0,living:Default::default(),NO_TEXT};
         let mut fb=Surface::new(800*scale as usize,600*scale as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
@@ -77,7 +77,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
                 "motion {motion}: {writes} pixel writes, {copies} full canvas allocations; work must follow the brush bounds");
             total+=writes;
         }
-        let mut expected=app.image.clone();expected.brush(app.stroke.as_ref().unwrap(),Radius::Small,[0;3]);
+        let mut expected=app.image.clone();expected.brush(app.stroke.as_ref().unwrap(),5,[0;3]);
         for y in 0..fb.height {for x in 0..fb.width {
             let want=if let Some((x,y))=app.layout.point(x as i32,y as i32,200,120) {
                 let i=(y as usize*200+x as usize)*3;
@@ -96,7 +96,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         code += r'''
 #[test] fn completed_stroke_apply_and_undo_pixels() {
     let _guard=TEST_LOCK.lock().unwrap();
-    let mut app=App {width:1148,height:454,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
+    let mut app=App {width:1148,height:454,tool:1,widths:[5;10],styles:Default::default(),aim:(0,0),hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,panel:panel::Panel::new(&Layout::new(2,2296,1260)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
         file:None,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None,texture:0,living:Default::default(),NO_TEXT};
     let mut fb=Surface::new(2296,1260,libgfx::surface::Format::BGRX).unwrap();fb.scale=2;

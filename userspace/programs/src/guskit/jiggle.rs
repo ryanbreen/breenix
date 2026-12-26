@@ -144,7 +144,7 @@ impl Jiggle {
 
     /// Draw the image as it is pulled into its own picture, from `picture`, which is the image as it
     /// was drawn, at the moment that `living` is at.
-    pub fn prepare(&mut self, picture: &Surface, living: &Living) -> Result<(), String> {
+    pub fn prepare(&mut self, picture: &Surface, living: &mut Living) -> Result<(), String> {
         let size = (picture.width(), picture.height());
         let Some(region) = self.region.map(|r| within(r, size)).filter(|r| !r.is_empty() && !self.bodies.is_empty()) else { return Ok(()) };
         let surface = |(w, h): (usize, usize), format| Surface::new(w, h, format).map_err(|e| format!("pulled surface: {e}"));
@@ -152,6 +152,7 @@ impl Jiggle {
         if !fits(&self.stage) { self.stage = Some(surface(size, libgfx::surface::Format::BGRX)?); }
         if !fits(&self.bent) { self.bent = Some(surface(size, libgfx::surface::Format::BGRA_PREMULTIPLIED)?); }
         let (Some(stage), Some(bent)) = (&mut self.stage, &mut self.bent) else { return Ok(()) };
+        for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, _), _)| *material != 0) { living.prepare(*kind, parts, 1, false)?; }
         // The image without the pieces, and what is round them in their places.
         stage.batch(|fb| {
             libgfx::blit::blit_parts(fb, picture, &[(region, (region.x, region.y))], 1);
@@ -219,7 +220,7 @@ mod tests {
 
     fn piece(paint: Paint, (w, h): (usize, usize), at: Point, r: i32) -> Canvas {
         let mut canvas = Canvas::new(w, h);
-        canvas.textured(4, &[at, (at.0 + r, at.1)], 2, paint);
+        canvas.shape(&super::super::canvas::shape::Shape::new(4, super::super::canvas::shape::Style::Filled, 1, &[at, (at.0 + r, at.1)]), paint);
         canvas
     }
     /// Let everything go on by `ms`, and return the time then.
@@ -297,7 +298,7 @@ mod tests {
         }
         assert_eq!(super::super::piece::FOUND.get(), found);
         // What is painted on it, or on the ground that shows in its place, does count.
-        canvas.erase(&[(200, 200)], super::super::canvas::Radius::Large);
+        canvas.erase(&[(200, 200)], 21);
         go(&mut jiggle, &canvas, now, 16, &pulls);
         assert!(super::super::piece::FOUND.get() == found + 1 && jiggle.bodies.len() == 1);
     }

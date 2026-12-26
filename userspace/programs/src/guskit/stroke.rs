@@ -1,88 +1,51 @@
 //! A stroke that is being drawn, the user's own or somebody else's: the part of the image it
-//! covers, and its pixels.
-use super::{canvas::{area, textures::Paint, Canvas, Point, Radius}, layout::BRUSH_RADII, Clip};
+//! covers, and its pixels there.
+use super::{canvas::{shape::{self, Row, Shape, Style, Within}, textures::Paint, Point}, Clip};
 
 #[derive(Clone, Copy)]
 pub struct Stroke<'a> {
     pub tool: usize,
-    pub size: usize,
+    /// How wide its line is, in pixels.
+    pub width: i32,
+    pub style: Style,
     pub paint: Paint,
     pub points: &'a [Point],
 }
 impl Stroke<'_> {
-    /// Whether it is a path through its points, not a shape between two of them.
-    fn freehand(&self) -> bool { matches!(self.tool, 0 | 1 | 6) }
-    /// Whether it is an area that one texture covers, which is drawn on the screen as a whole.
-    pub fn is_area(&self) -> bool { self.textured() && matches!(self.tool, 3 | 4) }
-    /// The rows of that area, in the image's pixels.
-    pub fn area(&self, size: (usize, usize)) -> Vec<Clip> {
-        let (Some(&first), Some(&last)) = (self.points.first(), self.points.last()) else { return Vec::new() };
-        area(self.tool as u8, first, last, size).into_iter().map(|(y, x)| Clip::new(x.start, y, x.end - x.start, 1)).collect()
+    /// Whether it is a path through its points, not a shape between them.
+    pub fn freehand(&self) -> bool { matches!(self.tool, 0 | 1 | 6) }
+    /// Whether it is a line or a shape, which is drawn on the screen from its rows.
+    pub fn is_shape(&self) -> bool { matches!(self.tool, shape::LINE | shape::RECTANGLE | shape::CIRCLE | shape::POLYGON) }
+    /// What a path or a shape has painted so far there: each paint and its rows, the later ones over the
+    /// earlier.
+    pub fn layers(&self, within: &Within) -> Vec<(Paint, Vec<Row>)> {
+        if self.freehand() { vec![(self.ink(), shape::stroke(self.points, self.width, self.ink(), within))] } else { Shape { open: true, ..Shape::new(self.tool, self.style, self.width, self.points) }.layers(self.paint, within) }
     }
-    /// Whether it is drawn with a texture, which the eraser never is.
-    fn textured(&self) -> bool { !self.paint.is_plain() && self.tool != 6 }
-    /// How far from its points it paints.
-    fn radius(&self) -> i32 {
-        match self.tool {
-            6 => BRUSH_RADII[self.size],
-            // A texture widens the pen and the line (`Canvas::textured`), and spray paint every stroke.
-            0..=2 if self.textured() => self.paint.reach(BRUSH_RADII[if self.tool == 0 { 0 } else { self.size }]),
-            1 => BRUSH_RADII[self.size],
-            _ => 0,
-        }
-    }
+    /// What it paints with: the eraser has the paper's white.
+    pub fn ink(&self) -> Paint { if self.tool == 6 { Paint::plain([255; 3]) } else { self.paint } }
 
     /// The part of an image of that size that it can change.
     pub fn bounds(&self, (width, height): (usize, usize)) -> Option<Clip> {
         let &(x, y) = self.points.first()?;
         let (width, height) = (width as i32, height as i32);
-        // Fill can reach the whole connected component. Circle is centred on
-        // the press; the L1 radius conservatively bounds its Euclidean radius.
+        // Fill can reach the whole connected component.
         if self.tool == 5 { return Some(Clip::new(0, 0, width, height)); }
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
         for &(x, y) in self.points { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); }
-        if self.tool == 4 {
-            let &(last_x, last_y) = self.points.last()?;
-            let radius = (last_x - x).abs() + (last_y - y).abs();
+        // A circle is centred on the press.
+        if self.tool == shape::CIRCLE {
+            let radius = shape::distance((x, y), *self.points.last()?) as i32;
             (x0, y0, x1, y1) = (x - radius, y - radius, x + radius, y + radius);
         }
-        let radius = self.radius();
-        x0 = (x0 - radius).max(0); y0 = (y0 - radius).max(0);
-        x1 = (x1 + radius + 1).min(width); y1 = (y1 + radius + 1).min(height);
+        let reach = shape::reach(self.width, self.ink());
+        x0 = (x0 - reach).max(0); y0 = (y0 - reach).max(0);
+        x1 = (x1 + reach + 1).min(width); y1 = (y1 + reach + 1).min(height);
         (x1 > x0 && y1 > y0).then_some(Clip::new(x0, y0, x1 - x0, y1 - y0))
-    }
-
-    pub fn draw(&self, image: &mut Canvas) {
-        let (Some(&first), Some(&last)) = (self.points.first(), self.points.last()) else { return };
-        if self.textured() { return image.textured(self.tool as u8, self.points, BRUSH_RADII[self.size], self.paint); }
-        let color = self.paint.color;
-        let radius = match self.size { 0 => Radius::Small, 1 => Radius::Medium, _ => Radius::Large };
-        match self.tool {
-            0 => image.pencil(self.points, color), 1 => image.brush(self.points, radius, color),
-            2 => image.line(first, last, color), 3 => image.rectangle(first, last, color),
-            4 => image.circle(first, last, color), 5 => image.fill(first, color),
-            _ => image.erase(self.points, radius),
-        }
-    }
-
-    /// Draw it on `patch`, which is the part of the image at `area`. The segments that do not
-    /// reach the patch cost nothing, however long the stroke is.
-    pub fn draw_on(&self, patch: &mut Canvas, area: Clip) {
-        let points: Vec<Point> = self.points.iter().map(|&(x, y)| (x - area.x, y - area.y)).collect();
-        let whole = Stroke { points: &points, ..*self };
-        if !self.freehand() || points.len() == 1 { return whole.draw(patch); }
-        let mut from = 0;
-        for i in 1..=points.len() {
-            let near = i < points.len() && Stroke { points: &points[i - 1..=i], ..*self }.bounds((area.w as usize, area.h as usize)).is_some();
-            if near { continue; }
-            if i - from > 1 { Stroke { points: &points[from..i], ..*self }.draw(patch); }
-            from = i;
-        }
     }
 
     /// The part of an image of that size that differs once `next` takes its place.
     pub fn change(&self, next: &Stroke<'_>, size: (usize, usize)) -> Option<Clip> {
-        let same = (self.tool, self.size, self.paint) == (next.tool, next.size, next.paint);
+        let same = (self.tool, self.width, self.style, self.paint) == (next.tool, next.width, next.style, next.paint);
         let kept = if same { self.points.iter().zip(next.points).take_while(|(a, b)| a == b).count() } else { 0 };
         if kept == self.points.len() && kept == next.points.len() { return None; }
         // A path that goes on differs from its last common point.

@@ -45,10 +45,11 @@ A PNG keeps lava and slime moving, and a BMP keeps them as a still picture
 
 While a drawing has unsaved changes, a copy goes to "Gus Kit Versions" in the home folder, at once and then at
 most once a minute. Each drawing has one file there, named after its own file or "Unsaved drawing", with the
-time of its first copy. New, Open, Join, a session that ends, Don't Save, and closing the window each leave the
-last state there, and so does somebody else's New in a session. An empty canvas leaves nothing, but white slime
-on it is a drawing. The copies are written on a thread of their own, and a copy that fails is reported once in the
-status line.
+time of its first copy. It is always a PNG, also when the drawing was opened from a BMP, so lava and slime go on
+moving in it. New, Open, Join, a session that ends, Don't Save, and closing the window each leave the
+last state there, and so does somebody else's New in a session, with what was still in hand. An empty canvas
+leaves nothing, but white slime on it is a drawing. The copies are written on a thread of their own, and a copy that
+fails is reported once in the status line.
 
 **File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes a version.
 

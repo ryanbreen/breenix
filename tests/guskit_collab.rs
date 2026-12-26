@@ -6,7 +6,7 @@ extern crate self as libbui;
 #[path = "../userspace/programs/src/guskit/canvas.rs"] mod canvas;
 #[path = "../userspace/programs/src/guskit/collab.rs"] mod collab;
 #[path = "../userspace/programs/src/guskit/node.rs"] mod node;
-use canvas::{textures::{Paint, TEXTURES}, Canvas, Radius};
+use canvas::{shape::{Shape, Style}, textures::{Paint, TEXTURES}, Canvas};
 use collab::Core;
 use libcollab::{queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, DrawOp, Message}};
 use serde_json::json;
@@ -27,15 +27,15 @@ fn replay_draws_live_operations_with_the_canvas_renderer() {
     let mut direct = base.clone();
     let mut host = Core::host("Host", base, 20, 20);
     let ops = [pencil(0,[1,2,3]),
-        DrawOp::Brush { x0:4,y0:4,x1:5,y1:5,radius:2,color:[4,5,6] },
-        DrawOp::Eraser { x0:4,y0:4,x1:5,y1:5,radius:2 },
+        DrawOp::Brush { x0:4,y0:4,x1:5,y1:5,width:5,color:[4,5,6] },
+        DrawOp::Eraser { x0:4,y0:4,x1:5,y1:5,width:5 },
         DrawOp::Line { x0:0,y0:8,x1:12,y1:10,color:[7,8,9] },
         DrawOp::Rectangle { x:15,y:15,width:-5,height:-3,color:[10,11,12] },
         DrawOp::Circle { x:10,y:5,radius:3,color:[13,14,15] },
         DrawOp::Fill { x:19,y:19,color:[16,17,18] }];
     direct.pencil(&[(0,0),(0,3)],[1,2,3]);
-    direct.brush(&[(4,4),(5,5)],Radius::Small,[4,5,6]);
-    direct.erase(&[(4,4),(5,5)],Radius::Small);
+    direct.brush(&[(4,4),(5,5)],5,[4,5,6]);
+    direct.erase(&[(4,4),(5,5)],5);
     direct.line((0,8),(12,10),[7,8,9]);
     direct.rectangle((15,15),(10,12),[10,11,12]);
     direct.circle((10,5),(13,5),[13,14,15]);
@@ -113,11 +113,11 @@ fn undo_removes_a_whole_freehand_gesture_and_preserves_other_peers() {
         remote(&mut host,7,1,pencil(70,[1,2,3]));
         let before=host.model.canvas.clone();
         let points: Vec<_>=(0..60).map(|x|(x,10)).collect();
-        host.submit_stroke(collab::stroke(tool,0,Paint::plain([4,5,6]),&points));
+        host.submit_stroke(collab::stroke(tool,5,Style::Outline,Paint::plain([4,5,6]),&points));
         assert_eq!(host.model.undo_depth(),1,"one gesture is one undo entry");
         host.submit(DrawOp::Undo);
         assert_eq!(host.model.canvas.pixels(),before.pixels(),"whole gesture undone");
-        host.submit_stroke(collab::stroke(tool,0,Paint::plain([7,8,9]),&points));
+        host.submit_stroke(collab::stroke(tool,5,Style::Outline,Paint::plain([7,8,9]),&points));
         host.submit(DrawOp::Undo);
         assert_eq!(host.model.canvas.pixels(),before.pixels(),"next gesture is independent");
     }
@@ -255,10 +255,10 @@ fn carry(from: &mut Core, conn: u32, to: &mut Core, back: u32) {
     while from.pending(conn) { from.flush(conn, &mut Wire(to, back)); }
 }
 #[test]
-fn every_texture_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
+fn every_texture_width_and_shape_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
     assert_eq!(usize::from(libcollab::wire::TEXTURES), TEXTURES.len());
     let mut before = Canvas::new(200, 120);
-    before.textured(3, &[(150, 5), (190, 60)], 2, Paint { texture: 10, color: [40, 200, 60] });
+    before.shape(&Shape::new(3, Style::Filled, 1, &[(150, 5), (190, 60)]), Paint { texture: 10, color: [40, 200, 60] });
     let mut host = Core::host("Father", before, 200, 120);
     let mut child = Core::join("Child");
     let sync = |host: &mut Core, child: &mut Core, conn| for _ in 0..4 { carry(child, 1, host, conn); carry(host, conn, child, 1); };
@@ -266,17 +266,26 @@ fn every_texture_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
     sync(&mut host, &mut child, 7);
     for (i, texture) in (0..TEXTURES.len() as u8).enumerate() {
         let paint = Paint { texture, color: [20 * i as u8, 200, 255 - 9 * i as u8] };
-        for tool in 0..6 {
-            let points = [(10 + 13 * i as i32, 10 + 15 * tool as i32), (30 + 12 * i as i32, 20 + 14 * tool as i32), (25 + 11 * i as i32, 30 + 13 * tool as i32)];
+        let (width, style) = ([1, 5, 22, 60][i % 4], Style::ALL[i % 3]);
+        // Each tool has its place on the canvas.
+        for (row, (tool, name)) in ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull", "polygon"].into_iter().enumerate().filter(|(tool, _)| !(6..9).contains(tool)).enumerate() {
+            let points = [(10 + 13 * i as i32, 10 + 15 * row as i32), (30 + 12 * i as i32, 20 + 14 * row as i32), (25 + 11 * i as i32, 30 + 13 * row as i32)];
             // The one who draws sees the stroke whole; what everyone keeps is drawn from its segments.
-            let ops = collab::stroke(tool, i % 3, paint, &points);
+            let ops = collab::stroke(tool, width, style, paint, &points);
+            assert!((2..6).contains(&tool) || tool == 9 || ops.len() == 2, "{name}");
+            assert!(tool < 2 || ops.len() == 1, "{name} is one step of undo");
             let mut mine = host.model.canvas.clone();
-            if texture != 0 { mine.textured(tool as u8, &points, [2, 5, 10][i % 3], paint); }
-            let who = if tool % 2 == 0 { &mut host } else { &mut child };
+            match tool {
+                0 | 1 => mine.stroke(&points, width, paint),
+                5 => mine.fill_with(points[0], paint),
+                9 => mine.shape(&Shape::new(tool, style, width, &points), paint),
+                _ => mine.shape(&Shape::new(tool, style, width, &[points[0], points[2]]), paint),
+            }
+            let who = if row % 2 == 0 { &mut host } else { &mut child };
             who.submit_stroke(ops);
             sync(&mut host, &mut child, 7);
-            assert!(texture == 0 || host.model.canvas.same(&mine), "{texture} with tool {tool} changes at its release");
-            assert_eq!(host.model.canvas.digest(), child.model.canvas.digest(), "{texture} with tool {tool}");
+            assert!(host.model.canvas.same(&mine), "{texture} with {name} changes at its release");
+            assert_eq!(host.model.canvas.digest(), child.model.canvas.digest(), "{texture} with {name}");
         }
     }
     host.submit(DrawOp::Undo);
@@ -290,7 +299,7 @@ fn every_texture_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
 #[test]
 fn a_text_is_the_same_picture_on_both_sides_and_one_undo_takes_all_of_it() {
     let mut before = Canvas::new(200, 120);
-    before.textured(3, &[(20, 5), (90, 60)], 2, Paint { texture: 10, color: [40, 200, 60] });
+    before.shape(&Shape::new(3, Style::Filled, 1, &[(20, 5), (90, 60)]), Paint { texture: 10, color: [40, 200, 60] });
     let blank = before.digest();
     let mut host = Core::host("Father", before, 200, 120);
     let mut child = Core::join("Child");
@@ -369,7 +378,7 @@ fn the_whole_drawing_has_what_is_on_its_way_until_the_log_has_it() {
 #[test]
 fn a_second_welcome_ends_the_session_and_leaves_the_drawing_as_it_was() {
     let mut canvas = Canvas::new(8, 8);
-    canvas.textured(3, &[(1, 1), (5, 5)], 2, Paint { texture: 9, color: [0; 3] });
+    canvas.shape(&Shape::new(3, Style::Filled, 1, &[(1, 1), (5, 5)]), Paint { texture: 9, color: [0; 3] });
     let mut peer = Core::join("Child");
     for message in [Message::Welcome { peer: 1, width: 8, height: 8 }, Message::SyncChunk { offset: 0, data: canvas.to_bytes() }, Message::SyncEnd] {
         peer.receive(1, &encode(&message).unwrap());
@@ -382,7 +391,7 @@ fn a_second_welcome_ends_the_session_and_leaves_the_drawing_as_it_was() {
 #[test]
 fn a_first_copy_with_a_wrong_layer_ends_the_join() {
     let mut canvas = Canvas::new(8, 8);
-    canvas.textured(3, &[(1, 1), (5, 5)], 2, Paint { texture: 9, color: [0; 3] });
+    canvas.shape(&Shape::new(3, Style::Filled, 1, &[(1, 1), (5, 5)]), Paint { texture: 9, color: [0; 3] });
     let good = canvas.to_bytes();
     let mut unknown = good.clone();
     *unknown.last_mut().unwrap() = 3;

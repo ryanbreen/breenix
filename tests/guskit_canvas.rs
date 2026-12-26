@@ -1,7 +1,7 @@
 #[path = "../userspace/programs/src/guskit/canvas.rs"]
 mod canvas;
 
-use canvas::{textures::{Paint, TEXTURES}, Canvas, Radius};
+use canvas::{shape::{self, Shape, Style}, textures::{Paint, TEXTURES}, Canvas};
 const K: [u8; 3] = [1, 2, 3];
 const W: [u8; 3] = [255; 3];
 fn check(c: &Canvas, rows: [&str; 8]) {
@@ -17,15 +17,104 @@ fn pencil_polyline_and_clipping() {
 #[test]
 fn brush_discs_follow_the_line() {
     let mut c = Canvas::new(8, 8);
-    c.brush(&[(1, 1), (2, 1)], Radius::Small, K);
-    check(&c, ["####....", "#####...", "####....", ".##.....", "........", "........", "........", "........"]);
+    c.brush(&[(1, 1), (2, 1)], 5, K);
+    check(&c, ["#####...", "#####...", "#####...", "####....", "........", "........", "........", "........"]);
 }
 #[test]
 fn brush_sizes_and_eraser_background() {
     let mut c = Canvas::new(8, 8);
-    c.brush(&[(0, 0)], Radius::Large, K);
-    c.erase(&[(0, 0)], Radius::Medium);
-    check(&c, ["......##", ".....###", ".....###", ".....###", "....####", ".#######", "########", "########"]);
+    c.brush(&[(0, 0)], 21, K);
+    c.erase(&[(0, 0)], 11);
+    check(&c, ["......##", "......##", "......##", ".....###", "....####", "...#####", "########", "########"]);
+}
+/// How far a place is from a path, by the plain formula.
+fn away(path: &[(i32, i32)], (x, y): (f64, f64)) -> f64 {
+    path.windows(2).map(|p| {
+        let ((ax, ay), (bx, by)) = ((f64::from(p[0].0), f64::from(p[0].1)), (f64::from(p[1].0), f64::from(p[1].1)));
+        let (dx, dy) = (bx - ax, by - ay);
+        let along = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+        (x - ax - along * dx).hypot(y - ay - along * dy)
+    }).fold(f64::MAX, f64::min)
+}
+fn painted(c: &Canvas) -> impl Iterator<Item = (i32, i32)> + '_ {
+    let width = c.dimensions().0;
+    c.pixels().chunks_exact(3).enumerate().filter(|(_, p)| *p != [255; 3]).map(move |(i, _)| ((i % width) as i32, (i / width) as i32))
+}
+#[test]
+fn a_thick_line_is_as_thick_at_every_angle() {
+    for width in [2, 3, 5, 12, 21, 40, 99] {
+        for (dx, dy) in [(150, 0), (0, 150), (150, 7), (-140, 40), (131, 77), (-106, -106), (60, 133), (9, -150)] {
+            let mut c = Canvas::new(500, 500);
+            c.shape(&Shape::new(shape::LINE, Style::Outline, width, &[(250, 250), (250 + dx, 250 + dy)]), Paint::plain(K));
+            let long = f64::from(dx).hypot(f64::from(dy));
+            // Its area is that of a bar with two round ends. A line at 45 degrees has only whole
+            // diagonals of pixels, each 0.71 wide, and as many on both sides of its middle.
+            let miss = if dx == dy { 0.71 } else { 0.2 };
+            let area = long * f64::from(width) + std::f64::consts::PI * f64::from(width * width) / 4.0;
+            let count = painted(&c).count() as f64;
+            assert!((count - area).abs() <= long * miss + 8.0, "{width} wide along ({dx}, {dy}): {count} pixels for {area}");
+        }
+    }
+}
+#[test]
+fn joints_are_closed_and_a_shape_past_the_edge_is_the_same_one_cut_off() {
+    // Sharp and flat corners, a side of no length, and corners outside the smaller canvas.
+    let star = [(60, 10), (90, 110), (5, 45), (5, 45), (115, 40), (30, 112)];
+    let closed: Vec<(i32, i32)> = star.iter().chain(&star[..1]).copied().collect();
+    for width in [2, 3, 9, 26] {
+        let half = f64::from(width) / 2.0;
+        let shift = if width % 2 == 0 { 0.5 } else { 0.0 };
+        let mut c = Canvas::new(160, 160);
+        c.shape(&Shape::new(shape::POLYGON, Style::Outline, width, &star), Paint::plain(K));
+        let on: std::collections::BTreeSet<(i32, i32)> = painted(&c).collect();
+        for (x, y) in (0..160).flat_map(|y| (0..160).map(move |x| (x, y))) {
+            let far = away(&closed, (f64::from(x) - shift, f64::from(y) - shift));
+            if (far - half).abs() > 1e-6 { assert_eq!(on.contains(&(x, y)), far < half, "{width} wide at ({x}, {y}), {far} away"); }
+        }
+        for style in Style::ALL {
+            for tool in [shape::RECTANGLE, shape::CIRCLE, shape::POLYGON] {
+                let points = if tool == shape::POLYGON { &star[..] } else { &star[..2] };
+                for texture in [0, 1, 3, 4] {
+                    let mut whole = Canvas::new(260, 260);
+                    let paint = Paint { texture, color: K };
+                    whole.shape(&Shape::new(tool, style, width, points), paint);
+                    let mut cut = Canvas::new(70, 50);
+                    cut.shape(&Shape::new(tool, style, width, points), paint);
+                    assert_eq!(cut.pixels(), whole.pixels().chunks_exact(260 * 3).take(50).flat_map(|row| &row[..70 * 3]).copied().collect::<Vec<_>>(), "tool {tool}, {style:?}, {width} wide, texture {texture}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn a_filled_star_whose_sides_cross_has_no_hole_and_an_edge_of_its_own() {
+    let star = [(100, 10), (155, 180), (10, 75), (190, 75), (45, 180)];
+    let blue = Paint::plain([40, 90, 230]);
+    let mut c = Canvas::new(200, 200);
+    c.shape(&Shape::new(shape::POLYGON, Style::Filled, 9, &star), blue);
+    let at = |c: &Canvas, x: usize, y: usize| <[u8; 3]>::try_from(&c.pixels()[(y * 200 + x) * 3..][..3]).unwrap();
+    assert_eq!((at(&c, 100, 110), at(&c, 100, 14), at(&c, 30, 80)), ([40, 90, 230], [40, 90, 230], [40, 90, 230]));
+    assert_eq!((at(&c, 100, 170), at(&c, 30, 30)), ([255; 3], [255; 3]));
+    let filled: Vec<(i32, i32)> = painted(&c).collect();
+    c.shape(&Shape::new(shape::POLYGON, Style::Both, 9, &star), blue);
+    let edge = canvas::textures::edge(blue);
+    assert_eq!((at(&c, 100, 110), at(&c, 100, 75), at(&c, 100, 78)), ([40, 90, 230], edge, edge));
+    assert!(filled.iter().all(|&(x, y)| at(&c, x as usize, y as usize) != [255; 3]));
+}
+/// A stroke goes to a session as one operation for each segment, so what one of spray paint costs must
+/// not grow with the canvas: these took more than 4 seconds when each looked at all of its pixels.
+#[test]
+fn a_segment_of_spray_paint_costs_what_it_covers_on_any_canvas() {
+    let paint = Paint { texture: 3, color: K };
+    let mut c = Canvas::new(2048, 2048);
+    let start = std::time::Instant::now();
+    for i in 0..4000 { c.stroke(&[(1000 + i % 40, 1000), (1003 + i % 40, 1002)], 5, paint); }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    // It is what one that goes through all of the points paints.
+    let mut whole = Canvas::new(2048, 2048);
+    for i in 0..40 { whole.stroke(&[(1000 + i, 1000), (1003 + i, 1002)], 5, paint); }
+    assert!(c.same(&whole));
 }
 #[test]
 fn line_bresenham() {
@@ -122,11 +211,11 @@ fn what_moves_goes_with_the_canvas_and_leaves_with_what_covers_it() {
     let mut history = canvas::History::new(Canvas::new(60, 40));
     let white = history.canvas().digest();
     let mut image = history.canvas().clone();
-    image.textured(3, &[(5, 5), (30, 30)], 2, slime(K));
+    image.shape(&Shape::new(3, Style::Filled, 1, &[(5, 5), (30, 30)]), slime(K));
     assert_eq!(image.materials().unwrap().iter().filter(|&&m| m == 2).count(), 26 * 26);
     // A plain area of the same color is another picture.
     let mut plain = image.clone();
-    plain.textured(3, &[(5, 5), (30, 30)], 2, Paint::plain(K));
+    plain.shape(&Shape::new(3, Style::Filled, 1, &[(5, 5), (30, 30)]), Paint::plain(K));
     assert!(plain.materials().is_none() && plain.pixels() == image.pixels() && !plain.same(&image) && plain.digest() != image.digest());
     history.push(image.clone());
     history.grow(80, 50);
@@ -136,7 +225,7 @@ fn what_moves_goes_with_the_canvas_and_leaves_with_what_covers_it() {
     // Whatever is drawn over it takes its place, and with the last of it the layer goes.
     image.pencil(&[(6, 6)], K);
     assert_eq!(image.materials().unwrap()[6 * 60 + 6], 0);
-    image.erase(&[(0, 5), (40, 5), (40, 15), (0, 15), (0, 25), (40, 25), (40, 35), (0, 35)], Radius::Large);
+    image.erase(&[(0, 5), (40, 5), (40, 15), (0, 15), (0, 25), (40, 25), (40, 35), (0, 35)], 21);
     assert!(image.materials().is_none() && image.digest() == white);
 }
 
@@ -144,10 +233,10 @@ fn what_moves_goes_with_the_canvas_and_leaves_with_what_covers_it() {
 fn a_fill_takes_one_whole_paint_and_stops_at_another() {
     // Slime, and beside it a plain area of its color.
     let mut image = Canvas::new(60, 40);
-    image.textured(3, &[(0, 0), (29, 39)], 2, slime(K));
-    image.textured(3, &[(30, 0), (59, 39)], 2, Paint::plain(K));
+    image.shape(&Shape::new(3, Style::Filled, 1, &[(0, 0), (29, 39)]), slime(K));
+    image.shape(&Shape::new(3, Style::Filled, 1, &[(30, 0), (59, 39)]), Paint::plain(K));
     let mut other = image.clone();
-    image.textured(5, &[(10, 10)], 2, LAVA);
+    image.fill_with((10, 10), LAVA);
     assert!(image.materials().unwrap().chunks(60).all(|row| row[..30].iter().all(|&m| m == 1) && row[30..].iter().all(|&m| m == 0)));
     assert!(image.pixels()[90..180].chunks(3).all(|p| p == K));
     other.fill((40, 10), W);
@@ -156,7 +245,7 @@ fn a_fill_takes_one_whole_paint_and_stops_at_another() {
     for texture in 0..TEXTURES.len() as u8 {
         for (at, color) in [((3, 3), [210, 60, 40]), ((47, 21), [255; 3]), ((31, 38), [0; 3])] {
             let mut image = Canvas::new(60, 40);
-            image.textured(3, &[(0, 0), (59, 39)], 2, Paint { texture, color });
+            image.shape(&Shape::new(3, Style::Filled, 1, &[(0, 0), (59, 39)]), Paint { texture, color });
             image.fill(at, [1, 200, 3]);
             assert!(image.materials().is_none() && image.pixels().chunks(3).all(|p| p == [1, 200, 3]), "{texture} from {at:?}");
         }
@@ -165,10 +254,10 @@ fn a_fill_takes_one_whole_paint_and_stops_at_another() {
     for texture in 1..=3 {
         let mut image = Canvas::new(60, 40);
         image.fill((0, 0), [90, 160, 250]);
-        image.textured(1, &[(0, 20), (59, 20)], 5, Paint { texture, color: [210, 60, 40] });
+        image.stroke(&[(0, 20), (59, 20)], 11, Paint { texture, color: [210, 60, 40] });
         let blue = |image: &Canvas| image.pixels()[60 * 3 * 17..60 * 3 * 24].chunks(3).filter(|p| **p == [90, 160, 250]).count();
         assert!(blue(&image) > 0);
-        image.textured(5, &[(30, 20)], 5, LAVA);
+        image.fill_with((30, 20), LAVA);
         assert_eq!(blue(&image), 0, "{texture}");
     }
 }
@@ -219,17 +308,6 @@ fn undo_and_redo_after_grow_preserve_all_states() {
 }
 
 #[test]
-fn preview_region_keeps_source_coordinates_and_leaves_the_base_unchanged() {
-    let mut base = Canvas::new(8, 8);
-    base.line((1, 2), (6, 2), K);
-    let before = base.pixels().to_vec();
-    let mut patch = base.region(1, 1, 4, 3);
-    assert_eq!(&patch.pixels()[4*3..8*3], &[1,2,3,1,2,3,1,2,3,1,2,3]);
-    patch.brush(&[(1,1),(2,1)], Radius::Small, [0;3]);
-    assert_eq!(base.pixels(), before);
-}
-
-#[test]
 fn cached_digests_and_retained_frames_follow_canvas_mutations() {
     let mut image = Canvas::new(24, 24);
     for edit in 0..9 {
@@ -237,8 +315,8 @@ fn cached_digests_and_retained_frames_follow_canvas_mutations() {
         let previous = image.clone();
         match edit {
             0 => image.pencil(&[(1, 1), (8, 1)], K),
-            1 => image.brush(&[(10, 10)], Radius::Small, K),
-            2 => image.erase(&[(10, 10)], Radius::Small),
+            1 => image.brush(&[(10, 10)], 5, K),
+            2 => image.erase(&[(10, 10)], 5),
             3 => image.line((0, 3), (8, 3), K),
             4 => image.rectangle((2, 5), (8, 9), K),
             5 => image.circle((15, 15), (18, 15), K),
@@ -262,7 +340,7 @@ fn cached_digests_and_retained_frames_follow_canvas_mutations() {
         assert_eq!(retained.digest(), image.digest());
         assert!(!image.render_changes(&retained, |_, _, _, _| panic!("unchanged snapshot redrawn")));
     }
-    let mut patch = image.region(0, 0, 4, 4);
+    let mut patch = Canvas::new(4, 4);
     let before = patch.digest();
     let preview = patch.preview(&[(0, 0)], |c, p| c.pencil(p, [7, 8, 9]));
     patch.clone_from(&preview);

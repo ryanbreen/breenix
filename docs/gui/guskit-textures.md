@@ -6,11 +6,9 @@ or a color leaves the tool as it is.
 
 | Tool | With a texture |
 |---|---|
-| Pen | The smallest brush, because one pixel shows nothing of a texture |
-| Brush | A stroke of it; crayon, chalk, and spray paint leave specks of the paper bare |
+| Pen, brush, and line | As wide as **Size** says, and at least 5 pixels, because less shows nothing of a texture; crayon, chalk, and spray paint leave specks of the paper bare |
 | Fill | The area of one paint round the press: a wall of bricks is one area, whichever of its shades was pressed |
-| Line | As wide as the brush size chosen |
-| Rectangle and circle | Painted whole, not only the outline |
+| Rectangle, circle, and polygon | Painted whole, until **Shape** says otherwise ([Lines and shapes in Gus Kit](guskit-shapes.md)) |
 | Text | Letters of it ([Text in Gus Kit](guskit-text.md)) |
 | Eraser | No difference |
 | Pull | Stretches slime and lava that are there, and paints nothing ([Pulling slime and lava](guskit-jiggle.md)) |
@@ -34,12 +32,20 @@ to the canvas: undo, the digest that a session compares, the fill, the eraser, a
 
 How a material looks is a function of place, color, and time (`guskit/materials.rs`). It is drawn for the screen
 and never stored. A new material is one entry in `MATERIALS` and one function, which knows nothing of the shape
-it fills. It draws a square tile that repeats without a seam, at each of the 128 moments of a loop, 33 ms apart.
+it fills. It draws a square tile that repeats without a seam, in the pictures that the 128 moments of a loop show,
+33 ms apart.
+
+A tile is 512 pixels wide and high, and each column of tiles lies 192 pixels lower than the one to its left, so
+nothing comes back at the same height. Lava has 64 pictures, two moments each. Slime's skin only sways, so four
+pictures half a pixel apart are enough, and its bubbles are not on the tile at all: where the canvas's own place
+says that there is one, a frame copies its shape over the skin, and none of them repeat.
 
 `guskit/living.rs` puts it on the screen:
 
-- The CPU computes a tile once for each moment, the first time round the loop. After that a frame is copies on
-  the GPU. Tiles take at most 64 MiB; a material beyond that has its tile computed for each frame.
+- The CPU computes a tile in blocks of 64 by 64 pixels, each once in each picture, and only where the drawing shows
+  it. From the second time round the loop a frame is copies on the GPU. Tiles take at most 96 MiB, of which lava
+  takes 64, and none more than half of the memory that the machine has left. A material that this leaves no room
+  for moves in steps four times as large and keeps a quarter of the pictures.
 - A material in more than 256 pieces, as under a scribble of crayon, is copied whole, and the still pixels go
   over it from a picture with holes. So a frame costs about the same however the lava is cut up.
 - Only the parts of the window where something moves are drawn again.
