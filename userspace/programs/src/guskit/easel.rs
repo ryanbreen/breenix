@@ -5,10 +5,11 @@
 //! a form of its own, as a rocket, stands at a place of the stage (`at`) and grows evenly with the canvas, by as much as
 //! its narrower side does, so that a wheel stays round and nothing is cut off.
 //!
-//! All that a recipe draws becomes operations as the letters of a text are: which pixels are covered, and the paint.
-//! A session sends these as it does a text, they are the same pixels on every side, and one Undo takes all of them back.
-use super::{canvas::{shape::{self, Row, Shape, Style, CIRCLE, POLYGON}, textures::Paint, Point}, letters::{self, Glyphs, Setting}, text::Faces, Clip};
-use libcollab::{coverage::FULL, wire::DrawOp};
+//! All that a recipe draws becomes the operations that a hand with the tools would send, so each of its shapes, lines,
+//! and words can be taken with Select. A session sends these as it does any others, and one Undo takes all of them back.
+//! The ground alone is poured on the paper, for it lies under every place where somebody means the paper.
+use super::{canvas::{shape::{self, CIRCLE, POLYGON}, textures::Paint, Point}, letters::{self, Glyphs, Setting}, text::Faces};
+use libcollab::wire::{self, DrawOp, Look};
 
 /// The stage's width and height.
 pub const STAGE: (f32, f32) = (1000.0, 600.0);
@@ -102,8 +103,7 @@ impl<'a> Easel<'a> {
     }
     /// All of the canvas.
     pub fn ground(&mut self, paint: Paint) -> &mut Self {
-        let (w, h) = self.size;
-        self.shape(POLYGON, 1, Style::Filled, &[(0, 0), (w - 1, 0), (w - 1, h - 1), (0, h - 1)], paint);
+        self.ops.push(DrawOp::Fill { gesture: 0, at: (0, 0), paint: paint.into() });
         self
     }
     /// A line from corner to corner.
@@ -140,7 +140,7 @@ impl<'a> Easel<'a> {
         };
         for i in 0..count as i32 / 2 {
             let [a, b, c, d] = [0, 1, 2, 3].map(|part| sides((i * 6 + part) as f32 * whole / count / 3.0));
-            self.shape(POLYGON, 1, Style::Filled, &[a[0], b[0], c[0], d[0], d[1], c[1], b[1], a[1]], paint);
+            self.shape(POLYGON, &[a[0], b[0], c[0], d[0], d[1], c[1], b[1], a[1]], Look { width: 1, line: None, inside: Some(paint.into()), edge: None });
         }
         self
     }
@@ -148,8 +148,9 @@ impl<'a> Easel<'a> {
     pub fn bow(&mut self, middle: Spot, radii: Spot, degrees: Spot, width: i32, paint: Paint) -> &mut Self { let points = self.arc(middle, radii, degrees); self.drawn(&points, width, paint) }
     /// An arm, a leg, or a stalk: a round line with the pen's line on both sides of it.
     pub fn limb(&mut self, points: &[Spot], width: i32, paint: Paint) -> &mut Self {
-        if let Some((edge, ink)) = self.pen { self.curve(points, width + 2 * edge, ink); }
-        self.curve(points, width, paint)
+        let edge = self.pen.map(|(edge, ink)| (wide((self.long(width + 2 * edge) - self.long(width) + 1) / 2), ink.into()));
+        let points = self.bent(points, false);
+        self.lined(&points, width, paint, edge)
     }
     /// Words with their middle there, in a font by its place in the panel, `size` high.
     pub fn words(&mut self, words: &str, (x, y): Spot, font: usize, size: i32, paint: Paint) -> &mut Self {
@@ -199,41 +200,22 @@ impl<'a> Easel<'a> {
         }).collect()
     }
     fn filled(&mut self, tool: usize, points: &[Point], paint: Paint) -> &mut Self {
-        self.shape(tool, 1, Style::Filled, points, paint);
-        if let Some((width, ink)) = self.pen { let width = self.long(width); self.shape(tool, width, Style::Outline, points, ink); }
+        let (width, line) = self.pen.map_or((1, None), |(width, ink)| (wide(self.long(width)), Some(ink.into())));
+        self.shape(tool, points, Look { width, line, inside: Some(paint.into()), edge: None });
         self
     }
-    fn drawn(&mut self, points: &[Point], width: i32, paint: Paint) -> &mut Self {
+    fn drawn(&mut self, points: &[Point], width: i32, paint: Paint) -> &mut Self { self.lined(points, width, paint, None) }
+    fn lined(&mut self, points: &[Point], width: i32, paint: Paint, edge: Option<(u8, wire::Paint)>) -> &mut Self {
         // As with the tools: a thinner line shows nothing of a texture.
-        let width = self.long(width).max(if paint.is_plain() { 1 } else { 5 });
-        let rows = shape::stroke(points, width, paint, &self.within(points, width));
-        self.cover(&rows, paint);
+        let width = wide(self.long(width).max(if paint.is_plain() { 1 } else { 5 }));
+        self.ops.push(DrawOp::Stroke { gesture: 0, part: 0, tool: BRUSH, look: Look { width, line: Some(paint.into()), inside: None, edge }, points: points.into() });
         self
     }
-    fn shape(&mut self, tool: usize, width: i32, style: Style, points: &[Point], paint: Paint) {
-        let within = if tool == CIRCLE { self.within(&points[..1], 2 * (points[1].0 - points[0].0) + width) } else { self.within(points, width) };
-        for (paint, rows) in Shape::new(tool, style, width, points).layers(paint, &within) { self.cover(&rows, paint); }
-    }
-    /// The part of the canvas that a line of that width through the points can reach.
-    fn within(&self, points: &[Point], width: i32) -> shape::Within {
-        let span = |of: fn(&Point) -> i32, size: i32| {
-            let (low, high) = points.iter().map(of).fold((i32::MAX, i32::MIN), |(low, high), v| (low.min(v), high.max(v)));
-            (low - width - 2).clamp(0, size)..(high + width + 3).clamp(0, size)
-        };
-        (span(|p| p.0, self.size.0), span(|p| p.1, self.size.1))
-    }
-    fn cover(&mut self, rows: &[Row], paint: Paint) {
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
-        let (left, right) = rows.iter().fold((i32::MAX, 0), |(left, right), (_, x)| (left.min(x.start), right.max(x.end)));
-        let area = Clip::new(left, first.0, right - left, last.0 + 1 - first.0);
-        let mut levels = vec![0; area.w as usize * area.h as usize];
-        for (y, x) in rows {
-            let from = ((y - area.y) * area.w + x.start - left) as usize;
-            levels[from..from + x.len()].fill(FULL);
-        }
-        self.ops.extend(letters::ops(area, &levels, paint));
-    }
+    fn shape(&mut self, tool: usize, points: &[Point], look: Look) { self.ops.push(DrawOp::Shape { gesture: 0, tool: tool as u8, look, points: points.into() }); }
 }
+const BRUSH: u8 = 1;
+/// A width as an operation has it.
+fn wide(width: i32) -> u8 { width.clamp(1, 255) as u8 }
 /// The place of the pixel font in the panel.
 pub const PIXEL: usize = 11;
 /// A color as it is written, red first.

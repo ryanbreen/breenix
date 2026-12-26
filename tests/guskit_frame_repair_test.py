@@ -50,7 +50,7 @@ class FrameRepair(unittest.TestCase):
             (path / 'src').mkdir()
             (path / 'src/lib.rs').write_text(code)
             deps = '\n'.join(f'{name} = {{ path = "{ROOT / "libs" / name}" }}'
-                             for name in ['libbui', 'libgfx', 'libbreenix', 'libpixcheck'])
+                             for name in ['libbui', 'libgfx', 'libbreenix', 'libpixcheck', 'libcollab'])
             (path / 'Cargo.toml').write_text('[package]\nname="guskit-frame-repair-check"\nversion="0.0.0"\nedition="2021"\n[workspace]\n[dependencies]\n'
                                            + deps + '\nserde_json="=1.0.154"\n')
             env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',

@@ -41,6 +41,10 @@ enum Look {
 pub struct Paint { pub texture: u8, pub color: Color }
 impl Paint {
     pub fn plain(color: Color) -> Self { Self { texture: PLAIN, color } }
+    /// The paint that leaves such a material in such a color.
+    pub fn moving(material: u8, color: Color) -> Option<Self> {
+        (0..TEXTURES.len() as u8).map(|texture| Self { texture, color }).find(|paint| material != 0 && paint.material() == material)
+    }
     pub fn is_plain(&self) -> bool { self.texture == PLAIN }
     fn look(&self) -> &'static Look { &TEXTURES[usize::from(self.texture).min(TEXTURES.len() - 1)].look }
     /// The material it leaves on the canvas; 0 for one that does not move.

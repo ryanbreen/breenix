@@ -1,14 +1,21 @@
 //! Gus Kit's sequenced canvas and bounded session driver.
-use super::canvas::{shape::{self, Shape, Style}, textures::Paint, Canvas, Point};
+use super::{canvas::{shape::{self, Style}, textures::{edge, Paint}, Point}, scene::Drawing};
 use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
     queue::{OutputQueues, Transport},
     sheets::{self, Sheets},
-    wire::{self, DrawOp, Message, Presence, MAX_POINTS},
+    wire::{self, DrawOp, Id, Look, Message, Picture, Presence, MAX_POINTS},
+    Live,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// The most bytes that a host's drawing takes on its way here.
+const MAX_DRAWING: u32 = 96 << 20;
+/// How many operations lie between two drawings that an undo can begin from, and how many of those are kept.
+const STEP: usize = 128;
+const KEPT: usize = 6;
 
 pub struct Model {
     pub role: &'static str,
@@ -24,21 +31,24 @@ pub struct Model {
     pub complete: bool,
     pub submitted: Vec<u32>,
     pub peer: PeerCore,
-    pub canvas: Canvas,
+    pub canvas: Drawing,
+    /// The drawing after so many entries of the log, the last ones of each `STEP`.
+    marks: VecDeque<(usize, Drawing)>,
     pub status: String,
     pub id: Option<u8>,
     /// Who began a new drawing, and the one before it, for the app to keep: each one since the app last took
     /// them, for several can come at once.
-    pub cleared: Vec<(u8, Canvas)>,
+    pub cleared: Vec<(u8, Drawing)>,
     /// Which drawing the operations so far were for, as the host tells it.
     sheets: Sheets,
     /// `whole`, where it is not `canvas`, until either changes.
-    ahead: OnceCell<Option<Canvas>>,
-    width: usize,
-    height: usize,
+    ahead: OnceCell<Option<Drawing>>,
+    picture: Picture,
+    /// How many bytes of the host's drawing come.
+    bytes: u32,
 }
 impl Model {
-    fn new(role: &'static str, name: &str, canvas: Canvas, width: usize, height: usize) -> Self {
+    fn new(role: &'static str, name: &str, canvas: Drawing) -> Self {
         Self {
             role,
             name: name.into(),
@@ -54,41 +64,38 @@ impl Model {
             complete: role == "host",
             submitted: Vec::new(),
             peer: PeerCore::new(),
+            picture: Picture(canvas.picture()),
             canvas,
+            marks: VecDeque::new(),
             status: String::new(),
             id: if role == "host" { Some(0) } else { None },
             cleared: Vec::new(),
             sheets: Sheets::default(),
             ahead: OnceCell::new(),
-            width,
-            height,
+            bytes: 0,
         }
     }
     pub fn width(&self) -> usize {
-        self.width
+        self.picture.0.w as usize
     }
     pub fn height(&self) -> usize {
-        self.height
+        self.picture.0.h as usize
     }
     fn receive(&mut self, msg: Message) -> Result<(), &'static str> {
         match &msg {
-            Message::Welcome {
-                peer,
-                width,
-                height,
-            } => {
+            Message::Welcome { peer, corner, width, height, bytes } => {
                 // A drawing that is there keeps its size.
                 if self.state != "connecting" { return Err("protocol"); }
-                if *width == 0 || *height == 0 || *width as usize > super::dimensions::MAX_WIDTH || *height as usize > super::dimensions::MAX_HEIGHT {
+                if *width == 0 || *height == 0 || *width as usize > super::dimensions::MAX_WIDTH || *height as usize > super::dimensions::MAX_HEIGHT || *bytes > MAX_DRAWING {
                     return Err("canvas-size");
                 }
                 self.id = Some(*peer);
-                self.width = *width as usize;
-                self.height = *height as usize;
+                self.picture = Picture::new(*corner, *width, *height);
+                self.bytes = *bytes;
                 self.state = "syncing";
             }
             Message::SyncChunk { offset, data } => {
-                if *offset as usize + data.len() > self.width * self.height * 4 {
+                if *offset as usize + data.len() > self.bytes as usize {
                     return Err("canvas-size");
                 }
             }
@@ -103,7 +110,7 @@ impl Model {
             }
             // It is no part of the drawing, so the log below never has it.
             Message::Presence { peer, presence } => {
-                if self.peers.contains_key(peer) && presence.valid(self.width, self.height) {
+                if self.peers.contains_key(peer) && self.picture.takes_presence(presence) {
                     self.pointers.insert(*peer, presence.clone());
                     self.moved.insert(*peer);
                 }
@@ -133,62 +140,73 @@ impl Model {
             }
             _ => {}
         }
-        let apply = match &msg { Message::Apply { peer, op, .. } => Some((*peer, op.clone())), _ => None };
+        let apply = match &msg { Message::Apply { peer, local, op, .. } => Some((Id { peer: *peer, local: *local }, op.clone())), _ => None };
         let end = msg == Message::SyncEnd;
-        let replay = end || matches!(msg, Message::Apply { op: DrawOp::Undo, .. });
         self.ahead.take();
-        self.peer.receive(msg).map_err(|_| "protocol")?;
+        let undone = self.peer.receive(msg).map_err(|_| "protocol")?;
         // The drawing that a new one replaces, with what this user did to it that the host will not take any more.
         let mut old = None;
-        if let Some((peer, op)) = &apply {
+        if let Some((Id { peer, .. }, op)) = &apply {
             let clears = *op == DrawOp::Clear && self.state != "syncing";
             let sent = if clears && Some(*peer) != self.id { self.waiting() } else { Vec::new() };
             self.sheets.takes(*peer, op);
             if clears {
                 let taken: BTreeSet<u32> = self.waiting().into_iter().map(|(local, _)| local).collect();
                 let mut before = self.canvas.clone();
-                for (_, op) in sent.iter().filter(|(local, _)| !taken.contains(local)) { draw(&mut before, op); }
+                for (local, op) in sent.iter().filter(|(local, _)| !taken.contains(local)) { before.act(self.mine(*local), op); }
                 old = Some((*peer, before));
             }
         }
         if self.state == "syncing" {
             // It is drawn once, when all of it is here.
-        } else if replay {
-            self.replay()?;
-            self.complete |= end;
-        } else if let Some((_, op)) = apply {
+        } else if end {
+            self.canvas = self.drawn(self.peer.log(), self.peer.live(), 0).ok_or("protocol")?;
+            self.complete = true;
+        } else if let Some(&first) = undone.first() {
+            // What was drawn after it and stays is drawn again.
+            while self.marks.back().is_some_and(|mark| mark.0 > first) { self.marks.pop_back(); }
+            self.canvas = self.drawn(self.peer.log(), self.peer.live(), first).ok_or("protocol")?;
+        } else if let Some((id, op)) = apply {
             self.cleared.extend(old);
-            draw(&mut self.canvas, &op);
-        }
-        Ok(())
-    }
-    fn replay(&mut self) -> Result<(), &'static str> {
-        self.canvas = self.drawn(self.peer.log()).ok_or("canvas-size")?;
-        Ok(())
-    }
-    /// The drawing that `log` leaves of the first copy.
-    fn drawn(&self, log: &[Message]) -> Option<Canvas> {
-        let mut canvas = Canvas::from_bytes(self.width, self.height, self.peer.base_canvas())?;
-        for msg in libcollab::live_ops(log) {
-            if let Message::Apply { op, .. } = msg {
-                draw(&mut canvas, &op);
+            self.canvas.act(id, &op);
+            let done = self.peer.log().len();
+            if done.is_multiple_of(STEP) {
+                self.marks.push_back((done, self.canvas.clone()));
+                if self.marks.len() > KEPT { self.marks.pop_front(); }
             }
         }
-        Some(canvas)
+        Ok(())
+    }
+    fn mine(&self, local: u32) -> Id { Id { peer: self.id.unwrap_or(0), local } }
+    /// The drawing that a log leaves, where nothing changed before the entry `from`.
+    fn drawn(&self, log: &[Message], live: &Live, from: usize) -> Option<Drawing> {
+        let (done, mut drawing) = match self.marks.iter().rev().find(|mark| mark.0 <= from) {
+            Some((done, drawing)) => (*done, drawing.clone()),
+            None => (0, Drawing::from_bytes(self.width(), self.height(), self.peer.base(), None)?),
+        };
+        let places = live.places();
+        for &at in &places[places.partition_point(|&at| at < done)..] {
+            if let Message::Apply { peer, local, op, .. } = &log[at] { drawing.act(Id { peer: *peer, local: *local }, op); }
+        }
+        Some(drawing)
     }
     /// The drawing with all that this user did, also what has not come back from the host yet: what a
     /// save writes, and what would be lost with the session.
-    pub fn whole(&self) -> &Canvas { self.ahead.get_or_init(|| self.with_waiting()).as_ref().unwrap_or(&self.canvas) }
-    fn with_waiting(&self) -> Option<Canvas> {
+    pub fn whole(&self) -> &Drawing { self.ahead.get_or_init(|| self.with_waiting()).as_ref().unwrap_or(&self.canvas) }
+    fn with_waiting(&self) -> Option<Drawing> {
         let waiting = self.waiting();
         if waiting.is_empty() { return None; }
         if waiting.iter().any(|(_, op)| *op == DrawOp::Undo) {
-            let mut log = self.peer.log().to_vec();
-            for (local, op) in waiting { log.push(Message::Apply { global: log.len() as u64 + 1, peer: self.id?, local, op }); }
-            return self.drawn(&log);
+            let (mut log, mut live) = (self.peer.log().to_vec(), self.peer.live().clone());
+            let mut from = log.len();
+            for (local, op) in waiting {
+                log.push(Message::Apply { global: log.len() as u64 + 1, peer: self.id?, local, op });
+                from = live.take(&log).first().copied().unwrap_or(from).min(from);
+            }
+            return self.drawn(&log, &live, from);
         }
         let mut canvas = self.canvas.clone();
-        for (_, op) in waiting { draw(&mut canvas, &op); }
+        for (local, op) in waiting { canvas.act(self.mine(local), &op); }
         Some(canvas)
     }
     /// What this user did that the host has not answered yet, without what it will refuse: the rest of what
@@ -197,16 +215,11 @@ impl Model {
         let (me, mut sheets) = (self.id.unwrap_or(0), self.sheets.clone());
         self.peer.waiting().into_iter().filter(|(_, op)| sheets.takes(me, op)).map(|(local, op)| (local, op.clone())).collect()
     }
+    /// Whether the host has not answered an operation of this user's yet.
+    pub fn is_waiting(&self, local: u32) -> bool { self.peer.submission(local).is_some_and(|s| s.op.is_some()) }
     /// Whether this user began a new drawing that the host has not cleared for yet.
     pub fn begins(&self) -> bool { self.peer.waiting().iter().any(|(_, op)| **op == DrawOp::Clear) }
-    pub fn undo_depth(&self) -> usize {
-        libcollab::live_ops(self.peer.log())
-            .iter()
-            .filter(|msg| matches!(msg,Message::Apply {peer,..} if Some(*peer)==self.id))
-            .filter_map(libcollab::gesture_key)
-            .collect::<BTreeSet<_>>()
-            .len()
-    }
+    pub fn undo_depth(&self) -> usize { self.id.map_or(0, |id| self.peer.live().depth(id)) }
     fn disconnect(&mut self, reason: &str) {
         self.state = "disconnected";
         self.reason = Some(reason.into());
@@ -242,181 +255,43 @@ pub fn plain(reason: &str) -> &str {
     }
 }
 
-pub fn draw(c: &mut Canvas, op: &DrawOp) {
-    let p = |x: i16, y: i16| (i32::from(x), i32::from(y));
-    match *op {
-        DrawOp::StrokeSegment { tool, x0, y0, x1, y1, width, color, .. } => {
-            let points = [p(x0, y0), p(x1, y1)];
-            if tool == 6 { c.erase(&points, width.into()); } else { c.brush(&points, width.into(), color); }
-        }
-        DrawOp::Pencil {
-            x0,
-            y0,
-            x1,
-            y1,
-            color,
-        } => c.pencil(&[p(x0, y0), p(x1, y1)], color),
-        DrawOp::Brush {
-            x0,
-            y0,
-            x1,
-            y1,
-            width,
-            color,
-        } => c.brush(&[p(x0, y0), p(x1, y1)], width.into(), color),
-        DrawOp::Eraser {
-            x0,
-            y0,
-            x1,
-            y1,
-            width,
-        } => c.erase(&[p(x0, y0), p(x1, y1)], width.into()),
-        DrawOp::Line {
-            x0,
-            y0,
-            x1,
-            y1,
-            color,
-        } => c.line(p(x0, y0), p(x1, y1), color),
-        DrawOp::Rectangle {
-            x,
-            y,
-            width,
-            height,
-            color,
-        } => c.rectangle(
-            p(x, y),
-            (
-                i32::from(x) + i32::from(width),
-                i32::from(y) + i32::from(height),
-            ),
-            color,
-        ),
-        DrawOp::Circle {
-            x,
-            y,
-            radius,
-            color,
-        } => c.circle(
-            p(x, y),
-            (i32::from(x) + i32::from(radius), i32::from(y)),
-            color,
-        ),
-        DrawOp::Fill { x, y, color } => c.fill(p(x, y), color),
-        DrawOp::Textured { tool: 5, texture, color, x0, y0, .. } => c.fill_with(p(x0, y0), Paint { texture, color }),
-        DrawOp::Textured { width, texture, color, x0, y0, x1, y1, .. } =>
-            c.stroke(&[p(x0, y0), p(x1, y1)], width.into(), Paint { texture, color }),
-        DrawOp::Shape { tool, width, style, texture, color, ref points } => {
-            let points: Vec<Point> = points.iter().map(|&(x, y)| p(x, y)).collect();
-            c.shape(&Shape::new(tool.into(), Style::of(style), width.into(), &points), Paint { texture, color });
-        }
-        DrawOp::Letters { texture, color, x, y, width, ref coverage, .. } =>
-            c.letters(p(x, y), usize::from(width), libcollab::coverage::runs(coverage), Paint { texture, color }),
-        DrawOp::Clear => c.clear(),
-        DrawOp::Undo => {}
-    }
-}
 /// A stroke in progress as it travels: a shape is its two ends or its corners, and one with more points than a
 /// message carries leaves some out.
-pub fn in_progress(tool: usize, points: &[Point]) -> Vec<(i16, i16)> {
+pub fn in_progress(tool: usize, points: &[Point]) -> Vec<Point> {
     let Some((&last, path)) = points.split_last() else { return Vec::new() };
     let step = if (2..=5).contains(&tool) { path.len().max(1) } else { points.len().div_ceil(MAX_POINTS - 1) };
-    path.iter().step_by(step).chain([&last]).map(|&(x, y)| (x as i16, y as i16)).collect()
+    path.iter().step_by(step).chain([&last]).copied().collect()
 }
-/// Convert a completed gesture to wire operations: one for a shape, and one for each segment of a
-/// polyline.
+/// How a shape in a style looks, or a stroke, which has none.
+pub fn look(width: i32, style: Style, paint: Paint) -> Look {
+    let (line, inside) = match style {
+        Style::Outline => (Some(paint), None),
+        Style::Filled => (None, Some(paint)),
+        Style::Both => (Some(Paint::plain(edge(paint))), Some(paint)),
+    };
+    Look { width: width as u8, line: line.map(Into::into), inside: inside.map(Into::into), edge: None }
+}
+/// The operations of a finished gesture: one, unless a stroke has more points than an operation carries. The session
+/// gives them their gesture.
 pub fn stroke(tool: usize, width: i32, style: Style, paint: Paint, points: &[Point]) -> Vec<DrawOp> {
-    let Some(&(x, y)) = points.first() else {
-        return Vec::new();
-    };
-    let &(last_x, last_y) = points.last().unwrap();
-    let color = paint.color;
-    let (x0, y0, x1, y1) = (x as i16, y as i16, last_x as i16, last_y as i16);
-    let width = width as u8;
-    let is_shape = matches!(tool, shape::LINE | shape::RECTANGLE | shape::CIRCLE | shape::POLYGON);
-    if is_shape && (tool == shape::POLYGON || width > 1 || style != Style::Outline || !paint.is_plain()) {
-        let points = if tool == shape::POLYGON { points.to_vec() } else { vec![(x, y), (last_x, last_y)] };
-        return vec![DrawOp::Shape {
-            tool: tool as u8, width, style: style as u8, texture: paint.texture, color,
-            points: points.into_iter().map(|(x, y)| (x as i16, y as i16)).collect(),
-        }];
-    }
-    let segments = || -> Vec<(Point, Point)> {
-        if points.len() == 1 { vec![(points[0], points[0])] } else { points.windows(2).map(|p| (p[0], p[1])).collect() }
-    };
-    if !paint.is_plain() && tool != 6 {
-        // A fill is at its press.
-        let parts = if tool < 2 { segments() } else { vec![((x, y), (x, y))] };
-        // The session gives each its gesture as it leaves.
-        return parts.into_iter().map(|(a, b)| DrawOp::Textured {
-            gesture: 0, tool: tool as u8, width, texture: paint.texture, color,
-            x0: a.0 as i16, y0: a.1 as i16, x1: b.0 as i16, y1: b.1 as i16,
-        }).collect();
-    }
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return Vec::new() };
+    let tool_number = tool as u8;
     match tool {
-        2 => vec![DrawOp::Line {
-            x0,
-            y0,
-            x1,
-            y1,
-            color,
-        }],
-        3 => vec![DrawOp::Rectangle {
-            x: x0,
-            y: y0,
-            width: x1 - x0,
-            height: y1 - y0,
-            color,
-        }],
-        4 => {
-            let n = (last_x - x).pow(2) + (last_y - y).pow(2);
-            let mut r = 0;
-            while (r + 1) * (r + 1) <= n {
-                r += 1;
-            }
-            vec![DrawOp::Circle {
-                x: x0,
-                y: y0,
-                radius: r as i16,
-                color,
-            }]
+        shape::LINE | shape::RECTANGLE | shape::CIRCLE | shape::POLYGON => {
+            let points = if tool == shape::POLYGON { points.into() } else { [first, last].into() };
+            vec![DrawOp::Shape { gesture: 0, tool: tool_number, look: look(width, if tool == shape::LINE { Style::Outline } else { style }, paint), points }]
         }
-        5 => vec![DrawOp::Fill {
-            x: x0,
-            y: y0,
-            color,
-        }],
+        // A fill is at its press.
+        5 => vec![DrawOp::Fill { gesture: 0, at: first, paint: paint.into() }],
         _ => {
-            segments()
-                .into_iter()
-                .map(|(a, b)| {
-                    let (x0, y0, x1, y1) = (a.0 as i16, a.1 as i16, b.0 as i16, b.1 as i16);
-                    match tool {
-                        0 if width == 1 => DrawOp::Pencil {
-                            x0,
-                            y0,
-                            x1,
-                            y1,
-                            color,
-                        },
-                        0 | 1 => DrawOp::Brush {
-                            x0,
-                            y0,
-                            x1,
-                            y1,
-                            width,
-                            color,
-                        },
-                        _ => DrawOp::Eraser {
-                            x0,
-                            y0,
-                            x1,
-                            y1,
-                            width,
-                        },
-                    }
-                })
-                .collect()
+            let rubs = tool == 6;
+            let look = look(width, Style::Outline, if rubs { Paint::plain([255; 3]) } else { paint });
+            // The parts of a stroke become one thing, and what is erased starts again where it was.
+            let step = if rubs { MAX_POINTS - 1 } else { MAX_POINTS };
+            (0..points.len()).step_by(step).filter(|&from| !rubs || from == 0 || from + 1 < points.len()).enumerate().map(|(part, from)| {
+                let to = points.len().min(from + MAX_POINTS);
+                DrawOp::Stroke { gesture: 0, part: if rubs { 0 } else { part as u32 }, tool: tool_number, look, points: points[from..to].into() }
+            }).collect()
         }
     }
 }
@@ -431,22 +306,21 @@ pub struct Core {
     pub closing: BTreeSet<u32>,
 }
 impl Core {
-    pub fn host(name: &str, canvas: Canvas, width: usize, height: usize) -> Self {
-        let host = HostCore::session(
-            width as u16,
-            height as u16,
-            canvas.to_bytes(),
-            name.as_bytes().to_vec(),
-        );
+    pub fn host(name: &str, mut canvas: Drawing) -> Self {
+        // A guest numbers the things of the drawing that it gets in the same way.
+        canvas.settle();
+        let base = canvas.to_bytes(None);
+        let host = HostCore::session(Picture(canvas.picture()), base.clone(), name.as_bytes().to_vec());
+        let mut model = Model::new("host", name, canvas);
+        model.bytes = base.len() as u32;
         let mut core = Self {
-            model: Model::new("host", name, canvas, width, height),
+            model,
             queues: OutputQueues::new(),
             host: Some(host),
             input: Vec::new(),
             arrived: 0,
             closing: BTreeSet::new(),
         };
-        let base = core.host.as_ref().unwrap().base_canvas().to_vec();
         core.model
             .receive(Message::SyncChunk {
                 offset: 0,
@@ -469,7 +343,7 @@ impl Core {
             )
             .expect("empty queue");
         Self {
-            model: Model::new("peer", name, Canvas::new(800, 424), 800, 424),
+            model: Model::new("peer", name, Drawing::new(800, 424)),
             queues,
             host: None,
             input: Vec::new(),
@@ -485,22 +359,7 @@ impl Core {
     }
     pub fn submit_stroke(&mut self, ops: Vec<DrawOp>) {
         let gesture = self.model.submitted.len() as u32 + 1;
-        for op in ops {
-            let segment = match op {
-                DrawOp::Pencil { x0,y0,x1,y1,color } =>
-                    DrawOp::StrokeSegment { gesture,tool:0,x0,y0,x1,y1,width:1,color },
-                DrawOp::Brush { x0,y0,x1,y1,width,color } =>
-                    DrawOp::StrokeSegment { gesture,tool:1,x0,y0,x1,y1,width,color },
-                DrawOp::Eraser { x0,y0,x1,y1,width } =>
-                    DrawOp::StrokeSegment { gesture,tool:6,x0,y0,x1,y1,width,color:[255;3] },
-                DrawOp::Textured { tool,width,texture,color,x0,y0,x1,y1,.. } =>
-                    DrawOp::Textured { gesture,tool,width,texture,color,x0,y0,x1,y1 },
-                DrawOp::Letters { texture,color,x,y,width,height,coverage,.. } =>
-                    DrawOp::Letters { gesture,texture,color,x,y,width,height,coverage },
-                other => other,
-            };
-            self.submit(segment);
-        }
+        for op in ops { self.submit(op.of(gesture)); }
     }
     /// Begin a new drawing with a picture on it, or with none. Whoever begins one at the same moment, everybody
     /// gets one of the two whole.
@@ -509,7 +368,7 @@ impl Core {
         // A host clears at once, and its app has kept what it cleared.
         if self.host.is_some() { self.model.cleared.pop(); }
         if picture.is_empty() { return; }
-        self.submit_stroke([sheets::opening(0)].into_iter().chain(picture).collect());
+        self.submit_stroke([DrawOp::Begin { gesture: 0 }].into_iter().chain(picture).collect());
     }
     pub fn submit(&mut self, op: DrawOp) -> u32 {
         let id = self.model.peer.submit(op.clone());
@@ -547,14 +406,13 @@ impl Core {
             self.queues.presence(1, peer, frame);
         }
     }
-    /// How much of the host's picture is here, in percent, once its size is known. What moves in it and what
-    /// was drawn in the session come after its pixels, so it is 100 only once the last message says that
-    /// all is here.
+    /// How much of the host's drawing is here, in percent, once its size is known. What was drawn in the session
+    /// comes after it, so it is 100 only once the last message says that all is here.
     pub fn share(&self) -> Option<usize> {
-        let (model, whole) = (&self.model, self.model.width * self.model.height * 3);
+        let model = &self.model;
         match model.state {
             "connecting" => None,
-            "syncing" => Some(((model.peer.base_canvas().len() + self.input.len()) * 100 / whole).min(99)),
+            "syncing" => Some(((model.peer.base().len() + self.input.len()) * 100 / model.bytes.max(1) as usize).min(99)),
             _ => Some(100),
         }
     }
@@ -600,7 +458,7 @@ impl Core {
         while let Some(output) = pending.pop_front() {
             match output {
                 Output::Sync { conn } => {
-                    let base = self.host.as_ref().unwrap().base_canvas().to_vec();
+                    let base = self.host.as_ref().unwrap().base().to_vec();
                     if let Err(reason) = self.queues.start_sync(conn, base) {
                         self.drop_connection(conn, reason, &mut pending);
                     }
@@ -720,12 +578,10 @@ impl Session {
         address: [u8; 4],
         port: u16,
         name: &str,
-        canvas: Canvas,
-        width: usize,
-        height: usize,
+        canvas: Drawing,
     ) -> Result<Self, libbreenix::error::Error> {
         Ok(Self {
-            core: Core::host(name, canvas, width, height),
+            core: Core::host(name, canvas),
             transport: libcollab::net::TcpTransport::bind(address, port)?,
         })
     }

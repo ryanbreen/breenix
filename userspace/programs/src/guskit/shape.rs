@@ -42,8 +42,8 @@ pub struct Shape<'a> {
     /// Whether it is a polygon that is still being drawn, whose last corner does not join the first.
     pub open: bool,
 }
-/// Where a pen goes.
-enum Path { Through(Vec<Point>), Round(Point, i64) }
+/// Where a pen goes: from point to point, or round a middle.
+pub enum Path { Through(Vec<Point>), Round(Point, i64) }
 
 impl<'a> Shape<'a> {
     /// A whole one.
@@ -52,18 +52,16 @@ impl<'a> Shape<'a> {
     pub fn layers(&self, paint: Paint, within: &Within) -> Vec<(Paint, Vec<Row>)> {
         let (Some(&first), Some(&last)) = (self.points.first(), self.points.last()) else { return Vec::new() };
         let path = match self.tool {
-            LINE => Path::Through(vec![first, last]),
-            RECTANGLE => Path::Through(vec![first, (last.0, first.1), last, (first.0, last.1), first]),
             CIRCLE => Path::Round(first, distance(first, last)),
             _ if self.open && self.style == Style::Outline => Path::Through(self.points.to_vec()),
-            _ => Path::Through(self.points.iter().chain([&first]).copied().collect()),
+            _ => Path::of(self.tool, self.points),
         };
         let style = if self.tool == LINE { Style::Outline } else { self.style };
         let line = |paint| path.rows(self.width, paint, within);
         match style {
             Style::Outline => vec![(paint, line(paint))],
             Style::Filled => vec![(paint, path.inside(within))],
-            Style::Both => { let edge = Paint::plain(edge(paint)); vec![(paint, path.inside(within)), (edge, line(edge))] }
+            Style::Both => { let edge = Paint::plain(edge(paint)); vec![(paint, path.inside_of(self.width, within)), (edge, line(edge))] }
         }
     }
 }
@@ -74,7 +72,27 @@ pub fn stroke(points: &[Point], width: i32, paint: Paint, within: &Within) -> Ve
     Path::Through(points.to_vec()).rows(width, paint, within)
 }
 
+/// The sine of each 128th of a circle's first quarter, of 16384.
+const SINE: [i32; 33] = [0, 804, 1606, 2404, 3196, 3981, 4756, 5520, 6270, 7005, 7723, 8423, 9102, 9760, 10394, 11003, 11585, 12140, 12665, 13160, 13623, 14053, 14449, 14811, 15137, 15426, 15679, 15893, 16069, 16207, 16305, 16364, 16384];
+
 impl Path {
+    /// The outline of a line, a rectangle, or a polygon.
+    pub fn of(tool: usize, points: &[Point]) -> Self {
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return Path::Through(Vec::new()) };
+        Path::Through(match tool {
+            LINE => vec![first, last],
+            RECTANGLE => vec![first, (last.0, first.1), last, (first.0, last.1), first],
+            _ => points.iter().chain([&first]).copied().collect(),
+        })
+    }
+    /// The outline of an oval that fills a box `w` by `h` with its corner at `(x, y)`. A circle with a pixel as its
+    /// middle is the one that the tool draws.
+    pub fn oval((x, y): Point, (w, h): Point) -> Self {
+        if w == h && w % 2 == 1 { return Path::Round((x + w / 2, y + h / 2), (w / 2).into()); }
+        let sine = |i: usize| match i / 32 % 4 { 0 => SINE[i % 32], 1 => SINE[32 - i % 32], 2 => -SINE[i % 32], _ => -SINE[32 - i % 32] };
+        let on = |from: i32, size: i32, sine: i32| from + ((i64::from(size - 1) * i64::from(16384 + sine) + 16384) / 32768) as i32;
+        Path::Through((0..=128).map(|i| (on(x, w, sine(i + 32)), on(y, h, sine(i)))).collect())
+    }
     fn segments(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
         let dot = (points.len() == 1).then(|| (points[0], points[0]));
         dot.into_iter().chain(points.windows(2).map(|p| (p[0], p[1])))
@@ -98,7 +116,8 @@ impl Path {
         }
         rows
     }
-    fn rows(&self, width: i32, paint: Paint, within: &Within) -> Vec<Row> {
+    /// What a line of that width along it paints.
+    pub fn rows(&self, width: i32, paint: Paint, within: &Within) -> Vec<Row> {
         if paint.thins() { return self.sprayed(width, paint, within); }
         let rows = joined(if width <= 1 { self.thin(within) } else { self.near(width, width, within) });
         if !paint.leaves_specks() { return rows; }
@@ -154,8 +173,10 @@ impl Path {
         all
     }
     /// The rows inside it, its one pixel wide line with them.
-    fn inside(&self, within: &Within) -> Vec<Row> {
-        let mut rows = self.thin(within);
+    pub fn inside(&self, within: &Within) -> Vec<Row> { self.area(self.thin(within), true, within) }
+    /// The rows inside it that a line of that width goes round. A wider one covers all of the thin one that is inside.
+    pub fn inside_of(&self, width: i32, within: &Within) -> Vec<Row> { if width > 1 { self.area(Vec::new(), false, within) } else { self.inside(within) } }
+    fn area(&self, mut rows: Vec<Row>, all: bool, within: &Within) -> Vec<Row> {
         match self {
             Path::Through(points) => {
                 let mut crossings = Vec::new();
@@ -176,9 +197,9 @@ impl Path {
                     }
                 }
             }
-            // The disc's edge is the outline that a thin circle draws.
+            // The edge of the whole disc is the outline that a thin circle draws.
             Path::Round(middle, r) => for y in within.1.clone() {
-                let left = r * r + r - (i64::from(y) - i64::from(middle.1)).pow(2);
+                let left = r * r + if all { *r } else { 0 } - (i64::from(y) - i64::from(middle.1)).pow(2);
                 if left < 0 { continue; }
                 let half = floor_sqrt(left);
                 rows.extend(row(y.into(), i64::from(middle.0) - half, i64::from(middle.0) + half, within));
@@ -199,7 +220,7 @@ fn row(y: i64, from: i64, to: i64, (columns, rows): &Within) -> Option<Row> {
     (y >= rows.start.into() && y < rows.end.into() && from <= to).then(|| (y as i32, from as i32..to as i32 + 1))
 }
 /// Rows in order, those that overlap or touch as one.
-fn joined(mut rows: Vec<Row>) -> Vec<Row> {
+pub fn joined(mut rows: Vec<Row>) -> Vec<Row> {
     rows.sort_unstable_by_key(|(y, x)| (*y, x.start));
     rows.dedup_by(|next, row| {
         let joins = next.0 == row.0 && next.1.start <= row.1.end;
@@ -270,7 +291,47 @@ fn away(a: (i64, i64), b: (i64, i64), p: (i64, i64)) -> i64 {
     let (along, length) = (x * dx + y * dy, dx * dx + dy * dy);
     if along <= 0 { x * x + y * y }
     else if along >= length { (p.0 - b.0).pow(2) + (p.1 - b.1).pow(2) }
-    else { (dx * y - dy * x).pow(2) / length }
+    else {
+        let across = dx * y - dy * x;
+        across.checked_pow(2).map_or_else(|| (i128::from(across).pow(2) / i128::from(length)) as i64, |far| far / length)
+    }
+}
+/// A box: its corner and its size.
+pub type Box2 = (Point, Point);
+/// Where a coordinate of something in one box lies once that is stretched to another, by the first and the length of
+/// each side. Two sides of one length keep every distance.
+pub fn along(p: i32, (from, length): (i32, i32), (to, new): (i32, i32)) -> i32 {
+    if length == new { return p - from + to; }
+    if length <= 1 { return to + new / 2; }
+    let (length, new) = (i64::from(length) - 1, i64::from(new) - 1);
+    to + (2 * i64::from(p - from) * new + length).div_euclid(2 * length) as i32
+}
+/// The rows of a stroke that was made in one box and is stretched, its width with it, to another: each pixel whose
+/// middle, taken back to the first box, the stroke has there.
+pub fn stretched(points: &[Point], width: i32, (from, size): Box2, (to, new): Box2, within: &Within) -> Vec<Row> {
+    // Eighths of a pixel of the first box, doubled: there are 16 of them to a pixel.
+    let back = |t: i32, (f, length): (i32, i32), (t0, new): (i32, i32)| -> i64 {
+        16 * i64::from(f) + if new <= 1 { 8 * i64::from(length - 1) } else { 16 * i64::from(t - t0) * i64::from(length - 1) / i64::from(new - 1) }
+    };
+    let (sides, news) = ([(from.0, size.0), (from.1, size.1)], [(to.0, new.0), (to.1, new.1)]);
+    let mut rows = Vec::new();
+    for (a, b) in Path::segments(points) {
+        let reach = |of: fn(Point) -> i32, i: usize, within: &Range<i32>| {
+            let (low, high) = (of(a).min(of(b)) - width, of(a).max(of(b)) + width);
+            (along(low, sides[i], news[i]) - 1).max(within.start)..(along(high, sides[i], news[i]) + 2).min(within.end)
+        };
+        let (columns, lines) = (reach(|p| p.0, 0, &within.0), reach(|p| p.1, 1, &within.1));
+        let (a, b) = (doubled(a, width), doubled(b, width));
+        let (a, b) = ((8 * a.0, 8 * a.1), (8 * b.0, 8 * b.1));
+        let most = (8 * i64::from(width)).pow(2);
+        for y in lines {
+            let down = back(y, sides[1], news[1]);
+            let mut shown = columns.clone().filter(|&x| away(a, b, (back(x, sides[0], news[0]), down)) <= most);
+            // The part of a row near a line has no gap.
+            if let Some(first) = shown.next() { rows.push((y, first..shown.last().unwrap_or(first) + 1)); }
+        }
+    }
+    joined(rows)
 }
 /// Bresenham's line.
 fn trace(a: Point, b: Point, mut put: impl FnMut(i64, i64)) {

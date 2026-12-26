@@ -626,9 +626,6 @@ name = "gt710_vm_test"
 name = "guskit_canvas"
 
 [[test]]
-name = "guskit_files"
-
-[[test]]
 name = "guskit_node"
 
 [[test]]

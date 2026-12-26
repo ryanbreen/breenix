@@ -3,41 +3,47 @@
 //! the time, computed for the screen and never kept.
 //!
 //! A material is one entry in `MATERIALS` and a function that draws a square tile as a level for
-//! each pixel, one block at a time, in the few pictures that the `FRAMES` moments of a loop show.
+//! each pixel, one block at a time, in the pictures that the `FRAMES` moments of a loop show.
 //! The tile repeats over the canvas without a seam, and the loop over time, and the material's `ramp` gives a level its
 //! color. What an eye would find again in the next tile, bubbles, lies on top, each where the
-//! canvas's own place says. A material knows nothing of the shape it fills.
-use super::{alloc::{boxed::Box, vec::Vec}, textures::{hash, noise_on}, Color};
+//! canvas's own place says; and the tiles of lava are each a quarter or a half of the loop ahead of the one beside
+//! them, so that four in a row differ. A material knows nothing of the shape it fills.
+use super::{alloc::{boxed::Box, collections::BTreeMap, vec::Vec}, textures::{hash, noise_on}, Color};
 use core::ops::RangeInclusive;
 
 pub const LAVA: u8 = 1;
 pub const SLIME: u8 = 2;
 /// The materials, by number less one: 0 on the canvas is a pixel that stays as it is.
 pub const MATERIALS: [Material; 2] = [
-    Material { color: Some([232, 84, 20]), pictures: 64, tile: lava, shows: |frame| ((frame / 2) as usize, (0, 0)), bubbles: false, ramp: &LAVA_RAMP },
-    Material { color: None, pictures: 4, tile: slime, shows: slime_sways, bubbles: true, ramp: &SLIME_RAMP },
+    Material { color: Some([232, 84, 20]), side: LAVA_SIDE, slant: 0, pictures: 256, rough: (64, |p| (p / 4, p / 4 * 4)), few: (4, |p| p / 64), tile: lava, shows: lava_shows, bubbles: false, ramp: &LAVA_RAMP },
+    Material { color: None, side: SLIME_SIDE, slant: SLIME_SLANT, pictures: 16, rough: (4, |p| (p / 8 * 2 + p % 4 / 2, p & 10)), few: (1, |_| 0), tile: slime, shows: slime_sways, bubbles: true, ramp: &SLIME_RAMP },
 ];
-/// The moments of a loop, and how long each shows.
-pub const FRAMES: u32 = 128;
-pub const FRAME_MS: u64 = 33;
-/// The side of a tile, in pixels.
-pub const SIDE: i32 = 512;
-/// How much lower each column of tiles lies than the one to its left, so that no row of the canvas
-/// meets the same part of the tile twice.
-const SLANT: i32 = 192;
-/// The side of a block, the part of a tile that is drawn at once: 64 of them make a tile.
+/// The moments of a loop, and how many of them there are in a second.
+pub const FRAMES: u32 = 256;
+pub const RATE: u32 = 60;
+/// The side of a block, the part of a tile that is drawn at once.
 pub const BLOCK: i32 = 64;
 
 pub struct Material {
     /// Its color whatever the color chosen, for one that has its own.
     color: Option<Color>,
+    /// The side of its tile, in pixels.
+    pub side: i32,
+    /// How much lower each column of tiles lies than the one to its left, so that no row of the canvas
+    /// meets the same part of the tile twice.
+    pub slant: i32,
     /// How many pictures of its tile there are.
     pub pictures: usize,
+    /// How many are enough to move in larger steps; and for each picture the place among those of the one that then
+    /// shows, and its number.
+    pub rough: (usize, fn(usize) -> (usize, usize)),
+    /// How many a moment shows at once, and the place of a picture among them.
+    pub few: (usize, fn(usize) -> usize),
     /// Makes what draws them.
     tile: fn() -> Tile,
-    /// The picture that a moment shows, and how far to the right of a place and below it on that
-    /// picture the pixel lies that the place shows.
-    pub shows: fn(u32) -> (usize, (i32, i32)),
+    /// The picture that a tile of the canvas shows at a moment, and how far to the right of a place and below it on
+    /// that picture the pixel lies that the place shows.
+    pub shows: fn(u32, (i32, i32)) -> (usize, (i32, i32)),
     /// Whether bubbles rise in it.
     pub bubbles: bool,
     /// Each level's strength of 256 of the base color, and what is added to it.
@@ -49,10 +55,10 @@ impl Material {
     pub fn levels(&self) -> usize { self.ramp.len() }
     pub fn tile(&self) -> Tile { (self.tile)() }
     /// The level of each place of the canvas at a moment.
-    pub fn moment(&self, frame: u32) -> impl FnMut(i32, i32) -> u8 {
-        let (picture, (right, down)) = (self.shows)(frame);
+    pub fn moment(&self, frame: u32) -> impl FnMut(i32, i32) -> u8 + use<'_> {
+        let (right, down) = (self.shows)(frame, (0, 0)).1;
         let (mut tile, bubbles) = (self.tile(), self.bubbles);
-        let mut blocks = [const { None }; BLOCKS];
+        let mut blocks: BTreeMap<(usize, usize), Vec<u8>> = BTreeMap::new();
         move |x, y| {
             let bubble = || {
                 let (i, j) = (x.div_euclid(BUBBLES), y.div_euclid(BUBBLES));
@@ -62,12 +68,21 @@ impl Material {
                 })
             };
             bubbles.then(bubble).flatten().unwrap_or_else(|| {
-                let (x, y) = fold(x + right, y + down, 1);
-                let block = (x / BLOCK, y / BLOCK);
-                blocks[number(block)].get_or_insert_with(|| tile(picture, block))[(y % BLOCK * BLOCK + x % BLOCK) as usize]
+                let (of, (x, y)) = self.on_tile(x + right, y + down);
+                let (picture, block) = ((self.shows)(frame, of).0, (x / BLOCK, y / BLOCK));
+                blocks.entry((picture, self.number(block))).or_insert_with(|| tile(picture, block))[(y % BLOCK * BLOCK + x % BLOCK) as usize]
             })
         }
     }
+    /// The tile that a place of the canvas lies on, and where on it.
+    pub fn on_tile(&self, x: i32, y: i32) -> ((i32, i32), (i32, i32)) {
+        let i = x.div_euclid(self.side);
+        let y = y + i * self.slant;
+        ((i, y.div_euclid(self.side)), (x.rem_euclid(self.side), y.rem_euclid(self.side)))
+    }
+    /// How many blocks its tile has, and the number of one of them.
+    pub fn blocks(&self) -> usize { ((self.side / BLOCK) * (self.side / BLOCK)) as usize }
+    pub fn number(&self, (i, j): (i32, i32)) -> usize { (j * (self.side / BLOCK) + i) as usize }
     /// A level's color over `base`.
     pub fn shade(&self, level: u8, base: Color) -> Color {
         let (strength, light) = self.ramp[usize::from(level)];
@@ -93,48 +108,52 @@ fn sin(turn: i32) -> i32 {
     if quarter < 2 { v } else { -v }
 }
 
-/// How many blocks a tile has, and the number of one of them.
-pub const BLOCKS: usize = ((SIDE / BLOCK) * (SIDE / BLOCK)) as usize;
-pub fn number((i, j): (i32, i32)) -> usize { (j * (SIDE / BLOCK) + i) as usize }
 /// Each place of a block, row by row.
 fn places((i, j): (i32, i32)) -> impl Iterator<Item = (i32, i32)> { (j * BLOCK..(j + 1) * BLOCK).flat_map(move |y| (i * BLOCK..(i + 1) * BLOCK).map(move |x| (x, y))) }
-/// Where on the tile the cell `(i, j)` of the canvas lies, of cells `size` pixels wide.
-pub fn fold(i: i32, j: i32, size: i32) -> (i32, i32) {
-    let n = SIDE / size;
-    (i.rem_euclid(n), (j + i.div_euclid(n) * (SLANT / size)).rem_euclid(n))
+/// Noise on a tile with that side and slant, with bumps of `size` pixels, at a place in `parts` of a pixel.
+fn noise((side, slant): (i32, i32), x: i32, y: i32, size: i32, parts: i32, seed: u32) -> i32 {
+    let n = side / size;
+    noise_on(x, y, (size * parts, size * parts), seed, |i, j| (i.rem_euclid(n), (j + i.div_euclid(n) * (slant / size)).rem_euclid(n)))
 }
-/// Noise on the tile, with bumps of `size` pixels, at a place in `parts` of a pixel.
-fn noise(x: i32, y: i32, size: i32, parts: i32, seed: u32) -> i32 { noise_on(x, y, (size * parts, size * parts), seed, |i, j| fold(i, j, size)) }
 /// A moment as 256ths of the loop.
-fn turn(frame: u32) -> i32 { (frame % FRAMES * 256 / FRAMES) as i32 }
+fn turn(frame: u32) -> i32 { (frame % FRAMES) as i32 }
 
+const LAVA_SIDE: i32 = 256;
+/// How far a tile is ahead of the one that the canvas begins with, in 256ths of the loop.
+fn ahead((i, j): (i32, i32)) -> i32 { i * 64 + j * 128 }
+fn lava_shows(frame: u32, tile: (i32, i32)) -> (usize, (i32, i32)) { ((turn(frame) + ahead(tile)).rem_euclid(256) as usize, (0, 0)) }
 /// Dark crust in plates that drift, and between them cracks that glow, brighter and dimmer.
 fn lava() -> Tile {
     const PLATE: i32 = 32;
+    const PLATES: i32 = LAVA_SIDE / PLATE;
+    const BLOCKS: usize = ((LAVA_SIDE / BLOCK) * (LAVA_SIDE / BLOCK)) as usize;
+    let noise = |x, y, size, seed| noise((LAVA_SIDE, 0), x, y, size, 1, seed);
     /// The plates that reach into a block, on each side of it and across.
     const BEYOND: i32 = 2;
     const ACROSS: i32 = BLOCK / PLATE + 2 * BEYOND;
     /// A place, in eighths of a pixel, moved a little so that the cracks wander; the heat that comes
     /// by there, and how rough the crust is.
     struct Spot { x: i32, y: i32, heat: i32, rough: i32 }
-    let spot = |(x, y): (i32, i32)| {
-        let warp = |seed: u32| (noise(x, y, 16, 1, seed) - 128) / 16 + (noise(x, y, 8, 1, seed + 1) - 128) / 32;
-        let rough = noise(x, y, 4, 1, 83) + (hash(x / 2, y / 2, 89) & 63) as i32;
-        Spot { x: (x + warp(67)) * 8, y: (y + warp(71)) * 8, heat: noise(x, y, 32, 1, 79), rough: rough / 40 }
+    let spot = move |(x, y): (i32, i32)| {
+        let warp = |seed: u32| (noise(x, y, 16, seed) - 128) / 16 + (noise(x, y, 8, seed + 1) - 128) / 32;
+        let rough = noise(x, y, 4, 83) + (hash(x / 2, y / 2, 89) & 63) as i32;
+        // The tiles beside this one are ahead of it or behind, and it gets there bit by bit.
+        let heat = noise(x, y, 32, 79) * 2 + (x * 64 + y * 128) / LAVA_SIDE;
+        Spot { x: (x + warp(67)) * 8, y: (y + warp(71)) * 8, heat, rough: rough / 40 }
     };
     let mut spots: [Option<Vec<Spot>>; BLOCKS] = [const { None }; BLOCKS];
     Box::new(move |picture, block| {
-        let turn = turn(picture as u32 * 2);
+        let turn = picture as i32;
         // The plates' middles; each goes round its own small circle.
         let (i, j) = (block.0 * BLOCK / PLATE - BEYOND, block.1 * BLOCK / PLATE - BEYOND);
         let plates: Vec<(i32, i32, i32)> = (j..j + ACROSS).flat_map(|j| (i..i + ACROSS).map(move |i| (i, j))).map(|(i, j)| {
-            let (u, v) = fold(i, j, PLATE);
-            let h = hash(u, v, 73) as i32;
+            let h = hash(i.rem_euclid(PLATES), j.rem_euclid(PLATES), 73) as i32;
+            let turn = turn + ahead((i.div_euclid(PLATES), j.div_euclid(PLATES)));
             let phase = (h >> 10 & 255) + if h >> 18 & 1 == 0 { turn } else { -turn };
             (i * PLATE * 8 + 48 + (h & 31) * 5 + sin(phase + 64) * 34 / 256, j * PLATE * 8 + 48 + (h >> 5 & 31) * 5 + sin(phase) * 34 / 256, h >> 19 & 7)
         }).collect();
         let (crust, top) = (LAVA_CRUST as i32, LAVA_RAMP.len() as i32 - 1);
-        spots[number(block)].get_or_insert_with(|| places(block).map(spot).collect()).iter().map(|spot| {
+        spots[(block.1 * (LAVA_SIDE / BLOCK) + block.0) as usize].get_or_insert_with(|| places(block).map(spot).collect()).iter().map(|spot| {
             let (cx, cy) = (spot.x.div_euclid(PLATE * 8) - i, spot.y.div_euclid(PLATE * 8) - j);
             // The two nearest plates: the crack is where they are equally far.
             let (mut first, mut second, mut plate) = (i32::MAX, i32::MAX, 0);
@@ -147,7 +166,7 @@ fn lava() -> Tile {
             }
             let edge = (second as f32).sqrt() as i32 - (first as f32).sqrt() as i32;
             // A wave of heat that rolls along the cracks widens them as it passes.
-            let glow = 46 + (sin(turn + spot.heat * 2) + 256) * 34 / 512;
+            let glow = 46 + (sin(turn + spot.heat) + 256) * 34 / 512;
             // Each plate has its own shade.
             if edge < glow { (crust + (glow - edge) * (top - crust) / glow) as u8 } else { ((plate + spot.rough) / 2).min(crust - 1) as u8 }
         }).collect()
@@ -163,17 +182,18 @@ const LAVA_RAMP: [(u16, Color); 24] = [
 ];
 
 /// A glossy skin that heaves slowly: swells lit from the upper left, with a gloss where one faces
-/// the light. It sways as a whole, by half pixels: its pictures are the skin half a pixel to the
-/// right, below, and both.
+/// the light. It sways as a whole, by quarters of a pixel: its pictures are the skin up to three of them to the
+/// right and below.
 fn slime() -> Tile {
     /// Where the light comes from, in pixels to the left and above.
     const LIT: i32 = 4;
     const WIDE: i32 = BLOCK + LIT;
     Box::new(|picture, (i, j)| {
-        let (right, down) = (picture as i32 % 2, picture as i32 / 2);
+        let (right, down) = (picture as i32 % 4, picture as i32 / 4);
+        let noise = |x, y, size, seed| noise((SLIME_SIDE, SLIME_SLANT), x, y, size, 4, seed);
         // How high the skin is at each place of the block, and of the edge that the light crosses.
-        let high: Vec<i32> = (j * BLOCK - LIT..(j + 1) * BLOCK).flat_map(|y| (i * BLOCK - LIT..(i + 1) * BLOCK).map(move |x| (x * 2 + right, y * 2 + down)))
-            .map(|(x, y)| noise(x, y, 32, 2, 101) * 2 + noise(x, y, 16, 2, 103)).collect();
+        let high: Vec<i32> = (j * BLOCK - LIT..(j + 1) * BLOCK).flat_map(|y| (i * BLOCK - LIT..(i + 1) * BLOCK).map(move |x| (x * 4 + right, y * 4 + down)))
+            .map(|(x, y)| noise(x, y, 32, 101) * 2 + noise(x, y, 16, 103)).collect();
         (LIT..WIDE).flat_map(|y| (LIT..WIDE).map(move |x| (x, y))).map(|(x, y)| {
             let here = high[(y * WIDE + x) as usize];
             let slope = here - high[((y - LIT) * WIDE + x - LIT) as usize];
@@ -182,11 +202,13 @@ fn slime() -> Tile {
         }).collect()
     })
 }
-fn slime_sways(frame: u32) -> (usize, (i32, i32)) {
-    // Half pixels, of a circle ten pixels wide.
-    let by = |turn: i32| (sin(turn) * 10 + 128).div_euclid(256);
+const SLIME_SIDE: i32 = 512;
+const SLIME_SLANT: i32 = 192;
+fn slime_sways(frame: u32, _: (i32, i32)) -> (usize, (i32, i32)) {
+    // Quarters of a pixel, of a circle ten pixels wide.
+    let by = |turn: i32| (sin(turn) * 20 + 128).div_euclid(256);
     let (right, down) = (by(turn(frame)), by(turn(frame) + 64));
-    ((right.rem_euclid(2) + down.rem_euclid(2) * 2) as usize, (right.div_euclid(2), down.div_euclid(2)))
+    ((right.rem_euclid(4) + down.rem_euclid(4) * 4) as usize, (right.div_euclid(4), down.div_euclid(4)))
 }
 
 /// The cells that a canvas has at most one bubble in each, by the side of one.

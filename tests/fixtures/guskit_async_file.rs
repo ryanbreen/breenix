@@ -2,6 +2,7 @@
 use std::{path::{Path,PathBuf}, sync::{Mutex,Condvar}};
 #[allow(dead_code)] #[path="CANVAS_PATH"] mod canvas;
 #[path="FILES_PATH"] mod files;
+// SCENE
 mod libbreenix {
     #[allow(dead_code)] #[path="ATOMIC_PATH"] pub mod atomic_file;
     pub mod input {pub mod abi {pub fn advance_watermark(_:u64,serial:u64)->u64 {serial}}}
@@ -34,11 +35,11 @@ impl Jiggle {fn wake(&self,_:Instant)->Option<std::time::Duration> {None}}
 use std::time::Instant;
 struct App {
     living:Living,jiggle:Jiggle,
-    width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
+    width:usize,height:usize,history:History<Drawing>,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
     // FILE_IO_FIELD
 }
 impl App {
-    fn canvas(&self)->&Canvas {self.history.canvas()}
+    fn canvas(&self)->&Drawing {self.history.canvas()}
     fn dirty(&self)->bool {self.canvas().digest()!=self.clean}
     // FILE_METHODS
 }
@@ -89,11 +90,11 @@ fn scenario(open:bool,save_as:bool) {
     let _guard=TEST.lock().unwrap_or_else(|e|e.into_inner());
     *OBS.lock().unwrap()=Observation::default();
     let dir=std::env::temp_dir().join(format!("guskit-async-{}-{open}-{save_as}",std::process::id()));std::fs::create_dir(&dir).unwrap();
-    let path=dir.join("drawing.png");let mut image=Canvas::new(8,6);image.pencil(&[(7,5)],[12,34,56]);
+    let path=dir.join("drawing.png");let mut image=Canvas::new(8,6);image.pencil(&[(7,5)],[12,34,56]);let image=Drawing::from(image);
     let encoded=files::encode("drawing.png",&image,8,6).unwrap();std::fs::write(&path,&encoded).unwrap();
     let expected=image.digest();
     let ui=std::thread::spawn(move || {
-        let blank=Canvas::new(8,6);
+        let blank=Drawing::new(8,6);
         let mut app=App{living:Living::default(),jiggle:Jiggle,width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };

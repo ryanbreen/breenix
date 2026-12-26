@@ -39,7 +39,8 @@ unsaved changes. When that happens after the old drawing was renamed, the messag
 A version keeps its name's characters except those a share or a Mac refuses, which become "-".
 
 A PNG keeps lava and slime moving, and a BMP keeps them as a still picture
-([Textures in Gus Kit](guskit-textures.md)).
+([Textures in Gus Kit](guskit-textures.md)). A PNG also keeps the shapes, so that they can still be selected when it is
+opened again ([Selecting, moving, and resizing](guskit-select.md#in-a-file)).
 
 ## A drawing nobody saved
 
