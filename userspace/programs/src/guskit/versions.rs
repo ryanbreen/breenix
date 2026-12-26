@@ -1,6 +1,6 @@
 //! Nothing drawn is lost: a drawing that a save replaces goes into a folder "Gus Kit Versions"
-//! beside it first, and a file that came or changed since the question is not replaced. The
-//! program never removes anything from these folders.
+//! beside it first, unless it is this window's own last save, and a file that came or changed
+//! since the save looked is not replaced. The program never removes a version.
 use super::no_replace::rename_no_replace;
 use libbreenix::atomic_file::Operations;
 use std::fs;
@@ -86,7 +86,7 @@ impl Stat {
     pub fn seen(self) -> Seen { Seen::Listed { size: self.size, modified: Some(self.modified.0) } }
 }
 
-/// What the user agreed to replace.
+/// The file a save may replace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
     /// The file whose bytes have this SHA-256.
@@ -103,30 +103,39 @@ impl Seen {
     }
 }
 
-/// Puts a finished temporary file at its name. A file there that the user did not agree to
-/// replace stays, and `taken` says so; the one they did moves to its versions folder first.
+/// Puts a finished temporary file at its name. A file there that is not the `seen` one stays, and
+/// `taken` says so. The seen one moves to its versions folder first if `keep`; else it moves aside
+/// under a version's name in its own folder, and goes once the new file is there.
 pub struct Publish<O> {
     inner: O,
     seen: Option<Seen>,
+    pub keep: bool,
     when: String,
+    /// The replaced file that no version is kept of.
+    aside: Option<PathBuf>,
     pub taken: bool,
 }
 impl<O: Operations> Publish<O> {
-    pub fn new(inner: O, seen: Option<Seen>, when: String) -> Self { Self { inner, seen, when, taken: false } }
+    pub fn new(inner: O, seen: Option<Seen>, when: String) -> Self {
+        Self { inner, seen, keep: true, when, aside: None, taken: false }
+    }
 
-    /// Move the old drawing to its versions folder and return where it is, or `None` if no file is
-    /// there any more.
-    fn keep_old(&mut self, path: &Path, seen: &Seen) -> io::Result<Option<PathBuf>> {
+    /// Move the old drawing away and return where it is, or `None` if no file is there any more.
+    pub fn move_old(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
+        let Some(seen) = self.seen.take() else { return Ok(None) };
         let stat = match Stat::of(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             stat => stat?,
         };
         if !seen.matches(path, stat)? { return Err(self.refuse()); }
-        let folder = beside(path);
-        let kept = |e: io::Error| io::Error::new(e.kind(), format!("the drawing there could not be kept in {FOLDER}: {e}"));
-        match fs::create_dir(&folder) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(kept(e)),
-            _ => {}
+        let folder = if self.keep { beside(path) } else { directory(path).into() };
+        let what = if self.keep { format!("kept in {FOLDER}") } else { "moved aside".into() };
+        let kept = |e: io::Error| io::Error::new(e.kind(), format!("the drawing there could not be {what}: {e}"));
+        if self.keep {
+            match fs::create_dir(&folder) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(kept(e)),
+                _ => {}
+            }
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         for name in version_names(&name, &self.when) {
@@ -137,9 +146,11 @@ impl<O: Operations> Publish<O> {
                 moved => moved.map_err(kept)?,
             }
             // Another machine's save can land between the look and the move: it was not agreed to.
-            match Stat::of(&version) {
-                Ok(moved) if moved == stat => {}
-                Ok(_) => { put_back(&version, path)?; return Err(self.refuse()); }
+            // A file that is not kept has to hold what was seen, whatever its size and time say.
+            let same = Stat::of(&version).and_then(|moved| Ok(moved == stat && (self.keep || seen.matches(&version, moved)?)));
+            match same {
+                Ok(true) => {}
+                Ok(false) => { put_back(&version, path)?; return Err(self.refuse()); }
                 Err(e) => { put_back(&version, path)?; return Err(kept(e)); }
             }
             if let Err(e) = self.inner.sync_dir(&folder) { put_back(&version, path)?; return Err(kept(e)); }
@@ -173,14 +184,19 @@ impl<O: Operations> Operations for Publish<O> {
     fn write(&mut self, file: &mut Self::File, bytes: &[u8]) -> io::Result<usize> { self.inner.write(file, bytes) }
     fn sync_file(&mut self, file: &Self::File) -> io::Result<()> { self.inner.sync_file(file) }
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        let old = match self.seen.take() { Some(seen) => self.keep_old(to, &seen)?, None => None };
+        let old = self.move_old(to)?;
         match rename_no_replace(from, to) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(self.refuse()),
             Err(e) => { if let Some(old) = old { put_back(&old, to)?; } Err(e) }
-            Ok(()) => Ok(()),
+            Ok(()) => { if !self.keep { self.aside = old; } Ok(()) }
         }
     }
-    fn sync_dir(&mut self, dir: &Path) -> io::Result<()> { self.inner.sync_dir(dir) }
+    fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
+        self.inner.sync_dir(dir)?;
+        // The drawing is saved. An old one that cannot go stays under its version's name.
+        if let Some(old) = self.aside.take() { let _ = fs::remove_file(old); }
+        Ok(())
+    }
     fn remove_temp(&mut self, path: &Path) -> io::Result<()> { self.inner.remove_temp(path) }
 }
 

@@ -162,7 +162,11 @@ struct App {
     confirm: Option<unsaved::Question>,
     /// The palette's buttons, the colour well's popover, and the tooltip.
     panel: Panel,
-    file: Option<PathBuf>, message: String, picker: Option<FilePicker>, picking: Picking,
+    file: Option<PathBuf>,
+    /// What `file` held when this window last opened or saved it: Save over that asks nothing. A
+    /// session that ends leaves the drawing and its file as they are, so this stays too.
+    known: Option<file_io::Known>,
+    message: String, picker: Option<FilePicker>, picking: Picking,
     file_io: file_io::State,
     /// Save's question about another file at the drawing's name, and that name.
     asking: Option<(Dialog, PathBuf)>,
@@ -271,6 +275,8 @@ impl App {
         if let Some(image) = session.core.model.cleared.take() {
             if image.digest() != self.clean { self.keeper.keep(&image, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
+            // The file holds the drawing that was cleared: a save of the new one asks.
+            self.known = None;
         }
         if ended { self.keep(); }
     }
@@ -324,7 +330,7 @@ impl App {
                     session.core.model.cleared = None;
                 } else { self.history.push(blank); }
                 self.keeper.next_drawing();
-                self.file = None; self.stroke = None; self.message.clear();
+                self.file = None; self.known = None; self.stroke = None; self.message.clear();
                 self.layout.scroll.set_offset(0, 0);
             }
             unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
@@ -481,6 +487,7 @@ impl App {
             self.keep();
             self.keeper.next_drawing();
             self.file = None;
+            self.known = None;
         }
         self.session = Some(session); self.cursors = Cursors::default(); self.session_dialog = None; self.message.clear();
     }
@@ -490,7 +497,8 @@ impl App {
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: Option<PathBuf>, over: Over) {
-        self.request_file(file_io::Request::Save { path, image: self.canvas().clone(), width: self.width, height: self.height, over });
+        let known = self.known.filter(|_| path == self.file);
+        self.request_file(file_io::Request::Save { path, image: self.canvas().clone(), width: self.width, height: self.height, over, known });
     }
     fn save(&mut self) {
         self.picked = false;
@@ -532,8 +540,8 @@ impl App {
     }
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
-            Ok(file_io::Completion::Saved { path, clean }) => { self.clean = clean; self.file = Some(path); self.message = SAVED.into(); }
-            Ok(file_io::Completion::Opened { path, mut image, message }) => {
+            Ok(file_io::Completion::Saved { path, clean, known }) => { self.clean = clean; self.file = Some(path); self.known = Some(known); self.message = SAVED.into(); }
+            Ok(file_io::Completion::Opened { path, mut image, message, known }) => {
                 self.keep();
                 self.keeper.next_drawing();
                 let (width, height) = image.dimensions();
@@ -541,7 +549,7 @@ impl App {
                 image.grow(self.width, self.height);
                 self.history.grow(self.width, self.height);
                 self.clean = image.digest(); self.history.push(image);
-                self.file = Some(path); self.message = message;
+                self.file = Some(path); self.known = Some(known); self.message = message;
                 self.layout.scroll.set_offset(0, 0);
             }
             Ok(file_io::Completion::Exists { path, seen }) => self.ask_replace(path, seen),
@@ -1051,7 +1059,7 @@ fn main() {
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(Path::new(std::ffi::OsStr::from_bytes(&breengel::folders::home())).join(versions::FOLDER)) };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::new(Path::new(std::ffi::OsStr::from_bytes(&breengel::folders::home())).join(versions::FOLDER)) };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -1195,7 +1203,7 @@ mod tests {
         App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:None,quit:false,panel:Panel::new(&smallest(scale)),file:None,
-            message:String::new(),picker:None,picking:Picking::default(),
+            known:None,message:String::new(),picker:None,picking:Picking::default(),
             palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() }
     }
 
@@ -1654,7 +1662,7 @@ mod tests {
             let image = Canvas::new(20, 20);
             let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-                confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
+                confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
             app.action(JOIN_SESSION);
             assert!(app.session_dialog.is_none(), "a pending join still owns its session");
@@ -1682,7 +1690,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // A press at the centre of a field's published (device) bounds focuses that field.
@@ -1708,7 +1716,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // bwm sends KeyPress, Text and KeyRelease for a physical printable key.
@@ -1737,7 +1745,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // App::type_text sends one TEXT source (libuitest app.rs/pointer_live.rs).
@@ -1803,7 +1811,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (1600, 1200), layout: Layout::new(2, 1600, 1200), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
         (app, menu())
     }
@@ -1904,6 +1912,79 @@ mod tests {
         let kept: Vec<_> = std::fs::read_dir(dir.join(versions::FOLDER)).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
         assert_eq!(kept, [b"theirs"]);
         assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Save over the file this window opened or saved asks nothing while the file holds that, and
+    /// keeps the opened drawing among the versions, once for each time it is opened. A file somebody
+    /// else saved, another drawing's file, and somebody else's new drawing in a session ask.
+    #[test]
+    fn save_over_its_own_file_asks_nothing_and_keeps_the_opened_drawing_once() {
+        let dir = std::env::temp_dir().join(format!("guskit-own-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, other) = (dir.join("cat.png"), dir.join("dog.png"));
+        let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
+        // Each stroke is a pixel no other has drawn.
+        let mut drawn = 0;
+        let mut draw = |app: &mut App| { drawn += 1; app.stroke = Some(vec![(drawn % 8, drawn / 8)]); app.finish_stroke(); };
+        let save = |app: &mut App| { app.action(SAVE); finish(app); app.asking.is_none() && !app.dirty() };
+        let names = |dir: &Path| { let mut n: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); n.sort(); n };
+        let versions = || names(&dir.join(versions::FOLDER)).len();
+        let holds = |path: &Path, app: &App| {
+            let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(path.into()).run() else { panic!("{path:?}") };
+            image.digest() == app.canvas().digest()
+        };
+
+        let (mut app, _) = unsaved_app(path.clone());
+        assert!(save(&mut app));
+        for _ in 0..3 {
+            draw(&mut app);
+            assert!(save(&mut app), "a save over our own save asked");
+            assert_eq!((names(&dir), holds(&path, &app)), (vec!["cat.png".to_owned()], true));
+        }
+
+        for opened in 1..3 {
+            let before = std::fs::read(&path).unwrap();
+            app.open_file(path.clone());
+            finish(&mut app);
+            assert!(save(&mut app), "the opened drawing, unchanged");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            for _ in 0..2 {
+                draw(&mut app);
+                assert!(save(&mut app), "a save over the opened file asked");
+                assert_eq!((versions(), names(&dir).len(), holds(&path, &app)), (opened, 2, true));
+            }
+            let kept: Vec<_> = names(&dir.join(versions::FOLDER)).iter().map(|n| std::fs::read(dir.join(versions::FOLDER).join(n)).unwrap()).collect();
+            assert!(kept.contains(&before), "the opened drawing was not kept");
+        }
+
+        // Somebody else saves there; Cancel, and the next save asks again.
+        let ours = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"theirs").unwrap();
+        draw(&mut app);
+        for _ in 0..2 {
+            assert!(!save(&mut app));
+            app.answer(DialogEvent::Chose(replace::CANCEL));
+        }
+        assert_eq!((std::fs::read(&path).unwrap(), versions()), (b"theirs".to_vec(), 2));
+
+        // Another drawing's file asks, also when it holds the bytes this one's file held.
+        std::fs::write(&path, &ours).unwrap();
+        std::fs::write(&other, &ours).unwrap();
+        app.save_named(other.clone(), Over::Ask);
+        finish(&mut app);
+        assert!(app.asking.is_some() && std::fs::read(&other).unwrap() == ours);
+        app.answer(DialogEvent::Chose(replace::CANCEL));
+        assert!(save(&mut app), "its own file is as it was");
+
+        // Somebody in the session begins a new drawing: the file holds the old one.
+        let mut core = collab::Core::host("Host", app.canvas().clone(), 8, 8);
+        core.submit(DrawOp::Clear);
+        core.submit(DrawOp::Pencil { x0: 1, y0: 5, x1: 1, y1: 5, color: [0; 3] });
+        app.attach_session(collab::session_fixture(core), true);
+        app.keep_session();
+        assert!(!save(&mut app), "the new drawing took the old one's file");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2039,7 +2120,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         // The main loop's work between events: the picker's folder reads, then the file write.
         let settle = |app: &mut App| {
@@ -2132,7 +2213,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,known:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,cursors:Cursors::default(),tree_stale:true,session_dialog:None,file_io:file_io::State::default(),asking:None,picked:false,seen:None,keeper:Keeper::default() };
         let mut menu = menu();
         let l = app.layout;
         let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);

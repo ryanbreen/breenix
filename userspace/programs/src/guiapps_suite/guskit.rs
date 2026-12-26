@@ -269,7 +269,6 @@ pub fn save_fails_cleanly() -> CaseResult {
     stroke(&mut t, 10)?;
     t.wait_node("status", |v| v["dirty"] == true)?;
     t.key(31, &[Modifier::Ctrl])?;
-    replace(&mut t)?;
     t.wait_node("status", |v| v["dirty"] == true && v["message"].as_str().is_some_and(|s| !s.is_empty() && s != "Saved"))?;
     if std::fs::read(FILE).map_err(|e| e.to_string())? != PNG { return Err("failed save changed PNG".into()); }
     for entry in std::fs::read_dir(DIR).map_err(|e| e.to_string())? {
@@ -334,7 +333,7 @@ fn save_as(t: &mut App, path: &str) -> Result<(), String> {
 }
 
 /// What a save does when another machine saved on the share: it asks, keeps both by default, and
-/// replaces only the file it asked about, which goes among the versions.
+/// replaces only the file it asked about, which goes among the versions. Over our own it asks nothing.
 fn smb_questions(t: &mut App, dir: &str) -> Result<(), String> {
     let read = |path: &str| std::fs::read(path).map_err(|e| e.to_string());
     let write = |path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string());
@@ -365,6 +364,14 @@ fn smb_questions(t: &mut App, dir: &str) -> Result<(), String> {
     let name = kept.first().and_then(|n| n.to_str()).unwrap_or_default();
     if kept.len() != 1 || !name.starts_with("cat 2 (") || !name.ends_with(").png") { return Err(format!("unexpected versions: {kept:?}")); }
     if read(&second)? != ours || read(&format!("{versions}/{name}"))? != theirs { return Err("the replaced drawing was not kept".into()); }
+    // Nobody else saved since: a save over our own asks nothing, and leaves no other file.
+    let names = directory_names(dir)?;
+    stroke(t, 20)?;
+    t.wait_node("status", |v| v["dirty"] == true)?;
+    t.key(31, &[Modifier::Ctrl])?;
+    t.wait_node("status", |v| v["file"] == second && v["dirty"] == false && v["message"] == "Saved")?;
+    if read(&second)? == ours { return Err("the save over our own drawing wrote nothing".into()); }
+    if directory_names(dir)? != names || directory_names(&versions)? != kept { return Err("the save over our own drawing left another file".into()); }
     Ok(())
 }
 
@@ -433,7 +440,6 @@ pub fn smb_save_fails_cleanly() -> CaseResult {
     image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
     t.key(31, &[Modifier::Ctrl])?;
-    replace(&mut t)?;
     t.wait_node("status", |v| v["file"] == FILE && v["dirty"] == true && v["message"].as_str().is_some_and(|s| !s.is_empty() && s != "Saved"))?;
     expect(&mut t, &image)?;
     if directory_names("/mnt/guskit-ro")? != names { return Err("read-only save changed directory entries".into()); }
@@ -552,9 +558,6 @@ pub fn smb_share_gone() -> CaseResult {
         Ok(())
     });
     phase("interrupted-save-begin");
-    t.key(31, &[Modifier::Ctrl])?;
-    t.wait_node("replace", |_| true)?;
-    t.key(15, &[])?;
     save_flow::finish(&mut t,
         || watcher.join().map_err(|_| "save interruption watcher panicked")?,
         || restart.0 = None,
