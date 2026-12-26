@@ -2748,7 +2748,8 @@ Probe and the suite panels are covered by `breengel/panel`.
   admission shows up as a submitted id with no answer. Undo reverts the issuing peer's newest operation by
   replaying the admitted history without it, and a peer cannot undo another peer's operation. Each peer's
   output queue is bounded at 1 MiB. A full queue disconnects that peer with a stated reason, and the others
-  continue. A reconnecting peer gets a full resync, and its unanswered ids are answered `refused(disconnected)`.
+  continue. Cursors and strokes in progress travel beside this log: only the newest of each peer waits, behind the
+  operations, and none is replayed ([guskit-sharing.md](guskit-sharing.md)). A reconnecting peer gets a full resync, and its unanswered ids are answered `refused(disconnected)`.
   The host publishes its operation log, queue sizes and its `partial-writes` and `eagain` counts in its tree.
 - **bcheck.** The child supervision core (fork, deadline, process-group kill, wait-status decoding,
   exec-error pipe, bounded output capture) is extracted from `libbreenix::suite` into a shared crate used by
@@ -3009,7 +3010,7 @@ operation lost before admission cannot drop out of the expectation.
 - `open` — Opening an image on one peer replaces every peer's canvas.
 - `undo` — Undo on one peer reverts that peer's newest operation on every peer.
 - `undo-ownership` — A peer cannot undo another peer's operation.
-- `remote-cursor` — Each peer shows the others' cursors at their positions.
+- `remote-cursor` — Each peer shows the others' cursors at their positions (checked in `stroke-both-ways`).
 - `peer-leaves` — When a peer leaves, the host keeps running and the others are told.
 - `host-leaves` — When the host leaves, the peers say they are disconnected.
 - `short-send` — With `short-send` forcing one partial send, the host's `partial-writes` count rises by exactly 1, sends the rest, and the peer receives the operation whole and once.

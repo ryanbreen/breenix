@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from guskit_layout_test import ROOT, source
+from guskit_layout_test import LABEL_SIZE, ROOT, source, strokes
 from gt710_gr_live_unwind_test import item
 
 
@@ -48,6 +48,7 @@ class FrameRepair(unittest.TestCase):
             && self.clips.iter().all(|r| (x as i32)>=r.x && (y as i32)>=r.y
                 && (x as i32)<r.x+r.w && (y as i32)<r.y+r.h) {''')
         code = code.replace('f.pixels[py as usize*f.width+px as usize]=c', 'f.put_pixel(px as usize,py as usize,c)')
+        code = strokes(code, app) + LABEL_SIZE
         code += (ROOT / 'tests/fixtures/guskit_frame_repair.rs').read_text()
         with tempfile.TemporaryDirectory(prefix='guskit-frame-repair-') as tmp:
             path = Path(tmp)

@@ -6,40 +6,38 @@
 //! buttons, the popover's panel, and the tooltip (`super::panel`); the colour well, the hue and
 //! saturation picker, and the swatches are Gus Kit's own, from the same values.
 use super::{
-    chrome, draw_label, layout, libgfx, node, shapes, App, CachedFont, Canvas, Clip,
-    Color, MenuBar, Point, Radius, Rect, Surface, Theme,
+    chrome, cursors::{overlap, LABEL_SIZE}, draw_label, libgfx, node, shapes, stroke::Stroke, union, App, CachedFont,
+    Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Theme,
 };
 
 impl App {
     pub(super) fn color(&self) -> [u8; 3] { self.selected_color.unwrap_or_else(|| node::hsv_to_rgb(self.hue, self.sat, self.val)) }
-    pub(super) fn stroke_bounds(&self) -> Option<Clip> {
-        let points = self.stroke.as_ref()?;
-        let &(x, y) = points.first()?;
-        // Fill can reach the whole connected component. Circle is centred on
-        // the press; the L1 radius conservatively bounds its Euclidean radius.
-        if self.tool == 5 { return Some(Clip::new(0, 0, self.width as i32, self.height as i32)); }
-        let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
-        for &(x, y) in points { x0=x0.min(x); y0=y0.min(y); x1=x1.max(x); y1=y1.max(y); }
-        if self.tool == 4 {
-            let &(last_x, last_y) = points.last()?;
-            let radius = (last_x-x).abs() + (last_y-y).abs();
-            (x0,y0,x1,y1)=(x-radius,y-radius,x+radius,y+radius);
-        }
-        let radius = if matches!(self.tool, 1 | 6) { layout::BRUSH_RADII[self.size] } else { 0 };
-        x0=(x0-radius).max(0); y0=(y0-radius).max(0);
-        x1=(x1+radius+1).min(self.width as i32); y1=(y1+radius+1).min(self.height as i32);
-        (x1>x0 && y1>y0).then_some(Clip::new(x0,y0,x1-x0,y1-y0))
-    }
-    pub(super) fn draw_stroke(&self, image: &mut Canvas, points: &[Point]) {
-        let Some(&last) = points.last() else { return };
-        let color = self.color();
-        let radius = match self.size { 0 => Radius::Small, 1 => Radius::Medium, _ => Radius::Large };
-        match self.tool {
-            0 => image.pencil(points, color), 1 => image.brush(points, radius, color),
-            2 => image.line(points[0], last, color), 3 => image.rectangle(points[0], last, color),
-            4 => image.circle(points[0], last, color), 5 => image.fill(points[0], color),
-            _ => image.erase(points, radius),
-        }
+    /// The user's own stroke through `points`, with the tool, size, and color chosen now.
+    pub(super) fn stroke_of<'a>(&self, points: &'a [Point]) -> Stroke<'a> { Stroke { tool: self.tool, size: self.size, color: self.color(), points } }
+    pub(super) fn stroke_bounds(&self) -> Option<Clip> { self.stroke_of(self.stroke.as_ref()?).bounds((self.width, self.height)) }
+    pub(super) fn draw_stroke(&self, image: &mut Canvas, points: &[Point]) { self.stroke_of(points).draw(image); }
+    /// Draw the strokes in progress over the image, which has its first pixel at `(x, y)`: the
+    /// others' and then the user's own, as far as the frame's damage reaches.
+    fn draw_strokes(&self, fb: &mut Surface, (x, y): (i32, i32)) {
+        let (image, s) = (self.canvas(), self.layout.scale);
+        let size = image.dimensions();
+        let damaged = self.damage.map_or(Clip::new(0, 0, size.0 as i32, size.1 as i32), |d| {
+            let (x0, y0) = ((d.x - x).div_euclid(s), (d.y - y).div_euclid(s));
+            Clip::new(x0, y0, (d.x + d.w - x).div_euclid(s) + 1 - x0, (d.y + d.h - y).div_euclid(s) + 1 - y0)
+        });
+        let strokes: Vec<Stroke> = self.cursors.strokes().chain(self.stroke.as_deref().map(|points| self.stroke_of(points))).collect();
+        let area = strokes.iter().filter_map(|stroke| {
+            let bounds = stroke.bounds(size)?;
+            // What a fill reaches can depend on any pixel of the image.
+            let part = if stroke.tool == 5 { bounds } else { overlap(bounds, damaged) };
+            (!part.is_empty()).then_some(part)
+        }).reduce(union);
+        let Some(area) = area else { return };
+        let before = image.region(area.x as usize, area.y as usize, area.w as usize, area.h as usize);
+        let mut patch = before.clone();
+        for stroke in &strokes { stroke.draw_on(&mut patch, area); }
+        patch.render_changes(&before, |px, py, width, c| shapes::fill_rect(fb,
+            x + (area.x + px as i32) * s, y + (area.y + py as i32) * s, width as i32 * s, s, rgb(c)));
     }
 }
 
@@ -153,14 +151,8 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     }
     fb.push_clip(clip(view));
     libgfx::blit::blit_scaled(fb, &app.canvas_surface.as_ref().expect("canvas rendered above").1, r.x, r.y, l.scale);
-    if let Some(bounds) = app.stroke_bounds() {
-        let mut patch = app.canvas().region(bounds.x as usize, bounds.y as usize, bounds.w as usize, bounds.h as usize);
-        let points: Vec<_> = app.stroke.as_ref().expect("preview bounds require a stroke").iter()
-            .map(|&(x,y)| (x-bounds.x,y-bounds.y)).collect();
-        app.draw_stroke(&mut patch, &points);
-        patch.render_runs(|x,y,width,c| shapes::fill_rect(fb,
-            r.x+(bounds.x+x as i32)*l.scale,r.y+(bounds.y+y as i32)*l.scale,width as i32*l.scale,l.scale,rgb(c)));
-    }
+    app.draw_strokes(fb, (r.x, r.y));
+    app.cursors.draw(fb, app.canvas(), |fb, name, x, row, color| { draw_label(fb, font.as_mut(), LABEL_SIZE, name, x, row, color); });
     fb.pop_clip();
     app.draw_bars(fb, theme);
     // The status row names the image, then says what last happened to it.

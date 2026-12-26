@@ -1,10 +1,10 @@
 //! Gus Kit's sequenced canvas and bounded session driver.
 use super::canvas::{Canvas, Point, Radius};
 use libcollab::{
-    host::{Event, HostCore, Output},
+    host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
     queue::{OutputQueues, Transport, SYNC_LOW_WATER},
-    wire::{self, DrawOp, Message},
+    wire::{self, DrawOp, Message, Presence, MAX_POINTS},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -12,6 +12,10 @@ pub struct Model {
     pub role: &'static str,
     pub name: String,
     pub peers: BTreeMap<u8, String>,
+    /// Where the others point and what they are drawing, by the newest each of them sent.
+    pub pointers: BTreeMap<u8, Presence>,
+    /// Whose `pointers` came since the app last took them.
+    pub moved: BTreeSet<u8>,
     pub state: &'static str,
     pub reason: Option<String>,
     pub submitted: Vec<u32>,
@@ -30,6 +34,8 @@ impl Model {
             role,
             name: name.into(),
             peers: BTreeMap::new(),
+            pointers: BTreeMap::new(),
+            moved: BTreeSet::new(),
             state: if role == "host" {
                 "connected"
             } else {
@@ -84,7 +90,16 @@ impl Model {
                         .insert(*peer, String::from_utf8_lossy(name).into_owned());
                 }
             }
+            // It is no part of the drawing, so the log below never has it.
+            Message::Presence { peer, presence } => {
+                if self.peers.contains_key(peer) && presence.valid(self.width, self.height) {
+                    self.pointers.insert(*peer, presence.clone());
+                    self.moved.insert(*peer);
+                }
+                return Ok(());
+            }
             Message::PeerLeft { peer, .. } => {
+                self.pointers.remove(peer);
                 let name = self
                     .peers
                     .remove(peer)
@@ -92,7 +107,9 @@ impl Model {
                 self.status = format!("{name} left");
             }
             Message::JoinRefused { reason } => {
-                self.disconnect(&String::from_utf8_lossy(reason));
+                let reason = String::from_utf8_lossy(reason);
+                // All that a host with the first version says.
+                self.disconnect(if reason == "version" { "the host needs the newer Gus Kit" } else { &reason });
                 return Ok(());
             }
             Message::Bye => {
@@ -139,6 +156,7 @@ impl Model {
         self.state = "disconnected";
         self.reason = Some(reason.into());
         self.status = format!("disconnected: {reason}");
+        self.pointers.clear();
         self.peer.disconnect();
     }
 }
@@ -218,6 +236,13 @@ fn draw(c: &mut Canvas, op: &DrawOp) {
         DrawOp::Clear => c.pixels_mut().fill(255),
         DrawOp::Undo => {}
     }
+}
+/// A stroke in progress as it travels: a shape is its two ends, and one with more points than a
+/// message carries leaves some out.
+pub fn in_progress(tool: usize, points: &[Point]) -> Vec<(i16, i16)> {
+    let Some((&last, path)) = points.split_last() else { return Vec::new() };
+    let step = if (2..=5).contains(&tool) { path.len().max(1) } else { points.len().div_ceil(MAX_POINTS - 1) };
+    path.iter().step_by(step).chain([&last]).map(|&(x, y)| (x as i16, y as i16)).collect()
 }
 /// Convert a completed gesture to wire operations, one per polyline segment.
 pub fn stroke(tool: usize, size: usize, color: [u8; 3], points: &[Point]) -> Vec<DrawOp> {
@@ -340,7 +365,7 @@ impl Core {
             .enqueue(
                 1,
                 &wire::encode(&Message::Hello {
-                    version: 1,
+                    version: VERSION,
                     name: name.as_bytes().to_vec(),
                 })
                 .expect("bounded name"),
@@ -398,6 +423,17 @@ impl Core {
         }
         id
     }
+    /// Tell the others where this user points and what is being drawn. It goes when the network
+    /// takes it, unless a newer one is there by then.
+    pub fn show(&mut self, presence: Presence) {
+        if let Some(host) = &self.host {
+            let out = host.presence(presence);
+            self.outputs(out);
+        } else if let (Some(peer), "connected") = (self.model.id, self.model.state) {
+            let frame = wire::encode(&Message::Presence { peer, presence }).expect("bounded presence");
+            self.queues.presence(1, peer, frame);
+        }
+    }
     pub fn receive(&mut self, conn: u32, bytes: &[u8]) {
         if let Some(host) = &mut self.host {
             let out = host.bytes(conn, bytes);
@@ -408,6 +444,13 @@ impl Core {
                 match wire::decode(&self.input) {
                     Ok(Some((msg, used))) => {
                         self.input.drain(..used);
+                        match msg {
+                            Message::Seen { peer } => self.queues.seen(conn, peer),
+                            Message::Presence { peer, .. } => {
+                                self.enqueue(conn, &wire::encode(&Message::Seen { peer }).expect("one byte"));
+                            }
+                            _ => {}
+                        }
                         if let Err(reason) = self.model.receive(msg) {
                             self.closed(conn, reason);
                             break;
@@ -450,6 +493,18 @@ impl Core {
                         self.drop_connection(conn, reason, &mut pending);
                     }
                 }
+                // Somebody who is still being sent the drawing is shown the pointers after it.
+                Output::Presence { conn, peer, data } => {
+                    if !self.pending_drawing(conn) {
+                        self.queues.presence(conn, peer, data);
+                    }
+                }
+                Output::Seen { conn, peer } => self.queues.seen(conn, peer),
+                Output::Event(Event::Presence { peer, presence }) => {
+                    self.model
+                        .receive(Message::Presence { peer, presence })
+                        .expect("checked presence");
+                }
                 Output::Event(Event::Apply(msg)) => {
                     if let Message::Apply {
                         peer: 0,
@@ -478,6 +533,7 @@ impl Core {
                         .expect("peer name");
                 }
                 Output::Event(Event::PeerLeft { peer, reason }) => {
+                    self.queues.forget(peer);
                     self.model
                         .receive(Message::PeerLeft { peer, reason })
                         .expect("peer left");
@@ -516,9 +572,11 @@ impl Core {
         }
     }
     pub fn pending(&self, conn: u32) -> bool {
-        self.queues.wants_write(conn)
-            || self.queues.syncing(conn)
-            || self.replay.contains_key(&conn)
+        self.queues.wants_write(conn) || self.pending_drawing(conn)
+    }
+    /// Whether the drawing so far is still on its way to `conn`.
+    fn pending_drawing(&self, conn: u32) -> bool {
+        self.queues.syncing(conn) || self.replay.contains_key(&conn)
     }
     pub fn flush<T: Transport>(&mut self, conn: u32, transport: &mut T) {
         if self.queues.fill_sync(conn).is_err() {
@@ -704,6 +762,11 @@ impl super::node::Collaboration for Model {
             .iter()
             .map(|(id, name)| json!({"id":id,"name":name}))
             .collect();
-        json!({"role":self.role,"name":self.name,"peers":peers,"state":self.state,"reason":self.reason,"submitted":submitted,"applied":applied})
+        let pointers: Vec<_> = self
+            .pointers
+            .iter()
+            .map(|(id, p)| json!({"id":id,"at":p.at,"stroke":p.points.len()}))
+            .collect();
+        json!({"role":self.role,"name":self.name,"peers":peers,"pointers":pointers,"state":self.state,"reason":self.reason,"submitted":submitted,"applied":applied})
     }
 }

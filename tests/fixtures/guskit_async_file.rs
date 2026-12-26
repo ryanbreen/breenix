@@ -25,7 +25,7 @@ mod save_barrier {
 }
 // FILE_IO_MODULE
 struct App {
-    width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,
+    width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
     // FILE_IO_FIELD
 }
 impl App {
@@ -85,7 +85,7 @@ fn scenario(open:bool,save_as:bool) {
     let expected=image.digest();
     let ui=std::thread::spawn(move || {
         let blank=Canvas::new(8,6);
-        let mut app=App{width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,
+        let mut app=App{width:8,height:6,clean:blank.digest(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};

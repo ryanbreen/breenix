@@ -30,9 +30,31 @@ launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 `scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
 These permission and firewall decisions are made by the operator in macOS.
 
+Both sides need the same version of the session protocol, which is 2
+(`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
+and the joining Gus Kit says which side needs the newer one.
+
 When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)).
+
+## Where the others point
+
+Over the image you see a pointer for everybody else in the session, in that
+person's color and with their name beside it. Somebody who holds the brush or
+the eraser also has a ring as large as what it paints. A stroke shows while it is drawn, and
+the finished one takes its place at the release. A fill shows once it is done.
+A pointer that rests for three seconds fades, as does one that leaves the
+image, and it goes at once when its person leaves the session.
+
+None of this is part of the drawing: it is not in the session's log, not saved,
+not undone, and not sent to somebody who joins later. Each Gus Kit sends at most
+about 30 of these messages a second, and only when something changed. One that
+has not gone out when the next is ready is dropped, and a stroke goes before
+either. At most two of each person's messages are on the way to a machine
+without its answer, so a slow network shows the pointer less often instead of
+holding up the drawing. The host passes the messages on to everybody else and
+drops one that points outside the image.
 
 ## Hosting from a persistent VM
 

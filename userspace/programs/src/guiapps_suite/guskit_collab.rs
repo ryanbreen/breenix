@@ -146,6 +146,9 @@ pub fn stroke_both_ways() -> CaseResult {
     let mut script = Script::new();
     script.stroke(&mut t, HOST, 10, false)?;
     script.converge(&mut t, &[HOST, PEER])?;
+    // The pointer that drew it is shown to the other, on the stroke's row.
+    attach(&mut t, PEER)?;
+    t.wait_node("collab", |v| v["pointers"][0]["id"] == 0 && v["pointers"][0]["at"][1] == 10)?;
     script.stroke(&mut t, PEER, 20, true)?;
     script.converge(&mut t, &[HOST, PEER])?;
     Ok(t.finish()?)
