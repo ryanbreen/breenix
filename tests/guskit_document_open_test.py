@@ -15,7 +15,7 @@ mod libbreenix {#[allow(dead_code)] #[path="ATOMIC"] pub mod atomic_file;}
 mod save_barrier {pub use super::libbreenix::atomic_file::save_with as save;}
 use canvas::{Canvas,History};
 FILE_MODULE
-struct App {file_io:file_io::State,width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,message:String}
+struct App {file_io:file_io::State,width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,known:Option<file_io::Known>,message:String}
 impl App {fn canvas(&self)->&Canvas {self.history.canvas()} METHODS}
 DRAIN
 #[test] fn large_document() {
@@ -23,7 +23,7 @@ DRAIN
  for name in ["large.png","large.bmp"] {
   let path=dir.join(name);let mut image=Canvas::new(12,9);image.pencil(&[(11,8)],[17,42,201]);
   let original=files::encode(name,&image,12,9).unwrap();std::fs::write(&path,original).unwrap();
-  let small=Canvas::new(8,6);let mut app=App{file_io:file_io::State::default(),width:8,height:6,clean:small.digest(),history:History::new(small),file:None,message:String::new()};
+  let small=Canvas::new(8,6);let mut app=App{file_io:file_io::State::default(),width:8,height:6,clean:small.digest(),history:History::new(small),file:None,known:None,message:String::new()};
   app.open_file(path.clone());finish_file(&mut app);
   assert_eq!(app.canvas().pixels(),image.pixels(),"opening cropped the drawing");
   assert_eq!((app.width,app.height),(12,9));

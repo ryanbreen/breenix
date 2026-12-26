@@ -12,15 +12,26 @@ Save and Save As ask before they write over a file that holds another drawing:
   and says so, and the old file stays as it was.
 - **Cancel** saves nothing.
 
-Save asks nothing when no file has the name, or when the file there already holds this drawing.
+Save asks nothing when no file has the name, or when the file there already holds this drawing. It also asks
+nothing over the drawing's own file, while that holds what this window last opened or saved there. Gus Kit
+knows it by its SHA-256, because a size and a time can stay the same on a share. Save asks when the file
+holds anything else, which somebody else has saved, and when somebody else in a session has begun a new
+drawing since. Save As asks over any other file.
 
-What another machine saves to a shared folder counts too. Replace is about the one file the question was
-about: when another file has come since, Save asks again. A save writes a temporary file, renames the old
-drawing to its version, and gives the new one the name with a rename that refuses to replace anything
-(`RENAME_NOREPLACE`, which the SMB server decides in one step). So when two machines save the same name at
-the same moment, the second one to finish asks. If the share goes away in the middle, the save fails with the
-reason, and the drawing stays open with its unsaved changes. When that happens after the old drawing was
-renamed, the message says where it is.
+The first save over a drawing that was opened from a file moves the opened one to "Gus Kit Versions", once
+for each time it is opened. The saves after it, and those of a drawing that began in this window, replace
+this window's own last save and add no version.
+
+What another machine saves to a shared folder counts too. A save replaces only the one file it looked at, or
+the question was about: when another file has come since, Save asks again. A save writes a temporary file,
+renames the old drawing to its version, and gives the new one the name with a rename that refuses to replace
+anything (`RENAME_NOREPLACE`, which the SMB server decides in one step). So when two machines save the same
+name at the same moment, the second one to finish asks. An old drawing that is not kept takes a version's
+name too, but beside the new one, and is removed when the new one is on the disk. It stays there if the save
+is cut off, or if somebody else's file takes the name in that moment.
+
+If the share goes away in the middle, the save fails with the reason, and the drawing stays open with its
+unsaved changes. When that happens after the old drawing was renamed, the message says where it is.
 
 A version keeps its name's characters except those a share or a Mac refuses, which become "-".
 
@@ -32,8 +43,7 @@ time of its first copy. New, Open, Join, a session that ends, Don't Save, and cl
 last state there, and so does somebody else's New in a session. An empty canvas leaves nothing. The copies are
 written on a thread of their own, and a copy that fails is reported once in the status line.
 
-**File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes anything
-from any of these folders.
+**File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes a version.
 
 The code is `guskit/versions.rs` (names, and the save that keeps the old drawing), `guskit/file_io.rs` (when a
 save asks), and `guskit/keeper.rs` (unsaved drawings).
