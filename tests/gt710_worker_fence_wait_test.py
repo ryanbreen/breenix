@@ -43,7 +43,7 @@ static EVENTS:AtomicU64=AtomicU64::new(0);static SENT:AtomicU64=AtomicU64::new(0
 thread_local!{static CLOCK:Cell<u64>=const{Cell::new(0)};static CPU:Cell<u64>=const{Cell::new(0)};static WORK:Cell<u64>=const{Cell::new(0)};
 static READY:Cell<u64>=const{Cell::new(0)};static WORKER:Cell<u64>=const{Cell::new(0)};static NEXT:Cell<u64>=const{Cell::new(0)};static ARMED:Cell<u64>=const{Cell::new(0)};
 static LATE:Cell<bool>=const{Cell::new(false)};static DONE:Cell<bool>=const{Cell::new(false)};
-static PRESENTATION:Cell<Option<u64>>=const{Cell::new(None)};static SIGNAL:Cell<bool>=const{Cell::new(false)};static VIRTUAL:Cell<bool>=const{Cell::new(false)};
+static PRESENTATION:Cell<Option<u64>>=const{Cell::new(None)};static SIGNAL:Cell<bool>=const{Cell::new(false)};
 static CORE:RefCell<Core>=RefCell::new(Core::new());}
 fn now_ns()->u64{CLOCK.with(Cell::get)}
 fn advance(ns:u64){CLOCK.with(|c|c.set(c.get()+ns));}
@@ -57,7 +57,6 @@ struct Core{subs:BTreeMap<u64,Req>,syncs:BTreeMap<u64,Req>,contexts:BTreeMap<u64
 impl Core{
  fn new()->Self{Self{subs:BTreeMap::from([(1,Req{published:false,failed:false,sent_ns:Some(0),progress_ns:None})]),syncs:BTreeMap::new(),contexts:BTreeMap::new(),quarantined_at:None,last_progress:0,dev:Some(Device),stalled:false}}
  DEADLINE
- fn progress_readback(&mut self){if VIRTUAL.with(Cell::get){DONE.with(|c|c.set(true));}}
  fn poll_traced(&mut self, #[cfg(target_arch = "x86_64")] _:Option<()>){charge(50_000);self.observe();}
  fn observe(&mut self){if now_ns()>=READY.with(Cell::get){DONE.with(|c|c.set(true));EVENTS.fetch_add(1,Ordering::Release);}}
 }
@@ -163,11 +162,9 @@ fn publication(latch:u64)->u64{
  let get=commit+3_740_000;let phase=get%previous_edge;
  assert!(phase<14_848_148,"late GET misses the next display edge");
 }
-#[test]fn ready_timeout_signal_and_virtual_progress_are_preserved(){
+#[test]fn ready_timeout_and_signal_are_preserved(){
  reset(u64::MAX,false);assert_eq!(wait_for_completion(Some(100_000),true,WORKER_MODE,|_|None::<u8>),Err(Stop::Timeout));
  assert_eq!(wait_for_completion(None,true,FENCE,|_|Some(7)),Ok(7));
- reset(u64::MAX,false);VIRTUAL.with(|c|c.set(true));
- assert_eq!(wait_for_completion(Some(1_000_000),true,WORKER_MODE,|_|DONE.with(Cell::get).then_some(7)),Ok(7));VIRTUAL.with(|c|c.set(false));
  SIGNAL.with(|c|c.set(true));assert_eq!(wait_for_completion(None,true,FENCE,|_|None::<u8>),Err(Stop::Interrupted));
 }
 '''.replace('POLL_VALUE',period).replace('POLICY',policy).replace('@MODE@',mode).replace('WARM_REQUIRED',warm_required).replace('DEADLINE',deadline).replace('BLOCK',block).replace('WAIT',wait).replace('FENCE',fence_mode).replace('WORKER_MODE',worker_mode).replace('CONTENT_MODE',content_mode)

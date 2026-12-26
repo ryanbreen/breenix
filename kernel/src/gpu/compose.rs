@@ -197,7 +197,18 @@ fn work(writes: &[[u32; 4]], windows: &[[i64; 4]]) -> Result<(u64, Vec<u64>), i6
     let mut bits: Vec<u64> = Vec::new();
     bits.try_reserve_exact(stride * rows).map_err(|_| ENOMEM)?;
     bits.resize(stride * rows, 0);
+    // The desktop and each window are drawn whole, and all else over them: what lies in the
+    // largest write so far is marked already.
+    let mut largest = [0u32; 4];
+    let inside = |r: &[u32; 4], o: &[u32; 4]| o[0] <= r[0] && o[1] <= r[1] && r[2] <= o[2] && r[3] <= o[3];
+    let area = |r: &[u32; 4]| (r[2] - r[0]) as u64 * (r[3] - r[1]) as u64;
     for r in writes {
+        if inside(r, &largest) {
+            continue;
+        }
+        if area(r) > area(&largest) {
+            largest = *r;
+        }
         for y in r[1] as usize..r[3] as usize {
             let row = &mut bits[(y - y0) * stride..(y - y0 + 1) * stride];
             span(row, r[0] as usize - x0, r[2] as usize - x0, |w, m| *w |= m);

@@ -100,8 +100,12 @@ replaces the account files, so it runs only there.
 
 The kernel keeps an owner, group and mode for each virtual terminal (`kernel/src/fs/devfs/mod.rs`), root's and
 the tty group's at 0620 until a login gives one away; fchown and fchmod on a terminal descriptor follow the rules
-for any file, and open, stat and access checks read them. `/dev/tty0` reports the foreground terminal's.
-Pseudo-terminal slaves already carried the same metadata.
+for any file, and open, stat and access checks read them. Pseudo-terminal slaves already
+carried the same metadata.
+
+`/dev/tty0` is always root's at 0600, group tty, as in Debian 13. A descriptor for it follows the foreground, so
+one that a user could open would also reach the terminal of the next account. A user on a virtual terminal has
+`/dev/tty`, and the `/dev/ttyN` that tty(1) names.
 
 `vhangup` (root only) revokes the caller's controlling terminal from the open file descriptions on it,
 the caller's own included, and takes the terminal from any other session that still names it, so their processes cannot reopen it

@@ -31,13 +31,22 @@ pub mod ttf_font {
 pub mod surface {
     pub use libgfx_ref::framebuf::Rect;
     use crate::color::Color;
-    use libgfx_ref::framebuf::{Format, FrameBuf};
+    use libgfx_ref::framebuf::{FrameBuf, SurfaceError};
+    pub use libgfx_ref::framebuf::Format;
     /// A CPU target `scale` device pixels to the logical unit, as a window's surface is.
     pub struct Surface {
         frame: FrameBuf,
         scale: u32,
     }
     impl Surface {
+        /// A target in device pixels, clear.
+        pub fn new(width: usize, height: usize, format: Format) -> Result<Self, SurfaceError> {
+            FrameBuf::new(width, height, format).map(|frame| Self { frame, scale: 1 })
+        }
+        /// The CPU has no device to fail.
+        pub fn error(&self) -> Option<i32> {
+            None
+        }
         /// A logical `w` by `h` target at `scale`.
         pub fn logical(w: i32, h: i32, scale: u32) -> Self {
             assert!((1..=2).contains(&scale));
@@ -80,6 +89,27 @@ pub mod surface {
         fn deref_mut(&mut self) -> &mut FrameBuf {
             &mut self.frame
         }
+    }
+}
+
+/// libgfx::blit's parts, one pixel at a time.
+pub mod blit {
+    use crate::surface::{Rect, Surface};
+    fn parts(fb: &mut Surface, from: &Surface, parts: &[(Rect, (i32, i32))], mix: impl Fn([u8; 4], [u8; 4]) -> [u8; 4]) {
+        for &(place, (sx, sy)) in parts {
+            for (x, y) in (0..place.h).flat_map(|y| (0..place.w).map(move |x| (x, y))) {
+                let [Ok(dx), Ok(dy)] = [place.x + x, place.y + y].map(usize::try_from) else { continue };
+                let one = mix(from.get_bgra((sx + x) as usize, (sy + y) as usize), fb.get_bgra(dx, dy));
+                fb.put_bgra(dx, dy, one);
+            }
+        }
+    }
+    pub fn blit_parts(fb: &mut Surface, from: &Surface, places: &[(Rect, (i32, i32))], n: i32) {
+        assert_eq!(n, 1, "no scene here scales");
+        parts(fb, from, places, |s, _| s);
+    }
+    pub fn blit_over_parts(fb: &mut Surface, from: &Surface, places: &[(Rect, (i32, i32))]) {
+        parts(fb, from, places, |s, u| core::array::from_fn(|k| s[k] + ((u[k] as u32 * (255 - s[3] as u32) + 127) / 255) as u8));
     }
 }
 

@@ -43,7 +43,7 @@ impl Dx { fn try_copy(&self) -> Option<Self> { Some(self.clone()) } }
 #[derive(Default)] struct Totals{device_errors:u64}
 struct Proc{totals:Totals}
 struct Ctx{owner:u64,totals:Totals,errors_in_row:u32,state:CtxState,dropped:bool,busy:bool,inflight:Vec<u64>,objects:Objects,dx:Dx,vb:u32,scratch:u32,scratch_texture:u32}
-struct Resource{lost:bool,invalid:bool,window_sealed:bool,reading:bool,cpu_reading:bool,progress_context:Option<u32>,holds:u32,invalidated_by:u64,writers:u32,
+struct Resource{lost:bool,invalid:bool,window_sealed:bool,reading:bool,cpu_reading:bool,holds:u32,invalidated_by:u64,writers:u32,
     accepted:Vec<Arc<gpu::window_targets::Writer>>,epoch:u64,generation:u64,last:Option<LastWrite>,
     backing:Arc<Pages>,pitch:u32,image:Vec<u8>}
 #[derive(Default)] struct SyncReq{reading:Vec<u32>,holds:Vec<u32>,ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,abandoned:bool,created:Option<u32>}
@@ -301,7 +301,7 @@ fn setup(){
     window::reset();USER.with(|u|u.borrow_mut().fill(0));EVENTS.with(|e|e.borrow_mut().clear());FAIL_COPY.with(|f|*f.borrow_mut()=false);
     with_core(|c|{*c=Core::default();c.contexts.insert(1,Ctx{owner:7,totals:Totals::default(),errors_in_row:0,state:CtxState::Live,dropped:false,busy:false,inflight:vec![],objects:Objects,dx:Dx,vb:3,scratch:4,scratch_texture:5});
         for id in [1,2]{let mut image=vec![id as u8*0x11;256];for p in image.chunks_exact_mut(4){p[3]=0x13;}
-            c.resources.insert(id,Resource{lost:false,invalid:false,window_sealed:id==1,reading:false,cpu_reading:false,progress_context:None,holds:0,invalidated_by:0,writers:0,accepted:vec![],epoch:1,generation:1,last:None,
+            c.resources.insert(id,Resource{lost:false,invalid:false,window_sealed:id==1,reading:false,cpu_reading:false,holds:0,invalidated_by:0,writers:0,accepted:vec![],epoch:1,generation:1,last:None,
                 backing:Arc::new(Pages::new(1).unwrap()),pitch:64,image});}
     });window::install();
 }

@@ -41,9 +41,6 @@ impl ThreadControlBlock {
 
 /// TLS management structure
 pub struct TlsManager {
-    /// Next available thread ID
-    #[allow(dead_code)]
-    next_thread_id: u64,
     /// The TLS block of each live thread that has one, by thread ID.
     blocks: registry::Registry,
 }
@@ -57,7 +54,6 @@ pub fn init() {
     log::info!("Initializing Thread Local Storage (TLS) system...");
 
     let manager = TlsManager {
-        next_thread_id: 1, // Thread ID 0 is reserved for the kernel
         blocks: registry::Registry::new(),
     };
 
@@ -140,9 +136,6 @@ fn allocate_tls_block() -> Result<VirtAddr, &'static str> {
             .flush();
     }
 
-    // NOTE: We no longer lock TLS_MANAGER here to avoid recursive locking.
-    // The caller (allocate_thread_tls_with_stack) already holds the lock.
-
     Ok(virt_addr)
 }
 
@@ -179,46 +172,6 @@ pub fn setup_swapgs_support() -> Result<(), &'static str> {
     );
 
     Ok(())
-}
-
-/// Allocate a TLS block for a new thread and return its address. The block
-/// is registered under the thread's ID when the thread is created
-/// (`register_thread_tls`).
-#[allow(dead_code)]
-pub fn allocate_thread_tls() -> Result<VirtAddr, &'static str> {
-    // Use a dummy stack pointer for now, will be updated when thread starts
-    allocate_thread_tls_with_stack(VirtAddr::new(0))
-}
-
-/// Allocate a TLS block for a new thread with a specific stack pointer and
-/// return its address.
-#[allow(dead_code)]
-pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<VirtAddr, &'static str> {
-    // Disable interrupts to prevent deadlock with timer interrupt handler
-    // that might access scheduler/TLS during our allocation
-    x86_64::instructions::interrupts::without_interrupts(|| {
-        let mut manager_lock = TLS_MANAGER.lock();
-        let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
-
-        // Allocate TLS block (doesn't lock TLS_MANAGER - we already hold it)
-        let tls_block = allocate_tls_block()?;
-
-        // The TCB's ID
-        let thread_id = manager.next_thread_id;
-        manager.next_thread_id += 1;
-
-        // Create and write TCB
-        let tcb = ThreadControlBlock::new(thread_id, stack_pointer);
-        unsafe {
-            let tcb_ptr = tls_block.as_mut_ptr::<ThreadControlBlock>();
-            tcb_ptr.write(tcb);
-            (*tcb_ptr).self_ptr = tcb_ptr;
-        }
-
-        log::info!("Allocated TLS for thread {} at {:#x}", thread_id, tls_block);
-
-        Ok(tls_block)
-    })
 }
 
 /// Own the TLS slot until the child becomes a published thread. A failed fork

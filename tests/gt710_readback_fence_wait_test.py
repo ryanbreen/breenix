@@ -62,7 +62,7 @@ class ReadbackFenceWait(unittest.TestCase):
     def test_window_source_attachment_uses_replay_receipt_wait(self):
         source = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
         execute = item(source, '    fn execute(')
-        attachment = execute.split('if let Some(src) = source {', 1)[1].split('wait_for(', 1)[0]
+        attachment = execute.split('if let Some(src) = source.filter(', 1)[1].split('wait_for(', 1)[0]
         self.assertIn('replay_request(', attachment,
                       'source attachment must not hand a preceding native draw to the timer worker')
 
@@ -153,7 +153,6 @@ impl Core {
   if self.backlog.pop_front().is_some(){self.receipt=now_ns()+self.delay;}
   else {self.dev.as_mut().unwrap().outstanding=0;self.done=true;}
  }
- fn progress_readback(&mut self){}
 }
 fn now_ns()->u64{
  let now=CLOCK.with(Cell::get);

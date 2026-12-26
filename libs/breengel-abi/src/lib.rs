@@ -207,6 +207,8 @@ pub mod win_flags {
     pub const VISIBLE: u32 = 1 << 1;
     pub const MINIMIZED: u32 = 1 << 2;
     pub const FOCUSED: u32 = 1 << 3;
+    /// The compositor shows no pixel of the window.
+    pub const COVERED: u32 = 1 << 4;
 }
 
 /// `Geometry.flags` bits.
@@ -214,6 +216,8 @@ pub mod geometry_flags {
     pub const VISIBLE: u32 = 1 << 0;
     pub const MINIMIZED: u32 = 1 << 1;
     pub const FOCUSED: u32 = 1 << 2;
+    /// Nothing of the client shows: other windows, the app bar, or the screen's edges hide it.
+    pub const COVERED: u32 = 1 << 3;
 }
 
 /// The display backends (`WinInfo.backend`, `ObservationRecord.backend`).

@@ -335,7 +335,8 @@ fn info(w: &Window, backend: u32) -> WinInfo {
     i.flags = (if w.registered { f::REGISTERED } else { 0 })
         | (if w.geometry & g::VISIBLE != 0 { f::VISIBLE } else { 0 })
         | (if w.geometry & g::MINIMIZED != 0 { f::MINIMIZED } else { 0 })
-        | (if w.geometry & g::FOCUSED != 0 { f::FOCUSED } else { 0 });
+        | (if w.geometry & g::FOCUSED != 0 { f::FOCUSED } else { 0 })
+        | (if w.geometry & g::COVERED != 0 { f::COVERED } else { 0 });
     i.width = w.width;
     i.height = w.height;
     i.x = w.x;
@@ -444,19 +445,20 @@ pub(super) fn stall() {
     }
 }
 
-/// Copy `rects` of a `stride`-byte-per-row image from `src` to `dst`, pausing half way when
-/// `acquire-stall` is armed for `window`.
+/// Copy `rects` from `src` to `dst`: all of them in one submission, so one wait. When
+/// `acquire-stall` is armed for `window`, the first is copied in two halves, with the pause
+/// between them.
 fn replay(window: u64, src: &Target, dst: &Target, rects: &[Rect]) -> Result<(), i32> {
-    let pause = crate::test_control::take(breengel_abi::tc_point::ACQUIRE_STALL, window).is_some();
-    let mut first = true;
-    for r in rects.iter().filter(|r| !r.is_empty()) {
-        let half = r.h / 2;
-        dst.copy_from(src, &[Rect::new(r.x,r.y,r.w,half)])?;
-        if first && pause { stall(); }
-        first = false;
-        dst.copy_from(src, &[Rect::new(r.x,r.y+half,r.w,r.h-half)])?;
+    if crate::test_control::take(breengel_abi::tc_point::ACQUIRE_STALL, window).is_none() {
+        return dst.copy_from(src, rects);
     }
-    Ok(())
+    let mut rects = rects.iter().filter(|r| !r.is_empty());
+    let Some(r) = rects.next() else { return Ok(()) };
+    let half = r.h / 2;
+    dst.copy_from(src, &[Rect::new(r.x, r.y, r.w, half)])?;
+    stall();
+    dst.copy_from(src, &[Rect::new(r.x, r.y + half, r.w, r.h - half)])?;
+    rects.try_for_each(|&r| dst.copy_from(src, &[r]))
 }
 
 /// `ACQUIRE`: hand out a free buffer, replayed in the kernel to the newest front. The buffer
@@ -1320,7 +1322,7 @@ pub fn write_events(caller: &Caller, wr: &WriteEvents) -> Result<u64, i32> {
 
 /// `SET_GEOMETRY` (compositor only).
 pub fn set_geometry(caller: &Caller, g: &Geometry) -> Result<u64, i32> {
-    if g.flags & !0b111 != 0 {
+    if g.flags & !0b1111 != 0 {
         return Err(EINVAL);
     }
     let mut reg = REGISTRY.lock();

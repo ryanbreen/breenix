@@ -39,7 +39,7 @@ struct Proc {
 #[derive(PartialEq)] enum CtxState {Live,Creating,Quarantined}
 struct Scratch{id:u32}
 struct Ctx {totals:Totals,errors_in_row:u32,owner:u64,state:CtxState,dropped:bool,device_alive:bool,busy:bool,inflight:Vec<u64>,vertex_arena:Option<Scratch>,private_scratch:Vec<Scratch>,vb:u32,scratch:u32,scratch_texture:u32,destroy:Option<(u64,dev::Retirement)>}
-struct Resource {owner:u64,backing:Arc<Pages>,holds:u32,writers:u32,reading:bool,cpu_reading:bool,progress_context:Option<u32>,invalid:bool,invalidated_by:u64,window_owner_hold:bool,dropped:bool,lost:bool,epoch:u64,unref:Option<(u64,dev::Retirement)>}
+struct Resource {owner:u64,backing:Arc<Pages>,holds:u32,writers:u32,reading:bool,cpu_reading:bool,invalid:bool,invalidated_by:u64,window_owner_hold:bool,dropped:bool,lost:bool,epoch:u64,unref:Option<(u64,dev::Retirement)>}
 #[derive(Default)] struct SyncReq{ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,holds:Vec<u32>,reading:Vec<u32>,created:Option<u32>}
 struct Done{answer:u32}
 impl Done{fn matches_fence(&self,_:u64)->bool{true}fn none(_:Tag)->Self{panic!("fixture models answered requests");}}
@@ -264,7 +264,7 @@ mod console {
         let id=NEXT.with(|n|{let id=n.get();n.set(id+1);id});
         gk208::resource::resource_create(dev::Tag::Background,id,k,f,w,h,scanout).ok_or(ENOMEM)?;
         drop(gk208::resource::attach_backing(dev::Tag::Background,id,pages.clone()).ok_or(ENOMEM)?);
-        with_core(|c|{c.resources.insert(id,Resource{owner:0,backing:pages,holds:1,writers:0,reading:false,cpu_reading:false,progress_context:None,invalid:false,invalidated_by:0,window_owner_hold:false,dropped:false,lost:false,epoch:c.epoch,unref:None});});
+        with_core(|c|{c.resources.insert(id,Resource{owner:0,backing:pages,holds:1,writers:0,reading:false,cpu_reading:false,invalid:false,invalidated_by:0,window_owner_hold:false,dropped:false,lost:false,epoch:c.epoch,unref:None});});
         Ok(id)
     }
     pub(super) fn target_pitch(w:u32)->u32{pitch_of(kind::TARGET,format::B8G8R8A8,w)}

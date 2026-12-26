@@ -59,3 +59,7 @@ path = "../../tests/gt710_shape_encode_test.rs"
 [[test]]
 name = "gt710_spans_encode"
 path = "../../tests/gt710_spans_encode_test.rs"
+
+[[test]]
+name = "virgl_passes_encode"
+path = "../../tests/virgl_passes_encode_test.rs"
