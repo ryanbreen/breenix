@@ -505,8 +505,8 @@ pub const fn is_valid_user_range(addr: u64, len: usize) -> bool {
     in_code_data || in_mmap || is_valid_user_stack_range(addr, last)
 }
 
-// x86_64 stack tops are at or above USER_STACK_REGION_START, and the
-// ascending stack allocator can place them up to USER_STACK_REGION_END.
+// x86_64 process creation and exec put the main stack top USER_STACK_SIZE
+// above USER_STACK_REGION_START.
 #[cfg(target_arch = "x86_64")]
 const USER_STACK_ADDRESS_END: u64 = USER_STACK_REGION_END;
 

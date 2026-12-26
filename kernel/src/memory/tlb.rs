@@ -659,10 +659,10 @@ mod shootdown {
             // SAFETY: CR4 is rewritten with PGE cleared and then its own
             // value, which changes only which translations the TLB keeps.
             unsafe {
-                core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+                core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
                 if cr4 & PGE != 0 {
-                    core::arch::asm!("mov cr4, {}", in(reg) cr4 & !PGE, options(nostack, preserves_flags));
-                    core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
+                    core::arch::asm!("mov cr4, {}", in(reg) cr4 & !PGE, options(nostack));
+                    core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack));
                 } else {
                     x86_64::instructions::tlb::flush_all();
                 }

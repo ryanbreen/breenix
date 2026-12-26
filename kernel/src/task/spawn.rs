@@ -1,106 +1,14 @@
-//! Thread spawning functionality
-//!
-//! This module provides the ability to create new kernel threads.
-//!
-//! This module supports both x86_64 and AArch64 architectures with
-//! appropriate cfg guards for architecture-specific functionality.
+//! An idle thread for the scheduler, on both architectures. Kernel threads are
+//! made by `kthread_run`.
 
-use super::thread::Thread;
+use super::thread::{Thread, ThreadPrivilege};
 use alloc::boxed::Box;
-
-// On x86_64, ThreadPrivilege is the same for both thread and stack modules
-#[cfg(target_arch = "x86_64")]
-use super::thread::ThreadPrivilege;
-
-// On ARM64, there are two ThreadPrivilege types:
-// - task::thread::ThreadPrivilege for Thread::new(), CpuContext::new()
-// - memory::arch_stub::ThreadPrivilege for memory::stack functions
-// We import the thread one as the main type and use the stack one explicitly
-#[cfg(target_arch = "aarch64")]
-use super::thread::ThreadPrivilege;
-#[cfg(target_arch = "aarch64")]
-use crate::memory::arch_stub::ThreadPrivilege as StackThreadPrivilege;
 
 // Architecture-specific imports for VirtAddr
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::VirtAddr;
 #[cfg(target_arch = "x86_64")]
 use x86_64::VirtAddr;
-
-/// Default stack size for threads (64 KB)
-#[allow(dead_code)]
-const DEFAULT_STACK_SIZE: usize = 64 * 1024;
-
-/// Convert thread::ThreadPrivilege to stack's ThreadPrivilege (ARM64 only)
-/// This is needed because memory::stack uses arch_stub::ThreadPrivilege on ARM64
-#[cfg(target_arch = "aarch64")]
-fn to_stack_privilege(privilege: ThreadPrivilege) -> StackThreadPrivilege {
-    match privilege {
-        ThreadPrivilege::Kernel => StackThreadPrivilege::Kernel,
-        ThreadPrivilege::User => StackThreadPrivilege::User,
-    }
-}
-
-/// Spawn a new kernel thread
-#[allow(dead_code)]
-pub fn spawn_thread(name: &str, entry_point: fn()) -> Result<u64, &'static str> {
-    spawn_thread_with_privilege(name, entry_point, ThreadPrivilege::Kernel)
-}
-
-/// Spawn a new thread with specified privilege
-#[allow(dead_code)]
-pub fn spawn_thread_with_privilege(
-    name: &str,
-    entry_point: fn(),
-    privilege: ThreadPrivilege,
-) -> Result<u64, &'static str> {
-    // Allocate a stack for the thread with appropriate privilege
-    // On ARM64, we need to convert the ThreadPrivilege type for the stack module
-    #[cfg(target_arch = "x86_64")]
-    let stack = crate::memory::stack::allocate_stack_with_privilege(DEFAULT_STACK_SIZE, privilege)?;
-    #[cfg(target_arch = "aarch64")]
-    let stack = crate::memory::stack::allocate_stack_with_privilege(
-        DEFAULT_STACK_SIZE,
-        to_stack_privilege(privilege),
-    )?;
-
-    // Allocate TLS for the thread (x86_64 only for now)
-    #[cfg(target_arch = "x86_64")]
-    let tls_block =
-        crate::tls::allocate_thread_tls().map_err(|_| "Failed to allocate thread TLS")?;
-
-    // ARM64: TLS not yet implemented, use placeholder
-    #[cfg(target_arch = "aarch64")]
-    let tls_block = VirtAddr::new(0);
-
-    // The thread and its admission are allocated before it is published
-    // (E1-13), so a refusal returns before the thread is published.
-    let admission = super::scheduler::reserve_admission(privilege)
-        .map_err(|_| "no room to admit the thread")?;
-    let name_copy = super::fallible::try_string(name).map_err(|_| "out of memory")?;
-    let thread = Thread::new(
-        name_copy,
-        entry_point,
-        stack.top(),
-        stack.bottom(),
-        tls_block,
-        privilege,
-    )?;
-
-    let tid = thread.id();
-
-    // The thread runs on this stack, and a spawned thread has no owner that
-    // returns its stack when it ends: it is kept rather than freed under the
-    // thread.
-    core::mem::forget(stack);
-
-    // Add to scheduler
-    super::scheduler::spawn_admitted(thread, admission);
-
-    log::info!("Spawned thread '{}' with ID {}", name, tid);
-
-    Ok(tid)
-}
 
 /// Create the idle thread
 /// The idle thread runs when no other threads are ready

@@ -107,8 +107,7 @@ pub(crate) mod receipt_census;
 // The retirement fence's epoch arithmetic on a set of CPUs (exit-time retirement)
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod retire_fence;
-// spawn.rs provides thread spawning functionality for both architectures
-// Uses architecture-specific cfg guards internally for VirtAddr, ELF loading, and TLS
+// An idle thread for the scheduler
 pub mod spawn;
 
 // Re-export kthread public API for kernel-wide use
