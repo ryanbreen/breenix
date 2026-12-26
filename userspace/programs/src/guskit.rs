@@ -289,7 +289,10 @@ impl App {
     fn can_start_session(&self) -> bool {
         self.session.as_ref().is_none_or(|session| session.core.model.state == "disconnected")
     }
-    fn dirty(&self) -> bool { self.canvas().digest() != self.clean }
+    /// The drawing with what this user did that a session's host has not answered yet: what there is to
+    /// save, and to lose.
+    fn whole(&self) -> &Canvas { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| s.core.model.whole()) }
+    fn dirty(&self) -> bool { self.whole().digest() != self.clean }
     /// Whether a picker or a dialog lies over the drawing.
     fn covered(&self) -> bool { self.picker.is_some() || self.session_dialog.is_some() || self.confirm.is_some() || self.asking.is_some() }
     /// Keep the drawing's unsaved state, if it has one: before something takes its place, and while
@@ -297,7 +300,7 @@ impl App {
     fn keep(&mut self) {
         if !self.dirty() { return; }
         // Cloning a canvas shares its pixels.
-        let image = self.canvas().clone();
+        let image = self.whole().clone();
         self.keeper.keep(&image, self.file.as_deref(), Instant::now());
     }
     /// Keep the drawing that somebody in the session cleared for a new one, and the last state of a
@@ -321,7 +324,8 @@ impl App {
         true
     }
     fn request_quit(&mut self) {
-        self.place_text(); self.request(unsaved::Pending::Quit); }
+        if self.place_text() { self.request(unsaved::Pending::Quit); }
+    }
     /// The window in logical units, which a dialog centres itself over.
     fn logical_window(&self) -> Rect {
         let units = |device| libbui::layout::logical(device as usize, self.layout.scale as u32);
@@ -483,7 +487,7 @@ impl App {
     }
     fn action(&mut self, action: u16) {
         // What a menu does is done to the drawing with the text on it, and Undo takes that back.
-        self.place_text();
+        if !self.place_text() { return; }
         match action {
             HOST_SESSION if self.can_start_session() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
             // Joining shows the host's drawing in place of this one, so it asks first.
@@ -534,7 +538,7 @@ impl App {
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: Option<PathBuf>, over: Over) {
         let known = self.known.filter(|_| path == self.file);
-        self.request_file(file_io::Request::Save { path, image: self.canvas().clone(), width: self.width, height: self.height, over, known });
+        self.request_file(file_io::Request::Save { path, image: self.whole().clone(), width: self.width, height: self.height, over, known });
     }
     fn save(&mut self) {
         self.picked = false;
@@ -735,15 +739,17 @@ impl App {
             if color != [255; 3] && !self.recent.contains(&color) { self.recent.copy_within(0..7, 1); self.recent[0] = color; }
         }
     }
-    /// The text that is being written becomes a part of the drawing.
-    fn place_text(&mut self) {
-        let Some(text) = &self.text else { return };
-        let ops = match text.ops(self.paint()) { Ok(ops) => ops, Err(why) => { self.message = why.into(); return; } };
+    /// The text that is being written becomes a part of the drawing. Returns false if it cannot: it
+    /// is still being written then, and what was asked for must not go on without it.
+    fn place_text(&mut self) -> bool {
+        let Some(text) = &self.text else { return true };
+        let ops = match text.ops(self.paint()) { Ok(ops) => ops, Err(why) => { self.message = why.into(); return false; } };
         self.text = None;
-        if ops.is_empty() { return; }
-        if let Some(session) = &mut self.session { session.core.submit_stroke(ops); return; }
+        if ops.is_empty() { return true; }
+        if let Some(session) = &mut self.session { session.core.submit_stroke(ops); return true; }
         let image = self.canvas().preview(&[], |image, _| for op in &ops { collab::draw(image, op); });
         self.drew(image);
+        true
     }
     /// The left button and the pointer over the image while the Text tool is chosen. A press beside
     /// the text that is being written places it, and one with none there starts one.
@@ -761,7 +767,7 @@ impl App {
         let inside = f.map(|f| at.0 >= f.x && at.0 < f.x + f.w && at.1 >= f.y && at.1 < f.y + f.h);
         match (&mut self.text, inside) {
             (Some(text), Some(true)) => text.press(input.time_ms, at, self.picking.held.shift),
-            (Some(_), _) => self.place_text(),
+            (Some(_), _) => { self.place_text(); }
             _ => {
                 self.text = Text::new(at, (self.width, self.height), &self.faces, self.font, self.letters);
                 if self.text.is_none() { self.message = "This machine has none of Gus Kit's fonts".into(); }
@@ -779,7 +785,12 @@ impl App {
     fn choose(&mut self, choice: Choice) {
         match choice {
             Choice::Tool(i) => {
-                if i != self.tool { self.place_text(); self.jiggle.held = None; }
+                if i != self.tool {
+                    if !self.place_text() { return; }
+                    // A stroke is the tool's that began it.
+                    self.finish_stroke();
+                    self.jiggle.held = None;
+                }
                 self.tool = i;
                 if i == TEXT { self.faces.load(); }
             }
@@ -1664,6 +1675,114 @@ mod tests {
         pointer.key(&mut app, 48, "b", Modifiers::default());
         assert_eq!(app.tool, 1);
     }
+    /// Carry what `from` has to say to `to`, whose connection `from` is.
+    fn carry(from: &mut collab::Core, conn: u32, to: &mut collab::Core, back: u32) {
+        use libcollab::queue::{SendError, Transport};
+        struct Wire<'a>(&'a mut collab::Core, u32);
+        impl Transport for Wire<'_> {
+            type Error = ();
+            fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, SendError<()>> { self.0.receive(self.1, bytes); Ok(bytes.len()) }
+        }
+        while from.pending(conn) { from.flush(conn, &mut Wire(to, back)); }
+    }
+    /// In somebody else's session a text is the host's to put in its place. What is saved before the
+    /// host's answer has it, and so has the drawing of a session that ends before one.
+    #[test]
+    fn a_text_that_the_host_has_not_answered_is_saved_and_outlives_the_session() {
+        let dir = std::env::temp_dir().join(format!("guskit-unanswered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, mut pointer) = writing_app();
+        let (w, h, l) = (app.width, app.height, app.layout);
+        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        let mut host = collab::Core::host("Father", Canvas::new(w, h), w, h);
+        host.connect(7);
+        app.session = Some(collab::session_fixture(collab::Core::join("Child")));
+        let sync = |app: &mut App, host: &mut collab::Core| for _ in 0..3 {
+            let core = &mut app.session.as_mut().unwrap().core;
+            carry(core, 1, host, 7);
+            carry(host, 7, core, 1);
+        };
+        sync(&mut app, &mut host);
+        assert!(!app.dirty());
+        let write = |app: &mut App, pointer: &mut Pointer, y: i32| {
+            pointer.click(app, at(40, y));
+            for (key, text) in [(35, "h"), (23, "i")] { pointer.key(app, key, text, Modifiers::default()); }
+            app.picture().digest()
+        };
+        let saved = |app: &mut App, name: &str| {
+            app.start_file_io();
+            while app.file_busy() { app.settle(); std::thread::yield_now(); }
+            let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(dir.join(name)).run() else { panic!("{name}: {}", app.status()) };
+            image.digest()
+        };
+        let first = write(&mut app, &mut pointer, 60);
+        app.file = Some(dir.join("a.png"));
+        pointer.key(&mut app, 31, "s", Modifiers { logo: true, ..Modifiers::default() });
+        assert_eq!((saved(&mut app, "a.png"), app.dirty()), (first, false));
+        sync(&mut app, &mut host);
+        assert_eq!((app.canvas().digest(), host.model.canvas.digest(), app.dirty()), (first, first, false));
+
+        // A close asks about one, and the end of the session leaves it in the drawing.
+        let second = write(&mut app, &mut pointer, 160);
+        app.request_quit();
+        assert!(!app.quit && app.confirm.is_some());
+        app.step(unsaved::Step::Dismiss);
+        app.session.as_mut().unwrap().core.closed(1, "disconnected");
+        assert_eq!(app.canvas().digest(), second);
+        // So does one that was being written when the session ended.
+        pointer.click(&mut app, at(40, 260));
+        assert!(app.text.is_none(), "nobody writes on an ended session's drawing");
+        app.text = Text::new((40, 260), (w, h), &app.faces, 0, 3);
+        pointer.key(&mut app, 35, "h", Modifiers::default());
+        let third = app.picture().digest();
+        pointer.key(&mut app, 31, "s", Modifiers { logo: true, ..Modifiers::default() });
+        assert_eq!((saved(&mut app, "a.png"), third != second), (third, true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// What cannot be drawn stays where it can be made smaller, and nothing goes on without it.
+    #[test]
+    fn a_text_that_is_too_much_stops_what_would_leave_it_behind() {
+        let (mut app, _) = writing_app();
+        (app.width, app.height) = (3000, 2400);
+        let image = Canvas::new(app.width, app.height);
+        (app.clean, app.history) = (image.digest(), History::new(image));
+        (app.font, app.letters) = (6, 7);
+        let mut text = Text::new((0, 0), (app.width, app.height), &app.faces, app.font, app.letters).unwrap();
+        text.type_in(&"MW@g&".repeat(100), &app.faces);
+        assert!(text.ops(app.paint()).is_err());
+        app.text = Some(text);
+        for action in [SAVE, QUIT, NEW, SAVE_AS] {
+            app.message.clear();
+            app.action(action);
+            assert!(app.text.is_some() && !app.quit && !app.file_busy() && app.picker.is_none() && app.status().contains("too much text"), "{action}: {}", app.status());
+        }
+        app.request_quit();
+        app.choose(Choice::Tool(1));
+        assert!(app.text.is_some() && !app.quit && app.tool == TEXT);
+    }
+    /// A key for another tool ends the stroke as the button's release does, with the tool it was
+    /// begun with.
+    #[test]
+    fn a_tool_s_key_in_the_middle_of_a_stroke_finishes_the_stroke() {
+        let l = canvas_area_app(1).layout;
+        let at = |x: i32, y: i32| (l.canvas_x + x, l.canvas_y + y);
+        for (texture, key) in [0, 4].into_iter().flat_map(|t| [None, Some((20, "t")), Some((35, "h"))].map(|key| (t, key))) {
+            let mut pointer = Pointer::new();
+            let mut app = canvas_area_app(1);
+            let mut ground = Canvas::new(app.width, app.height);
+            ground.fill((0, 0), [90, 160, 250]);
+            app.drew(ground.clone());
+            (app.texture, app.selected_color) = (texture, Some([200, 30, 60]));
+            pointer.button(&mut app, true, at(50, 50));
+            pointer.move_to(&mut app, at(90, 60));
+            if let Some((code, text)) = key { pointer.key(&mut app, code, text, Modifiers::default()); }
+            pointer.button(&mut app, false, at(90, 60));
+            stroke::Stroke { tool: 0, size: 0, paint: canvas::textures::Paint { texture, color: [200, 30, 60] }, points: &[(50, 50), (90, 60)] }.draw(&mut ground);
+            assert!(app.canvas().same(&ground), "texture {texture}, key {key:?}");
+            assert_eq!(app.undo_depth(), 2);
+        }
+    }
     #[test]
     fn a_text_keeps_inside_the_image_and_takes_a_paste_as_far_as_it_fits() {
         let (mut app, mut pointer) = writing_app();
@@ -2379,6 +2498,26 @@ mod tests {
         let mut expected = vec![("Unsaved drawing".to_owned(), shared), ("Unsaved drawing".to_owned(), last), ("cat".to_owned(), second)];
         expected.sort();
         assert_eq!(states(), expected);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// White slime on white paper is a drawing, though its pixels are as white as the paper's.
+    #[test]
+    fn white_slime_on_white_paper_is_kept() {
+        let dir = std::env::temp_dir().join(format!("guskit-white-slime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = canvas_area_app(1);
+        app.keeper = Keeper::new(dir.clone());
+        let mut slime = app.canvas().clone();
+        slime.textured(4, &[(100, 100), (150, 100)], 2, canvas::textures::Paint { texture: 10, color: [255; 3] });
+        app.drew(slime);
+        app.request_quit();
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+        app.keeper.finish().unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().map(|e| e.unwrap().path()).collect();
+        assert!(app.quit && kept.len() == 1, "{kept:?}");
+        let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(kept[0].clone()).run() else { panic!("{kept:?}") };
+        assert!(image.same(app.canvas()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

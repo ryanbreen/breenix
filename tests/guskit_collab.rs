@@ -300,7 +300,7 @@ fn a_text_is_the_same_picture_on_both_sides_and_one_undo_takes_all_of_it() {
     for texture in 0..TEXTURES.len() as u8 {
         // Two parts of one text, partly over what moves, with soft edges.
         let part = |y: i16| DrawOp::Letters { gesture: 0, texture, color: [250, 90, 30], x: 10, y, width: 150, height: 40,
-            coverage: libcollab::coverage::pack(&(0..150 * 40).map(|i| (i / 7 % 16) as u8).collect::<Vec<_>>()) };
+            coverage: libcollab::coverage::pack(&(0..150 * 40).map(|i| (i / 7 % 16) as u8).collect::<Vec<_>>()).into() };
         child.submit_stroke(vec![part(12), part(52)]);
         sync(&mut host, &mut child);
         assert_ne!(child.model.canvas.digest(), blank);
@@ -310,9 +310,74 @@ fn a_text_is_the_same_picture_on_both_sides_and_one_undo_takes_all_of_it() {
         assert_eq!((host.model.canvas.digest(), child.model.canvas.digest()), (blank, blank), "{texture}");
     }
     // One whose letters are not as many as its pixels ends its writer's connection, and changes nothing.
-    child.submit(DrawOp::Letters { gesture: 1, texture: 0, color: [0; 3], x: 0, y: 0, width: 9, height: 9, coverage: vec![0xff, 9] });
+    child.submit(DrawOp::Letters { gesture: 1, texture: 0, color: [0; 3], x: 0, y: 0, width: 9, height: 9, coverage: [0xff, 9].into() });
     sync(&mut host, &mut child);
     assert!(host.model.peers.is_empty() && host.model.canvas.digest() == blank);
+}
+#[test]
+fn letters_that_an_undo_took_back_leave_every_log_and_a_later_join_is_the_same() {
+    let mut host = Core::host("Father", Canvas::new(200, 120), 200, 120);
+    let (mut child, mut late) = (Core::join("Child"), Core::join("Mother"));
+    let sync = |host: &mut Core, child: &mut Core, conn| for _ in 0..4 { carry(child, 1, host, conn); carry(host, conn, child, 1); };
+    host.connect(7);
+    sync(&mut host, &mut child, 7);
+    let text = |n: u8| DrawOp::Letters { gesture: 0, texture: 0, color: [n, 90, 30], x: 10, y: 5, width: 150, height: 100,
+        coverage: libcollab::coverage::pack(&(0..150 * 100).map(|i| (i % 16) as u8).collect::<Vec<_>>()).into() };
+    for n in 0..20 {
+        for core in [&mut host, &mut child] {
+            core.submit_stroke(vec![text(n), text(n + 1)]);
+            if n > 0 { core.submit(DrawOp::Undo); }
+        }
+        sync(&mut host, &mut child, 7);
+    }
+    let kept = |core: &Core| core.model.peer.log().iter().map(|m| match m { Message::Apply { op: DrawOp::Letters { coverage, .. }, .. } => coverage.len(), _ => 0 }).sum::<usize>();
+    // The two texts of two parts that show, and next to nothing of the 38 others.
+    for core in [&host, &child] { assert!((60_000..61_000).contains(&kept(core)), "{} bytes", kept(core)); }
+    host.connect(8);
+    for _ in 0..4 { sync(&mut host, &mut late, 8); }
+    assert_eq!((late.model.canvas.digest(), late.model.peer.log()), (host.model.canvas.digest(), host.model.peer.log()));
+    assert_eq!(child.model.canvas.digest(), host.model.canvas.digest());
+    // The log a later join gets is as short.
+    assert_eq!(kept(&late), kept(&host));
+}
+#[test]
+fn the_whole_drawing_has_what_is_on_its_way_until_the_log_has_it() {
+    let mut peer = Core::join("Child");
+    let blank = Canvas::new(8, 8);
+    let hear = |peer: &mut Core, message: Message| peer.receive(1, &encode(&message).unwrap());
+    for message in [Message::Welcome { peer: 1, width: 8, height: 8 }, Message::SyncChunk { offset: 0, data: blank.to_bytes() }, Message::SyncEnd] { hear(&mut peer, message); }
+    let (mut mine, mut both) = (blank.clone(), blank.clone());
+    mine.pencil(&[(2, 0), (2, 3)], [1, 2, 3]);
+    both.pencil(&[(4, 0), (4, 3)], [4, 5, 6]);
+    let theirs = both.clone();
+    both.pencil(&[(2, 0), (2, 3)], [1, 2, 3]);
+    peer.submit(pencil(2, [1, 2, 3]));
+    assert!(peer.model.canvas.same(&blank) && peer.model.whole().same(&mine));
+    // Somebody else's comes first, and the answer comes before the operation.
+    hear(&mut peer, Message::Apply { global: 1, peer: 0, local: 1, op: pencil(4, [4, 5, 6]) });
+    assert!(peer.model.canvas.same(&theirs) && peer.model.whole().same(&both));
+    hear(&mut peer, Message::Ack { local: 1, global: 2 });
+    assert!(peer.model.canvas.same(&theirs) && peer.model.whole().same(&both));
+    hear(&mut peer, Message::Apply { global: 2, peer: 1, local: 1, op: pencil(2, [1, 2, 3]) });
+    assert!(peer.model.canvas.same(&both) && peer.model.whole().same(&both));
+    // An undo on its way counts too, also when the session ends before it arrives.
+    peer.submit(DrawOp::Undo);
+    assert!(peer.model.canvas.same(&both) && peer.model.whole().same(&theirs));
+    peer.closed(1, "disconnected");
+    assert!(peer.model.canvas.same(&theirs) && peer.model.whole().same(&theirs));
+}
+#[test]
+fn a_second_welcome_ends_the_session_and_leaves_the_drawing_as_it_was() {
+    let mut canvas = Canvas::new(8, 8);
+    canvas.textured(3, &[(1, 1), (5, 5)], 2, Paint { texture: 9, color: [0; 3] });
+    let mut peer = Core::join("Child");
+    for message in [Message::Welcome { peer: 1, width: 8, height: 8 }, Message::SyncChunk { offset: 0, data: canvas.to_bytes() }, Message::SyncEnd] {
+        peer.receive(1, &encode(&message).unwrap());
+    }
+    assert_eq!(peer.model.state, "connected");
+    peer.receive(1, &encode(&Message::Welcome { peer: 1, width: 4000, height: 3000 }).unwrap());
+    assert_eq!((peer.model.state, peer.model.width(), peer.model.height()), ("disconnected", 8, 8));
+    assert!(peer.model.canvas.same(&canvas));
 }
 #[test]
 fn a_first_copy_with_a_wrong_layer_ends_the_join() {

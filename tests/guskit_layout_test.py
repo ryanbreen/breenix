@@ -63,7 +63,8 @@ fn draw_word(_:&mut Surface,_:&text::Face,_:&str,_:Rect,_:i32,_:Color) {}
 impl App {
     fn picture(&self)->&Canvas {self.canvas()}
     fn draw_text_marks(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
-    fn place_text(&mut self) {}
+    fn place_text(&mut self)->bool {true}
+    fn finish_stroke(&mut self) {}
     fn write_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn pull_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn wobble(&mut self,_:std::time::Instant)->Option<Clip> {None}

@@ -1,6 +1,6 @@
 //! Pure, length-delimited collaboration messages. Integers are little-endian.
 extern crate alloc;
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -88,7 +88,8 @@ pub enum DrawOp {
         color: [u8; 3],
         x: i16, y: i16,
         width: u16, height: u16,
-        coverage: Vec<u8>,
+        /// Shared by every copy of the operation, of which a session keeps several.
+        coverage: Arc<[u8]>,
     },
 }
 /// How many textures there are; 0 is a plain color.
@@ -476,7 +477,7 @@ fn get_drawop(tag: u8, r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
             if !crate::coverage::fits(coverage, width, height) {
                 return Err(DecodeError::BadValue);
             }
-            DrawOp::Letters { gesture, texture, color, x, y, width, height, coverage: coverage.to_vec() }
+            DrawOp::Letters { gesture, texture, color, x, y, width, height, coverage: coverage.into() }
         }
         _ => return Err(DecodeError::UnknownType(tag)),
     })

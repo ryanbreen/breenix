@@ -135,6 +135,17 @@ impl Canvas {
         self.pixels_mut().fill(255);
         self.layer = None;
     }
+    /// Whether it is bare paper. What moves is none, though it may have been painted in white.
+    pub fn is_blank(&self) -> bool { self.layer.is_none() && self.pixels.iter().all(|&b| b == 255) }
+    /// Whether the other, of the same size, shows the same in the columns `x` and the rows `y`.
+    pub fn same_within(&self, other: &Self, x: core::ops::Range<usize>, y: core::ops::Range<usize>) -> bool {
+        let (materials, others) = (self.materials(), other.materials());
+        self.dimensions() == other.dimensions() && y.into_iter().all(|y| {
+            let cells = y * self.width + x.start..y * self.width + x.end;
+            let colors = cells.start * 3..cells.end * 3;
+            self.pixels[colors.clone()] == other.pixels[colors] && materials.map(|m| &m[cells.clone()]) == others.map(|m| &m[cells.clone()])
+        })
+    }
     /// Whether the other shows the same picture, movement included.
     pub fn same(&self, other: &Self) -> bool { self.pixels == other.pixels && self.materials() == other.materials() }
     /// Whether the other is this very image, by where the two are kept.

@@ -143,11 +143,11 @@ impl Text {
                 continue;
             }
             sent += coverage.len();
-            if sent > SENT { return Err("That is too much text for one go"); }
+            if sent > SENT { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
             // The session gives each its gesture as it leaves.
             ops.push(DrawOp::Letters {
                 gesture: 0, texture: paint.texture, color: paint.color,
-                x: area.x as i16, y: (area.y + from as i32) as i16, width: width as u16, height: (to - from) as u16, coverage,
+                x: area.x as i16, y: (area.y + from as i32) as i16, width: width as u16, height: (to - from) as u16, coverage: coverage.into(),
             });
         }
         Ok(ops)

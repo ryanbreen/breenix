@@ -22,6 +22,9 @@ The first save over a drawing that was opened from a file moves the opened one t
 for each time it is opened. The saves after it, and those of a drawing that began in this window, replace
 this window's own last save and add no version.
 
+In a session that somebody else hosts, a save has all that this window's user drew and wrote, also what the
+host has not answered yet.
+
 What another machine saves to a shared folder counts too. A save replaces only the one file it looked at, or
 the question was about: when another file has come since, Save asks again. A save writes a temporary file,
 renames the old drawing to its version, and gives the new one the name with a rename that refuses to replace
@@ -43,8 +46,9 @@ A PNG keeps lava and slime moving, and a BMP keeps them as a still picture
 While a drawing has unsaved changes, a copy goes to "Gus Kit Versions" in the home folder, at once and then at
 most once a minute. Each drawing has one file there, named after its own file or "Unsaved drawing", with the
 time of its first copy. New, Open, Join, a session that ends, Don't Save, and closing the window each leave the
-last state there, and so does somebody else's New in a session. An empty canvas leaves nothing. The copies are
-written on a thread of their own, and a copy that fails is reported once in the status line.
+last state there, and so does somebody else's New in a session. An empty canvas leaves nothing, but white slime
+on it is a drawing. The copies are written on a thread of their own, and a copy that fails is reported once in the
+status line.
 
 **File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes a version.
 

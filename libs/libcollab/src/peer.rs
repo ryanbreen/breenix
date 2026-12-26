@@ -9,7 +9,8 @@ pub enum Response {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
-    pub op: DrawOp,
+    /// Until the log has it, or it was refused.
+    pub op: Option<DrawOp>,
     pub response: Option<Response>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +39,7 @@ impl PeerCore {
             .checked_add(1)
             .expect("local sequence exhausted");
         self.submissions
-            .insert(self.next_local, Submission { op, response: None });
+            .insert(self.next_local, Submission { op: Some(op), response: None });
         self.next_local
     }
     pub fn submission(&self, local: u32) -> Option<&Submission> {
@@ -46,6 +47,13 @@ impl PeerCore {
     }
     pub fn response(&self, local: u32) -> Option<&Response> {
         self.submission(local)?.response.as_ref()
+    }
+    /// What was submitted and neither came back in the log yet nor was refused, in order. The host
+    /// takes them in that order too.
+    pub fn waiting(&self) -> Vec<(u32, &DrawOp)> {
+        let mut found: Vec<_> = self.submissions.iter().rev().map_while(|(&local, s)| Some((local, s.op.as_ref()?))).collect();
+        found.reverse();
+        found
     }
     pub fn base_canvas(&self) -> &[u8] {
         &self.base
@@ -66,11 +74,16 @@ impl PeerCore {
             }
             Message::Ack { local, global } => self.answer(local, Response::Ack { global })?,
             Message::Refused { local, reason } => self.answer(local, Response::Refused(reason))?,
-            Message::Apply { global, .. } => {
+            Message::Apply { global, local, .. } => {
                 if global != self.log.len() as u64 + 1 {
                     return Err(Error::Sequence);
                 }
+                // Its own answer, which comes first, says whose it is.
+                if let Some(mine) = self.submissions.get_mut(&local).filter(|s| s.response == Some(Response::Ack { global })) {
+                    mine.op = None;
+                }
                 self.log.push(message);
+                crate::forget_undone(&mut self.log);
             }
             _ => {}
         }
@@ -84,12 +97,16 @@ impl PeerCore {
         if submission.response.is_some() {
             return Err(Error::DuplicateResponse);
         }
+        if matches!(response, Response::Refused(_)) {
+            submission.op = None;
+        }
         submission.response = Some(response);
         Ok(())
     }
     pub fn disconnect(&mut self) {
         self.disconnect_reason = Some(b"disconnected".to_vec());
         for submission in self.submissions.values_mut() {
+            submission.op = None;
             if submission.response.is_none() {
                 submission.response = Some(Response::Refused(b"disconnected".to_vec()));
             }

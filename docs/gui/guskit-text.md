@@ -29,13 +29,16 @@ there a letter's edge is a pixel's edge.
 The machine that writes draws the letters and sends how much of each pixel they cover (`DrawOp::Letters`), so the
 other side needs no such font and both pictures are the same. The coverage goes as runs of one value
 (`libs/libcollab/src/coverage.rs`). One operation carries at most 32 KiB of it. A larger text goes as several
-operations that one Undo takes back together, and Gus Kit declines a text of more than 512 KiB.
+operations that one Undo takes back together, and Gus Kit declines a text of more than 512 KiB:
+it stays open to be made smaller or given up, and until then no save, New, or close goes on without it.
 
 The receiver checks everything before it draws: the area must lie on the canvas, the runs must fill exactly that
 area, and the texture must be a known one. Anything else ends the connection and changes nothing.
 
-Both sides need a Gus Kit that knows `Letters`. An older one leaves the session when the first text arrives. The
-others see a text once it is done, not while it is written.
+Both sides need a Gus Kit that knows `Letters`, and an older one is refused when it joins. The others see a text
+once it is done, not while it is written. The host puts it in its place among what the others draw. A save before
+the host's answer has the text too. An Undo takes the letters out of the session's log, so texts that were tried
+and taken back leave next to nothing there.
 
 ## Fonts
 

@@ -11,7 +11,7 @@ It is play. The drawing, its Undo, and what is saved stay as they are, and Pull 
   eyes, comes along. A press up to 6 pixels beside a piece takes hold of it too.
 - What shows in the place that a piece leaves is the color round it, taken from beyond an outline.
 - When the drawing changes under a piece that still wobbles, the piece goes on as it is there now, or stops when
-  it is gone.
+  it is gone. What somebody draws away from the piece costs it nothing.
 - Up to eight pieces wobble at once.
 
 ## Two people
@@ -21,7 +21,7 @@ now travel with the pointers ([Sharing a Gus Kit canvas](guskit-sharing.md#where
 counts, and none of it is in the session's log. Each side works out the wobble by itself, so the two show the same
 piece in the same hands, but not every wave at the same moment.
 
-Both sides need a Gus Kit that has the tool to see it. An older one stays in the session and shows nothing of a pull.
+Both sides need a Gus Kit that has the tool, and an older one is refused when it joins.
 
 ## How it works
 

@@ -6,6 +6,7 @@ use libcollab::{
     queue::{OutputQueues, Transport, SYNC_LOW_WATER},
     wire::{self, DrawOp, Message, Presence, MAX_POINTS},
 };
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub struct Model {
@@ -25,6 +26,8 @@ pub struct Model {
     pub id: Option<u8>,
     /// The drawing before somebody began a new one, for the app to keep.
     pub cleared: Option<Canvas>,
+    /// `whole`, where it is not `canvas`, until either changes.
+    ahead: OnceCell<Option<Canvas>>,
     width: usize,
     height: usize,
 }
@@ -48,6 +51,7 @@ impl Model {
             status: String::new(),
             id: if role == "host" { Some(0) } else { None },
             cleared: None,
+            ahead: OnceCell::new(),
             width,
             height,
         }
@@ -65,6 +69,8 @@ impl Model {
                 width,
                 height,
             } => {
+                // A drawing that is there keeps its size.
+                if self.state != "connecting" { return Err("protocol"); }
                 if *width == 0 || *height == 0 || *width as usize > super::dimensions::MAX_WIDTH || *height as usize > super::dimensions::MAX_HEIGHT {
                     return Err("canvas-size");
                 }
@@ -117,6 +123,7 @@ impl Model {
         }
         let apply = match &msg { Message::Apply { op, .. } => Some(op.clone()), _ => None };
         let replay = matches!(msg, Message::SyncEnd) || apply == Some(DrawOp::Undo);
+        self.ahead.take();
         self.peer.receive(msg).map_err(|_| "protocol")?;
         if replay {
             self.replay()?;
@@ -127,14 +134,33 @@ impl Model {
         Ok(())
     }
     fn replay(&mut self) -> Result<(), &'static str> {
-        let mut canvas = Canvas::from_bytes(self.width, self.height, self.peer.base_canvas()).ok_or("canvas-size")?;
-        for msg in libcollab::live_ops(self.peer.log()) {
+        self.canvas = self.drawn(self.peer.log()).ok_or("canvas-size")?;
+        Ok(())
+    }
+    /// The drawing that `log` leaves of the first copy.
+    fn drawn(&self, log: &[Message]) -> Option<Canvas> {
+        let mut canvas = Canvas::from_bytes(self.width, self.height, self.peer.base_canvas())?;
+        for msg in libcollab::live_ops(log) {
             if let Message::Apply { op, .. } = msg {
                 draw(&mut canvas, &op);
             }
         }
-        self.canvas = canvas;
-        Ok(())
+        Some(canvas)
+    }
+    /// The drawing with all that this user did, also what has not come back from the host yet: what a
+    /// save writes, and what would be lost with the session.
+    pub fn whole(&self) -> &Canvas { self.ahead.get_or_init(|| self.with_waiting()).as_ref().unwrap_or(&self.canvas) }
+    fn with_waiting(&self) -> Option<Canvas> {
+        let waiting = self.peer.waiting();
+        if waiting.is_empty() { return None; }
+        if waiting.iter().any(|(_, op)| **op == DrawOp::Undo) {
+            let mut log = self.peer.log().to_vec();
+            for (local, op) in waiting { log.push(Message::Apply { global: log.len() as u64 + 1, peer: self.id?, local, op: op.clone() }); }
+            return self.drawn(&log);
+        }
+        let mut canvas = self.canvas.clone();
+        for (_, op) in waiting { draw(&mut canvas, op); }
+        Some(canvas)
     }
     pub fn undo_depth(&self) -> usize {
         libcollab::live_ops(self.peer.log())
@@ -149,6 +175,9 @@ impl Model {
         self.reason = Some(reason.into());
         self.status = format!("disconnected: {reason}");
         self.pointers.clear();
+        // The host will not answer any more, and the drawing is this user's own now.
+        if let Some(canvas) = self.with_waiting() { self.canvas = canvas; }
+        self.ahead.take();
         self.peer.disconnect();
     }
 }
@@ -412,7 +441,10 @@ impl Core {
     pub fn submit(&mut self, op: DrawOp) -> u32 {
         let id = self.model.peer.submit(op.clone());
         self.model.submitted.push(id);
+        self.model.ahead.take();
         if self.model.state == "disconnected" {
+            // Nobody else has this drawing now.
+            draw(&mut self.model.canvas, &op);
             self.model
                 .peer
                 .receive(Message::Refused {

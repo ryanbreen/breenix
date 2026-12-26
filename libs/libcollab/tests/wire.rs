@@ -12,7 +12,7 @@ fn messages() -> Vec<Message> {
         DrawOp::Circle { x: 1, y: 2, radius: 3, color: [4, 5, 6] },
         DrawOp::Fill { x: 1, y: 2, color: [3, 4, 5] }, DrawOp::Clear, DrawOp::Undo,
         DrawOp::Textured { gesture: 3, tool: 4, radius: 5, texture: 10, color: [6, 7, 8], x0: 1, y0: 2, x1: 3, y1: 4 },
-        DrawOp::Letters { gesture: 3, texture: 9, color: [6, 7, 8], x: 1, y: 2, width: 100, height: 3, coverage: coverage::pack(&[[0; 98], [15; 98], [7; 98]].concat().iter().copied().chain([1, 2, 2, 0, 0, 0]).collect::<Vec<u8>>()) },
+        DrawOp::Letters { gesture: 3, texture: 9, color: [6, 7, 8], x: 1, y: 2, width: 100, height: 3, coverage: coverage::pack(&[[0; 98], [15; 98], [7; 98]].concat().iter().copied().chain([1, 2, 2, 0, 0, 0]).collect::<Vec<u8>>()).into() },
     ];
     let mut messages = vec![
         Message::Hello { version: 1, name: b"Alice".to_vec() },
@@ -67,7 +67,7 @@ fn malformed_frames_return_typed_errors() {
     assert_eq!(decode(&encode(&Message::Op { local: 1, op: textured }).unwrap()), Err(DecodeError::BadValue));
     // Letters come with a value for each pixel, and for no more, in no more bytes than may be.
     let letters = |texture, width, height, coverage: &[u8]| {
-        let op = DrawOp::Letters { gesture: 1, texture, color: [0; 3], x: 0, y: 0, width, height, coverage: coverage.to_vec() };
+        let op = DrawOp::Letters { gesture: 1, texture, color: [0; 3], x: 0, y: 0, width, height, coverage: coverage.into() };
         decode(&encode(&Message::Op { local: 1, op }).unwrap()).map(|_| ())
     };
     assert_eq!(letters(9, 4, 5, &[0xff, 4]), Ok(()));

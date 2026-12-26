@@ -48,6 +48,8 @@ impl Body {
     /// Go on after the drawing changed: with the piece as it is there now, or not at all.
     fn follow(&mut self, canvas: &Canvas) -> bool {
         if self.canvas.is(canvas) { return true; }
+        // Finding it takes long where it is large, and somebody may be drawing beside it.
+        if self.piece.same_on(&self.canvas, canvas) { self.canvas = canvas.clone(); return true; }
         let Some(mut new) = self.piece.left_on(canvas).and_then(|at| Self::new(canvas, at)) else { return false };
         if new.piece == self.piece { self.canvas = canvas.clone(); return true; }
         new.lattice.take_over(&mut self.lattice);
@@ -281,6 +283,23 @@ mod tests {
         assert!(jiggle.bodies.is_empty());
         go(&mut jiggle, &Canvas::new(460, 480), now, 16, &[]);
         assert!(!jiggle.busy());
+    }
+
+    #[test]
+    fn a_drawing_beside_a_pulled_piece_does_not_find_the_piece_again() {
+        let (mut canvas, mut jiggle, mut now) = (piece(SLIME, (960, 500), (200, 250), 120), Jiggle::default(), Instant::now());
+        let pulls = [Pull { owner: 1, press: (200, 250), at: (300, 250) }];
+        now = go(&mut jiggle, &canvas, now, 16, &pulls);
+        let found = super::super::piece::FOUND.get();
+        for x in 500..560 {
+            canvas.pencil(&[(x, 10), (x, 400)], [9, 9, 9]);
+            now = go(&mut jiggle, &canvas, now, 16, &pulls);
+        }
+        assert_eq!(super::super::piece::FOUND.get(), found);
+        // What is painted on it, or on the ground that shows in its place, does count.
+        canvas.erase(&[(200, 200)], super::super::canvas::Radius::Large);
+        go(&mut jiggle, &canvas, now, 16, &pulls);
+        assert!(super::super::piece::FOUND.get() == found + 1 && jiggle.bodies.len() == 1);
     }
 
     #[test]

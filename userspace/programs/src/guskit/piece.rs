@@ -26,9 +26,15 @@ pub struct Piece {
     /// What shows in their place, by kind; a still color is material 0.
     pub under: Vec<(Kind, Vec<Clip>)>,
 }
+#[cfg(test)]
+thread_local! {
+    /// How often a piece was looked for.
+    pub static FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 impl Piece {
     /// The piece at a point of the image, or beside it.
     pub fn at(canvas: &Canvas, (x, y): Point) -> Option<Self> {
+        #[cfg(test)] FOUND.set(FOUND.get() + 1);
         let materials = canvas.materials()?;
         let (w, h) = canvas.dimensions();
         let near = |r: i32| (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| (dx, dy)));
@@ -87,6 +93,13 @@ impl Piece {
         let (x1, y1) = ((r.x + r.w - self.area.x).clamp(x0, w), (r.y + r.h - self.area.y).clamp(y0, h));
         let at = |x: i32, y: i32| self.counts[(y * (w + 1) + x) as usize];
         at(x1, y1) + at(x0, y0) - at(x1, y0) - at(x0, y1)
+    }
+    /// Whether nothing changed between two images that could change it: neither its pixels, nor what
+    /// touches it, nor the colors round it.
+    pub fn same_on(&self, old: &Canvas, new: &Canvas) -> bool {
+        let (far, (w, h)) = (i32::from(ROUND.end), old.dimensions());
+        let span = |from: i32, size: i32, room: usize| (from - far).max(0) as usize..((from + size + far) as usize).min(room);
+        old.same_within(new, span(self.area.x, self.area.w, w), span(self.area.y, self.area.h, h))
     }
     /// One of its pixels that is still of its material on `canvas`.
     pub fn left_on(&self, canvas: &Canvas) -> Option<Point> {
