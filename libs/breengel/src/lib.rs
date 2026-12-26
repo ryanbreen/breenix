@@ -34,6 +34,7 @@ mod window;
 mod tree_commit;
 mod event;
 mod clipboard;
+mod cover;
 pub mod app;
 pub mod clock;
 pub mod drag;

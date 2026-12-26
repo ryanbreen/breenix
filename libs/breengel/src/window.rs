@@ -25,6 +25,11 @@ pub enum Handled {
     NoChange,
 }
 
+/// How often an animated window looks whether it can still be seen, and how often a hidden one
+/// looks whether it can be seen again.
+const SHOWN_LOOK_NS: u64 = 250_000_000;
+const HIDDEN_LOOK_NS: u64 = 100_000_000;
+
 /// The buffer `acquire` handed out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Acquired {
@@ -79,6 +84,9 @@ pub struct Window {
     clock_redraw: bool,
     timers: crate::timer::Timers,
     animating: bool,
+    /// Whether an animation waits because nothing of the window can be seen, and when it looked.
+    hidden: bool,
+    looked_ns: u64,
     clock_participant: Option<crate::clock::Participant>,
     last: Option<Committed>,
     pending: Option<(Committed, Option<libgfx::surface::Surface>, crate::clock::Stamp)>,
@@ -142,6 +150,8 @@ impl Window {
             clock_redraw: false,
             timers: crate::timer::Timers::new(ui_stamp.now_ns / 1_000_000),
             animating: false,
+            hidden: false,
+            looked_ns: 0,
             clock_participant,
             last: None,
             pending: None,
@@ -384,7 +394,8 @@ impl Window {
         self.schedule_timers();
     }
 
-    /// Enable fixed 1 ms integration events, rendering after the whole dispatch.
+    /// Enable fixed 1 ms integration events, rendering after the whole dispatch. They stop for
+    /// as long as the window is minimized or wholly covered.
     pub fn set_animating(&mut self, animating: bool) {
         self.animating = animating;
         self.schedule_timers();
@@ -392,6 +403,32 @@ impl Window {
 
     fn schedule_timers(&self) {
         self.clock_schedule(self.timers.next_deadline().saturating_mul(1_000_000), self.animating);
+    }
+
+    /// Whether nothing of the window can be seen, for an app that paces its own frames.
+    pub fn hidden(&self) -> bool {
+        let mut windows = [<abi::WinInfo as abi::Plain>::ZERO; 64];
+        window::list(&mut windows).is_ok_and(|n| n <= windows.len() && crate::cover::hidden(self.id, &windows[..n]))
+    }
+
+    /// Whether an animation moves now. A stepped clock counts each frame, seen or not.
+    fn moves(&mut self) -> bool {
+        if !self.animating || self.clock_participant.is_some() { return self.animating; }
+        let now = crate::clock::now_ns();
+        let every = if self.hidden { HIDDEN_LOOK_NS } else { SHOWN_LOOK_NS };
+        if now.saturating_sub(self.looked_ns) >= every {
+            self.looked_ns = now;
+            self.hidden = self.hidden();
+        }
+        !self.hidden
+    }
+
+    /// When an animation goes on: its frames are 16 ms apart, with the time it took to draw the
+    /// last one included.
+    fn next_frame_ns(&self) -> u64 {
+        if !self.animating { u64::MAX }
+        else if self.hidden { self.looked_ns.saturating_add(HIDDEN_LOOK_NS) }
+        else { self.ui_stamp.now_ns.saturating_add(16_000_000) }
     }
 
     fn has_clock_work(&self, stamp: crate::clock::Stamp) -> bool {
@@ -429,10 +466,7 @@ impl Window {
             }
             let now = crate::clock::stamp();
             let until_timer = self.timers.next_deadline().saturating_mul(1_000_000).saturating_sub(now.now_ns);
-            // An animation's frames are 16 ms apart, with the time it took to draw the last one included.
-            let until_frame = if self.animating {
-                self.ui_stamp.now_ns.saturating_add(16_000_000).saturating_sub(now.now_ns)
-            } else { u64::MAX };
+            let until_frame = self.next_frame_ns().saturating_sub(now.now_ns);
             let timeout = timeout_ns.min(until_timer).min(until_frame);
             let n = match window::read_events(self.id, &mut raw, block, timeout) {
                 Ok(n) => n,
@@ -465,8 +499,9 @@ impl Window {
         if !self.animating && self.timers.next_deadline() == u64::MAX { return 0; }
         let mut count = 0;
         let mut redraw = false;
+        let moves = self.moves();
         let elapsed = (self.ui_stamp.now_ns / 1_000_000).saturating_sub(self.timers.now());
-        let fired = if self.animating {
+        let fired = if moves {
             self.timers.advance(elapsed, |time_ms| {
                 let event = Delivered { serial: 0, time_ns: time_ms * 1_000_000, clicks: 0,
                     event: Event::AnimationTick { time_ms } };
@@ -568,8 +603,7 @@ impl Window {
                 left.min(1_000_000)
             } else {
                 let timer = self.timers.next_deadline().saturating_mul(1_000_000);
-                let frame = if self.animating { self.ui_stamp.now_ns.saturating_add(16_000_000) } else { u64::MAX };
-                left.min(timer.min(frame).saturating_sub(stamp.now_ns))
+                left.min(timer.min(self.next_frame_ns()).saturating_sub(stamp.now_ns))
             };
             match io::poll_ns(fds, Some(wait)) {
                 Ok(0) if stepped && left > wait => {}
