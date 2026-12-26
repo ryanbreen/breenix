@@ -3,7 +3,7 @@ use super::canvas::{shape::{self, Shape, Style}, textures::Paint, Canvas, Point}
 use libcollab::{
     host::{Event, HostCore, Output, VERSION},
     peer::{PeerCore, Response},
-    queue::{OutputQueues, Transport, SYNC_LOW_WATER},
+    queue::{OutputQueues, Transport},
     wire::{self, DrawOp, Message, Presence, MAX_POINTS},
 };
 use std::cell::OnceCell;
@@ -19,6 +19,8 @@ pub struct Model {
     pub moved: BTreeSet<u8>,
     pub state: &'static str,
     pub reason: Option<String>,
+    /// Whether all of the drawing was here once, also when the session has ended since.
+    pub complete: bool,
     pub submitted: Vec<u32>,
     pub peer: PeerCore,
     pub canvas: Canvas,
@@ -45,6 +47,7 @@ impl Model {
                 "connecting"
             },
             reason: None,
+            complete: role == "host",
             submitted: Vec::new(),
             peer: PeerCore::new(),
             canvas,
@@ -122,11 +125,15 @@ impl Model {
             _ => {}
         }
         let apply = match &msg { Message::Apply { peer, op, .. } => Some((*peer, op.clone())), _ => None };
-        let replay = matches!(msg, Message::SyncEnd | Message::Apply { op: DrawOp::Undo, .. });
+        let end = msg == Message::SyncEnd;
+        let replay = end || matches!(msg, Message::Apply { op: DrawOp::Undo, .. });
         self.ahead.take();
         self.peer.receive(msg).map_err(|_| "protocol")?;
-        if replay {
+        if self.state == "syncing" {
+            // It is drawn once, when all of it is here.
+        } else if replay {
             self.replay()?;
+            self.complete |= end;
         } else if let Some((peer, op)) = apply {
             if op == DrawOp::Clear { self.cleared = Some((peer, self.canvas.clone())); }
             draw(&mut self.canvas, &op);
@@ -173,7 +180,10 @@ impl Model {
     fn disconnect(&mut self, reason: &str) {
         self.state = "disconnected";
         self.reason = Some(reason.into());
-        self.status = format!("disconnected: {reason}");
+        self.status = match reason {
+            "disconnected" => "The session has ended".into(),
+            reason => format!("The session has ended: {}", plain(reason)),
+        };
         self.pointers.clear();
         // The host will not answer any more, and the drawing is this user's own now.
         let waiting: Vec<_> = self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect();
@@ -187,6 +197,18 @@ impl Model {
         let global = self.peer.log().len() as u64 + 1;
         // A join that ended before the host's drawing came has nothing to draw again, and stays as it is.
         let _ = self.receive(Message::Apply { global, peer: self.id.unwrap_or(0), local, op });
+    }
+}
+
+/// Why a session ended, for its user to read. What a host says in a sentence of its own stays as it is.
+pub fn plain(reason: &str) -> &str {
+    match reason {
+        "disconnected" => "the host closed it",
+        "receive" | "send" => "the connection broke",
+        "decode" | "protocol" | "sequence" | "canvas-size" => "the other side sent something this Gus Kit does not know",
+        "queue-full" => "the network is too slow for it",
+        "full" => "it has no room for another person",
+        reason => reason,
     }
 }
 
@@ -373,8 +395,9 @@ pub struct Core {
     pub model: Model,
     pub queues: OutputQueues,
     host: Option<HostCore>,
-    replay: BTreeMap<u32, usize>,
     input: Vec<u8>,
+    /// How many bytes came, over all connections.
+    pub arrived: usize,
     pub closing: BTreeSet<u32>,
 }
 impl Core {
@@ -389,8 +412,8 @@ impl Core {
             model: Model::new("host", name, canvas, width, height),
             queues: OutputQueues::new(),
             host: Some(host),
-            replay: BTreeMap::new(),
             input: Vec::new(),
+            arrived: 0,
             closing: BTreeSet::new(),
         };
         let base = core.host.as_ref().unwrap().base_canvas().to_vec();
@@ -419,8 +442,8 @@ impl Core {
             model: Model::new("peer", name, Canvas::new(800, 424), 800, 424),
             queues,
             host: None,
-            replay: BTreeMap::new(),
             input: Vec::new(),
+            arrived: 0,
             closing: BTreeSet::new(),
         }
     }
@@ -485,7 +508,19 @@ impl Core {
             self.queues.presence(1, peer, frame);
         }
     }
+    /// How much of the host's picture is here, in percent, once its size is known. What moves in it and what
+    /// was drawn in the session come after its pixels, so it is 100 only once the last message says that
+    /// all is here.
+    pub fn share(&self) -> Option<usize> {
+        let (model, whole) = (&self.model, self.model.width * self.model.height * 3);
+        match model.state {
+            "connecting" => None,
+            "syncing" => Some(((model.peer.base_canvas().len() + self.input.len()) * 100 / whole).min(99)),
+            _ => Some(100),
+        }
+    }
     pub fn receive(&mut self, conn: u32, bytes: &[u8]) {
+        self.arrived += bytes.len();
         if let Some(host) = &mut self.host {
             let out = host.bytes(conn, bytes);
             self.outputs(out);
@@ -529,13 +564,11 @@ impl Core {
                     let base = self.host.as_ref().unwrap().base_canvas().to_vec();
                     if let Err(reason) = self.queues.start_sync(conn, base) {
                         self.drop_connection(conn, reason, &mut pending);
-                    } else {
-                        self.replay.insert(conn, 0);
                     }
                 }
                 Output::Frame { conn, data } => {
-                    // Apply is streamed from the admitted log until catch-up completes.
-                    if self.replay.contains_key(&conn)
+                    // Until the drawing so far is on its way, `flush` takes Apply from the log.
+                    if self.queues.syncing(conn)
                         && matches!(wire::decode(&data), Ok(Some((Message::Apply { .. }, _))))
                     {
                         continue;
@@ -546,7 +579,7 @@ impl Core {
                 }
                 // Somebody who is still being sent the drawing is shown the pointers after it.
                 Output::Presence { conn, peer, data } => {
-                    if !self.pending_drawing(conn) {
+                    if !self.queues.syncing(conn) {
                         self.queues.presence(conn, peer, data);
                     }
                 }
@@ -590,7 +623,7 @@ impl Core {
                         .expect("peer left");
                 }
                 Output::Event(Event::Close { conn, .. }) => {
-                    if self.replay.remove(&conn).is_some() {
+                    if self.queues.syncing(conn) {
                         self.queues.remove(conn);
                     }
                     self.closing.insert(conn);
@@ -600,7 +633,6 @@ impl Core {
     }
     fn drop_connection(&mut self, conn: u32, reason: &[u8], pending: &mut VecDeque<Output>) {
         self.queues.remove(conn);
-        self.replay.remove(&conn);
         self.closing.insert(conn);
         if let Some(host) = &mut self.host {
             pending.extend(host.close_with_reason(conn, reason));
@@ -613,7 +645,6 @@ impl Core {
     }
     pub fn closed(&mut self, conn: u32, reason: &str) {
         self.queues.remove(conn);
-        self.replay.remove(&conn);
         self.closing.insert(conn);
         if let Some(host) = &mut self.host {
             let out = host.close_with_reason(conn, reason.as_bytes());
@@ -623,31 +654,15 @@ impl Core {
         }
     }
     pub fn pending(&self, conn: u32) -> bool {
-        self.queues.wants_write(conn) || self.pending_drawing(conn)
-    }
-    /// Whether the drawing so far is still on its way to `conn`.
-    fn pending_drawing(&self, conn: u32) -> bool {
-        self.queues.syncing(conn) || self.replay.contains_key(&conn)
+        self.queues.wants_write(conn) || self.queues.syncing(conn)
     }
     pub fn flush<T: Transport>(&mut self, conn: u32, transport: &mut T) {
-        if self.queues.fill_sync(conn).is_err() {
-            return;
-        }
-        if !self.queues.syncing(conn) {
-            if let Some(cursor) = self.replay.get_mut(&conn) {
-                let log = self.host.as_ref().unwrap().log();
-                while *cursor < log.len() && self.queues.queued(conn) < SYNC_LOW_WATER {
-                    let bytes = wire::encode(&log[*cursor]).expect("admitted op");
-                    if self.queues.enqueue(conn, &bytes).is_err() {
-                        self.closed(conn, "queue-full");
-                        return;
-                    }
-                    *cursor += 1;
-                }
-                if *cursor == log.len() {
-                    self.replay.remove(&conn);
-                }
-            }
+        let log = self.host.as_ref().map_or(&[][..], HostCore::log);
+        match self.queues.fill_sync(conn, log) {
+            Ok(()) => {}
+            Err(b"queue-full") => return self.closed(conn, "queue-full"),
+            // The connection is gone.
+            Err(_) => return,
         }
         if self.queues.flush(conn, transport).is_err() {
             self.closed(conn, "send");

@@ -274,6 +274,20 @@ pub fn undo_ownership() -> CaseResult {
     for owner in [HOST,PEER] { check_peer(&mut t,owner,&expected,&value["applied"])?; }
     Ok(t.finish()?)
 }
+/// The kernel takes the connection for a host that is stopped, so nothing answers until it goes on.
+pub fn silent_host() -> CaseResult {
+    let mut t = host(23707)?;
+    let barrier = SequencingBarrier::hold(t.window())?;
+    t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"90x60", b"--join", b"23707", b"--name", PEER.as_bytes()], "Gus Kit")?;
+    t.wait_node("status", |v| v["message"] == "Joining: waiting for the host")?;
+    t.expect_node("canvas", |v| v["width"] == 90 && v["height"] == 60)?;
+    drop(barrier);
+    attach(&mut t, PEER)?;
+    // Nobody has drawn on what came, so there is nothing to save.
+    t.wait_node("canvas", |v| v["width"] == 200 && v["height"] == 120)?;
+    t.wait_node("status", |v| v["message"] == "" && v["dirty"] == false)?;
+    Ok(t.finish()?)
+}
 pub fn peer_leaves() -> CaseResult {
     let mut t = host(23706)?;
     join(&mut t, 23706, PEER)?;
@@ -290,8 +304,9 @@ pub fn peer_leaves() -> CaseResult {
     script.stroke(&mut t, THIRD, 30, false)?;
     script.converge(&mut t, &[HOST, THIRD])?;
     close(&mut t, HOST)?;
-    attach(&mut t, THIRD)?;
-    t.wait_node("collab", |v| v["state"] == "disconnected" && v["reason"] == "disconnected")?;
-    t.wait_node("status", |v| v["message"] == "disconnected: disconnected")?;
+    // A session that has ended names no window any more.
+    t.attach("Gus Kit")?;
+    t.wait_node("collab", |v| v["name"] == THIRD && v["state"] == "disconnected" && v["reason"] == "disconnected")?;
+    t.wait_node("status", |v| v["message"] == "The session has ended")?;
     Ok(t.finish()?)
 }

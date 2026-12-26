@@ -30,6 +30,19 @@ launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 `scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
 These permission and firewall decisions are made by the operator in macOS.
 
+While Gus Kit joins, the window keeps its own drawing, which cannot be changed, and the status line says how much
+of the host's picture has come. That drawing takes the window over once all of it is here, with all that was drawn
+in the session so far. A join that nothing answers for 15 seconds, or whose drawing stops coming for as long, is
+given up. The status line says why, and the window is as it was: its drawing, its file, and its steps of undo. A
+drawing that comes slowly is no error. (`userspace/programs/src/guskit/joining.rs`)
+
+While a dialog is open or a file is being saved, a drawing that has come waits until that is done. It is shown also
+when the host has closed the session by then, and the status line says that the session has ended.
+
+The host's last message of a drawing, `SyncEnd`, says that all of it is there. A Gus Kit from before 26 December
+2026 sends it after the picture and before the strokes of the session. Who joins such a host sees the picture
+first and then the strokes, and lacks the rest of them if the connection stops in between.
+
 Both sides need the same version of the session protocol, which is 4
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
@@ -38,7 +51,10 @@ The port is free again as soon as the host's Gus Kit is closed, so it can host
 again at once, whoever was still joined. When another program really is
 listening on the port, the dialog says so.
 
-When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
+When a session ends, the status line says so, and the window's title no longer has the session's name. Each side
+asks its kernel to notice when the other one is gone without a word (SO_KEEPALIVE): after 30 seconds of silence,
+five questions 5 seconds apart. Between two virtual machines QEMU answers these itself, so there a session ends
+only when QEMU hears that the other side is gone. Each Gus Kit then keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)). What somebody drew or wrote just before
 the end, which the host had not answered yet, stays in that person's drawing.

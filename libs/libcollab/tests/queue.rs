@@ -1,5 +1,5 @@
 use libcollab::queue::{OutputQueues, SendError, Transport, QUEUE_LIMIT, SYNC_LOW_WATER};
-use libcollab::wire::{decode, Message};
+use libcollab::wire::{decode, DrawOp, Message};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -70,7 +70,9 @@ fn slow_reader_is_closed_without_affecting_other_connections() {
 }
 
 #[test]
-fn canvas_sync_is_generated_on_demand_below_low_water() {
+fn a_drawing_goes_on_demand_below_low_water_and_its_end_comes_after_the_log() {
+    let entry = |global: u64| Message::Apply { global, peer: 0, local: global as u32, op: DrawOp::Clear };
+    let mut log: Vec<_> = (1..=40_000).map(entry).collect();
     let canvas: Vec<u8> = (0..800 * 600 * 4).map(|i| i as u8).collect();
     let mut q = OutputQueues::new();
     q.connect(1);
@@ -80,28 +82,34 @@ fn canvas_sync_is_generated_on_demand_below_low_water() {
         ..Fake::default()
     };
     while q.syncing(1) || q.wants_write(1) {
-        q.fill_sync(1).unwrap();
+        // Somebody draws on while the first of it is on its way.
+        if log.len() == 40_000 && !t.received.is_empty() { log.push(entry(40_001)); }
+        q.fill_sync(1, &log).unwrap();
         assert!(q.queued(1) <= SYNC_LOW_WATER + 65540);
         assert!(q.queued(1) < QUEUE_LIMIT);
         q.flush(1, &mut t).unwrap();
     }
     let mut remaining = &t.received[&1][..];
     let mut rebuilt = Vec::new();
-    let mut ended = false;
+    let (mut ended, mut replayed) = (false, Vec::new());
     while !remaining.is_empty() {
         let (msg, used) = decode(remaining).unwrap().unwrap();
         remaining = &remaining[used..];
+        assert!(!ended, "nothing of the drawing comes after its end");
         match msg {
             Message::SyncChunk { offset, data } => {
+                assert!(replayed.is_empty());
                 assert_eq!(offset as usize, rebuilt.len());
                 rebuilt.extend(data);
             }
             Message::SyncEnd => ended = true,
+            Message::Apply { .. } => replayed.push(msg),
             _ => panic!("unexpected frame"),
         }
     }
     assert!(ended);
     assert_eq!(rebuilt, canvas);
+    assert!(replayed == log);
 }
 
 #[test]
