@@ -39,9 +39,9 @@ when it did not, so an idle app does not draw. The events are:
 - `Focus`: Tab or a press moved the keyboard to another stop of `ui.focus`;
 - `Timer`, `Frame`, and `Poll`: what you asked for with `ui.timer`, `ui.set_animating`, and
   `ui.poll_every`. Animate only while something moves, and poll only what cannot send an
-  event, such as a file or a child process. `Frame` stops while the window is minimized or
-  wholly covered, and goes on when it shows again. An app that paces frames of its own asks
-  `Window::hidden`.
+  event, such as a file or a child process. `Frame` stops while the window is minimized
+  or nothing of it shows on the screen, and goes on when it shows again. An app that paces
+  frames of its own asks `Window::hidden`.
 
 `Ui` also holds `ui.capture`, for the control that a press belongs to, and has `set_title` and
 `quit`. When the user asks to close the window, the runner calls `close`. Return false to keep

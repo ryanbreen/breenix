@@ -395,7 +395,7 @@ impl Window {
     }
 
     /// Enable fixed 1 ms integration events, rendering after the whole dispatch. They stop for
-    /// as long as the window is minimized or wholly covered.
+    /// as long as the window is minimized or nothing of it shows on the screen.
     pub fn set_animating(&mut self, animating: bool) {
         self.animating = animating;
         self.schedule_timers();
@@ -407,8 +407,7 @@ impl Window {
 
     /// Whether nothing of the window can be seen, for an app that paces its own frames.
     pub fn hidden(&self) -> bool {
-        let mut windows = [<abi::WinInfo as abi::Plain>::ZERO; 64];
-        window::list(&mut windows).is_ok_and(|n| n <= windows.len() && crate::cover::hidden(self.id, &windows[..n]))
+        crate::cover::hidden(self.id, window::list).unwrap_or(false)
     }
 
     /// Whether an animation moves now. A stepped clock counts each frame, seen or not.

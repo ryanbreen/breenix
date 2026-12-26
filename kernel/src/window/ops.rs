@@ -335,7 +335,8 @@ fn info(w: &Window, backend: u32) -> WinInfo {
     i.flags = (if w.registered { f::REGISTERED } else { 0 })
         | (if w.geometry & g::VISIBLE != 0 { f::VISIBLE } else { 0 })
         | (if w.geometry & g::MINIMIZED != 0 { f::MINIMIZED } else { 0 })
-        | (if w.geometry & g::FOCUSED != 0 { f::FOCUSED } else { 0 });
+        | (if w.geometry & g::FOCUSED != 0 { f::FOCUSED } else { 0 })
+        | (if w.geometry & g::COVERED != 0 { f::COVERED } else { 0 });
     i.width = w.width;
     i.height = w.height;
     i.x = w.x;
@@ -1321,7 +1322,7 @@ pub fn write_events(caller: &Caller, wr: &WriteEvents) -> Result<u64, i32> {
 
 /// `SET_GEOMETRY` (compositor only).
 pub fn set_geometry(caller: &Caller, g: &Geometry) -> Result<u64, i32> {
-    if g.flags & !0b111 != 0 {
+    if g.flags & !0b1111 != 0 {
         return Err(EINVAL);
     }
     let mut reg = REGISTRY.lock();

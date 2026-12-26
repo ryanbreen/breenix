@@ -123,6 +123,83 @@ fn a_frame_inside_the_top_windows_content_draws_only_that_content() {
     assert_eq!(sources, [SAMPLE + 4], "the frame drew beneath window 4's opaque content");
 }
 
+/// A screen small enough to compose many times.
+const SMALL: [i32; 2] = [360, 240];
+
+/// The windows whose next commit changes no pixel of the whole frame.
+fn unseen(gpu: &mut Compositor, layers: &[Layer]) -> Vec<u64> {
+    let whole = [[0, 0, SMALL[0], SMALL[1]]];
+    let mut frame = || {
+        gpu.compose(layers, None, &whole).unwrap_or_else(|e| panic!("{e}"));
+        shown_pixels()
+    };
+    let mut last = frame();
+    layers.iter().map(|l| l.window_id).filter(|&id| {
+        bump(id);
+        let next = frame();
+        std::mem::replace(&mut last, next) == last
+    }).collect()
+}
+
+/// The windows that bwm tells the kernel are covered.
+fn covered(layers: &[Layer]) -> Vec<u64> {
+    compositor::covered(layers, [SMALL[0], SMALL[1] - APPBAR as i32], 1)
+}
+
+/// A window whose client has this place and size, in bwm's frame at scale 1.
+fn around(id: u64, [x, y, w, h]: [i32; 4]) -> Layer {
+    Layer {
+        window_id: id,
+        frame: Some(Frame { rect: [x - 4, y - 24, x + w + 4, y + h + 4], focused: false, shadow_top: 30 }),
+        content: [x, y, w, h],
+    }
+}
+
+#[test]
+fn a_window_is_covered_when_no_pixel_of_its_client_shows() {
+    let [width, height] = SMALL;
+    let bar = height - APPBAR as i32;
+    DISPLAY.set((width as u32, height as u32));
+    let mut gpu = Compositor::open(width as u32, height as u32, APPBAR, 1).unwrap_or_else(|e| panic!("{e}"));
+    let mut check = |what: &str, layers: &[Layer], expected: &[u64]| {
+        SCENE.set(layers.iter().map(|l| (l.window_id, l.content[2] as u32, l.content[3] as u32)).collect());
+        assert_eq!(covered(layers), expected, "{what}");
+        assert_eq!(unseen(&mut gpu, layers), expected, "{what}: the pixels");
+    };
+    let own = [60, 60, 200, 100];
+    check("nothing over it", &[around(2, [10, 40, 300, 140]), around(1, own)], &[]);
+    check("one of its own size in its place, whose corners are cut as its own are", &[around(1, own), around(2, own)], &[1]);
+    check("only 25 by 25 pixels at its bottom left show",
+        &[around(1, own), around(2, [50, 50, 230, 81]), around(3, [89, 50, 190, 130])], &[]);
+    check("the other's title bar covers the strip above its client", &[around(1, own), around(2, [50, 68, 230, 120])], &[1]);
+    check("a corner that the other's curve leaves out shows", &[around(1, own), around(2, [60, 60, 200, 96])], &[]);
+    check("all of its client is behind the app bar", &[around(1, [60, bar, 200, 100])], &[1]);
+    check("one row of its client is above the app bar", &[around(1, [60, bar - 1, 200, 100])], &[]);
+    check("all of its client is below the screen", &[around(1, [60, height + 5, 200, 100])], &[1]);
+    check("its client is past the right edge", &[around(1, [width, 60, 200, 100])], &[1]);
+    check("one without a frame that fills the screen covers it",
+        &[around(1, own), Layer { window_id: 2, frame: None, content: [0, 0, width, height] }], &[1]);
+
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: i32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as i32
+    };
+    let mut some = 0;
+    for round in 0..16 {
+        let layers: Vec<_> = (1..=4).map(|id| {
+            around(id, [20 + next(4) * 8, 40 + next(4) * 8, 140 + next(6) * 8, 80 + next(6) * 8])
+        }).collect();
+        SCENE.set(layers.iter().map(|l| (l.window_id, l.content[2] as u32, l.content[3] as u32)).collect());
+        let hidden = covered(&layers);
+        assert_eq!(hidden, unseen(&mut gpu, &layers), "round {round}: {:?}", layers.iter().map(|l| l.content).collect::<Vec<_>>());
+        some += hidden.len();
+    }
+    assert!((6..58).contains(&some), "the random scenes cover some windows, and not others: {some} of 64");
+}
+
 fn overlap(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
     let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
     (r[0] < r[2] && r[1] < r[3]).then_some(r)
