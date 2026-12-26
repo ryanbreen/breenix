@@ -548,6 +548,28 @@ const DATE_ALARM: u8 = 0x3f;
 #[cfg(target_arch = "x86_64")]
 static MATCHED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// Read register C, whose alarm flag is a match that nobody has seen yet.
+#[cfg(target_arch = "x86_64")]
+fn take_match(cmos: &mut dyn FnMut(u8, Option<u8>) -> u8) {
+    if cmos(STATUS_C, None) & AF != 0 {
+        MATCHED.store(true, Ordering::Relaxed);
+        super::rtc_tick::alarm_matched();
+    }
+}
+
+/// Whether the alarm interrupt is on. A match since the last look is counted
+/// (`rtc_tick::alarm_matched`), once for each day's.
+#[cfg(target_arch = "x86_64")]
+pub fn look_at_alarm() -> bool {
+    with_cmos(|cmos| {
+        let enabled = cmos(STATUS_B, None) & AIE != 0;
+        if enabled {
+            take_match(cmos);
+        }
+        enabled
+    })
+}
+
 /// What this machine's RTC alarm can hold, if it has one Breenix drives.
 #[cfg(target_arch = "x86_64")]
 pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
@@ -638,8 +660,8 @@ pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
         let (raw, status_b, qualified) = next;
         let enabled = status_b & AIE != 0;
         let matched = with_cmos(|cmos| {
-            if pending && enabled && cmos(STATUS_C, None) & AF != 0 {
-                MATCHED.store(true, Ordering::Relaxed);
+            if pending && enabled {
+                take_match(cmos);
             }
             MATCHED.load(Ordering::Relaxed)
         });
@@ -650,7 +672,7 @@ pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
 
 /// Set the alarm time, then the interrupt enable; an absent argument keeps
 /// its setting. Each change clears an earlier match (register C and the
-/// latch). Without a new time only registers B and C change, which an update
+/// latch), which a read of the clock is still told of. Without a new time only registers B and C change, which an update
 /// does not touch, so there is no wait. A new time is written in one quiet
 /// window: the enable is turned off, register D's day-of-month qualifier is
 /// cleared (so the alarm matches daily), and the bytes are written; they are
@@ -674,7 +696,13 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
             cmos(STATUS_B, Some(status | AIE));
         }
     });
-    let status_b = with_cmos(|cmos| cmos(STATUS_B, None));
+    let status_b = with_cmos(|cmos| {
+        let status = cmos(STATUS_B, None);
+        if status & AIE != 0 {
+            take_match(cmos);
+        }
+        status
+    });
     let status = status_b & !AIE;
     let enable = enable.unwrap_or(status_b & AIE != 0);
     let Some(fields) = fields else {
@@ -716,9 +744,28 @@ const PL031_RIS: usize = 0x014;
 #[cfg(target_arch = "aarch64")]
 const PL031_ICR: usize = 0x01c;
 
-/// Serializes each read or change of the PL031's alarm registers.
+/// Serializes each read or change of the PL031's alarm registers. It holds whether
+/// the match that the raw interrupt status shows has been counted.
 #[cfg(target_arch = "aarch64")]
-static PL031_ALARM: spin::Mutex<()> = spin::Mutex::new(());
+static PL031_ALARM: spin::Mutex<bool> = spin::Mutex::new(false);
+
+/// Whether the alarm interrupt is on. A match since the last look is counted
+/// (`rtc_tick::alarm_matched`).
+#[cfg(target_arch = "aarch64")]
+pub fn look_at_alarm() -> bool {
+    alarm_kind().is_some()
+        && crate::arch_without_interrupts(|| pl031_take_match(&mut PL031_ALARM.lock()))
+}
+
+#[cfg(target_arch = "aarch64")]
+fn pl031_take_match(counted: &mut bool) -> bool {
+    let enabled = pl031_read(PL031_IMSC) & 1 != 0;
+    if enabled && !*counted && pl031_read(PL031_RIS) & 1 != 0 {
+        *counted = true;
+        super::rtc_tick::alarm_matched();
+    }
+    enabled
+}
 
 #[cfg(target_arch = "aarch64")]
 fn pl031_write(offset: usize, value: u32) {
@@ -739,15 +786,17 @@ pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
 #[cfg(target_arch = "aarch64")]
 pub fn read_alarm(_pending: bool) -> Result<Alarm, &'static str> {
     if alarm_kind().is_none() { return Err("no RTC alarm"); }
-    let _alarm = PL031_ALARM.lock();
-    let enabled = pl031_read(PL031_IMSC) & 1 != 0;
-    let pending = enabled && pl031_read(PL031_RIS) & 1 != 0;
-    Ok(Alarm { enabled, pending, at: AlarmAt::Counter(pl031_read(PL031_MR)) })
+    crate::arch_without_interrupts(|| {
+        let _alarm = PL031_ALARM.lock();
+        let enabled = pl031_read(PL031_IMSC) & 1 != 0;
+        let pending = enabled && pl031_read(PL031_RIS) & 1 != 0;
+        Ok(Alarm { enabled, pending, at: AlarmAt::Counter(pl031_read(PL031_MR)) })
+    })
 }
 
 /// Set the match register, then the interrupt mask; an absent argument keeps
 /// its setting. The mask is cleared first and the earlier match cleared
-/// before the alarm is enabled again.
+/// before the alarm is enabled again; a read of the clock is still told of it.
 #[cfg(target_arch = "aarch64")]
 pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
     if alarm_kind().is_none() { return Err("no RTC alarm"); }
@@ -756,13 +805,17 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
         Some(AlarmTime::Daily(_)) => return Err("the PL031 alarm is a seconds count"),
         None => None,
     };
-    let _alarm = PL031_ALARM.lock();
-    let enable = enable.unwrap_or(pl031_read(PL031_IMSC) & 1 != 0);
-    pl031_write(PL031_IMSC, 0);
-    if let Some(at) = at {
-        pl031_write(PL031_MR, at);
-    }
-    pl031_write(PL031_ICR, 1);
-    pl031_write(PL031_IMSC, u32::from(enable));
+    crate::arch_without_interrupts(|| {
+        let mut counted = PL031_ALARM.lock();
+        let was_on = pl031_take_match(&mut counted);
+        let enable = enable.unwrap_or(was_on);
+        pl031_write(PL031_IMSC, 0);
+        if let Some(at) = at {
+            pl031_write(PL031_MR, at);
+        }
+        pl031_write(PL031_ICR, 1);
+        *counted = false;
+        pl031_write(PL031_IMSC, u32::from(enable));
+    });
     Ok(())
 }

@@ -48,6 +48,16 @@ credentials carries it:
 No call clears it. The value is on the `NoNewPrivs` line of `/proc/<pid>/status`. Under it, `su`, `sudo`, `passwd`, and the
 other set-ID programs run without their privilege and so refuse. <!-- claim-lint:ok: userspace/programs/src/suite_cap_needs.rs nnp_set_id runs set-ID copies, root's included, under the attribute -->
 
+## The signal for the end of a parent
+
+`PR_SET_PDEATHSIG` names a signal that the process gets when its parent ends, 0 for none, and `PR_GET_PDEATHSIG` reads
+it. A number that is no signal is EINVAL. A fork's child starts without one. An exec keeps it, except the exec of a
+set-ID program, and a change of the effective user or group ID clears it. A new parent, such as init, counts like the first:
+its end gives the signal again. siginfo_t has SI_USER and the parent's process and real user IDs. In Breenix the parent
+is the process and not the thread that made the child, so the end of one thread of the parent sends nothing.
+`kernel/src/process/process.rs` (`ReaperState`) keeps the setting and `kernel/src/syscall/signal.rs`
+(`signal_survivors`) sends the signals. `tests/process_group_host.py` and `tests/subreaper_reparent.rs` hold the rules.
+
 ## C and Rust
 
 `<sys/prctl.h>` gives these requests their published numbers and passes them `long` arguments. Its earlier

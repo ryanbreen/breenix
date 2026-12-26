@@ -24,6 +24,12 @@ fn item<'a>(source: &'a str, signature: &str) -> &'a str {
     panic!("unclosed {signature}");
 }
 
+fn reaper_state() -> String {
+    let relatives = item(PROCESS, "struct Relatives");
+    format!("{}\n#[derive(Default)]\n{relatives}\n{}",
+        item(PROCESS, "pub struct ReaperState"), item(PROCESS, "impl ReaperState"))
+}
+
 /// `Process::new(` and its fallible form `Process::try_new(` (E1-13).
 fn process_new_count(source: &str) -> usize {
     ["Process::new(", "Process::try_new("].iter().map(|constructor| {
@@ -54,14 +60,16 @@ fn production_prctl_requests() {
     let root = std::env::current_dir().unwrap();
     let path = root.join("kernel/src/syscall/prctl.rs");
     assert!(path.exists(), "missing shared prctl handler");
-    let state = [item(PROCESS, "pub struct ReaperState"), item(PROCESS, "impl ReaperState")].join("\n");
+    let state = reaper_state();
     run_production(format!(r#"
 extern crate alloc;
 {state}
 pub mod task {{ pub mod scheduler {{
     pub fn current_thread_id() -> Option<u64> {{ Some(9) }}
 }} }}
+pub mod signal {{ pub mod constants {{ pub const NSIG: u32 = 64; }} }}
 pub mod process {{
+    pub mod process {{ pub use crate::ReaperState; }}
     pub struct Row {{ pub reaper: super::ReaperState }}
     pub struct Manager {{ pub row: Row }}
     impl Manager {{
@@ -105,6 +113,9 @@ pub mod syscall {{
             (option == 38).then(|| crate::syscall::SyscallResult::Err(args[0] * 1000 + args[1] * 100 + args[2] * 10 + args[3]))
         }}
     }}
+    pub mod seccomp {{
+        pub fn prctl(_: u32, _: u64, _: u64) -> Option<crate::syscall::SyscallResult> {{ None }}
+    }}
     #[path = {path:?}]
     pub mod prctl;
 }}
@@ -125,6 +136,30 @@ fn requests() {{
     assert_eq!(sys_prctl(0x42520008, 0, 0), Err(14));
     assert_eq!(sys_prctl(0x42520007, 0, 0), Ok(0));
     assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
+    assert_eq!(value, [0, 123]);
+    // PR_SET_PDEATHSIG(2const): a signal, or 0 for none. It is the process's, and
+    // no fork child's.
+    assert_eq!(sys_prctl(2, value.as_mut_ptr() as u64, 0), Ok(0));
+    assert_eq!(value, [0, 123]);
+    assert_eq!(sys_prctl(1, 65, 0), Err(22));
+    assert_eq!(sys_prctl(1, 64, 0), Ok(0));
+    assert_eq!(sys_prctl(2, value.as_mut_ptr() as u64, 0), Ok(0));
+    assert_eq!(value, [64, 123]);
+    assert_eq!(sys_prctl(2, 0, 0), Err(14));
+    {{
+        let manager = process::manager();
+        let row = &manager.as_ref().unwrap().row.reaper;
+        assert_eq!(row.share_thread().death_signal(), 64);
+        assert!(row.same_process(&row.share_thread()));
+        let child = row.try_fork_child().unwrap();
+        assert!(child.death_signal() == 0 && !child.same_process(row));
+        assert!(!child.parent_ended(10, 0) && child.take_parent_death().is_none());
+        assert!(row.parent_ended(10, 1000));
+        assert_eq!(row.take_parent_death(), Some((64, 10, 1000)));
+        assert_eq!(row.take_parent_death(), None);
+    }}
+    assert_eq!(sys_prctl(1, 0, 0), Ok(0));
+    assert_eq!(sys_prctl(2, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
     // Exercise the other state constructors here too, with warnings denied.
     let state = ReaperState::try_new_process().unwrap();
@@ -147,11 +182,9 @@ fn requests() {{
 #[test]
 fn production_constructors_exec_and_ancestor_selection() {
     let process_impl = &PROCESS[PROCESS.find("impl Process {").unwrap()..];
-    let pieces = [
-        item(PROCESS, "pub struct ReaperState"),
-        item(PROCESS, "impl ReaperState"),
-        item(PROCESS, "pub fn select_child_reaper"),
-    ].join("\n");
+    // What this check leaves out of the state goes unused here.
+    let pieces = format!("#[allow(dead_code)]\nmod state {{\n{}\n}}\nuse state::ReaperState;\n{}",
+        reaper_state(), item(PROCESS, "pub fn select_child_reaper"));
     let new = item(process_impl, "pub fn new(");
     let with_fd_table = item(process_impl, "fn try_with_fd_table(");
     let allocation = item(with_fd_table, "Process {");
@@ -164,7 +197,8 @@ fn production_constructors_exec_and_ancestor_selection() {
     // reaper and image-lifetime initializers, fork constructor and exec method.
     let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
         .replacen('{', "{ let _ = (id, name, entry_point, fd_table);", 1);
-    let methods = [new, &with_fd_table, item(process_impl, "pub fn try_fork_child("),
+    let fork = item(process_impl, "pub fn try_fork_child(").replace("child.namespaces = parent.namespaces.clone();", "");
+    let methods = [new, &with_fd_table, &fork,
         item(process_impl, "pub fn note_exec(")].join("\n");
     run_production(format!(r#"
 extern crate alloc;

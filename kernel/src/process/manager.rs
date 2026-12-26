@@ -858,15 +858,17 @@ impl ProcessManager {
     /// the exit leaves orphaned with a stopped member are marked
     /// (`mark_groups_orphaned_by_exit`), and the adopter's list takes the
     /// children's nodes as they are (`ChildList::append`). Children no row
-    /// adopts stay on `exiting`'s list. Returns whether a group was marked:
-    /// the caller then sends the marked groups SIGHUP and SIGCONT outside
-    /// PROCESS_MANAGER (`syscall::signal::signal_orphaned_groups`).
+    /// adopts stay on `exiting`'s list. Children that asked for a signal at the
+    /// end of their parent are marked too (`mark_parent_ended`). Returns whether a
+    /// group or a child was marked: the caller then sends them their signals
+    /// outside PROCESS_MANAGER (`syscall::signal::signal_survivors`).
     pub fn settle_exit_children(&mut self, exiting: ProcessId, reparent: bool) -> bool {
         let mut children = self
             .processes
             .live_row_mut(&exiting)
             .map(|row| core::mem::take(&mut row.children))
             .unwrap_or_default();
+        let bereaved = reparent && self.mark_parent_ended(exiting, &children);
         let adopter = if reparent { self.reparent_children_to_init(exiting, &children) } else { None };
         let orphaned = self.mark_groups_orphaned_by_exit(exiting, &children);
         if let Some(adopter) = adopter {
@@ -878,7 +880,33 @@ impl ProcessManager {
         if let Some(row) = self.processes.live_row_mut(&exiting) {
             row.children.append(&mut children);
         }
-        orphaned
+        orphaned || bereaved
+    }
+
+    /// Mark each of `children`, the children of `exiting`, that asked for a signal at
+    /// the end of its parent (PR_SET_PDEATHSIG(2const)), and return whether one did.
+    /// The parent is the thread that made the child, or the one that adopted it
+    /// later, so it can end before its process does.
+    fn mark_parent_ended(&self, exiting: ProcessId, children: &ChildList) -> bool {
+        let Some(gone) = self.processes.live_row(&exiting) else { return false };
+        let pid = gone.thread_group_id.unwrap_or(exiting.as_u64()) as u32;
+        let mut marked = false;
+        for child in children.iter().filter_map(|child| self.processes.live_row(child)) {
+            // A thread's row is on the list of the thread that made it.
+            if !child.is_terminated() && !child.reaper.same_process(&gone.reaper) {
+                marked |= child.reaper.parent_ended(pid, gone.cred.uid);
+            }
+        }
+        marked
+    }
+
+    /// The next process marked by `mark_parent_ended`, its mark cleared: its ID, the
+    /// signal, and the ended parent's process and real user IDs.
+    pub fn take_parent_death(&self) -> Option<(ProcessId, u32, u32, u32)> {
+        self.processes.iter().filter(|(_, row)| !row.is_terminated()).find_map(|(pid, row)| {
+            let (signal, parent, uid) = row.reaper.take_parent_death()?;
+            Some((row.thread_group_id.map_or(*pid, ProcessId::new), signal, parent, uid))
+        })
     }
 
     /// Create a new process from an ELF binary
@@ -2513,8 +2541,8 @@ impl ProcessManager {
 
     /// Locked half of process exit. The sole caller is
     /// `process::exit_process_and_retire`, which drops PM before enqueueing the
-    /// returned receipt, and sends the process groups this exit left orphaned
-    /// their signals when the third result is true (`settle_exit_children`).
+    /// returned receipt, and sends those that this exit left behind their
+    /// signals when the third result is true (`settle_exit_children`).
     pub(crate) fn exit_process_locked(
         &mut self,
         pid: ProcessId,
@@ -5166,12 +5194,12 @@ impl ProcessManager {
         // change since is an outside CLONE_FS sharer's exit, which
         // `exec_credentials_hold` accepts. A refusal here, past the kill,
         // ends the process (`syscall::exec_point`).
-        let cred = {
+        let (cred, set_id) = {
             let prepared = room.prepared.as_ref().expect("prepared exec image");
             if !self.exec_credentials_hold(pid, prepared, true).ok_or("Process not found")? {
                 return Err("exec credentials changed while its image was prepared");
             }
-            prepared.cred.clone()
+            (prepared.cred.clone(), prepared.image.any())
         };
 
         if self.exec_blocked_by_group(pid) {
@@ -5309,6 +5337,10 @@ impl ProcessManager {
         process.thread_group_id = None;
         process.exec_id = super::process::next_exec_id();
         process.cred = cred;
+        // PR_SET_PDEATHSIG(2const): cleared by a set-user-ID or set-group-ID program.
+        if set_id {
+            process.reaper.set_death_signal(0);
+        }
         process.publish_identity();
         let new_cr3 = space.tables.table
             .as_ref()
@@ -5620,12 +5652,12 @@ impl ProcessManager {
         // change since is an outside CLONE_FS sharer's exit, which
         // `exec_credentials_hold` accepts. A refusal here, past the kill,
         // ends the process (`syscall::exec_point`).
-        let cred = {
+        let (cred, set_id) = {
             let prepared = room.prepared.as_ref().expect("prepared exec image");
             if !self.exec_credentials_hold(pid, prepared, true).ok_or("Process not found")? {
                 return Err("exec credentials changed while its image was prepared");
             }
-            prepared.cred.clone()
+            (prepared.cred.clone(), prepared.image.any())
         };
 
         if self.exec_blocked_by_group(pid) {
@@ -5757,6 +5789,10 @@ impl ProcessManager {
         process.thread_group_id = None;
         process.exec_id = super::process::next_exec_id();
         process.cred = cred;
+        // PR_SET_PDEATHSIG(2const): cleared by a set-user-ID or set-group-ID program.
+        if set_id {
+            process.reaper.set_death_signal(0);
+        }
         process.publish_identity();
         let new_ttbr0 = space.tables.table
             .as_ref()

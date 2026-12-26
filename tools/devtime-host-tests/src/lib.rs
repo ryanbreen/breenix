@@ -11,7 +11,8 @@ mod rtc_alarm;
 mod init_slept;
 
 use rtc_alarm::{
-    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, tm, wake_time, Kind, WkAlrm, DAY,
+    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, report, tm, wake_time, Kind, Tm,
+    WkAlrm, DAY,
     RTC_AIE_OFF, RTC_AIE_ON, RTC_ALM_READ, RTC_ALM_SET, RTC_WKALM_RD, RTC_WKALM_SET,
 };
 use watchdog_state::{
@@ -255,4 +256,22 @@ fn the_wall_clock_follows_a_sleep_and_nothing_else() {
     for (began, awake) in [(0, S), (1, S), (2, S), (2, S + 1), (30, 29 * S), (31, 29 * S + 1), (1, 40 * S)] {
         assert_eq!(slept(began, awake), None, "{began} seconds began in {awake} ns");
     }
+}
+
+/// `/proc/driver/rtc`: a field that matches any value has no number to show.
+#[test]
+fn the_clock_file_shows_the_time_and_the_alarm() {
+    let now = tm(1_798_283_045); // 2026-12-26 11:04:05
+    let shown = |alarm: Option<(&Tm, bool, bool)>| {
+        let mut out = String::new();
+        report(&mut out, &now, alarm).unwrap();
+        out
+    };
+    let clock = "rtc_time\t: 11:04:05\nrtc_date\t: 2026-12-26\n";
+    assert_eq!(shown(None), format!("{clock}24hr\t\t: yes\n"));
+    assert_eq!(shown(Some((&tm(1_798_283_065), true, false))),
+        format!("{clock}alrm_time\t: 11:04:25\nalrm_date\t: 2026-12-26\nalarm_IRQ\t: yes\nalrm_pending\t: no\n24hr\t\t: yes\n"));
+    let wild = [-1, 30, -1, -1, -1, -1, -1, -1, 0];
+    assert_eq!(shown(Some((&wild, false, true))),
+        format!("{clock}alrm_time\t: **:30:**\nalrm_date\t: ****-**-**\nalarm_IRQ\t: no\nalrm_pending\t: yes\n24hr\t\t: yes\n"));
 }

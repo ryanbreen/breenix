@@ -1,0 +1,93 @@
+//! When a terminal was last read and written, which stat(2) gives as its access and
+//! modification times, and by which w(1) and who(1) tell how long a user has been idle.
+//!
+//! A read by the terminal's user moves the access time, and a write to the terminal
+//! moves the modification time. Echo, kernel messages, and what the other end of a
+//! pseudo-terminal does move neither. The times are whole seconds, and a second is
+//! stored once, so a busy terminal writes this memory once a second.
+use crate::console::vt::VT_COUNT;
+use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+/// 0 stands for a terminal that nobody has used since the boot.
+pub struct Times {
+    read: AtomicI64,
+    written: AtomicI64,
+    changed: AtomicI64,
+}
+
+/// What stat(2) shows: st_atime, st_mtime, and st_ctime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub accessed: i64,
+    pub modified: i64,
+    pub changed: i64,
+}
+
+/// The virtual terminals, tty1 first.
+static VTS: [Times; VT_COUNT] = [const { Times::unused() }; VT_COUNT];
+
+/// `/dev/seat0`. Its reads are those of the input events that it gives.
+pub static SEAT: Times = Times::unused();
+
+/// Virtual terminal `number`, counted from 1.
+pub fn vt(number: usize) -> Option<&'static Times> {
+    VTS.get(number.checked_sub(1)?)
+}
+
+fn stamp(time: &AtomicI64) {
+    let now = crate::time::current_unix_time_coarse();
+    if time.load(Relaxed) != now {
+        time.store(now, Relaxed);
+    }
+}
+
+/// A device that keeps no times: it came with the boot.
+pub fn since_boot() -> Shown {
+    let boot = crate::time::rtc::get_boot_wall_time() as i64;
+    Shown { accessed: boot, modified: boot, changed: boot }
+}
+
+impl Times {
+    const fn unused() -> Self {
+        Self { read: AtomicI64::new(0), written: AtomicI64::new(0), changed: AtomicI64::new(0) }
+    }
+
+    /// A terminal that begins now.
+    pub fn begun() -> Self {
+        let times = Self::unused();
+        times.begin();
+        times
+    }
+
+    /// The terminal is somebody's from now on.
+    pub fn begin(&self) {
+        self.was_read();
+        self.was_written();
+        self.was_changed();
+    }
+
+    pub fn was_read(&self) {
+        stamp(&self.read);
+    }
+
+    pub fn was_written(&self) {
+        stamp(&self.written);
+    }
+
+    /// The owner, group, or mode is another one.
+    pub fn was_changed(&self) {
+        stamp(&self.changed);
+    }
+
+    /// A write is a change of the status too (POSIX write).
+    pub fn shown(&self) -> Shown {
+        let boot = since_boot();
+        let or_boot = |time: i64, boot| if time == 0 { boot } else { time };
+        let written = self.written.load(Relaxed);
+        Shown {
+            accessed: or_boot(self.read.load(Relaxed), boot.accessed),
+            modified: or_boot(written, boot.modified),
+            changed: or_boot(self.changed.load(Relaxed).max(written), boot.changed),
+        }
+    }
+}

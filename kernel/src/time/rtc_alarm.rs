@@ -238,3 +238,34 @@ pub fn daily_tm(raw: [u8; 3], status_b: u8, qualified: bool, now: u64) -> Tm {
         + u32::from(decode(raw[0], status_b));
     tm(next_from(now, of_day))
 }
+
+/// `/proc/driver/rtc`: the clock's time and date, and the alarm's with whether it is
+/// on and whether it has matched. A field of the alarm that matches any value, which
+/// `RTC_ALM_READ` gives as -1, is shown as stars.
+pub fn report(
+    out: &mut impl core::fmt::Write,
+    now: &Tm,
+    alarm: Option<(&Tm, bool, bool)>,
+) -> core::fmt::Result {
+    struct Field(i32, usize);
+    impl core::fmt::Display for Field {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            let Self(value, width) = *self;
+            if value < 0 { write!(f, "{:*<width$}", "") } else { write!(f, "{value:0width$}") }
+        }
+    }
+    let mut moment = |name: &str, tm: &Tm| {
+        let [second, minute, hour, day, month, year, ..] = *tm;
+        writeln!(out, "{name}_time\t: {}:{}:{}", Field(hour, 2), Field(minute, 2), Field(second, 2))?;
+        // struct tm counts months from 0 and years from 1900.
+        let (month, year) = (if month < 0 { -1 } else { month + 1 }, if year < 0 { -1 } else { year + 1900 });
+        writeln!(out, "{name}_date\t: {}-{}-{}", Field(year, 4), Field(month, 2), Field(day, 2))
+    };
+    moment("rtc", now)?;
+    if let Some((at, on, matched)) = alarm {
+        moment("alrm", at)?;
+        let yes = |is| if is { "yes" } else { "no" };
+        writeln!(out, "alarm_IRQ\t: {}\nalrm_pending\t: {}", yes(on), yes(matched))?;
+    }
+    out.write_str("24hr\t\t: yes\n")
+}

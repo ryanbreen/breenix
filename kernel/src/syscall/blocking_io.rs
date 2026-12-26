@@ -133,7 +133,7 @@ pub(crate) fn read_console(buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn()
     let mut state = None;
     loop {
         let outcome = match crate::ipc::stdin::read_or_prepare(buf, is_nonblocking, live, &mut state) {
-            Ok(n) => return Ok(n),
+            Ok(n) => return Ok(terminal_was_read(1, n)),
             Err(outcome) => outcome,
         };
         if is_nonblocking {
@@ -141,6 +141,16 @@ pub(crate) fn read_console(buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn()
         }
         wait_prepared(&crate::ipc::stdin::INPUT_READERS, outcome)?;
     }
+}
+
+/// A read of virtual terminal `number` gave `bytes`.
+fn terminal_was_read(number: usize, bytes: usize) -> usize {
+    if bytes != 0 {
+        if let Some(times) = crate::tty::times::vt(number) {
+            times.was_read();
+        }
+    }
+    bytes
 }
 
 /// Reads of a virtual terminal (`/dev/ttyN`, `/dev/tty0` at the time of the
@@ -151,15 +161,15 @@ pub(crate) fn read_terminal(
     is_nonblocking: bool,
     live: &dyn Fn() -> bool,
 ) -> Result<usize, i32> {
-    let input = match device.terminal() {
+    let (number, input) = match device.terminal() {
         Some(1) => return read_console(buf, is_nonblocking, live),
-        Some(number) => crate::ipc::stdin::vt_input(number - 1).ok_or(errno::ENXIO)?,
+        Some(number) => (number, crate::ipc::stdin::vt_input(number - 1).ok_or(errno::ENXIO)?),
         None => return Err(errno::ENXIO),
     };
     let mut state = None;
     loop {
         let outcome = match input.read_or_prepare(buf, is_nonblocking, live, &mut state) {
-            Ok(n) => return Ok(n),
+            Ok(n) => return Ok(terminal_was_read(number, n)),
             Err(outcome) => outcome,
         };
         if is_nonblocking {

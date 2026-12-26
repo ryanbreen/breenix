@@ -98,6 +98,9 @@ pub fn change_vt_metadata(
             old_mode & !0o6000,
         );
     }
+    if let Some(times) = crate::tty::times::vt(usize::from(n)) {
+        times.was_changed();
+    }
     Ok(())
 }
 
@@ -153,6 +156,18 @@ impl DeviceType {
             DeviceType::Tty0 => Some(crate::console::vt::foreground()),
             _ => None,
         }
+    }
+
+    /// The node's times. `/dev/tty` has those of the caller's controlling terminal, and
+    /// a device that is no terminal has been as it is since the boot.
+    pub fn times(&self) -> crate::tty::times::Shown {
+        use crate::tty::{ctty, times};
+        let terminal = match self {
+            DeviceType::Seat => Some(&times::SEAT),
+            DeviceType::Tty => return ctty::times().unwrap_or_else(times::since_boot),
+            _ => self.terminal().and_then(times::vt),
+        };
+        terminal.map_or_else(times::since_boot, times::Times::shown)
     }
 
     /// The node's type, permission bits, owner and group, which open, stat

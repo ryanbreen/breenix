@@ -142,7 +142,8 @@ fn read_kmsg(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u6
 }
 
 /// rtc(4): the interrupts since the last read, as an unsigned long or, for a
-/// shorter buffer, an unsigned int. Without RTC_UIE_ON there is none to wait for.
+/// shorter buffer, an unsigned int. With RTC_UIE_ON and the alarm both off there is
+/// none to wait for.
 fn read_rtc(entry: &FileDescriptor, vectors: &[IoVec], len: usize) -> Result<u64, u64> {
     use crate::time::rtc_tick;
     let description = entry.open_description();

@@ -333,7 +333,7 @@ pub(crate) struct OpenFileDescription {
     vt: Option<VtOpen>,
     status: AtomicU32,
     /// Shared across dup and fork: the /dev/kmsg sequence, the /proc/sys write
-    /// offset, or the seconds counted for /dev/rtc0 (`time::rtc_tick`).
+    /// offset, or the interrupts counted for /dev/rtc0 (`time::rtc_tick`).
     pub(crate) stream_cursor: AtomicU64,
     pub(crate) flock: spin::Once<Arc<crate::fs::flock::FileLocks>>,
     /// A regular file opened with write access counts in its file's writers

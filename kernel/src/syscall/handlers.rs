@@ -642,6 +642,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
                     return SyscallResult::Err(e as u64);
                 }
+                terminal_was_written(1, &buffer);
             }
             write_to_stdio(fd, &buffer)
         }
@@ -671,9 +672,11 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             use crate::fs::devfs::DeviceType;
             if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
                 use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
+                let number = tty.vt();
                 if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
                     return SyscallResult::Err(e as u64);
                 }
+                terminal_was_written(number, &buffer);
             }
             if matches!(device_type, DeviceType::Console | DeviceType::Tty0) {
                 if let Some(result) = crate::tty::vt_ioctl::redirected_write(&buffer, is_nonblocking) {
@@ -722,6 +725,13 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     }
     result
+}
+
+/// A write of `bytes` goes to virtual terminal `number`.
+fn terminal_was_written(number: usize, bytes: &[u8]) {
+    if let Some(times) = crate::tty::times::vt(number).filter(|_| !bytes.is_empty()) {
+        times.was_written();
+    }
 }
 
 /// Write to one open description, including EOF selection for an append.
@@ -3685,6 +3695,10 @@ fn change_credentials(
         // Commit one process-wide identity under the same PM acquisition.
         // A clone cannot slip between the caller and sibling updates.
         let group = caller.thread_group_id.unwrap_or(pid.as_u64());
+        // PR_SET_PDEATHSIG(2const): another effective ID clears the setting.
+        if (caller.cred.euid, caller.cred.egid) != (credentials.euid, credentials.egid) {
+            caller.reaper.set_death_signal(0);
+        }
         for (peer, row) in manager.iter_processes_mut() {
             if peer == pid
                 || (!row.is_terminated() && row.thread_group_id.unwrap_or(peer.as_u64()) == group)

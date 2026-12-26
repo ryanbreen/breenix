@@ -63,7 +63,7 @@ for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_child
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
              "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
              "hand_on_orphan_hangup", "set_process_group", "has_job_parent", "exit_cut_job_parent",
-             "mark_orphan_hangup"]:
+             "mark_orphan_hangup", "mark_parent_ended"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
 DELIVERY_FNS = ["terminate_thread_group_peers"]
@@ -186,7 +186,10 @@ pub struct Row {
     pub main_thread: Option<Thread>,
     pub signals: Signals,
     pub cpu: CpuAccount,
+    pub cred: Cred,
 }
+#[derive(Default)]
+pub struct Cred { pub uid: u32 }
 /// A CPU account with nothing on it (the reap's credit is not what is tested).
 #[derive(Default)]
 pub struct CpuAccount { pub finished: Totals, pub waited: Totals }
@@ -285,6 +288,7 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
         killed_by_exec: false, group_end_status: None, group_exit_reported: false, exit_code: None,
         main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount::default(),
+        cred: Cred::default(),
     }
 }
 

@@ -111,6 +111,14 @@ write, a terminal control, fchown or fchmod through it fails with EIO; poll repo
 blocked on it returns, and close succeeds. `/dev/tty0` answers for the terminal in the foreground at each operation.
 Descriptions opened afterwards, getty's reopened line among them, are unaffected.
 
+stat(2) of a terminal gives the time of its last input and of its last output (`kernel/src/tty/times.rs`): a read that
+takes bytes, or an end of file, from `/dev/pts/N`, `/dev/ttyN`, `/dev/console`, or `/dev/tty` moves the access time,
+and a write that puts bytes moves the modification time and the status change time, which chmod and chown move too. The
+screen keyboard's stream moves the access time of `/dev/seat0`. `w` and `who -u` count the idle time from the
+access time. A terminal starts with the time it was made, or the time of the start of the kernel. The times are whole
+seconds, and a read or write stores one only when the second has changed, so a busy terminal does one load and one
+compare for each call.
+
 ## Locale and time zone
 
 A session writes dates, numbers, and the order of names as US English does: `/etc/default/locale` holds

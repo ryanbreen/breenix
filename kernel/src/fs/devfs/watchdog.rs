@@ -200,7 +200,7 @@ impl crate::ipc::object::IpcFile for File {
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
         let dev = super::DeviceType::Watchdog;
         if let Some(node) = super::lookup_by_inode(dev.inode()) {
-            crate::syscall::fs::fill_device_stat(st, dev.inode(), node.rdev(), dev.attrs());
+            crate::syscall::fs::fill_device_stat(st, dev, node.rdev());
         }
     }
 

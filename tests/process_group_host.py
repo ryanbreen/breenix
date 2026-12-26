@@ -19,7 +19,7 @@ reaper = process[process.index("pub struct ReaperState"):process.index("/// Proc
 handlers = (ROOT / "kernel/src/syscall/handlers.rs").read_text()
 methods = "\n".join(item(manager, "fn " + name + "(") for name in (
     "wait_children", "thread_group_peer_ids", "reparent_children_to_init",
-    "settle_exit_children", "iter_processes_mut", "iter_processes",
+    "settle_exit_children", "mark_parent_ended", "take_parent_death", "iter_processes_mut", "iter_processes",
     "credentials_after_exec", "exec_credentials_hold",
 )).replace("super::credentials::", "credentials::")
 row_map = "\n".join(item(manager, signature) for signature in (
@@ -146,7 +146,13 @@ CHANGE
             // no_new_privs belongs to the thread that set it (prctl(2)): a sibling's
             // set-ID call neither clears it nor spreads the caller's.
             crate::process::manager().as_mut().unwrap().processes.live_row_mut(&crate::ProcessId(11)).unwrap().cred.no_new_privs = true;
+            let wish = crate::process::manager().as_ref().unwrap().processes.live_row(&crate::ProcessId(10)).unwrap()
+                .reaper.share_thread();
+            wish.set_death_signal(15);
+            assert_eq!(change_credentials(|c| c.setresgid(8, u32::MAX, u32::MAX)), SyscallResult::Ok(0));
+            assert_eq!(wish.death_signal(), 15, "the effective IDs are the same");
             assert_eq!(change_credentials(|c| c.setgid(1000)), SyscallResult::Ok(0));
+            assert_eq!(wish.death_signal(), 0);
             assert_eq!(change_credentials(|c| c.setuid(1000)), SyscallResult::Ok(0));
             for pid in [10, 11] {
                 let state = crate::process::manager();
@@ -236,6 +242,43 @@ fn only_an_outside_sharer_withholds_a_set_id_identity() {
     assert_eq!(ids(&m, 10, set_id), None);
     assert_eq!(ids(&m, 99, set_id), None);
     assert_eq!(m.exec_credentials_hold(ProcessId(99), &alone, true), None);
+}
+/// PR_SET_PDEATHSIG(2const): the signal comes when the thread that made the child
+/// ends, again when an adopter does, and names the process that ended.
+#[test]
+fn a_child_is_signalled_at_the_end_of_each_parent_it_has() {
+    let mut m = manager();
+    let want = |m: &Manager, pid: u64, signal| m.processes.live_row(&ProcessId(pid)).unwrap().reaper.set_death_signal(signal);
+    want(&m, 20, 15);
+    want(&m, 21, 9);
+    // Rows 10 and 11 are threads of one process, and 11 is on the list of 10.
+    let share = m.processes.live_row(&ProcessId(10)).unwrap().reaper.share_thread();
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().reaper = share;
+    want(&m, 10, 3);
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().cred.uid = 5;
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().cred.uid = 5;
+    m.processes.live_row_mut(&ProcessId(10)).unwrap().terminated = true;
+    assert!(m.settle_exit_children(ProcessId(10), true));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 15, 10, 5)));
+    assert_eq!(m.take_parent_death(), None, "no thread of the parent, and no child of another thread");
+    // A second pass over the same exit owes nothing more.
+    assert!(!m.settle_exit_children(ProcessId(10), true));
+    // The setting stays, and the thread that adopted 20 ends with its own child.
+    m.processes.live_row_mut(&ProcessId(11)).unwrap().terminated = true;
+    assert!(m.settle_exit_children(ProcessId(11), true));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(20), 15, 10, 5)));
+    assert_eq!(m.take_parent_death(), Some((ProcessId(21), 9, 10, 5)));
+    assert_eq!(m.take_parent_death(), None);
+    // A child that ended first, or that asks for nothing, gets nothing.
+    let mut m = manager();
+    want(&m, 20, 15);
+    m.processes.live_row_mut(&ProcessId(20)).unwrap().terminated = true;
+    assert!(!m.settle_exit_children(ProcessId(10), true));
+    let mut m = manager();
+    want(&m, 20, 15);
+    assert!(m.settle_exit_children(ProcessId(10), true));
+    want(&m, 20, 0);
+    assert_eq!(m.take_parent_death(), None, "turned off before it was sent");
 }
 #[test]
 fn orphans_go_to_nearest_live_subreaper_and_then_init() {

@@ -213,15 +213,23 @@ fn current_file_credentials() -> Result<FileCredentials, u64> {
     FileCredentials::current(false)
 }
 
-/// A devfs node's status: its number, device and its owner, group and mode.
-pub(crate) fn fill_device_stat(stat: &mut Stat, inode: u64, rdev: u64, attrs: crate::fs::attrs::InodeAttrs) {
+/// A devfs node's status: its number, device, owner, group, mode, and times.
+pub(crate) fn fill_device_stat(stat: &mut Stat, device: crate::fs::devfs::DeviceType, rdev: u64) {
+    let attrs = device.attrs();
+    fill_times(stat, device.times());
     stat.st_dev = 0xffff0002;
-    stat.st_ino = inode;
+    stat.st_ino = device.inode();
     stat.st_mode = attrs.mode;
     stat.st_uid = attrs.uid;
     stat.st_gid = attrs.gid;
     stat.st_nlink = 1;
     stat.st_rdev = rdev;
+}
+
+fn fill_times(stat: &mut Stat, times: crate::tty::times::Shown) {
+    stat.st_atime = times.accessed;
+    stat.st_mtime = times.modified;
+    stat.st_ctime = times.changed;
 }
 
 /// Copy a pathname from userspace and resolve it; `follow` says whether a
@@ -423,6 +431,9 @@ fn install_descriptor(
     // fresh descriptions here. Descriptor copies share the cursor.
     if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Kmsg)) {
         crate::fs::devfs::kmsg::open(&entry.open_description().stream_cursor);
+    }
+    if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Rtc)) {
+        crate::time::rtc_tick::open(&entry.open_description().stream_cursor);
     }
     match reserved {
         Some(slot) => slot.install(table, entry),
@@ -1108,7 +1119,6 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
     // under the PM lock. Release PM before filesystem I/O so IRQ-driven disk
     // completions can run.
     enum FstatKind {
-        StdIo(i32),
         Pipe(alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>),
         Socket(u64),
         File {
@@ -1116,9 +1126,8 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
             mount_id: usize,
         },
         Device {
-            inode: u64,
+            device: crate::fs::devfs::DeviceType,
             rdev: u64,
-            attrs: crate::fs::attrs::InodeAttrs,
         },
         DevfsDirectory,
         DevptsDirectory,
@@ -1152,7 +1161,11 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
         } else {
             match &fd_entry.kind {
                 FdKind::Ipc(object) => FstatKind::Ipc(object.clone()),
-                FdKind::StdIo(io_fd) => FstatKind::StdIo(*io_fd),
+                // The three descriptors that init starts with are one open console.
+                FdKind::StdIo(_) => FstatKind::Device {
+                    device: crate::fs::devfs::DeviceType::Console,
+                    rdev: make_dev(5, 1),
+                },
                 FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => FstatKind::Pipe(pipe.clone()),
                 FdKind::Socket(socket) => FstatKind::Socket(socket.common.ino()),
                 FdKind::RegularFile(file) => FstatKind::File {
@@ -1173,9 +1186,8 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                     use crate::fs::devfs;
                     let device_node = devfs::lookup_by_inode(device_type.inode());
                     FstatKind::Device {
-                        inode: device_type.inode(),
+                        device: *device_type,
                         rdev: device_node.map(|d| d.rdev()).unwrap_or(0),
-                        attrs: device_type.attrs(),
                     }
                 }
                 FdKind::DevfsDirectory { .. } => FstatKind::DevfsDirectory,
@@ -1185,11 +1197,10 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 FdKind::PtyMaster(_) => {
                     let ptmx = crate::fs::devfs::DeviceType::Ptmx;
                     FstatKind::Device {
-                        inode: ptmx.inode(),
+                        device: ptmx,
                         rdev: crate::fs::devfs::lookup_by_inode(ptmx.inode())
                             .map(|d| d.rdev())
                             .unwrap_or(0),
-                        attrs: ptmx.attrs(),
                     }
                 }
                 FdKind::PtySlave(pair) => FstatKind::PtySlave(pair.clone()),
@@ -1256,14 +1267,6 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 return Err(e);
             }
         }
-        FstatKind::StdIo(io_fd) => {
-            // stdin/stdout/stderr have a distinct pseudo-device namespace.
-            stat.st_dev = 0xffff0007;
-            stat.st_ino = (io_fd + 1) as u64; // Use fd+1 as pseudo-inode
-            stat.st_mode = S_IFCHR | 0o666; // Character device with rw-rw-rw-
-            stat.st_nlink = 1;
-            stat.st_rdev = make_dev(5, io_fd as u64); // Major 5 (TTY), minor = fd number
-        }
         FstatKind::Pipe(pipe) => {
             stat.st_dev = 0xffff0001; // anonymous pipefs, separate from ext2 mounts
             let pipe = pipe.lock();
@@ -1302,7 +1305,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
             stat.st_blocks = attrs.blocks as i64;
             stat.st_rdev = attrs.rdev;
         }
-        FstatKind::Device { inode, rdev, attrs } => fill_device_stat(&mut stat, inode, rdev, attrs),
+        FstatKind::Device { device, rdev } => fill_device_stat(&mut stat, device, rdev),
         FstatKind::DevfsDirectory => {
             stat.st_dev = 0xffff0002;
             stat.st_ino = 1;
@@ -2929,6 +2932,7 @@ fn handle_devfs_open(
 /// left it.
 fn fill_pty_slave_stat(stat: &mut Stat, pair: &crate::tty::pty::PtyPair) {
     let (uid, gid, mode) = pair.slave_owner();
+    fill_times(stat, pair.times.shown());
     stat.st_dev = 0xffff0003;
     stat.st_ino = crate::fs::devptsfs::get_inode(pair.pty_num);
     stat.st_mode = S_IFCHR | mode;
