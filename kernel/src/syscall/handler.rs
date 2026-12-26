@@ -514,9 +514,6 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             SyscallResult::Err(super::ErrorCode::NoSys as u64)
         }
         Some(SyscallNumber::GetMousePos) => super::pointer::sys_get_mouse_pos(args.0, args.1),
-        // Audio syscalls
-        Some(SyscallNumber::AudioInit) => super::audio::sys_audio_init(),
-        Some(SyscallNumber::AudioWrite) => super::audio::sys_audio_write(args.0, args.1),
         // Display takeover
         Some(SyscallNumber::TakeOverDisplay) => super::handlers::sys_take_over_display(),
         Some(SyscallNumber::GiveBackDisplay) => super::handlers::sys_give_back_display(),

@@ -55,9 +55,6 @@ pub mod rng_queue;
 pub mod sound_mmio;
 
 #[cfg(target_arch = "x86_64")]
-pub mod sound;
-
-#[cfg(target_arch = "x86_64")]
 use x86_64::instructions::port::Port;
 
 /// VirtIO device status bits

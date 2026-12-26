@@ -15,6 +15,8 @@
 //! closes when its shell exits, and the last one closes the window. A `-e` tab keeps its
 //! command's exit row until it is closed.
 
+#[path = "bterm/bell.rs"]
+mod bell;
 #[path = "bterm/cells.rs"]
 mod cells;
 #[path = "bterm/clear.rs"]
@@ -46,6 +48,7 @@ use std::time::{Duration, Instant};
 use breengel::app::{run, App, AppError, Ui, UiEvent};
 use breengel::tree::Tree;
 use breengel::{Handled, Surface, Theme};
+use libbreenix::audio::Output;
 use libbreenix::process::{execv, fork, setsid, ForkResult};
 use libbreenix::types::Fd;
 use libbreenix::window::abi::frame_stage;
@@ -67,6 +70,10 @@ const LIVELY_POLLS: u32 = 20;
 const MOST: usize = 64 * 1024;
 /// How often a tab looks at which program its terminal has in front.
 const LOOK: Duration = Duration::from_millis(500);
+/// The bell, in Hertz and in milliseconds, and the least time from one to the next, so that a
+/// flood of them is a few a second.
+const BELL: (u32, u16) = (660, 60);
+const BELL_REST: Duration = Duration::from_millis(250);
 
 // ─── Tab ────────────────────────────────────────────────────────────────────
 
@@ -74,6 +81,9 @@ struct Tab {
     emu: TermEmu,
     master_fd: Fd,
     pending_input: Vec<u8>,
+    bell: bell::Listener,
+    /// Its program has rung the bell since the last poll.
+    rang: bool,
     child_pid: i64,
     session_pid: i64,
     show_exit: bool,
@@ -119,6 +129,8 @@ impl Tab {
             emu: TermEmu::new(fit.cols, fit.rows),
             master_fd,
             pending_input: Vec::new(),
+            bell: bell::Listener::default(),
+            rang: false,
             child_pid,
             session_pid: child_pid,
             show_exit,
@@ -152,6 +164,7 @@ impl Tab {
     }
 
     fn feed(&mut self, bytes: &[u8]) {
+        self.rang |= self.bell.hear(bytes);
         self.emu.feed(bytes);
         self.flush_replies();
     }
@@ -319,6 +332,9 @@ struct Terminal {
     pointer: (i32, i32),
     /// Polls in a row without output.
     quiet: u32,
+    /// Where the bell sounds, once it has rung, and when it last did.
+    speaker: Option<Output>,
+    rang: Option<Instant>,
     looked: Instant,
     read_back: bool,
     window: u64,
@@ -339,6 +355,8 @@ impl Terminal {
             windows: Vec::new(),
             pointer: (0, 0),
             quiet: 0,
+            speaker: None,
+            rang: None,
             looked: Instant::now(),
             read_back: false,
             window: 0,
@@ -539,6 +557,17 @@ impl Terminal {
         false
     }
 
+    /// Ring the bell, unless it has just rung. The device plays the tone by itself, so this does
+    /// not wait, and a machine without sound stays quiet.
+    fn ring(&mut self) {
+        if self.rang.is_some_and(|rang| rang.elapsed() < BELL_REST) {
+            return;
+        }
+        self.rang = Some(Instant::now());
+        self.speaker = self.speaker.take().or_else(|| Output::open_nonblocking().ok())
+            .filter(|speaker| speaker.tone(BELL.0, BELL.1).is_ok());
+    }
+
     /// Read what the tabs' programs wrote, and see which of them ended. Whether the window
     /// changed.
     fn poll(&mut self, ui: &mut Ui) -> bool {
@@ -550,17 +579,21 @@ impl Terminal {
         if look {
             self.looked = Instant::now();
         }
-        let (mut wrote, mut renamed, mut exited) = (false, false, Vec::new());
+        let (mut wrote, mut renamed, mut rang, mut exited) = (false, false, false, Vec::new());
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             tab.flush_input();
             wrote |= tab.read(MOST);
             tab.flush_replies();
+            rang |= std::mem::take(&mut tab.rang);
             if tab.exited() {
                 exited.push(index);
             } else if look {
                 tab.look();
             }
             renamed |= self.screen.bar.set_label(index, tab_name(tab.emu.vt.title(), &tab.program));
+        }
+        if rang {
+            self.ring();
         }
         self.windows.retain(|&pid| reap(pid).is_none());
         // The highest first, so the ones below keep their places.

@@ -99,6 +99,10 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
 
 /// Whether `request` is one of this module's.
 pub fn handles(request: u64) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    if crate::sound::handles(request) {
+        return true;
+    }
     font::handles(request) || keyboard::handles(request) || kd::handles(request) || matches!(
         request,
         VT_LOCKSWITCH | VT_UNLOCKSWITCH | VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
@@ -163,6 +167,11 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
                 let caller = caller()?;
                 Ok((caller.root, caller.ctty_vt == Some(vt)))
             })
+        }
+        #[cfg(target_arch = "aarch64")]
+        _ if crate::sound::handles(request) => {
+            permit(&caller()?, vt, true)?;
+            crate::sound::console_tone(request, arg).map(|()| 0)
         }
         _ if kd::handles(request) => {
             kd::run(vt, request, arg, || {

@@ -18,6 +18,7 @@
 //! - `/dev/vcs`, `/dev/vcsa` and their numbered forms - The terminals' screens
 //!   (`docs/console/contract.md` section 3)
 //! - `/dev/seat0` - The console seat, which root assigns (`seat.rs`)
+//! - `/dev/sound` - Samples to play, where there is a sound device (`docs/devices/sound.md`)
 //!
 //! # Architecture
 //!
@@ -138,6 +139,7 @@ impl DeviceType {
             DeviceType::Tty => "tty",
             DeviceType::Rtc => "rtc0",
             DeviceType::Seat => "seat0",
+            DeviceType::Sound => "sound",
             DeviceType::Ptmx => "ptmx",
             DeviceType::Tty0 => VT_NAMES[0],
             DeviceType::Vt(n) => VT_NAMES[*n as usize],
@@ -187,7 +189,7 @@ impl DeviceType {
             DeviceType::Console | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => (0o600, 0),
             DeviceType::Kmsg => (kmsg::MODE, 0),
             DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
-            DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => (0o600, 0),
+            DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound => (0o600, 0),
             DeviceType::Tty0 | DeviceType::Vt(_) => return vt_attrs(self.terminal().unwrap_or(0)),
             DeviceType::Seat => return seat::attrs(),
             DeviceType::Rtc => (0o444, 0),
@@ -298,6 +300,14 @@ pub fn init() {
     for n in 0..=crate::console::vt::VT_COUNT as u8 {
         devfs.devices.push(DeviceNode::new(DeviceType::Vcs(n), 7, u32::from(n)));
         devfs.devices.push(DeviceNode::new(DeviceType::Vcsa(n), 7, 128 + u32::from(n)));
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    let has_sound = crate::drivers::virtio::sound_mmio::irq().is_some();
+    #[cfg(not(target_arch = "aarch64"))]
+    let has_sound = false;
+    if has_sound {
+        devfs.devices.push(DeviceNode::new(DeviceType::Sound, 240, 4));
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -413,7 +423,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Watchdog => Err(-crate::syscall::errno::EINVAL),
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
-        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(-22),
+        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Sound => Err(-22),
         DeviceType::Seat | DeviceType::LoopControl => Err(-22), // These have only their ioctls.
         DeviceType::Rtc => Err(-22), // Its interrupts belong to an open description (`time::rtc_tick`).
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
@@ -449,7 +459,8 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
 pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => Err(crate::syscall::errno::ENXIO),
-        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::LoopControl => Err(22),
+        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::Sound
+        | DeviceType::LoopControl => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);
             Ok(buf.len())
