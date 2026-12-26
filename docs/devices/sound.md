@@ -30,13 +30,22 @@ late by as much without a gap. A live program keeps less in it, and adds a sound
 write. A killed program's voice ends with its last descriptor. [Gus Kit](../gui/guskit-sounds.md) is an example: a
 thread of its own writes 2.7 ms at a time, so the window never waits.
 
-`tones` plays a scale, and `tones 440 1000` one tone.
+`tones` plays a scale, and `tones -p 440 -l 1000` one tone. It is Wonderland's, as `beep` is.
 
 ## Tones on a console
 
-`KIOCSOUND` and `KDMKTONE` have the interface of ioctl_console(2). `beep -e /dev/tty0` plays through them on
-a console, and `beep -e /dev/sound` in the desktop's terminal. A tone is soft (23 dB below full scale), and
-rises and falls over 5 ms, so it does not click.
+`KIOCSOUND` and `KDMKTONE` have the interface of ioctl_console(2). A tone is soft (23 dB below full scale), and
+rises and falls over 5 ms, so it does not click. `beep` plays through these requests:
+
+| Who | Command | Debian 13 |
+| --- | --- | --- |
+| root | `beep`, which takes `/dev/tty0` | the same |
+| a user logged in on a virtual terminal | `beep -e "$(tty)"`, and not `/dev/tty0` | the same |
+| the user of the desktop | `beep -e /dev/sound`, and not `/dev/tty0` | refuses `/dev/tty0` too |
+
+On Debian, plain `beep` also plays for the user at the screen, on a machine whose PC speaker has an event device,
+`/dev/input/by-path/platform-pcspkr-event-spkr`. A rule of its package gives that device to the user, and nothing
+gives them `/dev/tty0`. Breenix has no such device yet.
 
 The desktop terminal answers a BEL with 60 ms of 660 Hz, at most four times a second. The text console
 stays silent.
