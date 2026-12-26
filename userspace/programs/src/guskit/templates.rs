@@ -5,6 +5,8 @@
 use super::{canvas::textures::Paint, easel::{of, plain, Easel, Spot, PIXEL}, text::Faces};
 use libcollab::wire::{Area, DrawOp};
 
+#[path = "saturn.rs"] mod saturn;
+
 pub struct Template {
     pub name: &'static str,
     draw: fn(&mut Easel),
@@ -17,7 +19,7 @@ impl Template {
         easel.into_ops()
     }
 }
-pub const TEMPLATES: [Template; 10] = [
+pub const TEMPLATES: [Template; 11] = [
     Template { name: "Volcano", draw: volcano },
     Template { name: "Slime Monster", draw: monster },
     Template { name: "Rocket", draw: rocket },
@@ -27,6 +29,7 @@ pub const TEMPLATES: [Template; 10] = [
     Template { name: "Race Track", draw: race },
     Template { name: "Haunted House", draw: haunted },
     Template { name: "Comic Book", draw: comic },
+    Template { name: "Saturn Night", draw: saturn::night },
     Template { name: "Color Me In", draw: outlines },
 ];
 

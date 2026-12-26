@@ -146,9 +146,10 @@ The host's last message of a drawing, `SyncEnd`, says that all of it is there. A
 first and then the strokes, and lacks the rest of them if the connection stops in between.
 
 Who joins begins where the host looks at that moment, at the host's zoom. From then on each person looks where they like
-([The endless canvas](guskit-canvas.md)), and the size of one window means nothing to another.
+([The endless canvas](guskit-canvas.md)), and the size of one window means nothing to another. When somebody begins a new
+drawing, everybody looks at its middle, and at all of a template that lies elsewhere.
 
-Both sides need the same version of the session protocol, which is 6
+Both sides need the same version of the session protocol, which is 7
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 

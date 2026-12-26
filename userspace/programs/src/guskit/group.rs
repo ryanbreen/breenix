@@ -250,7 +250,7 @@ impl App {
         let kept = !self.visiting() && self.dirty();
         self.keep();
         self.keeper.next_drawing();
-        self.file_io.leave();
+        self.leave_save();
         self.deselect();
         if let Some(session) = &mut self.session { session.finish(); }
         if let Some(group) = &mut self.group { group.visit = None; }

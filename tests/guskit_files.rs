@@ -113,6 +113,24 @@ fn a_png_keeps_what_was_drawn_and_a_damaged_or_foreign_chunk_leaves_the_picture(
     } }
 }
 
+/// The largest picture that is written opens again, also when all of it is paper; and a photo of that size opens too.
+#[test]
+fn the_largest_picture_that_is_written_opens_again() {
+    let mut page = Canvas::new(4096, 4096);
+    page.pencil(&[(0, 0), (4095, 4095)], [1, 2, 3]);
+    let paper = Drawing::on_paper(&page);
+    let shape = drawing([ops::shape(3, 5, None, Some(Paint::plain([200, 0, 0])), &[(100, 100), (16_483, 1123)])]);
+    for (drawing, size) in [(paper, (4096, 4096)), (shape, (16_384, 1024))] {
+        let png = encode(&drawing);
+        assert_eq!(seen(&png).0, size);
+        let opened = decode(&png);
+        assert!(opened.state() == drawing.state());
+        let ours = chunk(&png, b"gkOB").unwrap();
+        let photo = decode(&[&png[..ours.start], &png[ours.end..]].concat());
+        assert_eq!(photo.used().map(|a| (a.w as usize, a.h as usize)), Some(size));
+    }
+}
+
 /// A file of the Gus Kit before the endless canvas, and one of an older one that knew no things, open as they were: a
 /// picture's worth of colored paper, with white round it now, and what can be taken can be taken still.
 #[test]

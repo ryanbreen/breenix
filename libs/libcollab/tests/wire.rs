@@ -1,6 +1,6 @@
 use libcollab::coverage;
 use libcollab::host::VERSION;
-use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Open, Paint, Point, Presence, Reader, Sight, BEFORE, FAR, MAX_POINTS, TEXTURES};
+use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Open, Paint, Point, Presence, Reader, Rest, Sight, BEFORE, FAR, MAX_POINTS, TEXTURES};
 
 const RED: Paint = Paint { texture: 0, color: [200, 1, 2] };
 const SLIME: Paint = Paint { texture: 10, color: [6, 7, 8] };
@@ -18,6 +18,8 @@ fn ops() -> Vec<DrawOp> {
         change(Change::Place { to: Area::new(-40, 5, 300, 1), shift: (-41, 0) }),
         change(Change::Points([(0, 0), (64, -64)].into())),
         change(Change::Look(LINE)), change(Change::Remove),
+        DrawOp::Put { gesture: 9, part: 0, rest: Rest::More, bytes: [1, 2, 3].into() },
+        DrawOp::Put { gesture: 9, part: 1, rest: Rest::Things, bytes: [4].into() }, DrawOp::Put { gesture: 9, part: 300, rest: Rest::Paper, bytes: [5].into() },
         DrawOp::Begin { gesture: 9 }, DrawOp::Clear, DrawOp::Undo,
     ]
 }

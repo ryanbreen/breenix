@@ -73,6 +73,17 @@ pub enum Change {
     Remove,
 }
 
+/// What comes after a part of a drawing (`DrawOp::Put`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Another part.
+    More,
+    /// Nothing, and the things of the drawing are things.
+    Things,
+    /// Nothing, and all of the drawing is paper: a background, which no hand takes.
+    Paper,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawOp {
     /// A whole stroke of the pen, the brush, or the eraser, by the tool's number in `Presence`. One with more points
@@ -90,6 +101,9 @@ pub enum DrawOp {
     Change { thing: Id, change: Change },
     /// The first operation of a picture that comes with a new drawing (`crate::sheets`). It draws nothing.
     Begin { gesture: u32 },
+    /// A drawing in the bytes that a file has of it, with its things and its paper, as somebody's own template. `part` is
+    /// as a stroke's. Nothing of it is there before its last part, and then it lies under all that others drew meanwhile.
+    Put { gesture: u32, part: u32, rest: Rest, bytes: Arc<[u8]> },
     Clear,
     Undo,
 }
@@ -97,13 +111,13 @@ impl DrawOp {
     /// What everything that one Undo takes back shares: the parts of a stroke or of a text, or all of a picture.
     pub fn gesture(&self) -> Option<u32> {
         match self {
-            Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } => Some(*gesture),
+            Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } | Self::Put { gesture, .. } => Some(*gesture),
             _ => None,
         }
     }
     /// The same operation as a part of that gesture.
     pub fn of(mut self, of: u32) -> Self {
-        if let Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } = &mut self { *gesture = of; }
+        if let Self::Stroke { gesture, .. } | Self::Shape { gesture, .. } | Self::Fill { gesture, .. } | Self::Letters { gesture, .. } | Self::Begin { gesture } | Self::Put { gesture, .. } = &mut self { *gesture = of; }
         self
     }
 }
@@ -120,6 +134,9 @@ pub const MAX_CORNERS: usize = 200;
 /// The most points of a shape, of a part of a stroke, and of a stroke in progress that a message carries. As many as
 /// far apart as can be fit in it.
 pub const MAX_POINTS: usize = 2048;
+/// The most bytes of a part of a drawing that a message carries, and of a whole drawing in such parts.
+pub const MAX_PART: usize = 60_000;
+pub const MAX_PUT: usize = 14 << 20;
 /// Whether a line can be that wide.
 pub fn is_width(width: u8) -> bool { (1..=MAX_WIDTH).contains(&width) }
 /// Where somebody points and what they are drawing: no part of the drawing. Each one replaces the
@@ -181,6 +198,8 @@ impl DrawOp {
             Self::Fill { gesture, at, .. } => *gesture != 0 && near(&[*at]),
             Self::Change { change, .. } => change.valid(),
             Self::Begin { gesture } => *gesture != 0,
+            // What the bytes say is looked at once all of them are there.
+            Self::Put { gesture, bytes, .. } => *gesture != 0 && (1..=MAX_PART).contains(&bytes.len()),
             Self::Clear | Self::Undo => true,
         }
     }
@@ -345,6 +364,7 @@ fn put_drawop(v: &DrawOp, b: &mut Vec<u8>) {
         DrawOp::Begin { gesture } => { b.push(6); put_count(*gesture, b); }
         DrawOp::Clear => b.push(7),
         DrawOp::Undo => b.push(8),
+        DrawOp::Put { gesture, part, rest, bytes } => { b.push(9); put_count(*gesture, b); put_count(*part, b); b.push(*rest as u8); b.extend_from_slice(bytes); }
     }
 }
 fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
@@ -542,6 +562,7 @@ fn get_drawop(r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
         6 => DrawOp::Begin { gesture: r.count()? },
         7 => DrawOp::Clear,
         8 => DrawOp::Undo,
+        9 => DrawOp::Put { gesture: r.count()?, part: r.count()?, rest: match r.u8()? { 0 => Rest::More, 1 => Rest::Things, 2 => Rest::Paper, _ => return Err(DecodeError::BadValue) }, bytes: r.rest().into() },
         tag => return Err(DecodeError::UnknownType(tag)),
     })
 }

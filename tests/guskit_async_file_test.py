@@ -52,9 +52,8 @@ def stand_ins(source, methods):
     # Nor is there a user group, whose drawings the window could show.
     methods = re.sub(r'\n *// What another member.*\n *let own = .*\n( *)if own .*(\n\1 .*)+\n\1}', '', methods)
     methods = re.sub(r'self\.can_(host|join)\(\)', 'self.can_start_session()', methods).replace('self.come_back();', '').replace(' && self.group.is_none()', '')
-    # Nor do they have templates: a new drawing is bare paper.
-    methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
-    methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')
+    # Nor do they have templates: the file worker works for the drawing alone.
+    methods = methods.replace('self.apply_file_result(', 'self.apply_drawing_result(').replace('self.pictures.own.errand = None; ', '')
     # No session here has an answer to wait for.
     return methods + '\nfn whole(&self)->&Drawing {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
 
@@ -89,7 +88,7 @@ class AsyncFiles(unittest.TestCase):
             return subprocess.check_output(['git', 'show', f'{revision}:{path}'], cwd=ROOT, text=True) if revision else (ROOT / path).read_text()
         app = source('userspace/programs/src/guskit.rs')
         window = source('libs/breengel/src/window.rs')
-        names = ['save', 'save_to', 'open_file', 'file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_file_result']
+        names = ['save', 'save_to', 'open_file', 'file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_drawing_result']
         methods = '\n'.join(item(app, f'    fn {name}(') for name in names if f'    fn {name}(' in app)
         io_module = source('userspace/programs/src/guskit/file_io.rs') if 'mod file_io;' in app else ''
         methods = stand_ins(app, methods)
@@ -99,7 +98,7 @@ class AsyncFiles(unittest.TestCase):
         io_module = io_module.replace('std::fs::read(file)', 'crate::check::blocked_read(file)')
         io_module = io_module.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
         frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw') + ' else { false };'
-        frame = frame.replace(' || !shown.is_empty() || trouble.is_some() || moves && due', '').replace('trouble.map_or_else(|| present_frame', 'present_frame').replace('redraw, shown), Err)', 'redraw, Vec::new())').replace('&mut win', 'win').replace('&mut app', 'app')
+        frame = frame.replace(' || !shown.is_empty() || trouble.is_some() || moves && due', '').replace('trouble.map_or_else(|| present_frame', 'present_frame').replace('redraw, shown), Err)', 'redraw, Vec::new())').replace('&mut win', 'win').replace('&mut app', 'app').replace('app.start_over();', '')
         code = (ROOT / 'tests/fixtures/guskit_async_file.rs').read_text()
         code = code.replace('// FILE_IO_MODULE', nest_file_module(io_module) if io_module else '')
         code = code.replace('// FILE_IO_FIELD', 'file_io: file_io::State, known: Option<file_io::Known>,' if io_module else '')

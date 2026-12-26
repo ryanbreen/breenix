@@ -71,3 +71,5 @@ A shape travels as one operation, `DrawOp::Shape`: the tool, its thickness, styl
 receiver refuses one with an unknown tool or texture, more than 2,048 corners, a number of corners that does not fit the
 tool, or a place beyond [the farthest one](guskit-canvas.md#going-about), and it changes nothing then. What the others see
 while a shape is drawn carries the same fields.
+
+Both sides need the same version of the session protocol ([Sharing a Gus Kit canvas](guskit-sharing.md)).

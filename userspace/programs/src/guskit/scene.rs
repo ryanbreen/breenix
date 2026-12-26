@@ -12,10 +12,11 @@
 //! drawing, and somebody who opens a file or joins, have the same pixels.
 //!
 //! The paper has one paint without an end (`Scene::base`), which a fill on open paper changes. What lies on it and is no
-//! thing is kept in pieces: what was poured between several things, and the oldest things of a drawing that has more of
-//! them than `MOST` or takes more memory for them than `ROOM`. These look as before, and can no more be taken alone.
+//! thing is kept in pieces: what was poured between several things, a background (`Rest::Paper`), and the oldest things of
+//! a drawing that has more of them than `MOST` or takes more memory for them than `ROOM`. These look as before, and can no
+//! more be taken alone.
 use super::canvas::{BARE, shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Color, Kept};
-use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, BEFORE}};
+use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, Rest, BEFORE}};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -772,9 +773,12 @@ pub struct Scene {
     /// For each person the number of the last thing that they began, and whether somebody has removed it: what still
     /// comes of that one is nothing any more. Whoever begins another has finished the one before it.
     open: BTreeMap<u8, (u32, bool)>,
+    /// The parts of a drawing that is put under this one, while not all of them are here: the thing that they would be,
+    /// by the number of the first, and their bytes.
+    coming: Option<(Id, Arc<Vec<Arc<[u8]>>>)>,
 }
 impl Default for Scene {
-    fn default() -> Self { Self { base: WHITE, paper: Arc::default(), chunks: Vec::new(), count: 0, weight: 0, last: 0, open: BTreeMap::new() } }
+    fn default() -> Self { Self { base: WHITE, paper: Arc::default(), chunks: Vec::new(), count: 0, weight: 0, last: 0, open: BTreeMap::new(), coming: None } }
 }
 const WHITE: Paint = Paint { texture: 0, color: [255; 3] };
 impl Scene {
@@ -854,9 +858,10 @@ impl Scene {
         let all = (!few && !area.is_empty()).then(|| self.paper.iter().map(|(at, tile)| (*at, tile)).filter(move |((i, j), _)| (left..=right).contains(i) && (top..=foot).contains(j)));
         near.into_iter().flatten().chain(all.into_iter().flatten())
     }
-    /// Paint the lowest things on the paper while there are too many. That changes no pixel.
-    fn press(&mut self) {
-        while self.count > MOST || self.weight > ROOM && self.count > 1 {
+    /// Paint the lowest things on the paper while there are more than `most`, or more than one that take more memory than
+    /// `room`. That changes no pixel.
+    fn press(&mut self, most: usize, room: usize) {
+        while self.count > most || self.weight > room && self.count > 1 {
             let (_, thing) = self.remove((0, 0));
             let mut rows: BTreeMap<Point, Vec<Row>> = BTreeMap::new();
             for strip in thing.strips(false) { for layer in thing.layers(&within(strip)) { for (y, x) in layer.painted() {
@@ -1059,11 +1064,40 @@ impl Drawing {
                 }
             }
             DrawOp::Clear => self.scene = Scene { last: self.scene.last, ..Scene::default() },
+            DrawOp::Put { part, rest, bytes, .. } => self.put(id, *part, *rest, bytes),
             DrawOp::Begin { .. } | DrawOp::Undo => {}
         }
-        self.scene.press();
+        self.scene.press(MOST, ROOM);
     }
     fn changes(&mut self) { (self.state, self.used) = Default::default(); }
+    /// Take a part of the drawing `bytes` (`Self::to_bytes`), and with the last one put that under all that is here: the
+    /// things, and what was poured on the paper. One that is none, or that lacks a part, puts nothing there.
+    fn put(&mut self, id: Id, part: u32, rest: Rest, bytes: &Arc<[u8]>) {
+        let Some(local) = id.local.checked_sub(part) else { return };
+        let first = Id { local, ..id };
+        let mut parts = match self.scene.coming.take() { Some((of, parts)) if of == first && parts.len() == part as usize => parts, _ if part == 0 => Arc::default(), _ => return };
+        if parts.iter().map(|part| part.len()).sum::<usize>() + bytes.len() > wire::MAX_PUT { return; }
+        Arc::make_mut(&mut parts).push(bytes.clone());
+        if rest == Rest::More { self.scene.coming = Some((first, parts)); return; }
+        let Some((Self { scene: mut put, .. }, _)) = Self::from_bytes(pack::LAYOUT, &parts.concat(), None) else { return };
+        if rest == Rest::Paper { put.press(0, 0); }
+        // The numbers of its things are the same on every side, and far from those of what is drawn with a tool.
+        let mut next = local.wrapping_mul(MOST as u32 + 1);
+        for chunk in &mut put.chunks { for thing in &mut Arc::make_mut(chunk).things { next = next.wrapping_add(1); thing.0 = Id { peer: id.peer, local: next | 1 << 31 }; } }
+        put.chunks.append(&mut self.scene.chunks);
+        // Somebody has painted all of the paper meanwhile, or else some of it.
+        if self.scene.base != WHITE { (put.base, put.paper) = (self.scene.base, Arc::default()); }
+        let paper = Arc::make_mut(&mut put.paper);
+        for (at, over) in self.scene.paper.iter() {
+            let Some(tile) = paper.get_mut(at) else { paper.insert(*at, over.clone()); continue };
+            let tile = Arc::make_mut(tile);
+            over.each_run(None, |run| if run.material != BARE {
+                let (x, y) = (run.x as i32, run.y as i32);
+                tile.copy(over, (0, 0), &(x..x + run.width as i32, y..y + 1));
+            });
+        }
+        self.scene = Scene { chunks: put.chunks, base: put.base, paper: put.paper, count: self.scene.count + put.count, weight: self.scene.weight + put.weight, ..self.scene.clone() };
+    }
     /// The thing that an operation begins or goes on with, and where that is: `None` once somebody has removed it. One
     /// that was erased meanwhile, or that has become paper, begins again under its number, for the rest to be one thing.
     fn begun(&self, id: Id, part: u32) -> Option<(Id, Option<Spot>)> {

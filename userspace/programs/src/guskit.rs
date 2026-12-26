@@ -120,6 +120,8 @@ use text::{Faces, Text, Wrote};
 #[path = "guskit/templates.rs"] mod templates;
 #[path = "guskit/sheet.rs"] mod sheet;
 use sheet::{Answer, Sheet};
+#[path = "guskit/shelf.rs"] mod shelf;
+use shelf::Errand;
 use canvas::shape::{regular, Style, POLYGON};
 use panel::Chosen;
 const NAMES: [&str; 11] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull", "polygon", "select"];
@@ -148,6 +150,7 @@ const OPEN_VERSION: u16 = 10;
 const FROM_TEMPLATE: u16 = 11;
 const SOUNDS: u16 = 12;
 const SIDEBAR: u16 = 13;
+const SAVE_AS_TEMPLATE: u16 = 14;
 /// What the status line says after a save, until the drawing changes again.
 const SAVED: &str = "Saved";
 const SAVED_STILL: &str = "Saved as a still picture; a PNG keeps lava and slime moving";
@@ -157,6 +160,8 @@ const NOTHING: &str = "There is nothing to save yet. Draw something first";
 const TIP: u64 = 2;
 /// The timer that a held press on the track of the sidebar's scroll bar scrolls on by.
 const PEOPLE: u64 = 3;
+/// `SCROLL`, for the sheet of templates.
+const CARDS: u64 = 4;
 
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog around a form, its
 /// fields checked by `session_dialog`'s model.
@@ -258,7 +263,7 @@ struct App {
     /// The polygon that is being drawn, from its first corner until it is closed.
     polygon: Option<Polygon>,
     selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], quit: bool,
-    /// The templates to start from, while they are shown, and their pictures.
+    /// The templates to start from, while they are shown, and their pictures, with one's own templates.
     sheet: Option<Sheet>, pictures: sheet::Pictures,
     /// The unsaved-changes question, while one is open.
     confirm: Option<unsaved::Question>,
@@ -327,7 +332,8 @@ impl App {
         if let Some(p) = &mut self.picker { p.set_window(window, Theme::active()); }
         if let Some(d) = &mut self.session_dialog { d.dialog.layout(window); }
         if let Some(q) = &mut self.confirm { q.dialog.layout(window); }
-        if let Some(sheet) = &mut self.sheet { sheet.lay_out(window, Theme::active()); }
+        if let Some(sheet) = &mut self.sheet { sheet.lay_out(window, &self.pictures.own, Theme::active()); }
+        if let Some((d, _)) = &mut self.pictures.own.asking { d.layout(window); }
         if let Some(asking) = &mut self.asking { asking.dialog.layout(window); }
     }
     /// What an event may have changed beside the drawing, whose own changes the screen finds: the status line, what is
@@ -516,7 +522,8 @@ impl App {
     fn can_undo(&self) -> bool { self.joining.is_none() && (self.select.changes().is_some() ||!self.can_start_session() || self.polygon.is_some() || self.undo_depth() > 0) }
     fn redo_depth(&self) -> usize { if self.session.is_some() || self.joining.is_some() {0} else {self.history.redo_depth()} }
     fn status(&self) -> &str {
-        if !self.message.is_empty() && (!matches!(self.message.as_str(), SAVED | SAVED_STILL) || !self.dirty()) { return &self.message; }
+        let holds = match self.message.as_str() { "" => false, SAVED | SAVED_STILL => !self.dirty(), shelf::SAVED => self.whole().state() == self.pictures.own.saved, _ => true };
+        if holds { return &self.message; }
         if let Some(joining) = &self.joining { return &joining.status; }
         self.visit_over().or_else(|| Some(self.session.as_ref()?.core.model.status.as_str())).unwrap_or("")
     }
@@ -524,7 +531,7 @@ impl App {
     /// left is the reason something the user asked for did not happen.
     fn status_kind(&self) -> StatusKind {
         match self.status() {
-            SAVED => StatusKind::Success,
+            SAVED | shelf::SAVED => StatusKind::Success,
             SAVED_STILL | file_io::EARLIER_SAVED | file_io::EARLIER_KEPT | group::KEPT | NOTHING => StatusKind::Note,
             text if text == CORNERS || self.file_busy() || text != self.message => StatusKind::Note,
             _ => StatusKind::Error,
@@ -545,7 +552,7 @@ impl App {
     /// Whether there is work to lose. A drawing without a name that has nothing on it is none.
     fn dirty(&self) -> bool { self.whole().state() != self.clean && (self.file.is_some() || !self.whole().is_bare()) }
     /// Whether a picker or a dialog lies over the drawing.
-    fn covered(&self) -> bool { self.picker.is_some() || self.session_dialog.is_some() || self.sheet.is_some() || self.confirm.is_some() || self.asking.is_some() }
+    fn covered(&self) -> bool { self.picker.is_some() || self.session_dialog.is_some() || self.sheet.is_some() || self.confirm.is_some() || self.asking.is_some() || self.pictures.own.asking.is_some() }
     /// Keep the drawing's unsaved state, if it has one: before something takes its place, and while
     /// it is drawn on once a minute.
     fn keep(&mut self) {
@@ -570,11 +577,13 @@ impl App {
         // This window's drawing was the first that somebody else cleared after this user's own last New. With that
         // New still on its way to the host, nobody has cleared it.
         let mine = if model.begins() { cleared.len() } else { cleared.iter().rposition(|(by, _)| Some(*by) == model.id).map_or(0, |own| own + 1) };
+        // What somebody else has begun starts in the middle, as one's own does.
+        let begun = !model.begins() && cleared.last().is_some_and(|(by, _)| Some(*by) != model.id);
         for (i, (_, mut image)) in cleared.into_iter().enumerate() {
             if i == mine {
                 let (hand, _) = self.let_go(usize::MAX, &image);
                 for op in hand.iter().flatten() { image.act_alone(op); }
-                self.file_io.leave();
+                self.leave_save();
             }
             if image.state() != self.clean { self.keeper.keep(&image, look, self.file.as_deref(), Instant::now()); }
             self.keeper.next_drawing();
@@ -584,6 +593,8 @@ impl App {
             if self.group.is_some() { self.file = None; }
         }
         if ended { self.keep(); }
+        if begun { self.wait_at_home(); }
+        self.see_first();
         new
     }
     /// The minute's copy, and what the last one brought; whether the status line changed.
@@ -617,7 +628,7 @@ impl App {
     }
     fn perform(&mut self, pending: unsaved::Pending) {
         // What another member's drawing has no part in is done to the own one, which has its own question.
-        let own = match pending { unsaved::Pending::Quit | unsaved::Pending::Open | unsaved::Pending::OpenVersion => true, unsaved::Pending::New | unsaved::Pending::Template(_) => !self.visiting(), unsaved::Pending::Join => false };
+        let own = match pending { unsaved::Pending::Quit | unsaved::Pending::Open | unsaved::Pending::OpenVersion => true, unsaved::Pending::New | unsaved::Pending::Template(_) | unsaved::Pending::Own => !self.visiting(), unsaved::Pending::Join => false };
         if own && self.is_away() {
             self.come_back();
             return self.request(pending);
@@ -636,6 +647,9 @@ impl App {
             }
             unsaved::Pending::New => self.begin(Vec::new()),
             unsaved::Pending::Template(i) => { self.faces.load(); let ops = templates::TEMPLATES[i].ops(self.first_view(), &self.faces); self.begin(ops); }
+            unsaved::Pending::Own => if let Some(path) = self.pictures.own.wanted.take() {
+                if self.request_file(file_io::Request::Open(path)) { self.pictures.own.errand = Some(Errand::Open); }
+            },
             unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
         }
     }
@@ -649,31 +663,62 @@ impl App {
     }
     /// A new drawing with no name takes the place of the one there is: bare paper, and what `ops` draw on it.
     fn begin(&mut self, ops: Vec<DrawOp>) {
+        let mut drawing = Drawing::default();
+        for op in &ops { drawing.act_alone(op); }
+        self.begin_with(drawing, ops);
+    }
+    /// A new drawing starts from a template of one's own, in its own size, and all of it shows. A session gets it in parts.
+    fn begin_own(&mut self, image: Drawing) {
+        let ops = if self.live().is_some() { collab::whole(&image, false) } else { Vec::new() };
+        if self.live().is_some() && ops.is_empty() { self.message = "This template is too large for a session".into(); return; }
+        let used = image.used();
+        self.begin_with(image, ops);
+        if let Some(used) = used.filter(|_| self.stage.is_none()) { self.view.go_to(used, true); }
+    }
+    /// That drawing, which `ops` draw on bare paper, takes the place of the one there is.
+    fn begin_with(&mut self, drawing: Drawing, ops: Vec<DrawOp>) {
         self.deselect();
         // The drawing that a session left behind when it ended is this window's own again.
         if self.live().is_none() { if let Some(ended) = self.session.take() { (self.history, self.cursors) = (History::new(ended.core.model.whole().clone()), self.fresh_cursors()); } }
-        let mut drawing = Drawing::default();
-        for op in &ops { drawing.act_alone(op); }
         // Nobody has drawn on it yet, so there is no work to lose.
         self.clean = drawing.state();
         if let Some(session) = &mut self.session {
             session.core.begin(ops);
         } else { self.history.push(drawing); }
         self.keeper.next_drawing();
-        self.file_io.leave();
+        self.leave_save();
         self.file = None; self.known = None; self.message.clear();
         self.look_home();
     }
     /// What a key or the pointer did in the sheet of templates.
     fn sheet_answer(&mut self, answer: Answer) {
-        if answer == Answer::Stay { return; }
-        self.sheet = None;
-        if let Answer::Open(i) = answer { self.request(unsaved::Pending::Template(i)); }
+        let (window, theme, own) = (self.logical_window(), Theme::active(), &mut self.pictures.own);
+        match answer {
+            Answer::Stay => {}
+            Answer::Close => self.sheet = None,
+            Answer::Open(i) => { self.sheet = None; self.request(unsaved::Pending::Template(i)); }
+            Answer::Own(i) => if let Some(path) = own.opens(i) { (own.wanted, self.sheet) = (Some(path), None); self.request(unsaved::Pending::Own); },
+            Answer::Rename(i) => own.ask_rename(i, window, theme),
+            Answer::Delete(i) => own.ask_delete(i, window, theme),
+        }
+    }
+    /// Lay the sheet out for the templates that there are now.
+    fn lay_out_sheet(&mut self) {
+        let window = self.logical_window();
+        if let Some(sheet) = &mut self.sheet { sheet.lay_out(window, &self.pictures.own, Theme::active()); }
     }
     fn sheet_nodes(&self) -> Vec<breengel::tree::Node> { self.sheet.as_ref().map_or_else(Vec::new, |sheet| sheet.nodes(&self.pictures, Theme::active(), self.layout.scale)) }
-    /// Draw the next picture for the sheet, while it is open and has not all of them; returns whether it did.
+    /// Take in what is known by now about one's own templates; returns whether the sheet changed.
+    fn take_templates(&mut self) -> bool {
+        let size = self.sheet.as_ref().map(|sheet| sheet.picture_size(self.layout.scale));
+        let changed = self.pictures.own.fill(size) && self.sheet.is_some();
+        if changed { self.lay_out_sheet(); }
+        changed
+    }
+    /// The same, and draw the next picture for the sheet, while it is open and has not all of them.
     fn fill_sheet(&mut self) -> bool {
-        let Some(size) = self.sheet.as_ref().map(|sheet| sheet.picture_size(self.layout.scale)).filter(|size| !self.pictures.ready(*size)) else { return false };
+        let changed = self.take_templates() | self.pictures.own.upload();
+        let Some(size) = self.sheet.as_ref().map(|sheet| sheet.picture_size(self.layout.scale)).filter(|size| !self.pictures.ready(*size)) else { return changed };
         if let Err(why) = self.pictures.draw_one(size, &self.faces) { (self.sheet, self.message) = (None, why); }
         true
     }
@@ -713,7 +758,7 @@ impl App {
     }
     fn title(&self) -> String { self.title_among().unwrap_or_else(|| window_title(self.live().map(|s| s.core.model.name.as_str()), self.file.as_deref())) }
     /// An answer from the topmost dialog: the question about a file there, the unsaved-changes
-    /// question, then the session form.
+    /// question, the session form, then one about a template.
     fn answer(&mut self, event: DialogEvent) {
         if self.asking.is_some() {
             let DialogEvent::Chose(choice) = event else { return };
@@ -737,22 +782,39 @@ impl App {
         }
         if let Some(dialog) = &mut self.session_dialog {
             let result = dialog.answer(event);
-            self.dialog_result(result);
+            return self.dialog_result(result);
         }
+        if let DialogEvent::Chose(choice) = event {
+            if let Some((path, drawing, over)) = self.pictures.own.answer(choice) { self.save_template(path, drawing, over); }
+            self.lay_out_sheet();
+        }
+    }
+    /// Keep a drawing as a template, or the one that is open. That one, its name, and whether it counts as saved stay as they are.
+    fn save_template(&mut self, path: PathBuf, drawing: Option<Drawing>, over: Over) {
+        let image = drawing.unwrap_or_else(|| self.whole().clone());
+        if let Some(Err(why)) = path.parent().map(std::fs::create_dir_all) { self.message = format!("{}: {why}", shelf::FOLDER); return; }
+        // One that is too large for a picture has a smaller one beside it, which its card shows.
+        if self.request_file(file_io::Request::Save { path: Some(path), image: image.clone(), look: self.look_kept(), smaller: true, over, known: None }) { self.pictures.own.errand = Some(Errand::Save(image)); }
+    }
+    /// Another drawing takes the place of the one here, which a save under way was for. The save of a template goes on as
+    /// it is: whichever drawing is open, a taken name is asked about.
+    fn leave_save(&mut self) {
+        if !matches!(self.pictures.own.errand, Some(Errand::Save(_))) { self.file_io.leave(); }
     }
     /// The topmost dialog, which alone takes the keyboard and the pointer: the question about a
     /// file there, the unsaved-changes question while it asks (while its save runs, no dialog
-    /// takes input), then the session form. The picker's own questions are the picker's.
+    /// takes input), the session form, then one about a template. The picker's own questions are the picker's.
     fn dialog_mut(&mut self) -> Option<&mut Dialog> {
         if let Some(asking) = &mut self.asking { return Some(&mut asking.dialog); }
         if let Some(q) = self.confirm.as_mut().filter(|q| q.shown()) {
             return (q.phase == unsaved::Phase::Asking).then_some(&mut q.dialog);
         }
-        self.session_dialog.as_mut().map(|d| &mut d.dialog)
+        self.session_dialog.as_mut().map(|d| &mut d.dialog).or(self.pictures.own.asking.as_mut().map(|(dialog, _)| dialog))
     }
     /// Draw the open dialogs over the window, which they dim, the topmost last.
     fn draw_modal(&self, fb: &mut Surface, theme: &Theme) {
         if let Some(sheet) = &self.sheet { sheet.draw(fb, &self.pictures, theme); }
+        if let Some((d, _)) = &self.pictures.own.asking { d.draw(fb, theme); }
         if let Some(d) = &self.session_dialog { d.dialog.draw(fb, theme); }
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
         if let Some(asking) = &self.asking { asking.dialog.draw(fb, theme); }
@@ -799,7 +861,7 @@ impl App {
         if !self.place_all() { return; }
         // The drawing stays as it is until the host's is here.
         if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }
-        if matches!(action, SAVE | SAVE_AS) && !self.can_save() { return; }
+        if matches!(action, SAVE | SAVE_AS | SAVE_AS_TEMPLATE) && !self.can_save() { return; }
         match action {
             HOST_SESSION if self.can_host() => {
                 self.come_back();
@@ -813,7 +875,12 @@ impl App {
             SAVE_AS => self.open_picker(true),
             SAVE => self.save(),
             NEW => self.request(unsaved::Pending::New),
-            FROM_TEMPLATE => { self.faces.load(); self.sheet = Some(Sheet::new(self.logical_window(), Theme::active())); }
+            FROM_TEMPLATE => {
+                self.faces.load();
+                self.pictures.own.refresh();
+                self.sheet = Some(Sheet::new(self.logical_window(), &self.pictures.own, Theme::active()));
+            }
+            SAVE_AS_TEMPLATE => { let window = self.logical_window(); self.pictures.own.ask_name(self.file.as_deref(), window, Theme::active()); }
             QUIT => self.request_quit(),
             UNDO => { if let Some(session)=&mut self.session { session.core.submit(DrawOp::Undo); } else { self.history.undo(); } },
             REDO => { if self.session.is_none() { self.history.redo(); } },
@@ -890,8 +957,12 @@ impl App {
         self.session = Some(session); self.cursors = self.fresh_cursors(); self.session_dialog = None; self.message.clear();
     }
     fn file_busy(&self) -> bool { self.file_io.busy() }
-    fn request_file(&mut self, request: file_io::Request) {
-        self.message = match self.file_io.queue(request) { Ok(status) => status.into(), Err(e) => e };
+    /// Give the file worker something to do, for the drawing that is open unless an `Errand` says so. Returns whether it takes it.
+    fn request_file(&mut self, request: file_io::Request) -> bool {
+        let queued = self.file_io.queue(request);
+        let taken = queued.is_ok();
+        self.message = queued.map_or_else(|e| e, Into::into);
+        taken
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: Option<PathBuf>, over: Over, smaller: bool) {
@@ -940,9 +1011,21 @@ impl App {
         }
     }
     fn start_file_io(&mut self) -> bool {
-        if let Err(e) = self.file_io.start() { self.message = e; true } else { false }
+        if let Err(e) = self.file_io.start() { self.pictures.own.errand = None; self.message = e; true } else { false }
     }
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
+        match (self.pictures.own.errand.take(), result) {
+            (Some(Errand::Save(image)), Ok(file_io::Completion::Exists { path, seen })) => {
+                self.message.clear();
+                let window = self.logical_window();
+                return self.pictures.own.ask_replace(path, seen, image, window, Theme::active());
+            }
+            (Some(Errand::Save(image)), Ok(file_io::Completion::Saved { .. })) => { self.pictures.own.refresh(); self.pictures.own.saved = image.state(); self.message = shelf::SAVED.into(); }
+            (Some(Errand::Open), Ok(file_io::Completion::Opened { image, .. })) => { self.message.clear(); self.begin_own(image); }
+            (_, result) => self.apply_drawing_result(result),
+        }
+    }
+    fn apply_drawing_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
             Ok(file_io::Completion::Saved { path, clean, known, still }) => { self.clean = clean; self.file = Some(path); self.known = Some(known); self.message = if still { SAVED_STILL } else { SAVED }.into(); }
             Ok(file_io::Completion::Opened { path, image, look, known }) => {
@@ -1315,7 +1398,7 @@ fn menu_among(members: bool) -> MenuBar {
     if members { view.extend([MenuItem::separator(), MenuItem::new(b"Sidebar", SIDEBAR, Shortcut::NONE)]); }
     let view = [Menu { label: b"View", items: view }];
     let menus = vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"New from Template...", FROM_TEMPLATE, Shortcut::cmd_shift(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Open Version...", OPEN_VERSION, Shortcut::cmd_shift(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Save as Template...", SAVE_AS_TEMPLATE, Shortcut::NONE), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z')), MenuItem::separator(), MenuItem::new(b"Sounds", SOUNDS, Shortcut::NONE)] },
     ];
@@ -1411,6 +1494,7 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     children.extend(app.sheet_nodes());
     if let Some(dialog) = &app.session_dialog { children.extend(dialog.nodes(&app.message, app.logical_window(), l.scale)); }
     if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(q.dialog.tree_nodes("confirm", Some("root"), app.logical_window()), "confirm", &[], serde_json::json!({"error": q.dialog.error()}), l.scale)); }
+    if let Some((d, _)) = &app.pictures.own.asking { children.extend(node::dialog(d.tree_nodes("template", Some("root"), app.logical_window()), "template", &[], serde_json::json!({"error": d.error()}), l.scale)); }
     if let Some(Asking { dialog, large, .. }) = &app.asking {
         let key = if large.is_some() { "too-large" } else { "replace" };
         children.extend(node::dialog(dialog.tree_nodes(key, Some("root"), app.logical_window()), key, &[], serde_json::Value::Null, l.scale));
@@ -1432,6 +1516,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
     if app.file_busy() {
         let escape = delivered.event.key_input().is_some_and(|input| input.key == libbui::Key::Escape);
         if escape && app.file_io.cancel_open() {
+            app.pictures.own.errand = None;
             app.message.clear();
             return Handled::Redraw;
         }
@@ -1464,7 +1549,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 app.answer(event);
             } else if let Some(sheet) = &mut app.sheet {
                 let Some(input) = delivered.event.key_input() else { return Handled::NoChange };
-                let answer = sheet.key(&input);
+                let answer = sheet.key(&input, Theme::active());
                 app.sheet_answer(answer);
             } else if let Some(picker) = &mut app.picker {
                 let Some(input) = delivered.event.key_input() else { return Handled::NoChange };
@@ -1538,6 +1623,8 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             let moved = app.dialog_mut().and_then(Dialog::form_mut).is_some_and(|form| form.wheel(delta_x, delta_y));
             if !moved { return Handled::NoChange; }
         },
+        Event::Scroll { delta_x, delta_y } if app.sheet.is_some() => if !app.sheet.as_mut().is_some_and(|sheet| sheet.wheel(delta_x, delta_y)) { return Handled::NoChange; },
+        Event::Timer { id: CARDS, .. } => if !app.sheet.as_mut().is_some_and(|sheet| sheet.tick(delivered.time_ns / 1_000_000)) { return Handled::NoChange; },
         Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => {
             let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale, u32::from(pressed), u32::from(!pressed), delivered.time_ns / 1_000_000);
             if let Some(dialog) = app.dialog_mut() { let event = dialog.update(&input); app.answer(event); return Handled::Redraw; }
@@ -1735,6 +1822,9 @@ fn main() {
     app.stage = options.explicit_canvas.then_some((options.width as i32, options.height as i32));
     app.file = options.file.map(PathBuf::from);
     (app.sounds, app.keeper, app.group) = (Sounds::new(home.clone()), Keeper::new(home.join(versions::FOLDER)), group);
+    // The folder is looked into now, for the sheet to have its cards from the first time on.
+    app.pictures.own = shelf::Shelf::new(home.join(shelf::FOLDER));
+    app.pictures.own.refresh();
     app.look_home();
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some(session)=options.session {
@@ -1770,7 +1860,7 @@ fn main() {
         retitle(&mut title, app.title(), win.id(), libbreenix::window::set_title)
             .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         menu.set_enabled(HOST_SESSION, app.can_host()); menu.set_enabled(JOIN_SESSION, app.can_join());
-        for action in [NEW, FROM_TEMPLATE, OPEN, OPEN_VERSION] { menu.set_enabled(action, app.joining.is_none()); }
+        for action in [NEW, FROM_TEMPLATE, OPEN, OPEN_VERSION, SAVE_AS_TEMPLATE] { menu.set_enabled(action, app.joining.is_none()); }
         menu.set_enabled(UNDO, app.can_undo()); menu.set_enabled(REDO, app.redo_depth() > 0);
         // The view goes on, and the others' pointers stay on the drawing with it.
         let now = Instant::now();
@@ -1803,7 +1893,7 @@ fn main() {
         let collaborating=!app.can_start_session();
         // A folder being read or made, a file being read or saved, or a sheet with pictures to draw wakes
         // the loop soon to show it.
-        let working = app.file_busy() || app.sheet.as_ref().is_some_and(|sheet| !app.pictures.ready(sheet.picture_size(app.layout.scale))) || app.picker.as_ref().is_some_and(FilePicker::loading);
+        let working = app.file_busy() || app.pictures.own.working() || app.sheet.as_ref().is_some_and(|sheet| !app.pictures.ready(sheet.picture_size(app.layout.scale))) || app.picker.as_ref().is_some_and(FilePicker::loading);
         let wait = Duration::from_millis(if working { 16 } else { 100 });
         let now = Instant::now();
         // The first frame with something that moves has drawn it by now.
@@ -1843,6 +1933,7 @@ fn main() {
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
         if let Some(shape) = shape.news() { let _ = breengel::drag::pointer(win.id(), shape); }
         if let Some(delay_ms) = app.panel.tooltip.wake() { win.timer(TIP, delay_ms, 0); }
+        if let Some(delay_ms) = app.sheet.as_mut().and_then(Sheet::wake) { win.timer(CARDS, delay_ms, 0); }
         if let Some(delay_ms) = app.group.as_mut().and_then(|group| group.bar.scroll.wake()) { win.timer(PEOPLE, delay_ms, 0); }
         if let Some((width, height)) = resize {
             match win.apply_resize(width, height) {
@@ -2771,23 +2862,363 @@ mod tests {
         for (pressed, x) in [(true, 20), (false, 60)] { pointer.button(&mut app, pressed, (l.view.x + x, l.view.y + 20)); }
         assert!(app.dirty());
     }
+    /// An empty home folder, and an app that keeps its templates and versions there.
+    fn shelf_app(name: &str) -> (PathBuf, App, Pointer) {
+        let home = std::env::temp_dir().join(format!("guskit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let (mut app, mut pointer) = writing_app();
+        app.pictures.own = shelf::Shelf::new(home.join(shelf::FOLDER));
+        pointer.key(&mut app, 47, "v", Modifiers::default());
+        (home, app, pointer)
+    }
+    /// Let the file worker finish, and the thread that reads the templates.
+    fn let_work_end(app: &mut App) {
+        loop {
+            app.start_file_io();
+            app.poll_file_io();
+            app.take_templates();
+            if !app.file_busy() && !app.pictures.own.working() { return; }
+            std::thread::yield_now();
+        }
+    }
+    fn sheet_node(app: &App, key: &str) -> breengel::tree::Node { app.sheet_nodes().into_iter().find(|n| n.key == key).unwrap_or_else(|| panic!("no {key}")) }
+    fn press_node(app: &mut App, pointer: &mut Pointer, key: &str) {
+        let [x, y, w, h] = sheet_node(app, key).bounds.map(|v| v as i32);
+        pointer.click(app, (x + w / 2, y + h / 2));
+    }
+    fn open_sheet(app: &mut App) { app.action(FROM_TEMPLATE); let_work_end(app); }
+    /// Everything in the field goes, and `name` comes.
+    fn name_it(app: &mut App, pointer: &mut Pointer, name: &str) {
+        pointer.key(app, 30, "a", Modifiers { ctrl: true, ..Modifiers::default() });
+        pointer.key(app, 14, "", Modifiers::default());
+        if !name.is_empty() { pointer.key(app, 48, name, Modifiers::default()); }
+        pointer.key(app, 28, "\r", Modifiers::default());
+    }
+    fn picture_in(path: &Path) -> Drawing {
+        let Ok(file_io::Completion::Opened { image, .. }) = file_io::Request::Open(path.into()).run() else { panic!("{}", path.display()) };
+        image
+    }
+    /// A square of lava, and a line.
+    fn lava_and_line() -> Vec<DrawOp> {
+        let lava = canvas::textures::Paint { texture: 9, color: [232, 84, 20] };
+        vec![collab::stroke(3, 5, Style::Filled, lava, &[(100, 100), (199, 179)]).remove(0), figure(2, 5, Style::Outline, [20, 20, 220], &[(300, 60), (300, 240)])]
+    }
+    /// A photo, which is far larger than a message, with shapes on it.
+    fn photo() -> Drawing {
+        let mut seed = 7u32;
+        let noise: Vec<u8> = (0..300 * 200 * 3).map(|_| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 24) as u8 }).collect();
+        let mut page = Drawing::on_paper(&Canvas::from_pixels(300, 200, &noise).unwrap());
+        for op in lava_and_line() { page.act_alone(&op); }
+        page
+    }
+    /// A drawing becomes a template and stays as it is itself: its name, and whether it is saved. What starts from the
+    /// template has the shapes as shapes, no name, and nothing to lose, and what is done to it stays its own.
+    #[test]
+    fn a_drawing_becomes_a_template_that_every_new_one_starts_from_the_same() {
+        let (home, mut app, mut pointer) = shelf_app("own-template");
+        for op in lava_and_line() { app.put(vec![op]); }
+        let (drawn, clean) = (app.canvas().clone(), app.clean);
+        app.action(SAVE_AS_TEMPLATE);
+        name_it(&mut app, &mut pointer, " . ");
+        assert_eq!(app.pictures.own.asking.as_ref().unwrap().0.error(), Some("Give it a name first."));
+        // What no share takes in a name, and an ending that somebody typed.
+        name_it(&mut app, &mut pointer, "Miez: 1/2 \u{1f431}.PNG");
+        let_work_end(&mut app);
+        assert_eq!((app.status(), app.status_kind()), (shelf::SAVED, StatusKind::Success));
+        assert!(app.file.is_none() && app.known.is_none() && app.clean == clean && app.dirty() && app.canvas().same(&drawn));
+        app.put(pen(&[(5, 5), (9, 9)], [1, 2, 3]));
+        assert!(app.status().is_empty(), "what is drawn after that is in no template");
+        app.action(UNDO);
+        let path = home.join(shelf::FOLDER).join("Miez- 1-2 \u{1f431}.png");
+        assert!(picture_in(&path).same(&drawn));
+
+        open_sheet(&mut app);
+        assert_eq!((sheet_node(&app, "own-0").name.as_str(), &sheet_node(&app, "own-0").value["drawn"]), ("Miez- 1-2 \u{1f431}", &serde_json::json!(true)));
+        press_node(&mut app, &mut pointer, "own-0");
+        // The drawing that is here has work to lose.
+        app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE));
+        let_work_end(&mut app);
+        assert!(app.canvas().same(&drawn) && app.canvas().moves() && app.file.is_none() && !app.dirty() && app.message.is_empty());
+        let l = app.layout;
+        let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
+        drag(&mut app, &mut pointer, at(150, 140), at(250, 160));
+        assert_eq!(chosen_place(&app), [200, 120, 100, 80]);
+        assert!(app.dirty() && picture_in(&path).same(&drawn));
+        app.action(UNDO);
+        assert!(app.canvas().same(&drawn));
+
+        // The name is taken: Cancel leaves the template, and Replace puts the old one where replaced drawings go.
+        app.put(vec![figure(3, 5, Style::Filled, [0, 90, 0], &[(400, 100), (450, 150)])]);
+        let other = app.canvas().clone();
+        for (answer, there, versions) in [(replace::CANCEL, &drawn, 0), (replace::REPLACE, &other, 1)] {
+            app.action(SAVE_AS_TEMPLATE);
+            name_it(&mut app, &mut pointer, "Miez- 1-2 \u{1f431}");
+            let_work_end(&mut app);
+            assert!(app.pictures.own.asking.as_ref().unwrap().0.title().contains("already exists"));
+            app.answer(DialogEvent::Chose(answer));
+            let_work_end(&mut app);
+            assert!(app.pictures.own.asking.is_none() && picture_in(&path).same(there) && app.canvas().same(&other) && app.dirty() && app.file.is_none());
+            let kept: Vec<_> = std::fs::read_dir(home.join(versions::FOLDER)).into_iter().flatten().map(|e| e.unwrap().path()).collect();
+            assert!(kept.len() == versions && kept.iter().all(|path| picture_in(path).same(&drawn)), "{kept:?}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// What lies in the folder is a template, and what cannot be read there stops nothing. The sheet scrolls to any of
+    /// fifty, and what it renames and deletes is that very one.
+    #[test]
+    fn the_sheet_has_whatever_is_in_the_folder_and_renames_and_deletes_the_one_that_was_meant() {
+        let (home, mut app, mut pointer) = shelf_app("shelf");
+        // The smallest window, where fifty never fit.
+        app.window = (dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT);
+        open_sheet(&mut app);
+        assert!(app.sheet_nodes().iter().all(|n| !n.key.starts_with("own-")));
+        app.sheet = None;
+
+        let folder = home.join(shelf::FOLDER);
+        std::fs::create_dir_all(folder.join("a folder.png")).unwrap();
+        let mut page = Drawing::default();
+        for op in lava_and_line() { page.act_alone(&op); }
+        let png = file_io::encode("a.png", &page, file_io::Look::default()).unwrap();
+        for i in 0..50 { std::fs::write(folder.join(format!("Picture {i:02}.png")), &png).unwrap(); }
+        for (name, bytes) in [("Broken.png", &png[..png.len() / 2]), ("Empty.png", b""), ("notes.txt", b"\x89PNG"), ("letter.png", b"Dear cat"), (".hidden.png", &png)] { std::fs::write(folder.join(name), bytes).unwrap(); }
+        open_sheet(&mut app);
+        let own: Vec<_> = app.sheet_nodes().into_iter().filter(|n| n.key.starts_with("own-") && !n.key.ends_with("-more")).collect();
+        assert_eq!((own.len(), own[0].name.as_str(), &own[0].value["damaged"]), (51, "Broken", &serde_json::json!(true)));
+        assert!(own[1..].iter().all(|n| n.value["drawn"] == true));
+        // The damaged one opens nothing.
+        press_node(&mut app, &mut pointer, "own-0");
+        assert!(app.sheet.is_some() && !app.file_busy());
+
+        // The last one is out of sight, and End and the arrow keys bring it there.
+        let shows = |app: &App, key: &str| { let n = sheet_node(app, key); n.bounds[1] >= n.clip[1] && n.bounds[1] + n.bounds[3] <= n.clip[1] + n.clip[3] };
+        assert!(!shows(&app, "own-50"));
+        pointer.key(&mut app, 107, "", Modifiers::default());
+        while app.sheet.as_ref().unwrap().chosen > 50 { pointer.key(&mut app, 105, "", Modifiers::default()); }
+        assert!(shows(&app, "own-50") && !shows(&app, "own-0"));
+        // Its menu: Rename, and a name that is taken.
+        press_node(&mut app, &mut pointer, "own-50-more");
+        press_node(&mut app, &mut pointer, "templates-menu/1");
+        name_it(&mut app, &mut pointer, "Picture 07");
+        assert!(app.pictures.own.asking.as_ref().unwrap().0.error().is_some());
+        name_it(&mut app, &mut pointer, "Aunt");
+        let_work_end(&mut app);
+        assert!(app.pictures.own.asking.is_none() && folder.join("Aunt.png").exists() && !folder.join("Picture 49.png").exists());
+        assert_eq!((sheet_node(&app, "own-0").name, app.sheet.as_ref().unwrap().chosen), ("Aunt".into(), 0));
+        // Delete asks, and Return keeps it.
+        pointer.key(&mut app, 111, "", Modifiers::default());
+        assert!(app.pictures.own.asking.as_ref().unwrap().0.title().contains("Aunt"));
+        pointer.key(&mut app, 28, "\r", Modifiers::default());
+        assert!(app.pictures.own.asking.is_none() && folder.join("Aunt.png").exists() && app.sheet.is_some());
+        pointer.key(&mut app, 111, "", Modifiers::default());
+        app.answer(DialogEvent::Chose(shelf::DO));
+        let_work_end(&mut app);
+        assert!(!folder.join("Aunt.png").exists() && app.sheet.is_some());
+        assert_eq!(app.sheet_nodes().iter().filter(|n| n.key.ends_with("-more")).count(), 50);
+        assert_eq!(std::fs::read_dir(home.join(versions::FOLDER)).unwrap().count(), 1);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// In a session a template of one's own is everybody's, with its shapes as shapes and its paper, though nobody else
+    /// has its file; and one Undo takes all of it back.
+    #[test]
+    fn a_template_of_one_s_own_opened_in_a_session_is_everybody_s() {
+        let (home, mut app, mut pointer) = shelf_app("own-session");
+        std::fs::create_dir_all(home.join(shelf::FOLDER)).unwrap();
+        let page = photo();
+        std::fs::write(home.join(shelf::FOLDER).join("Photo.png"), file_io::encode("a.png", &page, file_io::Look::default()).unwrap()).unwrap();
+        assert!(collab::whole(&page, false).len() > 2);
+        for hosts in [true, false] {
+            app.session = None;
+            app.history = History::new(Drawing::default());
+            app.clean = app.canvas().state();
+            let mut other = if hosts {
+                let mut host = collab::Core::host("Child", app.canvas().clone());
+                host.connect(7);
+                app.session = Some(collab::session_fixture(host));
+                collab::Core::join("Father")
+            } else { joined(&mut app) };
+            let talk = |app: &mut App, other: &mut collab::Core| for _ in 0..3 {
+                let own = &mut app.session.as_mut().unwrap().core;
+                if hosts { carry(other, 1, own, 7); carry(own, 7, other, 1); } else { carry(own, 1, other, 7); carry(other, 7, own, 1); }
+            };
+            talk(&mut app, &mut other);
+            open_sheet(&mut app);
+            press_node(&mut app, &mut pointer, "own-0");
+            let_work_end(&mut app);
+            talk(&mut app, &mut other);
+            assert!(app.canvas().same(&page) && other.model.canvas.same(app.canvas()) && !app.dirty() && app.file.is_none(), "hosts: {hosts}");
+            // Father takes the square away, which is a thing on his side too, and what he draws after that has a number of its own.
+            let square = other.model.canvas.shows((150, 110), 0).expect("the square");
+            other.submit(DrawOp::Change { thing: square, change: Change::Remove });
+            other.submit_stroke(pen(&[(5, 5), (90, 9)], [1, 2, 3]));
+            talk(&mut app, &mut other);
+            assert!(other.model.canvas.same(app.canvas()) && !app.canvas().same(&page));
+            other.submit(DrawOp::Undo);
+            other.submit(DrawOp::Undo);
+            app.action(UNDO);
+            talk(&mut app, &mut other);
+            assert!(app.canvas().is_bare() && other.model.canvas.is_bare(), "hosts: {hosts}");
+        }
+        // A part that is missing, or that is none, puts nothing there.
+        let mut parts = collab::whole(&page, false);
+        let mut drawing = Drawing::default();
+        for op in parts.split_off(1) { drawing.act_alone(&op); }
+        drawing.act_alone(&DrawOp::Put { gesture: 1, part: 0, rest: libcollab::wire::Rest::Things, bytes: [1, 2, 3].into() });
+        assert!(drawing.is_bare());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// Others go on while a template comes in parts. Nothing of it is there to be taken before all of it is, and then it
+    /// lies under what they drew and poured meanwhile, whose shapes are still shapes.
+    #[test]
+    fn what_others_draw_while_a_template_comes_stays_on_it() {
+        let (app, _) = writing_app();
+        let size = (WIDE as usize, HIGH as usize);
+        let night = templates::TEMPLATES.iter().find(|t| t.name == "Saturn Night").unwrap();
+        let page = photo();
+        for (ops, alone) in [(night.ops(Area::new(0, 0, WIDE, HIGH), &app.faces), sheet::picture(night, size, &app.faces)), (collab::whole(&page, false), page)] {
+            assert!(ops.len() > 1, "{} parts", ops.len());
+            for bytes in [30_000, 62_000] {
+                let mut host = collab::Core::host("Father", Drawing::default());
+                host.connect(7);
+                let mut guest = collab::Core::join("Child");
+                let talk = |guest: &mut collab::Core, host: &mut collab::Core| for _ in 0..3 { carry(guest, 1, host, 7); carry(host, 7, guest, 1); };
+                talk(&mut guest, &mut host);
+                guest.begin(ops.clone());
+                guest.flush(1, &mut Part(&mut host, 7, bytes));
+                assert!(host.model.peer.log().len() > 1 && guest.pending(1) && host.model.canvas.is_empty());
+                let square = figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)]);
+                host.submit_stroke(vec![square.clone()]);
+                host.submit_stroke(vec![DrawOp::Fill { gesture: 0, at: (250, 20), paint: canvas::textures::Paint::plain([0, 90, 0]).into() }]);
+                talk(&mut guest, &mut host);
+                assert!(guest.model.canvas.same(&host.model.canvas) && host.model.canvas.color(250, 20) == [0, 90, 0]);
+                let taken = host.model.canvas.shows((150, 140), 0).and_then(|id| host.model.canvas.thing(id)).expect("the square");
+                assert_eq!((taken.place().x, taken.place().y), (100, 100));
+                // Without the fill the template is as whole as when it opens alone.
+                host.submit(DrawOp::Undo);
+                talk(&mut guest, &mut host);
+                let mut both = alone.clone();
+                both.act_alone(&square);
+                assert!(host.model.canvas.same(&both) && guest.model.canvas.same(&host.model.canvas), "after {bytes} bytes");
+            }
+        }
+    }
+    /// What somebody saves as a template while another one deletes the one of that name is not what was to be deleted.
+    #[test]
+    fn a_delete_takes_only_the_template_that_was_asked_about() {
+        let (home, mut app, mut pointer) = shelf_app("shelf-delete");
+        let path = home.join(shelf::FOLDER).join("Cat.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (old, new) = (file_io::encode("a.png", &drawn(lava_and_line()), file_io::Look::default()).unwrap(), file_io::encode("a.png", &photo(), file_io::Look::default()).unwrap());
+        std::fs::write(&path, old).unwrap();
+        let ask = |app: &mut App, pointer: &mut Pointer| {
+            pointer.key(app, 111, "", Modifiers::default());
+            assert!(app.pictures.own.asking.as_ref().unwrap().0.title().contains("Cat"));
+        };
+        open_sheet(&mut app);
+        ask(&mut app, &mut pointer);
+        std::fs::write(&path, &new).unwrap();
+        for _ in 0..2 {
+            app.answer(DialogEvent::Chose(shelf::DO));
+            let_work_end(&mut app);
+            assert!(app.pictures.own.asking.as_ref().unwrap().0.error().unwrap().contains("another template"));
+            assert!(std::fs::read(&path).unwrap() == new && !home.join(versions::FOLDER).read_dir().is_ok_and(|mut dir| dir.next().is_some()));
+        }
+        // Its card shows it by now, and so it can be deleted too.
+        app.answer(DialogEvent::Chose(shelf::CANCEL));
+        ask(&mut app, &mut pointer);
+        app.answer(DialogEvent::Chose(shelf::DO));
+        let_work_end(&mut app);
+        let kept: Vec<_> = home.join(versions::FOLDER).read_dir().unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
+        assert!(app.pictures.own.asking.is_none() && !path.exists() && kept == [new]);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// A template is saved whatever becomes of the drawing it was made of: when somebody begins a new one meanwhile, a name
+    /// that is taken is still asked about, and Replace saves the drawing that was there.
+    #[test]
+    fn a_template_s_save_asks_about_its_name_though_somebody_began_a_new_drawing() {
+        let (home, mut app, mut pointer) = shelf_app("shelf-session");
+        let mut host = joined(&mut app);
+        for op in lava_and_line() { app.put(vec![op]); }
+        exchange(&mut app, &mut host);
+        let drawn = app.canvas().clone();
+        let folder = home.join(shelf::FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = file_io::encode("a.png", &photo(), file_io::Look::default()).unwrap();
+        std::fs::write(folder.join("Cat.png"), &old).unwrap();
+        for (name, asks) in [("Cat", true), ("Dog", false)] {
+            app.action(SAVE_AS_TEMPLATE);
+            name_it(&mut app, &mut pointer, name);
+            assert!(app.file_busy());
+            host.begin(Vec::new());
+            exchange(&mut app, &mut host);
+            assert!(app.keep_session() && app.canvas().is_bare());
+            let_work_end(&mut app);
+            assert_eq!(app.pictures.own.asking.is_some(), asks);
+            if asks {
+                assert!(std::fs::read(folder.join("Cat.png")).unwrap() == old);
+                app.answer(DialogEvent::Chose(replace::REPLACE));
+                let_work_end(&mut app);
+                assert!(home.join(versions::FOLDER).read_dir().unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).eq([old.clone()]));
+            }
+            assert!(app.pictures.own.asking.is_none() && picture_in(&folder.join(format!("{name}.png"))).same(&drawn) && app.file.is_none(), "{name}");
+            for op in lava_and_line() { app.put(vec![op]); }
+            exchange(&mut app, &mut host);
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    /// A template of one's own opens in its own size with all of it in the view, wherever it lies, for everybody.
+    #[test]
+    fn a_template_from_far_away_shows_whole_to_everybody() {
+        let far = drawn(vec![figure(3, 5, Style::Filled, [220, 20, 20], &[(50_000, -9_000), (58_000, -4_000)])]);
+        let used = far.used().unwrap();
+        let shows = |app: &App| app.view.area().shared(used) == used;
+        let mut app = canvas_area_app(1);
+        app.stage = None;
+        app.view.show((7, 7), 400.0);
+        app.begin_own(far.clone());
+        assert!(shows(&app) && app.canvas().state() == far.state());
+        // Somebody else opens it, and this user looked elsewhere.
+        let mut host = joined(&mut app);
+        app.view.show((7, 7), 400.0);
+        host.begin(collab::whole(&far, false));
+        exchange(&mut app, &mut host);
+        app.keep_session();
+        assert!(shows(&app) && app.canvas().state() == far.state());
+    }
+    /// The night is a background: no press of the arrow takes any of it, and what is drawn on it is taken alone.
+    #[test]
+    fn the_night_sky_stays_where_it_is() {
+        let (mut app, mut pointer) = writing_app();
+        open_template(&mut app, &mut pointer, templates::TEMPLATES.iter().position(|t| t.name == "Saturn Night").unwrap());
+        let sky = app.canvas().clone();
+        pointer.key(&mut app, 47, "v", Modifiers::default());
+        let l = app.layout;
+        let at = |x: i32, y: i32| (l.view.x + x, l.view.y + y);
+        for (x, y) in [(40, 40), (WIDE * 7 / 10, HIGH * 2 / 5), (200, HIGH - 10)] {
+            drag(&mut app, &mut pointer, at(x, y), at(x + 60, y + 9));
+            assert!(app.selected().is_none() && app.canvas().same(&sky) && !app.dirty(), "{x}, {y}");
+        }
+        app.put(vec![figure(3, 5, Style::Filled, [220, 20, 20], &[(100, 100), (199, 179)])]);
+        drag(&mut app, &mut pointer, at(150, 140), at(170, 150));
+        assert_eq!(chosen_place(&app), [120, 110, 100, 80]);
+    }
+    /// Send that many bytes, and no more.
+    struct Part<'a>(&'a mut collab::Core, u32, usize);
+    impl libcollab::queue::Transport for Part<'_> {
+        type Error = ();
+        fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
+            let n = bytes.len().min(self.2);
+            if n == 0 { return Err(libcollab::queue::SendError::WouldBlock); }
+            self.0.receive(self.1, &bytes[..n]);
+            self.2 -= n;
+            Ok(n)
+        }
+    }
     /// Two others open templates at the same moment, before this window hears of either. Everybody gets the last one
     /// whole and nothing of the other. The drawing that was here is kept with the stroke in hand on it, and a save of
     /// it that was under way gives the template neither its name nor the leave to write over its file.
     #[test]
     fn two_templates_at_once_leave_one_whole_and_lose_nothing_of_the_drawing_before() {
-        /// Send that many bytes, and no more.
-        struct Part<'a>(&'a mut collab::Core, u32, usize);
-        impl libcollab::queue::Transport for Part<'_> {
-            type Error = ();
-            fn send(&mut self, _: u32, bytes: &[u8]) -> Result<usize, libcollab::queue::SendError<()>> {
-                let n = bytes.len().min(self.2);
-                if n == 0 { return Err(libcollab::queue::SendError::WouldBlock); }
-                self.0.receive(self.1, &bytes[..n]);
-                self.2 -= n;
-                Ok(n)
-            }
-        }
         let dir = std::env::temp_dir().join(format!("guskit-two-templates-{}", std::process::id()));
         // How much of the first template is with the host when the second one comes: its Clear, or some of its parts.
         // Nothing can be begun while a save is under way.

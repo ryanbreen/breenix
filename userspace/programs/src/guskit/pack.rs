@@ -78,7 +78,7 @@ impl Drawing {
         scene.paper = Arc::new(paper);
         for local in 1..=r.count().ok()? { scene.push(Id { peer: BEFORE, local }, Thing::take(&mut r, shown)?); scene.last = local; }
         if !r.is_done() { return None; }
-        scene.press();
+        scene.press(MOST, ROOM);
         Some((Self { scene, ..Self::default() }, corner))
     }
     /// What a picture of before shows as the paper itself, white where nothing was.

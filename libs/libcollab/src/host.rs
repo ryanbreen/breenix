@@ -5,9 +5,9 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
 /// for the pointers and the textures, version 3 for text and the hand that pulls, version 4 for
-/// lines of any width, polygons, and filled shapes, version 5 for a drawing that knows its things, and version 6 for
-/// one without an end.
-pub const VERSION: u16 = 6;
+/// lines of any width, polygons, and filled shapes, version 5 for a drawing that knows its things, version 6 for
+/// templates of one's own. Version 7 is for a drawing without an end.
+pub const VERSION: u16 = 7;
 
 /// Why a join with version `theirs` is refused, for its user to read.
 pub fn version_refusal(theirs: u16) -> Option<&'static [u8]> {

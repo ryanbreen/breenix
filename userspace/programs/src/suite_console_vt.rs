@@ -499,10 +499,19 @@ pub fn vt_devices_tty1_is_console() -> CaseResult {
 }
 
 pub fn vt_devices_tty0_is_foreground() -> CaseResult {
+    use std::os::unix::fs::{fchown, MetadataExt};
     measured(|| {
         let _back = BackToTty1;
         let tty0 = tty0()?;
         switch_to(3)?;
+        // If tty0 went to an account with tty3, a descriptor from then would read the
+        // keys of whoever comes to the foreground next.
+        let tty3 = std::fs::File::options().write(true).open("/dev/tty3").map_err(|e| format!("open tty3: {e}"))?;
+        fchown(&tty3, Some(65534), None).map_err(|e| format!("fchown tty3: {e}"))?;
+        let owned = std::fs::metadata("/dev/tty0").map(|m| (m.uid(), m.gid(), m.mode() & 0o7777));
+        fchown(&tty3, Some(0), None).map_err(|e| format!("fchown tty3 back: {e}"))?;
+        let owned = owned.map_err(|e| format!("stat tty0: {e}"))?;
+        require(owned == (0, 5, 0o600), &format!("/dev/tty0 is {}:{} {:o}, expected 0:5 600", owned.0, owned.1, owned.2))?;
         let first = mark("tty0-on-3");
         tty0.write(format!("\r\n{first}\r\n").as_bytes())?;
         require(vcs_has(3, &first)? && !vcs_has(1, &first)?, "/dev/tty0 did not write tty3, the foreground")?;
