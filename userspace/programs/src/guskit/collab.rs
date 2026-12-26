@@ -173,7 +173,10 @@ impl Model {
     fn disconnect(&mut self, reason: &str) {
         self.state = "disconnected";
         self.reason = Some(reason.into());
-        self.status = format!("disconnected: {reason}");
+        self.status = match reason {
+            "disconnected" => "The session has ended".into(),
+            reason => format!("The session has ended: {}", plain(reason)),
+        };
         self.pointers.clear();
         // The host will not answer any more, and the drawing is this user's own now.
         let waiting: Vec<_> = self.peer.waiting().into_iter().map(|(local, op)| (local, op.clone())).collect();
@@ -187,6 +190,18 @@ impl Model {
         let global = self.peer.log().len() as u64 + 1;
         // A join that ended before the host's drawing came has nothing to draw again, and stays as it is.
         let _ = self.receive(Message::Apply { global, peer: self.id.unwrap_or(0), local, op });
+    }
+}
+
+/// Why a session ended, for its user to read. What a host says in a sentence of its own stays as it is.
+pub fn plain(reason: &str) -> &str {
+    match reason {
+        "disconnected" => "the host closed it",
+        "receive" | "send" => "the connection broke",
+        "decode" | "protocol" | "sequence" | "canvas-size" => "the other side sent something this Gus Kit does not know",
+        "queue-full" => "the network is too slow for it",
+        "full" => "it has no room for another person",
+        reason => reason,
     }
 }
 
@@ -375,6 +390,8 @@ pub struct Core {
     host: Option<HostCore>,
     replay: BTreeMap<u32, usize>,
     input: Vec<u8>,
+    /// How many bytes came, over all connections.
+    pub arrived: usize,
     pub closing: BTreeSet<u32>,
 }
 impl Core {
@@ -391,6 +408,7 @@ impl Core {
             host: Some(host),
             replay: BTreeMap::new(),
             input: Vec::new(),
+            arrived: 0,
             closing: BTreeSet::new(),
         };
         let base = core.host.as_ref().unwrap().base_canvas().to_vec();
@@ -421,6 +439,7 @@ impl Core {
             host: None,
             replay: BTreeMap::new(),
             input: Vec::new(),
+            arrived: 0,
             closing: BTreeSet::new(),
         }
     }
@@ -485,7 +504,18 @@ impl Core {
             self.queues.presence(1, peer, frame);
         }
     }
+    /// How much of the host's picture is here, in percent, once its size is known. What moves in it comes
+    /// after its pixels, and only the last message says whether anything does.
+    pub fn share(&self) -> Option<usize> {
+        let (model, whole) = (&self.model, self.model.width * self.model.height * 3);
+        match model.state {
+            "connecting" => None,
+            "syncing" => Some((model.peer.base_canvas().len() + self.input.len()).min(whole) * 100 / whole),
+            _ => Some(100),
+        }
+    }
     pub fn receive(&mut self, conn: u32, bytes: &[u8]) {
+        self.arrived += bytes.len();
         if let Some(host) = &mut self.host {
             let out = host.bytes(conn, bytes);
             self.outputs(out);

@@ -101,7 +101,7 @@ fn lazy_sync_keeps_live_operations_ordered_and_publishes_peer_identity() {
     assert_eq!(n.value["applied"],json!([1,2]));
     assert_eq!(n.value["state"],"connected");
     peer.submit(pencil(3,[7,8,9])); peer.closed(1,"disconnected");
-    assert_eq!(peer.model.status,"disconnected: disconnected");
+    assert_eq!(peer.model.status,"The session has ended");
     assert_eq!(node::collab([0;4],&peer.model).value["submitted"],json!([{"id":1,"refused":"disconnected"}]));
 }
 

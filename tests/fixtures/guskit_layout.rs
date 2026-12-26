@@ -153,6 +153,9 @@ impl App {
     fn undo_depth(&self)->usize {0}
     fn redo_depth(&self)->usize {0}
     fn dirty(&self)->bool {false}
+    fn takes_strokes(&self)->bool {true}
+    fn live(&self)->Option<&Session> {self.session.as_ref()}
+    fn told_session(&self)->Option<&Session> {self.session.as_ref()}
     fn logical_window(&self)->Rect {Rect::new(0,0,self.window.0 as i32/self.layout.scale,self.window.1 as i32/self.layout.scale)}
     fn draw_modal(&self,_:&mut Surface,_:&Theme) {}
     fn draw_bars(&self,_:&mut Surface,_:&Theme) {}

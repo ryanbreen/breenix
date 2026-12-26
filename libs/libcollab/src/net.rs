@@ -16,11 +16,28 @@ use libbreenix::{
 /// minute: SO_REUSEADDR, which both sockets need, so a server sets it before each bind. A port that
 /// somebody listens on stays taken.
 fn reuse_address(fd: Fd) -> Result<(), Error> {
-    const SOL_SOCKET: u64 = 1;
     const SO_REUSEADDR: u64 = 2;
-    let on = 1i32;
-    // SAFETY: the kernel reads the four bytes of `on`, which outlives the call.
-    let ret = unsafe { raw::syscall5(nr::SETSOCKOPT, fd.raw(), SOL_SOCKET, SO_REUSEADDR, &on as *const i32 as u64, size_of_val(&on) as u64) };
+    set_option(fd, SOL_SOCKET, SO_REUSEADDR, 1)
+}
+
+/// Have the kernel ask a silent peer whether it is still there. One that vanished without a word, as a
+/// machine does that lost its network or its power, ends the connection within a minute.
+fn keep_alive(fd: Fd) -> Result<(), Error> {
+    const SO_KEEPALIVE: u64 = 9;
+    const IPPROTO_TCP: u64 = 6;
+    const TCP_KEEPIDLE: u64 = 4;
+    const TCP_KEEPINTVL: u64 = 5;
+    const TCP_KEEPCNT: u64 = 6;
+    set_option(fd, IPPROTO_TCP, TCP_KEEPIDLE, 30)?;
+    set_option(fd, IPPROTO_TCP, TCP_KEEPINTVL, 5)?;
+    set_option(fd, IPPROTO_TCP, TCP_KEEPCNT, 5)?;
+    set_option(fd, SOL_SOCKET, SO_KEEPALIVE, 1)
+}
+
+const SOL_SOCKET: u64 = 1;
+fn set_option(fd: Fd, level: u64, name: u64, value: i32) -> Result<(), Error> {
+    // SAFETY: the kernel reads the four bytes of `value`, which outlives the call.
+    let ret = unsafe { raw::syscall5(nr::SETSOCKOPT, fd.raw(), level, name, &value as *const i32 as u64, size_of_val(&value) as u64) };
     Error::from_syscall(ret as i64).map(|_| ())
 }
 
@@ -59,6 +76,7 @@ impl TcpTransport {
             socket::SOCK_STREAM | socket::SOCK_NONBLOCK,
             0,
         )?);
+        keep_alive(fd.fd())?;
         match socket::connect_inet(fd.fd(), &SockAddrIn::new(address, port)) {
             Ok(()) | Err(Error::Os(Errno::EINPROGRESS)) => {}
             Err(error) => return Err(error),
@@ -75,6 +93,7 @@ impl TcpTransport {
         )?);
         let flags = io::fcntl_getfl(fd.fd())?;
         io::fcntl_setfl(fd.fd(), flags as i32 | io::status_flags::O_NONBLOCK)?;
+        keep_alive(fd.fd())?;
         let id = self.next;
         self.next = self.next.checked_add(1).ok_or(Error::Os(Errno::EMFILE))?;
         self.connections.insert(id, fd);

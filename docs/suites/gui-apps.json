@@ -262,6 +262,7 @@
         { "id": "three-peers", "title": "Three peers converge" },
         { "id": "undo-ownership", "title": "Undo affects only its owner" },
         { "id": "peer-leaves", "title": "Peer and host departures are reported" },
+        { "id": "silent-host", "title": "A join shows the own drawing until the host's is here" },
         { "id": "session-dialog", "title": "Host and join through session dialogs" }
       ]
     },
