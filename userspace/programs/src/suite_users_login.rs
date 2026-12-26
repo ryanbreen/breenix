@@ -2,7 +2,7 @@
 // makes its accounts through the accounts library (useradd -m, then a random password
 // set as root), runs the installed programs as they run for a person: getty and login
 // on a fresh pseudo-terminal line, su, sudo and passwd typed into a terminal as the
-// caller's account, sshd and the bssh client over loopback. The accounts' login shell
+// caller's account, sshd and ssh over loopback. The accounts' login shell
 // is the probe (`users_login_probe.rs`), which prints one `PROBE` line describing the
 // session it was given. A refusal case also shows the same step succeeding once the one
 // condition it tests is lifted, so the refusal has that cause.
@@ -588,13 +588,14 @@ fn authorize_key(user: &User, key: &str, mode: u32) -> Checked {
     ok("chmod", chmod(&keys, mode)).map(|_| ())
 }
 
-/// bssh to the loopback sshd as `name`, running `command` (an interactive shell with a
-/// PTY without one). Its own stdout and stderr are the run's output.
-fn bssh(name: &str, command: Option<&str>) -> Result<Run, String> {
-    let known = format!("/tmp/users-{}-known_hosts", pid());
+/// ssh to the loopback sshd as `name` with the test key, running `command` (an interactive
+/// shell on a PTY without one). Its own stdout and stderr are the run's output.
+fn ssh(name: &str, command: Option<&str>) -> Result<Run, String> {
+    let known = format!("UserKnownHostsFile=/tmp/users-{}-known_hosts", pid());
     let port = SSH_PORT.to_string();
-    let mut argv = vec!["/usr/bin/bssh", "127.0.0.1", port.as_str(), name, "--identity", TEST_KEY, "--known-hosts", known.as_str()];
-    if let Some(command) = command { argv.extend(["--exec", command]); }
+    let mut argv = vec!["/usr/bin/ssh", "-F", "none", "-p", port.as_str(), "-l", name, "-i", TEST_KEY,
+        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", known.as_str()];
+    argv.extend(match command { Some(command) => ["127.0.0.1", command], None => ["-tt", "127.0.0.1"] });
     let (r, w) = io::pipe().map_err(|e| format!("pipe: {e}"))?;
     let (hold_r, hold_w) = io::pipe().map_err(|e| format!("pipe: {e}"))?;
     let child = match process::fork().map_err(|e| format!("fork: {e}"))? {
@@ -617,6 +618,12 @@ fn bssh(name: &str, command: Option<&str>) -> Result<Run, String> {
     let _ = io::close(hold_w);
     let status = wait(child)?;
     Ok(Run { output: String::from_utf8_lossy(&output).into_owned(), status })
+}
+
+/// sshd refused the key: ssh ends with 255 for that and for a lost connection, so its words count.
+fn key_refused(run: &Run) -> Checked {
+    run.exited(255)?;
+    want(run.output.contains("Permission denied (publickey)"), run.tail())
 }
 
 /// Run the original vi/hangup script and compare all its goldens via
@@ -660,7 +667,7 @@ fn ssh_vi_hangup() -> CaseResult {
             signal::sigaction(signal::SIGHUP, Some(&ignored), None)
         })?;
         let cmd = format!("/usr/bin/btest __case-supervisor {stage} hangup");
-        let run = bssh(&user.name, Some(&cmd))?;
+        let run = ssh(&user.name, Some(&cmd))?;
         run.exited(0)?;
         let pass = run.output.lines().filter_map(|line| libjson::from_str::<libjson::Value>(line).ok())
             .any(|report| report["passed"] == 1 && report["failed"] == 0
@@ -677,7 +684,7 @@ fn ssh_identity() -> CaseResult {
     let user = User::probe("ssi", &[])?;
     authorize(&user, 0o600)?;
     let _sshd = Sshd::start()?;
-    let run = bssh(&user.name, Some("id"))?;
+    let run = ssh(&user.name, Some("id"))?;
     let mut expected = identity(&user);
     expected.extend([("HOME", user.home.clone()), ("USER", user.name.clone()), ("cwd", user.home.clone()),
         ("args", "-c_id".to_string())]);
@@ -694,11 +701,11 @@ fn ssh_root_refused() -> CaseResult {
     let key = fs::read_to_string(TEST_KEY_PUBLIC).map_err(|e| e.to_string())?;
     want(root_keys.contains(key.trim()), "root's authorized keys do not list the test key")?;
     let _sshd = Sshd::start()?;
-    let run = bssh("root", Some("id"))?;
-    run.exited(77)?;
+    let run = ssh("root", Some("id"))?;
+    key_refused(&run)?;
     want(run.probe().is_err(), "root ran a command over SSH")?;
     // The same key logs in as an ordinary account.
-    Ok(report_has(&bssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
+    Ok(report_has(&ssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
 }
 
 fn ssh_groups() -> CaseResult {
@@ -707,7 +714,7 @@ fn ssh_groups() -> CaseResult {
     authorize(&user, 0o600)?;
     let _sshd = Sshd::start()?;
     want(user.groups.len() == 4, format!("the account has groups {:?}", user.groups))?;
-    Ok(report_has(&bssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
+    Ok(report_has(&ssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
 }
 
 fn ssh_pty_owner() -> CaseResult {
@@ -715,7 +722,7 @@ fn ssh_pty_owner() -> CaseResult {
     let user = User::probe("ssp", &[])?;
     authorize(&user, 0o600)?;
     let _sshd = Sshd::start()?;
-    let report = bssh(&user.name, None)?.probe()?;
+    let report = ssh(&user.name, None)?.probe()?;
     Ok(report_has(&report, &[("tty", format!("{}:{TTY_GID}:620", user.uid)), ("argv0", "-users-login-probe_test".into()),
         ("uid", format!("{0},{0},{0}", user.uid))])?)
 }
@@ -725,11 +732,11 @@ fn ssh_bad_key_mode_refused() -> CaseResult {
     let user = User::probe("ssk", &[])?;
     authorize(&user, 0o620)?;
     let _sshd = Sshd::start()?;
-    let run = bssh(&user.name, Some("id"))?;
-    run.exited(77)?;
+    let run = ssh(&user.name, Some("id"))?;
+    key_refused(&run)?;
     want(run.probe().is_err(), "a group-writable authorized_keys granted a login")?;
     ok("chmod", chmod(&format!("{}/.ssh/authorized_keys", user.home), 0o600))?;
-    Ok(report_has(&bssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
+    Ok(report_has(&ssh(&user.name, Some("id"))?.probe()?, &identity(&user))?)
 }
 
 // The boot host's OpenSSH (on the R240). The bare-metal boot loop stages the

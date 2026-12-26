@@ -81,9 +81,11 @@ store holds one file per input, named by its SHA-256; a directory input is one
 archive. On a mismatch, staging names the re-pin command,
 `nice -n 15 python3 toolchain/tests/host-check.py repin-host-fixture NAME`.
 
-`tests/arm64_el2_handoff_test.py` runs a few instructions of `boot.S` as a
-bare-metal image on QEMU TCG, so the runner puts it in the `qemu-images` group,
-which a run includes only when `--group qemu-images` or `--check` names it.
+`tests/arm64_el2_handoff_test.py` runs a few instructions of `boot.S`, and the
+PSCI call of `psci.rs`, as bare-metal images on QEMU TCG, so the runner puts it in
+the `qemu-images` group, which a run includes only when `--group qemu-images` or
+`--check` names it. The PSCI case needs `rustup target add aarch64-unknown-none`
+for the pinned toolchain, and is skipped without it.
 
 The console staging tests locate the helper in `target/host-test-tools` after
 that preparation command. `CONSOLE_HASH_HELPER` can select an existing executable.

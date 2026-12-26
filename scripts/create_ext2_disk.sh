@@ -227,7 +227,7 @@ fi
 mkdir -p "$TARGET_DIR"
 mkdir -p "$PROJECT_ROOT/testdata"
 
-# A test-only SSH key pair for the loopback SSH oracle (init's run_bssh_pubkey_oracle):
+# A test-only SSH key pair for the users suite's loopback logins and for test hosts:
 # made for each image build (or taken from BREENIX_TEST_SSH_KEY_DIR, so two builds that
 # must be byte-identical share one), authorized in this image only, for its test account
 # sshtest and for root (whose login sshd refuses). It is not committed, and the
@@ -319,7 +319,6 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$TEST_SSH_DIR:/test-ssh:ro" \
         -e "OUTPUT_FILENAME=$OUTPUT_FILENAME" \
         -e "BREENIX_WAIT_STRESS=${BREENIX_WAIT_STRESS:-0}" \
-        -e "BREENIX_BSSH_AUTORUN=${BREENIX_BSSH_AUTORUN:-0}" \
         -e "BREENIX_ARCH=$ARCH" \
         -e "DNS_SERVER=$DNS_SERVER" \
         alpine:latest \
@@ -363,7 +362,7 @@ GROUP
 
             # SSH: sshd generates the host key into /etc/ssh on its first start. The
             # test-only client key logs in as sshtest, whose home is beside the key (/home
-            # is a separate disk), and is listed for root so the oracle sees root refused.
+            # is a separate disk), and is listed for root so that a test sees root refused.
             T=/mnt/ext2/etc/breenix/test-ssh
             mkdir -p /mnt/ext2/etc/ssh $T/home/.ssh /mnt/ext2/root/.ssh
             cp /test-ssh/id_ed25519 $T/id_ed25519
@@ -412,10 +411,6 @@ SKELRC
             if [ "$BREENIX_ARCH" = "x86_64" ] && [ "${BREENIX_WAIT_STRESS:-0}" = "1" ]; then
                 touch /mnt/ext2/etc/wait_stress.enabled
                 echo "  Enabled wait_stress init gate"
-            fi
-            if [ "${BREENIX_BSSH_AUTORUN:-0}" = "1" ]; then
-                touch /mnt/ext2/etc/bssh_autorun.enabled
-                echo "  Enabled bssh autorun init gate"
             fi
 
             # Create /home for user data (Gus Kit saves, etc.)
@@ -708,7 +703,7 @@ GROUP
 
     # SSH: sshd generates the host key into /etc/ssh on its first start. The
     # test-only client key logs in as sshtest, whose home is beside the key (/home
-    # is a separate disk), and is listed for root so the oracle sees root refused.
+    # is a separate disk), and is listed for root so that a test sees root refused.
     TEST_SSH_ROOT="$MOUNT_DIR/etc/breenix/test-ssh"
     mkdir -p "$MOUNT_DIR/etc/ssh" "$TEST_SSH_ROOT/home/.ssh" "$MOUNT_DIR/root/.ssh"
     cp "$TEST_SSH_DIR/id_ed25519" "$TEST_SSH_ROOT/id_ed25519"
@@ -763,10 +758,6 @@ SKELRC
     if [ "$ARCH" = "x86_64" ] && [ "${BREENIX_WAIT_STRESS:-0}" = "1" ]; then
         touch "$MOUNT_DIR/etc/wait_stress.enabled"
         echo "  Enabled wait_stress init gate"
-    fi
-    if [ "${BREENIX_BSSH_AUTORUN:-0}" = "1" ]; then
-        touch "$MOUNT_DIR/etc/bssh_autorun.enabled"
-        echo "  Enabled bssh autorun init gate"
     fi
 
     # Create /home for user data (Gus Kit saves, etc.)

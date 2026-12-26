@@ -876,7 +876,7 @@
     },
     {
       "id": "ssh",
-      "title": "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and loopback bssh",
+      "title": "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and ssh over loopback",
       "cases": [
         {
           "id": "openssh-operator",

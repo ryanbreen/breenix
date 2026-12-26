@@ -97,11 +97,7 @@ fn main_call_sequence(source: &str) -> Vec<(Option<String>, String)> {
         .expect("init.rs main() reaches the service supervisor");
     let body = &source[after_header..after_header + reap_idx];
 
-    // This branch is a child running only the SSH oracle. It returns
-    // before reaching the PID-1 startup path, so its child cannot overlap.
-    let child_only = "run_bssh_pubkey_oracle();\n        return;";
-    let body = body.replace(child_only, "return;");
-    let mut calls = direct_call_sequence(&body);
+    let mut calls = direct_call_sequence(body);
     let shared = calls.iter().position(|(arch, name)| arch.is_none() && name == "run_boot_checks")
         .expect("init calls the shared boot checks");
     calls.splice(shared..=shared, direct_call_sequence(fn_body(source, "run_boot_checks")));

@@ -688,10 +688,6 @@ name = "svc"
 path = "src/svc.rs"
 
 [[bin]]
-name = "bssh"
-path = "src/bssh.rs"
-
-[[bin]]
 name = "usb_pointer_check"
 path = "src/usb_pointer_check.rs"
 

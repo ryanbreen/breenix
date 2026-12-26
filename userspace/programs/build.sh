@@ -1248,7 +1248,6 @@ STD_BINARIES=(
     "bdm"
     "bgreet"
     "bsession"
-    "bssh"
 )
 
 if [[ "$ARCH" == "x86_64" ]]; then
