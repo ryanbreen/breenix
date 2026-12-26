@@ -2,17 +2,18 @@
 
 Breenix is the operating system I've been fooling around with for a decade. The
 kernel is written in Rust, it aims for POSIX, and it boots two ways: on ARM64 in
-QEMU, and on a real x86-64 server.
+QEMU, and on [a real x86-64 server](docs/x86-execution-policy.md).
 
 It has a lot more than a kernel now. There's a desktop, a filesystem, a C
-library, users and permissions, a shell called `bsh`, and a C compiler that runs
-on Breenix itself. And I've created a completely new, Rust-only, zero-dependency
+library, [users and permissions](docs/users/design.md), a shell called
+[`bsh`](docs/user-guide/bsh-shell-guide.md), and a C compiler that runs on
+Breenix itself. And I've created a completely new, Rust-only, zero-dependency
 userland for it, [Wonderland](https://github.com/ryanbreen/wonderland), which is
-where the commands and the SSH server come from. These days we build it
-ourselves, from public documentation. It wasn't always that way, and
-[Why the GPL](#why-the-gpl) has that story.
-[Shell guide](docs/user-guide/bsh-shell-guide.md) · [Users design](docs/users/design.md) ·
-[x86 execution policy](docs/x86-execution-policy.md)
+where the commands and the SSH server come from.
+
+These days we build it ourselves, from public documentation. But given how
+extensively Breenix borrowed from and leaned on Linux along the way, it makes
+sense for it to be under the GPL. [Why the GPL](#why-the-gpl) has that story.
 
 ![The Breenix desktop with Terminal, Bounce, and Preferences open](docs/images/desktop/desktop.png)
 
