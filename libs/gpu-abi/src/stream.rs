@@ -145,6 +145,8 @@ pub struct Plan {
     pub area: u64,
     /// Rectangles that keep pixels after clipping: the ones the device draws.
     pub drawn: u64,
+    /// Copies that keep pixels after clipping, which some devices draw too.
+    pub copied: u64,
     /// The largest copy that goes through a scratch texture, per target format
     /// (B8G8R8A8, R8G8B8A8): width and height, 0 when no copy in that format is staged.
     pub scratch: [[u32; 2]; 2],
@@ -574,6 +576,7 @@ pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Resu
                             slot[0] = slot[0].max(c[2]);
                             slot[1] = slot[1].max(c[3]);
                         }
+                        plan.copied += 1;
                         (c[2] as u64 * c[3] as u64, if staged { 2 } else { 1 })
                     }
                     None => (0, 1),

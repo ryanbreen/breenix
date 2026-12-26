@@ -34,7 +34,7 @@ pub mod dev {
 pub mod abi { pub mod backend { pub const GK208: u32 = 6; } }
 pub struct Res {
     pub dropped: bool, pub holds: u32, pub writers: u32, pub reading: bool, pub cpu_reading: bool,
-    pub progress_context: Option<u32>, pub unref: Option<(u64, dev::Retirement)>, pub lost: bool,
+    pub unref: Option<(u64, dev::Retirement)>, pub lost: bool,
     pub backing: Arc<Pages>, pub epoch: u64,
 }
 pub struct Ctx {
@@ -115,7 +115,7 @@ fn kill_after_first_resource_ack_does_not_reset_surviving_fronts() {
     let (vb, scratch, scratch_texture) = (11, 12, 13);
     for (serial, id) in [(21, vb), (22, scratch), (23, scratch_texture)] {
         insert(&mut c.resources, id, Res {
-            dropped: false, holds: 0, writers: 0, reading: false, cpu_reading: false, progress_context: None,
+            dropped: false, holds: 0, writers: 0, reading: false, cpu_reading: false, 
             unref: Some((serial, dev::Retirement)), lost: false, backing: Arc::new(Pages), epoch: 1,
         });
         insert(&mut c.syncs, serial, SyncReq { ctx: 0, reading: Vec::new() });

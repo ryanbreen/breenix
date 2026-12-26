@@ -444,19 +444,20 @@ pub(super) fn stall() {
     }
 }
 
-/// Copy `rects` of a `stride`-byte-per-row image from `src` to `dst`, pausing half way when
-/// `acquire-stall` is armed for `window`.
+/// Copy `rects` from `src` to `dst`: all of them in one submission, so one wait. When
+/// `acquire-stall` is armed for `window`, the first is copied in two halves, with the pause
+/// between them.
 fn replay(window: u64, src: &Target, dst: &Target, rects: &[Rect]) -> Result<(), i32> {
-    let pause = crate::test_control::take(breengel_abi::tc_point::ACQUIRE_STALL, window).is_some();
-    let mut first = true;
-    for r in rects.iter().filter(|r| !r.is_empty()) {
-        let half = r.h / 2;
-        dst.copy_from(src, &[Rect::new(r.x,r.y,r.w,half)])?;
-        if first && pause { stall(); }
-        first = false;
-        dst.copy_from(src, &[Rect::new(r.x,r.y+half,r.w,r.h-half)])?;
+    if crate::test_control::take(breengel_abi::tc_point::ACQUIRE_STALL, window).is_none() {
+        return dst.copy_from(src, rects);
     }
-    Ok(())
+    let mut rects = rects.iter().filter(|r| !r.is_empty());
+    let Some(r) = rects.next() else { return Ok(()) };
+    let half = r.h / 2;
+    dst.copy_from(src, &[Rect::new(r.x, r.y, r.w, half)])?;
+    stall();
+    dst.copy_from(src, &[Rect::new(r.x, r.y + half, r.w, r.h - half)])?;
+    rects.try_for_each(|&r| dst.copy_from(src, &[r]))
 }
 
 /// `ACQUIRE`: hand out a free buffer, replayed in the kernel to the newest front. The buffer
