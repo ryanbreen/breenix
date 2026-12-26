@@ -6,8 +6,9 @@ use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeC
 use crate::ipc::{fd::{FdTableInner, FileDescriptor}, FdKind};
 
 use super::at_path::AT_FDCWD;
+use alloc::sync::Arc;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
-const AT_EMPTY_PATH: u32 = 0x1000;
+pub(crate) const AT_EMPTY_PATH: u32 = 0x1000;
 
 pub(crate) fn descriptor_entry(fd: i32) -> Result<FileDescriptor, u64> {
     snapshot(fd, FdTableInner::get)
@@ -182,7 +183,7 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
         Err(errno) => return SyscallResult::Err(errno),
     };
     if empty && path.is_empty() {
-        return if fd == AT_FDCWD { by_cwd(change) } else { by_fd(fd, change) };
+        return if fd == AT_FDCWD { by_cwd(change) } else { by_handle(fd, change) };
     }
     let cred = match Credentials::current(false) {
         Ok(cred) => cred,
@@ -205,12 +206,10 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     }
 }
 
-// AT_EMPTY_PATH selects the held object, without searching a pathname.
-fn by_cwd(change: Change) -> SyscallResult {
-    let cred = match Credentials::current(false) {
-        Ok(cred) => cred,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
+type Inode = (Arc<dyn FileSystem>, Arc<vfs::VNode>);
+
+/// The working directory, for a change of its attributes.
+fn cwd_inode(cred: &Credentials) -> Result<Inode, u64> {
     let target = match namei::current_working_dir() {
         namei::WorkingDir::Root => {
             let root = namei::Mount::root(cred.space);
@@ -221,23 +220,73 @@ fn by_cwd(change: Change) -> SyscallResult {
         namei::WorkingDir::Fs { mount, dir } => {
             vfs::mount::may_write(mount.0).and_then(|()| vfs::names::held(&dir))
         }
-        namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
+        namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return Err(EOPNOTSUPP as u64),
     };
-    match target {
-        Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
-        Err(error) => SyscallResult::Err(error.into()),
+    target.map_err(Into::into)
+}
+
+/// What an empty path with AT_EMPTY_PATH stands for: the object that `fd` holds, also
+/// through O_PATH, or the working directory. The inode is for a change of its attributes.
+pub(crate) fn empty_path_inode(fd: i32, cred: &Credentials) -> Result<Inode, u64> {
+    if fd == AT_FDCWD {
+        return cwd_inode(cred);
+    }
+    let entry = descriptor_entry(fd)?;
+    if entry.mount_flags().read_only {
+        return Err(EROFS as u64);
+    }
+    if let Some(handle) = &entry.namespace_node {
+        return vfs::names::held(handle).map_err(Into::into);
+    }
+    match &entry.kind {
+        FdKind::RegularFile(file) => Ok((file.open.fs.clone(), file.open.node.clone())),
+        FdKind::Directory(dir) => {
+            let dir = dir.lock();
+            Ok((dir.open.fs.clone(), dir.open.node.clone()))
+        }
+        _ => Err(EOPNOTSUPP as u64),
     }
 }
 
-fn by_fd(fd: i32, change: Change) -> SyscallResult {
+// AT_EMPTY_PATH selects the held object, without searching a pathname.
+fn by_cwd(change: Change) -> SyscallResult {
     let cred = match Credentials::current(false) {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let entry = match descriptor_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
-    if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 {
-        return SyscallResult::Err(EBADF as u64);
+    match cwd_inode(&cred) {
+        Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+        Err(errno) => SyscallResult::Err(errno),
     }
+}
+
+/// fchown(2) and fchmod(2), which an O_PATH descriptor refuses (open(2)).
+fn by_fd(fd: i32, change: Change) -> SyscallResult {
+    match io_entry(fd) {
+        Ok(entry) => by_entry(entry, change),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
+
+/// fchownat(2) and fchmodat2(2) with AT_EMPTY_PATH, which take an O_PATH descriptor for
+/// what it holds, a symbolic link included.
+fn by_handle(fd: i32, change: Change) -> SyscallResult {
+    let entry = match descriptor_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
+    // Without an inode it holds a name in /dev or /proc, which `pathname` does not change either.
+    if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0
+        && entry.namespace_node.is_none()
+        && matches!(entry.kind, FdKind::Ipc(_))
+    {
+        return SyscallResult::Err(EOPNOTSUPP as u64);
+    }
+    by_entry(entry, change)
+}
+
+fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
+    let cred = match Credentials::current(false) {
+        Ok(cred) => cred,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     // A terminal revoked from this description changes through it no more.
     if entry.terminal_revoked() {
         return SyscallResult::Err(EIO as u64);
@@ -306,6 +355,9 @@ pub fn sys_fchmod(fd: i32, mode: u32) -> SyscallResult {
 pub fn sys_fchmodat(fd: i32, path: u64, mode: u32) -> SyscallResult {
     pathname(fd, path, true, false, Change::Mode(mode))
 }
+pub fn sys_fchmodat2(fd: i32, path: u64, mode: u32, flags: u32) -> SyscallResult {
+    pathname_at(fd, path, flags, Change::Mode(mode))
+}
 pub fn sys_chown(path: u64, uid: u32, gid: u32) -> SyscallResult {
     pathname(AT_FDCWD, path, true, false, Change::Owner(uid, gid))
 }
@@ -316,14 +368,12 @@ pub fn sys_fchown(fd: i32, uid: u32, gid: u32) -> SyscallResult {
     by_fd(fd, Change::Owner(uid, gid))
 }
 pub fn sys_fchownat(fd: i32, path: u64, uid: u32, gid: u32, flags: u32) -> SyscallResult {
+    pathname_at(fd, path, flags, Change::Owner(uid, gid))
+}
+
+fn pathname_at(fd: i32, path: u64, flags: u32, change: Change) -> SyscallResult {
     if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
-    pathname(
-        fd,
-        path,
-        flags & AT_SYMLINK_NOFOLLOW == 0,
-        flags & AT_EMPTY_PATH != 0,
-        Change::Owner(uid, gid),
-    )
+    pathname(fd, path, flags & AT_SYMLINK_NOFOLLOW == 0, flags & AT_EMPTY_PATH != 0, change)
 }

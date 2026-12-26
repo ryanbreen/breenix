@@ -4587,13 +4587,15 @@ struct UtimeTimespec {
 /// utimensat(dirfd, pathname, times, flags) - Update file timestamps
 ///
 /// If pathname is NULL and dirfd is a valid fd: operate on that fd (futimens behavior).
+/// If it is empty, with AT_EMPTY_PATH: on what dirfd holds, also through O_PATH.
 /// If times is NULL: set atime and mtime to current time.
 /// Otherwise: read two Timespec structs from userspace for atime and mtime.
 /// UTIME_NOW (0x3FFFFFFF): use current time for that field.
 /// UTIME_OMIT (0x3FFFFFFE): don't change that timestamp.
 pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> SyscallResult {
-    // AT_SYMLINK_NOFOLLOW is the only flag utimensat defines.
-    if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+    // Linux refuses AT_EMPTY_PATH without a path.
+    let empty = flags & super::metadata::AT_EMPTY_PATH != 0;
+    if flags & !(AT_SYMLINK_NOFOLLOW | super::metadata::AT_EMPTY_PATH) != 0 || empty && path_ptr == 0 {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     use crate::fs::vfs::{Timestamp, attributes::TimesAccess};
@@ -4703,6 +4705,13 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         Ok(s) => s,
         Err(e) => return SyscallResult::Err(e as u64),
     };
+
+    if empty && path.is_empty() {
+        return match super::metadata::empty_path_inode(dirfd, &cred) {
+            Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
+            Err(errno) => SyscallResult::Err(errno),
+        };
+    }
 
     let no_follow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
     let resolved = match super::metadata::resolve_at(dirfd, &path, !no_follow, &cred) {

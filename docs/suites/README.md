@@ -861,8 +861,8 @@ must return their result to the case and must not print suite serial records.
 ## Directories & links
 
 `directories` measures the directories effort in `docs/efforts/path.json`. Its
-106 cases cover eight categories, one per suite milestone: `mkdir-rmdir`,
-`readdir`, `links`, `symlinks`, `rename`, `cwd`, `permissions` and `timestamps`.
+123 cases cover nine categories: `mkdir-rmdir`, `held`, `readdir`, `links`, `symlinks`, `rename`,
+`cwd`, `permissions`, and `timestamps`. The first two are one suite milestone, and each other is its own.
 The boot-path `userspace-fs` and system-interface milestones are separate measures.
 
 Each case creates its own PID-specific tree on the writable root filesystem and

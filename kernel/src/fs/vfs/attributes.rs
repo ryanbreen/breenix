@@ -1,7 +1,7 @@
 //! Credential policy for mode, ownership and timestamp changes.
 use super::{SetAttr, Timestamp};
 use crate::fs::{attrs::InodeAttrs, errno::Errno, permissions::Credentials};
-use crate::syscall::errno::{EACCES, EPERM};
+use crate::syscall::errno::{EACCES, EOPNOTSUPP, EPERM};
 
 #[derive(Clone, Copy)]
 pub enum AttributeChange {
@@ -21,6 +21,8 @@ pub fn attribute_change(
     }
     let mut request = SetAttr { expected: Some(attrs), ..SetAttr::default() };
     match change {
+        // fchmodat(2): a symbolic link has no mode of its own to change.
+        AttributeChange::Mode(_) if attrs.is_symlink() => return Err(Errno(EOPNOTSUPP)),
         AttributeChange::Mode(mode) => {
             let mut bits = (mode & 0o7777) as u16;
             if !cred.privileged() && !cred.in_group(attrs.gid) {
