@@ -432,3 +432,14 @@ fn interchange_formats_round_even_and_order_ieee() {
     assert_eq!(fmaximum(one, nan, &F128) >> 111, nan >> 111);
     assert_eq!(fminimum(nan, one, &F128) >> 111, nan >> 111);
 }
+
+#[test]
+fn number_scanning_fits_a_minimum_thread_stack() {
+    // PTHREAD_STACK_MIN in include/limits.h. The host adds the pages below it that catch
+    // an overflow, so this ends the test process when a conversion needs more.
+    let worker = std::thread::Builder::new().stack_size(16384).spawn(|| {
+        let mut chars = unsafe { CStrChars::new(b"2.2250738585072011e-308\0".as_ptr()) };
+        scan_f64(&mut chars, usize::MAX).map(|r| r.value.to_bits())
+    });
+    assert_eq!(worker.unwrap().join().unwrap(), Some(0x000f_ffff_ffff_ffff));
+}

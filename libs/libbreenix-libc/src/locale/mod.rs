@@ -4,7 +4,7 @@
 //! 75 EOVERFLOW, 84 EILSEQ) are the Linux UAPI values the Breenix kernel and
 //! include/errno.h use.
 
-mod calendar;
+pub(crate) mod calendar;
 /// Classification and case mapping for other lanes (FILES' regex and fnmatch):
 /// iswctype/wctype, towlower/towupper and wcwidth follow the thread's LC_CTYPE.
 pub(crate) mod classify;

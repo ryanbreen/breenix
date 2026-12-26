@@ -660,10 +660,13 @@ static mut HOST: HostStorage = HostStorage {
 pub unsafe extern "C" fn gethostbyname(name: *const u8) -> *mut HostEnt {
     let saved_errno = *crate::__errno_location();
     let error = crate::pthread::__h_errno_location();
-    let mut alias_names = [[0u8; 256]; 64];
+    // The names of the result being replaced can hold `name` itself, so it is copied.
+    let name = if name.is_null() { Err(EAI_NONAME) }
+               else { c_bytes(name, 256).ok_or(EAI_NONAME).and_then(Name::new) };
+    let alias_names = &mut *ptr::addr_of_mut!(HOST.alias_names);
     let mut alias_count = 0;
-    let result = if name.is_null() { Err(EAI_NONAME) }
-                 else { c_bytes(name, 256).ok_or(EAI_NONAME).and_then(|text| {
+    let result = name.and_then(|name| {
+                     let text = name.text();
                      let addresses = node_addresses(Some(text), 0)?;
                      let mut add_alias = |alias: &[u8]| -> Result<(), i32> {
                          if equal_name(alias, addresses.canon.text()) || alias_names[..alias_count].iter()
@@ -687,13 +690,12 @@ pub unsafe extern "C" fn gethostbyname(name: *const u8) -> *mut HostEnt {
                      // A DNS CNAME query is also an alias of its final canonical target.
                      add_alias(text)?;
                      Ok(addresses)
-                 }) };
+                 });
     match result {
         Ok(addresses) => {
             let storage = ptr::addr_of_mut!(HOST);
             (*storage).name = addresses.canon.bytes;
             (*storage).addresses = addresses.bytes;
-            (*storage).alias_names = alias_names;
             for i in 0..alias_count {
                 (*storage).aliases[i] = ptr::addr_of_mut!((*storage).alias_names[i]).cast();
             }

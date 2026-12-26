@@ -532,6 +532,11 @@ pub unsafe fn startup(envp: *const *const u8) {
 /// Only the calling thread survives a fork, so no inherited lock has an owner
 /// in the child; the survivor keeps its descriptor, TLS and thread-specific
 /// data. Idempotent: both libc's fork and libbreenix's call it.
+///
+/// Mutexes and read-write locks are the program's own. Those that name their owner do so
+/// by thread ID, which is new here, so the child cannot unlock a recursive,
+/// error-checking, robust, or priority-inheritance mutex, or a write lock, that its thread
+/// locked before the fork: unlocking gives EPERM.
 #[no_mangle]
 pub unsafe extern "C" fn __breenix_after_fork() {
     let process = pid();
@@ -560,6 +565,10 @@ pub unsafe extern "C" fn __breenix_after_fork() {
     }
     PROCESS.store(process, Release);
     crate::mqueue::after_fork();
+    crate::locale::calendar::after_fork();
+    crate::stdio::file::after_fork();
+    crate::stdio::misc::after_fork();
+    crate::stdlib::rand::after_fork();
 }
 /// Allocation may run before libc startup, or on a thread created outside
 /// pthread. These paths have no initialized descriptor to read.
@@ -836,6 +845,17 @@ impl RecursiveLock {
                 }
             }
         }
+    }
+    /// In a fork child, free the lock if a thread that is not here held it. Returns
+    /// whether that thread may have left what the lock guards half changed.
+    pub(crate) unsafe fn after_fork(&self) -> bool {
+        if self.state.load(Relaxed) == 0 || self.owner.load(Relaxed) == lock_owner() {
+            return false;
+        }
+        *self.depth.get() = 0;
+        self.owner.store(0, Relaxed);
+        self.state.store(0, Relaxed);
+        true
     }
 }
 
@@ -2711,6 +2731,14 @@ pub unsafe extern "C" fn pthread_barrier_destroy(p: *mut u8) -> i32 {
         0
     }
 }
+/// A once control's word: 0 before the call, ONCE_DONE after it, and `once_running()`
+/// during it.
+const ONCE_DONE: u32 = 2;
+/// Names the process, so that a fork child does not wait for a call that a thread of
+/// its parent was in the middle of: it makes the call itself.
+fn once_running() -> u32 {
+    PROCESS.load(Relaxed) << 2 | 1
+}
 unsafe extern "C" fn cancel_once(arg: *mut u8) {
     let w = word(arg as *const u32);
     w.store(0, Release);
@@ -2722,18 +2750,21 @@ pub unsafe extern "C" fn pthread_once(p: *mut i32, init: extern "C" fn()) -> i32
         return EINVAL;
     }
     let w = word(p as *const u32);
+    let running = once_running();
     loop {
-        if w.compare_exchange(0, 1, Acquire, Acquire).is_ok() {
+        let seen = w.load(Acquire);
+        if seen == ONCE_DONE { break; }
+        if seen == running {
+            wait(w, running);
+        } else if w.compare_exchange(seen, running, Acquire, Relaxed).is_ok() {
             let mut cleanup = cancel::Cleanup::new();
             cancel::__breenix_cleanup_push(&mut cleanup, cancel_once, p as *mut u8);
             init();
             cancel::__breenix_cleanup_pop(&mut cleanup, 0);
-            w.store(2, Release);
+            w.store(ONCE_DONE, Release);
             wake(w, u32::MAX);
             break;
         }
-        if w.load(Acquire) == 2 { break; }
-        wait(w, 1);
     }
     0
 }

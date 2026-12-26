@@ -95,6 +95,10 @@ pub(super) unsafe fn temp_name(out: &mut [u8], sequence: &AtomicU64) {
 static NAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static NAME_LOCK: crate::pthread::RecursiveLock = crate::pthread::RecursiveLock::new();
 static mut NAME: [u8; 35] = [0; 35];
+/// In a fork child: tmpnam writes the whole name again.
+pub(crate) unsafe fn after_fork() {
+    NAME_LOCK.after_fork();
+}
 #[no_mangle]
 pub unsafe extern "C" fn tmpnam(buffer: *mut u8) -> *mut u8 {
     NAME_LOCK.lock();
