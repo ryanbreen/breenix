@@ -27,7 +27,8 @@ output.drain()?;                   // wait for the end
 
 A voice holds 768 frames, which is 16 ms. A program that keeps it full is heard that much later, but may be
 late by as much without a gap. A live program keeps less in it, and adds a sound to what it is about to
-write. A killed program's voice ends with its last descriptor.
+write. A killed program's voice ends with its last descriptor. [Gus Kit](../gui/guskit-sounds.md) is an example: a
+thread of its own writes 2.7 ms at a time, so the window never waits.
 
 `tones` plays a scale, and `tones 440 1000` one tone.
 

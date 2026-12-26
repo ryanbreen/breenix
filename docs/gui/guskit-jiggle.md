@@ -3,7 +3,8 @@
 The **Pull** tool (H), the hand among the tools, stretches a piece of slime or lava. Press on one and drag, and it
 goes along with the pointer. Let go, and it springs back past its place and wobbles until it rests as it was drawn.
 Slime is soft and wobbles for three or four seconds. Lava is thick, comes along slowly, and rests in under two. A
-flick gives it a kick. A press beside every piece makes a small splash.
+flick gives it a kick. A press beside every piece makes a small splash. All of it can be heard
+([Sounds in Gus Kit](guskit-sounds.md)).
 
 It is play. The drawing, its Undo, and what is saved stay as they are, and Pull has nothing to undo.
 
