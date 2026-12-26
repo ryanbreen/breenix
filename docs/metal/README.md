@@ -1231,16 +1231,15 @@ and whether sudo prompts on the terminal. bput verifies the length and digest an
 by same-directory rename. SSH continues to refuse root login. Kernel flashes preserve the live policy file.
 
 Test images carry a test-only key pair generated at image build (not committed), authorized for the `sshtest`
-account (uid 2000, home `/etc/breenix/test-ssh/home`, since `/home` is a separate disk) and for root. init's loopback
-oracle logs in with it: `[BSSH_PUBKEY_ORACLE:right=ok:wrong=refused:PASS]` for the key and a forged signature, and
-`[BSSH_ACCOUNT_ORACLE:root=refused:id=sshtest:PASS]` for root's refusal and the session's `id`.
+account (uid 2000, home `/etc/breenix/test-ssh/home`, since `/home` is a separate disk) and for root. The
+users suite's `ssh` category logs in with it over loopback, and checks that sshd refuses root's.
 
 ### Services
 
 After its boot checks and boot script, init supervises the services in `/etc/breenix/services`
 (format and restart policy in `libs/libbreenix/src/services.rs`; the shipped tables are
-`libs/libbreenix/src/service-tables/`). On x86 the table holds syslogd, sshd, the loopback SSH check,
-blogd, `ntp` (the time client) and the gettys on tty2 to tty6 and the console. The table is a
+`libs/libbreenix/src/service-tables/`). On x86 the table holds syslogd, sshd, blogd, `ntp` (the
+time client), and the gettys on tty2 to tty6 and the console. The table is a
 factory file: on persistent installs init's `etc-reconcile` step installs it, replaces an unchanged
 table with the new image's, and keeps a local edit with a `.factory` sibling. A table that
 `bdev sync-userland` brings to a running system is installed the same way at its next boot. A paired flash's
@@ -1255,8 +1254,7 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
 - **Needs.** sshd needs `entropy`: init starts it once a non-blocking `getrandom` succeeds, and
   prints `[init] random pool ready; ...`. The time client needs `network-up`: `/proc/net/pnp`
   shows a DHCP lease or a manual configuration. A waiting service holds up nothing else, so the
-  gettys start on the first pass whatever the pool's state (#2086); the loopback SSH check runs
-  as a separate `init bssh-oracle` process once sshd runs. claim-lint:ok: `start_due` and `conditions` in
+  gettys start on the first pass whatever the pool's state (#2086). claim-lint:ok: `start_due` and `conditions` in
   `userspace/programs/src/init_services.rs`.
 - **Restarts.** A service restarts by its policy (`always`, `on-failure`, `never`) 1 s after it
   exits. Each further failure within 10 s of starting doubles the wait (2, 4, 8 s); the fifth in a
@@ -1277,7 +1275,7 @@ to `svc reload`, including definitions added under `/run/breenix/services.d/`.
   random pool or the network becoming ready, a table reload) go to `/var/log/init.log`, each record
   headed with the supervisor's monotonic clock in milliseconds, so they never land in a console
   session. The console keeps its own session's start and end, the crash-loop report (also logged)
-  and the sshd and SSH oracle receipts. An init that publishes no state (`init console`) keeps
+  and the sshd receipt. An init that publishes no state (`init console`) keeps
   every notice on the console. claim-lint:ok: `Notices` in `userspace/programs/src/init_services.rs` (#2282).
 
 `init console` supervises only the table's gettys. The [server suite](../suites/README.md#server-host-driven-persistent-categories)
@@ -1293,7 +1291,7 @@ and writes records tagged `[stdout]` or `[stderr]` into `/var/log/NAME.log`.
 A service gets EOF on stdin; getty copies its own diagnostics to its log before
 execing login, whose terminal traffic stays on that terminal. Daemon output stays in
 its service log, including the SSH host-key fingerprint. The supervisor emits
-only complete sshd listening and BSSH oracle receipts for serial boot gates. The server suite reads the current
+only complete sshd listening receipts for serial boot gates. The server suite reads the current
 boot's protected sshd log over the leased SOL console before trusting its SSH key.
 
 Each file starts with `BREENIX-LOG 1 boot=ID source=NAME limit=262144 archives=4`.

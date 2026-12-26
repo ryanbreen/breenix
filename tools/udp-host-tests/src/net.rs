@@ -66,6 +66,8 @@ pub mod ethernet;
 pub mod flow;
 #[path = "../../../kernel/src/net/icmp.rs"]
 pub mod icmp;
+#[path = "../../../kernel/src/net/ip.rs"]
+pub mod ip;
 #[path = "../../../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 #[path = "../../../kernel/src/net/pmtu.rs"]
@@ -78,9 +80,47 @@ pub mod control {
 }
 #[path = "../../../kernel/src/net/udp.rs"]
 pub mod udp;
+/// TCP's own checks are tools/tcp-host-tests. Here its input is recorded.
 pub mod tcp {
-    pub fn handle_tcp(_: &super::ipv4::Ipv4Packet, _: &[u8]) {
-        unreachable!()
+    use super::ip::Ip;
+    use super::ipv6::Ipv6Packet;
+
+    /// The IPv6 segments handed up, and the errors for this host's.
+    pub static SEGMENTS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+    pub static ERRORS: std::sync::Mutex<Vec<(ConnectionId, u32, i32)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ConnectionId {
+        pub local_ip: Ip,
+        pub local_port: u16,
+        pub remote_ip: Ip,
+        pub remote_port: u16,
+    }
+
+    /// Either version's packet.
+    pub trait Packet {
+        fn record(&self, segment: &[u8]);
+    }
+    impl Packet for &super::ipv4::Ipv4Packet<'_> {
+        fn record(&self, _: &[u8]) {
+            unreachable!()
+        }
+    }
+    impl Packet for &Ipv6Packet<'_> {
+        fn record(&self, segment: &[u8]) {
+            SEGMENTS.lock().unwrap().push(segment.to_vec());
+        }
+    }
+
+    pub fn handle_tcp(ip: impl Packet, segment: &[u8]) {
+        ip.record(segment);
+    }
+
+    pub fn limit_mss(_: u16) {}
+
+    pub fn handle_unreachable(id: &ConnectionId, seq: u32, errno: i32) {
+        ERRORS.lock().unwrap().push((*id, seq, errno));
     }
 
     /// The connection a TCP report quotes, as (MSS, first unacknowledged
@@ -105,8 +145,44 @@ pub mod dhcp {
         false
     }
 }
+/// The device takes whole frames only.
+pub enum BatchError {
+    Unavailable,
+}
+pub fn gathers() -> bool {
+    false
+}
+pub fn send_gathered(
+    _: &[u8; 6],
+    _: u16,
+    _: packet::Head,
+    _: &packet::Fragments,
+    _: Option<u16>,
+) -> Result<(), BatchError> {
+    unreachable!("the device does not gather")
+}
+/// The parts of a gathered segment. No device here gathers one.
+pub mod packet {
+    pub struct Head(core::convert::Infallible);
+    impl Head {
+        pub fn bytes(&self) -> &[u8] {
+            match self.0 {}
+        }
+        pub fn prepend(&mut self, _: usize) -> &mut [u8] {
+            match self.0 {}
+        }
+    }
+    pub struct Fragments(core::convert::Infallible);
+    impl Fragments {
+        pub fn len(&self) -> usize {
+            match self.0 {}
+        }
+    }
+}
 #[path = "../../../kernel/src/net/config_rows.rs"]
 pub mod config_rows;
+#[path = "../../../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
 #[path = "../../../kernel/src/net/icmpv6.rs"]
 pub mod icmpv6;
 #[path = "../../../kernel/src/net/inet6.rs"]
@@ -115,6 +191,10 @@ pub mod inet6;
 pub mod ipv6;
 #[path = "../../../kernel/src/net/ndisc.rs"]
 pub mod ndisc;
+#[path = "../../../kernel/src/net/own6.rs"]
+pub mod own6;
+#[path = "../../../kernel/src/net/router6.rs"]
+pub mod router6;
 /// `kndiscd`'s part, played by the checks' clock: discovery runs again only at
 /// a deadline it was told of.
 pub mod nd_timer {
@@ -183,17 +263,16 @@ pub static ICMP_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8]) -> Result<(), TxError> {
     ip_output_as(src, dst, protocol, ttl, data, pmtu::PROBE)
 }
-/// Path MTU estimates, as the kernel's `net/mod.rs` keeps them; the host's
-/// clock stands still.
+/// Path MTU estimates, as the kernel's `net/mod.rs` keeps them.
 static PATH_MTU: std::sync::Mutex<pmtu::Table> = std::sync::Mutex::new(pmtu::Table::new());
-pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
-    PATH_MTU.lock().unwrap().learn(dst, quoted_len, next_hop_mtu, 1)
+pub(crate) fn learn_path_mtu(dst: impl Into<ip::Ip>, quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
+    PATH_MTU.lock().unwrap().learn(dst.into(), quoted_len, next_hop_mtu, monotonic_ns())
 }
-pub(crate) fn lower_path_mtu(dst: [u8; 4], mtu: u16) -> Option<u16> {
-    PATH_MTU.lock().unwrap().lower(dst, mtu, 1)
+pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
+    PATH_MTU.lock().unwrap().lower(dst.into(), mtu, monotonic_ns())
 }
-pub(crate) fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
-    PATH_MTU.lock().unwrap().get(dst, 1)
+pub(crate) fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
+    PATH_MTU.lock().unwrap().get(dst.into(), monotonic_ns())
 }
 /// The kernel's `path_mtu`, for one interface table.
 pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {

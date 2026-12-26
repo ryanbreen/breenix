@@ -20,7 +20,6 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::auth::Authorizer;
 use super::keys;
 use crate::crypto::ct::ct_eq;
 
@@ -168,38 +167,6 @@ pub fn authorized_keys(root: &Path, account: &Account) -> Result<Vec<Vec<u8>>, R
         .collect())
 }
 
-/// The authorizer sshd uses: the account must exist, must not be root's, and
-/// its authorized_keys, read under `root`, must hold the key.
-pub struct FileAuthorizer {
-    root: PathBuf,
-}
-
-impl FileAuthorizer {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-}
-
-impl Authorizer for FileAuthorizer {
-    fn authorized(&mut self, user: &str, key_blob: &[u8]) -> bool {
-        let entry = crate::accounts::session::validate(&self.root, user).map_err(Refusal);
-        let account = match entry.and_then(|entry| may_log_in(&entry.account).map(|_| entry.account)) {
-            Ok(account) => account,
-            Err(why) => {
-                println!("sshd: login refused: {}", why);
-                return false;
-            }
-        };
-        match authorized_keys(&self.root, &account) {
-            Ok(blobs) => blobs.iter().any(|blob| ct_eq(blob, key_blob)),
-            Err(why) => {
-                println!("sshd: authorized keys of '{}' refused: {}", user, why);
-                false
-            }
-        }
-    }
-}
-
 // ==========================================================================
 // Adding a key
 // ==========================================================================
@@ -338,7 +305,7 @@ mod tests {
 
     impl Tree {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("bssh-account-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!("ssh-account-{}-{}", name, std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(root.join("etc/breenix")).unwrap();
             let (uid, gid) = unsafe { (getuid(), getgid()) };
@@ -382,6 +349,11 @@ mod tests {
         }
     }
 
+    /// Whether the account's authorized_keys may be read, and hold `key`.
+    fn listed(tree: &Tree, key: &keys::Ed25519Key) -> bool {
+        authorized_keys(&tree.root, &tree.account).is_ok_and(|blobs| blobs.contains(&key.public_key_blob()))
+    }
+
     fn key(seed: u8) -> keys::Ed25519Key {
         keys::Ed25519Key::from_seed(&[seed; 32])
     }
@@ -402,13 +374,11 @@ mod tests {
         let tree = Tree::new("listed");
         let allowed = key(1);
         tree.authorize(&allowed.public_line("operator@boot-host"));
-        let mut authorizer = FileAuthorizer::new(&tree.root);
-        assert!(authorizer.authorized(OPERATOR, &allowed.public_key_blob()));
-        // A key that is not listed, and the listed key for an account that does not exist.
-        assert!(!authorizer.authorized(OPERATOR, &key(2).public_key_blob()));
-        assert!(!authorizer.authorized("admin", &allowed.public_key_blob()));
+        assert!(listed(&tree, &allowed));
+        assert!(!listed(&tree, &key(2)));
+        assert!(read_account(&tree.root, "admin").is_err());
         // root has no authorized_keys of its own: operator's file does not count for it.
-        assert!(!authorizer.authorized("root", &allowed.public_key_blob()));
+        assert!(authorized_keys(&tree.root, &read_account(&tree.root, "root").unwrap()).is_err());
     }
 
     #[test]
@@ -416,7 +386,7 @@ mod tests {
         let tree = Tree::new("options");
         let restricted = key(3);
         tree.authorize(&format!("from=\"10.0.0.1\" {}\nssh-ed25519 not-base64\n", restricted.public_line("")));
-        assert!(!FileAuthorizer::new(&tree.root).authorized(OPERATOR, &restricted.public_key_blob()));
+        assert_eq!(authorized_keys(&tree.root, &tree.account).unwrap(), Vec::<Vec<u8>>::new());
     }
 
     #[test]
@@ -437,9 +407,9 @@ mod tests {
         for (name, spoil) in cases {
             let tree = Tree::new(&name.replace(' ', "-"));
             tree.authorize(&line);
-            assert!(FileAuthorizer::new(&tree.root).authorized(OPERATOR, &allowed.public_key_blob()), "{name}: before");
+            assert!(listed(&tree, &allowed), "{name}: before");
             spoil(&tree);
-            assert!(!FileAuthorizer::new(&tree.root).authorized(OPERATOR, &allowed.public_key_blob()), "{name}: after");
+            assert!(authorized_keys(&tree.root, &tree.account).is_err(), "{name}: after");
         }
         // Owned by another user: the account's checks name uid 0 or its own uid only.
         let tree = Tree::new("owner");
@@ -460,9 +430,6 @@ mod tests {
         // Another name for uid 0 is root too.
         let toor = lookup("toor:x:0:0:toor:/root:/bin/sh\n", "", "toor").unwrap();
         assert!(may_log_in(&toor).is_err());
-        // The authorizer refuses root before it reads any key file.
-        let tree = Tree::new("root-refused");
-        assert!(!FileAuthorizer::new(&tree.root).authorized("root", &key(6).public_key_blob()));
     }
 
     #[test]
@@ -473,7 +440,7 @@ mod tests {
         let operator_key = key(5);
         let line = operator_key.public_line("operator@boot-host");
         assert!(authorize_key(&tree.root, &tree.account, &operator_key.public_key_blob(), &line).unwrap());
-        assert!(FileAuthorizer::new(&tree.root).authorized(OPERATOR, &operator_key.public_key_blob()));
+        assert!(listed(&tree, &operator_key));
         for (path, mode) in [(tree.home(), 0o700), (tree.home().join(".ssh"), 0o700), (tree.home().join(".ssh/authorized_keys"), 0o600)] {
             assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, mode, "{}", path.display());
         }

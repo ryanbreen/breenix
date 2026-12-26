@@ -56,6 +56,10 @@ catalog! {
     SynRetries => "/net/ipv4/tcp_syn_retries",
     Retries2 => "/net/ipv4/tcp_retries2",
     PingGroupRange => "/net/ipv4/ping_group_range",
+    Ipv6 => "/net/ipv6",
+    Ipv6Conf => "/net/ipv6/conf",
+    Ipv6Default => "/net/ipv6/conf/default",
+    StableSecret => "/net/ipv6/conf/default/stable_secret",
     Vm => "/vm",
     DirtyRatio => "/vm/dirty_ratio",
 }
@@ -133,8 +137,16 @@ impl Sys {
                 | Self::Net
                 | Self::Core
                 | Self::Ipv4
+                | Self::Ipv6
+                | Self::Ipv6Conf
+                | Self::Ipv6Default
                 | Self::Vm
         )
+    }
+
+    /// Whether root alone may read it.
+    pub fn secret(self) -> bool {
+        self == Self::StableSecret
     }
 
     pub fn writable(self) -> bool {
@@ -144,6 +156,7 @@ impl Sys {
                 | Self::Domainname
                 | Self::Printk
                 | Self::PingGroupRange
+                | Self::StableSecret
                 | Self::CtrlAltDel
         )
     }
@@ -236,6 +249,17 @@ impl Sys {
                     *slot = word.parse().map_err(|_| bad)?;
                 }
                 set_ping_groups(low, high).map_err(|errno| errno as u64)
+            }
+            Self::StableSecret => {
+                // networking/ip-sysctl: an IPv6 address, which is the key that
+                // the addresses made from prefixes come from (RFC 7217).
+                require(Operation::NetAdmin)?;
+                let key: core::net::Ipv6Addr = core::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| text.trim_ascii().parse().ok())
+                    .ok_or(EINVAL as u64)?;
+                crate::net::inet6::set_key(key.octets());
+                Ok(())
             }
             Self::CtrlAltDel => {
                 // reboot(2) sets the same switch with CAD_ON and CAD_OFF.

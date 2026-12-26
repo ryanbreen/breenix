@@ -78,7 +78,7 @@ prefix, or EFAULT if that is empty. The pseudo-terminal `TCXONC` priority queue 
 - The `shell`, `console` and `default` boot modes and C4's getty keep using this device.
 - `/dev/console-serial` (root, write-only, 0200) sends bytes to the console's serial line as tty1's output goes
   there (LF as CR LF), and not to the screen or the kernel log. ARM64's `/usr/bin/heartbeat` writes its
-  `[heartbeat]` and `[net-rx-counters]` lines there, and init writes the sshd readiness, bssh oracle and desktop
+  `[heartbeat]` and `[net-rx-counters]` lines there, and init writes the sshd readiness and desktop
   receipts there, so serial readers keep them and a held console does not show them (ruling DEV-235).
 
 **Console redirection (DEV-442 D5).** `TIOCCONS(2const)` describes redirecting writes to

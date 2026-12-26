@@ -321,8 +321,20 @@
           "title": "An echo request to a link-local address nobody has sends three neighbor solicitations (RFC 4861) and is reported unreachable (EHOSTUNREACH)"
         },
         {
+          "id": "inet6-udp",
+          "title": "UDP over ::1 carries IPV6_PKTINFO, the hop limit, and the traffic class both ways, sends 65527 bytes as fragments or refuses them under IPV6_DONTFRAG (EMSGSIZE), and reports a closed port (ECONNREFUSED)"
+        },
+        {
+          "id": "inet6-tcp",
+          "title": "TCP over ::1 echoes 300,000 bytes, names both ends, is listed in /proc/net/tcp6, and refuses a closed port (ECONNREFUSED)"
+        },
+        {
+          "id": "inet6-dual",
+          "title": "Sockets bound to :: serve IPv4 too and see its addresses mapped, until IPV6_V6ONLY leaves the IPv4 port to another socket (ipv6(7))"
+        },
+        {
           "id": "inet6-stubs",
-          "title": "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)"
+          "title": "Raw IPv6 sockets are a stub (ESOCKTNOSUPPORT), and so are IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP (ENOPROTOOPT)"
         },
         {
           "id": "mount-flags",
@@ -864,7 +876,7 @@
     },
     {
       "id": "ssh",
-      "title": "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and loopback bssh",
+      "title": "SSH sessions as the account: the boot host's OpenSSH with the operator's key, and ssh over loopback",
       "cases": [
         {
           "id": "openssh-operator",

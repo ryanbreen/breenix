@@ -401,69 +401,6 @@ impl Aes256 {
     }
 }
 
-/// AES-128 in CTR mode (NIST SP 800-38A).
-///
-/// Encrypts and decrypts data by XORing with an AES-encrypted counter block.
-/// The counter is a full 128-bit big-endian integer that increments by 1
-/// for each block, matching the SSH (RFC 4344) counter mode specification.
-pub struct Aes128Ctr {
-    cipher: Aes128,
-    counter: u128,
-    /// Keystream left over from a block that a call ended inside.
-    spare: [u8; 16],
-    spare_len: usize,
-}
-
-impl Aes128Ctr {
-    /// Create a new AES-128-CTR instance.
-    ///
-    /// # Arguments
-    /// * `key` - 128-bit encryption key
-    /// * `iv` - 128-bit initial counter value
-    pub fn new(key: &[u8; 16], iv: &[u8; 16]) -> Self {
-        Self {
-            cipher: Aes128::new(key),
-            counter: u128::from_be_bytes(*iv),
-            spare: [0; 16],
-            spare_len: 0,
-        }
-    }
-
-    /// Encrypt or decrypt data in place.
-    ///
-    /// CTR mode is its own inverse: encrypt and decrypt are the same operation.
-    /// Consecutive calls continue one keystream, as SSH's length-first
-    /// decryption needs.
-    pub fn process(&mut self, mut data: &mut [u8]) {
-        let used = self.spare_len.min(data.len());
-        let start = 16 - self.spare_len;
-        for (byte, key) in data[..used].iter_mut().zip(&self.spare[start..]) {
-            *byte ^= key;
-        }
-        self.spare_len -= used;
-        data = &mut data[used..];
-
-        let mut keystream = [[0u8; 16]; 4];
-        while !data.is_empty() {
-            let blocks = data.len().div_ceil(16).min(4);
-            for block in &mut keystream[..blocks] {
-                *block = self.counter.to_be_bytes();
-                self.counter = self.counter.wrapping_add(1);
-            }
-            self.cipher.encrypt_blocks(&mut keystream[..blocks]);
-            let take = data.len().min(16 * blocks);
-            for (index, byte) in data[..take].iter_mut().enumerate() {
-                *byte ^= keystream[index / 16][index % 16];
-            }
-            if take % 16 != 0 {
-                self.spare = keystream[take / 16];
-                self.spare_len = 16 - take % 16;
-            }
-            data = &mut data[take..];
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,16 +524,4 @@ mod tests {
         assert_eq!(blocks, expected);
     }
 
-    /// CTR keystream continues across calls that split a block.
-    #[test]
-    fn ctr_continues_across_calls() {
-        let mut whole = [0u8; 80];
-        Aes128Ctr::new(&[1; 16], &[0xff; 16]).process(&mut whole);
-        let mut split = [0u8; 80];
-        let mut ctr = Aes128Ctr::new(&[1; 16], &[0xff; 16]);
-        let (head, tail) = split.split_at_mut(21);
-        ctr.process(head);
-        ctr.process(tail);
-        assert_eq!(split, whole);
-    }
 }

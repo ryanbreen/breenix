@@ -54,7 +54,7 @@ fn send_with(sk: &Arc<Socket>, dest: SockAddr, info: &[u8]) -> Result<usize, i32
     sk.ops().sendmsg(
         sk,
         &mut SendMsg {
-            data: b"s", dest: Some(dest), flags: 0, nonblock: true, rights: Vec::new(), cred: (), info, info6: None,
+            data: b"s", dest: Some(dest), flags: 0, nonblock: true, rights: Vec::new(), cred: (), info, control6: Default::default(),
         },
     )
 }
@@ -75,7 +75,7 @@ fn each_datagram_tells_when_and_where_it_arrived() {
         // The read comes later than the arrival, which the stamp tells.
         time::SECONDS.fetch_add(5, std::sync::atomic::Ordering::Relaxed);
         let (_, msg) = recv(&sk, 16, 0);
-        msg.control.as_slice().iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect::<Vec<_>>()
+        msg.control.iter().map(|c| (c.level, c.kind, c.data().to_vec())).collect::<Vec<_>>()
     };
     // What a datagram that arrives now tells, the time as a struct timeval.
     let expect = |info: Vec<u8>| {

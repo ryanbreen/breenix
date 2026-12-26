@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
-use super::control::{ControlList, PktInfo, PktInfo6};
+use super::control::{Control6, ControlList, PktInfo, PktInfo6};
 use super::icmp::IcmpSock;
 use super::icmp6::Icmp6Sock;
 use super::packet::PacketSock;
@@ -414,9 +414,8 @@ pub(super) fn deliver_or_stash(
 }
 
 /// One send: the bytes, the destination when the caller named one, MSG_*
-/// flags, the descriptors and credentials an AF_UNIX message carries, and the
-/// interface and source IP_PKTINFO names on an IPv4 datagram socket or
-/// IPV6_PKTINFO on an IPv6 one.
+/// flags, the descriptors and credentials an AF_UNIX message carries, and what
+/// the control messages of ip(7) and ipv6(7) ask of an IP datagram.
 /// A protocol that queues `rights` takes them out of the vector; the syscall
 /// layer closes whatever is left.
 pub struct SendMsg<'a> {
@@ -427,7 +426,7 @@ pub struct SendMsg<'a> {
     pub rights: Vec<FileDescriptor>,
     pub cred: UCred,
     pub info: Option<PktInfo>,
-    pub info6: Option<PktInfo6>,
+    pub control6: Control6,
 }
 
 /// One receive: room for `cap` bytes, which the protocol puts in `data`.
@@ -443,16 +442,19 @@ pub struct RecvMsg {
     pub control: ControlList,
 }
 
-/// A getsockopt value of up to 16 bytes.
+/// A getsockopt value of up to `MAX` bytes.
 pub struct OptBuf {
-    pub bytes: [u8; 16],
+    pub bytes: [u8; Self::MAX],
     pub len: usize,
 }
 
 impl OptBuf {
+    /// IPV6_PKTINFO's, the longest option's.
+    pub const MAX: usize = PktInfo6::SIZE;
+
     pub const fn new() -> Self {
         OptBuf {
-            bytes: [0; 16],
+            bytes: [0; Self::MAX],
             len: 0,
         }
     }

@@ -27,19 +27,51 @@ pub mod interface;
 pub mod ipv4;
 #[path = "../kernel/src/net/udp.rs"]
 pub mod udp;
+#[path = "../kernel/src/net/ip.rs"]
+pub mod ip;
+#[path = "../kernel/src/net/ipv6.rs"]
+pub mod ipv6;
+#[path = "../kernel/src/net/icmpv6.rs"]
+pub mod icmpv6;
+#[path = "../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
 #[derive(Debug)]
 pub enum TxError {
     NoBufs,
     MsgSize,
 }
 static TCP_DELIVERIES: AtomicU64 = AtomicU64::new(0);
+/// The DNS servers IPv6's routers told of.
+static ROUTER_SERVERS: Mutex<[Option<ipv6::Addr>; 3]> = Mutex::new([None; 3]);
+pub mod control {
+    pub fn names() -> crate::interface::Names {
+        crate::interface::Names::DEFAULT
+    }
+}
 pub mod tcp {
     pub fn handle_tcp(_: &crate::ipv4::Ipv4Packet, _: &[u8]) {
         super::TCP_DELIVERIES.fetch_add(1, super::Ordering::Relaxed);
     }
 }
 pub mod icmp {
-    pub struct Quote;
+    #[derive(Clone, Copy, Debug)]
+    pub struct Cause {
+        pub kind: u8,
+        pub code: u8,
+        pub errno: i32,
+        pub hard: bool,
+        pub mtu: u32,
+    }
+    pub struct Quote {
+        pub cause: Cause,
+        pub src: [u8; 4],
+        pub dst: [u8; 4],
+    }
+    impl Quote {
+        pub fn udp(&self) -> Option<(u16, u16, &[u8])> {
+            None
+        }
+    }
     pub struct IcmpPacket;
     impl IcmpPacket {
         pub fn parse(_: &[u8]) -> Option<Self> {
@@ -58,11 +90,17 @@ pub mod socket {
             NoReceiver,
             RegistryBusy,
         }
-        use crate::{icmp::Quote, socket::datagram::Arrival};
-        pub fn deliver(_: &Arrival, _: u16, _: [u8; 4], _: u16, _: &[u8]) -> Delivery {
+        use crate::{icmp::Cause, ip::Ip, socket::datagram::Arrival};
+        pub struct Returned<'a> {
+            pub cause: Cause,
+            pub src: (Ip, u16),
+            pub dst: (Ip, u16),
+            pub payload: &'a [u8],
+        }
+        pub fn deliver(_: &Arrival, _: u16, _: Ip, _: u16, _: &[u8]) -> Delivery {
             Delivery::NoReceiver
         }
-        pub fn report(_: &Arrival, _: [u8; 4], _: &Quote) -> Delivery {
+        pub fn report(_: &Arrival, _: Ip, _: &Returned) -> Delivery {
             Delivery::Taken
         }
     }
@@ -70,6 +108,9 @@ pub mod socket {
         pub struct Arrival;
         impl Arrival {
             pub fn of(_: &crate::ipv4::Ipv4Packet) -> Self {
+                Self
+            }
+            pub fn of_v6(_: &crate::ipv6::Ipv6Packet) -> Self {
                 Self
             }
         }
@@ -81,6 +122,10 @@ pub mod inet6 {
         true
     }
     pub fn refresh() {}
+    pub fn servers() -> [Option<crate::ipv6::Addr>; 3] {
+        *super::ROUTER_SERVERS.lock().unwrap()
+    }
+    pub fn complain(_: &crate::ipv6::Ipv6Packet, _: (u8, u8), _: u32) {}
 }
 pub mod arp {
     pub const ARP_OP_REQUEST: u16 = 1;
@@ -631,7 +676,7 @@ fn bounded_discovery_and_transmit_allocation_failure() {
 
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
-    pub use crate::dhcp;
+    pub use crate::{control, dhcp, inet6, interface};
 }
 #[path = "../kernel/src/fs/procfs/net.rs"]
 mod proc_net;
@@ -666,9 +711,17 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(text.contains("nameserver 192.0.2.53\nnameserver 192.0.2.54\n"));
     assert!(text.contains("ntpserver 192.0.2.123\nntpserver 192.0.2.124\n"));
     assert_eq!(dhcp::lease().unwrap().ntp_servers, [Some([192, 0, 2, 123]), Some([192, 0, 2, 124]), None]);
+    // A router's servers follow the lease's, the link-local one with its link.
+    let mut global = [0; 16];
+    (global[..4].copy_from_slice(&[0x20, 1, 0x0d, 0xb8]), global[15] = 0x53);
+    *ROUTER_SERVERS.lock().unwrap() = [Some(global), None, Some(ipv6::link_local(MAC))];
+    let both = proc_net::generate_pnp().unwrap();
+    *ROUTER_SERVERS.lock().unwrap() = [None; 3];
+    assert!(both.ends_with("nameserver 2001:db8::53\nnameserver fe80::3:4ff:fe05:607%eth0\n"), "{both}");
+    assert!(both.starts_with(&text));
     assert_eq!(
         proc_net::list_entries().unwrap(),
-        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"]
+        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "ipv6_route", "pnp", "route", "snmp", "snmp6", "tcp", "tcp6", "tcp_stats"]
     );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();

@@ -1,44 +1,62 @@
 //! UDP endpoints and a bounded address/port registry, independent of fd tables.
+//!
+//! One socket, of either family, and one registry serve both IP versions:
+//! an address is an `Ip`, and an IPv6 socket that is not IPV6_V6ONLY holds its
+//! port for IPv4 too (ipv6(7)).
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 use super::addr::SockAddr;
+use super::addr6::{check_bind, marks, way, Asked, Name, Way};
 use super::datagram::{
-    poll_bits, source_for, takes_from, too_big, Arrival, ErrorQueue, PacketQueue, Refused, Report,
-    Wants, MSG_ERRQUEUE,
+    forgets_errors, named, poll_bits, takes_from, too_big, Arrival, ErrorQueue, PacketQueue,
+    Refused, Report, Wants, MSG_ERRQUEUE,
 };
 use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
-use super::opts::{IPPROTO_IP, IP_RECVERR};
 use super::wait::wait_until;
 use crate::net::counters::{self, Mib};
 use crate::net::flow::{self, Flow};
-use crate::net::icmp::Quote;
+use crate::net::icmp::Cause;
+use crate::net::inet6::{self, Sender};
+use crate::net::interface::{Link, NetConfig};
+use crate::net::ip::{Bound, Ip};
+use crate::net::ipv6::{self, Marks};
+use crate::net::udp::payload_max;
 use crate::syscall::errno::{
     EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
     ENETUNREACH, ENOBUFS, ENOMEM, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
-const ANY: [u8; 4] = [0; 4];
+const AF_INET6: u16 = 10;
 const MSG_OOB: u32 = 1;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_MORE: u32 = 0x8000;
 
-struct UdpCork {
-    src: [u8; 4],
-    dst: [u8; 4],
+/// Count `event` of a datagram whose other end is `peer`, with its version's.
+fn count(peer: Ip, event: Mib) {
+    if peer.is_v4() {
+        counters::count(event);
+    } else {
+        counters::count6(event);
+    }
+}
+
+/// Where a datagram goes, and what its packet's header says beyond that.
+#[derive(Clone, Copy)]
+struct Header {
+    way: Way,
     src_port: u16,
     dst_port: u16,
+    marks: Marks,
+}
+struct UdpCork {
+    header: Header,
     data: Vec<u8>,
 }
 enum SendPlan {
-    Immediate {
-        src: [u8; 4],
-        dst: [u8; 4],
-        src_port: u16,
-        dst_port: u16,
-    },
+    Immediate(Header),
     Buffered,
     Flush {
         cork: UdpCork,
@@ -46,10 +64,18 @@ enum SendPlan {
     },
 }
 
+/// A datagram that an ICMP error returned.
+pub struct Returned<'a> {
+    pub cause: Cause,
+    pub src: (Ip, u16),
+    pub dst: (Ip, u16),
+    pub payload: &'a [u8],
+}
+
 pub struct UdpState {
-    local: Option<([u8; 4], u16)>,
-    peer: Option<([u8; 4], u16)>,
-    source: Option<[u8; 4]>,
+    local: Option<(Bound, u16)>,
+    peer: Option<(Ip, u16)>,
+    source: Option<Ip>,
     autobound: bool,
     // Holds the original allocation identity across deferred Socket release.
     owner: Weak<Socket>,
@@ -75,22 +101,31 @@ impl UdpState {
             flushing_cork: false,
         }
     }
-    fn local_ip(&self) -> [u8; 4] {
-        let addr = self.local.map_or(ANY, |(addr, _)| addr);
-        if addr == ANY {
-            self.source.unwrap_or(ANY)
-        } else {
-            addr
-        }
+    /// The socket's end: what it is bound to, or the source connect(2) chose
+    /// for a wildcard. `wildcard` is what an unbound socket has.
+    fn local_ip(&self, wildcard: Ip) -> Ip {
+        let addr = self.local.map_or(wildcard, |(bound, _)| bound.addr);
+        self.source.filter(|_| addr.is_any()).unwrap_or(addr)
     }
-    fn matches(&self, dst: [u8; 4], src: [u8; 4], src_port: u16) -> bool {
-        let local = self.local_ip();
-        (local == ANY || local == dst) && self.peer.is_none_or(|peer| peer == (src, src_port))
+    /// Whether a packet to `dst` from `src` is for this socket, which is bound.
+    fn matches(&self, dst: Ip, src: Ip, src_port: u16) -> bool {
+        let Some((bound, _)) = self.local else {
+            return false;
+        };
+        let covered = match self.source.filter(|_| bound.addr.is_any()) {
+            Some(source) => source == dst,
+            None => bound.covers(dst),
+        };
+        covered && self.peer.is_none_or(|peer| peer == (src, src_port))
     }
-    /// How specifically the binding names the flow, if the flow is its own.
-    fn score(&self, dst: [u8; 4], src: [u8; 4], src_port: u16) -> Option<u8> {
-        (self.local.is_some() && self.matches(dst, src, src_port))
-            .then(|| u8::from(self.peer.is_some()) * 2 + u8::from(self.local_ip() != ANY))
+    /// How specifically the binding names the flow, if the flow is its own. A
+    /// wildcard of the packet's version comes before one of both.
+    fn score(&self, dst: Ip, src: Ip, src_port: u16) -> Option<u8> {
+        self.matches(dst, src, src_port).then(|| {
+            let local = self.local_ip(Ip::ANY_V4);
+            let named = if !local.is_any() { 2 } else { u8::from(local.is_v4() == dst.is_v4()) };
+            u8::from(self.peer.is_some()) * 3 + named
+        })
     }
 }
 
@@ -143,7 +178,7 @@ impl UdpSock {
         {
             return Ok(port);
         }
-        Self::reserve(self, sk, ANY, 0, true)
+        Self::reserve(self, sk, Ip::any(sk.family == AF_INET6), 0, true)
     }
     /// Bind to `addr` and `port`, or to a free port when it is 0, and return
     /// the port. `automatic` is the bind a send or connect makes for a socket
@@ -152,11 +187,12 @@ impl UdpSock {
     fn reserve(
         &self,
         sk: &Arc<Socket>,
-        addr: [u8; 4],
+        addr: Ip,
         port: u16,
         automatic: bool,
     ) -> Result<u16, i32> {
         let reuse = sk.common.reuseaddr();
+        let bound = Bound { addr, v6only: sk.common.with_opts(|o| o.v6only) };
         let group = sk.common.port_group();
         if group.is_some() {
             flow::prepare();
@@ -165,24 +201,24 @@ impl UdpSock {
         let owner = Arc::downgrade(sk);
         with_registry(|registry| {
             with_locked_masked(self, |state| {
-                if let Some((_, bound)) = state.local {
-                    return if automatic { Ok(bound) } else { Err(EINVAL) };
+                if let Some((_, port)) = state.local {
+                    return if automatic { Ok(port) } else { Err(EINVAL) };
                 }
                 registry.ports.try_reserve(1).map_err(|_| ENOBUFS)?;
                 registry.prune();
                 let port = if port == 0 {
                     let none = if automatic { EAGAIN } else { EADDRINUSE };
                     registry.free_port(start).ok_or(none)?
-                } else if registry.conflicts(addr, port, reuse, group) {
+                } else if registry.conflicts(&bound, port, reuse, group) {
                     return Err(EADDRINUSE);
                 } else {
                     port
                 };
                 let at = registry.range(port).end;
-                let binding = Binding { addr, port, reuse, group, owner: owner.clone() };
+                let binding = Binding { bound, port, reuse, group, owner: owner.clone() };
                 registry.ports.insert(at, binding);
                 registry.used[port as usize / 64] |= 1 << (port % 64);
-                state.local = Some((addr, port));
+                state.local = Some((bound, port));
                 state.owner = owner;
                 state.group = group;
                 state.autobound = automatic;
@@ -194,7 +230,7 @@ impl UdpSock {
         &self,
         sk: &Socket,
         arrival: &Arrival,
-        src: [u8; 4],
+        src: Ip,
         src_port: u16,
         data: &[u8],
     ) -> bool {
@@ -203,16 +239,16 @@ impl UdpSock {
                 return false;
             }
             match state.rx.push_back(sk.common.rcvbuf(), arrival, (src, src_port), &[data]) {
-                Ok(()) => counters::count(Mib::UdpInDatagrams),
+                Ok(()) => count(src, Mib::UdpInDatagrams),
                 Err(Refused::Full) => {
-                    counters::count(Mib::UdpInErrors);
-                    counters::count(Mib::UdpRcvbufErrors);
+                    count(src, Mib::UdpInErrors);
+                    count(src, Mib::UdpRcvbufErrors);
                     return false;
                 }
                 Err(Refused::NoMemory) => {
                     UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
-                    counters::count(Mib::UdpInErrors);
-                    counters::count(Mib::UdpMemErrors);
+                    count(src, Mib::UdpInErrors);
+                    count(src, Mib::UdpMemErrors);
                     return false;
                 }
             }
@@ -240,7 +276,7 @@ impl Default for UdpSock {
 }
 
 struct Binding {
-    addr: [u8; 4],
+    bound: Bound,
     port: u16,
     /// SO_REUSEADDR as it stood at the bind.
     reuse: bool,
@@ -268,14 +304,13 @@ impl SocketRegistry {
             self.used[b.port as usize / 64] |= 1 << (b.port % 64);
         }
     }
-    /// Whether a binding of `port` keeps a new one at `addr` out: their
+    /// Whether a binding of `port` keeps a new one at `bound` out: their
     /// addresses overlap, and neither do both have SO_REUSEADDR nor are both
     /// in one SO_REUSEPORT group (socket(7)).
-    fn conflicts(&self, addr: [u8; 4], port: u16, reuse: bool, group: Option<u32>) -> bool {
+    fn conflicts(&self, bound: &Bound, port: u16, reuse: bool, group: Option<u32>) -> bool {
         self.ports[self.range(port)].iter().any(|b| {
-            let overlap = b.addr == ANY || addr == ANY || b.addr == addr;
             let shared = b.reuse && reuse || group.is_some() && b.group == group;
-            overlap && !shared
+            b.bound.overlaps(bound) && !shared
         })
     }
     /// The first dynamic port no socket has, from the one `start` picks: a
@@ -324,7 +359,7 @@ pub enum Delivery {
     RegistryBusy,
 }
 
-fn receivers(dst: [u8; 4], port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
+fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
     crate::arch_without_interrupts(|| {
         let registry = match SOCKET_REGISTRY.try_lock() {
             Some(registry) => registry,
@@ -340,7 +375,7 @@ fn receivers(dst: [u8; 4], port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
             Delivery::Taken
         })?;
         for binding in &registry.ports[range] {
-            if binding.addr == ANY || binding.addr == dst {
+            if binding.bound.covers(dst) {
                 out.push(binding.owner.clone());
             }
         }
@@ -385,13 +420,13 @@ fn select(
     selected.map(|(sk, ..)| sk)
 }
 
-/// Give a datagram to the one socket it is for (`select`), or a broadcast to
-/// each socket bound to receive it. A full receive queue drops this input, not
-/// a previously queued one.
+/// Give a datagram to the one socket it is for (`select`), or one sent to many
+/// hosts to each socket bound to receive it. A full receive queue drops this
+/// input, not a previously queued one.
 pub fn deliver(
     arrival: &Arrival,
     port: u16,
-    src: [u8; 4],
+    src: Ip,
     src_port: u16,
     data: &[u8],
 ) -> Delivery {
@@ -408,7 +443,7 @@ pub fn deliver(
             udp.enqueue(&sk, arrival, src, src_port, data);
         }
     };
-    if arrival.broadcast {
+    if arrival.to_many {
         for sk in sockets.iter().rev().filter_map(|weak| weak.upgrade()) {
             let SocketProto::Udp(udp) = &sk.proto else {
                 continue;
@@ -430,26 +465,23 @@ pub fn deliver(
     }
 }
 
-/// Tell the socket that sent the datagram `quote` returns of the error about
-/// it, which `offender` reported in the packet `arrival` describes.
-pub fn report(arrival: &Arrival, offender: [u8; 4], quote: &Quote) -> Delivery {
-    let Some((src_port, dst_port, payload)) = quote.udp() else {
-        return Delivery::NoReceiver;
-    };
-    let sockets = match receivers(quote.src, src_port) {
+/// Tell the socket that sent `returned` of the error about it, which `offender`
+/// reported in the packet `arrival` describes.
+pub fn report(arrival: &Arrival, offender: Ip, returned: &Returned) -> Delivery {
+    let &Returned { cause, src: (src, src_port), dst: to, payload } = returned;
+    let sockets = match receivers(src, src_port) {
         Ok(sockets) => sockets,
         Err(outcome) => return outcome,
     };
-    let to = (quote.dst, dst_port);
-    let flow = flow::flow((quote.src, src_port), to);
-    let score = |s: &UdpState| s.score(quote.src, quote.dst, dst_port);
+    let flow = flow::flow((src, src_port), to);
+    let score = |s: &UdpState| s.score(src, to.0, to.1);
     let Some(sk) = select(sockets, &flow, score, arrival) else {
         return Delivery::NoReceiver;
     };
     let SocketProto::Udp(udp) = &sk.proto else {
         return Delivery::NoReceiver;
     };
-    let report = Report { cause: quote.cause, offender: Some(offender), arrival, to, payload };
+    let report = Report { cause, offender: Some(offender), arrival, to, payload };
     let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, s.peer.is_some()));
     if told {
         sk.common.notify();
@@ -462,27 +494,19 @@ impl ProtoOps for UdpSock {
         true
     }
     fn bind(&self, sk: &Arc<Socket>, addr: &SockAddr) -> Result<(), i32> {
-        if matches!(addr, SockAddr::UnspecInet { addr, .. } if *addr != ANY) {
+        if matches!(addr, SockAddr::UnspecInet { addr, .. } if *addr != [0; 4]) {
             return Err(EAFNOSUPPORT);
         }
-        let (SockAddr::Inet { addr, port } | SockAddr::UnspecInet { addr, port }) = addr else {
-            return Err(EAFNOSUPPORT);
-        };
-        let config = crate::net::config();
-        if *addr != ANY
-            && !crate::net::is_local_addr_in(&config, *addr)
-            && !crate::net::is_broadcast_addr_in(&config, *addr)
-        {
-            return Err(EADDRNOTAVAIL);
-        } // EADDRNOTAVAIL
-        if *port != 0 && *port < 1024 {
+        let name = Name::of(sk, addr)?;
+        check_bind(sk, &name)?;
+        if name.port != 0 && name.port < 1024 {
             crate::process::privilege::require(crate::process::privilege::Operation::LowPort)
                 .map_err(|errno| errno as i32)?;
         }
         if crate::socket::udp::with_locked_masked(self, |s| s.local.is_some()) {
             return Err(EINVAL);
         }
-        Self::reserve(self, sk, *addr, *port, false)?;
+        Self::reserve(self, sk, name.addr, name.port, false)?;
         sk.common.notify();
         Ok(())
     }
@@ -507,25 +531,17 @@ impl ProtoOps for UdpSock {
                     s.source = None;
                 });
             }
-            SockAddr::Inet { addr, port } => {
-                let dst = if *addr == ANY { [127, 0, 0, 1] } else { *addr };
-                if crate::net::is_broadcast_addr_in(&config, dst) && !sk.common.broadcast() {
-                    return Err(EACCES);
-                }
-                if !crate::net::reaches_in(&config, dst) {
-                    return Err(ENETUNREACH);
-                }
-                if !crate::net::leaves_by_in(&config, dst, sk.common.device()) {
-                    return Err(ENETUNREACH);
-                }
+            _ => {
+                let name = Name::of(sk, addr)?;
+                let bound = with_locked_masked(self, |s| s.local.map(|(bound, _)| bound.addr));
+                let local = bound.unwrap_or(Ip::any(sk.family == AF_INET6));
+                let Way { src, dst } = connect_way(&config, sk, &name, local)?;
                 self.ensure_bound(sk)?;
-                let source = crate::net::source_ip_in(&config, dst);
                 crate::socket::udp::with_locked_masked(self, |s| {
-                    s.peer = Some((dst, *port));
-                    s.source = Some(source);
+                    s.peer = Some((dst, name.port));
+                    s.source = Some(src);
                 });
             }
-            _ => return Err(EAFNOSUPPORT),
         }
         sk.common.notify();
         Ok(())
@@ -534,51 +550,44 @@ impl ProtoOps for UdpSock {
         if msg.flags & MSG_OOB != 0 {
             return Err(EOPNOTSUPP);
         }
-        if msg.data.len() > 65507 {
-            return Err(EMSGSIZE);
-        }
         // Resolve the peer, route and any existing cork in one state hold so
         // concurrent send/connect calls cannot append using a stale destination.
-        let plan = |s: &mut UdpState, config| {
-            let dest = if let Some(cork) = &s.cork {
-                (cork.dst, cork.dst_port)
-            } else {
-                match &msg.dest {
-                    Some(SockAddr::Inet { addr, port } | SockAddr::UnspecInet { addr, port }) => {
-                        if *port == 0 {
-                            return Err(EINVAL);
-                        }
-                        (*addr, *port)
-                    }
-                    Some(_) => return Err(EAFNOSUPPORT),
-                    None => s.peer.ok_or(EDESTADDRREQ)?, // EDESTADDRREQ
+        let plan = |s: &mut UdpState, config: &NetConfig| {
+            let to = if let Some(cork) = &s.cork {
+                Name::kept(cork.header.way.dst, cork.header.dst_port)
+            } else if let Some(dest) = &msg.dest {
+                let name = Name::of(sk, dest)?;
+                if name.port == 0 {
+                    return Err(EINVAL);
                 }
-            };
-            let dst = if dest.0 == ANY {
-                [127, 0, 0, 1]
+                name
             } else {
-                dest.0
+                let (addr, port) = s.peer.ok_or(EDESTADDRREQ)?;
+                Name::kept(addr, port)
             };
-            let src = source_for(&config, sk, dst, s.local_ip(), msg.flags, msg.info.as_ref())?;
-            let port = s.local.ok_or(EADDRNOTAVAIL)?.1;
+            let asked =
+                Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
+            let wildcard = Ip::any(sk.family == AF_INET6);
+            let way = way_from(config, sk, &to, s.local, s.source, wildcard, &asked)?;
+            let header = Header {
+                way,
+                src_port: s.local.ok_or(EADDRNOTAVAIL)?.1,
+                dst_port: to.port,
+                marks: marks(sk, way.dst, &msg.control6),
+            };
+            let most = payload_max(way.dst);
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
-                return Ok(SendPlan::Immediate {
-                    src,
-                    dst,
-                    src_port: port,
-                    dst_port: dest.1,
-                });
+                // Over IPv6 the error queue is told too, as Linux does, once
+                // `transmit` has refused it.
+                if msg.data.len() > most && way.dst.is_v4() {
+                    return Err(EMSGSIZE);
+                }
+                return Ok(SendPlan::Immediate(header));
             }
-            let mut fresh = UdpCork {
-                src,
-                dst,
-                src_port: port,
-                dst_port: dest.1,
-                data: Vec::new(),
-            };
+            let mut fresh = UdpCork { header, data: Vec::new() };
             let cork = s.cork.as_mut().unwrap_or(&mut fresh);
             // Linux discards an unfinished cork if the combined datagram overflows.
-            if msg.data.len() > 65507 - cork.data.len() {
+            if msg.data.len() > most - cork.data.len() {
                 s.cork = None;
                 return Err(EMSGSIZE);
             }
@@ -614,7 +623,7 @@ impl ProtoOps for UdpSock {
             }
             let config = crate::net::config();
             crate::socket::udp::with_locked_masked(self, |s| {
-                (!s.flushing_cork).then(|| plan(s, config))
+                (!s.flushing_cork).then(|| plan(s, &config))
             })
         };
         // The wait returns ENOMEM when registering this sender is refused, which
@@ -623,38 +632,17 @@ impl ProtoOps for UdpSock {
             wait_until(sk, msg.nonblock, sk.common.snd_deadline(), check)
                 .map_err(|error| if error == ENOMEM { ENOBUFS } else { error })
         })?;
-        let (src, dst, src_port, dst_port, data) = match &plan {
+        let (header, data) = match &plan {
             SendPlan::Buffered => return Ok(msg.data.len()),
-            SendPlan::Immediate {
-                src,
-                dst,
-                src_port,
-                dst_port,
-            } => (*src, *dst, *src_port, *dst_port, msg.data),
-            SendPlan::Flush { cork, .. } => (
-                cork.src,
-                cork.dst,
-                cork.src_port,
-                cork.dst_port,
-                cork.data.as_slice(),
-            ),
+            SendPlan::Immediate(header) => (*header, msg.data),
+            SendPlan::Flush { cork, .. } => (cork.header, cork.data.as_slice()),
         };
-        let result = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)
-            .and_then(|packet| {
-                crate::net::ip_output_as(
-                    src,
-                    dst,
-                    crate::net::ipv4::PROTOCOL_UDP,
-                    sk.common.ttl(),
-                    &packet,
-                    sk.common.with_opts(|o| o.pmtudisc),
-                )
-            })
-            .map_err(crate::net::TxError::errno);
+        let result = transmit(sk, &header, data).map_err(crate::net::TxError::errno);
+        let dst = header.way.dst;
         match result {
-            Ok(()) => counters::count(Mib::UdpOutDatagrams),
-            Err(ENOBUFS) => counters::count(Mib::UdpSndbufErrors),
-            Err(EMSGSIZE) => too_big(sk, (dst, dst_port), |report| {
+            Ok(()) => count(dst, Mib::UdpOutDatagrams),
+            Err(ENOBUFS) => count(dst, Mib::UdpSndbufErrors),
+            Err(EMSGSIZE) => too_big(sk, (dst, header.dst_port), |report| {
                 with_locked_masked(self, |s| report.tell(sk, &mut s.errors, s.peer.is_some()))
             }),
             Err(_) => {}
@@ -715,18 +703,17 @@ impl ProtoOps for UdpSock {
             Err(ENOTCONN)
         }
     }
-    fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
-        Ok(crate::socket::udp::with_locked_masked(self, |s| SockAddr::Inet {
-            addr: s.local_ip(),
-            port: s.local.map_or(0, |(_, p)| p),
-        }))
+    fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
+        let v6 = sk.family == AF_INET6;
+        let (addr, port) = crate::socket::udp::with_locked_masked(self, |s| {
+            (s.local_ip(Ip::any(v6)), s.local.map_or(0, |(_, port)| port))
+        });
+        Ok(named(v6, addr, port, Link::Ethernet))
     }
-    fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
-        crate::socket::udp::with_locked_masked(self, |s| {
-            s.peer
-                .map(|(addr, port)| SockAddr::Inet { addr, port })
-                .ok_or(ENOTCONN)
-        })
+    fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
+        let peer = crate::socket::udp::with_locked_masked(self, |s| s.peer);
+        let (addr, port) = peer.ok_or(ENOTCONN)?;
+        Ok(named(sk.family == AF_INET6, addr, port, Link::Ethernet))
     }
     fn poll(&self, sk: &Socket) -> u16 {
         let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
@@ -736,7 +723,7 @@ impl ProtoOps for UdpSock {
         poll_bits(sk, readable, writable, errors)
     }
     fn option_set(&self, sk: &Socket, level: i32, name: i32) {
-        if (level, name) == (IPPROTO_IP, IP_RECVERR) && !sk.common.recverr() {
+        if forgets_errors(sk, level, name) {
             crate::socket::udp::with_locked_masked(self, |s| s.errors.clear());
         }
     }
@@ -757,6 +744,54 @@ impl ProtoOps for UdpSock {
     }
 }
 
+/// The way connect(2) gives a socket at `local`.
+fn connect_way(config: &NetConfig, sk: &Socket, name: &Name, local: Ip) -> Result<Way, i32> {
+    if let Some(v4) = name.addr.as_v4() {
+        if crate::net::is_broadcast_addr_in(config, v4) && !sk.common.broadcast() {
+            return Err(EACCES);
+        }
+        if !name.addr.is_any() && !crate::net::reaches_in(config, v4) {
+            return Err(ENETUNREACH);
+        }
+    }
+    way(config, sk, name, local, &Asked::default())
+}
+
+/// The way of a send by a socket bound to `local` that connect(2) gave
+/// `source`.
+fn way_from(
+    config: &NetConfig,
+    sk: &Socket,
+    to: &Name,
+    local: Option<(Bound, u16)>,
+    source: Option<Ip>,
+    wildcard: Ip,
+    asked: &Asked,
+) -> Result<Way, i32> {
+    let bound = local.map_or(wildcard, |(bound, _)| bound.addr);
+    if !bound.is_any() {
+        return way(config, sk, to, bound, asked);
+    }
+    // A connected IPv6 socket may still send to a host of the other version.
+    let source = source.filter(|source| source.is_v4() == to.addr.is_v4());
+    way(config, sk, to, source.unwrap_or(bound), asked)
+}
+
+/// Give a datagram to IP.
+fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net::TxError> {
+    let Header { way: Way { src, dst }, src_port, dst_port, marks } = *header;
+    if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
+        let packet = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)?;
+        let mode = sk.common.with_opts(|o| o.pmtudisc);
+        let protocol = crate::net::ipv4::PROTOCOL_UDP;
+        return crate::net::ip_output_as(src, dst, protocol, marks.hop_limit, &packet, mode);
+    }
+    let (src, dst) = (&src.as_v6(), &dst.as_v6());
+    let packet = crate::net::udp::try_build_udp6_packet(src, dst, src_port, dst_port, data)?;
+    let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
+    inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
+}
+
 /// Upgrade and drop socket references outside the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     with_registry(|registry| {
@@ -766,10 +801,16 @@ pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
         Ok(sockets)
     })
 }
+/// A socket's row in /proc/net/udp: its ends, the bytes corked, and the bytes
+/// received.
+pub type Row = ((Ip, u16), Option<(Ip, u16)>, usize, usize);
+
 impl UdpSock {
-    pub fn endpoints(&self) -> Option<(([u8; 4], u16), Option<([u8; 4], u16)>, usize, usize)> {
+    pub fn endpoints(&self) -> Option<Row> {
         with_locked_masked(self, |s| {
-            Some(((s.local_ip(), s.local?.1), s.peer, s.cork.as_ref().map_or(0, |c| c.data.len()), s.rx.bytes()))
+            let (bound, port) = s.local?;
+            let corked = s.cork.as_ref().map_or(0, |cork| cork.data.len());
+            Some(((s.local_ip(bound.addr), port), s.peer, corked, s.rx.bytes()))
         })
     }
 }

@@ -8,6 +8,11 @@ const SECRET: [u8; ISN_SECRET_LEN] = [0x5a; ISN_SECRET_LEN];
 const LOCAL: [u8; 4] = [10, 0, 2, 15];
 const REMOTE: [u8; 4] = [10, 0, 2, 2];
 
+/// The 4-tuple as `net/flow.rs` writes it.
+pub fn tuple(local: [u8; 4], local_port: u16, remote: [u8; 4], remote_port: u16) -> Vec<u8> {
+    [&local[..], &local_port.to_be_bytes(), &remote, &remote_port.to_be_bytes()].concat()
+}
+
 /// A fixed pseudorandom sequence standing in for the kernel pool.
 fn splitmix(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -20,18 +25,18 @@ fn splitmix(state: &mut u64) -> u64 {
 #[test]
 fn isns_differ_across_four_tuples_at_the_same_instant() {
     let now = 7_000_000;
-    let base = isn(&SECRET, LOCAL, 40000, REMOTE, 22, now);
+    let base = isn(&SECRET, &tuple(LOCAL, 40000, REMOTE, 22), now);
     // Each field of the 4-tuple, and the key, changes the result.
-    assert_ne!(base, isn(&SECRET, [10, 0, 2, 16], 40000, REMOTE, 22, now));
-    assert_ne!(base, isn(&SECRET, LOCAL, 40001, REMOTE, 22, now));
-    assert_ne!(base, isn(&SECRET, LOCAL, 40000, [10, 0, 2, 3], 22, now));
-    assert_ne!(base, isn(&SECRET, LOCAL, 40000, REMOTE, 23, now));
-    assert_ne!(base, isn(&[0xa5; ISN_SECRET_LEN], LOCAL, 40000, REMOTE, 22, now));
+    assert_ne!(base, isn(&SECRET, &tuple([10, 0, 2, 16], 40000, REMOTE, 22), now));
+    assert_ne!(base, isn(&SECRET, &tuple(LOCAL, 40001, REMOTE, 22), now));
+    assert_ne!(base, isn(&SECRET, &tuple(LOCAL, 40000, [10, 0, 2, 3], 22), now));
+    assert_ne!(base, isn(&SECRET, &tuple(LOCAL, 40000, REMOTE, 23), now));
+    assert_ne!(base, isn(&[0xa5; ISN_SECRET_LEN], &tuple(LOCAL, 40000, REMOTE, 22), now));
 
     // 4096 connections opened at once from consecutive ports: the 4096 ISNs
     // are distinct, and the steps between neighbours vary (the counter this
     // replaced advanced by 64,000 per connection).
-    let isns: Vec<u32> = (0..4096u16).map(|n| isn(&SECRET, LOCAL, 32768 + n, REMOTE, 80, now)).collect();
+    let isns: Vec<u32> = (0..4096u16).map(|n| isn(&SECRET, &tuple(LOCAL, 32768 + n, REMOTE, 80), now)).collect();
     assert_eq!(isns.iter().collect::<BTreeSet<_>>().len(), isns.len());
     let steps: BTreeSet<u32> = isns.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
     assert!(steps.len() > 4000, "only {} distinct steps between neighbours", steps.len());
@@ -39,7 +44,7 @@ fn isns_differ_across_four_tuples_at_the_same_instant() {
 
 #[test]
 fn an_isn_advances_with_the_four_microsecond_clock_for_one_four_tuple() {
-    let at = |us: u64| isn(&SECRET, LOCAL, 40000, REMOTE, 22, us);
+    let at = |us: u64| isn(&SECRET, &tuple(LOCAL, 40000, REMOTE, 22), us);
     let start = 1_000_000u64;
     let first = at(start);
     // RFC 6528 section 3: M is a timer that ticks once per 4 microseconds.

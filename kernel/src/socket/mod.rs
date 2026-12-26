@@ -3,6 +3,7 @@
 //! Provides socket management and networking infrastructure.
 
 pub mod addr;
+pub(crate) mod addr6;
 pub mod control;
 pub mod datagram;
 pub mod icmp;
