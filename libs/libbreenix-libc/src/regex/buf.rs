@@ -56,6 +56,12 @@ impl<T: Copy> Buf<T> {
         true
     }
 
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        let v = *self.as_slice().last()?;
+        self.len -= 1;
+        Some(v)
+    }
+
     /// Insert `v` at `at`, moving the elements after it up by one.
     pub(crate) fn insert(&mut self, at: usize, v: T) -> bool {
         if !self.reserve(1) {

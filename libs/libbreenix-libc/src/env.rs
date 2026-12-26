@@ -7,6 +7,10 @@
 //! allocated is freed once it is replaced or removed, which invalidates a pointer `getenv`
 //! returned for it, as XSH getenv permits; a `putenv` string is never freed here.
 //!
+//! A program may assign another list to `environ` and put the old one back later (XBD 8.1).
+//! So once `environ` is not the array allocated here, that array and the strings in it are
+//! the program's: they are neither changed nor freed again.
+//!
 //! None of these functions is required to be thread-safe (XSH 2.9.1). Rust std serializes
 //! its own calls with its environment lock.
 
@@ -87,15 +91,25 @@ unsafe fn find(name: &[u8]) -> Option<usize> {
     }
 }
 
+/// Give up the array and its strings if the program replaced `environ`.
+unsafe fn disown_replaced() {
+    if environ != OWNED {
+        OWNED = null_mut();
+        OWNED_CAP = 0;
+        ALLOCATED_LEN = 0;
+    }
+}
+
 /// Make `environ` an array owned here with room for `extra` more entries. Sets ENOMEM and
 /// returns false when no memory is left; `environ` is then unchanged.
 unsafe fn own(extra: usize) -> bool {
+    disown_replaced();
     let n = count();
     let Some(need) = n.checked_add(extra).and_then(|v| v.checked_add(1)) else {
         set_errno(ENOMEM);
         return false;
     };
-    if environ == OWNED && !OWNED.is_null() && need <= OWNED_CAP {
+    if !OWNED.is_null() && need <= OWNED_CAP {
         return true;
     }
     let cap = need.max(n.saturating_mul(2)).max(16);
@@ -337,6 +351,7 @@ pub unsafe extern "C" fn putenv(string: *mut u8) -> i32 {
 /// clearenv - remove every definition (a Linux and BSD extension).
 #[no_mangle]
 pub unsafe extern "C" fn clearenv() -> i32 {
+    disown_replaced();
     for i in 0..ALLOCATED_LEN {
         free(*ALLOCATED.add(i));
     }

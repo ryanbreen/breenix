@@ -54,7 +54,7 @@ fn main() {
                     Ok(n) => {
                         let iter = DirentIter::new(&buf, n);
                         for entry in iter {
-                            if let Some(name) = unsafe { entry.name_str() } {
+                            if let Some(name) = entry.name_str() {
                                 if name == "file1.txt" {
                                     found_file1 = true;
                                 }

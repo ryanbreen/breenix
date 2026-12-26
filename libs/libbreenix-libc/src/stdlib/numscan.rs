@@ -333,8 +333,7 @@ fn scan_hex(f: &mut Field, neg: bool, fmt: &Format, mode: floatconv::Round) -> O
 }
 
 fn scan_decimal(f: &mut Field, neg: bool, had_zero: bool, fmt: &Format, mode: floatconv::Round) -> Option<Converted> {
-    let mut digits = [0u8; MAX_DIGITS];
-    let mut n = 0;
+    let mut digits = floatconv::Digits::new();
     let mut e10 = 0i64;
     let mut sticky = false;
     let mut any = had_zero;
@@ -349,14 +348,13 @@ fn scan_decimal(f: &mut Field, neg: bool, had_zero: bool, fmt: &Format, mode: fl
                 f.bump();
                 any = true;
                 let d = digit_value(c) as u8;
-                if n == 0 && d == 0 {
+                if digits.len() == 0 && d == 0 {
                     // A leading zero only moves the point.
                     if point {
                         e10 -= 1;
                     }
-                } else if n < MAX_DIGITS {
-                    digits[n] = d;
-                    n += 1;
+                } else if digits.len() < MAX_DIGITS {
+                    digits.push(d);
                     if point {
                         e10 -= 1;
                     }
@@ -384,7 +382,7 @@ fn scan_decimal(f: &mut Field, neg: bool, had_zero: bool, fmt: &Format, mode: fl
             }
         }
     }
-    Some(floatconv::from_decimal(neg, &digits[..n], e10, sticky, fmt, mode))
+    Some(floatconv::from_decimal(neg, &mut digits, e10, sticky, fmt, mode))
 }
 
 pub(crate) fn scan_f64(s: &mut dyn Chars, width: usize) -> Option<FloatScan> {

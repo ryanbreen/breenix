@@ -347,6 +347,28 @@ static const char *env_fork_inherits(void) {
     return PASS;
 }
 
+static const char *environ_put_back(void) {
+    char *other[] = { "X=1", NULL };
+    void *reused[64];
+    CHECK(setenv("KEPT", "first", 1) == 0, "setenv failed");
+    char **first = environ;
+    environ = other;
+    CHECK(setenv("ADDED", "second", 1) == 0, "setenv in the other list failed");
+    EXPECT_STR("getenv(\"KEPT\") in the other list", getenv("KEPT"), NULL);
+    /* Write over whatever setenv freed. */
+    for (int i = 0; i < 64; i++) {
+        reused[i] = malloc(16 + 16 * (size_t)i);
+        CHECK(reused[i] != NULL, "malloc failed");
+        __builtin_memset(reused[i], 'A', 16 + 16 * (size_t)i);
+    }
+    environ = first;
+    EXPECT_STR("getenv(\"KEPT\") in the first list", getenv("KEPT"), "first");
+    EXPECT_STR("getenv(\"ADDED\") in the first list", getenv("ADDED"), NULL);
+    for (int i = 0; i < 64; i++)
+        free(reused[i]);
+    return PASS;
+}
+
 const struct libc_case libc_cases[] = {
     { "getopt-initial", getopt_initial },
     { "getopt-flags", getopt_flags },
@@ -379,5 +401,6 @@ const struct libc_case libc_cases[] = {
     { "putenv-replaces", putenv_replaces },
     { "setenv-environ", setenv_environ },
     { "env-fork-inherits", env_fork_inherits },
+    { "environ-put-back", environ_put_back },
     { 0, 0 },
 };

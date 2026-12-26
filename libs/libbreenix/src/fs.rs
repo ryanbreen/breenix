@@ -564,20 +564,16 @@ pub const DT_LNK: u8 = 10;
 /// Socket
 pub const DT_SOCK: u8 = 12;
 
-/// Linux dirent64 structure for getdents64 syscall.
+/// One directory entry of a getdents64 reply.
 ///
-/// This is a variable-length structure. The d_name field is variable
-/// length and null-terminated. d_reclen is the total size including
-/// padding for 8-byte alignment.
-///
-/// Memory layout:
+/// The kernel writes each as a variable-length record:
 /// - offset 0: d_ino (u64) - inode number
 /// - offset 8: d_off (i64) - offset to next entry
-/// - offset 16: d_reclen (u16) - length of this entry
+/// - offset 16: d_reclen (u16) - length of this record, padded to 8 bytes
 /// - offset 18: d_type (u8) - file type
 /// - offset 19: d_name[...] - null-terminated filename
-#[repr(C)]
-pub struct Dirent64 {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dirent64<'a> {
     /// Inode number
     pub d_ino: u64,
     /// Offset to next dirent (position cookie)
@@ -586,32 +582,35 @@ pub struct Dirent64 {
     pub d_reclen: u16,
     /// File type (DT_*)
     pub d_type: u8,
-    // d_name follows (variable length, null-terminated)
+    name: &'a [u8],
 }
 
-impl Dirent64 {
+impl<'a> Dirent64<'a> {
+    /// The first record of `bytes`; `None` when it is cut short or its name does not end.
+    fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let (d_ino, rest) = bytes.split_first_chunk()?;
+        let (d_off, rest) = rest.split_first_chunk()?;
+        let (d_reclen, _) = rest.split_first_chunk()?;
+        let d_reclen = u16::from_ne_bytes(*d_reclen);
+        let record = bytes.get(..d_reclen as usize)?;
+        let name = record.get(19..)?;
+        Some(Self {
+            d_ino: u64::from_ne_bytes(*d_ino),
+            d_off: i64::from_ne_bytes(*d_off),
+            d_reclen,
+            d_type: record[18],
+            name: &name[..name.iter().position(|b| *b == 0)?],
+        })
+    }
+
     /// Get the name of this directory entry.
-    ///
-    /// # Safety
-    /// The caller must ensure that the Dirent64 is part of a valid
-    /// buffer returned by getdents64, and that the d_reclen field
-    /// is valid.
-    pub unsafe fn name(&self) -> &[u8] {
-        let name_ptr = (self as *const Self as *const u8).add(19);
-        // Find null terminator
-        let mut len = 0;
-        while *name_ptr.add(len) != 0 {
-            len += 1;
-        }
-        core::slice::from_raw_parts(name_ptr, len)
+    pub fn name(&self) -> &'a [u8] {
+        self.name
     }
 
     /// Get the name as a str if valid UTF-8.
-    ///
-    /// # Safety
-    /// Same requirements as `name()`.
-    pub unsafe fn name_str(&self) -> Option<&str> {
-        core::str::from_utf8(self.name()).ok()
+    pub fn name_str(&self) -> Option<&'a str> {
+        core::str::from_utf8(self.name).ok()
     }
 }
 
@@ -721,28 +720,11 @@ impl<'a> DirentIter<'a> {
 }
 
 impl<'a> Iterator for DirentIter<'a> {
-    type Item = &'a Dirent64;
+    type Item = Dirent64<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.offset >= self.buf.len() {
-            return None;
-        }
-
-        // Check if we have enough bytes for the header
-        if self.offset + 19 > self.buf.len() {
-            return None;
-        }
-
-        let entry_ptr = self.buf[self.offset..].as_ptr() as *const Dirent64;
-        let entry = unsafe { &*entry_ptr };
-
-        // Validate d_reclen
-        let reclen = entry.d_reclen as usize;
-        if reclen == 0 || self.offset + reclen > self.buf.len() {
-            return None;
-        }
-
-        self.offset += reclen;
+        let entry = Dirent64::parse(&self.buf[self.offset..])?;
+        self.offset += entry.d_reclen as usize;
         Some(entry)
     }
 }
@@ -1100,5 +1082,30 @@ impl File {
     /// Release the fd without closing it.
     pub fn into_raw_fd(self) -> Fd {
         self.0.into_raw()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    #[test]
+    fn directory_records_at_any_address_end_where_the_buffer_does() {
+        // The first byte puts the record at an odd address.
+        let mut bytes = [0u8; 1 + 24 + 24];
+        for (start, name) in [(1, b"ab"), (25, b"cd")] {
+            bytes[start] = 7;
+            bytes[start + 16] = 24;
+            bytes[start + 18] = DT_REG;
+            bytes[start + 19..start + 21].copy_from_slice(name);
+        }
+        let names = |b: &[u8]| DirentIter::new(b, b.len()).map(|e| e.name().to_vec()).collect::<Vec<_>>();
+        assert_eq!(names(&bytes[1..]), [b"ab", b"cd"]);
+        // Cut inside the second record, and a name without its NUL.
+        assert_eq!(names(&bytes[1..48]), [b"ab"]);
+        bytes[44..].fill(b'x');
+        assert_eq!(names(&bytes[1..]), [b"ab"]);
     }
 }

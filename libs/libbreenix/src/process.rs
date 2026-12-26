@@ -160,6 +160,17 @@ pub fn fork() -> Result<ForkResult, Error> {
     }
 }
 
+/// `path` as the kernel takes it. The kernel reads up to the closing NUL, so a path
+/// without one is refused (EINVAL) before the kernel could read past the slice.
+#[inline]
+fn c_path(path: &[u8]) -> Result<u64, Error> {
+    if path.last() == Some(&0) {
+        Ok(path.as_ptr() as u64)
+    } else {
+        Err(crate::errno::Errno::EINVAL.into())
+    }
+}
+
 /// Replace the current process image with a new program (no arguments).
 ///
 /// Note: Currently only supports embedded binaries, not filesystem loading.
@@ -171,16 +182,14 @@ pub fn fork() -> Result<ForkResult, Error> {
 /// # Returns
 /// This function should not return on success. On error, returns `Err(Error)`.
 ///
-/// # Safety
-/// The path MUST be a null-terminated byte slice. Rust &str is NOT null-terminated.
+/// A path without its closing NUL is refused with EINVAL. Rust &str is NOT null-terminated.
 /// Use: `exec(b"program_name\0")` instead of `exec("program_name")`
 #[inline]
 pub fn exec(path: &[u8]) -> Result<core::convert::Infallible, Error> {
-    // Verify path is null-terminated
-    debug_assert!(path.last() == Some(&0), "exec path must be null-terminated");
+    let path = c_path(path)?;
     // Pass null argv - kernel will use program name as argv[0]
     let ret = unsafe {
-        raw::syscall3(nr::EXEC, path.as_ptr() as u64, 0, inherited_environment() as u64)
+        raw::syscall3(nr::EXEC, path, 0, inherited_environment() as u64)
     };
     // exec only returns on error
     Err(Error::from_syscall(ret as i64).unwrap_err())
@@ -215,9 +224,9 @@ pub fn exec(path: &[u8]) -> Result<core::convert::Infallible, Error> {
 /// This function should not return on success. On error, returns `Err(Error)`.
 #[inline]
 pub fn execv(path: &[u8], argv: *const *const u8) -> Result<core::convert::Infallible, Error> {
-    debug_assert!(path.last() == Some(&0), "execv path must be null-terminated");
+    let path = c_path(path)?;
     let ret = unsafe {
-        raw::syscall3(nr::EXEC, path.as_ptr() as u64, argv as u64, inherited_environment() as u64)
+        raw::syscall3(nr::EXEC, path, argv as u64, inherited_environment() as u64)
     };
     // exec only returns on error
     Err(Error::from_syscall(ret as i64).unwrap_err())
@@ -227,8 +236,8 @@ pub fn execv(path: &[u8], argv: *const *const u8) -> Result<core::convert::Infal
 /// end with a null pointer and their strings must be NUL-terminated.
 #[inline]
 pub fn execve(path: &[u8], argv: *const *const u8, envp: *const *const u8) -> Result<core::convert::Infallible, Error> {
-    debug_assert!(path.last() == Some(&0), "execve path must be null-terminated");
-    let ret = unsafe { raw::syscall3(nr::EXEC, path.as_ptr() as u64, argv as u64, envp as u64) };
+    let path = c_path(path)?;
+    let ret = unsafe { raw::syscall3(nr::EXEC, path, argv as u64, envp as u64) };
     Err(Error::from_syscall(ret as i64).unwrap_err())
 }
 
@@ -256,9 +265,9 @@ fn inherited_environment() -> *const *const u8 {
 /// `Ok(child_pid)` on success, `Err(Error)` on failure.
 #[inline]
 pub fn spawn(path: &[u8]) -> Result<Pid, Error> {
-    debug_assert!(path.last() == Some(&0), "spawn path must be null-terminated");
+    let path = c_path(path)?;
     let ret = unsafe {
-        raw::syscall3(nr::SPAWN, path.as_ptr() as u64, 0, inherited_environment() as u64)
+        raw::syscall3(nr::SPAWN, path, 0, inherited_environment() as u64)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }
@@ -272,9 +281,9 @@ pub fn spawn(path: &[u8]) -> Result<Pid, Error> {
 /// * `argv` - Null-terminated array of string pointers
 #[inline]
 pub fn spawnv(path: &[u8], argv: *const *const u8) -> Result<Pid, Error> {
-    debug_assert!(path.last() == Some(&0), "spawnv path must be null-terminated");
+    let path = c_path(path)?;
     let ret = unsafe {
-        raw::syscall3(nr::SPAWN, path.as_ptr() as u64, argv as u64, inherited_environment() as u64)
+        raw::syscall3(nr::SPAWN, path, argv as u64, inherited_environment() as u64)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }
@@ -504,8 +513,7 @@ pub fn getcwd(buf: &mut [u8]) -> Result<usize, Error> {
 /// * EACCES - Permission denied
 #[inline]
 pub fn chdir(path: &[u8]) -> Result<(), Error> {
-    debug_assert!(path.last() == Some(&0), "chdir path must be null-terminated");
-    let ret = unsafe { raw::syscall1(nr::CHDIR, path.as_ptr() as u64) };
+    let ret = unsafe { raw::syscall1(nr::CHDIR, c_path(path)?) };
     Error::from_syscall(ret as i64).map(|_| ())
 }
 
@@ -519,4 +527,17 @@ pub fn chdir(path: &[u8]) -> Result<(), Error> {
 pub fn fchdir(fd: Fd) -> Result<(), Error> {
     let ret = unsafe { raw::syscall1(nr::FCHDIR, fd.raw()) };
     Error::from_syscall(ret as i64).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chdir;
+    use crate::{errno::Errno, error::Error};
+
+    #[test]
+    fn a_path_without_its_nul_is_refused() {
+        assert!(matches!(chdir(b"/"), Err(Error::Os(Errno::EINVAL))));
+        assert!(matches!(chdir(b""), Err(Error::Os(Errno::EINVAL))));
+        assert!(chdir(b"/\0").is_ok());
+    }
 }

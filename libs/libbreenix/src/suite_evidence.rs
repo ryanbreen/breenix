@@ -11,10 +11,7 @@ pub(super) fn syscall_result(stage: &str, ret: i64) -> Result<u64, String> {
     if ret >= 0 { return Ok(ret as u64); }
     let number = ret.unsigned_abs();
     let known = libbreenix::Errno::from_raw(number as i64);
-    let name = if number == 113 {
-        // The syscall ABI has EHOSTUNREACH even though Errno lacks that variant.
-        "ehostunreach".into()
-    } else if known as u64 == number {
+    let name = if known as u64 == number {
         format!("{known:?}").to_ascii_lowercase()
     } else {
         format!("errno-{number}")
