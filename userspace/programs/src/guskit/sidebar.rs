@@ -54,8 +54,19 @@ impl Sidebar {
     /// Show those in `r`; returns whether anything changed.
     pub fn show(&mut self, rows: Vec<Row>, r: Rect, theme: &Theme) -> bool {
         if rows == self.rows { return false; }
+        let front = |rows: &[Row]| rows.iter().find_map(|row| match row.item { Item::Drawing { place, shown: true, .. } => Some(place), _ => None });
+        let (before, after) = (front(&self.rows), front(&rows));
         self.rows = rows;
         self.lay_out(r, theme);
+        // Another drawing in front comes into view, with the name that it is the first below, and else the rows stay
+        // where the user has them.
+        let at = self.rows.iter().position(|row| matches!(row.item, Item::Drawing { shown: true, .. })).filter(|_| before != after);
+        if let Some(i) = at {
+            let places = self.places_in(Rect::new(0, 0, self.scroll.view().w, 0), theme);
+            let top = if i > 0 && self.rows[i - 1].item == Item::Member { places[i - 1].y - theme.space.m } else { places[i].y };
+            self.scroll.reveal(Rect::new(0, top, 1, places[i].bottom() - top));
+            self.look_under(r, theme);
+        }
         true
     }
     /// The rows have `r` from now on. They stay scrolled as far as they reach.
@@ -244,6 +255,17 @@ mod tests {
         assert!(sidebar.at(r, at.x + 5, 10, theme).is_none());
         let nodes = sidebar.nodes(r, theme);
         assert!(nodes.iter().any(|n| n.key == "sidebar/scroll") && nodes.iter().find(|n| n.key == "drawing-0-1").is_some_and(|n| n.clip[3] == 0));
+        // The drawing that comes to the front is in view, and who looks at it moves nothing.
+        let front = |i: usize, faces: Vec<Face>| { let mut rows = rows.clone(); rows[i].item = Item::Drawing { place: (i / 2, 1), faces, shown: true }; rows };
+        sidebar.show(front(1, Vec::new()), r, theme);
+        let places = sidebar.places(r, theme);
+        assert!(places[0].y >= r.y && places[0].y < places[1].y && places[1].bottom() <= r.bottom());
+        sidebar.wheel(r, -5, theme);
+        let down = sidebar.scroll.offset();
+        sidebar.show(front(1, vec![Face { name: "Sam".into(), color: [0; 3] }]), r, theme);
+        assert_eq!(sidebar.scroll.offset(), down);
+        sidebar.show(front(31, Vec::new()), r, theme);
+        assert!(inside(&sidebar).y > r.y && inside(&sidebar).bottom() <= r.bottom());
         // A drag of the thumb goes back to the first, and rows that fit leave nothing scrolled.
         let bar = r.right() - 5;
         for (x, y, now, before) in [(bar, r.bottom() - 10, 1, 0), (bar, r.y - 500, 1, 1), (bar, r.y - 500, 0, 1)] { assert!(sidebar.slide(&InputState::from_raw(x, y, now, before, 0)).0); }
