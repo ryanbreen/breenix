@@ -1,5 +1,5 @@
 //! Restoration oracle: exact static pixels and a complete serial-derived live heading.
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
+use console_font::{FontWeight, RasterHeight};
 
 /// Independent reconstruction from producer timestamps and raw suite records.
 pub struct Heading {
@@ -75,7 +75,7 @@ pub fn compare(before: &[u8], after: &[u8], width: usize, height: usize, heading
     // Reconstruct the entire band, including blank pixels after the clipped text.
     // Panel refreshes use a 250 ms interval; allow 50 ms for tick resolution
     // and sampling around that publication. A delayed scanner cannot reset START.
-    let glyph_width = get_raster_width(FontWeight::Regular, font);
+    let glyph_width = font.width();
     for (pixels, (first, last)) in [before, after].into_iter().zip(samples) {
         if first > last { return Err("screen sample times are reversed".into()); }
         let elapsed = |now: u64| heading.done_ms.unwrap_or(now).saturating_sub(heading.started_ms) / 1000;
@@ -83,12 +83,11 @@ pub fn compare(before: &[u8], after: &[u8], width: usize, height: usize, heading
         let high = elapsed(last);
         let matches = (low..=high).any(|seconds| {
             let glyphs: Vec<_> = heading.text(seconds).chars()
-                .map(|ch| get_raster(ch, FontWeight::Regular, font)).collect();
+                .map(|ch| console_font::glyph(ch, FontWeight::Regular, font)).collect();
             (0..rows).all(|dy| (0..span).all(|dx| {
                 let (gx, gy) = (dx / scale, dy / scale);
                 let coverage = glyphs.get(gx / glyph_width).and_then(|g| g.as_ref())
-                    .and_then(|g| g.raster().get(gy))
-                    .and_then(|row| row.get(gx % glyph_width)).copied().unwrap_or(0);
+                    .map_or(0, |g| g.coverage(gx % glyph_width, gy));
                 let a = u32::from(coverage);
                 let rgb: [u8;3] = core::array::from_fn(|c| {
                     (([214,225,244][c] * a + [12,19,31][c] * (255-a) + 127) / 255) as u8

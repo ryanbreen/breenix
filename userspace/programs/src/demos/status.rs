@@ -1,5 +1,5 @@
 use libbui::tree::{Flag, Node, Role, Tree};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 use crate::scene::Area;
 

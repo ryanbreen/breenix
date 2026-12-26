@@ -91,7 +91,7 @@ pub fn expect_roles_keys(tree: &Tree, scale: u32) -> Result<(), String> {
     Ok(())
 }
 pub fn expect_names_values(tree: &Tree, scripted: bool) -> Result<(), String> {
-    use serde_json::json;
+    use libjson::json;
     for (key, name, value) in [
         ("entry", "", json!(if scripted { "hi" } else { "" })),
         ("submit", "Submit", json!(null)),
@@ -217,7 +217,7 @@ pub fn expect_terminal(tree: &Tree, scale: u32) -> Result<(), String> {
         "terminal",
         "value",
         &n.value,
-        &serde_json::json!({
+        &libjson::json!({
             "rows": [
                 "PASS",
                 "grid"
@@ -498,7 +498,7 @@ mod guest {
                             "root",
                             "value",
                             &tree.root.value,
-                            &serde_json::json!({"submissions":0,"menu_action":0}),
+                            &libjson::json!({"submissions":0,"menu_action":0}),
                         )
                     })
                 }
@@ -536,10 +536,10 @@ mod guest {
                     app.wait(|t| state(t, "submit", Flag::Pressed, false))
                 }
                 8 => {
-                    app.wait(|t| equal("entry", "value", &node(t, "entry")?.value, &serde_json::json!("")))?;
+                    app.wait(|t| equal("entry", "value", &node(t, "entry")?.value, &libjson::json!("")))?;
                     app.click(30, 55)?;
                     for key in [35, 23] { app.session.raw_press(key)?; app.session.raw_release(key)?; }
-                    app.wait(|t| equal("entry", "value", &node(t, "entry")?.value, &serde_json::json!("hi")))
+                    app.wait(|t| equal("entry", "value", &node(t, "entry")?.value, &libjson::json!("hi")))
                 }
                 9 => {
                     app.wait(|t| expect_hidden(t, 0, scale))?;

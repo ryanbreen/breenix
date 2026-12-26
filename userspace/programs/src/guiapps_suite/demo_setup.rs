@@ -7,7 +7,7 @@ pub(super) const DEMOS: [(&[u8], &str); 6] = [
     (b"/usr/bin/biconkit", "Breenix Icon Kit"),
 ];
 
-pub(super) fn resize_target(value: &serde_json::Value) -> Result<(u32, u32), &'static str> {
+pub(super) fn resize_target(value: &libjson::Value) -> Result<(u32, u32), &'static str> {
     let scale = if value["demo"] == "biconkit" {
         match value["uiScale"].as_u64() {
             Some(s @ (1 | 2)) => s as u32,

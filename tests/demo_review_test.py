@@ -66,7 +66,7 @@ class Review(unittest.TestCase):
 let n=s.tree().children.len();assert!(n>=200,"{{n}} particles");
 let mut fb=surface::Surface::default();fb.batch(|fb|s.draw(fb));assert!(fb.submissions<=2,"{{}} submits for {{n}} particles",fb.submissions);}}
 '''
-        result = self.execute(code, ('libbui', 'serde_json'))
+        result = self.execute(code, ('libbui', 'libjson'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def assert_reported(self, result):

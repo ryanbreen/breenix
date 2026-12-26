@@ -33,10 +33,6 @@ path = "src/manager/main.rs"
 test = false
 bench = false
 
-[dependencies]
-# The kernel's screen console font (kernel/src/console/raster.rs), so the menu reads like the console.
-noto-sans-mono-bitmap = { version = "=0.3.2", default-features = false, features = ["size_20", "regular", "unicode-basic-latin"] }
-
 # The shared BreenFS CRC-32C source checks the kernel's target and profiling feature.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("profile"))'] }

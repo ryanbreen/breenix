@@ -15,8 +15,8 @@ name="console-restore-check"
 version="0.1.0"
 edition="2021"
 [dependencies]
-noto-sans-mono-bitmap={version="0.3",default-features=false,features=["size_16","size_20","size_24","size_32","regular","bold","unicode-basic-latin","unicode-latin-1-supplement","unicode-latin-extended-a","unicode-specials"]}
-''')
+console-font={path="@ROOT@/libs/console-font"}
+'''.replace('@ROOT@', str(root)))
     modules = f'extern crate alloc;\n#[path="{subject}"] mod subject;\n'
     for name in ['boxdraw', 'grid', 'status', 'raster', 'ribbon', 'panel']:
         modules += f'#[path="{root}/kernel/src/console/{name}.rs"] pub mod {name};\n'

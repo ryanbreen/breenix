@@ -72,6 +72,7 @@ impl App {
     fn draw_text_marks(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
     fn draw_corners(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
     fn place_all(&mut self)->bool {true}
+    fn sheet_nodes(&self)->Vec<libbui::tree::Node> {Vec::new()}
     fn corner_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn write_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn pull_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
@@ -123,7 +124,8 @@ libbui = {{ path = "{ROOT / 'libs/libbui'}" }}
 libgfx = {{ path = "{ROOT / 'libs/libgfx'}" }}
 libbreenix = {{ path = "{ROOT / 'libs/libbreenix'}" }}
 libpixcheck = {{ path = "{ROOT / 'libs/libpixcheck'}" }}
-serde_json = "=1.0.154"
+libjson = {{ path = "{ROOT / 'libs/libjson'}" }}
+serde_json = {{ package = "libjson-old-name", path = "{ROOT / 'libs/libjson/old-name'}" }}
 ''')
             env = dict(os.environ, CARGO_BUILD_JOBS='4',
                        CARGO_TARGET_DIR=str(ROOT / 'tools/ui-host-tests/target'), RUSTFLAGS='-Dwarnings')

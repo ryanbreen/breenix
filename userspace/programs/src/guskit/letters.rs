@@ -1,8 +1,8 @@
 //! A text's letters: where each stands, and how much of each pixel of the canvas they cover. The
 //! machine that writes a text does this, and sends what comes of it (`libcollab::coverage`), so the
 //! others need none of its fonts and get the same picture.
-use super::Clip;
-use libcollab::coverage::FULL;
+use super::{canvas::textures::Paint, Clip};
+use libcollab::{coverage::{self, FULL}, wire::DrawOp};
 use libfont::{crossings::Crossings, Font, GlyphLayout};
 use std::collections::BTreeMap;
 
@@ -126,5 +126,26 @@ impl Setting {
         Some((area, levels))
     }
 }
+/// What it takes to paint an area of the canvas as far as `levels` say, a part at a time where it is much. The
+/// session gives each its gesture as it leaves.
+pub fn ops(area: Clip, levels: &[u8], paint: Paint) -> Vec<DrawOp> {
+    let width = area.w as usize;
+    let (mut ops, mut rest) = (Vec::new(), vec![(0, area.h as usize)]);
+    while let Some((from, to)) = rest.pop() {
+        let coverage = coverage::pack(&levels[from * width..to * width]);
+        if coverage.len() > coverage::MAX_BYTES && to - from > 1 {
+            let middle = (from + to) / 2;
+            rest.extend([(middle, to), (from, middle)]);
+            continue;
+        }
+        ops.push(DrawOp::Letters {
+            gesture: 0, texture: paint.texture, color: paint.color,
+            x: area.x as i16, y: (area.y + from as i32) as i16, width: width as u16, height: (to - from) as u16, coverage: coverage.into(),
+        });
+    }
+    ops
+}
+/// How many bytes of coverage they carry.
+pub fn sent(ops: &[DrawOp]) -> usize { ops.iter().map(|op| if let DrawOp::Letters { coverage, .. } = op { coverage.len() } else { 0 }).sum() }
 /// The letters drawn so far in one size, by their font and glyph.
 pub type Glyphs = BTreeMap<(usize, u16), Option<Glyph>>;

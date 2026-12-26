@@ -39,11 +39,13 @@ libsmb = { path = "../../libs/libsmb" }
 ufs-abi = { path = "../../libs/ufs-abi" }
 libvt = { path = "../../libs/libvt" }
 libclipboard = { path = "../../libs/libclipboard" }
-serde_json = { version = "=1.0.154", default-features = false, features = ["alloc"] }
+libjson = { path = "../../libs/libjson" }
+# For Gus Kit alone, until its sources say libjson.
+serde_json = { package = "libjson-old-name", path = "../../libs/libjson/old-name" }
 libpixcheck = { path = "../../libs/libpixcheck" }
 libuitest = { path = "../../libs/libuitest" }
-# The 16 px bitmap font libgfx draws; suite-breengel reads its rasters as the reference cells.
-noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["size_16", "size_20", "size_24", "size_32", "regular", "bold", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-specials"] }
+# The font that libgfx draws; suite-breengel reads its cells as the reference.
+console-font = { path = "../../libs/console-font" }
 bgl = { path = "../../libs/bgl" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 breenix-suite = { path = "../../libs/libbreenix/suite" }

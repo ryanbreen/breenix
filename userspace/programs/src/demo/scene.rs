@@ -191,7 +191,7 @@ impl Scene for Demo {
     }
     fn tree(&self) -> Tree {
         let (cx, cy) = self.center();
-        let plain = |bounds: [i32; 4]| status::Object { bounds: bounds.map(i64::from), value: serde_json::json!({}) };
+        let plain = |bounds: [i32; 4]| status::Object { bounds: bounds.map(i64::from), value: libjson::json!({}) };
         let lines = (0..LINES).map(|i| {
             let (x, y) = self.spoke(i, 1);
             plain([cx.min(x), cy.min(y), (cx - x).abs() + 1, (cy - y).abs() + 1])
@@ -202,7 +202,7 @@ impl Scene for Demo {
         });
         let balls = self.balls.iter().map(|b| status::Object {
             bounds: [b.x - b.radius, b.y - b.radius, b.radius * 2 + 1, b.radius * 2 + 1].map(i64::from),
-            value: serde_json::json!({"vx": b.vx, "vy": b.vy}),
+            value: libjson::json!({"vx": b.vx, "vy": b.vy}),
         });
         let objects: Vec<_> = lines.chain(squares).chain(balls).collect();
         status::build("demo", 100, self.epochs, true, self.area, "object", &objects)

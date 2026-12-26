@@ -148,36 +148,36 @@ fn canned_stack_reports_literal_windows_in_policy_order() {
     assert_eq!(tree.root.key, "desktop");
     assert_eq!(tree.root.role, Role::Canvas);
     assert_eq!(tree.root.bounds, [0, 0, 1280, 800]);
-    assert_eq!(tree.root.value, serde_json::json!({"scene_version":91}));
+    assert_eq!(tree.root.value, libjson::json!({"scene_version":91}));
     let [lower, upper, rest @ ..] = &tree.children[..] else { unreachable!() };
     assert_eq!((&*lower.key, lower.parent.as_deref(), lower.role, &*lower.name),
         ("window-42", Some("desktop"), Role::Window, "Palette"));
-    assert_eq!(lower.value, serde_json::json!({"id":42,"owner":82,"z":0,"minimized":true,"chromeless":true,"paint":[-10,20,100,80],"input":[-10,20,100,80]}));
+    assert_eq!(lower.value, libjson::json!({"id":42,"owner":82,"z":0,"minimized":true,"chromeless":true,"paint":[-10,20,100,80],"input":[-10,20,100,80]}));
     assert_eq!(lower.bounds, [-10,20,100,80]);
     assert_eq!(lower.clip, [0,20,0,0]);
     assert_eq!(lower.flags, [Flag::Enabled]);
     assert_eq!((&*upper.key, upper.parent.as_deref(), upper.role, &*upper.name),
         ("window-7", Some("desktop"), Role::Window, "Editor"));
-    assert_eq!(upper.value, serde_json::json!({"id":7,"owner":81,"z":1,"minimized":false,"chromeless":false,"paint":[990,65,340,220],"input":[992,62,336,216]}));
+    assert_eq!(upper.value, libjson::json!({"id":7,"owner":81,"z":1,"minimized":false,"chromeless":false,"paint":[990,65,340,220],"input":[992,62,336,216]}));
     assert_eq!(upper.bounds, [1000,70,320,200]);
     assert_eq!(upper.clip, [1000,70,280,200]);
     assert_eq!(upper.flags, [Flag::Enabled, Flag::Visible, Flag::Focused]);
     // The bars, the pointer, and each window's parts. A minimized window's parts stay listed and
     // hidden, and a part past the screen's edge has an empty clip.
-    let null = serde_json::Value::Null;
+    let null = libjson::Value::Null;
     let shown = &[Flag::Enabled, Flag::Visible][..];
     let expected = [
         ("taskbar", "desktop", Role::Status, "Taskbar", null.clone(), [0, 0, 1280, 20], shown),
-        ("clock", "taskbar", Role::Label, "Clock", serde_json::json!("07:58:11 ET"), [1190, 0, 80, 19], shown),
+        ("clock", "taskbar", Role::Label, "Clock", libjson::json!("07:58:11 ET"), [1190, 0, 80, 19], shown),
         ("appbar", "desktop", Role::List, "App bar", null.clone(), [0, 770, 1280, 30], shown),
-        ("app-7", "appbar", Role::Button, "Editor", serde_json::json!({"window":7,"minimized":false}), [4, 775, 60, 20],
+        ("app-7", "appbar", Role::Button, "Editor", libjson::json!({"window":7,"minimized":false}), [4, 775, 60, 20],
             &[Flag::Enabled, Flag::Visible, Flag::Focused]),
-        ("pointer", "desktop", Role::Image, "Pointer", serde_json::json!("arrow"), [600, 400, 12, 18], shown),
-        ("content-42", "window-42", Role::Canvas, "Content", serde_json::json!({"corners":0}), [-10, 20, 100, 80], &[Flag::Enabled]),
+        ("pointer", "desktop", Role::Image, "Pointer", libjson::json!("arrow"), [600, 400, 12, 18], shown),
+        ("content-42", "window-42", Role::Canvas, "Content", libjson::json!({"corners":0}), [-10, 20, 100, 80], &[Flag::Enabled]),
         ("title-7", "window-7", Role::Label, "Editor", null.clone(), [1000, 70, 320, 22], shown),
         ("close-7", "window-7", Role::Button, "Close", null.clone(), [1290, 73, 16, 16], &[Flag::Enabled]),
         ("minimize-7", "window-7", Role::Button, "Minimize", null, [1260, 73, 16, 16], shown),
-        ("content-7", "window-7", Role::Canvas, "Content", serde_json::json!({"corners":9}), [1003, 95, 314, 172], shown),
+        ("content-7", "window-7", Role::Canvas, "Content", libjson::json!({"corners":9}), [1003, 95, 314, 172], shown),
     ];
     assert_eq!(rest.len(), expected.len());
     for (node, (key, parent, role, name, value, bounds, flags)) in rest.iter().zip(expected) {

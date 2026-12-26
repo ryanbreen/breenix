@@ -13,7 +13,7 @@ use tree::{Flag, Node, Role};
 
 fn node() -> Node {
     Node { key: "submit".into(), parent: Some("root".into()), role: Role::Button,
-        name: "Submit".into(), value: serde_json::Value::Null,
+        name: "Submit".into(), value: libjson::Value::Null,
         bounds: [10, 20, 100, 40], clip: [0, 0, 640, 480],
         flags: vec![Flag::Enabled, Flag::Visible] }
 }

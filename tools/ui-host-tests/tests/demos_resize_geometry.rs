@@ -2,7 +2,7 @@
 //! changes, the title bar's controls, and a window at full size.
 use libbreenix::window::abi::{Plain, WinInfo};
 use libgfx::bitmap_font;
-use serde_json::json;
+use libjson::json;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[path = "../../../userspace/programs/src/guiapps_suite/demo_setup.rs"]

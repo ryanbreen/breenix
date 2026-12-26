@@ -1,6 +1,6 @@
 //! Transport-independent host sequencing for collaboration sessions.
 extern crate alloc;
-use crate::wire::{self, DrawOp, Message, Presence};
+use crate::{sheets::{Sheets, REPLACED}, wire::{self, DrawOp, Message, Presence}};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
@@ -54,6 +54,7 @@ pub struct HostCore {
     host_local: u32,
     base: Vec<u8>,
     log: Vec<Message>,
+    sheets: Sheets,
     next_peer: u16,
     session_name: Option<Vec<u8>>,
 }
@@ -73,6 +74,7 @@ impl HostCore {
             host_local: 0,
             base,
             log: Vec::new(),
+            sheets: Sheets::default(),
             next_peer: 1,
             session_name: None,
         }
@@ -362,7 +364,7 @@ impl HostCore {
         });
     }
 
-    fn refusal(&self, peer: u8, op: &DrawOp) -> Option<&'static [u8]> {
+    fn refusal(&mut self, peer: u8, op: &DrawOp) -> Option<&'static [u8]> {
         if !self.valid(op) {
             return Some(b"invalid-coords");
         }
@@ -373,7 +375,8 @@ impl HostCore {
         {
             return Some(b"nothing-to-undo");
         }
-        None
+        // The rest of what was for a drawing that somebody else's new one replaced.
+        (!self.sheets.takes(peer, op)).then_some(REPLACED)
     }
 
     fn valid(&self, op: &DrawOp) -> bool {

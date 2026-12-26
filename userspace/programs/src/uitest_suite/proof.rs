@@ -135,7 +135,7 @@ const HANG_OPERATION: &str = "step(16)";
 const STALE_EVIDENCE: &str = "node=entry field=value tree=\"ab\" pixels=\"\" expected=\"ab\"";
 const HANG_EVIDENCE: &str = "app=planted hang epoch=1 bound_ns=2000000000";
 
-fn entry_value(tree: &libbui::tree::Tree) -> Result<serde_json::Value, String> {
+fn entry_value(tree: &libbui::tree::Tree) -> Result<libjson::Value, String> {
     Ok(libuitest::tree::find(
         tree,
         &libuitest::tree::Query {
@@ -237,7 +237,7 @@ fn text_scenario(flag: &str, fault: bool) -> Result<ScenarioOutcome, String> {
                     ENTRY_OPERATION,
                     "entry",
                     "value",
-                    &serde_json::json!("ab"),
+                    &libjson::json!("ab"),
                     &value,
                 ),
             ));
@@ -426,7 +426,7 @@ fn app_checkpoint(
         .strip_suffix("-scenario")
         .ok_or("scenario case suffix missing")?;
     let path = format!("ui-testing/{scenario}-{stage}-s{scale}.png");
-    let provenance: serde_json::Value = serde_json::from_slice(
+    let provenance: libjson::Value = libjson::from_slice(
         &std::fs::read(format!("{REFERENCES}/PROVENANCE.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
@@ -442,7 +442,7 @@ fn app_checkpoint(
         ));
     }
     let pin = rows[0]["sha256"].as_str().ok_or("scenario pin missing")?;
-    let definition = serde_json::json!({"version":1,"case":case,"check":stage,"kind":"stored",
+    let definition = libjson::json!({"version":1,"case":case,"check":stage,"kind":"stored",
         "source":{"kind":"window","window":"widgets"},"at":{"checkpoint":stage,"requires":[]},
         "reference":{"path":path,"sha256":pin},
         "regions":[{"name":"all","x":0,"y":0,"w":640*scale,"h":400*scale}],

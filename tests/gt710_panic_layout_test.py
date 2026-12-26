@@ -43,8 +43,8 @@ const BG:u32=0xff6e1216;const FG:u32=0xffffebeb;
 static SHOWN:[AtomicU8;CELLS]=[const{AtomicU8::new(b'X')};CELLS];
 // A solid font makes lost glyph pixels measurable independently of the layout.
 enum FontWeight{Regular} enum RasterHeight{Size16} struct Raster;
-impl Raster{fn raster(&self)->&'static [[u8;8];16]{&[[255;8];16]}}
-fn get_raster(_:char,_:FontWeight,_:RasterHeight)->Option<Raster>{Some(Raster)}
+impl Raster{fn coverage(&self,x:usize,y:usize)->u8{if x<8&&y<16{255}else{0}}}
+mod console_font{pub fn glyph(_:char,_:super::FontWeight,_:super::RasterHeight)->Option<super::Raster>{Some(super::Raster)}}
 LAYOUT
 STREAM
 ORACLE

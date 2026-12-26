@@ -258,7 +258,7 @@ pub fn drag_label_node(key: &str, parent: Option<&str>, at: (i32, i32), label: &
     let line = label.fitted(theme);
     let r = label_rect((surface.w, surface.h), at, label.size(theme), 1);
     let mut n = crate::widget::node(key, parent, Role::Status, &line, r, surface);
-    n.value = serde_json::json!({"count": label.count, "copy": label.copying});
+    n.value = libjson::json!({"count": label.count, "copy": label.copying});
     crate::widget::flag(&mut n, Flag::Enabled, true);
     n
 }

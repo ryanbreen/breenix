@@ -26,7 +26,7 @@ use crate::breenfs::vfs::measurement;
 use crate::fs::attrs::InodeAttrs;
 use crate::fs::errno::Errno;
 use crate::fs::vfs::{mount, FileSystem, NewNode, NodeKind, Remove, RenameMode, SetAttr, WriteAt, WriteReq};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -907,7 +907,7 @@ pub fn fallback_counts() -> Vec<u64> {
 pub fn fallback_delta(before: &[u64]) -> Value {
     use crate::breenfs::journal::fallback::NAMES;
     let now = fallback_counts();
-    let mut out = serde_json::Map::new();
+    let mut out = libjson::Map::new();
     for (i, name) in NAMES.iter().enumerate() {
         if now[i] > before[i] {
             out.insert((*name).into(), json!(now[i] - before[i]));
@@ -1526,7 +1526,7 @@ pub fn faults() -> Value {
     for site in SITES {
         let output = Command::new(&exe).args(["fault", site]).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout).to_string();
-        let parsed: Option<Value> = text.lines().last().and_then(|line| serde_json::from_str(line).ok());
+        let parsed: Option<Value> = text.lines().last().and_then(|line| libjson::from_str(line).ok());
         cases.push(match (output.status.success(), parsed) {
             (true, Some(value)) => value,
             (_, parsed) => json!({"site": site, "pass": false, "detail": format!("exit {:?} {:?} {}", output.status.code(), parsed,

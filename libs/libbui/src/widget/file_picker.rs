@@ -1061,7 +1061,7 @@ impl FilePicker {
         use crate::widget::Widget;
         let mut out = Vec::new();
         let mut root = widget::node(key, parent, Role::Dialog, &self.title, self.panel(), clip);
-        root.value = serde_json::json!({
+        root.value = libjson::json!({
             "folder": lossy(self.browser.folder()),
             "loading": self.loading() || self.pending.is_some(),
             "name": self.name(),

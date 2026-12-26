@@ -163,7 +163,7 @@ fn screen() -> Result<(Vec<u8>, u32, u32), String> {
 fn taskbar(session: &mut Session, expected: &str, before: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let tree = libuitest::input::LivePointer::new(session)?.desktop_tree()?;
     let snapshot = libuitest::desktop_snapshot(&tree)?;
-    if snapshot["clock"] != serde_json::json!(expected) {
+    if snapshot["clock"] != libjson::json!(expected) {
         return Err(format!("taskbar clock reads {}, expected {expected:?}", snapshot["clock"]));
     }
     let [x, y, w, h] = crate::tree::node(&tree, "clock")?.bounds.map(|v| v as usize);

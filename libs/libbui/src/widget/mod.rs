@@ -67,7 +67,7 @@ pub(crate) fn node(key: &str, parent: Option<&str>, role: crate::tree::Role, nam
     if clip.w > 0 && clip.h > 0 { flags.push(Flag::Visible); }
     crate::tree::Node {
         key: key.into(), parent: parent.map(Into::into), role, name: name.into(),
-        value: serde_json::Value::Null, bounds: bounds.as_tree_rect(), clip: clip.as_tree_rect(), flags,
+        value: libjson::Value::Null, bounds: bounds.as_tree_rect(), clip: clip.as_tree_rect(), flags,
     }
 }
 

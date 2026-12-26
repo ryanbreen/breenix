@@ -1,7 +1,7 @@
 //! FrameChecks v1, shared by guest validation and tests/suite_manifests.rs.
 //! Geometry uses disjoint rectangle sets for mask union accounting.
-use serde_json::Map;
-pub use serde_json::{from_str, Value};
+use libjson::Map;
+pub use libjson::{from_str, Value};
 
 #[derive(Clone, Copy, Debug)]
 pub enum ParamType {

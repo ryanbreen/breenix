@@ -18,7 +18,7 @@ use libbui::widget::Widget;
 use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme};
 use libgfx::smooth;
 use libgfx::surface::{Rect as Clip, Surface};
-use serde_json::{json, Value};
+use libjson::{json, Value};
 
 /// The window's size when it opens.
 pub const WINDOW: (i32, i32) = (760, 520);

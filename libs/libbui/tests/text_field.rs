@@ -116,7 +116,7 @@ fn a_secret_is_never_in_the_tree_or_on_the_clipboard() {
     let nodes = f.tree_nodes("password", None, RECT, Theme::active());
     let shown = format!("{nodes:?}");
     assert!(!shown.contains("Tr0") && !shown.contains("dor"), "{shown}");
-    assert_eq!(nodes[0].value, serde_json::json!({"secret": true, "length": 13}));
+    assert_eq!(nodes[0].value, libjson::json!({"secret": true, "length": 13}));
     // It takes a paste, and undo keeps no copy.
     DESKTOP.set("new\n");
     f.key(&cmd("v"));

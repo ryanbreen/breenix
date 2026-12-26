@@ -43,7 +43,7 @@ fn records_decode_and_account_for_the_exact_capture() {
     use compare::{Format, Frame};
     use frames::{Bindings, Capture};
     let mut definition = cases::definition("frames/frame-record");
-    definition["source"] = serde_json::json!({"kind":"window", "window":"pattern"});
+    definition["source"] = libjson::json!({"kind":"window", "window":"pattern"});
     let mut bindings = Bindings::default();
     bindings.window("pattern");
     bindings.checkpoint("after-pattern");
@@ -58,7 +58,7 @@ fn records_decode_and_account_for_the_exact_capture() {
     let lines = suite::SENT.lock().unwrap().clone();
     assert_eq!(lines.len(), 1);
     let line = &lines[0];
-    let def = frames::definition_hash(&definition).unwrap();
+    let def = frames::definition_hash(&definition);
     assert!(line.contains(&format!(" def={} ref={} source=window:pattern commit=51 epoch=7 w=4 h=4 ", &def[..8], &cases::PIN[..8])), "{line}");
     assert!(line.contains(&format!("sha256={} result=match", frames::digest(&pixels))));
     let mut decoder = suite::result::Accounting::new("ui-testing", "frames/frame-record", &checks, false).unwrap();
@@ -81,9 +81,9 @@ fn records_decode_and_account_for_the_exact_capture() {
     assert!(decoder.problem().unwrap().contains("mismatched"));
     // Hash stability is independent of source JSON field order; changing any field binds a new definition.
     let same = schema::from_str(&definition.to_string()).unwrap();
-    assert_eq!(frames::definition_hash(&same).unwrap(), def);
+    assert_eq!(frames::definition_hash(&same), def);
     definition["at"]["checkpoint"] = "other".into();
-    assert_ne!(frames::definition_hash(&definition).unwrap(), def);
+    assert_ne!(frames::definition_hash(&definition), def);
 }
 
 fn regenerated_scenario_pins(scenario: &str, stages: &[&str]) {
@@ -104,7 +104,7 @@ fn regenerated_scenario_pins(scenario: &str, stages: &[&str]) {
         .output().expect("run host reference generator");
     assert!(output.status.success(), "gfx-refgen failed: {}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stderr.is_empty(), "generator warnings: {}", String::from_utf8_lossy(&output.stderr));
-    let provenance: serde_json::Value = serde_json::from_slice(&std::fs::read(root().join("PROVENANCE.json")).unwrap()).unwrap();
+    let provenance: libjson::Value = libjson::from_slice(&std::fs::read(root().join("PROVENANCE.json")).unwrap()).unwrap();
     for scale in [1, 2] {
         for stage in stages {
             let name = format!("{scenario}-{stage}-s{scale}.png");
@@ -140,10 +140,10 @@ fn list_reference_pins_match_regenerated_pngs() {
 
 #[test]
 fn manifest_scenario_declarations_pin_the_logical_reference_frames() {
-    let manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(root().parent().unwrap().join("ui-testing.json")).unwrap()).unwrap();
+    let manifest:libjson::Value=libjson::from_slice(&std::fs::read(root().parent().unwrap().join("ui-testing.json")).unwrap()).unwrap();
     let declarations=manifest["frameChecks"].as_array().unwrap();
     assert_eq!(declarations.len(),11,"the scenario FRAME obligations are missing");
-    let provenance:serde_json::Value=serde_json::from_slice(&std::fs::read(root().join("PROVENANCE.json")).unwrap()).unwrap();
+    let provenance:libjson::Value=libjson::from_slice(&std::fs::read(root().join("PROVENANCE.json")).unwrap()).unwrap();
     for definition in declarations {
         let checked=schema::validate(definition,&schema::Context {frame:Some((640,400)),formulas:&[],previous:None}).unwrap();
         assert_eq!(checked.definition,*definition);

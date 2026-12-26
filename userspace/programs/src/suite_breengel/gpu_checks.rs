@@ -187,11 +187,10 @@ pub(crate) fn audit_begin()->Option<(ga::Counters,uploads::Mark)>{
     if !name.starts_with("raster/"){return None;}
     uploads::start();
     declare_fixture(&libgfx::font::FONT_TABLE);
-    // The dependency stores coverage cells as static rows. Declare each complete size
-    // table, including replacement, before rendering.
-    use noto_sans_mono_bitmap::RasterHeight;
+    // Declare each complete size table, including replacement, before rendering.
+    use console_font::RasterHeight;
     for height in [RasterHeight::Size16,RasterHeight::Size32] {
-        uploads::declare_rows(libgfx::bitmap_font::table_rows(height));
+        declare_fixture(libgfx::bitmap_font::table(height));
     }
     counters().ok().map(|c|(c,uploads::mark()))
 }

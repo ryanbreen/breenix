@@ -46,7 +46,7 @@ impl Scene for Particles {
     fn tree(&self) -> Tree {
         let objects: Vec<_> = self.sim.particles.iter().map(|p| status::Object {
             bounds: [p.px() - p.radius, p.py() - p.radius, p.radius * 2, p.radius * 2].map(i64::from),
-            value: serde_json::json!({"vx": p.vx, "vy": p.vy}),
+            value: libjson::json!({"vx": p.vx, "vy": p.vy}),
         }).collect();
         status::build("particles", 100, self.sim.epochs(), self.sim.all_inside(), self.area, "particle", &objects)
     }

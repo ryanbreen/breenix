@@ -6,7 +6,7 @@ use libbui::widget::scroll_bar::ScrollBar;
 use libbui::widget::Widget;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
-use serde_json::json;
+use libjson::json;
 
 use crate::page::{self, em, Layout, Page, Text};
 

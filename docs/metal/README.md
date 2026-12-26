@@ -827,7 +827,7 @@ and consumes the observed lease action before subsequent queries. `booting curre
 the selected run's commit and saved definition. A commit with no staged image leaves the slot records as they are.
 
 **The screen.** The manager draws its own text with the console font the kernel's screen console uses
-(`noto-sans-mono-bitmap`, size 20, regular), in white and black, through the graphics output protocol's `Blt`
+(`libs/console-font`, size 20, regular), in white and black, through the graphics output protocol's `Blt`
 (section 12.9), then
 reads the screen back with `Blt` and compares each glyph cell with the font's pixels for the character drawn there:
 `breenix-manager: screen read back identical: <rows> rows, <cells> glyph cells match the font` (or the count that

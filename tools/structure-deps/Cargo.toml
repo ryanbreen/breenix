@@ -6,7 +6,7 @@ license = "GPL-2.0-only"
 publish = false
 
 # The crates a few tests/*_structure.rs suites use beyond std: syn, quote and
-# proc-macro2 to parse kernel source, serde_json to read JSON fixtures. They
+# proc-macro2 to parse kernel source, and libs/libjson to read JSON fixtures. They
 # are the root Cargo.toml's dev-dependencies, at the same versions and
 # features. scripts/run-structure-tests.sh compiles each suite with plain
 # `rustc --test` (no root build script, no root target/), so it builds these
@@ -22,7 +22,7 @@ doctest = false
 test = false
 
 [dependencies]
-serde_json = "1.0"
+libjson = { path = "../../libs/libjson" }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = "1"
 quote = "1"

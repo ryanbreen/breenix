@@ -116,7 +116,7 @@ pub(in super::super) fn run_deferred_check(
                                 row = Some((
                                     pixels,
                                     index,
-                                    serde_json::to_string(text).expect("JSON string"),
+                                    libjson::to_string(text),
                                 ));
                                 (validation::PromptCheck::Text, String::new())
                             }

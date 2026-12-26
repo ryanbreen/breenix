@@ -21,7 +21,7 @@ extern "C" {
 }
 
 fn run_probe(name: &str) -> CaseResult {
-    let expectations: serde_json::Value = serde_json::from_str(include_str!("../cxx/expect.json"))
+    let expectations: libjson::Value = libjson::from_str(include_str!("../cxx/expect.json"))
         .map_err(|e| CaseError::Fail(format!("invalid expectations: {e}")))?;
     let expected = expectations[name].as_str().ok_or_else(|| CaseError::Fail(format!("missing expectation: {name}")))?;
     let (read_fd, write_fd) = io::pipe().map_err(|e| CaseError::Fail(format!("pipe: {e}")))?;

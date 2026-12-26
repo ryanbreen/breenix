@@ -9,7 +9,7 @@ description = "Breenix UI Widget Toolkit"
 crate-type = ["rlib"]
 
 [dependencies]
-serde_json = { version = "=1.0.154", default-features = false, features = ["alloc"] }
+libjson = { path = "../libjson" }
 libgfx = { path = "../libgfx" }
 
 libbreenix = { path = "../libbreenix" }

@@ -25,7 +25,7 @@ fn digest(bytes: &[u8], width: usize, height: usize) -> Result<String, String> {
 /// The test app's canonical scene hashes to the pinned value on this target.
 pub fn cross_target() -> CaseResult {
     // Target selection is provenance data, not an architecture-specific case body.
-    let provenance: serde_json::Value = serde_json::from_slice(
+    let provenance: libjson::Value = libjson::from_slice(
         &std::fs::read(format!("{ROOT}/PROVENANCE.json")).map_err(|e| e.to_string())?
     ).map_err(|e| e.to_string())?;
     let architecture = std::env::consts::ARCH;

@@ -30,7 +30,7 @@ impl Object {
         let before = minute()?;
         let mut object = Self {
             kind,
-            id: ipc_create(kind, size, 0o640)?,
+            id: ipc_create(kind, 0, size, 0o640)?,
             times: [before.clone(), before],
         };
         object.times[1] = minute()?;
