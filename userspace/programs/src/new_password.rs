@@ -1,7 +1,8 @@
 //! A new password that the owner of an account chose in a form: the login screen's, for a
 //! password that aged out, or Preferences'. `bu_shadow::renew` asks as passwd does at a
-//! terminal, and says there why it refuses. Here both passwords are known before it asks,
-//! and the reason is this function's error, which never holds a password.
+//! terminal. Here both passwords are known before it asks, and nobody reads the output of
+//! the program, so it is quiet: the reason to refuse is this function's error, which never
+//! holds a password.
 use bu_accounts::parse::{PasswordAge, Shadow};
 use bu_login::session::Secret;
 use std::path::Path;
@@ -27,7 +28,7 @@ pub fn renew(name: &str, old: &Secret, new: &Secret) -> Result<(), String> {
     }
     // Whether it came to ask for the old password, and for the new one.
     let (mut tried, mut chosen) = (false, false);
-    let result = bu_shadow::renew(name, &mut |prompt| {
+    let result = bu_shadow::renew(name, true, &mut |prompt| {
         let answer = if prompt == OLD { &old.0 } else { &new.0 };
         tried |= prompt == OLD;
         chosen |= prompt != OLD;
