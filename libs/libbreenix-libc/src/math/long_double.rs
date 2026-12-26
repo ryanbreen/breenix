@@ -646,7 +646,7 @@ fn divide(x: Ld, y: Ld, f: &Format) -> Ld {
             f.infinity(neg)
         }
         (Val::Fin(_, sa, ea), Val::Fin(_, sb, eb)) => {
-            let c = floatconv::convert(neg, &Big::from_u128(sa), &Big::from_u128(sb), ea - eb, false, f, direction());
+            let c = floatconv::convert(neg, &mut Big::from_u128(sa), &mut Big::from_u128(sb), ea - eb, false, f, direction());
             super::report(&c);
             c.bits
         }
@@ -1064,7 +1064,7 @@ fn exact_power(neg: bool, o: u128, t: i64, n: i64, f: &Format) -> Option<Ld> {
     if p == 1 {
         return Some(round_parts(neg, 1, e, false, f));
     }
-    let c = floatconv::convert(neg, &Big::from_u64(1), &Big::from_u128(p), e, false, f, direction());
+    let c = floatconv::convert(neg, &mut Big::from_u64(1), &mut Big::from_u128(p), e, false, f, direction());
     super::report(&c);
     Some(c.bits)
 }

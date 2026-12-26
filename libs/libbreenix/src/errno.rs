@@ -118,6 +118,38 @@ pub enum Errno {
     EBADMSG = 74,
     /// Message too long
     EMSGSIZE = 90,
+    /// Argument outside the function's domain
+    EDOM = 33,
+    /// Too many symbolic links
+    ELOOP = 40,
+    /// No message of the desired type
+    ENOMSG = 42,
+    /// Identifier removed
+    EIDRM = 43,
+    /// Machine is not on the network
+    ENONET = 64,
+    /// Protocol error
+    EPROTO = 71,
+    /// Value too large for its type
+    EOVERFLOW = 75,
+    /// Too many users
+    EUSERS = 87,
+    /// Not a socket
+    ENOTSOCK = 88,
+    /// Destination address required
+    EDESTADDRREQ = 89,
+    /// Protocol wrong for this type of socket
+    EPROTOTYPE = 91,
+    /// Protocol option not available
+    ENOPROTOOPT = 92,
+    /// Socket type not supported
+    ESOCKTNOSUPPORT = 94,
+    /// Connection aborted
+    ECONNABORTED = 103,
+    /// Host is down
+    EHOSTDOWN = 112,
+    /// No route to host
+    EHOSTUNREACH = 113,
 }
 
 impl Errno {
@@ -132,7 +164,8 @@ impl Errno {
         }
     }
 
-    /// Convert raw errno value to Errno enum
+    /// Convert raw errno value to Errno enum. A number the enum lacks becomes EINVAL, so
+    /// each error in kernel/src/syscall/errno.rs needs a variant here.
     pub fn from_raw(val: i64) -> Errno {
         match val {
             1 => Errno::EPERM,
@@ -191,7 +224,46 @@ impl Errno {
             115 => Errno::EINPROGRESS,
             74 => Errno::EBADMSG,
             90 => Errno::EMSGSIZE,
+            33 => Errno::EDOM,
+            40 => Errno::ELOOP,
+            42 => Errno::ENOMSG,
+            43 => Errno::EIDRM,
+            64 => Errno::ENONET,
+            71 => Errno::EPROTO,
+            75 => Errno::EOVERFLOW,
+            87 => Errno::EUSERS,
+            88 => Errno::ENOTSOCK,
+            89 => Errno::EDESTADDRREQ,
+            91 => Errno::EPROTOTYPE,
+            92 => Errno::ENOPROTOOPT,
+            94 => Errno::ESOCKTNOSUPPORT,
+            103 => Errno::ECONNABORTED,
+            112 => Errno::EHOSTDOWN,
+            113 => Errno::EHOSTUNREACH,
             _ => Errno::EINVAL, // Unknown error
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Errno;
+
+    /// EHOSTUNREACH and fifteen others once arrived in programs as EINVAL.
+    #[test]
+    fn every_kernel_error_keeps_its_number() {
+        let kernel = include_str!("../../../kernel/src/syscall/errno.rs");
+        let mut seen = 0;
+        for line in kernel.lines().filter_map(|l| l.strip_prefix("pub const ")) {
+            let (name, value) = line.split_once(": i32 = ").unwrap();
+            // Not an errno: i32::MAX, and no program sees it.
+            if name == "RESTART_CALL" {
+                continue;
+            }
+            let number: i64 = value.trim_end_matches(';').parse().unwrap();
+            assert_eq!(Errno::from_raw(number) as i64, number, "{name}");
+            seen += 1;
+        }
+        assert!(seen > 60, "{seen}");
     }
 }

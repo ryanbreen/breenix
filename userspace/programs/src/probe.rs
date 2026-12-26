@@ -157,7 +157,7 @@ fn check(index: usize) -> Result<(), &'static str> {
             let dir = fs::open(PATH, O_RDONLY | O_DIRECTORY).map_err(|_| "directory open failed")?;
             let mut buf = [0; 512];
             let found = match fs::getdents64(dir, &mut buf) {
-                Ok(n) => DirentIter::new(&buf, n).any(|e| unsafe { e.name_str() == Some("item") }),
+                Ok(n) => DirentIter::new(&buf, n).any(|e| e.name_str() == Some("item")),
                 Err(_) => false,
             };
             let _ = io::close(dir);

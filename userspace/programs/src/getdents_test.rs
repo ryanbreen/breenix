@@ -18,7 +18,7 @@ fn list_dir(path: &str) -> Result<Vec<String>, ()> {
             Ok(n) => {
                 let iter = DirentIter::new(&buf, n);
                 for entry in iter {
-                    if let Some(name) = unsafe { entry.name_str() } {
+                    if let Some(name) = entry.name_str() {
                         // Skip . and ..
                         if name != "." && name != ".." {
                             names.push(name.to_string());

@@ -9,7 +9,7 @@
 //! parsing does not depend on stdio.
 //!
 //! Setting `optind` to 0, or to any value other than the one the last call left, restarts
-//! the scan.
+//! the scan. So does another argument in the place where the last call stopped inside one.
 
 use core::ptr::{null, null_mut};
 
@@ -42,6 +42,8 @@ const REQUIRED_ARGUMENT: i32 = 1;
 struct Scan {
     /// Index of the next option character inside argv[optind]; 0 at an element boundary.
     next: usize,
+    /// The argument that `next` is an index into.
+    element: *const u8,
     /// The optind value the last call left; any other value restarts the scan.
     left_optind: i32,
     /// Operands skipped while permuting: argv[first..last], ending where options resume.
@@ -51,6 +53,7 @@ struct Scan {
 
 static mut SCAN: Scan = Scan {
     next: 0,
+    element: null(),
     left_optind: 1,
     first: -1,
     last: -1,
@@ -146,6 +149,15 @@ unsafe fn done(r: i32) -> i32 {
     r
 }
 
+/// The last call stopped inside a cluster of options, and argv[optind] is no longer that
+/// cluster: the program went to another list, or put a shorter string in its memory.
+unsafe fn left_cluster(argc: i32, argv: *const *mut u8) -> bool {
+    SCAN.next != 0
+        && (optind >= argc
+            || arg(argv, optind) as *const u8 != SCAN.element
+            || SCAN.next >= c_len(SCAN.element))
+}
+
 unsafe fn parse(
     argc: i32,
     argv: *const *mut u8,
@@ -154,7 +166,7 @@ unsafe fn parse(
     longindex: *mut i32,
     mode: Mode,
 ) -> i32 {
-    if optind == 0 || optind != SCAN.left_optind {
+    if optind == 0 || optind != SCAN.left_optind || left_cluster(argc, argv) {
         if optind == 0 {
             optind = 1;
         }
@@ -258,6 +270,7 @@ unsafe fn parse(
             }
         }
         SCAN.next = 1;
+        SCAN.element = arg(argv, optind);
     }
 
     let element = arg(argv, optind);

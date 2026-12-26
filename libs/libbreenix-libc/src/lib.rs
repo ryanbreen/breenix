@@ -1925,25 +1925,9 @@ pub extern "C" fn pause() -> i32 {
 /// syscall - generic syscall interface
 #[no_mangle]
 pub unsafe extern "C" fn syscall(num: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) -> i64 {
-    let sys_getrandom = libbreenix::syscall::nr::GETRANDOM as i64;
-
-    let result = match num {
-        n if n == sys_getrandom => {
-            -(ENOSYS as i64)
-        }
-        _ => {
-            // Forward unknown syscalls to the kernel
-            libbreenix::raw::syscall6(
-                num as u64,
-                a1 as u64,
-                a2 as u64,
-                a3 as u64,
-                a4 as u64,
-                a5 as u64,
-                a6 as u64,
-            ) as i64
-        }
-    };
+    let result = libbreenix::raw::syscall6(
+        num as u64, a1 as u64, a2 as u64, a3 as u64, a4 as u64, a5 as u64, a6 as u64,
+    ) as i64;
     if result < 0 { set_errno_from_result(result); -1 } else { result }
 }
 

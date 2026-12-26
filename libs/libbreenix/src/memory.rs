@@ -49,6 +49,9 @@ pub fn get_brk() -> u64 {
 /// This is a simple bump allocator - it extends the heap by `size` bytes
 /// and returns a pointer to the start of the new allocation.
 ///
+/// The break is read and then moved in two system calls, so calls from two threads
+/// at once can return the same memory: the caller serializes them, as for brk(2).
+///
 /// # Arguments
 /// * `size` - Number of bytes to allocate
 ///
@@ -60,10 +63,12 @@ pub fn get_brk() -> u64 {
 #[inline]
 pub fn sbrk(size: usize) -> *mut u8 {
     let current = get_brk();
-    let new_break = brk(current + size as u64);
+    let Some(wanted) = current.checked_add(size as u64) else {
+        return core::ptr::null_mut();
+    };
     // Check that the new break is >= requested (kernel may page-align up)
     // On failure, kernel returns the old break which will be < current + size
-    if new_break >= current + size as u64 {
+    if brk(wanted) >= wanted {
         current as *mut u8
     } else {
         core::ptr::null_mut()
@@ -269,4 +274,13 @@ pub fn simulate_oom(enable: bool) -> Result<(), Error> {
         raw::syscall1(nr::SIMULATE_OOM, if enable { 1 } else { 0 })
     };
     Error::from_syscall(result as i64).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sbrk_refuses_a_size_past_the_address_space() {
+        // The sum would wrap to just below the break, which the kernel grants.
+        assert!(super::sbrk(usize::MAX - 4095).is_null());
+    }
 }

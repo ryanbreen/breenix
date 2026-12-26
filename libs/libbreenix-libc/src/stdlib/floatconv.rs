@@ -12,7 +12,8 @@ use core::cmp::Ordering;
 /// 32-bit limbs (40960 bits) cover both, including shift carry space.
 const LIMBS: usize = 1280;
 
-#[derive(Clone)]
+/// 5 KiB. The conversions keep two of them, and change them in place, so that they fit in
+/// the smallest stack a thread can have (PTHREAD_STACK_MIN).
 pub(crate) struct Big {
     len: usize,
     d: [u32; LIMBS],
@@ -21,11 +22,15 @@ pub(crate) struct Big {
 impl Big {
     pub(crate) fn from_u64(v: u64) -> Self {
         let mut b = Big { len: 0, d: [0; LIMBS] };
-        b.d[0] = v as u32;
-        b.d[1] = (v >> 32) as u32;
-        b.len = 2;
-        b.trim();
+        b.set(v);
         b
+    }
+
+    fn set(&mut self, v: u64) {
+        self.d[0] = v as u32;
+        self.d[1] = (v >> 32) as u32;
+        self.len = 2;
+        self.trim();
     }
 
     pub(crate) fn from_u128(v: u128) -> Self {
@@ -254,23 +259,22 @@ enum Rem {
 }
 
 /// floor(num * 2^s / den) for a quotient below 2^128, and where the remainder lies.
-fn divide(num: &Big, den: &Big, s: i64) -> (u128, Rem) {
-    let mut r = num.clone();
-    let mut d = den.clone();
+/// Leaves neither number as it was.
+fn divide(r: &mut Big, d: &mut Big, s: i64) -> (u128, Rem) {
     if s >= 0 {
         r.shl(s as usize);
     } else {
         d.shl((-s) as usize);
     }
     let mut q = 0u128;
-    if r.cmp(&d) != Ordering::Less {
+    if r.cmp(d) != Ordering::Less {
         // Shift the divisor up to the remainder, then back down one bit per quotient bit,
         // which leaves it as it was.
         let top = r.bitlen() - d.bitlen();
         d.shl(top);
         for i in (0..=top).rev() {
-            if r.cmp(&d) != Ordering::Less {
-                r.sub(&d);
+            if r.cmp(d) != Ordering::Less {
+                r.sub(d);
                 q |= 1u128 << i;
             }
             if i > 0 {
@@ -282,7 +286,7 @@ fn divide(num: &Big, den: &Big, s: i64) -> (u128, Rem) {
         return (q, Rem::Zero);
     }
     r.shl(1);
-    let rem = match r.cmp(&d) {
+    let rem = match r.cmp(d) {
         Ordering::Less => Rem::Below,
         Ordering::Equal => Rem::Half,
         Ordering::Greater => Rem::Above,
@@ -290,23 +294,40 @@ fn divide(num: &Big, den: &Big, s: i64) -> (u128, Rem) {
     (q, rem)
 }
 
+/// Drops the low k bits of a nonzero q, which join the remainder.
+fn drop_bits(q: u128, rem: Rem, k: i64) -> (u128, Rem) {
+    if k == 0 {
+        return (q, rem);
+    }
+    if k >= 128 {
+        return (0, Rem::Below);
+    }
+    let low = q & ((1 << k) - 1);
+    let rem = match (low.cmp(&(1 << (k - 1))), rem) {
+        (Ordering::Less, Rem::Zero) if low == 0 => Rem::Zero,
+        (Ordering::Less, _) => Rem::Below,
+        (Ordering::Equal, Rem::Zero) => Rem::Half,
+        _ => Rem::Above,
+    };
+    (q >> k, rem)
+}
+
 /// Rounds num / den * 2^b2 (num nonzero) into `f`. `sticky` says the true value is a
 /// little above num / den (input digits that were dropped and were not all zero).
-pub(crate) fn convert(neg: bool, num: &Big, den: &Big, b2: i64, sticky: bool, f: &Format, mode: Round) -> Converted {
+/// Leaves neither number as it was.
+pub(crate) fn convert(neg: bool, num: &mut Big, den: &mut Big, b2: i64, sticky: bool, f: &Format, mode: Round) -> Converted {
     let p = f.p as i64;
-    let mut s = p - (num.bitlen() as i64 - den.bitlen() as i64);
-    let (mut q, mut rem) = divide(num, den, s);
-    if q >> f.p != 0 {
-        s -= 1;
-        (q, rem) = divide(num, den, s);
-    }
-    let mut e = b2 - s + p - 1;
+    // This shift gives a quotient of p or p + 1 bits; a subnormal keeps fewer.
+    let s = p - (num.bitlen() as i64 - den.bitlen() as i64);
+    let (q, rem) = divide(num, den, s);
+    let mut extra = (q >> f.p) as i64;
+    let mut e = b2 - s + p - 1 + extra;
     let tiny = e < f.emin as i64;
     if tiny {
-        s = b2 - f.emin as i64 + p - 1;
-        (q, rem) = divide(num, den, s);
+        extra += f.emin as i64 - e;
         e = f.emin as i64;
     }
+    let (mut q, mut rem) = drop_bits(q, rem, extra);
     if sticky {
         rem = match rem {
             Rem::Zero => Rem::Below,
@@ -341,38 +362,68 @@ pub(crate) fn convert(neg: bool, num: &Big, den: &Big, b2: i64, sticky: bool, f:
     Converted { bits: f.encode(neg, e as i32, q), inexact, overflow: false, underflow: tiny && inexact }
 }
 
-/// The value of the decimal digits `digits` (0..=9 each) times 10^e10.
-pub(crate) fn from_decimal(neg: bool, digits: &[u8], e10: i64, sticky: bool, f: &Format, mode: Round) -> Converted {
-    let lead = digits.iter().position(|&d| d != 0);
-    let Some(lead) = lead else {
-        return Converted { bits: f.zero(neg), inexact: false, overflow: false, underflow: false };
-    };
-    let digits = &digits[lead..];
-    let leading_exp = e10 + digits.len() as i64 - 1;
-    // Values far outside the format keep their rounding behaviour with a small stand-in.
-    let one = [1u8];
-    let (digits, e10, sticky) = if leading_exp > f.dec_high {
-        (&one[..], f.dec_high + 1, false)
-    } else if leading_exp < f.dec_low {
-        (&one[..], f.dec_low - 1, true)
-    } else {
-        (digits, e10, sticky)
-    };
-    let mut num = Big::from_u64(0);
-    for chunk in digits.chunks(9) {
-        let mut v = 0u32;
-        for &d in chunk {
-            v = v * 10 + d as u32;
-        }
-        num.mul_add_small(10u32.pow(chunk.len() as u32), v);
+/// A decimal number as its digits arrive, without its leading zeros. At most MAX_DIGITS
+/// (numscan.rs) fit.
+pub(crate) struct Digits {
+    num: Big,
+    /// Digits that are not in `num` yet, and ten to the power of their count.
+    group: u32,
+    scale: u32,
+    len: usize,
+}
+
+impl Digits {
+    pub(crate) fn new() -> Self {
+        Digits { num: Big::from_u64(0), group: 0, scale: 1, len: 0 }
     }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn push(&mut self, d: u8) {
+        if self.len == 0 && d == 0 {
+            return;
+        }
+        self.len += 1;
+        self.group = self.group * 10 + d as u32;
+        self.scale *= 10;
+        if self.scale == 1_000_000_000 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        self.num.mul_add_small(self.scale, self.group);
+        (self.group, self.scale) = (0, 1);
+    }
+}
+
+/// The value of `digits` times 10^e10.
+pub(crate) fn from_decimal(neg: bool, digits: &mut Digits, e10: i64, sticky: bool, f: &Format, mode: Round) -> Converted {
+    if digits.len == 0 {
+        return Converted { bits: f.zero(neg), inexact: false, overflow: false, underflow: false };
+    }
+    digits.flush();
+    let leading_exp = e10 + digits.len as i64 - 1;
+    let num = &mut digits.num;
+    // Values far outside the format keep their rounding behaviour with a small stand-in.
+    let (e10, sticky) = if leading_exp > f.dec_high {
+        num.set(1);
+        (f.dec_high + 1, false)
+    } else if leading_exp < f.dec_low {
+        num.set(1);
+        (f.dec_low - 1, true)
+    } else {
+        (e10, sticky)
+    };
     let mut den = Big::from_u64(1);
     if e10 >= 0 {
         num.mul_pow5(e10 as u64);
     } else {
         den.mul_pow5((-e10) as u64);
     }
-    convert(neg, &num, &den, e10, sticky, f, mode)
+    convert(neg, num, &mut den, e10, sticky, f, mode)
 }
 
 /// The value of mant * 2^e2.
@@ -388,16 +439,21 @@ pub(crate) fn from_binary(neg: bool, mant: u128, e2: i64, sticky: bool, f: &Form
     } else {
         (mant, e2, sticky)
     };
-    convert(neg, &Big::from_u128(mant), &Big::from_u64(1), e2, sticky, f, mode)
+    convert(neg, &mut Big::from_u128(mant), &mut Big::from_u64(1), e2, sticky, f, mode)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn digits(s: &str) -> Digits {
+        let mut d = Digits::new();
+        s.bytes().for_each(|c| d.push(c - b'0'));
+        d
+    }
+
     fn dec(s: &str, e10: i64) -> u64 {
-        let d: [u8; 80] = core::array::from_fn(|i| s.as_bytes().get(i).map_or(0, |c| c - b'0'));
-        from_decimal(false, &d[..s.len()], e10, false, &F64, Round::Nearest).bits as u64
+        from_decimal(false, &mut digits(s), e10, false, &F64, Round::Nearest).bits as u64
     }
 
     #[test]
@@ -418,10 +474,10 @@ mod tests {
 
     #[test]
     fn modes_and_floats() {
-        let third = |m| from_decimal(false, &[3; 30], -30, false, &F64, m).bits as u64;
+        let third = |m| from_decimal(false, &mut digits("333333333333333333333333333333"), -30, false, &F64, m).bits as u64;
         assert!(third(Round::Up) > third(Round::Down));
         assert_eq!(third(Round::Zero), third(Round::Down));
-        assert_eq!(from_decimal(false, &[1], -1, false, &F32, Round::Nearest).bits as u32, 0.1f32.to_bits());
+        assert_eq!(from_decimal(false, &mut digits("1"), -1, false, &F32, Round::Nearest).bits as u32, 0.1f32.to_bits());
         assert_eq!(from_binary(false, 3, -1, false, &F64, Round::Nearest).bits as u64, 1.5f64.to_bits());
         assert_eq!(from_binary(true, 1, -1074, false, &F64, Round::Nearest).bits as u64, (-5e-324f64).to_bits());
     }
