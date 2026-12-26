@@ -5,8 +5,8 @@
 //! place in the time that the news of it took, fades once it is still or off the image, and goes at
 //! once with its person. `step` gives the part of the window that this changed, and nothing while
 //! nothing moves.
-use super::{canvas::{shape::Style, textures::Paint, Canvas, Point}, jiggle::Pull, layout::LINES, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
-use libcollab::wire::Presence;
+use super::{canvas::{shape::Style, Canvas, Point}, jiggle::Pull, layout::LINES, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
+use libcollab::wire::{Change, Id, Presence};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -80,8 +80,6 @@ struct Cursor {
     /// The label's text, in device pixels, once it is measured.
     width: Option<i32>,
     presence: Presence,
-    /// `presence.points`, in the canvas's type.
-    points: Vec<Point>,
     /// The glide: from where, to where, since when, and for how long, in image pixels.
     from: (f32, f32),
     to: (f32, f32),
@@ -94,9 +92,9 @@ struct Cursor {
 impl Cursor {
     fn new(now: Instant, name: &str) -> Self {
         let name = name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).take(NAME).collect();
-        Self { name, width: None, presence: Presence::default(), points: Vec::new(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
+        Self { name, width: None, presence: Presence::default(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
     }
-    fn stroke(&self) -> Stroke<'_> { stroke(&self.presence, &self.points) }
+    fn stroke(&self) -> Stroke<'_> { stroke(&self.presence) }
     fn at(&self, now: Instant) -> (f32, f32) {
         let part = (now.duration_since(self.since).as_secs_f32() / self.glide.as_secs_f32()).min(1.0);
         (self.from.0 + (self.to.0 - self.from.0) * part, self.from.1 + (self.to.1 - self.from.1) * part)
@@ -112,7 +110,7 @@ impl Cursor {
     fn take(&mut self, now: Instant, presence: &Presence) {
         let seen = self.level(now) > 0;
         if let Some((x, y)) = presence.at {
-            let to = (f32::from(x), f32::from(y));
+            let to = (x as f32, y as f32);
             // One that was not to be seen comes up where it is.
             self.from = if seen { self.at(now) } else { to };
             self.glide = now.duration_since(self.since).clamp(GLIDE[0], GLIDE[1]);
@@ -120,7 +118,6 @@ impl Cursor {
         } else if seen && self.presence.at.is_some() {
             self.moved = Some(now);
         }
-        self.points = presence.points.iter().map(|&(x, y)| (x.into(), y.into())).collect();
         self.presence = presence.clone();
     }
     /// How the window shows it now.
@@ -159,7 +156,7 @@ impl Cursors {
     pub fn news(&mut self, now: Instant, mine: Presence, others: bool) -> Option<Presence> {
         self.waiting = false;
         if mine == self.mine { return None; }
-        let released = mine.points.is_empty() && !self.mine.points.is_empty();
+        let released = mine.points.is_empty() && !self.mine.points.is_empty() || mine.held.is_none() && self.mine.held.is_some();
         let soon = self.sent.is_some_and(|sent| now.duration_since(sent) < SEND);
         if others && soon && !released { self.waiting = true; return None; }
         self.mine = mine;
@@ -202,11 +199,9 @@ impl Cursors {
         for peer in &news {
             let Some(presence) = model.pointers.get(peer) else { continue };
             let cursor = self.others.entry(*peer).or_insert_with(|| Cursor::new(now, model.peers.get(peer).map_or("", |name| name)));
-            let points = std::mem::take(&mut cursor.points);
-            let held = Presence { points: Vec::new(), ..cursor.presence };
-            let was = stroke(&held, &points);
+            let was = cursor.presence.clone();
             cursor.take(now, presence);
-            add(was.change(&cursor.stroke(), size).map(|part| place.window(part)));
+            add(stroke(&was).change(&cursor.stroke(), size).map(|part| place.window(part)));
         }
         let due = self.stepped.is_none_or(|last| now.duration_since(last) >= FRAME);
         if due || !news.is_empty() || self.place != Some(place) {
@@ -226,8 +221,10 @@ impl Cursors {
     /// Where the others hold the Pull tool down.
     pub fn pulls(&self) -> impl Iterator<Item = Pull> + '_ {
         self.others.iter().filter(|(_, cursor)| usize::from(cursor.presence.tool) == super::PULL)
-            .filter_map(|(&owner, cursor)| Some(Pull { owner, press: *cursor.points.first()?, at: *cursor.points.last()? }))
+            .filter_map(|(&owner, cursor)| Some(Pull { owner, press: *cursor.presence.points.first()?, at: *cursor.presence.points.last()? }))
     }
+    /// The things of the drawing that the others have in hand, each as it is there.
+    pub fn held(&self) -> impl Iterator<Item = &(Id, Change)> { self.others.values().filter_map(|cursor| cursor.presence.held.as_ref()) }
     /// The strokes that the others are drawing.
     pub fn strokes(&self) -> impl Iterator<Item = Stroke<'_>> { self.others.values().map(Cursor::stroke) }
 
@@ -268,12 +265,11 @@ impl Cursors {
 pub fn color_of(peer: u8) -> [u8; 3] { COLORS[usize::from(peer) % COLORS.len()] }
 /// The points of a stroke that is drawn as it grows: what a fill will reach shows once it is done, and
 /// a text comes whole. A hand that pulls draws nothing.
-fn drawn(tool: u8, points: &[Point]) -> &[Point] { if matches!(tool, 5 | 7 | 8) { &[] } else { points } }
-/// What it draws through `points`.
-fn stroke<'a>(presence: &Presence, points: &'a [Point]) -> Stroke<'a> {
-    Stroke { tool: presence.tool.into(), width: presence.width.into(), style: Style::of(presence.style), paint: paint(presence), points: drawn(presence.tool, points) }
+fn drawn(tool: u8, points: &[Point]) -> &[Point] { if matches!(tool, 5 | 7 | 8 | 10) { &[] } else { points } }
+/// What it draws.
+fn stroke(presence: &Presence) -> Stroke<'_> {
+    Stroke { tool: presence.tool.into(), width: presence.width.into(), style: Style::of(presence.style), paint: presence.paint.into(), points: drawn(presence.tool, &presence.points) }
 }
-fn paint(presence: &Presence) -> Paint { Paint { texture: presence.texture, color: presence.color } }
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }
 /// `part` of `whole` parts of `a`, and `b` for the rest.
 fn mix(a: [u8; 3], b: [u8; 3], part: u32, whole: u32) -> [u8; 3] {

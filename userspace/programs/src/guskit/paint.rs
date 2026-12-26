@@ -10,9 +10,11 @@
 //! moments, so a frame shows the image as it does any other.
 use super::{
     canvas::{materials, shape::Style, textures::{Paint, TEXTURES}}, chrome, cursors::{color_of, overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, stacked, Fills, Kind},
-    jiggle::OWN, layout::{LINES, SIZES}, node, panel::{Chosen, Well}, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Text, Theme,
+    jiggle::OWN, layout::{LINES, SIZES}, node, panel::{Chosen, Well}, scene::Thing, select, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Text, Theme,
     text::Face, ttf_font::{draw_text, text_width},
 };
+
+use libcollab::wire::{Area, DrawOp};
 
 impl App {
     pub(super) fn color(&self) -> [u8; 3] { self.selected_color.unwrap_or_else(|| node::hsv_to_rgb(self.hue, self.sat, self.val)) }
@@ -22,14 +24,18 @@ impl App {
     /// some width alone, so a thinner one is as wide as the smallest size, and until somebody chooses a
     /// style, a shape is an outline in a plain color and filled with a texture.
     pub(super) fn chosen(&self) -> Chosen {
+        // While something is selected, the palette shows its size and its style.
+        if let Some(thing) = self.selected().and_then(|id| self.shown(id)) {
+            return Chosen { tool: self.tool, of: thing.tool(), width: thing.look().width.into(), style: select::style(thing) };
+        }
         let (tool, width, plain) = (self.tool, self.widths[self.tool], self.texture == 0);
         let style = self.styles[tool].unwrap_or(if plain { Style::Outline } else { Style::Filled });
-        let chosen = Chosen { tool, width, style };
+        let chosen = Chosen { tool, of: tool, width, style };
         if !plain && tool != 6 && chosen.has_width() { Chosen { width: width.max(LINES[0]), ..chosen } } else { chosen }
     }
     /// The user's own stroke through `points`, with the tool, width, style, and color chosen now.
     pub(super) fn stroke_of<'a>(&self, points: &'a [Point]) -> Stroke<'a> {
-        let Chosen { tool, width, style } = self.chosen();
+        let Chosen { tool, width, style, .. } = self.chosen();
         Stroke { tool, width, style, paint: self.paint(), points }
     }
     /// The points of what the user draws now: a stroke, a shape, or a polygon.
@@ -61,8 +67,9 @@ impl App {
             Clip::new(x0, y0, (d.x + d.w - x).div_euclid(s) + 1 - x0, (d.y + d.h - y).div_euclid(s) + 1 - y0)
         });
         // What a fill reaches can depend on any pixel of the image.
-        for stroke in self.strokes().filter(|stroke| stroke.tool == 5) {
-            let filled = image.preview(stroke.points, |image, points| if let Some(at) = points.first() { image.fill_with(*at, stroke.paint); });
+        for (at, paint) in self.strokes().filter(|stroke| stroke.tool == 5 && self.select.lift.is_none()).filter_map(|stroke| Some((*stroke.points.first()?, stroke.paint))) {
+            let mut filled = self.canvas().clone();
+            filled.act_alone(&DrawOp::Fill { gesture: 0, at, paint: paint.into() });
             let (mut fills, mut moving) = (Fills::default(), Vec::new());
             filled.each_run(Some(image), |run| {
                 fills.add(fb, Clip::new(x + run.x as i32 * s, y + run.y as i32 * s, run.width as i32 * s, s), run.color);
@@ -115,6 +122,44 @@ impl App {
                 _ => { disc(3, white); disc(2, accent); }
             }
         }
+    }
+    /// The part of the image that the selected thing's box, its handles, and the marks on its points take.
+    pub(super) fn marks_bounds(&self) -> Option<Clip> {
+        let (thing, frame) = self.in_frame()?;
+        let r = select::HANDLE + 2;
+        let points = thing.points().unwrap_or_default().into_iter().map(|(x, y)| Clip::new(x - r, y - r, 2 * r + 1, 2 * r + 1));
+        let corner = self.canvas().picture();
+        let all = points.fold(Clip::new(frame.x - r, frame.y - r, frame.w + 2 * r, frame.h + 2 * r), union);
+        Some(Clip::new(all.x - corner.x, all.y - corner.y, all.w, all.h))
+    }
+    /// The selected thing as the window shows it, and its box.
+    pub(super) fn in_frame(&self) -> Option<(&Thing, Area)> {
+        let thing = self.shown(self.selected()?)?;
+        Some((thing, select::frame(thing, self.canvas().picture())))
+    }
+    /// Draw the box round the selected thing, its handles, and the marks on its points, over the image that has its
+    /// first pixel at `(x, y)`. Each lies between a dark and a white edge, to show on any color.
+    fn draw_selection(&self, fb: &mut Surface, (x, y): (i32, i32), accent: Color) {
+        let Some((thing, f)) = self.in_frame() else { return };
+        let (s, corner) = (self.layout.scale, self.canvas().picture());
+        let (x, y) = (x - corner.x * s, y - corner.y * s);
+        let (dark, white) = (Color::rgb(40, 40, 40), Color::rgb(255, 255, 255));
+        for (by, wide, color) in [(1, 3, white), (0, 1, accent)] {
+            let (left, top, w, h) = (f.x - by, f.y - by, f.w + 2 * by, f.h + 2 * by);
+            for r in [Clip::new(left, top, w, wide), Clip::new(left, top + h - wide, w, wide), Clip::new(left, top + wide, wide, h - 2 * wide), Clip::new(left + w - wide, top + wide, wide, h - 2 * wide)] {
+                shapes::fill_rect(fb, x + r.x * s, y + r.y * s, r.w * s, r.h * s, color);
+            }
+        }
+        let grip = self.select.grip();
+        let mut mark = |(cx, cy): Point, reach: i32, round: bool, held: bool| {
+            for (by, color) in [(0, dark), (1, white), (if held { 5 } else { 3 }, accent)] {
+                let (r, side) = (reach - by, (2 * (reach - by) + 1) * s);
+                let (left, top) = (x + (cx - r) * s, y + (cy - r) * s);
+                if round { libgfx::smooth::disc(fb, left, top, side, color); } else { libgfx::smooth::rounded_rect(fb, left, top, side, side, (4 - by / 2).max(1) * s, color); }
+            }
+        };
+        for (at, of) in select::handles(thing, f) { mark(at, select::HANDLE, false, grip == Some(of)); }
+        for (i, at) in thing.points().unwrap_or_default().into_iter().enumerate() { mark(at, select::POINT, true, grip == Some(select::Grip::Point(i))); }
     }
     /// Draw what shows that a text is being written: the frame round it, what is selected, and the
     /// caret, over the image that has its first pixel at `(x, y)`.
@@ -188,10 +233,10 @@ const MARK: i32 = 7;
 /// The kind of a paint that moves.
 fn kind(paint: Paint) -> Option<Kind> {
     let material = paint.material();
-    (material != 0).then(|| (material, materials::base(material, paint.color)))
+    (material != 0).then(|| (material, materials::base(material, paint.color), (0, 0)))
 }
 /// The color that a texture's swatch lies on, which its smooth corners show.
-fn ground(paint: Paint) -> [u8; 3] { kind(paint).map_or(paint.color, |(_, base)| base) }
+fn ground(paint: Paint) -> [u8; 3] { kind(paint).map_or(paint.color, |(_, base, _)| base) }
 /// A rectangle with round corners that shows a texture, pixel for pixel as the image would.
 fn textured(fb: &mut Surface, app: &App, r: Rect, radius: i32, paint: Paint, s: i32) {
     if paint.texture == 0 { return; }
@@ -359,6 +404,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     libgfx::blit::blit_scaled(fb, &app.canvas_surface.as_ref().expect("canvas rendered above").1, r.x, r.y, l.scale);
     app.jiggle.draw(fb, (r.x, r.y), s, std::time::Instant::now(), |owner| if owner == OWN { accent } else { rgb(color_of(owner)) });
     app.draw_strokes(fb, (r.x, r.y));
+    app.draw_selection(fb, (r.x, r.y), accent);
     app.draw_text_marks(fb, (r.x, r.y), accent);
     app.draw_corners(fb, (r.x, r.y), accent);
     app.cursors.draw(fb, app.picture(), |fb, name, x, row, color| { draw_label(fb, font.as_mut(), LABEL_SIZE, name, x, row, color); });
@@ -432,5 +478,6 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     app.draw_modal(fb, theme);
     if damage.is_some() { fb.pop_clip(); }
     });
+    app.select.marked = app.marks_bounds();
     Ok(())
 }

@@ -30,7 +30,7 @@ struct Core {model:Model} struct Session {core:Core}
 impl Session {fn poll(&mut self,_:i32)->bool {true}}
 struct App {layout:Layout,damage:Option<Clip>,width:usize,height:usize,image:Canvas,old:Canvas,
  canvas_surface:Option<(Canvas,())>,stroke:Option<Clip>,picker:Option<()>,session_dialog:Option<()>,sheet:Option<()>,confirm:Option<()>,asking:Option<()>,
- session:Option<Session>,message:String,hue:u16,file:Option<std::path::PathBuf>}
+ select:Select,session:Option<Session>,message:String,hue:u16,file:Option<std::path::PathBuf>}
 impl App {
  fn canvas(&self)->&Canvas {self.session.as_ref().map_or(&self.image,|s|&s.core.model.canvas)}
  fn stroke_bounds(&self)->Option<Clip> {self.stroke}
@@ -39,11 +39,15 @@ impl App {
  fn grown(&self,_:usize)->Option<Clip> {None}
  // No text is being written.
  fn picture(&self)->&Canvas {self.canvas()}
- fn show_text(&mut self) {}
+ fn bring_up(&mut self) {}
+ // Nothing is selected.
+ fn marks_damage(&self)->Option<Clip> {None}
  fn status(&self)->&str {&self.message}
  fn look(&self)->Look {Look(self.hue)}
  METHODS
 }
+/// The hand holds nothing.
+#[derive(Default)] struct Select {changed:Option<Clip>}
 /// The palette's look, which a choice of hue changes: its controls and its popover.
 struct Look(u16);
 impl Look {fn damage(&self,now:&Self,l:&Layout)->Option<Clip> {(self.0!=now.0).then(||union(l.controls(),l.popover))}}
@@ -70,7 +74,7 @@ HELPERS
  let base=Canvas::new(1148,454);
  let mut app=App{layout:Layout{scale:2,canvas_x:16,canvas_y:366,status:Clip::new(220,300,1380,52),popover:Clip::new(272,636,392,280),line:2},damage:None,width:1148,height:454,
   image:base.clone(),old:base.clone(),canvas_surface:Some((base,())),stroke:None,picker:None,session_dialog:None,
-  sheet:None,confirm:None,asking:None,session:None,message:String::new(),hue:0,file:None};
+  sheet:None,confirm:None,asking:None,select:Select::default(),session:None,message:String::new(),hue:0,file:None};
  for event in [Event::Start,Event::MouseMove{x:10,y:80},Event::End,Event::Undo,Event::RefusedUndo,Event::Palette,Event::Start,Event::PointerCancel] {
   let before=app.canvas().clone();let mut redraw=false;app.damage=None;
   assert_eq!(dispatch_input(&mut app,&mut MenuBar,&breengel::Delivered{event},&mut redraw),Handled::Redraw);

@@ -1,7 +1,7 @@
 //! Keeps a drawing nobody saved: while it has unsaved changes a copy goes to the home folder's
 //! "Gus Kit Versions", at most once a minute, and its last state goes there when the window leaves
 //! it. Each drawing has one file, written on a thread of its own.
-use super::{canvas::Canvas, file_io, versions::{self, Publish, Stat}};
+use super::{scene::Drawing, file_io, versions::{self, Publish, Stat}};
 use breengel::job::Job;
 use libbreenix::atomic_file::{self, SaveResult, StdOperations};
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(60);
 
 /// A copy to write: whose drawing, under what name, and what it holds.
-struct Copy { drawing: u64, name: String, image: Canvas }
+struct Copy { drawing: u64, name: String, image: Drawing }
 /// The file that holds a drawing's copy, as this program last wrote it.
 struct Written { drawing: u64, path: PathBuf, stat: Stat }
 
@@ -38,7 +38,7 @@ impl Keeper {
     }
     /// Keep `image`, the unsaved state of the drawing saved as `file`. An empty canvas, and a state
     /// already kept, leave nothing.
-    pub fn keep(&mut self, image: &Canvas, file: Option<&Path>, now: Instant) {
+    pub fn keep(&mut self, image: &Drawing, file: Option<&Path>, now: Instant) {
         if self.folder.is_none() || self.last == Some(image.digest()) { return; }
         self.last = Some(image.digest());
         if image.is_blank() { return; }

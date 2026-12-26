@@ -47,7 +47,8 @@ earlier one made regular stays so. A circle is always round: the drag goes from 
 color or texture inside, and round it an edge in a darker shade of its color, or in a lighter one when the color is
 nearly black. Until a style is chosen, a shape is an outline in plain color and filled with a texture.
 
-A shape is one step of Undo.
+A shape is one step of Undo. The Select tool moves, resizes, and changes it afterwards
+([Selecting, moving, and resizing](guskit-select.md)).
 
 ## How it is drawn
 
@@ -66,9 +67,9 @@ the shape is finished, it lies over what was drawn before it.
 ## In a session
 
 A shape travels as one operation, `DrawOp::Shape`: the tool, its thickness, style, texture, color, and corners. A
-receiver refuses one with a thickness outside 1 to 100, an unknown tool, style, or texture, more than 200 corners, a
-number of corners that does not fit the tool, or a corner that is not on the canvas, and it changes nothing then. A
+receiver refuses one with an unknown tool or texture, more than 2,048 corners, a number of corners that does not fit the
+tool, or a place that nothing of the canvas is near, and it changes nothing then. A
 thick line near the edge reaches past it and is cut off there. What the others see while a shape is drawn carries the
 same fields.
 
-Both sides need version 4 of the session protocol ([Sharing a Gus Kit canvas](guskit-sharing.md)).
+Both sides need version 5 of the session protocol ([Sharing a Gus Kit canvas](guskit-sharing.md)).

@@ -53,6 +53,11 @@ pub fn letters(bounds: [i64; 4], key: &str, name: &str, chosen: bool) -> Node {
 pub fn polygon(bounds: [i64; 4], corners: &[(i32, i32)], closes: bool) -> Node {
     node("polygon", Role::Canvas, bounds, json!({"corners":corners,"closes":closes}))
 }
+/// The thing that is selected: the tool that draws such a one, the box round its points in the image, the points of a
+/// line or a polygon, and the middles of the box's handles in the window.
+pub fn selection(bounds: [i64; 4], tool: &str, place: [i32; 4], points: &[(i32, i32)], handles: &[(i32, i32)]) -> Node {
+    node("selection", Role::Canvas, bounds, json!({"tool":tool,"place":place,"points":points,"handles":handles}))
+}
 /// The text that is being written: its letters, and the characters that the caret and the
 /// selection stand at.
 pub fn text(bounds: [i64; 4], text: &str, caret: usize, selection: Option<(usize, usize)>) -> Node {

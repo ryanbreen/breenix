@@ -152,16 +152,16 @@ impl Jiggle {
         if !fits(&self.stage) { self.stage = Some(surface(size, libgfx::surface::Format::BGRX)?); }
         if !fits(&self.bent) { self.bent = Some(surface(size, libgfx::surface::Format::BGRA_PREMULTIPLIED)?); }
         let (Some(stage), Some(bent)) = (&mut self.stage, &mut self.bent) else { return Ok(()) };
-        for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, _), _)| *material != 0) { living.prepare(*kind, parts, 1, false)?; }
+        for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, ..), _)| *material != 0) { living.prepare(*kind, parts, 1, false)?; }
         // The image without the pieces, and what is round them in their places.
         stage.batch(|fb| {
             libgfx::blit::blit_parts(fb, picture, &[(region, (region.x, region.y))], 1);
             fb.push_clip(region);
             let mut fills = Fills::default();
             let under = || self.bodies.iter().flat_map(|body| &body.piece.under);
-            for ((_, color), parts) in under() { for part in parts { fills.add(fb, *part, *color); } }
+            for ((_, color, _), parts) in under() { for part in parts { fills.add(fb, *part, *color); } }
             fills.draw(fb);
-            for (kind, parts) in under().filter(|((material, _), _)| *material != 0) { living.draw(fb, *kind, parts, (0, 0), 1); }
+            for (kind, parts) in under().filter(|((material, ..), _)| *material != 0) { living.draw(fb, *kind, parts, (0, 0), 1); }
             fb.pop_clip();
         });
         for body in &mut self.bodies {

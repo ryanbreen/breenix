@@ -1,12 +1,12 @@
 //! Transport-independent host sequencing for collaboration sessions.
 extern crate alloc;
-use crate::{sheets::{Sheets, REPLACED}, wire::{self, DrawOp, Message, Presence}};
+use crate::{sheets::{Sheets, REPLACED}, wire::{self, DrawOp, Message, Picture, Presence}, Live};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The two sides of a session speak the same version, or the host refuses the join. Version 2 is
-/// for the pointers and the textures, version 3 for text and the hand that pulls, and version 4 for
-/// lines of any width, polygons, and filled shapes.
-pub const VERSION: u16 = 4;
+/// for the pointers and the textures, version 3 for text and the hand that pulls, version 4 for
+/// lines of any width, polygons, and filled shapes, and version 5 for a drawing that knows its things.
+pub const VERSION: u16 = 5;
 
 /// Why a join with version `theirs` is refused, for its user to read.
 fn version_refusal(theirs: u16) -> Option<&'static [u8]> {
@@ -47,33 +47,33 @@ struct Connection {
 
 /// Owns protocol state only; callers send frames and perform requested closes.
 pub struct HostCore {
-    width: u16,
-    height: u16,
+    picture: Picture,
     connections: BTreeMap<u32, Connection>,
     global: u64,
     host_local: u32,
     base: Vec<u8>,
     log: Vec<Message>,
+    live: Live,
     sheets: Sheets,
     next_peer: u16,
     session_name: Option<Vec<u8>>,
 }
 
 impl HostCore {
-    pub fn new(width: u16, height: u16) -> Self {
-        Self::with_canvas(width, height, Vec::new())
+    pub fn new(picture: Picture) -> Self {
+        Self::with_drawing(picture, Vec::new())
     }
 
-    pub fn with_canvas(width: u16, height: u16, base: Vec<u8>) -> Self {
+    pub fn with_drawing(picture: Picture, base: Vec<u8>) -> Self {
         assert!(u32::try_from(base.len()).is_ok(), "canvas too large");
         Self {
-            width,
-            height,
+            picture,
             connections: BTreeMap::new(),
             global: 0,
             host_local: 0,
             base,
             log: Vec::new(),
+            live: Live::default(),
             sheets: Sheets::default(),
             next_peer: 1,
             session_name: None,
@@ -81,13 +81,13 @@ impl HostCore {
     }
 
     /// Socket sessions defer snapshot and log production to their bounded queues.
-    pub fn session(width: u16, height: u16, base: Vec<u8>, name: Vec<u8>) -> Self {
-        let mut host = Self::with_canvas(width, height, base);
+    pub fn session(picture: Picture, base: Vec<u8>, name: Vec<u8>) -> Self {
+        let mut host = Self::with_drawing(picture, base);
         host.session_name = Some(name);
         host
     }
 
-    pub fn base_canvas(&self) -> &[u8] {
+    pub fn base(&self) -> &[u8] {
         &self.base
     }
 
@@ -189,7 +189,7 @@ impl HostCore {
                     .filter(|c| c.peer.is_some())
                     .count()
                     >= 15
-                    || self.next_peer > u16::from(u8::MAX)
+                    || self.next_peer >= u16::from(wire::BEFORE)
                 {
                     Some(&b"full"[..])
                 } else {
@@ -213,8 +213,10 @@ impl HostCore {
                     conn,
                     Message::Welcome {
                         peer,
-                        width: self.width,
-                        height: self.height,
+                        corner: (self.picture.0.x, self.picture.0.y),
+                        width: self.picture.0.w as u32,
+                        height: self.picture.0.h as u32,
+                        bytes: self.base.len() as u32,
                     },
                     out,
                 );
@@ -292,7 +294,7 @@ impl HostCore {
             }
             (Some(peer), Message::Presence { presence, .. }) => {
                 Self::frame(conn, Message::Seen { peer }, out);
-                if presence.valid(self.width.into(), self.height.into()) {
+                if self.picture.takes_presence(&presence) {
                     self.show(Some(conn), peer, presence.clone(), out);
                     out.push(Output::Event(Event::Presence { peer, presence }));
                 }
@@ -315,7 +317,8 @@ impl HostCore {
             op,
         };
         self.log.push(message.clone());
-        crate::forget_undone(&mut self.log);
+        let undone = self.live.take(&self.log);
+        crate::forget(&mut self.log, &undone);
         for (&conn, c) in &self.connections {
             if c.peer.is_some() {
                 Self::frame(conn, message.clone(), out);
@@ -365,56 +368,13 @@ impl HostCore {
     }
 
     fn refusal(&mut self, peer: u8, op: &DrawOp) -> Option<&'static [u8]> {
-        if !self.valid(op) {
+        if !self.picture.takes(op) {
             return Some(b"invalid-coords");
         }
-        if *op == DrawOp::Undo
-            && !crate::live_ops(&self.log)
-                .iter()
-                .any(|m| matches!(m, Message::Apply { peer: owner, .. } if *owner == peer))
-        {
+        if *op == DrawOp::Undo && self.live.depth(peer) == 0 {
             return Some(b"nothing-to-undo");
         }
         // The rest of what was for a drawing that somebody else's new one replaced.
         (!self.sheets.takes(peer, op)).then_some(REPLACED)
-    }
-
-    fn valid(&self, op: &DrawOp) -> bool {
-        let point = |x: i32, y: i32| {
-            x >= 0 && y >= 0 && x < i32::from(self.width) && y < i32::from(self.height)
-        };
-        match *op {
-            DrawOp::StrokeSegment { gesture, tool, x0, y0, x1, y1, width, .. } => {
-                gesture != 0 && matches!(tool, 0 | 1 | 6) && wire::is_width(width)
-                    && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
-            }
-            DrawOp::Textured { gesture, tool, width, texture, x0, y0, x1, y1, .. } => {
-                gesture != 0 && matches!(tool, 0 | 1 | 5) && wire::is_width(width) && texture < wire::TEXTURES
-                    && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
-            }
-            DrawOp::Letters { gesture, texture, x, y, width, height, ref coverage, .. } => {
-                gesture != 0 && texture < crate::wire::TEXTURES && point(x.into(), y.into())
-                    && crate::coverage::fits(coverage, width, height)
-                    && point(i32::from(x) + i32::from(width) - 1, i32::from(y) + i32::from(height) - 1)
-            }
-            DrawOp::Shape { tool, width, style, texture, ref points, .. } => {
-                let corners = match tool { 2..=4 => 2..=2, 9 => 2..=wire::MAX_CORNERS, _ => return false };
-                corners.contains(&points.len()) && wire::is_width(width) && style < wire::STYLES && texture < wire::TEXTURES
-                    && points.iter().all(|&(x, y)| point(x.into(), y.into()))
-            }
-            DrawOp::Brush { x0, y0, x1, y1, width, .. }
-            | DrawOp::Eraser { x0, y0, x1, y1, width } => {
-                wire::is_width(width) && point(x0.into(), y0.into()) && point(x1.into(), y1.into())
-            }
-            DrawOp::Pencil { x0, y0, x1, y1, .. }
-            | DrawOp::Line { x0, y0, x1, y1, .. } => {
-                point(x0.into(), y0.into()) && point(x1.into(), y1.into())
-            }
-            DrawOp::Rectangle { x, y, .. } | DrawOp::Circle { x, y, .. } => {
-                point(x.into(), y.into())
-            }
-            DrawOp::Fill { x, y, .. } => point(x.into(), y.into()),
-            DrawOp::Clear | DrawOp::Undo => true,
-        }
     }
 }
