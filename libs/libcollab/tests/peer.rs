@@ -1,18 +1,18 @@
-use libcollab::{host::{HostCore, Output, VERSION}, live_ops, peer::{PeerCore, Response}, wire::{decode, encode, DrawOp, Message}};
+use libcollab::{host::{HostCore, Output, VERSION}, live_ops, peer::{PeerCore, Response}, wire::{decode, encode, DrawOp, Message, Paint, Picture}};
 
 #[test]
 fn join_replays_base_and_log_including_undo() {
-    let mut host = HostCore::with_canvas(2, 2, vec![1, 2, 3, 4]);
+    let mut host = HostCore::with_drawing(Picture::new((0, 0), 2, 2), vec![1, 2, 3, 4]);
     host.submit(DrawOp::Clear);
     host.submit(DrawOp::Undo);
-    host.submit(DrawOp::Fill { x: 1, y: 1, color: [3, 2, 1] });
+    host.submit(DrawOp::Fill { gesture: 1, at: (1, 1), paint: Paint { texture: 0, color: [3, 2, 1] } });
     host.connect(8);
     let frames = host.bytes(8, &encode(&Message::Hello { version: VERSION, name: vec![] }).unwrap());
     let mut peer = PeerCore::new();
     for output in frames {
         if let Output::Frame { conn: 8, data } = output { peer.receive(decode(&data).unwrap().unwrap().0).unwrap(); }
     }
-    assert_eq!(peer.base_canvas(), &[1, 2, 3, 4]);
+    assert_eq!(peer.base(), &[1, 2, 3, 4]);
     assert_eq!(peer.log(), host.log());
     assert_eq!(live_ops(peer.log()).len(), 1);
 }

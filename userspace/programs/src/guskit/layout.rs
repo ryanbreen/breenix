@@ -46,8 +46,9 @@ pub const MAX_LINE: i32 = 100;
 const COLUMNS: i32 = 4;
 /// Tools per row in the palette, and how many rows they fill.
 const TOOLS: (i32, i32) = (3, 4);
-/// Where each tool sits in the palette's grid: those that paint freely, then the shapes, then the rest.
-const TOOL_PLACES: [i32; 10] = [0, 1, 3, 4, 5, 7, 2, 8, 9, 6];
+/// Where each tool sits in the palette's grid: the one that takes what is there, those that paint freely, then the
+/// shapes, and then the rest.
+const TOOL_PLACES: [i32; 11] = [1, 2, 4, 5, 6, 8, 3, 9, 10, 7, 0];
 /// The hues the bar offers: it is at least this many device pixels wide, so that each has a
 /// column.
 const HUES: i32 = 360;
@@ -81,7 +82,7 @@ pub struct Layout {
     /// The palette down the left edge, to the window's foot.
     pub sidebar: Rect,
     pub tools_header: Rect,
-    pub tools: [Rect; 10],
+    pub tools: [Rect; 11],
     pub sizes_header: Rect,
     pub sizes: [Rect; 3],
     /// Every width between the sizes and beyond them, and the card that shows the one chosen while the

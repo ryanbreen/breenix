@@ -12,8 +12,9 @@ Save and Save As ask before they write over a file that holds another drawing:
   and says so, and the old file stays as it was.
 - **Cancel** saves nothing.
 
-Save asks nothing when no file has the name, or when the file there already holds this drawing. It also asks
-nothing over the drawing's own file, while that holds what this window last opened or saved there. Gus Kit
+Save asks nothing when no file has the name, or when the file there already holds this drawing, with the shapes
+that lie hidden behind others too. It also asks nothing over the drawing's own file, while that holds what
+this window last opened or saved there. Gus Kit
 knows it by its SHA-256, because a size and a time can stay the same on a share. Save asks when the file
 holds anything else, which somebody else has saved, and when somebody else in a session has begun a new
 drawing since. Save As asks over any other file.
@@ -39,16 +40,18 @@ unsaved changes. When that happens after the old drawing was renamed, the messag
 A version keeps its name's characters except those a share or a Mac refuses, which become "-".
 
 A PNG keeps lava and slime moving, and a BMP keeps them as a still picture
-([Textures in Gus Kit](guskit-textures.md)).
+([Textures in Gus Kit](guskit-textures.md)). A PNG also keeps the shapes, so that they can still be selected when it is
+opened again ([Selecting, moving, and resizing](guskit-select.md#in-a-file)).
 
 ## A drawing nobody saved
 
-While a drawing has unsaved changes, a copy goes to "Gus Kit Versions" in the home folder, at once and then at
+While a drawing has unsaved changes, also ones that no pixel shows, a copy goes to "Gus Kit Versions" in the
+home folder, at once and then at
 most once a minute. Each drawing has one file there, named after its own file or "Unsaved drawing", with the
 time of its first copy. It is always a PNG, also when the drawing was opened from a BMP, so lava and slime go on
 moving in it. New, Open, Join, a session that ends, Don't Save, and closing the window each leave the
 last state there, and so does somebody else's New in a session, with what was still in hand. An empty canvas
-leaves nothing, but white slime on it is a drawing. The copies are written on a thread of their own, and a copy that
+leaves nothing, but white slime or a white shape on it is a drawing. The copies are written on a thread of their own, and a copy that
 fails is reported once in the status line.
 
 **File > Open Version...** (Command Shift O) opens the picker in that folder. Gus Kit never removes a version.

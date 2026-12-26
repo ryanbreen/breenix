@@ -55,9 +55,9 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 #[test] fn brush_motions() {
     let _guard=TEST_LOCK.lock().unwrap();
     for scale in [1,2] {
-        let mut app=App {width:200,height:120,tool:1,widths:[5;10],styles:Default::default(),aim:(0,0),hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
+        let mut app=App {width:200,height:120,tool:1,widths:[5;11],styles:Default::default(),aim:(0,0),hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
             palette:None,controls:None,panel:panel::Panel::new(&Layout::new(scale,800*scale,600*scale)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
-            file:None,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None,texture:0,living:Default::default(),NO_TEXT};
+            file:None,layout:Layout::new(scale,800*scale,600*scale),image:Drawing::new(200,120),damage:None,texture:0,living:Default::default(),NO_TEXT};
         let mut fb=Surface::new(800*scale as usize,600*scale as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
         render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
         let original=fb.pixels.clone();
@@ -77,7 +77,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
                 "motion {motion}: {writes} pixel writes, {copies} full canvas allocations; work must follow the brush bounds");
             total+=writes;
         }
-        let mut expected=app.image.clone();expected.brush(app.stroke.as_ref().unwrap(),5,[0;3]);
+        let mut expected=app.image.canvas().clone();expected.brush(app.stroke.as_ref().unwrap(),5,[0;3]);
         for y in 0..fb.height {for x in 0..fb.width {
             let want=if let Some((x,y))=app.layout.point(x as i32,y as i32,200,120) {
                 let i=(y as usize*200+x as usize)*3;
@@ -96,14 +96,14 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         code += r'''
 #[test] fn completed_stroke_apply_and_undo_pixels() {
     let _guard=TEST_LOCK.lock().unwrap();
-    let mut app=App {width:1148,height:454,tool:1,widths:[5;10],styles:Default::default(),aim:(0,0),hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
+    let mut app=App {width:1148,height:454,tool:1,widths:[5;11],styles:Default::default(),aim:(0,0),hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,panel:panel::Panel::new(&Layout::new(2,2296,1260)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
-        file:None,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None,texture:0,living:Default::default(),NO_TEXT};
+        file:None,layout:Layout::new(2,2296,1260),image:Drawing::new(1148,454),damage:None,texture:0,living:Default::default(),NO_TEXT};
     let mut fb=Surface::new(2296,1260,libgfx::surface::Format::BGRX).unwrap();fb.scale=2;
     render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
     let original=fb.pixels.clone();
     for undo in [false,true] {
-        if undo {app.image=Canvas::new(1148,454)} else {app.image.pencil(&[(10,80),(70,80)],[40,204,40])}
+        app.image=if undo {Drawing::new(1148,454)} else {painted(&app.image,|c|c.pencil(&[(10,80),(70,80)],[40,204,40]))};
         EVENT_DAMAGE
         WRITES.store(0,Ordering::Relaxed);
         render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
@@ -136,6 +136,7 @@ edition="2021"
 libbui={{path="{ROOT / 'libs/libbui'}"}}
 libgfx={{path="{ROOT / 'libs/libgfx'}"}}
 libpixcheck={{path="{ROOT / 'libs/libpixcheck'}"}}
+libcollab={{path="{ROOT / 'libs/libcollab'}"}}
 libbreenix={{path="{ROOT / 'libs/libbreenix'}"}}
 libjson={{path="{ROOT}/libs/libjson"}}
 serde_json={{package="libjson-old-name",path="{ROOT}/libs/libjson/old-name"}}

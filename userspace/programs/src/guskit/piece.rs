@@ -76,12 +76,12 @@ impl Piece {
                 while x < aw {
                     let (start, kind) = (x, of(y * aw + x));
                     while x < aw && of(y * aw + x) == kind { x += 1; }
-                    if let Some((material, color)) = kind { runs.push(super::canvas::Run { x: left + start, y: top + y, width: x - start, color, material }); }
+                    if let Some((material, color, anchor)) = kind { runs.push(super::canvas::Run { x: left + start, y: top + y, width: x - start, color, material, anchor }); }
                 }
             }
             living::parts(runs)
         };
-        let parts = rows(&|i| cells[i].then_some((0, [0; 3]))).into_iter().flat_map(|(_, parts)| parts).collect();
+        let parts = rows(&|i| cells[i].then_some((0, [0; 3], (0, 0)))).into_iter().flat_map(|(_, parts)| parts).collect();
         let round = surroundings(canvas, area, &cells);
         let under = rows(&|i| cells[i].then(|| round[i]));
         Some(Self { material, area, cells, counts, parts, under })
@@ -149,7 +149,8 @@ fn surroundings(canvas: &Canvas, area: Clip, cells: &[bool]) -> Vec<Kind> {
     let kind = |i: usize| -> Kind {
         let at = (y0 as usize + i / w) * cw + x0 as usize + i % w;
         let p = &canvas.pixels()[at * 3..at * 3 + 3];
-        (canvas.materials().map_or(0, |m| m[at]), [p[0], p[1], p[2]])
+        let (material, anchor) = canvas.cell(at);
+        (material, [p[0], p[1], p[2]], anchor)
     };
     // Go out from `from`, a step at a time, and call `at` with each new pixel and the one it was reached from.
     let spread = |from: Vec<usize>, at: &mut dyn FnMut(usize, usize, u16) -> bool| {
@@ -187,7 +188,7 @@ fn surroundings(canvas: &Canvas, area: Clip, cells: &[bool]) -> Vec<Kind> {
     };
     let mut colors = common(ROUND);
     if colors.is_empty() { colors = common(1..ROUND.start); }
-    let white: Kind = (0, [255; 3]);
+    let white: Kind = (0, [255; 3], (0, 0));
     let mut found: Vec<Option<Kind>> = (0..w * h).map(|i| (!all[i] && away[i] != u16::MAX).then(|| kind(i)).filter(|k| colors.contains_key(k))).collect();
     spread((0..w * h).filter(|&i| found[i].is_some()).collect(), &mut |n, i, _| {
         let new = found[n].is_none();

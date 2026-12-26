@@ -1,5 +1,5 @@
 //! Transport-independent state for a collaboration peer.
-use crate::wire::{DrawOp, Message};
+use crate::{wire::{DrawOp, Message}, Live};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,7 @@ pub struct PeerCore {
     next_local: u32,
     base: Vec<u8>,
     log: Vec<Message>,
+    live: Live,
     disconnect_reason: Option<Vec<u8>>,
 }
 impl PeerCore {
@@ -55,16 +56,21 @@ impl PeerCore {
         found.reverse();
         found
     }
-    pub fn base_canvas(&self) -> &[u8] {
+    pub fn base(&self) -> &[u8] {
         &self.base
     }
     pub fn log(&self) -> &[Message] {
         &self.log
     }
+    /// Which of the log's operations no Undo took back.
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
     pub fn disconnect_reason(&self) -> Option<&[u8]> {
         self.disconnect_reason.as_deref()
     }
-    pub fn receive(&mut self, message: Message) -> Result<(), Error> {
+    /// Take a message. For an Undo it gives the places in the log of what that took back.
+    pub fn receive(&mut self, message: Message) -> Result<Vec<usize>, Error> {
         match message {
             Message::SyncChunk { offset, data } => {
                 if offset as usize != self.base.len() {
@@ -83,11 +89,13 @@ impl PeerCore {
                     mine.op = None;
                 }
                 self.log.push(message);
-                crate::forget_undone(&mut self.log);
+                let undone = self.live.take(&self.log);
+                crate::forget(&mut self.log, &undone);
+                return Ok(undone);
             }
             _ => {}
         }
-        Ok(())
+        Ok(Vec::new())
     }
     fn answer(&mut self, local: u32, response: Response) -> Result<(), Error> {
         let submission = self

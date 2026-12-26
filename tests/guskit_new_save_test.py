@@ -14,10 +14,10 @@ def run_host(test, code):
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         dependencies = '\n'.join(f'{name} = {{ path = "{ROOT / "libs" / name}" }}'
-                                 for name in ['libpixcheck', 'libimg', 'libimg-encode'])
+                                 for name in ['libpixcheck', 'libimg', 'libimg-encode', 'libcollab'])
         (work / 'Cargo.toml').write_text('[package]\nname="guskit-review-host"\nversion="0.0.0"\nedition="2021"\n[lints.rust]\nunexpected_cfgs={level="warn",check-cfg=["cfg(target_os, values(\\"breenix\\"))"]}\n[workspace]\n[dependencies]\n' + dependencies)
         (work / 'src').mkdir()
-        (work / 'src/lib.rs').write_text(code)
+        (work / 'src/lib.rs').write_text(code.replace('// SCENE', scene_module()))
         command = ['taskpolicy', '-b', 'cargo', 'test', '--offline', '--manifest-path', str(work / 'Cargo.toml')]
         # Each generated fixture uses the same package name and version.
         # Keep Cargo from reusing another fixture's compiled test binary.
@@ -25,6 +25,12 @@ def run_host(test, code):
                    CARGO_TARGET_DIR=str(work / 'target'))
         result = subprocess.run(command, capture_output=True, text=True, env=env)
         test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+def scene_module():
+    """What a drawing knows, for the fixtures that open and save one."""
+    path = ROOT / 'userspace/programs/src/guskit/scene.rs'
+    return f'extern crate alloc; #[allow(dead_code, unused_imports)] #[path = "{path}"] mod scene; use scene::Drawing;'
 
 
 def file_methods(source, names):
@@ -37,14 +43,14 @@ def stand_ins(source, methods):
     saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
     still = re.search(r'const SAVED_STILL: &str = ("[^"]*");', source).group(1)
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
-    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
+    for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.deselect();', 'self.select.lift = None;', 'if action == UNDO && self.select.put_back() { return; }', 'self.keeper.next_drawing();', 'self.keep();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
     methods = methods.replace('session.core.begin(ops);', 'session.core.submit(DrawOp::Clear);')
     # Nor do they have templates: a new drawing is bare paper.
     methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
     methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')
     # No session here has an answer to wait for.
-    return methods + '\nfn whole(&self)->&Canvas {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
+    return methods + '\nfn whole(&self)->&Drawing {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
 
 
 def file_module():
@@ -61,6 +67,8 @@ def nest_file_module(source):
         return f'#[allow(dead_code)] mod {name} {{ use super::libbreenix;\n' + source + '\n}\n'
 
     programs = ROOT / 'userspace/programs/src'
+    # Only the image formats, which the fixture has beside this, take these from here.
+    source = source.replace('canvas::Canvas, scene::{self, Drawing}', 'scene::Drawing')
     return (f'#[allow(dead_code)] #[path = "{ROOT / "libs/libbreenix/src/crypto/sha256.rs"}"] mod sha256;\n'
             f'#[path = "{programs / "no_replace.rs"}"] mod no_replace;\n'
             + nested('versions', (programs / 'guskit/versions.rs').read_text())
@@ -91,6 +99,7 @@ class NewSave(unittest.TestCase):
 use std::path::{Path,PathBuf};
 #[allow(dead_code)] #[path = "CANVAS"] mod canvas;
 #[path = "FILES"] mod files;
+// SCENE
 mod libbreenix { #[allow(dead_code)] #[path = "ATOMIC"] pub mod atomic_file; }
 use canvas::{Canvas, History};
 mod save_barrier {pub use super::libbreenix::atomic_file::save_with as save;}
@@ -98,7 +107,7 @@ FILE_MODULE
 const HOST_SESSION:u16=8; const JOIN_SESSION:u16=9;
 struct Session {core:Core} struct Core;
 impl Core {fn submit(&mut self,_:DrawOp) {}}
-enum DrawOp {Clear,Undo}
+use libcollab::wire::DrawOp;
 struct SessionDialog;
 use std::os::unix::ffi::OsStringExt;
 mod session_dialog {pub enum Mode {Host,Join}}
@@ -106,7 +115,7 @@ impl SessionDialog {fn new(_:session_dialog::Mode,_:())->Self {Self}}
 mod unsaved {pub enum Pending {Quit,New,Open,OpenVersion,Join}}
 struct Keeper; impl Keeper {fn folder(&self)->Option<&Path> {None}}
 const NEW:u16=1; const QUIT:u16=2; const UNDO:u16=3; const REDO:u16=4; const OPEN:u16=5; const SAVE:u16=6; const SAVE_AS:u16=7; const OPEN_VERSION:u16=10;
-struct App { keeper:Keeper,quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, known:Option<file_io::Known>, message:String }
+struct App { keeper:Keeper,quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History<Drawing>, clean:[u8;32], file:Option<PathBuf>, known:Option<file_io::Known>, message:String }
 impl App {
     fn open_picker(&mut self, _:bool) { panic!("not opening picker"); }
     fn open_picker_in(&mut self, _:bool, _:Vec<u8>) { panic!("not opening picker"); }
@@ -116,7 +125,7 @@ impl App {
     // The drawing is clean here, so New does what was asked without the unsaved-changes
     // question, which guskit.rs's own tests answer.
     fn request(&mut self, pending:unsaved::Pending) {self.perform(pending)}
-    fn canvas(&self)->&Canvas {self.history.canvas()}
+    fn canvas(&self)->&Drawing {self.history.canvas()}
     METHODS
 }
 DRAIN
@@ -125,15 +134,15 @@ DRAIN
     std::fs::create_dir(&dir).unwrap();
     std::env::set_var("HOME", &dir);
     let path=dir.join("photo.png");
-    let mut image=Canvas::new(8,8); image.pencil(&[(1,1),(3,1)],[12,34,56]);
+    let mut image=Canvas::new(8,8); image.pencil(&[(1,1),(3,1)],[12,34,56]); let image=Drawing::from(image);
     let original=files::encode("photo.png",&image,8,8).unwrap();
     std::fs::write(&path,&original).unwrap();
     std::fs::write(dir.join("untitled-1.png"),b"keep existing drawing").unwrap();
-    let mut app=App { keeper:Keeper,quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.digest(),history:History::new(image),file:None,known:None,message:String::new() };
+    let mut app=App { keeper:Keeper,quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.state(),history:History::new(image),file:None,known:None,message:String::new() };
     app.open_file(path.clone()); finish_file(&mut app); assert!(app.message.is_empty());
     app.action(NEW);
     let drawn=app.history.canvas().preview(&[(5,5),(7,5)],|c,p|c.pencil(p,[7,8,9]));
-    app.history.push(drawn); app.action(SAVE); finish_file(&mut app);
+    app.history.push(drawn.into()); app.action(SAVE); finish_file(&mut app);
     assert_eq!(std::fs::read(&path).unwrap(),original,"New followed by Save overwrote photo.png");
     assert_eq!(std::fs::read(dir.join("untitled-1.png")).unwrap(),b"keep existing drawing");
     assert_eq!(app.file.as_ref(),Some(&dir.join("untitled-2.png")));

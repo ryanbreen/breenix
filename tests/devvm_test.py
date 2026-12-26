@@ -399,8 +399,10 @@ class DevVmTest(unittest.TestCase):
                     patch.object(vm, 'qemu', side_effect=[None, 123]), \
                     patch.object(vm, 'guest', return_value=subprocess.CompletedProcess([], login)), \
                     patch.object(devvm.subprocess, 'Popen', side_effect=launch), \
-                    patch.object(devvm.os, 'setpriority'):
+                    patch.object(devvm.os, 'setpriority') as priority:
                 devvm.start(vm)
+            # Somebody works in the VM's window, so it goes before every compile.
+            priority.assert_not_called()
 
         start(0)
         for broken in ('second', 'third'):

@@ -145,3 +145,11 @@ path = "../../tests/ui_capture_app.rs"
 [[test]]
 name = "ui_canonical"
 path = "../../tests/ui_canonical.rs"
+
+[[test]]
+name = "guskit_files"
+path = "../../tests/guskit_files.rs"
+
+[[test]]
+name = "guskit_scene"
+path = "../../tests/guskit_scene.rs"
