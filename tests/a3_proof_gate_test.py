@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / 'scripts/a3-proof-gate.py'
 B7_SHA256 = '02673d08f54bb898d86caabde146626066955a086b93e2f04c15441bbd7d0b36'
 B8_SHA256 = '43b94de9007ccc1793e5470b8e98657d90b067142284959f905822d470240a6b'
+B9_SHA256 = '1d30c8c451069321e2e9c66fca447e4880c5c208a1a7d4abc4c464de0e899bf1'
 
 
 def module(path):
@@ -26,16 +27,17 @@ def module(path):
 
 
 class ProofGateTests(unittest.TestCase):
-    def test_recipe_and_gate_require_b8(self):
+    def test_recipe_and_gate_require_b9(self):
         recipe = (ROOT / 'scripts/build-qemu-gl.sh').read_text()
-        self.assertIn('PIN=10.0.12-utm-4d73aaf0-b8', recipe)
+        self.assertIn('PIN=10.0.12-utm-4d73aaf0-b9', recipe)
         gate = module(GATE)
-        self.assertEqual(gate.CURRENT_BUNDLE, '10.0.12-utm-4d73aaf0-b8')
+        self.assertEqual(gate.CURRENT_BUNDLE, '10.0.12-utm-4d73aaf0-b9')
         self.assertEqual(gate.ACCEPTED_BUNDLES, {
             '10.0.12-utm-4d73aaf0-b6':
                 '22d535323fa9ea1621c05b810d217818d58e3fed01178b68b5487ae8dcb60877',
             '10.0.12-utm-4d73aaf0-b7': B7_SHA256,
             '10.0.12-utm-4d73aaf0-b8': B8_SHA256,
+            '10.0.12-utm-4d73aaf0-b9': B9_SHA256,
         })
 
     def test_new_proof_refuses_historical_bundle_and_unknown_hash(self):
@@ -44,8 +46,8 @@ class ProofGateTests(unittest.TestCase):
         for bundle, digest, reason in (
                 ('10.0.12-utm-4d73aaf0-b6',
                  '22d535323fa9ea1621c05b810d217818d58e3fed01178b68b5487ae8dcb60877',
-                 'expected current b8 bundle'),
-                ('10.0.12-utm-4d73aaf0-b8', '0' * 64, 'QEMU identity mismatch')):
+                 'expected current b9 bundle'),
+                ('10.0.12-utm-4d73aaf0-b9', '0' * 64, 'QEMU identity mismatch')):
             with self.subTest(bundle=bundle, sha256=digest):
                 qemu = Path('/fixture') / bundle / 'QEMU-GL.app/Contents/MacOS/qemu-system-aarch64'
                 with patch.dict(os.environ, BREENIX_QEMU_UI_LAUNCHER=str(wrapper)), \
@@ -86,7 +88,7 @@ class ProofGateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(result.stdout)
             self.assertEqual(record['argv'], command[1:])
-            self.assertEqual(record['hashes']['qemu'], B8_SHA256)
+            self.assertEqual(record['hashes']['qemu'], B9_SHA256)
             native = subprocess.check_output([wrapper], text=True).strip()
             self.assertEqual(record['native_launcher'], native)
             self.assertNotEqual(native, wrapper)
