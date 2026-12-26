@@ -2176,6 +2176,9 @@ fn permissions_path_handle() -> CaseResult {
     }
     let s = stat(&target, false)?;
     check(s.st_uid == 0 && s.st_mode & 0o7777 == 0o600, "a held link led to its target")?;
+    // Without a path the descriptor has to be open, as that of a FIFO is here.
+    let open = File::open(&fifo, O_RDONLY | O_NONBLOCK)?;
+    check(touch(&open, 0, 0) == 0, "futimens of an open FIFO failed")?;
 
     // What is held changes, not what has its name by then.
     let fd = pin(&file)?;
@@ -2189,7 +2192,7 @@ fn permissions_path_handle() -> CaseResult {
     let (at, kind) = (cpath(&mount), cpath("tmpfs"));
     let set = |flags| call(nr::MOUNT, [kind.as_ptr() as u64, at.as_ptr() as u64, kind.as_ptr() as u64, flags, 0]);
     Error::from_syscall(set(0))?;
-    let result = (|| {
+    let result = (|| -> CaseResult {
         let inner = format!("{mount}/file");
         File::create(&inner)?;
         for p in [&inner, &mount] {

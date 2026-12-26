@@ -4671,32 +4671,9 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
     // Determine the target inode
     if path_ptr == 0 {
         // futimens behavior: operate on dirfd
-        if dirfd < 0 {
-            return SyscallResult::Err(super::errno::EBADF as u64);
-        }
-
-        let entry = match super::metadata::io_entry(dirfd) {
-            Ok(entry) => entry,
-            Err(error) => return SyscallResult::Err(error),
-        };
-        if entry.mount_flags().read_only {
-            return SyscallResult::Err(super::errno::EROFS as u64);
-        }
-        let target = if let Some(handle) = &entry.namespace_node {
-            crate::fs::vfs::names::held(handle)
-        } else {
-            match &entry.kind {
-                FdKind::RegularFile(file) => Ok((file.open.fs.clone(), file.open.node.clone())),
-                FdKind::Directory(dir) => {
-                    let dir = dir.lock();
-                    Ok((dir.open.fs.clone(), dir.open.node.clone()))
-                }
-                _ => return SyscallResult::Err(super::errno::EBADF as u64),
-            }
-        };
-        return match target {
+        return match super::metadata::io_entry(dirfd).and_then(|entry| super::metadata::entry_inode(&entry)) {
             Ok((fs, node)) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
-            Err(error) => SyscallResult::Err(error.into()),
+            Err(errno) => SyscallResult::Err(errno),
         };
     }
 

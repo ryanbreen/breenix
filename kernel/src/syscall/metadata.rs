@@ -165,16 +165,9 @@ fn update(fs: &dyn FileSystem, ino: u64, change: Change, cred: &Credentials) -> 
     SyscallResult::Err(EAGAIN as u64)
 }
 
-fn fifo(
-    entry: &alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>,
-    change: Change,
-    cred: &Credentials,
-) -> SyscallResult {
-    let Some(handle) = entry.lock().handle.clone() else { return SyscallResult::Err(EIO as u64); };
-    match vfs::names::held(&handle) {
-        Ok((fs, node)) => update(fs.as_ref(), node.ino, change, cred),
-        Err(error) => SyscallResult::Err(error.into()),
-    }
+fn fifo(entry: &Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>) -> Result<Inode, u64> {
+    let handle = entry.lock().handle.clone().ok_or(EIO as u64)?;
+    vfs::names::held(&handle).map_err(Into::into)
 }
 
 fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -> SyscallResult {
@@ -231,7 +224,11 @@ pub(crate) fn empty_path_inode(fd: i32, cred: &Credentials) -> Result<Inode, u64
     if fd == AT_FDCWD {
         return cwd_inode(cred);
     }
-    let entry = descriptor_entry(fd)?;
+    entry_inode(&descriptor_entry(fd)?)
+}
+
+/// The inode of an open file, for a change of its attributes.
+pub(crate) fn entry_inode(entry: &FileDescriptor) -> Result<Inode, u64> {
     if entry.mount_flags().read_only {
         return Err(EROFS as u64);
     }
@@ -243,6 +240,9 @@ pub(crate) fn empty_path_inode(fd: i32, cred: &Credentials) -> Result<Inode, u64
         FdKind::Directory(dir) => {
             let dir = dir.lock();
             Ok((dir.open.fs.clone(), dir.open.node.clone()))
+        }
+        FdKind::FifoRead(_, _, entry) | FdKind::FifoWrite(_, _, entry) | FdKind::FifoReadWrite(_, _, entry) => {
+            fifo(entry)
         }
         _ => Err(EOPNOTSUPP as u64),
     }
@@ -340,7 +340,10 @@ fn by_entry(entry: FileDescriptor, change: Change) -> SyscallResult {
             update(fs.as_ref(), node.ino, change, &cred)
         }
         FdKind::FifoRead(_, _, entry) | FdKind::FifoWrite(_, _, entry) | FdKind::FifoReadWrite(_, _, entry) => {
-            fifo(&entry, change, &cred)
+            match fifo(&entry) {
+                Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),
+                Err(errno) => SyscallResult::Err(errno),
+            }
         }
         _ => SyscallResult::Err(EOPNOTSUPP as u64),
     }
