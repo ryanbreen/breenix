@@ -2862,9 +2862,16 @@ fn kernel_main_continue() -> ! {
     // Interrupts are already hardware-enabled at this point (see the first
     // RING3_SMOKE block above); preemption remains disabled by the bracket
     // there, including Completion's idle-task IRQ wait.
-    log::info!("Testing clock_gettime syscall implementation...");
-    clock_gettime_test::test_clock_gettime();
-    log::info!("✅ clock_gettime tests passed");
+    //
+    // The test measures the TSC for a second against the ACPI timer and ends
+    // the boot if the two disagree. A host may take a virtual processor away
+    // in the middle of it, and QEMU's own TSC runs at the very edge of the
+    // range it allows, so a server in a cloud would not always come up.
+    if cfg!(feature = "testing") || !kernel::arch_impl::x86_64::cpuinfo::get().is_some_and(|cpu| cpu.is_virtual()) {
+        log::info!("Testing clock_gettime syscall implementation...");
+        clock_gettime_test::test_clock_gettime();
+        log::info!("✅ clock_gettime tests passed");
+    }
 
     // The staged boot-test registry used to be dispatched from here. It is now
     // dispatched from the top of kernel_main_continue() instead - see the #533
