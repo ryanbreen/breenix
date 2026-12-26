@@ -34,7 +34,7 @@ def scene_module():
 
 
 def file_methods(source, names):
-    names = list(names) + ['file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_file_result']
+    names = list(names) + ['file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_drawing_result']
     return stand_ins(source, '\n'.join(item(source, f'fn {name}(') for name in dict.fromkeys(names)))
 
 
@@ -45,12 +45,15 @@ def stand_ins(source, methods):
     methods = methods.replace('SAVED_STILL', still).replace('SAVED', saved)
     for left_out in ['self.layout.scroll.set_offset(0, 0);', 'self.deselect();', 'self.select.lift = None;', 'if action == UNDO && self.select.put_back() { return; }', 'self.keeper.next_drawing();', 'self.keep();', 'self.close_session();', 'self.picked = false;', 'if !self.place_all() { return; }', 'if self.joining.is_some() && !matches!(action, SAVE | SAVE_AS | QUIT) { return; }', 'if action == UNDO && self.polygon.is_some() { return self.take_back(); }']:
         methods = methods.replace(left_out, '')
-    methods = methods.replace('session.core.begin(ops);', 'session.core.submit(DrawOp::Clear);')
+    methods = methods.replace('session.core.begin(ops);', 'let _ = ops; session.core.submit(DrawOp::Clear);')
     # Nor is there a user group, whose drawings the window could show.
     methods = re.sub(r'\n *// What another member.*\n *let own = .*\n( *)if own .*(\n\1 .*)+\n\1}', '', methods)
     methods = re.sub(r'self\.can_(host|join)\(\)', 'self.can_start_session()', methods).replace('self.come_back();', '').replace(' && self.group.is_none()', '')
-    # Nor do they have templates: a new drawing is bare paper.
-    methods = re.sub(r'\n *(FROM_TEMPLATE =>|unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
+    # Nor do they have templates: a new drawing is bare paper, and the file worker works for the drawing alone.
+    methods = methods.replace('self.apply_file_result(', 'self.apply_drawing_result(').replace('self.pictures.own.errand = None; ', '').replace('self.leave_save()', 'self.file_io.leave()')
+    methods = re.sub(r'\n( *)(unsaved::Pending::Own|FROM_TEMPLATE) => .*(\n\1 .*)+\n\1},?', '', methods)
+    methods = re.sub(r'\n *SAVE_AS_TEMPLATE =>.*', '', methods)
+    methods = re.sub(r'\n *(unsaved::Pending::Template\(|if self\.live\(\)\.is_none\(\)).*', '', methods)
     methods = methods.replace('for op in &ops { collab::draw(&mut drawing, op); }', 'let _ = (&mut drawing, ops);')
     # No session here has an answer to wait for.
     return methods + '\nfn whole(&self)->&Drawing {self.canvas()}\nfn ask_replace(&mut self, path: PathBuf, _: versions::Seen) { panic!("asked to replace {path:?}"); }'
@@ -96,7 +99,7 @@ fn finish_file(app:&mut App) {
 class NewSave(unittest.TestCase):
     def test_new_does_not_replace_opened_image_or_existing_untitled(self):
         source = (ROOT / 'userspace/programs/src/guskit.rs').read_text()
-        methods = file_methods(source, ['action', 'perform', 'begin', 'open_file', 'save', 'save_to'])
+        methods = file_methods(source, ['action', 'perform', 'begin', 'begin_with', 'open_file', 'save', 'save_to'])
         run_host(self, r'''
 #[cfg(test)] mod check {
 use std::path::{Path,PathBuf};

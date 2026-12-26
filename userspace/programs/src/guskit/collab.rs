@@ -5,7 +5,7 @@ use libcollab::{
     peer::{PeerCore, Response},
     queue::{OutputQueues, Transport},
     sheets::{self, Sheets},
-    wire::{self, DrawOp, Id, Look, Message, Picture, Presence, MAX_POINTS},
+    wire::{self, DrawOp, Id, Look, Message, Picture, Presence, Rest, MAX_POINTS},
     Live,
 };
 use std::cell::OnceCell;
@@ -271,6 +271,16 @@ pub fn look(width: i32, style: Style, paint: Paint) -> Look {
         Style::Both => (Some(Paint::plain(edge(paint))), Some(paint)),
     };
     Look { width: width as u8, line: line.map(Into::into), inside: inside.map(Into::into), edge: None }
+}
+/// The operations that put all of a drawing on another one's paper, with its things or `as_paper` alone, or none if it
+/// is too large for that.
+pub fn whole(drawing: &Drawing, as_paper: bool) -> Vec<DrawOp> {
+    let bytes = drawing.to_bytes(None);
+    if bytes.len() > wire::MAX_PUT { return Vec::new(); }
+    let parts = bytes.chunks(wire::MAX_PART);
+    let last = parts.len() - 1;
+    let rest = |part: u32| if part as usize != last { Rest::More } else if as_paper { Rest::Paper } else { Rest::Things };
+    parts.zip(0..).map(|(bytes, part)| DrawOp::Put { gesture: 0, part, rest: rest(part), bytes: bytes.into() }).collect()
 }
 /// The operations of a finished gesture: one, unless a stroke has more points than an operation carries. The session
 /// gives them their gesture.

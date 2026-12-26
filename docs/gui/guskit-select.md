@@ -51,7 +51,7 @@ Whether there is something to save goes by `Drawing::state`, a SHA-256 of the pa
 drawings with the same pixels can differ: one has a shape that lies hidden behind another.
 
 These are no things and cannot be selected: a picture from elsewhere or from an older Gus Kit, which is the paper that
-new shapes lie on, and what Fill poured on open paper.
+new shapes lie on, what Fill poured on open paper, and the background Saturn Night ([Templates in Gus Kit](guskit-templates.md#a-background)).
 
 ## The limit
 
@@ -107,7 +107,8 @@ and compares the drawings at the end.
 A PNG has the things in a chunk of its own beside the picture, `gkOB`: ancillary, private, and unsafe to copy, like the one
 for what moves ([Textures in Gus Kit](guskit-textures.md#in-a-file)). Other programs show the plain picture. The chunk
 is one byte for its version, 1, the CRC-32 of the picture's RGB bytes, and the drawing as `guskit/pack.rs` describes it.
-Where the paper is as the picture shows it, the chunk does not repeat its pixels.
+Where the paper is as the picture shows it, the chunk does not repeat its pixels. A drawing without things has no such
+chunk, unless it has more than 4 megapixels: the chunk says then that Gus Kit drew it, and may open it again.
 
 A chunk that is damaged, or that was made for another picture, is ignored, and the picture opens as paper. So a program
 that changes the picture leaves nothing wrong behind. A BMP has the picture alone.

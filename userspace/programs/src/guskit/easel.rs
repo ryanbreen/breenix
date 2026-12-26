@@ -7,8 +7,9 @@
 //!
 //! All that a recipe draws becomes the operations that a hand with the tools would send, so each of its shapes, lines,
 //! and words can be taken with Select. A session sends these as it does any others, and one Undo takes all of them back.
-//! The ground alone is poured on the paper, for it lies under every place where somebody means the paper.
-use super::{canvas::{shape::{self, CIRCLE, POLYGON}, textures::Paint, Point}, letters::{self, Glyphs, Setting}, text::Faces};
+//! The ground alone is poured on the paper, for it lies under every place where somebody means the paper, and so is all
+//! of a background, which goes as one picture (`press`).
+use super::{canvas::{shape::{self, CIRCLE, POLYGON}, textures::Paint, Point}, collab, letters::{self, Glyphs, Setting}, scene::Drawing, text::Faces};
 use libcollab::wire::{self, DrawOp, Look};
 
 /// The stage's width and height.
@@ -104,6 +105,14 @@ impl<'a> Easel<'a> {
     /// All of the canvas.
     pub fn ground(&mut self, paint: Paint) -> &mut Self {
         self.ops.push(DrawOp::Fill { gesture: 0, at: (0, 0), paint: paint.into() });
+        self
+    }
+    /// All that is drawn so far becomes a part of the paper, as a background that Select does not take. In a session it is
+    /// there all at once: nobody can take a piece of it while the rest comes, and what others draw meanwhile lies on it.
+    pub fn press(&mut self) -> &mut Self {
+        let mut drawing = Drawing::new(self.size.0 as usize, self.size.1 as usize);
+        for op in self.ops.drain(..) { drawing.act_alone(&op); }
+        self.ops = collab::whole(&drawing, true);
         self
     }
     /// A line from corner to corner.

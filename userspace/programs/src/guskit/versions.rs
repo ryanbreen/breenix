@@ -9,6 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const FOLDER: &str = "Gus Kit Versions";
+/// The folder of the home folder with one's own templates (`super::shelf`).
+pub const TEMPLATES: &str = "Gus Kit Templates";
 /// A name's longest form in bytes, on Breenix's file systems, a share, and a Mac.
 const NAME_MAX: usize = 255;
 /// Room for what a save's temporary file adds to the name.
@@ -18,10 +20,22 @@ const TEMP_ROOM: usize = 48;
 pub fn is_folder(dir: &Path) -> bool { dir.file_name().is_some_and(|n| n == FOLDER) }
 
 /// Where the drawing at `path` goes when it is replaced. A version that is itself replaced stays
-/// in its folder.
+/// in its folder, and a template goes to the folder of versions beside that of the templates.
 fn beside(path: &Path) -> PathBuf {
     let dir = directory(path);
-    if is_folder(dir) { dir.into() } else { dir.join(FOLDER) }
+    if is_folder(dir) { return dir.into(); }
+    let dir = if dir.file_name().is_some_and(|n| n == TEMPLATES) { directory(dir) } else { dir };
+    dir.join(FOLDER)
+}
+/// `text` without what a share or a Mac refuses in a name.
+fn allowed(text: &str) -> String { text.replace(|c: char| c.is_control() || "\\/:*?\"<>|".contains(c), "-") }
+/// The file's name for what somebody calls `name`; `None` if that has nothing to go by.
+pub fn file_name(name: &str, ending: &str) -> Option<String> {
+    let name = name.trim();
+    let name = name.get(name.len().saturating_sub(ending.len())..).filter(|end| !ending.is_empty() && end.eq_ignore_ascii_case(ending)).map_or(name, |end| &name[..name.len() - end.len()]);
+    // A dot in front would hide it, and one at the end is none on a share.
+    let name = allowed(name.trim_matches(|c: char| c == '.' || c.is_whitespace()));
+    (!name.is_empty()).then(|| fitted(&name, ending))
 }
 
 fn directory(path: &Path) -> &Path {
@@ -58,7 +72,6 @@ pub fn version_names(name: &str, when: &str) -> impl Iterator<Item = String> {
     let (stem, ending) = split(name);
     // The version of a version has one date.
     let stem = stem.rfind(" (").filter(|&at| dated(&stem[at + 2..])).map_or(stem, |at| &stem[..at]);
-    let allowed = |s: &str| s.replace(|c: char| c.is_control() || "\\/:*?\"<>|".contains(c), "-");
     let (stem, ending, when) = (allowed(stem), allowed(ending), allowed(when));
     (1u64..).map(move |n| {
         let number = if n == 1 { String::new() } else { format!(" {n}") };
@@ -83,7 +96,7 @@ impl Stat {
         let m = fs::metadata(path)?;
         Ok(Self { size: m.len(), modified: (m.mtime(), m.mtime_nsec()) })
     }
-    pub fn seen(self) -> Seen { Seen::Listed { size: self.size, modified: Some(self.modified.0) } }
+    pub fn seen(self) -> Seen { Seen::File(self) }
 }
 
 /// The file a save may replace.
@@ -91,6 +104,8 @@ impl Stat {
 pub enum Seen {
     /// The file whose bytes have this SHA-256.
     Bytes([u8; 32]),
+    /// The file that had this size and time.
+    File(Stat),
     /// The file a folder's listing showed, by its size and the second it was written.
     Listed { size: u64, modified: Option<i64> },
 }
@@ -98,6 +113,7 @@ impl Seen {
     fn matches(&self, path: &Path, stat: Stat) -> io::Result<bool> {
         Ok(match self {
             Self::Bytes(digest) => libbreenix::crypto::sha256::sha256(&fs::read(path)?) == *digest,
+            Self::File(seen) => stat == *seen,
             Self::Listed { size, modified } => stat.size == *size && modified.is_none_or(|at| at == stat.modified.0),
         })
     }
