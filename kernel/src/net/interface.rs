@@ -214,6 +214,9 @@ pub struct Address {
     pub broadcast: [u8; 4],
     /// Assigned by the DHCP lease, and gone when it expires.
     leased: bool,
+    /// Set beside the interface's other addresses (`add_address`), with a label
+    /// that others can have too. DHCP leaves it alone.
+    added: bool,
 }
 
 impl Address {
@@ -224,17 +227,22 @@ impl Address {
         mask: [255, 0, 0, 0],
         broadcast: ANY,
         leased: false,
+        added: false,
     };
 
-    /// True for an interface's own address, as opposed to an alias's, whose
-    /// label is the interface's name, a colon, and more.
+    pub fn leased(&self) -> bool {
+        self.leased
+    }
+
+    /// True for an interface's own address, as opposed to one added beside it
+    /// and an alias's, whose label is the interface's name, a colon, and more.
     fn own(&self) -> bool {
-        !text(&self.label).contains(&b':')
+        !self.added && !text(&self.label).contains(&b':')
     }
 
     /// The network `eth0` has a route to because of this address. The stack
     /// delivers `lo`'s itself, and a /32 holds only the address.
-    fn network(&self) -> Option<([u8; 4], [u8; 4])> {
+    pub fn network(&self) -> Option<([u8; 4], [u8; 4])> {
         let routed = self.link == Link::Ethernet && self.mask != ALL_ONES;
         routed.then(|| (masked(self.ip, self.mask), self.mask))
     }
@@ -250,8 +258,16 @@ pub struct Route {
     pub metric: u32,
     /// Absent in a route that refuses its destination (route(8) `reject`).
     pub link: Option<Link>,
+    /// Who made it (rtnetlink(7)'s rtm_protocol).
+    pub protocol: u8,
     leased: bool,
 }
+
+/// What `Route::protocol` is for the route to an address's own network, one
+/// that a program set without saying more, and the DHCP lease's.
+pub const BY_KERNEL: u8 = 2;
+pub const BY_HAND: u8 = 3;
+const BY_DHCP: u8 = 16;
 
 impl Route {
     const EMPTY: Route = Route {
@@ -260,8 +276,18 @@ impl Route {
         gateway: ANY,
         metric: 0,
         link: None,
+        protocol: BY_KERNEL,
         leased: false,
     };
+
+    /// Whether it leads the same way as `other`, whoever made either.
+    fn same_way(&self, other: &Self) -> bool {
+        self.same_place(other) && (self.gateway, self.link) == (other.gateway, other.link)
+    }
+
+    fn same_place(&self, other: &Self) -> bool {
+        (self.dst, self.mask, self.metric) == (other.dst, other.mask, other.metric)
+    }
 
     /// The flags word /proc/net/route shows.
     pub fn flags(&self) -> u16 {
@@ -416,6 +442,20 @@ pub struct Lease {
     pub expires_at: u64,
 }
 
+/// An address to add beside the others or to delete, as rtnetlink(7) carries
+/// it.
+#[derive(Clone, Copy, Debug)]
+pub struct AddressRequest {
+    pub link: Link,
+    pub ip: [u8; 4],
+    /// Absent to delete one whatever its netmask is.
+    pub mask: Option<[u8; 4]>,
+    /// Absent for the one its network has.
+    pub broadcast: Option<[u8; 4]>,
+    /// Absent for the interface's name, and to delete one whatever its label is.
+    pub label: Option<Name>,
+}
+
 /// A route to add or delete, as `struct rtentry` carries it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RouteRequest {
@@ -423,9 +463,25 @@ pub struct RouteRequest {
     pub mask: [u8; 4],
     pub gateway: [u8; 4],
     pub flags: u16,
-    /// One more than the metric; 0 leaves it out.
-    pub metric: i16,
+    /// Absent, it is 0 in a new route, and any in one to delete.
+    pub metric: Option<u32>,
     pub link: Option<Link>,
+    /// Who sets it; 0 for `BY_HAND`.
+    pub protocol: u8,
+}
+
+/// What `set_route` does when there is a route to the destination with the
+/// metric.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Present {
+    /// The new one goes ahead of it, unless it leads the same way.
+    Joined,
+    Refused,
+    /// The new one takes its place.
+    Replaced {
+        /// Whether there may be none.
+        or_added: bool,
+    },
 }
 
 impl RouteRequest {
@@ -575,6 +631,11 @@ impl Table {
         self.addresses.as_slice()
     }
 
+    /// The addresses, copied for a reader that will not hold the table's lock.
+    pub fn address_list(&self) -> List<Address, MAX_ADDRESSES> {
+        self.addresses
+    }
+
     pub fn routes(&self) -> &[Route] {
         self.routes.as_slice()
     }
@@ -642,6 +703,7 @@ impl Table {
             mask,
             broadcast: broadcast_of(link, ip, mask),
             leased: false,
+            added: false,
         };
         self.room_for_address(&address, at)?;
         let slot = match at {
@@ -656,6 +718,53 @@ impl Table {
         self.connect(address);
         self.refresh();
         Ok(takes_over)
+    }
+
+    /// Add an address beside those the interface has, for the network with its
+    /// netmask.
+    pub fn add_address(&mut self, request: &AddressRequest) -> Result<(), i32> {
+        let AddressRequest { link, ip, mask, broadcast, label } = *request;
+        let mask = mask.unwrap_or(ALL_ONES);
+        if ip[0] == 0 || ip[0] >= 224 || !contiguous(mask) {
+            return Err(EINVAL);
+        }
+        let label = label.unwrap_or(*self.names.get(link));
+        if self.names.of(&label)? != link {
+            return Err(EINVAL);
+        }
+        if self.addresses().iter().any(|old| (old.link, old.ip, old.mask) == (link, ip, mask)) {
+            return Err(EEXIST);
+        }
+        // `eth0`'s own slot stays free for a lease.
+        if self.addresses.len + usize::from(!self.has_own_address()) >= MAX_ADDRESSES {
+            return Err(ENOBUFS);
+        }
+        let broadcast = broadcast.unwrap_or(broadcast_of(link, ip, mask));
+        let address = Address { link, label, ip, mask, broadcast, leased: false, added: true };
+        self.room_for_address(&address, None)?;
+        self.addresses.place(self.addresses.len, address);
+        self.connect(address);
+        self.refresh();
+        Ok(())
+    }
+
+    /// Delete an address. Returns whether it was `eth0`'s own, which takes it
+    /// from DHCP.
+    pub fn delete_address(&mut self, request: &AddressRequest) -> Result<bool, i32> {
+        let wanted = |address: &Address| {
+            (address.link, address.ip) == (request.link, request.ip)
+                && request.mask.is_none_or(|mask| mask == address.mask)
+                && request.label.is_none_or(|name| label(&name) == address.label)
+        };
+        let at = self.addresses().iter().position(wanted).ok_or(EADDRNOTAVAIL)?;
+        let address = self.addresses()[at];
+        // The stack delivers 127.0.0.0/8 itself, so `lo` keeps 127.0.0.1.
+        if address.ip == LOCALHOST && !address.added {
+            return Err(EOPNOTSUPP);
+        }
+        self.remove_address(at);
+        self.refresh();
+        Ok(address.link == Link::Ethernet && address.own())
     }
 
     pub fn set_netmask(&mut self, name: &Name, mask: [u8; 4]) -> Result<(), i32> {
@@ -742,6 +851,10 @@ impl Table {
     }
 
     pub fn add_route(&mut self, request: &RouteRequest) -> Result<(), i32> {
+        self.set_route(request, Present::Joined)
+    }
+
+    pub fn set_route(&mut self, request: &RouteRequest, present: Present) -> Result<(), i32> {
         let mask = request.mask()?;
         if request.flags & (RTF_MTU | RTF_WINDOW | RTF_IRTT) != 0 {
             return Err(EOPNOTSUPP);
@@ -750,8 +863,9 @@ impl Table {
             dst: request.dst,
             mask,
             gateway: ANY,
-            metric: u32::from(request.metric.max(1) as u16) - 1,
+            metric: request.metric.unwrap_or(0),
             link: None,
+            protocol: if request.protocol == 0 { BY_HAND } else { request.protocol },
             leased: false,
         };
         if request.flags & RTF_REJECT == 0 {
@@ -776,10 +890,18 @@ impl Table {
                 return Err(ENETDOWN);
             }
         }
-        if self.routes().iter().any(|old| Route { leased: false, ..*old } == route) {
-            return Err(EEXIST);
+        let same = self.routes().iter().position(|old| match present {
+            Present::Joined => old.same_way(&route),
+            _ => old.same_place(&route),
+        });
+        match (present, same) {
+            (Present::Joined | Present::Refused, Some(_)) => return Err(EEXIST),
+            (Present::Replaced { or_added: false }, None) => return Err(ENOENT),
+            (Present::Replaced { .. }, Some(at)) => {
+                self.routes.remove(at);
+            }
+            _ => self.room_for_route(None)?,
         }
-        self.room_for_route(None)?;
         self.insert_route(route);
         self.refresh();
         Ok(())
@@ -796,7 +918,7 @@ impl Table {
                 route.dst == request.dst
                     && route.mask == mask
                     && (request.gateway == ANY || route.gateway == request.gateway)
-                    && (request.metric <= 0 || route.metric == request.metric as u32 - 1)
+                    && request.metric.is_none_or(|metric| metric == route.metric)
                     && (request.link.is_none() || route.link == request.link)
             })
             .ok_or(ESRCH)?;
@@ -833,7 +955,13 @@ impl Table {
                     mask: lease.mask,
                     broadcast: broadcast_of(Link::Ethernet, lease.ip, lease.mask),
                     leased: true,
+                    added: false,
                 };
+                // One that was added is the lease's now.
+                let same = |old: &Address| old.link == Link::Ethernet && (old.ip, old.mask) == (lease.ip, lease.mask);
+                if let Some(at) = self.addresses().iter().position(same) {
+                    self.remove_address(at);
+                }
                 self.addresses.place(self.ethernet_front(), address);
                 address
             }
@@ -853,6 +981,7 @@ impl Table {
             self.insert_route(Route {
                 gateway: lease.gateway,
                 link: Some(Link::Ethernet),
+                protocol: BY_DHCP,
                 leased: true,
                 ..Route::EMPTY
             });
@@ -883,8 +1012,16 @@ impl Table {
         }
         for route in &mut self.routes.items[..self.routes.len] {
             route.leased = false;
+            if route.protocol == BY_DHCP {
+                route.protocol = BY_HAND;
+            }
         }
         self.refresh();
+    }
+
+    /// The DHCP lease that configures `eth0`.
+    pub fn lease(&self) -> Option<Lease> {
+        self.lease
     }
 
     fn own_address(&self) -> Option<usize> {

@@ -1,0 +1,216 @@
+//! netlink(7)'s messages, against the layouts that rtnetlink(7) and the libc
+//! crate have.
+
+use crate::net::ip::Ip;
+use crate::net::ipv6::Addr;
+use crate::net::netlink::*;
+
+const REQUEST: u16 = 1;
+const ACK: u16 = 4;
+const DUMP: u16 = 0x300;
+const HEADER: usize = 16;
+const PORT: u32 = 0x8000_0001;
+
+/// A message with a fixed part and attributes, as a program sends it.
+fn message(kind: u16, flags: u16, fixed: &[u8], attributes: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut all = vec![0; 4];
+    all.extend(kind.to_ne_bytes());
+    all.extend(flags.to_ne_bytes());
+    all.extend(7u32.to_ne_bytes());
+    all.extend([0; 4]);
+    all.extend(fixed);
+    for (kind, data) in attributes {
+        all.extend((data.len() as u16 + 4).to_ne_bytes());
+        all.extend(kind.to_ne_bytes());
+        all.extend(*data);
+        all.resize(all.len().next_multiple_of(4), 0);
+    }
+    let len = all.len() as u32;
+    all[..4].copy_from_slice(&len.to_ne_bytes());
+    all
+}
+
+fn addr(text: &str) -> Addr {
+    text.parse::<std::net::Ipv6Addr>().unwrap().octets()
+}
+
+fn only(data: &[u8]) -> Request<'_> {
+    let mut requests = requests(data);
+    let request = requests.next().unwrap();
+    assert!(requests.next().is_none());
+    request
+}
+
+fn answers(data: &[u8], options: Options, answer: impl Fn(&Request, &mut Answer) -> Result<(), Refusal>) -> Vec<Vec<u8>> {
+    let mut all = Answer::new(PORT, usize::MAX);
+    for request in requests(data) {
+        let result = answer(&request, &mut all);
+        all.end(&request, result, options);
+    }
+    all.finish().unwrap()
+}
+
+fn word(bytes: &[u8], at: usize) -> i32 {
+    i32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+/// Every reader, over whatever `data` is.
+fn read(data: &[u8]) {
+    for request in requests(data) {
+        let _ = LinkRequest::read(&request);
+        let _ = AddressRequest::read(&request);
+        let _ = RouteRequest::read(&request);
+        let _ = NeighborRequest::read(&request);
+        let _ = (family(&request), address_index(&request), route_table(&request));
+        let _ = (wants_cached(&request), wants_proxies(&request));
+        let _ = answers(data, Options { cap_ack: false, ext_ack: true }, |_, _| Err(unsupported("no")));
+    }
+}
+
+#[test]
+fn cut_long_and_random_requests_are_read_without_harm() {
+    let six = addr("2001:db8::5");
+    let whole = [
+        message(NEW_LINK, REQUEST, &[0; 16], &[(3, b"eth0\0"), (4, &1400u32.to_ne_bytes())]),
+        message(NEW_ADDRESS, REQUEST, &[10, 64, 0, 0, 2, 0, 0, 0], &[(1, &six), (2, &six), (6, &[9; 16]), (8, &[0; 4])]),
+        message(NEW_ROUTE, REQUEST, &[10, 64, 0, 0, 254, 3, 0, 1, 0, 0, 0, 0], &[(1, &six), (5, &six), (4, &[2, 0, 0, 0])]),
+        message(NEW_NEIGHBOR, REQUEST, &[10, 0, 0, 0, 2, 0, 0, 0, 128, 0, 0, 0], &[(1, &six), (2, &[1; 6])]),
+    ];
+    for message in &whole {
+        for len in 0..=message.len() {
+            read(&message[..len]);
+            // The same, with a length that agrees with what is left.
+            let mut cut = message[..len].to_vec();
+            if len >= 4 {
+                cut[..4].copy_from_slice(&(len as u32).to_ne_bytes());
+            }
+            read(&cut);
+        }
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..200_000 {
+        let mut message = whole[random() as usize % whole.len()].clone();
+        for _ in 0..random() % 6 {
+            let at = random() as usize % message.len();
+            message[at] = random() as u8;
+        }
+        message.extend((0..random() % 40).map(|n| n as u8));
+        read(&message);
+    }
+    // An attribute that says it is longer than the message, and one of the
+    // wrong size.
+    let mut long = whole[1].clone();
+    long[HEADER + 8] = 0xff;
+    assert_eq!(AddressRequest::read(&only(&long)).unwrap_err().errno, 22);
+    let short = message(NEW_ADDRESS, REQUEST, &[10, 64, 0, 0, 2, 0, 0, 0], &[(2, &[1; 4])]);
+    assert_eq!(AddressRequest::read(&only(&short)).unwrap_err().errno, 22);
+}
+
+/// `ip route flush` sends each route it was told of back as one to delete.
+#[test]
+fn a_listed_route_is_read_back_as_the_one_to_delete() {
+    let row = RouteRow {
+        to: addr("2001:db8:5::").into(),
+        len: 48,
+        kind: RTN_UNICAST,
+        table: TABLE_MAIN,
+        protocol: 3,
+        scope: SCOPE_GLOBAL,
+        gateway: Some(addr("fe80::2").into()),
+        index: Some(2),
+        metric: Some(77),
+        source: None,
+        expires: Some(30),
+        preference: Some(-1),
+        looked_up: false,
+    };
+    let dump = message(GET_ROUTE, REQUEST | DUMP, &[10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[]);
+    let told = answers(&dump, Options::default(), |request, answer| {
+        row.write(answer, request);
+        Ok(())
+    });
+    let [datagram] = &told[..] else { panic!("{} datagrams", told.len()) };
+    let len = word(datagram, 0) as usize;
+    let mut back = datagram[..len].to_vec();
+    back[4..6].copy_from_slice(&DELETE_ROUTE.to_ne_bytes());
+    back[6..8].copy_from_slice(&(REQUEST | ACK).to_ne_bytes());
+    let ask = RouteRequest::read(&only(&back)).unwrap();
+    assert_eq!((ask.to, ask.len, ask.gateway), (row.to, row.len, row.gateway));
+    assert_eq!((ask.index, ask.metric, ask.table), (row.index, row.metric, row.table));
+    assert_eq!((ask.refuses, ask.protocol), (Some(false), 3));
+    // The list's end follows, with the sequence number and the port.
+    let end = &datagram[len..];
+    assert_eq!((end.len(), end[4], word(end, 8), word(end, 12) as u32), (20, 3, 7, PORT));
+    // A route with this host's own address is not one to delete.
+    let local = RouteRow { kind: RTN_LOCAL, ..row };
+    let told = answers(&dump, Options::default(), |request, answer| {
+        local.write(answer, request);
+        Ok(())
+    });
+    let mut back = told[0][..word(&told[0], 0) as usize].to_vec();
+    back[6..8].copy_from_slice(&REQUEST.to_ne_bytes());
+    assert_eq!(RouteRequest::read(&only(&back)).unwrap_err().errno, 95);
+}
+
+#[test]
+fn answers_say_what_became_of_each_request() {
+    let delete = message(DELETE_ROUTE, REQUEST | ACK, &[10, 0, 0, 0, 254, 0, 0, 0, 0, 0, 0, 0], &[(16, &[0; 4])]);
+    let options = Options { cap_ack: true, ext_ack: true };
+    let refuse = |request: &Request, _: &mut Answer| RouteRequest::read(request).map(|_| ());
+    let told = answers(&delete, options, refuse);
+    let error = &told[0];
+    assert_eq!((error[4], word(error, 16)), (2, -95));
+    // The request's header, then the words with the NUL that ends them.
+    assert_eq!(error[20..36], delete[..HEADER]);
+    let words = u16::from_ne_bytes([error[36], error[37]]) as usize;
+    assert_eq!((error[38], error[36 + words - 1]), (1, 0));
+    assert!(error[40..36 + words - 1].starts_with(b"A route has"));
+    // Without that option there are none, and the request is quoted whole.
+    let told = answers(&delete, Options::default(), refuse);
+    assert_eq!((word(&told[0], 0) as usize, &told[0][20..]), (20 + delete.len(), &delete[..]));
+
+    // A list of many is in datagrams that a page holds, each whole messages.
+    let dump = message(GET_ADDRESS, REQUEST | DUMP, &[0; 8], &[]);
+    let told = answers(&dump, options, |request, answer| {
+        for last in 0..200u8 {
+            let row = AddressRow {
+                index: 2,
+                ip: Ip::from([192, 0, 2, last]),
+                prefix: 24,
+                scope: SCOPE_GLOBAL,
+                flags: 0,
+                label: Some(b"eth0"),
+                broadcast: None,
+                preferred: FOREVER,
+                valid: 9,
+            };
+            row.write(answer, request);
+        }
+        Ok(())
+    });
+    let mut kinds = Vec::new();
+    for datagram in &told {
+        assert!(datagram.len() <= 4096);
+        let mut rest = &datagram[..];
+        while !rest.is_empty() {
+            let len = word(rest, 0) as usize;
+            kinds.push(rest[4]);
+            rest = &rest[len..];
+        }
+    }
+    assert_eq!((kinds.len(), kinds[0], kinds[200]), (201, 20, 3));
+    // What does not fit in the socket's room is lost, and said to be.
+    let mut small = Answer::new(PORT, 100);
+    let request = only(&dump);
+    for _ in 0..3 {
+        small.end(&request, Err(5.into()), options);
+    }
+    assert!(small.failed());
+    assert_eq!(small.finish().unwrap_err(), 105);
+}

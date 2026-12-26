@@ -33,6 +33,18 @@ pub struct Traffic {
     pub tx_carrier: u64,
 }
 
+impl Traffic {
+    /// The same in the order of rtnetlink(7)'s `struct rtnl_link_stats64`, up
+    /// to the last that is counted.
+    pub fn as_link_stats(&self) -> [u64; 18] {
+        let Self { rx_bytes, rx_packets, rx_errors, rx_dropped, rx_fifo, rx_frame, .. } = *self;
+        let Self { multicast, tx_bytes, tx_packets, tx_errors, tx_dropped, tx_carrier, .. } = *self;
+        let totals = [rx_packets, tx_packets, rx_bytes, tx_bytes, rx_errors, tx_errors, rx_dropped, tx_dropped];
+        let [a, b, c, d, e, f, g, h] = totals;
+        [a, b, c, d, e, f, g, h, multicast, 0, 0, 0, 0, rx_frame, rx_fifo, 0, 0, tx_carrier]
+    }
+}
+
 /// Append what `write` prints, with room for `size` bytes reserved first.
 fn append(
     out: &mut String,
@@ -116,6 +128,7 @@ pub fn arp_row(
 }
 
 // The libc crate's IFA_F_* address flags (rtnetlink(7)).
+pub const IFA_F_TEMPORARY: u8 = 0x01;
 pub const IFA_F_DADFAILED: u8 = 0x08;
 pub const IFA_F_DEPRECATED: u8 = 0x20;
 pub const IFA_F_TENTATIVE: u8 = 0x40;
@@ -165,6 +178,7 @@ pub const RTF6_GATEWAY: u32 = 0x2;
 pub const RTF6_DEFAULT: u32 = 0x1_0000;
 pub const RTF6_ADDRCONF: u32 = 0x4_0000;
 pub const RTF6_EXPIRES: u32 = 0x40_0000;
+pub const RTF6_REJECT: u32 = 0x200;
 pub const RTF6_NONEXTHOP: u32 = 0x20_0000;
 pub const RTF6_LOCAL: u32 = 0x8000_0000;
 

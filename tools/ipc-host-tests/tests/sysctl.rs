@@ -16,6 +16,10 @@ mod net {
         pub fn set_key(key: [u8; 16]) {
             *KEY.lock().unwrap() = Some(key);
         }
+        pub static TEMPORARY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+        pub fn set_temporary(setting: i32) {
+            TEMPORARY.store(setting, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 mod fs {
@@ -206,7 +210,10 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
     writable.sort();
     assert_eq!(
         writable,
-        ["ctrl-alt-del", "domainname", "hostname", "ping_group_range", "printk", "stable_secret"]
+        [
+            "ctrl-alt-del", "domainname", "hostname", "ping_group_range", "printk", "stable_secret",
+            "use_tempaddr", "use_tempaddr"
+        ]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
     assert_eq!(Sys::children("/proc/sys").count(), 4);
@@ -217,6 +224,20 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
             .count(),
         0
     );
+}
+
+/// networking/ip-sysctl: use_tempaddr, one setting by two names.
+#[test]
+fn temporary_addresses_are_a_number_only_root_sets() {
+    let node = *Sys::ALL.iter().find(|n| n.path() == "/proc/sys/net/ipv6/conf/all/use_tempaddr").unwrap();
+    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    let now = || net::inet6::TEMPORARY.load(std::sync::atomic::Ordering::Relaxed);
+    ROOT.set(false);
+    assert_eq!((write(b"2"), now()), (Err(errno::EPERM as u64), 0));
+    ROOT.set(true);
+    assert_eq!((write(b"yes"), write(b""), now()), (Err(errno::EINVAL as u64), Err(errno::EINVAL as u64), 0));
+    write(b"2\n").unwrap();
+    assert_eq!(now(), 2);
 }
 
 /// icmp(7): two group ids, inclusive. The refusals are those Linux gave.

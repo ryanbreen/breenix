@@ -1,16 +1,19 @@
-//! `eth0`'s own IPv6 addresses: how one is made from a router's prefix (RFC
-//! 7217), its check for a duplicate (RFC 4862 section 5.4), how long it lives
-//! (section 5.5), and which one a packet is sent from (RFC 6724).
+//! `eth0`'s own IPv6 addresses: how one is made from a router's prefix, to last
+//! (RFC 7217) or for a while (RFC 8981), or set by hand, its check for a
+//! duplicate (RFC 4862 section 5.4), how long it lives (section 5.5), and which
+//! one a packet is sent from (RFC 6724).
 //!
 //! Pure state, with the time passed in as monotonic milliseconds. `ndisc.rs`
 //! holds it and sends the probes.
 
 use super::ipv6::{self, Addr, LOOPBACK};
 use crate::random::blake2s::Blake2s;
+use crate::syscall::errno::{EADDRNOTAVAIL, EEXIST, EINVAL, ENOBUFS, ENOENT, EOPNOTSUPP};
 
-/// Addresses kept: the link-local one, and one for each of 8 prefixes.
-pub const ADDRESSES: usize = 9;
-/// The prefix length of every address here: Ethernet's interface identifier
+/// Addresses kept: the link-local one, and 8 of each other origin.
+pub const ADDRESSES: usize = 1 + 3 * EACH;
+const EACH: usize = 8;
+/// The prefix length of an address made here: Ethernet's interface identifier
 /// has the other 64 bits (RFC 2464 section 4).
 pub const PREFIX: u8 = 64;
 /// A time that does not come.
@@ -20,6 +23,15 @@ const HOUR_MS: u64 = 3_600_000;
 /// RFC 7217 section 6: how often a duplicate is replaced by another address.
 const IDGEN_RETRIES: u8 = 3;
 const IDGEN_DELAY_MS: u64 = 1_000;
+
+// RFC 8981 section 3.8: how long a temporary address may be used, and how long
+// for new connections, less a part that no other host knows.
+const TEMPORARY_VALID_MS: u64 = 48 * HOUR_MS;
+const TEMPORARY_PREFERRED_MS: u64 = 24 * HOUR_MS;
+const TEMPORARY_SPREAD_MS: u64 = TEMPORARY_PREFERRED_MS / 10 * 4;
+/// How long before the end of one the next is made, so that it is checked by
+/// then: 2 seconds and one for each try.
+const REGENERATE_MS: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -41,10 +53,29 @@ pub enum Probe {
     Sent(u64),
 }
 
+/// Where an address comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    LinkLocal,
+    /// Made under a router's prefix, and the same each time (RFC 7217).
+    Stable,
+    /// Made under one at random (RFC 8981). It is not used past these times,
+    /// however long the prefix is, and is followed by another at `next`.
+    Temporary { preferred_most: u64, valid_most: u64, next: u64 },
+    /// Set by hand.
+    Manual,
+}
+
 /// One address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Own {
     pub addr: Addr,
+    pub origin: Origin,
+    /// How many of its first bits its neighbors share.
+    pub prefix: u8,
+    /// Whether it makes the addresses under its prefix neighbors. Under a
+    /// router's prefix they are only if the router says so.
+    pub connects: bool,
     pub status: Status,
     pub probe: Probe,
     /// Tells its probes from another node's (RFC 7527).
@@ -59,9 +90,12 @@ pub struct Own {
 
 impl Own {
     /// `addr`, to be probed at `due`.
-    fn new(addr: Addr, due: u64, nonce: [u8; 6]) -> Self {
+    fn new(addr: Addr, origin: Origin, due: u64, nonce: [u8; 6]) -> Self {
         Self {
             addr,
+            origin,
+            prefix: PREFIX,
+            connects: false,
             status: Status::Tentative,
             probe: Probe::Due(due),
             nonce,
@@ -90,8 +124,40 @@ impl Own {
             Probe::Due(at) | Probe::Sent(at) if self.status == Status::Tentative => at,
             _ => FOREVER,
         };
-        probe.min(self.valid_until)
+        let next = if let Origin::Temporary { next, .. } = self.origin { next } else { FOREVER };
+        probe.min(self.valid_until).min(next)
     }
+
+    /// Whether it is of the same prefix as `prefix`, and made under it with
+    /// the given origin.
+    fn made_under(&self, prefix: &Addr, temporary: bool) -> bool {
+        let origin = match self.origin {
+            Origin::Stable => !temporary,
+            Origin::Temporary { .. } => temporary,
+            Origin::LinkLocal | Origin::Manual => false,
+        };
+        origin && self.addr[..8] == prefix[..8]
+    }
+}
+
+/// An address to set by hand.
+#[derive(Clone, Copy, Debug)]
+pub struct Manual {
+    pub addr: Addr,
+    pub prefix: u8,
+    pub connects: bool,
+    /// Whether it is probed for a duplicate before it is used.
+    pub probed: bool,
+    pub lifetimes: Lifetimes,
+}
+
+/// What to do about an address or a route that is there, or is not, as
+/// netlink(7)'s NLM_F_EXCL, NLM_F_REPLACE, and NLM_F_CREATE say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub create: bool,
+    pub exclusive: bool,
+    pub replace: bool,
 }
 
 /// What the interface identifiers here come from: a key that stays the same
@@ -101,26 +167,51 @@ impl Own {
 pub struct Maker {
     pub key: [u8; 16],
     pub mac: [u8; 6],
+    /// What temporary addresses come from (RFC 8981 section 3.3.2's
+    /// secret_key): another key, and a new one each time the interface starts.
+    pub temporary_key: [u8; 16],
 }
 
 impl Maker {
-    /// The address under `prefix` after `conflicts` of them were duplicates.
-    /// It is the same each time this host sees the prefix, and says nothing of
-    /// the host under another one.
-    fn address(&self, prefix: &Addr, conflicts: u8) -> Addr {
+    /// The address under `prefix` that `key` and `salt` make.
+    fn make(&self, key: &[u8; 16], prefix: &Addr, salt: &[u8]) -> Addr {
         let mut addr = *prefix;
         // A reserved identifier (RFC 5453) is no address: take the next.
         for turn in 0..=u8::MAX {
-            let mut hash = Blake2s::new(8, &self.key);
+            let mut hash = Blake2s::new(8, key);
             hash.update(&prefix[..8]);
             hash.update(&self.mac);
-            hash.update(&[conflicts, turn]);
+            hash.update(salt);
+            hash.update(&[turn]);
             hash.finalize(&mut addr[8..]);
             if !reserved(&addr) {
                 break;
             }
         }
         addr
+    }
+
+    /// The address under `prefix` after `conflicts` of them were duplicates.
+    /// It is the same each time this host sees the prefix, and says nothing of
+    /// the host under another one.
+    fn address(&self, prefix: &Addr, conflicts: u8) -> Addr {
+        self.make(&self.key, prefix, &[conflicts])
+    }
+
+    /// The temporary address under `prefix` made at `now`.
+    fn temporary(&self, prefix: &Addr, conflicts: u8, now: u64) -> Addr {
+        let mut salt = [conflicts; 9];
+        salt[1..].copy_from_slice(&now.to_be_bytes());
+        self.make(&self.temporary_key, prefix, &salt)
+    }
+
+    /// Bytes nobody else can tell, for the address made as `addr`.
+    fn secret(&self, addr: &Addr) -> [u8; 14] {
+        let mut hash = Blake2s::new(14, &self.temporary_key);
+        hash.update(addr);
+        let mut out = [0; 14];
+        hash.finalize(&mut out);
+        out
     }
 }
 
@@ -150,15 +241,40 @@ impl Addresses {
         self.0 = [None; ADDRESSES];
     }
 
-    /// Start with `addr`, a link-local one, alone.
+    /// Start with `addr`, a link-local one, and the addresses set by hand,
+    /// each of which is probed on the link that is there now.
     pub fn start(&mut self, addr: Addr, due: u64, nonce: [u8; 6]) {
-        self.clear();
-        self.0[0] = Some(Own::new(addr, due, nonce));
+        self.forget_made();
+        for own in self.iter_mut() {
+            own.nonce = core::array::from_fn(|n| nonce[n] ^ own.addr[10 + n]);
+            (own.status, own.probe) = (Status::Tentative, Probe::Due(due));
+        }
+        self.0[0] = Some(Own::new(addr, Origin::LinkLocal, due, nonce));
+    }
+
+    /// The link is gone, and with it all but the addresses set by hand, which
+    /// wait for the next.
+    pub fn stop(&mut self) {
+        self.0[0] = None;
+        self.forget_made();
+        for own in self.iter_mut() {
+            (own.status, own.probe) = (Status::Tentative, Probe::Due(FOREVER));
+        }
     }
 
     /// Forget the addresses made from prefixes.
     pub fn forget_made(&mut self) {
-        self.0[1..].fill(None);
+        let made = |own: Own| matches!(own.origin, Origin::Stable | Origin::Temporary { .. });
+        self.0.iter_mut().filter(|slot| slot.is_some_and(made)).for_each(|slot| *slot = None);
+    }
+
+    /// Where another address of the same origin as those that `like` names
+    /// goes, if there is room.
+    fn free(&mut self, like: impl Fn(&Own) -> bool) -> Option<&mut Option<Own>> {
+        if self.iter().filter(|own| like(own)).count() >= EACH {
+            return None;
+        }
+        self.0[1..].iter_mut().find(|slot| slot.is_none())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Own> {
@@ -192,8 +308,15 @@ impl Addresses {
     pub fn renew(&mut self, prefix: &Addr, given: Lifetimes, maker: &Maker, now: u64, due: u64, nonce: [u8; 6]) {
         let preferred_until = now.saturating_add(given.preferred);
         let valid_until = now.saturating_add(given.valid);
-        let known = self.0[1..].iter_mut().flatten().find(|own| own.addr[..8] == prefix[..8]);
-        if let Some(own) = known {
+        // A temporary address lives no longer than it may, or its prefix does
+        // (RFC 8981 section 3.4).
+        for own in self.iter_mut().filter(|own| own.made_under(prefix, true)) {
+            if let Origin::Temporary { preferred_most, valid_most, .. } = own.origin {
+                own.preferred_until = preferred_until.min(preferred_most);
+                own.valid_until = own.valid_until.max(valid_until).min(valid_most);
+            }
+        }
+        if let Some(own) = self.iter_mut().find(|own| own.made_under(prefix, false)) {
             own.preferred_until = preferred_until;
             // Section 5.5.3(e): a forged advertisement does not take an
             // address away within two hours.
@@ -208,35 +331,149 @@ impl Addresses {
         if given.valid == 0 {
             return;
         }
-        if let Some(free) = self.0.iter_mut().skip(1).find(|slot| slot.is_none()) {
-            *free = Some(Own {
-                preferred_until,
-                valid_until,
-                ..Own::new(maker.address(prefix, 0), due, nonce)
-            });
+        let own = Own::new(maker.address(prefix, 0), Origin::Stable, due, nonce);
+        if self.find(&own.addr).is_none() {
+            if let Some(free) = self.free(|own| own.origin == Origin::Stable) {
+                *free = Some(Own { preferred_until, valid_until, ..own });
+            }
         }
     }
 
+    /// Make a temporary address under each prefix that has none, or none for
+    /// much longer (RFC 8981 sections 3.4 and 3.5).
+    pub fn make_temporary(&mut self, maker: &Maker, now: u64) {
+        for at in 1..ADDRESSES {
+            let Some(stable) = self.0[at].filter(|own| own.origin == Origin::Stable) else { continue };
+            let lasts = |own: &Own| own.preferred_until > now.saturating_add(REGENERATE_MS);
+            let current = |own: &Own| own.made_under(&stable.addr, true) && lasts(own);
+            // The last of a prefix is as good as it gets when the prefix ends.
+            if stable.status != Status::Valid || !lasts(&stable) || self.iter().any(current) {
+                continue;
+            }
+            let addr = maker.temporary(&stable.addr, 0, now);
+            let [a, b, nonce @ .., c, d, e, f, g, h] = maker.secret(&addr);
+            let spread = u64::from_be_bytes([a, b, c, d, e, f, g, h]) % TEMPORARY_SPREAD_MS;
+            let preferred_most = now + TEMPORARY_PREFERRED_MS - spread;
+            let valid_most = now + TEMPORARY_VALID_MS;
+            let preferred_until = preferred_most.min(stable.preferred_until);
+            let next = preferred_most - REGENERATE_MS;
+            let origin = Origin::Temporary { preferred_most, valid_most, next };
+            let valid_until = valid_most.min(stable.valid_until);
+            let own = Own { preferred_until, valid_until, ..Own::new(addr, origin, now, nonce) };
+            if let Some(free) = self.free(|own| matches!(own.origin, Origin::Temporary { .. })) {
+                *free = Some(own);
+            }
+        }
+    }
+
+    /// Set an address by hand, to be probed at `due`.
+    pub fn set(&mut self, new: &Manual, mode: Mode, now: u64, due: u64, nonce: [u8; 6]) -> Result<(), i32> {
+        let host = !ipv6::is_multicast(&new.addr)
+            && !ipv6::is_v4_mapped(&new.addr)
+            && new.addr != LOOPBACK
+            && new.addr != ipv6::UNSPECIFIED;
+        let Lifetimes { preferred, valid } = new.lifetimes;
+        if !host || new.prefix > 128 {
+            return Err(EADDRNOTAVAIL);
+        }
+        if valid == 0 || preferred > valid {
+            return Err(EINVAL);
+        }
+        let set = |own: Own| Own {
+            origin: Origin::Manual,
+            connects: new.connects,
+            preferred_until: now.saturating_add(preferred),
+            valid_until: now.saturating_add(valid),
+            ..own
+        };
+        if let Some(own) = self.find_mut(&new.addr) {
+            if mode.exclusive || !mode.replace {
+                return Err(EEXIST);
+            }
+            if own.origin == Origin::LinkLocal {
+                return Err(EOPNOTSUPP);
+            }
+            // As Linux does, keep the length of its prefix.
+            *own = set(*own);
+            return Ok(());
+        }
+        if !mode.create {
+            return Err(ENOENT);
+        }
+        let mut own = set(Own { prefix: new.prefix, ..Own::new(new.addr, Origin::Manual, due, nonce) });
+        if !new.probed {
+            own.status = Status::Valid;
+        }
+        *self.free(|own| own.origin == Origin::Manual).ok_or(ENOBUFS)? = Some(own);
+        Ok(())
+    }
+
+    /// Take an address away, and with one made under a prefix the temporary
+    /// ones there. The link-local one stays: neighbor discovery speaks from
+    /// it.
+    pub fn remove(&mut self, addr: &Addr, prefix: u8) -> Result<(), i32> {
+        let own = *self.find(addr).filter(|own| own.prefix == prefix).ok_or(EADDRNOTAVAIL)?;
+        if own.origin == Origin::LinkLocal {
+            return Err(EOPNOTSUPP);
+        }
+        let with = |other: Own| own.origin == Origin::Stable && other.made_under(&own.addr, true);
+        self.0.iter_mut().filter(|slot| slot.is_some_and(|other| other.addr == *addr || with(other))).for_each(|slot| *slot = None);
+        Ok(())
+    }
+
+    /// The length of the longest prefix of an address set by hand that `dst`
+    /// is under, which makes it a neighbor.
+    pub fn connected(&self, dst: &Addr) -> Option<u8> {
+        self.connecting().filter(|(prefix, len)| under(dst, prefix, *len)).map(|(_, len)| len).max()
+    }
+
+    /// The prefixes that addresses set by hand make neighbors of, each once.
+    pub fn connecting(&self) -> impl Iterator<Item = (Addr, u8)> + '_ {
+        let of = |slot: &Option<Own>| {
+            slot.filter(|own| own.connects && own.prefix < 128).map(|own| (masked(&own.addr, own.prefix), own.prefix))
+        };
+        let new = move |at: usize| of(&self.0[at]).filter(|own| !self.0[..at].iter().any(|slot| of(slot) == Some(*own)));
+        (0..ADDRESSES).filter_map(new)
+    }
+
+    /// The neighbors under `prefix` are not any more, though the addresses
+    /// that made them so stay. Returns whether there was one.
+    pub fn disconnect(&mut self, prefix: &Addr, len: u8) -> bool {
+        let mut found = false;
+        for own in self.iter_mut().filter(|own| own.connects && own.prefix == len && under(&own.addr, prefix, len)) {
+            own.connects = false;
+            found = true;
+        }
+        found
+    }
+
     /// Another node has the tentative address `addr`. One made from a prefix
-    /// is replaced by the next (RFC 7217 section 6).
+    /// is replaced by the next (RFC 7217 section 6, RFC 8981 section 3.4).
     pub fn duplicate(&mut self, addr: &Addr, maker: &Maker, now: u64) {
-        let made = self.0[1..].iter().flatten().any(|own| own.addr == *addr);
         let Some(own) = self.find_mut(addr) else { return };
         own.status = Status::Duplicate;
+        let made = matches!(own.origin, Origin::Stable | Origin::Temporary { .. });
         if made && own.conflicts < IDGEN_RETRIES {
             own.conflicts += 1;
-            own.addr = maker.address(addr, own.conflicts);
+            own.addr = match own.origin {
+                Origin::Temporary { .. } => maker.temporary(addr, own.conflicts, now),
+                _ => maker.address(addr, own.conflicts),
+            };
             own.status = Status::Tentative;
             own.probe = Probe::Due(now + IDGEN_DELAY_MS);
             own.nonce[0] = own.nonce[0].wrapping_add(1);
         }
     }
 
-    /// Drop the addresses whose time is over.
+    /// Drop the addresses whose time is over. `make_temporary` has followed
+    /// the temporary ones that were due for it.
     pub fn expire(&mut self, now: u64) {
         for slot in &mut self.0[1..] {
-            if slot.as_ref().is_some_and(|own| now >= own.valid_until) {
+            let Some(own) = slot else { continue };
+            if now >= own.valid_until {
                 *slot = None;
+            } else if let Origin::Temporary { next, .. } = &mut own.origin {
+                *next = if now >= *next { FOREVER } else { *next };
             }
         }
     }
@@ -246,10 +483,10 @@ impl Addresses {
         self.iter().map(Own::due).filter(|due| *due != FOREVER).min()
     }
 
-    /// The address to send from to `dst` (RFC 6724 section 5). Its rules for
-    /// mobility, more interfaces, and temporary addresses find nothing to
-    /// choose here.
-    pub fn source_to(&self, dst: &Addr, now: u64) -> Option<Addr> {
+    /// The address to send from to `dst` (RFC 6724 section 5), with a temporary
+    /// one before another like it or after. The rules for mobility and more
+    /// interfaces find nothing to choose here.
+    pub fn source_to(&self, dst: &Addr, temporary: bool, now: u64) -> Option<Addr> {
         let usable = self.iter().filter(|own| own.status == Status::Valid);
         let best = usable.enumerate().max_by_key(|(at, own)| {
             let (reach, wanted) = (scope(&own.addr), scope(dst));
@@ -264,8 +501,10 @@ impl Addresses {
                 !own.deprecated(now),
                 // Rule 6.
                 label(&own.addr) == label(dst),
+                // Rule 7.
+                matches!(own.origin, Origin::Temporary { .. }) == temporary,
                 // Rule 8.
-                common_prefix(&own.addr, dst).min(u32::from(PREFIX)),
+                common_prefix(&own.addr, dst).min(u32::from(own.prefix)),
                 // The first of what is left.
                 core::cmp::Reverse(*at),
             )
@@ -299,6 +538,17 @@ pub fn is_site_local(addr: &Addr) -> bool {
 /// How many bits `a` and `b` start with alike.
 fn common_prefix(a: &Addr, b: &Addr) -> u32 {
     (u128::from_be_bytes(*a) ^ u128::from_be_bytes(*b)).leading_zeros()
+}
+
+/// Whether `addr` is under the first `len` bits of `prefix`.
+pub fn under(addr: &Addr, prefix: &Addr, len: u8) -> bool {
+    common_prefix(addr, prefix) >= u32::from(len)
+}
+
+/// The first `len` bits of `addr`.
+pub fn masked(addr: &Addr, len: u8) -> Addr {
+    let mask = u128::MAX.checked_shl(128 - u32::from(len.min(128))).unwrap_or(0);
+    (u128::from_be_bytes(*addr) & mask).to_be_bytes()
 }
 
 /// RFC 6724 section 2.1's labels: the prefix, its length, and the label.
