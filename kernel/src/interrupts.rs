@@ -342,14 +342,14 @@ pub extern "C" fn rust_breakpoint_handler(frame_ptr: *mut u64) {
     crate::serial_println!("Called preempt_disable from BP handler");
 
     // Parse the frame structure
-    // Frame layout: [r15,r14,...,rax,error_code,RIP,CS,RFLAGS,RSP,SS]
+    // Frame layout: [r15,r14,...,rax,RIP,CS,RFLAGS,RSP,SS]
     unsafe {
         let frame = frame_ptr;
-        let rip_ptr = frame.offset(16); // Skip 15 regs + error code
-        let cs_ptr = frame.offset(17);
-        let _rflags_ptr = frame.offset(18);
-        let rsp_ptr = frame.offset(19);
-        let _ss_ptr = frame.offset(20);
+        let rip_ptr = frame.offset(15); // Skip 15 regs
+        let cs_ptr = frame.offset(16);
+        let _rflags_ptr = frame.offset(17);
+        let rsp_ptr = frame.offset(18);
+        let _ss_ptr = frame.offset(19);
 
         let rip = *rip_ptr;
         let cs = *cs_ptr;

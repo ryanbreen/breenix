@@ -559,6 +559,76 @@ fn the_asm_entry_census_is_not_vacuous() {
     println!("census: {} global symbol(s) in the assembled files", symbols);
 }
 
+/// Each `call` that the interrupt gates in `text` make while RSP is not a
+/// multiple of 16, as the AMD64 ABI wants it (section 3.2.2), and how many
+/// calls there are. The processor rounds RSP down to a multiple of 16 before
+/// it pushes the gate's five words (Intel SDM vol. 3A, "64-Bit Mode Stack
+/// Frame"). A path is followed from top to bottom, and a jump takes its depth
+/// to its label.
+fn misaligned_calls(text: &str) -> (Vec<String>, usize) {
+    let mut findings = Vec::new();
+    let mut calls = 0;
+    let mut depth = None;
+    let mut at_label = std::collections::BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let code = strip_comment(line).trim();
+        if let Some(label) = code.strip_suffix(':') {
+            if label.starts_with('.') {
+                depth = depth.or(at_label.get(label).copied());
+            } else {
+                depth = Some(5 * 8);
+                at_label.clear();
+            }
+            continue;
+        }
+        let token = first_token(line);
+        let operands = code[token.len()..].trim();
+        let mut moved = |bytes: i64| depth = depth.map(|depth: i64| depth + bytes);
+        match token.as_str() {
+            "push" => moved(8),
+            "pop" => moved(-8),
+            "add" | "sub" if operands.starts_with("rsp,") => {
+                let bytes: i64 = operands[4..].trim().parse().expect("RSP moves by a number");
+                moved(if token == "sub" { bytes } else { -bytes });
+            }
+            "mov" | "lea" | "and" if operands.starts_with("rsp,") => {
+                panic!("line {}: this check cannot follow `{code}`", index + 1)
+            }
+            "call" => {
+                calls += 1;
+                if depth.expect("a call on a path that this check follows") % 16 != 0 {
+                    findings.push(format!("line {}: `{code}`", index + 1));
+                }
+            }
+            "jmp" | "iretq" | "ret" => {
+                at_label.extend(depth.map(|depth| (operands, depth)));
+                depth = None;
+            }
+            jump if jump.starts_with('j') => {
+                at_label.extend(depth.map(|depth| (operands, depth)));
+            }
+            _ => {}
+        }
+    }
+    (findings, calls)
+}
+
+#[test]
+fn the_interrupt_gates_call_rust_with_an_aligned_stack() {
+    let gates = files_with_extension(&repo_root().join("kernel/src/interrupts"), "asm");
+    assert!(!gates.is_empty());
+    for path in gates {
+        let (findings, calls) = misaligned_calls(&read_text(&path));
+        assert!(calls > 0, "{} calls nothing", relative(&path));
+        assert!(
+            findings.is_empty(),
+            "{}: RSP is not a multiple of 16 at\n  {}",
+            relative(&path),
+            findings.join("\n  ")
+        );
+    }
+}
+
 #[test]
 fn llvm_generated_x86_interrupt_handlers_are_censused_and_exempt() {
     // These are exempt because LLVM's x86_intrcc prologue emits the cld
