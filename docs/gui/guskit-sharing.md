@@ -43,7 +43,7 @@ The host's last message of a drawing, `SyncEnd`, says that all of it is there. A
 2026 sends it after the picture and before the strokes of the session. Who joins such a host sees the picture
 first and then the strokes, and lacks the rest of them if the connection stops in between.
 
-Both sides need the same version of the session protocol, which is 4
+Both sides need the same version of the session protocol, which is 5
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 
@@ -67,7 +67,9 @@ has in hand stays with the old one, in that person's `Gus Kit Versions`. So
 does each drawing when two people begin new ones at the same moment, and the last
 one is everybody's.
 
-A shape is the same pixels on every side ([Lines and shapes in Gus Kit](guskit-shapes.md)).
+A shape is the same pixels on every side ([Lines and shapes in Gus Kit](guskit-shapes.md)). Anybody can select, move,
+resize, and remove what is on the drawing, whoever drew it, and the others see it move
+([Selecting, moving, and resizing](guskit-select.md#in-a-session)).
 Everybody sees the same textures, and lava and slime move on every side
 ([Textures in Gus Kit](guskit-textures.md)). A text goes to the others as
 painted letters, so they need none of its fonts ([Text in Gus Kit](guskit-text.md)).

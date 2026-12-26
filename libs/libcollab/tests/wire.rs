@@ -1,32 +1,39 @@
 use libcollab::coverage;
-use libcollab::wire::{decode, encode, DecodeError, DrawOp, Message, Presence, MAX_CORNERS, MAX_POINTS, TEXTURES};
+use libcollab::wire::{decode, encode, Area, Change, DecodeError, DrawOp, Id, Look, Message, Paint, Point, Presence, Reader, BEFORE, FAR, MAX_POINTS, TEXTURES};
 
+const RED: Paint = Paint { texture: 0, color: [200, 1, 2] };
+const SLIME: Paint = Paint { texture: 10, color: [6, 7, 8] };
+const LINE: Look = Look { width: 5, line: Some(RED), inside: None, edge: None };
+
+fn ops() -> Vec<DrawOp> {
+    let thing = Id { peer: BEFORE, local: 70_000 };
+    let change = |change| DrawOp::Change { thing, change };
+    vec![
+        DrawOp::Stroke { gesture: 3, part: 2, tool: 1, look: LINE, points: [(1, 2), (-300, 4), (FAR, -FAR), (-FAR, FAR)].into() },
+        DrawOp::Shape { gesture: 200, tool: 9, look: Look { width: 100, line: Some(RED), inside: Some(SLIME), edge: Some((3, RED)) }, points: [(1, 2), (30, 4), (5, 60)].into() },
+        DrawOp::Shape { gesture: 4, tool: 3, look: Look { width: 1, line: None, inside: Some(SLIME), edge: None }, points: [(-1, -2), (3, 4)].into() },
+        DrawOp::Fill { gesture: 5, at: (-7, 900), paint: SLIME },
+        DrawOp::Letters { gesture: 3, part: 1, paint: SLIME, area: Area::new(-1, 2, 100, 3), coverage: coverage::pack(&[[0; 98], [15; 98], [7; 98]].concat().iter().copied().chain([1, 2, 2, 0, 0, 0]).collect::<Vec<u8>>()).into() },
+        change(Change::Place { to: Area::new(-40, 5, 300, 1), shift: (-41, 0) }),
+        change(Change::Points([(0, 0), (64, -64)].into())),
+        change(Change::Look(LINE)), change(Change::Remove),
+        DrawOp::Begin { gesture: 9 }, DrawOp::Clear, DrawOp::Undo,
+    ]
+}
 fn messages() -> Vec<Message> {
-    let ops = vec![
-        DrawOp::StrokeSegment { gesture:3, tool:1, x0:1,y0:2,x1:3,y1:4,width:5,color:[6,7,8] },
-        DrawOp::Pencil { x0: 1, y0: 2, x1: 3, y1: 4, color: [5, 6, 7] },
-        DrawOp::Brush { x0: 1, y0: 2, x1: 3, y1: 4, width: 5, color: [6, 7, 8] },
-        DrawOp::Eraser { x0: 1, y0: 2, x1: 3, y1: 4, width: 5 },
-        DrawOp::Line { x0: 1, y0: 2, x1: 3, y1: 4, color: [5, 6, 7] },
-        DrawOp::Rectangle { x: 1, y: 2, width: 3, height: 4, color: [5, 6, 7] },
-        DrawOp::Circle { x: 1, y: 2, radius: 3, color: [4, 5, 6] },
-        DrawOp::Fill { x: 1, y: 2, color: [3, 4, 5] }, DrawOp::Clear, DrawOp::Undo,
-        DrawOp::Textured { gesture: 3, tool: 4, width: 5, texture: 10, color: [6, 7, 8], x0: 1, y0: 2, x1: 3, y1: 4 },
-        DrawOp::Shape { tool: 9, width: 100, style: 2, texture: 9, color: [6, 7, 8], points: vec![(1, 2), (30, 4), (5, 60)] },
-        DrawOp::Letters { gesture: 3, texture: 9, color: [6, 7, 8], x: 1, y: 2, width: 100, height: 3, coverage: coverage::pack(&[[0; 98], [15; 98], [7; 98]].concat().iter().copied().chain([1, 2, 2, 0, 0, 0]).collect::<Vec<u8>>()).into() },
-    ];
+    let presence = Presence { at: Some((-7, 8)), tool: 10, width: 2, style: 1, paint: SLIME, points: vec![(4, 5), (7, 8)], held: Some((Id { peer: 1, local: 4 }, Change::Place { to: Area::new(1, 2, 3, 4), shift: (5, 6) })) };
     let mut messages = vec![
         Message::Hello { version: 1, name: b"Alice".to_vec() },
-        Message::Welcome { peer: 2, width: 640, height: 480 },
+        Message::Welcome { peer: 2, corner: (-64, 12), width: 640, height: 480, bytes: 1 << 24 },
         Message::JoinRefused { reason: b"full".to_vec() },
         Message::SyncChunk { offset: 42, data: vec![1, 2, 3] }, Message::SyncEnd,
         Message::Ack { local: 3, global: 4 }, Message::Refused { local: 3, reason: b"no".to_vec() },
         Message::PeerJoined { peer: 2, name: b"Bob".to_vec() },
         Message::PeerLeft { peer: 2, reason: b"bye".to_vec() }, Message::Bye,
-        Message::Presence { peer: 2, presence: Presence { at: Some((7, 8)), tool: 1, width: 2, style: 1, color: [1, 2, 3], texture: 9, points: vec![(4, 5), (7, 8)] } },
+        Message::Presence { peer: 2, presence: Presence { at: None, ..presence.clone() } }, Message::Presence { peer: 2, presence },
         Message::Presence { peer: 2, presence: Presence::default() }, Message::Seen { peer: 2 },
     ];
-    for op in ops { messages.push(Message::Op { local: 3, op: op.clone() }); messages.push(Message::Apply { global: 4, peer: 2, local: 3, op }); }
+    for op in ops() { messages.push(Message::Op { local: 3, op: op.clone() }); messages.push(Message::Apply { global: 4, peer: 2, local: 3, op }); }
     messages
 }
 
@@ -47,36 +54,58 @@ fn round_trip_and_stream_boundaries() {
     assert_eq!(offset, stream.len());
 }
 
+fn after_the_wire(op: DrawOp) -> Result<(), DecodeError> { decode(&encode(&Message::Op { local: 1, op }).unwrap()).map(|_| ()) }
+
 #[test]
 fn malformed_frames_return_typed_errors() {
     assert_eq!(decode(&[0, 1, 0, 0]), Err(DecodeError::BadMagic));
     assert_eq!(decode(&[0xbc, 2, 0, 0]), Err(DecodeError::BadLength));
     assert_eq!(decode(&[0xbc, 255, 0, 0]), Err(DecodeError::UnknownType(255)));
-    let mut presence = encode(&Message::Presence { peer: 1, presence: Presence { points: vec![(0, 0); MAX_POINTS], ..Presence::default() } }).unwrap();
-    presence[4 + 1] = 2; // Neither on the image nor off it.
+    let mut presence = encode(&Message::Presence { peer: 1, presence: Presence { points: vec![(0, 0); 100], ..Presence::default() } }).unwrap();
+    presence[4 + 1] = 4; // Neither on the image, nor with a thing in hand.
     assert_eq!(decode(&presence), Err(DecodeError::BadValue));
     presence[4 + 1] = 0;
-    presence[4 + 12] = TEXTURES;
+    presence[4 + 5] = TEXTURES;
     assert_eq!(decode(&presence), Err(DecodeError::BadValue));
-    presence[4 + 12] = 0;
-    let count = 4 + 13;
-    presence[count..count + 2].copy_from_slice(&(MAX_POINTS as u16 + 1).to_le_bytes());
-    assert_eq!(decode(&presence), Err(DecodeError::BadValue));
-    presence[count..count + 2].copy_from_slice(&(MAX_POINTS as u16 - 1).to_le_bytes());
+    presence[4 + 5] = 0;
+    presence[4 + 9] = 99; // One point less than there are, and then one more.
     assert_eq!(decode(&presence), Err(DecodeError::BadLength));
-    let textured = DrawOp::Textured { gesture: 1, tool: 1, width: 2, texture: TEXTURES, color: [0; 3], x0: 0, y0: 0, x1: 0, y1: 0 };
-    assert_eq!(decode(&encode(&Message::Op { local: 1, op: textured }).unwrap()), Err(DecodeError::BadValue));
-    // A polygon has only so many corners.
-    let corners = |n| decode(&encode(&Message::Op { local: 1, op: DrawOp::Shape { tool: 9, width: 1, style: 0, texture: 0, color: [0; 3], points: vec![(0, 0); n] } }).unwrap()).map(|_| ());
-    assert_eq!((corners(MAX_CORNERS), corners(MAX_CORNERS + 1)), (Ok(()), Err(DecodeError::BadValue)));
+    presence[4 + 9] = 101;
+    assert_eq!(decode(&presence), Err(DecodeError::BadLength));
+
+    let look = |look| after_the_wire(DrawOp::Stroke { gesture: 1, part: 0, tool: 1, look, points: [(0, 0)].into() });
+    assert_eq!(look(LINE), Ok(()));
+    for wrong in [Look { line: Some(Paint { texture: TEXTURES, color: [0; 3] }), ..LINE }, Look { width: 0, ..LINE }, Look { line: None, ..LINE }, Look { edge: Some((0, RED)), ..LINE }] {
+        assert_eq!(look(wrong), Err(DecodeError::BadValue), "{wrong:?}");
+    }
+    let points = |points: Vec<Point>| after_the_wire(DrawOp::Shape { gesture: 1, tool: 9, look: LINE, points: points.into() });
+    assert_eq!(points(vec![(0, 0); MAX_POINTS]), Ok(()));
+    for wrong in [vec![(0, 0); MAX_POINTS + 1], vec![(0, FAR + 1)], vec![(0, 0), (-FAR - 1, 0)], vec![(i32::MIN, i32::MAX)]] {
+        assert_eq!(points(wrong), Err(DecodeError::BadValue));
+    }
+    let place = |to| after_the_wire(DrawOp::Change { thing: Id { peer: 0, local: 1 }, change: Change::Place { to, shift: (0, 0) } });
+    assert_eq!((place(Area::new(0, 0, 1, 1)), place(Area::new(0, 0, 0, 1)), place(Area::new(0, 0, 5, -5))), (Ok(()), Err(DecodeError::BadValue), Err(DecodeError::BadValue)));
     // Letters come with a value for each pixel, and for no more, in no more bytes than may be.
-    let letters = |texture, width, height, coverage: &[u8]| {
-        let op = DrawOp::Letters { gesture: 1, texture, color: [0; 3], x: 0, y: 0, width, height, coverage: coverage.into() };
-        decode(&encode(&Message::Op { local: 1, op }).unwrap()).map(|_| ())
-    };
+    let letters = |texture, w, h, coverage: &[u8]| after_the_wire(DrawOp::Letters { gesture: 1, part: 0, paint: Paint { texture, color: [0; 3] }, area: Area::new(0, 0, w, h), coverage: coverage.into() });
     assert_eq!(letters(9, 4, 5, &[0xff, 4]), Ok(()));
     let long = vec![0; coverage::MAX_BYTES + 1];
-    for (texture, width, height, bytes) in [(TEXTURES, 4, 5, &[0xff, 4][..]), (9, 4, 5, &[0xff, 3]), (9, 4, 5, &[0xff, 4, 0]), (9, 4, 5, &[0x03, 0xff]), (9, 0, 5, &[]), (9, 1, long.len() as u16, &long)] {
+    for (texture, width, height, bytes) in [(TEXTURES, 4, 5, &[0xff, 4][..]), (9, 4, 5, &[0xff, 3]), (9, 4, 5, &[0xff, 4, 0]), (9, 4, 5, &[0x03, 0xff]), (9, 0, 5, &[]), (9, 1 << 17, 1, &[0]), (9, 1, long.len() as i32, &long)] {
         assert_eq!(letters(texture, width, height, bytes), Err(DecodeError::BadValue), "{width} by {height}");
     }
+}
+
+/// Numbers take as many bytes as they need, in one way only, whatever their sign; and the longest stroke fits in a
+/// message wherever its points lie.
+#[test]
+fn places_are_signed_and_as_long_as_they_need() {
+    for n in [0, 1, -1, 63, -64, 64, 8191, -8192, FAR, -FAR, i32::MAX, i32::MIN] {
+        let mut bytes = Vec::new();
+        libcollab::wire::put_int(n, &mut bytes);
+        assert_eq!(bytes.len(), match n { -64..=63 => 1, -8192..=8191 => 2, -1048576..=1048575 => 3, -134217728..=134217727 => 4, _ => 5 }, "{n}");
+        let mut r = Reader::new(&bytes);
+        assert!(r.int() == Ok(n) && r.is_done());
+    }
+    for long in [&[255, 255, 255, 255, 16][..], &[128, 128, 128, 128, 128, 0]] { assert_eq!(Reader::new(long).count(), Err(DecodeError::BadValue)); }
+    let far: Vec<Point> = (0..MAX_POINTS as i32).map(|i| if i % 2 == 0 { (FAR, -FAR) } else { (-FAR, FAR) }).collect();
+    assert_eq!(after_the_wire(DrawOp::Stroke { gesture: u32::MAX, part: u32::MAX, tool: 1, look: Look { inside: Some(RED), edge: Some((1, RED)), ..LINE }, points: far.into() }), Ok(()));
 }

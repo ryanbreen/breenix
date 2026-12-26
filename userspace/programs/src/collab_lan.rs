@@ -2,6 +2,7 @@
 #[path = "guskit/collab.rs"] mod collab;
 #[path = "guskit/dimensions.rs"] mod dimensions;
 #[path = "guskit/node.rs"] mod node;
+#[path = "guskit/scene.rs"] mod scene;
 #[path = "collab_lan_script.rs"] mod script;
 
 use libcollab::peer::Response;
@@ -11,7 +12,7 @@ fn run(host: bool) -> Result<[u8; 32], String> {
     // Probe stops children at 60 seconds; reserve time to report failure.
     let deadline = Instant::now() + Duration::from_secs(58);
     let mut session = if host {
-        let mut session = collab::Session::host([0, 0, 0, 0], 7890, "host", canvas::Canvas::new(64, 64), 64, 64)
+        let mut session = collab::Session::host([0, 0, 0, 0], 7890, "host", scene::Drawing::new(64, 64))
             .map_err(|e| format!("bind-{e:?}"))?;
         while session.core.model.peers.is_empty() {
             if Instant::now() >= deadline { return Err("peer-timeout".into()); }

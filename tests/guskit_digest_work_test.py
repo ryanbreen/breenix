@@ -26,7 +26,7 @@ unsafe impl std::alloc::GlobalAlloc for Allocator {
 #[global_allocator] static ALLOCATOR:Allocator=Allocator;
 mod counted_hash {pub fn sha256(b:&[u8])->[u8;32] {super::HASH_BYTES.fetch_add(b.len(),super::Ordering::Relaxed);libpixcheck::sha256(b)}}
 #[allow(dead_code)] mod canvas {use super::counted_hash as libpixcheck;CANVAS}
-use canvas::{Canvas,History};
+use canvas::{Canvas,History,Kept};
 struct App {history:History,clean:[u8;32]}
 impl App {fn canvas(&self)->&Canvas {self.history.canvas()} fn whole(&self)->&Canvas {self.canvas()} DIRTY}
 fn metadata(app:&App) {assert_eq!(app.canvas().digest(),libpixcheck::sha256(app.canvas().pixels()));let _=app.dirty();}

@@ -10,13 +10,22 @@
 //! | 4 | the CRC-32 of the still picture's RGB bytes |
 //! | 5 or 8 each | runs that cover the image row by row: a material's number or 0, the pixels, and for a material the RGB color it was painted with |
 //!
+//! What was drawn, so that it can still be taken and moved, is in another, `THINGS`:
+//!
+//! | bytes | what |
+//! | --- | --- |
+//! | 1 | the layout's version, 1 |
+//! | 4 | the CRC-32 of the still picture's RGB bytes |
+//! | the rest | the drawing (`Drawing::to_bytes`), whose paper leaves out what the picture shows |
+//!
 //! Integers are big-endian, as elsewhere in a PNG. A chunk that says anything else, or belongs to
 //! another picture, is left out, and the still picture opens.
-use super::Canvas;
+use super::{scene::Drawing, Canvas};
 use libimg::crc::{crc32, crc32_parts};
 
 /// Ancillary, private, and not safe to copy into a picture that another program changed.
 const MOVES: &[u8; 4] = b"gkMT";
+const THINGS: &[u8; 4] = b"gkOB";
 const SIGNATURE: usize = 8;
 
 fn format(name: &str) -> Result<&str, String> {
@@ -27,7 +36,15 @@ fn format(name: &str) -> Result<&str, String> {
     }
 }
 
-pub(super) fn encode(name: &str, canvas: &Canvas, width: usize, height: usize) -> Result<Vec<u8>, String> {
+/// Put a chunk before the last one, IEND, which is empty. `body` starts with the chunk's name.
+fn put_chunk(png: &mut Vec<u8>, body: &[u8]) {
+    let mut chunk = (body.len() as u32 - 4).to_be_bytes().to_vec();
+    chunk.extend_from_slice(body);
+    chunk.extend_from_slice(&crc32(body).to_be_bytes());
+    png.splice(png.len() - 12..png.len() - 12, chunk);
+}
+
+pub(super) fn encode(name: &str, canvas: &Drawing, width: usize, height: usize) -> Result<Vec<u8>, String> {
     let (w, h) = (u32::try_from(width).map_err(|e| e.to_string())?, u32::try_from(height).map_err(|e| e.to_string())?);
     match format(name)? {
         "bmp" => Ok(libimg::bmp::encode_bmp_24(w, h, &canvas.still())),
@@ -54,11 +71,14 @@ pub(super) fn encode(name: &str, canvas: &Canvas, width: usize, height: usize) -
                     }
                 }
                 put(run);
-                let mut chunk = (body.len() as u32 - 4).to_be_bytes().to_vec();
-                chunk.extend_from_slice(&body);
-                chunk.extend_from_slice(&crc32(&body).to_be_bytes());
-                // Before the last chunk, IEND, which is empty.
-                png.splice(png.len() - 12..png.len() - 12, chunk);
+                put_chunk(&mut png, &body);
+            }
+            if canvas.has_things() {
+                let mut body = THINGS.to_vec();
+                body.push(1);
+                body.extend_from_slice(&crc32(&still).to_be_bytes());
+                body.extend_from_slice(&canvas.to_bytes(Some(&still)));
+                put_chunk(&mut png, &body);
             }
             Ok(png)
         }
@@ -67,16 +87,16 @@ pub(super) fn encode(name: &str, canvas: &Canvas, width: usize, height: usize) -
 /// Whether a file of that name keeps what moves.
 pub fn keeps_movement(name: &str) -> bool { format(name) == Ok("png") }
 
-/// A PNG without its `MOVES` chunk, and what that holds if it is whole. The picture's own decoder
-/// refuses a file with any damaged chunk.
-fn take_moves(png: &[u8]) -> (std::borrow::Cow<'_, [u8]>, Option<&[u8]>) {
+/// A PNG without its first chunk of that name, and what that holds if it is whole. The picture's own
+/// decoder refuses a file with any damaged chunk.
+fn take<'a>(name: &[u8; 4], png: &'a [u8]) -> (std::borrow::Cow<'a, [u8]>, Option<&'a [u8]>) {
     let mut at = SIGNATURE;
     while let Some(head) = png.get(at..at + 8) {
         let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let Some(end) = at.checked_add(length).and_then(|n| n.checked_add(12)).filter(|&end| end <= png.len()) else { break };
-        if &head[4..] == MOVES {
+        if &head[4..] == name {
             let body = &png[at + 8..end - 4];
-            let whole = crc32_parts(MOVES, body).to_be_bytes() == png[end - 4..end];
+            let whole = crc32_parts(name, body).to_be_bytes() == png[end - 4..end];
             return ([&png[..at], &png[end..]].concat().into(), whole.then_some(body));
         }
         at = end;
@@ -107,8 +127,15 @@ fn moves(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<(Vec<u8>,
     (cells.len() * 3 == rgb.len()).then_some((cells, rgb))
 }
 
+/// The drawing in a `THINGS` chunk, if it was made for that picture and gives it again, pixel for pixel.
+fn things(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<Drawing> {
+    let (head, bytes) = body.split_at_checked(5)?;
+    if head[0] != 1 || head[1..] != crc32(still).to_be_bytes() { return None; }
+    Drawing::from_bytes(width as usize, height as usize, bytes, Some(still)).filter(|drawing| drawing.still() == still)
+}
+
 /// Passing 0 for width or height selects the native image dimension.
-pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(Canvas, Option<String>), String> {
+pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(Drawing, Option<String>), String> {
     // Inspect dimensions before the decoder allocates its native-size buffers.
     // Four megapixels keeps an imported RGB state within 12 MiB. History has
     // its own byte budget; a phone photo is refused without replacing the drawing.
@@ -136,10 +163,13 @@ pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(
     let (w, h, rgb, cells) = match format(name)? {
         "bmp" => { let image = libimg::bmp::decode_bmp(bytes).map_err(|e| format!("BMP decode: {e:?}"))?; (image.width, image.height, image.rgb, None) },
         _ => {
-            let (picture, chunk) = take_moves(bytes);
+            let (rest, drawn) = take(THINGS, bytes);
+            let (picture, chunk) = take(MOVES, &rest);
             let image = libimg::png::decode(&picture).map_err(|e| format!("PNG decode: {e:?}"))?;
             // Decoded PNG is premultiplied BGRA; composite transparent pixels on white.
             let rgb: Vec<u8> = image.pixels.chunks_exact(4).flat_map(|p| [p[2].saturating_add(255-p[3]), p[1].saturating_add(255-p[3]), p[0].saturating_add(255-p[3])]).collect();
+            let whole = (width == 0 || width == image.width as usize) && (height == 0 || height == image.height as usize);
+            if let Some(drawing) = drawn.filter(|_| whole).and_then(|body| things(body, image.width, image.height, &rgb)) { return Ok((drawing, None)); }
             match chunk.and_then(|body| moves(body, image.width, image.height, &rgb)) {
                 Some((cells, rgb)) => (image.width, image.height, rgb, Some(cells)),
                 None => (image.width, image.height, rgb, None),
@@ -161,5 +191,5 @@ pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(
         canvas.set_materials(there);
     }
     let message = (w as usize > width || h as usize > height).then(|| format!("cropped from {w}x{h}"));
-    Ok((canvas, message))
+    Ok((canvas.into(), message))
 }

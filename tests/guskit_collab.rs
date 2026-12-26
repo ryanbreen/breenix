@@ -4,15 +4,31 @@ extern crate alloc;
 extern crate self as libbui;
 #[path = "../libs/libbui/src/tree.rs"] pub mod tree;
 #[path = "../userspace/programs/src/guskit/canvas.rs"] mod canvas;
+#[path = "../userspace/programs/src/guskit/scene.rs"] mod scene;
 #[path = "../userspace/programs/src/guskit/collab.rs"] mod collab;
+#[path = "fixtures/guskit_ops.rs"] mod ops;
 #[path = "../userspace/programs/src/guskit/node.rs"] mod node;
 use canvas::{shape::{Shape, Style}, textures::{Paint, TEXTURES}, Canvas};
 use collab::Core;
-use libcollab::{queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, DrawOp, Message}};
+use libcollab::{coverage, queue::{SendError, Transport, QUEUE_LIMIT}, wire::{encode, Area, Change, DrawOp, Id, Message, Point, BEFORE, MAX_POINTS}};
+use scene::Drawing;
 use libjson::json;
 
-fn pencil(x: i16, color: [u8; 3]) -> DrawOp {
-    DrawOp::Pencil { x0:x, y0:0, x1:x, y1:3, color }
+fn pencil(x: i32, color: [u8; 3]) -> DrawOp { line(0, 1, Paint::plain(color), &[(x, 0), (x, 3)]).of(x as u32 + 1) }
+/// What a tool draws, as one operation.
+fn line(tool: usize, width: i32, paint: Paint, points: &[Point]) -> DrawOp {
+    let [op] = <[DrawOp; 1]>::try_from(collab::stroke(tool, width, Style::Outline, paint, points)).unwrap();
+    op.of(1)
+}
+fn letters(paint: Paint, area: Area, levels: impl Iterator<Item = u8>) -> DrawOp {
+    DrawOp::Letters { gesture: 1, part: 0, paint: paint.into(), area, coverage: coverage::pack(&levels.collect::<Vec<_>>()).into() }
+}
+/// A picture that something was painted on before the drawing knew its things.
+fn old(width: usize, height: usize, paint: impl FnOnce(&mut Canvas)) -> Drawing { let mut canvas = Canvas::new(width, height); paint(&mut canvas); canvas.into() }
+/// The drawing as a host sends it to somebody who joins.
+fn sent(drawing: &Drawing) -> [Message; 3] {
+    let (area, data) = (drawing.picture(), drawing.to_bytes(None));
+    [Message::Welcome { peer: 1, corner: (area.x, area.y), width: area.w as u32, height: area.h as u32, bytes: data.len() as u32 }, Message::SyncChunk { offset: 0, data }, Message::SyncEnd]
 }
 fn join(host: &mut Core, conn: u32, name: &str) {
     host.connect(conn);
@@ -23,16 +39,12 @@ fn remote(host: &mut Core, conn: u32, local: u32, op: DrawOp) {
 }
 #[test]
 fn replay_draws_live_operations_with_the_canvas_renderer() {
-    let base = Canvas::new(20, 20);
-    let mut direct = base.clone();
-    let mut host = Core::host("Host", base, 20, 20);
-    let ops = [pencil(0,[1,2,3]),
-        DrawOp::Brush { x0:4,y0:4,x1:5,y1:5,width:5,color:[4,5,6] },
-        DrawOp::Eraser { x0:4,y0:4,x1:5,y1:5,width:5 },
-        DrawOp::Line { x0:0,y0:8,x1:12,y1:10,color:[7,8,9] },
-        DrawOp::Rectangle { x:15,y:15,width:-5,height:-3,color:[10,11,12] },
-        DrawOp::Circle { x:10,y:5,radius:3,color:[13,14,15] },
-        DrawOp::Fill { x:19,y:19,color:[16,17,18] }];
+    let base = Drawing::new(20, 20);
+    let mut direct = base.canvas().clone();
+    let mut host = Core::host("Host", base);
+    let ops = [line(0, 1, Paint::plain([1, 2, 3]), &[(0, 0), (0, 3)]), line(1, 5, Paint::plain([4, 5, 6]), &[(4, 4), (5, 5)]),
+        line(6, 5, Paint::plain([0; 3]), &[(4, 4), (5, 5)]), line(2, 1, Paint::plain([7, 8, 9]), &[(0, 8), (12, 10)]), line(3, 1, Paint::plain([10, 11, 12]), &[(15, 15), (10, 12)]),
+        line(4, 1, Paint::plain([13, 14, 15]), &[(10, 5), (13, 5)]), line(5, 1, Paint::plain([16, 17, 18]), &[(19, 19)])];
     direct.pencil(&[(0,0),(0,3)],[1,2,3]);
     direct.brush(&[(4,4),(5,5)],5,[4,5,6]);
     direct.erase(&[(4,4),(5,5)],5);
@@ -47,7 +59,7 @@ fn replay_draws_live_operations_with_the_canvas_renderer() {
 }
 #[test]
 fn undo_removes_only_its_owners_target_and_node_reports_answers() {
-    let mut host = Core::host("Host", Canvas::new(4,4), 4,4);
+    let mut host = Core::host("Host", Drawing::new(4,4));
     join(&mut host, 7, "Guest");
     host.submit(pencil(0,[1,2,3]));
     remote(&mut host,7,1,pencil(1,[4,5,6]));
@@ -79,9 +91,10 @@ impl Transport for Slow {
 }
 #[test]
 fn lazy_sync_keeps_live_operations_ordered_and_publishes_peer_identity() {
-    let mut base=Canvas::new(800,424);
-    base.pencil(&[(2,2),(7,4)],[18,29,40]);
-    let mut host=Core::host("Host",base,800,424);
+    // Every pixel in a color of its own, as in a photo.
+    let mut base:Drawing=Canvas::from_pixels(800,424,&(0..800*424*3).map(|i|(i*i/7) as u8).collect::<Vec<_>>()).unwrap().into();
+    base.act_alone(&line(0,1,Paint::plain([18,29,40]),&[(2,2),(7,4)]));
+    let mut host=Core::host("Host", base);
     host.submit(pencil(0,[1,2,3]));
     join(&mut host,7,"Guest");
     let mut peer=Core::join("Guest");
@@ -116,7 +129,7 @@ fn lazy_sync_keeps_live_operations_ordered_and_publishes_peer_identity() {
 #[test]
 fn undo_removes_a_whole_freehand_gesture_and_preserves_other_peers() {
     for tool in [0, 1, 6] {
-        let mut host = Core::host("Host", Canvas::new(80,20),80,20);
+        let mut host = Core::host("Host", Drawing::new(80,20));
         join(&mut host,7,"Guest");
         remote(&mut host,7,1,pencil(70,[1,2,3]));
         let before=host.model.canvas.clone();
@@ -132,36 +145,31 @@ fn undo_removes_a_whole_freehand_gesture_and_preserves_other_peers() {
 }
 
 #[test]
-fn long_log_applies_in_place_during_live_drawing_and_late_join() {
-    let mut host=Core::host("Host",Canvas::new(800,424),800,424);
-    let storage=host.model.canvas.pixels().as_ptr();
+fn a_long_log_draws_the_same_for_who_joins_late() {
+    let mut host=Core::host("Host",Drawing::new(800,424));
     let mut expected=Canvas::new(800,424);
     for i in 0..4096 {
-        let x=(i%800) as i16;
+        let x=i%800;
         let color=[(i/800) as u8,2,3];
         host.submit(pencil(x,color));
-        expected.pencil(&[(x as i32,0),(x as i32,3)],color);
-        assert_eq!(host.model.canvas.pixels().as_ptr(),storage,"ordinary Apply must retain canvas storage");
+        expected.pencil(&[(x,0),(x,3)],color);
     }
+    assert_eq!(host.model.canvas.pixels(),expected.pixels());
     let mut peer=Core::join("Guest");
-    peer.receive(1,&encode(&Message::Welcome {peer:1,width:800,height:424}).unwrap());
-    let base=Canvas::new(800,424);
-    for (i,part) in base.pixels().chunks(65531).enumerate() {
-        peer.receive(1,&encode(&Message::SyncChunk {offset:(i*65531) as u32,data:part.to_vec()}).unwrap());
-    }
-    peer.receive(1,&encode(&Message::SyncEnd).unwrap());
-    let storage=peer.model.canvas.pixels().as_ptr();
+    let [welcome,chunk,end]=sent(&Drawing::new(800,424));
+    for message in [welcome,chunk] { peer.receive(1,&encode(&message).unwrap()); }
     for batch in host.model.peer.log().chunks(128) {
         let bytes:Vec<_>=batch.iter().flat_map(|m|encode(m).unwrap()).collect();
         peer.receive(1,&bytes);
-        assert_eq!(peer.model.canvas.pixels().as_ptr(),storage,"late join log applies in place");
+        assert!(peer.model.canvas.is_blank(),"it is drawn once, when all of it is here");
     }
+    peer.receive(1,&encode(&end).unwrap());
     assert_eq!(peer.model.canvas.pixels(),expected.pixels());
 }
 
 #[test]
 fn pending_peers_wait_at_the_sequencing_barrier_and_converge() {
-    let mut host=Core::host("Host",Canvas::new(4,4),4,4);
+    let mut host=Core::host("Host", Drawing::new(4,4));
     let mut a=Core::join("A"); let mut b=Core::join("B");
     join(&mut host,7,"A"); join(&mut host,8,"B");
     struct Buffer(Vec<u8>);
@@ -204,7 +212,7 @@ fn lan_script_converges_through_two_cores() {
             self.0.extend_from_slice(bytes); Ok(bytes.len())
         }
     }
-    let mut host = Core::host("host", Canvas::new(64, 64), 64, 64);
+    let mut host = Core::host("host", Drawing::new(64, 64));
     let mut peer = Core::join("join");
     let original = host.model.canvas.clone();
     let original_digest = original.digest();
@@ -248,7 +256,7 @@ fn lan_script_converges_through_two_cores() {
 #[test]
 fn join_adopts_a_document_larger_than_the_old_view_limit() {
     let mut peer=Core::join("Guest");
-    peer.receive(1,&encode(&Message::Welcome {peer:1,width:1148,height:454}).unwrap());
+    peer.receive(1,&encode(&Message::Welcome {peer:1,corner:(0,0),width:1148,height:454,bytes:3}).unwrap());
     assert_eq!((peer.model.width(),peer.model.height()),(1148,454));
     assert_eq!(peer.model.state,"syncing");
 }
@@ -265,9 +273,8 @@ fn carry(from: &mut Core, conn: u32, to: &mut Core, back: u32) {
 #[test]
 fn every_texture_width_and_shape_is_the_same_picture_on_both_sides_and_for_who_joins_later() {
     assert_eq!(usize::from(libcollab::wire::TEXTURES), TEXTURES.len());
-    let mut before = Canvas::new(200, 120);
-    before.shape(&Shape::new(3, Style::Filled, 1, &[(150, 5), (190, 60)]), Paint { texture: 10, color: [40, 200, 60] });
-    let mut host = Core::host("Father", before, 200, 120);
+    let before = old(200, 120, |c| c.shape(&Shape::new(3, Style::Filled, 1, &[(150, 5), (190, 60)]), Paint { texture: 10, color: [40, 200, 60] }));
+    let mut host = Core::host("Father", before);
     let mut child = Core::join("Child");
     let sync = |host: &mut Core, child: &mut Core, conn| for _ in 0..4 { carry(child, 1, host, conn); carry(host, conn, child, 1); };
     host.connect(7);
@@ -278,14 +285,13 @@ fn every_texture_width_and_shape_is_the_same_picture_on_both_sides_and_for_who_j
         // Each tool has its place on the canvas.
         for (row, (tool, name)) in ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull", "polygon"].into_iter().enumerate().filter(|(tool, _)| !(6..9).contains(tool)).enumerate() {
             let points = [(10 + 13 * i as i32, 10 + 15 * row as i32), (30 + 12 * i as i32, 20 + 14 * row as i32), (25 + 11 * i as i32, 30 + 13 * row as i32)];
-            // The one who draws sees the stroke whole; what everyone keeps is drawn from its segments.
             let ops = collab::stroke(tool, width, style, paint, &points);
-            assert!((2..6).contains(&tool) || tool == 9 || ops.len() == 2, "{name}");
-            assert!(tool < 2 || ops.len() == 1, "{name} is one step of undo");
-            let mut mine = host.model.canvas.clone();
+            assert_eq!(ops.len(), 1, "{name}");
+            let mut mine = host.model.canvas.canvas().clone();
             match tool {
                 0 | 1 => mine.stroke(&points, width, paint),
-                5 => mine.fill_with(points[0], paint),
+                // On crayon it takes the thing there, which the pixels alone do not say.
+                5 => { let mut drawing = host.model.canvas.clone(); drawing.act_alone(&ops[0]); mine = drawing.canvas().clone(); }
                 9 => mine.shape(&Shape::new(tool, style, width, &points), paint),
                 _ => mine.shape(&Shape::new(tool, style, width, &[points[0], points[2]]), paint),
             }
@@ -306,40 +312,42 @@ fn every_texture_width_and_shape_is_the_same_picture_on_both_sides_and_for_who_j
 }
 #[test]
 fn a_text_is_the_same_picture_on_both_sides_and_one_undo_takes_all_of_it() {
-    let mut before = Canvas::new(200, 120);
-    before.shape(&Shape::new(3, Style::Filled, 1, &[(20, 5), (90, 60)]), Paint { texture: 10, color: [40, 200, 60] });
+    let before = old(200, 120, |c| c.shape(&Shape::new(3, Style::Filled, 1, &[(20, 5), (90, 60)]), Paint { texture: 10, color: [40, 200, 60] }));
     let blank = before.digest();
-    let mut host = Core::host("Father", before, 200, 120);
+    let mut host = Core::host("Father", before);
     let mut child = Core::join("Child");
     let sync = |host: &mut Core, child: &mut Core| for _ in 0..4 { carry(child, 1, host, 7); carry(host, 7, child, 1); };
     host.connect(7);
     sync(&mut host, &mut child);
     for texture in 0..TEXTURES.len() as u8 {
         // Two parts of one text, partly over what moves, with soft edges.
-        let part = |y: i16| DrawOp::Letters { gesture: 0, texture, color: [250, 90, 30], x: 10, y, width: 150, height: 40,
-            coverage: libcollab::coverage::pack(&(0..150 * 40).map(|i| (i / 7 % 16) as u8).collect::<Vec<_>>()).into() };
-        child.submit_stroke(vec![part(12), part(52)]);
+        let part = |n, y| match letters(Paint { texture, color: [250, 90, 30] }, Area::new(10, y, 150, 40), (0..150 * 40).map(|i| (i / 7 % 16) as u8)) {
+            DrawOp::Letters { gesture, paint, area, coverage, .. } => DrawOp::Letters { gesture, part: n, paint, area, coverage },
+            _ => unreachable!(),
+        };
+        child.submit_stroke(vec![part(0, 12), part(1, 52)]);
         sync(&mut host, &mut child);
         assert_ne!(child.model.canvas.digest(), blank);
+        // It is one thing, also where its first part is.
+        assert!(child.model.canvas.shows((12, 14), 0).is_some() && child.model.canvas.shows((12, 14), 0) == child.model.canvas.shows((12, 90), 0));
         assert_eq!(host.model.canvas.digest(), child.model.canvas.digest(), "{texture}");
         child.submit(DrawOp::Undo);
         sync(&mut host, &mut child);
         assert_eq!((host.model.canvas.digest(), child.model.canvas.digest()), (blank, blank), "{texture}");
     }
     // One whose letters are not as many as its pixels ends its writer's connection, and changes nothing.
-    child.submit(DrawOp::Letters { gesture: 1, texture: 0, color: [0; 3], x: 0, y: 0, width: 9, height: 9, coverage: [0xff, 9].into() });
+    child.submit(DrawOp::Letters { gesture: 1, part: 0, paint: Paint::plain([0; 3]).into(), area: Area::new(0, 0, 9, 9), coverage: [0xff, 9].into() });
     sync(&mut host, &mut child);
     assert!(host.model.peers.is_empty() && host.model.canvas.digest() == blank);
 }
 #[test]
 fn letters_that_an_undo_took_back_leave_every_log_and_a_later_join_is_the_same() {
-    let mut host = Core::host("Father", Canvas::new(200, 120), 200, 120);
+    let mut host = Core::host("Father", Drawing::new(200, 120));
     let (mut child, mut late) = (Core::join("Child"), Core::join("Mother"));
     let sync = |host: &mut Core, child: &mut Core, conn| for _ in 0..4 { carry(child, 1, host, conn); carry(host, conn, child, 1); };
     host.connect(7);
     sync(&mut host, &mut child, 7);
-    let text = |n: u8| DrawOp::Letters { gesture: 0, texture: 0, color: [n, 90, 30], x: 10, y: 5, width: 150, height: 100,
-        coverage: libcollab::coverage::pack(&(0..150 * 100).map(|i| (i % 16) as u8).collect::<Vec<_>>()).into() };
+    let text = |n: u8| letters(Paint::plain([n, 90, 30]), Area::new(10, 5, 150, 100), (0..150 * 100).map(|i| (i % 16) as u8));
     for n in 0..20 {
         for core in [&mut host, &mut child] {
             core.submit_stroke(vec![text(n), text(n + 1)]);
@@ -360,10 +368,10 @@ fn letters_that_an_undo_took_back_leave_every_log_and_a_later_join_is_the_same()
 #[test]
 fn the_whole_drawing_has_what_is_on_its_way_until_the_log_has_it() {
     let mut peer = Core::join("Child");
-    let blank = Canvas::new(8, 8);
+    let blank = Drawing::new(8, 8);
     let hear = |peer: &mut Core, message: Message| peer.receive(1, &encode(&message).unwrap());
-    for message in [Message::Welcome { peer: 1, width: 8, height: 8 }, Message::SyncChunk { offset: 0, data: blank.to_bytes() }, Message::SyncEnd] { hear(&mut peer, message); }
-    let (mut mine, mut both) = (blank.clone(), blank.clone());
+    for message in sent(&blank) { hear(&mut peer, message); }
+    let (mut mine, mut both) = (blank.canvas().clone(), blank.canvas().clone());
     mine.pencil(&[(2, 0), (2, 3)], [1, 2, 3]);
     both.pencil(&[(4, 0), (4, 3)], [4, 5, 6]);
     let theirs = both.clone();
@@ -385,30 +393,175 @@ fn the_whole_drawing_has_what_is_on_its_way_until_the_log_has_it() {
 }
 #[test]
 fn a_second_welcome_ends_the_session_and_leaves_the_drawing_as_it_was() {
-    let mut canvas = Canvas::new(8, 8);
-    canvas.shape(&Shape::new(3, Style::Filled, 1, &[(1, 1), (5, 5)]), Paint { texture: 9, color: [0; 3] });
+    let canvas = old(8, 8, |c| c.shape(&Shape::new(3, Style::Filled, 1, &[(1, 1), (5, 5)]), Paint { texture: 9, color: [0; 3] }));
     let mut peer = Core::join("Child");
-    for message in [Message::Welcome { peer: 1, width: 8, height: 8 }, Message::SyncChunk { offset: 0, data: canvas.to_bytes() }, Message::SyncEnd] {
-        peer.receive(1, &encode(&message).unwrap());
-    }
+    for message in sent(&canvas) { peer.receive(1, &encode(&message).unwrap()); }
     assert_eq!(peer.model.state, "connected");
-    peer.receive(1, &encode(&Message::Welcome { peer: 1, width: 4000, height: 3000 }).unwrap());
+    peer.receive(1, &encode(&Message::Welcome { peer: 1, corner: (0, 0), width: 4000, height: 3000, bytes: 3 }).unwrap());
     assert_eq!((peer.model.state, peer.model.width(), peer.model.height()), ("disconnected", 8, 8));
     assert!(peer.model.canvas.same(&canvas));
 }
 #[test]
-fn a_first_copy_with_a_wrong_layer_ends_the_join() {
-    let mut canvas = Canvas::new(8, 8);
-    canvas.shape(&Shape::new(3, Style::Filled, 1, &[(1, 1), (5, 5)]), Paint { texture: 9, color: [0; 3] });
-    let good = canvas.to_bytes();
-    let mut unknown = good.clone();
-    *unknown.last_mut().unwrap() = 3;
-    for (bytes, joins) in [(good.clone(), true), (unknown, false), (good[..good.len() - 1].to_vec(), false), (good[..100].to_vec(), false)] {
+fn a_first_copy_that_is_none_ends_the_join() {
+    let canvas = old(8, 8, |c| c.shape(&Shape::new(3, Style::Filled, 1, &[(1, 1), (5, 5)]), Paint { texture: 9, color: [0; 3] }));
+    let [_, chunk, end] = sent(&canvas);
+    let Message::SyncChunk { data: good, .. } = chunk else { unreachable!() };
+    let mut more = good.clone();
+    more.push(0);
+    for (bytes, joins) in [(good.clone(), true), (more, false), (good[..good.len() - 1].to_vec(), false), (good[..5].to_vec(), false), (Vec::new(), false)] {
         let mut peer = Core::join("Child");
-        peer.receive(1, &encode(&Message::Welcome { peer: 1, width: 8, height: 8 }).unwrap());
-        peer.receive(1, &encode(&Message::SyncChunk { offset: 0, data: bytes }).unwrap());
-        peer.receive(1, &encode(&Message::SyncEnd).unwrap());
+        for message in [Message::Welcome { peer: 1, corner: (0, 0), width: 8, height: 8, bytes: bytes.len() as u32 }, Message::SyncChunk { offset: 0, data: bytes }, end.clone()] { peer.receive(1, &encode(&message).unwrap()); }
         assert_eq!(peer.model.state == "connected", joins, "{}", peer.model.state);
         assert!(!joins || peer.model.canvas.same(&canvas));
     }
+    // A host that sends more than it said.
+    let mut peer = Core::join("Child");
+    for message in [Message::Welcome { peer: 1, corner: (0, 0), width: 8, height: 8, bytes: 4 }, Message::SyncChunk { offset: 0, data: good }] { peer.receive(1, &encode(&message).unwrap()); }
+    assert_eq!(peer.model.state, "disconnected");
+}
+
+/// Everybody's hands at once: each draws, erases, pours, moves, resizes, recolors, removes, and takes back, on things
+/// that another one may have in hand or have removed, and what they send meets on its way. Whoever joins in the middle,
+/// all of them have the same pixels and the same things when it is quiet.
+#[test]
+fn whatever_two_sides_do_at_once_they_and_who_joins_later_have_the_same_drawing() {
+    let size = (120, 90);
+    for seed in 0..60 {
+        let mut dice = ops::Dice(seed * 31 + 7, seed % 2 == 0);
+        let mut start = Drawing::new(size.0, size.1);
+        for _ in 0..6 { let op = ops::some_op(&mut dice, size, &start); start.act_alone(&op); }
+        let mut sides = vec![Core::host("Father", start), Core::join("Child")];
+        sides[0].connect(7);
+        let sync = |sides: &mut Vec<Core>| for _ in 0..4 { for n in 1..sides.len() {
+            let (host, rest) = sides.split_at_mut(1);
+            carry(&mut rest[n - 1], 1, &mut host[0], 6 + n as u32);
+            carry(&mut host[0], 6 + n as u32, &mut rest[n - 1], 1);
+        } };
+        sync(&mut sides);
+        for step in 0..60 {
+            if step == 30 { sides.push(Core::join("Mother")); sides[0].connect(8); }
+            let n = dice.next(sides.len() as u32) as usize;
+            if sides[n].model.state == "connected" {
+                match dice.next(12) {
+                    0 | 1 => { sides[n].submit(DrawOp::Undo); }
+                    2 if dice.next(8) == 0 => { sides[n].submit(DrawOp::Clear); }
+                    _ => { let op = ops::some_op(&mut dice, size, sides[n].model.whole()); sides[n].submit_stroke(vec![op]); }
+                }
+            }
+            // What one of them sends waits, and so does what comes back.
+            if sides.len() > 2 || dice.next(3) == 0 {
+                let n = 1 + dice.next(sides.len() as u32 - 1) as usize;
+                let (host, rest) = sides.split_at_mut(1);
+                if dice.next(2) == 0 { carry(&mut rest[n - 1], 1, &mut host[0], 6 + n as u32); } else { carry(&mut host[0], 6 + n as u32, &mut rest[n - 1], 1); }
+            }
+        }
+        sync(&mut sides);
+        let all = |core: &Core| core.model.canvas.to_bytes(None);
+        for side in &sides[1..] {
+            assert_eq!(side.model.state, "connected", "seed {seed}: {:?}", side.model.reason);
+            assert!(side.model.canvas.same(&sides[0].model.canvas), "seed {seed}");
+            assert!(all(side) == all(&sides[0]) && side.model.canvas.state() == sides[0].model.canvas.state(), "seed {seed}: other things");
+            assert!(side.model.whole().same(&side.model.canvas), "seed {seed}: nothing waits");
+        }
+    }
+}
+
+/// Two hands on one shape: the one that lets go last in the host's order has it. There is one of it, where that hand
+/// put it, and each of the two takes back only what it did itself.
+#[test]
+fn of_two_hands_on_one_shape_the_last_has_it_and_a_removed_one_stays_removed() {
+    let blue = Paint::plain([20, 60, 220]);
+    let mut start = Drawing::new(200, 120);
+    start.act_alone(&DrawOp::Shape { gesture: 1, tool: 3, look: collab::look(1, Style::Filled, blue), points: [(10, 10), (29, 29)].into() });
+    let mut host = Core::host("Father", start);
+    let mut child = Core::join("Child");
+    let sync = |host: &mut Core, child: &mut Core| for _ in 0..4 { carry(child, 1, host, 7); carry(host, 7, child, 1); };
+    host.connect(7);
+    sync(&mut host, &mut child);
+    let thing = Id { peer: BEFORE, local: 1 };
+    let to = |x| DrawOp::Change { thing, change: Change::Place { to: Area::new(x, 10, 20, 20), shift: (x - 10, 0) } };
+    let blues = |core: &Core| { let c = &core.model.canvas; (0..200 * 120).filter(|i| c.color(i % 200, i / 200) == blue.color).map(|i| i % 200).collect::<Vec<_>>() };
+    let at = |core: &Core, x: usize| { let blues = blues(core); assert_eq!((blues.len(), blues.iter().min(), blues.iter().max()), (400, Some(&x), Some(&(x + 19)))); };
+    // Both let go before either hears of the other: the host's comes first, so the child's stays.
+    host.submit_stroke(vec![to(100)]);
+    child.submit_stroke(vec![to(50)]);
+    sync(&mut host, &mut child);
+    at(&host, 50); at(&child, 50);
+    child.submit(DrawOp::Undo);
+    sync(&mut host, &mut child);
+    at(&host, 100); at(&child, 100);
+    // One removes it while the other pulls it.
+    host.submit_stroke(vec![DrawOp::Change { thing, change: Change::Remove }]);
+    child.submit_stroke(vec![to(70)]);
+    sync(&mut host, &mut child);
+    assert!(blues(&host).is_empty() && blues(&child).is_empty());
+    host.submit(DrawOp::Undo);
+    sync(&mut host, &mut child);
+    at(&host, 70); at(&child, 70);
+}
+
+/// A template's lines are wider on a large canvas than anybody chooses, and a session on such a drawing goes on: Undo
+/// begins from the drawing that it began with, and somebody can join.
+#[test]
+fn a_session_on_a_drawing_with_a_very_wide_line_takes_an_undo_and_a_guest() {
+    let mut start = Drawing::new(1000, 600);
+    start.act_alone(&DrawOp::Shape { gesture: 1, tool: 9, look: collab::look(110, Style::Both, Paint::plain([200, 40, 40])), points: [(500, 60), (640, 500), (360, 500)].into() });
+    let mut host = Core::host("Father", start.clone());
+    let mut child = Core::join("Child");
+    host.connect(7);
+    for _ in 0..4 { carry(&mut child, 1, &mut host, 7); carry(&mut host, 7, &mut child, 1); }
+    assert_eq!(child.model.state, "connected", "{:?}", child.model.reason);
+    assert!(child.model.canvas.same(&start) && child.model.canvas.to_bytes(None) == host.model.canvas.to_bytes(None));
+    host.submit(pencil(4, [1, 2, 3]));
+    host.submit(DrawOp::Undo);
+    for _ in 0..4 { carry(&mut child, 1, &mut host, 7); carry(&mut host, 7, &mut child, 1); }
+    assert!(host.model.canvas.same(&start) && child.model.canvas.same(&start));
+}
+/// The host removes a stroke while the rest of it is on its way: none of it comes back, on any side, until an Undo
+/// takes that back, and then all of it does.
+#[test]
+fn a_stroke_that_is_removed_before_its_rest_came_stays_removed() {
+    let mut host = Core::host("Father", Drawing::new(800, 200));
+    join(&mut host, 1, "Child");
+    let points: Vec<Point> = (0..3 * MAX_POINTS as i32).map(|i| (10 + i % 700, 10 + i / 700 * 8)).collect();
+    let ops = collab::stroke(1, 5, Style::Outline, Paint::plain([9, 200, 9]), &points);
+    assert_eq!(ops.len(), 3);
+    let mut rest = ops.into_iter().map(|op| op.of(1)).enumerate().map(|(i, op)| (i as u32 + 1, op));
+    let (local, op) = rest.next().unwrap();
+    remote(&mut host, 1, local, op);
+    let id = host.model.canvas.shows(points[0], 0).unwrap();
+    host.submit(DrawOp::Change { thing: id, change: Change::Remove });
+    for (local, op) in rest { remote(&mut host, 1, local, op); }
+    assert!(host.model.canvas.is_blank() && !host.model.canvas.has_things());
+    let mut late = Core::join("Mother");
+    host.connect(2);
+    let sync = |host: &mut Core, late: &mut Core| for _ in 0..4 { carry(late, 1, host, 2); carry(host, 2, late, 1); };
+    sync(&mut host, &mut late);
+    assert!(late.model.state == "connected" && late.model.canvas.is_blank());
+    host.submit(DrawOp::Undo);
+    sync(&mut host, &mut late);
+    for core in [&host, &late] { assert!(core.model.canvas.shows(points[0], 0) == Some(id) && core.model.canvas.shows(*points.last().unwrap(), 0) == Some(id)); }
+}
+/// A stroke with more points than a message carries is one thing that moves whole and that one Undo takes back.
+#[test]
+fn a_long_stroke_is_one_thing_on_both_sides() {
+    let points: Vec<Point> = (0..3 * MAX_POINTS as i32 + 5).map(|i| (10 + i % 700, 10 + i / 700 * 8)).collect();
+    let mut host = Core::host("Father", Drawing::new(800, 200));
+    let mut child = Core::join("Child");
+    let sync = |host: &mut Core, child: &mut Core| for _ in 0..4 { carry(child, 1, host, 7); carry(host, 7, child, 1); };
+    host.connect(7);
+    sync(&mut host, &mut child);
+    child.submit_stroke(collab::stroke(1, 3, Style::Outline, Paint { texture: 10, color: [9, 200, 9] }, &points));
+    host.submit(pencil(1, [1, 2, 3]));
+    sync(&mut host, &mut child);
+    let id = host.model.canvas.shows(points[0], 0).unwrap();
+    assert_eq!(host.model.canvas.shows(*points.last().unwrap(), 0), Some(id));
+    let at = host.model.canvas.thing(id).unwrap().place();
+    host.submit_stroke(vec![DrawOp::Change { thing: id, change: Change::Place { to: at.moved((0, 60)), shift: (0, 60) } }]);
+    sync(&mut host, &mut child);
+    assert_eq!(child.model.canvas.shows((10, 10), 0), None);
+    assert!(child.model.canvas.shows((10, 70), 0) == Some(id) && child.model.canvas.same(&host.model.canvas));
+    child.submit(DrawOp::Undo);
+    sync(&mut host, &mut child);
+    assert!(child.model.canvas.shows((10, 70), 0).is_none() && child.model.canvas.same(&host.model.canvas));
 }

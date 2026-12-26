@@ -8,6 +8,14 @@ use std::cell::Cell;
 #[path = "../../../userspace/programs/src/guskit/canvas.rs"]
 mod canvas;
 use canvas::{textures::Paint, Canvas, Point};
+#[allow(dead_code)] // The app opens, saves, and changes drawings.
+#[path = "../../../userspace/programs/src/guskit/scene.rs"]
+mod scene;
+use scene::{Drawing, Thing};
+#[allow(dead_code)] // The app's pointer and keys select and pull.
+#[path = "../../../userspace/programs/src/guskit/select.rs"]
+mod select;
+use libcollab::wire::{Area, Change, DrawOp, Id};
 
 #[allow(dead_code)] // The host exercises scale-one painting, not window creation.
 #[path = "../../../userspace/programs/src/guskit/dimensions.rs"]
@@ -290,7 +298,8 @@ impl Picker {
     fn draw(&self, _: &mut Surface, _: &Theme) {}
 }
 
-const NAMES: [&str; 9] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull"];
+const NAMES: [&str; 11] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser", "text", "pull", "polygon", "select"];
+const SELECT: usize = 10;
 const TEXT: usize = 7;
 const PULL: usize = 8;
 const WIDTH: usize = 800;
@@ -308,15 +317,16 @@ struct App {
     width: usize,
     height: usize,
     tool: usize,
-    widths: [i32; 10],
-    styles: [Option<canvas::shape::Style>; 10],
+    widths: [i32; 11],
+    styles: [Option<canvas::shape::Style>; 11],
     polygon: Option<polygon::Polygon>,
     hue: u16,
     sat: u8,
     val: u8,
     selected_color: Option<[u8; 3]>,
     recent: [[u8; 3]; 8],
-    image: Canvas,
+    image: Drawing,
+    select: select::Select,
     texture: u8,
     living: living::Living,
     shown: u32,
@@ -337,14 +347,14 @@ struct App {
 }
 
 impl App {
-    fn new(image: Canvas) -> Self {
+    fn new(image: impl Into<Drawing>) -> Self {
         Self {
             layout: Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT),
             damage: None,
             width: WIDTH,
             height: HEIGHT,
             tool: 0,
-            widths: [1, 5, 1, 1, 1, 1, 5, 1, 1, 1],
+            widths: [1, 5, 1, 1, 1, 1, 5, 1, 1, 1, 1],
             styles: Default::default(),
             polygon: None,
             hue: 0,
@@ -352,7 +362,8 @@ impl App {
             val: 0,
             selected_color: None,
             recent: [[0; 3]; 8],
-            image,
+            image: image.into(),
+            select: select::Select::default(),
             texture: 0,
             living: living::Living::default(),
             shown: 0,
@@ -373,9 +384,10 @@ impl App {
         }
     }
 
-    fn picture(&self) -> &Canvas {
-        &self.image
-    }
+    fn canvas(&self) -> &Drawing { &self.image }
+    fn picture(&self) -> &Canvas { self.select.lift.as_ref().map_or_else(|| self.image.canvas(), scene::lift::Lift::picture) }
+    fn selected(&self) -> Option<Id> { self.select.id }
+    fn shown(&self, id: Id) -> Option<&Thing> { self.select.lift.as_ref().and_then(|lift| lift.thing(id)).or_else(|| self.image.thing(id).map(|thing| &**thing)) }
     /// The open dialog draws itself through the toolkit, outside these pixel checks.
     fn draw_modal(&self, _: &mut Surface, _: &Theme) {}
     /// The bars, which no image here needs, draw through the toolkit too.
@@ -414,10 +426,54 @@ fn assert_canvas(surface: &Surface, canvas: &Canvas) {
 
 /// The image once the button is released.
 fn finished(app: &App) -> Canvas {
-    let panel::Chosen { tool, width, style } = app.chosen();
-    app.picture().preview(app.stroke.as_ref().unwrap(), |canvas, points| {
-        for op in collab::stroke(tool, width, style, app.paint(), points) { collab::draw(canvas, &op); }
-    })
+    let panel::Chosen { tool, width, style, .. } = app.chosen();
+    let mut done = app.image.clone();
+    for op in collab::stroke(tool, width, style, app.paint(), app.stroke.as_ref().unwrap()) { done.act_alone(&op); }
+    done.canvas().clone()
+}
+
+/// A selected thing in hand shows as it will be, and a frame that redraws only what the hand changed shows all of it:
+/// what the thing leaves, what it covers now, what moves in it, and the marks round it.
+#[test]
+fn a_thing_in_hand_and_its_marks_redraw_what_they_cover() {
+    use canvas::shape::Style;
+    let mut image = Drawing::new(WIDTH, HEIGHT);
+    let slime = Paint { texture: 10, color: [60, 200, 80] };
+    let brick = Paint { texture: 4, color: [180, 60, 40] };
+    for op in [collab::stroke(3, 1, Style::Filled, brick, &[(300, 60), (500, 300)]), collab::stroke(9, 6, Style::Both, slime, &[(100, 60), (240, 90), (200, 220), (80, 180)]),
+        collab::stroke(1, 15, Style::Outline, Paint::plain([20, 60, 220]), &[(60, 100), (420, 160), (600, 90)])].concat() { image.act_alone(&op); }
+    let star = image.shows((150, 80), 0).unwrap();
+    let mut app = App::new(image);
+    app.tool = SELECT;
+    let mut kept = window();
+    render(&mut kept, &mut app);
+    let part = |app: &App, r: Clip| { let r = app.layout.canvas_part(r.x, r.y, r.w, r.h); Clip::new(r.x, r.y, r.w, r.h) };
+    let mut plain = kept.pixels.clone();
+    for step in 0..14 {
+        let before = app.marks_bounds();
+        app.select.id = (step < 12).then_some(star);
+        let held = match step {
+            0 | 12 | 13 => Vec::new(),
+            _ => {
+                let thing = app.image.thing(star).unwrap();
+                let grip = [select::Grip::Move, select::Grip::Pull(1, 1), select::Grip::Pull(-1, 0), select::Grip::Point(2)][step / 3];
+                let by = (step as i32 * 37 - 60, step as i32 * 11 - 20);
+                vec![(star, thing.changed(&select::moved(thing, grip, by, step % 2 == 0, app.image.picture())).unwrap())]
+            }
+        };
+        let (lift, changed) = app.image.lift(app.select.lift.take(), held);
+        app.select.lift = lift;
+        let damage = changed.into_iter().map(|a| Clip::new(a.x, a.y, a.w, a.h)).chain(before).chain(app.marks_bounds()).map(|r| part(&app, r)).reduce(union);
+        app.damage = Some(damage.unwrap_or(Clip::new(0, 0, 1, 1)));
+        render(&mut kept, &mut app);
+        let mut whole = window();
+        app.damage = None;
+        render(&mut whole, &mut app);
+        assert!(kept.pixels == whole.pixels, "step {step}: a frame that redraws {damage:?} misses a change");
+        assert!(plain != kept.pixels, "step {step}: nothing shows");
+        plain.clone_from(&kept.pixels);
+        if step == 12 { app.image.act_alone(&DrawOp::Change { thing: star, change: Change::Place { to: Area::new(500, 200, 90, 90), shift: (0, 0) } }); app.select.lift = None; app.damage = None; render(&mut kept, &mut app); }
+    }
 }
 
 #[test]
@@ -547,7 +603,7 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     let mut image = Canvas::new(WIDTH, HEIGHT);
     image.brush(&[(10, 10), (700, 400)], 21, [90, 200, 30]);
     let mut app = App::new(image.clone());
-    let mut host = collab::Core::host("Father", image, WIDTH, HEIGHT);
+    let mut host = collab::Core::host("Father", image.into());
     let mut guest = collab::Core::join("Child");
     host.connect(7);
     for _ in 0..4 { carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
@@ -556,7 +612,7 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     let start = Instant::now();
     let mut kept = window();
     render(&mut kept, &mut app);
-    let blue = |at, points: &[(i16, i16)], tool| Presence { at, tool, width: 21, style: 0, color: [0, 0, 255], texture: 0, points: points.to_vec() };
+    let blue = |at, points: &[Point], tool| Presence { at, tool, width: 21, style: 0, paint: Paint::plain([0, 0, 255]).into(), points: points.to_vec(), held: None };
     let corner = Some((799, 423));
     // When it comes, what it says, and whether a frame then changes something.
     let news = [
@@ -614,7 +670,7 @@ fn an_unfinished_shape_hides_nobody_s_pen() {
     let corners = [(100, 40), (600, 60), (560, 380), (80, 300)];
     let path = [(200, 100), (420, 180), (300, 260)];
     let sent = |tool: usize, width: i32, texture, color, points: &[Point]| Presence {
-        at: None, tool: tool as u8, width: width as u8, style: 1, color, texture, points: points.iter().map(|&(x, y)| (x as i16, y as i16)).collect(),
+        at: None, tool: tool as u8, width: width as u8, style: 1, paint: Paint { texture, color }.into(), points: points.to_vec(), held: None,
     };
     let blue = [20, 60, 230];
     for (mine, (tool, texture)) in [true, false].into_iter().flat_map(|mine| [(0, 0), (1, 1), (1, 3), (1, 4), (1, 10), (6, 0)].map(|pen| (mine, pen))) {
@@ -624,14 +680,14 @@ fn an_unfinished_shape_hides_nobody_s_pen() {
         let mut image = Canvas::new(WIDTH, HEIGHT);
         image.stroke(&path[..2], 21, pen.ink());
         let mut app = App::new(image.clone());
-        let mut host = collab::Core::host("Father", image, WIDTH, HEIGHT);
+        let mut host = collab::Core::host("Father", image.into());
         let mut guest = collab::Core::join("Child");
         host.connect(7);
         for _ in 0..4 { carry(&mut guest, 1, &mut host, 7); carry(&mut host, 7, &mut guest, 1); }
         let r = app.layout.canvas(WIDTH, HEIGHT);
         let place = cursors::Place { image: (r.x, r.y), view: app.layout.view(window_size().0 as i32, window_size().1 as i32), scale: 1 };
-        app.styles = [Some(canvas::shape::Style::Filled); 10];
-        app.widths = [21; 10];
+        app.styles = [Some(canvas::shape::Style::Filled); 11];
+        app.widths = [21; 11];
         if mine {
             (app.tool, app.texture, app.selected_color, app.stroke) = (tool, texture, Some(paint.color), Some(path.to_vec()));
             guest.show(sent(9, 1, 0, blue, &corners));
@@ -676,8 +732,8 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
         (None, wall.clone(), 3, 5), (None, Some(vec![(100, 100), (90, 150)]), 4, 8), (None, wall.clone(), 3, 9), (None, wall, 1, 10),
         (Some(slime), None, 1, 9), (Some(Paint { texture: 9, ..slime }), Some(vec![(280, 180), (420, 260)]), 1, 10), (None, Some(vec![(420, 210)]), 6, 9),
     ].into_iter().enumerate() {
-        if let Some(paint) = image { app.image.shape(&canvas::shape::Shape::new(4, canvas::shape::Style::Filled, 1, &[(420, 210), (520, 210)]), paint); }
-        (app.stroke, app.tool, app.texture, app.widths, app.styles) = (stroke, tool, texture, [21; 10], [Some(canvas::shape::Style::Filled); 10]);
+        if let Some(paint) = image { app.image.act_alone(&collab::stroke(4, 1, canvas::shape::Style::Filled, paint, &[(420, 210), (520, 210)])[0]); }
+        (app.stroke, app.tool, app.texture, app.widths, app.styles) = (stroke, tool, texture, [21; 11], [Some(canvas::shape::Style::Filled); 11]);
         app.damage = None;
         app.living.advance(start + Duration::from_secs(step as u64));
         render(&mut kept, &mut app);
@@ -722,13 +778,14 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
             assert!(pieces > 1000, "{pieces}");
         }
         assert!(living.follow(&image));
-        living.draw_canvas(&mut picture).unwrap();
+        // A frame draws only some blocks of a picture that it needs for the first time.
+        for _ in 0..5 { living.draw_canvas(&mut picture).unwrap(); }
         assert!(picture.pixels == expected, "at {moment} ms");
     }
     // The picture drawn over the canvas is the one that the release draws on it.
     for (tool, texture) in [1, 3, 4].into_iter().flat_map(|tool| (1..9).map(move |texture| (tool, texture))) {
         (app.tool, app.texture, app.stroke, app.damage) = (tool, texture, Some(vec![(620, 60), (700, 90), (660, 120)]), None);
-        app.image = Canvas::new(WIDTH, HEIGHT);
+        app.image = Drawing::new(WIDTH, HEIGHT);
         render(&mut kept, &mut app);
         assert_canvas(&kept, &finished(&app));
     }
