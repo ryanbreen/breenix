@@ -21,6 +21,7 @@ pub(crate) mod dns_probe;
 pub mod ethernet;
 pub(crate) mod flow;
 mod fragment;
+mod fragment6;
 pub mod icmp;
 pub(crate) mod icmpv6;
 pub mod inet6;
@@ -1997,27 +1998,27 @@ fn monotonic_ns() -> u64 {
 }
 
 /// The live estimate of the path MTU to `dst`, if one was learned.
-fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
+fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
-    PATH_MTU.lock().get(dst, now)
+    PATH_MTU.lock().get(dst.into(), now)
 }
 
 /// Learn from a Datagram Too Big report that a datagram of `quoted_len`
 /// bytes to `dst` met a next hop of `next_hop_mtu`. The new estimate when it
 /// fell (`pmtu::Table::learn`).
-pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
+pub(crate) fn learn_path_mtu(dst: impl Into<ip::Ip>, quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
-    PATH_MTU.lock().learn(dst, quoted_len, next_hop_mtu, now)
+    PATH_MTU.lock().learn(dst.into(), quoted_len, next_hop_mtu, now)
 }
 
 /// Lower the estimate for `dst` to the size a TCP connection accepted from a
 /// report ICMP already checked (`pmtu::Table::lower`).
-pub(crate) fn lower_path_mtu(dst: [u8; 4], mtu: u16) -> Option<u16> {
+pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
     let now = monotonic_ns();
     let _guard = net_lock_guard();
-    PATH_MTU.lock().lower(dst, mtu, now)
+    PATH_MTU.lock().lower(dst.into(), mtu, now)
 }
 
 /// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE

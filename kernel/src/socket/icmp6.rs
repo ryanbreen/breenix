@@ -267,7 +267,7 @@ impl ProtoOps for Icmp6Sock {
         message[4..6].copy_from_slice(&ident.to_be_bytes());
         icmpv6::seal(&src, &dst, &mut message);
         let marks = marks(sk, dst.into(), &msg.control6);
-        let sender = Sender::Socket { loop_back: sk.common.with_opts(|o| o.multicast_loop) };
+        let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
         let sent = inet6::output(&src, &dst, ICMPV6, marks, &message, sender)
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {

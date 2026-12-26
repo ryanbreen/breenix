@@ -162,6 +162,9 @@ pub mod ip;
 #[allow(dead_code)] // TCP names its header and its addresses.
 #[path = "../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
+#[allow(dead_code)] // No fragment reaches TCP.
+#[path = "../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
 pub mod icmpv6 {
     pub fn draws_errors(_: u8) -> bool {
         unreachable!("no ICMPv6 runs here")
@@ -178,8 +181,10 @@ pub mod inet6 {
     use super::{packet, BatchError};
 
     pub enum Sender {
-        #[allow(dead_code)] // Built, and read by the kernel's own output.
-        Socket { loop_back: bool },
+        Tcp,
+    }
+    pub fn link_mtu() -> u16 {
+        unreachable!()
     }
     pub fn is_own(_: &Addr) -> bool {
         unreachable!()
@@ -287,8 +292,8 @@ pub fn send_ipv4_from(_: [u8; 4], _: [u8; 4], _: u8, _: u8, data: &[u8]) -> Resu
 pub mod icmp {
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct TcpMtuQuote {
-        pub src: [u8; 4],
-        pub dst: [u8; 4],
+        pub src: super::ip::Ip,
+        pub dst: super::ip::Ip,
         pub src_port: u16,
         pub dst_port: u16,
     }

@@ -23,6 +23,8 @@ pub mod socket_rows;
 #[path = "../../../kernel/src/net/ip.rs"]
 pub mod ip;
 #[allow(dead_code)] // The packets around TCP's segments.
+#[path = "../../../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
 #[path = "../../../kernel/src/net/ipv6.rs"]
 pub mod ipv6;
 
@@ -92,8 +94,13 @@ pub mod inet6 {
     /// The fields of the last segment that left.
     pub static MARKS: std::sync::Mutex<Option<Marks>> = std::sync::Mutex::new(None);
 
+    /// What a datagram socket asks of its output.
+    pub struct Fit {
+        pub mode: u8,
+        pub most: u32,
+    }
     pub enum Sender {
-        Socket { loop_back: bool },
+        Tcp,
     }
 
     pub fn on() -> bool {
@@ -111,8 +118,9 @@ pub mod inet6 {
     pub fn source_to(_dst: &Addr) -> Option<Addr> {
         Some(LOCAL6)
     }
-    pub fn path_mtu(_dst: &Addr) -> u32 {
-        1500
+    pub fn path_mtu(_dst: &Addr, fit: Fit) -> u32 {
+        assert_eq!(fit.mode, 1, "TCP's socket did not change it");
+        fit.most.min(1500)
     }
     pub fn output(
         src: &Addr,
@@ -122,7 +130,7 @@ pub mod inet6 {
         message: &[u8],
         sender: Sender,
     ) -> Result<(), TxError> {
-        assert!(matches!(sender, Sender::Socket { loop_back: false }));
+        assert!(matches!(sender, Sender::Tcp));
         assert_eq!(next, ipv6::TCP);
         *MARKS.lock().unwrap() = Some(marks);
         crate::harness::ip_output(*src, *dst, message).map_err(|_| TxError::NoBufs)
@@ -252,8 +260,8 @@ pub mod icmp {
 
     /// TCP's view of an ICMP fragmentation-needed report. These checks send no such report.
     pub struct TcpMtuQuote {
-        pub src: [u8; 4],
-        pub dst: [u8; 4],
+        pub src: super::ip::Ip,
+        pub dst: super::ip::Ip,
         pub src_port: u16,
         pub dst_port: u16,
     }

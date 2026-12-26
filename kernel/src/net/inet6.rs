@@ -1,18 +1,18 @@
 //! IPv6 on this host: `::1` on `lo`, and on `eth0` a link-local address and
 //! one for each prefix that a router lets hosts make addresses under.
 //!
-//! It neither fragments nor reassembles: a message over the interface's MTU is
-//! refused, and a fragment is dropped.
-//!
-//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, and `ndisc.rs` parse and
-//! decide; this file holds their state and carries out what they ask. `ND` is
-//! held only inside `with_nd`, which returns before a packet is sent.
+//! `ipv6.rs`, `icmpv6.rs`, `own6.rs`, `router6.rs`, `fragment6.rs`, and
+//! `ndisc.rs` parse and decide; this file holds their state and carries out what
+//! they ask. `ND` is held only inside `with_nd`, which returns before a packet is
+//! sent, and `PARTS` only to put a fragment in or take a packet out.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::config_rows::{self, Inet6Row};
+use super::fragment6::{self, Fragment, Packets, Piece, Reassembly};
+use super::icmp::TcpMtuQuote;
 use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
@@ -21,7 +21,7 @@ use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6;
-use super::{counters, dhcp, ethernet, nd_timer, tcp, udp, BatchError, TxError};
+use super::{counters, dhcp, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 
@@ -35,6 +35,8 @@ const HOP_LIMIT: u8 = 64;
 const ERROR_INTERVAL_MS: u64 = 100;
 
 static ND: IrqSpinLock<Ndisc> = IrqSpinLock::new(Ndisc::new());
+/// The packets whose fragments are coming in.
+static PARTS: IrqSpinLock<Reassembly> = IrqSpinLock::new(Reassembly::new());
 /// Whether `eth0` has an IPv6 address, tentative or not: what receive asks of
 /// each multicast frame before it takes `ND`.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -85,13 +87,32 @@ pub fn link_mtu() -> u16 {
     told.and_then(|mtu| u16::try_from(mtu).ok()).map_or(own, |mtu| mtu.min(own))
 }
 
-/// The most a packet to `dst` may have.
-pub fn path_mtu(dst: &Addr) -> u32 {
-    if *dst == ipv6::LOOPBACK || is_own(dst) {
+/// How a datagram meets a path too narrow for it (ipv6(7)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fit {
+    /// One of `pmtu`'s modes. No router cuts an IPv6 packet, so DONT is WANT
+    /// here: this host cuts for the path.
+    pub mode: u8,
+    /// The most the socket has a packet be (IPV6_MTU).
+    pub most: u32,
+}
+
+impl Fit {
+    /// Cut for the path.
+    pub const CUT: Self = Self { mode: pmtu::WANT, most: u32::MAX };
+    /// Whole, whatever the path is said to take: TCP sizes its own segments.
+    const WHOLE: Self = Self { mode: pmtu::PROBE, most: u32::MAX };
+}
+
+/// The most a packet to `dst` may have, sent as `fit` says.
+pub fn path_mtu(dst: &Addr, fit: Fit) -> u32 {
+    let path = if *dst == ipv6::LOOPBACK || is_own(dst) {
         LOOPBACK_MTU
     } else {
-        link_mtu().into()
-    }
+        let learned = if fit.mode == pmtu::PROBE { None } else { super::learned_path_mtu(*dst) };
+        learned.unwrap_or(u16::MAX).min(link_mtu()).into()
+    };
+    path.min(fit.most)
 }
 
 /// The hop limit of a packet whose sender did not choose one.
@@ -162,6 +183,10 @@ pub fn refresh() {
         });
         if changed {
             super::apply_multicast_filter();
+            if mac.is_none() {
+                let gone = core::mem::replace(&mut *PARTS.lock(), Reassembly::new());
+                drop(gone);
+            }
         }
         let again = wanted();
         if again == mac {
@@ -177,15 +202,32 @@ pub fn pump() {
     nd_timer::note(run_due());
 }
 
-/// Do what neighbor discovery has due. Returns when it next has something.
+/// Do what neighbor discovery has due, and give up on packets whose fragments
+/// did not all come. Returns when it next has something.
 pub fn run_due() -> Option<u64> {
     loop {
         let now = now_ms();
         let (action, next) = with_nd(|nd| (nd.poll(now), nd.next_due()));
-        match action {
-            Some(action) => carry_out(action),
-            None => return next,
+        if let Some(action) = action {
+            carry_out(action);
+            continue;
         }
+        let (gone, late) = {
+            let mut parts = PARTS.lock();
+            (parts.expire(now), parts.next_due())
+        };
+        match gone {
+            Some(first) => first.iter().for_each(|first| report_late(first)),
+            None => return next.into_iter().chain(late).min(),
+        }
+    }
+}
+
+/// Tell the sender of `first`, a first fragment, that the others did not come
+/// in time (RFC 8200 section 4.5).
+fn report_late(first: &[u8]) {
+    if let Some(ip) = Ipv6Packet::parse(first, Link::Ethernet) {
+        complain(&ip, (icmpv6::TIME_EXCEEDED, icmpv6::REASSEMBLY_TIME), 0);
     }
 }
 
@@ -199,18 +241,19 @@ fn carry_out(action: Action) {
                 with_nd(|nd| nd.probe_done(nonce, sent, now));
             }
         }
-        // The send was accepted when the packet was queued. The MTU may have
+        // The send was accepted when the packets were queued. The MTU may have
         // been lowered since.
-        Action::Forward { to, packet } => {
-            if packet.len() <= usize::from(link_mtu()) {
-                let _ = transmit(&to, &packet);
+        Action::Forward { to, packets } => {
+            let mtu = usize::from(link_mtu());
+            if packets.iter().all(|packet| packet.len() <= mtu) {
+                let _ = transmit_all(&to, &packets);
             }
         }
-        Action::Unreachable(packets) => {
-            for packet in packets.iter().flatten() {
+        Action::Unreachable(waiting) => {
+            for packets in waiting.iter().flatten() {
                 // Without memory for it the error is lost, as it can be on a
                 // wire.
-                let _ = report_unreachable(packet);
+                let _ = report_unreachable(&packets.first);
             }
         }
     }
@@ -231,6 +274,11 @@ fn report_unreachable(packet: &[u8]) -> Result<(), TxError> {
 
 fn transmit(to: &[u8; 6], packet: &[u8]) -> Result<(), TxError> {
     super::send_ethernet(to, ethernet::ETHERTYPE_IPV6, packet).map_err(|_| TxError::NoBufs)
+}
+
+/// A datagram the device takes part of is lost.
+fn transmit_all(to: &[u8; 6], packets: &Packets) -> Result<(), TxError> {
+    packets.iter().try_for_each(|packet| transmit(to, packet))
 }
 
 /// The Ethernet groups `eth0` receives for IPv6: the all-nodes group (RFC 4291
@@ -261,16 +309,28 @@ fn member(nd: &Ndisc, addr: &Addr) -> bool {
 pub enum Sender {
     /// This host, which answers another.
     Host,
-    /// A socket. With `loop_back`, a group this host is in gets a copy here too
-    /// (IPV6_MULTICAST_LOOP).
-    Socket { loop_back: bool },
+    /// A socket's datagram. With `loop_back`, a group this host is in gets a
+    /// copy here too (IPV6_MULTICAST_LOOP).
+    Socket { loop_back: bool, fit: Fit },
+    /// TCP.
+    Tcp,
+}
+
+impl Sender {
+    fn fit(self) -> Fit {
+        match self {
+            Self::Host => Fit::CUT,
+            Self::Socket { fit, .. } => fit,
+            Self::Tcp => Fit::WHOLE,
+        }
+    }
 }
 
 /// Send `message`, of the protocol `next` and with its checksum, from `src` to
-/// `dst`. An address of this host's own is delivered here; anything else goes
-/// to `eth0`'s link. A packet waiting for its neighbor's hardware address
-/// counts as sent. The caller drains the loopback queue once its locks are
-/// free.
+/// `dst`, in fragments where the path or the socket needs them. An address of
+/// this host's own is delivered here; anything else goes to `eth0`'s link. A
+/// datagram waiting for its neighbor's hardware address counts as sent. The
+/// caller drains the loopback queue once its locks are free.
 pub fn output(
     src: &Addr,
     dst: &Addr,
@@ -281,53 +341,64 @@ pub fn output(
 ) -> Result<(), TxError> {
     let link = if *dst == ipv6::LOOPBACK { Link::Loopback } else { Link::Ethernet };
     let to_self = link == Link::Loopback || is_own(dst);
-    let mtu = if to_self { LOOPBACK_MTU as usize } else { usize::from(link_mtu()) };
-    if ipv6::HEADER_SIZE + message.len() > mtu {
+    let fit = sender.fit();
+    let mtu = path_mtu(dst, fit) as usize;
+    let whole = ipv6::HEADER_SIZE + message.len() <= mtu;
+    if !whole && matches!(fit.mode, pmtu::DO | pmtu::PROBE) {
         return Err(TxError::MsgSize);
     }
-    let packet = || ipv6::build(src, dst, next, marks, message);
+    let packets = || {
+        if whole {
+            ipv6::build(src, dst, next, marks, message).map(Packets::one)
+        } else {
+            let id = crate::random::next_u64() as u32;
+            fragment6::cut(src, dst, next, marks, message, mtu, id)
+        }
+    };
     if to_self {
         // Its own address is reached over `lo` too, whichever link names it.
         if !super::config().loopback_up {
             return Err(TxError::NoRoute);
         }
-        let packet = packet()?;
-        let bytes = ethernet::ETHERNET_HEADER_SIZE + packet.len();
-        let queued = super::enqueue_local_packet(packet, link);
-        counters::LOOPBACK.sent(bytes, queued.is_ok());
-        if queued.is_ok() {
-            counters::LOOPBACK.received(bytes, &[0; 6]);
-        }
-        return queued;
+        return packets()?.into_iter().try_for_each(|packet| {
+            let bytes = ethernet::ETHERNET_HEADER_SIZE + packet.len();
+            let queued = super::enqueue_local_packet(packet, link);
+            counters::LOOPBACK.sent(bytes, queued.is_ok());
+            if queued.is_ok() {
+                counters::LOOPBACK.received(bytes, &[0; 6]);
+            }
+            queued
+        });
     }
     if ipv6::is_multicast(dst) {
         let (usable, member) = with_nd(|nd| (nd.own().usable(src), member(nd, dst)));
         if !usable {
             return Err(TxError::NoRoute);
         }
-        let packet = packet()?;
+        let packets = packets()?;
         // The interface-local scope stays on the host (RFC 4291 section 2.7),
         // and so does a packet with no hop to spend.
         let stays = ipv6::group_scope(dst) <= 1 || marks.hop_limit == 0;
         if !stays {
-            transmit(&ipv6::group_mac(dst), &packet)?;
+            transmit_all(&ipv6::group_mac(dst), &packets)?;
         }
-        if sender == (Sender::Socket { loop_back: true }) && member {
-            let copied = super::enqueue_local_packet(packet, link);
+        if matches!(sender, Sender::Socket { loop_back: true, .. }) && member {
+            let mut packets = packets.into_iter();
+            let copied = packets.try_for_each(|packet| super::enqueue_local_packet(packet, link));
             if stays {
                 return copied;
             }
         }
         return Ok(());
     }
-    let (packet, now) = (packet()?, now_ms());
+    let (packets, now) = (packets()?, now_ms());
     let asked = sender != Sender::Host;
-    let (sent, due) = with_nd(|nd| (nd.send(src, dst, packet, asked, now), nd.next_due()));
+    let (sent, due) = with_nd(|nd| (nd.send(src, dst, packets, asked, now), nd.next_due()));
     match sent {
-        Sent::Now(mac, packet) => {
+        Sent::Now(mac, packets) => {
             // The neighbor may have to confirm its address later.
             nd_timer::note(due);
-            transmit(&mac, &packet)
+            transmit_all(&mac, &packets)
         }
         Sent::Held => {
             pump();
@@ -350,7 +421,7 @@ pub fn send_tcp_fragments(
     if !super::gathers()
         || *dst == ipv6::LOOPBACK
         || is_own(dst)
-        || ipv6::HEADER_SIZE + len > path_mtu(dst) as usize
+        || ipv6::HEADER_SIZE + len > usize::from(link_mtu())
     {
         return Err(BatchError::Unavailable);
     }
@@ -437,6 +508,7 @@ fn handle(ip: &Ipv6Packet) -> Handled {
         Payload::Upper { next: ipv6::TCP, .. } if ipv6::is_multicast(&ip.dst) => {}
         Payload::Upper { next: ipv6::TCP, message, .. } => tcp::handle_tcp(ip, message),
         Payload::Upper { message, fragment, .. } => return handle_icmp(ip, message, fragment),
+        Payload::Part(fragment) => put_together(ip, &fragment),
         Payload::Discard => {}
         Payload::Problem { code, pointer, multicast } => {
             let kind = (icmpv6::PARAMETER_PROBLEM, code);
@@ -448,6 +520,53 @@ fn handle(ip: &Ipv6Packet) -> Handled {
         }
     }
     Handled::Done
+}
+
+/// Take `fragment`, which `ip` carries. The last one's packet is handled at
+/// once, or from the loopback queue when a registry it needs is held.
+fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
+    if let Some((code, pointer)) = fragment.fault(ip) {
+        // Whatever the packet carries: an error message is short enough never
+        // to be cut, so this does not answer one.
+        if !ipv6::is_multicast(&ip.dst) {
+            send_error(ip, (icmpv6::PARAMETER_PROBLEM, code), pointer);
+        }
+        return;
+    }
+    let Some(piece) = Piece::of(ip, fragment) else { return };
+    let (packet, due) = {
+        let mut parts = PARTS.lock();
+        (parts.take(ip.src, ip.dst, piece, now_ms()), parts.next_due())
+    };
+    nd_timer::note(due);
+    let Some(whole) = packet.and_then(|packet| packet.whole()) else { return };
+    let parsed = Ipv6Packet::parse(&whole, ip.link).map(|ip| Ipv6Packet { reassembled: true, ..ip });
+    if parsed.is_some_and(|ip| handle(&ip) == Handled::Retry) {
+        // Full, the queue loses it, as a wire can.
+        let _ = super::enqueue_local_packet(whole, ip.link);
+    }
+}
+
+/// Learn the path MTU from `quote`, a Packet Too Big report on a packet of
+/// this host's (RFC 8201 section 4). TCP's connection checks its own first.
+/// Sockets are told of the MTU that is now used.
+fn learn_path_mtu(quote: &mut Quote) {
+    let packet_len = u16::try_from(quote.total).unwrap_or(u16::MAX);
+    let next_hop_mtu = u16::try_from(quote.cause.mtu).unwrap_or(u16::MAX);
+    let Some((src_port, dst_port, sequence)) = quote.tcp() else {
+        if let Some(mtu) = super::learn_path_mtu(quote.dst, packet_len, next_hop_mtu) {
+            quote.cause.mtu = mtu.into();
+        }
+        return;
+    };
+    let (src, dst) = (quote.src.into(), quote.dst.into());
+    let report = TcpMtuQuote { src, dst, src_port, dst_port, sequence, packet_len, next_hop_mtu };
+    if usize::from(next_hop_mtu) >= ipv6::MIN_MTU
+        && next_hop_mtu < packet_len
+        && tcp::handle_path_mtu(report)
+    {
+        super::lower_path_mtu(dst, next_hop_mtu);
+    }
 }
 
 fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
@@ -476,7 +595,10 @@ fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
             // An error goes to the source of the packet it quotes, which was
             // one of this host's addresses if a socket here sent it.
             let ours = |quote: &Quote| quote.src == ip.dst && !ipv6::is_multicast(&ip.dst);
-            if let Some(quote) = Quote::of(message).filter(ours) {
+            if let Some(mut quote) = Quote::of(message).filter(ours) {
+                if quote.cause.kind == icmpv6::PACKET_TOO_BIG {
+                    learn_path_mtu(&mut quote);
+                }
                 if let Some((local_port, remote_port, seq)) = quote.tcp() {
                     if quote.cause.kind == icmpv6::DESTINATION_UNREACHABLE {
                         let (local_ip, remote_ip) = (quote.src.into(), quote.dst.into());
@@ -555,12 +677,17 @@ pub fn complain(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
     }
 }
 
-/// Answer `ip` with the ICMPv6 error of type and code `kind`, at most one per
-/// `ERROR_INTERVAL_MS` over the wire.
+/// Answer `ip` with the ICMPv6 error of type and code `kind`, unless it may not
+/// be answered with one.
 fn answer_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
-    if !ip.draws_errors() {
-        return;
+    if ip.draws_errors() {
+        send_error(ip, kind, word);
     }
+}
+
+/// Send the error of type and code `kind` about `ip` to its sender, at most one
+/// per `ERROR_INTERVAL_MS` over the wire.
+fn send_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
     let Some(src) = answers_from(ip) else { return };
     if ip.link != Link::Loopback {
         let (last, now) = (LAST_ERROR_MS.load(Ordering::Relaxed), now_ms());

@@ -33,6 +33,8 @@ pub mod ip;
 pub mod ipv6;
 #[path = "../kernel/src/net/icmpv6.rs"]
 pub mod icmpv6;
+#[path = "../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
 #[derive(Debug)]
 pub enum TxError {
     NoBufs,

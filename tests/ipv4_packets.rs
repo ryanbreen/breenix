@@ -47,13 +47,13 @@ pub fn is_local_addr(addr: [u8; 4]) -> bool {
 }
 // The path MTU table is net-host-tests' (pmtu.rs); these wire tests keep the
 // report's own next-hop MTU.
-pub(crate) fn learn_path_mtu(_: [u8; 4], _: u16, _: u16) -> Option<u16> {
+pub(crate) fn learn_path_mtu(_: impl Into<ip::Ip>, _: u16, _: u16) -> Option<u16> {
     None
 }
-pub(crate) fn lower_path_mtu(_: [u8; 4], _: u16) -> Option<u16> {
+pub(crate) fn lower_path_mtu(_: impl Into<ip::Ip>, _: u16) -> Option<u16> {
     None
 }
-fn learned_path_mtu(_: [u8; 4]) -> Option<u16> {
+fn learned_path_mtu(_: impl Into<ip::Ip>) -> Option<u16> {
     None
 }
 pub mod tcp {
@@ -109,6 +109,14 @@ pub mod ethernet;
 pub mod interface;
 #[path = "../kernel/src/net/icmp.rs"]
 pub mod icmp;
+#[path = "../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
+#[path = "../kernel/src/net/icmpv6.rs"]
+pub mod icmpv6;
+#[path = "../kernel/src/net/ip.rs"]
+pub mod ip;
+#[path = "../kernel/src/net/ipv6.rs"]
+pub mod ipv6;
 #[path = "../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
 
@@ -241,8 +249,8 @@ fn deliver_tcp_mtu_quote(
 #[test]
 fn tcp_fragmentation_needed_quote_reduces_the_matching_segment_size() {
     let quote = deliver_tcp_mtu_quote(1436, 4, 0x4000, 28).expect("valid short TCP quote");
-    assert_eq!(quote.src, config().ip_addr);
-    assert_eq!(quote.dst, config().gateway.map(|byte| byte ^ 0x80));
+    assert_eq!(quote.src, config().ip_addr.into());
+    assert_eq!(quote.dst, config().gateway.map(|byte| byte ^ 0x80).into());
     assert_eq!((quote.src_port, quote.dst_port), (49152, 443));
     // The sequence range wraps through zero. This quote is for outstanding data.
     assert_eq!(quote.smaller_mss(1460, u32::MAX - 3, 1466), Some(1396));

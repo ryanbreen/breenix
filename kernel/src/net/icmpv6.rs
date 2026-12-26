@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use super::fragment6::Fragment;
 use super::icmp::Cause;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, MIN_MTU};
 use super::TxError;
@@ -22,6 +23,9 @@ pub const REDIRECT: u8 = 137;
 pub const ADDRESS_UNREACHABLE: u8 = 3;
 /// Its code for a UDP port no socket is bound to (section 3.1).
 pub const PORT_UNREACHABLE: u8 = 4;
+/// Time Exceeded's code for a packet whose fragments did not all come (section
+/// 3.3).
+pub const REASSEMBLY_TIME: u8 = 1;
 
 /// Type, code, checksum, and four bytes that depend on the type.
 pub const MESSAGE_HEADER: usize = 8;
@@ -82,8 +86,10 @@ pub struct Quote<'a> {
     /// The message it carried as far as it was returned: `QUOTED` bytes or
     /// more.
     pub message: &'a [u8],
-    /// The length that message had.
-    message_len: usize,
+    /// The length that message had, if the quote says.
+    message_len: Option<usize>,
+    /// The quoted packet's length, header included.
+    pub total: usize,
 }
 
 /// What a quote has to return of a packet's message to say whose it was: the
@@ -93,9 +99,10 @@ const QUOTED: usize = 8;
 
 impl<'a> Quote<'a> {
     /// The quote in `message`, an intact message, when it is an error. This
-    /// host sends no extension headers, so a packet quoted behind any is not
-    /// its own. A quote may be shorter than its own length field says, so it
-    /// is not parsed as a packet.
+    /// host sends no extension header but a Fragment header, so a packet quoted
+    /// behind another is not its own. A quote may be shorter than its own
+    /// length field says, so it is not parsed as a packet. Of a later fragment
+    /// it says only where that went: its `next` is the Fragment header's.
     pub fn of(message: &'a [u8]) -> Option<Self> {
         if message[0] >= FIRST_INFORMATIONAL {
             return None;
@@ -104,7 +111,14 @@ impl<'a> Quote<'a> {
         let header = packet.first_chunk::<HEADER_SIZE>()?;
         let len = usize::from(u16::from_be_bytes([header[4], header[5]]));
         let returned = &packet[HEADER_SIZE..];
-        let quoted = &returned[..len.min(returned.len())];
+        let mut quoted = &returned[..len.min(returned.len())];
+        let (mut next, mut message_len) = (header[6], Some(len));
+        if let (ipv6::FRAGMENT, Some((part, rest))) = (next, quoted.split_first_chunk()) {
+            let part = Fragment::of(part, HEADER_SIZE, ipv6::NEXT_HEADER_AT);
+            if part.offset == 0 {
+                (next, message_len, quoted) = (part.next, None, rest);
+            }
+        }
         if header[0] >> 4 != 6 || quoted.len() < QUOTED {
             return None;
         }
@@ -113,9 +127,10 @@ impl<'a> Quote<'a> {
             cause: cause(message),
             src: addr(8),
             dst: addr(24),
-            next: header[6],
+            next,
             message: quoted,
-            message_len: len,
+            message_len,
+            total: HEADER_SIZE + len,
         })
     }
 
@@ -138,7 +153,7 @@ impl<'a> Quote<'a> {
     pub fn udp(&self) -> Option<(u16, u16, &'a [u8])> {
         let word = |at: usize| u16::from_be_bytes([self.message[at], self.message[at + 1]]);
         let len = usize::from(word(4));
-        if self.next != ipv6::UDP || len < QUOTED || len > self.message_len {
+        if self.next != ipv6::UDP || len < QUOTED || self.message_len.is_some_and(|whole| len > whole) {
             return None;
         }
         Some((word(0), word(2), &self.message[QUOTED..len.min(self.message.len())]))

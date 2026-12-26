@@ -454,14 +454,14 @@ pub fn forgets_errors(sk: &Socket, level: i32, name: i32) -> bool {
         && sk.common.with_opts(|o| !o.recverr && !o.recverr6)
 }
 
-/// A send to `to` fails with EMSGSIZE: the socket's IP_MTU_DISCOVER mode
-/// refuses to fragment it, and it is over the MTU the report carries: the
-/// path's for DO, the interface's for PROBE. `tell` gives the report of that
-/// to the socket.
+/// A send to `to` fails with EMSGSIZE: the socket's IP_MTU_DISCOVER or
+/// IPV6_MTU_DISCOVER mode refuses to fragment it, and it is over the MTU the
+/// report carries: the path's for DO, the interface's for PROBE. `tell` gives
+/// the report of that to the socket.
 pub fn too_big(sk: &Socket, to: (Ip, u16), tell: impl FnOnce(&Report) -> bool) {
     let mtu = match to.0.as_v4() {
         Some(dst) => crate::net::path_mtu(dst, sk.common.with_opts(|o| o.pmtudisc)),
-        None => crate::net::inet6::path_mtu(to.0.as_v6()),
+        None => crate::net::inet6::path_mtu(to.0.as_v6(), sk.common.with_opts(|o| o.fit())),
     };
     let arrival = Arrival {
         link: Link::Ethernet,

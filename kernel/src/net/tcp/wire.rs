@@ -128,8 +128,7 @@ pub fn send(src: Ip, dst: Ip, marks: Marks, segment: &[u8]) -> bool {
     if let (Some(src), Some(dst)) = (src.as_v4(), dst.as_v4()) {
         return net::send_ipv4_from(src, dst, PROTOCOL_TCP, marks.hop_limit, segment).is_ok();
     }
-    let sender = inet6::Sender::Socket { loop_back: false };
-    inet6::output(src.as_v6(), dst.as_v6(), ipv6::TCP, marks, segment, sender).is_ok()
+    inet6::output(src.as_v6(), dst.as_v6(), ipv6::TCP, marks, segment, inet6::Sender::Tcp).is_ok()
 }
 
 /// Hand the way out to `dst` a head and fragments, when it can gather them.

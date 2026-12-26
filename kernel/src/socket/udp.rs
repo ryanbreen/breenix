@@ -785,7 +785,7 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
     }
     let (src, dst) = (src.as_v6(), dst.as_v6());
     let packet = crate::net::udp::try_build_udp6_packet(src, dst, src_port, dst_port, data)?;
-    let sender = Sender::Socket { loop_back: sk.common.with_opts(|o| o.multicast_loop) };
+    let sender = sk.common.with_opts(|o| Sender::Socket { loop_back: o.multicast_loop, fit: o.fit() });
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 

@@ -8,8 +8,8 @@
 //! does not send or wait. Solicitations and advertisements have a fixed size, so
 //! only packets waiting for a neighbor are on the heap.
 
-use alloc::vec::Vec;
 
+use super::fragment6::Packets;
 use super::icmpv6;
 use super::ipv6::{self, Addr, Ipv6Packet, HEADER_SIZE, ICMPV6, UNSPECIFIED};
 use super::own6::{Addresses, Maker, Probe};
@@ -96,17 +96,17 @@ pub enum Action {
     /// Send `message` to the hardware address `to`. `probe` is a duplicate
     /// address probe's nonce: tell `probe_done` whether the device took it.
     Discover { to: [u8; 6], message: Message, probe: Option<[u8; 6]> },
-    /// Send a packet that waited for `to`.
-    Forward { to: [u8; 6], packet: Vec<u8> },
-    /// Tell the packets' senders that the neighbor did not answer.
-    Unreachable([Option<Vec<u8>>; PENDING]),
+    /// Send a datagram that waited for `to`.
+    Forward { to: [u8; 6], packets: Packets },
+    /// Tell the datagrams' senders that the neighbor did not answer.
+    Unreachable([Option<Packets>; PENDING]),
 }
 
 /// What became of a packet given to `send`.
 #[derive(Debug)]
 pub enum Sent {
     /// It goes to this hardware address now.
-    Now([u8; 6], Vec<u8>),
+    Now([u8; 6], Packets),
     /// It waits for the neighbor's answer.
     Held,
     /// Its source is not one of the interface's addresses, or not usable any
@@ -152,23 +152,23 @@ struct Neighbor {
     asked: bool,
     /// `Ndisc::sends` when a packet last went to it, or 0 before the first.
     used: u64,
-    pending: [Option<Vec<u8>>; PENDING],
+    pending: [Option<Packets>; PENDING],
 }
 
 impl Neighbor {
-    /// The next waiting packet, oldest first.
-    fn take_pending(&mut self) -> Option<Vec<u8>> {
-        let packet = self.pending[0].take();
+    /// The next waiting datagram, oldest first.
+    fn take_pending(&mut self) -> Option<Packets> {
+        let packets = self.pending[0].take();
         self.pending.rotate_left(1);
-        packet
+        packets
     }
 
-    fn hold(&mut self, packet: Vec<u8>) {
+    fn hold(&mut self, packets: Packets) {
         if let Some(free) = self.pending.iter_mut().find(|slot| slot.is_none()) {
-            *free = Some(packet);
+            *free = Some(packets);
         } else {
             self.take_pending();
-            self.pending[PENDING - 1] = Some(packet);
+            self.pending[PENDING - 1] = Some(packets);
         }
     }
 
@@ -381,10 +381,10 @@ impl Ndisc {
         }
     }
 
-    /// Send `packet` from `src` to the unicast address `dst`, for a socket
+    /// Send `packets` from `src` to the unicast address `dst`, for a socket
     /// (`asked`) or as this host's answer. It may set a deadline (`next_due`)
-    /// even when the packet goes now.
-    pub fn send(&mut self, src: &Addr, dst: &Addr, packet: Vec<u8>, asked: bool, now: u64) -> Sent {
+    /// even when they go now.
+    pub fn send(&mut self, src: &Addr, dst: &Addr, packets: Packets, asked: bool, now: u64) -> Sent {
         let Some(hop) = self.next_hop(dst, now).filter(|_| self.own.usable(src)) else {
             return Sent::Refused;
         };
@@ -397,9 +397,9 @@ impl Ndisc {
         }
         neighbor.asked |= asked;
         if let Some(mac) = neighbor.used_at(now, sends) {
-            return Sent::Now(mac, packet);
+            return Sent::Now(mac, packets);
         }
-        neighbor.hold(packet);
+        neighbor.hold(packets);
         Sent::Held
     }
 
@@ -591,11 +591,11 @@ impl Ndisc {
                 Message::new((NEIGHBOR_SOLICITATION, 0), &from, dst, Some(target), option)
             };
             if !matches!(neighbor.state, State::Incomplete { .. }) {
-                if let Some(packet) = neighbor.take_pending() {
+                if let Some(packets) = neighbor.take_pending() {
                     if neighbor.state == State::Stale {
                         neighbor.state = State::Delay { due: now + DELAY_FIRST_PROBE_MS };
                     }
-                    return Some(Action::Forward { to: neighbor.mac, packet });
+                    return Some(Action::Forward { to: neighbor.mac, packets });
                 }
             }
             if neighbor.due().is_none_or(|due| now < due) {

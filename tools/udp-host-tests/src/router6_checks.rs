@@ -72,7 +72,7 @@ fn made() -> Vec<Own> {
 fn sent_to(dst: Addr) -> Option<(Addr, [u8; 6])> {
     let src = inet6::source_to(&dst)?;
     frames();
-    let sender = inet6::Sender::Socket { loop_back: false };
+    let sender = inet6::Sender::Socket { loop_back: false, fit: inet6::Fit::CUT };
     inet6::output(&src, &dst, ipv6::UDP, Marks::from(64), &[0; 8], sender).ok()?;
     let sent = frames();
     assert_eq!(sent.len(), 1);
@@ -342,7 +342,7 @@ fn a_router_sets_the_mtu_and_the_hop_limit() {
         let mut option = vec![5, 1, 0, 0];
         option.extend_from_slice(&mtu.to_be_bytes());
         hear(ROUTER, advert(0, 0, 1800, &[&option]));
-        inet6::path_mtu(&FAR)
+        inet6::path_mtu(&FAR, inet6::Fit::CUT)
     };
     assert_eq!([1400, 1279, 9000].map(mtu), [1400, 1400, 1500]);
     assert_eq!(inet6::hop_limit(), 64);

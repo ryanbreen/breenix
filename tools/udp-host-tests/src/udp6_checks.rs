@@ -16,11 +16,11 @@ use crate::socket::object::{RecvMsg, SendMsg, Socket, SocketProto};
 use crate::socket::opts::{self, *};
 use crate::socket::udp::UdpSock;
 
-fn udp6() -> Arc<Socket> {
+pub(super) fn udp6() -> Arc<Socket> {
     Socket::new(10, 2, 17, SocketProto::Udp(UdpSock::new().unwrap())).unwrap()
 }
 
-fn at(addr: Addr, port: u16, scope_id: u32) -> SockAddr {
+pub(super) fn at(addr: Addr, port: u16, scope_id: u32) -> SockAddr {
     SockAddr::Inet6 { addr, port, scope_id }
 }
 
@@ -31,14 +31,14 @@ fn mapped(v4: [u8; 4]) -> Addr {
 }
 
 /// A socket bound to `addr`, and its port.
-fn bound(addr: Addr, scope_id: u32) -> (Arc<Socket>, u16) {
+pub(super) fn bound(addr: Addr, scope_id: u32) -> (Arc<Socket>, u16) {
     let sk = udp6();
     sk.ops().bind(&sk, &at(addr, 0, scope_id)).unwrap();
     let SockAddr::Inet6 { port, .. } = sk.ops().local_name(&sk) else { panic!() };
     (sk, port)
 }
 
-fn send_with(sk: &Arc<Socket>, data: &[u8], dest: Option<SockAddr>, control6: Control6) -> Result<usize, i32> {
+pub(super) fn send_with(sk: &Arc<Socket>, data: &[u8], dest: Option<SockAddr>, control6: Control6) -> Result<usize, i32> {
     let mut msg = SendMsg {
         data, dest, flags: 0, nonblock: true, rights: Vec::new(), cred: (), info: None, control6,
     };
@@ -46,7 +46,7 @@ fn send_with(sk: &Arc<Socket>, data: &[u8], dest: Option<SockAddr>, control6: Co
 }
 
 /// A datagram from the wire, `PEER`'s port 700.
-fn datagram(dst: Addr, port: u16, data: &[u8]) -> Vec<u8> {
+pub(super) fn datagram(dst: Addr, port: u16, data: &[u8]) -> Vec<u8> {
     try_build_udp6_packet(&PEER, &dst, 700, port, data).unwrap()
 }
 
@@ -57,7 +57,7 @@ fn received(sk: &Arc<Socket>) -> RecvMsg {
 }
 
 /// Have `PEER` ask for this host's address, which makes an entry for it.
-fn known_peer() {
+pub(super) fn known_peer() {
     let mut message = vec![135, 0, 0, 0, 0, 0, 0, 0];
     message.extend_from_slice(&OWN);
     message.extend_from_slice(&[1, 1]);
@@ -352,9 +352,11 @@ fn sends_binds_and_the_sticky_option_refuse_what_they_must() {
     assert_eq!(to(PEER, 9, ETH), Ok(1));
     let big = vec![0; 65528];
     assert_eq!(send(&sk, &big, Some(at(LOOPBACK, 9, 0))), Err(EMSGSIZE));
+    set(&sk, IPV6_DONTFRAG, 1).unwrap();
     assert_eq!(send(&sk, &big[1..], Some(at(LOOPBACK, 9, 0))), Err(EMSGSIZE), "over lo's MTU");
     assert_eq!(send(&sk, &big[..65536 - 48], Some(at(LOOPBACK, 9, 0))), Ok(65488));
     assert_eq!(send(&sk, &big[..1453], Some(at(PEER, 9, ETH))), Err(EMSGSIZE));
+    set(&sk, IPV6_DONTFRAG, 0).unwrap();
     let bind = |addr, scope| udp6().ops().bind(&udp6(), &at(addr, 0, scope));
     assert_eq!((bind(OWN, 0), bind(OWN, 9), bind(PEER, ETH)), (Err(EINVAL), Err(ENODEV), Err(EADDRNOTAVAIL)));
     assert_eq!((bind(GLOBAL, 0), bind(ipv6::ALL_NODES, ETH)), (Err(EADDRNOTAVAIL), Err(EINVAL)));

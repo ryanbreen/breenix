@@ -8,6 +8,7 @@
 use super::config_rows;
 use super::fragment::{self, Piece, MORE_FRAGMENTS};
 use super::interface::{name, Link, Table};
+use super::ip::Ip;
 use super::link_layer::*;
 use super::netdevice::*;
 use super::pmtu::{self, Send};
@@ -174,7 +175,7 @@ fn path_mtu_modes_and_estimates_follow_rfc_1191() {
     assert_eq!(pmtu::plan(PROBE, 1450, 1500, 1400), Send::Whole { df: true });
     assert_eq!(pmtu::plan(PROBE, 1501, 1500, 1400), Send::TooBig(1500));
 
-    let dst = [198, 51, 100, 1];
+    let dst = Ip::from([198, 51, 100, 1]);
     let mut table = pmtu::Table::new();
     assert_eq!(table.get(dst, 5), None);
     assert_eq!(table.learn(dst, 1500, 1400, 5), Some(1400));
@@ -190,13 +191,17 @@ fn path_mtu_modes_and_estimates_follow_rfc_1191() {
     assert_eq!(table.get(dst, 9 + pmtu::LIFETIME_NS), None);
     // A full table gives the oldest destination's slot to a new one.
     for n in 0..pmtu::ENTRIES as u8 {
-        table.learn([192, 0, 2, n], 1500, 1280, 100 + u64::from(n));
+        table.learn([192, 0, 2, n].into(), 1500, 1280, 100 + u64::from(n));
     }
     assert_eq!(table.get(dst, 200), None);
-    assert_eq!(table.get([192, 0, 2, 0], 200), Some(1280));
-    table.learn([192, 0, 2, 99], 1500, 1280, 300);
-    assert_eq!(table.get([192, 0, 2, 0], 301), None);
-    assert_eq!(table.get([192, 0, 2, 1], 301), Some(1280));
+    assert_eq!(table.get([192, 0, 2, 0].into(), 200), Some(1280));
+    table.learn([192, 0, 2, 99].into(), 1500, 1280, 300);
+    assert_eq!(table.get([192, 0, 2, 0].into(), 301), None);
+    assert_eq!(table.get([192, 0, 2, 1].into(), 301), Some(1280));
+    // IPv6: no less than its minimum, and no report without an MTU (RFC 8201).
+    let far = Ip::from([0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!((table.learn(far, 1500, 0, 400), table.learn(far, 1500, 1279, 400)), (None, None));
+    assert_eq!((table.learn(far, 1500, 1280, 400), table.get(far, 401)), (Some(1280), Some(1280)));
 }
 
 #[test]

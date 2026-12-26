@@ -3509,9 +3509,9 @@ pub(crate) fn handle_unreachable(id: &ConnectionId, seq: u32, errno: i32) {
 /// the path's estimate.
 pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
     let id = ConnectionId {
-        local_ip: quote.src.into(),
+        local_ip: quote.src,
         local_port: quote.src_port,
-        remote_ip: quote.dst.into(),
+        remote_ip: quote.dst,
         remote_port: quote.dst_port,
     };
     with_tcp_connections(|connections| {

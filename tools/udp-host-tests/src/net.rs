@@ -181,6 +181,8 @@ pub mod packet {
 }
 #[path = "../../../kernel/src/net/config_rows.rs"]
 pub mod config_rows;
+#[path = "../../../kernel/src/net/fragment6.rs"]
+pub mod fragment6;
 #[path = "../../../kernel/src/net/icmpv6.rs"]
 pub mod icmpv6;
 #[path = "../../../kernel/src/net/inet6.rs"]
@@ -261,17 +263,16 @@ pub static ICMP_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8]) -> Result<(), TxError> {
     ip_output_as(src, dst, protocol, ttl, data, pmtu::PROBE)
 }
-/// Path MTU estimates, as the kernel's `net/mod.rs` keeps them; the host's
-/// clock stands still.
+/// Path MTU estimates, as the kernel's `net/mod.rs` keeps them.
 static PATH_MTU: std::sync::Mutex<pmtu::Table> = std::sync::Mutex::new(pmtu::Table::new());
-pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
-    PATH_MTU.lock().unwrap().learn(dst, quoted_len, next_hop_mtu, 1)
+pub(crate) fn learn_path_mtu(dst: impl Into<ip::Ip>, quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
+    PATH_MTU.lock().unwrap().learn(dst.into(), quoted_len, next_hop_mtu, monotonic_ns())
 }
-pub(crate) fn lower_path_mtu(dst: [u8; 4], mtu: u16) -> Option<u16> {
-    PATH_MTU.lock().unwrap().lower(dst, mtu, 1)
+pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
+    PATH_MTU.lock().unwrap().lower(dst.into(), mtu, monotonic_ns())
 }
-pub(crate) fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
-    PATH_MTU.lock().unwrap().get(dst, 1)
+pub(crate) fn learned_path_mtu(dst: impl Into<ip::Ip>) -> Option<u16> {
+    PATH_MTU.lock().unwrap().get(dst.into(), monotonic_ns())
 }
 /// The kernel's `path_mtu`, for one interface table.
 pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {

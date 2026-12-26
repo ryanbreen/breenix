@@ -3,9 +3,10 @@
 //! IP_MTU_DISCOVER, and IP_MTU for IPv4 sockets and IP_PKTINFO and IP_RECVTTL
 //! for IPv4 datagram ones, and ipv6(7)'s hop limits, IPV6_RECVERR,
 //! IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_V6ONLY, IPV6_MULTICAST_IF, and
-//! IPV6_MULTICAST_LOOP, and RFC 3542's IPV6_PKTINFO, IPV6_TCLASS, and
-//! IPV6_RECVTCLASS for IPv6 ones. TCP keeps IP_MTU_DISCOVER but sizes its segments
-//! to its own path MTU, with Don't Fragment set on each segment.
+//! IPV6_MULTICAST_LOOP, IPV6_MTU_DISCOVER, and IPV6_MTU, and RFC 3542's
+//! IPV6_PKTINFO, IPV6_TCLASS, IPV6_RECVTCLASS, and IPV6_DONTFRAG for IPv6 ones.
+//! TCP keeps the options about fragments but sizes its segments to its own path
+//! MTU, with Don't Fragment set on each IPv4 segment.
 //!
 //! An IPv6 UDP or TCP socket may carry IPv4 too (IPV6_V6ONLY), so it has both
 //! versions' options, each about its own version's packets.
@@ -19,8 +20,7 @@
 //! no protocol options, so any level but SOL_SOCKET is EOPNOTSUPP there.
 //!
 //! Stubs, each ENOPROTOOPT: IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP (no MLD, RFC
-//! 2710, runs here), and IPV6_MTU_DISCOVER and IPV6_MTU (IPv6 is not
-//! fragmented).
+//! 2710, runs here).
 //!
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
 //! a socket its creator confined to one interface stays there.
@@ -29,9 +29,10 @@ use super::addr::SockAddr;
 use super::control::{Control6, PktInfo6};
 use super::object::{OptBuf, Socket};
 use crate::net::interface::{self, Link, IFNAMSIZ};
-use crate::net::inet6;
+use crate::net::inet6::{self, Fit};
 use crate::net::ip::Ip;
 use crate::net::ipv4::DEFAULT_TTL;
+use crate::net::ipv6::MIN_MTU;
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{EDOM, EINVAL, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
 
@@ -67,6 +68,7 @@ pub const IP_RECVTTL: i32 = 12;
 pub const IP_MTU_DISCOVER: i32 = 10;
 pub const IP_MTU: i32 = 14;
 const IP_PMTUDISC_WANT: u8 = 1;
+const IP_PMTUDISC_DO: u8 = 2;
 const IP_PMTUDISC_PROBE: u8 = 3;
 
 // ipv6(7), and RFC 3542 for the control messages; the libc crate's numbers.
@@ -75,6 +77,9 @@ pub const IPV6_UNICAST_HOPS: i32 = 16;
 pub const IPV6_MULTICAST_IF: i32 = 17;
 pub const IPV6_MULTICAST_HOPS: i32 = 18;
 pub const IPV6_MULTICAST_LOOP: i32 = 19;
+/// IPv6's own, with ip(7)'s modes.
+pub const IPV6_MTU_DISCOVER: i32 = 23;
+pub const IPV6_MTU: i32 = 24;
 pub const IPV6_RECVERR: i32 = 25;
 pub const IPV6_V6ONLY: i32 = 26;
 pub const IPV6_RECVPKTINFO: i32 = 49;
@@ -83,6 +88,8 @@ pub const IPV6_RECVPKTINFO: i32 = 49;
 pub const IPV6_PKTINFO: i32 = 50;
 pub const IPV6_RECVHOPLIMIT: i32 = 51;
 pub const IPV6_HOPLIMIT: i32 = 52;
+/// RFC 3542 section 11.2: a datagram too big for the path is EMSGSIZE.
+pub const IPV6_DONTFRAG: i32 = 62;
 pub const IPV6_RECVTCLASS: i32 = 66;
 /// The traffic class of the socket's packets, and the control message for one.
 pub const IPV6_TCLASS: i32 = 67;
@@ -164,6 +171,11 @@ pub struct SockOpts {
     /// IP_MTU_DISCOVER: how the socket's datagrams meet an MTU too small
     /// for them (`net::ip_output_as`).
     pub pmtudisc: u8,
+    /// IPV6_MTU_DISCOVER, IPV6_DONTFRAG, and IPV6_MTU, the most a packet of the
+    /// socket's may have (`net::inet6::Fit`).
+    pub pmtudisc6: u8,
+    pub dontfrag6: bool,
+    pub mtu6: Option<u32>,
     /// TCP_KEEPIDLE, TCP_KEEPINTVL, and TCP_KEEPCNT.
     pub keep: Keepalive,
 }
@@ -217,7 +229,19 @@ impl SockOpts {
             // ipv6(7): /proc/sys/net/ipv6/bindv6only is 0.
             v6only: false,
             pmtudisc: IP_PMTUDISC_WANT,
+            pmtudisc6: IP_PMTUDISC_WANT,
+            dontfrag6: false,
+            mtu6: None,
             keep: Keepalive::DEFAULT,
+        }
+    }
+
+    /// How the socket's IPv6 datagrams meet an MTU too small for them.
+    pub fn fit(&self) -> Fit {
+        let refuses = self.dontfrag6 && self.pmtudisc6 < IP_PMTUDISC_DO;
+        Fit {
+            mode: if refuses { IP_PMTUDISC_DO } else { self.pmtudisc6 },
+            most: self.mtu6.unwrap_or(u32::MAX),
         }
     }
 }
@@ -561,6 +585,24 @@ fn set_ipv6(sk: &Socket, name: i32, val: &[u8]) -> Result<(), i32> {
             let on = on()?;
             common.with_opts(|o| o.recverr6 = on);
         }
+        IPV6_MTU_DISCOVER => {
+            let mode = pmtudisc_value(&int_value(val)?.to_ne_bytes())?;
+            common.with_opts(|o| o.pmtudisc6 = mode);
+        }
+        IPV6_DONTFRAG => {
+            let on = on()?;
+            common.with_opts(|o| o.dontfrag6 = on);
+        }
+        // 0 leaves it to the path again; Linux took no less than IPv6's
+        // minimum.
+        IPV6_MTU => {
+            let most = match u32::try_from(int_value(val)?) {
+                Ok(0) => None,
+                Ok(most) if most as usize >= MIN_MTU => Some(most),
+                _ => return Err(EINVAL),
+            };
+            common.with_opts(|o| o.mtu6 = most);
+        }
         // What a bound socket's port is shared with is settled.
         IPV6_V6ONLY => {
             let on = on()?;
@@ -593,6 +635,8 @@ fn get_ipv6(sk: &Socket, name: i32) -> Result<i32, i32> {
             IPV6_MULTICAST_IF => o.multicast_if.map_or(0, Link::index),
             IPV6_MULTICAST_LOOP => i32::from(o.multicast_loop),
             IPV6_RECVERR => i32::from(o.recverr6),
+            IPV6_MTU_DISCOVER => i32::from(o.pmtudisc6),
+            IPV6_DONTFRAG => i32::from(o.dontfrag6),
             IPV6_V6ONLY => i32::from(o.v6only),
             IPV6_RECVPKTINFO => i32::from(o.pktinfo6),
             IPV6_RECVHOPLIMIT => i32::from(o.recvhops),
@@ -673,6 +717,20 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         if name == IPV6_PKTINFO {
             let info = sk.common.with_opts(|o| o.sticky);
             out.put(&info.map_or([0; PktInfo6::SIZE], |info| info.option()));
+            return Ok(());
+        }
+        // The path MTU to a connected socket's peer, whatever the socket has a
+        // packet be.
+        if name == IPV6_MTU {
+            let SockAddr::Inet6 { addr, .. } = sk.ops().peer_name(sk)? else {
+                return Err(ENOTCONN);
+            };
+            let (mode, mode4) = sk.common.with_opts(|o| (o.pmtudisc6, o.pmtudisc));
+            let mtu = match Ip::from(addr).as_v4() {
+                Some(v4) => crate::net::path_mtu(v4, mode4),
+                None => inet6::path_mtu(&addr, Fit { mode, most: u32::MAX }),
+            };
+            out.put_int(mtu as i32);
             return Ok(());
         }
         out.put_int(get_ipv6(sk, name)?);

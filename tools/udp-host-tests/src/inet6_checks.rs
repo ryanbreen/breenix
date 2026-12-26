@@ -195,6 +195,7 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
             let name = if next == ipv6::ICMPV6 { "icmp" } else { "udp" };
             format!("{name} {} {fragment}", message.len())
         }
+        Payload::Part(part) => format!("part {} {} {}", part.offset, part.more, part.next),
         Payload::Discard => "discard".into(),
         Payload::Problem { code, pointer, multicast } => format!("problem {code} {pointer} {multicast}"),
     });
@@ -234,10 +235,12 @@ fn a_hostile_header_chain_is_bounded_and_answered_as_rfc_8200_says() {
     // deprecated type 0 (RFC 5095) with segments left is refused.
     is(43, &[58, 0, 0, 0, 0, 0, 0, 0, 9], "icmp 1 false");
     is(43, &[58, 0, 0, 1, 0, 0, 0, 0], "problem 0 42 false");
-    // An atomic fragment (RFC 6946) is whole; others are not reassembled.
+    // An atomic fragment (RFC 6946) is whole; others wait for each other, and
+    // nothing is cut twice.
     is(44, &[58, 0, 0, 0, 1, 2, 3, 4, 9], "icmp 1 true");
-    is(44, &[58, 0, 0, 1, 1, 2, 3, 4, 9], "discard");
-    is(44, &[58, 0, 0, 8, 1, 2, 3, 4, 9], "discard");
+    is(44, &[58, 0, 0, 1, 1, 2, 3, 4, 9], "part 0 true 58");
+    is(44, &[58, 0, 0, 8, 1, 2, 3, 4, 9], "part 8 false 58");
+    is(44, &[44, 0, 0, 0, 1, 2, 3, 4, 58, 0, 0, 1, 1, 2, 3, 4], "discard");
     is(44, &[58, 0, 0], "discard");
     // The longest chain an Ethernet frame holds ends.
     let mut chain = Vec::new();
@@ -707,7 +710,8 @@ fn sends_and_binds_refuse_what_linux_refuses() {
         assert_eq!(to(addr, 1), Err(ENETUNREACH));
         assert_eq!(to(addr, 99), Err(ENETUNREACH));
     }
-    // No source fragmentation, so the interface's MTU bounds a message.
+    // With fragments refused, the interface's MTU bounds a message.
+    set(&sk, IPV6_DONTFRAG, 1).unwrap();
     let mut big = request();
     big.resize(1500 - 40, 0);
     assert_eq!(send(&sk, &big, Some(at(ipv6::ALL_NODES, ETH)), None), Ok(1460));
@@ -717,6 +721,7 @@ fn sends_and_binds_refuse_what_linux_refuses() {
     assert_eq!(send(&sk, &big, lo(), None), Ok(65496));
     big.push(0);
     assert_eq!(send(&sk, &big, lo(), None), Err(EMSGSIZE));
+    set(&sk, IPV6_DONTFRAG, 0).unwrap();
     // IPV6_PKTINFO.
     let info = |addr: Addr, index: i32| {
         let mut data = addr.to_vec();
@@ -871,9 +876,8 @@ fn ipv6_options_keep_linuxs_ranges_and_the_rest_are_refused() {
     for (value, result, stored) in [(0xb8, Ok(()), 0xb8), (256, Err(EINVAL), 0xb8), (-1, Ok(()), 0)] {
         assert_eq!((set(&sk, IPV6_TCLASS, value), get(&sk, IPV6_TCLASS)), (result, Ok(stored)));
     }
-    // Documented stubs: IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP, IPV6_MTU_DISCOVER,
-    // and IPV6_MTU.
-    for name in [20, 21, 23, 24] {
+    // Documented stubs: IPV6_JOIN_GROUP and IPV6_LEAVE_GROUP.
+    for name in [20, 21] {
         assert_eq!((set(&sk, name, 1), get(&sk, name)), (Err(ENOPROTOOPT), Err(ENOPROTOOPT)));
     }
     // An IPv4 socket refuses them, and this one refuses IPv4's options.
