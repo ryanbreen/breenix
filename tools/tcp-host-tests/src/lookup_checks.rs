@@ -299,9 +299,9 @@ fn reservation_failure_keeps_all_memberships() {
     let port = 15011;
     let listener = listen(LOCAL_IP, 15012).unwrap();
     tcp_bind_port([0; 4], port, false).unwrap();
-    let before = proc_net_tcp().unwrap();
+    let before = proc_net_tcp(false).unwrap();
     let assert_unchanged = || {
-        assert_eq!(proc_net_tcp().unwrap(), before);
+        assert_eq!(proc_net_tcp(false).unwrap(), before);
         assert_eq!(tcp_get_state(&held.id), Some(TcpState::Established));
         assert_eq!(tcp_bind_port(LOCAL_IP, port, false), Err(EADDRINUSE));
         assert_eq!(tcp_bind_port(LOCAL_IP, 15012, true), Err(EADDRINUSE));
@@ -396,7 +396,7 @@ fn proc_socket_inodes_and_queued_data() {
     let client = socket();
     tcp_set_owner(&flow.id, std::sync::Arc::downgrade(&client));
     flow.send(7);
-    let text = proc_net_tcp().unwrap();
+    let text = proc_net_tcp(false).unwrap();
     let rows: Vec<_> = text.lines().skip(1).map(|s| s.split_whitespace().collect::<Vec<_>>()).collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][3], "0A");

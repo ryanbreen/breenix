@@ -3162,21 +3162,19 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 
 /// proc_pid_net(5). Snapshot weak references under TCP_CONNECTIONS, then
 /// upgrade outside it. Dropping the last socket can reenter the TCP tables.
-pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
-    use super::socket_rows::{Inet, INET};
+/// `v6` gives the AF_INET6 sockets, those that carry IPv4 included.
+pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
+    use super::socket_rows::{heading, Inet};
     let rows = with_tcp(|tables| {
         let now = now_ms();
         tables.conns.reap(now);
         let mut rows = Vec::new();
         rows.try_reserve_exact(tables.listeners.len() + tables.conns.len()).map_err(|_| ENOMEM)?;
-        for listener in tables.listeners.values().filter(|listener| !listener.v6_socket) {
-            rows.push((Inet {
-                local: (listener.id.at.addr.v4_part(), listener.id.port),
-                state: 0x0a,
-                ..Inet::default()
-            }, listener.owner.clone()));
+        for listener in tables.listeners.values().filter(|listener| listener.v6_socket == v6) {
+            let at = (listener.id.at.addr, listener.id.port);
+            rows.push((Inet::new(at, 0x0a), listener.owner.clone()));
         }
-        for conn in tables.conns.values().filter(|conn| !conn.v6_socket) {
+        for conn in tables.conns.values().filter(|conn| conn.v6_socket == v6) {
             // Preserve the existing Breenix TCP state codes and first four columns.
             let state = match conn.state {
                 TcpState::Closed => continue,
@@ -3203,8 +3201,8 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
                 Some(_) => 2,
             };
             rows.push((Inet {
-                local: (conn.id.local_ip.v4_part(), conn.id.local_port),
-                peer: (conn.id.remote_ip.v4_part(), conn.id.remote_port),
+                local: (conn.id.local_ip, conn.id.local_port),
+                peer: (conn.id.remote_ip, conn.id.remote_port),
                 state, tx: conn.tx_buffer.len(), rx: conn.rx_len(), timer,
                 ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
                 retries: conn.retries, probes: conn.probes,
@@ -3213,13 +3211,13 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
         Ok::<_, i32>(rows)
     })?;
     let mut text = alloc::string::String::new();
-    text.try_reserve(INET.len()).map_err(|_| ENOMEM)?;
-    text.push_str(INET);
+    text.try_reserve(heading(v6).len()).map_err(|_| ENOMEM)?;
+    text.push_str(heading(v6));
     for (slot, (row, owner)) in rows.into_iter().enumerate() {
         // Half-open children and orphaned TIME_WAIT records have no fd inode.
         let (uid, ino) = owner.and_then(|w| w.upgrade())
             .map_or((0, 0), |s| (s.common.uid, s.common.ino()));
-        row.append(&mut text, slot, uid, ino)?;
+        row.append(&mut text, slot, uid, ino, v6)?;
     }
     Ok(text)
 }

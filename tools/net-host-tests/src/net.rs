@@ -38,7 +38,7 @@ mod fragment;
 mod pmtu;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/net/ip.rs"]
-mod ip;
+pub mod ip;
 /// What the path MTUs and their addresses read of IPv6's.
 mod ipv6 {
     pub const MIN_MTU: usize = 1280;

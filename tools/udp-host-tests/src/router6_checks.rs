@@ -79,6 +79,32 @@ fn sent_to(dst: Addr) -> Option<(Addr, [u8; 6])> {
     Some((src, sent[0].0))
 }
 
+/// /proc/net/ipv6_route, as net-tools and Wonderland's ip read it.
+#[test]
+fn the_routes_are_listed() {
+    let _serial = serial();
+    inet6::set_key([7; 16]);
+    fresh();
+    usual();
+    after(1000);
+    after(1000);
+    let own: String = made()[0].addr.iter().map(|byte| format!("{byte:02x}")).collect();
+    let (any, link_local) = ("0".repeat(32), "505400fffe123456");
+    let row = |dst: &str, len: u8, via: &str, metric: u32, flags: u32, device: &str| {
+        format!("{dst:0<32} {len:02x} {any} 00 {via} {metric:08x} 00000001 00000000 {flags:08x} {device:>8}\n")
+    };
+    let router = "fe80000000000000".to_owned() + "0000000000000001";
+    assert_eq!(inet6::ipv6_route("lo", "eth0", true).unwrap(), [
+        row(&format!("{:0>32}", 1), 128, &any, 0, 0x8020_0001, "lo"),
+        row("20010db80001", 64, &any, 256, 0x0044_0001, "eth0"),
+        row("fe80", 64, &any, 256, 1, "eth0"),
+        row("", 0, &router, 1024, 0x0045_0003, "eth0"),
+        row(&format!("fe80000000000000{link_local}"), 128, &any, 0, 0x8020_0001, "eth0"),
+        row(&own, 128, &any, 0, 0x8020_0001, "eth0"),
+        row("ff", 8, &any, 256, 1, "eth0"),
+    ].concat());
+}
+
 fn solicitations() -> Vec<Vec<u8>> {
     let sent = core::mem::take(&mut *FRAMES.lock().unwrap());
     let ours = sent.into_iter().filter(|(to, packet)| *to == [0x33, 0x33, 0, 0, 0, 2] && packet[40] == 133);

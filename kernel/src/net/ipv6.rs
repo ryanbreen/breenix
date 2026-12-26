@@ -44,7 +44,7 @@ pub const NEXT_HEADER_AT: usize = 6;
 
 // Parameter Problem codes (RFC 4443 section 3.4).
 const ERRONEOUS_FIELD: u8 = 0;
-const UNRECOGNIZED_NEXT_HEADER: u8 = 1;
+pub const UNRECOGNIZED_NEXT_HEADER: u8 = 1;
 const UNRECOGNIZED_OPTION: u8 = 2;
 
 pub fn is_multicast(addr: &Addr) -> bool {

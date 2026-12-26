@@ -167,6 +167,11 @@ fn a_dual_listener_takes_both_versions_and_an_ipv6_only_one_does_not() {
     let (_child, peer) = dual.ops().accept(&dual, true).unwrap();
     assert_eq!(peer, on_link(PEER6, 6000));
 
+    // Both are the listener's table, and not IPv4's.
+    let rows = |v6: bool| crate::net::tcp::proc_net_tcp(v6).unwrap();
+    assert!(rows(true).contains(": 00000000000000000000000000000000:3E95 00000000000000000000000000000000:0000 0A "));
+    assert!(rows(true).contains(" 0000000000000000FFFF0000"));
+    assert!(!rows(false).contains(":3E95 "));
     let only = bound(10, v6(UNSPECIFIED, 16022), true).unwrap();
     only.ops().listen(&only, 4).unwrap();
     assert!(!handshake(PEER_IP.into(), 6001, LOCAL_IP.into(), 16022));

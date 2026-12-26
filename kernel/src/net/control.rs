@@ -262,6 +262,13 @@ pub fn proc_net_snmp() -> Result<String, i32> {
     Ok(out)
 }
 
+/// /proc/net/snmp6.
+pub fn proc_net_snmp6() -> Result<String, i32> {
+    let mut out = String::new();
+    counters::snmp6(&mut out)?;
+    Ok(out)
+}
+
 /// The interfaces' current names.
 pub fn names() -> interface::Names {
     let _guard = super::net_lock_guard();
@@ -298,6 +305,13 @@ pub fn proc_net_if_inet6() -> Result<String, i32> {
     let names = names();
     let loopback_up = super::config().loopback_up;
     inet6::if_inet6(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
+}
+
+/// /proc/net/ipv6_route: IPv6's routes.
+pub fn proc_net_ipv6_route() -> Result<String, i32> {
+    let names = names();
+    let loopback_up = super::config().loopback_up;
+    inet6::ipv6_route(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
 }
 
 /// /proc/net/igmp: its heading alone (`config_rows::IGMP`).

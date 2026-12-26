@@ -34,8 +34,8 @@ const REDIRECT_FIXED: usize = icmpv6::MESSAGE_HEADER + 32;
 
 /// How many of each are kept. The host requirements ask for two routers
 /// (RFC 4861 section 6.3.4) and three servers (RFC 8106 section 5.3.1).
-const ROUTERS: usize = 4;
-const PREFIXES: usize = 8;
+pub const ROUTERS: usize = 4;
+pub const PREFIXES: usize = 8;
 const REDIRECTS: usize = 8;
 pub const SERVERS: usize = 3;
 

@@ -152,9 +152,9 @@ pub mod fs {
         pub enum ProcEntryType {
             Text,
         }
-        pub fn open_entry(entry: ProcEntryType) -> Result<Content, i32> {
+        pub fn open_entry(entry: ProcEntryType, read: bool) -> Result<Content, i32> {
             match entry {
-                ProcEntryType::Text => Content::bytes(b"text".to_vec()),
+                ProcEntryType::Text => Content::bytes(if read { b"text".to_vec() } else { Vec::new() }),
             }
         }
     }

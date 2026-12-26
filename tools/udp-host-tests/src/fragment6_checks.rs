@@ -71,6 +71,11 @@ fn send(sk: &Arc<Socket>, len: usize) -> Result<usize, i32> {
     send_with(sk, &bytes(len), Some(at(PEER, 700, ETH)), Control6::default())
 }
 
+/// Ten minutes later the path may be another.
+fn forget_paths() {
+    NOW_MS.fetch_add(10 * 60_000, Ordering::Relaxed);
+}
+
 /// The lengths of the packets sent since the last call.
 fn lengths() -> Vec<usize> {
     frames().into_iter().map(|(_, packet)| packet.len()).collect()
@@ -312,8 +317,7 @@ fn a_datagram_over_the_path_mtu_is_cut_or_refused_as_the_socket_asks() {
     sk.ops().connect(&sk, &at(PEER, 700, ETH), true).unwrap();
     assert_eq!(get(&sk, IPV6_MTU), Ok(1400));
     set(&sk, IPV6_MTU, 0).unwrap();
-    // Ten minutes later the path may be another.
-    NOW_MS.fetch_add(10 * 60_000, Ordering::Relaxed);
+    forget_paths();
     assert_eq!(get(&sk, IPV6_MTU), Ok(1500));
 }
 
@@ -345,7 +349,14 @@ fn the_longest_datagram_crosses_this_host() {
         assert_eq!(send(len), Ok(len));
         assert!(got(&server) == Ok(bytes(len)), "{len}");
     }
+    // No packet holds the next one, and the queue tells how much there is
+    // room for, as tracepath's first probe asks.
+    set(&client, IPV6_RECVERR, 1).unwrap();
     assert_eq!(send(65_528), Err(EMSGSIZE));
+    let (_, msg) = recv(&client, 100, MSG_ERRQUEUE);
+    let error = control(&msg).into_iter().find(|(_, kind, _)| *kind == IPV6_RECVERR).unwrap().2;
+    assert_eq!((error[0], &error[8..12]), (90, &65_536u32.to_ne_bytes()[..]));
+    set(&client, IPV6_RECVERR, 0).unwrap();
     set(&client, IPV6_MTU_DISCOVER, 2).unwrap();
     assert_eq!((send(65_488), send(65_489)), (Ok(65_488), Err(EMSGSIZE)));
 }
@@ -392,6 +403,7 @@ fn a_report_on_a_fragment_or_a_tcp_segment_finds_its_owner() {
         assert_eq!(inet6::path_mtu(&far(last), inet6::Fit::CUT), path, "{last:x}");
     }
     *CONNECTION.lock().unwrap() = None;
+    forget_paths();
 }
 
 #[test]

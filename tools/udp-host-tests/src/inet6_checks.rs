@@ -849,6 +849,8 @@ fn icmpv6_errors_reach_the_socket_whose_echo_they_quote() {
 #[test]
 fn ipv6_options_keep_linuxs_ranges_and_the_rest_are_refused() {
     let _serial = serial();
+    // No router gave a hop limit.
+    fresh();
     let sk = socket();
     assert_eq!((get(&sk, IPV6_UNICAST_HOPS), get(&sk, IPV6_MULTICAST_HOPS)), (Ok(64), Ok(1)));
     for name in [IPV6_UNICAST_HOPS, IPV6_MULTICAST_HOPS] {

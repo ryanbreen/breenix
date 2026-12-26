@@ -235,9 +235,15 @@ pub enum ProcEntryType {
     NetRoute,
     /// /proc/net/snmp - IP, ICMP, TCP, and UDP counters
     NetSnmp,
+    /// /proc/net/ipv6_route - IPv6's routes
+    NetIpv6Route,
+    /// /proc/net/snmp6 - IPv6, ICMPv6, and UDP over IPv6 counters
+    NetSnmp6,
     /// /proc/net/tcp - TCP listeners and connections, proc_pid_net(5)
     NetTcp,
+    NetTcp6,
     NetUdp,
+    NetUdp6,
     NetUnix,
     /// /proc/net/tcp_stats - TCP transmit counters (retransmission timeouts)
     NetTcpStats,
@@ -378,8 +384,12 @@ impl ProcEntryType {
             ProcEntryType::NetIgmp => "igmp",
             ProcEntryType::NetRoute => "route",
             ProcEntryType::NetSnmp => "snmp",
+            ProcEntryType::NetIpv6Route => "ipv6_route",
+            ProcEntryType::NetSnmp6 => "snmp6",
             ProcEntryType::NetTcp => "tcp",
+            ProcEntryType::NetTcp6 => "tcp6",
             ProcEntryType::NetUdp => "udp",
+            ProcEntryType::NetUdp6 => "udp6",
             ProcEntryType::NetUnix => "unix",
             ProcEntryType::NetTcpStats => "tcp_stats",
             #[cfg(target_arch="x86_64")]
@@ -507,8 +517,12 @@ impl ProcEntryType {
             ProcEntryType::NetIgmp => "/proc/net/igmp",
             ProcEntryType::NetRoute => "/proc/net/route",
             ProcEntryType::NetSnmp => "/proc/net/snmp",
+            ProcEntryType::NetIpv6Route => "/proc/net/ipv6_route",
+            ProcEntryType::NetSnmp6 => "/proc/net/snmp6",
             ProcEntryType::NetTcp => "/proc/net/tcp",
+            ProcEntryType::NetTcp6 => "/proc/net/tcp6",
             ProcEntryType::NetUdp => "/proc/net/udp",
+            ProcEntryType::NetUdp6 => "/proc/net/udp6",
             ProcEntryType::NetUnix => "/proc/net/unix",
             ProcEntryType::NetTcpStats => "/proc/net/tcp_stats",
             #[cfg(target_arch="x86_64")]
@@ -642,6 +656,10 @@ impl ProcEntryType {
             ProcEntryType::NetDevMcast => 411,
             ProcEntryType::NetIgmp => 412,
             ProcEntryType::NetIfInet6 => 413,
+            ProcEntryType::NetTcp6 => 414,
+            ProcEntryType::NetUdp6 => 415,
+            ProcEntryType::NetIpv6Route => 416,
+            ProcEntryType::NetSnmp6 => 417,
             ProcEntryType::NetTcpStats => 403,
             ProcEntryType::FbconDir => 500,
             ProcEntryType::FbconCheck => 501,
@@ -858,9 +876,13 @@ pub fn init() {
         NetIgmp,
         NetRoute,
         NetSnmp,
+        NetIpv6Route,
+        NetSnmp6,
         Dhcp,
         NetTcp,
+        NetTcp6,
         NetUdp,
+        NetUdp6,
         NetUnix,
         NetTcpStats,
         #[cfg(target_arch="x86_64")]
@@ -1032,8 +1054,12 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetIgmp
                     | ProcEntryType::NetRoute
                     | ProcEntryType::NetSnmp
+                    | ProcEntryType::NetIpv6Route
+                    | ProcEntryType::NetSnmp6
                     | ProcEntryType::NetTcp
+                    | ProcEntryType::NetTcp6
                     | ProcEntryType::NetUdp
+                    | ProcEntryType::NetUdp6
                     | ProcEntryType::NetUnix
                     | ProcEntryType::NetTcpStats
             ) && !is_console_file(&e.entry_type)
@@ -1194,8 +1220,9 @@ fn is_console_file(entry: &ProcEntryType) -> bool {
 /// List entries in the /proc/net directory
 pub fn list_net_entries() -> Result<Vec<String>, i32> {
     let mut entries = net::list_entries()?;
-    entries.try_reserve_exact(2).map_err(oom)?;
+    entries.try_reserve_exact(3).map_err(oom)?;
     entries.push(copy_text("udp")?);
+    entries.push(copy_text("udp6")?);
     entries.push(copy_text("unix")?);
     Ok(entries)
 }
@@ -1507,8 +1534,12 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetSnmp => crate::net::control::proc_net_snmp().map(String::into_bytes),
         ProcEntryType::Dhcp => crate::net::dhcp::proc_dhcp().map(String::into_bytes),
         ProcEntryType::NetPnp => net::generate_pnp().map(String::into_bytes),
-        ProcEntryType::NetTcp => crate::net::tcp::proc_net_tcp().map(String::into_bytes),
-        ProcEntryType::NetUdp => socket_tables::udp(),
+        ProcEntryType::NetIpv6Route => crate::net::control::proc_net_ipv6_route().map(String::into_bytes),
+        ProcEntryType::NetSnmp6 => crate::net::control::proc_net_snmp6().map(String::into_bytes),
+        ProcEntryType::NetTcp => crate::net::tcp::proc_net_tcp(false).map(String::into_bytes),
+        ProcEntryType::NetTcp6 => crate::net::tcp::proc_net_tcp(true).map(String::into_bytes),
+        ProcEntryType::NetUdp => socket_tables::udp(false),
+        ProcEntryType::NetUdp6 => socket_tables::udp(true),
         ProcEntryType::NetUnix => socket_tables::unix(),
         ProcEntryType::NetTcpStats => crate::net::tcp::proc_net_tcp_stats().map(String::into_bytes),
         #[cfg(target_arch="x86_64")]
@@ -1627,8 +1658,10 @@ pub fn file_entry(path: &str) -> Option<ProcEntry> {
 /// An entry's content as an open descriptor reads it. The frames and kmem
 /// reports render into the reports' room (`report.rs`); the others are their
 /// bytes.
-pub fn open_entry(entry_type: ProcEntryType) -> Result<Content, i32> {
+pub fn open_entry(entry_type: ProcEntryType, read: bool) -> Result<Content, i32> {
     match entry_type {
+        // A setting with no value yet cannot be read, and must open for its first.
+        ProcEntryType::Sysctl(_) if !read => Content::bytes(Vec::new()),
         ProcEntryType::Frames => REPORTS.open(report::Report::Frames, require(Operation::ReportSlot).is_ok(), generate_frames),
         ProcEntryType::Kmem => REPORTS.open(report::Report::Kmem, require(Operation::ReportSlot).is_ok(), generate_kmem),
         other => Content::bytes(read_entry(other)?),

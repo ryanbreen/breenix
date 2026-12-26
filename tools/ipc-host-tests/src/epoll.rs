@@ -113,7 +113,7 @@ fn procfs_file() -> Arc<ProcfsFile> {
         source: crate::fs::procfs::ProcEntryType::Text,
         inode: 1,
         mode: 0o444,
-        content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text).unwrap(),
+        content: crate::fs::procfs::open_entry(crate::fs::procfs::ProcEntryType::Text, true).unwrap(),
         position: AtomicUsize::new(0),
         reading: crate::ipc::sleep_mutex::SleepMutex::new(()),
         owner: (0, 0),

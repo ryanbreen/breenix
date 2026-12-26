@@ -721,7 +721,7 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(both.starts_with(&text));
     assert_eq!(
         proc_net::list_entries().unwrap(),
-        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"]
+        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "ipv6_route", "pnp", "route", "snmp", "snmp6", "tcp", "tcp6", "tcp_stats"]
     );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();

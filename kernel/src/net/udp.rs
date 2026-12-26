@@ -182,16 +182,20 @@ pub fn handle_udp(ip: &Ipv4Packet, data: &[u8]) -> Handled {
 /// `handle_udp` for a datagram in `ip`. Its checksum may not be zero.
 pub fn handle_udp6(ip: &Ipv6Packet, data: &[u8]) -> Handled {
     let Some((header, payload)) = UdpHeader::parse(data) else {
+        counters::count6(Mib::UdpInErrors);
         return Handled::Done;
     };
     let datagram = &data[..header.length as usize];
     if header.checksum == 0 || ipv6::checksum(&ip.src, &ip.dst, ipv6::UDP, datagram) != 0 {
+        counters::count6(Mib::UdpInErrors);
+        counters::count6(Mib::UdpInCsumErrors);
         return Handled::Done;
     }
     let arrival = Arrival::of_v6(ip);
     match crate::socket::udp::deliver(&arrival, header.dst_port, ip.src.into(), header.src_port, payload) {
         Delivery::Taken => Handled::Done,
         Delivery::NoReceiver => {
+            counters::count6(Mib::UdpNoPorts);
             inet6::complain(ip, (icmpv6::DESTINATION_UNREACHABLE, icmpv6::PORT_UNREACHABLE), 0);
             Handled::Done
         }

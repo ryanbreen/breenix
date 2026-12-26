@@ -1470,6 +1470,8 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
         if let Some(ip) = ip.filter(|ip| inet6::takes_tcp(&frame.dst_mac, ip, available)) {
             tap_received_frames(frames);
             begin_frame(&frame, frames.len());
+            counters::count6(Mib::IpInReceives);
+            counters::count6(Mib::IpInDelivers);
             let at = ethernet::ETHERNET_HEADER_SIZE + ipv6::HEADER_SIZE;
             batch.add(&ip, frames, at, ip.payload_len(), packet.replenished);
             return Ok(());

@@ -2,13 +2,16 @@ use alloc::{string::String, vec::Vec};
 
 // proc_pid_net(5) describes a system-wide view. Like TCP, expose metadata
 // across UIDs. Resolving a PID's descriptor still requires may_inspect.
-pub(super) fn udp() -> Result<Vec<u8>, i32> {
+//
+// The AF_INET6 sockets are in a table of their own, those that carry IPv4
+// included.
+pub(super) fn udp(v6: bool) -> Result<Vec<u8>, i32> {
     use crate::{
-        net::{ip::Ip, socket_rows::{Inet, INET}},
+        net::socket_rows::{heading, Inet},
         socket,
     };
-    const AF_INET: u16 = 2;
-    let mut out = copy_header(INET)?;
+    const AF_INET6: u16 = 10;
+    let mut out = copy_header(heading(v6))?;
     for (slot, socket) in socket::udp::bound_sockets()?
         .iter()
         .filter_map(|w| w.upgrade())
@@ -17,14 +20,9 @@ pub(super) fn udp() -> Result<Vec<u8>, i32> {
         let socket::object::SocketProto::Udp(udp) = &socket.proto else {
             continue;
         };
-        if let Some((local, peer, tx, rx)) = udp.endpoints().filter(|_| socket.family == AF_INET) {
-            let v4 = |(addr, port): (Ip, u16)| (addr.v4_part(), port);
-            Inet::udp(v4(local), peer.map(v4), tx, rx).append(
-                &mut out,
-                slot,
-                socket.common.uid,
-                socket.common.ino(),
-            )?;
+        if let Some((local, peer, tx, rx)) = udp.endpoints().filter(|_| (socket.family == AF_INET6) == v6) {
+            let (uid, ino) = (socket.common.uid, socket.common.ino());
+            Inet::udp(local, peer, tx, rx).append(&mut out, slot, uid, ino, v6)?;
         }
     }
     Ok(out.into_bytes())

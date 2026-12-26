@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::config_rows::{self, Inet6Row};
+use super::counters::{self, Mib};
 use super::fragment6::{self, Fragment, Packets, Piece, Reassembly};
 use super::icmp::TcpMtuQuote;
 use super::icmpv6::{self, Quote};
@@ -21,7 +22,7 @@ use super::ndisc::{self, Action, Ndisc, Own, Sent, Status};
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6;
-use super::{counters, dhcp, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
+use super::{dhcp, ethernet, nd_timer, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 
@@ -217,7 +218,11 @@ pub fn run_due() -> Option<u64> {
             (parts.expire(now), parts.next_due())
         };
         match gone {
-            Some(first) => first.iter().for_each(|first| report_late(first)),
+            Some(first) => {
+                counters::count6(Mib::IpReasmTimeout);
+                counters::count6(Mib::IpReasmFails);
+                first.iter().for_each(|first| report_late(first));
+            }
             None => return next.into_iter().chain(late).min(),
         }
     }
@@ -234,6 +239,8 @@ fn report_late(first: &[u8]) {
 fn carry_out(action: Action) {
     match action {
         Action::Discover { to, message, probe } => {
+            counters::count6(Mib::IpOutRequests);
+            counters::icmp6_sent(message.bytes()[ipv6::HEADER_SIZE]);
             // A lost solicitation is sent again when its timer fires.
             let sent = transmit(&to, message.bytes()).is_ok();
             if let Some(nonce) = probe {
@@ -339,12 +346,34 @@ pub fn output(
     message: &[u8],
     sender: Sender,
 ) -> Result<(), TxError> {
+    counters::count6(Mib::IpOutRequests);
+    if let (ipv6::ICMPV6, Some(kind)) = (next, message.first()) {
+        counters::icmp6_sent(*kind);
+    }
+    let sent = route_output(src, dst, next, marks, message, sender);
+    match sent {
+        Ok(()) => {}
+        Err(TxError::NoRoute) => counters::count6(Mib::IpOutNoRoutes),
+        Err(TxError::NoBufs | TxError::MsgSize) => counters::count6(Mib::IpOutDiscards),
+    }
+    sent
+}
+
+fn route_output(
+    src: &Addr,
+    dst: &Addr,
+    next: u8,
+    marks: Marks,
+    message: &[u8],
+    sender: Sender,
+) -> Result<(), TxError> {
     let link = if *dst == ipv6::LOOPBACK { Link::Loopback } else { Link::Ethernet };
     let to_self = link == Link::Loopback || is_own(dst);
     let fit = sender.fit();
     let mtu = path_mtu(dst, fit) as usize;
     let whole = ipv6::HEADER_SIZE + message.len() <= mtu;
     if !whole && matches!(fit.mode, pmtu::DO | pmtu::PROBE) {
+        counters::count6(Mib::IpFragFails);
         return Err(TxError::MsgSize);
     }
     let packets = || {
@@ -352,7 +381,10 @@ pub fn output(
             ipv6::build(src, dst, next, marks, message).map(Packets::one)
         } else {
             let id = crate::random::next_u64() as u32;
-            fragment6::cut(src, dst, next, marks, message, mtu, id)
+            let packets = fragment6::cut(src, dst, next, marks, message, mtu, id)?;
+            counters::count6(Mib::IpFragOKs);
+            counters::add6(Mib::IpFragCreates, packets.iter().count() as u64);
+            Ok(packets)
         }
     };
     if to_self {
@@ -433,6 +465,7 @@ pub fn send_tcp_fragments(
     let header = head.prepend(ipv6::HEADER_SIZE).first_chunk_mut();
     let header = header.ok_or(BatchError::Unavailable)?;
     ipv6::write_header(header, src, dst, ipv6::TCP, marks, len);
+    counters::count6(Mib::IpOutRequests);
     super::send_gathered(&mac, ethernet::ETHERTYPE_IPV6, head, fragments, None)
 }
 
@@ -454,13 +487,18 @@ pub fn receive(mac: &[u8; 6], data: &[u8]) {
     if !on() {
         return;
     }
-    let Some(ip) = Ipv6Packet::parse(data, Link::Ethernet) else { return };
+    let Some(ip) = Ipv6Packet::parse(data, Link::Ethernet) else {
+        return counters::count6(Mib::IpInHdrErrors);
+    };
     let kind = match ip.payload() {
         Payload::Upper { next: ipv6::ICMPV6, message, .. } => message.first().copied(),
         _ => None,
     };
-    if admits(mac, &ip, kind) {
-        let _ = handle(&ip);
+    counters::count6(Mib::IpInReceives);
+    if !admits(mac, &ip, kind) {
+        counters::count6(Mib::IpInAddrErrors);
+    } else if handle(&ip) == Handled::Retry {
+        counters::count6(Mib::IpInDiscards);
     }
 }
 
@@ -498,11 +536,28 @@ fn admits(mac: &[u8; 6], ip: &Ipv6Packet, kind: Option<u8>) -> bool {
 
 /// Receive a packet from the loopback queue. `Retry` is `ipv4`'s.
 pub fn handle_local(data: &[u8], link: Link) -> Handled {
-    Ipv6Packet::parse(data, link).map_or(Handled::Done, |ip| handle(&ip))
+    let Some(ip) = Ipv6Packet::parse(data, link) else {
+        return Handled::Done;
+    };
+    let handled = handle(&ip);
+    if handled == Handled::Done {
+        counters::count6(Mib::IpInReceives);
+    }
+    handled
 }
 
 fn handle(ip: &Ipv6Packet) -> Handled {
-    match ip.payload() {
+    let payload = ip.payload();
+    let delivers = matches!(payload, Payload::Upper { .. });
+    let handled = take(ip, payload);
+    if delivers && handled == Handled::Done {
+        counters::count6(Mib::IpInDelivers);
+    }
+    handled
+}
+
+fn take(ip: &Ipv6Packet, payload: Payload) -> Handled {
+    match payload {
         Payload::Upper { next: ipv6::UDP, message, .. } => return udp::handle_udp6(ip, message),
         // TCP does not answer what a group got (RFC 9293 section 3.9.2.3).
         Payload::Upper { next: ipv6::TCP, .. } if ipv6::is_multicast(&ip.dst) => {}
@@ -511,6 +566,10 @@ fn handle(ip: &Ipv6Packet) -> Handled {
         Payload::Part(fragment) => put_together(ip, &fragment),
         Payload::Discard => {}
         Payload::Problem { code, pointer, multicast } => {
+            counters::count6(match code {
+                ipv6::UNRECOGNIZED_NEXT_HEADER => Mib::IpInUnknownProtos,
+                _ => Mib::IpInHdrErrors,
+            });
             let kind = (icmpv6::PARAMETER_PROBLEM, code);
             if multicast {
                 answer_error(ip, kind, pointer);
@@ -525,9 +584,11 @@ fn handle(ip: &Ipv6Packet) -> Handled {
 /// Take `fragment`, which `ip` carries. The last one's packet is handled at
 /// once, or from the loopback queue when a registry it needs is held.
 fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
+    counters::count6(Mib::IpReasmReqds);
     if let Some((code, pointer)) = fragment.fault(ip) {
         // Whatever the packet carries: an error message is short enough never
         // to be cut, so this does not answer one.
+        counters::count6(Mib::IpInHdrErrors);
         if !ipv6::is_multicast(&ip.dst) {
             send_error(ip, (icmpv6::PARAMETER_PROBLEM, code), pointer);
         }
@@ -539,7 +600,11 @@ fn put_together(ip: &Ipv6Packet, fragment: &Fragment) {
         (parts.take(ip.src, ip.dst, piece, now_ms()), parts.next_due())
     };
     nd_timer::note(due);
-    let Some(whole) = packet.and_then(|packet| packet.whole()) else { return };
+    let Some(packet) = packet else { return };
+    let Some(whole) = packet.whole() else {
+        return counters::count6(Mib::IpReasmFails);
+    };
+    counters::count6(Mib::IpReasmOKs);
     let parsed = Ipv6Packet::parse(&whole, ip.link).map(|ip| Ipv6Packet { reassembled: true, ..ip });
     if parsed.is_some_and(|ip| handle(&ip) == Handled::Retry) {
         // Full, the queue loses it, as a wire can.
@@ -571,8 +636,21 @@ fn learn_path_mtu(quote: &mut Quote) {
 
 fn handle_icmp(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
     if !icmpv6::intact(ip, message) {
+        counters::count6(Mib::IcmpInMsgs);
+        counters::count6(Mib::IcmpInErrors);
+        if message.len() >= icmpv6::MESSAGE_HEADER {
+            counters::count6(Mib::IcmpInCsumErrors);
+        }
         return Handled::Done;
     }
+    let handled = handle_intact(ip, message, fragment);
+    if handled == Handled::Done {
+        counters::icmp6_received(message[0]);
+    }
+    handled
+}
+
+fn handle_intact(ip: &Ipv6Packet, message: &[u8], fragment: bool) -> Handled {
     match message[0] {
         // Neighbor discovery is the wire's, and not in fragments (RFC 6980).
         kind @ (router6::ROUTER_SOLICITATION
@@ -699,6 +777,57 @@ fn send_error(ip: &Ipv6Packet, kind: (u8, u8), word: u32) {
     if let Ok(error) = icmpv6::error(&src, &ip.src, kind, word, ip.bytes) {
         let _ = output(&src, &ip.src, ipv6::ICMPV6, hop_limit().into(), &error, Sender::Host);
     }
+}
+
+/// /proc/net/ipv6_route, for interfaces with these names: the ways on the link,
+/// the routers, and this host's own addresses. The metrics are the ones Linux
+/// gives such routes.
+pub fn ipv6_route(loopback: &str, ethernet: &str, loopback_up: bool) -> Result<String, i32> {
+    use config_rows::*;
+    const LINK_METRIC: u32 = 256;
+    const ROUTER_METRIC: u32 = 1024;
+    let now = now_ms();
+    let mut prefixes = [None; router6::PREFIXES];
+    let mut routers = [None; router6::ROUTERS];
+    with_nd(|nd| {
+        let ends = |until: u64| if until == own6::FOREVER { 0 } else { RTF6_EXPIRES };
+        prefixes.iter_mut().zip(nd.routes().prefixes(now)).for_each(|(slot, prefix)| {
+            let flags = RTF6_UP | RTF6_ADDRCONF | ends(prefix.until);
+            let (dst, len) = (prefix.addr, prefix.len);
+            *slot = Some(Route6 { dst, len, via: ipv6::UNSPECIFIED, metric: LINK_METRIC, flags });
+        });
+        routers.iter_mut().zip(nd.routes().routers(now)).for_each(|(slot, router)| {
+            let flags = RTF6_UP | RTF6_GATEWAY | RTF6_DEFAULT | RTF6_ADDRCONF | ends(router.until);
+            let (dst, via) = (ipv6::UNSPECIFIED, router.addr);
+            *slot = Some(Route6 { dst, len: 0, via, metric: ROUTER_METRIC, flags });
+        });
+    });
+    let direct = |dst: Addr, len: u8| {
+        Route6 { dst, len, via: ipv6::UNSPECIFIED, metric: LINK_METRIC, flags: RTF6_UP }
+    };
+    let local = |dst: Addr| Route6 { metric: 0, flags: RTF6_UP | RTF6_NONEXTHOP | RTF6_LOCAL, ..direct(dst, 128) };
+    let mut out = String::new();
+    if loopback_up {
+        ipv6_route_row(&mut out, &local(ipv6::LOOPBACK), loopback)?;
+    }
+    for route in prefixes.iter().flatten() {
+        ipv6_route_row(&mut out, route, ethernet)?;
+    }
+    if on() {
+        let link_local = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        ipv6_route_row(&mut out, &direct(link_local, own6::PREFIX), ethernet)?;
+    }
+    for route in routers.iter().flatten() {
+        ipv6_route_row(&mut out, route, ethernet)?;
+    }
+    for own in own().iter().flatten().filter(|own| own.status == Status::Valid) {
+        ipv6_route_row(&mut out, &local(own.addr), ethernet)?;
+    }
+    if on() {
+        let groups = [0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        ipv6_route_row(&mut out, &direct(groups, 8), ethernet)?;
+    }
+    Ok(out)
 }
 
 /// /proc/net/if_inet6 (proc_pid_net(5)), for interfaces with these names.

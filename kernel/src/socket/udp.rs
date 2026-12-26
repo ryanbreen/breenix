@@ -34,11 +34,12 @@ const MSG_OOB: u32 = 1;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_MORE: u32 = 0x8000;
 
-/// Count `event` of a datagram whose other end is `peer`. The counters are
-/// IPv4's (/proc/net/snmp).
+/// Count `event` of a datagram whose other end is `peer`, with its version's.
 fn count(peer: Ip, event: Mib) {
     if peer.is_v4() {
         counters::count(event);
+    } else {
+        counters::count6(event);
     }
 }
 
@@ -576,7 +577,9 @@ impl ProtoOps for UdpSock {
             };
             let most = payload_max(way.dst);
             if s.cork.is_none() && msg.flags & MSG_MORE == 0 {
-                if msg.data.len() > most {
+                // Over IPv6 the error queue is told too, as Linux does, once
+                // `transmit` has refused it.
+                if msg.data.len() > most && way.dst.is_v4() {
                     return Err(EMSGSIZE);
                 }
                 return Ok(SendPlan::Immediate(header));
