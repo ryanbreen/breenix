@@ -44,18 +44,18 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
         layout,damage:None,tool:0,size:0,hue:0,sat:0,val:0,
         recent:[[0;3];8],stroke:None,selected_color:None,palette:None,controls:None,panel:panel::Panel::new(&layout),window:(4096,4096),canvas_surface:None,
         picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
-        file:None};
-    present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
+        file:None,texture:0,living:Default::default(),shown:0};
+    present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0,true).unwrap();
     // Welcome/SyncEnd replaces the provisional join image with the host's 200x120.
     // This is the main loop's post-poll dimension update and damage publication.
     app.image=Canvas::new(200,120);app.width=200;app.height=120;
     app.damage=Some(app.content_damage());
-    present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
+    present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0,true).unwrap();
     // Raising a window makes bwm redraw its full footprint from its latest front.
     win.scene.pixels.clone_from(&win.buffers[win.front.unwrap()].pixels);
     // A later metadata/status redraw reuses the older buffer with a delta replay.
     app.damage=Some(app.content_damage());
-    present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
+    present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0,true).unwrap();
     // The canvas's first row, in the column the retained capture showed stale.
     let i=layout.canvas_y as usize*1148+1103;
     let back=chrome().empty_content;

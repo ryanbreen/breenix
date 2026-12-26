@@ -38,6 +38,9 @@ When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)).
 
+Everybody sees the same textures, and lava and slime move on every side
+([Textures in Gus Kit](guskit-textures.md)).
+
 ## Where the others point
 
 Over the image you see a pointer for everybody else in the session, in that

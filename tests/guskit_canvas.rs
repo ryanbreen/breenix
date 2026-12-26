@@ -1,7 +1,7 @@
 #[path = "../userspace/programs/src/guskit/canvas.rs"]
 mod canvas;
 
-use canvas::{Canvas, Radius};
+use canvas::{textures::{Paint, TEXTURES}, Canvas, Radius};
 const K: [u8; 3] = [1, 2, 3];
 const W: [u8; 3] = [255; 3];
 fn check(c: &Canvas, rows: [&str; 8]) {
@@ -110,8 +110,67 @@ fn canvas_render_runs_preserve_pixels_and_coalesce_adjacent_colors() {
     let mut image = Canvas::new(4, 2);
     image.line((1, 0), (2, 0), [0, 0, 0]);
     let mut runs = Vec::new();
-    image.render_runs(|x, y, width, color| runs.push((x, y, width, color)));
+    image.each_run(None, |run| runs.push((run.x, run.y, run.width, run.color)));
     assert_eq!(runs, vec![(0,0,1,[255;3]), (1,0,2,[0;3]), (3,0,1,[255;3]), (0,1,4,[255;3])]);
+}
+
+const LAVA: Paint = Paint { texture: 9, color: [0; 3] };
+fn slime(color: [u8; 3]) -> Paint { Paint { texture: 10, color } }
+
+#[test]
+fn what_moves_goes_with_the_canvas_and_leaves_with_what_covers_it() {
+    let mut history = canvas::History::new(Canvas::new(60, 40));
+    let white = history.canvas().digest();
+    let mut image = history.canvas().clone();
+    image.textured(3, &[(5, 5), (30, 30)], 2, slime(K));
+    assert_eq!(image.materials().unwrap().iter().filter(|&&m| m == 2).count(), 26 * 26);
+    // A plain area of the same color is another picture.
+    let mut plain = image.clone();
+    plain.textured(3, &[(5, 5), (30, 30)], 2, Paint::plain(K));
+    assert!(plain.materials().is_none() && plain.pixels() == image.pixels() && !plain.same(&image) && plain.digest() != image.digest());
+    history.push(image.clone());
+    history.grow(80, 50);
+    assert_eq!(history.canvas().materials().unwrap()[30 * 80 + 30], 2);
+    assert_eq!(history.canvas().materials().unwrap()[31 * 80 + 31], 0);
+    assert!(history.undo() && history.canvas().materials().is_none() && history.redo() && history.canvas().materials().is_some());
+    // Whatever is drawn over it takes its place, and with the last of it the layer goes.
+    image.pencil(&[(6, 6)], K);
+    assert_eq!(image.materials().unwrap()[6 * 60 + 6], 0);
+    image.erase(&[(0, 5), (40, 5), (40, 15), (0, 15), (0, 25), (40, 25), (40, 35), (0, 35)], Radius::Large);
+    assert!(image.materials().is_none() && image.digest() == white);
+}
+
+#[test]
+fn a_fill_takes_one_whole_paint_and_stops_at_another() {
+    // Slime, and beside it a plain area of its color.
+    let mut image = Canvas::new(60, 40);
+    image.textured(3, &[(0, 0), (29, 39)], 2, slime(K));
+    image.textured(3, &[(30, 0), (59, 39)], 2, Paint::plain(K));
+    let mut other = image.clone();
+    image.textured(5, &[(10, 10)], 2, LAVA);
+    assert!(image.materials().unwrap().chunks(60).all(|row| row[..30].iter().all(|&m| m == 1) && row[30..].iter().all(|&m| m == 0)));
+    assert!(image.pixels()[90..180].chunks(3).all(|p| p == K));
+    other.fill((40, 10), W);
+    assert!(other.materials().unwrap().chunks(60).all(|row| row[..30].iter().all(|&m| m == 2)));
+    // Every texture is filled again as one area, from any place in it.
+    for texture in 0..TEXTURES.len() as u8 {
+        for (at, color) in [((3, 3), [210, 60, 40]), ((47, 21), [255; 3]), ((31, 38), [0; 3])] {
+            let mut image = Canvas::new(60, 40);
+            image.textured(3, &[(0, 0), (59, 39)], 2, Paint { texture, color });
+            image.fill(at, [1, 200, 3]);
+            assert!(image.materials().is_none() && image.pixels().chunks(3).all(|p| p == [1, 200, 3]), "{texture} from {at:?}");
+        }
+    }
+    // The paper that shows through a stroke of crayon, chalk, or spray paint goes with it.
+    for texture in 1..=3 {
+        let mut image = Canvas::new(60, 40);
+        image.fill((0, 0), [90, 160, 250]);
+        image.textured(1, &[(0, 20), (59, 20)], 5, Paint { texture, color: [210, 60, 40] });
+        let blue = |image: &Canvas| image.pixels()[60 * 3 * 17..60 * 3 * 24].chunks(3).filter(|p| **p == [90, 160, 250]).count();
+        assert!(blue(&image) > 0);
+        image.textured(5, &[(30, 20)], 5, LAVA);
+        assert_eq!(blue(&image), 0, "{texture}");
+    }
 }
 
 #[test]

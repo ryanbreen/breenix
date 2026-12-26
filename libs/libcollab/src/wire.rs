@@ -69,7 +69,19 @@ pub enum DrawOp {
     },
     Clear,
     Undo,
+    /// A segment of a stroke, a shape between two corners, or a fill at the first of them, with a
+    /// texture, by the tool's number in `Presence`. The segments of one stroke share their `gesture`.
+    Textured {
+        gesture: u32,
+        tool: u8,
+        radius: u8,
+        texture: u8,
+        color: [u8; 3],
+        x0: i16, y0: i16, x1: i16, y1: i16,
+    },
 }
+/// How many textures there are; 0 is a plain color.
+pub const TEXTURES: u8 = 11;
 /// The most points of a stroke in progress that a message carries.
 pub const MAX_POINTS: usize = 2048;
 /// Where somebody points and what they are drawing: no part of the drawing. Each one replaces the
@@ -81,13 +93,14 @@ pub struct Presence {
     pub tool: u8,
     pub size: u8,
     pub color: [u8; 3],
+    pub texture: u8,
     /// The stroke in progress, from its press; empty without one.
     pub points: Vec<(i16, i16)>,
 }
 impl Presence {
     /// Whether every value is one that a Gus Kit with an image of that size sends.
     pub fn valid(&self, width: usize, height: usize) -> bool {
-        self.tool <= 6 && self.size <= 2 && self.at.iter().chain(&self.points).all(|&(x, y)| {
+        self.tool <= 6 && self.size <= 2 && self.texture < TEXTURES && self.at.iter().chain(&self.points).all(|&(x, y)| {
             x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height
         })
     }
@@ -254,6 +267,13 @@ fn put_drawop(v: &DrawOp, b: &mut Vec<u8>) {
         DrawOp::Undo => {
             b.push(9);
         }
+        DrawOp::Textured { gesture, tool, radius, texture, color, x0, y0, x1, y1 } => {
+            b.push(11);
+            b.extend_from_slice(&gesture.to_le_bytes());
+            b.extend_from_slice(&[*tool, *radius, *texture]);
+            b.extend_from_slice(color);
+            for n in [x0, y0, x1, y1] { b.extend_from_slice(&n.to_le_bytes()); }
+        }
     }
 }
 fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
@@ -328,6 +348,7 @@ fn put_message(v: &Message, b: &mut Vec<u8>) -> u8 {
             for n in [x, y] { b.extend_from_slice(&n.to_le_bytes()); }
             b.extend_from_slice(&[p.tool, p.size]);
             b.extend_from_slice(&p.color);
+            b.push(p.texture);
             b.extend_from_slice(&(p.points.len() as u16).to_le_bytes());
             for &(x, y) in &p.points {
                 b.extend_from_slice(&x.to_le_bytes());
@@ -421,8 +442,16 @@ fn get_drawop(tag: u8, r: &mut Reader<'_>) -> Result<DrawOp, DecodeError> {
             x1: i16::from_le_bytes(r.array()?), y1: i16::from_le_bytes(r.array()?),
             radius: r.u8()?, color: r.array()?,
         },
+        11 => DrawOp::Textured {
+            gesture: u32::from_le_bytes(r.array()?), tool: r.u8()?, radius: r.u8()?, texture: texture(r)?, color: r.array()?,
+            x0: i16::from_le_bytes(r.array()?), y0: i16::from_le_bytes(r.array()?),
+            x1: i16::from_le_bytes(r.array()?), y1: i16::from_le_bytes(r.array()?),
+        },
         _ => return Err(DecodeError::UnknownType(tag)),
     })
+}
+fn texture(r: &mut Reader<'_>) -> Result<u8, DecodeError> {
+    Some(r.u8()?).filter(|&n| n < TEXTURES).ok_or(DecodeError::BadValue)
 }
 fn get_presence(r: &mut Reader<'_>) -> Result<Presence, DecodeError> {
     let here = r.u8()?;
@@ -430,7 +459,7 @@ fn get_presence(r: &mut Reader<'_>) -> Result<Presence, DecodeError> {
     if here > 1 {
         return Err(DecodeError::BadValue);
     }
-    let (tool, size, color) = (r.u8()?, r.u8()?, r.array()?);
+    let (tool, size, color, texture) = (r.u8()?, r.u8()?, r.array()?, texture(r)?);
     let count = usize::from(u16::from_le_bytes(r.array()?));
     if count > MAX_POINTS {
         return Err(DecodeError::BadValue);
@@ -439,7 +468,7 @@ fn get_presence(r: &mut Reader<'_>) -> Result<Presence, DecodeError> {
     for _ in 0..count {
         points.push((i16::from_le_bytes(r.array()?), i16::from_le_bytes(r.array()?)));
     }
-    Ok(Presence { at: (here == 1).then_some(at), tool, size, color, points })
+    Ok(Presence { at: (here == 1).then_some(at), tool, size, color, texture, points })
 }
 fn get_message(tag: u8, r: &mut Reader<'_>) -> Result<Message, DecodeError> {
     Ok(match tag {

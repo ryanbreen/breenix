@@ -3,17 +3,22 @@
 //! The chrome's colours, radii, hairlines, and type sizes are read from the look: bwm's `Look`
 //! (`super::chrome`) for the chrome's tones, accent, border line, and type, and the toolkit's
 //! `Theme` for its tab strip's tones, radii, and label size. The toolkit draws the tool and size
-//! buttons, the popover's panel, and the tooltip (`super::panel`); the colour well, the hue and
+//! buttons, the popovers' panels, and the tooltip (`super::panel`); the wells, the hue and
 //! saturation picker, and the swatches are Gus Kit's own, from the same values.
+//!
+//! What moves on the image (`super::living`) is drawn into the retained image once for each of its
+//! moments, so a frame shows the image as it does any other.
 use super::{
-    chrome, cursors::{overlap, LABEL_SIZE}, draw_label, libgfx, node, shapes, stroke::Stroke, union, App, CachedFont,
-    Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Theme,
+    canvas::{materials, textures::{Paint, TEXTURES}}, chrome, cursors::{overlap, LABEL_SIZE}, draw_label, libgfx, living::{self, Fills, Kind},
+    node, panel::Well, shapes, stroke::Stroke, union, App, CachedFont, Canvas, Clip, Color, MenuBar, Point, Rect, Surface, Theme,
 };
 
 impl App {
     pub(super) fn color(&self) -> [u8; 3] { self.selected_color.unwrap_or_else(|| node::hsv_to_rgb(self.hue, self.sat, self.val)) }
+    /// What the tools paint with now.
+    pub(super) fn paint(&self) -> Paint { Paint { texture: self.texture, color: self.color() } }
     /// The user's own stroke through `points`, with the tool, size, and color chosen now.
-    pub(super) fn stroke_of<'a>(&self, points: &'a [Point]) -> Stroke<'a> { Stroke { tool: self.tool, size: self.size, color: self.color(), points } }
+    pub(super) fn stroke_of<'a>(&self, points: &'a [Point]) -> Stroke<'a> { Stroke { tool: self.tool, size: self.size, paint: self.paint(), points } }
     pub(super) fn stroke_bounds(&self) -> Option<Clip> { self.stroke_of(self.stroke.as_ref()?).bounds((self.width, self.height)) }
     pub(super) fn draw_stroke(&self, image: &mut Canvas, points: &[Point]) { self.stroke_of(points).draw(image); }
     /// Draw the strokes in progress over the image, which has its first pixel at `(x, y)`: the
@@ -25,19 +30,96 @@ impl App {
             let (x0, y0) = ((d.x - x).div_euclid(s), (d.y - y).div_euclid(s));
             Clip::new(x0, y0, (d.x + d.w - x).div_euclid(s) + 1 - x0, (d.y + d.h - y).div_euclid(s) + 1 - y0)
         });
-        let strokes: Vec<Stroke> = self.cursors.strokes().chain(self.stroke.as_deref().map(|points| self.stroke_of(points))).collect();
+        // An area of one texture is drawn below, from the texture's own picture.
+        let (areas, strokes): (Vec<Stroke>, Vec<Stroke>) = self.strokes().partition(Stroke::is_area);
         let area = strokes.iter().filter_map(|stroke| {
             let bounds = stroke.bounds(size)?;
             // What a fill reaches can depend on any pixel of the image.
             let part = if stroke.tool == 5 { bounds } else { overlap(bounds, damaged) };
             (!part.is_empty()).then_some(part)
         }).reduce(union);
-        let Some(area) = area else { return };
-        let before = image.region(area.x as usize, area.y as usize, area.w as usize, area.h as usize);
-        let mut patch = before.clone();
-        for stroke in &strokes { stroke.draw_on(&mut patch, area); }
-        patch.render_changes(&before, |px, py, width, c| shapes::fill_rect(fb,
-            x + (area.x + px as i32) * s, y + (area.y + py as i32) * s, width as i32 * s, s, rgb(c)));
+        if let Some(area) = area {
+            let before = image.region(area.x as usize, area.y as usize, area.w as usize, area.h as usize);
+            let mut patch = before.clone();
+            for stroke in &strokes { stroke.draw_on(&mut patch, area); }
+            let (mut fills, mut moving) = (Fills::default(), Vec::new());
+            patch.each_run(Some(&before), |run| {
+                fills.add(fb, Clip::new(x + (area.x + run.x as i32) * s, y + (area.y + run.y as i32) * s, run.width as i32 * s, s), run.color);
+                if run.material != 0 { moving.push(run); }
+            });
+            fills.draw(fb);
+            for (kind, mut parts) in living::parts(moving) {
+                for part in &mut parts { (part.x, part.y) = (part.x + area.x, part.y + area.y); }
+                self.living.draw(fb, kind, &parts, (x, y), s);
+            }
+        }
+        for stroke in areas {
+            let rows = stroke.area(size);
+            match kind(stroke.paint) {
+                Some(kind) => self.living.draw(fb, kind, &rows, (x, y), s),
+                None => self.living.draw_wall(fb, stroke.paint, &rows, (x, y), s),
+            }
+        }
+    }
+    /// The strokes in progress: the others', and then the user's own.
+    fn strokes(&self) -> impl Iterator<Item = Stroke<'_>> { self.cursors.strokes().chain(self.stroke.as_deref().map(|points| self.stroke_of(points))) }
+    /// The parts of the window that change by themselves: what moves on the image, in the strokes in
+    /// progress, and among the open textures.
+    pub(super) fn moving(&self) -> Vec<Clip> {
+        let (w, h) = self.window;
+        let (l, size) = (&self.layout, self.canvas().dimensions());
+        let view = clip(l.view(w as i32, h as i32));
+        let strokes = self.strokes().filter(|s| s.tool != 6 && kind(s.paint).is_some()).filter_map(|s| s.bounds(size));
+        let image = self.living.areas().iter().copied().chain(strokes).map(|r| overlap(clip(l.canvas_part(r.x, r.y, r.w, r.h)), view));
+        let swatches = self.panel.shows(Well::Texture).then(|| (0..TEXTURES.len()).filter(|&i| kind(self.swatch(i)).is_some()).map(|i| clip(l.textures[i])));
+        image.chain(swatches.into_iter().flatten()).filter(|r| !r.is_empty()).collect()
+    }
+    /// A texture's swatch: the texture in the color chosen.
+    fn swatch(&self, i: usize) -> Paint { Paint { texture: i as u8, color: self.color() } }
+    /// Have the pictures ready that this frame copies: what moves in the image, and what the
+    /// strokes in progress and the open textures paint with.
+    fn prepare_living(&mut self, changed: bool) -> Result<(), String> {
+        let canvas = self.canvas().clone();
+        let moves = self.living.follow(&canvas);
+        let size = canvas.dimensions();
+        let (mut kinds, mut walls) = (Vec::new(), Vec::new());
+        for stroke in self.strokes().filter(|s| s.tool != 6) {
+            if let Some(kind) = kind(stroke.paint) { kinds.push(kind); } else if stroke.is_area() {
+                walls.extend(stroke.bounds(size).map(|part| (stroke.paint, part)));
+            }
+        }
+        if self.panel.shows(Well::Texture) { kinds.extend((0..TEXTURES.len()).filter_map(|i| kind(self.swatch(i)))); }
+        // The well shows the texture chosen, still.
+        kinds.extend(kind(self.paint()));
+        self.living.keep(&kinds);
+        for &kind in &kinds { self.living.prepare(kind, false)?; }
+        if walls.is_empty() { self.living.drop_walls(); }
+        for (paint, part) in walls { self.living.prepare_wall(paint, part, size)?; }
+        if moves && (changed || self.shown != self.living.frame()) {
+            if let Some((_, picture)) = &mut self.canvas_surface { self.living.draw_canvas(picture)?; }
+            self.shown = self.living.frame();
+        }
+        Ok(())
+    }
+}
+/// The kind of a paint that moves.
+fn kind(paint: Paint) -> Option<Kind> {
+    let material = paint.material();
+    (material != 0).then(|| (material, materials::base(material, paint.color)))
+}
+/// The color that a texture's swatch lies on, which its smooth corners show.
+fn ground(paint: Paint) -> [u8; 3] { kind(paint).map_or(paint.color, |(_, base)| base) }
+/// A rectangle with round corners that shows a texture, pixel for pixel as the image would.
+fn textured(fb: &mut Surface, app: &App, r: Rect, radius: i32, paint: Paint, s: i32) {
+    if paint.texture == 0 { return; }
+    let parts = living::rounded(r.w / s, r.h / s, radius / s);
+    match kind(paint) {
+        Some(kind) => app.living.draw(fb, kind, &parts, (r.x, r.y), s),
+        None => {
+            let mut fills = Fills::default();
+            for part in parts { living::pattern(fb, &mut fills, paint, part, (r.x, r.y), s); }
+            fills.draw(fb);
+        }
     }
 }
 
@@ -91,9 +173,15 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     // would blit an untracked zero-filled tail into the window's buffer pool.
     let (width, height) = canvas.dimensions();
     if cached.as_ref().is_some_and(|(_,surface)|surface.width()!=width || surface.height()!=height) { cached=None; }
+    let draw = |surface: &mut Surface, previous: Option<&Canvas>| surface.batch(|fb| {
+        let mut fills = Fills::default();
+        let changed = canvas.each_run(previous, |run| fills.add(fb, Clip::new(run.x as i32, run.y as i32, run.width as i32, 1), run.color));
+        fills.draw(fb);
+        changed
+    });
+    let mut changed = true;
     if let Some((previous, surface)) = &mut cached {
-        let changed = surface.batch(|fb| canvas.render_changes(previous, |x, y, width, c|
-            shapes::fill_rect(fb, x as i32, y as i32, width as i32, 1, rgb(c))));
+        changed = draw(surface, Some(previous));
         if changed {
             surface.wait().map_err(|e| format!("canvas rendering: {e}"))?;
             previous.clone_from(canvas);
@@ -101,36 +189,44 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     } else {
         let mut surface = Surface::new(width, height, libgfx::surface::Format::BGRX)
             .map_err(|e| format!("canvas surface: {e}"))?;
-        surface.batch(|fb| canvas.render_runs(|x, y, width, c|
-            shapes::fill_rect(fb, x as i32, y as i32, width as i32, 1, rgb(c))));
+        draw(&mut surface, None);
         surface.wait().map_err(|e| format!("canvas rendering: {e}"))?;
         cached = Some((canvas.clone(), surface));
     }
     app.canvas_surface=cached;
+    app.prepare_living(changed)?;
     let color = app.color();
     // The palette's controls change only with a choice: retain them, as the picker is, so a
     // frame copies them once rather than drawing each button again.
     let c = l.controls();
-    let key = app.panel.controls(app.tool, app.size, color);
+    let key = app.panel.controls(app.tool, app.size, app.paint());
     if app.controls.as_ref().is_none_or(|(k, surface)| *k != key || surface.width() != c.w as usize || surface.height() != c.h as usize) {
         let mut surface = Surface::new(c.w as usize, c.h as usize, libgfx::surface::Format::BGRX)
             .map_err(|e| format!("palette surface: {e}"))?;
         let at = |r: Rect| Rect::new(r.x - c.x, r.y - c.y, r.w, r.h);
         surface.batch(|fb| {
             fb.clear(side);
-            for (r, text) in [(l.tools_header, "Tools"), (l.sizes_header, "Size"), (l.colors_header, "Color")] {
+            for (r, text) in [(l.tools_header, "Tools"), (l.sizes_header, "Size"), (l.colors_header, "Color"), (l.textures_header, "Texture")] {
                 let r = at(r);
                 draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
             }
             app.draw_controls(fb, theme);
-            let edge = match key.well() { (true, _) => accent, (_, true) => strong, _ => edge };
-            framed(fb, at(l.well), radius, line, rgb(color), edge);
+            let edge = |well| match key.well(well) { (true, _) => accent, (_, true) => strong, _ => edge };
+            framed(fb, at(l.well), radius, line, rgb(color), edge(Well::Color));
+            let r = at(l.texture_well);
+            framed(fb, r, radius, line, rgb(ground(app.paint())), edge(Well::Texture));
+            textured(fb, app, r.inset(line), radius - line, app.paint(), s);
         });
         surface.wait().map_err(|e| format!("palette rendering: {e}"))?;
         app.controls = Some((key, surface));
     }
-    if let Some(damage) = app.damage { fb.push_clip(damage); }
-    fb.batch(|fb| {
+    // The frame's parts: the damage of what happened, or more than one when something moves.
+    let mut frames: Vec<Option<Clip>> = std::mem::take(&mut app.living.frames).into_iter().map(Some).collect();
+    if frames.is_empty() { frames.push(app.damage); }
+    fb.batch(|fb| for damage in frames {
+    app.damage = damage;
+    if let Some(damage) = damage { fb.push_clip(damage); }
+    let seen = |r: Rect| damage.is_none_or(|d| !overlap(clip(r), d).is_empty());
     // The image sits on the chrome's empty-content backdrop; the palette continues the title bar.
     fb.clear(rgb(look.empty_content));
     let r = l.sidebar;
@@ -157,12 +253,32 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     app.draw_bars(fb, theme);
     // The status row names the image, then says what last happened to it.
     let r = l.status;
+    if seen(r) {
     let name = app.file.as_ref().and_then(|p| p.file_name()).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned());
     let name = app.fit_name(font.as_mut(), body, &name, theme);
     let name_w = draw_label(fb, font.as_mut(), body, &name, r.x, clip(r), strong);
     app.draw_status(fb, name_w, theme);
-    if app.panel.is_open() {
-        app.draw_popover(fb, theme);
+    }
+    if app.panel.is_open() { app.draw_popover(fb, theme); }
+    // One of the swatches: a rounded box round what `fill` draws in it, and the chosen one inside a
+    // ring, clear of it.
+    let swatch = |fb: &mut Surface, r: Rect, c: [u8; 3], (chosen, over): (bool, bool), fill: &dyn Fn(&mut Surface, Rect)| {
+        let edge = if over { strong } else { edge };
+        let inner = if chosen {
+            let by = (l.grid.gap * s / 2).max(line);
+            framed(fb, Rect::new(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by), small + by, by, theme.group.back, accent);
+            r.inset(line)
+        } else { r };
+        framed(fb, inner, small, line, rgb(c), edge);
+        fill(fb, inner.inset(line));
+    };
+    if app.panel.shows(Well::Texture) {
+        for (i, r) in l.textures.into_iter().enumerate().filter(|(_, r)| seen(*r)) {
+            let paint = app.swatch(i);
+            swatch(fb, r, ground(paint), (i == usize::from(app.texture), app.panel.over() == Some(i)), &|fb, r| textured(fb, app, r, small - line, paint, s));
+        }
+    }
+    if app.panel.shows(Well::Color) {
         libgfx::blit::blit(fb, &app.palette.as_ref().expect("picker rendered above").1, l.palette.x, l.palette.y);
         // A knob marks the hue on the bar, and one the shade in the square.
         knob(fb, l.hue_knob(app.hue), s, node::hsv_to_rgb(app.hue, 255, 255));
@@ -172,23 +288,13 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
             draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
         }
         let swatches = l.presets.iter().enumerate().map(|(i, r)| (*r, node::preset(i))).chain(l.recent.iter().copied().zip(app.recent));
-        for (i, (r, swatch)) in swatches.enumerate() {
-            let edge = if app.panel.over() == Some(i) { strong } else { edge };
-            if color == swatch {
-                // The chosen one stands inside a ring, clear of it.
-                let by = (l.grid.gap * s / 2).max(line);
-                framed(fb, Rect::new(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by), small + by, by, theme.group.back, accent);
-                framed(fb, Rect::new(r.x + line, r.y + line, r.w - 2 * line, r.h - 2 * line), small, line, rgb(swatch), edge);
-            } else {
-                framed(fb, r, small, line, rgb(swatch), edge);
-            }
-        }
+        for (i, (r, c)) in swatches.enumerate() { swatch(fb, r, c, (color == c, app.panel.over() == Some(i)), &|_, _| {}); }
     }
     app.draw_tooltip(fb, theme);
     menu.draw(fb, theme);
     if let Some(picker) = &app.picker { picker.draw(fb, theme); }
     app.draw_modal(fb, theme);
+    if damage.is_some() { fb.pop_clip(); }
     });
-    if app.damage.is_some() { fb.pop_clip(); }
     Ok(())
 }

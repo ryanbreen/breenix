@@ -11,25 +11,21 @@ import sys
 import tempfile
 import unittest
 from gt710_gr_live_unwind_test import item
-from guskit_layout_test import LABEL_SIZE, ROOT, source, strokes
+from guskit_layout_test import LABEL_SIZE, ROOT, drawing, source
 
 
 class MotionWork(unittest.TestCase):
     def test_each_brush_motion_is_bounded_by_its_damage(self):
         app = source('userspace/programs/src/guskit.rs')
         code = (ROOT / 'tests/fixtures/guskit_layout.rs').read_text().split('fn sample(')[0]
-        start = code.index('#[derive(Clone)] struct Canvas;')
-        end = code.index('struct Model', start)
-        code = code[:start] + 'use canvas::{Canvas, Point, Radius};\nmod canvas {\n' + source('userspace/programs/src/guskit/canvas.rs') + '\n}\n' + code[end:]
-        code = code.replace('type Point=(i32,i32);', '')
         code = code.replace('mod breengel { pub mod tree { pub use libbui::tree::*; } }', '')
-        code = code.replace('fn canvas(&self)->&Canvas {&Canvas}', 'fn canvas(&self)->&Canvas {&self.image}')
-        code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, image: Canvas, damage: Option<Clip>,')
+        code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,')
+        code = drawing(code, app)
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['stroke_bounds', 'content_damage'] if f'fn {name}(' in app))
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')))
-        code = strokes(code, app) + LABEL_SIZE
+        code += LABEL_SIZE + 'use canvas::Radius;'
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'union']))
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
@@ -61,7 +57,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
     for scale in [1,2] {
         let mut app=App {width:200,height:120,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
             palette:None,controls:None,panel:panel::Panel::new(&Layout::new(scale,800*scale,600*scale)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
-            file:None,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None};
+            file:None,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None,texture:0,living:Default::default(),shown:0};
         let mut fb=Surface::new(800*scale as usize,600*scale as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
         render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
         let original=fb.pixels.clone();
@@ -102,7 +98,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
     let _guard=TEST_LOCK.lock().unwrap();
     let mut app=App {width:1148,height:454,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,panel:panel::Panel::new(&Layout::new(2,2296,1260)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,asking:None,session_dialog:None,message:String::new(),cursors:Cursors,tree_stale:true,
-        file:None,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None};
+        file:None,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None,texture:0,living:Default::default(),shown:0};
     let mut fb=Surface::new(2296,1260,libgfx::surface::Format::BGRX).unwrap();fb.scale=2;
     render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
     let original=fb.pixels.clone();

@@ -43,3 +43,59 @@ fn malformed_and_unknown_formats_are_rejected() {
     }
     assert!(files::encode("x.gif", &Canvas::new(2, 2), 2, 2).is_err());
 }
+
+fn lava_and_slime() -> Canvas {
+    use canvas::textures::Paint;
+    let mut canvas = Canvas::new(90, 50);
+    canvas.textured(4, &[(20, 25), (35, 25)], 2, Paint { texture: 9, color: [7; 3] });
+    canvas.textured(1, &[(50, 10), (88, 45)], 5, Paint { texture: 10, color: [250, 240, 30] });
+    canvas.textured(3, &[(60, 2), (80, 12)], 5, Paint { texture: 4, color: [180, 60, 40] });
+    canvas
+}
+
+#[test]
+fn a_png_brings_the_movement_back_and_every_other_program_sees_a_picture() {
+    let canvas = lava_and_slime();
+    let png = files::encode("x.png", &canvas, 90, 50).unwrap();
+    assert!(files::decode("x.png", &png, 0, 0).unwrap().0.same(&canvas));
+    // An opener that crops it, or shows it on a larger canvas, takes the layer along.
+    let (larger, _) = files::decode("x.png", &png, 100, 60).unwrap();
+    assert_eq!(larger.region(0, 0, 90, 50).materials(), canvas.materials());
+    // Without the chunk it is the still picture, as a BMP is.
+    let still = canvas.still();
+    assert!(still != canvas.pixels() && libimg::png::decode(&png).unwrap().pixels.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).eq(still.iter().copied()));
+    let (bmp, _) = files::decode("x.bmp", &files::encode("x.bmp", &canvas, 90, 50).unwrap(), 0, 0).unwrap();
+    assert!(bmp.materials().is_none() && bmp.pixels() == still);
+}
+
+#[test]
+fn a_damaged_chunk_is_left_out_and_the_still_picture_opens() {
+    let canvas = lava_and_slime();
+    let png = files::encode("x.png", &canvas, 90, 50).unwrap();
+    let at = png.windows(4).position(|w| w == b"gkMT").unwrap();
+    let length = u32::from_be_bytes(png[at - 4..at].try_into().unwrap()) as usize;
+    // The file with another chunk of ours, which has the right checksum.
+    let with = |body: Vec<u8>| {
+        let chunk = [b"gkMT".to_vec(), body].concat();
+        [&png[..at - 4], &(chunk.len() as u32 - 4).to_be_bytes(), &chunk, &libimg::crc::crc32(&chunk).to_be_bytes(), &png[at + 4 + length + 4..]].concat()
+    };
+    let body = png[at + 4..at + 4 + length].to_vec();
+    assert!(files::decode("x.png", &with(body.clone()), 0, 0).unwrap().0.same(&canvas));
+    let changed = |i: usize, to: u8| { let mut b = body.clone(); b[i] = to; b };
+    let mut bad = vec![
+        with(Vec::new()), with(changed(0, 2)), with(changed(4, 91)), with(changed(12, body[12] ^ 1)),
+        // The first run: a number that is no material, and one with more pixels than there are.
+        with(changed(13, 77)), with(changed(14, 255)), with(changed(17, 0)),
+        with(body[..length - 3].to_vec()), with([body.clone(), vec![0, 0, 0, 0, 1]].concat()),
+    ];
+    // Damage on the disk, which its checksum shows.
+    let mut torn = png.clone();
+    torn[at + 30] ^= 8;
+    bad.push(torn);
+    for (i, file) in bad.into_iter().enumerate() {
+        let opened = files::decode("x.png", &file, 0, 0).unwrap_or_else(|e| panic!("{i}: {e}")).0;
+        assert!(opened.materials().is_none() && opened.pixels() == canvas.still(), "{i}");
+    }
+    // A file cut off anywhere is refused or opens, and never panics.
+    for end in (0..png.len()).step_by(7) { let _ = files::decode("x.png", &png[..end], 0, 0); }
+}

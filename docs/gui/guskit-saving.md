@@ -35,6 +35,9 @@ unsaved changes. When that happens after the old drawing was renamed, the messag
 
 A version keeps its name's characters except those a share or a Mac refuses, which become "-".
 
+A PNG keeps lava and slime moving, and a BMP keeps them as a still picture
+([Textures in Gus Kit](guskit-textures.md)).
+
 ## A drawing nobody saved
 
 While a drawing has unsaved changes, a copy goes to "Gus Kit Versions" in the home folder, at once and then at

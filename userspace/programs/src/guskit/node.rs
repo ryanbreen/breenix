@@ -27,6 +27,17 @@ pub fn status(bounds: [i64; 4], s: &Status<'_>) -> Node {
 pub fn well(bounds: [i64; 4], color: [u8; 3], open: bool) -> Node {
     node("color-well", Role::Button, bounds, json!({"color":color,"open":open}))
 }
+/// The texture well, which opens the textures.
+pub fn texture_well(bounds: [i64; 4], texture: &str, open: bool) -> Node {
+    node("texture-well", Role::Button, bounds, json!({"texture":texture,"open":open}))
+}
+/// The swatch of a texture, `texture-` and its number.
+pub fn texture(bounds: [i64; 4], number: usize, name: &str, chosen: bool) -> Node {
+    let mut n = node(&format!("texture-{number}"), Role::Button, bounds, Value::Null);
+    n.name = name.into();
+    if chosen { n.flags.push(Flag::Selected); }
+    n
+}
 /// The sixteen preset colours: four greys from black to white, then twelve hues at full
 /// saturation, thirty degrees apart.
 pub fn preset(index: usize) -> [u8; 3] {

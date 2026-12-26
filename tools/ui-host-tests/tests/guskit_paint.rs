@@ -7,7 +7,7 @@ use std::cell::Cell;
 #[allow(dead_code)] // The painter uses pixel regions and runs, beside the app's editing API.
 #[path = "../../../userspace/programs/src/guskit/canvas.rs"]
 mod canvas;
-use canvas::{Canvas, Point};
+use canvas::{textures::Paint, Canvas, Point};
 
 #[allow(dead_code)] // The host exercises scale-one painting, not window creation.
 #[path = "../../../userspace/programs/src/guskit/dimensions.rs"]
@@ -22,7 +22,7 @@ use layout::Layout;
 #[allow(dead_code)] // Painting reads the palette's state; the toolkit draws its buttons.
 #[path = "../../../userspace/programs/src/guskit/panel.rs"]
 mod panel;
-use panel::Panel;
+use panel::{Panel, Well};
 #[path = "../../../userspace/programs/src/guskit/stroke.rs"]
 mod stroke;
 #[allow(dead_code)] // A session's messages move the pointers; the app sends them.
@@ -31,6 +31,9 @@ mod collab;
 #[allow(dead_code)] // The app sends its own presence and measures again in a new font.
 #[path = "../../../userspace/programs/src/guskit/cursors.rs"]
 mod cursors;
+#[allow(dead_code)] // The app's loop asks for the time of the next moment.
+#[path = "../../../userspace/programs/src/guskit/living.rs"]
+mod living;
 #[allow(dead_code)] // The app's own damage asks where its stroke lies.
 #[path = "../../../userspace/programs/src/guskit/paint.rs"]
 mod paint;
@@ -41,6 +44,8 @@ thread_local! {
     static PIXELS: Cell<usize> = const { Cell::new(0) };
 }
 
+/// What a transparent pixel holds here, a color that nothing in these tests has.
+const CLEAR: Color = Color::rgb(251, 1, 254);
 struct Surface {
     width: usize,
     height: usize,
@@ -155,6 +160,25 @@ mod libgfx {
                 }
             }
         }
+
+        pub fn blit_over(dst: &mut Surface, src: &Surface, x: i32, y: i32) {
+            PRIMITIVES.with(|n| n.set(n.get() + 1));
+            for (i, &color) in src.pixels.iter().enumerate().filter(|(_, c)| **c != crate::CLEAR) {
+                dst.store(x + (i % src.width) as i32, y + (i / src.width) as i32, color);
+            }
+        }
+
+        pub fn blit_parts(dst: &mut Surface, src: &Surface, parts: &[(crate::Clip, (i32, i32))], n: i32) {
+            PRIMITIVES.with(|n| n.set(n.get() + 1));
+            for &(r, (sx, sy)) in parts {
+                for y in r.y..r.y + r.h {
+                    for x in r.x..r.x + r.w {
+                        let (px, py) = (sx + (x - r.x) / n, sy + (y - r.y) / n);
+                        dst.store(x, y, src.pixels[py as usize * src.width + px as usize]);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -166,7 +190,7 @@ fn chrome() -> &'static look::Look {
 }
 
 mod shapes {
-    use super::{Color, Surface, PRIMITIVES};
+    use super::{Clip, Color, Surface, PRIMITIVES};
 
     pub fn fill_rect(surface: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color) {
         PRIMITIVES.with(|n| n.set(n.get() + 1));
@@ -176,6 +200,12 @@ mod shapes {
             }
         }
     }
+
+    pub fn fill_rects(surface: &mut Surface, rects: &[Clip], color: Color) {
+        for r in rects { fill_rect(surface, r.x, r.y, r.w, r.h, color); }
+    }
+
+    pub fn clear_rects(surface: &mut Surface, rects: &[Clip]) { fill_rects(surface, rects, super::CLEAR); }
 
     #[allow(clippy::too_many_arguments)]
     pub fn shade_rounded(surface: &mut Surface, x: i32, y: i32, w: i32, h: i32, _: i32, _: [i32; 4], color: Color, _: u8) {
@@ -231,6 +261,10 @@ struct App {
     selected_color: Option<[u8; 3]>,
     recent: [[u8; 3]; 8],
     image: Canvas,
+    texture: u8,
+    living: living::Living,
+    shown: u32,
+    window: (u32, u32),
     stroke: Option<Vec<Point>>,
     palette: Option<(u16, Surface)>,
     controls: Option<(panel::Controls, Surface)>,
@@ -256,6 +290,10 @@ impl App {
             selected_color: None,
             recent: [[0; 3]; 8],
             image,
+            texture: 0,
+            living: living::Living::default(),
+            shown: 0,
+            window: (window_size().0 as u32, window_size().1 as u32),
             stroke: None,
             palette: None,
             controls: None,
@@ -356,7 +394,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
 #[test]
 fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
     let mut app = App::new(Canvas::new(WIDTH, HEIGHT));
-    app.panel.open(&app.layout, Theme::active());
+    app.panel.open(Well::Color, &app.layout, Theme::active());
     let mut surface = window();
     assert!(app.palette.is_none());
 
@@ -447,7 +485,7 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     let start = Instant::now();
     let mut kept = window();
     render(&mut kept, &mut app);
-    let blue = |at, points: &[(i16, i16)], tool| Presence { at, tool, size: 2, color: [0, 0, 255], points: points.to_vec() };
+    let blue = |at, points: &[(i16, i16)], tool| Presence { at, tool, size: 2, color: [0, 0, 255], texture: 0, points: points.to_vec() };
     let corner = Some((799, 423));
     // When it comes, what it says, and whether a frame then changes something.
     let news = [
@@ -496,4 +534,82 @@ fn another_s_pointer_and_stroke_redraw_what_they_cover_and_rest_when_still() {
     render(&mut kept, &mut app);
     assert_canvas(&kept, app.canvas());
     assert!(host.model.peer.log().is_empty() && host.model.canvas.pixels() == app.canvas().pixels());
+}
+
+#[test]
+fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
+    use std::time::{Duration, Instant};
+    let brick = Paint { texture: 4, color: [180, 60, 40] };
+    let slime = Paint { texture: 10, color: [60, 200, 80] };
+    let mut image = Canvas::new(WIDTH, HEIGHT);
+    image.textured(3, &[(300, 20), (500, 200)], 2, brick);
+    let mut app = App::new(image);
+    app.texture = 9;
+    let start = Instant::now();
+    let mut kept = window();
+    render(&mut kept, &mut app);
+    assert!(app.moving().is_empty() && !app.living.away(start, || false), "a still canvas asks for no frame");
+    // An area of a texture under the pointer, then lava on the canvas, then both.
+    let wall = Some(vec![(100, 100), (240, 330)]);
+    for (step, (image, stroke, tool, texture)) in [
+        (None, wall.clone(), 3, 5), (None, Some(vec![(100, 100), (90, 150)]), 4, 8), (None, wall.clone(), 3, 9), (None, wall, 1, 10),
+        (Some(slime), None, 1, 9), (Some(Paint { texture: 9, ..slime }), Some(vec![(280, 180), (420, 260)]), 1, 10), (None, Some(vec![(420, 210)]), 6, 9),
+    ].into_iter().enumerate() {
+        if let Some(paint) = image { app.image.textured(4, &[(420, 210), (520, 210)], 2, paint); }
+        (app.stroke, app.tool, app.texture, app.size) = (stroke, tool, texture, 2);
+        app.damage = None;
+        app.living.advance(start + Duration::from_secs(step as u64));
+        render(&mut kept, &mut app);
+        let shown = kept.pixels.clone();
+        let moving = app.moving();
+        assert_eq!(moving.is_empty(), texture < 9, "step {step}");
+        if moving.is_empty() { continue; }
+        // The next moment: a frame of only what moves is the frame of everything.
+        assert!(app.living.advance(start + Duration::from_millis(step as u64 * 1000 + 500)));
+        app.living.frames = living::cover(moving, 4);
+        render(&mut kept, &mut app);
+        let mut whole = window();
+        app.damage = None;
+        render(&mut whole, &mut app);
+        assert!(kept.pixels == whole.pixels, "step {step}: a frame of what moves misses a change");
+        assert!(kept.pixels != shown, "step {step}: nothing moved");
+    }
+    // Lava and slime in many pieces, one across the other, show just what they do drawn piece by piece.
+    let mut image = Canvas::new(WIDTH, HEIGHT);
+    image.textured(3, &[(20, 20), (400, 300)], 2, Paint { texture: 9, ..slime });
+    image.textured(3, &[(300, 120), (700, 400)], 2, slime);
+    for y in 0..9 { image.textured(1, &[(30, 30 + y * 40), (690, 60 + y * 40)], 5, Paint { texture: 1, color: [30, 90, 220] }); }
+    let mut living = living::Living::default();
+    living.advance(start);
+    for moment in [0, 700, 1900] {
+        living.advance(start + Duration::from_millis(moment));
+        let mut picture = Surface::new(WIDTH, HEIGHT, libgfx::surface::Format::BGRX).unwrap();
+        image.each_run(None, |run| shapes::fill_rect(&mut picture, run.x as i32, run.y as i32, run.width as i32, 1, Color::rgb(run.color[0], run.color[1], run.color[2])));
+        let mut expected = picture.pixels.clone();
+        for (number, color) in [(1, None), (2, Some(slime.color))] {
+            let material = canvas::materials::of(number).unwrap();
+            let (side, levels) = (material.side as usize, material.tile()(living.frame()));
+            let mut pieces = 0;
+            image.living_runs(|run| if run.material == number {
+                pieces += 1;
+                assert!(color.is_none_or(|c| c == run.color));
+                for x in run.x..run.x + run.width {
+                    let c = material.shade(levels[run.y % side * side + x % side], run.color);
+                    expected[run.y * WIDTH + x] = Color::rgb(c[0], c[1], c[2]);
+                }
+            });
+            assert!(pieces > 1000, "{pieces}");
+        }
+        assert!(living.follow(&image));
+        living.draw_canvas(&mut picture).unwrap();
+        assert!(picture.pixels == expected, "at {moment} ms");
+    }
+    // The picture drawn over the canvas is the one that the release draws on it.
+    for (tool, texture) in [1, 3, 4].into_iter().flat_map(|tool| (1..9).map(move |texture| (tool, texture))) {
+        (app.tool, app.texture, app.stroke, app.damage) = (tool, texture, Some(vec![(620, 60), (700, 90), (660, 120)]), None);
+        app.image = Canvas::new(WIDTH, HEIGHT);
+        render(&mut kept, &mut app);
+        let expected = app.canvas().preview(app.stroke.as_ref().unwrap(), |canvas, points| app.draw_stroke(canvas, points));
+        assert_canvas(&kept, &expected);
+    }
 }

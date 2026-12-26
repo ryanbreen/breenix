@@ -1,18 +1,36 @@
 //! A stroke that is being drawn, the user's own or somebody else's: the part of the image it
 //! covers, and its pixels.
-use super::{canvas::{Canvas, Point, Radius}, layout::BRUSH_RADII, Clip};
+use super::{canvas::{area, textures::Paint, Canvas, Point, Radius}, layout::BRUSH_RADII, Clip};
 
 #[derive(Clone, Copy)]
 pub struct Stroke<'a> {
     pub tool: usize,
     pub size: usize,
-    pub color: [u8; 3],
+    pub paint: Paint,
     pub points: &'a [Point],
 }
 impl Stroke<'_> {
     /// Whether it is a path through its points, not a shape between two of them.
     fn freehand(&self) -> bool { matches!(self.tool, 0 | 1 | 6) }
-    fn radius(&self) -> i32 { if matches!(self.tool, 1 | 6) { BRUSH_RADII[self.size] } else { 0 } }
+    /// Whether it is an area that one texture covers, which is drawn on the screen as a whole.
+    pub fn is_area(&self) -> bool { self.textured() && matches!(self.tool, 3 | 4) }
+    /// The rows of that area, in the image's pixels.
+    pub fn area(&self, size: (usize, usize)) -> Vec<Clip> {
+        let (Some(&first), Some(&last)) = (self.points.first(), self.points.last()) else { return Vec::new() };
+        area(self.tool as u8, first, last, size).into_iter().map(|(y, x)| Clip::new(x.start, y, x.end - x.start, 1)).collect()
+    }
+    /// Whether it is drawn with a texture, which the eraser never is.
+    fn textured(&self) -> bool { !self.paint.is_plain() && self.tool != 6 }
+    /// How far from its points it paints.
+    fn radius(&self) -> i32 {
+        match self.tool {
+            6 => BRUSH_RADII[self.size],
+            // A texture widens the pen and the line (`Canvas::textured`), and spray paint every stroke.
+            0..=2 if self.textured() => self.paint.reach(BRUSH_RADII[if self.tool == 0 { 0 } else { self.size }]),
+            1 => BRUSH_RADII[self.size],
+            _ => 0,
+        }
+    }
 
     /// The part of an image of that size that it can change.
     pub fn bounds(&self, (width, height): (usize, usize)) -> Option<Clip> {
@@ -36,11 +54,13 @@ impl Stroke<'_> {
 
     pub fn draw(&self, image: &mut Canvas) {
         let (Some(&first), Some(&last)) = (self.points.first(), self.points.last()) else { return };
+        if self.textured() { return image.textured(self.tool as u8, self.points, BRUSH_RADII[self.size], self.paint); }
+        let color = self.paint.color;
         let radius = match self.size { 0 => Radius::Small, 1 => Radius::Medium, _ => Radius::Large };
         match self.tool {
-            0 => image.pencil(self.points, self.color), 1 => image.brush(self.points, radius, self.color),
-            2 => image.line(first, last, self.color), 3 => image.rectangle(first, last, self.color),
-            4 => image.circle(first, last, self.color), 5 => image.fill(first, self.color),
+            0 => image.pencil(self.points, color), 1 => image.brush(self.points, radius, color),
+            2 => image.line(first, last, color), 3 => image.rectangle(first, last, color),
+            4 => image.circle(first, last, color), 5 => image.fill(first, color),
             _ => image.erase(self.points, radius),
         }
     }
@@ -62,7 +82,7 @@ impl Stroke<'_> {
 
     /// The part of an image of that size that differs once `next` takes its place.
     pub fn change(&self, next: &Stroke<'_>, size: (usize, usize)) -> Option<Clip> {
-        let same = (self.tool, self.size, self.color) == (next.tool, next.size, next.color);
+        let same = (self.tool, self.size, self.paint) == (next.tool, next.size, next.paint);
         let kept = if same { self.points.iter().zip(next.points).take_while(|(a, b)| a == b).count() } else { 0 };
         if kept == self.points.len() && kept == next.points.len() { return None; }
         // A path that goes on differs from its last common point.

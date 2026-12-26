@@ -19,6 +19,14 @@ mod libgfx {
             }}}}
         }
 
+        /// No material here is in as many pieces as take a veil.
+        pub fn blit_over(_: &mut super::super::Surface, _: &super::super::Surface, _: i32, _: i32) { unreachable!() }
+        pub fn blit_parts(dst: &mut super::super::Surface, src: &super::super::Surface, parts: &[(super::super::Clip,(i32,i32))], n:i32) {
+            for &(r,(sx,sy)) in parts {
+                dst.rects.push([r.x as i64,r.y as i64,r.w as i64,r.h as i64]);
+                for y in 0..r.h {for x in 0..r.w {dst.put_pixel((r.x+x) as usize,(r.y+y) as usize,src.pixels[(sy+y/n) as usize*src.width+(sx+x/n) as usize])}}
+            }
+        }
         pub fn blit(dst: &mut super::super::Surface, src: &super::super::Surface, x: i32, y: i32) {
             dst.rects.push([x as i64, y as i64, src.width as i64, src.height as i64]);
             for sy in 0..src.height { for sx in 0..src.width {
@@ -53,6 +61,8 @@ impl Surface {
     fn pop_clip(&mut self) {self.clips.pop();}
 }
 mod shapes {
+    pub fn clear_rects(_:&mut super::Surface,_:&[super::Clip]) { unreachable!() }
+    pub fn fill_rects(f:&mut super::Surface,rects:&[super::Clip],c:super::Color) {for r in rects {fill_rect(f,r.x,r.y,r.w,r.h,c)}}
     pub fn fill_rect(f:&mut super::Surface,x:i32,y:i32,w:i32,h:i32,c:super::Color) {
         f.rects.push([x as i64,y as i64,w as i64,h as i64]);
         for py in y.max(0)..(y+h).min(f.height as i32) {for px in x.max(0)..(x+w).min(f.width as i32) {f.pixels[py as usize*f.width+px as usize]=c}}
@@ -112,15 +122,8 @@ impl SessionDialog {
     }
 }
 mod unsaved { pub struct Question {pub dialog:libbui::widget::dialog::Dialog} impl Question {pub fn shown(&self)->bool {true}} }
-#[derive(Clone)] struct Canvas;
-impl Canvas {
-    fn dimensions(&self)->(usize,usize) {(200,120)}
-    fn region(&self,_:usize,_:usize,_:usize,_:usize)->Self {Self}
-    fn preview(&self,p:&[(i32,i32)],f:impl FnOnce(&mut Self,&[(i32,i32)]))->Self {let mut c=Self;f(&mut c,p);c}
-    fn render_runs(&self,_:impl FnMut(usize,usize,usize,[u8;3])) {}
-    fn render_changes(&self,_:&Self,_:impl FnMut(usize,usize,usize,[u8;3]))->bool {false}
-    fn digest(&self)->[u8;32] {[0;32]}
-}
+// CANVAS_MODULE
+use canvas::Canvas;
 struct Model {name:String,state:String}
 impl node::Collaboration for Model {fn collab_value(&self)->serde_json::Value {serde_json::Value::Null}}
 struct Core {model:Model}
@@ -129,9 +132,10 @@ struct Session {core:Core}
 struct Cursors;
 impl Cursors {
     fn draw(&self,_:&mut Surface,_:&Canvas,_:impl FnMut(&mut Surface,&str,i32,Clip,Color)) {}
-    // CURSOR_METHODS
+    fn strokes(&self)->impl Iterator<Item=Stroke<'_>> {std::iter::empty()}
 }
 struct App {
+    image:Canvas,texture:u8,living:living::Living,shown:u32,
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
     controls:Option<(panel::Controls,Surface)>, panel:panel::Panel, window:(u32,u32),
@@ -140,10 +144,9 @@ struct App {
     file:Option<PathBuf>,cursors:Cursors,tree_stale:bool,
     // APP_LAYOUT_FIELD
 }
-type Point=(i32,i32);
+type Point=canvas::Point;
 impl App {
-    fn canvas(&self)->&Canvas {&Canvas}
-    fn draw_strokes(&self,_:&mut Surface,_:(i32,i32)) {}
+    fn canvas(&self)->&Canvas {&self.image}
     fn status(&self)->&str {&self.message}
     fn color(&self)->[u8;3] {self.selected_color.unwrap_or_else(||node::hsv_to_rgb(self.hue,self.sat,self.val))}
     fn undo_depth(&self)->usize {0}
@@ -176,7 +179,7 @@ mod node {
 // PANEL_MODULE
 // PRODUCTION
 fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
-    let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
+    let mut app=App {image:Canvas::new(200,120),texture:0,living:Default::default(),shown:0,width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,panel:opened(scale),window:(800*scale,600*scale),canvas_surface:None,picker:None,asking:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
         session_dialog:Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").with_form(session_form()).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())}),
         message:"Ready".into(),file:None,cursors:Cursors,tree_stale:true,
@@ -200,7 +203,7 @@ use panel::Choice;
 /// The well's popover, open as a click opens it.
 fn opened(scale:u32)->panel::Panel {
     let l=Layout::new(scale,800*scale,600*scale);
-    let mut p=panel::Panel::new(&l);p.open(&l,Theme::active());p
+    let mut p=panel::Panel::new(&l);p.open(panel::Well::Color,&l,Theme::active());p
 }
 /// A press and its release at a device pixel, as the app's events bring them to its palette.
 fn click(app:&mut App,x:i32,y:i32) {
