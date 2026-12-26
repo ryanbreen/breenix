@@ -884,8 +884,10 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
     image.shape(&canvas::shape::Shape::new(3, canvas::shape::Style::Filled, 1, &[(300, 120), (700, 400)]), slime);
     for y in 0..9 { image.stroke(&[(30, 30 + y * 40), (690, 60 + y * 40)], 11, Paint { texture: 1, color: [30, 90, 220] }); }
     let mut app = App::new(Drawing::on_paper(&image));
-    app.living.advance(start);
     for moment in [0, 700, 1900] {
+        // Without the pictures of the moments before, which a frame can show until it has the ones of this moment.
+        app.living = living::Living::default();
+        app.living.advance(start);
         app.living.advance(start + Duration::from_millis(moment));
         let mut expected = vec![Color::WHITE; WIDTH * HEIGHT];
         image.each_run(None, |run| expected[run.y * WIDTH + run.x..][..run.width].fill(Color::rgb(run.color[0], run.color[1], run.color[2])));
@@ -903,8 +905,8 @@ fn only_what_moves_asks_for_frames_and_each_shows_all_of_it() {
             });
             assert!(pieces > 1000, "{pieces}");
         }
-        // A frame draws only some blocks of a picture that it needs for the first time.
-        for _ in 0..5 { app.damage = None; render(&mut kept, &mut app); }
+        app.damage = None;
+        render(&mut kept, &mut app);
         let r = app.view.window;
         assert!((0..HEIGHT).all(|y| kept.pixels[(r.y as usize + y) * kept.width + r.x as usize..][..WIDTH] == expected[y * WIDTH..][..WIDTH]), "at {moment} ms");
     }

@@ -360,6 +360,8 @@ impl App {
     fn start_over(&mut self) {
         (self.screen, self.controls, self.palette) = Default::default();
         self.living.yield_room();
+        // Their memory is free when the work that is under way is done, and what comes after that waits for all of it.
+        if let Ok(mut last) = Surface::new(1, 1, libgfx::surface::Format::BGRX) { last.clear(Color::rgb(0, 0, 0)); let _ = last.wait(); }
     }
     /// Take in what the drawing and the hands have come to.
     fn bring_up(&mut self) {
@@ -1690,19 +1692,6 @@ fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliv
     }
     handled
 }
-/// Whether nobody can see the window: it is minimized, or another one of this user's lies over all of
-/// it.
-fn out_of_sight(id: u64) -> bool {
-    use libbreenix::window::{abi::{win_flags, Plain, WinInfo}, list};
-    let mut all = [WinInfo::ZERO; 64];
-    let Ok(count) = list(&mut all) else { return false };
-    let all = &all[..count.min(all.len())];
-    let Some(own) = all.iter().find(|w| w.id == id) else { return false };
-    let shows = |w: &WinInfo| w.flags & win_flags::VISIBLE != 0 && w.flags & win_flags::MINIMIZED == 0;
-    let covers = |w: &WinInfo| w.x <= own.x && w.y <= own.y && i64::from(w.x) + i64::from(w.width) >= i64::from(own.x) + i64::from(own.width)
-        && i64::from(w.y) + i64::from(w.height) >= i64::from(own.y) + i64::from(own.height);
-    !shows(own) || all.iter().any(|w| w.id != id && shows(w) && w.z > own.z && covers(w))
-}
 /// Draw what changed, if anything did (`redraw`), with the parts of the window where the drawing did, and what moves once
 /// its next moment is due.
 fn present_frame(win: &mut Window, app: &mut App, menu: &MenuBar,
@@ -1795,7 +1784,7 @@ fn main() {
         let (shown, trouble) = match app.show() { Ok(parts) => (parts, None), Err(e) => (Vec::new(), Some(e)) };
         app.tree_stale |= !shown.is_empty();
         let (living, wobbles) = (!app.moving().is_empty(), app.jiggle.busy());
-        let moves = (living || wobbles) && !app.living.away(now, || out_of_sight(win.id()));
+        let moves = (living || wobbles) && !app.living.away(now, || win.hidden());
         let due = living && app.living.due(now) || app.jiggle.wake(now).is_some_and(|wait| wait.is_zero());
         let presentation_failed = if redraw || !shown.is_empty() || trouble.is_some() || moves && due {
             match trouble.map_or_else(|| present_frame(&mut win, &mut app, &menu, &mut font, font_size, redraw, shown), Err) {
