@@ -10,7 +10,7 @@ pub(crate) const WINDOWS: &[Case] = &[
     pictured!("title-utf8", "A UTF-8 title is stored and listed byte for byte", windows_title_utf8),
     pictured!("title-change", "Setting a new title updates the listing", windows_title_change),
     pictured!("size-zero", "A zero width or height fails with EINVAL", windows_size_zero),
-    pictured!("size-too-big", "A dimension over 4,096 fails with EINVAL", windows_size_too_big),
+    pictured!("size-too-big", "A dimension over 8,192 fails with EINVAL", windows_size_too_big),
     pictured!("limit", "The seventeenth window fails with the contract's errno, and the first sixteen are unaffected", windows_limit),
     pictured!("multi-window", "One process creates and draws four windows independently", windows_multi_window),
     pictured!("destroy", "Destroy removes the window, revokes GPU target handles and releases backing", windows_destroy),
@@ -172,11 +172,11 @@ fn windows_size_zero() -> CaseResult {
 
 fn windows_size_too_big() -> CaseResult {
     interface()?;
-    for (w, h) in [(4097, 10), (10, 4097), (u32::MAX, 1)] {
+    for (w, h) in [(8193, 10), (10, 8193), (u32::MAX, 1)] {
         want_errno(create_errno(w, h), EINVAL, "17.2", &format!("CREATE {w}x{h}"))?;
     }
-    want_ok(create_errno(4096, 1), "17.2", "CREATE 4096x1, the largest width")?;
-    want_ok(create_errno(1, 4096), "17.2", "CREATE 1x4096, the largest height").map(|_| ())
+    want_ok(create_errno(8192, 1), "17.2", "CREATE 8192x1, the largest width")?;
+    want_ok(create_errno(1, 8192), "17.2", "CREATE 1x8192, the largest height").map(|_| ())
 }
 
 fn windows_limit() -> CaseResult {

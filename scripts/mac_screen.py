@@ -17,7 +17,7 @@ def resolution(width, height, scale):
     """WIDTHxHEIGHT@SCALE for a guest that has a pixel for each of the screen's in an area of that many points.
 
     None for a scale that Breenix does not draw at, or an area too small for its desktop."""
-    if scale not in (1, 2) or width < 640 or height < 480:
+    if scale not in (1, 2) or width < 640 or height < 512:
         return None
     return f'{int(width) * int(scale)}x{int(height) * int(scale)}@{int(scale)}'
 

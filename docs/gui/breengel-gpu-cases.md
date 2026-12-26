@@ -529,7 +529,7 @@ source/runner integrity only; this contract-only PR has no boot or GPU acceptanc
 | `events/after-destroy` | kept | unchanged | gpu.md 2.2 events Keep row |
 | `events/abi-layout` | kept | unchanged | gpu.md 2.2 events Keep row |
 | `events/no-overloaded-fields` | kept | unchanged | gpu.md 2.2 events Keep row |
-| `events/malformed-write` | changed | gpu-apps | B41: kind 16 replaces 15 as the unknown kind; a `ResizeRequested` outside 1 to 4,096 is EINVAL. |
+| `events/malformed-write` | changed | gpu-apps | B41: kind 16 replaces 15 as the unknown kind; a `ResizeRequested` outside 1 to 8,192 is EINVAL. |
 | `scanout/mode-set` | changed | gpu-display | gpu.md 2.2 scanout GPU-only row |
 | `scanout/device-path` | changed | gpu-display | gpu.md 2.2 scanout GPU-only row |
 | `scanout/changing-scene` | changed | gpu-display | B8: reported-mode allocation, indexing and full destination comparison; retain the case property. |

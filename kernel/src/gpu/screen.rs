@@ -106,7 +106,7 @@ impl Target {
             return Ok(());
         }
         let pages = &self.pages;
-        let pitch = self.mode.width as usize * 4;
+        let pitch = pitch(self.mode.width as usize);
         let offset = rows.start as usize * pitch;
         pages.maintain(offset, rows.len() * pitch, false);
         let fence = with_core(|c| c.device_fence()).ok_or(ENODEV)?;
@@ -222,8 +222,14 @@ impl Drop for Lease {
     }
 }
 
+/// Bytes from one row of the backing to the next: the pitch the core records for its target,
+/// which every reader of the scanout goes by.
+pub fn pitch(width: usize) -> usize {
+    console::pitch_of(kind::TARGET, format::B8G8R8A8, width as u32) as usize
+}
+
 fn allocate(mode: abi::Mode) -> Result<Backing, i64> {
-    let bytes = mode.width as usize * mode.height as usize * 4;
+    let bytes = pitch(mode.width as usize) * mode.height as usize;
     let pages = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
     Ok(Backing { mode, pages })
 }
@@ -284,11 +290,11 @@ pub(super) fn await_binding() -> Result<(), i64> {
         .filter(|&ready| ready).map(|_| ()).ok_or(EIO)
 }
 
-/// Copy `bytes` into the backing at byte `offset` (rows laid out at the kernel mode's pitch).
+/// Copy `bytes` into the backing at byte `offset` (rows laid out at `pitch`).
 pub fn write(offset: usize, bytes: &[u8]) {
     let current = super::panic::lock_irq(&BACKING).clone();
     if let Some(backing) = current {
-        let len = backing.mode.width as usize * backing.mode.height as usize * 4;
+        let len = pitch(backing.mode.width as usize) * backing.mode.height as usize;
         if offset.checked_add(bytes.len()).is_some_and(|end| end <= len) {
             backing.pages.write(offset, bytes);
         }
@@ -339,7 +345,7 @@ pub fn settle() -> Result<(u32, u64), &'static str> {
     let mut lease = Lease::take();
     let target = lease.ensure().map_err(|_| "the GPU core could not create the screen's target")?;
     let (width, height) = (target.mode.width, target.mode.height);
-    let pitch = width as usize * 4;
+    let pitch = pitch(width as usize);
     target.upload(0..height).map_err(|_| "the upload of the screen failed")?;
     let shown = if target.bound() { target.flush(0..height) } else { target.show() };
     shown.map_err(|_| "the screen's target was not shown")?;
@@ -411,7 +417,7 @@ pub fn settle() -> Result<(u32, u64), &'static str> {
                 for n in 0..rows as usize {
                     saved.read(n * pitch, &mut row);
                     pages.read(offset + n * pitch, &mut observed);
-                    if let Some(x) = row.chunks_exact(4).zip(observed.chunks_exact(4)).position(|(a, b)| a != b) {
+                    if let Some(x) = row.chunks_exact(4).zip(observed.chunks_exact(4)).take(width as usize).position(|(a, b)| a != b) {
                         let at = x * 4;
                         difference = Some((offset + n * pitch + at,
                             u32::from_le_bytes(row[at..at + 4].try_into().unwrap()),

@@ -1758,7 +1758,7 @@ Cases run against `kiosk_test` and read the registry.
 - `title-utf8` — A UTF-8 title is stored and listed byte for byte.
 - `title-change` — Setting a new title updates the listing.
 - `size-zero` — A zero width or height fails with EINVAL.
-- `size-too-big` — A dimension over 4,096 fails with EINVAL.
+- `size-too-big` — A dimension over 8,192 fails with EINVAL.
 - `limit` — The seventeenth window fails with the contract's errno, and the first sixteen are unaffected.
 - `multi-window` — One process creates and draws four windows independently.
 - `destroy` — The destroy op removes the window from the listing and unmaps its buffers.

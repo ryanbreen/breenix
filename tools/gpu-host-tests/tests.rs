@@ -281,8 +281,9 @@ fn the_launchers_resolution_becomes_a_mode() {
     // Without a scale, that of the panel's own mode of the width.
     assert_eq!(sides("2560x1600"), Some((2560, 1600, 2)));
     assert_eq!(sides("1728x1080"), Some((1728, 1080, 1)));
-    // A side that no window can have, one too small for a desktop, a scale the desktop has no size for, and no mode.
-    for text in ["8193x1600@2", "2560x100@2", "2560x1600@3", "2560x1600@0", "2560x1600@", "2560", "x", "", "-1x800"] {
+    assert_eq!(sides("1280x1024@2"), Some((1280, 1024, 2)));
+    // A side that no window can have, one too small for the login card at its scale, a scale the desktop has no size for, and no mode.
+    for text in ["8193x1600@2", "2560x100@2", "640x480@2", "1278x1024@2", "1280x1022@2", "2560x1600@3", "2560x1600@0", "2560x1600@", "2560", "x", "", "-1x800"] {
         assert_eq!(sides(text), None, "{text}");
     }
 }
