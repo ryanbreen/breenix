@@ -314,6 +314,31 @@ fn flush_and_close_registry_concurrency() {
     }
 }
 #[test]
+fn a_fork_child_frees_the_streams_of_threads_it_lacks() {
+    unsafe {
+        let mut p = ptr::null_mut();
+        let mut n = 0;
+        let (f, mine) = (open_memstream(&mut p, &mut n), stderr);
+        assert_eq!(fputs(c"kept".as_ptr() as *const u8, f), 0);
+        flockfile(mine);
+        let held = [f as usize, stdout as usize];
+        std::thread::spawn(move || held.map(|f| flockfile(f as *mut _))).join().unwrap();
+        assert_eq!(held.map(|f| ftrylockfile(f as *mut _)), [1, 1]);
+        super::stdio::file::after_fork();
+        for f in held {
+            assert_eq!(ftrylockfile(f as *mut _), 0);
+            funlockfile(f as *mut _);
+        }
+        // The lock of the thread that forked is still its own.
+        let other = mine as usize;
+        assert_eq!(std::thread::spawn(move || ftrylockfile(other as *mut _)).join().unwrap(), 1);
+        funlockfile(mine);
+        assert_eq!(fclose(f), 0);
+        assert_eq!(std::slice::from_raw_parts(p, 5), b"kept\0");
+        super::free(p);
+    }
+}
+#[test]
 fn stdbuf_visibility() {
     use std::os::fd::IntoRawFd;
     unsafe {

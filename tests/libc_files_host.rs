@@ -186,7 +186,7 @@ unsafe extern "C" fn stat(path: *const u8, buf: *mut u8) -> i32 {
 }
 
 #[test]
-fn regcomp_refuses_groups_nested_deeper_than_a_stack_holds() {
+fn regcomp_takes_nested_groups_on_a_minimum_thread_stack() {
     let nested = |depth: usize| {
         let mut pattern = vec![b'('; depth];
         pattern.push(b'a');
@@ -202,9 +202,13 @@ fn regcomp_refuses_groups_nested_deeper_than_a_stack_holds() {
             result
         }
     };
-    assert_eq!(nested(200), 0);
     const REG_ESPACE: i32 = 12;
-    assert_eq!(nested(100_000), REG_ESPACE);
+    // PTHREAD_STACK_MIN in include/limits.h. The host adds the pages below it that catch
+    // an overflow, so this ends the test process when a pattern needs more.
+    let worker = std::thread::Builder::new()
+        .stack_size(16384)
+        .spawn(move || [1, 1000, 1001, 100_000].map(nested));
+    assert_eq!(worker.unwrap().join().unwrap(), [0, 0, REG_ESPACE, REG_ESPACE]);
 }
 
 mod regex_regressions {

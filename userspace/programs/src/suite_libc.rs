@@ -254,7 +254,7 @@ static SUITE: Suite = suite("libc", "C library", &[
         case("rwlock-self-deadlock", "Linux policy: relocking an rwlock the caller holds for writing fails with EDEADLK", c_case),
         case("once-only", "pthread_once runs its routine once and returns in every thread only after it finished", c_case),
         case("once-fork-child", "A child forked while another thread runs a pthread_once routine runs the routine itself instead of waiting", c_case),
-        case("fork-library-locks", "A child forked while other threads are in localtime_r, random, lrand48, tmpnam, and fflush(NULL) can call them, and fopen", c_case),
+        case("fork-library-locks", "A child forked while other threads are in localtime_r, random, lrand48, tmpnam, and fflush(NULL), or hold a stream, can call them and fopen, and can use the stream", c_case),
         case("keys-destructor", "Thread-specific data is per thread and its destructor runs at thread exit with each thread's value", c_case),
         case("cancel-testcancel", "A cancelled thread ends at pthread_testcancel and joins as PTHREAD_CANCELED", c_case),
         case("cancel-blocking-read", "read is a cancellation point: a thread blocked in read is cancelled", c_case),

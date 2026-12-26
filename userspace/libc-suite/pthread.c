@@ -563,6 +563,25 @@ static void open_a_stream(void) {
         _exit(1);
 }
 
+static FILE *held_stream;
+static atomic_int stream_held;
+
+static void *hold_the_stream(void *arg) {
+    (void)arg;
+    flockfile(held_stream);
+    atomic_store(&stream_held, 1);
+    for (;;)
+        pause();
+}
+
+static void use_the_held_stream(void) {
+    flockfile(held_stream);
+    int put = fputs("child", held_stream);
+    funlockfile(held_stream);
+    if (put < 0 || fflush(held_stream) != 0 || fflush(NULL) != 0 || fclose(held_stream) != 0)
+        _exit(1);
+}
+
 static void *flush_all_streams(void *arg) {
     (void)arg;
     fflush(NULL);
@@ -576,6 +595,15 @@ static const char *fork_library_locks(void) {
     EXPECT_INT("pthread_create", pthread_create(&t, NULL, use_locks_forever, NULL), 0);
     for (int i = 0; i < 200; i++)
         EXPECT_INT("the wait status of a child that uses the locks", status_of_child(use_locks), 0);
+    /* fflush(NULL) waits for a stream that another thread holds, so fclose may not free it. */
+    held_stream = fopen("held-by-a-thread", "w");
+    CHECK(held_stream != NULL && fputs("parent", held_stream) >= 0, "no stream to hold");
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, hold_the_stream, NULL), 0);
+    CHECK(await(&stream_held, 1), "the thread did not lock the stream within 2 seconds");
+    EXPECT_INT("pthread_create", pthread_create(&t, NULL, flush_all_streams, NULL), 0);
+    pause_ms(100);
+    EXPECT_INT("the wait status of a child that uses the held stream",
+               status_of_child(use_the_held_stream), 0);
     /* fflush(NULL) stays blocked in a stream whose pipe is full. */
     CHECK(pipe(p) == 0 && fcntl(p[1], F_SETFL, O_NONBLOCK) == 0, "pipe failed");
     while (write(p[1], fill, sizeof fill) > 0 || write(p[1], fill, 1) > 0) {}

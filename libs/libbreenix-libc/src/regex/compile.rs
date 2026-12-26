@@ -1,5 +1,6 @@
 //! Regular expression compiler: XBD 9 (Regular Expressions) basic and extended syntax,
-//! parsed by recursive descent straight into a program for the matchers in exec.rs.
+//! parsed straight into a program for the matchers in exec.rs. The open groups are on the
+//! heap, so a deeply nested pattern takes no more stack than a flat one.
 //!
 //! The program is a Thompson-style instruction list. Each atom's code is one contiguous
 //! range, so a quantifier wraps the range by inserting a split in front of it (with jump
@@ -61,8 +62,9 @@ pub(crate) struct Prog {
 const PENDING: u32 = u32::MAX;
 /// POSIX.1-2024 <limits.h> minimum _POSIX_RE_DUP_MAX is 255; our parser uses that limit.
 pub(crate) const DUP_MAX: u32 = 255;
-/// Groups that may be open at once. The parser recurses for each, so this bounds its stack.
-const MAX_DEPTH: u32 = 1000;
+/// Groups that may be open at once. Each one clears the captures of all the groups in it when
+/// it starts, so the matcher's memory grows with the square of this.
+const MAX_DEPTH: usize = 1000;
 /// Instructions a program may hold.
 const MAX_INSTS: usize = 1 << 18;
 
@@ -110,6 +112,18 @@ fn targets(inst: &mut Inst, f: impl Fn(u32) -> u32) {
     }
 }
 
+/// A group, or the whole pattern, while its alternatives are read.
+#[derive(Clone, Copy)]
+struct Level {
+    /// The group's number, and where its code starts; both 0 for the whole pattern.
+    group: u32,
+    at: u32,
+    /// Where the code of the current alternative starts.
+    branch: u32,
+    /// How many pending jumps belong to the levels around this one.
+    jumps: usize,
+}
+
 struct Parser<'a> {
     p: &'a [u8],
     i: usize,
@@ -118,7 +132,8 @@ struct Parser<'a> {
     /// Groups opened so far, and which of them are closed (for back-references).
     groups: u32,
     closed: Buf<bool>,
-    depth: u32,
+    /// The levels around the current one, outermost first: one for each open group.
+    around: Buf<Level>,
 }
 
 impl<'a> Parser<'a> {
@@ -212,50 +227,73 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Is the parser at the start of a group?
+    fn at_open(&self) -> bool {
+        if self.ere {
+            self.peek() == Some(b'(')
+        } else {
+            self.peek() == Some(b'\\') && self.peek2() == Some(b'(')
+        }
+    }
+
     /// Is the parser at the end of a group?
     fn at_close(&self) -> bool {
         if self.ere {
-            self.depth > 0 && self.peek() == Some(b')')
+            self.around.len() > 0 && self.peek() == Some(b')')
         } else {
             self.peek() == Some(b'\\') && self.peek2() == Some(b')')
         }
     }
 
-    fn alternation(&mut self) -> Result<()> {
-        let mut start = self.len();
+    /// The whole pattern, up to its end or to a close that no group is open for.
+    fn pattern(&mut self) -> Result<()> {
+        let mut level = Level { group: 0, at: 0, branch: self.len(), jumps: 0 };
+        // Where each finished alternative leaves its level, once the level's end is known.
         let mut jumps: Buf<u32> = Buf::new();
-        self.branch()?;
-        while self.at_alt() {
-            self.i += if self.ere { 1 } else { 2 };
-            self.insert(start, Inst::Split(start + 1, PENDING))?;
-            self.emit(Inst::Jmp(PENDING))?;
-            if !jumps.push(self.len() - 1) {
-                return Err(REG_ESPACE);
-            }
-            let next = self.len();
-            self.set_inst(start, Inst::Split(start + 1, next));
-            start = next;
-            self.branch()?;
-        }
-        let end = self.len();
-        for &j in jumps.as_slice() {
-            self.set_inst(j, Inst::Jmp(end));
-        }
-        Ok(())
-    }
-
-    fn branch(&mut self) -> Result<()> {
         let mut first = true;
-        while self.peek().is_some() && !self.at_alt() && !self.at_close() {
-            self.piece(first)?;
-            first = false;
+        loop {
+            if self.at_alt() {
+                self.i += if self.ere { 1 } else { 2 };
+                let start = level.branch;
+                self.insert(start, Inst::Split(start + 1, PENDING))?;
+                self.emit(Inst::Jmp(PENDING))?;
+                if !jumps.push(self.len() - 1) {
+                    return Err(REG_ESPACE);
+                }
+                level.branch = self.len();
+                self.set_inst(start, Inst::Split(start + 1, level.branch));
+                first = true;
+            } else if self.peek().is_none() || self.at_close() {
+                let end = self.len();
+                for &j in &jumps.as_slice()[level.jumps..] {
+                    self.set_inst(j, Inst::Jmp(end));
+                }
+                jumps.truncate(level.jumps);
+                let Some(outer) = self.around.pop() else {
+                    return Ok(());
+                };
+                self.close(level)?;
+                self.quantifiers(level.at, true)?;
+                level = outer;
+                first = false;
+            } else if self.at_open() {
+                self.i += if self.ere { 1 } else { 2 };
+                if self.around.len() == MAX_DEPTH || !self.around.push(level) {
+                    return Err(REG_ESPACE);
+                }
+                level = self.open(jumps.len())?;
+                first = true;
+            } else {
+                let start = self.len();
+                let quantifiable = self.atom(first)?;
+                self.quantifiers(start, quantifiable)?;
+                first = false;
+            }
         }
-        Ok(())
     }
 
-    fn piece(&mut self, first: bool) -> Result<()> {
-        let start = self.len();
-        let quantifiable = self.atom(first)?;
+    /// The quantifiers after the atom whose code starts at `start`.
+    fn quantifiers(&mut self, start: u32, quantifiable: bool) -> Result<()> {
         loop {
             let c = self.peek();
             let (min, max) = if c == Some(b'*') {
@@ -428,7 +466,6 @@ impl<'a> Parser<'a> {
         let c = self.peek().ok_or(REG_BADPAT)?;
         self.i += 1;
         match c {
-            b'(' if self.ere => self.group(),
             b'.' => {
                 let inst = if self.prog.newline {
                     Inst::AnyButNewline
@@ -472,34 +509,29 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn group(&mut self) -> Result<bool> {
-        if self.depth == MAX_DEPTH {
-            return Err(REG_ESPACE);
-        }
+    /// Start a group, after its opening; `jumps` are pending around it.
+    fn open(&mut self, jumps: usize) -> Result<Level> {
         self.groups += 1;
-        let n = self.groups;
+        let group = self.groups;
         if !self.closed.push(false) {
             return Err(REG_ESPACE);
         }
-        let clear = self.len();
-        self.emit(Inst::Clear(n, n + 1))?;
-        self.emit(Inst::Save(2 * n))?;
-        self.depth += 1;
-        self.alternation()?;
-        self.depth -= 1;
-        let closed = if self.ere {
-            self.peek() == Some(b')')
-        } else {
-            self.peek() == Some(b'\\') && self.peek2() == Some(b')')
-        };
-        if !closed {
+        let at = self.len();
+        self.emit(Inst::Clear(group, group + 1))?;
+        self.emit(Inst::Save(2 * group))?;
+        Ok(Level { group, at, branch: self.len(), jumps })
+    }
+
+    /// End a group, at its close or at the end of the pattern.
+    fn close(&mut self, level: Level) -> Result<()> {
+        if self.peek().is_none() {
             return Err(REG_EPAREN);
         }
         self.i += if self.ere { 1 } else { 2 };
-        self.set_inst(clear, Inst::Clear(n, self.groups + 1));
-        self.emit(Inst::Save(2 * n + 1))?;
-        self.closed.as_mut_slice()[(n - 1) as usize] = true;
-        Ok(true)
+        self.set_inst(level.at, Inst::Clear(level.group, self.groups + 1));
+        self.emit(Inst::Save(2 * level.group + 1))?;
+        self.closed.as_mut_slice()[(level.group - 1) as usize] = true;
+        Ok(())
     }
 
     fn escape(&mut self, first: bool) -> Result<bool> {
@@ -510,7 +542,6 @@ impl<'a> Parser<'a> {
             Ok(false)
         };
         match c {
-            b'(' if !self.ere => self.group(),
             b')' if !self.ere => Err(REG_EPAREN),
             b'{' if !self.ere => {
                 if first {
@@ -666,10 +697,10 @@ pub(crate) fn compile(p: &[u8], cflags: i32) -> Result<Prog> {
         },
         groups: 0,
         closed: Buf::new(),
-        depth: 0,
+        around: Buf::new(),
     };
     parser.emit(Inst::Save(0))?;
-    parser.alternation()?;
+    parser.pattern()?;
     if parser.peek().is_some() {
         // Only an unmatched close of a group stops the top level.
         return Err(REG_EPAREN);
