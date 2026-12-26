@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """The shared split virtqueue against a device that reads and writes its rings.
 
-No boot target has a legacy virtio device on x86-64, so this drives the production
-kernel/src/drivers/virtio/queue.rs on the host (Virtio 1.0, 2.4).
+This drives the production kernel/src/drivers/virtio/queue.rs on the host (Virtio 1.0, 2.4).
 """
 
 from pathlib import Path
@@ -22,7 +21,8 @@ class SplitQueue(unittest.TestCase):
             path = Path(directory)
             # The build host need not be an x86-64 machine.
             (path / "queue.rs").write_text(queue.replace('#[cfg(target_arch = "x86_64")]\n', ""))
-            (path / "queue_layout.rs").write_text((SOURCE / "queue_layout.rs").read_text())
+            for name in ("queue_layout.rs", "blk_queue.rs"):
+                (path / name).write_text((SOURCE / name).read_text())
             (path / "host.rs").write_text(FIXTURE.read_text())
             subprocess.run(["rustc", "--edition=2021", "--test", str(path / "host.rs"), "-o", str(path / "host")],
                            check=True, timeout=60)
