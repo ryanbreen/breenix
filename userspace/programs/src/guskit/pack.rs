@@ -11,9 +11,10 @@ use super::*;
 use libcollab::wire::{put_area, put_count, put_int, put_paint, put_points, Reader};
 
 const PIXELS: usize = (TILE * TILE) as usize;
-/// The longest side of a thing, and the most pixels of one, that a drawing from elsewhere can have.
+/// The longest side of a thing, and the most pixels of one, that a drawing from elsewhere can have. A circle from one
+/// corner to the other of the largest picture is twice as large as its diagonal, and a resize goes a little further.
 const LONGEST: i32 = 1 << 15;
-const LARGEST: i64 = 1 << 26;
+const LARGEST: i64 = 1 << 27;
 
 fn put_place((x, y): Point, b: &mut Vec<u8>) { put_int(x, b); put_int(y, b); }
 fn put_ink(ink: &Ink, b: &mut Vec<u8>) { put_paint(ink.paint.into(), b); put_place(ink.since, b); }
@@ -31,6 +32,18 @@ impl Drawing {
         put_count(self.scene.count as u32, &mut b);
         for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { thing.put(&mut b); }
         b
+    }
+    /// The SHA-256 of all of it: the paper and each thing, in their order, also where another hides it. Neither the size
+    /// of the picture nor the numbers of the things are in it, for a larger window and a new session change those alone.
+    pub fn state(&self) -> [u8; 32] {
+        *self.state.get_or_init(|| {
+            let mut b = Vec::new();
+            put_place(self.corner, &mut b);
+            put_count(self.scene.paper.len() as u32, &mut b);
+            for (at, tile) in self.scene.paper.iter() { put_place(*at, &mut b); b.extend_from_slice(&tile.digest()); }
+            for chunk in &self.scene.chunks { b.extend(chunk.digests().iter().flatten()); }
+            libpixcheck::sha256(&b)
+        })
     }
     fn put_tile(&self, (i, j): Point, tile: &Canvas, shown: Option<&[u8]>, b: &mut Vec<u8>) {
         #[derive(PartialEq)]
@@ -83,7 +96,7 @@ impl Drawing {
         if !r.is_done() { return None; }
         let mut canvas = Canvas::new(width, height);
         scene.paint(&mut canvas, corner, picture, |_, _| true);
-        let mut drawing = Self { canvas, scene, corner };
+        let mut drawing = Self { canvas, scene, corner, state: OnceLock::new() };
         drawing.scene.press();
         Some(drawing)
     }
@@ -95,7 +108,12 @@ impl From<Canvas> for Drawing {
         let mut scene = Scene::default();
         let whole = Area::new(0, 0, w as i32, h as i32);
         if !whole.is_empty() { scene.paper(whole, true, |tile, corner| tile.copy(&canvas, (-corner.0, -corner.1), &(0..TILE, 0..TILE))); }
-        Self { canvas, scene, corner: (0, 0) }
+        Self { canvas, scene, corner: (0, 0), state: OnceLock::new() }
+    }
+}
+impl Chunk {
+    fn digests(&self) -> &[[u8; 32]] {
+        self.digests.get_or_init(|| self.things.iter().map(|(_, _, thing)| { let mut b = Vec::new(); thing.put(&mut b); libpixcheck::sha256(&b) }).collect())
     }
 }
 fn tile(r: &mut Reader<'_>, (i, j): Point, picture: Area, shown: Option<&[u8]>) -> Option<Canvas> {
@@ -195,10 +213,11 @@ impl Thing {
         };
         let ink = |r: &mut Reader<'_>| Some(Ink { paint: r.paint().ok()?.into(), since: r.point().ok()? });
         let [width, has] = r.array().ok()?;
-        if !wire::is_width(width) || has > 15 || has & 3 == 0 { return None; }
+        // As wide as in an operation (`Look`): a template on a large canvas has wider lines than anybody chooses.
+        if width == 0 || has > 15 || has & 3 == 0 { return None; }
         let line = if has & 1 != 0 { Some(ink(r)?) } else { None };
         let inside = if has & 2 != 0 { Some(ink(r)?) } else { None };
-        let edge = if has & 4 != 0 { Some((r.u8().ok().filter(|by| wire::is_width(*by))?, ink(r)?)) } else { None };
+        let edge = if has & 4 != 0 { Some((r.u8().ok().filter(|by| *by > 0)?, ink(r)?)) } else { None };
         let mut thing = Self::new(form, &Look { width, line: line.map(|ink| ink.paint.into()), inside: inside.map(|ink| ink.paint.into()), edge: None })?;
         (thing.inside, thing.edge, thing.line, thing.whole) = (inside, edge, line, has & 8 != 0);
         (thing.to, thing.shift) = (r.area().ok()?, r.point().ok()?);

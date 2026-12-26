@@ -24,7 +24,7 @@ DRAIN
  for name in ["large.png","large.bmp"] {
   let path=dir.join(name);let mut image=Canvas::new(12,9);image.pencil(&[(11,8)],[17,42,201]);let image=Drawing::from(image);
   let original=files::encode(name,&image,12,9).unwrap();std::fs::write(&path,original).unwrap();
-  let small=Drawing::new(8,6);let mut app=App{file_io:file_io::State::default(),width:8,height:6,clean:small.digest(),history:History::new(small),file:None,known:None,message:String::new()};
+  let small=Drawing::new(8,6);let mut app=App{file_io:file_io::State::default(),width:8,height:6,clean:small.state(),history:History::new(small),file:None,known:None,message:String::new()};
   app.open_file(path.clone());finish_file(&mut app);
   assert_eq!(app.canvas().pixels(),image.pixels(),"opening cropped the drawing");
   assert_eq!((app.width,app.height),(12,9));

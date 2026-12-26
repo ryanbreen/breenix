@@ -176,8 +176,6 @@ impl Canvas {
             self.pixels[colors.clone()] == other.pixels[colors] && materials.map(|m| &m[cells.clone()]) == others.map(|m| &m[cells.clone()]) && self.same_anchors(other, cells)
         })
     }
-    /// Whether the other shows the same picture, movement included.
-    pub fn same(&self, other: &Self) -> bool { self.pixels == other.pixels && self.materials() == other.materials() && self.same_anchors(other, 0..self.width * self.height) }
     /// Whether the other is this very image, by where the two are kept.
     pub fn is(&self, other: &Self) -> bool {
         let moved = |c: &Self| c.moved().map(|moved| moved.cells.as_ptr());
@@ -246,7 +244,8 @@ impl Canvas {
             None => libpixcheck::sha256(&self.pixels),
             Some(cells) => {
                 let mut all = [self.pixels.as_slice(), cells].concat();
-                if let Some(moved) = self.moved() { all.extend((0..cells.len()).map(|i| moved.at(i)).flat_map(|(x, y)| [x.to_le_bytes(), y.to_le_bytes()]).flatten()); }
+                // A list of anchors that no pixel has any more makes no other picture.
+                if let Some(moved) = self.moved().filter(|moved| moved.cells.iter().any(|&n| n != 0)) { all.extend((0..cells.len()).map(|i| moved.at(i)).flat_map(|(x, y)| [x.to_le_bytes(), y.to_le_bytes()]).flatten()); }
                 libpixcheck::sha256(&all)
             }
         })
@@ -428,10 +427,13 @@ impl Canvas {
     }
 }
 
-/// Painting straight on a canvas, for tests: the app paints through its drawing's things (`scene`).
+/// Painting straight on a canvas and comparing two, for tests: the app paints through its drawing's things (`scene`), and
+/// goes by what these are (`Drawing::state`).
 #[cfg(test)]
 #[allow(dead_code)]
 impl Canvas {
+    /// Whether the other shows the same picture, movement included.
+    pub fn same(&self, other: &Self) -> bool { self.pixels == other.pixels && self.materials() == other.materials() && self.same_anchors(other, 0..self.width * self.height) }
     fn within(&self) -> Within { (0..self.width as i32, 0..self.height as i32) }
     /// Paint along a path, with a round pen that is `width` pixels wide.
     pub fn stroke(&mut self, points: &[Point], width: i32, paint: Paint) {
@@ -486,11 +488,14 @@ pub trait Kept: Clone {
     fn grow(&mut self, width: usize, height: usize);
     /// What it takes of the history's room beside the state before it.
     fn bytes(&self, before: Option<&Self>) -> usize;
+    /// The SHA-256 of all that it holds, also what no pixel shows.
+    fn state(&self) -> [u8; 32];
 }
 impl Kept for Canvas {
     fn canvas(&self) -> &Canvas { self }
     fn grow(&mut self, width: usize, height: usize) { Canvas::grow(self, width, height); }
     fn bytes(&self, _: Option<&Self>) -> usize { Canvas::bytes(self) }
+    fn state(&self) -> [u8; 32] { self.digest() }
 }
 impl<T: Kept> History<T> {
     const BYTE_BUDGET: usize = 32 * 1024 * 1024;
@@ -513,10 +518,10 @@ impl<T: Kept> History<T> {
         for canvas in self.past.iter_mut().chain(self.future.iter_mut()) { canvas.grow(width, height); }
     }
     pub fn clean_after_grow(&self, width: usize, height: usize, clean: [u8; 32]) -> Option<[u8; 32]> {
-        let mut canvas = core::iter::once(&self.base).chain(self.past.iter()).chain(self.future.iter())
-            .find(|state| state.canvas().digest() == clean)?.canvas().clone();
-        canvas.grow(width, height);
-        Some(canvas.digest())
+        let mut state = core::iter::once(&self.base).chain(self.past.iter()).chain(self.future.iter())
+            .find(|state| state.state() == clean)?.clone();
+        state.grow(width, height);
+        Some(state.state())
     }
     pub fn canvas(&self) -> &T { self.past.last().unwrap_or(&self.base) }
     pub fn undo_depth(&self) -> usize { self.past.len() }

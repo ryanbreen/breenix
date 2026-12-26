@@ -15,16 +15,20 @@ circles, polygons, texts, and the strokes of the pen and the brush.
 | Put it back in the middle of a drag | Escape |
 | Let go of it | Press on nothing, press Escape, or choose another tool |
 
-One drag is one step of Undo, and so is a removal, a choice in the panel, or an arrow key held down.
+One drag is one step of Undo, and so is a removal, a choice in the panel, or an arrow key held down, also when Shift is
+let go before it.
 
 The topmost thing under the pointer is taken. An empty shape is taken by its edge, and by its inside when nothing else
 is there. The selected shape can be dragged also where something lies over it; a press there that moves nothing selects
-what lies on top.
+what lies on top. A shape in the color of what it lies on is one of its own, and Undo takes back that one alone. Some of a
+thing always stays on the picture, where a press finds it again: not only a part of its box, which is bare at two corners
+of a slanted line.
 
 A thing moves as it looks. What was poured into it with Fill goes with it, and what was erased from it stays erased.
 It keeps its place in the order: what lay over it still does, and what lay under it shows again. A larger shape gets more
 of its texture, with pixels of the same size, and the line round it stays as thick as it was. Slime and lava keep
-moving during the drag. A resize is always reckoned from what was drawn, so resizing back and forth loses nothing.
+moving during the drag. A resize is always reckoned from what was drawn, so resizing back and forth loses nothing. A dot
+of the pen is as large as the pen, and so another size makes it larger or smaller about its middle.
 
 ## What a drawing remembers
 
@@ -40,8 +44,11 @@ nothing else is touched. A change of a thing paints again only the things that t
 are found by the boxes round each 64 of them.
 
 While a hand holds something, `guskit/lift.rs` keeps one canvas without it, made at the first move, and for each piece
-of 64 by 64 pixels that the hand comes to, what lies over it. A frame copies the bare canvas back where the thing was
-and paints it where it is.
+of 64 by 64 pixels that the hand comes to, what lies over it there. A frame copies the bare canvas back where the thing was
+and paints it where it is. Of a text only the part that a frame needs is unpacked and brought to its size, once.
+
+Whether there is something to save goes by `Drawing::state`, a SHA-256 of the paper and all things in their order. Two
+drawings with the same pixels can differ: one has a shape that lies hidden behind another.
 
 These are no things and cannot be selected: a picture from elsewhere or from an older Gus Kit, which is the paper that
 new shapes lie on, and what Fill poured on open paper.
@@ -60,6 +67,9 @@ Measured with 5,000 strokes (each of five points) on a canvas of 1148 by 654:
 | Finding what lies under the pointer | 6 µs |
 | One step of a drag | 0.1 ms in the middle, 17 ms at most |
 | Opening the file | 0.3 s |
+
+A shape of 940 by 520 that is dragged below a text resized to 1000 by 500 takes 18 ms for the first step and 4 ms for
+each other step.
 
 In a running desktop, from the pointer's event to the finished frame in the window:
 
@@ -83,8 +93,8 @@ While a hand moves something, the others see it move, about 30 times a second. T
 not in the session's log, and one message that is late is dropped.
 
 When two people take the same shape at once, each sees their own hand. The host puts the changes in one order, and the last
-one stays, for everybody. A change to something that was removed meanwhile does nothing. So a shape is never there
-twice, and never lost. What somebody draws, pours, or erases over a shape that another is moving is applied in the
+one stays, for everybody. A change to something that was removed meanwhile does nothing, and neither does the rest of a
+long stroke or a text that was still on its way then. So a shape is never there twice, and never lost. What somebody draws, pours, or erases over a shape that another is moving is applied in the
 same order on every side.
 
 Each person has their own selection, which nobody else sees. Undo takes back one's own steps only.

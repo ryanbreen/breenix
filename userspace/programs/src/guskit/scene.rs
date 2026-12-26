@@ -16,7 +16,7 @@
 //! look as before, and can no more be taken alone.
 use super::canvas::{shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Kept};
 use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, BEFORE}};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 #[path = "pour.rs"] mod pour;
@@ -263,6 +263,18 @@ impl Thing {
     pub fn covers(&self, spot: Area) -> bool {
         self.layers(&within(spot)).iter().any(|layer| match layer { Layer::Rows { .. } => true, Layer::Levels { levels, .. } => levels.iter().any(|&l| l > 3) })
     }
+    /// How far it goes at the least, instead of `by`, for some of it to show in an area. `None` if it shows nowhere.
+    pub fn nearest(&self, by: Point, area: Area) -> Option<Point> {
+        if self.covers(area.moved((-by.0, -by.1))) { return Some(by); }
+        let shows = self.all().into_iter().flat_map(|layer| match layer {
+            Layer::Rows { rows, .. } => rows,
+            Layer::Levels { area, levels, .. } => { let of = Grid { area, cells: levels }; of.rows(|i| of.cells[i] > 3) }
+        });
+        // From the nearest pixel of each row to the area.
+        let off = |from: i32, to: i32, low: i32, size: i32| (low - to).max(0) + (low + size - 1 - from).min(0);
+        shows.map(|(y, x)| (by.0 + off(x.start + by.0, x.end - 1 + by.0, area.x, area.w), by.1 + off(y + by.1, y + by.1, area.y, area.h)))
+            .min_by_key(|to| i64::from(to.0 - by.0).pow(2) + i64::from(to.1 - by.1).pow(2))
+    }
     /// Whether the other is this very thing, in the same place with the same look.
     pub fn same(&self, other: &Self) -> bool {
         let form = match (&self.form, &other.form) {
@@ -334,23 +346,29 @@ impl Thing {
         for (y, x) in &mut rows { *y += dy; *x = x.start + dx..x.end + dx; }
         rows
     }
-    /// How much its letters cover of each pixel of its box.
-    fn letters(&self) -> Option<Vec<u8>> {
+    /// How much its letters cover of each pixel of its box in a window. No more of the text than shows there is unpacked.
+    fn letters(&self, window: &Within) -> Option<Grid<u8>> {
         let Form::Letters(parts) = &self.form else { return None };
-        let mut levels = Grid::new(self.from, 0u8);
-        for (area, bytes) in parts.iter() {
-            let (mut x, mut y) = (0, area.y);
-            for (level, mut count) in coverage::runs(bytes) {
-                while count > 0 {
-                    let part = count.min((area.w - x) as usize);
-                    if let Some(i) = levels.at((area.x + x, y)) { levels.cells[i..i + part].fill(level); }
-                    (x, count) = (x + part as i32, count - part);
-                    if x == area.w { (x, y) = (0, y + 1); }
+        let unpacked = |area: Area| {
+            let mut levels = Grid::new(area, 0u8);
+            for (from, bytes) in parts.iter().filter(|part| part.0.touches(area)) {
+                let (mut x, mut y) = (0, from.y);
+                for (level, mut count) in coverage::runs(bytes) {
+                    if y >= area.y + area.h { break; }
+                    while count > 0 {
+                        let part = count.min((from.w - x) as usize);
+                        each_part(area, &[(y, from.x + x..from.x + x + part as i32)], |cells| levels.cells[cells].fill(level));
+                        (x, count) = (x + part as i32, count - part);
+                        if x == from.w { (x, y) = (0, y + 1); }
+                    }
                 }
             }
-        }
-        if size(self.from) == size(self.to) { return Some(levels.cells); }
-        Some(scaled(&levels.cells, size(self.from), size(self.to)))
+            levels
+        };
+        let part = self.to.shared(Area::new(window.0.start, window.1.start, window.0.end - window.0.start, window.1.end - window.1.start));
+        if part.is_empty() { return Some(Grid::new(Area::default(), 0)); }
+        let levels = if size(self.from) == size(self.to) { unpacked(part.moved((self.from.x - self.to.x, self.from.y - self.to.y))).cells } else { scaled(unpacked, self.from, self.to, part) };
+        Some(Grid { area: part, cells: levels })
     }
     /// What it paints in a window, one layer over the other.
     pub fn layers(&self, window: &Within) -> Vec<Layer> {
@@ -360,9 +378,9 @@ impl Thing {
             let before = (window.0.start - by.0..window.0.end - by.0, window.1.start - by.1..window.1.end - by.1);
             return layers.iter().filter_map(|layer| layer.cut(&before)).map(|layer| if by == (0, 0) { layer } else { layer.moved(by) }).collect();
         }
-        if let Some(levels) = self.letters() {
-            let Some(ink) = self.line else { return Vec::new() };
-            return Layer::Levels { paint: ink.paint, anchor: self.anchor(&ink), area: self.to, levels }.cut(window).into_iter().collect();
+        if let Some(Grid { area, cells: levels }) = self.letters(window) {
+            let Some(ink) = self.line.filter(|_| levels.iter().any(|&l| l != 0)) else { return Vec::new() };
+            return vec![Layer::Levels { paint: ink.paint, anchor: self.anchor(&ink), area, levels }];
         }
         [(INSIDE, self.inside), (EDGE, self.edge.map(|e| e.1)), (LINE, self.line)].into_iter().filter_map(|(slot, ink)| {
             let ink = ink?;
@@ -406,7 +424,7 @@ impl Thing {
         let mut under = Grid::new(area, 0);
         if let Some(ink) = self.inside { under.set(&self.rows(ink, INSIDE, &window), INSIDE); }
         let mut solid = Grid::new(area, false);
-        if let Some(levels) = self.letters() {
+        if let Some(Grid { cells: levels, .. }) = self.letters(&window) {
             for (top, level) in cells.top.cells.iter_mut().zip(&levels) { if *level > 0 { *top = LINE; } }
             solid.cells = levels.iter().map(|&level| level > 0).collect();
             cells.levels = Some(levels);
@@ -468,16 +486,22 @@ impl Thing {
                 if *tool == 2 && points.len() != 2 || points.len() != old.len() { return None; }
                 new.form = Form::Shape(*tool, points.clone());
                 let to = Area::round(points.iter().copied())?;
-                // The marks stay where they are.
-                for mark in &mut new.marks {
-                    if size(mark.base) != size(self.to) { mark.what = mark.what.stretched(mark.base, self.to); mark.base = self.to; }
-                    mark.base = Area { x: to.x + mark.base.x - self.to.x, y: to.y + mark.base.y - self.to.y, ..to };
-                }
                 (new.from, new.to, new.made) = (to, to, OnceLock::new());
+                new.keep_marks(self.to);
             }
             Change::Look(look) => {
                 let ink = |old: Option<Ink>, paint: Option<wire::Paint>| paint.map(|paint| old.filter(|ink| ink.paint == paint.into()).unwrap_or(Ink { paint: paint.into(), since: self.shift }));
                 new.width = look.width;
+                if self.is_dot() && look.width != self.width {
+                    // It is as large as the pen, unless it was resized.
+                    let half = |width: u8| (i32::from(width) - 1) / 2;
+                    let (by, w) = (half(self.width) - half(look.width), i32::from(look.width));
+                    new.from = Area::new(self.from.x + by, self.from.y + by, w, w);
+                    if size(self.from) == size(self.to) {
+                        new.to = Area::new(self.to.x + by, self.to.y + by, w, w);
+                        new.keep_marks(self.to);
+                    }
+                }
                 new.line = ink(self.line, look.line);
                 new.inside = if matches!(self.form, Form::Shape(3 | 4 | 9, _)) { ink(self.inside, look.inside) } else { None };
                 new.edge = look.edge.and_then(|(by, paint)| Some((by, ink(self.edge.map(|e| e.1), Some(paint))?)));
@@ -491,6 +515,14 @@ impl Thing {
             Change::Remove => return None,
         }
         Some(new)
+    }
+    /// Leave the marks where they are, once the box that was `was` is another one.
+    fn keep_marks(&mut self, was: Area) {
+        let to = self.to;
+        for mark in &mut self.marks {
+            if size(mark.base) != size(was) { mark.what = mark.what.stretched(mark.base, was); mark.base = was; }
+            mark.base = Area { x: to.x + mark.base.x - was.x, y: to.y + mark.base.y - was.y, ..to };
+        }
     }
     fn with(&self, mark: Mark) -> Self {
         let mut new = Self { made: OnceLock::new(), ..self.clone() };
@@ -557,20 +589,25 @@ fn settle(poured: &mut Grid<bool>, solid: &Grid<bool>) {
         else if !open && with * 10 >= part.len() * 8 { for &i in &part { poured.cells[i] = true; } }
     }
 }
-/// Levels of an area in another size: between the pixels when it grows, with the edges as sharp as they were, and the
-/// mean of all that a pixel stands for when it shrinks.
-fn scaled(levels: &[u8], (w, h): Point, (to_w, to_h): Point) -> Vec<u8> {
-    /// For each new pixel some places among the old ones, in 256ths.
-    fn places(from: i32, to: i32) -> Vec<Vec<i64>> {
+/// Levels of the box `from` in another size, for a part of the box `to`: between the pixels when it grows, with the edges
+/// as sharp as they were, and the mean of all that a pixel stands for when it shrinks. `unpacked` gives those of an area.
+fn scaled(unpacked: impl Fn(Area) -> Grid<u8>, from: Area, to: Area, part: Area) -> Vec<u8> {
+    /// For some new pixels some places among the old ones, in 256ths, and the first and the last pixel that these need.
+    fn places(from: i32, to: i32, part: std::ops::Range<i32>) -> (Vec<Vec<i64>>, i32, i32) {
         let (from, to) = (i64::from(from), i64::from(to));
         let many = ((from + to - 1) / to).clamp(1, 16);
-        (0..to).map(|i| (0..many).map(|n| ((2 * (i * many + n) + 1) * from * 128 / (to * many) - 128).clamp(0, (from - 1) * 256)).collect()).collect()
+        let places: Vec<Vec<i64>> = (i64::from(part.start)..i64::from(part.end)).map(|i| (0..many).map(|n| ((2 * (i * many + n) + 1) * from * 128 / (to * many) - 128).clamp(0, (from - 1) * 256)).collect()).collect();
+        let (first, last) = (places[0][0] >> 8, places[places.len() - 1][many as usize - 1] >> 8);
+        (places, first as i32, (last + 1).min(from - 1) as i32)
     }
-    let (columns, rows) = (places(w, to_w), places(h, to_h));
+    let ((w, h), (to_w, to_h)) = (size(from), size(to));
+    let (columns, left, right) = places(w, to_w, part.x - to.x..part.x - to.x + part.w);
+    let (rows, top, foot) = places(h, to_h, part.y - to.y..part.y - to.y + part.h);
+    let old = unpacked(Area::new(from.x + left, from.y + top, right + 1 - left, foot + 1 - top));
     let grows = i64::from(to_w) * 256 / i64::from(w).max(1);
     let grows = grows.max(i64::from(to_h) * 256 / i64::from(h).max(1)).max(256);
-    let at = |x: i64, y: i64| i64::from(levels[(y.min(i64::from(h) - 1) * i64::from(w) + x.min(i64::from(w) - 1)) as usize]);
-    let mut new = Vec::with_capacity((to_w * to_h) as usize);
+    let at = |x: i64, y: i64| i64::from(old.cells[((y.min(foot.into()) - i64::from(top)) * i64::from(old.area.w) + x.min(right.into()) - i64::from(left)) as usize]);
+    let mut new = Vec::with_capacity((part.w * part.h) as usize);
     for down in &rows {
         for across in &columns {
             let mut sum = 0;
@@ -591,9 +628,18 @@ fn scaled(levels: &[u8], (w, h): Point, (to_w, to_h): Point) -> Vec<u8> {
 /// Some things that were drawn one after another, each with its name and the area that it paints on, and one that has
 /// all of these.
 #[derive(Clone, Default)]
-struct Chunk { area: Area, things: Vec<(Id, Area, Arc<Thing>)> }
+struct Chunk {
+    area: Area,
+    things: Vec<(Id, Area, Arc<Thing>)>,
+    /// The SHA-256 of what each thing is, once somebody asked for the drawing's.
+    digests: OnceLock<Vec<[u8; 32]>>,
+}
 impl Chunk {
-    fn measure(&mut self) { self.area = self.things.iter().map(|t| t.1).reduce(Area::with).unwrap_or_default(); }
+    /// After every change of its things.
+    fn measure(&mut self) {
+        self.area = self.things.iter().map(|t| t.1).reduce(Area::with).unwrap_or_default();
+        self.digests.take();
+    }
 }
 /// Where a thing is in the order.
 type Spot = (usize, usize);
@@ -608,6 +654,8 @@ pub struct Scene {
     weight: usize,
     /// The number of the last operation that this user did alone.
     last: u32,
+    /// The things that somebody in the session removed: what comes of one of them after that is nothing any more.
+    gone: Arc<BTreeSet<Id>>,
 }
 impl Scene {
     fn each(&self, area: Area) -> impl DoubleEndedIterator<Item = (Spot, &(Id, Area, Arc<Thing>))> {
@@ -711,6 +759,8 @@ pub struct Drawing {
     scene: Scene,
     /// Where the canvas's first pixel lies on the drawing.
     corner: Point,
+    /// `state`, once somebody asked for it.
+    state: OnceLock<[u8; 32]>,
 }
 impl std::ops::Deref for Drawing {
     type Target = Canvas;
@@ -720,12 +770,15 @@ impl Kept for Drawing {
     fn canvas(&self) -> &Canvas { &self.canvas }
     fn grow(&mut self, width: usize, height: usize) { self.grow(width, height); }
     fn bytes(&self, before: Option<&Self>) -> usize { Canvas::bytes(&self.canvas) + self.scene.paper_bytes(before.map(|b| &b.scene)) }
+    fn state(&self) -> [u8; 32] { self.state() }
 }
 impl Drawing {
-    pub fn new(width: usize, height: usize) -> Self { Self { canvas: Canvas::new(width, height), scene: Scene::default(), corner: (0, 0) } }
+    pub fn new(width: usize, height: usize) -> Self { Self { canvas: Canvas::new(width, height), scene: Scene::default(), corner: (0, 0), state: OnceLock::new() } }
     pub fn canvas(&self) -> &Canvas { &self.canvas }
     /// Whether anything on it can be taken, or something on its paper moves from where it was drawn.
     pub fn has_things(&self) -> bool { self.scene.count > 0 || self.canvas.has_anchors() }
+    /// Whether nothing is on it, also nothing that is as white as the paper.
+    pub fn is_empty(&self) -> bool { self.scene.count == 0 && self.scene.paper.is_empty() }
     /// The part of the drawing that the canvas is.
     pub fn picture(&self) -> Area { let (w, h) = self.canvas.dimensions(); Area::new(self.corner.0, self.corner.1, w as i32, h as i32) }
     pub fn grow(&mut self, width: usize, height: usize) {
@@ -762,19 +815,23 @@ impl Drawing {
     }
     /// Do an operation: `id` is who did it, and its number among what they did.
     pub fn act(&mut self, id: Id, op: &DrawOp) {
+        self.state.take();
         match op {
             DrawOp::Stroke { tool: 6, look, points, .. } => self.erase(points, look.width),
             DrawOp::Stroke { part, look, points, .. } => match self.begun(id, *part) {
-                Some(spot) => self.go_on(spot, points),
-                None => self.add(id, Thing::new(Form::Stroke(points.clone()), look)),
+                Some((_, Some(spot))) => self.go_on(spot, points),
+                Some((id, None)) => self.add(id, Thing::new(Form::Stroke(points.clone()), look)),
+                None => {}
             },
             DrawOp::Shape { tool, look, points, .. } => self.add(id, Thing::new(Form::Shape(*tool, points.clone()), look)),
             DrawOp::Letters { part, paint, area, coverage, .. } => match self.begun(id, *part) {
-                Some(spot) => self.write_on(spot, *area, coverage),
-                None => self.add(id, Thing::new(Form::Letters([(*area, coverage.clone())].into()), &Look { width: 1, line: Some(*paint), inside: None, edge: None })),
+                Some((_, Some(spot))) => self.write_on(spot, *area, coverage),
+                Some((id, None)) => self.add(id, Thing::new(Form::Letters([(*area, coverage.clone())].into()), &Look { width: 1, line: Some(*paint), inside: None, edge: None })),
+                None => {}
             },
             DrawOp::Fill { at, paint, .. } => self.pour(*at, (*paint).into()),
             DrawOp::Change { thing, change } => {
+                if *change == Change::Remove && thing.peer != BEFORE { Arc::make_mut(&mut self.scene.gone).insert(*thing); }
                 let Some(spot) = self.scene.find(*thing) else { return };
                 let old = self.scene.chunks[spot.0].things[spot.1].2.clone();
                 let after = old.changed(change);
@@ -797,10 +854,12 @@ impl Drawing {
         }
         self.scene.press();
     }
-    /// The thing that an operation goes on with.
-    fn begun(&self, id: Id, part: u32) -> Option<Spot> {
-        if part == 0 { return None; }
-        self.scene.find(Id { local: id.local.checked_sub(part)?, ..id })
+    /// The thing that an operation begins or goes on with, and where that is: `None` once somebody has removed it. One
+    /// that was erased meanwhile, or that has become paper, begins again under its number, for the rest to be one thing.
+    fn begun(&self, id: Id, part: u32) -> Option<(Id, Option<Spot>)> {
+        if part == 0 { return Some((id, None)); }
+        let first = Id { local: id.local.checked_sub(part)?, ..id };
+        (!self.scene.gone.contains(&first)).then(|| (first, self.scene.find(first)))
     }
     /// Put a new thing on top of all others.
     fn add(&mut self, id: Id, thing: Option<Thing>) {
@@ -815,8 +874,8 @@ impl Drawing {
         let more = more.iter().map(|p| (p.0 + old.to.x - old.from.x, p.1 + old.to.y - old.from.y));
         let all: Arc<[Point]> = points.iter().map(|p| old.now(*p)).chain(more).collect();
         let Some(mut new) = Thing::new(Form::Stroke(all), &old.look()) else { return };
-        let was = old.to;
-        new.marks = old.marks.iter().map(|mark| Mark { base: Area { x: new.to.x + mark.base.x - was.x, y: new.to.y + mark.base.y - was.y, ..new.to }, what: mark.what.clone() }).collect();
+        new.marks = old.marks.clone();
+        new.keep_marks(old.to);
         (new.line, new.edge, new.whole, new.shift) = (old.line, old.edge, old.whole, old.shift);
         let area = old.bounds().with(new.bounds());
         self.scene.set(spot, new);
@@ -830,7 +889,7 @@ impl Drawing {
         // The new part is as much larger as the first ones are by now.
         let (first, last) = (moved((new.from.x, new.from.y), old.from, old.to), moved((new.from.x + new.from.w - 1, new.from.y + new.from.h - 1), old.from, old.to));
         new.to = Area::new(first.0, first.1, last.0 + 1 - first.0, last.1 + 1 - first.1);
-        for mark in &mut new.marks { mark.base = Area { x: new.to.x + mark.base.x - old.to.x, y: new.to.y + mark.base.y - old.to.y, ..new.to }; }
+        new.keep_marks(old.to);
         let area = old.bounds().with(new.bounds());
         self.scene.set(spot, new);
         self.again(area);
@@ -875,5 +934,6 @@ impl Drawing {
             for thing in &mut Arc::make_mut(chunk).things { next += 1; thing.0 = Id { peer: BEFORE, local: next }; }
         }
         self.scene.last = next;
+        self.scene.gone = Arc::default();
     }
 }
