@@ -4734,16 +4734,16 @@ mod tests {
         event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:true,x,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
         assert!(redraw);
-        assert_eq!(app.damage, Some(union(status, Clip::new(x-2,y-2,6,6))), "press redraws the status and the dot");
+        assert_eq!(app.damage, Some(union(status, Clip::new(x-2,y-2,5,5))), "press redraws the status and the dot");
         redraw = false;
         event.event = Event::MouseMove { x:x+20,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
-        assert_eq!(app.damage, Some(Clip::new(x-2,y-2,26,6)), "motion damage is the union of the old and new preview");
+        assert_eq!(app.damage, Some(Clip::new(x-2,y-2,25,5)), "motion damage is the union of the old and new preview");
         assert_eq!(app.undo_depth(), 0, "preview must not commit the stroke");
         event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:false,x:x+20,y };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
         assert!(redraw);
-        assert_eq!(app.damage, Some(union(status, Clip::new(x-2,y-2,26,6))), "release redraws the status and what was in hand");
+        assert_eq!(app.damage, Some(union(status, Clip::new(x-2,y-2,25,5))), "release redraws the status and what was in hand");
         assert_eq!(app.undo_depth(), 1);
     }
 }

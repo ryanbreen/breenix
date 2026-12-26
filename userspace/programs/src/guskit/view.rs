@@ -140,7 +140,8 @@ impl View {
     /// The part of the window that a part of the drawing takes, with every pixel that shows any of it.
     pub fn part(&self, r: Clip) -> Clip {
         let (x, y) = (self.first(r.x, self.at.0, self.window.x), self.first(r.y, self.at.1, self.window.y));
-        Clip::new(x, y, self.first(r.x + r.w, self.at.0, self.window.x) + 1 - x, self.first(r.y + r.h, self.at.1, self.window.y) + 1 - y)
+        let end = |v: i32, at: i64, from: i32| (-(i64::from(-v) * i64::from(self.n)).div_euclid(i64::from(BLOCK << self.level)) - at) as i32 + from;
+        Clip::new(x, y, end(r.x + r.w, self.at.0, self.window.x) - x, end(r.y + r.h, self.at.1, self.window.y) - y)
     }
     /// The same for what is drawn there with a line that is never thinner than a texel, and no more than the view shows.
     pub fn damage(&self, r: Clip) -> Clip {
@@ -312,6 +313,7 @@ mod tests {
                 assert!(texels.has((p.0 >> view.level, p.1 >> view.level)));
                 assert!(view.area().has(p));
             }
+            if view.level == 0 && view.n % BLOCK == 0 { assert_eq!(view.part(Clip::new(-1234, 98_765, 20, 12)).w, 20 * view.n / BLOCK); }
             let (middle, percent) = view.middle();
             assert!((middle.0 + 1234).abs() <= 20 && (middle.1 - 98_765).abs() <= 20 && (percent / view.exact() - 1.0).abs() < 0.001);
             assert!(view.n > BLOCK / 2 && (view.level == 0 || view.n <= BLOCK), "{view:?}");
