@@ -17,7 +17,7 @@ use super::layout::{Layout, LINES, SIZES as LETTERS, WIDTHS};
 use super::NAMES;
 
 /// Each tool's label and key, and its drawing.
-const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 10] = [
+const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); NAMES.len()] = [
     ("Pen", b'p', |fb, r, c| icon(fb, 0, r, c)),
     ("Brush", b'b', |fb, r, c| icon(fb, 1, r, c)),
     ("Line", b'l', |fb, r, c| icon(fb, 2, r, c)),
@@ -28,6 +28,7 @@ const TOOLS: [(&str, u8, fn(&mut Surface, Rect, Color)); 10] = [
     ("Text", b't', |fb, r, c| icon(fb, 7, r, c)),
     ("Pull slime and lava", b'h', |fb, r, c| icon(fb, 8, r, c)),
     ("Polygon", b'g', |fb, r, c| icon(fb, 9, r, c)),
+    ("Select, move, and resize", b'v', |fb, r, c| icon(fb, 10, r, c)),
 ];
 const SIZES: [(&str, u8, fn(&mut Surface, Rect, Color)); 3] = [
     ("Small", b'1', |fb, r, c| dot(fb, 0, r, c)),
@@ -40,19 +41,20 @@ const LETTER_NAMES: [&str; LETTERS.len()] = ["16 pixels", "24 pixels", "32 pixel
 
 /// The styles of a shape, by their places in `Style::ALL`.
 const STYLES: [(&str, &str, fn(&mut Surface, Rect, Color)); 3] = [
-    ("outline", "Outline", |fb, r, c| icon(fb, 10, r, c)),
-    ("filled", "Filled", |fb, r, c| icon(fb, 11, r, c)),
-    ("both", "Filled, with an outline", |fb, r, c| icon(fb, 12, r, c)),
+    ("outline", "Outline", |fb, r, c| icon(fb, 20, r, c)),
+    ("filled", "Filled", |fb, r, c| icon(fb, 21, r, c)),
+    ("both", "Filled, with an outline", |fb, r, c| icon(fb, 22, r, c)),
 ];
 
-/// The tool in use, how wide its line is, and the style of its shapes.
+/// The tool in use, the one that `width` and `style` are of, which is another while a thing that it drew is selected,
+/// how wide its line is, and the style of its shapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chosen { pub tool: usize, pub width: i32, pub style: Style }
+pub struct Chosen { pub tool: usize, pub of: usize, pub width: i32, pub style: Style }
 impl Chosen {
     /// Whether the tool draws a line.
-    pub fn has_width(&self) -> bool { !matches!(self.tool, 5 | super::TEXT | super::PULL) }
+    pub fn has_width(&self) -> bool { !matches!(self.of, 5 | super::TEXT | super::PULL | super::SELECT) }
     /// Whether the tool draws a shape that can be filled.
-    pub fn has_styles(&self) -> bool { matches!(self.tool, shape::RECTANGLE | shape::CIRCLE | shape::POLYGON) }
+    pub fn has_styles(&self) -> bool { matches!(self.of, shape::RECTANGLE | shape::CIRCLE | shape::POLYGON) }
 }
 
 /// What a click, a drag, or a key chose. A width is in pixels. A swatch is one of the presets, then a recent color, and a
@@ -107,7 +109,7 @@ impl<P: Copy + PartialEq> Look<P> {
 }
 
 pub struct Panel {
-    tools: [IconButton; 10],
+    tools: [IconButton; NAMES.len()],
     sizes: [IconButton; 3],
     /// Its value is a place in `WIDTHS`.
     slider: Slider,
@@ -373,10 +375,12 @@ fn drawing(tool: usize) -> Vec<Shape> {
             const CORNERS: [[f32; 2]; 5] = [[7.4, 2.2], [13.9, 6.0], [11.7, 13.4], [4.0, 12.6], [2.0, 6.6]];
             (0..5).map(|i| stroke(CORNERS[i], CORNERS[(i + 1) % 5], 1.6)).collect()
         }
+        // Select: the pointer's arrow.
+        10 => vec![solid(vec![[3.2, 1.2], [3.2, 12.6], [5.9, 10.2], [7.7, 14.6], [9.9, 13.7], [8.1, 9.4], [11.7, 9.2]])],
         // Outline, filled, and both.
-        10 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0), hole(round(3.5, 3.5, 9.0, 9.0, 0.6))],
-        11 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0)],
-        12 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0), hole(round(3.3, 3.3, 9.4, 9.4, 0.8)), round(4.8, 4.8, 6.4, 6.4, 0.4)],
+        20 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0), hole(round(3.5, 3.5, 9.0, 9.0, 0.6))],
+        21 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0)],
+        22 => vec![round(1.8, 1.8, 12.4, 12.4, 2.0), hole(round(3.3, 3.3, 9.4, 9.4, 0.8)), round(4.8, 4.8, 6.4, 6.4, 0.4)],
         // Eraser: a block, its rubber end bare, on the line it clears.
         _ => vec![
             slant(&[[1.9, -3.1], [13.1, -3.1], [14.1, -2.1], [14.1, 2.1], [13.1, 3.1], [1.9, 3.1], [0.9, 2.1], [0.9, -2.1]]),

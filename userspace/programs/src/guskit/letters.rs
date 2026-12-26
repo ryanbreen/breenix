@@ -2,7 +2,7 @@
 //! machine that writes a text does this, and sends what comes of it (`libcollab::coverage`), so the
 //! others need none of its fonts and get the same picture.
 use super::{canvas::textures::Paint, Clip};
-use libcollab::{coverage::{self, FULL}, wire::DrawOp};
+use libcollab::{coverage::{self, FULL}, wire::{Area, DrawOp}};
 use libfont::{crossings::Crossings, Font, GlyphLayout};
 use std::collections::BTreeMap;
 
@@ -138,10 +138,8 @@ pub fn ops(area: Clip, levels: &[u8], paint: Paint) -> Vec<DrawOp> {
             rest.extend([(middle, to), (from, middle)]);
             continue;
         }
-        ops.push(DrawOp::Letters {
-            gesture: 0, texture: paint.texture, color: paint.color,
-            x: area.x as i16, y: (area.y + from as i32) as i16, width: width as u16, height: (to - from) as u16, coverage: coverage.into(),
-        });
+        let part = Area::new(area.x, area.y + from as i32, area.w, (to - from) as i32);
+        ops.push(DrawOp::Letters { gesture: 0, part: ops.len() as u32, paint: paint.into(), area: part, coverage: coverage.into() });
     }
     ops
 }

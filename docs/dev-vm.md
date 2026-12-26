@@ -41,7 +41,8 @@ or copy out work you want to keep.
 The VM is an ordinary `scripts/vm-persistent.sh` run with its disks sealed as
 imported, so its boots do not count as suite evidence. It carries its own
 marker, so `vm-persistent.sh qemu stop`, which deletes a suite run, refuses it.
-QEMU runs at nice 15.
+QEMU runs at nice 0, for somebody works in its window: only compiles run at
+nice 15. `status` shows what QEMU has.
 
 The VM does not take the Mac's boot slot, so suite boots run beside it.
 After a host crash, `start` reclaims an

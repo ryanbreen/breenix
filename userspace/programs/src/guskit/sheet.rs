@@ -1,7 +1,7 @@
 //! The sheet of templates that File, New from Template opens over the window: a card for each, with a small picture that
 //! the template's own recipe drew, and its name. A click opens one, or the arrow keys and Return; Escape
 //! closes the sheet.
-use super::{canvas::Canvas, collab, file_io, libgfx, templates::{Template, TEMPLATES}, text::Faces};
+use super::{canvas::Canvas, file_io, scene::Drawing, libgfx, templates::{Template, TEMPLATES}, text::Faces};
 use libbui::{input::{InputState, Key, KeyInput}, text, tree::{Flag, Node, Role}, widget::{button::Button, dialog::{centered, draw_backdrop, draw_panel, Kind}}, Rect, Theme};
 use libgfx::{blit::{self, Texture}, color::Color, surface::Surface};
 
@@ -181,12 +181,12 @@ fn small(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Result<V
             }
         }
     }
-    let small = Canvas::from_bytes(w, h, &rgb).ok_or("template picture: size")?;
-    file_io::encode("template.png", &small)
+    let small = Canvas::from_pixels(w, h, &rgb).ok_or("template picture: size")?;
+    file_io::encode("template.png", &small.into())
 }
 /// A template on paper of that size.
-pub fn picture(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Canvas {
-    let mut canvas = Canvas::new(w, h);
-    for op in template.ops((w, h), faces) { collab::draw(&mut canvas, &op); }
-    canvas
+pub fn picture(template: &Template, (w, h): (usize, usize), faces: &Faces) -> Drawing {
+    let mut drawing = Drawing::new(w, h);
+    for op in template.ops((w, h), faces) { drawing.act_alone(&op); }
+    drawing
 }

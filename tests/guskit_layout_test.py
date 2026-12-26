@@ -30,7 +30,7 @@ def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
 
 
 # No text is written in these fixtures, there are no fonts to write one in, and nobody pulls.
-NO_TEXT = 'shown:0,jiggle:Jiggle{held:None},text:None,faces:text::Faces,font:0,letters:0,polygon:None,'
+NO_TEXT = 'select:Default::default(),shown:0,jiggle:Jiggle{held:None},text:None,faces:text::Faces,font:0,letters:0,polygon:None,'
 TEXT = """
 #[derive(Clone,Copy)] struct Text;
 impl Text {
@@ -48,6 +48,11 @@ mod text {
 }
 const TEXT:usize=7;
 const PULL:usize=8;
+const SELECT:usize=10;
+use scene::{Drawing,Thing};
+use libcollab::wire::{Area,DrawOp,Id};
+/// The image with something painted on it.
+fn painted(image:&Drawing,by:impl FnOnce(&mut Canvas))->Drawing {let mut canvas=image.canvas().clone();by(&mut canvas);canvas.into()}
 #[derive(Clone,Copy)] struct Jiggle {held:Option<(canvas::Point,canvas::Point)>}
 impl Jiggle {
     fn prepare(&mut self,_:&Surface,_:&mut living::Living)->Result<(),String> {Ok(())}
@@ -69,6 +74,8 @@ fn draw_name(_:&mut Surface,_:&text::Face,_:Rect,_:Color) {}
 fn draw_word(_:&mut Surface,_:&text::Face,_:&str,_:Rect,_:i32,_:Color) {}
 impl App {
     fn picture(&self)->&Canvas {self.canvas()}
+    fn whole(&self)->&Drawing {self.canvas()}
+    fn select_at(&mut self,_:&libbui::InputState,_:i32,_:i32) {}
     fn draw_text_marks(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
     fn draw_corners(&self,_:&mut Surface,_:(i32,i32),_:Color) {}
     fn place_all(&mut self)->bool {true}
@@ -84,10 +91,12 @@ impl App {
 def drawing(code, app):
     """Give a fixture the production canvas, and what is painted over it: strokes, textures, and what moves."""
     guskit = ROOT / 'userspace/programs/src/guskit'
-    code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;')
+    code = code.replace('// CANVAS_MODULE', f'#[path="{guskit / "canvas.rs"}"] mod canvas;\n#[path="{guskit / "living.rs"}"] mod living;\n'
+        + '\n'.join(f'#[allow(dead_code,unused_imports)] #[path="{guskit / name}.rs"] mod {name};' for name in ['scene', 'select'])
+        + '\nmod collab {\nuse super::canvas::{shape::Style, textures::{edge, Paint}};\nuse libcollab::wire::Look;\n' + item(source('userspace/programs/src/guskit/collab.rs'), 'pub fn look(') + '\n}')
     code = code.replace('// APP_METHODS', '// APP_METHODS\n' + '\n'.join(item(app, f'    fn {name}') for name in [
-        'paint(', 'chosen(', 'drawing(', 'stroke_of', 'draw_strokes(', 'draw_parts(', 'strokes(', 'moving(', 'visible(', 'swatch(', 'prepare_living(']))
-    code = code.replace('shown:u32,', 'shown:u32,jiggle:Jiggle,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,polygon:Option<Polygon>,')
+        'paint(', 'chosen(', 'drawing(', 'stroke_of', 'draw_strokes(', 'draw_parts(', 'strokes(', 'moving(', 'visible(', 'swatch(', 'prepare_living(', 'marks_bounds(', 'in_frame(', 'draw_selection(', 'selected(', 'shown(', 'marks_damage(']))
+    code = code.replace('shown:u32,', 'select:select::Select,shown:u32,jiggle:Jiggle,text:Option<Text>,faces:text::Faces,font:usize,letters:usize,polygon:Option<Polygon>,')
     code = code.replace('shown:0,', NO_TEXT) + TEXT
     cursors = source('userspace/programs/src/guskit/cursors.rs')
     return (code + '\nmod stroke {\n' + source('userspace/programs/src/guskit/stroke.rs')
@@ -104,7 +113,7 @@ class GusKitLayout(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + layout + '\n}\nuse layout::Layout;' if layout else '')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,' if layout else '')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale, 800*scale, 600*scale), damage: None,' if layout else '')
-        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose']))
+        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose', 'show_color']))
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'union', 'draw_label', 'render', 'publish']))
         code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
@@ -124,6 +133,7 @@ libbui = {{ path = "{ROOT / 'libs/libbui'}" }}
 libgfx = {{ path = "{ROOT / 'libs/libgfx'}" }}
 libbreenix = {{ path = "{ROOT / 'libs/libbreenix'}" }}
 libpixcheck = {{ path = "{ROOT / 'libs/libpixcheck'}" }}
+libcollab = {{ path = "{ROOT / 'libs/libcollab'}" }}
 libjson = {{ path = "{ROOT / 'libs/libjson'}" }}
 serde_json = {{ package = "libjson-old-name", path = "{ROOT / 'libs/libjson/old-name'}" }}
 ''')

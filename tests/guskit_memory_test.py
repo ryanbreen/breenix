@@ -9,24 +9,25 @@ class Memory(unittest.TestCase):
 #[cfg(test)] mod check {
 #[allow(dead_code)] #[path="CANVAS"] mod canvas;
 #[allow(dead_code)] #[path="FILES"] mod files;
+// SCENE
 use canvas::{Canvas,History};
 use std::path::PathBuf;
 mod libbreenix {#[allow(dead_code)] #[path="ATOMIC"] pub mod atomic_file;}
 mod save_barrier {pub use super::libbreenix::atomic_file::save_with as save;}
 FILE_MODULE
-struct App {file_io:file_io::State,width:usize,height:usize,history:History,clean:[u8;32],file:Option<PathBuf>,known:Option<file_io::Known>,message:String}
-impl App {fn canvas(&self)->&Canvas {self.history.canvas()} METHODS}
+struct App {file_io:file_io::State,width:usize,height:usize,history:History<Drawing>,clean:[u8;32],file:Option<PathBuf>,known:Option<file_io::Known>,message:String}
+#[allow(dead_code)] impl App {fn canvas(&self)->&Drawing {self.history.canvas()} METHODS}
 DRAIN
 #[test] fn rejected_photo_preserves_drawing_and_shows_reason() {
  let path=std::env::temp_dir().join(format!("guskit-photo-{}.bmp",std::process::id()));
- let photo=Canvas::new(4000,3000);std::fs::write(&path,files::encode("photo.bmp",&photo,4000,3000).unwrap()).unwrap();drop(photo);
- let base=Canvas::new(8,6);let clean=base.digest();let mut history=History::new(base);let mut drawn=history.canvas().clone();drawn.pencil(&[(1,1)],[1,2,3]);history.push(drawn);
+ let photo=Drawing::new(4000,3000);std::fs::write(&path,files::encode("photo.bmp",&photo,4000,3000).unwrap()).unwrap();drop(photo);
+ let base=Drawing::new(8,6);let clean=base.state();let mut history=History::new(base);let mut drawn=history.canvas().canvas().clone();drawn.pencil(&[(1,1)],[1,2,3]);history.push(Drawing::from(drawn));
  let pixels=history.canvas().pixels().to_vec();
  let mut app=App {file_io:file_io::State::default(),width:8,height:6,history,clean,file:Some(PathBuf::from("drawing.png")),known:None,message:String::new()};
  app.open_file(path.clone());finish_file(&mut app);
  assert!(app.message.contains("document memory limit"),"{}",app.message);
- assert_eq!(app.canvas().pixels(),pixels);assert_eq!((app.width,app.height),(8,6));assert_eq!(app.file,Some(PathBuf::from("drawing.png")));assert_ne!(app.canvas().digest(),app.clean);assert_eq!(app.history.undo_depth(),1);
- assert!(app.history.undo());assert_eq!(app.canvas().digest(),clean);
+ assert_eq!(app.canvas().pixels(),pixels);assert_eq!((app.width,app.height),(8,6));assert_eq!(app.file,Some(PathBuf::from("drawing.png")));assert_ne!(app.canvas().state(),app.clean);assert_eq!(app.history.undo_depth(),1);
+ assert!(app.history.undo());assert_eq!(app.canvas().state(),clean);
  std::fs::remove_file(path).unwrap();
 }
 #[test] fn oversized_import_is_refused_before_decode() {

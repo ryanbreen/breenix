@@ -1,9 +1,9 @@
 //! A text on its way into the drawing: what is typed, where it stands, and how it looks there. It
 //! becomes part of the drawing in one step, as the operations `ops` gives; until then `picture` is
 //! the drawing with those very operations done, so what shows is what will be drawn.
-use super::{canvas::{textures::Paint, Canvas, Point}, collab, layout::SIZES, letters::{self, Glyphs, Setting}, ttf_font::{CachedFont, Font}, union, Clip};
+use super::{canvas::{textures::Paint, Canvas, Point}, layout::SIZES, letters::{self, Glyphs, Setting}, ttf_font::{CachedFont, Font}, union, Clip};
 use libbui::{shortcut::standard, Key, KeyInput};
-use libcollab::wire::DrawOp;
+use libcollab::{coverage, wire::DrawOp};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -89,7 +89,7 @@ pub struct Text {
     /// The last press: when, where, and what a drag moves the text from.
     press: Option<(u64, Point, Point)>,
     held: bool,
-    /// The drawing and the paint that the last of the three was made from.
+    /// The canvas and the paint that the last of the three was made from.
     shown: Option<(Canvas, Paint, Canvas)>,
 }
 impl Text {
@@ -135,12 +135,15 @@ impl Text {
         if letters::sent(&ops) > most { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
         Ok(ops)
     }
-    /// Bring `picture` up to date with the drawing under it and the paint.
-    pub fn show(&mut self, drawing: &Canvas, paint: Paint) {
-        if self.shown.as_ref().is_some_and(|(under, with, _)| under.is(drawing) && *with == paint) { return; }
-        let mut picture = drawing.clone();
-        for op in self.ops(paint, SENT).unwrap_or_default() { collab::draw(&mut picture, &op); }
-        self.shown = Some((drawing.clone(), paint, picture));
+    /// Bring `picture` up to date with what lies under it and the paint.
+    pub fn show(&mut self, under: &Canvas, paint: Paint) {
+        if self.shown.as_ref().is_some_and(|(shown, with, _)| shown.is(under) && *with == paint) { return; }
+        let mut picture = under.clone();
+        for op in self.ops(paint, SENT).unwrap_or_default() {
+            let DrawOp::Letters { area, coverage, .. } = op else { continue };
+            picture.letters((area.x, area.y), area.w as usize, coverage::runs(&coverage), paint);
+        }
+        self.shown = Some((under.clone(), paint, picture));
     }
     /// The drawing with the text on it.
     pub fn picture(&self) -> Option<&Canvas> { self.shown.as_ref().map(|(_, _, picture)| picture) }

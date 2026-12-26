@@ -55,6 +55,7 @@ PORT = 2222
 MEMORY_MIB = 4096
 SYSTEM_BYTES = 16 << 30
 HOME_BYTES = 64 << 30
+# For compiles alone: somebody works in the VM's window, so QEMU stays at the nice 0 that its launcher gives it.
 NICE = 15
 READY_SECONDS = 300
 TOOLCHAINS = '/opt/breenix/rust'
@@ -503,8 +504,6 @@ def start(vm, display=True, collab_port=None, resolution=None):
         launcher.wait()
         raise
     vm.kernel_booted.write_text(digest(vm.boot_kernel))
-    # The display launcher resets the niceness it inherits, so set it on QEMU itself.
-    os.setpriority(os.PRIO_PROCESS, pid, NICE)
     vm.qemu_pid.write_text(f'{pid}\n')
     status(vm)
 
