@@ -5,7 +5,7 @@
 //! aside meanwhile, with its steps of undo and with those who are in it, and a click brings it back. An answer and the
 //! sidebar have a list of drawings for each member, though there is only one today.
 use super::{collab::{Core, Session}, cursors::{color_at, Cursors}, door::{Door, Visitor}, file_io, joining::Joining, members::{self, Asker, Member, Said}, settings, sidebar::{Face, Item, Place, Row, Sidebar},
-    App, Clip, Drawing, Event, Handled, History, InputState, Layout, MenuBar, Panel, Rect, Theme};
+    view::View, App, Clip, Drawing, Event, Handled, History, InputState, Layout, MenuBar, Panel, Rect, Theme};
 use libbreenix::{io::{poll_events::POLLIN, PollFd}, types::Fd};
 use libcollab::{endpoint::COLLAB_PORT, host::VERSION, wire::{Id, Open, Presence, BEFORE, MAX_HERE, MAX_NAME}};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ const UNTITLED: &str = "Untitled";
 pub const KEPT: &str = "A copy is in \u{201c}Gus Kit Versions\u{201d}";
 
 /// The user's own drawing, while the window shows another's.
-struct Aside { history: History<Drawing>, session: Option<Session>, file: Option<PathBuf>, known: Option<file_io::Known>, clean: [u8; 32], size: (usize, usize) }
+struct Aside { history: History<Drawing>, session: Option<Session>, file: Option<PathBuf>, known: Option<file_io::Known>, clean: [u8; 32], view: View }
 /// The drawing of another member that the window shows, or that is on its way.
 #[derive(Clone)]
 struct Visit { place: Place, member: String, drawing: String, over: String }
@@ -68,7 +68,7 @@ impl Group {
     /// The layout of a client of that size, with the sidebar if it is wanted and leaves the image enough room.
     pub fn layout(group: Option<&Self>, scale: u32, width: u32, height: u32) -> Layout {
         let with = |people| Layout::with_people(scale, Theme::active(), people, width, height);
-        group.filter(|g| g.shown).map(|_| with(Theme::active().sidebar.width)).filter(|l| l.content_size(width, height).0 as i32 >= ROOM).unwrap_or_else(|| with(0))
+        group.filter(|g| g.shown).map(|_| with(Theme::active().sidebar.width)).filter(|l| l.view.w >= ROOM * l.scale).unwrap_or_else(|| with(0))
     }
 }
 /// The title of a window with another's drawing: its name, and whose it is. Where both are too long for a title, each
@@ -207,7 +207,6 @@ impl App {
         self.commit();
         let selected = self.select.id.and_then(|id| self.canvas().number(id));
         self.deselect();
-        self.select.lift = None;
         let name = name.map_or_else(|| self.group.as_ref().map_or("Somebody", Group::name).to_owned(), str::to_owned);
         self.session = Some(Session::among(Core::host(&name, self.canvas().clone())));
         self.cursors = self.fresh_cursors();
@@ -229,7 +228,8 @@ impl App {
         session.poll(0);
         for (_, image) in std::mem::take(&mut session.core.model.cleared) {
             self.keeper.next_drawing();
-            if image.state() != aside.clean { self.keeper.keep(&image, aside.file.as_deref(), now); }
+            let (at, percent) = aside.view.middle();
+            if image.state() != aside.clean { self.keeper.keep(&image, file_io::Look { at, zoom: (percent * 2.56) as u32 }, aside.file.as_deref(), now); }
             self.keeper.next_drawing();
             (aside.file, aside.known) = (None, None);
         }
@@ -240,7 +240,7 @@ impl App {
         let Some(group) = self.group.as_mut().filter(|g| g.aside.is_none()) else { return };
         // The pointer leaves the image with its user.
         if let Some(session) = &mut self.session { session.core.show(Presence::default()); }
-        group.aside = Some(Aside { history: std::mem::replace(&mut self.history, History::new(Drawing::new(1, 1))), session: self.session.take(), file: self.file.take(), known: self.known.take(), clean: self.clean, size: (self.width, self.height) });
+        group.aside = Some(Aside { history: std::mem::replace(&mut self.history, History::new(Drawing::default())), session: self.session.take(), file: self.file.take(), known: self.known.take(), clean: self.clean, view: self.view });
     }
     /// The drawing that was on its way is here.
     pub fn arrived(&mut self) { if let Some(group) = &mut self.group { group.visit = group.coming.take(); } }
@@ -250,16 +250,15 @@ impl App {
         let kept = !self.visiting() && self.dirty();
         self.keep();
         self.keeper.next_drawing();
-        self.leave_save();
+        self.leave_save(&self.whole().clone());
         self.deselect();
-        self.select.lift = None;
         if let Some(session) = &mut self.session { session.finish(); }
         if let Some(group) = &mut self.group { group.visit = None; }
-        (self.history, self.session, self.file, self.known, self.clean, (self.width, self.height)) = (aside.history, aside.session, aside.file, aside.known, aside.clean, aside.size);
+        (self.history, self.session, self.file, self.known, self.clean) = (aside.history, aside.session, aside.file, aside.known, aside.clean);
         self.cursors = self.fresh_cursors();
         self.message = if kept { KEPT } else { "" }.into();
-        self.layout.scroll.set_offset(0, 0);
-        // The window can have another size by now.
+        // The user looks where it was left. The window can have another size by now.
+        self.view = aside.view;
         self.resize_view(self.window.0, self.window.1);
     }
     /// A click in the sidebar: show that drawing.
@@ -324,10 +323,10 @@ pub fn pointer(app: &mut App, menu: &MenuBar, delivered: &breengel::Delivered, r
     let (r, s, theme) = (app.sidebar(), app.layout.scale, Theme::active());
     if r.w == 0 { return None; }
     // What a press began elsewhere keeps the pointer until its release.
-    let free = !(menu.is_open() || app.covered() || app.panel.is_open() || app.panel.down || app.stroke.is_some() || app.select.drags() || app.jiggle.held.is_some() || app.layout.scroll.held());
+    let free = !(menu.is_open() || app.covered() || app.panel.is_open() || app.panel.down || app.stroke.is_some() || app.select.drags() || app.jiggle.held.is_some() || app.travel.holds());
     let bar = &mut app.group.as_mut()?.bar;
     let now = delivered.time_ns / 1_000_000;
-    // The sidebar's own scroll bar and the wheel over it, as `scroll_image` has the image's.
+    // The sidebar's own scroll bar and the wheel over it, which moves nothing of the drawing.
     let dragged = bar.scroll.held();
     let (taken, moved) = match delivered.event {
         Event::Scroll { delta_y, .. } if free && bar.is_under() => (true, bar.wheel(r, delta_y, theme)),
@@ -363,7 +362,7 @@ pub fn pointer(app: &mut App, menu: &MenuBar, delivered: &breengel::Delivered, r
 #[cfg(test)]
 mod tests {
     use super::{super::{collab, keeper::Keeper, layout, tests::{canvas_area_app, carry}, unsaved, versions, SELECT}, *};
-    use libcollab::wire::DrawOp;
+    use libcollab::wire::{DrawOp, Sight};
 
     const PAINT: super::super::canvas::textures::Paint = super::super::canvas::textures::Paint { texture: 0, color: [200, 30, 40] };
     fn line(from: (i32, i32), to: (i32, i32)) -> Vec<DrawOp> { collab::stroke(2, 5, super::super::Style::Outline, PAINT, &[from, to]) }
@@ -385,9 +384,10 @@ mod tests {
     }
     /// Show Sam's drawing, as a click on it does once all of it is here.
     fn visit(app: &mut App) -> Core {
-        let mut drawing = Drawing::new(640, 400);
+        let mut drawing = Drawing::default();
         for op in line((10, 10), (200, 90)) { drawing.act_alone(&op); }
         let mut host = Core::host("Sam", drawing);
+        host.look(Sight { at: (-700, 90), zoom: 512 });
         host.connect(7);
         let own = app.session.replace(collab::session_fixture(Core::join("Alex")));
         exchange(app, &mut host);
@@ -415,21 +415,20 @@ mod tests {
         assert_eq!(app.open_here(), [Open { id: OWN, name: UNTITLED.into(), here: vec![b"Alex".to_vec()] }]);
     }
     #[test]
-    fn the_sidebar_moves_all_the_rest_to_the_right_and_goes_where_the_image_needs_the_room() {
+    fn the_sidebar_moves_all_the_rest_to_the_right_and_goes_where_the_drawing_needs_the_room() {
         let app = alex([Said::Away, Said::Away, Said::Away]);
         let (with, people) = (app.layout, app.layout.people.w);
         let without = Layout::new(1, 1400 - people as u32, 900);
         let moved = |r: Rect| Rect::new(r.x + people, r.y, r.w, r.h);
         assert!(people > 0 && with.people.right() == with.sidebar.x);
-        for (a, b) in [(without.well, with.well), (without.popover, with.popover), (without.sv, with.sv), (without.controls(), with.controls()), (without.size_card, with.size_card), (without.view(1400 - people, 900), with.view(1400, 900)), (without.client, with.client)] { assert_eq!(moved(a), b); }
+        for (a, b) in [(without.well, with.well), (without.popover, with.popover), (without.sv, with.sv), (without.controls(), with.controls()), (without.size_card, with.size_card), (without.view, with.view), (without.zoom[2], with.zoom[2]), (without.client, with.client)] { assert_eq!(moved(a), b); }
         assert_eq!(with.open_popover(super::super::Well::Texture, Theme::active()).rect(), with.texture_popover);
-        assert_eq!(with.scroll.offset(), (0, 0));
         assert!(layout::Layout::new(1, 1400, 900).people.w == 0);
         let narrow = |width| Group::layout(app.group.as_ref(), 1, width, 900);
-        assert!(narrow(800).people.w == 0 && narrow(1000).people.w == people && narrow(1000).content_size(1000, 900).0 >= ROOM as usize);
+        assert!(narrow(800).people.w == 0 && narrow(1000).people.w == people && narrow(1000).view.w >= ROOM);
     }
-    /// The own drawing waits with its name, its steps of undo, and its size, and comes back with them. What came of the
-    /// other one after its owner left is a copy, which is kept.
+    /// The own drawing waits with its name, its steps of undo, and where its user looked, and comes back with them. What
+    /// came of the other one after its owner left is a copy, which is kept.
     #[test]
     fn a_visit_puts_the_own_drawing_aside_and_a_click_brings_it_back() {
         let dir = std::env::temp_dir().join(format!("guskit-visit-{}", std::process::id()));
@@ -439,9 +438,11 @@ mod tests {
         app.put(line((5, 5), (50, 60)));
         app.put(line((9, 80), (50, 60)));
         (app.file, app.clean) = (Some("boat.png".into()), app.whole().state());
-        let (own, size) = (app.whole().state(), (app.width, app.height));
+        app.stage = None;
+        app.view.show((40, -3000), 50.0);
+        let (own, look) = (app.whole().state(), app.sight());
         let mut host = visit(&mut app);
-        assert!(app.visiting() && app.is_away() && app.whole().state() != own && (app.width, app.height) == (640, 400));
+        assert!(app.visiting() && app.is_away() && app.whole().state() != own && app.sight().at == (-700, 90) && app.view.percent() == 200);
         assert_eq!((app.title(), app.drawing_name()), ("fish.png (Sam)".into(), "fish.png".into()));
         assert_eq!((texts(&app)[..4].to_vec(), faces(&app, 0), faces(&app, 1)), (["Alex", "boat.png", "Sam", "fish.png"].map(String::from).to_vec(), vec![], vec!["Sam".into(), "Alex".into()]));
         // The others can still open the own one, and see that nobody is there.
@@ -452,7 +453,7 @@ mod tests {
         assert_eq!(app.canvas().state(), host.model.canvas.state());
         app.go_to((1, OWN));
         assert!(!app.is_away() && !app.dirty() && app.session.is_none() && app.confirm.is_none());
-        assert_eq!((app.whole().state(), (app.width, app.height), app.undo_depth(), app.title(), app.message.as_str()), (own, size, 2, "boat.png".into(), ""));
+        assert_eq!((app.whole().state(), app.sight(), app.undo_depth(), app.title(), app.message.as_str()), (own, look, 2, "boat.png".into(), ""));
 
         // Sam's computer goes away.
         let mut host = visit(&mut app);
@@ -537,7 +538,7 @@ mod tests {
         assert_eq!(app.open_here()[0].name, b"boat.png");
         sam.begin(Vec::new());
         trade(&mut app.session.as_mut().unwrap().core, 1, &mut sam, 1);
-        assert!(app.keep_session() && app.canvas().is_blank());
+        assert!(app.keep_session() && app.canvas().is_empty());
         assert_eq!((app.open_here()[0].name.as_slice(), app.title()), (UNTITLED.as_bytes(), "Gus Kit".into()));
     }
     /// The kernel refuses a longer title, and Gus Kit ends then.

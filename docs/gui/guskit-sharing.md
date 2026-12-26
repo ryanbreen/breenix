@@ -145,7 +145,11 @@ The host's last message of a drawing, `SyncEnd`, says that all of it is there. A
 2026 sends it after the picture and before the strokes of the session. Who joins such a host sees the picture
 first and then the strokes, and lacks the rest of them if the connection stops in between.
 
-Both sides need the same version of the session protocol, which is 6
+Who joins begins where the host looks at that moment, at the host's zoom. From then on each person looks where they like
+([The endless canvas](guskit-canvas.md)), and the size of one window means nothing to another. When somebody begins a new
+drawing, everybody looks at its middle, and at all of a template that lies elsewhere.
+
+Both sides need the same version of the session protocol, which is 7
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 
@@ -190,14 +194,16 @@ takes its place. A fill shows once it is done.
 A pointer that rests for three seconds fades, as does one that leaves the
 image, and it goes at once when its person leaves the session.
 
+Everything stands at its true place on the drawing, whatever each person's view and zoom are. Somebody who is at work
+outside your view shows as a small arrow at the edge, with the name. A click on it goes there.
+
 None of this is part of the drawing: it is not in the session's log, not saved,
 not undone, and not sent to somebody who joins later. Each Gus Kit sends at most
 about 30 of these messages a second, and only when something changed. One that
 has not gone out when the next is ready is dropped, and a stroke goes before
 either. At most two of each person's messages are on the way to a machine
 without its answer, so a slow network shows the pointer less often instead of
-holding up the drawing. The host passes the messages on to everybody else and
-drops one that points outside the image.
+holding up the drawing. The host passes the messages on to everybody else.
 
 A hand that pulls at slime or lava goes the same way, and each Gus Kit works out
 the wobble by itself ([Pulling slime and lava](guskit-jiggle.md)).

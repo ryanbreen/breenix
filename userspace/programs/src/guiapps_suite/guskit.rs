@@ -31,6 +31,13 @@ fn expect(t: &mut App, image: &Expected) -> Result<(), String> {
     let digest = image.digest();
     t.wait_node("canvas", |v| v["width"] == 200 && v["height"] == 120 && v["sha256"] == digest)
 }
+/// What `stroke(t, 10)` leaves once it is saved as `file` and opened: a PNG keeps its place in the drawing, and a BMP is a
+/// picture as large as what was drawn, which lies in the corner.
+fn reopened(file: &str) -> Expected {
+    let mut image = Expected::white();
+    if file.ends_with(".png") { image.horizontal(10, 40, 10); } else { image.horizontal(0, 30, 0); }
+    image
+}
 /// The hue bar and the square appear once the colour well opens them.
 pub(super) fn open_picker(t: &mut App) -> Result<(), String> {
     t.drag("color-well", (4, 4), &[])?;
@@ -240,7 +247,7 @@ pub fn save_open() -> CaseResult {
         t.wait_node("status", |v| v["dirty"] == false && v["message"] == "Saved")?;
         t.close_exit()?;
         t.launch_next(argv, title(file))?;
-        expect(&mut t, &image)?;
+        expect(&mut t, &reopened(file))?;
         t.close_exit()?;
     }
     Ok(t.finish()?)
@@ -398,7 +405,7 @@ pub fn smb_save_open() -> CaseResult {
     for ext in ["png", "bmp"] {
         let file = format!("{}/drawing.{ext}", folder.0);
         t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
-        expect(&mut t, &image)?;
+        expect(&mut t, &reopened(&file))?;
         t.close_exit()?;
     }
     t.finish()?;

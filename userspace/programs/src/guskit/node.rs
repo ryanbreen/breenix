@@ -7,9 +7,13 @@ fn node(key: &str, role: Role, bounds: [i64; 4], value: Value) -> Node {
         bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }
 }
 
-pub fn canvas(bounds: [i64; 4], width: usize, height: usize, digest: [u8; 32]) -> Node {
-    let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    node("canvas", Role::Canvas, bounds, json!({"width":width,"height":height,"sha256":sha256}))
+/// What the window shows of the drawing: the part of it, in its pixels, at which zoom, and what is drawn on it at all.
+/// The digest changes with what is drawn.
+pub struct Shown { pub place: [i32; 4], pub used: Option<[i32; 4]>, pub percent: i32, pub digest: [u8; 32] }
+pub fn canvas(bounds: [i64; 4], shown: &Shown) -> Node {
+    let sha256: String = shown.digest.iter().map(|b| format!("{b:02x}")).collect();
+    let [x, y, width, height] = shown.place;
+    node("canvas", Role::Canvas, bounds, json!({"x":x,"y":y,"width":width,"height":height,"percent":shown.percent,"used":shown.used,"sha256":sha256}))
 }
 
 pub struct Status<'a> {

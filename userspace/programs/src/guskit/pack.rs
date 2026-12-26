@@ -1,123 +1,158 @@
 //! A drawing as bytes: what a session sends to somebody who joins, and what a PNG has beside its picture
 //! (`super::super::files`). Numbers are as in a message (`libcollab::wire`), places are those on the drawing, also
-//! below 0, and nothing in it goes by the size of the picture.
+//! below 0, and nothing in it goes by the size of a picture.
 //!
 //! | what | how |
 //! | --- | --- |
 //! | the picture's corner | where its first pixel lies on the drawing |
-//! | the pieces of the paper that are not white | how many, and for each its place in 64ths, and runs of pixels, each as 8 times its length and its kind: 0 white, 1 as the picture shows them, 2 one color, 3 a material with its color and the anchor of its pattern, and 4 a color for each |
-//! | the things, the lowest first | how many, and for each its form with its points or its letters, its paints with how far it had moved when it got each, its box and how far it moved, and its marks |
+//! | the paper's paint | its texture and its color |
+//! | the pieces of the paper on which something else is | how many, and for each its place in 64ths, and runs of pixels, each as 8 times its length and its kind: 0 the paper's paint, 1 as the picture shows them, 2 one color, 3 a material with its color and the anchor of its pattern, and 4 a color for each, or 5 for a piece that is all one paint, with that and its anchor |
+//! | the things, the lowest first | how many, and for each its form with its points, its letters, or its picture's size and pieces, its paints with how far it had moved when it got each, its box and how far it moved, and its marks |
+//!
+//! Files of before, when a picture had a size, have no paint for the paper, which was white (`FIRST`).
 use super::*;
+use super::super::canvas::BARE;
 use libcollab::wire::{put_area, put_count, put_int, put_paint, put_points, Reader};
 
 const PIXELS: usize = (TILE * TILE) as usize;
-/// The longest side of a thing, and the most pixels of one, that a drawing from elsewhere can have. A circle from one
-/// corner to the other of the largest picture is twice as large as its diagonal, and a resize goes a little further.
-const LONGEST: i32 = 1 << 15;
-const LARGEST: i64 = 1 << 27;
+/// What a piece that is all one paint begins with.
+const ALL_ONE: u32 = (PIXELS as u32) << 3 | 5;
+/// The layouts: without a paint for the paper, and with one.
+pub const FIRST: u8 = 1;
+pub const LAYOUT: u8 = 2;
+/// The most pixels of a picture from elsewhere.
+const LARGEST: i64 = 1 << 24;
+/// A picture that shows some of the drawing: where it lies there, and its RGB pixels.
+#[derive(Clone, Copy)]
+struct Shown<'a> { area: Area, rgb: &'a [u8] }
+/// The same while it is written: the area, and the drawing itself, for the picture is never whole in memory. `by` is how
+/// far what is written has been moved from the place that it goes by.
+#[derive(Clone, Copy)]
+struct Showing<'a> { area: Area, drawing: &'a Drawing, by: Point }
 
 fn put_place((x, y): Point, b: &mut Vec<u8>) { put_int(x, b); put_int(y, b); }
 fn put_ink(ink: &Ink, b: &mut Vec<u8>) { put_paint(ink.paint.into(), b); put_place(ink.since, b); }
 
 impl Drawing {
-    /// All of it. `shown` is the RGB picture that goes with the bytes, if one does.
-    pub fn to_bytes(&self, shown: Option<&[u8]>) -> Vec<u8> {
+    /// All of it. `shown` is the area that a picture shows which goes with the bytes, if one does.
+    pub fn to_bytes(&self, shown: Option<Area>) -> Vec<u8> {
         let mut b = Vec::new();
-        put_place(self.corner, &mut b);
+        put_place(shown.map_or((0, 0), |area| (area.x, area.y)), &mut b);
+        let shown = shown.map(|area| Showing { area, drawing: self, by: (0, 0) });
+        put_paint(self.scene.base.into(), &mut b);
         put_count(self.scene.paper.len() as u32, &mut b);
-        for (at, tile) in self.scene.paper.iter() {
+        for (at, piece) in self.scene.paper.iter() {
             put_place(*at, &mut b);
-            self.put_tile(*at, tile, shown, &mut b);
+            match &**piece {
+                Piece::One(paint, anchor) => { put_count(ALL_ONE, &mut b); put_paint((*paint).into(), &mut b); put_place(*anchor, &mut b); }
+                Piece::Each(tile) => put_tile(*at, tile, shown, &mut b),
+            }
         }
         put_count(self.scene.count as u32, &mut b);
-        for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { thing.put(&mut b); }
+        for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { thing.put(shown, &mut b); }
         b
     }
-    /// The SHA-256 of all of it: the paper and each thing, in their order, also where another hides it. Neither the size
-    /// of the picture nor the numbers of the things are in it, for a larger window and a new session change those alone.
+    /// The SHA-256 of all of it: the paper and each thing, in their order, also where another hides it. The numbers of
+    /// the things are not in it, for a new session changes those alone.
     pub fn state(&self) -> [u8; 32] {
         *self.state.get_or_init(|| {
             let mut b = Vec::new();
-            put_place(self.corner, &mut b);
-            put_count(self.scene.paper.len() as u32, &mut b);
-            for (at, tile) in self.scene.paper.iter() { put_place(*at, &mut b); b.extend_from_slice(&tile.digest()); }
-            for chunk in &self.scene.chunks { b.extend(chunk.digests().iter().flatten()); }
+            put_paint(self.scene.base.into(), &mut b);
+            // Each part keeps its own: a stroke over a photo takes the photo's no second time.
+            let paper = &self.scene.paper;
+            b.extend_from_slice(paper.digest.get_or_init(|| {
+                let mut b = Vec::new();
+                for (at, piece) in paper.iter() { put_place(*at, &mut b); b.extend_from_slice(&piece.digest()); }
+                libpixcheck::sha256(&b)
+            }));
+            for (_, _, thing) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) { b.extend_from_slice(thing.digest()); }
             libpixcheck::sha256(&b)
         })
     }
-    fn put_tile(&self, (i, j): Point, tile: &Canvas, shown: Option<&[u8]>, b: &mut Vec<u8>) {
-        #[derive(PartialEq)]
-        enum Kind { White, Shown, One([u8; 3]), Moves([u8; 3], u8, Point) }
-        let picture = self.picture();
-        let mut kinds: Vec<(Kind, usize)> = Vec::new();
-        tile.each_run(None, |run| {
-            let row = Area::new(i * TILE + run.x as i32, j * TILE + run.y as i32, run.width as i32, 1);
-            let kind = if run.material != 0 { Kind::Moves(run.color, run.material, run.anchor) } else if run.color == [255; 3] { Kind::White } else if shown.is_some_and(|shown| row.shared(picture) == row && {
-                let from = ((row.y - picture.y) as usize * picture.w as usize + (row.x - picture.x) as usize) * 3;
-                shown[from..from + 3 * run.width].chunks_exact(3).all(|p| p == run.color)
-            }) { Kind::Shown } else { Kind::One(run.color) };
-            match kinds.last_mut() { Some((last, n)) if *last == kind => *n += run.width, _ => kinds.push((kind, run.width)) }
-        });
-        let mut i = 0;
-        while let Some((kind, n)) = kinds.get(i) {
-            // Colors that change all the time go without a length for each.
-            let raw = kinds[i..].iter().take_while(|(kind, n)| *n < 3 && matches!(kind, Kind::One(_))).count();
-            if raw > 1 {
-                put_count(kinds[i..i + raw].iter().map(|(_, n)| *n as u32).sum::<u32>() << 3 | 4, b);
-                for (kind, n) in &kinds[i..i + raw] { if let Kind::One(color) = kind { for _ in 0..*n { b.extend_from_slice(color); } } }
-                i += raw;
-                continue;
-            }
-            let head = |kind: u32, b: &mut Vec<u8>| put_count((*n as u32) << 3 | kind, b);
-            match kind {
-                Kind::White => head(0, b),
-                Kind::Shown => head(1, b),
-                Kind::One(color) => { head(2, b); b.extend_from_slice(color); }
-                Kind::Moves(color, material, anchor) => { head(3, b); b.push(*material); b.extend_from_slice(color); put_place(*anchor, b); }
-            }
-            i += 1;
-        }
-    }
-    /// The drawing that `to_bytes` gave, with the part of it that such a picture shows; `None` for bytes that are none.
-    pub fn from_bytes(width: usize, height: usize, bytes: &[u8], shown: Option<&[u8]>) -> Option<Self> {
+    /// The drawing that `to_bytes` gave, in that layout; `None` for bytes that are none. `shown` are the width, the
+    /// height, and the pixels of the picture that they went with. Gives where that lies, too.
+    pub fn from_bytes(layout: u8, bytes: &[u8], shown: Option<(Point, &[u8])>) -> Option<(Self, Point)> {
         let mut r = Reader::new(bytes);
         let corner = r.point().ok()?;
-        let picture = Area::new(corner.0, corner.1, width as i32, height as i32);
+        let shown = match shown { Some(((w, h), rgb)) => Some(Shown { area: Area::new(corner.0, corner.1, w, h), rgb }).filter(|_| rgb.len() as i64 == 3 * i64::from(w) * i64::from(h)), None => None };
         let mut scene = Scene::default();
+        match layout { FIRST => {} LAYOUT => scene.base = r.paint().ok()?.into(), _ => return None }
         let mut paper = BTreeMap::new();
         for _ in 0..r.count().ok()? {
             let at = r.point().ok()?;
             // A place that a pixel of the drawing can have.
             if at.0.abs().max(at.1.abs()) > wire::FAR / TILE { return None; }
-            paper.insert(at, Arc::new(tile(&mut r, at, picture, shown)?));
+            let mut one = r.clone();
+            let piece = if one.count().ok()? == ALL_ONE { r = one; Piece::One(r.paint().ok()?.into(), r.point().ok()?) } else { Piece::Each(tile(&mut r, at, shown)?) };
+            paper.insert(at, Arc::new(piece));
         }
-        scene.paper = Arc::new(paper);
-        for local in 1..=r.count().ok()? { scene.push(Id { peer: BEFORE, local }, Thing::take(&mut r)?); scene.last = local; }
+        paper.retain(|_, piece: &mut Arc<Piece>| !piece.is_bare());
+        scene.paper = Arc::new(paper.into());
+        for local in 1..=r.count().ok()? { scene.push(Id { peer: BEFORE, local }, Thing::take(&mut r, shown)?); scene.last = local; }
         if !r.is_done() { return None; }
-        let mut canvas = Canvas::new(width, height);
-        scene.paint(&mut canvas, corner, picture, |_, _| true);
-        let mut drawing = Self { canvas, scene, corner, state: OnceLock::new() };
-        drawing.scene.press();
-        Some(drawing)
+        scene.press(MOST, ROOM);
+        Some((Self { scene, ..Self::default() }, corner))
+    }
+    /// What a picture of before shows as the paper itself, white where nothing was.
+    pub fn on_paper(picture: &Canvas) -> Self {
+        let (w, h) = picture.dimensions();
+        let mut drawing = Self::default();
+        let mut rows: BTreeMap<Point, Vec<Row>> = BTreeMap::new();
+        picture.each_run(None, |run| {
+            if run.material == 0 && run.color == [255; 3] { return; }
+            let (y, x) = (run.y as i32, run.x as i32..(run.x + run.width) as i32);
+            for i in x.start / TILE..=(x.end - 1) / TILE { rows.entry((i, y / TILE)).or_default().push((y, x.start.max(i * TILE)..x.end.min((i + 1) * TILE))); }
+        });
+        let pieces = rows.into_iter().map(|(at, rows)| {
+            let mut tile = Canvas::bare(TILE as usize, TILE as usize);
+            let corner = (at.0 * TILE, at.1 * TILE);
+            for (y, x) in rows { tile.copy(picture, (-corner.0, -corner.1), &(x.start - corner.0..x.end.min(w as i32) - corner.0, y - corner.1..(y + 1).min(h as i32) - corner.1)); }
+            (at, Arc::new(Piece::Each(tile)))
+        }).collect::<BTreeMap<_, _>>();
+        drawing.scene.paper = Arc::new(pieces.into());
+        drawing
     }
 }
-impl From<Canvas> for Drawing {
-    /// A picture on the paper, with nothing on it.
-    fn from(canvas: Canvas) -> Self {
-        let (w, h) = canvas.dimensions();
-        let mut scene = Scene::default();
-        let whole = Area::new(0, 0, w as i32, h as i32);
-        if !whole.is_empty() { scene.paper(whole, true, |tile, corner| tile.copy(&canvas, (-corner.0, -corner.1), &(0..TILE, 0..TILE))); }
-        Self { canvas, scene, corner: (0, 0), state: OnceLock::new() }
+/// The runs of a piece, by what each is.
+fn put_tile((i, j): Point, tile: &Canvas, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
+    #[derive(PartialEq)]
+    enum Kind { Bare, Shown, One([u8; 3]), Moves([u8; 3], u8, Point) }
+    let mut kinds: Vec<(Kind, usize)> = Vec::new();
+    // What the picture shows of it.
+    let shown = shown.map(|Showing { area, drawing, by }| {
+        let area = area.shared(Area::new(i * TILE + by.0, j * TILE + by.1, TILE, TILE));
+        (area.moved((-by.0, -by.1)), drawing.part(area).still())
+    });
+    tile.each_run(None, |run| {
+        let row = Area::new(i * TILE + run.x as i32, j * TILE + run.y as i32, run.width as i32, 1);
+        let kind = if run.material == BARE { Kind::Bare } else if run.material != 0 { Kind::Moves(run.color, run.material, run.anchor) } else if shown.as_ref().is_some_and(|(area, rgb)| row.shared(*area) == row && {
+            let from = ((row.y - area.y) as usize * area.w as usize + (row.x - area.x) as usize) * 3;
+            rgb[from..from + 3 * run.width].chunks_exact(3).all(|p| p == run.color)
+        }) { Kind::Shown } else { Kind::One(run.color) };
+        match kinds.last_mut() { Some((last, n)) if *last == kind => *n += run.width, _ => kinds.push((kind, run.width)) }
+    });
+    let mut i = 0;
+    while let Some((kind, n)) = kinds.get(i) {
+        // Colors that change all the time go without a length for each.
+        let raw = kinds[i..].iter().take_while(|(kind, n)| *n < 3 && matches!(kind, Kind::One(_))).count();
+        if raw > 1 {
+            put_count(kinds[i..i + raw].iter().map(|(_, n)| *n as u32).sum::<u32>() << 3 | 4, b);
+            for (kind, n) in &kinds[i..i + raw] { if let Kind::One(color) = kind { for _ in 0..*n { b.extend_from_slice(color); } } }
+            i += raw;
+            continue;
+        }
+        let head = |kind: u32, b: &mut Vec<u8>| put_count((*n as u32) << 3 | kind, b);
+        match kind {
+            Kind::Bare => head(0, b),
+            Kind::Shown => head(1, b),
+            Kind::One(color) => { head(2, b); b.extend_from_slice(color); }
+            Kind::Moves(color, material, anchor) => { head(3, b); b.push(*material); b.extend_from_slice(color); put_place(*anchor, b); }
+        }
+        i += 1;
     }
 }
-impl Chunk {
-    fn digests(&self) -> &[[u8; 32]] {
-        self.digests.get_or_init(|| self.things.iter().map(|(_, _, thing)| { let mut b = Vec::new(); thing.put(&mut b); libpixcheck::sha256(&b) }).collect())
-    }
-}
-fn tile(r: &mut Reader<'_>, (i, j): Point, picture: Area, shown: Option<&[u8]>) -> Option<Canvas> {
-    let mut tile = Canvas::new(TILE as usize, TILE as usize);
+fn tile(r: &mut Reader<'_>, (i, j): Point, shown: Option<Shown<'_>>) -> Option<Canvas> {
+    let mut tile = Canvas::bare(TILE as usize, TILE as usize);
     let mut next = 0;
     while next < PIXELS {
         let head = r.count().ok()?;
@@ -140,10 +175,10 @@ fn tile(r: &mut Reader<'_>, (i, j): Point, picture: Area, shown: Option<&[u8]>) 
         match kind {
             0 => {}
             1 => pixels(&mut |x, y| {
-                let at = (i * TILE + x, j * TILE + y);
-                if !picture.has(at) { return None; }
-                let from = ((at.1 - picture.y) as usize * picture.w as usize + (at.0 - picture.x) as usize) * 3;
-                shown?.get(from..from + 3)?.try_into().ok()
+                let (at, Shown { area, rgb }) = ((i * TILE + x, j * TILE + y), shown?);
+                if !area.has(at) { return None; }
+                let from = ((at.1 - area.y) as usize * area.w as usize + (at.0 - area.x) as usize) * 3;
+                rgb.get(from..from + 3)?.try_into().ok()
             })?,
             2 => { let color = r.array().ok()?; tile.paint_rows((0, 0), &rows, Paint::plain(color), (0, 0)); }
             3 => {
@@ -158,8 +193,38 @@ fn tile(r: &mut Reader<'_>, (i, j): Point, picture: Area, shown: Option<&[u8]>) 
     Some(tile)
 }
 impl Thing {
-    fn put(&self, b: &mut Vec<u8>) {
+    fn digest(&self) -> &[u8; 32] {
+        self.digest.get_or_init(|| {
+            let mut b = Vec::new();
+            if let Form::Picture(image) = &self.form {
+                // It keeps its own, however often it is moved, drawn on, and erased.
+                b.push(8);
+                put_place(image.size(), &mut b);
+                b.extend_from_slice(&image.pixels().digest());
+            } else { self.put_form(None, &mut b); }
+            self.put_rest(&mut b);
+            libpixcheck::sha256(&b)
+        })
+    }
+    fn put(&self, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
+        self.put_form(shown, b);
+        self.put_rest(b);
+    }
+    fn put_form(&self, shown: Option<Showing<'_>>, b: &mut Vec<u8>) {
         match &self.form {
+            Form::Picture(image) => {
+                b.push(8);
+                let (w, h) = image.size();
+                put_place((w, h), b);
+                // The drawing's picture shows it pixel for pixel only while it has its own size.
+                let shown = shown.filter(|_| (w, h) == size(self.to)).map(|shown| Showing { by: (self.to.x, self.to.y), ..shown });
+                each_piece(w, h, |at| {
+                    let mut tile = Canvas::bare(TILE as usize, TILE as usize);
+                    tile.copy(image.pixels(), (-at.0 * TILE, -at.1 * TILE), &(0..TILE, 0..TILE));
+                    put_tile(at, &tile, shown, b);
+                    Some(())
+                });
+            }
             Form::Stroke(points) => { b.push(0); put_points(points, b); }
             Form::Shape(tool, points) => { b.push(*tool); put_points(points, b); }
             Form::Letters(parts) => {
@@ -168,6 +233,8 @@ impl Thing {
                 for (area, coverage) in parts.iter() { put_area(*area, b); put_count(coverage.len() as u32, b); b.extend_from_slice(coverage); }
             }
         }
+    }
+    fn put_rest(&self, b: &mut Vec<u8>) {
         let has = |on: bool, bit: u8| u8::from(on) << bit;
         b.extend_from_slice(&[self.width, has(self.line.is_some(), 0) | has(self.inside.is_some(), 1) | has(self.edge.is_some(), 2) | has(self.whole, 3)]);
         for ink in [self.line, self.inside].iter().flatten() { put_ink(ink, b); }
@@ -193,9 +260,14 @@ impl Thing {
             }
         }
     }
-    fn take(r: &mut Reader<'_>) -> Option<Self> {
+    fn take(r: &mut Reader<'_>, shown: Option<Shown<'_>>) -> Option<Self> {
         let points = |r: &mut Reader<'_>| Some(Arc::<[Point]>::from(r.points(usize::MAX).ok().filter(|points| !points.is_empty())?));
         let form = match r.u8().ok()? {
+            8 => {
+                let (w, h) = r.point().ok()?;
+                if w < 1 || h < 1 || i64::from(w) * i64::from(h) > LARGEST { return None; }
+                return Self::take_picture(r, (w, h), shown);
+            }
             0 => Form::Stroke(points(r)?),
             tool @ (2..=4 | 9) => Form::Shape(tool, points(r).filter(|points| if tool == 9 { points.len() > 1 } else { points.len() == 2 })?),
             7 => {
@@ -220,8 +292,28 @@ impl Thing {
         let edge = if has & 4 != 0 { Some((r.u8().ok().filter(|by| *by > 0)?, ink(r)?)) } else { None };
         let mut thing = Self::new(form, &Look { width, line: line.map(|ink| ink.paint.into()), inside: inside.map(|ink| ink.paint.into()), edge: None })?;
         (thing.inside, thing.edge, thing.line, thing.whole) = (inside, edge, line, has & 8 != 0);
+        thing.take_rest(r)
+    }
+    /// A picture's pieces, and what every thing ends with. Its pieces can be what the drawing's picture shows, whose
+    /// place on it only the box says that comes after them.
+    fn take_picture(r: &mut Reader<'_>, (w, h): Point, shown: Option<Shown<'_>>) -> Option<Self> {
+        let start = r.clone();
+        let skip = |r: &mut Reader<'_>| each_piece(w, h, |_| skip_tile(r));
+        skip(r)?;
+        let [width, has] = r.array().ok()?;
+        if (width, has) != (1, 0) { return None; }
+        let to = r.clone().area().ok()?;
+        let mut pixels = Canvas::new(w as usize, h as usize);
+        let shown = shown.map(|shown| Shown { area: shown.area.moved((-to.x, -to.y)), ..shown });
+        let mut from = start;
+        each_piece(w, h, |at| { pixels.copy(&tile(&mut from, at, shown)?, (at.0 * TILE, at.1 * TILE), &(0..w, 0..h)); Some(()) })?;
+        Self::picture(pixels.into(), to)?.take_rest(r)
+    }
+    fn take_rest(mut self, r: &mut Reader<'_>) -> Option<Self> {
+        let points = |r: &mut Reader<'_>| Some(Arc::<[Point]>::from(r.points(usize::MAX).ok().filter(|points| !points.is_empty())?));
+        let ink = |r: &mut Reader<'_>| Some(Ink { paint: r.paint().ok()?.into(), since: r.point().ok()? });
+        let thing = &mut self;
         (thing.to, thing.shift) = (r.area().ok()?, r.point().ok()?);
-        let fits = |a: Area| a.w <= LONGEST && a.h <= LONGEST && i64::from(a.w) * i64::from(a.h) <= LARGEST;
         for _ in 0..r.count().ok()? {
             let base = r.area().ok()?;
             let what = match r.u8().ok()? {
@@ -232,17 +324,34 @@ impl Thing {
                     for _ in 0..r.count().ok()? {
                         let step = r.point().ok()?;
                         last = (last.0.checked_add(step.0)?, last.1.checked_add(step.1)?);
-                        let long = r.count().ok()?.min(LONGEST as u32) as i32;
+                        let long = r.count().ok()?.min(wire::FAR as u32) as i32;
                         if last.0.abs().max(last.1.abs()) > wire::FAR { return None; }
                         rows.push((last.1, last.0..last.0 + long));
                     }
-                    if !extent(&rows).is_none_or(fits) { return None; }
+                    if !extent(&rows).is_none_or(fits) || !rows.is_sorted_by_key(|(y, x)| (*y, x.start)) { return None; }
                     What::Pour { rows: rows.into(), ink, over: over == 2 }
                 }
                 _ => return None,
             };
             thing.marks.push(Mark { base, what });
         }
-        (fits(thing.from) && fits(thing.to) && thing.marks.len() < usize::from(Slot::MAX - MARKS)).then_some(thing)
+        (fits(self.to) && self.marks.len() < usize::from(Slot::MAX - MARKS)).then_some(self)
     }
+}
+/// The pieces of a picture of that size, in their order.
+fn each_piece(w: i32, h: i32, mut to: impl FnMut(Point) -> Option<()>) -> Option<()> {
+    for j in 0..(h + TILE - 1) / TILE { for i in 0..(w + TILE - 1) / TILE { to((i, j))?; } }
+    Some(())
+}
+/// Pass over a piece.
+fn skip_tile(r: &mut Reader<'_>) -> Option<()> {
+    let mut next = 0;
+    while next < PIXELS {
+        let head = r.count().ok()?;
+        let (n, kind) = ((head >> 3) as usize, head & 7);
+        if n == 0 || n > PIXELS - next { return None; }
+        next += n;
+        match kind { 0 | 1 => {} 2 => { r.take(3).ok()?; } 3 => { r.take(4).ok()?; r.point().ok()?; } 4 => { r.take(3 * n).ok()?; } _ => return None }
+    }
+    Some(())
 }

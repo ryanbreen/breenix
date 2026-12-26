@@ -5,11 +5,18 @@
 use super::canvas::{shape::{distance, regular, POLYGON}, Point};
 use libcollab::wire::MAX_CORNERS;
 
-/// How near to the first corner a click closes the polygon, in the image's pixels.
-const NEAR: i64 = 10;
+/// How near to the first corner a click closes the polygon, in logical units of the screen.
+const NEAR: i32 = 10;
 /// How far a press moves before it is a drag, and how near and how soon a second one is a double click.
-const DRAG: i64 = 6;
-const DOUBLE: (i64, u64) = (4, 400);
+const DRAG: i32 = 6;
+const DOUBLE: (i32, u64) = (4, 400);
+/// `NEAR`, `DRAG`, and the first of `DOUBLE` in the drawing's pixels, at the zoom that there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reach([i64; 3]);
+impl Reach {
+    /// `units` gives how many pixels some logical units are.
+    pub fn new(units: impl Fn(i32) -> i32) -> Self { Self([NEAR, DRAG, DOUBLE.0].map(|n| units(n).into())) }
+}
 
 /// What a press or a release asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,27 +36,28 @@ pub struct Polygon {
     drag: bool,
     /// What shows of it: its corners, and where the next one would go.
     shown: Vec<Point>,
+    reach: Reach,
 }
 impl Polygon {
-    pub fn new(at: Point, time_ms: u64) -> Self {
-        Self { corners: vec![at], pointer: at, aim: at, pressed: (at, time_ms), held: true, drag: false, shown: vec![at] }
+    pub fn new(at: Point, time_ms: u64, reach: Reach) -> Self {
+        Self { corners: vec![at], pointer: at, aim: at, pressed: (at, time_ms), held: true, drag: false, shown: vec![at], reach }
     }
-    /// The pointer is at `to`, with Shift down or not, on an image of that size.
-    pub fn aim(&mut self, to: Point, shift: bool, size: (usize, usize)) {
-        self.pointer = to;
+    /// The pointer is at `to`, with Shift down or not.
+    pub fn aim(&mut self, to: Point, shift: bool, reach: Reach) {
+        (self.pointer, self.reach) = (to, reach);
         let last = self.corners[self.corners.len() - 1];
-        self.aim = if self.near_first() { self.corners[0] } else if shift { regular(POLYGON, last, to, size) } else { to };
-        self.drag |= self.held && distance(self.pressed.0, to) >= DRAG;
+        self.aim = if self.near_first() { self.corners[0] } else if shift { regular(POLYGON, last, to) } else { to };
+        self.drag |= self.held && distance(self.pressed.0, to) >= reach.0[1];
         self.show();
     }
     /// Shift went down or up.
-    pub fn turn(&mut self, shift: bool, size: (usize, usize)) { self.aim(self.pointer, shift, size); }
-    fn near_first(&self) -> bool { self.corners.len() > 2 && distance(self.corners[0], self.pointer) <= NEAR }
+    pub fn turn(&mut self, shift: bool) { self.aim(self.pointer, shift, self.reach); }
+    fn near_first(&self) -> bool { self.corners.len() > 2 && distance(self.corners[0], self.pointer) <= self.reach.0[0] }
     /// Whether a click would close it now.
     pub fn closes(&self) -> bool { self.near_first() }
     /// A press where the pointer is.
     pub fn press(&mut self, time_ms: u64) -> Step {
-        let double = distance(self.pressed.0, self.pointer) <= DOUBLE.0 && time_ms.saturating_sub(self.pressed.1) <= DOUBLE.1;
+        let double = distance(self.pressed.0, self.pointer) <= self.reach.0[2] && time_ms.saturating_sub(self.pressed.1) <= DOUBLE.1;
         (self.pressed, self.held, self.drag) = ((self.pointer, time_ms), true, false);
         if self.near_first() || double && self.corners.len() > 1 { return Step::Close; }
         if double { Step::Open } else { self.set() }
@@ -74,6 +82,8 @@ impl Polygon {
         self.let_go();
         !self.corners.is_empty()
     }
+    /// Whether the button is down.
+    pub fn is_held(&self) -> bool { self.held }
     /// The button is no longer this window's.
     pub fn let_go(&mut self) { (self.held, self.drag) = (false, false); }
     /// What a move of the pointer changes on the screen.

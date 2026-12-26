@@ -15,8 +15,8 @@ pub const LAVA: u8 = 1;
 pub const SLIME: u8 = 2;
 /// The materials, by number less one: 0 on the canvas is a pixel that stays as it is.
 pub const MATERIALS: [Material; 2] = [
-    Material { color: Some([232, 84, 20]), side: LAVA_SIDE, slant: 0, pictures: 256, rough: (64, |p| (p / 4, p / 4 * 4)), few: (4, |p| p / 64), tile: lava, shows: lava_shows, bubbles: false, ramp: &LAVA_RAMP },
-    Material { color: None, side: SLIME_SIDE, slant: SLIME_SLANT, pictures: 16, rough: (4, |p| (p / 8 * 2 + p % 4 / 2, p & 10)), few: (1, |_| 0), tile: slime, shows: slime_sways, bubbles: true, ramp: &SLIME_RAMP },
+    Material { color: Some([232, 84, 20]), side: LAVA_SIDE, slant: 0, period: (4 * LAVA_SIDE, 2 * LAVA_SIDE), pictures: 256, rough: (64, |p| (p / 4, p / 4 * 4)), few: (4, |p| p / 64), tile: lava, shows: lava_shows, bubbles: false, ramp: &LAVA_RAMP },
+    Material { color: None, side: SLIME_SIDE, slant: SLIME_SLANT, period: (8 * SLIME_SIDE, SLIME_SIDE), pictures: 16, rough: (4, |p| (p / 8 * 2 + p % 4 / 2, p & 10)), few: (1, |_| 0), tile: slime, shows: slime_sways, bubbles: true, ramp: &SLIME_RAMP },
 ];
 /// The moments of a loop, and how many of them there are in a second.
 pub const FRAMES: u32 = 256;
@@ -32,6 +32,8 @@ pub struct Material {
     /// How much lower each column of tiles lies than the one to its left, so that no row of the canvas
     /// meets the same part of the tile twice.
     pub slant: i32,
+    /// After how many pixels to the right, and how many down, each tile shows the same again.
+    pub period: (i32, i32),
     /// How many pictures of its tile there are.
     pub pictures: usize,
     /// How many are enough to move in larger steps; and for each picture the place among those of the one that then

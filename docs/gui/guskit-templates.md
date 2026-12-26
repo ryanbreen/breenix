@@ -12,13 +12,16 @@ exactly as New does. A template nobody has drawn on yet asks nothing.
 
 The pictures of Gus Kit use what a hand has: every shape, thin and thick lines, plain colors, all the textures, and many of
 the fonts. Lava and slime move and can be pulled, and a color can be poured over any part of them. Each shape, line, and
-word can be moved and resized with Select ([Selecting, moving, and resizing](guskit-select.md)). Only the ground is paper,
-and all of the night sky.
+word can be moved and resized with Select ([Selecting, moving, and resizing](guskit-select.md)). Only the ground is paper, and
+all of the night sky. The ground's color goes on in every direction ([The endless canvas](guskit-canvas.md)), so there is
+always room beside the picture.
 
 ## Your own templates
 
 **File, Save as Template...** asks for a name and keeps the open drawing as a template. Its shapes stay shapes, with their
-textures, texts, and fonts. The open drawing stays as it is: its name, its file, and whether it counts as saved.
+textures, texts, and fonts. The open drawing stays as it is: its name, its file, and whether it counts as saved. A template
+has all of the drawing, as a saved picture does, however large that is. It opens in its own size with all of it in the
+view.
 
 A template is an ordinary Gus Kit picture in the folder `Gus Kit Templates` of the home folder, called as its file is. So a
 PNG or a BMP that somebody copies there, from another computer too, is a template. In a name, the characters that a share or
@@ -42,13 +45,13 @@ or for cards of another size.
 ## How a template of Gus Kit is drawn
 
 It is a recipe in `guskit/templates.rs`. It draws with `guskit/easel.rs`, which has the shapes, lines, and
-letters of Gus Kit at places on a stage of 1000 by 600. The stage stretches over whatever canvas there is. A
-thing with a form of its own, such as a rocket, stands at a place on the stage and grows evenly, so a wheel is round on
-every canvas and nothing is cut off.
+letters of Gus Kit at places on a stage of 1000 by 600. The stage stretches over what the view shows at true size, in the middle
+of the drawing. A thing with a form of its own, such as a rocket, stands at a place on the stage and grows evenly, so a wheel is
+round in every window and nothing is cut off. Land and water end at the stage's edges.
 
 To add one, write its function and its line in `TEMPLATES`. The sheet (`guskit/sheet.rs`) draws the card from the
 same recipe, one card at a time while the sheet is open, and keeps the pictures while the program runs. Look at a new one
-on a small, a narrow, and a large canvas.
+in a small, a narrow, and a large window.
 
 ### A background
 
@@ -58,8 +61,9 @@ the same pixels. In a file and in a session it is then paper like any other, and
 bare paper does, however many shapes it was drawn with. A session gets it as one picture, as it does a template of one's
 own, so nobody sees half a sky or takes a piece of it.
 
-What is erased on it becomes white, as on any paper. Fill pours into one color only, and the sky has many that differ
-a little, so a fill on it covers one band of the sky, or one star.
+Beyond the picture the paper is plain, in the color that the sky has at its edges, and has no stars. What is erased on the
+picture becomes that color too. Fill pours into one color only, and the sky has many that differ a little, so a fill on it
+covers one band of the sky, or one star.
 
 ## In a session
 
@@ -74,8 +78,8 @@ a drawing, in parts of at most 60,000. Nothing of it is there before the last pa
 things, or all of it is paper, as with a background. Then every side puts the same under what others drew and poured
 meanwhile, whose shapes stay shapes. So somebody who fills the bare paper while a template comes has that color all over the
 paper, and one Undo of the fill shows the paper of the template. A drawing of more than 14 MiB in that form is refused
-with a message, and the open one stays. A session's paper keeps its size, and what of a template lies beyond it does not
-show. `DrawOp::Put` came with version 6 of the session's protocol.
+with a message, and the open one stays. `DrawOp::Put` came with version 6 of the session's protocol, and since version 7 a
+template has no edge in a session either.
 
 When two people open templates at the same moment, everybody gets the one that the host hears of last, whole. The host
 refuses what is still to come of the other one (`libs/libcollab/src/sheets.rs`), so it has to have this Gus Kit too.

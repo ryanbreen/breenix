@@ -5,7 +5,10 @@
 //! place in the time that the news of it took, fades once it is still or off the image, and goes at
 //! once with its person. `step` gives the part of the window that this changed, and nothing while
 //! nothing moves.
-use super::{canvas::{shape::Style, Canvas, Point}, jiggle::Pull, layout::LINES, libgfx, shapes, stroke::Stroke, union, Clip, Color, Rect, Surface};
+//!
+//! One that is outside the view has an arrow at the view's edge that points to it, with the name, for as long as its person
+//! is in the session.
+use super::{canvas::{shape::Style, textures::Paint, Canvas, Point}, jiggle::Pull, layout::LINES, libgfx, shapes, stroke::Stroke, union, view::{Look, View}, Clip, Color, Rect, Surface};
 use libcollab::wire::{Change, Id, Presence};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -39,21 +42,9 @@ const LABEL_ALPHA: u32 = 192;
 /// The first of the names that libgfx keeps these outlines under.
 const KEY: u64 = 0x6B17 << 48;
 
-/// Where the image lies in the window.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Place {
-    /// Its first pixel, and the part of the window that shows it, in device pixels.
-    pub image: (i32, i32),
-    pub view: Rect,
-    pub scale: i32,
-}
-impl Place {
-    /// Where the window shows a part of the image.
-    fn window(&self, part: Clip) -> Clip {
-        let s = self.scale;
-        Clip::new(self.image.0 + part.x * s, self.image.1 + part.y * s, part.w * s, part.h * s)
-    }
-}
+/// How far an arrow at the view's edge keeps from that, and how far it reaches from its middle, in logical units.
+pub const INSET: i32 = 16;
+const AWAY: i32 = 13;
 
 /// One pointer as the window shows it, in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,10 +55,13 @@ pub struct Shown {
     /// The wide pen it holds, by its radius.
     ring: Option<i32>,
     label: Rect,
+    /// Where an arrow at the view's edge points, for one outside the view.
+    away: Option<(f32, f32)>,
 }
 impl Shown {
     fn bounds(&self, s: i32) -> Clip {
         let (x, y) = self.tip;
+        if self.away.is_some() { return union(around(self.tip, s), Clip::new(self.label.x, self.label.y, self.label.w, self.label.h)); }
         // The pointer's white edge lies a unit outside it, and the ring's two.
         let parts = [Clip::new(x - s, y - s, (ARROW.0 + 2) * s, (ARROW.1 + 2) * s), Clip::new(self.label.x, self.label.y, self.label.w, self.label.h)];
         let ring = self.ring.map(|r| Clip::new(x - r - 2 * s, y - r - 2 * s, 2 * r + 4 * s, 2 * r + 4 * s));
@@ -95,7 +89,7 @@ impl Cursor {
         let name = name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).take(NAME).collect();
         Self { name, color, width: None, presence: Presence::default(), from: (0.0, 0.0), to: (0.0, 0.0), since: now, glide: GLIDE[0], moved: None, shown: None }
     }
-    fn stroke(&self) -> Stroke<'_> { stroke(&self.presence) }
+    fn stroke(&self, paper: Paint) -> Stroke<'_> { stroke(&self.presence, paper) }
     fn at(&self, now: Instant) -> (f32, f32) {
         let part = (now.duration_since(self.since).as_secs_f32() / self.glide.as_secs_f32()).min(1.0);
         (self.from.0 + (self.to.0 - self.from.0) * part, self.from.1 + (self.to.1 - self.from.1) * part)
@@ -122,20 +116,28 @@ impl Cursor {
         self.presence = presence.clone();
     }
     /// How the window shows it now.
-    fn show(&self, now: Instant, place: Place) -> Option<Shown> {
+    fn show(&self, now: Instant, place: &View) -> Option<Shown> {
+        self.moved?;
+        let (s, view, (x, y)) = (place.scale, place.window, self.at(now));
+        let spot = place.exact_spot((x + 0.5, y + 0.5));
+        let (w, h) = (self.width.unwrap_or(0) + 2 * LABEL_PAD * s, LABEL * s);
+        if let Some((tip, (dx, dy))) = place.beside(spot, INSET * s) {
+            // The name lies on the arrow's inner side.
+            let far = (dx.abs() * w as f32 + dy.abs() * h as f32) / 2.0 + (AWAY * s) as f32;
+            let inside = |at: i32, by: f32, size: i32, from: i32, room: i32| ((at as f32 - by * far) as i32 - size / 2).clamp(from + s, (from + room - size - s).max(from + s));
+            let label = Rect::new(inside(tip.0, dx, w, view.x, view.w), inside(tip.1, dy, h, view.y, view.h), w, h);
+            return Some(Shown { tip, level: LEVELS, ring: None, label, away: Some((dx, dy)) });
+        }
         let level = self.level(now);
         if level == 0 { return None; }
-        let (s, view, (x, y)) = (place.scale, place.view, self.at(now));
-        let on = |origin: i32, v: f32| origin + (v * s as f32).round() as i32 + s / 2;
-        let tip = (on(place.image.0, x), on(place.image.1, y));
+        let tip = (spot.0.floor() as i32, spot.1.floor() as i32);
         let width = i32::from(self.presence.width);
         // The tools that draw no line send the thinnest.
-        let ring = (width >= LINES[0]).then_some(width * s / 2);
-        let (w, h) = (self.width.unwrap_or(0) + 2 * LABEL_PAD * s, LABEL * s);
+        let ring = (width >= LINES[0]).then_some(place.long(width) / 2);
         // The label keeps inside the view, on the pointer's other side at its right and its foot.
         let beside = |tip: i32, by: i32, size: i32, end: i32| if tip + by * s + size > end { tip - 4 * s - size } else { tip + by * s };
         let label = Rect::new(beside(tip.0, LABEL_AT.0, w, view.x + view.w).max(view.x), beside(tip.1, LABEL_AT.1, h, view.y + view.h), w, h);
-        Some(Shown { tip, level, ring, label })
+        Some(Shown { tip, level, ring, label, away: None })
     }
 }
 
@@ -144,7 +146,8 @@ pub struct Cursors {
     others: BTreeMap<u8, Cursor>,
     /// The names that have a color of their own; the rest goes by the number in the session.
     named: Vec<(String, [u8; 3])>,
-    place: Option<Place>,
+    place: Option<Look>,
+    scale: i32,
     stepped: Option<Instant>,
     /// What the others were last told of this user, and when.
     mine: Presence,
@@ -178,9 +181,10 @@ impl Cursors {
         let news = self.sent.filter(|_| self.waiting).map(|sent| sent + SEND);
         let frame = self.stepped.map_or(now, |last| last + FRAME);
         let moving = self.others.values().filter_map(|cursor| {
-            let (moved, _) = (cursor.moved?, cursor.shown?);
+            let (moved, shown) = (cursor.moved?, cursor.shown?);
             let fades = if cursor.presence.at.is_some() { moved + STILL } else { moved };
             let arrived = self.stepped.is_some_and(|last| last >= cursor.since + cursor.glide);
+            if arrived && shown.away.is_some() { return None; }
             Some(if arrived && now < fades { fades } else { frame })
         });
         news.into_iter().chain(moving).min().map(|due| due.saturating_duration_since(now))
@@ -191,16 +195,17 @@ impl Cursors {
 
     /// Take in what came from the others, and move their pointers on; returns the part of the
     /// window that changed. `measure` gives a name's width.
-    pub fn step(&mut self, now: Instant, model: &mut super::collab::Model, place: Place, mut measure: impl FnMut(&str) -> i32) -> Option<Clip> {
+    pub fn step(&mut self, now: Instant, model: &mut super::collab::Model, view: &View, mut measure: impl FnMut(&str) -> i32) -> Option<Clip> {
         let news = std::mem::take(&mut model.moved);
         if self.others.is_empty() && news.is_empty() { return None; }
-        let size = model.canvas.dimensions();
+        let (paper, scale) = (model.canvas.base(), view.scale);
+        self.scale = scale;
         let mut damage: Option<Clip> = None;
         let mut add = |clip: Option<Clip>| if let Some(clip) = clip { damage = Some(damage.map_or(clip, |d| union(d, clip))); };
         let gone: Vec<u8> = self.others.keys().copied().filter(|peer| !model.pointers.contains_key(peer)).collect();
         for cursor in gone.into_iter().filter_map(|peer| self.others.remove(&peer)) {
-            add(cursor.shown.map(|shown| shown.bounds(place.scale)));
-            add(cursor.stroke().bounds(size).map(|part| place.window(part)));
+            add(cursor.shown.map(|shown| shown.bounds(scale)));
+            add(cursor.stroke(paper).bounds().map(|part| view.damage(part)));
         }
         for peer in &news {
             let Some(presence) = model.pointers.get(peer) else { continue };
@@ -210,22 +215,28 @@ impl Cursors {
             });
             let was = cursor.presence.clone();
             cursor.take(now, presence);
-            add(stroke(&was).change(&cursor.stroke(), size).map(|part| place.window(part)));
+            add(stroke(&was, paper).change(&cursor.stroke(paper)).map(|part| view.damage(part)));
         }
         let due = self.stepped.is_none_or(|last| now.duration_since(last) >= FRAME);
-        if due || !news.is_empty() || self.place != Some(place) {
-            (self.stepped, self.place) = (Some(now), Some(place));
+        if due || !news.is_empty() || self.place != Some(view.look()) {
+            (self.stepped, self.place) = (Some(now), Some(view.look()));
             for cursor in self.others.values_mut() {
                 if cursor.width.is_none() { cursor.width = Some(measure(&cursor.name)); }
-                let next = cursor.show(now, place);
+                let next = cursor.show(now, view);
                 if next == cursor.shown { continue; }
-                for shown in [cursor.shown, next].into_iter().flatten() { add(Some(shown.bounds(place.scale))); }
+                for shown in [cursor.shown, next].into_iter().flatten() { add(Some(shown.bounds(scale))); }
                 cursor.shown = next;
             }
         }
-        let view = place.view;
-        damage.map(|d| overlap(d, Clip::new(view.x, view.y, view.w, view.h))).filter(|d| !d.is_empty())
+        damage.map(|d| overlap(d, view.window)).filter(|d| !d.is_empty())
     }
+    /// The place that an arrow at the edge points to, for a press on that or on its name.
+    pub fn pointed(&self, (x, y): (i32, i32)) -> Option<Point> {
+        self.others.values().find(|cursor| cursor.shown.is_some_and(|shown| shown.away.is_some() && !overlap(shown.bounds(self.scale), Clip::new(x, y, 1, 1)).is_empty()))
+            .map(|cursor| (cursor.to.0 as i32, cursor.to.1 as i32))
+    }
+    /// Those arrows: whose each is, and where it lies in the window.
+    pub fn arrows(&self) -> impl Iterator<Item = (&str, Clip)> { self.others.values().filter_map(|cursor| cursor.shown.filter(|shown| shown.away.is_some()).map(|shown| (&cursor.name[..], shown.bounds(self.scale)))) }
 
     /// Where the others hold the Pull tool down.
     pub fn pulls(&self) -> impl Iterator<Item = Pull> + '_ {
@@ -237,17 +248,24 @@ impl Cursors {
     /// The things of the drawing that the others have in hand, each as it is there.
     pub fn held(&self) -> impl Iterator<Item = &(Id, Change)> { self.others.values().filter_map(|cursor| cursor.presence.held.as_ref()) }
     /// The strokes that the others are drawing.
-    pub fn strokes(&self) -> impl Iterator<Item = Stroke<'_>> { self.others.values().map(Cursor::stroke) }
+    pub fn strokes(&self, paper: Paint) -> impl Iterator<Item = Stroke<'_>> { self.others.values().map(move |cursor| cursor.stroke(paper)) }
 
-    /// Draw the pointers over the image, and with `text` each name.
-    pub fn draw(&self, fb: &mut Surface, image: &Canvas, mut text: impl FnMut(&mut Surface, &str, i32, Clip, Color)) {
-        let Some(place) = self.place else { return };
-        let s = place.scale;
+    /// Draw the pointers over the drawing, and with `text` each name. `image` gives the pixels of the drawing right of a
+    /// place and below it.
+    pub fn draw(&self, fb: &mut Surface, image: impl Fn(Point) -> Canvas, mut text: impl FnMut(&mut Surface, &str, i32, Clip, Color)) {
+        if self.place.is_none() { return; }
+        let s = self.scale;
         for cursor in self.others.values() {
-            let Some(Shown { tip: (x, y), level, ring, label }) = cursor.shown else { continue };
+            let Some(Shown { tip: (x, y), level, ring, label, away }) = cursor.shown else { continue };
             let color = cursor.color;
-            // Only a plain fill can be translucent, so the rest fades into the image's own color there.
-            let under = average(image, (cursor.to.0 as usize, cursor.to.1 as usize));
+            if let Some(way) = away {
+                draw_arrow(fb, (x, y), way, s, rgb(color));
+                libgfx::smooth::rounded_rect(fb, label.x, label.y, label.w, label.h, label.h / 4, rgb(color));
+                text(fb, &cursor.name, label.x + LABEL_PAD * s, Clip::new(label.x, label.y, label.w, label.h), rgb([255; 3]));
+                continue;
+            }
+            // Only a plain fill can be translucent, so the rest fades into the drawing's own color there.
+            let under = average(&image((cursor.to.0 as i32, cursor.to.1 as i32)));
             let faded = |c: [u8; 3]| rgb(mix(c, under, level, LEVELS));
             if let Some(r) = ring {
                 let d = 2 * (r + 2 * s);
@@ -277,26 +295,36 @@ pub fn color_at(i: usize) -> [u8; 3] { COLORS[i % COLORS.len()] }
 /// The points of a stroke that is drawn as it grows: what a fill will reach shows once it is done, and
 /// a text comes whole. A hand that pulls draws nothing.
 fn drawn(tool: u8, points: &[Point]) -> &[Point] { if matches!(tool, 5 | 7 | 8 | 10) { &[] } else { points } }
-/// What it draws.
-fn stroke(presence: &Presence) -> Stroke<'_> {
-    Stroke { tool: presence.tool.into(), width: presence.width.into(), style: Style::of(presence.style), paint: presence.paint.into(), points: drawn(presence.tool, &presence.points) }
+/// What it draws, on paper with that paint.
+fn stroke(presence: &Presence, paper: Paint) -> Stroke<'_> {
+    let paint = if presence.tool == 6 { paper } else { presence.paint.into() };
+    Stroke { tool: presence.tool.into(), width: presence.width.into(), style: Style::of(presence.style), paint, points: drawn(presence.tool, &presence.points) }
+}
+/// The part of the window that an arrow at the view's edge takes with its middle at a place.
+pub fn around((x, y): (i32, i32), s: i32) -> Clip { let r = (AWAY + 2) * s; Clip::new(x - r, y - r, 2 * r + 1, 2 * r + 1) }
+/// Draw an arrow at the view's edge that points along `way`, with a white edge to show on any color.
+pub fn draw_arrow(fb: &mut Surface, (x, y): (i32, i32), way: (f32, f32), s: i32, color: Color) {
+    const TURNS: f32 = 64.0;
+    let turn = (way.1.atan2(way.0) / std::f32::consts::TAU * TURNS).round().rem_euclid(TURNS);
+    let (sin, cos) = (turn / TURNS * std::f32::consts::TAU).sin_cos();
+    let r = AWAY + 2;
+    for (i, (reach, color)) in [(13.0, Color::rgb(255, 255, 255)), (10.0, color)].into_iter().enumerate() {
+        let form = || vec![[(1.0, 0.0), (-0.75, -0.8), (-0.35, 0.0), (-0.75, 0.8)].map(|(along, side): (f32, f32)| {
+            [(r as f32 + reach * (along * cos - side * sin)) * s as f32, (r as f32 + reach * (along * sin + side * cos)) * s as f32]
+        }).to_vec()];
+        libgfx::smooth::outline(fb, KEY | 2 << 40 | (i as u64) << 32 | (turn as u64) << 8 | s as u64, x - r * s, y - r * s, 2 * r * s, 2 * r * s, form, color);
+    }
 }
 fn rgb(c: [u8; 3]) -> Color { Color::rgb(c[0], c[1], c[2]) }
 /// `part` of `whole` parts of `a`, and `b` for the rest.
 fn mix(a: [u8; 3], b: [u8; 3], part: u32, whole: u32) -> [u8; 3] {
     std::array::from_fn(|i| ((u32::from(a[i]) * part + u32::from(b[i]) * (whole - part)) / whole) as u8)
 }
-/// The image's color round a pixel, from a few of its pixels right of it and below, where a pointer
-/// there and its label lie.
-fn average(image: &Canvas, (x, y): (usize, usize)) -> [u8; 3] {
-    let (width, height) = image.dimensions();
-    let (mut sum, mut n) = ([0u32; 3], 0);
-    for at in (0..8).flat_map(|j| (0..8).map(move |i| (x + 4 * i, y + 4 * j))).filter(|at| at.0 < width && at.1 < height) {
-        let i = (at.1 * width + at.0) * 3;
-        for (sum, v) in sum.iter_mut().zip(&image.pixels()[i..i + 3]) { *sum += u32::from(*v); }
-        n += 1;
-    }
-    sum.map(|v| v.checked_div(n).unwrap_or(255) as u8)
+/// The color of some pixels taken together.
+fn average(image: &Canvas) -> [u8; 3] {
+    let mut sum = [0u32; 3];
+    for pixel in image.pixels().chunks_exact(3) { for (sum, v) in sum.iter_mut().zip(pixel) { *sum += u32::from(*v); } }
+    sum.map(|v| v.checked_div(image.pixels().len() as u32 / 3).unwrap_or(255) as u8)
 }
 /// A circle in the middle of a square with side `d`, wound one way or the other.
 fn circle(d: i32, radius: i32, back: bool) -> Vec<[f32; 2]> {

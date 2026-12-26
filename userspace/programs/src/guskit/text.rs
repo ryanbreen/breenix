@@ -1,9 +1,9 @@
 //! A text on its way into the drawing: what is typed, where it stands, and how it looks there. It
-//! becomes part of the drawing in one step, as the operations `ops` gives; until then `picture` is
+//! becomes part of the drawing in one step, as the operations `ops` gives; until then `on` gives
 //! the drawing with those very operations done, so what shows is what will be drawn.
-use super::{canvas::{textures::Paint, Canvas, Point}, layout::SIZES, letters::{self, Glyphs, Setting}, ttf_font::{CachedFont, Font}, union, Clip};
+use super::{canvas::{textures::Paint, Point}, layout::SIZES, letters::{self, Glyphs, Setting}, scene::Drawing, ttf_font::{CachedFont, Font}, union, Clip};
 use libbui::{shortcut::standard, Key, KeyInput};
-use libcollab::{coverage, wire::DrawOp};
+use libcollab::wire::DrawOp;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -28,11 +28,13 @@ const MOST: usize = 500;
 pub const SENT: usize = 512 << 10;
 /// How many edits Command Z takes back.
 const EDITS: usize = 100;
-/// What the frame round the text keeps from it, in image pixels.
-const PAD: i32 = 6;
-/// How far a press moves before it drags the text, and how soon a second one selects a word.
-const DRAG: i32 = 3;
+/// What the frame round the text keeps from it, and how far a press moves before it drags the text, in logical units.
+pub const PAD: i32 = 6;
+pub const DRAG: i32 = 3;
+/// How soon a second press selects a word.
 const DOUBLE_CLICK_MS: u64 = 500;
+/// The longest line, in the drawing's pixels.
+const WIDEST: i32 = 16_000;
 
 pub struct Face {
     pub name: &'static str,
@@ -68,7 +70,7 @@ enum Edit { Typing, Deleting, Other }
 pub enum Wrote { Changed, GaveUp, NotMine }
 
 pub struct Text {
-    /// The upper left corner of its first line, on the image.
+    /// The upper left corner of its first line, on the drawing.
     at: Point,
     chars: Vec<char>,
     cursor: usize,
@@ -81,7 +83,8 @@ pub struct Text {
     /// The numbers of its font and its size.
     font: usize,
     size: usize,
-    canvas: (usize, usize),
+    /// How long a line gets: as long as the view was wide.
+    room: i32,
     setting: Setting,
     glyphs: Glyphs,
     /// What the letters cover, and how much of each pixel there.
@@ -89,18 +92,20 @@ pub struct Text {
     /// The last press: when, where, and what a drag moves the text from.
     press: Option<(u64, Point, Point)>,
     held: bool,
-    /// The canvas and the paint that the last of the three was made from.
-    shown: Option<(Canvas, Paint, Canvas)>,
+    /// The state of the drawing and the paint that the last of the three was made from.
+    shown: Option<([u8; 32], Paint, Drawing)>,
 }
 impl Text {
-    /// An empty text with its caret at a point of an image. `None` on a machine with no font.
-    pub fn new((x, y): Point, canvas: (usize, usize), faces: &Faces, font: usize, size: usize) -> Option<Self> {
+    /// An empty text with its caret at a point of the drawing, in a view so many of its pixels wide. `None` on a machine
+    /// with no font.
+    pub fn new((x, y): Point, room: i32, faces: &Faces, font: usize, size: usize) -> Option<Self> {
         let fonts = faces.first(font);
         if fonts.is_empty() { return None; }
-        let setting = Setting::new(&[], &fonts, SIZES[size], canvas.0 as i32);
+        let room = room.min(WIDEST);
+        let setting = Setting::new(&[], &fonts, SIZES[size], room);
         let mut text = Self {
             at: (x, y - setting.line / 2), chars: Vec::new(), cursor: 0, anchor: 0, goal: None, past: Vec::new(), future: Vec::new(), last: Edit::Other,
-            font, size, canvas, setting, glyphs: Glyphs::new(), ink: None, press: None, held: false, shown: None,
+            font, size, room, setting, glyphs: Glyphs::new(), ink: None, press: None, held: false, shown: None,
         };
         text.set(faces);
         Some(text)
@@ -112,20 +117,12 @@ impl Text {
         self.glyphs.clear();
         self.set(faces);
     }
-    /// Set the letters, and keep them on the image as far as they fit, or else the caret's line.
     fn set(&mut self, faces: &Faces) {
-        let (w, h) = (self.canvas.0 as i32, self.canvas.1 as i32);
-        self.setting = Setting::new(&self.chars, &faces.first(self.font), SIZES[self.size], w);
-        let (line, high) = (self.setting.line, self.setting.height);
-        self.at.0 = self.at.0.clamp(0, w - self.setting.width);
-        self.at.1 = if high <= h { self.at.1.clamp(0, h - high) } else {
-            let top = self.setting.carets[self.cursor].1 * line;
-            self.at.1.clamp(-top, (h - line - top).max(-top))
-        };
+        self.setting = Setting::new(&self.chars, &faces.first(self.font), SIZES[self.size], self.room);
         self.ink(faces);
     }
     fn ink(&mut self, faces: &Faces) {
-        self.ink = self.setting.draw(&faces.first(self.font), SIZES[self.size], self.at, self.canvas, &mut self.glyphs);
+        self.ink = self.setting.draw(&faces.first(self.font), SIZES[self.size], self.at, &mut self.glyphs);
         self.shown = None;
     }
 
@@ -135,28 +132,27 @@ impl Text {
         if letters::sent(&ops) > most { return Err("That is too much text: make it smaller, or press Escape to give it up"); }
         Ok(ops)
     }
-    /// Bring `picture` up to date with what lies under it and the paint.
-    pub fn show(&mut self, under: &Canvas, paint: Paint) {
-        if self.shown.as_ref().is_some_and(|(shown, with, _)| shown.is(under) && *with == paint) { return; }
-        let mut picture = under.clone();
-        for op in self.ops(paint, SENT).unwrap_or_default() {
-            let DrawOp::Letters { area, coverage, .. } = op else { continue };
-            picture.letters((area.x, area.y), area.w as usize, coverage::runs(&coverage), paint);
-        }
-        self.shown = Some((under.clone(), paint, picture));
+    /// A drawing with the text on it.
+    pub fn on(&mut self, drawing: &Drawing, paint: Paint) -> Drawing {
+        let state = drawing.state();
+        if let Some((_, _, shown)) = self.shown.as_ref().filter(|(of, with, _)| *of == state && *with == paint) { return shown.clone(); }
+        let mut shown = drawing.clone();
+        for op in self.ops(paint, usize::MAX).unwrap_or_default() { shown.act_alone(&op); }
+        self.shown = Some((state, paint, shown.clone()));
+        shown
     }
-    /// The drawing with the text on it.
-    pub fn picture(&self) -> Option<&Canvas> { self.shown.as_ref().map(|(_, _, picture)| picture) }
 
-    /// The frame round it, in which a press is the text's own.
-    pub fn frame(&self) -> Clip {
+    /// The frame round it, in which a press is the text's own, `pad` pixels off it.
+    pub fn frame(&self, pad: i32) -> Clip {
         let s = &self.setting;
-        Clip::new(self.at.0 - PAD, self.at.1 - PAD, s.width.max(SIZES[self.size] / 4) + 2 * PAD, s.height + 2 * PAD)
+        Clip::new(self.at.0 - pad, self.at.1 - pad, s.width.max(SIZES[self.size] / 4) + 2 * pad, s.height + 2 * pad)
     }
-    /// The part of the image that it and its frame take.
-    pub fn bounds(&self) -> Clip {
-        let f = self.frame();
-        self.ink.as_ref().map(|(area, _)| *area).into_iter().fold(Clip::new(f.x - 1, f.y - 1, f.w + 2, f.h + 2), union)
+    /// The part of the drawing that it and its frame take.
+    pub fn bounds(&self, pad: i32) -> Clip { self.ink.as_ref().map(|(area, _)| *area).into_iter().fold(self.frame(pad), union) }
+    /// Where the caret is, whether it shows or not.
+    pub fn place(&self) -> Clip {
+        let (x, row) = self.setting.carets[self.cursor];
+        Clip::new(self.at.0 + x, self.at.1 + row * self.setting.line, 1, self.setting.line)
     }
     /// The caret, while nothing is selected.
     pub fn caret(&self) -> Option<Clip> {
@@ -173,7 +169,7 @@ impl Text {
         for i in from..to {
             let ((x, row), (next, below)) = (carets[i], carets[i + 1]);
             // The end of a line shows as a little space, inside the frame.
-            let end = if below == row { next } else { (x + SIZES[self.size] / 4).min(self.setting.width + PAD - 1) };
+            let end = if below == row { next } else { (x + SIZES[self.size] / 4).min(self.setting.width.max(SIZES[self.size] / 4)) };
             let cell = Clip::new(self.at.0 + x, self.at.1 + row * line, (end - x).max(0), line);
             match rows.last_mut().filter(|r| r.y == cell.y) { Some(r) => r.w = cell.x + cell.w - r.x, None => rows.push(cell) }
         }
@@ -291,10 +287,10 @@ impl Text {
     // ---- The pointer ----
 
     /// A press inside the frame: the caret goes there, from where it is with Shift, and a second
-    /// press selects the word.
-    pub fn press(&mut self, now_ms: u64, (x, y): Point, shift: bool) {
+    /// press no farther than `near` from it selects the word.
+    pub fn press(&mut self, now_ms: u64, (x, y): Point, shift: bool, near: i32) {
         let to = self.setting.at((x - self.at.0, y - self.at.1));
-        let near = |&(then, (px, py), _): &(u64, Point, Point)| now_ms.saturating_sub(then) <= DOUBLE_CLICK_MS && (x - px).abs().max((y - py).abs()) <= DRAG;
+        let near = |&(then, (px, py), _): &(u64, Point, Point)| now_ms.saturating_sub(then) <= DOUBLE_CLICK_MS && (x - px).abs().max((y - py).abs()) <= near;
         let again = self.press.as_ref().is_some_and(near);
         self.cursor = to;
         if !shift { self.anchor = to; }
@@ -310,14 +306,14 @@ impl Text {
         self.press = Some((if again { 0 } else { now_ms }, (x, y), self.at));
         (self.held, self.goal, self.last) = (true, None, Edit::Other);
     }
-    /// The pointer moves with the button held: the text goes with it, some of it always on the image.
-    /// Returns whether it moved.
-    pub fn drag(&mut self, (x, y): Point, faces: &Faces) -> bool {
+    /// Whether the hand holds it.
+    pub fn is_held(&self) -> bool { self.held }
+    /// The pointer moves with the button held: the text goes with it, once that is farther than `near`. Returns whether it
+    /// moved.
+    pub fn drag(&mut self, (x, y): Point, faces: &Faces, near: i32) -> bool {
         let Some((_, (px, py), from)) = self.press.filter(|_| self.held) else { return false };
-        if (x - px).abs().max((y - py).abs()) <= DRAG && self.at == from { return false; }
-        let half = self.setting.line / 2;
-        let keep = |v: i32, size: i32, room: usize| v.min(room as i32 - half).max(half - size);
-        let to = (keep(from.0 + x - px, self.setting.width.max(half), self.canvas.0), keep(from.1 + y - py, self.setting.height, self.canvas.1));
+        if (x - px).abs().max((y - py).abs()) <= near && self.at == from { return false; }
+        let to = (from.0 + x - px, from.1 + y - py);
         if to == self.at { return false; }
         // A press that drags is not half of a double-click.
         self.press = Some((0, (px, py), from));

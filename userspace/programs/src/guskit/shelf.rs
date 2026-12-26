@@ -8,6 +8,7 @@ use super::{file_io::{Completion, Over, Request}, no_replace::rename_no_replace,
 use breengel::job::Job;
 use libbreenix::atomic_file::StdOperations;
 use libbui::{widget::{button::Kind, dialog::Dialog}, Rect, Theme};
+use libcollab::wire::Area;
 use libgfx::blit::Texture;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -239,7 +240,12 @@ fn is_picture(path: &Path) -> bool {
 /// The picture in a file as large as it fits in that size, as a PNG.
 fn small(path: &Path, (w, h): (usize, usize)) -> Option<Vec<u8>> {
     let Ok(Completion::Opened { image, .. }) = Request::Open(path.into()).run() else { return None };
-    let from = image.dimensions();
+    // Colored paper with nothing on it is as large as the card.
+    let used = image.used().unwrap_or(Area::new(0, 0, w as i32, h as i32));
+    // From so far off that a pixel of the card is the mean of a few.
+    let far = (0..31).take_while(|far| used.w >> far >= 2 * w as i32 || used.h >> far >= 2 * h as i32).last().unwrap_or(0);
+    let seen = Area::new(used.x >> far, used.y >> far, (used.w >> far).max(1), (used.h >> far).max(1));
+    let from = (seen.w as usize, seen.h as usize);
     let size = if from.0 * h > from.1 * w { (w, (from.1 * w / from.0).max(1)) } else { ((from.0 * h / from.1).max(1), h) };
-    shrink(&image.still(), from, size)?.ok()
+    shrink(&image.part_from(seen, far).still(), from, size)?.ok()
 }

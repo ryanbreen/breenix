@@ -6,7 +6,10 @@
 //! each frame copies the piece's pixels, with the slime's or the lava's own movement in them, to where
 //! the lattice has them (`bend`), all on the GPU. A piece at rest is forgotten, and while there is
 //! none, nothing here has a time at which it is due.
-use super::{bend::Bend, canvas::Canvas, lattice::{Lattice, STEP}, libgfx, living::{Fills, Living}, piece::Piece, shapes, union, Clip, Color, Point, Surface};
+//!
+//! All of it happens on a part of the drawing round the view (`Scope`), by the texels that the view shows it by.
+use super::{bend::Bend, canvas::Canvas, lattice::{Lattice, STEP}, libgfx, living::{Fills, Kind, Living}, piece::Piece, screen::moving_parts, shapes, union, view::View, Clip, Color, Drawing, Point, Surface};
+use libcollab::wire::Area;
 use std::time::{Duration, Instant};
 
 /// The time from one frame to the next, and the most that one frame makes up for, in seconds.
@@ -67,6 +70,70 @@ impl Body {
 
 struct Pop { at: Point, owner: u8, since: Instant, heard: bool }
 
+/// The most texels of a scope.
+const SCOPE: i32 = 4 << 20;
+/// The part of the drawing round the view on which the hands pull, and its picture. A place on it is a texel, counted from
+/// `corner`.
+struct Scope {
+    canvas: Canvas,
+    corner: Point,
+    level: u8,
+    state: [u8; 32],
+    /// What moves on it, and the moment that the picture shows.
+    parts: Vec<(Kind, Vec<Clip>)>,
+    picture: Option<Surface>,
+    frame: Option<u32>,
+}
+impl Scope {
+    fn new(drawing: &Drawing, view: &View) -> Self {
+        let shows = view.texels(view.window);
+        let more = |size: i32, other: i32| (size / 2).min((SCOPE / other.max(1) - size).max(0) / 2);
+        let across = more(shows.w, shows.h);
+        let down = more(shows.h, shows.w + 2 * across);
+        let area = Area::new(shows.x - across, shows.y - down, shows.w + 2 * across, shows.h + 2 * down);
+        let canvas = drawing.part_from(area, view.level());
+        Self { parts: moving_parts(&canvas), canvas, corner: (area.x, area.y), level: view.level(), state: drawing.state(), picture: None, frame: None }
+    }
+    fn area(&self) -> Area { let (w, h) = self.canvas.dimensions(); Area::new(self.corner.0, self.corner.1, w as i32, h as i32) }
+    /// The drawing is another one there.
+    fn follow(&mut self, drawing: &Drawing) {
+        if self.state == drawing.state() { return; }
+        self.state = drawing.state();
+        let next = drawing.part_from(self.area(), self.level);
+        let (w, h) = next.dimensions();
+        if next.same_within(&self.canvas, 0..w, 0..h) { return; }
+        self.parts = moving_parts(&next);
+        if let Some(picture) = &mut self.picture { still(picture, &next, Some(&self.canvas)); }
+        (self.canvas, self.frame) = (next, None);
+    }
+    /// Where a place of the drawing lies on it.
+    fn on(&self, (x, y): Point) -> Point { ((x >> self.level) - self.corner.0, (y >> self.level) - self.corner.1) }
+    /// The place of the drawing that lies there.
+    fn place(&self, [x, y]: [f32; 2]) -> [f32; 2] { let by = (1 << self.level) as f32; [(x + self.corner.0 as f32) * by, (y + self.corner.1 as f32) * by] }
+    /// Have its picture show the moment that `living` is at.
+    fn show(&mut self, living: &mut Living) -> Result<(), String> {
+        if self.picture.is_none() {
+            let (w, h) = self.canvas.dimensions();
+            let mut picture = Surface::new(w, h, libgfx::surface::Format::BGRX).map_err(|e| format!("pulled surface: {e}"))?;
+            still(&mut picture, &self.canvas, None);
+            self.picture = Some(picture);
+        }
+        if self.frame == Some(living.frame()) { return Ok(()); }
+        self.frame = Some(living.frame());
+        for (kind, parts) in &self.parts { living.prepare_texels(*kind, parts)?; }
+        if let Some(picture) = &mut self.picture { picture.batch(|fb| for (kind, parts) in &self.parts { living.draw_texels(fb, *kind, parts, (0, 0)); }); }
+        Ok(())
+    }
+}
+/// Draw the pixels of a canvas that another one does not have.
+fn still(picture: &mut Surface, canvas: &Canvas, before: Option<&Canvas>) {
+    picture.batch(|fb| {
+        let mut fills = Fills::default();
+        canvas.each_run(before, |run| fills.add(fb, Clip::new(run.x as i32, run.y as i32, run.width as i32, 1), run.color));
+        fills.draw(fb);
+    });
+}
+
 #[derive(Default)]
 pub struct Jiggle {
     /// The user's own hand: its press, and where it is now.
@@ -83,16 +150,36 @@ pub struct Jiggle {
     /// The part of the image that does not show as it was drawn.
     region: Option<Clip>,
     bend: Bend,
+    scope: Option<Scope>,
     /// A bent piece alone, and the image with all of them, both as large as the image.
     bent: Option<Surface>,
     stage: Option<Surface>,
 }
 impl Jiggle {
-    /// Take in where the hands are now, the user's own and the others'.
-    pub fn follow(&mut self, now: Instant, canvas: &Canvas, others: impl Iterator<Item = Pull>) {
+    /// Take in where the hands are now, the user's own and the others', on the drawing.
+    pub fn feel(&mut self, now: Instant, drawing: &Drawing, view: &View, others: impl Iterator<Item = Pull>) {
         let own = self.held.map(|(press, at)| Pull { owner: OWN, press, at });
         let pulls: Vec<Pull> = own.into_iter().chain(others).collect();
-        if pulls.is_empty() && self.bodies.is_empty() { self.known.clear(); return; }
+        // Another zoom has other texels: what wobbles there is at rest at once.
+        if self.scope.as_ref().is_some_and(|scope| scope.level != view.level()) { *self = Self { held: self.held, count: self.count, ..Self::default() }; }
+        if pulls.is_empty() && self.bodies.is_empty() {
+            self.known.clear();
+            if !self.busy() { self.scope = None; }
+            return;
+        }
+        let covers = |scope: &Scope| { let shows = view.texels(view.window); scope.area().shared(shows) == shows };
+        if self.scope.as_ref().is_none_or(|scope| self.bodies.is_empty() && self.pops.is_empty() && !covers(scope)) { self.scope = Some(Scope::new(drawing, view)); }
+        let Some(mut scope) = self.scope.take() else { return };
+        scope.follow(drawing);
+        let (w, h) = scope.canvas.dimensions();
+        let pulls: Vec<Pull> = pulls.into_iter().map(|pull| Pull { press: scope.on(pull.press), at: scope.on(pull.at), ..pull })
+            .filter(|Pull { press: (x, y), .. }| *x >= 0 && *y >= 0 && (*x as usize) < w && (*y as usize) < h).collect();
+        self.follow(now, &scope.canvas, pulls.into_iter());
+        self.scope = Some(scope);
+    }
+    /// The same on a canvas.
+    fn follow(&mut self, now: Instant, canvas: &Canvas, pulls: impl Iterator<Item = Pull>) {
+        let pulls: Vec<Pull> = pulls.collect();
         self.bodies.retain_mut(|body| body.follow(canvas));
         let known = std::mem::take(&mut self.known);
         let same = |a: &Pull, b: &Pull| (a.owner, a.press) == (b.owner, b.press);
@@ -134,8 +221,26 @@ impl Jiggle {
     pub fn wake(&self, now: Instant) -> Option<Duration> {
         self.busy().then(|| self.stepped.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(now)))
     }
-    /// Go on to `now`, and return the part of the image to draw again.
-    pub fn advance(&mut self, now: Instant, size: (usize, usize)) -> Option<Clip> {
+    /// Go on to `now`, and return the part of the window to draw again.
+    pub fn go_on(&mut self, now: Instant, view: &View) -> Option<Clip> {
+        let (size, corner) = self.scope.as_ref().map(|scope| (scope.canvas.dimensions(), scope.corner))?;
+        let drops = |jiggle: &Self| jiggle.pops.iter().filter_map(|pop| jiggle.spot(view, pop.at)).map(|(x, y)| {
+            let reach = (POP_REACH + DROP) as i32 * view.scale;
+            Clip::new(x - reach, y - reach, 2 * reach + 1, 2 * reach + 1)
+        }).reduce(union);
+        let before = drops(self);
+        let part = self.advance(now, size).map(|r| view.of_texels(Area::new(r.x + corner.0, r.y + corner.1, r.w, r.h)));
+        let all = before.into_iter().chain(drops(self)).chain(part).reduce(union).map(|r| super::cursors::overlap(r, view.window));
+        all.filter(|r| !r.is_empty())
+    }
+    /// The place of the window at which a place of the scope shows.
+    fn spot(&self, view: &View, (x, y): Point) -> Option<(i32, i32)> {
+        let [x, y] = self.scope.as_ref()?.place([x as f32 + 0.5, y as f32 + 0.5]);
+        let (x, y) = view.exact_spot((x, y));
+        Some((x as i32, y as i32))
+    }
+    /// The same, and return the part of the scope to draw again.
+    fn advance(&mut self, now: Instant, size: (usize, usize)) -> Option<Clip> {
         let last = self.stepped.replace(now).unwrap_or(now);
         self.left += now.duration_since(last).as_secs_f32().min(LATE);
         let mut time = 0.0;
@@ -155,33 +260,42 @@ impl Jiggle {
         before.into_iter().chain(region).reduce(union)
     }
 
-    /// The pieces that are held or wobble.
+    /// The pieces that are held or wobble, by the pixels of the drawing.
     pub fn sways(&self) -> impl Iterator<Item = Sway> + '_ {
-        self.bodies.iter().map(|body| {
+        let (scope, by) = (self.scope.as_ref(), self.scope.as_ref().map_or(1.0, |scope| (1 << scope.level) as f32));
+        self.bodies.iter().map(move |body| {
             let (area, off) = (body.piece.area, body.lattice.stir().1);
             let hands = || body.lattice.hands.iter().map(|hand| hand.owner);
             Sway {
                 id: body.id, lava: body.piece.material == super::canvas::materials::LAVA, held: hands().find(|o| *o == OWN).or_else(|| hands().next()),
-                at: [area.x as f32 + area.w as f32 / 2.0 + off[0], area.y as f32 + area.h as f32 / 2.0 + off[1]], way: body.way, size: (body.piece.size() as f32).sqrt(),
+                at: { let at = [area.x as f32 + area.w as f32 / 2.0 + off[0], area.y as f32 + area.h as f32 / 2.0 + off[1]]; scope.map_or(at, |scope| scope.place(at)) },
+                way: body.way * by, size: (body.piece.size() as f32).sqrt() * by,
             }
         })
     }
-    /// The splashes since the last look, and whose they are.
+    /// The splashes since the last look, whose they are, and where on the drawing.
     pub fn splashes(&mut self) -> Vec<(u8, Point)> {
-        self.pops.iter_mut().filter(|pop| !pop.heard).map(|pop| { pop.heard = true; (pop.owner, pop.at) }).collect()
+        let scope = self.scope.as_ref();
+        let place = |(x, y): Point| scope.map_or((x, y), |scope| { let [x, y] = scope.place([x as f32, y as f32]); (x as i32, y as i32) });
+        self.pops.iter_mut().filter(|pop| !pop.heard).map(|pop| { pop.heard = true; (pop.owner, place(pop.at)) }).collect()
     }
+    /// The kinds that it needs beside those that the view shows.
+    pub fn kinds(&self) -> impl Iterator<Item = Kind> + '_ { self.scope.iter().filter(|_| !self.bodies.is_empty()).flat_map(|scope| &scope.parts).map(|(kind, _)| *kind) }
 
-    /// Draw the image as it is pulled into its own picture, from `picture`, which is the image as it
-    /// was drawn, at the moment that `living` is at.
-    pub fn prepare(&mut self, picture: &Surface, living: &mut Living) -> Result<(), String> {
+    /// Draw the scope as it is pulled into its own picture, at the moment that `living` is at.
+    pub fn prepare(&mut self, living: &mut Living) -> Result<(), String> {
+        if self.bodies.is_empty() || self.region.is_none() { return Ok(()); }
+        let Some(scope) = &mut self.scope else { return Ok(()) };
+        scope.show(living)?;
+        let Some(picture) = &scope.picture else { return Ok(()) };
         let size = (picture.width(), picture.height());
-        let Some(region) = self.region.map(|r| within(r, size)).filter(|r| !r.is_empty() && !self.bodies.is_empty()) else { return Ok(()) };
+        let Some(region) = self.region.map(|r| within(r, size)).filter(|r| !r.is_empty()) else { return Ok(()) };
         let surface = |(w, h): (usize, usize), format| Surface::new(w, h, format).map_err(|e| format!("pulled surface: {e}"));
         let fits = |s: &Option<Surface>| s.as_ref().is_some_and(|s| (s.width(), s.height()) == size);
         if !fits(&self.stage) { self.stage = Some(surface(size, libgfx::surface::Format::BGRX)?); }
         if !fits(&self.bent) { self.bent = Some(surface(size, libgfx::surface::Format::BGRA_PREMULTIPLIED)?); }
         let (Some(stage), Some(bent)) = (&mut self.stage, &mut self.bent) else { return Ok(()) };
-        for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, ..), _)| *material != 0) { living.prepare(*kind, parts, 1, false)?; }
+        for (kind, parts) in self.bodies.iter().flat_map(|body| &body.piece.under).filter(|((material, ..), _)| *material != 0) { living.prepare_texels(*kind, parts)?; }
         // The image without the pieces, and what is round them in their places.
         stage.batch(|fb| {
             libgfx::blit::blit_parts(fb, picture, &[(region, (region.x, region.y))], 1);
@@ -190,7 +304,7 @@ impl Jiggle {
             let under = || self.bodies.iter().flat_map(|body| &body.piece.under);
             for ((_, color, _), parts) in under() { for part in parts { fills.add(fb, *part, *color); } }
             fills.draw(fb);
-            for (kind, parts) in under().filter(|((material, ..), _)| *material != 0) { living.draw(fb, *kind, parts, (0, 0), 1); }
+            for (kind, parts) in under().filter(|((material, ..), _)| *material != 0) { living.draw_texels(fb, *kind, parts, (0, 0)); }
             fb.pop_clip();
         });
         for body in &mut self.bodies {
@@ -217,14 +331,16 @@ impl Jiggle {
         }
         Ok(())
     }
-    /// Draw the pulled pieces, and the drops, over the image, whose first pixel is at `origin`, `scale`
-    /// pixels for each. `color` gives a person's.
-    pub fn draw(&self, fb: &mut Surface, origin: (i32, i32), scale: i32, now: Instant, color: impl Fn(u8) -> Color) {
-        if let (Some(r), Some(stage), false) = (self.region, &self.stage, self.bodies.is_empty()) {
-            let at = Clip::new(origin.0 + r.x * scale, origin.1 + r.y * scale, r.w * scale, r.h * scale);
-            libgfx::blit::blit_parts(fb, stage, &[(at, (r.x, r.y))], scale);
-        }
-        for pop in &self.pops {
+    /// Draw the pulled pieces on a surface that has the drawing's first texel at `origin`.
+    pub fn draw(&self, fb: &mut Surface, origin: Point) {
+        let (Some(r), Some(stage), Some(scope), false) = (self.region, &self.stage, &self.scope, self.bodies.is_empty()) else { return };
+        let r = within(r, (stage.width(), stage.height()));
+        libgfx::blit::blit_parts(fb, stage, &[(Clip::new(origin.0 + scope.corner.0 + r.x, origin.1 + scope.corner.1 + r.y, r.w, r.h), (r.x, r.y))], 1);
+    }
+    /// Draw the drops in the window. `color` gives a person's.
+    pub fn draw_drops(&self, fb: &mut Surface, view: &View, now: Instant, color: impl Fn(u8) -> Color) {
+        let scale = view.scale;
+        for (pop, (x, y)) in self.pops.iter().filter_map(|pop| Some((pop, self.spot(view, pop.at)?))) {
             let part = (now.duration_since(pop.since).as_secs_f32() / POP.as_secs_f32()).min(1.0);
             // They start fast, slow down, and shrink away.
             let (far, wide) = (POP_REACH * (1.0 - (1.0 - part) * (1.0 - part)), DROP * (1.0 - part * part));
@@ -232,8 +348,8 @@ impl Jiggle {
             if d < 1 { continue; }
             for i in 0..DROPS {
                 let (sin, cos) = ((i as f32 + 0.25) * core::f32::consts::TAU / DROPS as f32).sin_cos();
-                let place = |origin: i32, at: i32, way: f32| origin + ((at as f32 + 0.5 + way * far) * scale as f32) as i32 - d / 2;
-                libgfx::smooth::disc(fb, place(origin.0, pop.at.0, cos), place(origin.1, pop.at.1, sin), d, color(pop.owner));
+                let place = |at: i32, way: f32| at + (way * far * scale as f32) as i32 - d / 2;
+                libgfx::smooth::disc(fb, place(x, cos), place(y, sin), d, color(pop.owner));
             }
         }
     }

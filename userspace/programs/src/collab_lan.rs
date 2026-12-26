@@ -12,7 +12,7 @@ fn run(host: bool) -> Result<[u8; 32], String> {
     // Probe stops children at 60 seconds; reserve time to report failure.
     let deadline = Instant::now() + Duration::from_secs(58);
     let mut session = if host {
-        let mut session = collab::Session::host([0, 0, 0, 0], 7890, "host", scene::Drawing::new(64, 64))
+        let mut session = collab::Session::host([0, 0, 0, 0], 7890, "host", scene::Drawing::default())
             .map_err(|e| format!("bind-{e:?}"))?;
         while session.core.model.peers.is_empty() {
             if Instant::now() >= deadline { return Err("peer-timeout".into()); }
@@ -41,7 +41,7 @@ fn run(host: bool) -> Result<[u8; 32], String> {
         }
         if model.peer.log().len() == 8 && model.submitted.len() == 4 &&
             model.submitted.iter().all(|id| matches!(model.peer.response(*id), Some(Response::Ack { .. }))) {
-            let digest = model.canvas.digest();
+            let digest = model.canvas.part(libcollab::wire::Area::new(0, 0, 64, 64)).digest();
             // Give the other side time to receive its final frames before closing TCP.
             let until = deadline.min(Instant::now() + Duration::from_secs(2));
             while Instant::now() < until { session.poll(10); }
