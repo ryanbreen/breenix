@@ -6,9 +6,23 @@ use libbreenix::{
     errno::Errno,
     error::Error,
     io::{self, poll_events, PollFd},
+    raw,
     socket::{self, SockAddrIn},
-    types::OwnedFd,
+    syscall::nr,
+    types::{Fd, OwnedFd},
 };
+
+/// Let `fd` have its port while connections of an earlier socket on it still wait out their last
+/// minute: SO_REUSEADDR, which both sockets need, so a server sets it before each bind. A port that
+/// somebody listens on stays taken.
+fn reuse_address(fd: Fd) -> Result<(), Error> {
+    const SOL_SOCKET: u64 = 1;
+    const SO_REUSEADDR: u64 = 2;
+    let on = 1i32;
+    // SAFETY: the kernel reads the four bytes of `on`, which outlives the call.
+    let ret = unsafe { raw::syscall5(nr::SETSOCKOPT, fd.raw(), SOL_SOCKET, SO_REUSEADDR, &on as *const i32 as u64, size_of_val(&on) as u64) };
+    Error::from_syscall(ret as i64).map(|_| ())
+}
 
 pub struct TcpTransport {
     listener: Option<OwnedFd>,
@@ -22,6 +36,8 @@ impl TcpTransport {
             socket::SOCK_STREAM | socket::SOCK_NONBLOCK,
             0,
         )?);
+        // A session that ended a moment ago leaves connections that wait on this port.
+        reuse_address(listener.fd())?;
         socket::bind_inet(listener.fd(), &SockAddrIn::new(address, port))?;
         socket::listen(listener.fd(), 16)?;
         Ok(Self {

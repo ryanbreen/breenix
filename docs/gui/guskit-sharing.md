@@ -34,6 +34,10 @@ Both sides need the same version of the session protocol, which is 3
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 
+The port is free again as soon as the host's Gus Kit is closed, so it can host
+again at once, whoever was still joined. When another program really is
+listening on the port, the dialog says so.
+
 When a session ends, each Gus Kit keeps the drawing open and leaves a copy of
 its last state in the home folder's `Gus Kit Versions`
 ([Saving in Gus Kit](guskit-saving.md)). What somebody drew or wrote just before

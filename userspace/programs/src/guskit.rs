@@ -42,6 +42,15 @@ fn window_title(session: Option<&str>, file: Option<&Path>) -> String {
     name.map_or_else(|| "Gus Kit".into(), |n| cut(&n, room))
 }
 
+/// Why a session on `port` could not start.
+fn session_trouble(port: u16, error: libbreenix::error::Error) -> String {
+    match error {
+        libbreenix::error::Error::Os(libbreenix::errno::Errno::EADDRINUSE) =>
+            format!("Another program on this machine is using port {port}, perhaps another Gus Kit that hosts. Close it and try again."),
+        error => format!("Session: {error}"),
+    }
+}
+
 /// Give the window the title `next`, if it does not have it.
 fn retitle<E>(title: &mut String, next: String, window: u64, set_title: impl FnOnce(u64, &[u8]) -> Result<u64, E>) -> Result<(), E> {
     if next != *title {
@@ -512,7 +521,7 @@ impl App {
                 match result {
                     Ok(session) => self.attach_session(session, host),
                     Err(e) => {
-                        self.message = format!("Session: {e}");
+                        self.message = session_trouble(port, e);
                         if let Some(d) = &mut self.session_dialog { d.dialog.set_error(Some(&self.message)); }
                     }
                 }
@@ -1258,7 +1267,7 @@ fn main() {
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
-        app.session=Some(result.unwrap_or_else(|e| {eprintln!("Gus Kit session: {e}");std::process::exit(1)}));
+        app.session=Some(result.unwrap_or_else(|e| {eprintln!("Gus Kit: {}", session_trouble(port, e));std::process::exit(1)}));
     }
     let mut title=app.title();
     let mut win = Window::new(title.as_bytes(), window_width, window_height).unwrap_or_else(|e| { eprintln!("Gus Kit: {e}"); std::process::exit(1) });
