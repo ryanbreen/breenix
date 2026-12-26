@@ -63,9 +63,12 @@ pub fn init_rx_poll() {
 fn dhcp_worker_fn() {
     loop {
         if let Some(mac) = super::get_mac_address() {
-            // A VirtIO card reports no link state here: it is a virtual cable.
-            let carrier = !super::active_tx_driver_is_e1000() || e1000::link_up();
-            super::dhcp::maintain(mac, carrier);
+            if super::active_tx_driver_is_e1000() {
+                super::dhcp::maintain(mac, e1000::link_up());
+            } else {
+                // The VirtIO card's cable is a virtual one, and always in.
+                super::dhcp::maintain(mac, true);
+            }
         }
         crate::drivers::bcm5720::sleep_ms(DHCP_INTERVAL_MS);
     }

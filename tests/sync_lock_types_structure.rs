@@ -560,7 +560,9 @@ const ISR_FILES: &[IsrFile] = &[
     },
     IsrFile {
         file: "kernel/src/drivers/virtio/block.rs",
-        functions: &["get_device_by_index", "handle_interrupt_on_line", "handle_interrupt", "message_interrupt"],
+        functions: &[
+            "get_device_by_index", "handle_interrupt_on_line", "handle_interrupt", "message_interrupt", "take_returned",
+        ],
         follow: true,
     },
     IsrFile { file: "kernel/src/drivers/nvme/mod.rs", functions: &["handle_interrupt", "drain_io_cq"], follow: true },
