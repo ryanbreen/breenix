@@ -79,8 +79,9 @@ answers events never waits for the display:
 - a frame is handed over as soon as the guest flushes it, with at most two on their way to the glass at
   60 Hz and three at 120 Hz;
 - the guest can be one frame ahead of the display. The fence of a present that would put it further
-  ahead completes once the display has copied the frame, so the compositor runs at the pace the display
-  takes. A covered or hidden window doesn't slow the guest.
+  ahead completes once the display has caught up, so the compositor runs at the pace the display takes,
+  and its other scanout is free to draw into. No present is held for more than about 100 ms, so a covered
+  or hidden window, or one that shows QEMU's own console, doesn't stop the guest.
 
 Up to bundle b8, the window's main thread waited for the display once every 16 ms. A 60 Hz display
 takes a frame every 16.7 ms, so with an app that draws all the time (Bounce) the waits piled up, and
