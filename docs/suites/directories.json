@@ -425,6 +425,10 @@
           "title": "chown preserves minus-one IDs and enforces owner, FIFO and privilege-bit rules"
         },
         {
+          "id": "path-handle",
+          "title": "fchown and fchmod refuse an O_PATH descriptor with EBADF, and AT_EMPTY_PATH changes the owner, mode, and times of what it holds"
+        },
+        {
           "id": "umask-return",
           "title": "umask returns masked state and credentials survive fork, exec, spawn and clone"
         },

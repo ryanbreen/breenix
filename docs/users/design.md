@@ -109,7 +109,7 @@ operations below call it or the parent policy built on it:
 | mkdir, mknod, symlink, link | Write and search on the parent. Device mknod is root-only. Hard links to a file the caller neither owns nor can read and write are refused unless root (Breenix's documented /tmp hardening). |
 | unlink, rmdir, rename | Write and search on each parent, plus the sticky rule. Moving a directory to a new parent needs write on the directory itself. |
 | Symlinks in sticky world-writable directories | Followed only if the follower or the directory's owner owns the link; otherwise EACCES. |
-| chmod, chown | As today. |
+| chmod, chown | As today. For what an O_PATH descriptor holds, a symbolic link included: fchownat, fchmodat2, and utimensat with an empty path and AT_EMPTY_PATH. fchown, fchmod, and futimens refuse one with EBADF. |
 | write, truncate | A non-root caller's write or truncate clears S_ISUID and S_ISGID on a regular file (K4), and so does its shared writable mapping of one, when mmap or mprotect makes it. While stores through a mapping wait for writeback, exec of the file confers no identity. |
 | utimensat, futimens | Both times UTIME_NOW: owner, write permission, or root. Explicit times: owner or root, else EPERM. Both UTIME_OMIT: no check (K3). |
 | Mounts | The kernel's mount table carries `ro`, `nosuid`, `nodev` and `noexec`, shown in `/proc/mounts` and the `f_flag` of statvfs and of fstatvfs, which reports the mount the descriptor was opened through (K6). `/home` is nosuid,nodev. |
@@ -264,10 +264,10 @@ administrator's change goes through bprefs-helper:
 | `/sbin` | root 0755 | init, persistent-install; `suite-<id>` on test roots, since the manifests name that path |
 | `/usr/bin` | root 0755 | Other Breenix commands: bssh, bterm, bwm, passwd, sudo, later cc, as, ld, make |
 | `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
-| `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
+| `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort), and compiled locales in `locale/` |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
 | `/usr/share` | root 0755 | fonts, `factory/etc`, doc, `zoneinfo`, and Wonderland's text orders |
-| `/etc` | root 0755 | `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
+| `/etc` | root 0755 | `default/locale`, `shadow` 0600, `sudoers` 0440, `sudoers.d/` 0750, `ssh/` with host keys 0600, `skel/`, `shells`, `login.defs` |
 | `/root` | root 0700 | |
 | `/home`, `/home/<user>` | root 0755; user:user 0700 | Mounted nosuid,nodev |
 | `/tmp`, `/var/tmp` | root 1777 | `/tmp` is emptied at boot |

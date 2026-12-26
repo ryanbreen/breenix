@@ -1,4 +1,4 @@
-//! POSIX strptime, with the ASCII date names of our C and C.UTF-8 locales.
+//! POSIX strptime, with the ASCII date names of our C, C.UTF-8, and en_US.UTF-8 locales.
 //! Behavior references: POSIX XSH strptime and Linux man-pages strptime(3).
 use super::calendar::{self, Tm};
 use core::ptr::null_mut;
@@ -64,7 +64,35 @@ unsafe fn named(p: &mut *const u8, month: bool) -> Option<i32> {
     }
     None
 }
+/// The local zone's standard or daylight-saving designation, UTC, or GMT, with its length.
+/// The local ones come first: GMT is the winter time of a zone that has IST in summer.
+unsafe fn zone(p: *const u8) -> Option<(usize, Zone)> {
+    for (east, name, dst) in calendar::local_designations() {
+        let mut n = 0;
+        while *name.add(n) != 0 {
+            n += 1;
+        }
+        if n != 0 && matching(p, core::slice::from_raw_parts(name, n)) {
+            return Some((n, Zone { east, name, dst }));
+        }
+    }
+    let utc = Zone { east: 0, name: b"UTC\0".as_ptr(), dst: 0 };
+    (matching(p, b"UTC") || matching(p, b"GMT")).then_some((3, utc))
+}
+struct Zone {
+    east: i64,
+    name: *const u8,
+    dst: i32,
+}
+impl Zone {
+    fn record(self, t: &mut Tm) {
+        t.gmtoff = self.east;
+        t.zone = self.name;
+        t.isdst = self.dst;
+    }
+}
 unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -> Option<()> {
+    let us = super::objects::us_time();
     let mut i = 0;
     while *fmt.add(i) != 0 {
         let c = *fmt.add(i);
@@ -105,6 +133,9 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
         }
         let digits = |default| if width == 0 { default } else { width };
         let composite: &[u8] = match c {
+            b'c' if us => b"%a %d %b %Y %r\0",
+            b'x' if us => b"%m/%d/%Y\0",
+            b'X' if us => b"%r\0",
             b'c' => b"%a %b %e %H:%M:%S %Y\0",
             b'D' | b'x' => b"%m/%d/%y\0",
             b'F' => b"%Y-%m-%d\0",
@@ -115,6 +146,21 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
         };
         if composite.len() > 1 {
             parse(p, composite.as_ptr(), t, f)?;
+            if c == b'c' && us {
+                // %c of en_US.UTF-8 ends with a zone. One that %Z knows counts as there, and any
+                // other is passed over. The characters are those of a name in TZ (POSIX XBD 8.3).
+                while space(**p) {
+                    *p = p.add(1);
+                }
+                let mut end = *p;
+                while (*end).is_ascii_alphanumeric() || matches!(*end, b'+' | b'-') {
+                    end = end.add(1);
+                }
+                if let Some((_, zone)) = zone(*p).filter(|(n, _)| p.add(*n) == end) {
+                    zone.record(t);
+                }
+                *p = end;
+            }
             continue;
         }
         match c {
@@ -226,32 +272,9 @@ unsafe fn parse(p: &mut *const u8, fmt: *const u8, t: &mut Tm, f: &mut Fields) -
                 t.zone = b"\0".as_ptr();
             }
             b'Z' => {
-                if matching(*p, b"UTC") || matching(*p, b"GMT") {
-                    *p = p.add(3);
-                    t.gmtoff = 0;
-                    t.zone = b"UTC\0".as_ptr();
-                    t.isdst = 0;
-                } else {
-                    // The local zone's standard or daylight-saving designation.
-                    let mut found = false;
-                    for (east, zone, dst) in calendar::local_designations() {
-                        let mut n = 0;
-                        while *zone.add(n) != 0 {
-                            n += 1;
-                        }
-                        if n != 0 && matching(*p, core::slice::from_raw_parts(zone, n)) {
-                            *p = p.add(n);
-                            t.gmtoff = east;
-                            t.zone = zone;
-                            t.isdst = dst;
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        return None;
-                    }
-                }
+                let (n, zone) = zone(*p)?;
+                *p = p.add(n);
+                zone.record(t);
             }
             b's' => {
                 let negative = **p == b'-';

@@ -44,6 +44,12 @@ pub(crate) fn charset() -> Charset {
     objects::encoding()
 }
 
+/// Whether the flag ' of printf groups digits: en_US.UTF-8 has a comma before each three.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn groups_digits() -> bool {
+    objects::groups_digits()
+}
+
 pub(crate) fn encode(wc: u32, out: &mut [u8; 4]) -> Option<usize> {
     encode_charset(wc, out, charset())
 }
@@ -510,6 +516,42 @@ mod tests {
                 }
             }
             assert_eq!((calendar::timezone, calendar::daylight), (18000, 1));
+            // %c of en_US.UTF-8 says which of the two half past ones it is, whatever follows.
+            let us = objects::newlocale(1 << 6, c"en_US.UTF-8".as_ptr().cast(), core::ptr::null_mut());
+            let previous = objects::uselocale(us);
+            for (epoch, isdst, written) in [
+                (1793511000, 1, "Sun 01 Nov 2026 01:30:00 AM EDT,record"),
+                (1793514600, 0, "Sun 01 Nov 2026 01:30:00 AM EST,record"),
+            ] {
+                calendar::localtime_r(&epoch, &mut tm);
+                let n = calendar::strftime(b.as_mut_ptr(), 64, c"%c,record".as_ptr().cast(), &tm);
+                assert_eq!(&b[..n], written.as_bytes());
+                tm = Default::default();
+                let end = parse_time::strptime(b.as_ptr(), c"%c,record".as_ptr().cast(), &mut tm);
+                assert_eq!(end.cast_const(), b.as_ptr().add(n));
+                assert_eq!((tm.isdst, calendar::mktime(&mut tm)), (isdst, epoch));
+            }
+            // Where standard time is IST and the winter has GMT, GMT is the other time, not UTC.
+            std::env::set_var("TZ", "IST-1GMT0,M10.5.0,M3.5.0/1");
+            for (epoch, isdst, written) in [
+                (1798224309, 1, "Fri 25 Dec 2026 06:45:09 PM GMT"),
+                (1782931509, 0, "Wed 01 Jul 2026 07:45:09 PM IST"),
+            ] {
+                calendar::localtime_r(&epoch, &mut tm);
+                let n = calendar::strftime(b.as_mut_ptr(), 64, c"%c".as_ptr().cast(), &tm);
+                assert_eq!(&b[..n], written.as_bytes());
+                for (text, fmt) in [(&b[..], c"%c"), (&b[n - 3..], c"%Z")] {
+                    let mut read = tm;
+                    (read.isdst, read.gmtoff) = (-1, 1);
+                    let end = parse_time::strptime(text.as_ptr(), fmt.as_ptr().cast(), &mut read);
+                    assert!(!end.is_null() && *end == 0);
+                    assert_eq!((read.isdst, read.gmtoff), (isdst, tm.gmtoff));
+                    assert_eq!(calendar::mktime(&mut read), epoch);
+                }
+            }
+            std::env::set_var("TZ", "EST5EDT");
+            objects::uselocale(previous);
+            objects::freelocale(us);
             // An ambiguous wall time with tm_isdst < 0 reads as standard time, and a
             // skipped one reads as standard and normalizes into DST.
             tm = calendar::Tm { year: 121, mon: 10, mday: 7, hour: 1, min: 30, isdst: -1, ..Default::default() };
@@ -605,6 +647,74 @@ mod tests {
                 !parse_time::strptime(b"\x0b12\0".as_ptr(), b"\t%H\0".as_ptr(), &mut t).is_null()
             );
             assert_eq!(t.hour, 12);
+        }
+    }
+
+    /// tests/rustiness_regressions_test.py also runs this under Miri, which stops at a read of
+    /// a field that nobody has set.
+    #[test]
+    fn strptime_leaves_alone_what_the_format_does_not_give() {
+        use core::mem::{offset_of, MaybeUninit};
+        unsafe {
+            let us = objects::newlocale(1 << 6, c"en_US.UTF-8".as_ptr().cast(), core::ptr::null_mut());
+            let previous = objects::uselocale(us);
+            for (text, zone) in [
+                (c"Sat 05 Dec 2026 04:20:05 PM UTC", true),
+                (c"Sat 05 Dec 2026 04:20:05 PM QQQ", false),
+            ] {
+                // Nothing is set, as in a C program that declares a struct tm.
+                let mut tm = MaybeUninit::<calendar::Tm>::uninit();
+                let end = parse_time::strptime(text.as_ptr().cast(), c"%c".as_ptr().cast(), tm.as_mut_ptr());
+                assert!(!end.is_null() && *end == 0);
+                let field = |at: usize| tm.as_ptr().cast::<u8>().add(at).cast::<i32>().read();
+                assert_eq!(field(offset_of!(calendar::Tm, hour)), 16);
+                if zone {
+                    assert_eq!(field(offset_of!(calendar::Tm, isdst)), 0);
+                }
+            }
+            objects::uselocale(previous);
+            objects::freelocale(us);
+        }
+    }
+
+    /// The text is what Debian 13 writes and reads in en_US.UTF-8.
+    #[test]
+    fn en_us_times_have_twelve_hours() {
+        let mut tm = calendar::Tm {
+            sec: 5, min: 20, hour: 16, mday: 5, mon: 11, year: 126, wday: 6, yday: 338,
+            zone: c"EST".as_ptr().cast(),
+            ..Default::default()
+        };
+        unsafe {
+            let us = objects::newlocale(1 << 6, c"en_US.UTF-8".as_ptr().cast(), core::ptr::null_mut());
+            let write = |fmt: &core::ffi::CStr, tm: &calendar::Tm| {
+                let mut b = [0u8; 64];
+                let n = calendar::strftime_l(b.as_mut_ptr(), 64, fmt.as_ptr().cast(), tm, us);
+                String::from_utf8(b[..n].to_vec()).unwrap()
+            };
+            assert_eq!(write(c"%c|%x", &tm), "Sat 05 Dec 2026 04:20:05 PM EST|12/05/2026");
+            assert_eq!(write(c"%Ec|%EX|%D|%T", &tm), "Sat 05 Dec 2026 04:20:05 PM EST|04:20:05 PM|12/05/26|16:20:05");
+            let previous = objects::uselocale(us);
+            let (mut wide, fmt) = ([0u32; 64], ['%', 'c', '\0'].map(u32::from));
+            let n = calendar::wcsftime(wide.as_mut_ptr(), 64, fmt.as_ptr(), &tm);
+            let wide: String = wide[..n].iter().map(|&c| char::from_u32(c).unwrap()).collect();
+            assert_eq!(wide, "Sat 05 Dec 2026 04:20:05 PM EST");
+            let mut line = [0u8; 26];
+            calendar::asctime_r(&tm, line.as_mut_ptr());
+            assert_eq!(&line, b"Sat Dec  5 16:20:05 2026\n\0");
+            let mut read = |text: &core::ffi::CStr, fmt: &core::ffi::CStr| {
+                tm = Default::default();
+                let end = parse_time::strptime(text.as_ptr().cast(), fmt.as_ptr().cast(), &mut tm);
+                let rest = core::ffi::CStr::from_ptr(end.cast()).to_str().unwrap();
+                (rest, [tm.year, tm.mon, tm.mday, tm.hour, tm.min, tm.sec, tm.wday, tm.yday])
+            };
+            let read_time = [126, 11, 5, 16, 20, 5, 6, 338];
+            assert_eq!(read(c"Sat 05 Dec 2026 04:20:05 PM ABC x", c"%c"), (" x", read_time));
+            assert_eq!(read(c"Sat 5 Dec 2026 4:20:05 pm", c"%c"), ("", read_time));
+            assert_eq!(read(c"12/05/2026", c"%x"), ("", [126, 11, 5, 0, 0, 0, 6, 338]));
+            assert_eq!(read(c"12:20:05 AM", c"%X"), ("", [0, 0, 0, 0, 20, 5, 0, 0]));
+            objects::uselocale(previous);
+            objects::freelocale(us);
         }
     }
 }

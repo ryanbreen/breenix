@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(prefix='breenix-stdio-') as tmp:
             # unit tests are stripped because this runner does not run them.
             if module == 'locale':
                 text = text.split('#[cfg(test)]\nmod tests')[0]
+                text = text.replace('\nmod objects;', '\npub(crate) mod objects;')
             (destination / source.name).write_text(text)
     # Shared dependencies are compiled as services for stdio's tests only.
     # Strip their unit tests; this lane does not run another owner's host tests.

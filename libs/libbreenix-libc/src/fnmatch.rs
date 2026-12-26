@@ -1,7 +1,7 @@
 //! fnmatch (POSIX.1-2024 XSH fnmatch; the pattern language is XCU 2.14, Pattern Matching
 //! Notation). Flags are independent bits assigned by this implementation.
 //!
-//! Matching consumes bytes in C/POSIX and decoded characters in C.UTF-8; bracket classes are the
+//! Matching consumes bytes in C/POSIX and decoded characters with UTF-8; bracket classes are the
 //! POSIX-locale classes of XBD 7.3.1. A `*` is matched by remembering the most recent star
 //! and, on a mismatch, letting it take one more character. Every other pattern element matches
 //! exactly one character, so retrying only the latest star finds a match whenever one exists;

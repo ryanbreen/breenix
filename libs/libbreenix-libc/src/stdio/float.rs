@@ -4,7 +4,7 @@
 //! single decimal rounding, and nothing is allocated: snprintf never fails for memory.
 use super::{
     args::Binary,
-    format::{field, Body, Layout, Sink},
+    format::{field, Body, Grouped, Layout, Sink},
 };
 
 /// Limb base. A limb times a multiplier of at most 2^32, plus a carry below 2^32,
@@ -278,6 +278,7 @@ pub(super) fn convert(
     conversion: u8,
     precision: Option<usize>,
     alternate: bool,
+    grouped: bool,
 ) -> Result<(), i32> {
     let upper = conversion.is_ascii_uppercase();
     let c = conversion.to_ascii_lowercase();
@@ -300,11 +301,11 @@ pub(super) fn convert(
     }
     if value.fraction_bits <= 52 {
         decimal::<DOUBLE_LIMBS>(
-            out, layout, sign, value, c, upper, precision, alternate, mode,
+            out, layout, sign, value, c, upper, precision, alternate, grouped, mode,
         )
     } else {
         decimal::<LONG_LIMBS>(
-            out, layout, sign, value, c, upper, precision, alternate, mode,
+            out, layout, sign, value, c, upper, precision, alternate, grouped, mode,
         )
     }
 }
@@ -396,6 +397,7 @@ fn decimal<const L: usize>(
     upper: bool,
     precision: Option<usize>,
     alternate: bool,
+    grouped: bool,
     mode: u32,
 ) -> Result<(), i32> {
     let neg = value.negative;
@@ -439,7 +441,12 @@ fn decimal<const L: usize>(
             exponent(b, d.e, if upper { b'E' } else { b'e' }, 2)
         } else {
             let integer = d.e.max(0) as usize + 1;
-            d.digits(b, d.e as i64 - (integer as i64 - 1), integer)?;
+            let first = d.e as i64 - (integer as i64 - 1);
+            if grouped {
+                d.digits(&mut Grouped { body: &mut *b, left: integer, started: false }, first, integer)?;
+            } else {
+                d.digits(b, first, integer)?;
+            }
             if point {
                 b.put(b".")?;
             }
@@ -467,7 +474,7 @@ mod tests {
             left: false,
             zero: false,
         };
-        convert(&mut out, layout, b"", v, c, precision, false).unwrap();
+        convert(&mut out, layout, b"", v, c, precision, false, false).unwrap();
         out.0
     }
     #[test]

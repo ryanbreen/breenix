@@ -584,8 +584,9 @@ pub(super) fn compose_initial_windows(gpu: &mut Compositor, windows: &[Window], 
 
 /// Partial redraw: repaint only the dirty sub-region `(dx0, dy0)..(dx1, dy1)` of the desktop
 /// target, under a clip, with the bars and the frames that meet it. A drag does this every
-/// frame, so it is one submission however many windows are open: each one is a round trip
-/// through the device.
+/// frame, so it is one batch: each submission is a round trip through the device. libgfx still
+/// splits a batch at 1,024 draws, before some changes to the glyph atlas, and when the device
+/// refuses it.
 pub(super) fn compose_partial_redraw(
     gpu: &mut Compositor,
     windows: &[Window],

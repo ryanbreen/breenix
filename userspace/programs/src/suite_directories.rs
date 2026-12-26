@@ -742,6 +742,7 @@ static SUITE: Suite = suite("directories", "Directories & links", &[
         case("chmod-missing", "chmod of a missing path fails with ENOENT", permissions_chmod_missing),
         case("chown", "pathname and descriptor chown preserve full-width IDs and symlink behavior", permissions_chown),
         case("chown-unchanged", "chown preserves minus-one IDs and enforces owner, FIFO and privilege-bit rules", permissions_chown_unchanged),
+        case("path-handle", "fchown and fchmod refuse an O_PATH descriptor with EBADF, and AT_EMPTY_PATH changes the owner, mode, and times of what it holds", permissions_path_handle),
         case("umask-return", "umask returns masked state and credentials survive fork, exec, spawn and clone", permissions_umask_return),
         case("umask-file", "creation modes and FIFO descriptor identity survive unlink and replacement", permissions_umask_file),
         case("umask-dir", "umask applies at directory creation", permissions_umask_dir),
@@ -2123,6 +2124,103 @@ fn permissions_chown_unchanged() -> CaseResult {
     chmod(&p, 0o6600)?;
     request(nr::FTRUNCATE, [fd.fd().raw(), 0, 0, 0])?;
     check(stat(&p, false)?.st_mode & 0o6000 == 0o2000, "truncate cleared non-executable SGID")
+}
+
+/// open(2): fchown(2) and fchmod(2) refuse an O_PATH descriptor. fchownat(2), fchmodat2(2),
+/// and utimensat(2) take one with an empty path and AT_EMPTY_PATH. The expected values are
+/// what Linux 7.0 answers.
+fn permissions_path_handle() -> CaseResult {
+    const EMPTY: u64 = 0x1000;
+    const FCHMODAT2: u64 = 452;
+    let pin = |p: &str| File::open(p, O_PATH | O_NOFOLLOW);
+    // SAFETY: every pointer is to a live NUL-terminated name or to two live times.
+    let call = |n: u64, a: [u64; 5]| unsafe { raw::syscall5(n, a[0], a[1], a[2], a[3], a[4]) as i64 };
+    let name = c"".as_ptr() as u64;
+    let own = |fd: &File, uid: u32, gid: u32, flags| {
+        call(nr::FCHOWNAT, [fd.fd().raw(), name, uid.into(), gid.into(), flags])
+    };
+    let mode = |fd: &File, mode, flags| call(FCHMODAT2, [fd.fd().raw(), name, mode, flags, 0]);
+    let times = [Timespec { sec: 1000000000, nsec: 0 }, Timespec { sec: 1000000001, nsec: 0 }];
+    let touch = |fd: &File, name, flags| {
+        call(ABI[5], [fd.fd().raw(), name, times.as_ptr() as u64, flags, 0])
+    };
+
+    let f = Tree::new()?;
+    let target = f.file("target", b"x")?;
+    chmod(&target, 0o600)?;
+    let (file, dir) = (f.file("file", b"x")?, f.dir("dir")?);
+    let (link, fifo) = (f.sym("link", &target)?, f.path("fifo"));
+    fs::mkfifo(&fifo, 0o600)?;
+    for (at, p) in [&file, &dir, &link, &fifo].into_iter().enumerate() {
+        let of = |what: &str| format!("{what} through O_PATH of object {at}");
+        let fd = pin(p)?;
+        errno(call(nr::FCHOWN, [fd.fd().raw(), 1001, 1002, 0, 0]), 9)?;
+        errno(call(nr::FCHMOD, [fd.fd().raw(), 0o604, 0, 0, 0]), 9)?;
+        errno(touch(&fd, 0, 0), 9)?;
+        errno(own(&fd, 1001, 1002, 0), 2)?;
+        let before = fs::fstat(fd.fd())?;
+        check(before.st_uid == 0 && before.st_gid == 0, &of("a refused call changed the owner"))?;
+        errno(own(&fd, 1001, 1002, 0x400), 22)?;
+        check(own(&fd, 1001, 1002, EMPTY) == 0, &of("fchownat failed"))?;
+        check(own(&fd, 1001, 1002, EMPTY | 0x100) == 0, &of("fchownat without following failed"))?;
+        check(touch(&fd, name, EMPTY) == 0, &of("utimensat failed"))?;
+        let changed = mode(&fd, 0o604, EMPTY);
+        let s = stat(p, true)?;
+        if s.is_symlink() {
+            errno(changed, 95)?;
+        } else {
+            check(changed == 0 && s.st_mode & 0o7777 == 0o604, &of("fchmodat2 failed"))?;
+        }
+        check(s.st_uid == 1001 && s.st_gid == 1002, &of("the owner differs"))?;
+        check(mtime(&s) == (1000000001, 0), &of("the time differs"))?;
+    }
+    let s = stat(&target, false)?;
+    check(s.st_uid == 0 && s.st_mode & 0o7777 == 0o600, "a held link led to its target")?;
+    // Without a path the descriptor has to be open, as that of a FIFO is here.
+    let open = File::open(&fifo, O_RDONLY | O_NONBLOCK)?;
+    check(touch(&open, 0, 0) == 0, "futimens of an open FIFO failed")?;
+
+    // What is held changes, not what has its name by then.
+    let fd = pin(&file)?;
+    fs::rename(&file, &f.path("moved"))?;
+    f.file("file", b"y")?;
+    check(own(&fd, 1003, 1003, EMPTY) == 0, "fchownat of a moved file failed")?;
+    check(stat(&file, false)?.st_uid == 0 && fs::fstat(fd.fd())?.st_uid == 1003, "the new file changed")?;
+
+    // The mount's flags count as they are now.
+    let mount = f.dir("mount")?;
+    let (at, kind) = (cpath(&mount), cpath("tmpfs"));
+    let set = |flags| call(nr::MOUNT, [kind.as_ptr() as u64, at.as_ptr() as u64, kind.as_ptr() as u64, flags, 0]);
+    Error::from_syscall(set(0))?;
+    let result = (|| -> CaseResult {
+        let inner = format!("{mount}/file");
+        File::create(&inner)?;
+        for p in [&inner, &mount] {
+            Error::from_syscall(set(0x20))?;
+            let fd = pin(p)?;
+            check(own(&fd, 0, 0, EMPTY) == 0, "fchownat on a writable mount failed")?;
+            Error::from_syscall(set(0x21))?;
+            errno(own(&fd, 1001, 1001, EMPTY), 30)?;
+            errno(mode(&fd, 0o600, EMPTY), 30)?;
+            errno(touch(&fd, name, EMPTY), 30)?;
+        }
+        Ok(())
+    })();
+    request(nr::UMOUNT2, [at.as_ptr() as u64, 0, 0, 0])?;
+    result?;
+
+    // The handle needs no permission on the file, and gives none.
+    let mine = f.file("mine", b"x")?;
+    chown(&mine, 1001, 1001)?;
+    chmod(&mine, 0)?;
+    unprivileged()?;
+    let (mine, target) = (pin(&mine)?, pin(&target)?);
+    check(own(&mine, u32::MAX, 1001, EMPTY) == 0, "the owner's fchownat failed")?;
+    check(mode(&mine, 0o640, EMPTY) == 0, "the owner's fchmodat2 failed")?;
+    check(touch(&mine, name, EMPTY) == 0, "the owner's utimensat failed")?;
+    errno(own(&target, 1001, 1001, EMPTY), 1)?;
+    errno(mode(&target, 0o666, EMPTY), 1)?;
+    errno(touch(&target, name, EMPTY), 1)
 }
 
 fn permissions_umask_return() -> CaseResult {

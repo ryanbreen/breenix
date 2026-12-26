@@ -1794,3 +1794,13 @@ fn a_whole_sync_joins_links_that_a_selective_one_split() {
         assert_eq!(changes(&[]), []);
     });
 }
+
+/// So a sync with a new directory reaches a machine whose chown fails.
+#[test]
+fn a_directory_of_root_needs_no_chown() {
+    assert_eq!(make_directory("d", "755", 0, 0), "mkdir d\nchmod 755 d\n");
+    assert_eq!(
+        make_directory("d", "750", 0, 10),
+        "mkdir d\nchown 0:10 d\nchmod 750 d\n"
+    );
+}

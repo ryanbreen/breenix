@@ -100,6 +100,18 @@ fn chown_clears_setid_through_setattr() {
     assert_eq!(fs.getattr(dir).unwrap().attrs.mode, 0o040775);
 }
 
+/// Linux 7.0 answers fchmodat2(2) this way for a link, held or not followed. Its owner changes.
+#[test]
+fn a_symbolic_link_has_an_owner_and_no_mode_to_change() {
+    use crate::vfs::attributes::{attribute_change, AttributeChange};
+    use crate::permissions::Credentials;
+    let link = InodeAttrs::new(0o120777, 90000, 90001);
+    let root = Credentials::kernel();
+    assert_eq!(attribute_change(link, AttributeChange::Mode(0o600), &root), Err(Errno(EOPNOTSUPP)));
+    let change = attribute_change(link, AttributeChange::Owner(1, 2), &root).unwrap();
+    assert_eq!((change.uid, change.gid, change.mode), (Some(1), Some(2), None));
+}
+
 #[test]
 fn failed_create_open_leaves_no_name_and_exclusive_retry_succeeds() {
     let disk = Fixture::new();
