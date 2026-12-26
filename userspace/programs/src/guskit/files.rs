@@ -18,6 +18,9 @@
 //! | 4 | the CRC-32 of the still picture's RGB bytes |
 //! | the rest | the drawing (`Drawing::to_bytes`), whose paper leaves out what the picture shows |
 //!
+//! A drawing with more pixels than a picture from elsewhere may have (`MOST`) has that chunk also when all of it is
+//! paper, for it to open again.
+//!
 //! Integers are big-endian, as elsewhere in a PNG. A chunk that says anything else, or belongs to
 //! another picture, is left out, and the still picture opens.
 use super::{scene::Drawing, Canvas};
@@ -27,6 +30,10 @@ use libimg::crc::{crc32, crc32_parts};
 const MOVES: &[u8; 4] = b"gkMT";
 const THINGS: &[u8; 4] = b"gkOB";
 const SIGNATURE: usize = 8;
+/// The longest side of a picture, and the most pixels of one that no Gus Kit drew. Four megapixels keep an imported RGB
+/// state within 12 MiB. History has its own byte budget; a phone photo is refused without replacing the drawing.
+const LONGEST: u64 = 4096;
+const MOST: u64 = 4 << 20;
 
 fn format(name: &str) -> Result<&str, String> {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
@@ -73,7 +80,7 @@ pub(super) fn encode(name: &str, canvas: &Drawing, width: usize, height: usize) 
                 put(run);
                 put_chunk(&mut png, &body);
             }
-            if canvas.has_things() {
+            if canvas.has_things() || u64::from(w) * u64::from(h) > MOST {
                 let mut body = THINGS.to_vec();
                 body.push(1);
                 body.extend_from_slice(&crc32(&still).to_be_bytes());
@@ -137,8 +144,6 @@ fn things(body: &[u8], width: u32, height: u32, still: &[u8]) -> Option<Drawing>
 /// Passing 0 for width or height selects the native image dimension.
 pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(Drawing, Option<String>), String> {
     // Inspect dimensions before the decoder allocates its native-size buffers.
-    // Four megapixels keeps an imported RGB state within 12 MiB. History has
-    // its own byte budget; a phone photo is refused without replacing the drawing.
     let native = match format(name)? {
         "bmp" if bytes.len() >= 26 && &bytes[..2] == b"BM" => {
             if u32::from_le_bytes(bytes[14..18].try_into().unwrap()) == 12 {
@@ -156,7 +161,9 @@ pub fn decode(name: &str, bytes: &[u8], width: usize, height: usize) -> Result<(
         _ => None,
     };
     if let Some((w,h)) = native {
-        if w > 4096 || h > 4096 || w * h > 4 * 1024 * 1024 {
+        // The window can be larger than a photo may be, and what was drawn there opens again.
+        let own = || format(name) == Ok("png") && matches!(take(THINGS, bytes).0, std::borrow::Cow::Owned(_));
+        if w > LONGEST || h > LONGEST || w * h > MOST && !own() {
             return Err(format!("Image {w}x{h} exceeds document memory limit (4096 per side, 4 megapixels); drawing unchanged"));
         }
     }

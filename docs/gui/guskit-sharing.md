@@ -145,7 +145,7 @@ The host's last message of a drawing, `SyncEnd`, says that all of it is there. A
 2026 sends it after the picture and before the strokes of the session. Who joins such a host sees the picture
 first and then the strokes, and lacks the rest of them if the connection stops in between.
 
-Both sides need the same version of the session protocol, which is 5
+Both sides need the same version of the session protocol, which is 6
 (`libs/libcollab/src/host.rs`). When one of them is older, the join is refused
 and the joining Gus Kit says which side needs the newer one.
 

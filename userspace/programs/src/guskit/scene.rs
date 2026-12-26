@@ -15,7 +15,7 @@
 //! the oldest things of a drawing that has more of them than `MOST` or takes more memory for them than `ROOM`. These
 //! look as before, and can no more be taken alone.
 use super::canvas::{shape::{self, along, Path, Row, Within}, textures::Paint, Canvas, Kept};
-use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, BEFORE}};
+use libcollab::{coverage, wire::{self, Area, Change, DrawOp, Id, Look, Point, Rest, BEFORE}};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -656,6 +656,9 @@ pub struct Scene {
     last: u32,
     /// The things that somebody in the session removed: what comes of one of them after that is nothing any more.
     gone: Arc<BTreeSet<Id>>,
+    /// The parts of a drawing that is put under this one, while not all of them are here: the thing that they would be,
+    /// by the number of the first, and their bytes.
+    coming: Option<(Id, Arc<Vec<Arc<[u8]>>>)>,
 }
 impl Scene {
     fn each(&self, area: Area) -> impl DoubleEndedIterator<Item = (Spot, &(Id, Area, Arc<Thing>))> {
@@ -850,9 +853,65 @@ impl Drawing {
                 self.scene = Scene { last: self.scene.last, ..Scene::default() };
                 self.canvas.clear();
             }
+            DrawOp::Put { part, rest, bytes, .. } => self.put(id, *part, *rest, bytes),
             DrawOp::Begin { .. } | DrawOp::Undo => {}
         }
         self.scene.press();
+    }
+    /// All things become paper. That changes no pixel.
+    fn press(&mut self) {
+        /// So many pieces of the paper, each way, are painted at once: a thing that lies on many is worked out once for them.
+        const BLOCK: i32 = 16;
+        let mut touched: BTreeMap<Point, BTreeSet<Point>> = BTreeMap::new();
+        let places = |from: i32, size: i32| from.div_euclid(TILE)..=(from + size - 1).div_euclid(TILE);
+        for (_, area, _) in self.scene.chunks.iter().flat_map(|chunk| &chunk.things) {
+            for j in places(area.y, area.h) { for i in places(area.x, area.w) { touched.entry((i.div_euclid(BLOCK), j.div_euclid(BLOCK))).or_default().insert((i, j)); } }
+        }
+        let mut paper = (*self.scene.paper).clone();
+        for ((x, y), tiles) in touched {
+            let side = BLOCK * TILE;
+            let area = Area::new(x * side, y * side, side, side);
+            let mut block = Canvas::new(side as usize, side as usize);
+            self.scene.paint(&mut block, (area.x, area.y), area, |_, _| true);
+            for (i, j) in tiles {
+                let mut tile = Canvas::new(TILE as usize, TILE as usize);
+                tile.copy(&block, (area.x - i * TILE, area.y - j * TILE), &(0..TILE, 0..TILE));
+                if tile.is_blank() { paper.remove(&(i, j)); } else { paper.insert((i, j), Arc::new(tile)); }
+            }
+        }
+        self.scene = Scene { paper: Arc::new(paper), chunks: Vec::new(), count: 0, weight: 0, ..self.scene.clone() };
+    }
+    /// Take a part of the drawing `bytes` (`Self::to_bytes`), and with the last one put that under all that is here: the
+    /// things, and what was poured on the paper. One that is none, or that lacks a part, puts nothing there.
+    fn put(&mut self, id: Id, part: u32, rest: Rest, bytes: &Arc<[u8]>) {
+        let Some(local) = id.local.checked_sub(part) else { return };
+        let first = Id { local, ..id };
+        let mut parts = match self.scene.coming.take() { Some((of, parts)) if of == first && parts.len() == part as usize => parts, _ if part == 0 => Arc::default(), _ => return };
+        if parts.iter().map(|part| part.len()).sum::<usize>() + bytes.len() > wire::MAX_PUT { return; }
+        Arc::make_mut(&mut parts).push(bytes.clone());
+        if rest == Rest::More { self.scene.coming = Some((first, parts)); return; }
+        let Some(mut put) = Self::from_bytes(1, 1, &parts.concat(), None) else { return };
+        if rest == Rest::Paper { put.press(); }
+        // The numbers of its things are the same on every side, and far from those of what is drawn with a tool.
+        let mut next = local.wrapping_mul(MOST as u32 + 1);
+        let mut chunks = put.scene.chunks;
+        for chunk in &mut chunks { for thing in &mut Arc::make_mut(chunk).things { next = next.wrapping_add(1); thing.0 = Id { peer: id.peer, local: next | 1 << 31 }; } }
+        chunks.append(&mut self.scene.chunks);
+        self.scene.chunks = chunks;
+        self.scene.count += put.scene.count;
+        self.scene.weight += put.scene.weight;
+        let paper = Arc::make_mut(&mut put.scene.paper);
+        for (at, over) in self.scene.paper.iter() {
+            let Some(tile) = paper.get_mut(at) else { paper.insert(*at, over.clone()); continue };
+            let tile = Arc::make_mut(tile);
+            over.each_run(None, |run| {
+                let paint = if run.material != 0 { Paint::moving(run.material, run.color) } else { (run.color != [255; 3]).then_some(Paint::plain(run.color)) };
+                let (x, y) = (run.x as i32, run.y as i32);
+                if let Some(paint) = paint { tile.paint_rows((0, 0), &[(y, x..x + run.width as i32)], paint, run.anchor); }
+            });
+        }
+        self.scene.paper = put.scene.paper;
+        self.again(self.picture());
     }
     /// The thing that an operation begins or goes on with, and where that is: `None` once somebody has removed it. One
     /// that was erased meanwhile, or that has become paper, begins again under its number, for the rest to be one thing.

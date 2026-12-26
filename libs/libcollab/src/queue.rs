@@ -5,7 +5,8 @@ use alloc::{
     vec::Vec,
 };
 
-pub const QUEUE_LIMIT: usize = 1024 * 1024;
+/// What waits for a connection at most: the largest template (`wire::MAX_PUT`), which goes out all at once, and room.
+pub const QUEUE_LIMIT: usize = 16 << 20;
 pub const SYNC_LOW_WATER: usize = 256 * 1024;
 const CHUNK: usize = 65531;
 

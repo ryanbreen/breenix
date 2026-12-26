@@ -11,6 +11,8 @@ pub enum Pending {
     Quit, New, Open, OpenVersion, Join,
     /// A new drawing from the template at that place in `templates::TEMPLATES`.
     Template(usize),
+    /// A new drawing from the template of one's own that `shelf::Shelf::wanted` names.
+    Own,
 }
 
 /// Where the question stands.
