@@ -12,13 +12,18 @@ use crate::task::{thread::ThreadWake, wake_inbox::WakeNode};
 const BUCKETS: usize = 1024;
 static HEADS: [AtomicPtr<ThreadWake>; BUCKETS] =
     [const { AtomicPtr::new(ptr::null_mut()) }; BUCKETS];
-static READERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Every wake on every CPU writes this, so it is on a cache line of its own.
+/// Beside a run-queue lock it slows each wake.
+#[repr(align(128))]
+struct Readers(AtomicUsize);
+static READERS: Readers = Readers(AtomicUsize::new(0));
 
 pub(super) struct Pin(());
 
 impl Pin {
     pub(super) fn new() -> Self {
-        READERS.fetch_add(1, Ordering::SeqCst);
+        READERS.0.fetch_add(1, Ordering::SeqCst);
         Self(())
     }
 
@@ -63,14 +68,14 @@ impl Pin {
 
 impl Drop for Pin {
     fn drop(&mut self) {
-        READERS.fetch_sub(1, Ordering::SeqCst);
+        READERS.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 /// A scheduler writer has unlinked a thread. SeqCst pairs the links with
 /// reader registration: a later reader cannot reach any unlinked record.
 pub(super) fn unpinned() -> bool {
-    READERS.load(Ordering::SeqCst) == 0
+    READERS.0.load(Ordering::SeqCst) == 0
 }
 
 fn head(tid: u64) -> &'static AtomicPtr<ThreadWake> {
