@@ -1,7 +1,7 @@
 #[cfg(test)] mod check {
 use std::{path::{Path,PathBuf}, sync::{Mutex,Condvar}};
 #[allow(dead_code)] #[path="CANVAS_PATH"] mod canvas;
-#[path="FILES_PATH"] mod files;
+#[allow(dead_code)] #[path="FILES_PATH"] mod files;
 // SCENE
 mod libbreenix {
     #[allow(dead_code)] #[path="ATOMIC_PATH"] pub mod atomic_file;
@@ -37,7 +37,21 @@ impl App {fn moving(&self)->Vec<Clip> {vec![]} fn wobble(&mut self,_:Instant)->O
 struct Jiggle;
 impl Jiggle {fn wake(&self,_:Instant)->Option<std::time::Duration> {None}}
 use std::time::Instant;
+// One drawing is open, in a tab of its own, and no copies of unsaved work are kept.
+struct Page {id:u32}
+struct Tabs {saves:u32}
+impl Tabs {fn at(&self,id:u32)->Option<usize> {(id==1).then_some(0)}}
+struct Keeper;
+impl Keeper {fn check(&mut self) {}}
+impl App {
+    fn page(&self)->Page {Page{id:1}}
+    fn show_file(&mut self,_:&Path)->bool {false}
+    fn new_page(&mut self,_:bool)->bool {true}
+    fn set_message(&mut self,_:usize,message:String) {self.message=message}
+    fn has_saved(&mut self,_:usize,path:PathBuf,clean:[u8;32],known:file_io::Known) {(self.file,self.clean,self.known)=(Some(path),clean,Some(known))}
+}
 struct App {
+    tabs:Tabs,keeper:Keeper,
     living:Living,jiggle:Jiggle,
     history:History<Drawing>,clean:[u8;32],file:Option<PathBuf>,message:String,damage:Option<Clip>,tree_stale:bool,
     // FILE_IO_FIELD
@@ -98,12 +112,12 @@ fn scenario(open:bool,save_as:bool) {
     let expected=image.state();
     let ui=std::thread::spawn(move || {
         let blank=Drawing::default();
-        let mut app=App{living:Living::default(),jiggle:Jiggle,clean:blank.state(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
+        let mut app=App{tabs:Tabs{saves:0},keeper:Keeper,living:Living::default(),jiggle:Jiggle,clean:blank.state(),history:History::new(if open {blank} else {image}),file:Some(path.clone()),message:String::new(),damage:None,tree_stale:true,
             // FILE_IO_INIT
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};
         win.deliver(&[abi::WindowEvent{serial:41}],&mut |_| {
-            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen),false)} else {app.save()}
+            if open {app.open_file(path.clone())} else if save_as {let seen=versions::Stat::of(&path).unwrap().seen();app.save_to(Some(path.clone()),Over::Replace(seen),Picture::Whole)} else {app.save()}
             Handled::Redraw
         });
         // A refused presentation must not let pending I/O escape.
