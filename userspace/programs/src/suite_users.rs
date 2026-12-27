@@ -38,6 +38,7 @@ mod suite_swap_needs;
 mod suite_cap_needs;
 mod suite_seccomp;
 mod suite_proc_devices;
+mod suite_terminal;
 
 static SUITE: Suite = suite(
     "users",

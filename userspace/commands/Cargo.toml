@@ -3,7 +3,7 @@
 # leads to (scripts/lanes.py wonderland).
 [workspace]
 resolver = "2"
-members = ["bbench", "bsh", "btest", "demos", "init", "setconsole", "setlogcons", "versions"]
+members = ["bbench", "btest", "demos", "init", "setconsole", "setlogcons", "versions"]
 
 [workspace.package]
 edition = "2021"

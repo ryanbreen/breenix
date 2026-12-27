@@ -20,6 +20,7 @@ import re
 import runpy
 import shlex
 import socket
+import string
 import subprocess
 import tempfile
 import time
@@ -732,22 +733,16 @@ class Probe:
                 result = self.ssh(script, posix=False)
                 if result.returncode != status:
                     raise ValueError('exec exit status differs: expected ' + str(status))
-            for script in ['/bin/echo ' + ' '.join(['arg'] * 64), '/bin/echo ' + 'x' * 4096]:
-                result = self.ssh(script, posix=False)
-                if (result.returncode != 1 or 'argument list too long' not in result.stderr
-                        or 'argument list too long' in result.stdout):
-                    raise ValueError('oversized argv was executed or not reported')
-            for arguments, message in [
-                (["/bin/echo"] + ['arg'] * 64, 'argument list too long'),
-                (["/bin/echo", 'x' * 4096], 'argument list too long'),
-                (["/bin/echo", 'before\x00after'], 'argument contains NUL'),
-            ]:
-                script = 'exec(' + ','.join(json.dumps(arg) for arg in arguments) + ');'
-                result = self.ssh(script, posix=False)
-                if result.returncode != 1 or message not in result.stderr or message in result.stdout:
-                    raise ValueError('native exec accepted invalid argv or omitted its error')
+            for words in [['arg'] * 64, ['x' * 4096]]:
+                self.require(self.ssh('/bin/echo ' + ' '.join(words), posix=False), ' '.join(words))
+                call = ','.join(json.dumps(word) for word in ['/bin/echo'] + words)
+                self.require(self.ssh('print(exec(' + call + ').stdout.trim());', posix=False), ' '.join(words))
+            result = self.ssh('exec("/bin/echo", "before\\u0000after");', posix=False)
+            if result.returncode != 1 or 'argument contains NUL' not in result.stderr or result.stdout:
+                raise ValueError('native exec accepted an argument with NUL or omitted its error')
+            # A -c line with a semicolon is one for sh, so a script goes through -e.
             script = 'let r = exec("/bin/echo", "native-argv-ok"); console.log(r.stdout); exit(r.exitCode);'
-            self.require(self.ssh(script, posix=False), 'native-argv-ok')
+            self.require(self.ssh('bsh -e ' + shlex.quote(script), posix=False), 'native-argv-ok')
         elif name == 'exec-stdin':
             # Exhaust channel windows and pipe capacity; exact output requires EOF.
             payload = ''.join(f'{i:06d}: stdin data and spaces\n' for i in range(360000))
@@ -786,7 +781,7 @@ class Probe:
                 if select.select([process.stdout], [], [], 0.2)[0]:
                     data = os.read(process.stdout.fileno(), 4096)
                     if not data: raise ValueError('interactive SSH ended before the shell check')
-                    seen += data
+                    seen = without_paste_marks(seen + data)
                     history.extend(data)
         def send(data):
             process.stdin.write(data); process.stdin.flush()
@@ -795,11 +790,9 @@ class Probe:
             until(re.compile(re.escape(marker) + rb'bsh [^>\r\n]*> '))
         try:
             until(prompt)
-            if b'breenish v' not in seen: raise ValueError('login did not enter bsh')
             seen = b''
             send(b'console.log("READY-" + env("HOME"));\n')
             at_prompt(("READY-/home/" + self.user + "\r\n").encode())
-            if b'job control turned off' in seen: raise ValueError('shell has no controlling terminal')
             seen = b''
             if quoted:
                 send(b"/bin/sh -c 'printf \"<%s>\\n\" \"$1\" \"$2\" \"$3\"' sh 'two words' '' 'a\\b'\n")
@@ -814,9 +807,12 @@ class Probe:
                 raise ValueError('PTY slave owner, tty group or mode differs from the account and 0620')
             seen = b''
             started = time.monotonic()
-            send(b'console.log("INTERRUPT-" + run("sleep", "30"));\n')
+            send(b'run("sleep", "30")\n')
             time.sleep(1)
             send(b'\x03')
+            at_prompt(b'^C\r\n')
+            seen = b''
+            send(b'echo INTERRUPT-$?\n')
             at_prompt(b'INTERRUPT-130\r\n')
             if time.monotonic() - started >= 10:
                 raise ValueError('interrupt did not end the foreground job within 10 seconds')
@@ -828,19 +824,19 @@ class Probe:
             prefix = b'console.log("TYPE-AHEAD-" + "during", "aB09 /: _-+=")'
             seen = b''
             send(b"sh -c 'printf \"TYPE-AHEAD-%s\\n\" ready; sleep 2'\n")
-            until(re.compile(rb'(?:^|\n)TYPE-AHEAD-ready\r?\n'))
+            until(re.compile(rb'(?:^|[\r\n])TYPE-AHEAD-ready\r?\n'))
             send(prefix)
-            # Canonical echo must precede the next prompt: a late raw-mode
-            # redraw alone cannot establish input received during the child.
+            # Canonical echo must precede the next prompt: the line that the editor
+            # draws there cannot by itself establish input received during the child.
             until(re.compile(rb'(?:^|\n)' + re.escape(prefix) + rb'(?=bsh [^>\r\n]*> )'))
-            until(re.compile(rb'\rbsh [^>\r\n]*> ' + re.escape(prefix) + rb'\x1b\[K'))
+            until(re.compile(rb'bsh [^>\r\n]*> ' + re.escape(prefix)))
             seen = b''
             send(b'\n')
             at_prompt(b'TYPE-AHEAD-during aB09 /: _-+=\r\n')
             prefix = b'console.log("TYPE-AHEAD-" + "queued", "Zy87 /: _-+=")'
             seen = b''
             send(b'console.log("TYPE-AHEAD-" + "first");\n' + prefix)
-            until(re.compile(rb'\rbsh [^>\r\n]*> ' + re.escape(prefix) + rb'\x1b\[K'))
+            until(re.compile(rb'bsh [^>\r\n]*> ' + re.escape(prefix)))
             seen = b''
             send(b'\n')
             at_prompt(b'TYPE-AHEAD-queued Zy87 /: _-+=\r\n')
@@ -902,6 +898,11 @@ def parse_state(text):
     return supervisor, services
 
 
+def without_paste_marks(data):
+    """The editor of bsh turns bracketed paste on before each prompt, and off after Enter."""
+    return re.sub(rb'\x1b\[\?2004[hl]', b'', data)
+
+
 class Session:
     """One interactive OpenSSH session (`ssh -tt`). `until` waits for a pattern in the output since the last
     match; the transcript keeps the whole session with each secret replaced, although echo is off when one is typed."""
@@ -938,7 +939,7 @@ class Session:
             if select.select([self.process.stdout], [], [], 0.2)[0]:
                 data = os.read(self.process.stdout.fileno(), 4096)
                 if not data: raise ValueError('the SSH session ended before ' + what)
-                self.seen += data
+                self.seen = without_paste_marks(self.seen + data)
                 self.log += data
         self.seen = self.seen[found.end():]
         return found
@@ -1029,11 +1030,10 @@ class Console:
             time.sleep(0.5)
 
     def type_line(self, text, attempts=4):
-        """Acknowledge each block's complete redraw before sending more input.
+        """Acknowledge each block's complete echo before sending more input.
 
-        bsh redraws the entire line for each byte. Fixed input pacing therefore
-        builds a quadratic output backlog on SOL; a short final echo wait can
-        expire while every input byte is still arriving intact.
+        bsh draws only what changed: the new bytes, or the whole screen when a
+        long line scrolls it. Either way the block ends what it has drawn.
         """
         if len(text.encode()) > self.MAX_LINE_BYTES:
             raise ValueError('console line exceeds the 4095-byte input limit')
@@ -1045,16 +1045,17 @@ class Console:
                 for start in range(0, len(text), self.ECHO_BLOCK):
                     end = min(start + self.ECHO_BLOCK, len(text))
                     self.send(text[start:end], enter=False)
-                    echoed = r'(?m)^' + self.PROMPT + ' ' + re.escape(text[:end]) + r'[ \t]*(?=\[init\]|\n|$)'
-                    self.wait(offset, echoed, 'the complete console echo', timeout=30)
+                    self.wait(offset, re.escape(text[start:end]) + ' ?$', 'the complete console echo',
+                              timeout=30, transform=editor_echo)
+                    offset = self.size()
                 self.send('')
                 return
             except ValueError:
-                # No Enter was sent. Clear the refused line, and acknowledge
-                # that clear before retrying rather than adding to queued input.
+                # No Enter was sent. Ctrl-C drops the refused line, and the new prompt
+                # acknowledges that before a retry adds to queued input.
                 offset = self.size()
-                self.send('\x15', enter=False)
-                self.wait(offset, r'(?m)^' + self.PROMPT + r' *(?=\[init\]|\n|$)', 'the cleared console line')
+                self.send('\x03', enter=False)
+                self.wait(offset, r'(?m)^' + self.PROMPT + r' *(?=\[init\]|\n|$)', 'the prompt after the dropped line')
                 if attempt + 1 == attempts:
                     raise ValueError('the console did not acknowledge the complete input line')
 
@@ -1085,7 +1086,7 @@ class Console:
     def run(self, command, timeout=30, done=None):
         """Run one command and require its exit status before typing again.
 
-        bsh's interactive shorthand only reports signal deaths, not ordinary
+        At the prompt bsh only reports signal deaths, not ordinary
         nonzero exits. `run` returns all statuses; the marker is computed after
         the child ends, in the same submission, without concurrent input.
         """
@@ -1135,6 +1136,13 @@ class Console:
         self.logged_in = False
 
 
+def editor_echo(text):
+    # At the right edge the editor writes a blank and a return, which the capture
+    # has as a newline, to go to the next row. A record of init or the kernel can
+    # interrupt the echo, and ends with its own newline.
+    return re.sub(r'\[[^\[\]\n]*\][^\n]*\n', '', text.replace(' \n', ''))
+
+
 def canonical_echo(text):
     # Kernel records start their own bracket-led row. Exclude those rows,
     # including a still-arriving record, without counting any of their bytes
@@ -1151,9 +1159,11 @@ class ConsoleInput:
         if name != 'long-line': raise ValueError('unknown console input case')
         c = self.console
         c.login()
-        # Exercise bsh's per-byte read/redraw path past the reported stall.
+        # Exercise bsh's editor past the reported stall. The period of the text differs
+        # from the usual widths, so that rows that scroll differ and are drawn whole.
+        period = string.ascii_letters + string.digits[:9]
         for length in (288, 1024, 4095):
-            payload = 'x' * (length - len('print("")'))
+            payload = (period * 68)[:length - len('print("")')]
             offset = c.size()
             c.type_line('print("' + payload + '")', attempts=1)
             text, done = c.wait(offset, r'(?m)^' + payload + r'\r?$', 'the complete shell result', timeout=90)
@@ -1376,7 +1386,7 @@ class Services:
 
     def case_reconnect_bsh(self):
         self.probe.require(self.probe.ssh('console.log(env("SHELL"));', posix=False), '/bin/bsh')
-        # An interactive login: the bsh banner and prompt, HOME, and a quoted command through bsh.
+        # An interactive login: the bsh prompt, HOME, and a quoted command through bsh.
         self.probe.interactive_job_control(quoted=True)
 
     def case_backoff(self):

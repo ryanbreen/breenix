@@ -2,8 +2,7 @@
 //!
 //! PID 1 - runs the boot checks and the boot script, then supervises the services in
 //! `/etc/breenix/services` (`init_services.rs`): sshd, the gettys on x86 and the rest.
-//! Init confers the init-shell role by passing `--init-shell`; no PID value is part of that
-//! contract.
+//! On x86-64 the boot script is `/etc/init.js`, which `/bin/bsh` runs like any other script.
 
 mod init_services;
 mod init_slept;
@@ -763,7 +762,7 @@ fn run_boot_script() -> Option<i32> {
     #[cfg(not(target_arch = "aarch64"))]
     {
         let path = b"/bin/bsh\0";
-        let argv = [b"bsh\0".as_ptr(), b"--init-shell\0".as_ptr(), core::ptr::null()];
+        let argv = [b"bsh\0".as_ptr(), b"/etc/init.js\0".as_ptr(), core::ptr::null()];
         match spawnv(path, argv.as_ptr()) {
             Ok(child_pid) => {
                 let child_raw = child_pid.raw() as i32;
@@ -840,7 +839,7 @@ fn run_spawn_smoke() {
 /// runtime-proven fact (#745 precheck C13, correcting spec section 3.10 --
 /// NOT C10, which is the TLS-registration item; mislabeled in round 1, fixed
 /// per review round 2 M5): `/etc/init.js` never exercised
-/// any of `bsh`'s three `fork()` call sites, and `sys_fork_with_parent_context`
+/// a `fork()` of `bsh`, and `sys_fork_with_parent_context`
 /// unconditionally refused with `Cannot implement fork without testing
 /// feature` in every zero-feature x86 build before #745 landed. It is now
 /// proven by `run_fork_smoke()` below (arch-neutral, `fork_smoke.rs`) and by

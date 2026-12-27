@@ -364,8 +364,8 @@ class HostServerScore(unittest.TestCase):
             if rewrites: self.assertIn('printf %s ' + quote(original) + ' > "$tmp"', rewrites[0])
             self.assertIn('printf %s ' + quote(appended) + ' >> "$HOME/.ssh/authorized_keys"', scripts)
 
-    def test_console_waits_for_slow_redraws_before_sending_more_or_enter(self):
-        # A slow console finishes a redraw seven seconds after the sender
+    def test_console_waits_for_a_slow_echo_before_sending_more_or_enter(self):
+        # A slow console finishes an echo seven seconds after the sender
         # pauses. A bounded receive queue loses anything sent beyond it.
         console = object.__new__(host['Console'])
         clock, pending, visible, capture, entered = [0.0], [b''], [b''], [''], []
@@ -374,11 +374,11 @@ class HostServerScore(unittest.TestCase):
             clock[0] += seconds
             if due[0] is not None and clock[0] >= due[0]:
                 visible[0] += pending[0]
+                capture[0] += pending[0].decode()
                 pending[0] = b''
-                capture[0] += '\nbsh root> ' + visible[0].decode()
                 due[0] = None
         def send(text, enter=True):
-            if text == '\x15':
+            if text == '\x03':
                 visible[0] = pending[0] = b''
                 capture[0] += '\nbsh root> '
                 return
@@ -400,13 +400,13 @@ class HostServerScore(unittest.TestCase):
         console = object.__new__(host['Console'])
         clock, capture, cleared, entered = [0.0], [''], [False], []
         def send(text, enter=True):
-            if text == '\x15':
+            if text == '\x03':
                 cleared[0] = True
                 capture[0] += '\nbsh root> [init] fixture exited (code 0)\n'
             elif enter:
                 entered.append(text)
             elif cleared[0]:
-                capture[0] += '\nbsh root> ' + text + '[init] fixture exited (code 0)\n'
+                capture[0] += text[:4] + '[init] fixture exited (code 0)\n' + text[4:]
         console.send = send
         console.size = lambda: len(capture[0])
         console.since = lambda offset: capture[0][offset:]

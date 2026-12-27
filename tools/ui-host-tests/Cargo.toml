@@ -22,7 +22,6 @@ libgfx = { path = "../../libs/libgfx" }
 libpixcheck = { path = "../../libs/libpixcheck" }
 libimg = { path = "../../libs/libimg" }
 libvt = { path = "../../libs/libvt" }
-breenish-js = { path = "../../libs/breenish-js" }
 libimg-encode = { path = "../../libs/libimg-encode" }
 libjson = { path = "../../libs/libjson" }
 # For Gus Kit's sources alone, until they say libjson.
@@ -59,10 +58,6 @@ path = "../../tests/ui_messages.rs"
 [[test]]
 name = "ui_retention"
 path = "../../tests/ui_retention.rs"
-
-[[test]]
-name = "gui_apps_shell_output"
-path = "../../tests/gui_apps_shell_output.rs"
 
 [[test]]
 name = "blauncher_node"

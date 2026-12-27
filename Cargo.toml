@@ -215,15 +215,6 @@ name = "breengel_census_test"
 name = "breengel_gpu_only"
 
 [[test]]
-name = "bsh_path"
-
-[[test]]
-name = "bsh_completion"
-
-[[test]]
-name = "bsh_startup"
-
-[[test]]
 name = "bterm_exit_row"
 
 [[test]]

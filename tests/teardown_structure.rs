@@ -10636,26 +10636,12 @@ fn init_identity_mechanism_is_cfg_free() {
 
 #[test]
 fn init_shell_role_is_conferred_by_argument_not_pid() {
-    let bsh = repo_text("libs/libbsh/src/lib.rs");
-    let bsh_mask = code_mask(&bsh);
-    assert!(method_comparison_offsets(&bsh, &bsh_mask, "raw", "2").is_empty());
-    assert!(method_comparison_offsets(&bsh, &bsh_mask, "raw", "3").is_empty());
-    let dispatch = function_body(&bsh, "main");
-    assert!(call_offsets(dispatch, &code_mask(dispatch), "getpid").is_empty());
-    assert_eq!(bsh.matches("\"--init-shell\"").count(), 1);
+    let init = repo_text("userspace/programs/src/init.rs");
     assert_eq!(
-        definition_offsets(&bsh, &bsh_mask, "run_init_shell").len(),
-        1
-    );
-    assert_eq!(
-        function_body(&bsh, "run_init_shell")
-            .matches("load_rc_file(&mut ctx, \"/etc/init.js\")")
+        init.matches("let argv = [b\"bsh\\0\".as_ptr(), b\"/etc/init.js\\0\".as_ptr(), core::ptr::null()];")
             .count(),
         1
     );
-
-    let init = repo_text("userspace/programs/src/init.rs");
-    assert_eq!(init.matches("b\"--init-shell\\0\"").count(), 1);
     let legacy_init_shell = repo_text("userspace/programs/src/init_shell.rs");
     assert_eq!(
         legacy_init_shell

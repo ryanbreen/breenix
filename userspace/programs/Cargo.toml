@@ -57,7 +57,6 @@ libbui = { path = "../../libs/libbui" }
 libimg = { path = "../../libs/libimg" }
 # PNG encoding for suite expectations (B26) and Gus Kit file saves (DEV-116(3)).
 libimg-encode = { path = "../../libs/libimg-encode" }
-libbsh = { path = "../../libs/libbsh" }
 # The splash's artwork, which the login screen continues (ruling DEV-657).
 breenix-logo = { path = "../../libs/breenix-logo" }
 libicon = { path = "../../libs/libicon" }
@@ -610,10 +609,6 @@ path = "src/wc_test.rs"
 [[bin]]
 name = "which_test"
 path = "src/which_test.rs"
-
-[[bin]]
-name = "bsh"
-path = "src/bsh_main.rs"
 
 [[bin]]
 name = "bwm"

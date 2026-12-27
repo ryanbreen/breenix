@@ -273,7 +273,7 @@ readonly TOMBSTONE_FIXTURE_REMOVALS=2
 # (loopback_wake_test, bare), `let x = match fork() { ... }`
 # (tcp_cloexec_exec_test, assign+match), `let x = process::fork();`
 # (tcp_blocking_test, assign only, no roster program uses this shape yet),
-# `match libbreenix::process::fork() { ... }` (bsh, fully-qualified path,
+# `match libbreenix::process::fork() { ... }` (fully-qualified path,
 # no roster program uses this shape yet), and
 # `match fork().unwrap_or_else(..) { ... }` (sigkill_teardown_test, chained
 # call on the match scrutinee, no roster program uses this shape yet).
@@ -293,7 +293,7 @@ readonly TOMBSTONE_FIXTURE_REMOVALS=2
 # tcp_cloexec_exec_test.rs: 1 site), summing to the 5 this pin now derives;
 # widening the pattern to the five idioms above leaves that sum unchanged
 # (verified against every one of the 16 roster files plus, for the three
-# newly-recognised idioms, tcp_blocking_test.rs=2, bsh.rs=3,
+# newly-recognised idioms, tcp_blocking_test.rs=2,
 # sigkill_teardown_test.rs=4 -- none of which are on today's roster).
 # `|| true`: under `set -o pipefail`, a roster-comment rename or removal in
 # kernel/src/main.rs makes the middle `grep -oE` exit 1 with no match, which

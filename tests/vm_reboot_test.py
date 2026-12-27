@@ -85,7 +85,7 @@ class RebootTest(unittest.TestCase):
                     if byte == b'\r':
                         break
                     line.extend(byte)
-                    guest.sendall(b'\nbsh / > ' + line)
+                    guest.sendall(byte)
                 self.assertEqual(bytes(line), b'/sbin/reboot')
                 if reset:
                     monitor.sendall(b'{"event":"RESET","data":{"guest":true}}\r\n')
