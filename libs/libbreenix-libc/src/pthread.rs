@@ -6,9 +6,11 @@ mod cpuinfo;
 mod atfork;
 pub(crate) use affinity::processor_count;
 mod cancel;
+mod gate;
 mod spin;
 pub(crate) use atfork::{atfork_child, atfork_parent, atfork_prepare};
 pub(crate) use cancel::{cancel_syscall, reserved_block};
+use gate::Gate;
 
 use crate::lifecycle::{run_handlers, run_thread_exit, Handler, HandlerList};
 use crate::stdlib::alloc_cache::{self, ThreadCache};
@@ -200,6 +202,8 @@ struct Thread {
 const _: () = assert!(core::mem::offset_of!(Thread, malloc_cache) + size_of::<ThreadCache>() <= PAGE);
 static REGISTRY: Lock = Lock::new();
 static PROCESS: AtomicU32 = AtomicU32::new(0);
+/// How many forks lie between this process and the one that started the program.
+static FORKS: AtomicU32 = AtomicU32::new(0);
 static RUNTIME_READY: AtomicBool = AtomicBool::new(false);
 static mut EARLY_ERRNO: i32 = 0;
 static mut EARLY_H_ERRNO: i32 = 0;
@@ -537,6 +541,8 @@ pub unsafe fn startup(envp: *const *const u8) {
 /// by thread ID, which is new here, so the child cannot unlock a recursive,
 /// error-checking, robust, or priority-inheritance mutex that its thread locked before the
 /// fork: unlocking gives EPERM, as on Linux. A normal mutex and a write lock it can unlock.
+/// A read-write lock drops the parent's other threads when the child first uses it
+/// (`rw_enter`).
 #[no_mangle]
 pub unsafe extern "C" fn __breenix_after_fork() {
     let process = pid();
@@ -544,6 +550,7 @@ pub unsafe extern "C" fn __breenix_after_fork() {
     if PROCESS.load(Acquire) == process || !RUNTIME_READY.load(Acquire) {
         return;
     }
+    FORKS.fetch_add(1, Relaxed);
     let survivor = descriptor_from_tp();
     REGISTRY.0.store(0, Relaxed);
     KEY_LOCK.0.store(0, Relaxed);
@@ -2387,7 +2394,7 @@ unsafe fn read_hold(p: *mut Thread, rw: *mut Rwlock, allocate: bool) -> *mut Rea
 }
 #[repr(C)]
 struct Rwlock {
-    gate: Lock,
+    gate: Gate,
     readers: u32,
     writer: u32,
     writers_waiting: u32,
@@ -2399,6 +2406,9 @@ struct Rwlock {
     // section. A waiter registered later read the moved sequence, so its
     // futex wait returns at once (tests/libc_futex_wake_model.rs).
     waiting: u32,
+    // The `FORKS` of the process whose threads `writers_waiting`, `writers`,
+    // and `waiting` count.
+    forks: u32,
 }
 struct RwWaiter {
     next: *mut RwWaiter,
@@ -2426,6 +2436,23 @@ unsafe fn rwlock_priority(thread: *mut Thread) -> u32 {
         .rwlock_priority
         .compare_exchange(cached, priority, Release, Relaxed);
     priority
+}
+/// Take the gate. After a fork, the threads that waited for this lock, or were
+/// inside it, stayed in the parent, and the child's copy forgets them.
+unsafe fn rw_enter(r: *mut Rwlock) {
+    let forks = FORKS.load(Relaxed);
+    (*r).gate.lock(forks);
+    if (*r).forks != forks {
+        (*r).writers_waiting = 0;
+        (*r).writers = null_mut();
+        (*r).waiting = 0;
+        (*r).forks = forks;
+    }
+}
+unsafe fn add_writer(r: *mut Rwlock, w: *mut RwWaiter) {
+    (*w).next = (*r).writers;
+    (*r).writers = w;
+    (*r).writers_waiting += 1;
 }
 unsafe fn remove_writer(r: *mut Rwlock, w: *mut RwWaiter) {
     let mut link = core::ptr::addr_of_mut!((*r).writers);
@@ -2482,7 +2509,7 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
         next: null_mut(),
         priority: if write && !attempt { rwlock_priority(thread) } else { 0 },
     };
-    (*r).gate.lock();
+    rw_enter(r);
     // Linux's policy: a lock or timed lock by the thread holding the rwlock
     // for writing would wait for itself, so it fails with EDEADLK (a try
     // reports EBUSY below).
@@ -2491,9 +2518,7 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
         return EDEADLK;
     }
     if write && !attempt {
-        waiter.next = (*r).writers;
-        (*r).writers = &mut waiter;
-        (*r).writers_waiting += 1;
+        add_writer(r, &mut waiter);
     }
     loop {
         let available = if write {
@@ -2523,11 +2548,18 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
             return EBUSY;
         }
         let seq = (*r).sequence.load(Relaxed);
+        let forks = (*r).forks;
         (*r).waiting += 1;
         (*r).gate.unlock();
         let result = deadline_wait(&(*r).sequence, seq, deadline, clock);
-        (*r).gate.lock();
-        (*r).waiting -= 1;
+        rw_enter(r);
+        if (*r).forks == forks {
+            (*r).waiting -= 1;
+        } else if write {
+            // A signal handler forked during the wait, this is the child, and
+            // its copy of the lock has forgotten this thread with the others.
+            add_writer(r, &mut waiter);
+        }
         if result != 0 {
             // A writer that gives up no longer holds back the readers its
             // queued request excluded.
@@ -2555,13 +2587,14 @@ pub unsafe extern "C" fn pthread_rwlock_init(p: *mut u8, attr: *const u8) -> i32
     core::ptr::write(
         p as *mut Rwlock,
         Rwlock {
-            gate: Lock::new(),
+            gate: Gate::new(),
             readers: 0,
             writer: 0,
             writers_waiting: 0,
             writers: null_mut(),
             sequence: AtomicU32::new(0),
             waiting: 0,
+            forks: FORKS.load(Relaxed),
         },
     );
     0
@@ -2571,10 +2604,10 @@ pub unsafe extern "C" fn pthread_rwlock_destroy(p: *mut u8) -> i32 {
     if p.is_null() {
         return EINVAL;
     }
-    let r = &*(p as *const Rwlock);
-    r.gate.lock();
-    let busy = r.readers != 0 || r.writer != 0 || r.writers_waiting != 0;
-    r.gate.unlock();
+    let r = p as *mut Rwlock;
+    rw_enter(r);
+    let busy = (*r).readers != 0 || (*r).writer != 0 || (*r).writers_waiting != 0;
+    (*r).gate.unlock();
     if busy {
         EBUSY
     } else {
@@ -2635,7 +2668,7 @@ pub unsafe extern "C" fn pthread_rwlock_unlock(p: *mut u8) -> i32 {
         return EINVAL;
     }
     let r = p as *mut Rwlock;
-    (*r).gate.lock();
+    rw_enter(r);
     if (*r).writer != 0 {
         // Whoever asks. In the child of a fork, the thread that holds the lock
         // has another ID than when it took it.

@@ -253,6 +253,8 @@ static SUITE: Suite = suite("libc", "C library", &[
         case("rwlock-writer", "A write-locked rwlock refuses readers and writers with EBUSY, and a timed read lock times out", c_case),
         case("rwlock-self-deadlock", "Linux policy: relocking an rwlock the caller holds for writing fails with EDEADLK", c_case),
         case("rwlock-after-fork", "The child of a fork unlocks an rwlock that the parent held for writing", c_case),
+        case("rwlock-busy-fork", "It does so too when another thread was inside the lock at the fork", c_case),
+        case("rwlock-queued-fork", "A writer that waits for the lock in the parent does not hold up a reader in the child", c_case),
         case("once-only", "pthread_once runs its routine once and returns in every thread only after it finished", c_case),
         case("once-fork-child", "A child forked while another thread runs a pthread_once routine runs the routine itself instead of waiting", c_case),
         case("fork-library-locks", "A child forked while other threads are in localtime_r, random, lrand48, tmpnam, and fflush(NULL), or hold a stream, can call them and fopen, and can use the stream", c_case),
