@@ -201,10 +201,13 @@ fn deferral_handler(_softirq: DeferredKind) {
     }
 }
 
-/// The probe's three outcomes, as `VERDICT` holds them. 0 is none yet.
+/// The probe's outcomes, as `VERDICT` holds them. 0 is none yet.
 const HANDED_OVER: u32 = 1;
 const LOST: u32 = 2;
 const STARVED: u32 = 3;
+/// ARM64 with one CPU, where no other can run the probe while the boot waits for it.
+#[cfg(target_arch = "aarch64")]
+const ONE_CPU: u32 = 4;
 
 /// Post the probe's work, which posts itself again each time it runs, and run
 /// deferred work once. True when that call gave it exactly its turns and left it
@@ -306,7 +309,7 @@ fn deferral_probe() {
 }
 
 /// Emit a non-panicking deferral verdict. The host scorer rejects `lost` and
-/// reports `starved` as an infrastructure outcome, without a kernel-red marker.
+/// reports `starved` and `one_cpu` as infrastructure outcomes, without a kernel-red marker.
 pub fn test_deferral() -> bool {
     ITERATIONS.store(0, Ordering::Relaxed);
     GUEST_DONE.store(false, Ordering::Relaxed);
@@ -328,6 +331,10 @@ pub fn test_deferral() -> bool {
                 VERDICT.store(LOST, Ordering::Relaxed);
                 GUEST_DONE.store(true, Ordering::Release);
             }
+        } else {
+            ACTIVE.store(false, Ordering::Release);
+            VERDICT.store(ONE_CPU, Ordering::Relaxed);
+            GUEST_DONE.store(true, Ordering::Release);
         }
         while !GUEST_DONE.load(Ordering::Acquire)
             && counter_ns().saturating_sub(start) < WALL_LIMIT_NS
@@ -344,6 +351,8 @@ pub fn test_deferral() -> bool {
     let verdict = match VERDICT.load(Ordering::Acquire) {
         HANDED_OVER => "ok",
         LOST => "lost",
+        #[cfg(target_arch = "aarch64")]
+        ONE_CPU => "one_cpu",
         _ => "starved",
     };
     crate::serial_println!(

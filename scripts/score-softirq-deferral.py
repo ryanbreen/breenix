@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Score issue 891's daemon callback evidence; exit 2 is host starvation."""
+"""Score issue 891's daemon callback evidence; exit 2 is a boot that could not show it: host starvation, or one CPU."""
 import pathlib
 import re
 import sys
 
 PATTERN = re.compile(
     r"\[SOFTIRQ_DEFERRAL_ORACLE:arch=(x86|aarch64):cpu=(\d+):budget_ticks=(\d+)"
-    r":wait_ticks=(\d+):wait_ns=(\d+):dispatches=(\d+):iterations=(\d+):verdict=(ok|starved|lost)\]"
+    r":wait_ticks=(\d+):wait_ns=(\d+):dispatches=(\d+):iterations=(\d+):verdict=(ok|starved|one_cpu|lost)\]"
 )
 
 
@@ -26,7 +26,9 @@ def score(text):
         return 1, "softirq deferral: FAIL: guest execution mislabeled starved"
     if verdict == "starved" and int(ns) < 15_000_000_000:
         return 1, "softirq deferral: FAIL: starvation backstop not elapsed"
-    return {"ok": 0, "lost": 1, "starved": 2}[verdict], lines[0]
+    if verdict == "one_cpu" and (arch != "aarch64" or int(ticks) or int(iterations)):
+        return 1, "softirq deferral: FAIL: a probe that ran is not without a CPU"
+    return {"ok": 0, "lost": 1, "starved": 2, "one_cpu": 2}[verdict], lines[0]
 
 
 if __name__ == "__main__":

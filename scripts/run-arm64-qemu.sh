@@ -127,6 +127,7 @@ python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \
     -name "Test: interactive boot" \
     -M virt \
     -cpu cortex-a72 \
+    -smp 4 \
     -m 512M \
     $DISPLAY_OPTS \
     $VIRTIO_DISPLAY_OPTS \

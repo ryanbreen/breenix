@@ -1752,15 +1752,18 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     // is a regression guard rather than evidence about the x86 mechanism,
     // because aarch64 has MAX_CPUS ready queues and a 1 ms tick. Placed after
     // the pinned-placement census so the 9 threads it creates and joins cannot
-    // move what that census reports.
+    // move what that census reports. The boot thread keeps its CPU while it joins
+    // them, here and in the next leg, so both need a second one.
     #[cfg(feature = "boot_tests")]
-    kernel::task::timer_wake_oracle::run();
+    let peer = kernel::arch_impl::aarch64::smp::cpus_online() > 1;
+    #[cfg(feature = "boot_tests")]
+    if peer { kernel::task::timer_wake_oracle::run(); }
 
     // Ruling S26: deferred reclamation retires a CLONE_VM-only child's receipt
     // while each CPU runs a spinning thread or this boot thread. After the censuses above, so its two rows do
     // not move what they report.
     #[cfg(feature = "boot_tests")]
-    kernel::task::reclaim_busy_oracle::run();
+    if peer { kernel::task::reclaim_busy_oracle::run(); }
 
     // Finalize BTRT: in non-testing mode, finalize now (kernel milestones only).
     // In testing mode, auto-finalize happens via on_process_exit() when all

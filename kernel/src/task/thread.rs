@@ -969,10 +969,9 @@ pub struct Thread {
 
     /// How many times this thread has parked on one of the kernel's halt
     /// primitives -- `crate::arch_halt_with_interrupts`, `crate::arch_halt`,
-    /// the private one in `graphics/render_task.rs` -- or on one of the two
-    /// loops that park on a raw `enable_and_hlt`/`wfi` and bump this by hand
-    /// at 3 call sites (`task/executor.rs`'s `sleep_if_idle`, once per arch
-    /// arm, and `task/spawn.rs`'s `idle_thread_fn`). Between them those are
+    /// the private one in `graphics/render_task.rs` -- or in the
+    /// loop that parks on a raw `enable_and_hlt`/`wfi` and bumps this by hand
+    /// (`task/executor.rs`'s `sleep_if_idle`, once per arch arm). Between them those are
     /// the park points of every blocking wait loop in the kernel (#772).
     /// Ruling R113 (2026-09-03) retired the proxy; the split this count feeds
     /// is its replacement.

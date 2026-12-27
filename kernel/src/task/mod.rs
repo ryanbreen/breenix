@@ -107,8 +107,6 @@ pub(crate) mod receipt_census;
 // The retirement fence's epoch arithmetic on a set of CPUs (exit-time retirement)
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod retire_fence;
-// An idle thread for the scheduler
-pub mod spawn;
 
 // Re-export kthread public API for kernel-wide use
 // These are intentionally available but may not be called yet
