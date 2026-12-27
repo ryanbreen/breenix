@@ -272,7 +272,7 @@ fn read_boot_mode(fw_intent_captured: bool) -> (BootMode, Option<alloc::string::
 #[cfg(target_arch = "aarch64")]
 fn announce_boot_mode(mode: BootMode, arg: Option<&str>, only: Option<&str>) {
     if mode == BootMode::Suite {
-        kernel::console::suite_boot();
+        kernel::console::suite_boot(true);
     }
     match (mode, arg, only) {
         (BootMode::Suite, Some(arg), Some(case)) => {
@@ -1895,6 +1895,7 @@ fn run_init_loader() {
                             boot_mode.name(),
                             launch.path
                         );
+                        kernel::console::suite_boot(false);
                         match read_init_from_ext2("/sbin/init") {
                             Ok(elf_data) => match InitLaunch::default_init().launch(elf_data) {
                                 Ok(()) => true,

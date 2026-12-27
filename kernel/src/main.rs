@@ -2449,7 +2449,7 @@ fn read_x86_production_init(
         let path = target::suite_path(&id);
         match read_init_from_ext2(if id == "users" || id == "gui-apps" { "/sbin/init" } else { &path }) {
             Ok((elf_data, exe)) => {
-                kernel::console::suite_boot();
+                kernel::console::suite_boot(true);
                 if let Some(case) = &suite.case {
                     log::info!("[boot] Boot mode: suite {} case {}", id, case);
                     kernel::console::splash::set_mode(format_args!("suite {} case {}", id, case));
@@ -2520,6 +2520,7 @@ fn run_x86_production_init() {
                             name,
                             e
                         );
+                        kernel::console::suite_boot(false);
                         image = read_default_x86_init();
                         continue;
                     }

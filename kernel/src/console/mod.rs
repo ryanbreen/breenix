@@ -400,9 +400,10 @@ pub fn window(vt: usize) -> Option<(usize, usize, usize, usize)> {
     })?
 }
 
-/// The boot runs a suite: keep the bottom rows of the screen for its status panel.
-pub fn suite_boot() {
-    match font::reserve_suite_panel() {
+/// The boot runs a suite: keep the bottom rows of the screen for its status panel. Not
+/// so any more when the suite's program could not start and init runs in its place.
+pub fn suite_boot(runs: bool) {
+    match font::reserve_suite_panel(runs) {
         Ok(()) => {}
         // A boot without a display.
         Err(error) if error == i64::from(crate::syscall::errno::ENODEV) => {}
