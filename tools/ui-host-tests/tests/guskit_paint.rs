@@ -510,6 +510,48 @@ fn a_thing_in_hand_and_its_marks_redraw_what_they_cover() {
     }
 }
 
+/// A text keeps its pixels on the graphics card while it moves, and is made in each size while it is resized. In every step
+/// the window shows it as at first sight, alone and with something over and under it, plain, with slime, and with lava, and
+/// at rest exactly as it is once it is let go.
+#[test]
+fn a_text_in_hand_shows_as_at_first_sight() {
+    use canvas::shape::Style;
+    let levels: Vec<u8> = (0..90).flat_map(|y| (0..330).map(move |x| match (x * 3 + y) % 101 { n @ 0..15 => n as u8, 15..38 => 15, n @ 38..53 => 53 - n as u8, _ => 0 })).collect();
+    for (texture, among, percent) in [(0, false, 100.0), (0, true, 100.0), (10, false, 100.0), (9, true, 230.0), (0, true, 40.0), (10, true, 40.0), (0, false, 24.0)] {
+        let mut image = Drawing::default();
+        let rect = |at: Point, color: [u8; 3]| collab::stroke(3, 1, Style::Filled, Paint::plain(color), &[at, (at.0 + 70, at.1 + 50)]);
+        if among { for op in rect((90, 50), [230, 200, 60]) { image.act_alone(&op); } }
+        image.act_alone(&DrawOp::Letters { gesture: 1, part: 0, paint: Paint { texture, color: [40, 90, 210] }.into(), area: Area::new(20, 40, 330, 90), coverage: libcollab::coverage::pack(&levels).into() });
+        if among { for op in rect((200, 80), [180, 60, 60]) { image.act_alone(&op); } }
+        let text = image.around((21, 41)).unwrap();
+        let mut app = App::new(image);
+        app.tool = SELECT;
+        app.view.show((200, 100), percent);
+        app.select.id = Some(text);
+        let mut kept = window();
+        render(&mut kept, &mut app);
+        for step in 1..14 {
+            let before = app.marks_bounds();
+            let thing = app.image.thing(text).unwrap();
+            let grip = if (6..10).contains(&step) { select::Grip::Pull(1, 1) } else { select::Grip::Move };
+            let change = select::moved(thing, grip, (step * 29 - 90, step * 13 - 40), false);
+            app.hands = vec![(text, thing.changed(&change).unwrap())];
+            app.damage = Some(before.into_iter().chain(app.marks_bounds()).reduce(union).unwrap());
+            render(&mut kept, &mut app);
+            let whole = from_scratch(&mut app);
+            assert!(kept.pixels == whole.pixels, "texture {texture}, {among}, {percent}%, step {step}");
+            if step != 9 && step != 13 { continue; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            render(&mut kept, &mut app);
+            // Let go: that is the drawing now.
+            app.image.act_alone(&DrawOp::Change { thing: text, change });
+            app.hands.clear();
+            let whole = from_scratch(&mut app);
+            assert!(kept.pixels == whole.pixels, "texture {texture}, {among}, {percent}%, step {step}: at rest");
+        }
+    }
+}
+
 /// However the view got there, over what it had shown before and from which zoom, the window shows the drawing as it does
 /// at first sight: each pixel of the drawing as a square of the zoom's size, or, from far off, as small as it is there.
 #[test]

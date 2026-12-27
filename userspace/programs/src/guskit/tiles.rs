@@ -10,10 +10,10 @@
 //! things in hand, each cell that they come to keeps what lies under the lowest of them and what lies between and over them
 //! (`Lifted`), so that a move paints only the things in hand again.
 //!
-//! And what somebody only moves keeps its pixels. So a text in hand, or another thing whose pixels take long to find, is
-//! painted once, alone on the paper, as far as it shows: that is its picture (`Carried`). Where nothing else lies, a cell
-//! that it comes to takes its texels from there (`Step`), on the graphics card, and nothing about them is made again. What
-//! somebody resizes gets such a picture in each size, and shows in that size once all that is seen of it is made.
+//! And what somebody only moves keeps its pixels. So it is painted once, alone on the paper, as far as it shows: that is its
+//! picture (`Carried`). Where nothing else lies, a cell that it comes to takes its texels from there (`Step`), on the
+//! graphics card, and nothing about them is made again. A text that somebody resizes, or another thing whose pixels take
+//! long to find, gets such a picture in each size, and shows in that size once all that is seen of it is made.
 use super::{layers, near, Area, Canvas, Cover, Drawing, Far, Id, Layer, Paint, Piece, Point, Scene, Spot, Thing, TRUE_SIZE};
 use libcollab::wire;
 use std::collections::BTreeMap;
@@ -180,10 +180,10 @@ impl Tiles {
         let (was, before) = (&self.held, &self.drawing.scene);
         let new = held.iter().find_map(|(id, now)| {
             let thing = shown(was, *id, before.thing(*id)?).clone();
-            if thing.is_light() { return None; }
             match thing.way_to(now) {
                 Some((0, 0)) => None,
                 Some(_) => Carried { id: *id, thing, by: None, made: BTreeMap::new() }.at(now, level),
+                None if now.is_light() => None,
                 None => Some(Carried { id: *id, thing: now.clone(), by: Some((0, 0)), made: BTreeMap::new() }),
             }
         });
