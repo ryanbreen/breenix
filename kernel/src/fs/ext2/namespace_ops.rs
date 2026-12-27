@@ -19,7 +19,7 @@ impl Ext2Fs {
     }
     pub fn lookup_in_dir_bytes(&self, dir_inode: &Ext2Inode, name: &[u8]) -> Result<Option<u32>, &'static str> {
         let dir_data = self.read_directory(dir_inode)?;
-        Ok(dir::find_inode_bytes(&dir_data, name))
+        dir::find_inode_bytes(&dir_data, name)
     }
 
     /// Read directory entries from an inode
@@ -55,7 +55,7 @@ impl Ext2Fs {
         let dir_data = self.read_directory(&parent_inode)?;
 
         // Find the entry to verify it exists and get its inode
-        let target_inode_num = dir::find_inode_bytes(&dir_data, filename).ok_or("File not found")?;
+        let target_inode_num = dir::find_inode_bytes(&dir_data, filename)?.ok_or("File not found")?;
 
         // Check that we're not unlinking a directory (use rmdir for that)
         let target_inode = self.read_inode(target_inode_num)?;
@@ -147,7 +147,7 @@ impl Ext2Fs {
         let mut parent_dir_data = self.read_directory(&parent_inode)?;
 
         // Check if the directory already exists
-        if dir::find_inode_bytes(&parent_dir_data, dirname).is_some() {
+        if dir::find_inode_bytes(&parent_dir_data, dirname)?.is_some() {
             return Err("Directory already exists");
         }
         self.make_directory_room(parent_inode_num, &mut parent_inode, &mut parent_dir_data, dirname.len())?;
@@ -225,7 +225,7 @@ impl Ext2Fs {
 
         // Read directory contents and check if empty
         let dir_data = self.read_directory(&target_inode)?;
-        if !is_directory_empty(&dir_data) {
+        if !is_directory_empty(&dir_data)? {
             return Err("Directory not empty");
         }
 
@@ -335,7 +335,7 @@ impl Ext2Fs {
         // Read the parent directory data
         let mut dir_data = self.read_directory(&new_parent_inode)?;
 
-        if dir::find_inode_bytes(&dir_data, new_filename).is_some() {
+        if dir::find_inode_bytes(&dir_data, new_filename)?.is_some() {
             return Err("Destination already exists");
         }
         self.make_directory_room(new_parent_inode_num, &mut new_parent_inode, &mut dir_data, new_filename.len())?;

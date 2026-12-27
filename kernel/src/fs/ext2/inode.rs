@@ -161,7 +161,8 @@ impl Ext2Inode {
 
     /// Where inode `inode_num` lies: the first device block of its ext2 block,
     /// and its offset in that ext2 block. A directory record can name any
-    /// number, so one that no block group holds is an error.
+    /// number, so one past the filesystem's count, or that no block group
+    /// holds, is an error.
     fn position(
         device_block_size: usize,
         inode_num: u32,
@@ -170,6 +171,9 @@ impl Ext2Inode {
     ) -> Result<(u64, usize), BlockError> {
         // Inode numbers start at 1.
         let index = inode_num.checked_sub(1).ok_or(BlockError::OutOfBounds)?;
+        if index >= superblock.s_inodes_count {
+            return Err(BlockError::OutOfBounds);
+        }
         let per_group = superblock.s_inodes_per_group;
         let group = block_groups.get((index / per_group) as usize).ok_or(BlockError::OutOfBounds)?;
         let offset = (index % per_group) as usize * superblock.inode_size();

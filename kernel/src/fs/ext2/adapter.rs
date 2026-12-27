@@ -542,6 +542,7 @@ impl FileSystem for Ext2Adapter {
         let data = fs.read_directory(&inode).map_err(errno)?;
         let mut next = cookie;
         for record in ext2::raw_entries(&data) {
+            let record = record.map_err(errno)?;
             if (record.offset as u64) < cookie {
                 continue;
             }

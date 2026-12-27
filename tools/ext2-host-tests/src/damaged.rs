@@ -45,7 +45,10 @@ fn a_name_for_an_inode_the_disk_does_not_have_is_an_error() {
     let (mut fs, data, _) = directory_fixture();
     let ino = fs.create_node(EXT2_ROOT_INO, "file", 0o100644, 0, 0, 0).unwrap();
     let inode = fs.read_inode(ino).unwrap();
-    for outside in [129, u32::MAX] {
+    // The last eight numbers of the one group are more than the disk declares.
+    fs.superblock.s_inodes_count = 120;
+    assert!(fs.read_inode(120).is_ok());
+    for outside in [121, 129, u32::MAX] {
         {
             let mut bytes = data.lock().unwrap();
             let record = &mut bytes[21 * 4096..22 * 4096];
@@ -107,12 +110,15 @@ fn a_read_past_the_last_block_the_pointers_reach_is_an_error() {
     let mut superblock = fs.superblock;
     superblock.s_log_block_size = 0;
     let mut inode = Ext2Inode::new_regular_file(0o644, 0, 0);
-    inode.i_block = [5; 15];
     // 2^43 bytes, so that the last read's block number needs 33 bits.
     inode.i_dir_acl = 1 << 11;
-    let read = |offset| file::read_file_range(&Pointers, &inode, &superblock, offset, 1).map(|bytes| bytes.len());
     let reached = (12 + 256 + 256 * 256 + 256 * 256 * 256) * 1024;
-    assert_eq!(read(reached - 1), Ok(1));
-    assert_eq!(read(reached), Err(BlockError::OutOfBounds));
-    assert_eq!(read(1 << 42), Err(BlockError::OutOfBounds));
+    // Pointers everywhere, and a file that is all hole.
+    for pointer in [5, 0] {
+        inode.i_block = [pointer; 15];
+        let read = |offset| file::read_file_range(&Pointers, &inode, &superblock, offset, 1).map(|bytes| bytes.len());
+        assert_eq!(read(reached - 1), Ok(1), "{pointer}");
+        assert_eq!(read(reached), Err(BlockError::OutOfBounds), "{pointer}");
+        assert_eq!(read(1 << 42), Err(BlockError::OutOfBounds), "{pointer}");
+    }
 }

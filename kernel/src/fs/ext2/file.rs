@@ -175,23 +175,25 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
         });
     }
 
-    // Triple indirect block (14)
+    // Triple indirect block (14). Block numbers go on past the last one it
+    // reaches, and a damaged inode's size can too: no hole lies there.
+    let index_in_triple =
+        logical_block - direct_count - single_indirect_count - double_indirect_count;
+    let first_level_index = index_in_triple / (ptrs_per_block * ptrs_per_block);
+    if first_level_index >= ptrs_per_block {
+        return Err(BlockError::OutOfBounds);
+    }
     let triple_indirect_ptr = i_block[TRIPLE_INDIRECT];
     if triple_indirect_ptr == 0 {
         return Ok(None); // Sparse hole
     }
 
-    let index_in_triple =
-        logical_block - direct_count - single_indirect_count - double_indirect_count;
-    let first_level_index = index_in_triple / (ptrs_per_block * ptrs_per_block);
     let second_level_index = (index_in_triple / ptrs_per_block) % ptrs_per_block;
     let third_level_index = index_in_triple % ptrs_per_block;
 
-    // Read first-level indirect block. Block numbers go on past the last one
-    // it reaches, and a damaged inode's size can too.
+    // Read first-level indirect block
     let first_level_blocks = read_indirect_block(device, triple_indirect_ptr, block_size)?;
-    let second_level_ptr =
-        *first_level_blocks.get(first_level_index as usize).ok_or(BlockError::OutOfBounds)?;
+    let second_level_ptr = first_level_blocks[first_level_index as usize];
     if second_level_ptr == 0 {
         return Ok(None); // Sparse hole
     }

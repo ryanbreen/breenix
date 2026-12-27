@@ -255,9 +255,7 @@ fn namespace_record_mutation_does_not_allocate_names() {
         )),
         Ok(ino)
     );
-    assert!(with_budget(0, || crate::ext2::dir::is_directory_empty(
-        &data
-    )));
+    assert_eq!(with_budget(0, || crate::ext2::dir::is_directory_empty(&data)), Ok(true));
 }
 
 #[test]

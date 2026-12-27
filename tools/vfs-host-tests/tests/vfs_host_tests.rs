@@ -410,6 +410,50 @@ fn names_create_lookup_readdir_and_readlink() {
     assert_eq!(fs.readlink(ino), Err(Errno(EINVAL)));
 }
 
+/// A directory with a damaged record gives the names before it, and then an
+/// error: not the end of the directory, a missing name, or an empty directory.
+#[test]
+fn a_directory_that_is_damaged_does_not_end_early() {
+    let disk = Fixture::new();
+    let fs = Ext2Adapter::new(disk.pin());
+    let root = fs.root().unwrap();
+    let dir = fs.create(root, b"work", NewNode::Directory { attrs: attrs(0o755) }).unwrap();
+    let first = regular(&fs, dir, b"first");
+    regular(&fs, dir, b"second");
+    let set_record = |name: &[u8], at: usize, bytes: &[u8]| {
+        let guard = crate::host_mounts::write_mount(disk.pin()).unwrap();
+        let ext2 = guard.as_ref().unwrap();
+        let sector = u64::from(ext2.read_inode(dir as u32).unwrap().i_block[0]) * 8;
+        let mut data = [0; 512];
+        ext2.device.read_block(sector, &mut data).unwrap();
+        let record = data.windows(name.len()).position(|found| found == name).unwrap() - 8;
+        data[record + at..record + at + bytes.len()].copy_from_slice(bytes);
+        ext2.device.write_block(sector, &data).unwrap();
+    };
+    let list = |cookie| {
+        let mut names = Vec::new();
+        let end = fs.readdir(dir, cookie, &mut |entry, next| { names.push((entry.name, next)); Ok(true) });
+        (names, end)
+    };
+    // The record's length runs past the directory, is too short, or is
+    // shorter than its name.
+    for length in [4096u16, 0, 12] {
+        set_record(b"second", 4, &length.to_le_bytes());
+        let (names, end) = list(2);
+        assert_eq!(end, Err(Errno(EIO)), "{length}");
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].0, b"first");
+        assert_eq!(list(names[0].1), (Vec::new(), Err(Errno(EIO))));
+        assert_eq!(fs.lookup(dir, b"first"), Ok(first));
+        assert_eq!(fs.lookup(dir, b"second"), Err(Errno(EIO)));
+        assert_eq!(fs.create(dir, b"new", NewNode::Fifo { attrs: attrs(0o640) }), Err(Errno(EIO)));
+    }
+    // With its one good name deleted, it still is not an empty directory.
+    set_record(b"first", 0, &[0; 4]);
+    assert_eq!(fs.remove(root, b"work", removal(&fs, root, dir, true)), Err(Errno(EIO)));
+    assert_eq!(fs.lookup(root, b"work"), Ok(dir));
+}
+
 #[test]
 fn names_link_counts_and_typed_removal() {
     let disk = Fixture::new();

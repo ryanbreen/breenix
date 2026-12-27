@@ -8,6 +8,7 @@ fn entries(fs: &Ext2Fs, ino: u32) -> Vec<(Vec<u8>, u32)> {
     let inode = fs.read_inode(ino).unwrap();
     let data = fs.read_directory(&inode).unwrap();
     raw_entries(&data)
+        .map(Result::unwrap)
         .map(|entry| (entry.name.to_vec(), entry.inode))
         .collect()
 }
