@@ -60,6 +60,7 @@ there is one, a frame copies its shape over the skin, and none of them repeat.
 - From far off, bubbles are too many to copy each, and a tile shows as a few pixels. A frame then draws one tile with its
   bubbles, makes it as small as it shows, and lays that side by side. So lava and slime move at every zoom.
 - Only the parts of the window where something moves are drawn again.
+- In a thing that somebody moves or resizes the pattern flows as a thick liquid does ([Slime and lava in a thing](guskit-select.md#slime-and-lava-in-a-thing)).
 - A drawing where nothing moves has no timer, no layer, and no tile. The panel shows a texture still; in the
   open popover lava and slime move.
 - While the window is minimized, or nothing of it shows on the screen, nothing is drawn. Gus Kit asks four times a

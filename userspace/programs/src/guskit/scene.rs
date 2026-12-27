@@ -1145,6 +1145,23 @@ fn layers(thing: &Thing, area: Area, from: Far) -> Vec<Layer> {
     if *of == from { small.layers(&within(area)) } else { thing.far_off(from).layers(&within(area)) }
 }
 
+/// The rows of the pixels that some layers paint otherwise than others, and perhaps of some more.
+fn differ(a: &[Layer], b: &[Layer]) -> Vec<Row> {
+    let key = |layer: &Layer| match layer { Layer::Rows { paint, anchor, .. } => Some((*paint, *anchor)), _ => None };
+    // Layers with the same ink are the same layer, unless a thing has two of those.
+    let known = |all: &[Layer]| all.iter().enumerate().all(|(i, layer)| key(layer).is_some_and(|ink| all[..i].iter().all(|other| key(other) != Some(ink))));
+    let known = known(a) && known(b);
+    let of = |a: &[Layer], b: &[Layer]| -> Vec<Row> {
+        a.iter().flat_map(|layer| {
+            let rows = layer.painted();
+            match b.iter().find(|other| known && key(other) == key(layer)) { Some(other) => without(&rows, &other.painted()), None => rows }
+        }).collect()
+    };
+    let mut all = of(a, b);
+    all.extend(of(b, a));
+    all
+}
+
 /// A drawing.
 #[derive(Clone, Default)]
 pub struct Drawing {

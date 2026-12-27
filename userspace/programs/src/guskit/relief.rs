@@ -77,7 +77,12 @@ impl Relief {
                 copies[n].push((at, (((n * STEPS) as i32 + step - 1) * WIDE as i32, 0)));
             }
         }
-        for copies in copies { blit_over_parts(fb, spots, &copies); }
+        // One spot over another waits for that, so those that do not meet go together: every third one across and down.
+        let turn = |v: i32| v.div_euclid(APART).rem_euclid(3);
+        for mut copies in copies {
+            copies.sort_by_key(|(r, _)| (turn(r.y - origin.1), turn(r.x - origin.0)));
+            blit_over_parts(fb, spots, &copies);
+        }
         Ok(())
     }
 }

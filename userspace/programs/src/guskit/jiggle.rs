@@ -159,6 +159,10 @@ pub struct Jiggle {
     count: u32,
     pops: Vec<Pop>,
     stepped: Option<Instant>,
+    /// How long until the patterns have their next moment (`Living::wake`), and when to go on with that, so that one frame
+    /// shows both.
+    pub beat: Duration,
+    next: Option<Instant>,
     /// The time, in seconds, that has passed and that no step has taken yet.
     left: f32,
     /// The part of the image that does not show as it was drawn, and the part that the view shows.
@@ -239,7 +243,7 @@ impl Jiggle {
     pub fn busy(&self) -> bool { !self.bodies.is_empty() || !self.pops.is_empty() || self.region.is_some() }
     /// How long until the next frame, while there is one to come.
     pub fn wake(&self, now: Instant) -> Option<Duration> {
-        self.busy().then(|| self.stepped.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(now)))
+        self.busy().then(|| self.next.or(self.stepped.map(|last| last + FRAME)).map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
     }
     /// Go on to `now`, and return the part of the window to draw again.
     pub fn go_on(&mut self, now: Instant, view: &View) -> Option<Clip> {
@@ -262,6 +266,7 @@ impl Jiggle {
     /// The same, and return the part of the scope to draw again.
     fn advance(&mut self, now: Instant, size: (usize, usize)) -> Option<Clip> {
         let last = self.stepped.replace(now).unwrap_or(now);
+        self.next = Some(now + if self.beat.is_zero() { FRAME } else { self.beat });
         self.left += now.duration_since(last).as_secs_f32().min(LATE);
         let mut time = 0.0;
         while self.left >= STEP {
@@ -276,7 +281,7 @@ impl Jiggle {
         let pops = self.pops.iter().map(|pop| Clip::new(pop.at.0 - reach, pop.at.1 - reach, 2 * reach + 1, 2 * reach + 1));
         let region = self.bodies.iter().filter_map(|body| body.lattice.moved()).chain(pops).reduce(union).map(|r| within(r, size)).filter(|r| !r.is_empty());
         let before = std::mem::replace(&mut self.region, region);
-        if !self.busy() { (self.stepped, self.left, self.lit, self.bent, self.stage, self.bend) = Default::default(); }
+        if !self.busy() { (self.stepped, self.next, self.left, self.lit, self.bent, self.stage, self.bend) = Default::default(); }
         before.into_iter().chain(region).reduce(union)
     }
 

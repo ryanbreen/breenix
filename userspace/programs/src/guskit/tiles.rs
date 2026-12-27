@@ -14,7 +14,7 @@
 //! picture (`Carried`). Where nothing else lies, a cell that it comes to takes its texels from there (`Step`), on the
 //! graphics card, and nothing about them is made again. A text that somebody resizes, or another thing whose pixels take
 //! long to find, gets such a picture in each size, and shows in that size once all that is seen of it is made.
-use super::{layers, near, Area, Canvas, Cover, Drawing, Far, Id, Layer, Paint, Piece, Point, Scene, Spot, Thing, TRUE_SIZE};
+use super::{differ, layers, near, Row, Area, Canvas, Cover, Drawing, Far, Id, Layer, Paint, Piece, Point, Scene, Spot, Thing, TRUE_SIZE};
 use libcollab::wire;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -51,13 +51,13 @@ struct Tile {
     lifted: BTreeMap<i32, Lifted>,
 }
 impl Tile {
-    /// Forget the cells that something paints whose layers are given. `twice` as wide as the texels.
-    fn mark(&mut self, at: Point, twice: bool, layers: &[Layer], also_lifted: bool) {
+    /// Forget the cells in which something paints some rows. `twice` as wide as the texels.
+    fn mark(&mut self, at: Point, twice: bool, rows: impl Iterator<Item = Row>, also_lifted: bool) {
         let size = if twice { 2 * CELL } else { CELL };
-        for layer in layers { for (y, x) in layer.painted() {
+        for (y, x) in rows {
             let j = y.div_euclid(size) - at.1 * CELLS;
             for i in x.start.div_euclid(size) - at.0 * CELLS..=(x.end - 1).div_euclid(size) - at.0 * CELLS { self.forget(i, j, also_lifted); }
-        } }
+        }
     }
     fn forget(&mut self, i: i32, j: i32, also_lifted: bool) {
         if !(0..CELLS).contains(&i) || !(0..CELLS).contains(&j) { return; }
@@ -145,18 +145,28 @@ impl Tiles {
         for (id, _) in was.iter().chain(&held) {
             let (Some(a), Some(b)) = (old.thing(*id), drawing.scene.thing(*id)) else { continue };
             let (a, b) = (shown(was, *id, a), shown(&held, *id, b));
-            if !Arc::ptr_eq(a, b) && !a.same(b) { moved.extend([a.clone(), b.clone()]); }
+            if !Arc::ptr_eq(a, b) && !a.same(b) { moved.push([a.clone(), b.clone()]); }
         }
         let kept = self.carry(&drawing.scene, &held);
         let (from, twice) = of_level(level);
-        for (thing, also_lifted) in things.iter().map(|t| (t, true)).chain(moved.iter().map(|t| (t, false))) {
+        // Of a shape with another size most looks the same: only where it does not, a cell is made again.
+        let (shapes, moved): (Vec<_>, Vec<_>) = moved.into_iter().partition(|both| both.iter().all(|thing| thing.is_light()));
+        for [a, b] in &shapes {
+            for (at, tile) in &mut self.tiles {
+                let of = wide(area_of(*at), twice);
+                let reach = near(of, from.far);
+                if !reach.touches(a.bounds()) && !reach.touches(b.bounds()) { continue; }
+                tile.mark(*at, twice, differ(&layers(a, of, from), &layers(b, of, from)).into_iter(), false);
+            }
+        }
+        for (thing, also_lifted) in things.iter().map(|t| (t, true)).chain(moved.iter().flatten().map(|t| (t, false))) {
             let bounds = thing.bounds();
             // Letters say sooner where they are than what they paint there.
             let written = thing.is_written().then(|| if from == TRUE_SIZE { thing.clone() } else { Arc::new(thing.far_off(from)) });
             for (at, tile) in &mut self.tiles {
                 let of = wide(area_of(*at), twice);
                 if !near(of, from.far).touches(bounds) { continue; }
-                let Some(written) = &written else { tile.mark(*at, twice, &layers(thing, of, from), also_lifted); continue };
+                let Some(written) = &written else { tile.mark(*at, twice, layers(thing, of, from).iter().flat_map(Layer::painted), also_lifted); continue };
                 for (_, i, j) in cells(area_of(*at)) { if written.reaches(wide(cell_of(*at, i, j, 1), twice)) { tile.forget(i, j, also_lifted); } }
             }
         }

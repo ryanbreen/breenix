@@ -14,7 +14,7 @@ use super::{bend::{Bend, BLOCK}, canvas::materials::LAVA, cursors::overlap, jigg
 use libcollab::wire::{Area, Id};
 use std::{collections::BTreeSet, time::{Duration, Instant}};
 
-/// The time from one frame to the next, and the most that one frame makes up for, in seconds.
+/// The time from one frame to the next where no pattern moves, and the most that one frame makes up for, in seconds.
 const FRAME: Duration = Duration::from_millis(16);
 const LATE: f32 = 0.05;
 /// The most things that flow at once.
@@ -69,14 +69,15 @@ impl Lies {
 fn at_home(thing: &Thing, a: Area) -> Clip { let (x, y) = thing.shift(); Clip::new(a.x - x, a.y - y, a.w, a.h) }
 fn wide(r: Clip) -> [V; 2] { [[r.x as f32, r.y as f32], [(r.x + r.w) as f32, (r.y + r.h) as f32]] }
 
-struct Body { material: u8, lattice: Lattice, field: Field, rests: bool, stir: Stir, size: f32 }
+/// `due`: the field is not as the lattice is.
+struct Body { material: u8, lattice: Lattice, field: Field, due: bool, rests: bool, stir: Stir, size: f32 }
 impl Body {
     fn new(thing: &Thing, material: u8, old: Option<Grid>) -> Option<Self> {
         let lies = Lies::new(thing, material)?;
         let (area, pixels, (x, y)) = (at_home(thing, thing.bounds()), lies.pixels(), thing.shift());
         let grid = old.map_or_else(|| Grid::over(area, pixels), |old| old.moved(area, pixels));
         let lattice = Lattice::new(material == LAVA, grid, pixels, true, |r| lies.part(Clip::new(r.x + x, r.y + y, r.w, r.h)));
-        Some(Self { material, lattice, field: Field::default(), rests: true, stir: Stir::default(), size: pixels.sqrt() })
+        Some(Self { material, lattice, field: Field::default(), due: true, rests: true, stir: Stir::default(), size: pixels.sqrt() })
     }
 }
 struct Flow {
@@ -135,14 +136,14 @@ impl Flow {
             }
             core::array::from_fn(|k| {
                 let s = ((p[k] - c[k]) / size[k]).clamp(0.0, 1.0);
-                (c[k] - a[k]) * (1.0 - s).powf(1.5) + (d[k] - b[k]) * s.powf(1.5)
+                (c[k] - a[k]) * (1.0 - s) * (1.0 - s).sqrt() + (d[k] - b[k]) * s * s.sqrt()
             })
         };
         self.bodies.retain_mut(|body| {
             let Some(mut new) = Body::new(thing, body.material, Some(body.lattice.grid())) else { return false };
             new.lattice.take_over(&mut body.lattice);
             if moves { new.lattice.drag(size.map(|v| v * ALONG), by, |p| by(p).map(|v| v / time)); }
-            *body = Body { rests: false, stir: std::mem::take(&mut body.stir), ..new };
+            *body = Body { rests: false, stir: std::mem::take(&mut body.stir), field: std::mem::take(&mut body.field), ..new };
             true
         });
         // One that was too small to have any inside may have some now.
@@ -163,7 +164,7 @@ impl Flow {
             if body.rests { continue; }
             for _ in 0..steps { body.lattice.advance(); }
             if self.going == [0.0; 2] && body.lattice.at_rest() { body.lattice.lie_still(); body.rests = true; }
-            body.field.take(&body.lattice, true);
+            body.due = true;
             body.stir.go_on(&body.lattice, time, body.size);
         }
     }
@@ -178,6 +179,8 @@ pub struct Slosh {
     flows: Vec<Flow>,
     count: u32,
     stepped: Option<Instant>,
+    /// When to go on: with the next moment of the patterns (`Living::wake`), so that one frame shows both.
+    next: Option<Instant>,
     /// The time, in seconds, that has passed and that no step has taken yet.
     left: f32,
     /// Whether it went on since the window was drawn.
@@ -187,8 +190,9 @@ pub struct Slosh {
     shown: Vec<Shown>,
 }
 impl Slosh {
-    /// Take in the things that somebody has in hand, of which `own` is the user's, and go on to `now`.
-    pub fn feel(&mut self, now: Instant, drawing: &Drawing, held: &[(Id, Thing)], own: Option<Id>) {
+    /// Take in the things that somebody has in hand, of which `own` is the user's, and go on to `now`. The patterns have
+    /// their next moment in `beat`.
+    pub fn feel(&mut self, now: Instant, beat: Duration, drawing: &Drawing, held: &[(Id, Thing)], own: Option<Id>) {
         for (id, thing) in held {
             if let Some(flow) = self.flows.iter_mut().find(|flow| flow.id == *id) {
                 (flow.held, flow.own) = (true, own == Some(*id));
@@ -210,7 +214,9 @@ impl Slosh {
             flow.follow(now, thing, false);
             !flow.rests() && !flow.bodies.is_empty()
         });
-        self.go_on(now);
+        self.go_on(now, beat);
+        // A frame can come before the next step of time is due, and it shows what the hand did since.
+        for body in self.flows.iter_mut().flat_map(|flow| &mut flow.bodies).filter(|body| body.due && !body.rests) { body.field.take(&body.lattice, true); body.due = false; }
     }
     /// The things that the window shows in another way than the drawing has them: those in hand, and those that still flow.
     pub fn shown(&self, mut held: Vec<(Id, Thing)>) -> Vec<(Id, Thing)> {
@@ -237,11 +243,11 @@ impl Slosh {
     }
     /// Forget what the graphics card has of it.
     pub fn drop_pictures(&mut self) { (self.shown, self.relief) = Default::default(); }
-    fn go_on(&mut self, now: Instant) {
-        if !self.busy() { (self.stepped, self.left) = (None, 0.0); if self.flows.is_empty() { self.shown.clear(); } return; }
-        let last = *self.stepped.get_or_insert(now - FRAME);
-        if now.duration_since(last) < FRAME { return; }
-        self.stepped = Some(now);
+    fn go_on(&mut self, now: Instant, beat: Duration) {
+        if !self.busy() { (self.stepped, self.next, self.left) = (None, None, 0.0); if self.flows.is_empty() { self.shown.clear(); } return; }
+        if self.next.is_some_and(|next| now < next) { return; }
+        self.next = Some(now + if beat.is_zero() { FRAME } else { beat });
+        let last = self.stepped.replace(now).unwrap_or(now - FRAME);
         let time = now.duration_since(last).as_secs_f32().min(LATE);
         self.left += time;
         let steps = (self.left / STEP) as usize;
@@ -252,7 +258,7 @@ impl Slosh {
     /// Whether anything flows.
     pub fn busy(&self) -> bool { self.flows.iter().any(|flow| !flow.rests()) }
     /// How long until the next frame, while there is one to come.
-    pub fn wake(&self, now: Instant) -> Option<Duration> { self.busy().then(|| self.stepped.map_or(Duration::ZERO, |last| (last + FRAME).saturating_duration_since(now))) }
+    pub fn wake(&self, now: Instant) -> Option<Duration> { self.busy().then(|| self.next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now))) }
     /// The parts of the window that show what went on since the last look.
     pub fn damage(&mut self, view: &View) -> Vec<Clip> {
         if !std::mem::take(&mut self.fresh) { return Vec::new(); }
@@ -362,9 +368,11 @@ mod tests {
                     _ => { let a = start.place(); Change::Place { to: Area::new(a.x, a.y, 1 + any(4000), 1 + any(3000)), shift: (0, 0) } }
                 };
                 let Some(thing) = start.changed(&change) else { continue };
-                slosh.feel(now, &drawing, &[(ID, thing)], Some(ID));
+                slosh.feel(now, Duration::ZERO, &drawing, &[(ID, thing)], Some(ID));
                 now += Duration::from_millis([16, 1, 40, 300][any(4) as usize]);
                 last = Some(change);
+                // A frame can be drawn after each of these, also of one that has another grid now.
+                assert!(slosh.flows.iter().flat_map(|flow| &flow.bodies).all(|body| body.rests || !body.due && body.field.off.len() == body.field.across * body.field.down && body.field.across > 1), "{tool}, frame {frame}");
                 for body in slosh.flows.iter().flat_map(|flow| &flow.bodies) {
                     assert!(body.lattice.off.iter().flatten().all(|v| v.abs() < 5000.0), "{tool}, frame {frame}");
                 }
@@ -374,12 +382,12 @@ mod tests {
             let mut frames = 0;
             while slosh.busy() {
                 now += Duration::from_millis(16);
-                slosh.feel(now, &drawing, &[], None);
+                slosh.feel(now, Duration::ZERO, &drawing, &[], None);
                 frames += 1;
                 assert!(frames < 420, "{tool} still flows after seven seconds");
             }
             // It is as the drawing has it, and nothing is due.
-            slosh.feel(now, &drawing, &[], None);
+            slosh.feel(now, Duration::ZERO, &drawing, &[], None);
             assert!(slosh.shown(Vec::new()).is_empty() && slosh.wake(now).is_none());
         }
     }

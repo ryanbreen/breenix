@@ -1144,8 +1144,9 @@ impl App {
     fn feel(&mut self, now: Instant) {
         if self.covered() { self.jiggle.held = None; }
         let picture = self.picture();
+        self.jiggle.beat = self.living.wake(now);
         self.jiggle.feel(now, &picture, &self.view, self.cursors.pulls());
-        self.slosh.feel(now, &picture, &self.hands, self.select.hold.as_ref().map(|hold| hold.id));
+        self.slosh.feel(now, self.living.wake(now), &picture, &self.hands, self.select.hold.as_ref().map(|hold| hold.id));
     }
     /// The stroke goes on to `point`, or the shape's other end does, with Shift where it stays regular.
     fn reach(&mut self, point: Point) {

@@ -19,7 +19,7 @@ const EDGE: f32 = 0.75;
 const FOLD: f32 = 24.0;
 /// The copies that a frame aims to stay under, since each takes about two microseconds, and how far a
 /// pixel inside may lie from where it belongs, at least and at most.
-const COPIES: usize = 6_000;
+const COPIES: usize = 3_500;
 const FINE: f32 = 1.0;
 const COARSE: f32 = 8.0;
 
@@ -77,6 +77,17 @@ impl Triangle {
     }
 }
 
+/// Join the copies that lie beside each other and came equally far. What is pulled one way did so across that way, in long
+/// and narrow parts.
+fn side_by_side(mut copies: Vec<Copy>) -> Vec<Copy> {
+    let way = |(r, from): &Copy| (from.0 - r.x, from.1 - r.y);
+    copies.sort_unstable_by_key(|(r, _)| (r.x, r.w, r.y));
+    copies.dedup_by(|next, last| { let same = (last.0.x, last.0.w, last.0.y + last.0.h) == (next.0.x, next.0.w, next.0.y) && way(last) == way(next); if same { last.0.h += next.0.h; } same });
+    copies.sort_unstable_by_key(|(r, _)| (r.y, r.h, r.x));
+    copies.dedup_by(|next, last| { let same = (last.0.y, last.0.h, last.0.x + last.0.w) == (next.0.y, next.0.h, next.0.x) && way(last) == way(next); if same { last.0.w += next.0.w; } same });
+    copies
+}
+
 pub struct Bend {
     /// How far a pixel inside the piece may lie from where it belongs, as the last frame left it.
     loose: f32,
@@ -96,7 +107,7 @@ impl Bend {
     pub fn copies(&mut self, piece: &Piece, lattice: &Field, region: Clip) -> Vec<Copy> {
         let (w, h) = ((region.w / BLOCK) as usize, (region.h / BLOCK) as usize);
         self.find(lattice, region, w + 1, h + 1);
-        self.join(region, (w, h), Some(piece))
+        side_by_side(self.join(region, (w, h), Some(piece)))
     }
     /// The copies that draw what fills all of a part of the image and flows inside it: `at` says how far what is at a place
     /// has come.
@@ -112,7 +123,7 @@ impl Bend {
             for x in (1..w).step_by(2) { self.corners[y * (w + 1) + x] = middle(self.corners[y * (w + 1) + x - 1], self.corners[y * (w + 1) + x + 1]); }
         }
         for y in (1..h).step_by(2) { for x in 0..=w { self.corners[y * (w + 1) + x] = middle(self.corners[(y - 1) * (w + 1) + x], self.corners[(y + 1) * (w + 1) + x]); } }
-        self.join(region, (w, h), None)
+        side_by_side(self.join(region, (w, h), None))
     }
     /// Join the blocks of which the corners are known to copies.
     fn join(&mut self, region: Clip, (w, h): (usize, usize), piece: Option<&Piece>) -> Vec<Copy> {

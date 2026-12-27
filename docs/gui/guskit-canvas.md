@@ -66,6 +66,7 @@ always stays, however large the picture is that it took away.
 |---|---|
 | `view.rs` | The place and the zoom of the view, and how it goes on to the next |
 | `travel.rs` | The wheel, the space bar, the keys, the zoom's buttons, the edge, and the arrow |
+| `written.rs` | The letters of a text, found by their place |
 | `tiles.rs` | The pixels of the drawing in pieces of 128 by 128, made where somebody looks |
 | `screen.rs` | Those pieces on the GPU, and a frame made of them |
 | `progress.rs` | What is still being drawn |
@@ -84,7 +85,9 @@ smaller at once and then sharpens. Slime and lava are drawn under holes in the p
 of the pattern that repeats.
 
 **One surface has all of it.** The pieces lie on one surface of at most 56 MB, because QEMU's graphics card takes none of
-more than 16,384 separate pages. In a window that is so large that it would show more, a square is twice as wide.
+more than 16,384 separate pages. In a window that is so large that it would show more, a square is twice as wide. While a thing is
+moved there is a second one with its picture, as large as the part of it that the window can show. If the card has no room for that, each move
+paints the thing.
 
 ## Measured
 
