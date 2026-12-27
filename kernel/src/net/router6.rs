@@ -105,6 +105,8 @@ pub struct Route {
     /// Who says it set the route (rtnetlink(7)'s rtm_protocol).
     pub protocol: u8,
     pub until: u64,
+    /// Its gateway is taken for a neighbor though no route says so.
+    pub on_link: bool,
 }
 
 /// Where the packets of a route go first.
@@ -302,7 +304,7 @@ impl Routes {
             if !is_host(&via) {
                 return Err(EINVAL);
             }
-            if self.next_hop(&via, now, connected, |_| true) != Some(via) {
+            if !route.on_link && self.next_hop(&via, now, connected, |_| true) != Some(via) {
                 return Err(EHOSTUNREACH);
             }
         }

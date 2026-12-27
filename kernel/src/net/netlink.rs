@@ -678,6 +678,8 @@ pub struct RouteRequest {
     pub source: Option<Ip>,
     /// In seconds.
     pub expires: Option<u32>,
+    /// Whether the gateway counts as a neighbor though no route says so.
+    pub on_link: bool,
 }
 
 impl RouteRequest {
@@ -728,9 +730,6 @@ impl RouteRequest {
             if scope != if direct { SCOPE_LINK } else { SCOPE_GLOBAL } {
                 return Err(unsupported("A route's scope follows from its gateway here"));
             }
-            if word(fixed, 8) & RTNH_F_ONLINK != 0 {
-                return Err(unsupported("A gateway has to be a neighbor here"));
-            }
         }
         Ok(Self {
             to,
@@ -743,6 +742,7 @@ impl RouteRequest {
             metric: attributes.number(RTA_PRIORITY)?,
             source,
             expires: attributes.number(RTA_EXPIRES)?.filter(|seconds| *seconds != 0),
+            on_link: word(fixed, 8) & RTNH_F_ONLINK != 0,
         })
     }
 }
@@ -780,6 +780,8 @@ pub struct RouteRow {
     pub expires: Option<u32>,
     /// RFC 4191's: 1 is high, 0 medium, and -1 low.
     pub preference: Option<i8>,
+    /// Its gateway counts as a neighbor though no route says so.
+    pub on_link: bool,
     /// It answers for one destination.
     pub looked_up: bool,
 }
@@ -789,7 +791,8 @@ impl RouteRow {
         answer.message(request, NEW_ROUTE, 0, |m| {
             let (_, _, family) = octets(&self.to);
             m.put(&[family, self.len, 0, 0, self.table as u8, self.protocol, self.scope, self.kind]);
-            m.put(&if self.looked_up { RTM_F_CLONED } else { 0 }.to_ne_bytes());
+            let flags = [(self.looked_up, RTM_F_CLONED), (self.on_link, RTNH_F_ONLINK)];
+            m.put(&flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag).to_ne_bytes());
             m.number(RTA_TABLE, self.table);
             if self.len != 0 {
                 m.ip(RTA_DST, &self.to);

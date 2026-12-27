@@ -352,6 +352,7 @@ pub fn route_request(entry: &[u8; RTENTRY_SIZE], link: Option<Link>) -> Result<R
         metric: (half(entry, 80) as i16).checked_sub(1).and_then(|metric| u32::try_from(metric).ok()),
         link,
         protocol: 0,
+        on_link: false,
     })
 }
 

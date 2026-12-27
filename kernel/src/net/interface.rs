@@ -262,6 +262,8 @@ pub struct Route {
     pub link: Option<Link>,
     /// Who made it (rtnetlink(7)'s rtm_protocol).
     pub protocol: u8,
+    /// Its gateway was taken for a neighbor though no route says so.
+    pub on_link: bool,
     leased: bool,
 }
 
@@ -279,6 +281,7 @@ impl Route {
         metric: 0,
         link: None,
         protocol: BY_KERNEL,
+        on_link: false,
         leased: false,
     };
 
@@ -490,6 +493,8 @@ pub struct RouteRequest {
     pub link: Option<Link>,
     /// Who sets it; 0 for `BY_HAND`.
     pub protocol: u8,
+    /// Take the gateway for a neighbor on `link`, whatever the routes say.
+    pub on_link: bool,
 }
 
 /// What `set_route` does when there is a route to the destination with the
@@ -888,6 +893,7 @@ impl Table {
             metric: request.metric.unwrap_or(0),
             link: None,
             protocol: if request.protocol == 0 { BY_HAND } else { request.protocol },
+            on_link: request.on_link,
             leased: false,
         };
         if request.flags & RTF_REJECT == 0 {
@@ -896,8 +902,12 @@ impl Table {
                 if gateway == ANY || self.config.is_local(gateway) {
                     return Err(EINVAL);
                 }
-                let hop = self.config.route(gateway).filter(|hop| hop.on_link());
-                let link = hop.and_then(|hop| hop.link).ok_or(ENETUNREACH)?;
+                let link = if request.on_link {
+                    request.link.ok_or(ENODEV)?
+                } else {
+                    let hop = self.config.route(gateway).filter(|hop| hop.on_link());
+                    hop.and_then(|hop| hop.link).ok_or(ENETUNREACH)?
+                };
                 if request.link.is_some_and(|wanted| wanted != link) {
                     return Err(ENETUNREACH);
                 }

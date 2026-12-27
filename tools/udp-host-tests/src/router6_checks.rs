@@ -159,7 +159,7 @@ fn manual(addr: Addr, prefix: u8) -> Manual {
 }
 
 fn way(dst: Addr, len: u8, to: Hop, metric: u32) -> Route {
-    Route { dst, len, to, metric, protocol: 3, until: FOREVER }
+    Route { dst, len, to, metric, protocol: 3, until: FOREVER, on_link: false }
 }
 
 /// An address set by hand is checked, makes neighbors of its prefix, outlives
@@ -243,6 +243,9 @@ fn routes_are_set_and_removed_by_hand() {
     }
     inet6::remove_route(&which(any, 0, None, None)).unwrap();
     assert_eq!(inet6::set_route(way(gone, 64, Hop::Via(FAR), 1), ADD), Err(EHOSTUNREACH), "a gateway is a neighbor");
+    inet6::set_route(Route { on_link: true, ..way(gone, 64, Hop::Via(FAR), 1) }, ADD).unwrap();
+    assert_eq!(inet6::next_hop(&gone), Some(FAR), "or is said to be one");
+    inet6::remove_route(&which(gone, 64, None, None)).unwrap();
     // They wait for the next link, and go with the interface.
     inet6::set_route(way(far, 48, Hop::Via(SECOND), 1024), ADD).unwrap();
     fresh();

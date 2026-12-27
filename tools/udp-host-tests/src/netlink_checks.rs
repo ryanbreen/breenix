@@ -128,6 +128,7 @@ fn a_listed_route_is_read_back_as_the_one_to_delete() {
         source: None,
         expires: Some(30),
         preference: Some(-1),
+        on_link: true,
         looked_up: false,
     };
     let dump = message(GET_ROUTE, REQUEST | DUMP, &[10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[]);
@@ -143,7 +144,7 @@ fn a_listed_route_is_read_back_as_the_one_to_delete() {
     let ask = RouteRequest::read(&only(&back)).unwrap();
     assert_eq!((ask.to, ask.len, ask.gateway), (row.to, row.len, row.gateway));
     assert_eq!((ask.index, ask.metric, ask.table), (row.index, row.metric, row.table));
-    assert_eq!((ask.refuses, ask.protocol), (Some(false), 3));
+    assert_eq!((ask.refuses, ask.protocol, ask.on_link), (Some(false), 3, true));
     // The list's end follows, with the sequence number and the port.
     let end = &datagram[len..];
     assert_eq!((end.len(), end[4], word(end, 8), word(end, 12) as u32), (20, 3, 7, PORT));

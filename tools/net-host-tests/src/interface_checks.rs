@@ -186,6 +186,11 @@ fn routes_are_matched_longest_first_and_refused_as_linux_refuses_them() {
 
     let unreachable = via([192, 88, 99, 0], slash24, [172, 31, 0, 1]);
     assert_eq!(table.add_route(&unreachable), Err(ENETUNREACH));
+    // Unless the one who sets it says that the gateway is a neighbor.
+    let on_link = RouteRequest { on_link: true, link: Some(Link::Ethernet), ..unreachable };
+    table.add_route(&on_link).unwrap();
+    assert_eq!(next_hop(&table, [192, 88, 99, 9]), Some([172, 31, 0, 1]));
+    table.delete_route(&on_link).unwrap();
     let no_gateway_flag = RouteRequest { flags: 0, ..unreachable };
     assert_eq!(table.add_route(&no_gateway_flag), Err(ENETUNREACH));
     assert_eq!(table.add_route(&route([203, 0, 113, 1], slash24)), Err(EINVAL));

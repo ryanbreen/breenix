@@ -874,7 +874,7 @@ pub fn list_routes(loopback_up: bool) -> Result<Vec<ListedRoute>, i32> {
     list.try_reserve_exact(MOST).map_err(|_| ENOMEM)?;
     let now = now_ms();
     let on_link = |dst: Addr, len: u8, protocol: u8, until: u64| {
-        let route = Route { dst, len, to: Hop::Link, metric: router6::LINK_METRIC, protocol, until };
+        let route = Route { dst, len, to: Hop::Link, metric: router6::LINK_METRIC, protocol, until, on_link: false };
         ListedRoute { kind: Kind::Unicast, link: Link::Ethernet, preference: 0, route }
     };
     let direct = |dst: Addr, len: u8| on_link(dst, len, router6::BY_KERNEL, own6::FOREVER);

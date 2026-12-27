@@ -384,6 +384,7 @@ fn routes4(write: &mut impl FnMut(RouteRow)) {
         source: None,
         expires: None,
         preference: None,
+        on_link: false,
         looked_up: false,
     };
     for route in routes.as_slice() {
@@ -400,6 +401,7 @@ fn routes4(write: &mut impl FnMut(RouteRow)) {
             index: route.link.map(Link::index),
             metric: Some(route.metric).filter(|metric| *metric != 0),
             source: source.map(|address| address.ip.into()),
+            on_link: route.on_link,
             ..row(route.dst, len)
         });
     }
@@ -439,6 +441,7 @@ fn row6(listed: &inet6::ListedRoute) -> RouteRow {
         source: None,
         expires: ends.map(|until| left(until, inet6::now_ms())),
         preference: Some(listed.preference),
+        on_link: route.on_link,
         looked_up: false,
     }
 }
@@ -500,6 +503,7 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         source: Some(ask.source.unwrap_or(source)),
         expires: None,
         preference: None,
+        on_link: false,
         looked_up: true,
     }
     .write(answer, request);
@@ -518,6 +522,7 @@ fn route4(ask: &RouteRequest, to: [u8; 4]) -> Result<interface::RouteRequest, Re
         metric: ask.metric,
         link: ask.index.map(link).transpose()?,
         protocol: ask.protocol,
+        on_link: ask.on_link,
     })
 }
 
@@ -547,6 +552,9 @@ fn new_route(request: &Request) -> Result<(), Refusal> {
         let request = route4(&ask, to)?;
         return with_table(|table| table.set_route(&request, present)).map_err(explain);
     }
+    if ask.on_link && ask.index.is_none() {
+        return Err(Refusal { errno: ENODEV, why: "A gateway without a route to it needs a device" });
+    }
     let to = match (ask.refuses, ask.gateway.as_ref().and_then(six), ask.index) {
         (Some(true), ..) => Hop::Refused,
         (_, Some(via), _) => Hop::Via(via),
@@ -563,6 +571,7 @@ fn new_route(request: &Request) -> Result<(), Refusal> {
         metric: ask.metric.filter(|metric| *metric != 0).unwrap_or(router6::ROUTER_METRIC),
         protocol: if ask.protocol == 0 { interface::BY_HAND } else { ask.protocol },
         until: ask.expires.map_or(own6::FOREVER, |seconds| inet6::now_ms() + lasts(seconds)),
+        on_link: ask.on_link,
     };
     inet6::set_route(route, mode).map_err(explain)
 }
