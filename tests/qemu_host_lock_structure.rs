@@ -214,7 +214,12 @@ fn arm_host_lock_held(script: &str) -> bool {
         .filter(|line| !line.starts_with('#')).collect();
     lines.iter().any(|line| line.starts_with("source ") && line.contains("/scripts/host-slots.sh"))
         && lines.iter().any(|line| line.starts_with("host_slots_start "))
-        && lines.contains(&"host_slot_acquire mac-boot")
+        && (lines.contains(&"host_slot_acquire mac-boot")
+            // The development VM alone runs beside the test boots (#3803), and its folder's
+            // marker is all that says a run is it.
+            || lines.contains(&"[ -n \"$kept\" ] || host_slot_acquire mac-boot")
+                && lines.iter().filter(|line| line.contains("kept=")).eq(
+                    &["kept=", "[ ! -f \"$run/.breenix-vm-keep\" ] || kept=1"]))
 }
 
 #[test]
@@ -225,6 +230,7 @@ fn persistent_launcher_uses_the_shared_mac_boot_slot() {
         assert!(launcher.contains(missing));
         assert!(!arm_host_lock_held(&launcher.replace(missing, "# removed")), "must reject missing {missing}");
     }
+    assert!(!arm_host_lock_held(&launcher.replace("\nkept=\n", "\nkept=1\n")), "must reject a run that calls itself kept");
     assert!(!arm_host_lock_held("# source scripts/host-slots.sh\n# host_slots_start \"$0\"\n# host_slot_acquire mac-boot"));
 }
 

@@ -30,6 +30,7 @@ mod tty {
     pub mod line_discipline;
     pub mod slave_read;
     pub mod termios;
+    pub mod times;
 
     pub use driver::TtyDevice;
 
@@ -144,6 +145,9 @@ mod tty {
     }
 }
 
+#[path = "../../../kernel/src/process/capability.rs"]
+mod capability;
+
 mod process {
     use crate::tty::ctty::TtyId;
     use std::sync::{Mutex, MutexGuard};
@@ -222,6 +226,12 @@ mod process {
 
     pub static MANAGER: Mutex<Option<ProcessManager>> = Mutex::new(None);
 
+    pub(crate) use crate::capability;
+
+    pub fn with_process_manager<R>(f: impl FnOnce(&mut ProcessManager) -> R) -> Option<R> {
+        manager().as_mut().map(f)
+    }
+
     pub fn manager() -> MutexGuard<'static, Option<ProcessManager>> {
         MANAGER.try_lock().expect("the process table is taken twice")
     }
@@ -232,6 +242,7 @@ mod process {
         pub enum Operation {
             TerminalHangup,
             TakeTerminal,
+            Administer,
         }
         pub static ROOT: AtomicBool = AtomicBool::new(false);
 
@@ -388,6 +399,9 @@ mod serial {
 }
 
 mod console {
+    pub mod vt {
+        pub const VT_COUNT: usize = 8;
+    }
     pub fn window(_: usize) -> Option<(usize, usize, usize, usize)> {
         None
     }
@@ -402,8 +416,11 @@ mod fs {
             pub fn current(_: bool) -> Result<Self, u64> {
                 Ok(Self { euid: 0 })
             }
-            pub fn privileged(&self) -> bool {
+            pub fn has(&self, _: u32) -> bool {
                 self.euid == 0
+            }
+            pub fn owns(&self, uid: u32) -> bool {
+                self.euid == uid || self.has(crate::process::capability::FOWNER)
             }
             pub fn in_group(&self, _: u32) -> bool {
                 false
@@ -415,6 +432,14 @@ mod fs {
 mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) {
         (0, 0)
+    }
+    pub fn current_unix_time_coarse() -> i64 {
+        0
+    }
+    pub mod rtc {
+        pub fn get_boot_wall_time() -> u64 {
+            0
+        }
     }
 }
 
