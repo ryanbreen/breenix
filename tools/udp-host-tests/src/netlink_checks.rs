@@ -230,6 +230,10 @@ fn listeners_hear_the_difference() {
     // IFA_CACHEINFO is attribute 6: the preferred and the valid time.
     let cache = all[1].1.windows(4).position(|at| at == [20, 0, 6, 0]).unwrap() + 4;
     assert_eq!((word(&all[1].1, cache), word(&all[1].1, cache + 4)), (-1, 60));
+    // The same way by hand beside a router's comes and goes by itself.
+    let (one, both) = ([route(1, 9, None)], [route(1, 9, None), route(1, 2, None)]);
+    assert_eq!(kinds(&told(&one, &both)), [(11, NEW_ROUTE)]);
+    assert_eq!(kinds(&told(&both, &one)), [(11, DELETE_ROUTE)]);
     // Nobody asked: no sequence number and no port.
     assert!(all.iter().all(|(_, notice)| word(notice, 0) as usize == notice.len() && notice[8..16] == [0; 8]));
 }

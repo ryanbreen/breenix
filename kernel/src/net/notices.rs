@@ -69,7 +69,8 @@ fn tell_since(known: &mut Option<Vec<Row>>) {
     let Some(before) = known else { return };
     // Without memory for the lists it is all told of after the next change.
     if let (Ok(after), Ok(listeners)) = (rtnetlink::everything(), Listeners::now()) {
-        let now = (inet6::now_ms() / 1_000) as u32;
+        // Rounded up as the times in the lists are, so that 500 s are 500.
+        let now = inet6::now_ms().div_ceil(1_000) as u32;
         differences(before, &after, now, |group, notice| listeners.tell(group, &notice));
         *before = after;
     }

@@ -957,7 +957,8 @@ impl Row {
             (Self::Address(a), Self::Address(b)) => (a.index, a.ip, a.prefix) == (b.index, b.ip, b.prefix),
             (Self::Route(a), Self::Route(b)) => {
                 (a.table, a.to, a.len, a.metric) == (b.table, b.to, b.len, b.metric)
-                    && (a.kind, a.gateway, a.index) == (b.kind, b.gateway, b.index)
+                    // A router and an address by hand can both have a prefix.
+                    && (a.kind, a.gateway, a.index, a.protocol) == (b.kind, b.gateway, b.index, b.protocol)
             }
             (Self::Neighbor(a), Self::Neighbor(b)) => (a.index, a.ip) == (b.index, b.ip),
             _ => false,
