@@ -225,6 +225,10 @@ pub mod nd_timer {
         }
     }
 }
+/// Nobody listens on rtnetlink(7)'s groups here.
+pub mod notices {
+    pub fn changed() {}
+}
 /// The MTU SIOCSIFMTU set.
 pub static MTU: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(1500);
 /// Set while `lo` is down.

@@ -20,6 +20,14 @@ mod net {
         pub fn set_temporary(setting: i32) {
             TEMPORARY.store(setting, std::sync::atomic::Ordering::Relaxed);
         }
+        pub struct Trust {
+            pub accept_ra: u8,
+            pub autoconf: bool,
+        }
+        pub static TRUST: std::sync::Mutex<Trust> = std::sync::Mutex::new(Trust { accept_ra: 1, autoconf: true });
+        pub fn set_trust(change: impl FnOnce(&mut Trust)) {
+            change(&mut TRUST.lock().unwrap());
+        }
     }
 }
 mod fs {
@@ -211,8 +219,8 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
     assert_eq!(
         writable,
         [
-            "ctrl-alt-del", "domainname", "hostname", "ping_group_range", "printk", "stable_secret",
-            "use_tempaddr", "use_tempaddr"
+            "accept_ra", "accept_ra", "accept_ra", "autoconf", "autoconf", "autoconf", "ctrl-alt-del", "domainname",
+            "hostname", "ping_group_range", "printk", "stable_secret", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]
     );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
@@ -238,6 +246,21 @@ fn temporary_addresses_are_a_number_only_root_sets() {
     assert_eq!((write(b"yes"), write(b""), now()), (Err(errno::EINVAL as u64), Err(errno::EINVAL as u64), 0));
     write(b"2\n").unwrap();
     assert_eq!(now(), 2);
+}
+
+/// networking/ip-sysctl: what ifup(8) sets by the interface's name.
+#[test]
+fn an_interface_has_a_say_on_advertisements() {
+    let node = |name: &str| *Sys::ALL.iter().find(|n| n.path() == format!("/proc/sys/net/ipv6/conf/eth0/{name}")).unwrap();
+    let write = |name: &str, text: &[u8]| node(name).write(&AtomicU64::new(0), text);
+    ROOT.set(false);
+    assert_eq!(write("accept_ra", b"0"), Err(errno::EPERM as u64));
+    ROOT.set(true);
+    assert_eq!(write("accept_ra", b"3"), Err(errno::EINVAL as u64));
+    write("accept_ra", b"2\n").unwrap();
+    write("autoconf", b"0").unwrap();
+    let trust = net::inet6::TRUST.lock().unwrap();
+    assert_eq!((trust.accept_ra, trust.autoconf), (2, false));
 }
 
 /// icmp(7): two group ids, inclusive. The refusals are those Linux gave.

@@ -15,6 +15,10 @@ pub mod arp;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/net/ethernet.rs"]
 pub mod ethernet;
+/// Nobody listens on rtnetlink(7)'s groups here.
+mod notices {
+    pub fn changed() {}
+}
 
 // The kernel uses the rest of these from its packet paths and ioctls.
 #[allow(dead_code)]

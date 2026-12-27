@@ -8,9 +8,10 @@
 
 use alloc::vec::Vec;
 
-use super::interface::{Name, IFNAMSIZ};
+use super::interface::{self, Name, IFNAMSIZ};
 use super::ip::Ip;
 use super::ipv6;
+use super::router6::BY_ROUTER;
 use crate::syscall::errno::{EINVAL, ENOBUFS, EOPNOTSUPP};
 
 pub const AF_INET: u8 = 2;
@@ -55,6 +56,17 @@ const REFUSAL_TEXT: u16 = 1;
 /// The datagrams of an answer have no more than this, unless one message does,
 /// so that a reader with a page to read into loses none.
 const DATAGRAM: usize = 4096;
+
+/// rtnetlink(7)'s groups (`enum rtnetlink_groups`), by their numbers. A socket
+/// may join the others up to `GROUPS`, which are of things this host does not
+/// have, or does not tell of.
+const GROUP_LINK: u32 = 1;
+const GROUP_NEIGHBOR: u32 = 3;
+const GROUP_IPV4_ADDRESS: u32 = 5;
+const GROUP_IPV4_ROUTE: u32 = 7;
+const GROUP_IPV6_ADDRESS: u32 = 9;
+const GROUP_IPV6_ROUTE: u32 = 11;
+pub const GROUPS: u32 = 39;
 
 fn aligned(len: usize) -> usize {
     len.next_multiple_of(4)
@@ -107,7 +119,12 @@ impl<'a> Request<'a> {
     /// Whether it asks for all there is of its kind. A change has flags of its
     /// own with the same numbers.
     pub fn dumps(&self) -> bool {
-        self.kind & 3 == GET_LINK & 3 && self.flags & DUMP != 0
+        self.lists() && self.flags & DUMP != 0
+    }
+
+    /// Whether it asks for something, and changes nothing.
+    pub fn lists(&self) -> bool {
+        self.kind & 3 == GET_LINK & 3
     }
 }
 
@@ -123,6 +140,21 @@ pub fn requests(data: &[u8]) -> impl Iterator<Item = Request<'_>> {
         Some(request)
     };
     core::iter::from_fn(next).filter(|request| request.flags & REQUEST != 0 && request.kind >= NLMSG_MIN_TYPE)
+}
+
+/// What a message from here is about: a request, or a change.
+#[derive(Clone, Copy)]
+pub struct To {
+    sequence: u32,
+    flags: u16,
+    /// Of something that is gone.
+    deleted: bool,
+}
+
+impl From<&Request<'_>> for To {
+    fn from(request: &Request) -> Self {
+        Self { sequence: request.sequence, flags: if request.dumps() { MULTI } else { 0 }, deleted: false }
+    }
 }
 
 /// The attributes after a message's own header.
@@ -301,9 +333,11 @@ impl Answer {
         self.failed
     }
 
-    fn message(&mut self, to: &Request, kind: u16, flags: u16, write: impl FnOnce(&mut Writer)) {
+    fn message(&mut self, to: impl Into<To>, kind: u16, flags: u16, write: impl FnOnce(&mut Writer)) {
         let mut message = Writer { bytes: Vec::new(), failed: self.failed };
-        let flags = flags | if to.dumps() { MULTI } else { 0 };
+        let to = to.into();
+        // The kinds that remove follow the ones that add.
+        let (kind, flags) = (kind + u16::from(to.deleted), flags | to.flags);
         for part in [&[0; 4][..], &kind.to_ne_bytes(), &flags.to_ne_bytes(), &to.sequence.to_ne_bytes()] {
             message.put(part);
         }
@@ -443,9 +477,10 @@ impl LinkRequest {
 }
 
 /// A link as it is listed.
-pub struct LinkRow<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkRow {
     pub index: i32,
-    pub name: &'a [u8],
+    pub name: Name,
     pub loopback: bool,
     pub flags: u32,
     pub mtu: u32,
@@ -455,19 +490,19 @@ pub struct LinkRow<'a> {
     pub carrier: bool,
     pub state: u8,
     /// The first of `struct rtnl_link_stats64`.
-    pub statistics: Option<&'a [u64]>,
+    pub statistics: Option<[u64; 18]>,
 }
 
-impl LinkRow<'_> {
-    pub fn write(&self, answer: &mut Answer, request: &Request) {
-        answer.message(request, NEW_LINK, 0, |m| {
+impl LinkRow {
+    pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
+        answer.message(to, NEW_LINK, 0, |m| {
             let hardware = if self.loopback { ARPHRD_LOOPBACK } else { ARPHRD_ETHER };
             m.put(&[0; 2]);
             m.put(&hardware.to_ne_bytes());
             for part in [self.index as u32, self.flags, 0] {
                 m.put(&part.to_ne_bytes());
             }
-            m.text(IFLA_IFNAME, self.name);
+            m.text(IFLA_IFNAME, interface::text(&self.name));
             // Output goes straight to the device's own ring.
             m.number(IFLA_TXQLEN, 0);
             m.attribute(IFLA_OPERSTATE, &[self.state]);
@@ -583,22 +618,23 @@ impl AddressRequest {
 }
 
 /// An address as it is listed.
-pub struct AddressRow<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressRow {
     pub index: i32,
     pub ip: Ip,
     pub prefix: u8,
     pub scope: u8,
     pub flags: u32,
-    pub label: Option<&'a [u8]>,
+    pub label: Option<Name>,
     pub broadcast: Option<Ip>,
     /// The seconds left.
     pub preferred: u32,
     pub valid: u32,
 }
 
-impl AddressRow<'_> {
-    pub fn write(&self, answer: &mut Answer, request: &Request) {
-        answer.message(request, NEW_ADDRESS, 0, |m| {
+impl AddressRow {
+    pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
+        answer.message(to, NEW_ADDRESS, 0, |m| {
             let (_, _, family) = octets(&self.ip);
             m.put(&[family, self.prefix, self.flags as u8, self.scope]);
             m.put(&self.index.to_ne_bytes());
@@ -609,8 +645,8 @@ impl AddressRow<'_> {
             if let Some(broadcast) = &self.broadcast {
                 m.ip(IFA_BROADCAST, broadcast);
             }
-            if let Some(label) = self.label {
-                m.text(IFA_LABEL, label);
+            if let Some(label) = &self.label {
+                m.text(IFA_LABEL, interface::text(label));
             }
             m.number(IFA_FLAGS, self.flags);
             let mut times = [0; 16];
@@ -764,7 +800,7 @@ pub fn wants_cached(request: &Request) -> bool {
 }
 
 /// A route as it is listed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouteRow {
     pub to: Ip,
     pub len: u8,
@@ -787,8 +823,8 @@ pub struct RouteRow {
 }
 
 impl RouteRow {
-    pub fn write(&self, answer: &mut Answer, request: &Request) {
-        answer.message(request, NEW_ROUTE, 0, |m| {
+    pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
+        answer.message(to, NEW_ROUTE, 0, |m| {
             let (_, _, family) = octets(&self.to);
             m.put(&[family, self.len, 0, 0, self.table as u8, self.protocol, self.scope, self.kind]);
             let flags = [(self.looked_up, RTM_F_CLONED), (self.on_link, RTNH_F_ONLINK)];
@@ -864,6 +900,7 @@ pub fn wants_proxies(request: &Request) -> bool {
 }
 
 /// A neighbor as it is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NeighborRow {
     pub index: i32,
     pub ip: Ip,
@@ -873,8 +910,8 @@ pub struct NeighborRow {
 }
 
 impl NeighborRow {
-    pub fn write(&self, answer: &mut Answer, request: &Request) {
-        answer.message(request, NEW_NEIGHBOR, 0, |m| {
+    pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
+        answer.message(to, NEW_NEIGHBOR, 0, |m| {
             let (_, _, family) = octets(&self.ip);
             m.put(&[family, 0, 0, 0]);
             m.put(&self.index.to_ne_bytes());
@@ -885,5 +922,94 @@ impl NeighborRow {
                 m.attribute(NDA_LLADDR, mac);
             }
         });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Notices
+
+/// Anything that is listed, with its times in seconds from the same moment as
+/// the others'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Link(LinkRow),
+    Address(AddressRow),
+    Route(RouteRow),
+    Neighbor(NeighborRow),
+}
+
+impl Row {
+    /// The group that is told of its changes.
+    fn group(&self) -> u32 {
+        let of = |ip: &Ip, four, six| if ip.is_v4() { four } else { six };
+        match self {
+            Self::Link(_) => GROUP_LINK,
+            Self::Address(row) => of(&row.ip, GROUP_IPV4_ADDRESS, GROUP_IPV6_ADDRESS),
+            Self::Route(row) => of(&row.to, GROUP_IPV4_ROUTE, GROUP_IPV6_ROUTE),
+            Self::Neighbor(_) => GROUP_NEIGHBOR,
+        }
+    }
+
+    /// Whether `other` is the same thing, at another time.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Link(a), Self::Link(b)) => a.index == b.index,
+            (Self::Address(a), Self::Address(b)) => (a.index, a.ip, a.prefix) == (b.index, b.ip, b.prefix),
+            (Self::Route(a), Self::Route(b)) => {
+                (a.table, a.to, a.len, a.metric) == (b.table, b.to, b.len, b.metric)
+                    && (a.kind, a.gateway, a.index) == (b.kind, b.gateway, b.index)
+            }
+            (Self::Neighbor(a), Self::Neighbor(b)) => (a.index, a.ip) == (b.index, b.ip),
+            _ => false,
+        }
+    }
+
+    /// Whether nothing worth telling became of it. A router that renews its
+    /// route says nothing new.
+    fn stays(&self, after: &Self) -> bool {
+        let told = |row: &Self| match *row {
+            Self::Route(row) if row.protocol == BY_ROUTER => Self::Route(RouteRow { expires: None, ..row }),
+            row => row,
+        };
+        told(self) == told(after)
+    }
+
+    /// The row whose times count from `now`, in seconds.
+    fn from(self, now: u32) -> Self {
+        let left = |time: u32| if time == FOREVER { FOREVER } else { time.saturating_sub(now) };
+        match self {
+            Self::Address(row) => Self::Address(AddressRow { preferred: left(row.preferred), valid: left(row.valid), ..row }),
+            Self::Route(row) => Self::Route(RouteRow { expires: row.expires.map(left), ..row }),
+            row => row,
+        }
+    }
+
+    /// The message that tells of it at `now`.
+    fn notice(self, now: u32, deleted: bool) -> Result<Vec<u8>, i32> {
+        let (mut answer, to) = (Answer::new(0, usize::MAX), To { sequence: 0, flags: 0, deleted });
+        match self.from(now) {
+            Self::Link(row) => row.write(&mut answer, to),
+            Self::Address(row) => row.write(&mut answer, to),
+            Self::Route(row) => row.write(&mut answer, to),
+            Self::Neighbor(row) => row.write(&mut answer, to),
+        }
+        answer.finish()?.pop().ok_or(ENOBUFS)
+    }
+}
+
+/// Tell with `tell` what became of `before` until `after`, two lists whose
+/// times count from 0, at `now`: a group, and the message for it. The kinds
+/// come in the order of `Row`, and what is gone before what is new.
+pub fn differences(before: &[Row], after: &[Row], now: u32, mut tell: impl FnMut(u32, Result<Vec<u8>, i32>)) {
+    for kind in [0, 1, 2, 3] {
+        let of = |row: &&Row| kind == match row { Row::Link(_) => 0, Row::Address(_) => 1, Row::Route(_) => 2, Row::Neighbor(_) => 3 };
+        for old in before.iter().filter(of).filter(|old| !after.iter().any(|new| new.is(old))) {
+            tell(old.group(), old.notice(now, true));
+        }
+        for new in after.iter().filter(of) {
+            if !before.iter().any(|old| old.is(new) && old.stays(new)) {
+                tell(new.group(), new.notice(now, false));
+            }
+        }
     }
 }

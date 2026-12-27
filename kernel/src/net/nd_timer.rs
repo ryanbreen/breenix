@@ -1,9 +1,10 @@
 //! `kndiscd`, the thread that runs neighbor discovery's timers
-//! (`net/inet6.rs`): it sleeps until the next one is due.
+//! (`net/inet6.rs`) and tells who listens what changed (`net/notices.rs`): it
+//! sleeps until the next timer is due, or something changed.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::inet6;
+use super::{inet6, notices};
 use crate::task::park::{self, WaitMode};
 use crate::task::waitqueue::WaitQueue;
 
@@ -47,6 +48,7 @@ fn run() {
         // between the pass below and the store after it is not lost.
         SLEEPS_UNTIL_MS.store(u64::MAX, Ordering::Release);
         let due = inet6::run_due();
+        notices::tell();
         SLEEPS_UNTIL_MS.store(due.unwrap_or(u64::MAX), Ordering::Release);
         let _ = park::wait(
             &WORK,

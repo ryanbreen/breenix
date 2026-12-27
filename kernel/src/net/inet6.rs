@@ -19,12 +19,12 @@ use super::icmpv6::{self, Quote};
 use super::interface::{Link, LOOPBACK_MTU};
 use super::ipv4::Handled;
 use super::ipv6::{self, Addr, Ipv6Packet, Marks, Payload};
-use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary};
+use super::ndisc::{self, Action, Ndisc, Own, Sent, Status, Temporary, Trust};
 use super::own6::{self, ADDRESSES};
 use super::packet::{Fragments, Head};
 use super::router6::{self, Hop, Route};
 use super::domain::Domain;
-use super::{dhcp, dhcp6, ethernet, mld, nd_timer, pmtu, tcp, udp, BatchError, TxError};
+use super::{dhcp, dhcp6, ethernet, mld, nd_timer, notices, pmtu, tcp, udp, BatchError, TxError};
 use crate::socket::icmp6::Watchers;
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{ENOENT, ENOMEM};
@@ -279,9 +279,11 @@ pub fn refresh() {
     pump();
 }
 
-/// Do what neighbor discovery has due, and have the thread do the rest.
+/// Do what neighbor discovery has due after a change, and have the thread do
+/// the rest.
 pub fn pump() {
     nd_timer::note(run_due());
+    notices::changed();
 }
 
 /// Do what neighbor discovery has due, and give up on packets whose fragments
@@ -985,6 +987,21 @@ pub fn temporary() -> Temporary {
 
 pub fn set_temporary(temporary: Temporary) {
     with_nd(|nd| nd.set_temporary(temporary));
+    pump();
+}
+
+/// What `eth0` does with a router's advertisement.
+pub fn trust() -> Trust {
+    with_nd(|nd| nd.trust())
+}
+
+pub fn set_trust(change: impl FnOnce(&mut Trust)) {
+    let now = now_ms();
+    with_nd(|nd| {
+        let mut trust = nd.trust();
+        change(&mut trust);
+        nd.set_trust(trust, now);
+    });
     pump();
 }
 

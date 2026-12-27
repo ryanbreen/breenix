@@ -41,6 +41,7 @@ mod nd_timer;
 mod ndisc;
 pub mod netdevice;
 pub mod netlink;
+pub mod notices;
 mod own6;
 pub(crate) mod packet;
 pub mod pmtu;
@@ -401,13 +402,16 @@ fn configure_static(config: &StaticConfig) {
 /// stopped meanwhile: the administrator released it or set an address.
 /// `link_returned` brings back the lease's routes, those deleted by hand too.
 pub(crate) fn configure_lease(lease: Option<&dhcp::Lease>, link_returned: bool) -> bool {
-    let _guard = net_lock_guard();
+    let guard = net_lock_guard();
     let mut table = INTERFACES.lock();
     match lease {
         Some(_) if dhcp::held() => return false,
         Some(lease) => table.set_lease(lease.configuration(), link_returned),
         None => table.clear_lease(),
     }
+    drop(table);
+    drop(guard);
+    notices::changed();
     true
 }
 

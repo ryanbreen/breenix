@@ -84,7 +84,15 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
             let key = crate::net::inet6::key().ok_or(crate::syscall::errno::EIO)?;
             line!(core::net::Ipv6Addr::from(key))
         }
-        Sys::TemporaryDefault | Sys::TemporaryAll => line!(crate::net::inet6::temporary() as u8),
+        Sys::TemporaryDefault | Sys::TemporaryAll | Sys::TemporaryEthernet => {
+            line!(crate::net::inet6::temporary() as u8)
+        }
+        Sys::AcceptRaDefault | Sys::AcceptRaAll | Sys::AcceptRaEthernet => {
+            line!(crate::net::inet6::trust().accept_ra)
+        }
+        Sys::AutoconfDefault | Sys::AutoconfAll | Sys::AutoconfEthernet => {
+            line!(u8::from(crate::net::inet6::trust().autoconf))
+        }
         // admin-guide/sysctl/vm: percentage of dirtyable memory.
         Sys::DirtyRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).limit),
         Sys::Root
@@ -98,6 +106,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         | Sys::Ipv6Conf
         | Sys::Ipv6Default
         | Sys::Ipv6All
+        | Sys::Ipv6Ethernet
         | Sys::Vm => return super::listing(Sys::children(node.path()).map(Sys::name)),
     }?;
     Ok(value.into_bytes())

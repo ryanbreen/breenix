@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, Name};
 use super::netdevice::{self, Change, Device};
-use super::{arp, config_rows, counters, dhcp, inet6, ipv6, tcp};
+use super::{arp, config_rows, counters, dhcp, inet6, ipv6, notices, tcp};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -55,6 +55,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         Change::Up => inet6::refresh(),
         Change::None => {}
     }
+    notices::changed();
     Ok(())
 }
 
@@ -81,13 +82,13 @@ pub fn route(
     let device = device();
     let link = name.map(|name| link_named(name, &device)).transpose()?;
     let request = netdevice::route_request(entry, link)?;
-    let _guard = super::net_lock_guard();
-    let mut table = super::INTERFACES.lock();
-    if add {
-        table.add_route(&request)
-    } else {
-        table.delete_route(&request)
-    }
+    let result = {
+        let _guard = super::net_lock_guard();
+        let mut table = super::INTERFACES.lock();
+        if add { table.add_route(&request) } else { table.delete_route(&request) }
+    };
+    notices::changed();
+    result
 }
 
 /// Read, set, or delete an ARP cache entry (arp(7)).
@@ -106,6 +107,7 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
         }
         netdevice::SIOCDARP => {
             if on_ethernet && arp::remove(&ask.ip) {
+                notices::changed();
                 Ok(())
             } else {
                 Err(ENXIO)
@@ -132,6 +134,7 @@ pub fn set_neighbor(ip: &[u8; 4], mac: &[u8; 6], permanent: bool) -> Result<(), 
         return Err(ENETUNREACH);
     }
     arp::set(ip, mac, permanent)?;
+    notices::changed();
     super::flush_arp_pending_packets(ip, mac);
     Ok(())
 }

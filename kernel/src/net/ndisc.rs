@@ -196,6 +196,17 @@ pub const NUD_DELAY: u16 = 0x08;
 pub const NUD_PROBE: u16 = 0x10;
 pub const NUD_PERMANENT: u16 = 0x80;
 
+/// What a host does with a router's advertisement, by the settings of
+/// networking/ip-sysctl with these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trust {
+    /// 0 is to pass over them. This host forwards nothing, so 1 and 2, of which
+    /// the second counts on a router too, are the same.
+    pub accept_ra: u8,
+    /// Whether to make addresses under the prefixes in them.
+    pub autoconf: bool,
+}
+
 struct Neighbor {
     addr: Addr,
     /// Meaningful outside `Incomplete`.
@@ -260,6 +271,7 @@ pub struct Ndisc {
     /// The key of addresses made from prefixes.
     key: Option<[u8; 16]>,
     temporary: Temporary,
+    trust: Trust,
     neighbors: [Option<Neighbor>; NEIGHBORS],
     /// Packets sent so far, which orders the neighbors' uses: many can fall in
     /// one millisecond.
@@ -308,6 +320,7 @@ impl Ndisc {
             groups: Listener::new(),
             key: None,
             temporary: Temporary::Off,
+            trust: Trust { accept_ra: 1, autoconf: true },
             neighbors: [const { None }; NEIGHBORS],
             sends: 0,
         }
@@ -367,9 +380,28 @@ impl Ndisc {
         if let Some(interface) = self.interface.as_mut().filter(|interface| interface.maker.key != key) {
             interface.maker.key = key;
             self.own.forget_made();
-            if self.settled() {
-                self.routes.solicit(now, 0);
-            }
+            self.ask_routers(now, 0);
+        }
+    }
+
+    /// Ask for a router, once there is an address to ask from.
+    fn ask_routers(&mut self, now: u64, random: u64) {
+        if self.settled() && self.trust.accept_ra != 0 {
+            self.routes.solicit(now, random);
+        }
+    }
+
+    pub fn trust(&self) -> Trust {
+        self.trust
+    }
+
+    /// What earlier advertisements said stays until its time is over.
+    pub fn set_trust(&mut self, trust: Trust, now: u64) {
+        let before = core::mem::replace(&mut self.trust, trust);
+        if trust.accept_ra == 0 {
+            self.routes.stop_soliciting();
+        } else if before.accept_ra == 0 || trust.autoconf && !before.autoconf {
+            self.ask_routers(now, 0);
         }
     }
 
@@ -642,7 +674,7 @@ impl Ndisc {
     /// Handle `message`, a router's advertisement in `ip`. `random` makes the
     /// probes of new addresses.
     pub fn router_advertised(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64, random: [u64; 2]) {
-        if !self.settled() {
+        if !self.settled() || self.trust.accept_ra == 0 {
             return;
         }
         let Some(said) = self.routes.advertised(ip, message, now) else {
@@ -663,7 +695,7 @@ impl Ndisc {
         }
         // Every host on the link got the message, so the probes are spread.
         let due = now + random[1] % MAX_SOLICITATION_DELAY_MS;
-        for (at, (prefix, lifetimes)) in said.made_under().enumerate() {
+        for (at, (prefix, lifetimes)) in said.made_under().filter(|_| self.trust.autoconf).enumerate() {
             let [_, _, nonce @ ..] = random[0].wrapping_add(at as u64).to_be_bytes();
             self.own.renew(&prefix, lifetimes, &interface.maker, now, due, nonce);
         }
@@ -814,7 +846,7 @@ impl Ndisc {
             self.own.make_temporary(&maker, now);
         }
         if !settled && self.settled() {
-            self.routes.solicit(now, spread);
+            self.ask_routers(now, spread);
             self.groups.restate(now);
         }
         if self.routes.soliciting().is_some_and(|at| now >= at) {

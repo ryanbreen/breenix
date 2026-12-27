@@ -402,6 +402,11 @@ impl Routes {
         self.interval = FIRST_INTERVAL_MS + random % (FIRST_INTERVAL_MS / 10);
     }
 
+    /// Ask no more.
+    pub fn stop_soliciting(&mut self) {
+        self.solicit_at = None;
+    }
+
     pub fn soliciting(&self) -> Option<u64> {
         self.solicit_at
     }

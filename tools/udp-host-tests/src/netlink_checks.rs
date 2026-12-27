@@ -173,6 +173,67 @@ fn a_listed_route_is_read_back_as_the_one_to_delete() {
     assert_eq!(RouteRequest::read(&only(&back)).unwrap_err().errno, 95);
 }
 
+/// rtnetlink(7)'s groups: what is gone, what is new, and what became different,
+/// each once, with the time that is left. A router that renews says nothing new
+/// of its route, but the addresses under its prefix last longer.
+#[test]
+fn listeners_hear_the_difference() {
+    let route = |last: u16, protocol, expires| {
+        let to = Ip::from(addr(&format!("2001:db8:{last}::")));
+        Row::Route(RouteRow {
+            to,
+            len: 48,
+            kind: 1,
+            table: 254,
+            protocol,
+            scope: 0,
+            gateway: None,
+            index: Some(2),
+            metric: Some(1024),
+            source: None,
+            expires,
+            preference: None,
+            on_link: false,
+            looked_up: false,
+        })
+    };
+    let address = |ip: Ip, valid| {
+        let label = None;
+        Row::Address(AddressRow { index: 2, ip, prefix: 24, scope: 0, flags: 0, label, broadcast: None, preferred: FOREVER, valid })
+    };
+    let neighbor = |last, state| {
+        let ip = Ip::from([192, 0, 2, last]);
+        Row::Neighbor(NeighborRow { index: 2, ip, mac: Some([2; 6]), state, router: false })
+    };
+    let (four, six) = (Ip::from([192, 0, 2, 9]), Ip::from(addr("2001:db8::9")));
+    let told = |before: &[Row], after: &[Row]| {
+        let mut all = Vec::new();
+        differences(before, after, 100, |group, notice| all.push((group, notice.unwrap())));
+        all
+    };
+    let kinds = |all: &[(u32, Vec<u8>)]| -> Vec<(u32, u16)> {
+        all.iter().map(|(group, notice)| (*group, u16::from_ne_bytes([notice[4], notice[5]]))).collect()
+    };
+    // 9 is of a router, and 3 is by hand.
+    let before = [address(four, FOREVER), address(six, 130), route(1, 9, Some(150)), route(2, 3, Some(150)), neighbor(1, 2), neighbor(2, 2)];
+    assert!(told(&before, &before).is_empty());
+    let after = [address(six, 160), route(1, 9, Some(900)), route(2, 3, Some(900)), route(3, 3, None), neighbor(2, 4)];
+    let all = told(&before, &after);
+    assert_eq!(kinds(&all), [
+        (5, DELETE_ADDRESS),
+        (9, NEW_ADDRESS),
+        (11, NEW_ROUTE),
+        (11, NEW_ROUTE),
+        (3, DELETE_NEIGHBOR),
+        (3, NEW_NEIGHBOR),
+    ]);
+    // IFA_CACHEINFO is attribute 6: the preferred and the valid time.
+    let cache = all[1].1.windows(4).position(|at| at == [20, 0, 6, 0]).unwrap() + 4;
+    assert_eq!((word(&all[1].1, cache), word(&all[1].1, cache + 4)), (-1, 60));
+    // Nobody asked: no sequence number and no port.
+    assert!(all.iter().all(|(_, notice)| word(notice, 0) as usize == notice.len() && notice[8..16] == [0; 8]));
+}
+
 #[test]
 fn answers_say_what_became_of_each_request() {
     let delete = message(DELETE_ROUTE, REQUEST | ACK, &[10, 0, 0, 0, 254, 0, 0, 0, 0, 0, 0, 0], &[(16, &[0; 4])]);
@@ -200,7 +261,7 @@ fn answers_say_what_became_of_each_request() {
                 prefix: 24,
                 scope: SCOPE_GLOBAL,
                 flags: 0,
-                label: Some(b"eth0"),
+                label: Some(*b"eth0\0\0\0\0\0\0\0\0\0\0\0\0"),
                 broadcast: None,
                 preferred: FOREVER,
                 valid: 9,

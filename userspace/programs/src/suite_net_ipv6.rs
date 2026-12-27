@@ -1,11 +1,12 @@
 //! IPv6 on `lo` and on `eth0`'s link, for the users suite: ICMPv6 echo through
 //! the datagram ICMP socket (icmp(7), ipv6(7)), UDP and TCP over `::1`, sockets
 //! that serve both kinds of address, the link-local address and its duplicate
-//! address detection (RFC 4862), neighbor discovery (RFC 4861), and what is a
-//! stub. Numbers and layouts are the libc crate's.
+//! address detection (RFC 4862), neighbor discovery (RFC 4861), and raw sockets
+//! and groups (RFC 3542, RFC 3493). Numbers and layouts are the libc crate's.
 //!
-//! What leaves the machine is neighbor discovery's: one address nobody has is
-//! asked for by its solicited-node group.
+//! What leaves the machine is neighbor discovery's, where one address nobody
+//! has is asked for by its solicited-node group, and the reports of one group
+//! joined and left (RFC 3810).
 use super::suite_net_needs::{link_addr, own_mac, read, Fd, AF_PACKET, ETHERNET, LOOPBACK, SOCK_DGRAM, SOCK_RAW};
 use super::suite_net_raw::with_ping_groups;
 use super::{as_user, ok, refused, sc, want, A, B, UA};
@@ -20,18 +21,20 @@ const AF_INET6: u64 = 10;
 const ICMPV6: u64 = 58;
 const ETH_P_IPV6: u16 = 0x86dd;
 
+const EPERM: i64 = 1;
 const EACCES: i64 = 13;
 const EINVAL: i64 = 22;
-const ENOPROTOOPT: i64 = 92;
-const ESOCKTNOSUPPORT: i64 = 94;
 const EAFNOSUPPORT: i64 = 97;
 const EMSGSIZE: i64 = 90;
+const EADDRINUSE: i64 = 98;
 const EADDRNOTAVAIL: i64 = 99;
 const ENETUNREACH: i64 = 101;
 const ECONNREFUSED: i64 = 111;
 const EHOSTUNREACH: i32 = 113;
 
 const IPPROTO_IPV6: i32 = 41;
+const ICMP6_FILTER: i32 = 1;
+const IPV6_CHECKSUM: i32 = 7;
 const IPV6_UNICAST_HOPS: i32 = 16;
 const IPV6_JOIN_GROUP: i32 = 20;
 const IPV6_LEAVE_GROUP: i32 = 21;
@@ -58,6 +61,10 @@ const NAME: usize = 28;
 const LO: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 /// An interface identifier made from no hardware address, which nobody has.
 const NOBODY: [u8; 16] = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x5a, 0x67, 0x11, 0x9b, 0x3c, 0x42, 0x77, 0xe1];
+/// A group of this link that nobody else is in.
+const GROUP: [u8; 16] = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x5a, 0x67, 0x11, 0x9b];
+/// A protocol for experiments (RFC 3692).
+const EXPERIMENT: u64 = 253;
 /// A documentation address (RFC 3849).
 const GLOBAL: [u8; 16] = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
@@ -438,12 +445,43 @@ pub(super) fn dual() -> CaseResult {
     Ok(())
 }
 
-pub(super) fn stubs() -> CaseResult {
-    refused("a raw ICMPv6 socket", sc(nr::SOCKET, &[AF_INET6, SOCK_RAW, ICMPV6]), ESOCKTNOSUPPORT)?;
-    let sock = Fd::socket(AF_INET6, SOCK_DGRAM, 0)?;
-    for option in [IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP] {
-        refused(&format!("setting option {option}"), sock.set(IPPROTO_IPV6, option, &[0; 20]), ENOPROTOOPT)?;
-        want(sock.get_int(IPPROTO_IPV6, option) == Err(-ENOPROTOOPT), format!("option {option} reads"))?;
+pub(super) fn raw() -> CaseResult {
+    as_user(A, || refused("a user's raw socket", sc(nr::SOCKET, &[AF_INET6, SOCK_RAW, ICMPV6]), EPERM))?;
+    let (all, some) = (Fd::socket(AF_INET6, SOCK_RAW, ICMPV6)?, Fd::socket(AF_INET6, SOCK_RAW, ICMPV6)?);
+    // A set bit keeps a type out (RFC 3542 section 3.2).
+    let mut filter = [0xff; 32];
+    filter[usize::from(ECHO_REPLY) / 32 * 4..][..4].copy_from_slice(&(!(1u32 << (ECHO_REPLY % 32))).to_ne_bytes());
+    ok("ICMP6_FILTER", some.set(ICMPV6 as i32, ICMP6_FILTER, &filter))?;
+    let to = name(LO, 0, 0);
+    ok("a raw echo request", all.sendto(&echo(b"raw"), Some(&to)))?;
+    // The first socket hears both ways, the second one the reply alone, and
+    // the kernel put the checksum in.
+    for (sock, kind) in [(&all, ECHO_REQUEST), (&all, ECHO_REPLY), (&some, ECHO_REPLY)] {
+        let got = receive(sock, "a raw message", 0, Duration::from_secs(2))?;
+        let fits = got.data[0] == kind && got.data[2..4] != [0, 0] && got.data[4..] == echo(b"raw")[4..] && got.from == to;
+        want(fits, format!("not type {kind}: {:?} from {:?}", got.data, got.from))?;
     }
+
+    // One sum is wrong and does not arrive. The sender with the option has it
+    // made right.
+    let (summed, plain) = (Fd::socket(AF_INET6, SOCK_RAW, EXPERIMENT)?, Fd::socket(AF_INET6, SOCK_RAW, EXPERIMENT)?);
+    refused("an odd offset", summed.set(IPPROTO_IPV6, IPV6_CHECKSUM, &3i32.to_ne_bytes()), EINVAL)?;
+    ok("IPV6_CHECKSUM", summed.set(IPPROTO_IPV6, IPV6_CHECKSUM, &2i32.to_ne_bytes()))?;
+    want(summed.get_int(IPPROTO_IPV6, IPV6_CHECKSUM) == Ok(2), "IPV6_CHECKSUM reads back another value")?;
+    ok("a wrong sum", plain.sendto(b"\x01\x01\x01\x01wrong", Some(&to)))?;
+    ok("a right sum", summed.sendto(b"\x01\x01\x01\x01right", Some(&to)))?;
+    let got = receive(&summed, "the summed message", 0, Duration::from_secs(2))?;
+    want(got.data[4..] == *b"right" && got.data[2..4] != [1, 1], format!("the summed message is {:?}", got.data))?;
+
+    link_local()?;
+    let mut request = GROUP.to_vec();
+    request.extend_from_slice(&ETHERNET.to_ne_bytes());
+    let listed = || read("/proc/net/igmp6").map(|text| text.contains(&hex(&GROUP)));
+    ok("joining", all.set(IPPROTO_IPV6, IPV6_JOIN_GROUP, &request))?;
+    refused("joining again", all.set(IPPROTO_IPV6, IPV6_JOIN_GROUP, &request), EADDRINUSE)?;
+    want(listed()?, "/proc/net/igmp6 does not list the group")?;
+    ok("leaving", all.set(IPPROTO_IPV6, IPV6_LEAVE_GROUP, &request))?;
+    refused("leaving again", all.set(IPPROTO_IPV6, IPV6_LEAVE_GROUP, &request), EADDRNOTAVAIL)?;
+    want(!listed()?, "/proc/net/igmp6 still lists the group")?;
     Ok(())
 }

@@ -185,6 +185,31 @@ fn a_temporary_address_ends_when_its_prefix_does() {
     inet6::set_temporary(Temporary::Off);
 }
 
+/// networking/ip-sysctl's accept_ra and autoconf, which ifup(8) sets.
+#[test]
+fn a_host_can_pass_over_routers() {
+    let _serial = serial();
+    fresh();
+    inet6::set_trust(|trust| trust.accept_ra = 0);
+    usual();
+    assert!(made().is_empty() && !inet6::reaches(&FAR, false));
+    let asked = || {
+        let frames = core::mem::take(&mut *FRAMES.lock().unwrap());
+        frames.iter().any(|(_, packet)| packet[6] == ipv6::ICMPV6 && packet[40] == 133)
+    };
+    asked();
+    (0..5).for_each(|_| after(5_000));
+    assert!(!asked(), "nor does it ask for one");
+    inet6::set_trust(|trust| (trust.accept_ra, trust.autoconf) = (1, false));
+    after(1_000);
+    assert!(asked());
+    usual();
+    assert!(made().is_empty() && inet6::reaches(&host(PREFIX, 9), true), "a router, and no address");
+    inet6::set_trust(|trust| trust.autoconf = true);
+    usual();
+    assert_eq!(made().len(), 1);
+}
+
 const ADD: Mode = Mode { create: true, exclusive: true, replace: false };
 const REPLACE: Mode = Mode { create: true, exclusive: false, replace: true };
 const CHANGE: Mode = Mode { create: false, exclusive: false, replace: true };
