@@ -571,7 +571,7 @@ impl AddressRequest {
         Ok(Self {
             index: word(fixed, 4) as i32,
             ip,
-            prefix: (far.is_some() || !ip.is_v4()).then_some(prefix),
+            prefix: (request.kind == NEW_ADDRESS || far.is_some() || !ip.is_v4()).then_some(prefix),
             scope,
             flags,
             label: attributes.name(IFA_LABEL)?,

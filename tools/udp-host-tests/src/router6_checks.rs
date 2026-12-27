@@ -8,7 +8,7 @@ use crate::errno::{EADDRNOTAVAIL, EEXIST, EHOSTUNREACH, EINVAL, ENOENT, EOPNOTSU
 use crate::net::ndisc::{self, Status, Temporary};
 use crate::net::own6::{Addresses, Lifetimes, Maker, Manual, Mode, Origin, Own, FOREVER};
 use crate::net::router6::{Hop, Route, Which};
-use crate::net::{inet6, FRAMES, NOW_MS};
+use crate::net::{inet6, FRAMES, NOW_MS, OFFLINE};
 use std::sync::atomic::Ordering;
 
 const ROUTER: Addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
@@ -135,6 +135,7 @@ fn temporary_addresses_follow_one_another() {
     // The router cannot make it last, and the next one comes before its end.
     days(30);
     assert_eq!(temporary()[0].preferred_until, first.preferred_until);
+    assert_eq!(temporary()[0].valid_until, first.valid_until);
     after(first.preferred_until - now() - 5_000);
     (0..3).for_each(|_| after(1000));
     let both = temporary();
@@ -149,13 +150,38 @@ fn temporary_addresses_follow_one_another() {
     assert!(temporary().is_empty() && made()[0].addr == lasting);
 }
 
+/// RFC 8981 section 3.4: a temporary address ends with its prefix, by the rule
+/// that the lasting one has.
+#[test]
+fn a_temporary_address_ends_when_its_prefix_does() {
+    let _serial = serial();
+    let now = || NOW_MS.load(Ordering::Relaxed);
+    let say = |valid: u32| {
+        hear(ROUTER, advert(0, 0, 9000, &[&prefix(PREFIX, 64, ON_LINK | AUTONOMOUS, valid, valid.min(HOUR))]));
+        let left: Vec<_> = made().iter().map(|own| own.valid_until - now()).collect();
+        assert_eq!(made().len(), 2);
+        [left[0], left[1]]
+    };
+    fresh();
+    usual();
+    inet6::set_temporary(Temporary::Made);
+    (0..4).for_each(|_| after(1000));
+    let hours = |hours: u64| hours * 3_600_000;
+    assert_eq!(say(3 * HOUR), [hours(3); 2]);
+    assert_eq!(say(40 * HOUR), [hours(40); 2], "and grows with it");
+    assert_eq!(say(60), [hours(2); 2], "not under two hours at once");
+    let [lasting, brief] = say(300 * HOUR);
+    assert!(lasting == hours(300) && brief < hours(48));
+    inet6::set_temporary(Temporary::Off);
+}
+
 const ADD: Mode = Mode { create: true, exclusive: true, replace: false };
 const REPLACE: Mode = Mode { create: true, exclusive: false, replace: true };
 const CHANGE: Mode = Mode { create: false, exclusive: false, replace: true };
 
 fn manual(addr: Addr, prefix: u8) -> Manual {
     let lifetimes = Lifetimes { preferred: FOREVER, valid: FOREVER };
-    Manual { addr, prefix, connects: true, probed: true, lifetimes }
+    Manual { addr, prefix, connects: true, checked: true, lifetimes }
 }
 
 fn way(dst: Addr, len: u8, to: Hop, metric: u32) -> Route {
@@ -193,15 +219,48 @@ fn addresses_are_set_and_removed_by_hand() {
     assert_eq!(inet6::remove_address(&addr, 64), Err(EADDRNOTAVAIL));
     assert_eq!(inet6::remove_address(&OWN, 64), Err(EOPNOTSUPP));
     // It outlives the link, and a router's prefix does not take its place.
-    let quiet = Manual { probed: false, ..manual(addr, 64) };
+    let quiet = Manual { checked: false, ..manual(addr, 64) };
     inet6::set_address(&quiet, ADD).unwrap();
     assert!(inet6::is_own(&addr));
     usual();
     fresh();
-    assert_eq!((made().len(), made()[0].addr, made()[0].status), (1, addr, Status::Valid), "checked on the new link");
+    assert_eq!((made().len(), made()[0].addr, made()[0].status), (1, addr, Status::Valid));
     inet6::forget_set();
     fresh();
     assert!(made().is_empty());
+}
+
+/// Two addresses with the same last bytes are each checked on the next link,
+/// and one that was set not to be is used there at once, as it was before.
+#[test]
+fn addresses_set_by_hand_come_back_with_the_link() {
+    let _serial = serial();
+    fresh();
+    let [first, second, quiet] = [1, 2, 3].map(|net| host([0x20, 1, 0x0d, 0xb8, 0, net, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1));
+    for addr in [first, second] {
+        inet6::set_address(&manual(addr, 64), ADD).unwrap();
+    }
+    inet6::set_address(&Manual { checked: false, ..manual(quiet, 64) }, ADD).unwrap();
+    OFFLINE.store(true, Ordering::Relaxed);
+    inet6::refresh();
+    OFFLINE.store(false, Ordering::Relaxed);
+    inet6::refresh();
+    assert_eq!([first, second, quiet].map(|addr| inet6::is_own(&addr)), [false, false, true]);
+    frames();
+    after(1000);
+    let probed = |addr: Addr| frames().iter().filter(|(_, sent)| sent[40] == 135 && sent[48..64] == addr).count();
+    assert_eq!(probed(quiet), 0);
+    after(1000);
+    assert!([first, second, quiet].iter().all(inet6::is_own));
+    // It is shown, and a later word on the address changes it.
+    let nodad = |addr| {
+        let own = made().into_iter().find(|own| own.addr == addr).unwrap();
+        inet6::address_flags(&own, 0) & 2 != 0
+    };
+    assert_eq!([first, quiet].map(nodad), [false, true]);
+    inet6::set_address(&manual(quiet, 64), REPLACE).unwrap();
+    assert!(!nodad(quiet) && inet6::is_own(&quiet));
+    inet6::forget_set();
 }
 
 /// Of the routes to a destination the longest prefix is taken, and then the
@@ -223,7 +282,12 @@ fn routes_are_set_and_removed_by_hand() {
     assert_eq!(hop(), Some(FAR));
     inet6::set_route(way(far, 48, Hop::Refused, 10), ADD).unwrap();
     assert_eq!((hop(), inet6::reaches(&FAR, false)), (None, false));
-    let which = |dst, len, to, metric| Which { dst, len, to, metric };
+    let which = |dst, len, to, metric| Which { dst, len, to, metric, protocol: None };
+    // Of another protocol: `way` has 3, a router 9, and an address 2.
+    let of = |dst, len, protocol| Which { protocol: Some(protocol), ..which(dst, len, None, None) };
+    for (dst, len, protocol) in [(far, 48, 4), (any, 0, 4), (PREFIX, 64, 2)] {
+        assert_eq!(inet6::remove_route(&of(dst, len, protocol)), Err(ESRCH));
+    }
     assert_eq!(inet6::remove_route(&which(far, 48, Some(Hop::Via(PEER)), None)), Err(ESRCH));
     inet6::remove_route(&which(far, 48, Some(Hop::Refused), None)).unwrap();
     inet6::remove_route(&which(far, 48, None, Some(1024))).unwrap();
@@ -246,6 +310,11 @@ fn routes_are_set_and_removed_by_hand() {
     inet6::set_route(Route { on_link: true, ..way(gone, 64, Hop::Via(FAR), 1) }, ADD).unwrap();
     assert_eq!(inet6::next_hop(&gone), Some(FAR), "or is said to be one");
     inet6::remove_route(&which(gone, 64, None, None)).unwrap();
+    let near = host(gone, 0x99);
+    inet6::set_address(&Manual { checked: false, ..manual(near, 64) }, ADD).unwrap();
+    assert_eq!(inet6::remove_route(&of(gone, 64, 3)), Err(ESRCH));
+    inet6::remove_route(&of(gone, 64, 2)).unwrap();
+    inet6::remove_address(&near, 64).unwrap();
     // They wait for the next link, and go with the interface.
     inet6::set_route(way(far, 48, Hop::Via(SECOND), 1024), ADD).unwrap();
     fresh();
@@ -271,10 +340,18 @@ fn neighbors_are_set_and_removed_by_hand() {
     let other = |n: usize| host([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], n as u8);
     let set = (1..40).take_while(|&n| inet6::set_neighbor(&other(n), mac, ndisc::NUD_PERMANENT, ADD).is_ok());
     assert_eq!(set.count(), ndisc::NEIGHBORS / 2 - 1);
+    // They outlive the link, unlike what was learned, and go when the interface
+    // is taken down.
+    inet6::set_neighbor(&other(40), mac, ndisc::NUD_REACHABLE, ADD).unwrap();
+    fresh();
+    assert_eq!(sent_to(PEER).unwrap().1, mac);
+    assert_eq!(inet6::neighbors().iter().flatten().count(), ndisc::NEIGHBORS / 2);
     inet6::set_neighbor(&PEER, PEER_MAC, ndisc::NUD_STALE, CHANGE).unwrap();
     assert_eq!(sent_to(PEER).unwrap().1, PEER_MAC);
     inet6::remove_neighbor(&PEER).unwrap();
     assert_eq!(inet6::remove_neighbor(&PEER), Err(ENOENT));
+    inet6::forget_set();
+    assert!(inet6::neighbors().iter().all(Option::is_none));
 }
 
 fn solicitations() -> Vec<Vec<u8>> {

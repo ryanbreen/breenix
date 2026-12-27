@@ -287,10 +287,15 @@ fn new_address(request: &Request) -> Result<(), Refusal> {
         if ask.scope != scope4(ip) || ask.flags & IFA_F_NOPREFIXROUTE != 0 || (ask.preferred, ask.valid) != (FOREVER, FOREVER) {
             return Err(unsupported("An IPv4 address has the scope of its kind, its network's route, and no end here"));
         }
-        return match with_table(|table| table.add_address(&address4(&ask, link, ip))) {
-            Err(EEXIST) if mode.replace && !mode.exclusive => Ok(()),
-            result => result.map_err(|errno| already(errno, "The address is there already")),
-        };
+        let address = address4(&ask, link, ip);
+        let result = with_table(|table| match table.add_address(&address) {
+            Err(EEXIST) if mode.replace && !mode.exclusive => table.replace_address(&address),
+            result => result,
+        });
+        return result.map_err(|errno| match errno {
+            EOPNOTSUPP => unsupported("An address keeps its label here"),
+            errno => already(errno, "The address is there already"),
+        });
     }
     if link != Link::Ethernet {
         return Err(unsupported("The loopback interface has ::1 alone"));
@@ -299,7 +304,7 @@ fn new_address(request: &Request) -> Result<(), Refusal> {
         addr: ask.ip.as_v6(),
         prefix: ask.prefix.unwrap_or(128),
         connects: ask.flags & IFA_F_NOPREFIXROUTE == 0,
-        probed: ask.flags & IFA_F_NODAD == 0,
+        checked: ask.flags & IFA_F_NODAD == 0,
         lifetimes: Lifetimes { preferred: lasts(ask.preferred), valid: lasts(ask.valid) },
     };
     inet6::set_address(&new, mode).map_err(|errno| already(errno, "The address is there already"))
@@ -591,7 +596,13 @@ fn delete_route(request: &Request) -> Result<(), Refusal> {
     if let Some(index) = ask.index.filter(|_| to != Some(Hop::Refused)) {
         ethernet(index)?;
     }
-    let which = router6::Which { dst: ask.to.as_v6(), len: ask.len, to, metric: ask.metric.filter(|metric| *metric != 0) };
+    let which = router6::Which {
+        dst: ask.to.as_v6(),
+        len: ask.len,
+        to,
+        metric: ask.metric.filter(|metric| *metric != 0),
+        protocol: Some(ask.protocol).filter(|protocol| *protocol != 0),
+    };
     Ok(inet6::remove_route(&which)?)
 }
 

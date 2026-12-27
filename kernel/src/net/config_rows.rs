@@ -129,6 +129,7 @@ pub fn arp_row(
 
 // The libc crate's IFA_F_* address flags (rtnetlink(7)).
 pub const IFA_F_TEMPORARY: u8 = 0x01;
+pub const IFA_F_NODAD: u8 = 0x02;
 pub const IFA_F_DADFAILED: u8 = 0x08;
 pub const IFA_F_DEPRECATED: u8 = 0x20;
 pub const IFA_F_TENTATIVE: u8 = 0x40;

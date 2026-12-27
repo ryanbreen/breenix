@@ -323,19 +323,25 @@ impl Ndisc {
         });
     }
 
-    /// The link is gone. The addresses and routes set by hand wait for the
-    /// next one.
+    /// The link is gone. The addresses, routes, and neighbors set by hand to
+    /// stay wait for the next one.
     pub fn stop(&mut self) {
         self.interface = None;
         self.own.stop();
         self.routes.stop();
-        self.neighbors = [const { None }; NEIGHBORS];
+        for slot in &mut self.neighbors {
+            match slot {
+                Some(neighbor) if neighbor.state == State::Permanent => neighbor.pending = [const { None }; PENDING],
+                _ => *slot = None,
+            }
+        }
     }
 
     /// The interface was taken down, and what was set by hand goes with it.
     pub fn forget_set(&mut self) {
         self.own.clear();
         self.routes = Routes::new();
+        self.neighbors = [const { None }; NEIGHBORS];
     }
 
     /// Make addresses with `key` from now on: those made with another go, and
@@ -423,7 +429,8 @@ impl Ndisc {
     pub fn remove_route(&mut self, which: &Which, now: u64) -> Result<(), i32> {
         self.routes.remove(which, now).or_else(|error| {
             let connects = which.to.is_none_or(|to| to == Hop::Link)
-                && which.metric.is_none_or(|metric| metric == router6::LINK_METRIC);
+                && which.metric.is_none_or(|metric| metric == router6::LINK_METRIC)
+                && which.protocol.is_none_or(|protocol| protocol == router6::BY_KERNEL);
             if connects && self.own.disconnect(&which.dst, which.len) { Ok(()) } else { Err(error) }
         })
     }

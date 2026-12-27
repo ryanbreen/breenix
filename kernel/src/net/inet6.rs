@@ -943,6 +943,7 @@ pub fn address_flags(own: &Own, now: u64) -> u32 {
     is(own.valid_until == own6::FOREVER, IFA_F_PERMANENT)
         | is(own.deprecated(now), IFA_F_DEPRECATED)
         | is(matches!(own.origin, own6::Origin::Temporary { .. }), IFA_F_TEMPORARY)
+        | is(!own.checked, IFA_F_NODAD)
         | is(own.status != Status::Valid, IFA_F_TENTATIVE)
         | is(own.status == Status::Duplicate, IFA_F_DADFAILED)
 }

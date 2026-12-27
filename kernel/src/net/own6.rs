@@ -77,6 +77,8 @@ pub struct Own {
     /// router's prefix they are only if the router says so.
     pub connects: bool,
     pub status: Status,
+    /// Whether it is checked for a duplicate on each link it comes to.
+    pub checked: bool,
     pub probe: Probe,
     /// Tells its probes from another node's (RFC 7527).
     pub nonce: [u8; 6],
@@ -97,11 +99,19 @@ impl Own {
             prefix: PREFIX,
             connects: false,
             status: Status::Tentative,
+            checked: true,
             probe: Probe::Due(due),
             nonce,
             preferred_until: FOREVER,
             valid_until: FOREVER,
             conflicts: 0,
+        }
+    }
+
+    /// Have it checked for a duplicate from `due` on, if it is at all.
+    fn check(&mut self, due: u64) {
+        if self.checked {
+            (self.status, self.probe) = (Status::Tentative, Probe::Due(due));
         }
     }
 
@@ -146,8 +156,8 @@ pub struct Manual {
     pub addr: Addr,
     pub prefix: u8,
     pub connects: bool,
-    /// Whether it is probed for a duplicate before it is used.
-    pub probed: bool,
+    /// Whether it is checked for a duplicate before it is used.
+    pub checked: bool,
     pub lifetimes: Lifetimes,
 }
 
@@ -229,6 +239,14 @@ pub struct Lifetimes {
     pub valid: u64,
 }
 
+/// When an address that had until `ends` ends, now that a router gives its
+/// prefix until `until`. A forged advertisement does not take one away within
+/// two hours (RFC 4862 section 5.5.3(e)).
+fn renewed(ends: u64, until: u64, now: u64) -> u64 {
+    let soon = now + 2 * HOUR_MS;
+    if until > soon || until > ends { until } else { ends.min(soon) }
+}
+
 /// The interface's addresses, the link-local one first.
 pub struct Addresses([Option<Own>; ADDRESSES]);
 
@@ -245,9 +263,12 @@ impl Addresses {
     /// each of which is probed on the link that is there now.
     pub fn start(&mut self, addr: Addr, due: u64, nonce: [u8; 6]) {
         self.forget_made();
-        for own in self.iter_mut() {
-            own.nonce = core::array::from_fn(|n| nonce[n] ^ own.addr[10 + n]);
-            (own.status, own.probe) = (Status::Tentative, Probe::Due(due));
+        for (at, own) in self.iter_mut().enumerate() {
+            // Another for each, whatever its address is: `probe_done` knows
+            // them by it. A duplicate changes the first byte.
+            own.nonce = nonce;
+            own.nonce[5] ^= at as u8 + 1;
+            own.check(due);
         }
         self.0[0] = Some(Own::new(addr, Origin::LinkLocal, due, nonce));
     }
@@ -257,9 +278,7 @@ impl Addresses {
     pub fn stop(&mut self) {
         self.0[0] = None;
         self.forget_made();
-        for own in self.iter_mut() {
-            (own.status, own.probe) = (Status::Tentative, Probe::Due(FOREVER));
-        }
+        self.iter_mut().for_each(|own| own.check(FOREVER));
     }
 
     /// Forget the addresses made from prefixes.
@@ -308,24 +327,17 @@ impl Addresses {
     pub fn renew(&mut self, prefix: &Addr, given: Lifetimes, maker: &Maker, now: u64, due: u64, nonce: [u8; 6]) {
         let preferred_until = now.saturating_add(given.preferred);
         let valid_until = now.saturating_add(given.valid);
-        // A temporary address lives no longer than it may, or its prefix does
-        // (RFC 8981 section 3.4).
+        // A temporary address follows its prefix as a lasting one does, and
+        // lives no longer than it may (RFC 8981 section 3.4).
         for own in self.iter_mut().filter(|own| own.made_under(prefix, true)) {
             if let Origin::Temporary { preferred_most, valid_most, .. } = own.origin {
                 own.preferred_until = preferred_until.min(preferred_most);
-                own.valid_until = own.valid_until.max(valid_until).min(valid_most);
+                own.valid_until = renewed(own.valid_until, valid_until, now).min(valid_most);
             }
         }
         if let Some(own) = self.iter_mut().find(|own| own.made_under(prefix, false)) {
             own.preferred_until = preferred_until;
-            // Section 5.5.3(e): a forged advertisement does not take an
-            // address away within two hours.
-            let soon = now + 2 * HOUR_MS;
-            if valid_until > soon || valid_until > own.valid_until {
-                own.valid_until = valid_until;
-            } else if own.valid_until > soon {
-                own.valid_until = soon;
-            }
+            own.valid_until = renewed(own.valid_until, valid_until, now);
             return;
         }
         if given.valid == 0 {
@@ -382,6 +394,8 @@ impl Addresses {
         let set = |own: Own| Own {
             origin: Origin::Manual,
             connects: new.connects,
+            status: if new.checked { own.status } else { Status::Valid },
+            checked: new.checked,
             preferred_until: now.saturating_add(preferred),
             valid_until: now.saturating_add(valid),
             ..own
@@ -400,10 +414,7 @@ impl Addresses {
         if !mode.create {
             return Err(ENOENT);
         }
-        let mut own = set(Own { prefix: new.prefix, ..Own::new(new.addr, Origin::Manual, due, nonce) });
-        if !new.probed {
-            own.status = Status::Valid;
-        }
+        let own = set(Own { prefix: new.prefix, ..Own::new(new.addr, Origin::Manual, due, nonce) });
         *self.free(|own| own.origin == Origin::Manual).ok_or(ENOBUFS)? = Some(own);
         Ok(())
     }

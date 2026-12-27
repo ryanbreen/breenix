@@ -338,6 +338,13 @@ fn addresses_are_added_beside_the_lease() {
     let config = table.config(|| 0);
     assert_eq!((config.ip_addr, config.source([192, 0, 2, 9])), (LEASE.ip, first.ip));
     assert!(config.is_local(first.ip) && config.is_broadcast([192, 0, 2, 255]));
+    // Replaced, it has another broadcast address, and keeps what is left out.
+    let other = AddressRequest { broadcast: Some([192, 0, 2, 127]), ..first };
+    table.replace_address(&other).unwrap();
+    table.replace_address(&first).unwrap();
+    let config = table.config(|| 0);
+    assert!(config.is_broadcast([192, 0, 2, 127]) && !config.is_broadcast([192, 0, 2, 255]));
+    assert_eq!(table.replace_address(&AddressRequest { label: Some(name("eth0:1")), ..first }), Err(EOPNOTSUPP));
     // Another lease takes the old one's place, and nothing else's; and one for
     // an address that was added has it.
     table.set_lease(Lease { ip: [10, 0, 2, 77], ..LEASE }, false);
@@ -370,6 +377,9 @@ fn a_route_is_refused_or_replaced_where_one_is() {
     table.set_route(&second, Present::Replaced { or_added: true }).unwrap();
     let there: Vec<_> = table.routes().iter().filter(|route| route.dst == [203, 0, 113, 0]).collect();
     assert_eq!((there.len(), there[0].gateway, there[0].protocol), (1, second.gateway, BY_HAND));
+    // One to delete can say who set it.
+    assert_eq!(table.delete_route(&RouteRequest { protocol: 4, ..second }), Err(ESRCH));
+    table.delete_route(&RouteRequest { protocol: BY_HAND, ..second }).unwrap();
 }
 
 #[test]

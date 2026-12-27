@@ -491,7 +491,7 @@ pub struct RouteRequest {
     /// Absent, it is 0 in a new route, and any in one to delete.
     pub metric: Option<u32>,
     pub link: Option<Link>,
-    /// Who sets it; 0 for `BY_HAND`.
+    /// Who sets it. 0 is `BY_HAND`, and in one to delete anybody.
     pub protocol: u8,
     /// Take the gateway for a neighbor on `link`, whatever the routes say.
     pub on_link: bool,
@@ -775,6 +775,21 @@ impl Table {
         Ok(())
     }
 
+    /// Give an address that is there the request's broadcast address. One that
+    /// is left out stays as it is. EOPNOTSUPP for another label: whose address
+    /// it is follows from that.
+    pub fn replace_address(&mut self, request: &AddressRequest) -> Result<(), i32> {
+        let place = (request.link, request.ip, request.mask.unwrap_or(ALL_ONES));
+        let at = self.addresses().iter().position(|old| (old.link, old.ip, old.mask) == place);
+        let address = &mut self.addresses.items[at.ok_or(EADDRNOTAVAIL)?];
+        if request.label.is_some_and(|name| label(&name) != address.label) {
+            return Err(EOPNOTSUPP);
+        }
+        address.broadcast = request.broadcast.unwrap_or(address.broadcast);
+        self.refresh();
+        Ok(())
+    }
+
     /// Delete an address. Returns whether it was `eth0`'s own, which takes it
     /// from DHCP.
     pub fn delete_address(&mut self, request: &AddressRequest) -> Result<bool, i32> {
@@ -939,8 +954,8 @@ impl Table {
         Ok(())
     }
 
-    /// Delete the first route the request describes; a gateway, metric, or
-    /// interface it leaves out matches any.
+    /// Delete the first route the request describes; a gateway, metric,
+    /// interface, or protocol it leaves out matches any.
     pub fn delete_route(&mut self, request: &RouteRequest) -> Result<(), i32> {
         let mask = request.mask()?;
         let at = self
@@ -952,6 +967,7 @@ impl Table {
                     && (request.gateway == ANY || route.gateway == request.gateway)
                     && request.metric.is_none_or(|metric| metric == route.metric)
                     && (request.link.is_none() || route.link == request.link)
+                    && (request.protocol == 0 || route.protocol == request.protocol)
             })
             .ok_or(ESRCH)?;
         self.routes.remove(at);

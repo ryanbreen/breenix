@@ -112,6 +112,20 @@ fn cut_long_and_random_requests_are_read_without_harm() {
     assert_eq!(AddressRequest::read(&only(&short)).unwrap_err().errno, 22);
 }
 
+/// An IPv4 address to set has the prefix of the message with IFA_LOCAL alone
+/// too. One to take away has it only beside IFA_ADDRESS.
+#[test]
+fn an_ipv4_address_has_the_prefix_of_its_message() {
+    let ip = [192, 0, 2, 7];
+    let prefix = |kind: u16, attributes: &[(u16, &[u8])]| {
+        let data = message(kind, REQUEST, &[2, 24, 0, 0, 2, 0, 0, 0], attributes);
+        AddressRequest::read(&only(&data)).unwrap().prefix
+    };
+    assert_eq!(prefix(NEW_ADDRESS, &[(2, &ip)]), Some(24));
+    assert_eq!(prefix(DELETE_ADDRESS, &[(2, &ip)]), None);
+    assert_eq!(prefix(DELETE_ADDRESS, &[(1, &ip), (2, &ip)]), Some(24));
+}
+
 /// `ip route flush` sends each route it was told of back as one to delete.
 #[test]
 fn a_listed_route_is_read_back_as_the_one_to_delete() {

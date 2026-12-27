@@ -131,13 +131,16 @@ impl Route {
     }
 }
 
-/// The routes to take away: a gateway or a metric left out matches any.
+/// The routes to take away: a gateway, a metric, or a protocol left out matches
+/// any.
 #[derive(Clone, Copy, Debug)]
 pub struct Which {
     pub dst: Addr,
     pub len: u8,
     pub to: Option<Hop>,
     pub metric: Option<u32>,
+    /// Who set it, as `Route::protocol` has it.
+    pub protocol: Option<u8>,
 }
 
 /// A router this host may send through.
@@ -321,19 +324,25 @@ impl Routes {
         Ok(())
     }
 
-    /// Take away the first route that `which` describes, whoever set it: a
-    /// router's comes back when it is told of again.
+    /// Take away the first route that `which` describes. Unless it says who set
+    /// it, that is anybody's: a router's comes back when it is told of again.
     pub fn remove(&mut self, which: &Which, now: u64) -> Result<(), i32> {
         let dst = masked(&which.dst, which.len);
-        let wants = |to: Hop, metric: u32| {
-            which.to.is_none_or(|wanted| wanted == to) && which.metric.is_none_or(|wanted| wanted == metric)
+        let wants = |to: Hop, metric: u32, protocol: u8| {
+            which.to.is_none_or(|wanted| wanted == to)
+                && which.metric.is_none_or(|wanted| wanted == metric)
+                && which.protocol.is_none_or(|wanted| wanted == protocol)
         };
-        let by_hand = |route: Route| (route.dst, route.len) == (dst, which.len) && wants(route.to, route.metric);
+        let by_hand = |route: Route| {
+            (route.dst, route.len) == (dst, which.len) && wants(route.to, route.metric, route.protocol)
+        };
         let connects = |prefix: Prefix| {
-            prefix.len == which.len && under(&dst, &prefix.addr, prefix.len) && wants(Hop::Link, LINK_METRIC)
+            prefix.len == which.len && under(&dst, &prefix.addr, prefix.len) && wants(Hop::Link, LINK_METRIC, BY_ROUTER)
         };
         let leads = |router: Router| {
-            (dst, which.len) == (ipv6::UNSPECIFIED, 0) && now < router.until && wants(Hop::Via(router.addr), ROUTER_METRIC)
+            (dst, which.len) == (ipv6::UNSPECIFIED, 0)
+                && now < router.until
+                && wants(Hop::Via(router.addr), ROUTER_METRIC, BY_ROUTER)
         };
         if let Some(slot) = self.manual.iter_mut().find(|slot| slot.is_some_and(by_hand)) {
             *slot = None;
