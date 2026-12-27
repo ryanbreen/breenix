@@ -9,6 +9,11 @@
 //! A piece has 16 cells, and only those are made again in which a thing that changed paints or painted. While somebody has
 //! things in hand, each cell that they come to keeps what lies under the lowest of them and what lies between and over them
 //! (`Lifted`), so that a move paints only the things in hand again.
+//!
+//! And what somebody only moves keeps its pixels. So a text in hand, or another thing whose pixels take long to find, is
+//! painted once, alone on the paper, as far as it shows: that is its picture (`Carried`). Where nothing else lies, a cell
+//! that it comes to takes its texels from there (`Step`), on the graphics card, and nothing about them is made again. What
+//! somebody resizes gets such a picture in each size, and shows in that size once all that is seen of it is made.
 use super::{layers, near, Area, Canvas, Cover, Drawing, Far, Id, Layer, Paint, Piece, Point, Scene, Spot, Thing, TRUE_SIZE};
 use libcollab::wire;
 use std::collections::BTreeMap;
@@ -28,6 +33,15 @@ const ALL: u16 = u16::MAX;
 /// Texels that are new: those of an area of the level, `None` for paper on which nothing lies. `before` are the ones that
 /// were there, if they are known.
 pub struct Patch { pub area: Area, pub now: Option<Canvas>, pub before: Option<Canvas> }
+/// What whoever shows the pieces does next.
+pub enum Step {
+    /// Put new texels on the pieces.
+    Paint(Patch),
+    /// Put new texels on the picture of the thing in hand.
+    Picture(Patch),
+    /// Give an area of the pieces the texels that the picture has from a place on.
+    Take(Area, Point),
+}
 
 struct Tile {
     /// Whether all of it was made once.
@@ -53,11 +67,46 @@ impl Tile {
 }
 struct Lifted { under: Canvas, after: Vec<Vec<Layer>>, now: Option<Canvas> }
 
+/// A thing in hand that was moved or resized, and the picture of it alone on the paper: the texels of the level as they would be
+/// with `thing` where it lay when this began, and nothing else.
+struct Carried {
+    id: Id,
+    thing: Arc<Thing>,
+    /// How many texels it has come since, unless its pixels fall differently on the texels there.
+    by: Option<Point>,
+    /// The pieces of the picture, and which of their cells are made, a bit for each.
+    made: BTreeMap<Point, u16>,
+}
+impl Carried {
+    /// Where it is now, if it is still the same but for its place.
+    fn at(mut self, now: &Thing, level: u8) -> Option<Self> {
+        let by = self.thing.way_to(now)?;
+        self.by = (by.0 & ((1 << level) - 1) == 0 && by.1 & ((1 << level) - 1) == 0).then_some((by.0 >> level, by.1 >> level));
+        Some(self)
+    }
+}
+/// What lies in some area beside the paper: nothing, the carried thing alone, or something else.
+#[derive(PartialEq)]
+enum Lies { Nothing, Alone, Others }
+/// The cells of an area, each with its piece and its number there.
+fn cells(a: Area) -> impl Iterator<Item = (Point, i32, i32)> {
+    let last = |at: i32, size: i32| (at + size - 1).div_euclid(CELL);
+    (a.y.div_euclid(CELL)..=last(a.y, a.h)).flat_map(move |y| (a.x.div_euclid(CELL)..=last(a.x, a.w)).map(move |x| ((x.div_euclid(CELLS), y.div_euclid(CELLS)), x.rem_euclid(CELLS), y.rem_euclid(CELLS))))
+}
+fn cell_of(at: Point, i: i32, j: i32, many: i32) -> Area { Area::new(at.0 * SIDE + i * CELL, at.1 * SIDE + j * CELL, many * CELL, CELL) }
+/// The cells of a row of a piece from the first one that is set in `of`, for as long as they are, as an area and as bits.
+fn side_by_side(at: Point, of: u16, most: i32) -> (Area, u16) {
+    let first = of.trailing_zeros() as i32;
+    let many = (first..(first / CELLS + 1) * CELLS).take_while(|n| of >> n & 1 == 1).count().min(most as usize) as i32;
+    (cell_of(at, first % CELLS, first / CELLS, many), ((1u32 << many) - 1 << first) as u16)
+}
+
 #[derive(Default)]
 pub struct Tiles {
     drawing: Drawing,
     /// The things in hand, in their order on the drawing, as they are now.
     held: Vec<(Id, Arc<Thing>)>,
+    carried: Option<Carried>,
     level: u8,
     tiles: BTreeMap<Point, Tile>,
 }
@@ -80,11 +129,13 @@ fn shown<'a>(held: &'a [(Id, Arc<Thing>)], id: Id, thing: &'a Arc<Thing>) -> &'a
 impl Tiles {
     pub fn base(&self) -> wire::Paint { self.drawing.scene.base.into() }
     /// Show a drawing with those things as they are in hand, at a level. What is made already and still true stays.
-    pub fn show(&mut self, drawing: &Drawing, held: Vec<(Id, Thing)>, level: u8) {
+    /// Returns the areas of the pieces that have texels of a new picture (`picture`) already, for it to take them over
+    /// before the next step.
+    pub fn show(&mut self, drawing: &Drawing, held: Vec<(Id, Thing)>, level: u8) -> Vec<Area> {
         let mut held: Vec<(Id, Arc<Thing>)> = held.into_iter().filter(|(id, _)| drawing.scene.find(*id).is_some()).map(|(id, thing)| (id, Arc::new(thing))).collect();
         held.sort_by_key(|(id, _)| drawing.scene.find(*id));
         held.dedup_by_key(|(id, _)| *id);
-        if level != self.level { self.tiles.clear(); self.level = level; }
+        if level != self.level { self.tiles.clear(); self.carried = None; self.level = level; }
         let (old, was) = (&self.drawing.scene, &self.held);
         let (mut things, mut areas) = (Vec::new(), Vec::new());
         if !old.changes(was, &drawing.scene, &held, &mut things, &mut areas) { self.tiles.clear(); }
@@ -96,12 +147,17 @@ impl Tiles {
             let (a, b) = (shown(was, *id, a), shown(&held, *id, b));
             if !Arc::ptr_eq(a, b) && !a.same(b) { moved.extend([a.clone(), b.clone()]); }
         }
+        let kept = self.carry(&drawing.scene, &held);
         let (from, twice) = of_level(level);
         for (thing, also_lifted) in things.iter().map(|t| (t, true)).chain(moved.iter().map(|t| (t, false))) {
             let bounds = thing.bounds();
+            // Letters say sooner where they are than what they paint there.
+            let written = thing.is_written().then(|| if from == TRUE_SIZE { thing.clone() } else { Arc::new(thing.far_off(from)) });
             for (at, tile) in &mut self.tiles {
                 let of = wide(area_of(*at), twice);
-                if near(of, from.far).touches(bounds) { tile.mark(*at, twice, &layers(thing, of, from), also_lifted); }
+                if !near(of, from.far).touches(bounds) { continue; }
+                let Some(written) = &written else { tile.mark(*at, twice, &layers(thing, of, from), also_lifted); continue };
+                for (_, i, j) in cells(area_of(*at)) { if written.reaches(wide(cell_of(*at, i, j, 1), twice)) { tile.forget(i, j, also_lifted); } }
             }
         }
         for area in areas {
@@ -112,19 +168,141 @@ impl Tiles {
             }
         }
         (self.drawing, self.held) = (drawing.clone(), held);
+        kept
+    }
+    /// Go on with the picture of the thing in hand, or begin one of a thing that was moved or resized now. Returns what the
+    /// pieces have of a new one.
+    fn carry(&mut self, scene: &Scene, held: &[(Id, Arc<Thing>)]) -> Vec<Area> {
+        let level = self.level;
+        let old = self.carried.take().filter(|_| scene.base.is_plain() && scene.base == self.drawing.scene.base);
+        self.carried = old.and_then(|old| { let now = &held.iter().find(|h| h.0 == old.id)?.1; old.at(now, level) });
+        if self.carried.is_some() || !scene.base.is_plain() { return Vec::new(); }
+        let (was, before) = (&self.held, &self.drawing.scene);
+        let new = held.iter().find_map(|(id, now)| {
+            let thing = shown(was, *id, before.thing(*id)?).clone();
+            if thing.is_light() { return None; }
+            match thing.way_to(now) {
+                Some((0, 0)) => None,
+                Some(_) => Carried { id: *id, thing, by: None, made: BTreeMap::new() }.at(now, level),
+                None => Some(Carried { id: *id, thing: now.clone(), by: Some((0, 0)), made: BTreeMap::new() }),
+            }
+        });
+        let Some(mut new) = new else { return Vec::new() };
+        if shown(held, new.id, &new.thing).same(&new.thing) { self.carried = Some(new); return Vec::new(); }
+        let mut kept = Vec::new();
+        let bounds = new.thing.bounds();
+        for (at, tile) in self.tiles.iter().filter(|(at, tile)| tile.made && self.seen_from(area_of(**at)).touches(bounds)) {
+            let mut left = !tile.stale;
+            let mut made = 0;
+            while left != 0 {
+                let (area, bits) = side_by_side(*at, left, 1);
+                left &= !bits;
+                if self.lies(before, was, new.id, area) == Lies::Alone { made |= bits; }
+            }
+            if made != 0 { new.made.insert(*at, made); }
+            while made != 0 { let (area, bits) = side_by_side(*at, made, CELLS); made &= !bits; kept.push(area); }
+        }
+        self.carried = Some(new);
+        kept
+    }
+    /// The part of the drawing that what shows in an area can lie on.
+    fn seen_from(&self, area: Area) -> Area { let (from, twice) = of_level(self.level); near(wide(area, twice), from.far) }
+    fn lies(&self, scene: &Scene, held: &[(Id, Arc<Thing>)], id: Id, area: Area) -> Lies {
+        let reach = self.seen_from(area);
+        let of_others = scene.each(reach).any(|(_, (other, ..))| !held.iter().any(|h| h.0 == *other) && *other != id) || scene.pieces(reach).next().is_some();
+        let here = |thing: &Thing| thing.bounds().touches(reach);
+        if of_others || held.iter().any(|h| h.0 != id && here(&h.1)) { return Lies::Others; }
+        if held.iter().find(|h| h.0 == id).map_or_else(|| scene.thing(id).is_some_and(|thing| here(thing)), |h| here(&h.1)) { Lies::Alone } else { Lies::Nothing }
+    }
+    /// The area of the picture that has all of the thing in hand, and how far that has come, if there is a picture.
+    pub fn picture(&self) -> Option<(Area, Option<Point>)> {
+        let carried = self.carried.as_ref()?;
+        let (b, level) = (carried.thing.bounds(), self.level);
+        let (x, y) = (b.x >> level, b.y >> level);
+        // With the paper round it that a cell has which it only touches.
+        Some((Area::new(x, y, (b.x + b.w - 1 >> level) + 1 - x, (b.y + b.h - 1 >> level) + 1 - y).wider(CELL + 8), carried.by))
+    }
+    /// Forget the pieces of the picture that nobody keeps.
+    pub fn retain_picture(&mut self, keep: impl Fn(Point) -> bool) { if let Some(carried) = &mut self.carried { carried.made.retain(|at, _| keep(*at)); } }
+    /// Do without a picture: there is no room for it.
+    pub fn put_down(&mut self) { self.carried = None; }
+    /// Make some of the picture that an area takes, if that is not there yet. `from` is where it lies there.
+    fn missing(&mut self, from: Area) -> Option<Patch> {
+        let made = &self.carried.as_ref()?.made;
+        let (piece, i, j) = cells(from).find(|(piece, i, j)| made.get(piece).is_none_or(|made| made >> (j * CELLS + i) & 1 == 0))?;
+        // It and those beside it that are needed too, or the whole piece.
+        let whole = cells(from).filter(|(of, ..)| *of == piece).count() as i32 == CELLS * CELLS;
+        let needed = cells(from).filter(|(of, x, y)| *of == piece && (whole || *y == j && *x >= i)).fold(0u16, |all, (_, x, y)| all | 1 << (y * CELLS + x));
+        let needed = needed & !made.get(&piece).copied().unwrap_or(0);
+        let (area, bits) = if needed == ALL { (area_of(piece), ALL) } else { side_by_side(piece, needed, CELLS) };
+        let patch = self.pictured(area)?;
+        *self.carried.as_mut()?.made.entry(piece).or_default() |= bits;
+        Some(patch)
+    }
+    /// Make some of the picture that a piece needs before it can show the thing in hand where and as it is now: `None` once
+    /// that is nothing. With all of it there for each piece that is seen, one frame can show all of it.
+    pub fn prepare(&mut self, at: Point) -> Option<Patch> {
+        let (id, by) = self.carried.as_ref().and_then(|carried| Some((carried.id, carried.by?)))?;
+        let mut left = self.tiles.get(&at).map_or(ALL, |tile| tile.stale);
+        while left != 0 {
+            let (area, bits, lies) = self.together(at, left, id);
+            left &= !bits;
+            if let Some(patch) = Some(area).filter(|_| lies == Lies::Alone).and_then(|area| self.missing(area.moved((-by.0, -by.1)))) { return Some(patch); }
+        }
+        None
+    }
+    /// The first cells of a piece that go at once, of those that are set: all of it, some side by side, or one.
+    fn together(&self, at: Point, of: u16, id: Id) -> (Area, u16, Lies) {
+        let lies = |(area, bits): (Area, u16)| (area, bits, self.lies(&self.drawing.scene, &self.held, id, area));
+        let one = side_by_side(at, of, 1);
+        [Some((area_of(at), ALL)).filter(|_| of == ALL), Some(side_by_side(at, of, CELLS)).filter(|row| row.1 != one.1)].into_iter().flatten()
+            .map(lies).find(|(_, _, lies)| *lies != Lies::Others).unwrap_or_else(|| lies(one))
+    }
+    /// The next step for a piece that needs no more than the picture and the paper, if there is one.
+    fn step(&mut self, at: Point) -> Option<Step> {
+        let (id, by) = self.carried.as_ref().and_then(|carried| Some((carried.id, carried.by?)))?;
+        let stale = self.tiles.get(&at)?.stale;
+        let (area, bits, lies) = self.together(at, stale, id);
+        if lies == Lies::Others { return None; }
+        let from = area.moved((-by.0, -by.1));
+        if let Some(patch) = Some(from).filter(|_| lies == Lies::Alone).and_then(|from| self.missing(from)) { return Some(Step::Picture(patch)); }
+        let tile = self.tiles.get_mut(&at)?;
+        tile.stale &= !bits;
+        tile.made = true;
+        // What was painted there last is not what is there now.
+        for (n, lifted) in &mut tile.lifted { if bits >> n & 1 == 1 { lifted.now = None; } }
+        Some(if lies == Lies::Alone { Step::Take(area, (from.x, from.y)) } else { Step::Paint(Patch { area, now: None, before: None }) })
+    }
+    /// An area of the picture.
+    fn pictured(&self, area: Area) -> Option<Patch> {
+        let (from, twice) = of_level(self.level);
+        let (of, base) = (wide(area, twice), self.drawing.scene.base);
+        let thing = &self.carried.as_ref()?.thing;
+        // Letters say sooner that they are not there.
+        let layers = if twice || thing.reaches(of) { layers(thing, of, from) } else { Vec::new() };
+        if layers.is_empty() { return Some(Patch { area, now: None, before: None }); }
+        let mut canvas = blank(area, self.level);
+        canvas.paint_rows((of.x, of.y), &super::all_rows(of), base, (0, 0));
+        for layer in layers { layer.paint(&mut canvas, (of.x, of.y)); }
+        Some(Patch { area, now: Some(if twice { canvas.halved(base.material()) } else { canvas }), before: None })
     }
     /// Whether a piece was made and is as the drawing is.
     pub fn is_ready(&self, at: Point) -> bool { self.tiles.get(&at).is_some_and(|tile| tile.stale == 0) }
     /// Forget the pieces that nobody keeps.
     pub fn retain(&mut self, keep: impl Fn(Point) -> bool) { self.tiles.retain(|at, _| keep(*at)); }
     /// Make some of what a piece lacks: `None` once that is nothing.
-    pub fn make(&mut self, at: Point) -> Option<Patch> {
+    pub fn make(&mut self, at: Point) -> Option<Step> {
+        self.tiles.entry(at).or_insert_with(|| Tile { made: false, stale: ALL, lifted: BTreeMap::new() });
+        if self.is_ready(at) { return None; }
+        self.step(at).or_else(|| self.paint(at).map(Step::Paint))
+    }
+    /// Paint some of a piece from the things that show there.
+    fn paint(&mut self, at: Point) -> Option<Patch> {
         let level = self.level;
         let (from, twice) = of_level(level);
         let scene = &self.drawing.scene;
         let whole = area_of(at);
-        let tile = self.tiles.entry(at).or_insert_with(|| Tile { made: false, stale: ALL, lifted: BTreeMap::new() });
-        if tile.stale == 0 { return None; }
+        let tile = self.tiles.get_mut(&at)?;
         let finished = |canvas: Canvas| if twice { canvas.halved(scene.base.material()) } else { canvas };
         let held: Vec<(Spot, &Arc<Thing>)> = self.held.iter().filter_map(|(id, thing)| Some((scene.find(*id)?, thing))).collect();
         let is_held = |spot: Spot| held.iter().any(|h| h.0 == spot);

@@ -7,9 +7,12 @@
 //! Where slime or lava moves, the sheet has a hole. A frame draws what moves on the `front`, the sheet over that, and what is
 //! being drawn over both, all by texels, and then shows the front in the window at the zoom that there is.
 //!
+//! What somebody moves with the Select tool keeps its pixels: a second sheet has these alone, painted once, and the pieces
+//! that it comes to take them from there with a copy on the graphics card (`scene::tiles::Step`).
+//!
 //! The pieces are made a few in each frame (`scene::tiles`), those in the middle of the view first. Until one is made, it
 //! shows as it was at the last zoom, larger or smaller than that, or as bare paper.
-use super::{canvas::{textures::Paint, Canvas, Run}, libgfx, living::{self, stacked, Fills, Kind, Living}, paint::kind, scene::{tiles::{self, Patch, Tiles, PIECES, SIDE}, Drawing, Thing}, shapes, view::{Look, View, BLOCK}, Clip, Color, Point, Surface};
+use super::{canvas::{textures::Paint, Canvas, Run}, libgfx, living::{self, stacked, Fills, Kind, Living, Stack}, paint::kind, scene::{tiles::{self, Patch, Step, Tiles, PIECES, SIDE}, Drawing, Thing}, shapes, view::{Look, View, BLOCK}, Clip, Color, Point, Surface};
 use super::cursors::overlap;
 use libcollab::wire::{Area, Id};
 use std::time::{Duration, Instant};
@@ -19,6 +22,14 @@ const STEPS: [i32; 3] = [BLOCK, 45, 32];
 /// How long a frame makes pieces: while the view moves, where the next frame must not be late, and otherwise.
 const MOVING: Duration = Duration::from_millis(5);
 const STILL: Duration = Duration::from_millis(12);
+/// The same while something is in hand, for what is drawn over it changes in every frame too.
+const HANDS: Duration = Duration::from_millis(9);
+/// So many patches go to the graphics card at once. That takes time as well.
+const LOT: usize = 16;
+/// What a frame has at least for the pieces, once the picture of the thing in hand is there.
+const LEAST: Duration = Duration::from_millis(4);
+/// How long a thing in hand has not moved when it shows exactly where it is, also from far off.
+const REST: Duration = Duration::from_millis(80);
 /// The most pixels of the front. A frame with more texels goes on it a band at a time.
 const FRONT: i32 = 2 << 20;
 
@@ -85,6 +96,7 @@ impl Sheet {
         });
     }
 }
+fn piece_of(area: Area) -> Point { (area.x.div_euclid(SIDE), area.y.div_euclid(SIDE)) }
 fn moved(r: Clip, by: Point) -> Clip { Clip::new(r.x + by.0, r.y + by.1, r.w, r.h) }
 fn add(all: &mut Parts, kind: Kind, more: impl Iterator<Item = Clip>) {
     match all.iter_mut().find(|(of, _)| *of == kind) { Some((_, parts)) => parts.extend(more), None => { let parts: Vec<Clip> = more.collect(); if !parts.is_empty() { all.push((kind, parts)); } } }
@@ -108,24 +120,34 @@ struct Plan { mains: Parts, others: Parts }
 pub struct Screen {
     tiles: Tiles,
     sheet: Option<Sheet>,
+    /// The picture of the thing that is being moved.
+    picture: Option<Sheet>,
+    /// Where the things in hand are, and since when.
+    hands: Vec<(Id, Area)>,
+    since: Option<Instant>,
+    /// The things in hand as the pieces have them, or get them now.
+    given: Vec<(Id, Thing)>,
     front: Option<Surface>,
     plan: Plan,
     /// The view that the last frame showed.
     look: Option<Look>,
     /// The parts of the window in which something moves.
     moving: Vec<Clip>,
+    /// Whether some of what the view shows is not made yet, and whether something in hand has gone on since.
     behind: bool,
+    waits: bool,
 }
 impl Screen {
     /// Another drawing comes: nothing of the one before it is left, but for the room that it had on the graphics card.
     pub fn turn(&mut self) {
-        (self.tiles, self.look, self.plan) = Default::default();
+        (self.tiles, self.picture, self.look, self.plan) = Default::default();
+        (self.given, self.behind, self.waits) = Default::default();
         self.moving.clear();
         if let Some(sheet) = &mut self.sheet { for slot in &mut sheet.slots { *slot = None; } }
     }
     pub fn moving(&self) -> &[Clip] { &self.moving }
-    /// Whether some of what the view shows is not made yet.
-    pub fn is_behind(&self) -> bool { self.behind }
+    /// Whether the view does not show all as it is by now.
+    pub fn is_behind(&self) -> bool { self.behind || self.waits }
     /// The pieces that a view shows, from the first to the last.
     fn pieces(view: &View) -> (Point, Point) {
         let a = view.texels(view.window);
@@ -135,11 +157,13 @@ impl Screen {
     /// parts of the window that changed.
     pub fn follow(&mut self, drawing: &Drawing, held: Vec<(Id, Thing)>, view: &View) -> Result<Vec<Clip>, String> {
         let (start, level) = (Instant::now(), view.level());
-        self.tiles.show(drawing, held, level);
-        let base: Paint = self.tiles.base().into();
         let (moves, mut changed) = (self.look != Some(view.look()), false);
+        let held = self.on_texels(drawing, held, level, start);
+        let held = self.finished(held, moves);
+        let kept = self.tiles.show(drawing, held, level);
+        let base: Paint = self.tiles.base().into();
         let mut damage = Vec::new();
-        if view.window.is_empty() { (self.plan, self.moving, self.behind) = Default::default(); return Ok(damage); }
+        if view.window.is_empty() { (self.plan, self.moving, self.behind, self.waits) = Default::default(); return Ok(damage); }
         let (first, last) = Self::pieces(view);
         if moves {
             self.look = Some(view.look());
@@ -148,33 +172,110 @@ impl Screen {
             self.room(view, (last.0 + 3 - first.0, last.1 + 3 - first.1), base)?;
         }
         self.check()?;
+        self.room_for_picture(first, last, kept, moves);
         let Some(sheet) = &mut self.sheet else { return Ok(damage) };
         self.tiles.retain(|at| sheet.slot(at).is_some_and(|slot| slot.real));
         let is_seen = |(i, j): Point| i >= first.0 && i <= last.0 && j >= first.1 && j <= last.1;
         let mut due: Vec<Point> = sheet.slots.iter().flatten().map(|slot| slot.at).filter(|at| !self.tiles.is_ready(*at) && (moves || is_seen(*at))).collect();
         let far = |(i, j): Point| { let (x, y) = (2 * i - first.0 - last.0, 2 * j - first.1 - last.1); (!is_seen((i, j)), x * x + y * y) };
         due.sort_by_key(|at| far(*at));
-        let budget = if moves { MOVING } else { STILL };
-        let mut made: Vec<(Point, Patch)> = Vec::new();
-        'all: for at in due {
+        let budget = if moves { MOVING } else if self.given.is_empty() { STILL } else { HANDS };
+        let (mut made, mut pictured, mut taken): (Vec<(Point, Patch)>, Vec<(Point, Patch)>, Vec<(Area, Point)>) = Default::default();
+        // First all that is seen of the picture, however many frames that takes: until then the one before it stays.
+        let mut whole = true;
+        for at in due.iter().filter(|at| is_seen(**at)) {
+            while whole {
+                let Some(patch) = self.tiles.prepare(*at) else { break };
+                pictured.push((piece_of(patch.area), patch));
+                if let Some(picture) = self.picture.as_mut().filter(|_| pictured.len() == LOT) { picture.lay(std::mem::take(&mut pictured), base); }
+                whole = start.elapsed() < budget;
+            }
+        }
+        let budget = budget.max(start.elapsed() + LEAST);
+        'all: for at in due.into_iter().filter(|_| whole || moves) {
             // Those beside the view come only with time to spare.
             let most = if is_seen(at) { budget } else { budget / 2 };
-            while made.is_empty() || start.elapsed() < most {
-                let Some(patch) = self.tiles.make(at) else { continue 'all };
-                made.push((at, patch));
+            while !changed && made.is_empty() && taken.is_empty() || start.elapsed() < most {
+                if made.len() == LOT { sheet.lay(std::mem::take(&mut made), base); changed = true; }
+                let area = match self.tiles.make(at) {
+                    None => continue 'all,
+                    Some(Step::Picture(patch)) => { pictured.push((piece_of(patch.area), patch)); continue; }
+                    Some(Step::Paint(patch)) => { let area = patch.area; made.push((at, patch)); area }
+                    Some(Step::Take(area, from)) => { taken.push((area, from)); area }
+                };
+                if is_seen(at) { damage.push(overlap(view.of_texels(area), view.window)); }
             }
             break;
         }
-        for (at, patch) in &made { if is_seen(*at) { damage.push(overlap(view.of_texels(patch.area), view.window)); } }
-        if !made.is_empty() { changed = true; sheet.lay(made, base); }
+        changed |= !made.is_empty() || !taken.is_empty();
+        if !made.is_empty() { sheet.lay(made, base); }
+        if let Some(picture) = &mut self.picture {
+            if !pictured.is_empty() { picture.lay(pictured, base); }
+            sheet.take(picture, &taken);
+        }
         self.behind = sheet.slots.iter().flatten().any(|slot| is_seen(slot.at) && !self.tiles.is_ready(slot.at));
         if changed { self.plan(view, first, last); }
         damage.retain(|r| !r.is_empty());
         Ok(if damage.len() > 8 { living::cover(damage, 4) } else { damage })
     }
+    /// The things in hand for the pieces. If a frame has not enough time for all of them, the next goes on with them as they
+    /// were then, and only after that comes where they are by now. So nothing shows half as it is and half as it was.
+    fn finished(&mut self, held: Vec<(Id, Thing)>, moves: bool) -> Vec<(Id, Thing)> {
+        let same = held.iter().map(|h| h.0).eq(self.given.iter().map(|h| h.0));
+        if self.behind && !moves && same {
+            self.waits = !held.iter().zip(&self.given).all(|(now, given)| now.1.same(&given.1));
+            return self.given.clone();
+        }
+        (self.given, self.waits) = (held.clone(), false);
+        held
+    }
+    /// The things in hand as they show. From far off a texel is several pixels of the drawing, and a thing that lies on
+    /// them otherwise than before looks otherwise, by less than a texel. So while it moves it goes by whole texels, with
+    /// the pixels that it has, and once it rests it shows where it is.
+    fn on_texels(&mut self, drawing: &Drawing, held: Vec<(Id, Thing)>, level: u8, now: Instant) -> Vec<(Id, Thing)> {
+        let hands: Vec<(Id, Area)> = held.iter().map(|(id, thing)| (*id, thing.place())).collect();
+        if hands != self.hands { (self.hands, self.since) = (hands, Some(now)); }
+        if level == 0 || self.since.is_none_or(|since| now.saturating_duration_since(since) >= REST) { return held; }
+        held.into_iter().map(|(id, thing)| {
+            let (to, Some(from)) = (thing.place(), drawing.thing(id).map(|thing| thing.place())) else { return (id, thing) };
+            if (from.w, from.h) != (to.w, to.h) { return (id, thing); }
+            let over = |by: i32| { let half = 1 << (level - 1); half - (by + half).rem_euclid(2 * half) };
+            let by = (over(to.x - from.x), over(to.y - from.y));
+            if by == (0, 0) { (id, thing) } else { (id, thing.moved(by)) }
+        }).collect()
+    }
+    /// Have a sheet for the picture of the thing that is being moved, if there is one, with the pieces of it that the view
+    /// needs, and those of its texels that the drawing's sheet has, if the view did not move. With no room for it, each move
+    /// is painted.
+    fn room_for_picture(&mut self, first: Point, last: Point, mut kept: Vec<Area>, moves: bool) {
+        let (Some((all, by)), Some(sheet)) = (self.tiles.picture(), &self.sheet) else { self.picture = None; return };
+        if moves && !kept.is_empty() { kept.clear(); self.tiles.retain_picture(|_| false); }
+        let Some(by) = by else { return };
+        let ends = |a: Area| (piece_of(a), piece_of(Area::new(a.x + a.w - 1, a.y + a.h - 1, 1, 1)));
+        let (from, to) = ends(all);
+        // As many as the sheet has and one more, for the thing can lie between them.
+        let size = ((to.0 + 1 - from.0).min(sheet.across + 1), (to.1 + 1 - from.1).min(sheet.down + 1));
+        if self.picture.as_ref().is_none_or(|p| (p.across, p.down, p.level) != (size.0, size.1, sheet.level)) {
+            self.picture = Sheet::new(size, sheet.level).ok();
+            // One that the graphics card had no memory for says so once it is drawn on.
+            self.tiles.retain_picture(|_| !kept.is_empty());
+        }
+        let Some(picture) = &mut self.picture else { return self.tiles.put_down() };
+        let seen = Area::new((first.0 - 1) * SIDE - by.0, (first.1 - 1) * SIDE - by.1, (last.0 + 3 - first.0) * SIDE, (last.1 + 3 - first.1) * SIDE).shared(all);
+        if !seen.is_empty() {
+            let (from, to) = ends(seen);
+            for at in (from.1..=to.1).flat_map(|j| (from.0..=to.0).map(move |i| (i, j))) {
+                let i = picture.index(at);
+                if picture.slots[i].as_ref().is_none_or(|slot| slot.at != at) { picture.slots[i] = Some(Slot { at, real: true, parts: Parts::new() }); }
+            }
+        }
+        self.tiles.retain_picture(|at| picture.slot(at).is_some());
+        let kept: Vec<(Area, Point)> = kept.into_iter().filter(|area| picture.slot(piece_of(*area)).is_some()).map(|area| (area, (area.x, area.y))).collect();
+        picture.take(sheet, &kept);
+    }
     /// Whether the graphics card took all that was drawn so far. What it refused is not there, so the screen has to start over.
     fn check(&self) -> Result<(), String> {
-        let refused = self.sheet.as_ref().map(|sheet| &sheet.surface).into_iter().chain(&self.front).find_map(Surface::error);
+        let refused = [&self.sheet, &self.picture].into_iter().flatten().map(|sheet| &sheet.surface).chain(&self.front).find_map(Surface::error);
         refused.map_or(Ok(()), |e| Err(format!("drawing: {e}")))
     }
     /// Have a sheet that is large enough, and on it each piece that the view shows or that lies beside it.
@@ -296,6 +397,31 @@ impl Screen {
 
 
 impl Sheet {
+    /// Give areas, each in one piece, the texels that another sheet has from a place on, and what moves there.
+    fn take(&mut self, other: &Sheet, areas: &[(Area, Point)]) {
+        let mut copies: Vec<(Clip, Point)> = Vec::new();
+        for (area, (x, y)) in areas {
+            let (at, by) = (piece_of(*area), (area.x - x, area.y - y));
+            let from = Clip::new(*x, *y, area.w, area.h);
+            let (i, off) = (self.index(at), self.off(at));
+            let Some(slot) = self.slots[i].as_mut().filter(|slot| slot.at == at) else { continue };
+            let mut parts = Parts::new();
+            for (kind, old) in slot.parts.drain(..) { add(&mut parts, kind, old.into_iter().flat_map(|r| without(r, clip(*area)))); }
+            let last = piece_of(Area::new(x + area.w - 1, y + area.h - 1, 1, 1));
+            for of in (y.div_euclid(SIDE)..=last.1).flat_map(|j| (x.div_euclid(SIDE)..=last.0).map(move |i| (i, j))) {
+                let Some(piece) = other.slot(of) else { continue };
+                let there = overlap(Clip::new(of.0 * SIDE, of.1 * SIDE, SIDE, SIDE), from);
+                let on = moved(there, other.off(of));
+                copies.push((moved(there, (by.0 + off.0, by.1 + off.1)), (on.x, on.y)));
+                for (kind, more) in &piece.parts {
+                    let kind = (kind.0, kind.1, (kind.2.0 + by.0, kind.2.1 + by.1));
+                    add(&mut parts, kind, more.iter().map(|r| overlap(*r, there)).filter(|r| !r.is_empty()).map(|r| moved(r, by)));
+                }
+            }
+            (slot.parts, slot.real) = (parts, true);
+        }
+        self.surface.batch(|fb| libgfx::blit::blit_parts(fb, &other.surface, &copies, 1));
+    }
     /// Put new texels on the sheet.
     fn lay(&mut self, made: Vec<(Point, Patch)>, base: Paint) {
         let level = self.level;
@@ -321,14 +447,14 @@ impl Sheet {
             (slot.parts, slot.real) = (parts, true);
         }
         self.surface.batch(|fb| {
-            let (mut fills, mut holes) = (Fills::default(), Vec::new());
+            let (mut fills, mut holes, mut stack) = (Fills::default(), Vec::new(), Stack::default());
             for ((_, patch), off) in made.iter().zip(offs) {
                 let area = moved(clip(patch.area), off);
                 match &patch.now {
                     Some(now) => { now.each_run(patch.before.as_ref(), |run: Run| {
                         let r = Clip::new(area.x + run.x as i32, area.y + run.y as i32, run.width as i32, 1);
-                        if run.material == 0 { fills.add(fb, r, run.color); } else { holes.push(r); }
-                    }); }
+                        if run.material == 0 { stack.add(r, run.color, |r, color| fills.add(fb, r, color)); } else { holes.push(r); }
+                    }); stack.end(|r, color| fills.add(fb, r, color)); }
                     None if paper.is_some() => holes.push(area),
                     None => fills.add(fb, area, base.color),
                 }

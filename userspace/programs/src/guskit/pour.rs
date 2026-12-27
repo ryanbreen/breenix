@@ -195,7 +195,7 @@ impl Drawing {
         let mut picture = None;
         let owner = self.scene.each(one).rev().find_map(|(spot, (_, _, thing))| match thing.layers(&within(one)).pop()? {
             Layer::Rows { paint, anchor, .. } => Some((spot, Some((paint, anchor)))),
-            Layer::Levels { paint, anchor, levels, .. } => Some((spot, (levels[0] == coverage::FULL).then_some((paint, anchor)))),
+            Layer::Levels { paint, anchor, levels, .. } => Some((spot, (levels[0] == libcollab::coverage::FULL).then_some((paint, anchor)))),
             Layer::Colors { to, .. } => { picture = Some(to); Some((spot, None)) }
         });
         let owner = owner.and_then(|(spot, ink)| Some((spot, ink?)));

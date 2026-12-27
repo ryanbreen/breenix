@@ -230,7 +230,7 @@ impl Thing {
             Form::Letters(parts) => {
                 b.push(7);
                 put_count(parts.len() as u32, b);
-                for (area, coverage) in parts.iter() { put_area(*area, b); put_count(coverage.len() as u32, b); b.extend_from_slice(coverage); }
+                for part in parts.iter() { put_area(part.area, b); put_count(part.bytes.len() as u32, b); b.extend_from_slice(&part.bytes); }
             }
         }
     }
@@ -276,8 +276,8 @@ impl Thing {
                     let area = r.area().ok()?;
                     let n = r.count().ok()? as usize;
                     let bytes = r.take(n).ok()?;
-                    if !coverage::fits(bytes, u16::try_from(area.w).ok()?, u16::try_from(area.h).ok()?) { return None; }
-                    parts.push((area, bytes.into()));
+                    if !libcollab::coverage::fits(bytes, u16::try_from(area.w).ok()?, u16::try_from(area.h).ok()?) { return None; }
+                    parts.push(written::Part::new(area, bytes.into()));
                 }
                 Form::Letters(parts.into())
             }

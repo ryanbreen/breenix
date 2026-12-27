@@ -151,7 +151,7 @@ pub fn moved(start: &Thing, grip: Grip, by: Point, even: bool) -> Change {
 }
 
 /// Whether a hand can make that of a thing: a session takes it, and some of it still shows, for the hand to take again.
-fn is_good(start: &Thing, change: &Change) -> bool { change.valid() && start.changed(change).is_some_and(|new| new.extent().is_some() || start.extent().is_none()) }
+fn is_good(start: &Thing, change: &Change) -> bool { change.valid() && start.changed(change).is_some_and(|new| new.shows() || !start.shows()) }
 
 /// The style of a thing as the palette shows it.
 pub fn style(thing: &Thing) -> Style { if thing.look().line.is_none() { Style::Filled } else if thing.is_full() { Style::Both } else { Style::Outline } }

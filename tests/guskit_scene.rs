@@ -8,8 +8,8 @@ extern crate alloc;
 use canvas::{shape::{Shape, Style}, textures::Paint, Canvas};
 use libcollab::wire::{self, Area, Change, DrawOp, Point};
 use ops::{pick, some_op, stroke, Dice};
-use scene::{pack::LAYOUT, tiles::{self, Tiles}, Drawing};
-use std::time::{Duration, Instant};
+use scene::{pack::LAYOUT, tiles::{self, Patch, Step, Tiles}, Drawing};
+use std::{collections::BTreeMap, time::{Duration, Instant}};
 
 /// A stroke as a hand draws one: up to 80 points, a few pixels apart, with a pen, a brush, or a texture.
 fn scribble(dice: &mut Dice, (w, h): (usize, usize)) -> DrawOp {
@@ -121,26 +121,72 @@ fn differences(a: &Canvas, b: &Canvas) -> Vec<(usize, usize)> {
 }
 fn first_difference(a: &Canvas, b: &Canvas) -> Option<(usize, usize)> { differences(a, b).first().copied() }
 
-/// A window that looks at a part of a drawing, by the texels of a level, and has only the pieces that it was given.
-struct View { tiles: Tiles, area: Area, level: u8, shown: Canvas, calls: usize }
+/// A window that looks at a part of a drawing, by the texels of a level, and has only the pieces that it was given, and
+/// the picture of what is in hand by its cells.
+struct View { tiles: Tiles, area: Area, level: u8, shown: Canvas, pieces: Area, all: Canvas, picture: BTreeMap<Point, Canvas>, calls: usize, taken: usize, painted: usize }
+/// The side of a cell of the picture.
+const CELL: i32 = 32;
 impl View {
-    fn new(area: Area, level: u8) -> Self { Self { tiles: Tiles::default(), area, level, shown: Canvas::new(area.w as usize, area.h as usize), calls: 0 } }
+    fn new(area: Area, level: u8) -> Self {
+        let first = |at: i32| at.div_euclid(tiles::SIDE) * tiles::SIDE;
+        let (x, y) = (first(area.x), first(area.y));
+        let pieces = Area::new(x, y, first(area.x + area.w - 1) + tiles::SIDE - x, first(area.y + area.h - 1) + tiles::SIDE - y);
+        let [shown, all] = [area, pieces].map(|a| Canvas::new(a.w as usize, a.h as usize));
+        Self { tiles: Tiles::default(), area, level, shown, pieces, all, picture: BTreeMap::new(), calls: 0, taken: 0, painted: 0 }
+    }
+    /// The cells of the picture that are new.
+    fn keep(&mut self, area: Area, from: &Canvas, at: Point) {
+        for (x, y) in (0..area.h / CELL).flat_map(|y| (0..area.w / CELL).map(move |x| (x, y))) {
+            let mut cell = Canvas::new(CELL as usize, CELL as usize);
+            cell.copy(from, (at.0 - area.x - x * CELL, at.1 - area.y - y * CELL), &(0..CELL, 0..CELL));
+            self.picture.insert((area.x / CELL + x, area.y / CELL + y), cell);
+        }
+    }
+    fn keep_new(&mut self, patch: Patch) {
+        let now = patch.now.unwrap_or_else(|| tiles::paper(self.tiles.base(), patch.area, self.level));
+        self.keep(patch.area, &now, (patch.area.x, patch.area.y));
+    }
+    /// Texels that begin at a place, as far as they lie in an area.
+    fn put(&mut self, from: &Canvas, (x, y): Point, area: Area) {
+        for (to, of) in [(&mut self.all, self.pieces), (&mut self.shown, self.area)] {
+            let on = area.shared(of).moved((-of.x, -of.y));
+            if !on.is_empty() { to.copy(from, (x - of.x, y - of.y), &(on.x..on.x + on.w, on.y..on.y + on.h)); }
+        }
+    }
     fn show(&mut self, drawing: &Drawing, held: Vec<(wire::Id, scene::Thing)>) {
-        self.tiles.show(drawing, held, self.level);
-        let a = self.area;
+        let kept = self.tiles.show(drawing, held, self.level);
+        if !kept.is_empty() || self.tiles.picture().is_none() { self.picture.clear(); }
+        let a = self.pieces;
+        for area in kept { let all = std::mem::replace(&mut self.all, Canvas::new(1, 1)); self.keep(area, &all, (a.x, a.y)); self.all = all; }
         for j in a.y.div_euclid(tiles::SIDE)..=(a.y + a.h - 1).div_euclid(tiles::SIDE) {
             for i in a.x.div_euclid(tiles::SIDE)..=(a.x + a.w - 1).div_euclid(tiles::SIDE) {
-                while let Some(patch) = self.tiles.make((i, j)) {
+                // The picture is there first, and then a piece needs no more of it.
+                let ahead = self.calls % 2 == 0;
+                while let Some(patch) = Some((i, j)).filter(|_| ahead).and_then(|at| self.tiles.prepare(at)) { self.calls += 1; self.keep_new(patch); }
+                while let Some(step) = self.tiles.make((i, j)) {
+                    assert!(!ahead || !matches!(step, Step::Picture(_)), "a piece of the picture was missing");
                     self.calls += 1;
+                    let patch = match step {
+                        Step::Paint(patch) => { self.painted += usize::from(patch.now.is_some()); patch }
+                        Step::Picture(patch) => { self.keep_new(patch); continue; }
+                        Step::Take(area, (x, y)) => {
+                            self.taken += 1;
+                            for cell in (y.div_euclid(CELL)..=(y + area.h - 1).div_euclid(CELL)).flat_map(|j| (x.div_euclid(CELL)..=(x + area.w - 1).div_euclid(CELL)).map(move |i| (i, j))) {
+                                let at = (cell.0 * CELL - x + area.x, cell.1 * CELL - y + area.y);
+                                let cell = self.picture.remove(&cell).unwrap();
+                                self.put(&cell, at, area);
+                                self.picture.insert(((at.0 + x - area.x) / CELL, (at.1 + y - area.y) / CELL), cell);
+                            }
+                            continue;
+                        }
+                    };
                     let now = patch.now.unwrap_or_else(|| tiles::paper(self.tiles.base(), patch.area, self.level));
-                    let at = (patch.area.x - a.x, patch.area.y - a.y);
                     if let Some(before) = patch.before {
                         let mut there = Canvas::new(patch.area.w as usize, patch.area.h as usize);
-                        there.copy(&self.shown, (-at.0, -at.1), &(0..patch.area.w, 0..patch.area.h));
-                        let on = |x: usize, y: usize| a.has((patch.area.x + x as i32, patch.area.y + y as i32));
-                        assert!(differences(&there, &before).into_iter().all(|(x, y)| !on(x, y)), "what a piece says was there is not");
+                        there.copy(&self.all, (a.x - patch.area.x, a.y - patch.area.y), &(0..patch.area.w, 0..patch.area.h));
+                        assert!(first_difference(&there, &before).is_none(), "what a piece says was there is not");
                     }
-                    self.shown.copy(&now, at, &(0..a.w, 0..a.h));
+                    self.put(&now, (patch.area.x, patch.area.y), patch.area);
                 }
             }
         }
@@ -187,6 +233,116 @@ fn a_thing_in_hand_shows_as_it_will_be() {
             view.show(&again(&drawing), Vec::new());
             assert!(view.calls == calls || drawing.is_empty(), "seed {seed}: {} pieces for nothing", view.calls - calls);
         }
+    }
+}
+/// A text of a few large letters, as levels: bars and slopes with soft edges, and gaps between them.
+fn letters(dice: &mut Dice, area: Area, paint: Paint) -> DrawOp {
+    let slope = 3 + dice.next(5) as i32;
+    let levels: Vec<u8> = (0..area.h).flat_map(|y| (0..area.w).map(move |x| match (x * 4 + y * 16 / slope) % 97 { n @ 0..15 => n as u8, 15..40 => 15, n @ 40..55 => 55 - n as u8, _ => 0 })).collect();
+    DrawOp::Letters { gesture: 1, part: 0, paint: paint.into(), area, coverage: libcollab::coverage::pack(&levels).into() }
+}
+/// A text that is moved keeps its pixels, and one that is resized is scaled as it shows: over and under other things, on
+/// plain paper and past the edges of the window, plain, with slime, and with lava, and at true size and from far off, it
+/// shows in each step what one does that opens the drawing then, and so once it is let go.
+#[test]
+fn a_text_in_hand_shows_as_it_will_be() {
+    let mut taken = [0; 4];
+    for seed in 0..24 {
+        let mut dice = Dice(seed * 31 + 7, true, (0, 0));
+        let level = (seed % 4) as u8;
+        let texture = [0, 10, 9][seed as usize / 4 % 3];
+        let mut drawing = Drawing::default();
+        let other = |dice: &mut Dice, drawing: &mut Drawing, n: i32| for _ in 0..n {
+            let at = (dice.next(500) as i32 - 100, dice.next(300) as i32 - 60);
+            let op = if dice.next(2) == 0 { stroke(9, dice.paint(), &[at, (at.0 + 60, at.1 + 25)]) } else { ops::shape(3, 1, None, Some(dice.paint()), &[at, (at.0 + 50, at.1 + 40)]) };
+            drawing.act_alone(&op);
+        };
+        let several = if seed % 3 == 0 { 0 } else { 2 };
+        other(&mut dice, &mut drawing, several);
+        let id = wire::Id { peer: wire::BEFORE, local: several as u32 + 1 };
+        let area = Area::new(-40, -20, 300 + dice.next(90) as i32, 120 + dice.next(40) as i32);
+        drawing.act_alone(&letters(&mut dice, area, Paint { texture, color: [40, 90, 210] }));
+        assert!(drawing.thing(id).is_some_and(|thing| thing.place().w > 200), "seed {seed}");
+        other(&mut dice, &mut drawing, several);
+        let mut view = View::new(Area::new(-130, -90, 700, 460), level);
+        view.show(&drawing, Vec::new());
+        for drag in 0..3 {
+            let start = drawing.thing(id).unwrap().clone();
+            let (at, mut last) = (start.place(), None);
+            let mut by = (0, 0);
+            for step in 0..7 {
+                by = (by.0 + dice.next(90) as i32 - 45, by.1 + dice.next(70) as i32 - 35);
+                // By whole texels too, as it goes while it moves.
+                if step % 2 == 0 { by = (by.0 >> level << level, by.1 >> level << level); }
+                let to = if drag == 1 { Area { w: (at.w + 4 * by.0).max(9), h: (at.h + 3 * by.1).max(9), ..at } } else { at.moved(by) };
+                let change = Change::Place { to, shift: if drag == 1 { start.shift() } else { (start.shift().0 + by.0, start.shift().1 + by.1) } };
+                let Some(now) = start.changed(&change) else { continue };
+                let mut done = drawing.clone();
+                done.act_alone(&DrawOp::Change { thing: id, change: change.clone() });
+                // A card with little room forgets some of the picture.
+                if step == 4 { view.tiles.retain_picture(|at| (at.0 + at.1) % 2 == 0); }
+                let painted = view.painted;
+                view.show(&drawing, vec![(id, now)]);
+                assert!(several > 0 || drag == 1 || step % 2 == 1 && level > 0 || view.painted == painted, "seed {seed}, drag {drag}, step {step}, level {level}: a move painted letters again");
+                let mut fresh = View::new(view.area, level);
+                fresh.show(&done, Vec::new());
+                assert_eq!(first_difference(&view.shown, &fresh.shown), None, "seed {seed}, drag {drag}, step {step}, level {level}");
+                if level == 0 { assert_eq!(first_difference(&view.shown, &done.part(view.area)), None, "seed {seed}, drag {drag}, step {step}"); }
+                last = Some((change, done));
+            }
+            let (change, done) = last.unwrap();
+            drawing.act_alone(&DrawOp::Change { thing: id, change });
+            let calls = view.calls;
+            view.show(&drawing, Vec::new());
+            let mut fresh = View::new(view.area, level);
+            fresh.show(&again(&done), Vec::new());
+            assert_eq!(first_difference(&view.shown, &fresh.shown), None, "seed {seed}, let go");
+            assert!(view.calls == calls || several > 0, "seed {seed}: {} pieces for letting go", view.calls - calls);
+        }
+        taken[usize::from(level)] += view.taken;
+    }
+    assert!(taken.iter().all(|&n| n > 50), "the picture was hardly used: {taken:?}");
+}
+/// Any part of scaled letters is what the letters come to pixel by pixel: the mean of some places in each new pixel, each
+/// between the old pixels round it, and as sharp as before when it grows. Letters that say that they do not reach a part
+/// cover none of it.
+#[test]
+fn a_part_of_scaled_letters_is_that_part_of_the_whole() {
+    use scene::written::{self, Part};
+    let mut dice = Dice(3, true, (0, 0));
+    for _ in 0..300 {
+        let from = Area::new(dice.next(40) as i32 - 20, dice.next(40) as i32 - 20, 1 + dice.next(150) as i32, 1 + dice.next(60) as i32);
+        let runs = 1 + dice.next(40);
+        let levels: Vec<u8> = { let mut level = 0; (0..from.w * from.h).map(|_| { if dice.next(runs) == 0 { level = [0, 0, 15, dice.next(16) as u8][dice.next(4) as usize]; } level }).collect() };
+        // In parts one under the other, as a large text comes.
+        let cut = dice.next(from.h as u32 + 1) as i32;
+        let (upper, lower) = levels.split_at((cut * from.w) as usize);
+        let parts: Vec<Part> = [(Area::new(from.x, from.y, from.w, cut), upper), (Area::new(from.x, from.y + cut, from.w, from.h - cut), lower)].into_iter()
+            .filter(|(area, _)| area.h > 0).map(|(area, levels)| Part::new(area, libcollab::coverage::pack(levels).into())).collect();
+        let to = Area::new(dice.next(40) as i32 - 20, dice.next(40) as i32 - 20, 1 + dice.next(260) as i32, 1 + dice.next(120) as i32);
+        let old = |x: i64, y: i64| i64::from(levels[(y.min(i64::from(from.h) - 1) * i64::from(from.w) + x.min(i64::from(from.w) - 1)) as usize]);
+        let places = |at: i32, old: i32, new: i32| {
+            let (at, old, new) = (i64::from(at), i64::from(old), i64::from(new));
+            let many = ((old + new - 1) / new).clamp(1, 16);
+            (0..many).map(move |n| ((2 * (at * many + n) + 1) * old * 128 / (new * many) - 128).clamp(0, (old - 1) * 256))
+        };
+        let grows = (i64::from(to.w) * 256 / i64::from(from.w)).max(i64::from(to.h) * 256 / i64::from(from.h)).max(256);
+        let part = Area::new(to.x + dice.next(to.w as u32) as i32, to.y + dice.next(to.h as u32) as i32, 1 + dice.next(90) as i32, 1 + dice.next(90) as i32).shared(to);
+        let scaled = written::scaled(&parts, from, to, part);
+        assert_eq!(scaled.len(), (part.w * part.h) as usize);
+        for (i, level) in scaled.iter().enumerate() {
+            let (x, y) = (part.x - to.x + i as i32 % part.w, part.y - to.y + i as i32 / part.w);
+            let (mut sum, mut all) = (0, 0);
+            for down in places(y, from.h, to.h) { for across in places(x, from.w, to.w) {
+                let (i, j, u, v) = (across >> 8, down >> 8, across & 255, down & 255);
+                let line = |j: i64| old(i, j) * (256 - u) + old(i + 1, j) * u;
+                (sum, all) = (sum + line(j) * (256 - v) + line(j + 1) * v, all + 1);
+            } }
+            let half = 15 * 32768;
+            let level_there = (((sum / all - half) * grows / 256 + half + 32768) >> 16).clamp(0, 15);
+            assert_eq!(i64::from(*level), level_there, "{from:?} to {to:?} at {x}, {y}");
+        }
+        assert!(written::reach(&parts, from, to, part) || scaled.iter().all(|&level| level == 0));
     }
 }
 /// From far off a line one pixel wide stays a line without a gap that shows clearly, wherever it runs, and a pattern is
