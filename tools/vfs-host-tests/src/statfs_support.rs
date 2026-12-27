@@ -36,7 +36,7 @@ pub mod ufs {
         }
     }
     pub mod mounts_line {
-        pub fn push_mount_line(_: &mut Vec<u8>, _: &[u8], _: &[u8]) -> Result<(), std::collections::TryReserveError> {
+        pub fn push_mount_line(_: &mut Vec<u8>, _: &[u8], _: &[u8], _: &str) -> Result<(), std::collections::TryReserveError> {
             Ok(())
         }
     }

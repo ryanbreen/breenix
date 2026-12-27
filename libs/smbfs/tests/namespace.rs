@@ -28,6 +28,16 @@ struct Fake {
     reopened: usize,
     fail_retry: bool,
     deadline: Option<std::time::Instant>,
+    /// The server has no index numbers.
+    no_index: bool,
+    /// The connection is lost at the next query, and another machine puts this
+    /// at the name meanwhile.
+    drop_query: Option<Vec<u8>>,
+    /// The same once a size is set.
+    drop_size: Option<Vec<u8>>,
+    replay_create: bool,
+    /// How long the server takes to say what a file is.
+    slow: std::time::Duration,
 }
 fn info(dir: bool) -> FileAllInformation {
     FileAllInformation {
@@ -119,7 +129,7 @@ impl Backend for Fake {
         options: u32,
     ) -> Result<FileId, u32> {
         if self.reconnects > 0 {
-            assert!(matches!(disposition, CreateDisposition::Open));
+            assert!(self.replay_create || matches!(disposition, CreateDisposition::Open));
             self.reopened += 1;
             if self.fail_reopen == Some(self.reopened) {
                 return Err(0xffff_ffff);
@@ -170,11 +180,21 @@ impl Backend for Fake {
     }
     fn query_file(&mut self, id: FileId) -> Result<FileAllInformation, u32> {
         self.queries += 1;
+        std::thread::sleep(self.slow);
+        if let Some(theirs) = self.drop_query.take() {
+            let path = self.handles[&id.persistent].clone();
+            self.identities.insert(path.clone(), 77);
+            self.swap(&path, &theirs);
+            return Err(0xffff_ffff);
+        }
         let path = &self.handles[&id.persistent];
         let mut i = info(self.files[path]);
         let next = self.identities.len() as u64 + 1;
         i.index_number = *self.identities.entry(path.clone()).or_insert(next);
         i.creation_time = i.index_number + 100;
+        if self.no_index {
+            i.index_number = 0;
+        }
 
         if let Some(data) = self.data.get(path) {
             i.end_of_file = data.len() as u64;
@@ -208,7 +228,7 @@ impl Backend for Fake {
                 }
                 Some(DirectoryEntry {
                     name: tail.into(),
-                    file_id: 0,
+                    file_id: self.identities.get(name).copied().unwrap_or(0),
                     creation_time: 0,
                     last_access_time: 0,
                     last_write_time: 0,
@@ -271,7 +291,11 @@ impl Backend for Fake {
                 }
             }
             SetInfo::EndOfFile(size) => {
-                self.data.entry(old).or_default().resize(size as usize, 0);
+                self.data.entry(old.clone()).or_default().resize(size as usize, 0);
+                if let Some(theirs) = self.drop_size.take() {
+                    self.swap(&old, &theirs);
+                    return Err(0xffff_ffff);
+                }
             }
             SetInfo::Basic {
                 creation_time,
@@ -293,6 +317,21 @@ impl Backend for Fake {
         Ok(())
     }
 }
+impl Fake {
+    /// Another machine renames the file at `path` away and puts its own there.
+    fn swap(&mut self, path: &str, theirs: &[u8]) {
+        let away = format!("{path} (away)");
+        for held in self.handles.values_mut().filter(|held| *held == path) {
+            *held = away.clone();
+        }
+        let known = self.identities.len() as u64 + 1000;
+        let id = self.identities.insert(path.into(), known).unwrap();
+        self.identities.insert(away.clone(), id);
+        let ours = self.data.insert(path.into(), theirs.to_vec()).unwrap_or_default();
+        self.data.insert(away.clone(), ours);
+        self.files.insert(away, false);
+    }
+}
 fn setup() -> Namespace<Fake> {
     let mut b = Fake::default();
     for (p, d) in [
@@ -305,6 +344,12 @@ fn setup() -> Namespace<Fake> {
         b.files.insert(p.into(), d);
     }
     Namespace::new(b)
+}
+/// A new file that nobody has open.
+fn created(fs: &mut Namespace<Fake>, name: &str) -> ufs_abi::payload::Attr {
+    let (attr, handle) = fs.create(ROOT, name, 0, 0).unwrap();
+    fs.release(handle).unwrap();
+    attr
 }
 #[test]
 fn nested_lookup_listing_and_cache() {
@@ -387,17 +432,17 @@ fn mount_owner_is_reported_by_every_attribute_path() {
     assert!(owned(dir));
     assert!(owned(fs.getattr(ROOT, 0).unwrap()));
     assert!(owned(fs.mkdir(ROOT, "new", 0).unwrap()));
-    let file = fs.create(ROOT, "drawing.png", smbfs::O_EXCL, 0).unwrap();
+    let file = created(&mut fs, "drawing.png");
     assert!(owned(file));
     assert!(owned(fs.setattr(file.node, Some(0), None, 0).unwrap()));
 }
 #[test]
 fn file_operations_preserve_bytes_metadata_and_lifetimes() {
-    use smbfs::{O_EXCL, O_RDWR, O_TRUNC};
+    use smbfs::{O_RDWR, O_TRUNC};
     use ufs_abi::payload::{SetTimes, MAX_WRITE};
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", O_EXCL, 0).unwrap();
-    assert_eq!(fs.create(ROOT, "file", O_EXCL, 0), Err(17));
+    let a = created(&mut fs, "file");
+    assert_eq!(fs.create(ROOT, "file", 0, 0), Err(17));
     let h = fs.open(a.node, O_RDWR).unwrap();
     let bytes: Vec<_> = (0..MAX_WRITE * 2 + 37).map(|i| (i % 251) as u8).collect();
     assert_eq!(fs.write(h, 19, &bytes).unwrap(), bytes.len());
@@ -452,11 +497,177 @@ fn file_operations_preserve_bytes_metadata_and_lifetimes() {
     fs.release(h).unwrap();
 }
 
+/// A program that saves a drawing under a new name writes into the file that
+/// it created, also when another machine takes the name at that moment, and
+/// can see that the name has another file now.
+#[test]
+fn a_created_file_is_written_through_the_handle_that_create_returned() {
+    use ufs_abi::{payload::Attr, Op, Request};
+    let mut fs = setup();
+    let payload = [&0o644u32.to_le_bytes()[..], &1u32.to_le_bytes(), &4u16.to_le_bytes(), b"file"].concat();
+    let reply = fs.serve(&Request { id: 1, op: Op::Create, node: ROOT, payload: &payload }, 0).unwrap();
+    let (attr, handle) = reply.split_at(Attr::SIZE);
+    let ours = Attr::decode(attr).unwrap().node;
+    fs.backend_mut().swap("file", b"theirs");
+    let data = [handle, &0u64.to_le_bytes(), b"ours and longer"].concat();
+    fs.serve(&Request { id: 2, op: Op::Write, node: ours, payload: &data }, 0).unwrap();
+    assert_eq!(fs.backend().data["file"], b"theirs");
+    assert_eq!(fs.backend().data["file (away)"], b"ours and longer");
+    // The program's own file is what fstat and ftruncate are about.
+    assert_eq!(fs.getattr(ours, 0).unwrap().size, 15);
+    assert_eq!(fs.setattr(ours, Some(4), None, 0).unwrap().size, 4);
+    assert_eq!(fs.backend().data["file"], b"theirs");
+    // The name has a file with another number.
+    let theirs = fs.lookup(ROOT, "file", 0).unwrap();
+    assert_eq!((theirs.node == ours, theirs.size), (false, 6));
+    assert_eq!(fs.getattr(ours, 2_000_000_000).unwrap().size, 4);
+    fs.release(u64::from_le_bytes(handle.try_into().unwrap())).unwrap();
+}
+/// Each open of a node reaches the same file, or none.
+#[test]
+fn a_node_that_is_open_never_becomes_another_file() {
+    let mut fs = setup();
+    let (attr, handle) = fs.create(ROOT, "file", smbfs::O_RDWR, 0).unwrap();
+    fs.backend_mut().swap("file", b"theirs");
+    let open = fs.backend().handles.len();
+    assert_eq!(fs.open(attr.node, 0), Err(116));
+    assert_eq!(fs.backend().handles.len(), open, "the other file is closed again");
+    fs.release(handle).unwrap();
+    // Nobody has it open: its time stamps are not those of the other file.
+    let times = ufs_abi::payload::SetTimes { atime_ns: None, mtime_ns: Some(0) };
+    assert_eq!(fs.setattr(attr.node, None, Some(times), 0), Err(116));
+    assert_eq!(fs.backend().basic, None);
+}
+
+/// The connection is lost after the server made the file, and another machine
+/// takes the name. EEXIST would send the kernel to that file, to empty it.
+#[test]
+fn a_create_that_was_interrupted_does_not_lead_to_another_file() {
+    let mut fs = setup();
+    fs.backend_mut().replay_create = true;
+    fs.backend_mut().drop_query = Some(b"theirs".to_vec());
+    assert_eq!(fs.create(ROOT, "file", smbfs::O_RDWR, 0), Err(5));
+    assert_eq!((fs.backend().reconnects, &fs.backend().data["file"][..]), (1, &b"theirs"[..]));
+    assert_eq!(fs.create(ROOT, "file", smbfs::O_RDWR, 0), Err(17));
+}
+/// Without index numbers two files can have one node. A size that is asked or
+/// set through a handle is that of the handle's file.
+#[test]
+fn a_size_belongs_to_the_handle_on_a_server_without_index_numbers() {
+    use ufs_abi::{payload::Attr, Op, Request};
+    let mut fs = setup();
+    fs.backend_mut().no_index = true;
+    let (attr, ours) = fs.create(ROOT, "file", smbfs::O_RDWR, 0).unwrap();
+    fs.write(ours, 0, b"ours").unwrap();
+    fs.backend_mut().swap("file", b"theirs");
+    assert_eq!(fs.lookup(ROOT, "file", 0).unwrap().node, attr.node);
+    let theirs = fs.open(attr.node, smbfs::O_RDWR).unwrap();
+    let mut ask = |op, payload: &[u8]| {
+        let reply = fs.serve(&Request { id: 1, op, node: attr.node, payload }, 0)?;
+        Ok::<_, i32>(Attr::decode(&reply).unwrap().size)
+    };
+    assert_eq!(ask(Op::Getattr, &ours.to_le_bytes()), Ok(4));
+    assert_eq!(ask(Op::Getattr, &theirs.to_le_bytes()), Ok(6));
+    assert_eq!(ask(Op::Getattr, &[]), Ok(6), "the name has the other file");
+    assert_eq!(ask(Op::Setattr, &[0u64.to_le_bytes(), theirs.to_le_bytes()].concat()), Ok(0));
+    assert_eq!(ask(Op::Getattr, &99u64.to_le_bytes()), Err(9));
+    assert_eq!(fs.backend().data["file (away)"], b"ours");
+    assert_eq!(fs.backend().data["file"], b"");
+    // A size that is set by name is that of the file with the name.
+    fs.setattr(attr.node, Some(2), None, 0).unwrap();
+    assert_eq!(fs.backend().data["file (away)"], b"ours");
+}
+/// A truncation by name is not made again when the server may have done it and
+/// the name can have another file by now.
+#[test]
+fn a_truncation_that_was_interrupted_does_not_empty_another_file() {
+    for (no_index, theirs, result) in [(true, "theirs", Err(5)), (true, "", Ok(0)), (false, "theirs", Err(116))] {
+        let mut fs = setup();
+        fs.backend_mut().no_index = no_index;
+        let (attr, handle) = fs.create(ROOT, "file", smbfs::O_RDWR, 0).unwrap();
+        fs.write(handle, 0, b"ours").unwrap();
+        fs.release(handle).unwrap();
+        fs.backend_mut().drop_size = Some(theirs.into());
+        assert_eq!(fs.setattr(attr.node, Some(0), None, 0).map(|attr| attr.size), result);
+        assert_eq!(fs.backend().data["file"], theirs.as_bytes());
+        assert_eq!(fs.backend().reconnects, 1);
+    }
+}
+/// An append that follows such an open starts where the file ends.
+#[test]
+fn an_open_of_a_replaced_file_forgets_the_size_of_the_one_before() {
+    let mut fs = setup();
+    let attr = created(&mut fs, "file");
+    fs.setattr(attr.node, Some(2), None, 0).unwrap();
+    fs.backend_mut().swap("file", b"longer than that");
+    fs.open(attr.node, smbfs::O_WRONLY).unwrap();
+    assert_eq!(fs.getattr(attr.node, 0).unwrap().size, 16);
+}
+#[test]
+fn a_listing_has_the_number_of_the_file_that_took_the_name() {
+    use ufs_abi::{payload::Reader, Op, Request};
+    let mut fs = setup();
+    let (ours, _) = fs.create(ROOT, "file", 0, 0).unwrap();
+    let listed = |fs: &mut Namespace<Fake>| {
+        let reply = fs.serve(&Request { id: 1, op: Op::Readdir, node: ROOT, payload: &[0; 8] }, 0).unwrap();
+        let mut r = Reader::new(&reply);
+        loop {
+            r.u64().unwrap();
+            let node = r.u64().unwrap();
+            r.u32().unwrap();
+            if r.name().unwrap() == b"file" { return node; }
+        }
+    };
+    let queries = fs.backend().queries;
+    assert_eq!(listed(&mut fs), ours.node);
+    assert_eq!(fs.backend().queries, queries, "the listing says enough");
+    fs.backend_mut().swap("file", b"theirs");
+    let theirs = listed(&mut fs);
+    assert_ne!(theirs, ours.node);
+    assert_eq!(fs.lookup(ROOT, "file", 0).unwrap().node, theirs);
+}
+
+/// Each name that got another file is asked for. The kernel waits 5 seconds for
+/// a page of the listing, and other programs wait for the daemon meanwhile.
+#[test]
+fn a_listing_of_many_replaced_files_answers_in_time() {
+    use ufs_abi::{payload::Reader, Op, Request};
+    let mut fs = setup();
+    let names: Vec<_> = (0..6).map(|i| format!("replaced-{i}")).collect();
+    for name in &names {
+        created(&mut fs, name);
+        fs.backend_mut().swap(name, b"theirs");
+    }
+    fs.backend_mut().slow = std::time::Duration::from_secs(1);
+    let (mut cookie, mut listed) = (0u64, Vec::new());
+    loop {
+        let began = std::time::Instant::now();
+        let reply = fs.serve(&Request { id: 1, op: Op::Readdir, node: ROOT, payload: &cookie.to_le_bytes() }, 0).unwrap();
+        assert!(began.elapsed() < smbfs::OPERATION_TIMEOUT, "the kernel gave up on this page");
+        if reply.is_empty() { break; }
+        let mut r = Reader::new(&reply);
+        let mut used = 0;
+        while used < reply.len() {
+            cookie = r.u64().unwrap();
+            let node = r.u64().unwrap();
+            r.u32().unwrap();
+            let name = String::from_utf8(r.name().unwrap().to_vec()).unwrap();
+            used += 22 + name.len();
+            listed.push((name, node));
+        }
+    }
+    fs.backend_mut().slow = std::time::Duration::ZERO;
+    for name in &names {
+        let node = fs.lookup(ROOT, name, 0).unwrap().node;
+        assert_eq!(listed.iter().filter(|entry| **entry == (name.clone(), node)).count(), 1, "{name}");
+    }
+}
+
 #[test]
 fn reconnect_reopens_held_paths_without_replaying_create_or_truncate() {
-    use smbfs::{O_EXCL, O_RDWR, O_TRUNC};
+    use smbfs::{O_RDWR, O_TRUNC};
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", O_EXCL, 0).unwrap();
+    let a = created(&mut fs, "file");
     let h = fs.open(a.node, O_RDWR | O_TRUNC).unwrap();
     fs.write(h, 0, b"saved bytes").unwrap();
     let other = fs.open(a.node, 0).unwrap();
@@ -476,7 +687,7 @@ fn reconnect_reopens_held_paths_without_replaying_create_or_truncate() {
 fn second_connection_failure_invalidates_every_file_id() {
     for during_reopen in [true, false] {
         let mut fs = setup();
-        let a = fs.create(ROOT, "file", smbfs::O_EXCL, 0).unwrap();
+        let a = created(&mut fs, "file");
         let h = fs.open(a.node, smbfs::O_RDWR).unwrap();
         let other = fs.open(a.node, 0).unwrap();
         fs.write(h, 0, b"intact").unwrap();
@@ -501,7 +712,7 @@ fn second_connection_failure_invalidates_every_file_id() {
 #[test]
 fn protocol_failure_returns_eio_then_recovers_on_the_next_operation() {
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", smbfs::O_EXCL, 0).unwrap();
+    let a = created(&mut fs, "file");
     let h = fs.open(a.node, smbfs::O_RDWR).unwrap();
     fs.write(h, 0, b"intact").unwrap();
     fs.backend_mut().protocol_read = true;
@@ -515,10 +726,10 @@ fn protocol_failure_returns_eio_then_recovers_on_the_next_operation() {
 #[test]
 fn reconnect_rejects_a_replaced_file_without_blocking_other_handles() {
     let mut fs = setup();
-    let a = fs.create(ROOT, "file", smbfs::O_EXCL, 0).unwrap();
+    let a = created(&mut fs, "file");
     let h = fs.open(a.node, smbfs::O_RDWR).unwrap();
     fs.write(h, 0, b"original").unwrap();
-    let b = fs.create(ROOT, "other", smbfs::O_EXCL, 0).unwrap();
+    let b = created(&mut fs, "other");
     let other = fs.open(b.node, smbfs::O_RDWR).unwrap();
     fs.write(other, 0, b"unaffected").unwrap();
     // Another client atomically replaces this path while the transport is lost.

@@ -174,7 +174,16 @@ fn create_write_read() -> CaseResult {
     io(duplicate.sync_all())?;
     drop(duplicate);
     expected.extend_from_slice(b"tail");
-    check(io(fs::read(path))? == expected, "append or duplicate lifetime differs")?;
+    check(io(fs::read(&path))? == expected, "append or duplicate lifetime differs")?;
+    // The daemon's handle is for writing then, and the descriptor is not.
+    let path = path.to_str().ok_or("path encoding")?;
+    let fd = sysfs::open(path, sysfs::O_RDONLY | sysfs::O_TRUNC).map_err(|e| e.to_string())?;
+    // SAFETY: open returned a fresh owned descriptor.
+    let mut emptied = unsafe { File::from_raw_fd(fd.raw() as i32) };
+    check(io(emptied.metadata())?.len() == 0, "a read-only open did not truncate")?;
+    let written = emptied.write(b"x").err().and_then(|e| e.raw_os_error());
+    check(written == Some(9), "a read-only descriptor could be written to")?;
+    drop(emptied);
     mount.finish()
 }
 fn rename_replace() -> CaseResult {
@@ -320,12 +329,21 @@ fn daemon_death() -> CaseResult {
     check(later.as_ref().err().and_then(|e| e.raw_os_error()) == Some(107), &format!("later lookup expected ENOTCONN: {later:?}"))?;
     mount.finish()
 }
+/// More reads than a mount has room for in its table of requests: the last
+/// ones wait until the first have timed out, and are not refused. The files are
+/// open before that, so each thread has one request to wait for: an open that
+/// found room only then would be followed by a read that waits as long again.
 fn timeout_eio() -> CaseResult {
     let mount = Mount::start(true)?;
-    let path = mount.dir.join("blocked");
-    io(fs::write(&path, b"timeout"))?;
-    let result = fs::read(path);
-    check(result.as_ref().err().and_then(|e| e.raw_os_error()) == Some(5), &format!("stalled read expected EIO: {result:?}"))?;
+    let paths: Vec<_> = (0..70).map(|n| mount.dir.join(format!("blocked-{n}"))).collect();
+    for path in &paths { io(fs::write(path, b"timeout"))?; }
+    let files = io(paths.iter().map(File::open).collect::<std::io::Result<Vec<_>>>())?;
+    let readers: Vec<_> = files.into_iter()
+        .map(|mut file| std::thread::spawn(move || file.read(&mut [0; 16]))).collect();
+    for reader in readers {
+        let result = reader.join().map_err(|_| "reader thread panicked")?;
+        check(result.as_ref().err().and_then(|e| e.raw_os_error()) == Some(5), &format!("stalled read expected EIO: {result:?}"))?;
+    }
     // A timed-out request must not mark a live mount disconnected.
     io(fs::write(mount.dir.join("still-alive"), b"ok"))?;
     mount.finish()
@@ -394,11 +412,10 @@ impl SmbMount {
         let output = io(Command::new("/sbin/mount")
             .args(["-t", "smb", &source])
             .arg(&mount.dir).args(["-o", &options])
-            .stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn())?;
-        // Keep daemon stderr inherited: capturing it would hold this pipe open
-        // until unmount, while we are still waiting for mount to finish.
-        let output = io(output.wait_with_output())?;
-        if !output.status.success() { return Err(format!("SMB mount failed: {}", output.status)); }
+            .output())?;
+        if !output.status.success() {
+            return Err(format!("SMB mount failed: {}: {}", output.status, String::from_utf8_lossy(&output.stderr)));
+        }
         mount.ready = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
         if !mount.ready.starts_with("READY dialect=") || !mount.ready.ends_with('\n') {
             return Err("SMB mount did not report READY".into());
@@ -596,9 +613,11 @@ fn smb_wrong_password() -> CaseResult {
     let (mut mount, source, options) = SmbMount::prepare("rw", false, cred.0.to_str().ok_or("credential path encoding")?)?;
     io(fs::write(mount.dir.join("sentinel"), b"underlying ext2 sentinel"))?;
     mount.mounted = true; // Also detach an incorrectly accepted mount on failure.
-    let status = io(Command::new("/sbin/mount").args(["-t", "smb", &source])
-        .arg(&mount.dir).args(["-o", &options]).stdout(Stdio::null()).status())?;
-    check(!status.success(), "wrong-password mount exited successfully")?;
+    let output = io(Command::new("/sbin/mount").args(["-t", "smb", &source])
+        .arg(&mount.dir).args(["-o", &options]).output())?;
+    check(!output.status.success(), "wrong-password mount exited successfully")?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    check(said.contains("authentication failed"), &format!("wrong-password mount did not say why: {said}"))?;
     check(io(fs::read(mount.dir.join("sentinel")))? == b"underlying ext2 sentinel",
         "wrong-password mount hid the ext2 sentinel")?;
     let result = sysfs::umount2(mount.dir.to_str().ok_or("mount path encoding")?, 0);
@@ -677,7 +696,7 @@ fn smb_server_restart() -> CaseResult {
         Err(e) => return Err(e.to_string().into()),
     }
     let notice = String::from_utf8(notice_bytes).map_err(|e| e.to_string())?;
-    let reconnects = notice.lines().filter_map(|line| line.strip_prefix("SMB recoveries=")
+    let reconnects = notice.lines().filter_map(|line| line.strip_prefix("smbfsd: SMB recoveries=")
         .and_then(|n| n.parse::<i64>().ok())).max().unwrap_or(0);
     breenix_suite::suite::value("reconnects", reconnects, "", None);
     check(reconnects > 0, "restart completed without a successful daemon reconnect")?;
@@ -748,7 +767,8 @@ impl SharesFixture {
         let (mut ro, ro_source, ro_options) = SmbMount::prepare("ro", false, "/etc/breenix/smb-test.cred")?;
         let mut table = io(OpenOptions::new().write(true).create_new(true).open("/etc/shares"))?;
         let _table = SharesTable;
-        io(writeln!(table, "{} {} smb {}\n{} {} smb {}\ninvalid line",
+        // The second run knows the first directory again, however it is written.
+        io(writeln!(table, "{} /tmp/../{}/ smb {}\n{} {} smb {}\ninvalid line",
             rw_source, rw.dir.display(), rw_options, ro_source, ro.dir.display(), ro_options))?;
         drop(table);
         // A failed invocation can still mount either valid entry.
@@ -775,7 +795,8 @@ impl SharesFixture {
         check(output.status.success(), "mount listing failed")?;
         let listing = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
         for dir in [&self.rw.dir, &self.ro.dir] {
-            let needle = format!(" on {} type smb (", dir.display());
+            let access = if *dir == self.ro.dir { "ro" } else { "rw" };
+            let needle = format!(" on {} type smb ({access}", dir.display());
             let count = listing.lines().filter(|line| line.contains(&needle)).count();
             check(count == usize::from(mounted), &format!("unexpected mount listing for {}: {listing}", dir.display()))?;
         }

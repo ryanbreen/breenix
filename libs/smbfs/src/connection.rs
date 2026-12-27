@@ -28,6 +28,10 @@ impl Connection {
     pub fn dialect(&self) -> u16 {
         self.client.dialect()
     }
+    /// Whether the server lets this account change nothing on the share.
+    pub fn read_only(&self) -> bool {
+        self.client.read_only()
+    }
     pub fn encrypted(&self) -> bool {
         self.client.encrypted()
     }

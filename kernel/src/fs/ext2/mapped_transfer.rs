@@ -15,7 +15,7 @@ impl DataFile {
         };
         self.device
             .flush()
-            .map_err(|_| "Failed to flush mapped file")?;
+            .map_err(super::block_group::device_error("Failed to flush mapped file"))?;
         let _guard = super::data_commit_guard(self.handle.object.mount);
         self.handle.object.map.record_data_durable(before);
         self.handle.object.map.complete_writeback(first, last);
@@ -48,14 +48,12 @@ impl DataFile {
             let inode = fs.read_inode(self.handle.object.key.inode)?;
             let before = super::directory_io::copy(&fs.block_groups)?;
             commit_groups = super::directory_io::copy(&fs.block_groups)?;
-            let metadata =
-                file::MetadataBatch::new(fs.device.as_ref(), &fs.superblock, &fs.block_groups)
-                    .map_err(|_| "No memory for allocation batch")?;
+            let metadata = file::MetadataBatch::new(fs.device.as_ref(), &fs.superblock, &fs.block_groups);
             let planned = (|| {
                 for logical in first..last {
                     let existing =
                         file::get_block_num(&metadata, &inode, &fs.superblock, logical as u32)
-                            .map_err(|_| "Failed to read mapped block pointer")?;
+                            .map_err(super::block_group::device_error("Failed to read mapped block pointer"))?;
                     let (physical, allocated) = match existing {
                         Some(block) => (block, false),
                         None => (
@@ -88,7 +86,11 @@ impl DataFile {
                     }
                 }
             }
-            if metadata.publish().is_err() {
+            if let Err(error) = metadata.publish() {
+                if error == crate::block::BlockError::OutOfMemory {
+                    metadata.restore_counts(&mut fs.block_groups);
+                    return Err("No memory for mapped transfer");
+                }
                 drop(metadata);
                 fs.fail_writes();
                 return Err("Failed to reserve mapped blocks");
@@ -116,14 +118,14 @@ impl DataFile {
                         size,
                         &mut image[..size],
                     )
-                    .map_err(|_| "Failed to read mapped data")?;
+                    .map_err(super::block_group::device_error("Failed to read mapped data"))?;
                 }
                 if *allocated || image[start..stop] != bytes[at..at + stop - start] {
                     image[start..stop].copy_from_slice(&bytes[at..at + stop - start]);
                     // A failed write may have landed too; retain dirty custody.
                     changed = true;
                     file::write_ext2_block(self.device.as_ref(), *physical, size, &image[..size])
-                        .map_err(|_| "Failed to write mapped data")?;
+                        .map_err(super::block_group::device_error("Failed to write mapped data"))?;
                 }
                 completed += 1;
             }
@@ -146,14 +148,7 @@ impl DataFile {
         };
         commit_groups.copy_from_slice(&fs.block_groups);
         let before = commit_groups;
-        let metadata =
-            match file::MetadataBatch::new(fs.device.as_ref(), &fs.superblock, &fs.block_groups) {
-                Ok(batch) => batch,
-                Err(_) => {
-                    fs.fail_writes();
-                    return Err("No memory to publish mapped transfer");
-                }
-            };
+        let metadata = file::MetadataBatch::new(fs.device.as_ref(), &fs.superblock, &fs.block_groups);
         let published = (|| {
             for (index, (logical, physical, allocated)) in blocks.iter().enumerate() {
                 if !allocated {

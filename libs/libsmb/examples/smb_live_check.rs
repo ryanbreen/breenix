@@ -98,6 +98,63 @@ fn refused(result: Result<Vec<u8>, Error>) -> Check {
         _ => Err("control: no explicit refusal or connection closure".into()),
     }
 }
+/// More files with long names than the 64 KiB of one answer can hold: a name
+/// of 200 characters takes 400 bytes of it.
+const MANY: usize = 300;
+fn many_files(c: &mut Client, directory: &str) -> Result<usize, String> {
+    let make = |c: &mut Client, path: &str, access, options| {
+        c.open(path, access, CreateDisposition::Create, options).and_then(|o| c.close(o.file_id))
+    };
+    operation(
+        make(c, directory, access_mask::READ_ATTRIBUTES, create_options::DIRECTORY_FILE),
+        "make the directory",
+    )?;
+    let names: Vec<_> = (0..MANY).map(|i| format!("{i:03}{}", "n".repeat(197))).collect();
+    let mut listed = Err("nothing was listed".into());
+    let mut result = names.iter().try_for_each(|name| {
+        let path = format!("{directory}\\{name}");
+        operation(make(c, &path, access_mask::WRITE_DATA, create_options::NON_DIRECTORY_FILE), "make a file")
+    });
+    if result.is_ok() {
+        listed = list_in_answers(c, directory, &names);
+    }
+    // Leave nothing behind, whatever happened.
+    for name in &names {
+        let deleted = c.delete(&format!("{directory}\\{name}"));
+        result = result.and(operation(deleted, "delete a file"));
+    }
+    let deleted = c
+        .open(directory, access_mask::DELETE, CreateDisposition::Open, create_options::DIRECTORY_FILE)
+        .and_then(|o| {
+            let set = c.set_info(o.file_id, SetInfo::Disposition(true));
+            c.close(o.file_id).and(set)
+        });
+    result = result.and(operation(deleted, "delete the directory"));
+    listed.and_then(|answers| result.map(|()| answers))
+}
+fn list_in_answers(c: &mut Client, directory: &str, names: &[String]) -> Result<usize, String> {
+    let open = c.open(
+        directory,
+        access_mask::LIST_DIRECTORY,
+        CreateDisposition::Open,
+        create_options::DIRECTORY_FILE,
+    );
+    let id = operation(open, "open the directory")?.file_id;
+    let (mut found, mut answers) = (Vec::new(), 0);
+    loop {
+        let batch = operation(c.list_batch(id, answers == 0), "list")?;
+        if batch.is_empty() {
+            break;
+        }
+        answers += 1;
+        found.extend(batch.into_iter().map(|e| e.name).filter(|n| n != "." && n != ".."));
+    }
+    operation(c.close(id), "close the directory")?;
+    found.sort();
+    expect(found == names, "the names in the listing differ")?;
+    expect(answers > 1, "the listing took one answer only")?;
+    Ok(answers)
+}
 fn run() -> Check {
     let host = env::var("SMB_TEST_HOST").map_err(|_| "set SMB_TEST_HOST")?;
     let port = env::var("SMB_TEST_PORT")
@@ -202,6 +259,11 @@ fn run() -> Check {
         operation(c.close(opened.file_id), "close offset handle")?;
         println!("PASS {stage} offset write/read and filesystem size");
         operation(c.write(&b, b"old destination"), "write destination")?;
+        operation(c.write(&b, b"shorter"), "overwrite with less")?;
+        expect(
+            operation(c.read(&b), "read what is shorter")? == b"shorter",
+            "a file that was overwritten with less kept its old end",
+        )?;
         operation(c.rename_replace(&a, &b), "rename-replace")?;
         expect(
             operation(c.read(&b), "read replacement")? == data,
@@ -260,6 +322,12 @@ fn run() -> Check {
         }
         println!("PASS {stage} list/write/read-exact/rename-replace/read-exact/delete");
     }
+    let mut c = operation(
+        Client::connect(&host, port, "rw", &creds, DialectCap::Default),
+        "listing connect",
+    )?;
+    let made = many_files(&mut c, &format!("ns3-{nonce}-{}-many", std::process::id()));
+    println!("PASS rw a listing of {} files in {} answers", MANY, made?);
     let mut ro = operation(
         Client::connect(&host, port, "ro", &creds, DialectCap::Default),
         "ro connect",
@@ -281,6 +349,8 @@ fn run() -> Check {
         ),
         "ro write did not get ACCESS_DENIED",
     )?;
+    expect(ro.read_only(), "ro did not say that it is read-only")?;
+    expect(!c.read_only(), "rw said that it is read-only")?;
     println!("NEGOTIATED ro dialect=0x{:04x}", ro.dialect());
     println!("PASS ro list/README.txt-read/write-ACCESS_DENIED (0xc0000022)");
     let c = operation(

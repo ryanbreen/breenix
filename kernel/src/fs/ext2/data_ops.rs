@@ -17,7 +17,7 @@ impl Ext2Fs {
             offset,
             length,
         )
-        .map_err(|_| "Failed to read file range")
+        .map_err(super::block_group::device_error("Failed to read file range"))
     }
 
     /// The largest size a file can have here; a longer one is EFBIG. The
@@ -63,7 +63,7 @@ impl Ext2Fs {
         }
         let shrinking = length < inode.size();
         file::resize_file(self.device.as_ref(), &mut inode, &self.superblock, length)
-            .map_err(|_| "Failed to resize file")?;
+            .map_err(super::block_group::device_error("Failed to resize file"))?;
         self.write_inode(inode_num, &inode)?;
         self.live_inodes.publish_size(inode_num, length);
         if shrinking {

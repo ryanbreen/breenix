@@ -1,6 +1,7 @@
 //! File data writes and publication of their allocation metadata.
 
-use super::{content_privilege, file, Ext2BlockGroupDesc, Ext2Fs};
+use super::{content_privilege, file, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode};
+use crate::block::BlockError;
 
 const PREALLOCATE_BLOCKS_PER_BATCH: u64 = 16;
 
@@ -36,6 +37,16 @@ impl Preallocation {
         self.next = end;
         Ok(extend)
     }
+}
+
+/// A write that failed. `inode` links the blocks that it allocated, and the
+/// bytes from `start` to `end` that are past the end of the file can be its.
+#[derive(Clone, Copy)]
+pub(super) struct Unfinished {
+    number: u32,
+    inode: Ext2Inode,
+    start: u64,
+    end: u64,
 }
 
 impl Ext2Fs {
@@ -78,6 +89,8 @@ impl Ext2Fs {
         }
 
         let mode_before = inode.i_mode;
+        let blocks_before = inode.i_blocks;
+        let size_before = inode.size();
         let times_before = (inode.i_mtime, inode.i_ctime);
         if unprivileged && (matches!(range, file::RangeData::Write(_))
             || (range.extends_file() && end > inode.size()))
@@ -125,25 +138,31 @@ impl Ext2Fs {
         let counts_changed =
             free_before != free_after || self.superblock.s_free_blocks_count != free_after;
         if counts_changed {
+            let on_disk = self.superblock.s_free_blocks_count;
             self.superblock.s_free_blocks_count = free_after;
             persisted = self
                 .superblock
                 .write_to(self.device.as_ref())
-                .map_err(|_| "Failed to persist allocation count")
+                .map_err(super::block_group::device_error("Failed to persist allocation count"))
                 .and_then(|_| {
                     Ext2BlockGroupDesc::write_table(
                         self.device.as_ref(),
                         &self.superblock,
                         &self.block_groups,
                     )
-                    .map_err(|_| "Failed to persist allocation groups")
+                    .map_err(super::block_group::device_error("Failed to persist allocation groups"))
                 });
+            if persisted.is_err() {
+                // The next write sees that the disk has the old counts.
+                self.superblock.s_free_blocks_count = on_disk;
+            }
         }
 
         // The bitmaps record the blocks allocated by this write, and the
         // inode links them even when the write failed part way (its size and
         // times change only on success). Persist those links on either
-        // outcome, so a retry reuses the blocks instead of leaking them.
+        // outcome, so a retry reuses the blocks instead of leaking them. If
+        // the device does not take the inode either, `link` writes it later.
         let linked = inode
             .write_to(
                 self.device.as_ref(),
@@ -151,12 +170,10 @@ impl Ext2Fs {
                 &self.superblock,
                 &self.block_groups,
             )
-            .map_err(|_| "Failed to write inode");
-        if matches!(range, file::RangeData::Preallocate { .. }) {
-            if let Err(error) = persisted.and(linked) {
-                self.fail_writes();
-                return Err(error);
-            }
+            .map_err(super::block_group::device_error("Failed to write inode"));
+        let failed = written.is_err() || persisted.is_err() || linked.is_err();
+        if (linked.is_err() && inode.i_blocks != blocks_before) || (failed && end > size_before) {
+            *self.unlinked.lock() = Some(Unfinished { number: inode_num, inode, start: offset, end });
         }
         let changed = written.map_err(|error| match error {
             crate::block::BlockError::NoSpace => "No free blocks available",
@@ -179,4 +196,30 @@ impl Ext2Fs {
         Ok(())
     }
 
+    /// Finish a write that failed. Its blocks get their inode, if the device
+    /// did not take that, so no block stays in use without an owner. What it
+    /// wrote past the end of the file becomes zeros, as a file that grows later
+    /// has zeros there. Every change of the mount and its clean mark ask for
+    /// this first. The size and the times of the inode stay as they are.
+    pub(super) fn link(&self) -> Result<(), &'static str> {
+        let Some(Unfinished { number: ino, inode: linked, start, end }) = *self.unlinked.lock() else { return Ok(()) };
+        let device = self.device.as_ref();
+        let mut inode = Ext2Inode::read_from(device, ino, &self.superblock, &self.block_groups)
+            .map_err(super::block_group::device_error("Failed to read inode"))?;
+        inode.i_mode = linked.i_mode;
+        inode.i_block = linked.i_block;
+        inode.i_blocks = linked.i_blocks;
+        match file::zero_range(device, device, &inode, &self.superblock, start.max(inode.size()), end) {
+            Ok(()) => {}
+            Err(error @ (BlockError::OutOfMemory | BlockError::KillClaimed)) => {
+                return Err(super::block_group::device_error("Failed to write file data")(error));
+            }
+            // One bad block must not keep the whole mount from changing.
+            Err(error) => log::warn!("ext2: inode {}: a failed write stays past the end of the file: {}", ino, error),
+        }
+        inode.write_to(device, ino, &self.superblock, &self.block_groups)
+            .map_err(super::block_group::device_error("Failed to write inode"))?;
+        *self.unlinked.lock() = None;
+        Ok(())
+    }
 }

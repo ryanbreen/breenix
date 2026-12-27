@@ -1253,7 +1253,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
     match kind {
         FstatKind::Ipc(object) => {
             if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
-                if let Err(e) = fill_user_stat(file.mount, file.node, &mut stat) { return Err(e); }
+                fill_user_stat(file.mount, file.attr()?, &mut stat)?;
             } else if let Some(file) = object.as_any().downcast_ref::<PathFile>() {
                 stat = match file.current_stat() {
                     Ok(st) => st,
@@ -2437,7 +2437,10 @@ fn access_resolved(
     use crate::fs::namei::Target;
     match resolved.target {
         Target::User { mount, node, .. } => return match crate::fs::ufs::path::getattr(mount, node) {
-            Ok(attr) if cred.may(crate::fs::ufs::path::attrs(attr), mode) => SyscallResult::Ok(0),
+            Ok(attr) if cred.may(crate::fs::ufs::path::attrs(attr), mode) => match crate::fs::ufs::may_write(mount) {
+                Err(errno) if mode & 2 != 0 => SyscallResult::Err(errno),
+                _ => SyscallResult::Ok(0),
+            },
             Ok(_) => SyscallResult::Err(EACCES as u64),
             Err(e) => SyscallResult::Err(e),
         },
@@ -4461,7 +4464,9 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
     match resolved.target {
         Target::User { mount, node, .. } => {
             let mut stat = Stat::zeroed();
-            if let Err(e) = fill_user_stat(mount, node, &mut stat) { return SyscallResult::Err(e); }
+            let filled = crate::fs::ufs::path::getattr(mount, node)
+                .and_then(|attr| fill_user_stat(mount, attr, &mut stat));
+            if let Err(e) = filled { return SyscallResult::Err(e); }
             return out.write(&stat);
         }
         Target::Inode { .. } => {}
@@ -5044,19 +5049,18 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
     }
 }
 
-/// Write back dirty shared mappings and flush mounted devices. Like Linux
-/// sync, this advisory interface returns zero; fsync reports individual errors.
+/// Write back dirty shared mappings and flush mounted devices. sync(2) is
+/// always successful, so an error goes to the console, and the other mounts
+/// are synced all the same; fsync reports a file's own errors.
 pub fn sys_sync() -> SyscallResult {
     let mounts = match crate::fs::vfs::mount::storage_mounts() {
         Ok(mounts) => mounts,
         Err(error) => return SyscallResult::Err(error.into()),
     };
     for id in mounts {
-        let fs = match crate::fs::vfs::mount::filesystem(id) {
-            Ok(fs) => fs,
-            Err(error) => return SyscallResult::Err(error.into()),
-        };
-        let _ = fs.sync();
+        if let Err(error) = crate::fs::vfs::mount::filesystem(id).and_then(|fs| fs.sync()) {
+            log::error!("sync: a mounted disk was not written in full (errno {})", error.0);
+        }
     }
     SyscallResult::Ok(0)
 }
@@ -5305,8 +5309,7 @@ fn ufs_status(result: Result<(), u64>) -> SyscallResult {
     match result { Ok(()) => SyscallResult::Ok(0), Err(e) => SyscallResult::Err(e) }
 }
 
-pub(crate) fn fill_user_stat(mount: u64, node: u64, stat: &mut Stat) -> Result<(), u64> {
-    let attr = crate::fs::ufs::path::getattr(mount, node)?;
+pub(crate) fn fill_user_stat(mount: u64, attr: ufs_abi::payload::Attr, stat: &mut Stat) -> Result<(), u64> {
     // The daemon's own number: every copy of the mount shows the same files.
     stat.st_dev = 0x8000_0000_0000_0000 | crate::fs::ufs::get(mount)?.id;
     stat.st_ino = attr.node;

@@ -8,7 +8,7 @@ mod connection;
 mod files;
 pub use connection::Connection;
 pub use files::{
-    Statfs, OPERATION_TIMEOUT, O_CREAT, O_DIRECTORY, O_EXCL, O_RDWR, O_TRUNC, O_WRONLY,
+    Statfs, OPERATION_TIMEOUT, O_DIRECTORY, O_RDWR, O_TRUNC, O_WRONLY,
 };
 pub use ufs_abi::payload::ROOT;
 use ufs_abi::payload::{Attr, S_IFDIR, S_IFREG};
@@ -55,6 +55,7 @@ pub fn errno(status: u32) -> i32 {
         0xc000_0043 => 16,
         0xc000_000d | 0xc000_0033 => 22,
         0xc000_0106 => 36,
+        files::STALE => 116,
         _ => 5,
     }
 }
@@ -96,6 +97,8 @@ fn within(path: &str, root: &str) -> bool {
 struct Node {
     path: String,
     parent: u64,
+    /// The file's index number on the server, or 0 until it is known.
+    file: u64,
 }
 struct DirectoryScan {
     id: Option<FileId>,
@@ -111,6 +114,9 @@ pub struct Namespace<B> {
     handles: BTreeMap<u64, files::Handle>,
     next_handle: u64,
     connected: bool,
+    /// When the request that is served must be done, if it takes more than one
+    /// operation on the server.
+    until: Option<Instant>,
     recoveries: u64,
     recovery_pending: bool,
     scans: BTreeMap<u64, DirectoryScan>,
@@ -125,6 +131,7 @@ impl<B: Backend> Namespace<B> {
             Node {
                 path: String::new(),
                 parent: ROOT,
+                file: 0,
             },
         );
         let mut paths = BTreeMap::new();
@@ -138,6 +145,7 @@ impl<B: Backend> Namespace<B> {
             handles: BTreeMap::new(),
             next_handle: 1,
             connected: true,
+            until: None,
             recoveries: 0,
             recovery_pending: false,
             scans: BTreeMap::new(),
@@ -187,15 +195,42 @@ impl<B: Backend> Namespace<B> {
             format!("{p}\\{name}")
         })
     }
-    fn node(&mut self, path: String, parent: u64) -> u64 {
-        if let Some(&n) = self.paths.get(&path) {
-            return n;
+    /// The node of the file at `path`, whose index number is `file` (0 if not
+    /// known). Another file at the path is another node: another machine
+    /// renamed or deleted the old one, which whoever has it open still has.
+    fn node(&mut self, path: String, parent: u64, file: u64) -> u64 {
+        if let Some((&n, node)) = self.paths.get(&path).and_then(|n| Some((n, self.nodes.get_mut(n)?))) {
+            if node.file == 0 {
+                node.file = file;
+            }
+            if file == 0 || node.file == file {
+                return n;
+            }
+            self.forget(&path);
         }
         let n = self.next;
         self.next += 1;
         self.paths.insert(path.clone(), n);
-        self.nodes.insert(n, Node { path, parent });
+        self.nodes.insert(n, Node { path, parent, file });
         n
+    }
+    /// The node of a directory's entry. A listing can be older than what is
+    /// known of the name, so when they differ the server says which file it is.
+    /// None if that has to be asked after `late`.
+    fn listed(&mut self, parent: u64, entry: &DirectoryEntry, late: Option<Instant>, now: u64) -> Result<Option<u64>, i32> {
+        let path = self.child(parent, &entry.name)?;
+        let known = self.paths.get(&path).map_or(0, |&node| self.file(node));
+        if known != 0 && entry.file_id != 0 && known != entry.file_id {
+            if late.is_some_and(|late| Instant::now() >= late) {
+                return Ok(None);
+            }
+            match self.lookup(parent, &entry.name, now) {
+                Ok(attr) => return Ok(Some(attr.node)),
+                Err(2) => return Ok(Some(self.node(path, parent, 0))),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(self.node(path, parent, entry.file_id)))
     }
     fn with_handle<T>(
         &mut self,
@@ -232,7 +267,7 @@ impl<B: Backend> Namespace<B> {
             0,
             |b, h| b.query_file(h),
         )?;
-        let n = self.node(path, parent);
+        let n = self.node(path, parent, info.index_number);
         let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)
@@ -243,13 +278,17 @@ impl<B: Backend> Namespace<B> {
                 return Ok(a);
             }
         }
+        if let Some(handle) = self.held(node, access::READ_ATTRIBUTES) {
+            return self.held_attr(node, handle, None, now);
+        }
         let path = self.path(node)?.to_owned();
+        let file = self.file(node);
         let info = self.with_handle(
             &path,
             access::READ_ATTRIBUTES,
             CreateDisposition::Open,
             0,
-            |b, h| b.query_file(h),
+            |b, h| b.query_file(h).and_then(|info| files::same(file, info)),
         )?;
         let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
@@ -275,7 +314,7 @@ impl<B: Backend> Namespace<B> {
             options::DIRECTORY_FILE,
             |b, h| b.query_file(h),
         )?;
-        let n = self.node(path, parent);
+        let n = self.node(path, parent, info.index_number);
         let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)

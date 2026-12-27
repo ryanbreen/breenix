@@ -2,7 +2,6 @@
 //! waiters after releasing any locks that prohibit wakeups.
 
 use alloc::collections::VecDeque;
-use alloc::vec::Vec;
 
 pub const QUEUE_CAP: usize = 64;
 
@@ -108,28 +107,30 @@ impl<Request, Waiter, Reply> RequestTable<Request, Waiter, Reply> {
         Some((entry.waiter, Ok(reply)))
     }
 
-    pub fn expire(&mut self, now: u64) -> Vec<(Waiter, Result<Reply, Error>)> {
-        let mut expired = Vec::new();
+    /// Take out the requests whose time is over, and give `failed` their
+    /// waiters.
+    pub fn expire(&mut self, now: u64, mut failed: impl FnMut(Waiter)) {
         let mut index = 0;
-        while index < self.entries.len() {
-            if self.entries[index].deadline <= now {
-                let entry = self
-                    .entries
-                    .remove(index)
-                    .expect("entry index is in bounds");
-                expired.push((entry.waiter, Err(Error::Eio)));
-            } else {
+        while let Some(entry) = self.entries.get(index) {
+            if entry.deadline > now {
                 index += 1;
+            } else if let Some(entry) = self.entries.remove(index) {
+                failed(entry.waiter);
             }
         }
-        expired
     }
 
-    pub fn dead(&mut self) -> Vec<(Waiter, Result<Reply, Error>)> {
+    /// The daemon is gone: refuse requests from now on. Its last close comes
+    /// here under the process manager's lock, where nothing may be allocated
+    /// or freed, so the requests that wait stay for `take_ended`.
+    pub fn end(&mut self) {
         self.is_dead = true;
-        self.entries
-            .drain(..)
-            .map(|entry| (entry.waiter, Err(Error::Enotconn)))
-            .collect()
+    }
+
+    /// The waiters of the requests that `end` left. The caller drops this
+    /// after it releases the lock on the table.
+    pub fn take_ended(&mut self) -> impl Iterator<Item = Waiter> + use<Request, Waiter, Reply> {
+        let left = if self.is_dead { core::mem::take(&mut self.entries) } else { VecDeque::new() };
+        left.into_iter().map(|entry| entry.waiter)
     }
 }

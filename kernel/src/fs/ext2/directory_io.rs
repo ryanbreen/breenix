@@ -191,20 +191,20 @@ impl Ext2Fs {
             .map_err(|e| if e == "No free blocks available" { "No space for another directory block" } else { e })?;
         let mut grown = *inode;
         file::write_ext2_block(&transaction, block, size, &record[..size])
-            .map_err(|_| "Failed to write directory block")?;
+            .map_err(block_group::device_error("Failed to write directory block"))?;
         file::set_block_num(&transaction, &mut grown, &self.superblock, &mut groups, logical, block)
-            .map_err(|e| if e == BlockError::NoSpace { "No space for directory addressing" } else { "Failed to link directory block" })?;
+            .map_err(|e| if e == BlockError::NoSpace { "No space for directory addressing" } else { block_group::device_error("Failed to link directory block")(e) })?;
         grown.i_blocks += (size / 512) as u32;
         grown.i_size = new_size;
         grown.write_to(&transaction, dir_ino, &self.superblock, &groups)
-            .map_err(|_| "Failed to write inode")?;
+            .map_err(block_group::device_error("Failed to write inode"))?;
         let mut sb = self.superblock;
         sb.s_free_blocks_count = groups.iter().map(|group| group.bg_free_blocks_count as u32).sum();
-        sb.write_to(&transaction).map_err(|_| "Failed to write superblock")?;
+        sb.write_to(&transaction).map_err(block_group::device_error("Failed to write superblock"))?;
         Ext2BlockGroupDesc::write_table(&transaction, &sb, &groups)
-            .map_err(|_| "Failed to write block group descriptors")?;
+            .map_err(block_group::device_error("Failed to write block group descriptors"))?;
         let order = transaction.block_order(grown.i_block, logical, block)
-            .map_err(|_| "Failed to verify directory addressing")?;
+            .map_err(block_group::device_error("Failed to verify directory addressing"))?;
         if let Err(restored) = transaction.publish(&order) {
             if !restored {
                 self.block_groups = groups;

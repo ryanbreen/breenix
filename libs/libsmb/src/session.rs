@@ -96,6 +96,8 @@ pub struct Session {
     tree_id: Option<u32>,
     session_encrypt: bool,
     tree_encrypt: bool,
+    /// What the account may do on the connected share (MS-SMB2 2.2.10).
+    tree_access: u32,
     validated: bool,
     session_key: Option<[u8; 16]>,
     keys: Option<SessionKeys>,
@@ -123,6 +125,7 @@ impl Session {
             tree_id: None,
             session_encrypt: false,
             tree_encrypt: false,
+            tree_access: 0,
             validated: false,
             session_key: None,
             keys: None,
@@ -152,6 +155,21 @@ impl Session {
     }
     pub fn encrypted(&self) -> bool {
         self.session_encrypt || self.tree_encrypt
+    }
+
+    /// The share is connected, and the account may change nothing on it.
+    pub fn read_only(&self) -> bool {
+        use access_mask::*;
+        // Each of these may come without the others: to add a directory or
+        // delete a file takes no WRITE_DATA.
+        let mut changes = WRITE_DATA | APPEND_DATA | WRITE_EA | DELETE_CHILD | WRITE_ATTRIBUTES;
+        // A read-only share of Samba reports every right that is not about
+        // files alone, 0x1f00a9 in all, and refuses each delete. DELETE without
+        // WRITE_OWNER is one that somebody granted.
+        if self.tree_access & WRITE_OWNER == 0 {
+            changes |= DELETE;
+        }
+        self.tree_id.is_some() && self.tree_access & changes == 0
     }
 
     pub fn negotiated(&self) -> Option<&NegotiateResponse> {
@@ -532,6 +550,10 @@ impl Session {
                         Some(NegotiateContext::Encryption { ciphers }) if ciphers == &[1] => {
                             Some(Cipher::Aes128Ccm)
                         }
+                        // MS-SMB2 2.2.4.1.2: the server takes no cipher that was
+                        // offered. A session or a share that must be encrypted is
+                        // refused below.
+                        Some(NegotiateContext::Encryption { ciphers }) if ciphers == &[0] => None,
                         None => None,
                         _ => return Err(Error),
                     }
@@ -595,6 +617,7 @@ impl Session {
                 }
                 self.tree_id = Some(tree.header.tree_id);
                 self.tree_encrypt = tree.share_flags & share_flags::ENCRYPT_DATA != 0;
+                self.tree_access = tree.maximal_access;
                 self.validated = self.dialect()? == Dialect::Smb311;
             }
             4 => {

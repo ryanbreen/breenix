@@ -1,4 +1,5 @@
-use crate::{Backend, Namespace, O_CREAT, O_EXCL};
+use crate::{Backend, Namespace, OPERATION_TIMEOUT};
+use std::time::Instant;
 use ufs_abi::{
     payload::{Attr, Reader, SetTimes, Writer},
     Op, Request, MAX_DATA,
@@ -23,8 +24,12 @@ impl<B: Backend> Namespace<B> {
                 attr(self.lookup(req.node, n, now)?)
             }
             Op::Getattr => {
+                let handle = if req.payload.is_empty() { None } else { Some(r.u64().map_err(|_| 22)?) };
                 r.finish().map_err(|_| 22)?;
-                attr(self.getattr(req.node, now)?)
+                attr(match handle {
+                    Some(handle) => self.held_attr(req.node, handle, None, now)?,
+                    None => self.getattr(req.node, now)?,
+                })
             }
             Op::Parent => {
                 r.finish().map_err(|_| 22)?;
@@ -36,24 +41,33 @@ impl<B: Backend> Namespace<B> {
                 Ok(b)
             }
             Op::Setattr => {
-                let (size, times) = if req.payload.len() == SetTimes::SIZE {
-                    (None, Some(SetTimes::decode(req.payload).map_err(|_| 22)?))
-                } else {
-                    let s = r.u64().map_err(|_| 22)?;
-                    r.finish().map_err(|_| 22)?;
-                    (Some(s), None)
-                };
-                attr(self.setattr(req.node, size, times, now)?)
+                if req.payload.len() == SetTimes::SIZE {
+                    let times = SetTimes::decode(req.payload).map_err(|_| 22)?;
+                    return attr(self.setattr(req.node, None, Some(times), now)?);
+                }
+                let size = Some(r.u64().map_err(|_| 22)?);
+                let handle = if req.payload.len() == 8 { None } else { Some(r.u64().map_err(|_| 22)?) };
+                r.finish().map_err(|_| 22)?;
+                attr(match handle {
+                    Some(handle) => self.held_attr(req.node, handle, size, now)?,
+                    None => self.setattr(req.node, size, None, now)?,
+                })
             }
-            Op::Create | Op::Mkdir => {
+            Op::Create => {
+                let _mode = r.u32().map_err(|_| 22)?;
+                let flags = r.u32().map_err(|_| 22)?;
+                let n = name(&mut r)?;
+                r.finish().map_err(|_| 22)?;
+                let (a, handle) = self.create(req.node, n, flags, now)?;
+                let mut b = attr(a)?;
+                b.extend_from_slice(&handle.to_le_bytes());
+                Ok(b)
+            }
+            Op::Mkdir => {
                 let _mode = r.u32().map_err(|_| 22)?;
                 let n = name(&mut r)?;
                 r.finish().map_err(|_| 22)?;
-                attr(if req.op == Op::Create {
-                    self.create(req.node, n, O_CREAT | O_EXCL, now)?
-                } else {
-                    self.mkdir(req.node, n, now)?
-                })
+                attr(self.mkdir(req.node, n, now)?)
             }
             Op::Open => {
                 let flags = r.u32().map_err(|_| 22)?;
@@ -79,25 +93,12 @@ impl<B: Backend> Namespace<B> {
             Op::Readdir => {
                 let cookie = r.u64().map_err(|_| 22)?;
                 r.finish().map_err(|_| 22)?;
-                let entries = self.directory_page(req.node, cookie)?;
-                let mut b = vec![0; MAX_DATA];
-                let mut w = Writer::new(&mut b);
-                for (i, e) in entries.iter().enumerate() {
-                    let path = self.child(req.node, &e.name)?;
-                    let node = self.node(path, req.node);
-                    let mode = if e.attributes & 16 != 0 {
-                        ufs_abi::payload::S_IFDIR | 0o755
-                    } else {
-                        ufs_abi::payload::S_IFREG | 0o644
-                    };
-                    w.u64(cookie + i as u64 + 1).map_err(|_| 22)?;
-                    w.u64(node).map_err(|_| 22)?;
-                    w.u32(mode).map_err(|_| 22)?;
-                    w.name(e.name.as_bytes()).map_err(|_| 22)?;
-                }
-                let n = w.len();
-                b.truncate(n);
-                Ok(b)
+                // The page and the files that it asks for are one request to
+                // the kernel, which waits for it as long as for any other.
+                self.until = Some(Instant::now() + OPERATION_TIMEOUT);
+                let page = self.listing(req.node, cookie, now);
+                self.until = None;
+                page
             }
             Op::Unlink | Op::Rmdir => {
                 let n = name(&mut r)?;
@@ -148,6 +149,30 @@ impl<B: Backend> Namespace<B> {
 }
 
 impl<B: Backend> Namespace<B> {
+    /// The entries after `cookie`. When many names have another file than
+    /// before, the page ends after half of the time, and the next one goes on.
+    fn listing(&mut self, parent: u64, cookie: u64, now: u64) -> Result<Vec<u8>, i32> {
+        let late = Instant::now() + OPERATION_TIMEOUT / 2;
+        let entries = self.directory_page(parent, cookie)?;
+        let mut b = vec![0; MAX_DATA];
+        let mut w = Writer::new(&mut b);
+        for (i, e) in entries.iter().enumerate() {
+            // An empty page would be the end of the directory.
+            let Some(node) = self.listed(parent, e, (i > 0).then_some(late), now)? else { break };
+            let mode = if e.attributes & 16 != 0 {
+                ufs_abi::payload::S_IFDIR | 0o755
+            } else {
+                ufs_abi::payload::S_IFREG | 0o644
+            };
+            w.u64(cookie + i as u64 + 1).map_err(|_| 22)?;
+            w.u64(node).map_err(|_| 22)?;
+            w.u32(mode).map_err(|_| 22)?;
+            w.name(e.name.as_bytes()).map_err(|_| 22)?;
+        }
+        let n = w.len();
+        b.truncate(n);
+        Ok(b)
+    }
     fn directory_page(&mut self, node: u64, cookie: u64) -> Result<Vec<libsmb::msg::DirectoryEntry>, i32> {
         let path = self.path(node)?.to_owned();
         let at = usize::try_from(cookie).map_err(|_| 22)?;

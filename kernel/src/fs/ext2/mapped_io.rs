@@ -51,7 +51,7 @@ impl DataFile {
             offset,
             length,
         )
-        .map_err(|_| "Failed to populate mapped file")
+        .map_err(super::block_group::device_error("Failed to populate mapped file"))
     }
 
     pub(crate) fn needs_flush(&self) -> bool {
@@ -65,34 +65,26 @@ impl DataFile {
 /// Sync's staged handles are in inode order, so concurrent global syncs acquire
 /// their leases in the same order. The device barrier holds no namespace guard.
 pub(crate) fn sync_mount(mount: super::live_inode::MountPin, handles: &[FileHandle]) -> Result<(), &'static str> {
-    let mut files = Vec::new();
-    files
-        .try_reserve_exact(handles.len())
-        .map_err(|_| "No memory for sync leases")?;
-    for handle in handles {
-        files.push(DataFile::open(handle)?);
-    }
-    let mut sequences = Vec::new();
-    sequences
-        .try_reserve_exact(files.len())
-        .map_err(|_| "No memory for sync sequences")?;
-    let (device, pin) = {
-        let guard = super::sync_mount_guard(mount)?;
-        let Some(fs) = guard.as_ref() else {
-            return Ok(());
+    // Each lease, and the file's write sequence before the barrier.
+    super::durability::sync_leased(handles, |handle| Ok((DataFile::open(handle)?, 0)), |files| {
+        let (device, pin) = {
+            let guard = super::sync_mount_guard(mount)?;
+            let Some(fs) = guard.as_ref() else {
+                return Ok(());
+            };
+            for (file, sequence) in files.iter_mut() {
+                *sequence = file.handle.object.map.disk_write_seq();
+            }
+            (fs.device.clone(), fs.mount_pin)
         };
-        for file in &files {
-            sequences.push(file.handle.object.map.disk_write_seq());
+        device.flush().map_err(super::block_group::device_error("Failed to sync mapped files"))?;
+        let _guard = super::data_commit_guard(pin);
+        for (file, sequence) in files.iter() {
+            file.handle.object.map.record_data_durable(*sequence);
+            file.handle.object.map.complete_writeback(0, u64::MAX);
         }
-        (fs.device.clone(), fs.mount_pin)
-    };
-    device.flush().map_err(|_| "Failed to sync mapped files")?;
-    let _guard = super::data_commit_guard(pin);
-    for (file, sequence) in files.iter().zip(sequences) {
-        file.handle.object.map.record_data_durable(sequence);
-        file.handle.object.map.complete_writeback(0, u64::MAX);
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 impl Drop for DataFile {

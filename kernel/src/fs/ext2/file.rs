@@ -138,8 +138,7 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
         }
 
         let index_in_indirect = logical_block - direct_count;
-        let indirect_blocks = read_indirect_block(device, single_indirect_ptr, block_size)?;
-        let block_num = indirect_blocks[index_in_indirect as usize];
+        let block_num = read_pointer(device, single_indirect_ptr, block_size, index_in_indirect)?;
         return Ok(if block_num == 0 {
             None
         } else {
@@ -159,15 +158,13 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
         let second_level_index = index_in_double % ptrs_per_block;
 
         // Read first-level indirect block (contains pointers to second-level blocks)
-        let first_level_blocks = read_indirect_block(device, double_indirect_ptr, block_size)?;
-        let second_level_ptr = first_level_blocks[first_level_index as usize];
+        let second_level_ptr = read_pointer(device, double_indirect_ptr, block_size, first_level_index)?;
         if second_level_ptr == 0 {
             return Ok(None); // Sparse hole
         }
 
         // Read second-level indirect block (contains pointers to data blocks)
-        let second_level_blocks = read_indirect_block(device, second_level_ptr, block_size)?;
-        let block_num = second_level_blocks[second_level_index as usize];
+        let block_num = read_pointer(device, second_level_ptr, block_size, second_level_index)?;
         return Ok(if block_num == 0 {
             None
         } else {
@@ -192,22 +189,19 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
     let third_level_index = index_in_triple % ptrs_per_block;
 
     // Read first-level indirect block
-    let first_level_blocks = read_indirect_block(device, triple_indirect_ptr, block_size)?;
-    let second_level_ptr = first_level_blocks[first_level_index as usize];
+    let second_level_ptr = read_pointer(device, triple_indirect_ptr, block_size, first_level_index)?;
     if second_level_ptr == 0 {
         return Ok(None); // Sparse hole
     }
 
     // Read second-level indirect block
-    let second_level_blocks = read_indirect_block(device, second_level_ptr, block_size)?;
-    let third_level_ptr = second_level_blocks[second_level_index as usize];
+    let third_level_ptr = read_pointer(device, second_level_ptr, block_size, second_level_index)?;
     if third_level_ptr == 0 {
         return Ok(None); // Sparse hole
     }
 
     // Read third-level indirect block (contains pointers to data blocks)
-    let third_level_blocks = read_indirect_block(device, third_level_ptr, block_size)?;
-    let block_num = third_level_blocks[third_level_index as usize];
+    let block_num = read_pointer(device, third_level_ptr, block_size, third_level_index)?;
     Ok(if block_num == 0 {
         None
     } else {
@@ -600,149 +594,85 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
         return Ok(());
     }
 
-    let direct_count = DIRECT_BLOCKS;
-    let single_indirect_count = ptrs_per_block;
+    // Which of the inode's three trees has the block, how many levels of
+    // pointer blocks that tree has, and the block's place in it.
+    let single_end = DIRECT_BLOCKS + ptrs_per_block;
+    let double_end = single_end + ptrs_per_block * ptrs_per_block;
+    let (root, levels, mut index) = if logical_block < single_end {
+        (SINGLE_INDIRECT, 1, logical_block - DIRECT_BLOCKS)
+    } else if logical_block < double_end {
+        (DOUBLE_INDIRECT, 2, logical_block - single_end)
+    } else {
+        (TRIPLE_INDIRECT, 3, logical_block - double_end)
+    };
 
-    // Single indirect block (12)
-    if logical_block < direct_count + single_indirect_count {
-        // Get or allocate single indirect block
-        let mut single_indirect_ptr = unsafe {
-            core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block[SINGLE_INDIRECT]))
-        };
-
-        if single_indirect_ptr == 0 {
-            // Allocate a new indirect block
-            single_indirect_ptr =
-                super::block_group::allocate_block(device, superblock, block_groups)
-                    .map_err(|e| if e == "No free blocks available" { BlockError::NoSpace } else { BlockError::IoError })?;
+    let mut table = inode.i_block[root];
+    if table == 0 {
+        table = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
+        inode.i_blocks += (block_size / 512) as u32;
+        inode.i_block[root] = table;
+    }
+    // How many blocks one entry of `table` leads to.
+    let mut reach = ptrs_per_block.pow(levels - 1);
+    while reach > 1 {
+        let entry = index / reach;
+        index %= reach;
+        reach /= ptrs_per_block;
+        let mut next = read_pointer(device, table, block_size, entry)?;
+        if next == 0 {
+            next = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
             inode.i_blocks += (block_size / 512) as u32;
-
-            // Update the inode's indirect block pointer
-            unsafe {
-                let block_ptr = core::ptr::addr_of_mut!(inode.i_block[SINGLE_INDIRECT]);
-                core::ptr::write_unaligned(block_ptr, single_indirect_ptr);
+            if let Err(error) = write_pointer(device, table, block_size, entry, next) {
+                // Another failed write may have landed all the same.
+                if error != BlockError::OutOfMemory {
+                    return Err(error);
+                }
+                inode.i_blocks -= (block_size / 512) as u32;
+                return Err(take_back(device, next, superblock, block_groups, error));
             }
         }
-
-        let index_in_indirect = logical_block - direct_count;
-
-        // Read the indirect block, modify it, write it back
-        let mut indirect_blocks = read_indirect_block(device, single_indirect_ptr, block_size)?;
-        indirect_blocks[index_in_indirect as usize] = physical_block;
-        write_indirect_block(device, single_indirect_ptr, block_size, &indirect_blocks)?;
-
-        return Ok(());
+        table = next;
     }
+    write_pointer(device, table, block_size, index, physical_block)
+}
 
-    let double_indirect_count = ptrs_per_block * ptrs_per_block;
+/// Entry `index` of pointer block `block`. A write asks for these when memory
+/// can be short, so neither this nor `write_pointer` uses the heap.
+fn read_pointer<B: BlockDevice + ?Sized>(
+    device: &B,
+    block: u32,
+    block_size: usize,
+    index: u32,
+) -> Result<u32, BlockError> {
+    let mut bytes = [0u8; 4096];
+    read_ext2_block(device, block, block_size, &mut bytes[..block_size])?;
+    let entry = bytes[..block_size].as_chunks().0.get(index as usize).ok_or(BlockError::OutOfBounds)?;
+    Ok(u32::from_le_bytes(*entry))
+}
 
-    // Double indirect block (13)
-    if logical_block < direct_count + single_indirect_count + double_indirect_count {
-        // Get or allocate double indirect block
-        let mut double_indirect_ptr = unsafe {
-            core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block[DOUBLE_INDIRECT]))
-        };
+/// Set entry `index` of pointer block `block`.
+fn write_pointer<B: BlockDevice + ?Sized>(
+    device: &B,
+    block: u32,
+    block_size: usize,
+    index: u32,
+    pointer: u32,
+) -> Result<(), BlockError> {
+    let mut bytes = [0u8; 4096];
+    read_ext2_block(device, block, block_size, &mut bytes[..block_size])?;
+    let entry = bytes[..block_size].as_chunks_mut().0.get_mut(index as usize).ok_or(BlockError::OutOfBounds)?;
+    *entry = pointer.to_le_bytes();
+    write_ext2_block(device, block, block_size, &bytes[..block_size])
+}
 
-        if double_indirect_ptr == 0 {
-            // Allocate a new double indirect block
-            double_indirect_ptr =
-                super::block_group::allocate_block(device, superblock, block_groups)
-                    .map_err(|e| if e == "No free blocks available" { BlockError::NoSpace } else { BlockError::IoError })?;
-            inode.i_blocks += (block_size / 512) as u32;
-
-            // Update the inode's double indirect block pointer
-            unsafe {
-                let block_ptr = core::ptr::addr_of_mut!(inode.i_block[DOUBLE_INDIRECT]);
-                core::ptr::write_unaligned(block_ptr, double_indirect_ptr);
-            }
-        }
-
-        let index_in_double = logical_block - direct_count - single_indirect_count;
-        let first_level_index = (index_in_double / ptrs_per_block) as usize;
-        let second_level_index = (index_in_double % ptrs_per_block) as usize;
-
-        // Read the first-level indirect block (contains pointers to second-level blocks)
-        let mut first_level_blocks = read_indirect_block(device, double_indirect_ptr, block_size)?;
-
-        // Get or allocate second-level indirect block
-        let mut second_level_ptr = first_level_blocks[first_level_index];
-        if second_level_ptr == 0 {
-            // Allocate a new second-level indirect block
-            second_level_ptr = super::block_group::allocate_block(device, superblock, block_groups)
-                .map_err(|e| if e == "No free blocks available" { BlockError::NoSpace } else { BlockError::IoError })?;
-            inode.i_blocks += (block_size / 512) as u32;
-
-            // Update the first-level block with the new pointer
-            first_level_blocks[first_level_index] = second_level_ptr;
-            write_indirect_block(device, double_indirect_ptr, block_size, &first_level_blocks)?;
-        }
-
-        // Read the second-level indirect block, modify it, write it back
-        let mut second_level_blocks = read_indirect_block(device, second_level_ptr, block_size)?;
-        second_level_blocks[second_level_index] = physical_block;
-        write_indirect_block(device, second_level_ptr, block_size, &second_level_blocks)?;
-
-        return Ok(());
+/// Why a block could not be allocated, as a device's error.
+fn allocation_error(error: &'static str) -> BlockError {
+    use crate::syscall::errno::{ENOMEM, ENOSPC};
+    match super::errno::errno(error).0 {
+        ENOSPC => BlockError::NoSpace,
+        ENOMEM => BlockError::OutOfMemory,
+        _ => BlockError::IoError,
     }
-
-    // Triple indirect block (14)
-    // Get or allocate triple indirect block
-    let mut triple_indirect_ptr =
-        unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block[TRIPLE_INDIRECT])) };
-
-    if triple_indirect_ptr == 0 {
-        // Allocate a new triple indirect block
-        triple_indirect_ptr = super::block_group::allocate_block(device, superblock, block_groups)
-            .map_err(|e| if e == "No free blocks available" { BlockError::NoSpace } else { BlockError::IoError })?;
-        inode.i_blocks += (block_size / 512) as u32;
-
-        // Update the inode's triple indirect block pointer
-        unsafe {
-            let block_ptr = core::ptr::addr_of_mut!(inode.i_block[TRIPLE_INDIRECT]);
-            core::ptr::write_unaligned(block_ptr, triple_indirect_ptr);
-        }
-    }
-
-    let index_in_triple =
-        logical_block - direct_count - single_indirect_count - double_indirect_count;
-    let first_level_index = (index_in_triple / (ptrs_per_block * ptrs_per_block)) as usize;
-    let second_level_index = ((index_in_triple / ptrs_per_block) % ptrs_per_block) as usize;
-    let third_level_index = (index_in_triple % ptrs_per_block) as usize;
-
-    // Read the first-level indirect block
-    let mut first_level_blocks = read_indirect_block(device, triple_indirect_ptr, block_size)?;
-
-    // Get or allocate second-level indirect block
-    let mut second_level_ptr = first_level_blocks[first_level_index];
-    if second_level_ptr == 0 {
-        second_level_ptr = super::block_group::allocate_block(device, superblock, block_groups)
-            .map_err(|e| if e == "No free blocks available" { BlockError::NoSpace } else { BlockError::IoError })?;
-        inode.i_blocks += (block_size / 512) as u32;
-
-        first_level_blocks[first_level_index] = second_level_ptr;
-        write_indirect_block(device, triple_indirect_ptr, block_size, &first_level_blocks)?;
-    }
-
-    // Read the second-level indirect block
-    let mut second_level_blocks = read_indirect_block(device, second_level_ptr, block_size)?;
-
-    // Get or allocate third-level indirect block
-    let mut third_level_ptr = second_level_blocks[second_level_index];
-    if third_level_ptr == 0 {
-        third_level_ptr = super::block_group::allocate_block(device, superblock, block_groups)
-            .map_err(|e| if e == "No free blocks available" { BlockError::NoSpace } else { BlockError::IoError })?;
-        inode.i_blocks += (block_size / 512) as u32;
-
-        second_level_blocks[second_level_index] = third_level_ptr;
-        write_indirect_block(device, second_level_ptr, block_size, &second_level_blocks)?;
-    }
-
-    // Read the third-level indirect block, modify it, write it back
-    let mut third_level_blocks = read_indirect_block(device, third_level_ptr, block_size)?;
-    third_level_blocks[third_level_index] = physical_block;
-    write_indirect_block(device, third_level_ptr, block_size, &third_level_blocks)?;
-
-    Ok(())
 }
 
 /// Write the entire contents to a file
@@ -770,37 +700,82 @@ pub fn write_file<B: BlockDevice + ?Sized>(
 /// Private to one write under the filesystem's exclusive mount guard.
 /// Publish writes the staged sectors before returning successfully, without
 /// issuing a FLUSH. The enclosing sync supplies device-cache durability.
+///
+/// A batch saves requests, and a write does not need it. Without the memory for
+/// one, each write goes to the device as it is made, which is allocation bits
+/// before references too. swapd's writes depend on that: they are what frees
+/// memory when there is none (#4552).
 pub(super) struct MetadataBatch<'a, B: BlockDevice + ?Sized> {
     device: &'a B,
     sectors: spin::Mutex<Vec<(u64, [u8; 512])>>,
-    bitmaps: Vec<(u64, u64)>,
-    failed: core::sync::atomic::AtomicBool,
+    /// Each group's bitmap: its first sector, the one after its last, and the
+    /// group's free blocks when the batch began.
+    bitmaps: Vec<(u64, u64, u16)>,
+    /// The sectors it can hold: `LIMIT`, or 0 without memory.
+    limit: usize,
+    /// The device has some of the metadata.
+    landed: core::sync::atomic::AtomicBool,
+    /// Why the batch takes no more writes, see `end`.
+    ended: spin::Mutex<Option<BlockError>>,
 }
 
 impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
     const LIMIT: usize = 128;
 
-    pub(super) fn new(device: &'a B, superblock: &Ext2Superblock, groups: &[super::Ext2BlockGroupDesc]) -> Result<Self, BlockError> {
-        let mut bitmaps = Vec::new();
-        bitmaps.try_reserve_exact(groups.len()).map_err(|_| BlockError::IoError)?;
-        let sectors_per_block = superblock.block_size() as u64 / 512;
-        for group in groups {
-            let start = group.bg_block_bitmap as u64 * sectors_per_block;
-            bitmaps.push((start, start + sectors_per_block));
+    pub(super) fn new(device: &'a B, superblock: &Ext2Superblock, groups: &[super::Ext2BlockGroupDesc]) -> Self {
+        let (mut bitmaps, mut sectors) = (Vec::new(), Vec::new());
+        let room = bitmaps.try_reserve_exact(groups.len()).and_then(|()| sectors.try_reserve_exact(Self::LIMIT)).is_ok();
+        if room {
+            let sectors_per_block = superblock.block_size() as u64 / 512;
+            for group in groups {
+                let start = group.bg_block_bitmap as u64 * sectors_per_block;
+                bitmaps.push((start, start + sectors_per_block, group.bg_free_blocks_count));
+            }
         }
-        let mut sectors = Vec::new();
-        sectors.try_reserve_exact(Self::LIMIT).map_err(|_| BlockError::IoError)?;
-        Ok(Self { device, sectors: spin::Mutex::new(sectors), bitmaps, failed: core::sync::atomic::AtomicBool::new(false) })
+        Self {
+            device,
+            sectors: spin::Mutex::new(sectors),
+            bitmaps,
+            limit: if room { Self::LIMIT } else { 0 },
+            landed: core::sync::atomic::AtomicBool::new(false),
+            ended: spin::Mutex::new(None),
+        }
+    }
+
+    /// End the batch, as a write of its metadata failed. `OutOfMemory`: the
+    /// device had no memory for the first of it, so it has none of it, and the
+    /// caller takes the allocations back. Otherwise what it has is uncertain:
+    /// a pointer block that it has can name one that it does not have.
+    fn end(&self, error: BlockError) -> BlockError {
+        let landed = self.landed.load(core::sync::atomic::Ordering::Acquire);
+        let error = if error == BlockError::OutOfMemory && !landed { error } else { BlockError::MetadataPublishFailed };
+        *self.ended.lock() = Some(error);
+        error
+    }
+
+    fn check(&self) -> Result<(), BlockError> {
+        self.ended.lock().map_or(Ok(()), Err)
+    }
+
+    fn write_through(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        self.device.write_blocks(start, count, bytes)?;
+        self.landed.store(true, core::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     fn bitmap(&self, sector: u64) -> bool {
-        self.bitmaps.iter().any(|(first, last)| sector >= *first && sector < *last)
+        self.bitmaps.iter().any(|(first, last, _)| sector >= *first && sector < *last)
+    }
+
+    /// The groups' free blocks as they were, after `publish` found no memory.
+    pub(super) fn restore_counts(&self, groups: &mut [super::Ext2BlockGroupDesc]) {
+        for (group, (_, _, free)) in groups.iter_mut().zip(&self.bitmaps) {
+            group.bg_free_blocks_count = *free;
+        }
     }
 
     pub(super) fn publish(&self) -> Result<(), BlockError> {
-        if self.failed.load(core::sync::atomic::Ordering::Acquire) {
-            return Err(BlockError::MetadataPublishFailed);
-        }
+        self.check()?;
         // Do not hold even this private lock over device completion waits.
         let mut sectors = core::mem::take(&mut *self.sectors.lock());
         // Submit staged allocation bits before staged references in this batch.
@@ -818,11 +793,8 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             for (slot, (_, data)) in sectors[start..at].iter().enumerate() {
                 bytes[slot * 512..(slot + 1) * 512].copy_from_slice(data);
             }
-            self.device.write_blocks(sectors[start].0, at - start, &bytes[..(at - start) * 512])
-                .map_err(|_| {
-                    self.failed.store(true, core::sync::atomic::Ordering::Release);
-                    BlockError::MetadataPublishFailed
-                })?;
+            self.write_through(sectors[start].0, at - start, &bytes[..(at - start) * 512])
+                .map_err(|error| self.end(error))?;
         }
         sectors.clear();
         *self.sectors.lock() = sectors;
@@ -872,16 +844,19 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
     fn write_blocks(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let len = self.validate(start, count, bytes.len())?;
         if self.block_size() != 512 { return self.device.write_blocks(start, count, &bytes[..len]); }
-        if count > Self::LIMIT {
+        if count > self.limit {
             self.publish()?;
-            return self.device.write_blocks(start, count, &bytes[..len]);
+            // A device without memory for the request has not begun it, and
+            // whoever makes these writes takes back the ones before it.
+            return self.write_through(start, count, &bytes[..len])
+                .map_err(|error| if error == BlockError::OutOfMemory { error } else { self.end(error) });
         }
-        if self.failed.load(core::sync::atomic::Ordering::Acquire) { return Err(BlockError::MetadataPublishFailed); }
+        self.check()?;
         let needed = {
             let sectors = self.sectors.lock();
             sectors.len() + (0..count).filter(|i| !sectors.iter().any(|(number, _)| *number == start + *i as u64)).count()
         };
-        if needed > Self::LIMIT { self.publish()?; }
+        if needed > self.limit { self.publish()?; }
         let mut sectors = self.sectors.lock();
         for i in 0..count {
             let sector = start + i as u64;
@@ -986,10 +961,33 @@ pub(super) fn write_file_range_batched<B: BlockDevice + ?Sized>(
     mapped_writeback: bool,
 ) -> Result<bool, BlockError> {
     if range.len() == 0 { return Ok(false); }
-    let metadata = MetadataBatch::new(device, superblock, block_groups)?;
+    let before = *inode;
+    let metadata = MetadataBatch::new(device, superblock, block_groups);
     let result = write_file_range_impl(&metadata, device, inode, superblock, block_groups, offset, range, mapped_writeback);
-    metadata.publish()?;
+    if let Err(error) = metadata.publish() {
+        if error == BlockError::OutOfMemory {
+            // The disk has none of the allocations, so there are none.
+            *inode = before;
+            metadata.restore_counts(block_groups);
+        }
+        return Err(error);
+    }
     result
+}
+
+/// Give back a block that nothing links. The bitmap keeps it if that fails,
+/// which the mount can neither undo nor leave to a clean shutdown.
+fn take_back<B: BlockDevice + ?Sized>(
+    device: &B,
+    block: u32,
+    superblock: &Ext2Superblock,
+    block_groups: &mut [super::Ext2BlockGroupDesc],
+    error: BlockError,
+) -> BlockError {
+    match super::block_group::free_block(device, block, superblock, block_groups) {
+        Ok(()) => error,
+        Err(_) => BlockError::MetadataPublishFailed,
+    }
 }
 
 fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
@@ -1020,15 +1018,8 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
             Ok(Some(block_num)) => block_num,
             Ok(None) => {
                 // Sparse hole or no block allocated - allocate a new block
-                let new_block =
-                    match super::block_group::allocate_data_block(device, superblock, block_groups) {
-                        Ok(b) => b,
-                        Err("No free blocks available") => return Err(BlockError::NoSpace),
-                        Err(_) => return Err(BlockError::IoError),
-                    };
-
                 allocated = true;
-                new_block
+                super::block_group::allocate_data_block(device, superblock, block_groups).map_err(allocation_error)?
             }
             Err(e) => {
                 return Err(e);
@@ -1083,10 +1074,7 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
         if let Err(e) =
             write_ext2_block(data_device, physical_block, block_size, &block_buf[..block_size])
         {
-            if allocated {
-                let _ = super::block_group::free_block(device, physical_block, superblock, block_groups);
-            }
-            return Err(e);
+            return Err(if allocated { take_back(device, physical_block, superblock, block_groups, e) } else { e });
         }
         if allocated {
             // Set the block pointer in the inode
@@ -1101,15 +1089,10 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
                 // Release the data block when a successful tree lookup
                 // finds no reference to it; a pointer write that failed may still
                 // have landed.
-                if let Ok(None) = get_block_num(device, inode, superblock, logical_block) {
-                    let _ = super::block_group::free_block(
-                        device,
-                        physical_block,
-                        superblock,
-                        block_groups,
-                    );
-                }
-                return Err(e);
+                return Err(match get_block_num(device, inode, superblock, logical_block) {
+                    Ok(None) => take_back(device, physical_block, superblock, block_groups, e),
+                    _ => e,
+                });
             }
 
             // Update i_blocks count (in 512-byte sectors)
@@ -1363,15 +1346,32 @@ fn zero_file_tail<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
     superblock: &Ext2Superblock,
     boundary: u64,
 ) -> Result<(), BlockError> {
+    let end = boundary.next_multiple_of(superblock.block_size() as u64);
+    zero_range(device, data_device, inode, superblock, boundary, end)
+}
+
+/// Write zeros over what the file has from `start` to `end`. A hole stays one.
+#[inline(never)]
+pub(super) fn zero_range<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
+    device: &B,
+    data_device: &D,
+    inode: &Ext2Inode,
+    superblock: &Ext2Superblock,
+    start: u64,
+    end: u64,
+) -> Result<(), BlockError> {
     let block_size = superblock.block_size();
-    let tail = (boundary % block_size as u64) as usize;
-    if tail != 0 {
-        if let Some(block) = get_block_num(device, inode, superblock, (boundary / block_size as u64) as u32)? {
+    let mut at = start;
+    while at < end {
+        let next = end.min((at / block_size as u64 + 1) * block_size as u64);
+        if let Some(block) = get_block_num(device, inode, superblock, (at / block_size as u64) as u32)? {
+            let from = (at % block_size as u64) as usize;
             let mut buf = [0u8; 4096];
             read_ext2_block(data_device, block, block_size, &mut buf[..block_size])?;
-            buf[tail..block_size].fill(0);
+            buf[from..from + (next - at) as usize].fill(0);
             write_ext2_block(data_device, block, block_size, &buf[..block_size])?;
         }
+        at = next;
     }
     Ok(())
 }
@@ -1446,7 +1446,7 @@ mod tests {
         let dev = OrderedDisk { disk, writes: spin::Mutex::new(Vec::new()), fail: None };
         let mut group: super::super::Ext2BlockGroupDesc = unsafe { core::mem::zeroed() };
         group.bg_block_bitmap = 20;
-        let batch = MetadataBatch::new(&dev, &sb, &[group]).unwrap();
+        let batch = MetadataBatch::new(&dev, &sb, &[group]);
         assert_eq!(batch.identity(), dev.identity());
         for byte in 0..64 {
             write_ext2_block(&batch, 10, 4096, &[byte; 4096]).unwrap();
@@ -1466,7 +1466,7 @@ mod tests {
     #[test]
     fn metadata_batch_is_bounded_and_keeps_every_sector() {
         let (dev, sb) = disk(4096);
-        let batch = MetadataBatch::new(&dev, &sb, &[]).unwrap();
+        let batch = MetadataBatch::new(&dev, &sb, &[]);
         for sector in 0..256 {
             batch.write_block(sector, &[sector as u8; 512]).unwrap();
             assert!(batch.sectors.lock().len() <= MetadataBatch::<Disk>::LIMIT);
@@ -1486,7 +1486,7 @@ mod tests {
         let dev = OrderedDisk { disk, writes: spin::Mutex::new(Vec::new()), fail: Some(160) };
         let mut group: super::super::Ext2BlockGroupDesc = unsafe { core::mem::zeroed() };
         group.bg_block_bitmap = 20;
-        let batch = MetadataBatch::new(&dev, &sb, &[group]).unwrap();
+        let batch = MetadataBatch::new(&dev, &sb, &[group]);
         write_ext2_block(&batch, 10, 4096, &[1; 4096]).unwrap();
         write_ext2_block(&batch, 20, 4096, &[2; 4096]).unwrap();
         assert_eq!(batch.publish(), Err(BlockError::MetadataPublishFailed));
@@ -1497,7 +1497,7 @@ mod tests {
     #[test]
     fn metadata_batch_retains_reserved_storage_across_publications() {
         let (dev, sb) = disk(4096);
-        let batch = MetadataBatch::new(&dev, &sb, &[]).unwrap();
+        let batch = MetadataBatch::new(&dev, &sb, &[]);
         let storage = batch.sectors.lock().as_ptr();
         for sector in 0..256 {
             batch.write_block(sector, &[sector as u8; 512]).unwrap();

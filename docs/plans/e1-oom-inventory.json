@@ -1903,12 +1903,12 @@
    "reason": "E1-15: kernel/src/fs/ext2/mod.rs declares this module only with the ext2_lock_race test feature."
   },
   {
-   "file": "kernel/src/fs/ext2/mapped_io.rs",
+   "file": "kernel/src/fs/ext2/durability.rs",
    "owner": "E1-15",
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "sync_mount"
+    "sync_leased"
    ],
    "status": "converted"
   },
@@ -2434,8 +2434,6 @@
    "error": "ENOMEM",
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
-    "RequestTable::dead",
-    "RequestTable::expire",
     "RequestTable::submit"
    ]
   },

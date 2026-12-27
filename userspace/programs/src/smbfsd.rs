@@ -1,5 +1,5 @@
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Write},
     os::fd::AsRawFd,
 };
@@ -7,11 +7,31 @@ use std::{
 mod request_loop;
 #[path = "smbfsd/shares.rs"]
 mod shares;
+/// From now on, errors go to `log`: whoever started the daemon is about to
+/// leave.
+fn log_errors(log: &File) -> Result<(), String> {
+    let fd = |f: &dyn AsRawFd| libbreenix::types::Fd::from_raw(f.as_raw_fd() as u64);
+    libbreenix::io::dup2(fd(log), fd(&io::stderr())).map_err(|e| format!("standard error: {e}"))?;
+    Ok(())
+}
 fn run() -> Result<(), String> {
-    let a: Vec<_> = std::env::args().skip(1).collect();
+    let mut a: Vec<_> = std::env::args().skip(1).collect();
+    // A program that starts the daemon by itself keeps its messages.
+    let detached = a.first().is_some_and(|a| a == "--serve");
+    if detached {
+        a.remove(0);
+    }
     if a.len() != 3 {
         return Err("usage: smbfsd //HOST/SHARE DIR OPTIONS".into());
     }
+    // The kernel's log, for when whoever started the daemon has left. All that
+    // can fail comes before READY, which says that the share is mounted.
+    let log = if detached {
+        let log = OpenOptions::new().write(true).open("/dev/kmsg");
+        Some(log.map_err(|e| format!("open /dev/kmsg: {e}"))?)
+    } else {
+        None
+    };
     let o = smbfs::parse_mount_options(&a[0], &a[2]).map_err(str::to_owned)?;
     let c = smbfs::read_credentials(&o.credfile).map_err(str::to_owned)?;
     let creds = libsmb::auth::ntlm::Credentials {
@@ -29,6 +49,7 @@ fn run() -> Result<(), String> {
         .map_err(|_| "SMB connection or authentication failed")?;
     let dialect = connection.dialect();
     let encrypted = connection.encrypted();
+    let flags = if connection.read_only() { libbreenix::fs::MS_RDONLY } else { 0 };
     let mut fs = smbfs::Namespace::new(connection).owned_by(o.uid, o.gid);
     let mut dev = OpenOptions::new()
         .read(true)
@@ -36,8 +57,11 @@ fn run() -> Result<(), String> {
         .open("/dev/ufs")
         .map_err(|e| format!("open /dev/ufs: {e}"))?;
     let fd = dev.as_raw_fd() as u32;
-    unsafe { libbreenix::fs::mount(&a[0], &a[1], "ufs", 0, (&fd as *const u32).cast()) }
+    unsafe { libbreenix::fs::mount(&a[0], &a[1], "ufs", flags, (&fd as *const u32).cast()) }
         .map_err(|e| format!("mount: {e}"))?;
+    if let Some(log) = log {
+        log_errors(&log)?;
+    }
     let mut stdout = io::stdout();
     writeln!(
         stdout,
@@ -72,7 +96,7 @@ fn main() {
             let text: Option<Vec<&str>> = fields.iter().map(|f| f.to_str()).collect();
             let result = match text.as_deref() {
                 Some([source, directory, options]) => {
-                    shares::mount_smb(source, directory, options, false)
+                    shares::mount_smb(source, directory, options)
                 }
                 _ => Err("invalid SMB configuration encoding".to_owned()),
             };

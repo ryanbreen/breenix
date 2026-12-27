@@ -284,6 +284,11 @@ impl Client {
         self.session.encrypted()
     }
 
+    /// The share is connected, and the account may change nothing on it.
+    pub fn read_only(&self) -> bool {
+        self.session.read_only()
+    }
+
     pub fn dialect(&self) -> u16 {
         self.session.negotiated().map_or(0, |n| n.dialect)
     }

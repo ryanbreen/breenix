@@ -207,7 +207,7 @@ root ALL=(ALL:ALL) ALL
 
 @includedir /etc/sudoers.d
 SUDOERS
-printf 'UMASK 022\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
+printf 'UMASK 022\nHOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\n' > "$root/etc/login.defs"
 # nsswitch.conf(5): what this system's C library does. It knows the machine's own
 # name, also one that hostname(1) or DHCP gave it, as nss-myhostname does.
 cat > "$root/etc/nsswitch.conf" <<'SWITCH'

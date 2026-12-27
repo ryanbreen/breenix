@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 fn table(path: &std::path::Path) -> std::io::Result<String> {
     let mut text = String::new();
@@ -9,6 +10,18 @@ fn table(path: &std::path::Path) -> std::io::Result<String> {
         return Err(std::io::Error::other("oversized table"));
     }
     Ok(text)
+}
+
+/// The directory that `path` leads to, as `/proc/mounts` names it.
+fn resolved(path: &str) -> String {
+    let path = Path::new(path);
+    // The root of a mounted share cannot be read while its server is away.
+    // The name in the directory above it can.
+    let above = || -> Option<PathBuf> {
+        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    };
+    let found = path.canonicalize().ok().or_else(above);
+    found.as_deref().unwrap_or(path).to_string_lossy().into_owned()
 }
 
 pub fn mount_all_from(path: &std::path::Path) -> Result<(), String> {
@@ -25,15 +38,15 @@ pub fn mount_all_from(path: &std::path::Path) -> Result<(), String> {
     let mounts = table(std::path::Path::new("/proc/mounts"))
         .map_err(|e| format!("read /proc/mounts: {e}"))?;
     let mut mounted_now = Vec::new();
-    for share in smbfs::shares::plan_mount_all(&shares, &mounts) {
-        if mounted_now.contains(&share.directory) {
+    for (directory, share) in smbfs::shares::plan_mount_all(&shares, &mounts, resolved) {
+        if mounted_now.contains(&directory) {
             continue;
         }
-        if mount_smb(&share.source, &share.directory, &share.options, true).is_err() {
-            eprintln!("mount: failed to mount {}", share.directory);
+        if let Err(cause) = mount_smb(&share.source, &share.directory, &share.options) {
+            eprintln!("mount: failed to mount {}: {cause}", share.directory);
             failed = true;
         } else {
-            mounted_now.push(share.directory.clone());
+            mounted_now.push(directory);
         }
     }
     if failed {
@@ -43,20 +56,16 @@ pub fn mount_all_from(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-pub fn mount_smb(
-    source: &str,
-    directory: &str,
-    options: &str,
-    quiet_errors: bool,
-) -> Result<(), String> {
+/// Start the daemon of a share and wait until it has mounted it. The error is
+/// what the daemon said. The daemon keeps none of the caller's outputs, so who
+/// reads them to their end does not wait for the unmount.
+pub fn mount_smb(source: &str, directory: &str, options: &str) -> Result<(), String> {
     smbfs::parse_mount_options(source, options).map_err(str::to_owned)?;
     let mut command = Command::new("/sbin/smbfsd");
     command
-        .args([source, directory, options])
-        .stdout(Stdio::piped());
-    if quiet_errors {
-        command.stderr(Stdio::null());
-    }
+        .args(["--serve", source, directory, options])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("start smbfsd: {e}"))?;
     let mut line = String::new();
     BufReader::new(child.stdout.take().ok_or("missing daemon output")?)
@@ -64,8 +73,13 @@ pub fn mount_smb(
         .read_line(&mut line)
         .map_err(|e| format!("daemon output: {e}"))?;
     if !line.starts_with("READY dialect=") || !line.ends_with('\n') {
+        let mut said = String::new();
+        if let Some(errors) = child.stderr.take() {
+            let _ = errors.take(4096).read_to_string(&mut said);
+        }
         let _ = child.wait();
-        return Err("smbfsd failed before mounting".into());
+        let said = said.trim().trim_start_matches("smbfsd: ");
+        return Err(if said.is_empty() { "smbfsd failed before mounting" } else { said }.into());
     }
     print!("{line}");
     Ok(())

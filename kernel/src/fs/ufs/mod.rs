@@ -12,6 +12,7 @@ mod node_gates;
 pub mod path;
 pub mod table;
 
+use crate::fs::attrs::MountFlags;
 use crate::fs::vfs::{mount_ops, mount_request};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
@@ -77,16 +78,18 @@ fn finish((pending, answer): (Arc<Pending>, Result<Answer, Error>)) {
 
 impl State {
     fn expire(&mut self) {
-        for completion in self.requests.expire(now_ns()) {
-            finish(completion);
-        }
+        self.requests.expire(now_ns(), |pending| finish((pending, Err(Error::Eio))));
     }
 
+    /// The daemon is gone. A close can come here under the process manager's
+    /// lock, so `Mount::finish_ended` answers the waiting requests later.
     fn disconnect(&mut self) {
         self.dead = true;
-        for completion in self.requests.dead() {
-            finish(completion);
-        }
+        self.requests.end();
+    }
+
+    fn ended(&self) -> bool {
+        self.dead || self.detached
     }
 }
 
@@ -105,6 +108,16 @@ impl Mount {
     fn wake(&self) {
         self.callers.notify_all();
         self.readers.notify_all();
+    }
+
+    /// Fail the requests that the daemon's end left, and wake who waits. This
+    /// frees memory, so no close hook calls it.
+    fn finish_ended(&self) {
+        let ended = self.state.lock().requests.take_ended();
+        for pending in ended {
+            finish((pending, Err(Error::Enotconn)));
+        }
+        self.wake();
     }
 }
 
@@ -139,7 +152,14 @@ impl Drop for FileLease {
     }
 }
 
+/// EROFS for a change through read-only mount `id` (mount(2), MS_RDONLY).
+pub fn may_write(id: u64) -> Result<(), u64> {
+    Ok(crate::fs::vfs::mount::may_write(id as usize)?)
+}
+
 /// Submit a framed operation; the table assigns its id, ignoring the input id.
+/// A caller that finds the table full waits for room, which counts toward the
+/// request's time.
 /// No process, namespace or filesystem guard may be held across this call.
 pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
     let mount = get(id)?;
@@ -157,16 +177,28 @@ pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
     })
     .map_err(|_| ENOMEM as u64)?;
     let deadline = now_ns().saturating_add(ufs_abi::payload::REQUEST_TIMEOUT_MS * 1_000_000);
-    let submitted = {
-        let mut state = mount.state.lock();
-        state.expire();
-        if state.detached {
-            Err(ENOTCONN as u64)
-        } else {
-            state
-                .requests
-                .submit(bytes, pending.clone(), deadline)
-                .map_err(table_errno)
+    let deadline_or_wake = IpcDeadline::Monotonic(deadline);
+    let submitted = loop {
+        {
+            let mut state = mount.state.lock();
+            state.expire();
+            if state.ended() {
+                break Err(ENOTCONN as u64);
+            }
+            if state.requests.has_capacity() {
+                break state
+                    .requests
+                    .submit(bytes, pending.clone(), deadline)
+                    .map_err(table_errno);
+            }
+        }
+        match wait_on(&mount.callers, &deadline_or_wake, || {
+            let state = mount.state.lock();
+            !state.ended() && !state.requests.has_capacity()
+        }) {
+            WaitEnd::Woken => {}
+            WaitEnd::TimedOut => break Err(EIO as u64),
+            WaitEnd::Interrupted(errno) => return Err(errno),
         }
     };
     mount.wake();
@@ -175,9 +207,7 @@ pub fn call(id: u64, request: ufs_abi::Request<'_>) -> Answer {
         if let Some(answer) = pending.answer.lock().take() {
             return answer;
         }
-        match wait_on(&mount.callers, &IpcDeadline::Monotonic(deadline), || {
-            pending.answer.lock().is_none()
-        }) {
+        match wait_on(&mount.callers, &deadline_or_wake, || pending.answer.lock().is_none()) {
             WaitEnd::Woken => {}
             WaitEnd::TimedOut => {
                 mount.state.lock().expire();
@@ -402,7 +432,7 @@ pub fn wake_deferred() {
     while let Some(mount) = next {
         next = mount.deferred_next.lock().take();
         mount.deferred_queued.store(false, Ordering::Release);
-        mount.wake();
+        mount.finish_ended();
     }
 }
 
@@ -423,13 +453,14 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         // mount(2): "filesystemtype not configured in the kernel".
         _ => return Err(ENODEV as u64),
     }
-    // Validate the flags before touching the filesystem-specific pointer.
-    let flags = flags.statvfs_bits();
-    if flags != 0 {
+    // Validate the flags before touching the filesystem-specific pointer. A
+    // mount can be read-only, and has no other option.
+    let read_only = MountFlags { read_only: true, ..MountFlags::default() };
+    if flags != read_only && flags != MountFlags::default() {
         return Err(EINVAL as u64);
     }
     let fd = userptr::copy_from_user::<u32>(data as *const u32)?;
-    let fd = args::parse(&fstype, flags, &fd.to_ne_bytes())?;
+    let fd = args::parse(&fstype, &fd.to_ne_bytes())?;
     let entry = crate::syscall::metadata::descriptor_entry(fd)?;
     if !entry.readable() || !entry.writable() {
         return Err(EBADF as u64);
@@ -457,7 +488,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     mounts.try_reserve(1).map_err(|_| ENOMEM as u64)?;
     let id = crate::fs::vfs::mount::allocate_id().map_err(|e| e.0 as u64)? as u64;
     let mut table_entry = crate::fs::vfs::mount::MountPoint::new(
-        id as usize, point.path.clone(), "ufs", crate::fs::attrs::MountFlags::default(),
+        id as usize, point.path.clone(), "ufs", flags,
         crate::fs::vfs::mount::Backend::User(id), ufs_abi::payload::ROOT,
         Some(cover), Some(parent));
     table_entry.space = cred.space;

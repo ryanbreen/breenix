@@ -48,12 +48,18 @@ fn chain(hash: [u8; 64], b: &[u8]) -> [u8; 64] {
     sha512(&[hash.as_slice(), b].concat())
 }
 fn authenticated(cap: DialectCap, flags: u16) -> (Session, SessionKeys) {
+    start(cap, flags, 2).unwrap()
+}
+/// Negotiate `cipher` and sign on; the server answers with session `flags`.
+fn start(cap: DialectCap, flags: u16, cipher: u8) -> Result<(Session, SessionKeys), libsmb::Error> {
     let mut s = Session::new(cap, [0x11; 16], [0x22; 32], [1, 2, 3]);
     let req = s.build(Request::Negotiate).unwrap();
     assert!(s.build(Request::Negotiate).is_err());
     let mut hash = chain([0; 64], &req);
     let mut neg = response(0, 0, 0, 6, NEGOTIATE);
     neg[40..48].fill(0);
+    let context = neg.len() - 2;
+    neg[context] = cipher;
     if cap == DialectCap::Smb302 {
         neg[68..72].copy_from_slice(&[2, 3, 0, 0]);
         neg.truncate(128);
@@ -90,11 +96,11 @@ fn authenticated(cap: DialectCap, flags: u16) -> (Session, SessionKeys) {
     let mut done = response(1, 2, 0, 1, &[9, 0, 0, 0, 0, 0, 0, 0]);
     done[66..68].copy_from_slice(&flags.to_le_bytes());
     sign(&keys.signing, &mut done).unwrap();
-    s.consume(&done).unwrap().unwrap();
+    s.consume(&done)?.unwrap();
     if cap != DialectCap::Smb302 {
         assert_eq!(s.preauth_hash(), &hash);
     }
-    (s, keys)
+    Ok((s, keys))
 }
 fn connect(s: &mut Session, keys: &SessionKeys, encrypt: bool) {
     let req = s.build(Request::TreeConnect("\\\\server\\share")).unwrap();
@@ -172,6 +178,42 @@ fn bad_signature_cannot_grant_credits_or_connect_a_tree() {
     assert_eq!(s.tree_id(), None);
     s.consume(&good).unwrap().unwrap();
     assert_eq!((s.credits(), s.tree_id()), (6, Some(7)));
+}
+
+/// MS-SMB2 2.2.4.1.2: cipher 0 says that the server takes none of those offered.
+#[test]
+fn a_server_without_a_common_cipher_serves_only_what_need_not_be_encrypted() {
+    let (mut s, keys) = start(DialectCap::Default, 0, 0).unwrap();
+    connect(&mut s, &keys, false);
+    assert!(!s.encrypted());
+    let read = ReadRequest { file_id: FILE, offset: 0, length: 3 };
+    assert!(verify(&keys.signing, &s.build(Request::Read(read)).unwrap()));
+
+    assert!(start(DialectCap::Default, 4, 0).is_err(), "a session that must be encrypted");
+    let (mut s, keys) = start(DialectCap::Default, 0, 0).unwrap();
+    s.build(Request::TreeConnect("\\\\server\\share")).unwrap();
+    let mut tree = response(3, 3, 7, 1, TREE);
+    tree[69] = 0x80;
+    sign(&keys.signing, &mut tree).unwrap();
+    assert!(s.consume(&tree).is_err(), "a share that must be encrypted");
+    assert!(s.is_closed());
+}
+/// MS-SMB2 2.2.10: MaximalAccess is what the account may do on the share.
+#[test]
+fn a_share_without_a_right_to_change_anything_is_read_only() {
+    // All, to read, and what Samba says of a share with `read only = yes`.
+    for (access, read_only) in [(0x001f_01ffu32, false), (0x0012_00a9, true), (0x001f_00a9, true),
+        // To read, and to add directories, or delete what a directory has, or delete.
+        (0x0012_00ad, false), (0x0012_00e9, false), (0x0013_00a9, false)] {
+        let (mut s, keys) = authenticated(DialectCap::Default, 0);
+        assert!(!s.read_only());
+        s.build(Request::TreeConnect("\\\\server\\share")).unwrap();
+        let mut tree = response(3, 3, 7, 1, TREE);
+        tree[76..80].copy_from_slice(&access.to_le_bytes());
+        sign(&keys.signing, &mut tree).unwrap();
+        s.consume(&tree).unwrap();
+        assert_eq!(s.read_only(), read_only, "{access:#x}");
+    }
 }
 
 #[test]

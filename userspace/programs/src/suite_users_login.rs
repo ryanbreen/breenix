@@ -309,7 +309,7 @@ fn login_user() -> CaseResult {
     expected.extend([
         ("HOME", user.home.clone()), ("USER", user.name.clone()), ("LOGNAME", user.name.clone()),
         ("SHELL", PROBE.to_string()), ("cwd", user.home.clone()),
-        ("argv0", "-users-login-probe_test".to_string()), ("TERM", "breenix".to_string()),
+        ("argv0", "-users-login-probe_test".to_string()), ("TERM", "vt102".to_string()),
         ("PATH", "/usr/bin:/bin:/usr/local/bin".to_string()),
     ]);
     report_has(&report, &expected)?;
@@ -370,7 +370,7 @@ fn login_expired_refused() -> CaseResult {
     ac::usermod(root, &user.name, &ac::UserMod { expire: Some(Some(1)), ..Default::default() })?;
     let pty = Pty::open()?;
     let run = getty_login(&pty, &user.name, &user.password)?;
-    run.says("Login incorrect")?;
+    run.says("Your account has expired; please contact your system administrator.")?;
     want(run.probe().is_err(), "an expired account logged in")?;
     logged("login", &user.name, &user.name, "refused:account-expired")?;
     ac::usermod(root, &user.name, &ac::UserMod { expire: Some(None), ..Default::default() })?;
@@ -389,17 +389,19 @@ fn login_tty_owned() -> CaseResult {
     Ok(want(pty.owner()? == (user.uid, TTY_GID, 0o620), "the line was not the account's during its session")?)
 }
 
+/// Each fixture account has a group of its own, which then gets the bits that
+/// the account keeps for itself (login.defs(5), USERGROUPS_ENAB).
 fn login_umask() -> CaseResult {
     let _shells = probe_shells()?;
     let _etc = EtcGuard::save(&["/etc/login.defs"])?;
     let user = User::probe("lgm", &[])?;
     let pty = Pty::open()?;
-    report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &[("umask", "0022".to_string())])?;
+    report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &[("umask", "0002".to_string())])?;
     let defs = fs::read_to_string("/etc/login.defs").map_err(|e| e.to_string())?;
     let changed: String = defs.lines().map(|l| if l.starts_with("UMASK") { "UMASK 027".to_string() } else { l.to_string() })
         .collect::<Vec<_>>().join("\n") + "\n";
     fs::write("/etc/login.defs", changed).map_err(|e| e.to_string())?;
-    Ok(report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &[("umask", "0027".to_string())])?)
+    Ok(report_has(&getty_login(&pty, &user.name, &user.password)?.probe()?, &[("umask", "0007".to_string())])?)
 }
 
 fn logout_tty_restored() -> CaseResult {
@@ -953,7 +955,7 @@ fn su_dash_env() -> CaseResult {
     let login = as_caller(&caller, &["/bin/su", "-", &target.name], &keep, "/tmp", &script)?.probe()?;
     report_has(&login, &[("HOME", target.home.clone()), ("USER", target.name.clone()), ("LOGNAME", target.name.clone()),
         ("cwd", target.home.clone()), ("argv0", "-users-login-probe_test".into()), ("USERS_SUITE_KEEP", "-".into()),
-        ("TERM", "vt100".into()), ("umask", "0022".into())])?;
+        ("TERM", "vt100".into()), ("umask", "0002".into())])?;
     let plain = as_caller(&caller, &["/bin/su", &target.name], &keep, "/tmp", &script)?.probe()?;
     Ok(report_has(&plain, &[("HOME", target.home.clone()), ("USER", target.name.clone()), ("cwd", "/tmp".into()),
         ("argv0", "users-login-probe_test".into()), ("USERS_SUITE_KEEP", "kept".into())])?)
@@ -1054,7 +1056,7 @@ fn sudo_env_reset() -> CaseResult {
     Ok(report_has(&run.probe()?, &[
         ("PATH", ses::SECURE_PATH.into()), ("HOME", "/root".into()), ("USER", "root".into()), ("LOGNAME", "root".into()),
         ("TERM", "vt100".into()), ("SUDO_USER", caller.name.clone()), ("SUDO_COMMAND", PROBE.into()),
-        ("USERS_SUITE_KEEP", "-".into()), ("umask", "0027".into()), ("cwd", "/tmp".into()), ("SHELL", shell.into()),
+        ("USERS_SUITE_KEEP", "-".into()), ("umask", "0022".into()), ("cwd", "/tmp".into()), ("SHELL", shell.into()),
     ])?)
 }
 
@@ -1069,12 +1071,12 @@ fn sudo_bad_policy_mode() -> CaseResult {
     want(run.probe().is_err(), "sudo ran under a policy any user may write")?;
     logged("sudo", &caller.name, "root", "refused:policy")?;
     ok("chmod", chmod(SUDOERS, 0o440))?;
-    append_etc(SUDOERS, "%wheel ALL=(root")?;
-    let line = fs::read_to_string(SUDOERS).map_err(|e| e.to_string())?.lines().count();
+    // sudo goes on after a line that it cannot read. That line grants nothing.
+    fs::write(SUDOERS, "root ALL=(ALL:ALL) ALL\n%wheel ALL=(root\n").map_err(|e| e.to_string())?;
     let run = as_caller(&caller, &["/usr/bin/sudo", "-n", PROBE], &[], "/", &[])?;
     run.exited(1)?;
-    run.says(&format!("/etc/sudoers:{line}:"))?;
-    run.says("no valid sudoers sources found, quitting")?;
+    run.says("/etc/sudoers:2:17: syntax error")?;
+    run.says("a password is required")?;
     want(run.probe().is_err(), "sudo ran under a policy that does not parse")?;
     // The shipped policy, at its mode, permits the same call.
     drop(_etc);

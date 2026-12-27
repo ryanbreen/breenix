@@ -179,7 +179,7 @@ impl Ext2Fs {
                 block_size,
                 &mut block_buf[..block_size],
             )
-            .map_err(|_| "Failed to read symlink data block")?;
+            .map_err(super::block_group::device_error("Failed to read symlink data block"))?;
 
             // A target is no longer than its one block, whatever i_size says.
             let target_bytes = block_buf[..block_size]

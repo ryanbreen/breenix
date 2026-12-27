@@ -1290,7 +1290,7 @@ impl<W: Wait> BufferCache<W> {
             return Ok(());
         }
         self.count(|c| &mut c.misses);
-        let charge = if retain { self.begin(key, size)? } else { None };
+        let charge = if retain { self.begin(key, size).unwrap_or(None) } else { None };
         let result = device.read_block(block, &mut bytes[..size]);
         self.count(|c| &mut c.device_reads);
         // Only completed device reads reach verification. Return the original
@@ -1303,7 +1303,9 @@ impl<W: Wait> BufferCache<W> {
             }
         });
         let pressure = retain && charge.is_none();
-        let result = self.finish(key, &bytes[..size], charge, result);
+        // As in `read_blocks`, a read that the device completed does not fail
+        // for want of memory to keep a copy.
+        let _ = self.finish(key, &bytes[..size], charge, result);
         drop(admission);
         if pressure {
             self.request_commits();

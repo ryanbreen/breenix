@@ -15,8 +15,24 @@ fn request(t: &mut Tree, op: Op, node: u64, payload: &[u8]) -> Vec<u8> {
     t.serve(&Request { id: 7, op, node, payload }).unwrap()
 }
 fn create(t: &mut Tree, parent: u64, name: &str, op: Op) -> Attr {
-    let p = payload(|w| { w.u32(0o755).unwrap(); w.name(name.as_bytes()).unwrap(); });
-    Attr::decode(&request(t, op, parent, &p)).unwrap()
+    let p = payload(|w| {
+        w.u32(0o755).unwrap();
+        if op == Op::Create { w.u32(2).unwrap(); }
+        w.name(name.as_bytes()).unwrap();
+    });
+    let reply = request(t, op, parent, &p);
+    let (attr, handle) = reply.split_at(Attr::SIZE);
+    let attr = Attr::decode(attr).unwrap();
+    if op == Op::Create {
+        // The file that Create made is open for reading and writing.
+        let data = [handle, &[0; 8], b"x"].concat();
+        assert_eq!(request(t, Op::Write, attr.node, &data), 1u32.to_le_bytes());
+        request(t, Op::Setattr, attr.node, &0u64.to_le_bytes());
+        request(t, Op::Release, attr.node, handle);
+    } else {
+        assert!(handle.is_empty());
+    }
+    attr
 }
 
 #[test]
@@ -45,6 +61,16 @@ fn files_replace_directories_and_open_unlinked_handles() {
     list.finish().unwrap();
     let truncate = payload(|w| { w.u64(2).unwrap(); });
     assert_eq!(Attr::decode(&request(&mut t, Op::Setattr, a.node, &truncate)).unwrap().size, 2);
+    // Of an open file: only through a handle of it, and to change it, one for writing.
+    let reader = request(&mut t, Op::Open, a.node, &0u32.to_le_bytes());
+    let held = |t: &mut Tree, op, node, payload: &[u8]| {
+        t.serve(&Request { id: 8, op, node, payload }).map(|reply| Attr::decode(&reply).unwrap().size)
+    };
+    assert_eq!(held(&mut t, Op::Getattr, a.node, &reader), Ok(2));
+    assert_eq!(held(&mut t, Op::Getattr, dir.node, &reader), Err(9));
+    assert_eq!(held(&mut t, Op::Setattr, a.node, &[&[0; 8], &reader[..]].concat()), Err(9));
+    assert_eq!(held(&mut t, Op::Setattr, a.node, &[&2u64.to_le_bytes(), &open[..]].concat()), Ok(2));
+    request(&mut t, Op::Release, a.node, &reader);
     request(&mut t, Op::Fsync, a.node, &handle.to_le_bytes());
     request(&mut t, Op::Unlink, dir.node, &payload(|w| { w.name(b"b").unwrap(); }));
     assert_eq!(request(&mut t, Op::Read, a.node, &read), b"\0\0");

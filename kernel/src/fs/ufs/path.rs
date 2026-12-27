@@ -26,6 +26,12 @@ pub fn getattr(mount: u64, node: u64) -> Result<Attr, u64> {
     attribute(&request(mount, Op::Getattr, node, &[])?, Some(node))
 }
 
+/// The attributes of the file that `handle` has open. The daemon may not know
+/// that another file has its name now.
+pub fn getattr_open(mount: u64, node: u64, handle: u64) -> Result<Attr, u64> {
+    attribute(&request(mount, Op::Getattr, node, &handle.to_le_bytes())?, Some(node))
+}
+
 pub fn named(mount: u64, op: Op, parent: u64, name: &[u8], mode: Option<u32>) -> Result<Vec<u8>, u64> {
     let mut bytes = [0; NAME_MAX + 6];
     let mut w = Writer::new(&mut bytes);
@@ -33,6 +39,22 @@ pub fn named(mount: u64, op: Op, parent: u64, name: &[u8], mode: Option<u32>) ->
     w.name(name).map_err(|_| EINVAL as u64)?;
     let len = w.len();
     request(mount, op, parent, &bytes[..len])
+}
+
+/// Create a file that is not there yet and open it, as one operation of the
+/// daemon: the file that the handle opens is the one that was made, whatever
+/// another machine puts at the name meanwhile (#4444).
+pub fn create(mount: u64, parent: u64, name: &[u8], mode: u32, flags: u32) -> Result<(Attr, u64), u64> {
+    let mut payload = [0; NAME_MAX + 10];
+    let mut w = Writer::new(&mut payload);
+    w.u32(mode).map_err(|_| EINVAL as u64)?;
+    w.u32(flags).map_err(|_| EINVAL as u64)?;
+    w.name(name).map_err(|_| EINVAL as u64)?;
+    let len = w.len();
+    let reply = request(mount, Op::Create, parent, &payload[..len])?;
+    let (attr, handle) = reply.split_at_checked(Attr::SIZE).ok_or(EIO as u64)?;
+    let handle = handle.try_into().map(u64::from_le_bytes).map_err(|_| EIO as u64)?;
+    Ok((Attr::decode(attr).map_err(|_| EIO as u64)?, handle))
 }
 
 pub fn lookup(mount: u64, parent: u64, name: &[u8]) -> Result<Attr, u64> {
@@ -71,6 +93,7 @@ pub fn mkdir(mount: u64, node: u64, parent: Option<u64>, name: &[u8], mode: u32,
     let parent = parent.ok_or(EBUSY as u64)?;
     let attr = parent_access(mount, parent, cred, None)?;
     let inherit = attr.mode & 0o2000 != 0;
+    super::may_write(mount)?;
     let gid = if inherit { attr.gid } else { cred.egid };
     let mode = crate::syscall::fifo_policy::creation_mode(mode, cred, gid, inherit) as u32;
     let created = attribute(&named(mount, Op::Mkdir, parent, name, Some(mode))?, None)?;
@@ -83,6 +106,7 @@ fn empty(bytes: Vec<u8>) -> Result<(), u64> {
 }
 
 pub fn remove(mount: u64, node: u64, parent: Option<u64>, name: &[u8], dir: bool, cred: &Credentials) -> Result<(), u64> {
+    super::may_write(mount)?;
     let attr = getattr(mount, node)?;
     let parent = parent.ok_or(EBUSY as u64)?;
     parent_access(mount, parent, cred, Some(attr.uid))?;
@@ -93,6 +117,7 @@ pub fn remove(mount: u64, node: u64, parent: Option<u64>, name: &[u8], dir: bool
 /// `replace` false is RENAME_NOREPLACE: the daemon's RenameNew refuses a name taken since the
 /// lookup here.
 pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, new: &[u8], replace: bool, trailing_slash: bool, cred: &Credentials) -> Result<(), u64> {
+    super::may_write(mount)?;
     let source = lookup(mount, parent, old)?;
     if source.node != node { return Err(ENOENT as u64); }
     parent_access(mount, parent, cred, Some(source.uid))?;
@@ -120,6 +145,7 @@ pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, n
 }
 
 pub fn truncate(mount: u64, node: u64, length: u64, cred: &Credentials) -> Result<(), u64> {
+    super::may_write(mount)?;
     let mounted = super::get(mount)?;
     let mutation = mounted.mutation_gate(node)?;
     let _mutation = mutation.enter()?;
@@ -135,6 +161,7 @@ pub fn truncate(mount: u64, node: u64, length: u64, cred: &Credentials) -> Resul
 }
 
 pub fn utimens(mount: u64, node: u64, times: SetTimes, owner_only: bool, cred: &Credentials) -> Result<(), u64> {
+    super::may_write(mount)?;
     let attr = getattr(mount, node)?;
     if !cred.owns(attr.uid) {
         if owner_only { return Err(EPERM as u64); }
