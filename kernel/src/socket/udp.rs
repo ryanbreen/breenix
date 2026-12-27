@@ -107,9 +107,11 @@ impl UdpState {
         let addr = self.local.map_or(wildcard, |(bound, _)| bound.addr);
         self.source.filter(|_| addr.is_any()).unwrap_or(addr)
     }
-    /// Whether a packet to `dst` from `src` is for this socket, which is bound.
-    fn matches(&self, dst: Ip, src: Ip, src_port: u16) -> bool {
-        let Some((bound, _)) = self.local else {
+    /// Whether a packet to `dst` from `src`, whose port `receivers` found this
+    /// socket at under the binding with `number`, is for it. A socket that has
+    /// left that binding meanwhile can have another port.
+    fn matches(&self, number: u64, dst: Ip, src: Ip, src_port: u16) -> bool {
+        let Some((bound, _)) = self.local.filter(|_| self.number == number) else {
             return false;
         };
         let covered = match self.source.filter(|_| bound.addr.is_any()) {
@@ -120,8 +122,8 @@ impl UdpState {
     }
     /// How specifically the binding names the flow, if the flow is its own. A
     /// wildcard of the packet's version comes before one of both.
-    fn score(&self, dst: Ip, src: Ip, src_port: u16) -> Option<u8> {
-        self.matches(dst, src, src_port).then(|| {
+    fn score(&self, number: u64, dst: Ip, src: Ip, src_port: u16) -> Option<u8> {
+        self.matches(number, dst, src, src_port).then(|| {
             let local = self.local_ip(Ip::ANY_V4);
             let named = if !local.is_any() { 2 } else { u8::from(local.is_v4() == dst.is_v4()) };
             u8::from(self.peer.is_some()) * 3 + named
@@ -234,13 +236,14 @@ impl UdpSock {
     fn enqueue(
         &self,
         sk: &Socket,
+        number: u64,
         arrival: &Arrival,
         src: Ip,
         src_port: u16,
         data: &[u8],
     ) -> bool {
         let accepted = crate::socket::udp::with_locked_masked(self, |state| {
-            if !state.matches(arrival.dst, src, src_port) {
+            if !state.matches(number, arrival.dst, src, src_port) {
                 return false;
             }
             match state.rx.push_back(sk.common.rcvbuf(), arrival, (src, src_port), &[data]) {
@@ -309,10 +312,9 @@ impl SocketRegistry {
         self.ports.partition_point(|b| b.port < port)
             ..self.ports.partition_point(|b| b.port <= port)
     }
-    /// The next few bindings after the one with this port and number.
-    fn after(&self, last: (u16, u64)) -> &[Binding] {
-        let at = self.ports.partition_point(|b| (b.port, b.number) <= last);
-        &self.ports[at..self.ports.len().min(at + COPIED_AT_ONCE)]
+    /// Where the bindings after the one with this port and number start.
+    fn after(&self, last: (u16, u64)) -> usize {
+        self.ports.partition_point(|b| (b.port, b.number) <= last)
     }
     fn remove(&mut self, port: u16, number: u64) {
         if let Ok(at) = self.ports.binary_search_by_key(&(port, number), |b| (b.port, b.number)) {
@@ -392,7 +394,10 @@ pub enum Delivery {
     RegistryBusy,
 }
 
-fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
+/// A socket and the number of the binding it was found by.
+type Receiver = (u64, Weak<Socket>);
+
+fn receivers(dst: Ip, port: u16) -> Result<Vec<Receiver>, Delivery> {
     let mut out = Vec::new();
     // A later hold waits a little for the lock, whose holders mask interrupts
     // and are brief: else a port of many sockets might never have all of them
@@ -410,7 +415,8 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
                 }
             };
             newest = newest.min(registry.last);
-            let next = registry.after((port, last));
+            let at = registry.after((port, last));
+            let next = &registry.ports[at..registry.ports.len().min(at + COPIED_AT_ONCE)];
             let next = &next[..next.partition_point(|b| b.port == port && b.number <= newest)];
             out.try_reserve(next.len()).map_err(|_| {
                 UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
@@ -419,7 +425,7 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
             for binding in next {
                 last = binding.number;
                 if binding.bound.covers(dst) {
-                    out.push(binding.owner.clone());
+                    out.push((binding.number, binding.owner.clone()));
                 }
             }
             Ok(next.len())
@@ -438,36 +444,36 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
 /// all. Among equals the most recently bound takes it, as on Linux,
 /// and within an SO_REUSEPORT group the member that ranks the flow highest.
 fn select(
-    sockets: Vec<Weak<Socket>>,
+    sockets: Vec<Receiver>,
     flow: &Flow,
-    score: impl Fn(&UdpState) -> Option<u8>,
+    score: impl Fn(&UdpState, u64) -> Option<u8>,
     arrival: &Arrival,
-) -> Option<Arc<Socket>> {
-    let mut selected: Option<(Arc<Socket>, u8, Option<u32>)> = None;
-    for weak in sockets.into_iter().rev() {
+) -> Option<(Arc<Socket>, u64)> {
+    let mut selected: Option<(Arc<Socket>, u64, u8, Option<u32>)> = None;
+    for (number, weak) in sockets.into_iter().rev() {
         let Some(sk) = weak.upgrade() else {
             continue;
         };
         let SocketProto::Udp(udp) = &sk.proto else {
             continue;
         };
-        let found = with_locked_masked(udp, |s| score(s).map(|score| (score, s.group)));
+        let found = with_locked_masked(udp, |s| score(s, number).map(|score| (score, s.group)));
         let Some((score, group)) = found.filter(|_| takes_from(&sk, arrival.link)) else {
             continue;
         };
         let rank = |sk: &Arc<Socket>| flow::rank(flow, Arc::as_ptr(sk) as usize as u64);
         let better = match &selected {
             None => true,
-            Some((best, high, held)) => {
+            Some((best, _, high, held)) => {
                 score > *high
                     || score == *high && group.is_some() && group == *held && rank(&sk) > rank(best)
             }
         };
         if better {
-            selected = Some((sk, score, group));
+            selected = Some((sk, number, score, group));
         }
     }
-    selected.map(|(sk, ..)| sk)
+    selected.map(|(sk, number, ..)| (sk, number))
 }
 
 /// Give a datagram to the one socket it is for (`select`), or one sent to many
@@ -485,27 +491,30 @@ pub fn deliver(
         Ok(sockets) => sockets,
         Err(outcome) => return outcome,
     };
-    let score = |s: &UdpState| s.score(dst, src, src_port);
+    let score = |s: &UdpState, number| s.score(number, dst, src, src_port);
     let mut found = false;
-    let mut give = |sk: Arc<Socket>| {
+    let mut give = |sk: Arc<Socket>, number| {
         if let SocketProto::Udp(udp) = &sk.proto {
             found = true;
-            udp.enqueue(&sk, arrival, src, src_port, data);
+            udp.enqueue(&sk, number, arrival, src, src_port, data);
         }
     };
     if arrival.to_many {
-        for sk in sockets.iter().rev().filter_map(|weak| weak.upgrade()) {
+        for (number, weak) in sockets.iter().rev() {
+            let Some(sk) = weak.upgrade() else {
+                continue;
+            };
             let SocketProto::Udp(udp) = &sk.proto else {
                 continue;
             };
-            if takes_from(&sk, arrival.link) && with_locked_masked(udp, |s| score(s).is_some()) {
-                give(sk);
+            if takes_from(&sk, arrival.link) && with_locked_masked(udp, |s| score(s, *number).is_some()) {
+                give(sk, *number);
             }
         }
     } else {
         let flow = flow::flow((dst, port), (src, src_port));
-        if let Some(sk) = select(sockets, &flow, score, arrival) {
-            give(sk);
+        if let Some((sk, number)) = select(sockets, &flow, score, arrival) {
+            give(sk, number);
         }
     }
     if found {
@@ -524,15 +533,17 @@ pub fn report(arrival: &Arrival, offender: Ip, returned: &Returned) -> Delivery 
         Err(outcome) => return outcome,
     };
     let flow = flow::flow((src, src_port), to);
-    let score = |s: &UdpState| s.score(src, to.0, to.1);
-    let Some(sk) = select(sockets, &flow, score, arrival) else {
+    let score = |s: &UdpState, number| s.score(number, src, to.0, to.1);
+    let Some((sk, number)) = select(sockets, &flow, score, arrival) else {
         return Delivery::NoReceiver;
     };
     let SocketProto::Udp(udp) = &sk.proto else {
         return Delivery::NoReceiver;
     };
     let report = Report { cause, offender: Some(offender), arrival, to, payload };
-    let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, &mut s.rx, s.peer.is_some()));
+    let told = with_locked_masked(udp, |s| {
+        score(s, number).is_some() && report.tell(&sk, &mut s.errors, &mut s.rx, s.peer.is_some())
+    });
     if told {
         sk.common.notify();
     }
@@ -846,25 +857,34 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
 }
 
 /// Every socket bound when the first hold of the registry begins, once: one that
-/// binds again meanwhile gets a later number. Upgrade and drop socket references
-/// outside the registry lock.
+/// binds again meanwhile gets a later number. A step that meets such a number goes
+/// on at the next port, so however many sockets are bound meanwhile, there is at
+/// most one step more for each port. Upgrade and drop socket references outside
+/// the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     let mut sockets = Vec::new();
     let (mut last, mut newest) = ((0, 0), u64::MAX);
     loop {
         sockets.try_reserve(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
-        let copied = with_registry(|registry| {
+        let more = with_registry(|registry| {
             newest = newest.min(registry.last);
-            let next = registry.after(last);
-            for binding in next {
-                last = (binding.port, binding.number);
+            let mut at = registry.after(last);
+            for _ in 0..COPIED_AT_ONCE {
+                let Some(binding) = registry.ports.get(at) else {
+                    return false;
+                };
                 if binding.number <= newest {
+                    last = (binding.port, binding.number);
                     sockets.push(binding.owner.clone());
+                    at += 1;
+                } else {
+                    last = (binding.port, u64::MAX);
+                    at = registry.after(last);
                 }
             }
-            next.len()
+            true
         });
-        if copied < COPIED_AT_ONCE {
+        if !more {
             return Ok(sockets);
         }
     }

@@ -249,6 +249,90 @@ mod tests {
             assert_eq!(bound.len(), sockets.len(), "a socket has two rows");
         });
     }
+    /// A socket that leaves its port and binds another one, once it was found for
+    /// a datagram or an ICMP error and before that is queued, gets neither.
+    #[test]
+    fn what_came_for_a_port_does_not_follow_a_socket_to_another() {
+        use socket::udp::{deliver, report, Returned};
+        const LOCAL: [u8; 4] = [127, 0, 0, 1];
+        const PEER: [u8; 4] = [127, 0, 0, 2];
+        let _serial = serial();
+        // `skipped` holds of a lock end before the socket moves.
+        let check = |to: [u8; 4], skipped: usize, moves: bool, input: &dyn Fn(&socket::datagram::Arrival, u16)| {
+            let packet = net::ipv4::Ipv4Packet::try_build(PEER, to, 17, 64, b"").unwrap();
+            let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+            let arrival = socket::datagram::Arrival::of(&ip);
+            // Either gives a socket without a port one. A connected socket gets
+            // no broadcast.
+            let join = move |sk: &Arc<socket::object::Socket>| {
+                let to_peer = SockAddr::Inet { addr: PEER, port: 5000 };
+                if to == LOCAL {
+                    sk.ops().connect(sk, &to_peer, false).unwrap();
+                } else {
+                    send(sk, b"", Some(to_peer)).unwrap();
+                }
+            };
+            let sk = endpoint();
+            join(&sk);
+            let SockAddr::Inet { port, .. } = sk.ops().local_name(&sk) else { panic!() };
+            let mut holds = 0;
+            let moving = sk.clone();
+            masked::with_pauses(
+                move || {
+                    holds += 1;
+                    if moves && holds == skipped + 1 {
+                        moving.ops().connect(&moving, &SockAddr::Unspec, false).unwrap();
+                        moving.ops().bind(&moving, &SockAddr::Inet { addr: [0; 4], port: 45313 }).unwrap();
+                        join(&moving);
+                    }
+                },
+                || input(&arrival, port),
+            );
+            let SockAddr::Inet { port: now, .. } = sk.ops().local_name(&sk) else { panic!() };
+            assert_eq!(now == 45313, moves);
+            recv(&sk, 9, 0).0
+        };
+        let datagram = |arrival: &_, port| {
+            deliver(arrival, port, PEER.into(), 5000, b"x");
+        };
+        let error = |arrival: &_, port| {
+            let cause = net::icmp::Cause { kind: 3, code: 3, errno: errno::ECONNREFUSED, hard: true, mtu: 0 };
+            let returned = Returned { cause, src: (LOCAL.into(), port), dst: (PEER.into(), 5000), payload: b"" };
+            report(arrival, PEER.into(), &returned);
+        };
+        for to in [LOCAL, [255; 4]] {
+            assert_eq!(check(to, 0, false, &datagram), Ok(1));
+            assert_eq!(check(to, 0, true, &datagram), Err(errno::EAGAIN), "to {to:?}, after it was found");
+            assert_eq!(check(to, 1, true, &datagram), Err(errno::EAGAIN), "to {to:?}, after it was chosen");
+        }
+        assert_eq!(check(LOCAL, 0, false, &error), Err(errno::ECONNREFUSED));
+        assert_eq!(check(LOCAL, 0, true, &error), Err(errno::EAGAIN), "after it was found");
+        assert_eq!(check(LOCAL, 1, true, &error), Err(errno::EAGAIN), "after it was chosen");
+    }
+    /// A read of /proc/net/udp ends, and has the sockets of the ports behind,
+    /// however many sockets are bound to a port meanwhile.
+    #[test]
+    fn sockets_bound_meanwhile_do_not_prolong_a_read() {
+        let _serial = serial();
+        let bind = |port| {
+            let sk = endpoint();
+            sk.common.with_opts(|o| o.reuseaddr = true);
+            sk.ops().bind(&sk, &address(port)).unwrap();
+            sk
+        };
+        let _shared: Vec<_> = (0..65).map(|_| bind(45314)).collect();
+        let behind = bind(45315);
+        let (mut added, mut holds) = (Vec::new(), 0);
+        let bound = masked::with_pauses(
+            move || {
+                holds += 1;
+                assert!(holds < 20, "the read goes on for as long as sockets are bound");
+                added.extend((0..64).map(|_| bind(45314)));
+            },
+            || socket::udp::bound_sockets().unwrap(),
+        );
+        assert!(bound.iter().any(|sk| sk.as_ptr() == Arc::as_ptr(&behind)));
+    }
     #[test]
     fn e1_16_send_allocation_sweep() {
         let _serial = serial();

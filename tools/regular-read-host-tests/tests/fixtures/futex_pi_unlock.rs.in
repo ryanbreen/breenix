@@ -224,7 +224,7 @@ mod futex {
     // PI_CALLS
 
     /// Another store into the word delays a lock and changes no answer: a signal
-    /// that comes before the thread blocks still ends the wait, a free futex is
+    /// that comes before the thread blocks still ends the call, a free futex is
     /// taken however late, and a caller that never gets its turn can be killed.
     #[test]
     fn a_spoiled_lock_is_tried_again() {
@@ -237,6 +237,19 @@ mod futex {
         SIGNAL_DUE.set(true);
         assert_eq!((lock(Deadline::Never), waiting()), (interrupted, false));
         SIGNALED.set(false);
+
+        // One that comes while the exchanges are spoiled ends them, not the wait
+        // for a deadline or a kill. A try-lock goes on to its answer.
+        WORDS.with_borrow_mut(|words| words[WORD as usize] = 10);
+        SPOILED.set(1000);
+        LIFE.set(3);
+        SIGNALED.set(true);
+        assert_eq!((lock(Deadline::Never), waiting()), (SyscallResult::Err(crate::errno::EINTR as u64), false));
+        assert_eq!(SPOILED.replace(2), 999);
+        WORDS.with_borrow_mut(|words| words[WORD as usize] = 0);
+        assert_eq!(futex_lock_pi(WORD, true, Deadline::Never, true), SyscallResult::Ok(0));
+        SIGNALED.set(false);
+        LIFE.set(u32::MAX);
 
         WORDS.with_borrow_mut(|words| words[WORD as usize] = 0);
         SPOILED.set(2);

@@ -3164,14 +3164,14 @@ fn swept(end: usize, len: usize) -> core::ops::Range<usize> {
 /// What `hold` finds in a table, with the number of the entry each comes from, in
 /// the order of the numbers. `hold` adds what it finds in one part of the table
 /// (`swept`), and returns where that part starts. An entry that moved between two
-/// holds is found again, and only counts once. One made since the call, whose
-/// number is `next` or higher, is left out: it can have the addresses of one that
-/// was found before it ended.
+/// holds is found again, and only counts once. One whose number is `next` or
+/// higher is left out. With `next` read before the first hold, that is one made
+/// since: it can have the addresses, or the socket, of one that was found before
+/// it ended.
 fn snapshot<T>(
-    next: &AtomicU64,
+    next: u64,
     mut hold: impl FnMut(&mut TcpTables, usize, &mut Vec<(u64, T)>) -> usize,
 ) -> Result<Vec<(u64, T)>, i32> {
-    let next = next.load(Ordering::Acquire);
     let mut found = Vec::new();
     let mut end = usize::MAX;
     while end != 0 {
@@ -3281,7 +3281,11 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 /// `v6` gives the AF_INET6 sockets, those that carry IPv4 included.
 pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
     use super::socket_rows::{heading, Inet};
-    let listeners = snapshot(&NEXT_LISTENER_ID, |tables, end, rows| {
+    // Both before the first hold: a listener that was found can be disconnected
+    // and connect before the connections are read, and has one row all the same.
+    let next_listener = NEXT_LISTENER_ID.load(Ordering::Acquire);
+    let next_connection = NEXT_CONNECTION.load(Ordering::Acquire);
+    let listeners = snapshot(next_listener, |tables, end, rows| {
         let part = swept(end, tables.listeners.len());
         for at in part.clone() {
             let listener = tables.listeners.get(at);
@@ -3292,7 +3296,7 @@ pub fn proc_net_tcp(v6: bool) -> Result<alloc::string::String, i32> {
         }
         part.start
     })?;
-    let connections = snapshot(&NEXT_CONNECTION, |tables, end, rows| {
+    let connections = snapshot(next_connection, |tables, end, rows| {
         let now = now_ms();
         tables.conns.sweep(end, |connections, at| {
             if connections.reap_at(at, now) {
@@ -3686,7 +3690,7 @@ pub(crate) fn limit_mss(mtu: u16) {
 
 /// The counters /proc/net/snmp takes from TCP's own state.
 pub(crate) fn snmp_counters() -> Result<counters::Tcp, i32> {
-    let established = snapshot(&NEXT_CONNECTION, |tables, end, found| {
+    let established = snapshot(NEXT_CONNECTION.load(Ordering::Acquire), |tables, end, found| {
         tables.conns.sweep(end, |connections, at| {
             let conn = connections.established.get(at);
             if matches!(conn.state, TcpState::Established | TcpState::CloseWait) {

@@ -463,6 +463,35 @@ fn what_moves_between_two_holds_is_listed_once() {
     assert_eq!(text.unwrap().lines().count(), 1 + 199);
 }
 
+/// A listener that is disconnected and connects while /proc/net/tcp is read has
+/// one row, not one of each kind.
+#[test]
+fn a_listener_that_connects_meanwhile_is_listed_once() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let sk = socket();
+    sk.ops().bind(&sk, &SockAddr::Inet { addr: LOCAL_IP, port: 15092 }).unwrap();
+    sk.ops().listen(&sk, 2).unwrap();
+    let mut moving = Some(sk.clone());
+    let text = crate::masked::with_pauses(
+        move || {
+            if let Some(sk) = moving.take() {
+                sk.ops().connect(&sk, &SockAddr::Unspec, true).unwrap();
+                let peer = SockAddr::Inet { addr: PEER_IP, port: 80 };
+                assert_eq!(sk.ops().connect(&sk, &peer, true), Err(crate::errno::EINPROGRESS));
+            }
+        },
+        || proc_net_tcp(false).unwrap(),
+    );
+    let inode = sk.common.ino().to_string();
+    let states = |text: &str| -> Vec<_> {
+        let rows = text.lines().skip(1).map(|row| row.split_whitespace().collect::<Vec<_>>());
+        rows.filter(|row| row[9] == inode).map(|row| row[3].to_string()).collect()
+    };
+    assert_eq!(states(&text), ["0A"]);
+    assert_eq!(states(&proc_net_tcp(false).unwrap()), ["02"]);
+}
+
 #[test]
 fn proc_socket_inodes_and_queued_data() {
     let _clock = harness::lock(1000);

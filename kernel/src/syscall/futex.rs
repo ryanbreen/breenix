@@ -936,7 +936,8 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
 /// published. On an error it is off the futex's queue. `woken` says that it
 /// waited before, so an unlock may have handed it the futex, also between two
 /// tries, and its deadline may be what woke it. The deadline ends no later try
-/// that finds the futex free.
+/// that finds the futex free. A signal ends the tries as it ends the wait, but a
+/// `trylock`, which does not wait, has no answer for one: only a kill ends it.
 fn pi_take(
     key: FutexKey,
     uaddr: u64,
@@ -956,8 +957,12 @@ fn pi_take(
                 match table.pi_attempt(key, uaddr, me, trylock, deadline) {
                     PiAttempt::Acquired => return Some(Ok(true)),
                     PiAttempt::Blocked => return Some(Ok(false)),
-                    // Only a kill ends it early, as in `futex_unlock_pi`.
-                    PiAttempt::Contended if crate::task::park::kill_pending() => super::errno::EINTR as u64,
+                    PiAttempt::Contended
+                        if crate::task::park::kill_pending()
+                            || !trylock && crate::syscall::check_signals_for_eintr().is_some() =>
+                    {
+                        super::errno::EINTR as u64
+                    }
                     PiAttempt::Contended => return None,
                     PiAttempt::Failed(e) => e,
                 }
