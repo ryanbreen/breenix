@@ -1154,6 +1154,12 @@ pub fn unmount_last(id: usize, force: bool) -> Result<(), Errno> {
     remove(table, id, force)
 }
 
+/// The refusal that an unmount of mount `id` would end with now, for a caller
+/// that has not stopped its filesystem yet.
+pub fn removable(id: usize, force: bool) -> Result<(), Errno> {
+    mount_table().removable(id, force)
+}
+
 fn remove(
     mut table: spin::MutexGuard<'static, MountTable<Backend>>,
     id: usize,

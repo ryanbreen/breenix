@@ -297,6 +297,10 @@ otherwise. EIO from fsync leaves the outcome unknown, as POSIX permits. <!-- cla
 **Recovery** reads the eight slots.
 1. A slot is valid when its magic, CRC, `csum_type`, sizes, ring, slot (= generation mod 4), incompat bits and
    `total_blocks` (fits the partition) check out.
+   Ring B is the last four blocks of the volume, which can have fewer blocks than its partition. Ring A's newest valid
+   slot says how many. Without one, a valid copy for ring B does, at its place for that size or among the partition's
+   last four blocks. A writable mount leaves one such copy there, in blocks that hold no more than superblocks, when
+   the partition has four blocks or more to spare. It can be old: only its `total_blocks` is used.
 2. Valid slots that disagree on `fs_uuid` refuse the mount.
 3. *M* is the highest valid generation whose space root, and whose ROOT tree roots written in that generation, match
    their pointers (magic, CRC, address, generation, level, uuid, tree).

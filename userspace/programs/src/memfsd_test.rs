@@ -57,6 +57,9 @@ fn serve() -> Result<(), String> {
         let written = loop {
             match dev.write(&output[..n]) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                // ENOTCONN. No one waits for the reply to a release, so the
+                // unmount can come first (docs/fs/ufs.md).
+                Err(e) if e.raw_os_error() == Some(107) => return Ok(()),
                 result => break result.map_err(|e| format!("write /dev/ufs: {e}"))?,
             }
         };

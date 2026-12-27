@@ -1,6 +1,6 @@
 //! The eight superblock slots (format sections 2.1, 2.5 and 5) and invariants S1 and S2.
 //!
-//! Ring A is blocks 16-19 and ring B the image's last four blocks. A slot is valid when
+//! Ring A is blocks 16-19 and ring B the volume's last four blocks. A slot is valid when
 //! section 2.5's test passes; an all-zero slot is unused; any other slot is an S1 error.
 //! claim-lint:ok: docs/fs/breenfs-format.md sections 2.5 and 3 (S1) define these three cases.
 
@@ -65,11 +65,12 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Slots> {
     let mut journal_rejected = false;
     let mut reserved_rejected = false;
     for ring in 0..2u8 {
+        let volume = if ring == 0 { image.blocks } else { volume_blocks(image, &valid)? };
         for index in 0..4u8 {
             let block = if ring == 0 {
                 RING_A_FIRST + index as u64
             } else {
-                match image.blocks.checked_sub(4) {
+                match volume.checked_sub(4) {
                     Some(first) if first >= RING_A_FIRST + 4 => first + index as u64,
                     _ => continue,
                 }
@@ -109,6 +110,27 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Slots> {
         }
     }
     Ok(Slots { valid, journal_rejected, reserved_rejected })
+}
+
+/// The volume's size, which can be less than the image's (section 2.5): ring A says it, or,
+/// without a valid slot there, the newest ring B copy that is where that size puts it or at
+/// the image's end.
+fn volume_blocks(image: &Image, ring_a: &[Slot]) -> io::Result<u64> {
+    if let Some(slot) = ring_a.iter().max_by_key(|slot| slot.generation) {
+        return Ok(slot.total_blocks);
+    }
+    let mut newest = (0, image.blocks);
+    for block in image.blocks.saturating_sub(7).max(RING_A_FIRST + 4)..image.blocks {
+        let raw = image.read(block, 1)?;
+        let index = raw[41];
+        if let Ok(slot) = validate(raw, 1, index, block, image.blocks) {
+            let placed = [slot.total_blocks, image.blocks].map(|blocks| blocks - 4 + u64::from(index));
+            if placed.contains(&block) && slot.generation > newest.0 {
+                newest = (slot.generation, slot.total_blocks);
+            }
+        }
+    }
+    Ok(newest.1)
 }
 
 /// Section 2.5's validity test.

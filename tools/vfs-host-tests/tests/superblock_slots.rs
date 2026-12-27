@@ -8,7 +8,7 @@ use crate::{
         vfs::{measurement::publication_waiter, BreenFs},
     },
     errno::Errno,
-    read_conformance::NoWait,
+    read_conformance::{Disk, NoWait},
     syscall_errno::EIO,
     trait_adapter::Device,
     vfs::{FileSystem, NewNode},
@@ -192,5 +192,48 @@ fn fsync_publishes_whole_slots_between_flushes() {
                 previous.generation
             }
         );
+    }
+}
+
+/// Ring B is the last four blocks of the volume, which can be smaller than its
+/// partition: a volume without its ring A comes back at its newest commit, also
+/// when the end of the partition has the ring B of a volume that was there before.
+#[test]
+fn a_volume_smaller_than_its_partition_keeps_its_second_ring() {
+    for (padding, foreign) in [(1, false), (3, false), (4, false), (64, false), (64, true)] {
+        let mut image = crate::model::image();
+        let volume = image.len();
+        image.resize(volume + padding * BLOCK_SIZE, 0);
+        if foreign {
+            let older = Superblock {
+                fs_uuid: [0xee; 16],
+                generation: 1_000_001,
+                slot: 1,
+                ring: 1,
+                total_blocks: (image.len() / BLOCK_SIZE) as u64,
+                ..Superblock::decode(&image[17 * BLOCK_SIZE..18 * BLOCK_SIZE]).unwrap()
+            };
+            let at = image.len() - 3 * BLOCK_SIZE;
+            image[at..at + BLOCK_SIZE].copy_from_slice(&older.encode());
+        }
+        let device = |bytes| Arc::new(Disk { bytes: Mutex::new(bytes), writable: true });
+        let commits = |disk: &Arc<Disk>, name: &str| {
+            let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 78, 1).unwrap();
+            for n in 0..6 {
+                let attrs = InodeAttrs::new(0o644, 0, 0);
+                let ino = fs.create(2, format!("{name}{n}").as_bytes(), NewNode::Regular { attrs }).unwrap();
+                fs.fsync(&fs.open(ino).unwrap(), false).unwrap();
+            }
+        };
+        let disk = device(image);
+        commits(&disk, "first");
+        commits(&disk, "second");
+        let mut left = disk.bytes.lock().unwrap().clone();
+        let newest = recover::recover(disk.as_ref(), false).unwrap().generation;
+        left[16 * BLOCK_SIZE..20 * BLOCK_SIZE].fill(0);
+        let disk = device(left);
+        let found = recover::recover(disk.as_ref(), true).map(|sb| (sb.generation, sb.total_blocks));
+        assert_eq!(found, Ok((newest, (volume / BLOCK_SIZE) as u64)), "padding {padding} foreign {foreign}");
+        commits(&disk, "third");
     }
 }

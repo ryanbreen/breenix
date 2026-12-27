@@ -157,6 +157,10 @@ A failure in steps 3–6 writes no superblock, returns EIO and turns the mount r
 **Recovery** reads the eight slots.
 1. A slot is valid when its magic, CRC, `csum_type`, sizes, ring, slot (= generation mod 4), incompat bits and
    `total_blocks` (fits the partition) check out.
+   Ring B is the last four blocks of the volume, which can have fewer blocks than its partition. Ring A's newest valid
+   slot says how many. Without one, a valid copy for ring B does, at its place for that size or among the partition's
+   last four blocks. A writable mount leaves one such copy there, in blocks that hold no more than superblocks, when
+   the partition has four blocks or more to spare. It can be old: only its `total_blocks` is used.
 2. Valid slots that disagree on `fs_uuid` refuse the mount.
 3. *M* is the highest valid generation whose space root, and whose ROOT tree roots written in that generation, match
    their pointers (magic, CRC, address, generation, level, uuid, tree).
@@ -456,7 +460,7 @@ DEAD has a zero-byte payload. FREE has an 8-byte `length` at offset 0. PENDING h
 
 `breenfs-check [--full] IMAGE` writes one finding per stdout line: `error <ID> <detail>` for an invariant violation, or `warning <detail>` for a warning. The ID is the invariant identifier from section 3. Exit status is exit 0 for a clean image, exit 1 for warnings only, exit 4 for any error, and exit 8 if the file is unreadable or no valid slot exists. Exit 8 takes precedence over the other statuses. Full mode checks data CRCs and the zero tail in F7; the ordinary mode checks the remaining image invariants. W1–W3 are harness-only and cannot be established from an image. <!-- claim-lint:ok: Normative format requirement; docs/fs/breenfs-design.md sections 2–3. -->
 
-Recovery reads slots A at blocks 16..19 and B at the partition's last four blocks. The checker applies the slot
+Recovery reads slots A at blocks 16..19 and B at the volume's last four blocks (section 2.5). The checker applies the slot
 and journal rules from section 2.5 when determining which checkpoint is eligible for recovery.
 Disagreement of UUID among valid slots refuses recovery. The checker reports a rejected journal slot as an error
 and identifies the surviving read-only generation, when one exists. Other abandoned higher slots and nodes less

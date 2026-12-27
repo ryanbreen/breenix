@@ -993,3 +993,24 @@ fn format_one_and_two_keep_legacy_mount_dispatch() {
         }
     }
 }
+
+/// A disk that cannot be read does not hide the root on another one. It is the
+/// answer only when no disk has the filesystem.
+#[test]
+fn an_unreadable_disk_does_not_end_the_search_by_uuid() {
+    struct Unreadable;
+    impl BlockDevice for Unreadable {
+        fn block_size(&self) -> usize { gpt::SECTOR }
+        fn num_blocks(&self) -> u64 { BREENFS_SECTORS }
+        fn read_block(&self, _: u64, _: &mut [u8]) -> Result<(), BlockError> { Err(BlockError::IoError) }
+        fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> { Err(BlockError::IoError) }
+        fn flush(&self) -> Result<(), BlockError> { Err(BlockError::IoError) }
+    }
+    let find = |guid| {
+        let disks: Vec<Box<dyn BlockDevice>> = vec![Box::new(Unreadable), ext2(TEST), Box::new(Unreadable)];
+        selection::find_filesystem(disks, &formats(), guid)
+    };
+    let root = find(TEST).unwrap();
+    assert_eq!((crate::ext2_format::FORMAT.uuid)(root.as_ref()), Ok(uuid(TEST)));
+    assert_eq!(find(ABSENT).err(), Some("a disk's format probe failed"));
+}

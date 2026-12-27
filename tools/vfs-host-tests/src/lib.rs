@@ -249,6 +249,9 @@ mod snapshot_mount_args;
 #[path = "../tests/snapshot_mount.rs"]
 mod snapshot_mount;
 
+#[path = "../tests/unmount_users.rs"]
+mod unmount_users;
+
 #[path = "../tests/snapshot_ioctl.rs"]
 mod snapshot_ioctl;
 

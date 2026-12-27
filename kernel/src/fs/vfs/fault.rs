@@ -299,6 +299,9 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn init_service(&self) -> Result<(), Errno> {
         self.inner.init_service()
     }
+    fn hold_mappings(&self, hold: bool) -> Result<(), Errno> {
+        self.inner.hold_mappings(hold)
+    }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.inner.shutdown(name, deadline)
     }

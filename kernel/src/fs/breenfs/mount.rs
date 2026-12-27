@@ -200,26 +200,19 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             if registry::get_mount_info(mount.0).is_none() {
                 return Err(EINVAL as u64);
             }
-            // The last commit of a filesystem on a loop device waits for the
-            // one its file is on, which can be frozen. That wait is here, where
-            // a kill ends it with the mount as it was. The sync of a frozen
-            // mount does not write, and the shutdown would thaw it, so it is
-            // thawed first. If the wait comes back later, the shutdown is EBUSY
-            // at its deadline.
-            if fs.stacked() {
+            // A mount in use is refused before anything is written or stopped.
+            registry::removable(mount.0, flags != 0).map_err(|e| e.0 as u64)?;
+            if flags == 0 {
+                fs.hold_mappings(true).map_err(|e| e.0 as u64)?;
+            }
+            let stopped = stop_and_remove(fs.as_ref(), mount.0, flags != 0);
+            if stopped.is_err() {
+                let _ = fs.hold_mappings(false);
+            } else {
+                // Writers that a freeze held go on, and find the mount closed.
                 let _ = fs.thaw();
-                if fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
-                    return Err(EINTR as u64);
-                }
             }
-            fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
-            if let Err(error) = registry::unmount_last(mount.0, flags != 0) {
-                // Custody, or a namespace that copied the mount since, can
-                // refuse removal; keep the registered mount usable.
-                fs.init_service().map_err(|e| e.0 as u64)?;
-                return Err(error.0 as u64);
-            }
-            Ok(())
+            stopped
         };
         // A refused unmount must not have stopped the writes of a filesystem
         // on a loop device whose file is here.
@@ -229,6 +222,26 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
         stop()?;
         Ok(None)
     })())
+}
+
+/// Stop the filesystem of its last mount `id`, and take that out of the table.
+/// A freeze (fsfreeze(8)) holds through this: a refusal leaves the mount frozen.
+fn stop_and_remove(fs: &dyn FileSystem, id: usize, force: bool) -> Result<(), u64> {
+    // The last commit of a filesystem on a loop device waits for the one its
+    // file is on, which can be frozen. That wait is here, where a kill ends it
+    // with the mount as it was. If the wait comes back later, the shutdown is
+    // EBUSY at its deadline.
+    if fs.stacked() && fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
+        return Err(EINTR as u64);
+    }
+    fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
+    if let Err(error) = registry::unmount_last(id, force) {
+        // Custody, or a namespace that copied the mount since, can refuse
+        // removal; keep the registered mount usable.
+        fs.init_service().map_err(|e| e.0 as u64)?;
+        return Err(error.0 as u64);
+    }
+    Ok(())
 }
 
 /// Ten seconds from now, for a native mount's shutdown.

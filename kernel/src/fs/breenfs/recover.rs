@@ -205,10 +205,11 @@ fn recover_capped(
     let mut uuid = None;
     let mut journal_rejected = false;
     for ring in 0..2 {
+        // Ring B is at the end of the volume, not of its partition.
+        let volume = if ring == 0 { total } else { volume_blocks(device, total, &slots)? };
         for slot in 0..4 {
-            let block = commit::slot_block(total, ring, slot);
-            let bytes = commit::read(device, block, BLOCK_SIZE)
-                .map_err(|e| Failure::new(e, "superblock-read", block, "readable-slot"))?;
+            let block = commit::slot_block(volume, ring, slot);
+            let bytes = read_slot(device, block)?;
             let sb = match format::decode_superblock_slot(&bytes, total, ring, slot) {
                 Ok(sb) => sb,
                 Err(format::SlotError::JournalBounds { generation }) => {
@@ -311,14 +312,14 @@ fn recover_capped(
         }
         // A crash during publication can leave M in just one ring. Restore its
         // companion before orphan reclaim or the caller can publish a commit.
-        let repaired = repair_rings(device, total, &chosen, &slots)?;
+        let repaired = repair_rings(device, &chosen, &slots)?;
         // The receipts below name M, whose companion this restored, not the
         // M+1 a journal replay commits before they print (DEV-357(3d)).
         #[cfg(any(test, target_os = "none", target_os = "breenix"))]
         let restored = (chosen.slot, chosen.generation);
         changed |= repaired.contains(&true);
         recovery.repair = changed;
-        if changed {
+        if mark_partition_end(device, total, &chosen)? || changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
         // The journal's entries apply on top of M and are committed as M+1
@@ -374,6 +375,70 @@ fn recover_capped(
     Ok(Recovered { superblock: chosen, journal_rejected, recovery })
 }
 
+fn read_slot(device: &dyn BlockDevice, block: u64) -> Result<Vec<u8>, Failure> {
+    commit::read(device, block, BLOCK_SIZE)
+        .map_err(|e| Failure::new(e, "superblock-read", block, "readable-slot"))
+}
+
+/// How many blocks the volume has, which can be fewer than its partition's.
+/// Its ring A says so (`slots`). Without one, a copy for ring B does: one that is
+/// where that size puts it, or a mark at the end of the partition
+/// (`mark_partition_end`). A mark can be old, so nothing but the size is used.
+#[inline(never)]
+fn volume_blocks(device: &dyn BlockDevice, partition: u64, slots: &[(u64, Superblock)]) -> Result<u64, Failure> {
+    if let Some((_, sb)) = slots.iter().max_by_key(|(_, sb)| sb.generation) {
+        return Ok(sb.total_blocks);
+    }
+    let mut newest = (0, partition);
+    // Fewer than four spare blocks have no room for a mark, and leave a part of
+    // ring B itself among the last four.
+    for block in partition - 7..partition {
+        let bytes = read_slot(device, block)?;
+        let slot = bytes[41];
+        let Ok(sb) = format::decode_superblock_slot(&bytes, partition, 1, slot) else { continue };
+        let placed = [sb.total_blocks, partition].map(|total| commit::slot_block(total, 1, slot));
+        if placed.contains(&block) && sb.generation > newest.0 {
+            newest = (sb.generation, sb.total_blocks);
+        }
+    }
+    Ok(newest.1)
+}
+
+/// Leave a copy of M at the end of a partition that is larger than its volume,
+/// where recovery finds the volume's size if ring A is lost. One is enough, as
+/// the size stays. What is there from another volume goes, and anything that is
+/// no superblock stays. Whether it wrote.
+#[inline(never)]
+fn mark_partition_end(device: &dyn BlockDevice, partition: u64, chosen: &Superblock) -> Result<bool, Failure> {
+    if partition - chosen.total_blocks < 4 {
+        return Ok(false);
+    }
+    let mut used = [false; 4];
+    for slot in 0..4 {
+        let bytes = read_slot(device, commit::slot_block(partition, 1, slot))?;
+        used[slot as usize] = bytes.iter().any(|&b| b != 0);
+        if used[slot as usize] && !bytes.starts_with(b"BREENFSS") {
+            return Ok(false);
+        }
+        let marks = |sb: Superblock| sb.fs_uuid == chosen.fs_uuid && sb.total_blocks == chosen.total_blocks;
+        if format::decode_superblock_slot(&bytes, partition, 1, slot).is_ok_and(marks) {
+            return Ok(false);
+        }
+    }
+    let write = |slot, bytes: &[u8]| {
+        let block = commit::slot_block(partition, 1, slot);
+        commit::write(device, block, bytes)
+            .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"))
+    };
+    for slot in (0..4).filter(|&slot| slot != chosen.slot && used[slot as usize]) {
+        write(slot, &[0; BLOCK_SIZE])?;
+    }
+    let mut copy = chosen.clone();
+    copy.ring = 1;
+    write(chosen.slot, &copy.encode())?;
+    Ok(true)
+}
+
 /// The receipt of a restored ring copy, which the aimed power cut's recovery
 /// check reads (scripts/metal/metal-boot).
 #[cfg(any(test, target_os = "none", target_os = "breenix"))]
@@ -402,7 +467,7 @@ pub mod measurement {
 /// written. Out of line: the 4 KiB encoding stays off the recovery frame,
 /// which is live on the boot stack under journal replay and orphan reclaim.
 #[inline(never)]
-fn repair_rings(device: &dyn BlockDevice, total: u64, chosen: &Superblock, slots: &[(u64, Superblock)])
+fn repair_rings(device: &dyn BlockDevice, chosen: &Superblock, slots: &[(u64, Superblock)])
     -> Result<[bool; 2], Failure>
 {
     let mut repaired = [false; 2];
@@ -410,7 +475,7 @@ fn repair_rings(device: &dyn BlockDevice, total: u64, chosen: &Superblock, slots
         let mut copy = chosen.clone();
         copy.ring = ring;
         if !slots.iter().any(|(_, sb)| *sb == copy) {
-            let block = commit::slot_block(total, ring, chosen.slot);
+            let block = commit::slot_block(chosen.total_blocks, ring, chosen.slot);
             commit::write(device, block, &copy.encode())
                 .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"))?;
             repaired[ring as usize] = true;

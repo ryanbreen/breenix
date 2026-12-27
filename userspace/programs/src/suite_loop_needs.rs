@@ -52,6 +52,9 @@ const AUTOCLEAR: u32 = 4;
 const PARTSCAN: u32 = 8;
 const DIRECT_IO: u32 = 16;
 
+const FIFREEZE: u64 = 0xc004_5877;
+const FITHAW: u64 = 0xc004_5878;
+
 const BLKROGET: u64 = 0x125e;
 const BLKSSZGET: u64 = 0x1268;
 const BLKGETSIZE64: u64 = 0x8008_1272;
@@ -504,6 +507,38 @@ fn not_mounted_twice(image: &str, at: &str) -> Checked {
     second.detach()
 }
 
+/// Map the first page of `path` to read and write it, MAP_SHARED, and close the file.
+fn map_page(path: &str) -> Result<u64, String> {
+    let file = text("open", OpenOptions::new().read(true).write(true).open(path))?;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file) as u64;
+    ok("map a file of the volume", sc(MMAP, &[0, 4096, 3, 1, fd, 0])).map(|at| at as u64)
+}
+
+/// umount(2) is EBUSY for a volume that a mapping, a working directory, or an open file
+/// is on. The mapping's last store, after that, puts `last` in `file`'s first byte, and a
+/// frozen volume (fsfreeze(8)) is still frozen.
+fn busy_while_in_use(at: &str, file: &str, last: u8) -> Checked {
+    let mapped = map_page(file)?;
+    let busy = refused("unmount a volume with a mapped file", umount(at, 0), EBUSY);
+    // SAFETY: the page was mapped above, and nothing else uses it.
+    unsafe { (mapped as *mut u8).write_volatile(last) };
+    ok("munmap", sc(MUNMAP, &[mapped, 4096]))?;
+    busy?;
+
+    let before = text("working directory", std::env::current_dir())?;
+    text("chdir", std::env::set_current_dir(at))?;
+    let busy = refused("unmount a working directory's volume", umount(at, 0), EBUSY);
+    text("chdir", std::env::set_current_dir(before))?;
+    busy?;
+
+    let open = ok("open the volume", open(at, O_RDONLY | O_CLOEXEC, 0))?;
+    let frozen = ok("FIFREEZE", request(open, FIFREEZE, 0));
+    let busy = refused("unmount a frozen volume with an open file", umount(at, 0), EBUSY);
+    let thawed = ok("FITHAW after a refused unmount", request(open, FITHAW, 0));
+    close(open);
+    frozen.map(drop).and(busy).and(thawed.map(drop))
+}
+
 /// `image_on_breenfs` in /home, or, where that is another filesystem (the test
 /// root is ext2), in a volume mounted from a loop device there.
 pub(super) fn mounted_image() -> CaseResult {
@@ -532,7 +567,7 @@ fn image_on_breenfs(dir: &Dir) -> Checked {
     let (image, at) = (dir.path("image"), dir.path("m"));
     make_volume(&image)?;
     ok("mkdir a mount point", super::mkdir(&at, 0o755))?;
-    let (large, small) = (pattern(3, LARGE), pattern(4, 5000));
+    let (mut large, small) = (pattern(3, LARGE), pattern(4, 5000));
     let device = Loop::new()?;
     let source = node(device.number);
 
@@ -557,6 +592,10 @@ fn image_on_breenfs(dir: &Dir) -> Checked {
     // Without an fsync: the unmount is what writes it out.
     ok("mkdir on the volume", super::mkdir(&volume.path("d"), 0o750))?;
     text("write", std::fs::write(volume.path("d/small"), &small))?;
+    busy_while_in_use(&at, &volume.path("large"), !large[0])?;
+    large[0] = !large[0];
+    // A mapping that ended with its process does not keep the volume.
+    super::as_account(None, || map_page(&volume.path("large")).map(drop)).map_err(|error| format!("{error:?}"))?;
     volume.unmount()?;
     device.detach()?;
 
@@ -583,7 +622,12 @@ fn image_on_breenfs(dir: &Dir) -> Checked {
     let held = (|| -> Checked {
         std::thread::sleep(Duration::from_millis(50));
         want(has_file(number)?, "the file went while a filesystem was mounted from the device")?;
-        want(text("read", std::fs::read(volume.path("d/small")))? == small, "the mount lost its device")
+        want(text("read", std::fs::read(volume.path("d/small")))? == small, "the mount lost its device")?;
+        // A freeze does not keep the volume.
+        let open = ok("open the volume", open(&volume.path("d"), O_RDONLY | O_CLOEXEC, 0))?;
+        let frozen = ok("FIFREEZE", request(open, FIFREEZE, 0));
+        close(open);
+        frozen.map(drop)
     })();
     let unmounted = volume.unmount();
     let gone = soon("the file is still attached after the unmount", || has_file(number).map(|has| !has));

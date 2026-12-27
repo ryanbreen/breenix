@@ -83,3 +83,21 @@ fn invariant_images_name_only_the_target() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Recovery finds ring B by the volume's size, not the image's (format
+/// section 5), so the checker does too: with ring A, and without it.
+#[test]
+fn an_image_larger_than_its_volume_has_its_ring_b() {
+    let images = images::Corpus::new();
+    let mut bytes = std::fs::read(&images.empty).unwrap();
+    bytes.resize(bytes.len() + 2 * 4096, 0);
+    let path = images.empty.with_extension("padded");
+    std::fs::write(&path, &bytes).unwrap();
+    let (code, output) = check(&path);
+    assert_eq!(code, 0, "{output}");
+    bytes[16 * 4096..20 * 4096].fill(0);
+    std::fs::write(&path, &bytes).unwrap();
+    let (code, output) = check(&path);
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("only its ring B copy"), "{output}");
+}
