@@ -825,6 +825,29 @@ fn the_soft_off_sleep_type_comes_from_the_dsdt() {
     }
 }
 
+/// The machine is asked for its PM1 registers once, and only one that gives them over is
+/// turned off: the kernel asks before its file systems are read-only.
+#[test]
+fn the_firmware_gives_the_pm1_registers_over_or_the_machine_stays_on() {
+    // The PM1 port that shows SCI_EN after so many reads, and what is written.
+    let take = |enable, shown: Option<(u16, u32)>| {
+        let off = acpi::SoftOff { control: [Some(0x604), Some(0x704)], sleep_type: [5, 5], enable };
+        let (mut reads, mut asked) = (0, None);
+        let ours = off.take_over(|port| {
+            reads += 1;
+            u16::from(shown.is_some_and(|(at, after)| port == at && reads > after))
+        }, |command, value| asked = Some((command, value)));
+        (ours, asked)
+    };
+    let enable = Some((0xb2, 2));
+    for port in [0x604, 0x704] {
+        assert_eq!(take(enable, Some((port, 0))), (true, None), "its own from the start");
+        assert_eq!(take(enable, Some((port, 100))), (true, enable));
+    }
+    assert_eq!(take(enable, None), (false, enable), "no answer");
+    assert_eq!(take(None, None), (false, None), "nobody to ask");
+}
+
 #[test]
 fn a_fadt_too_short_or_with_a_bad_checksum_is_refused() {
     assert_eq!(fadt_of(&fadt_image(115, 0x608, 0, 0, 0)), None, "shorter than ACPI 1.0");

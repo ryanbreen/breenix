@@ -971,6 +971,24 @@ pub struct SoftOff {
     pub enable: Option<(u16, u8)>,
 }
 
+impl SoftOff {
+    /// Whether the PM1 registers are the operating system's, so that they turn the
+    /// machine off. While SCI_EN is clear they are the firmware's (ACPI 6.5, 4.8.3.2.1),
+    /// which is then asked for them through `ask`, once, and has a second or so to answer:
+    /// each `read` of a port is a bus cycle of about a microsecond. SCI_EN can be in
+    /// either register of the two.
+    pub fn take_over(&self, mut read: impl FnMut(u16) -> u16, ask: impl FnOnce(u16, u8)) -> bool {
+        const SCI_EN: u16 = 1;
+        let mut ours = || self.control.iter().flatten().any(|&port| read(port) & SCI_EN != 0);
+        if ours() {
+            return true;
+        }
+        let Some((command, value)) = self.enable else { return false };
+        ask(command, value);
+        (0..1_000_000).any(|_| ours())
+    }
+}
+
 const FADT_DSDT: u64 = 40;
 const FADT_SMI_CMD: u64 = 48;
 const FADT_ACPI_ENABLE: u64 = 52;

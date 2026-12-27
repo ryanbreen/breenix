@@ -140,9 +140,10 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         Ok(token) => token,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    // A machine with a token is turned off by the host that gave it.
+    // A machine with a token is turned off by the host that gave it. Any other must be
+    // ready to turn itself off before its file systems are made read-only.
     #[cfg(target_arch = "x86_64")]
-    if action == Action::PowerOff && token.is_none() && !crate::arch_impl::x86_64::platform::power_off_available() {
+    if action == Action::PowerOff && token.is_none() && !crate::arch_impl::x86_64::platform::prepare_power_off() {
         return SyscallResult::Err(super::errno::ENODEV as u64);
     }
     if crate::fs::vfs::shutdown().is_err() {

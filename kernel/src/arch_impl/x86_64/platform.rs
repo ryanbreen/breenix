@@ -167,27 +167,25 @@ pub fn reset() -> ! {
     loop { x86_64::instructions::hlt(); }
 }
 
-/// Whether the firmware's tables say how this machine is turned off.
-pub fn power_off_available() -> bool { SOFT_OFF.get().is_some() }
+/// Whether `power_off` can turn this machine off: the firmware's tables say how, and it
+/// has given the PM1 registers over. The caller asks while it can still go back.
+pub fn prepare_power_off() -> bool {
+    use x86_64::instructions::port::Port;
+    SOFT_OFF.get().is_some_and(|off| off.take_over(
+        // SAFETY: the FADT names these ports for these uses.
+        |port| unsafe { Port::new(port).read() },
+        |port, value| unsafe { Port::new(port).write(value) },
+    ))
+}
 
 /// ACPI 6.5 section 16.1.7: write the sleep type of S5 with SLP_EN to the PM1 control
-/// registers. It returns to the caller only by not taking effect, which halts here.
+/// registers, which `prepare_power_off` has made the kernel's.
 pub fn power_off() -> ! {
     use x86_64::instructions::port::Port;
-    const SCI_EN: u16 = 1;
     const SLP_EN: u16 = 1 << 13;
     x86_64::instructions::interrupts::disable();
     if let Some(off) = SOFT_OFF.get() {
         let ports = || off.control.iter().zip(off.sleep_type).filter_map(|(port, kind)| Some((Port::<u16>::new((*port)?), kind)));
-        // Section 4.8.3.2.1: until SCI_EN is set, the registers are the firmware's.
-        let ours = || ports().next().is_some_and(|(mut port, _)| unsafe { port.read() } & SCI_EN != 0);
-        if let Some((command, value)) = off.enable.filter(|_| !ours()) {
-            unsafe { Port::<u8>::new(command).write(value) };
-            // Each read is a bus cycle of about a microsecond: a second or so at most.
-            for _ in 0..1_000_000 {
-                if ours() { break; }
-            }
-        }
         for enable in [0, SLP_EN] {
             for (mut port, kind) in ports() {
                 unsafe {
