@@ -1,6 +1,6 @@
 //! File data writes and publication of their allocation metadata.
 
-use super::{content_privilege, file, Ext2BlockGroupDesc, Ext2Fs};
+use super::{content_privilege, file, Ext2BlockGroupDesc, Ext2Fs, Ext2Inode};
 
 const PREALLOCATE_BLOCKS_PER_BATCH: u64 = 16;
 
@@ -78,6 +78,7 @@ impl Ext2Fs {
         }
 
         let mode_before = inode.i_mode;
+        let blocks_before = inode.i_blocks;
         let times_before = (inode.i_mtime, inode.i_ctime);
         if unprivileged && (matches!(range, file::RangeData::Write(_))
             || (range.extends_file() && end > inode.size()))
@@ -148,7 +149,8 @@ impl Ext2Fs {
         // The bitmaps record the blocks allocated by this write, and the
         // inode links them even when the write failed part way (its size and
         // times change only on success). Persist those links on either
-        // outcome, so a retry reuses the blocks instead of leaking them.
+        // outcome, so a retry reuses the blocks instead of leaking them. If
+        // the device does not take the inode either, `link` writes it later.
         let linked = inode
             .write_to(
                 self.device.as_ref(),
@@ -157,11 +159,8 @@ impl Ext2Fs {
                 &self.block_groups,
             )
             .map_err(super::block_group::device_error("Failed to write inode"));
-        if matches!(range, file::RangeData::Preallocate { .. }) {
-            if let Err(error) = persisted.and(linked) {
-                self.fail_writes();
-                return Err(error);
-            }
+        if linked.is_err() && inode.i_blocks != blocks_before {
+            *self.unlinked.lock() = Some((inode_num, inode));
         }
         let changed = written.map_err(|error| match error {
             crate::block::BlockError::NoSpace => "No free blocks available",
@@ -184,4 +183,21 @@ impl Ext2Fs {
         Ok(())
     }
 
+    /// Link the blocks of a write whose inode the device did not take. Every
+    /// change of the mount and its clean mark ask for this first, so no block
+    /// stays in use without an owner. The size and the times of the inode stay
+    /// as they are, as for each write that failed.
+    pub(super) fn link(&self) -> Result<(), &'static str> {
+        let Some((ino, linked)) = *self.unlinked.lock() else { return Ok(()) };
+        let device = self.device.as_ref();
+        let mut inode = Ext2Inode::read_from(device, ino, &self.superblock, &self.block_groups)
+            .map_err(super::block_group::device_error("Failed to read inode"))?;
+        inode.i_mode = linked.i_mode;
+        inode.i_block = linked.i_block;
+        inode.i_blocks = linked.i_blocks;
+        inode.write_to(device, ino, &self.superblock, &self.block_groups)
+            .map_err(super::block_group::device_error("Failed to write inode"))?;
+        *self.unlinked.lock() = None;
+        Ok(())
+    }
 }

@@ -189,6 +189,7 @@ pub struct Ext2Fs {
     pub device: HostDevice,
     pub superblock: Ext2Superblock,
     pub block_groups: Vec<Ext2BlockGroupDesc>,
+    unlinked: crate::sync::SpinLock<Option<(u32, Ext2Inode)>>,
     durable_epoch: core::sync::atomic::AtomicU64,
     live_inodes: LiveInodes,
     namespace: generation::Namespace,
@@ -213,7 +214,7 @@ impl Ext2Fs {
             free_blocks, inodes: self.superblock.s_inodes_count.into(), free_inodes }
     }
     pub fn ensure_writable(&self) -> Result<(), &'static str> {
-        if self.is_read_only() { Err("Read-only filesystem") } else { Ok(()) }
+        if self.is_read_only() { Err("Read-only filesystem") } else { self.link() }
     }
 
     pub fn pin_inode(&self, ino: u32) -> Result<live_inode::FileHandle, &'static str> {
@@ -266,7 +267,7 @@ impl Ext2Fs {
 
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
         let claim = crate::block::claims::Claim::mount(device.extent()).unwrap();
-        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
+        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, claim, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
     }
     /// Lay down a fixture directory's records, block by block.
     pub fn write_directory_for_host(&self, ino: u32, data: &[u8]) -> Result<(), &'static str> {
@@ -409,7 +410,7 @@ pub(crate) mod reclaim_checks {
                 flushes: flushes.clone(), fail_flush: fail_flush.clone(),
             })),
             superblock: sb, block_groups: vec![group],
-            durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             namespace: generation::Namespace::RAW,
         };
@@ -766,7 +767,7 @@ pub(crate) mod reclaim_checks {
             })),
             superblock: sb,
             block_groups: vec![group],
-            durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             namespace: generation::Namespace::RAW,
         };
@@ -793,7 +794,7 @@ pub(crate) mod reclaim_checks {
         group.bg_used_dirs_count = 1;
         data.lock().unwrap()[4 * 4096] = 1;
         let mut fs = Ext2Fs { device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
         let mut inode = Ext2Inode::new_regular_file(0o600, 0, 0);
         inode.i_mode = EXT2_S_IFDIR | 0o700;
         // remove_directory commits the namespace and zero-link inode before
@@ -833,7 +834,7 @@ pub(crate) mod reclaim_checks {
             bytes[20 * 4096 + 4..20 * 4096 + 8].copy_from_slice(&512u32.to_le_bytes());
         }
         let mut fs = Ext2Fs { device: HostDevice::bare(Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
         fs.write_inode(1, &inode).unwrap();
         let mut progress = reclaim::Reclaim::shrink(inode, 13);
         inode.i_links_count = 2;
@@ -889,7 +890,7 @@ pub(crate) mod reclaim_checks {
             })),
             superblock: sb,
             block_groups: vec![group],
-            durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             namespace: generation::Namespace::RAW,
         };
@@ -982,7 +983,7 @@ pub(crate) mod reclaim_checks {
             device: HostDevice::bare(Box::new(Disk { data: data.clone(), fail: fail.clone() })),
             superblock: sb,
             block_groups: vec![group],
-            durable_epoch: core::sync::atomic::AtomicU64::new(0),
+            unlinked: crate::sync::SpinLock::new(None), durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
             namespace: generation::Namespace::RAW,
         };

@@ -75,6 +75,8 @@ pub struct Ext2Fs {
     pub superblock: Ext2Superblock,
     /// Block group descriptors
     pub block_groups: Vec<Ext2BlockGroupDesc>,
+    /// An inode with new blocks that the device did not take (`link`).
+    unlinked: crate::sync::SpinLock<Option<(u32, Ext2Inode)>>,
     /// The underlying block device, through the mount's write fence and its
     /// copy of recently transferred blocks
     pub device: alloc::sync::Arc<mount_device::MountDevice>,
@@ -223,6 +225,7 @@ impl Ext2Fs {
             namespace: generation::Namespace::RAW,
             superblock,
             block_groups,
+            unlinked: crate::sync::SpinLock::new(None),
             device,
             failed,
             mount_id,
@@ -249,8 +252,10 @@ impl Ext2Fs {
 
     pub fn is_read_only(&self) -> bool { self.device.is_read_only() }
 
+    /// Every change begins with this, under the guard it is made under and
+    /// before it reads what it changes.
     pub fn ensure_writable(&self) -> Result<(), &'static str> {
-        if self.is_read_only() { Err(EXT2_READ_ONLY) } else { Ok(()) }
+        if self.is_read_only() { Err(EXT2_READ_ONLY) } else { self.link() }
     }
 
     /// Stop writing after a failure left the tree inconsistent: record the
@@ -356,6 +361,10 @@ impl Ext2Fs {
     ) -> Finalize {
         if *budget == 0 {
             return Finalize::More;
+        }
+        // An orphan's blocks are found through its inode.
+        if self.link().is_err() {
+            return Finalize::Retry;
         }
         let mut outcome = Finalize::Idle;
         let mut ready = Vec::new();
@@ -674,6 +683,7 @@ impl Ext2Fs {
     /// shared writable mapping lets its stores reach the file with no further
     /// system call (K4).
     pub(crate) fn drop_content_privilege(&mut self, ino: u32) -> Result<(), &'static str> {
+        self.ensure_writable()?;
         let mut inode = self.read_inode(ino)?;
         let kill = content_privilege(inode.i_mode) & inode.i_mode;
         if !inode.is_file() || kill == 0 {

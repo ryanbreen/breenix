@@ -622,7 +622,14 @@ pub fn set_block_num<B: BlockDevice + ?Sized>(
         if next == 0 {
             next = super::block_group::allocate_block(device, superblock, block_groups).map_err(allocation_error)?;
             inode.i_blocks += (block_size / 512) as u32;
-            write_pointer(device, table, block_size, entry, next)?;
+            if let Err(error) = write_pointer(device, table, block_size, entry, next) {
+                // Another failed write may have landed all the same.
+                if error != BlockError::OutOfMemory {
+                    return Err(error);
+                }
+                inode.i_blocks -= (block_size / 512) as u32;
+                return Err(take_back(device, next, superblock, block_groups, error));
+            }
         }
         table = next;
     }
@@ -701,10 +708,15 @@ pub fn write_file<B: BlockDevice + ?Sized>(
 pub(super) struct MetadataBatch<'a, B: BlockDevice + ?Sized> {
     device: &'a B,
     sectors: spin::Mutex<Vec<(u64, [u8; 512])>>,
-    bitmaps: Vec<(u64, u64)>,
+    /// Each group's bitmap: its first sector, the one after its last, and the
+    /// group's free blocks when the batch began.
+    bitmaps: Vec<(u64, u64, u16)>,
     /// The sectors it can hold: `LIMIT`, or 0 without memory.
     limit: usize,
-    failed: core::sync::atomic::AtomicBool,
+    /// The device has some of the metadata.
+    landed: core::sync::atomic::AtomicBool,
+    /// Why the batch takes no more writes, see `end`.
+    ended: spin::Mutex<Option<BlockError>>,
 }
 
 impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
@@ -717,7 +729,7 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             let sectors_per_block = superblock.block_size() as u64 / 512;
             for group in groups {
                 let start = group.bg_block_bitmap as u64 * sectors_per_block;
-                bitmaps.push((start, start + sectors_per_block));
+                bitmaps.push((start, start + sectors_per_block, group.bg_free_blocks_count));
             }
         }
         Self {
@@ -725,24 +737,45 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             sectors: spin::Mutex::new(sectors),
             bitmaps,
             limit: if room { Self::LIMIT } else { 0 },
-            failed: core::sync::atomic::AtomicBool::new(false),
+            landed: core::sync::atomic::AtomicBool::new(false),
+            ended: spin::Mutex::new(None),
         }
     }
 
-    /// The metadata on the device is uncertain: a write of it failed.
-    fn uncertain(&self) -> BlockError {
-        self.failed.store(true, core::sync::atomic::Ordering::Release);
-        BlockError::MetadataPublishFailed
+    /// End the batch, as a write of its metadata failed. `OutOfMemory`: the
+    /// device had no memory for the first of it, so it has none of it, and the
+    /// caller takes the allocations back. Otherwise what it has is uncertain:
+    /// a pointer block that it has can name one that it does not have.
+    fn end(&self, error: BlockError) -> BlockError {
+        let landed = self.landed.load(core::sync::atomic::Ordering::Acquire);
+        let error = if error == BlockError::OutOfMemory && !landed { error } else { BlockError::MetadataPublishFailed };
+        *self.ended.lock() = Some(error);
+        error
+    }
+
+    fn check(&self) -> Result<(), BlockError> {
+        self.ended.lock().map_or(Ok(()), Err)
+    }
+
+    fn write_through(&self, start: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        self.device.write_blocks(start, count, bytes)?;
+        self.landed.store(true, core::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     fn bitmap(&self, sector: u64) -> bool {
-        self.bitmaps.iter().any(|(first, last)| sector >= *first && sector < *last)
+        self.bitmaps.iter().any(|(first, last, _)| sector >= *first && sector < *last)
+    }
+
+    /// The groups' free blocks as they were, after `publish` found no memory.
+    pub(super) fn restore_counts(&self, groups: &mut [super::Ext2BlockGroupDesc]) {
+        for (group, (_, _, free)) in groups.iter_mut().zip(&self.bitmaps) {
+            group.bg_free_blocks_count = *free;
+        }
     }
 
     pub(super) fn publish(&self) -> Result<(), BlockError> {
-        if self.failed.load(core::sync::atomic::Ordering::Acquire) {
-            return Err(BlockError::MetadataPublishFailed);
-        }
+        self.check()?;
         // Do not hold even this private lock over device completion waits.
         let mut sectors = core::mem::take(&mut *self.sectors.lock());
         // Submit staged allocation bits before staged references in this batch.
@@ -760,8 +793,8 @@ impl<'a, B: BlockDevice + ?Sized> MetadataBatch<'a, B> {
             for (slot, (_, data)) in sectors[start..at].iter().enumerate() {
                 bytes[slot * 512..(slot + 1) * 512].copy_from_slice(data);
             }
-            self.device.write_blocks(sectors[start].0, at - start, &bytes[..(at - start) * 512])
-                .map_err(|_| self.uncertain())?;
+            self.write_through(sectors[start].0, at - start, &bytes[..(at - start) * 512])
+                .map_err(|error| self.end(error))?;
         }
         sectors.clear();
         *self.sectors.lock() = sectors;
@@ -813,11 +846,12 @@ impl<B: BlockDevice + ?Sized> BlockDevice for MetadataBatch<'_, B> {
         if self.block_size() != 512 { return self.device.write_blocks(start, count, &bytes[..len]); }
         if count > self.limit {
             self.publish()?;
-            // A device without memory for the request has not begun it.
-            return self.device.write_blocks(start, count, &bytes[..len])
-                .map_err(|error| if error == BlockError::OutOfMemory { error } else { self.uncertain() });
+            // A device without memory for the request has not begun it, and
+            // whoever makes these writes takes back the ones before it.
+            return self.write_through(start, count, &bytes[..len])
+                .map_err(|error| if error == BlockError::OutOfMemory { error } else { self.end(error) });
         }
-        if self.failed.load(core::sync::atomic::Ordering::Acquire) { return Err(BlockError::MetadataPublishFailed); }
+        self.check()?;
         let needed = {
             let sectors = self.sectors.lock();
             sectors.len() + (0..count).filter(|i| !sectors.iter().any(|(number, _)| *number == start + *i as u64)).count()
@@ -927,10 +961,33 @@ pub(super) fn write_file_range_batched<B: BlockDevice + ?Sized>(
     mapped_writeback: bool,
 ) -> Result<bool, BlockError> {
     if range.len() == 0 { return Ok(false); }
+    let before = *inode;
     let metadata = MetadataBatch::new(device, superblock, block_groups);
     let result = write_file_range_impl(&metadata, device, inode, superblock, block_groups, offset, range, mapped_writeback);
-    metadata.publish()?;
+    if let Err(error) = metadata.publish() {
+        if error == BlockError::OutOfMemory {
+            // The disk has none of the allocations, so there are none.
+            *inode = before;
+            metadata.restore_counts(block_groups);
+        }
+        return Err(error);
+    }
     result
+}
+
+/// Give back a block that nothing links. The bitmap keeps it if that fails,
+/// which the mount can neither undo nor leave to a clean shutdown.
+fn take_back<B: BlockDevice + ?Sized>(
+    device: &B,
+    block: u32,
+    superblock: &Ext2Superblock,
+    block_groups: &mut [super::Ext2BlockGroupDesc],
+    error: BlockError,
+) -> BlockError {
+    match super::block_group::free_block(device, block, superblock, block_groups) {
+        Ok(()) => error,
+        Err(_) => BlockError::MetadataPublishFailed,
+    }
 }
 
 fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
@@ -1017,10 +1074,7 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
         if let Err(e) =
             write_ext2_block(data_device, physical_block, block_size, &block_buf[..block_size])
         {
-            if allocated {
-                let _ = super::block_group::free_block(device, physical_block, superblock, block_groups);
-            }
-            return Err(e);
+            return Err(if allocated { take_back(device, physical_block, superblock, block_groups, e) } else { e });
         }
         if allocated {
             // Set the block pointer in the inode
@@ -1035,15 +1089,10 @@ fn write_file_range_impl<B: BlockDevice + ?Sized, D: BlockDevice + ?Sized>(
                 // Release the data block when a successful tree lookup
                 // finds no reference to it; a pointer write that failed may still
                 // have landed.
-                if let Ok(None) = get_block_num(device, inode, superblock, logical_block) {
-                    let _ = super::block_group::free_block(
-                        device,
-                        physical_block,
-                        superblock,
-                        block_groups,
-                    );
-                }
-                return Err(e);
+                return Err(match get_block_num(device, inode, superblock, logical_block) {
+                    Ok(None) => take_back(device, physical_block, superblock, block_groups, e),
+                    _ => e,
+                });
             }
 
             // Update i_blocks count (in 512-byte sectors)

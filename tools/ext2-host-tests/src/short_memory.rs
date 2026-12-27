@@ -8,14 +8,17 @@ use crate::fs::errno::Errno;
 use crate::syscall::errno::ENOMEM;
 use std::sync::{Arc, Mutex};
 
-/// Refuses the write of one sector once, for want of memory.
-struct Refusing(Box<dyn BlockDevice>, Arc<Mutex<Option<u64>>>);
+/// Refuses the next writes of one sector, for want of memory.
+type Refused = Arc<Mutex<(u64, u32)>>;
+struct Refusing(Box<dyn BlockDevice>, Refused);
 impl BlockDevice for Refusing {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         self.0.read_block(block, bytes)
     }
     fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
-        if self.1.lock().unwrap().take_if(|refused| *refused == block).is_some() {
+        let mut refused = self.1.lock().unwrap();
+        if refused.0 == block && refused.1 > 0 {
+            refused.1 -= 1;
             return Err(BlockError::OutOfMemory);
         }
         self.0.write_block(block, bytes)
@@ -26,9 +29,9 @@ impl BlockDevice for Refusing {
 }
 
 /// A mount as the kernel makes it, and an empty file on it.
-fn mounted() -> (Ext2Fs, u32, Arc<Mutex<Option<u64>>>) {
+fn mounted() -> (Ext2Fs, u32, Refused) {
     let (fs, _, _) = directory_fixture();
-    let refused = Arc::new(Mutex::new(None));
+    let refused = Arc::new(Mutex::new((0, 0)));
     let device = Box::new(Refusing(fs.device.into_inner(), refused.clone()));
     let mut superblock = fs.superblock;
     superblock.s_magic = 0xef53;
@@ -37,19 +40,27 @@ fn mounted() -> (Ext2Fs, u32, Arc<Mutex<Option<u64>>>) {
     (fs, ino, refused)
 }
 
-/// The file has `bytes` at `offset`, no block is lost, and the disk has the
-/// counts that the mount has.
+/// No block is lost, and the disk has the counts that the mount has.
+fn check_blocks(fs: &Ext2Fs, ino: u32, free: u32) {
+    let inode = fs.read_inode(ino).unwrap();
+    let device = fs.device.as_ref();
+    let left = u32::from(fs.block_groups[0].bg_free_blocks_count);
+    assert_eq!(free - left, inode.i_blocks / 8, "a block in use belongs to no file");
+    let superblock = Ext2Superblock::read_from(device).unwrap();
+    let groups = Ext2BlockGroupDesc::read_table(device, &superblock).unwrap();
+    let mut bitmap = [0; 4096];
+    file::read_ext2_block(device, groups[0].bg_block_bitmap, 4096, &mut bitmap).unwrap();
+    let in_use: u32 = bitmap[..64].iter().map(|byte| byte.count_ones()).sum();
+    let on_disk = (superblock.s_free_blocks_count, u32::from(groups[0].bg_free_blocks_count), 512 - in_use);
+    assert_eq!(on_disk, (left, left, left), "the counts on the disk are old");
+}
+
+/// The file has `bytes` at `offset` besides.
 fn check(fs: &Ext2Fs, ino: u32, offset: u64, bytes: &[u8], free: u32) {
     let inode = fs.read_inode(ino).unwrap();
     let device = fs.device.as_ref();
     assert_eq!(file::read_file_range(device, &inode, &fs.superblock, offset, bytes.len()).unwrap(), bytes);
-    let left = u32::from(fs.block_groups[0].bg_free_blocks_count);
-    let blocks = inode.i_blocks;
-    assert_eq!(free - left, blocks / 8, "a block in use belongs to no file");
-    let superblock = Ext2Superblock::read_from(device).unwrap();
-    let groups = Ext2BlockGroupDesc::read_table(device, &superblock).unwrap();
-    let on_disk = (superblock.s_free_blocks_count, u32::from(groups[0].bg_free_blocks_count));
-    assert_eq!(on_disk, (left, left), "the counts on the disk are old");
+    check_blocks(fs, ino, free);
 }
 
 #[test]
@@ -74,19 +85,39 @@ fn a_write_without_memory_is_not_a_disk_error() {
 }
 
 #[test]
-fn a_device_without_memory_for_the_counts_or_the_inode_is_not_a_disk_error() {
-    // The superblock, the group table, and the file's inode.
-    for sector in [2, 8, 8 * 8 + 2] {
-        let (mut fs, ino, refused) = mounted();
-        let free = u32::from(fs.block_groups[0].bg_free_blocks_count);
-        *refused.lock().unwrap() = Some(sector);
-        let error = fs.write_file_range(ino, 0, &[7; 4096]).unwrap_err();
-        assert_eq!(errno(error), Errno(ENOMEM), "sector {sector}: {error}");
-        assert!(refused.lock().unwrap().is_none(), "sector {sector} was not written");
-        if sector < 64 {
-            // The same write again repairs the counts that it left old.
-            fs.write_file_range(ino, 0, &[7; 4096]).unwrap();
-            check(&fs, ino, 0, &[7; 4096], free);
+fn a_device_without_memory_for_the_metadata_is_not_a_disk_error() {
+    // The bitmap, the superblock, the group table, and the file's inode; the
+    // block in the inode, and behind a block of pointers.
+    for (sector, logical) in [24, 2, 8, 8 * 8 + 2].into_iter().flat_map(|sector| [(sector, 0), (sector, 12u64)]) {
+        // The write comes again, or the volume is unmounted without one.
+        for again in [true, false] {
+            let (mut fs, ino, refused) = mounted();
+            let free = u32::from(fs.block_groups[0].bg_free_blocks_count);
+            let (offset, bytes) = (logical * 4096, [7; 4096]);
+            *refused.lock().unwrap() = (sector, 1);
+            let error = fs.write_file_range(ino, offset, &bytes).unwrap_err();
+            assert_eq!(errno(error), Errno(ENOMEM), "sector {sector}: {error}");
+            assert_eq!(refused.lock().unwrap().1, 0, "sector {sector} was not written");
+            if again {
+                fs.write_file_range(ino, offset, &bytes).unwrap();
+                check(&fs, ino, offset, &bytes, free);
+            } else {
+                fs.mark_clean().unwrap();
+                check_blocks(&fs, ino, free);
+            }
         }
     }
+}
+
+#[test]
+fn a_volume_with_a_block_that_no_inode_has_is_not_clean() {
+    let (mut fs, ino, refused) = mounted();
+    let free = u32::from(fs.block_groups[0].bg_free_blocks_count);
+    *refused.lock().unwrap() = (8 * 8 + 2, 2);
+    fs.write_file_range(ino, 0, &[7; 4096]).unwrap_err();
+    assert!(fs.mark_clean().is_err());
+    let state = Ext2Superblock::read_from(fs.device.as_ref()).unwrap().s_state;
+    assert_ne!(state, 1);
+    fs.mark_clean().unwrap();
+    check_blocks(&fs, ino, free);
 }

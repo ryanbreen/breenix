@@ -1,6 +1,6 @@
 //! What a mount says of its disk: the barrier of a sync, and the clean mark.
 
-use super::{block_group::device_error, Ext2Fs, Ext2Superblock};
+use super::{block_group::device_error, Ext2BlockGroupDesc, Ext2Fs, Ext2Superblock};
 use alloc::vec::Vec;
 
 /// Run `barrier` over a lease of each file that gives one. A file that cannot
@@ -29,8 +29,14 @@ pub(crate) fn sync_leased<H, F>(
 impl Ext2Fs {
     /// Put the clean mark on the disk, once everything else is there. If it is
     /// not certain to be there, take it back: the mount can still write, and a
-    /// disk with the mark is not checked at the next start (#2401).
+    /// disk with the mark is not checked at the next start (#2401). A write
+    /// that failed can have left links or counts behind, so they go first.
     pub(crate) fn mark_clean(&mut self) -> Result<(), &'static str> {
+        self.link()?;
+        self.superblock.s_free_blocks_count =
+            self.block_groups.iter().map(|group| u32::from(group.bg_free_blocks_count)).sum();
+        Ext2BlockGroupDesc::write_table(self.device.as_ref(), &self.superblock, &self.block_groups)
+            .map_err(device_error("Failed to persist allocation groups"))?;
         self.sync()?;
         let marked = self.write_state(1).and_then(|()| {
             let on_disk = Ext2Superblock::read_from(self.device.uncached())

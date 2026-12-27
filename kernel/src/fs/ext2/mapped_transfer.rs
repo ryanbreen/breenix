@@ -86,7 +86,11 @@ impl DataFile {
                     }
                 }
             }
-            if metadata.publish().is_err() {
+            if let Err(error) = metadata.publish() {
+                if error == crate::block::BlockError::OutOfMemory {
+                    metadata.restore_counts(&mut fs.block_groups);
+                    return Err("No memory for mapped transfer");
+                }
                 drop(metadata);
                 fs.fail_writes();
                 return Err("Failed to reserve mapped blocks");
