@@ -27,6 +27,8 @@ pub enum Shape {
     ResizeFalling,
     /// Arrows to the lower left and the upper right.
     ResizeRising,
+    /// None at all: the window draws what the hand holds there itself.
+    Hidden,
 }
 
 static WANTED: AtomicU8 = AtomicU8::new(Shape::Arrow as u8);
@@ -39,7 +41,7 @@ pub fn want(shape: Shape) {
 /// The shape asked for since the last `take`.
 pub fn take() -> Shape {
     let wanted = WANTED.swap(Shape::Arrow as u8, Ordering::Relaxed);
-    [Shape::Text, Shape::Hand, Shape::ResizeColumns, Shape::ResizeRows, Shape::ResizeFalling, Shape::ResizeRising].into_iter().find(|s| *s as u8 == wanted).unwrap_or_default()
+    [Shape::Text, Shape::Hand, Shape::ResizeColumns, Shape::ResizeRows, Shape::ResizeFalling, Shape::ResizeRising, Shape::Hidden].into_iter().find(|s| *s as u8 == wanted).unwrap_or_default()
 }
 
 /// 1 when a menu has opened since the loop last looked, 2 when one has closed.

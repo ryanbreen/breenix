@@ -103,6 +103,7 @@ fn shape_name(shape: u32) -> &'static str {
         cursor_shape::RESIZE_NESW => "resize-nesw",
         cursor_shape::TEXT => "text",
         cursor_shape::HAND => "hand",
+        cursor_shape::HIDDEN => "hidden",
         _ => "arrow",
     }
 }
