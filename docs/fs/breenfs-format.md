@@ -157,12 +157,15 @@ A failure in steps 3–6 writes no superblock, returns EIO and turns the mount r
 **Recovery** reads the eight slots.
 1. A slot is valid when its magic, CRC, `csum_type`, sizes, ring, slot (= generation mod 4), incompat bits and
    `total_blocks` (fits the partition) check out.
-   Ring B is the last four blocks of the volume, which can have fewer blocks than its partition. Ring A's newest valid
-   slot says how many. Without one, the last valid copy for ring B in the partition does, at its place for that size or
-   among the partition's last four blocks. A writable mount clears the superblocks of older volumes from the spare
-   blocks among those four, and leaves one such copy there when all four are spare. It writes to none of them if one
-   holds anything else or cannot be read. The copy can be old: only its `total_blocks` is used.
-2. Valid slots that disagree on `fs_uuid` refuse the mount.
+   Ring B is the last four blocks of the volume. An image copied to a larger partition leaves the volume smaller than
+   the partition. Ring A's newest valid slot then says how many blocks it has. Without a valid slot in ring A, the valid
+   copies for ring B in the partition's last four blocks do: those of a volume that fills its partition, or one that an
+   older kernel left there for a smaller volume, of which only `total_blocks` is used. Without either there is no
+   valid slot, and the mount is refused, though the ring B of a smaller volume can be whole. Nothing is written after
+   the end of the volume.
+2. Valid slots that disagree on `fs_uuid` refuse the mount. So does a volume smaller than its partition if one of the
+   partition's last four blocks cannot be read, or has a valid copy for ring B with another `fs_uuid` or `total_blocks`:
+   recovery would take that volume for this one if ring A were lost.
 3. *M* is the highest valid generation whose space root, and whose ROOT tree roots written in that generation, match
    their pointers (magic, CRC, address, generation, level, uuid, tree).
 4. With `INCOMPAT_JOURNAL`, the extent must be 1 to 65,536 blocks entirely within `[20, total_blocks - 4)`.
@@ -463,8 +466,8 @@ DEAD has a zero-byte payload. FREE has an 8-byte `length` at offset 0. PENDING h
 
 Recovery reads slots A at blocks 16..19 and B at the volume's last four blocks (section 2.5). The checker applies the slot
 and journal rules from section 2.5 when determining which checkpoint is eligible for recovery.
-Disagreement of UUID among valid slots refuses recovery. The checker reports a rejected journal slot as an error
-and identifies the surviving read-only generation, when one exists. Other abandoned higher slots and nodes less
-than one quarter full are warnings. With no valid slot the checker exits 8, except that recognized copies
+Disagreement of UUID among valid slots, or another volume's superblock at the partition's end, refuses recovery.
+The checker reports a rejected journal slot as an error and identifies the surviving read-only generation, when
+one exists. Other abandoned higher slots and nodes less than one quarter full are warnings. With no valid slot the checker exits 8, except that recognized copies
 rejected for malformed reserved fields retain their S1 finding and exit 4.
 <!-- claim-lint:ok: Recovery and warning requirements are specified in docs/fs/breenfs-design.md sections 2.5 and 3, not measured results. -->

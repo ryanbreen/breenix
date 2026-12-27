@@ -85,19 +85,38 @@ fn invariant_images_name_only_the_target() {
 }
 
 /// Recovery finds ring B by the volume's size, not the image's (format
-/// section 5), so the checker does too: with ring A, and without it.
+/// section 5), so the checker does too. Without ring A only the image's last
+/// four blocks say the size, and another volume's superblock there is an error.
 #[test]
 fn an_image_larger_than_its_volume_has_its_ring_b() {
     let images = images::Corpus::new();
     let mut bytes = std::fs::read(&images.empty).unwrap();
-    bytes.resize(bytes.len() + 2 * 4096, 0);
+    let volume = bytes.len();
+    let ring_b = bytes[volume - 4 * 4096..].to_vec();
+    bytes.resize(volume + 4 * 4096, 0);
     let path = images.empty.with_extension("padded");
     std::fs::write(&path, &bytes).unwrap();
     let (code, output) = check(&path);
     assert_eq!(code, 0, "{output}");
-    bytes[16 * 4096..20 * 4096].fill(0);
+    let ring_a = bytes[16 * 4096..20 * 4096].to_vec();
+    for (at_end, code, says) in [(false, 8, "no valid superblock slot"), (true, 1, "only its ring B copy")] {
+        bytes[16 * 4096..20 * 4096].fill(0);
+        if at_end {
+            bytes[volume..].copy_from_slice(&ring_b);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let (found, output) = check(&path);
+        assert_eq!(found, code, "{output}");
+        assert!(output.contains(says), "{output}");
+    }
+    bytes[16 * 4096..20 * 4096].copy_from_slice(&ring_a);
+    for block in bytes[volume..].chunks_exact_mut(4096).filter(|block| block.starts_with(b"BREENFSS")) {
+        block[16] ^= 1;
+        let crc = breenfs::crc32c::checksum(&block[12..]);
+        block[8..12].copy_from_slice(&crc.to_le_bytes());
+    }
     std::fs::write(&path, &bytes).unwrap();
     let (code, output) = check(&path);
-    assert_eq!(code, 1, "{output}");
-    assert!(output.contains("only its ring B copy"), "{output}");
+    assert_eq!(code, 4, "{output}");
+    assert!(output.contains("a superblock of another volume"), "{output}");
 }

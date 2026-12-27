@@ -232,65 +232,151 @@ fn commits(disk: &Arc<Disk>, name: &str) {
     }
 }
 
+fn disk(bytes: &[u8]) -> Arc<Disk> {
+    Arc::new(Disk { bytes: Mutex::new(bytes.to_vec()), writable: true })
+}
+
+fn block(bytes: &mut [u8], n: usize) -> &mut [u8] {
+    &mut bytes[n * BLOCK_SIZE..][..BLOCK_SIZE]
+}
+
+/// The generation and the size that a writable recovery of `bytes` chooses. One
+/// that is refused has written nothing.
+fn recovered(bytes: &[u8]) -> Result<(u64, usize), Error> {
+    let disk = disk(bytes);
+    let found = recover::recover(disk.as_ref(), true);
+    if found.is_err() {
+        assert!(*disk.bytes.lock().unwrap() == bytes, "a refused recovery wrote");
+    }
+    found.map(|sb| (sb.generation, sb.total_blocks as usize))
+}
+
+/// The model's image with `spare` blocks after it, its newest superblock, and
+/// how many blocks it has.
+fn padded(spare: usize) -> (Vec<u8>, Superblock, usize) {
+    let mut image = crate::model::image();
+    let newest = Superblock::decode(&image[17 * BLOCK_SIZE..18 * BLOCK_SIZE]).unwrap();
+    let volume = image.len() / BLOCK_SIZE;
+    image.resize((volume + spare) * BLOCK_SIZE, 0);
+    (image, newest, volume)
+}
+
+/// `sb` at `generation` as a copy for ring B, of a volume of `blocks` blocks.
+fn ring_b(sb: &Superblock, uuid: [u8; 16], generation: u64, blocks: usize) -> Vec<u8> {
+    let slot = (generation % 4) as u8;
+    Superblock { fs_uuid: uuid, generation, slot, ring: 1, total_blocks: blocks as u64, ..sb.clone() }.encode().to_vec()
+}
+
 /// Ring B is the last four blocks of the volume, which can be smaller than its
-/// partition: a volume without its ring A comes back at its newest commit, also
-/// when a volume that was there before left the higher generations of its own
-/// ring B. That one had `older` blocks fewer than the partition.
+/// partition: the newest commit comes back from there when its copy in ring A is
+/// damaged. What is after the volume stays as it was, whatever it looks like.
 #[test]
 fn a_volume_smaller_than_its_partition_keeps_its_second_ring() {
-    for (padding, older) in [
-        (1, None), (3, None), (4, None), (64, None),
-        (1, Some(0)), (2, Some(0)), (3, Some(1)), (1, Some(3)), (4, Some(2)), (5, Some(3)),
-        (64, Some(0)), (64, Some(1)), (64, Some(3)),
-    ] {
-        let mut image = crate::model::image();
-        let volume = image.len() / BLOCK_SIZE;
-        let partition = volume + padding;
-        image.resize(partition * BLOCK_SIZE, 0);
-        for slot in 0..4u8 {
-            let Some(older) = older else { break };
-            let left = Superblock {
-                fs_uuid: [0xee; 16],
-                generation: 1_000_000 + u64::from(slot),
-                slot,
-                ring: 1,
-                total_blocks: (partition - older) as u64,
-                ..Superblock::decode(&image[17 * BLOCK_SIZE..18 * BLOCK_SIZE]).unwrap()
-            };
-            // The volume's own ring B is over what was there.
-            let block = partition - older - 4 + usize::from(slot);
-            if !(volume - 4..volume).contains(&block) {
-                image[block * BLOCK_SIZE..][..BLOCK_SIZE].copy_from_slice(&left.encode());
-            }
+    for spare in [1, 3, 4, 64] {
+        let (mut image, _, volume) = padded(spare);
+        for n in volume..volume + spare {
+            block(&mut image, n).fill(n as u8);
+            // Data that begins as a superblock does is still not the volume's.
+            block(&mut image, n)[..8].copy_from_slice(b"BREENFSS");
         }
-        let device = |bytes| Arc::new(Disk { bytes: Mutex::new(bytes), writable: true });
-        let disk = device(image);
+        let after = image[volume * BLOCK_SIZE..].to_vec();
+        let disk = disk(&image);
         commits(&disk, "first");
         commits(&disk, "second");
         let mut left = disk.bytes.lock().unwrap().clone();
-        let newest = recover::recover(disk.as_ref(), false).unwrap().generation;
-        left[16 * BLOCK_SIZE..20 * BLOCK_SIZE].fill(0);
-        let disk = device(left);
+        let newest = recover::recover(disk.as_ref(), false).unwrap();
+        block(&mut left, 16 + usize::from(newest.slot)).fill(0xa5);
+        let disk = self::disk(&left);
         let found = recover::recover(disk.as_ref(), true).map(|sb| (sb.generation, sb.total_blocks));
-        assert_eq!(found, Ok((newest, volume as u64)), "padding {padding} older {older:?}");
+        assert_eq!(found, Ok((newest.generation, volume as u64)), "{spare} spare blocks");
         commits(&disk, "third");
+        assert!(disk.bytes.lock().unwrap()[volume * BLOCK_SIZE..] == after, "{spare} spare blocks were written");
     }
 }
 
-/// A block that is in neither ring can be unreadable: recovery without ring A
-/// does not need the blocks before ring B, nor a mount those after the volume.
+/// Without ring A, the copies for ring B among the partition's last four blocks
+/// say how large the volume is: a volume that fills its partition comes back from
+/// them. A smaller one does if a kernel before this left a copy there, which can
+/// be old, and is refused if not.
+#[test]
+fn ring_b_alone_says_the_size_only_from_the_end_of_the_partition() {
+    for (spare, copy, comes_back) in [(0, false, true), (4, true, true), (64, true, true), (1, false, false), (64, false, false)] {
+        let (mut image, sb, volume) = padded(spare);
+        if copy {
+            block(&mut image, volume + spare - 4 + usize::from(sb.slot))
+                .copy_from_slice(&ring_b(&sb, sb.fs_uuid, sb.generation, volume));
+        }
+        let disk = disk(&image);
+        commits(&disk, "after the copy");
+        let newest = recover::recover(disk.as_ref(), false).unwrap().generation;
+        let mut image = disk.bytes.lock().unwrap().clone();
+        image[16 * BLOCK_SIZE..20 * BLOCK_SIZE].fill(0);
+        let expected = if comes_back { Ok((newest, volume)) } else { Err(Error::NoGeneration) };
+        assert_eq!(recovered(&image), expected, "{spare} spare blocks, copy {copy}");
+    }
+}
+
+/// A superblock of another volume at the partition's end refuses the mount, as
+/// it would say the size if ring A were lost later. Nothing is written.
+#[test]
+fn another_volume_at_the_end_of_the_partition_refuses_the_mount() {
+    for (spare, generation, blocks_less, same_uuid) in [(1, 3, 0, false), (2, 3, 0, false), (4, 2, 0, false),
+        (64, 1_000_001, 0, false), (64, 2, 4, false), (64, 2, 0, true)]
+    {
+        let (mut image, sb, volume) = padded(spare);
+        let partition = volume + spare;
+        // The first spare block has other data, when there is room for both.
+        block(&mut image, volume).fill(0x77);
+        let uuid = if same_uuid { sb.fs_uuid } else { [0xee; 16] };
+        block(&mut image, partition - 4 + (generation % 4) as usize)
+            .copy_from_slice(&ring_b(&sb, uuid, generation, partition - blocks_less));
+        assert_eq!(recovered(&image), Err(Error::UuidMismatch), "{spare} spare blocks, generation {generation}");
+    }
+}
+
+/// An older volume's ring B before the partition's last four blocks is never
+/// taken for this volume's, though its roots are whole.
+#[test]
+fn an_older_ring_b_before_the_end_of_the_partition_is_not_chosen() {
+    for (blocks_less, bad) in [(4, true), (4, false), (3, false), (1, false)] {
+        let (mut image, sb, volume) = padded(64);
+        let old = volume + 64 - blocks_less;
+        for generation in sb.generation + 1..sb.generation + 5 {
+            block(&mut image, old - 4 + (generation % 4) as usize)
+                .copy_from_slice(&ring_b(&sb, sb.fs_uuid, generation, old));
+        }
+        let disk = disk(&image);
+        commits(&disk, "new");
+        let mut left = disk.bytes.lock().unwrap().clone();
+        left[16 * BLOCK_SIZE..20 * BLOCK_SIZE].fill(0);
+        if !bad {
+            assert_eq!(recovered(&left), Err(Error::NoGeneration), "older volume {blocks_less} blocks less");
+            continue;
+        }
+        // Each of the last four blocks, whichever a mount of before marked.
+        for from_end in 1..5 {
+            let disk = BadBlock { disk: Disk { bytes: Mutex::new(left.clone()), writable: true },
+                block: (volume + 64 - from_end) as u64 };
+            assert!(recover::recover(&disk, true).is_err(), "bad block {from_end} from the end");
+            assert!(*disk.disk.bytes.lock().unwrap() == left, "a refused recovery wrote");
+        }
+    }
+}
+
+/// A block that is in neither ring can be unreadable, also when ring A is lost.
+/// One of the partition's last four refuses the mount, as it can hide another
+/// volume's superblock.
 #[test]
 fn a_bad_block_outside_the_rings_does_not_end_recovery() {
-    for (padding, from_end, ring_a) in [(0, 7, false), (0, 5, false), (64, 1, true)] {
-        let mut image = crate::model::image();
-        let newest = Superblock::decode(&image[17 * BLOCK_SIZE..18 * BLOCK_SIZE]).unwrap().generation;
-        image.resize(image.len() + padding * BLOCK_SIZE, 0);
+    for (spare, from_end, ring_a) in [(0, 7, false), (0, 5, false), (64, 5, true), (64, 1, true)] {
+        let (mut image, sb, volume) = padded(spare);
         if !ring_a {
             image[16 * BLOCK_SIZE..20 * BLOCK_SIZE].fill(0);
         }
-        let block = (image.len() / BLOCK_SIZE - from_end) as u64;
-        let disk = BadBlock { disk: Disk { bytes: Mutex::new(image), writable: true }, block };
+        let disk = BadBlock { disk: Disk { bytes: Mutex::new(image), writable: true },
+            block: (volume + spare - from_end) as u64 };
         let found = recover::recover(&disk, true).map(|sb| sb.generation);
-        assert_eq!(found, Ok(newest), "padding {padding}, {from_end} from the end");
+        let expected = if spare != 0 && from_end <= 4 { Err(Error::BlockRead(BlockError::IoError)) } else { Ok(sb.generation) };
+        assert_eq!(found, expected, "{spare} spare blocks, {from_end} from the end");
     }
 }

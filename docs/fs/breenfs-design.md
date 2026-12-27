@@ -297,12 +297,15 @@ otherwise. EIO from fsync leaves the outcome unknown, as POSIX permits. <!-- cla
 **Recovery** reads the eight slots.
 1. A slot is valid when its magic, CRC, `csum_type`, sizes, ring, slot (= generation mod 4), incompat bits and
    `total_blocks` (fits the partition) check out.
-   Ring B is the last four blocks of the volume, which can have fewer blocks than its partition. Ring A's newest valid
-   slot says how many. Without one, the last valid copy for ring B in the partition does, at its place for that size or
-   among the partition's last four blocks. A writable mount clears the superblocks of older volumes from the spare
-   blocks among those four, and leaves one such copy there when all four are spare. It writes to none of them if one
-   holds anything else or cannot be read. The copy can be old: only its `total_blocks` is used.
-2. Valid slots that disagree on `fs_uuid` refuse the mount.
+   Ring B is the last four blocks of the volume. An image copied to a larger partition leaves the volume smaller than
+   the partition. Ring A's newest valid slot then says how many blocks it has. Without a valid slot in ring A, the valid
+   copies for ring B in the partition's last four blocks do: those of a volume that fills its partition, or one that an
+   older kernel left there for a smaller volume, of which only `total_blocks` is used. Without either there is no
+   valid slot, and the mount is refused, though the ring B of a smaller volume can be whole. Nothing is written after
+   the end of the volume.
+2. Valid slots that disagree on `fs_uuid` refuse the mount. So does a volume smaller than its partition if one of the
+   partition's last four blocks cannot be read, or has a valid copy for ring B with another `fs_uuid` or `total_blocks`:
+   recovery would take that volume for this one if ring A were lost.
 3. *M* is the highest valid generation whose space root, and whose ROOT tree roots written in that generation, match
    their pointers (magic, CRC, address, generation, level, uuid, tree).
 4. A CRC-valid slot rejected for out-of-bounds journal fields or a missing or invalid journal REF is logged with its

@@ -206,7 +206,7 @@ fn recover_capped(
     let mut journal_rejected = false;
     for ring in 0..2 {
         // Ring B is at the end of the volume, not of its partition.
-        let volume = if ring == 0 { total } else { volume_blocks(device, total, &slots) };
+        let volume = if ring == 0 { total } else { volume_blocks(device, total, &slots)? };
         for slot in 0..4 {
             let block = commit::slot_block(volume, ring, slot);
             let bytes = read_slot(device, block)?;
@@ -319,7 +319,7 @@ fn recover_capped(
         let restored = (chosen.slot, chosen.generation);
         changed |= repaired.contains(&true);
         recovery.repair = changed;
-        if mark_partition_end(device, total, &chosen)? || changed {
+        if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
         // The journal's entries apply on top of M and are committed as M+1
@@ -381,74 +381,31 @@ fn read_slot(device: &dyn BlockDevice, block: u64) -> Result<Vec<u8>, Failure> {
 }
 
 /// How many blocks the volume has, which can be fewer than its partition's.
-/// Its ring A says so (`slots`). Without one, the last valid copy for ring B in
-/// the partition does: it is where its own size puts it, or a mark at the
-/// partition's end (`mark_partition_end`). Generations do not decide, as an older
-/// volume can have left higher ones before this one's ring B.
+/// Its ring A says so (`slots`). Without one, the copies for ring B among the
+/// partition's last four blocks do: a volume that fills its partition has its
+/// ring B there, and older kernels left a copy there for a smaller one. A copy
+/// there of another volume, or a block that cannot be read, refuses the mount,
+/// so that the loss of ring A never leads to that volume. Nothing is written
+/// after the end of the volume.
 #[inline(never)]
-fn volume_blocks(device: &dyn BlockDevice, partition: u64, slots: &[(u64, Superblock)]) -> u64 {
-    if let Some((_, sb)) = slots.iter().max_by_key(|(_, sb)| sb.generation) {
-        return sb.total_blocks;
+fn volume_blocks(device: &dyn BlockDevice, partition: u64, slots: &[(u64, Superblock)]) -> Result<u64, Failure> {
+    let mut volume = slots.iter().max_by_key(|(_, sb)| sb.generation).map(|(_, sb)| (sb.fs_uuid, sb.total_blocks));
+    if volume.is_some_and(|(_, blocks)| blocks == partition) {
+        return Ok(partition);
     }
-    // Fewer than four spare blocks have no room for a mark, and leave a part of
-    // ring B itself among the last four.
-    for block in (partition - 7..partition).rev() {
-        // A block that cannot be read says nothing. If it is in ring B, the
-        // read of that ring reports it.
-        let Ok(bytes) = read_slot(device, block) else { continue };
-        let slot = bytes[41];
-        let Ok(sb) = format::decode_superblock_slot(&bytes, partition, 1, slot) else { continue };
-        if [sb.total_blocks, partition].iter().any(|&total| commit::slot_block(total, 1, slot) == block) {
-            return sb.total_blocks;
-        }
-    }
-    partition
-}
-
-/// Clear the superblocks that an older volume left after the end of this one,
-/// among the partition's last four blocks, so that `volume_blocks` never takes
-/// them for this volume's. If all four are spare, leave a copy of M there, which
-/// says the volume's size if ring A is lost. One is enough, as the size stays.
-/// Nothing is written if one of them has anything but a superblock, or cannot be
-/// read. Whether it wrote.
-#[inline(never)]
-fn mark_partition_end(device: &dyn BlockDevice, partition: u64, chosen: &Superblock) -> Result<bool, Failure> {
-    let room = partition - chosen.total_blocks >= 4;
-    let mut marked = false;
-    let mut stale = [false; 4];
     for slot in 0..4 {
         let block = commit::slot_block(partition, 1, slot);
-        if block < chosen.total_blocks {
-            continue;
-        }
-        let Ok(bytes) = read_slot(device, block) else { return Ok(false) };
-        if bytes.iter().all(|&b| b == 0) {
-            continue;
-        }
-        if !bytes.starts_with(b"BREENFSS") {
-            return Ok(false);
-        }
-        let marks = |sb: Superblock| sb.fs_uuid == chosen.fs_uuid && sb.total_blocks == chosen.total_blocks;
-        if room && format::decode_superblock_slot(&bytes, partition, 1, slot).is_ok_and(marks) {
-            marked = true;
-        } else {
-            stale[slot as usize] = true;
+        let bytes = read_slot(device, block)?;
+        let Ok(sb) = format::decode_superblock_slot(&bytes, partition, 1, slot) else { continue };
+        let found = (sb.fs_uuid, sb.total_blocks);
+        let expected = *volume.get_or_insert(found);
+        if expected != found {
+            let mut failure = Failure::new(Error::UuidMismatch, "partition-end", block, "one-volume");
+            failure.uuids = (expected.0 != found.0).then_some((expected.0, found.0));
+            return Err(failure);
         }
     }
-    let write = |slot, bytes: &[u8]| {
-        let block = commit::slot_block(partition, 1, slot);
-        commit::write(device, block, bytes)
-            .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"))
-    };
-    for slot in (0..4).filter(|&slot| stale[slot as usize]) {
-        write(slot, &[0; BLOCK_SIZE])?;
-    }
-    if room && !marked {
-        let mut copy = chosen.clone();
-        copy.ring = 1;
-        write(chosen.slot, &copy.encode())?;
-    }
-    Ok((room && !marked) || stale.contains(&true))
+    Ok(volume.map_or(partition, |(_, blocks)| blocks))
 }
 
 /// The receipt of a restored ring copy, which the aimed power cut's recovery
