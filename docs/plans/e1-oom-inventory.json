@@ -5146,6 +5146,7 @@
     "copy_rx_fragments",
     "handle_syn_for_listener",
     "proc_net_tcp",
+    "snmp_counters",
     "tcp_bind_port",
     "tcp_connect",
     "tcp_listen",
@@ -5558,7 +5559,7 @@
     "enter"
    ],
    "status": "converted",
-   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of the exact count before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves. The list is reserved exactly before the extend; without memory the sockets miss the message."
+   "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of room for each socket before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves. The list is reserved exactly before the extend; without memory the sockets miss the message."
   },
   {
    "file": "kernel/src/socket/icmp6.rs",
@@ -5602,13 +5603,12 @@
    "file": "kernel/src/socket/paths6.rs",
    "owner": "E1-16",
    "error": "ENOBUFS",
-   "rollback": "before the option is set; without memory for the list the sockets miss the report",
+   "rollback": "before the option is set",
    "functions": [
-    "follow",
-    "tell"
+    "follow"
    ],
    "status": "converted",
-   "reason": "One entry is reserved before the push, and the list is reserved exactly before the extend."
+   "reason": "One entry is reserved before the push."
   },
   {
    "file": "kernel/src/socket/tcp.rs",
@@ -5646,7 +5646,7 @@
     "bound_sockets"
    ],
    "status": "converted",
-   "reason": "#3891: try_reserve_exact secures one Weak per bound port before extend clones them under the registry lock."
+   "reason": "#3891: try_reserve secures one Weak for each binding of a hold before they are cloned under the registry lock."
   },
   {
    "file": "kernel/src/socket/unix.rs",
@@ -5682,15 +5682,14 @@
    "error": "ENOBUFS at send or ENOMEM during connection setup",
    "rollback": "Reserve payload and queue storage before linking a message and remove provisional graph edges on failure",
    "functions": [
-    "PendingLink::new",
+    "Graph::add",
+    "Graph::enter",
     "UnixMsg::new",
-    "UnixMsg::register_rights",
     "UnixQueue::push",
-    "UnixQueue::push_stream",
-    "validate_graph"
+    "UnixQueue::push_stream"
    ],
    "status": "converted",
-   "reason": "validate_graph reserves its node list, PendingLink::new and register_rights reserve their edges, UnixMsg::new reserves its payload, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
+   "reason": "Graph::try_reserve makes room for the edges and nodes that Graph::add and Graph::enter push, UnixMsg::new reserves its payload, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
   },
   {
    "file": "kernel/src/socket/unix_ns.rs",
@@ -6182,7 +6181,7 @@
     "kthread_run_with"
    ],
    "status": "converted",
-   "reason": "kthread_run_with allocates its name, control block, start block and admission before it registers the thread; the registry BTreeMap insert has no fallible form until E1-21a (plan 14.4)."
+   "reason": "kthread_run_with allocates its name, control block, start block, and admission before it registers the thread, and reserves the registry's entry before the insert."
   },
   {
    "file": "kernel/src/task/kthread_tests.rs",

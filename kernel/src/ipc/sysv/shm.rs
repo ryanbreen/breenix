@@ -160,11 +160,7 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
         Err(e) => return err(e),
     }
     // Removed segments whose last mapping has gone give their slots back.
-    loop {
-        let gone = ids.iter().find(|(_, e)| !e.obj.exists()).map(|(id, _)| id);
-        let Some(id) = gone else { break };
-        ids.remove(id);
-    }
+    ids.retain(|entry| entry.obj.exists());
     let segment = Segment {
         backing: Backing::Live(obj),
         segsz: size,

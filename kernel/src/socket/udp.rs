@@ -77,8 +77,8 @@ pub struct UdpState {
     peer: Option<(Ip, u16)>,
     source: Option<Ip>,
     autobound: bool,
-    // Holds the original allocation identity across deferred Socket release.
-    owner: Weak<Socket>,
+    /// Its binding's number (`Binding`), while it has one.
+    number: u64,
     /// The SO_REUSEPORT group it is bound in.
     group: Option<u32>,
     rx: PacketQueue,
@@ -93,7 +93,7 @@ impl UdpState {
             peer: None,
             source: None,
             autobound: false,
-            owner: Weak::new(),
+            number: 0,
             group: None,
             rx: PacketQueue::new(),
             errors: ErrorQueue::new(),
@@ -107,9 +107,11 @@ impl UdpState {
         let addr = self.local.map_or(wildcard, |(bound, _)| bound.addr);
         self.source.filter(|_| addr.is_any()).unwrap_or(addr)
     }
-    /// Whether a packet to `dst` from `src` is for this socket, which is bound.
-    fn matches(&self, dst: Ip, src: Ip, src_port: u16) -> bool {
-        let Some((bound, _)) = self.local else {
+    /// Whether a packet to `dst` from `src`, whose port `receivers` found this
+    /// socket at under the binding with `number`, is for it. A socket that has
+    /// left that binding meanwhile can have another port.
+    fn matches(&self, number: u64, dst: Ip, src: Ip, src_port: u16) -> bool {
+        let Some((bound, _)) = self.local.filter(|_| self.number == number) else {
             return false;
         };
         let covered = match self.source.filter(|_| bound.addr.is_any()) {
@@ -120,8 +122,8 @@ impl UdpState {
     }
     /// How specifically the binding names the flow, if the flow is its own. A
     /// wildcard of the packet's version comes before one of both.
-    fn score(&self, dst: Ip, src: Ip, src_port: u16) -> Option<u8> {
-        self.matches(dst, src, src_port).then(|| {
+    fn score(&self, number: u64, dst: Ip, src: Ip, src_port: u16) -> Option<u8> {
+        self.matches(number, dst, src, src_port).then(|| {
             let local = self.local_ip(Ip::ANY_V4);
             let named = if !local.is_any() { 2 } else { u8::from(local.is_v4() == dst.is_v4()) };
             u8::from(self.peer.is_some()) * 3 + named
@@ -205,7 +207,6 @@ impl UdpSock {
                     return if automatic { Ok(port) } else { Err(EINVAL) };
                 }
                 registry.ports.try_reserve(1).map_err(|_| ENOBUFS)?;
-                registry.prune();
                 let port = if port == 0 {
                     let none = if automatic { EAGAIN } else { EADDRINUSE };
                     registry.free_port(start).ok_or(none)?
@@ -215,11 +216,12 @@ impl UdpSock {
                     port
                 };
                 let at = registry.range(port).end;
-                let binding = Binding { bound, port, reuse, group, owner: owner.clone() };
-                registry.ports.insert(at, binding);
+                registry.last += 1;
+                let number = registry.last;
+                registry.ports.insert(at, Binding { bound, port, number, reuse, group, owner });
                 registry.used[port as usize / 64] |= 1 << (port % 64);
                 state.local = Some((bound, port));
-                state.owner = owner;
+                state.number = number;
                 state.group = group;
                 state.autobound = automatic;
                 Ok(port)
@@ -234,13 +236,14 @@ impl UdpSock {
     fn enqueue(
         &self,
         sk: &Socket,
+        number: u64,
         arrival: &Arrival,
         src: Ip,
         src_port: u16,
         data: &[u8],
     ) -> bool {
         let accepted = crate::socket::udp::with_locked_masked(self, |state| {
-            if !state.matches(arrival.dst, src, src_port) {
+            if !state.matches(number, arrival.dst, src, src_port) {
                 return false;
             }
             match state.rx.push_back(sk.common.rcvbuf(), arrival, (src, src_port), &[data]) {
@@ -283,6 +286,8 @@ impl Default for UdpSock {
 struct Binding {
     bound: Bound,
     port: u16,
+    /// No other binding has it, and a later one's is higher.
+    number: u64,
     /// SO_REUSEADDR as it stood at the bind.
     reuse: bool,
     group: Option<u32>,
@@ -291,10 +296,15 @@ struct Binding {
 /// The dynamic ports, which no service is assigned, run from here to the last
 /// port (RFC 6335 section 6).
 const FIRST_DYNAMIC_PORT: u16 = 49152;
+/// How many bindings one hold of the registry copies: nothing caps the sockets
+/// that share a port, and interrupts are masked meanwhile.
+const COPIED_AT_ONCE: usize = 64;
 
 pub struct SocketRegistry {
-    // Sorted by port: RX visits only this destination's bindings.
+    // Sorted by port and number: RX visits only this destination's bindings.
     ports: Vec<Binding>,
+    /// The last number that a binding was given.
+    last: u64,
     used: [u64; 1024],
 }
 impl SocketRegistry {
@@ -302,6 +312,19 @@ impl SocketRegistry {
         self.ports.partition_point(|b| b.port < port)
             ..self.ports.partition_point(|b| b.port <= port)
     }
+    /// Where the bindings after the one with this port and number start.
+    fn after(&self, last: (u16, u64)) -> usize {
+        self.ports.partition_point(|b| (b.port, b.number) <= last)
+    }
+    fn remove(&mut self, port: u16, number: u64) {
+        if let Ok(at) = self.ports.binary_search_by_key(&(port, number), |b| (b.port, b.number)) {
+            self.ports.remove(at);
+            if self.range(port).is_empty() {
+                self.used[port as usize / 64] &= !(1 << (port % 64));
+            }
+        }
+    }
+    /// Drop the bindings of sockets that are gone and have yet to be released.
     fn prune(&mut self) {
         self.ports.retain(|b| b.owner.strong_count() != 0);
         self.used.fill(0);
@@ -315,20 +338,27 @@ impl SocketRegistry {
     fn conflicts(&self, bound: &Bound, port: u16, reuse: bool, group: Option<u32>) -> bool {
         self.ports[self.range(port)].iter().any(|b| {
             let shared = b.reuse && reuse || group.is_some() && b.group == group;
-            b.bound.overlaps(bound) && !shared
+            b.bound.overlaps(bound) && !shared && b.owner.strong_count() != 0
         })
     }
     /// The first dynamic port no socket has, from the one `start` picks: a
     /// random start keeps it hard to guess (RFC 6056 section 3.3.1).
-    fn free_port(&self, start: usize) -> Option<u16> {
+    fn free_port(&mut self, start: usize) -> Option<u16> {
         let count = usize::from(u16::MAX - FIRST_DYNAMIC_PORT) + 1;
-        (0..count)
-            .map(|step| FIRST_DYNAMIC_PORT + (start.wrapping_add(step) % count) as u16)
-            .find(|port| self.used[*port as usize / 64] & (1 << (port % 64)) == 0)
+        let unused = |used: &[u64; 1024]| {
+            (0..count)
+                .map(|step| FIRST_DYNAMIC_PORT + (start.wrapping_add(step) % count) as u16)
+                .find(|port| used[*port as usize / 64] & (1 << (port % 64)) == 0)
+        };
+        unused(&self.used).or_else(|| {
+            self.prune();
+            unused(&self.used)
+        })
     }
 }
 pub static SOCKET_REGISTRY: Mutex<SocketRegistry> = Mutex::new(SocketRegistry {
     ports: Vec::new(),
+    last: 0,
     used: [0; 1024],
 });
 /// Registry insertions and remove operations may allocate/deallocate; memory/heap.rs
@@ -364,28 +394,49 @@ pub enum Delivery {
     RegistryBusy,
 }
 
-fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
-    crate::arch_without_interrupts(|| {
-        let registry = match SOCKET_REGISTRY.try_lock() {
-            Some(registry) => registry,
-            None => {
-                UDP_PORTS_LOOKUP_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                return Err(Delivery::RegistryBusy);
+/// A socket and the number of the binding it was found by.
+type Receiver = (u64, Weak<Socket>);
+
+fn receivers(dst: Ip, port: u16) -> Result<Vec<Receiver>, Delivery> {
+    let mut out = Vec::new();
+    // A later hold waits a little for the lock, whose holders mask interrupts
+    // and are brief: else a port of many sockets might never have all of them
+    // copied, and its datagram be offered again for ever.
+    // A binding made since the first hold is left out: its socket can have had
+    // another one here, which was copied, and it would have the datagram twice.
+    let (mut last, mut newest, mut tries) = (0, u64::MAX, 1);
+    loop {
+        let copied = crate::arch_without_interrupts(|| {
+            let registry = match (0..tries).find_map(|_| SOCKET_REGISTRY.try_lock()) {
+                Some(registry) => registry,
+                None => {
+                    UDP_PORTS_LOOKUP_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    return Err(Delivery::RegistryBusy);
+                }
+            };
+            newest = newest.min(registry.last);
+            let at = registry.after((port, last));
+            let next = &registry.ports[at..registry.ports.len().min(at + COPIED_AT_ONCE)];
+            let next = &next[..next.partition_point(|b| b.port == port && b.number <= newest)];
+            out.try_reserve(next.len()).map_err(|_| {
+                UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
+                Delivery::Taken
+            })?;
+            for binding in next {
+                last = binding.number;
+                if binding.bound.covers(dst) {
+                    out.push((binding.number, binding.owner.clone()));
+                }
             }
-        };
-        let mut out = Vec::new();
-        let range = registry.range(port);
-        out.try_reserve(range.len()).map_err(|_| {
-            UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
-            Delivery::Taken
+            Ok(next.len())
         })?;
-        for binding in &registry.ports[range] {
-            if binding.bound.covers(dst) {
-                out.push(binding.owner.clone());
-            }
+        if copied < COPIED_AT_ONCE {
+            return Ok(out);
         }
-        Ok(out)
-    })
+        // Grown with interrupts on, so that the next hold need not.
+        let _ = out.try_reserve(COPIED_AT_ONCE);
+        tries = 1000;
+    }
 }
 
 /// The one socket of `sockets` that `flow`'s packets are for. `score` is how
@@ -393,36 +444,36 @@ fn receivers(dst: Ip, port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
 /// all. Among equals the most recently bound takes it, as on Linux,
 /// and within an SO_REUSEPORT group the member that ranks the flow highest.
 fn select(
-    sockets: Vec<Weak<Socket>>,
+    sockets: Vec<Receiver>,
     flow: &Flow,
-    score: impl Fn(&UdpState) -> Option<u8>,
+    score: impl Fn(&UdpState, u64) -> Option<u8>,
     arrival: &Arrival,
-) -> Option<Arc<Socket>> {
-    let mut selected: Option<(Arc<Socket>, u8, Option<u32>)> = None;
-    for weak in sockets.into_iter().rev() {
+) -> Option<(Arc<Socket>, u64)> {
+    let mut selected: Option<(Arc<Socket>, u64, u8, Option<u32>)> = None;
+    for (number, weak) in sockets.into_iter().rev() {
         let Some(sk) = weak.upgrade() else {
             continue;
         };
         let SocketProto::Udp(udp) = &sk.proto else {
             continue;
         };
-        let found = with_locked_masked(udp, |s| score(s).map(|score| (score, s.group)));
+        let found = with_locked_masked(udp, |s| score(s, number).map(|score| (score, s.group)));
         let Some((score, group)) = found.filter(|_| takes_from(&sk, arrival.link)) else {
             continue;
         };
         let rank = |sk: &Arc<Socket>| flow::rank(flow, Arc::as_ptr(sk) as usize as u64);
         let better = match &selected {
             None => true,
-            Some((best, high, held)) => {
+            Some((best, _, high, held)) => {
                 score > *high
                     || score == *high && group.is_some() && group == *held && rank(&sk) > rank(best)
             }
         };
         if better {
-            selected = Some((sk, score, group));
+            selected = Some((sk, number, score, group));
         }
     }
-    selected.map(|(sk, ..)| sk)
+    selected.map(|(sk, number, ..)| (sk, number))
 }
 
 /// Give a datagram to the one socket it is for (`select`), or one sent to many
@@ -440,27 +491,30 @@ pub fn deliver(
         Ok(sockets) => sockets,
         Err(outcome) => return outcome,
     };
-    let score = |s: &UdpState| s.score(dst, src, src_port);
+    let score = |s: &UdpState, number| s.score(number, dst, src, src_port);
     let mut found = false;
-    let mut give = |sk: Arc<Socket>| {
+    let mut give = |sk: Arc<Socket>, number| {
         if let SocketProto::Udp(udp) = &sk.proto {
             found = true;
-            udp.enqueue(&sk, arrival, src, src_port, data);
+            udp.enqueue(&sk, number, arrival, src, src_port, data);
         }
     };
     if arrival.to_many {
-        for sk in sockets.iter().rev().filter_map(|weak| weak.upgrade()) {
+        for (number, weak) in sockets.iter().rev() {
+            let Some(sk) = weak.upgrade() else {
+                continue;
+            };
             let SocketProto::Udp(udp) = &sk.proto else {
                 continue;
             };
-            if takes_from(&sk, arrival.link) && with_locked_masked(udp, |s| score(s).is_some()) {
-                give(sk);
+            if takes_from(&sk, arrival.link) && with_locked_masked(udp, |s| score(s, *number).is_some()) {
+                give(sk, *number);
             }
         }
     } else {
         let flow = flow::flow((dst, port), (src, src_port));
-        if let Some(sk) = select(sockets, &flow, score, arrival) {
-            give(sk);
+        if let Some((sk, number)) = select(sockets, &flow, score, arrival) {
+            give(sk, number);
         }
     }
     if found {
@@ -479,15 +533,17 @@ pub fn report(arrival: &Arrival, offender: Ip, returned: &Returned) -> Delivery 
         Err(outcome) => return outcome,
     };
     let flow = flow::flow((src, src_port), to);
-    let score = |s: &UdpState| s.score(src, to.0, to.1);
-    let Some(sk) = select(sockets, &flow, score, arrival) else {
+    let score = |s: &UdpState, number| s.score(number, src, to.0, to.1);
+    let Some((sk, number)) = select(sockets, &flow, score, arrival) else {
         return Delivery::NoReceiver;
     };
     let SocketProto::Udp(udp) = &sk.proto else {
         return Delivery::NoReceiver;
     };
     let report = Report { cause, offender: Some(offender), arrival, to, payload };
-    let told = with_locked_masked(udp, |s| report.tell(&sk, &mut s.errors, &mut s.rx, s.peer.is_some()));
+    let told = with_locked_masked(udp, |s| {
+        score(s, number).is_some() && report.tell(&sk, &mut s.errors, &mut s.rx, s.peer.is_some())
+    });
     if told {
         sk.common.notify();
     }
@@ -523,9 +579,9 @@ impl ProtoOps for UdpSock {
                 if automatic {
                     with_registry(|registry| {
                         with_locked_masked(self, |s| {
-                            registry.ports.retain(|b| !Weak::ptr_eq(&b.owner, &s.owner));
-                            registry.prune();
-                            s.local = None;
+                            if let Some((_, port)) = s.local.take() {
+                                registry.remove(port, s.number);
+                            }
                             s.autobound = false;
                             s.cork = None;
                         });
@@ -738,9 +794,9 @@ impl ProtoOps for UdpSock {
     fn release(&self, _sk: &Socket) {
         with_registry(|registry| {
             crate::socket::udp::with_locked_masked(self, |s| {
-                registry.ports.retain(|b| !Weak::ptr_eq(&b.owner, &s.owner));
-                registry.prune();
-                s.local = None;
+                if let Some((_, port)) = s.local.take() {
+                    registry.remove(port, s.number);
+                }
                 s.autobound = false;
                 s.peer = None;
                 s.source = None;
@@ -800,14 +856,38 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 
-/// Upgrade and drop socket references outside the registry lock.
+/// Every socket bound when the first hold of the registry begins, once: one that
+/// binds again meanwhile gets a later number. A step that meets such a number goes
+/// on at the next port, so however many sockets are bound meanwhile, there is at
+/// most one step more for each port. Upgrade and drop socket references outside
+/// the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
-    with_registry(|registry| {
-        let mut sockets = Vec::new();
-        sockets.try_reserve_exact(registry.ports.len()).map_err(|_| ENOMEM)?;
-        sockets.extend(registry.ports.iter().map(|b| b.owner.clone()));
-        Ok(sockets)
-    })
+    let mut sockets = Vec::new();
+    let (mut last, mut newest) = ((0, 0), u64::MAX);
+    loop {
+        sockets.try_reserve(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
+        let more = with_registry(|registry| {
+            newest = newest.min(registry.last);
+            let mut at = registry.after(last);
+            for _ in 0..COPIED_AT_ONCE {
+                let Some(binding) = registry.ports.get(at) else {
+                    return false;
+                };
+                if binding.number <= newest {
+                    last = (binding.port, binding.number);
+                    sockets.push(binding.owner.clone());
+                    at += 1;
+                } else {
+                    last = (binding.port, u64::MAX);
+                    at = registry.after(last);
+                }
+            }
+            true
+        });
+        if !more {
+            return Ok(sockets);
+        }
+    }
 }
 /// A socket's row in /proc/net/udp: its ends, the bytes corked, and the bytes
 /// received.

@@ -385,6 +385,113 @@ fn simultaneous_close_holds_port_through_time_wait() {
     assert_eq!(tcp_bind_port([0; 4], port, false), Ok(()));
 }
 
+/// Nothing caps the connections or the listeners, so what looks at each lets
+/// interrupts in after a few of them. Each one's timer still runs, once.
+#[test]
+fn a_pass_over_many_connections_masks_interrupts_a_few_at_a_time() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    const COUNT: u16 = 4000;
+    let ids: Vec<_> = (1..=COUNT).map(|remote| active(15100, remote).unwrap()).collect();
+    assert_eq!(harness::take_sent(15100).len(), ids.len());
+    (20_000..40_000).for_each(|port| {
+        lookup_probe::seed_wildcard(port, ProcessId(1));
+    });
+    let masked = crate::masked::longest(|| {
+        assert_eq!(run_timers(), Some(2000));
+        assert_eq!(snmp_counters().unwrap().established, 0);
+        assert_eq!(proc_net_tcp(false).unwrap().lines().count(), 1 + 20_000 + ids.len());
+        send_owed_signals();
+        tcp_unlisten(lookup_probe::seed_wildcard(15101, ProcessId(1)));
+    });
+    harness::advance(1000);
+    assert_eq!(run_timers(), Some(4000));
+    let mut again: Vec<_> = harness::take_sent(15100).iter().map(|sent| sent.dst_port).collect();
+    again.sort_unstable();
+    assert_eq!(again, (1..=COUNT).collect::<Vec<_>>());
+    assert!(masked < std::time::Duration::from_micros(200), "masked for {masked:?}");
+}
+
+/// A removal between two holds of a table moves another entry into the free
+/// place, and a new connection can have the addresses of one that ended. Each
+/// is still listed and counted once.
+#[test]
+fn what_moves_between_two_holds_is_listed_once() {
+    let _clock = harness::lock(1000);
+    let establish = |remote| {
+        let id = active(15100, remote).unwrap();
+        with_tcp_connections(|conns| conns.get_mut(&id).unwrap().state = TcpState::Established);
+        id
+    };
+    // `read` with the last connection moved to the first place after `skipped`
+    // holds, and then ended, made again, and moved to the second place.
+    let read = |skipped: usize, read: &dyn Fn() -> usize| {
+        let _fixture = Fixture::new();
+        let ids: Vec<_> = (1..=200).map(establish).collect();
+        let mut holds = 0;
+        crate::masked::with_pauses(
+            move || {
+                holds += 1;
+                if holds == skipped + 1 {
+                    lookup_probe::remove(&ids[0]);
+                } else if holds == skipped + 2 {
+                    lookup_probe::remove(&ids[199]);
+                    establish(200);
+                    lookup_probe::remove(&ids[1]);
+                }
+            },
+            read,
+        )
+    };
+    let listed = || {
+        let text = proc_net_tcp(false).unwrap();
+        let mut peers: Vec<_> = text.lines().skip(1).map(|row| row.split_whitespace().nth(2).unwrap()).collect();
+        let rows = peers.len();
+        peers.sort_unstable();
+        peers.dedup();
+        assert_eq!(peers.len(), rows, "a connection is listed twice");
+        rows
+    };
+    // The one hold of the listeners comes first.
+    assert_eq!(read(1, &listed), 198);
+    assert_eq!(read(0, &|| snmp_counters().unwrap().established as usize), 198);
+
+    let _fixture = Fixture::new();
+    let listeners: Vec<_> = (15_200..15_400).map(|port| lookup_probe::seed_wildcard(port, ProcessId(1))).collect();
+    let mut first = Some(listeners[0]);
+    let text = crate::masked::with_pauses(move || first.take().into_iter().for_each(tcp_unlisten), || proc_net_tcp(false));
+    assert_eq!(text.unwrap().lines().count(), 1 + 199);
+}
+
+/// A listener that is disconnected and connects while /proc/net/tcp is read has
+/// one row, not one of each kind.
+#[test]
+fn a_listener_that_connects_meanwhile_is_listed_once() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let sk = socket();
+    sk.ops().bind(&sk, &SockAddr::Inet { addr: LOCAL_IP, port: 15092 }).unwrap();
+    sk.ops().listen(&sk, 2).unwrap();
+    let mut moving = Some(sk.clone());
+    let text = crate::masked::with_pauses(
+        move || {
+            if let Some(sk) = moving.take() {
+                sk.ops().connect(&sk, &SockAddr::Unspec, true).unwrap();
+                let peer = SockAddr::Inet { addr: PEER_IP, port: 80 };
+                assert_eq!(sk.ops().connect(&sk, &peer, true), Err(crate::errno::EINPROGRESS));
+            }
+        },
+        || proc_net_tcp(false).unwrap(),
+    );
+    let inode = sk.common.ino().to_string();
+    let states = |text: &str| -> Vec<_> {
+        let rows = text.lines().skip(1).map(|row| row.split_whitespace().collect::<Vec<_>>());
+        rows.filter(|row| row[9] == inode).map(|row| row[3].to_string()).collect()
+    };
+    assert_eq!(states(&text), ["0A"]);
+    assert_eq!(states(&proc_net_tcp(false).unwrap()), ["02"]);
+}
+
 #[test]
 fn proc_socket_inodes_and_queued_data() {
     let _clock = harness::lock(1000);

@@ -3,6 +3,9 @@
 #![feature(allocator_api)]
 extern crate alloc;
 
+#[path = "../../test-support/masked.rs"]
+mod masked;
+
 pub mod console {
     pub mod vt {
         // Console contract 1.1.
@@ -108,12 +111,9 @@ pub mod boot {
     pub use crate::intent;
 }
 pub mod irq_safe_mutex {
-    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+    pub use crate::masked::IrqSpinLock as IrqSafeMutex;
 }
-/// The host has no interrupts to mask.
-pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
+pub use masked::without_interrupts as arch_without_interrupts;
 pub use ext2::Ext2Inode;
 pub use syscall::SyscallResult;
 include!(concat!(env!("OUT_DIR"), "/ipc_numbers.rs"));
@@ -1176,6 +1176,19 @@ fn inode_aliases_share_runtime_and_recreated_names_do_not() {
     assert_eq!(&got, b"old");
 }
 
+/// An open walks every FIFO that is open, which nothing caps, with interrupts
+/// on.
+#[test]
+fn many_open_fifos_mask_no_interrupts() {
+    let registry = fifo::FifoRegistry::new();
+    let _held: Vec<_> = (0..10_000).map(|ino| registry.get_or_create(handle(ino, 1)).unwrap()).collect();
+    let node = handle(10_000, 1);
+    let masked = masked::longest(|| {
+        registry.get_or_create(node).unwrap();
+    });
+    assert!(masked < std::time::Duration::from_micros(20), "masked for {masked:?}");
+}
+
 #[test]
 fn pipe_atomic_writes_partial_reads_eof_and_broken_pipe() {
     let mut pipe = pipe::PipeBuffer::try_new().expect("fixture pipe buffer");
@@ -1457,6 +1470,7 @@ pub mod signal {
     }
 }
 pub mod sync {
+    pub use crate::masked::SleepLock;
     pub type SpinLock<T> = spin::Mutex<T>;
 }
 pub mod socket {

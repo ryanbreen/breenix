@@ -500,10 +500,11 @@ impl ProtoOps for Icmp6Sock {
 
     fn release(&self, _sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
-        ICMP6_SOCKETS.forget_closed();
-        self.with_state(|s| {
+        let ident = self.with_state(|s| {
             s.rx.clear();
             s.errors.clear();
+            s.ident.take()
         });
+        ICMP6_SOCKETS.leave(ident);
     }
 }

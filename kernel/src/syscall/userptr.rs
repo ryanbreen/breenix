@@ -42,14 +42,15 @@ breenix_uaccess_insn:
     rep movsb
     xor eax, eax
     ret
-// breenix_uaccess_cmpxchg(word: RDI user, expected: ESI, new: EDX, seen: RCX kernel)
-//     -> RAX (0 = done, 1 = faulted); *seen = the value the word held
+// breenix_uaccess_cmpxchg(word: RDI user, expected: ESI, new: EDX)
+//     -> RAX (0 = exchanged, 1 = faulted, 2 = the word held something else)
 breenix_uaccess_cmpxchg:
     mov eax, esi
 breenix_uaccess_cmpxchg_insn:
     lock cmpxchg dword ptr [rdi], edx
-    mov dword ptr [rcx], eax
-    xor eax, eax
+    setne al
+    movzx eax, al
+    add eax, eax
     ret
 // breenix_uaccess_load32(word: RDI user, value: RSI kernel) -> RAX (0 = read, 1 = faulted)
 breenix_uaccess_load32:
@@ -476,25 +477,24 @@ breenix_uaccess_write_mops_resume:
     add x1, x1, x2
     neg x2, x2
     b breenix_uaccess_write_narrow
-// breenix_uaccess_cmpxchg(word: x0 user, expected: w1, new: w2, seen: x3 kernel)
-//     -> x0 (0 = done, 1 = faulted); *seen = the value the word held.
+// breenix_uaccess_cmpxchg(word: x0 user, expected: w1, new: w2)
+//     -> x0 (0 = exchanged, 1 = faulted, 2 = the word held something else, or
+//     lost its reservation). It never tries again itself: user stores to the
+//     reserved granule could keep it here for as long as they go on.
 // The exclusive pair runs with EL1's permissions (PAN is clear); the caller
 // reads the word through the unprivileged routine first.
 breenix_uaccess_cmpxchg:
-9:
 breenix_uaccess_cmpxchg_load:
     ldaxr w4, [x0]
     cmp w4, w1
     b.ne 10f
 breenix_uaccess_cmpxchg_store:
     stlxr w5, w2, [x0]
-    cbnz w5, 9b
-    b 11f
+    lsl w0, w5, #1
+    ret
 10:
     clrex
-11:
-    str w4, [x3]
-    mov x0, #0
+    mov x0, #2
     ret
 // breenix_uaccess_load32(word: x0 user, value: x1 kernel) -> x0 (0 = read, 1 = faulted)
 breenix_uaccess_load32:
@@ -592,7 +592,7 @@ extern "C" {
     static breenix_uaccess_cmpxchg_store: u8;
     #[cfg(target_arch = "x86_64")]
     static breenix_uaccess_cmpxchg_insn: u8;
-    fn breenix_uaccess_cmpxchg(word: *mut u32, expected: u32, new: u32, seen: *mut u32) -> usize;
+    fn breenix_uaccess_cmpxchg(word: *mut u32, expected: u32, new: u32) -> usize;
     static breenix_uaccess_load32_insn: u8;
     fn breenix_uaccess_load32(word: *const u32, value: *mut u32) -> usize;
     static breenix_uaccess_copy_fixup: u8;
@@ -846,25 +846,24 @@ pub fn write_user_prefix(dst: u64, src: *const u8, len: usize) -> usize {
 }
 
 /// Atomically replace the user word at `word` with `new` if it holds
-/// `expected`. Returns the value the word held: the replacement happened when
-/// it equals `expected`. `Err(14)` (EFAULT) if the word is not a legitimate,
-/// aligned user word or its page cannot be read and written. A copy-on-write
-/// page is copied by the fault handler and the exchange retried.
-pub fn cmpxchg_user_u32(word: u64, expected: u32, new: u32) -> Result<u32, u64> {
+/// `expected`: whether it did. It can also fail because another store came
+/// between, so a caller that needs the exchange reads the word again and
+/// retries where it can be interrupted. `Err(14)` (EFAULT) if the word is not
+/// a legitimate, aligned user word or its page cannot be read and written. A
+/// copy-on-write page is copied by the fault handler and the access retried.
+pub fn cmpxchg_user_u32(word: u64, expected: u32, new: u32) -> Result<bool, u64> {
     if word % 4 != 0 {
         return Err(14); // EFAULT
     }
     // Readable by the process itself: the exchange below uses the kernel's
     // own permissions on aarch64.
     copy_from_user::<u32>(word as *const u32)?;
-    let mut seen = 0u32;
-    // SAFETY: `seen` is a kernel word; the user side faults into the
-    // routine's fault exit rather than the kernel.
-    let faulted = unsafe { breenix_uaccess_cmpxchg(word as *mut u32, expected, new, &mut seen) };
-    if faulted == 0 {
-        Ok(seen)
-    } else {
-        Err(14) // EFAULT
+    // SAFETY: the routine accesses only the word, which the check above found
+    // in the user range; a fault there takes its fault exit.
+    match unsafe { breenix_uaccess_cmpxchg(word as *mut u32, expected, new) } {
+        0 => Ok(true),
+        1 => Err(14), // EFAULT
+        _ => Ok(false),
     }
 }
 

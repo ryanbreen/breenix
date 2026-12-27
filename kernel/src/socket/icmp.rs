@@ -100,7 +100,8 @@ pub struct IcmpSock {
 }
 
 pub(super) struct Entry {
-    /// A datagram socket's identifier. A raw socket is entered without one.
+    /// A datagram socket's identifier, which no other entry has. A raw socket is
+    /// entered without one.
     ident: Option<u16>,
     socket: Weak<Socket>,
 }
@@ -108,6 +109,7 @@ pub(super) struct Entry {
 /// The open sockets of one IP version, `icmp6.rs`'s apart from these, so that a
 /// message is looked up among its own version's.
 pub(super) struct Registry {
+    /// In the order of the identifiers, after the raw sockets.
     entries: IrqSpinLock<Vec<Entry>>,
     /// Their number, so that receiving takes no lock while no socket is open.
     count: AtomicUsize,
@@ -127,9 +129,15 @@ impl Registry {
         result
     }
 
-    /// Drop the entries of sockets that are gone.
-    pub(super) fn forget_closed(&self) {
-        self.with(|entries| entries.retain(|entry| entry.socket.strong_count() != 0));
+    /// Drop the entry of a socket that is gone, which had `ident`.
+    pub(super) fn leave(&self, ident: Option<u16>) {
+        self.with(|entries| {
+            if ident.is_none() {
+                entries.retain(|entry| entry.ident.is_some() || entry.socket.strong_count() != 0);
+            } else if let Ok(at) = entries.binary_search_by_key(&ident, |entry| entry.ident) {
+                entries.remove(at);
+            }
+        });
     }
 }
 
@@ -164,19 +172,22 @@ pub(super) fn may_ping() -> Result<(), i32> {
 
 pub(super) fn enter(entries: &mut Vec<Entry>, ident: Option<u16>, sk: &Arc<Socket>) -> Result<(), i32> {
     entries.try_reserve(1).map_err(|_| ENOBUFS)?;
-    entries.push(Entry { ident, socket: Arc::downgrade(sk) });
+    let at = entries.partition_point(|entry| entry.ident <= ident);
+    entries.insert(at, Entry { ident, socket: Arc::downgrade(sk) });
     Ok(())
 }
 
-/// An identifier no entry has, searched for from a random one; EAGAIN when
-/// each is taken.
+/// The first identifier from a random one on that no entry has; EAGAIN when
+/// each is taken. The entries are walked once, in their order.
 pub(super) fn free_ident(entries: &[Entry]) -> Result<u16, i32> {
     let idents = u16::MAX - FIRST_IDENT + 1;
-    let start = (crate::random::next_u64() % u64::from(idents)) as u16;
-    (0..idents)
-        .map(|n| FIRST_IDENT + (u32::from(start) + u32::from(n)).rem_euclid(u32::from(idents)) as u16)
-        .find(|&ident| entries.iter().all(|entry| entry.ident != Some(ident)))
-        .ok_or(EAGAIN)
+    let start = FIRST_IDENT + (crate::random::next_u64() % u64::from(idents)) as u16;
+    let free_between = |first: u16, last: u16| {
+        let at = entries.partition_point(|entry| entry.ident < Some(first));
+        let mut taken = entries[at..].iter().map(|entry| entry.ident);
+        (first..=last).find(|&ident| taken.next().flatten() != Some(ident))
+    };
+    free_between(start, u16::MAX).or_else(|| free_between(FIRST_IDENT, start)).ok_or(EAGAIN)
 }
 
 /// The sockets one received ICMP message may concern, taken before anything is
@@ -197,11 +208,12 @@ impl Watchers {
             return Some(Self(found));
         }
         let entries = registry.entries.try_lock()?;
-        let wanted =
-            || entries.iter().filter(|entry| entry.ident.is_none() || entry.ident == ident);
+        let raw = entries.partition_point(|entry| entry.ident.is_none());
+        let own = entries[raw..].binary_search_by_key(&ident, |entry| entry.ident).ok();
         // Without memory for the list the sockets miss this message.
-        if found.try_reserve_exact(wanted().count()).is_ok() {
-            found.extend(wanted().map(|entry| entry.socket.clone()));
+        if found.try_reserve_exact(raw + 1).is_ok() {
+            let wanted = entries[..raw].iter().chain(own.map(|at| &entries[raw + at]));
+            found.extend(wanted.map(|entry| entry.socket.clone()));
         }
         Some(Self(found))
     }
@@ -498,10 +510,11 @@ impl ProtoOps for IcmpSock {
 
     fn release(&self, _sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
-        ICMP_SOCKETS.forget_closed();
-        self.with_state(|s| {
+        let ident = self.with_state(|s| {
             s.rx.clear();
             s.errors.clear();
+            s.ident.take()
         });
+        ICMP_SOCKETS.leave(ident);
     }
 }

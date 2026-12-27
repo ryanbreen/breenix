@@ -4,6 +4,8 @@
 
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
+#[path = "../../test-support/masked.rs"]
+mod masked;
 extern crate alloc;
 
 #[allow(dead_code)]
@@ -13,16 +15,10 @@ pub mod capability;
 pub mod attrs;
 
 pub mod irq_safe_mutex {
-    #[derive(Debug)]
-    pub struct IrqSafeMutex<T>(std::sync::Mutex<T>);
-    impl<T> IrqSafeMutex<T> {
-        pub const fn new(value: T) -> Self {
-            Self(std::sync::Mutex::new(value))
-        }
-        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
-            self.0.lock().unwrap()
-        }
-    }
+    pub use crate::masked::IrqSpinLock as IrqSafeMutex;
+}
+pub mod sync {
+    pub use crate::masked::{SleepGuard, SleepLock};
 }
 pub mod window {
     pub mod readers {
@@ -134,9 +130,7 @@ mod text;
 #[allow(dead_code)] // shm.rs uses only the huge-page decision.
 #[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
 mod sysfs_layout;
-pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
+pub use masked::without_interrupts as arch_without_interrupts;
 pub mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) {
         (0, 0)
@@ -2050,6 +2044,62 @@ fn a_segment_removed_during_a_shmat_keeps_its_identifier_until_the_detach() {
     assert_eq!(marked(id), Some(true));
     assert_eq!(sys_shmdt(at), Success(0));
     assert_eq!(sys_shmat(id, 0, 0), Failed(22));
+}
+
+/// shmget gives back the slots of every removed segment that nothing maps any
+/// more. With each slot of the table such a one, that is one pass over it, not
+/// a pass for each, while interrupts are masked.
+#[test]
+fn removed_segments_give_their_slots_back_in_one_pass() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    use sysv::{shm::*, state::{IPC_PRIVATE, IPC_RMID, SHMMNI}};
+    let _fixture = kernel_fixture();
+    let get = || match sys_shmget(IPC_PRIVATE, 4096, 0o600) {
+        Success(id) => Ok(id as i32),
+        Failed(e) => Err(e),
+    };
+    let held = SYSV_SHM.lock().in_use();
+    let attached: Vec<u64> = (held..SHMMNI)
+        .map(|_| {
+            let id = get().unwrap();
+            let Success(at) = sys_shmat(id, 0, 0) else { panic!("shmat") };
+            assert_eq!(sys_shmctl(id, IPC_RMID, 0), Success(0));
+            at
+        })
+        .collect();
+    assert_eq!(get(), Err(28));
+    for at in attached {
+        assert_eq!(sys_shmdt(at), Success(0));
+    }
+    let mut made = Err(0);
+    let masked = masked::longest(|| made = get());
+    assert_eq!(SYSV_SHM.lock().in_use(), held + 1);
+    assert_eq!(sys_shmctl(made.unwrap(), IPC_RMID, 0), Success(0));
+    assert!(masked < std::time::Duration::from_millis(10), "masked for {masked:?}");
+}
+
+/// A walk of the names of /dev/shm, which nothing caps, masks no interrupts:
+/// neither a listing from past the last of them nor a lookup of the last.
+#[test]
+fn many_shared_memory_names_mask_no_interrupts() {
+    use syscall::SyscallResult::Ok as Success;
+    let _fixture = kernel_fixture();
+    let paths: Vec<String> = (0..10_000).map(|n| format!("/dev/shm/many-{n}")).collect();
+    for path in &paths {
+        fd_number(object::open_path(path, 0xc2, 0o600, None));
+    }
+    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0, None));
+    let dir = ipc_file(directory);
+    dir.seek(i64::MAX, 0).unwrap();
+    let mut bytes = [0u8; 512];
+    let masked = masked::longest(|| {
+        assert_eq!(dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()), Ok(0));
+        assert!(object::stat_path(paths.last().unwrap()).unwrap().is_ok());
+    });
+    for path in &paths {
+        assert_eq!(object::unlink_path(path), Some(Success(0)));
+    }
+    assert!(masked < std::time::Duration::from_micros(20), "masked for {masked:?}");
 }
 
 /// One semop operation as struct sembuf: sem_num 0, `op`, `flg`.

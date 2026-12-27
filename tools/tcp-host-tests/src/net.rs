@@ -71,7 +71,9 @@ pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::
     device.is_none() || config.link_to(dst) == device
 }
 
-pub fn net_lock_guard() {}
+pub fn net_lock_guard() -> crate::masked::Masked {
+    crate::masked::Masked::enter()
+}
 
 /// The kernel's `path_mtu` with no estimate learned: TCP keeps its own.
 pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {

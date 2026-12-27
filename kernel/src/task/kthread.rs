@@ -1,6 +1,6 @@
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use spin::Mutex;
@@ -56,7 +56,8 @@ struct KthreadStart {
     func: Option<Box<dyn FnOnce() + Send + 'static>>,
 }
 
-static KTHREAD_REGISTRY: Mutex<BTreeMap<u64, Arc<Kthread>>> = Mutex::new(BTreeMap::new());
+/// The running kernel threads, in the order of their thread IDs.
+static KTHREAD_REGISTRY: Mutex<Vec<Arc<Kthread>>> = Mutex::new(Vec::new());
 
 /// Create and immediately start a kernel thread
 pub fn kthread_run<F>(func: F, name: &str) -> Result<KthreadHandle, KthreadError>
@@ -168,6 +169,16 @@ where
     let func: Box<dyn FnOnce() + Send + 'static> =
         try_box(func).map_err(|_| KthreadError::SpawnFailed)?;
     let start = try_box(KthreadStart { func: Some(func) }).map_err(|_| KthreadError::SpawnFailed)?;
+
+    // Registered before it is spawned: kthread_entry looks itself up. Masked,
+    // as every use of the registry is, so that its holder is never preempted.
+    without_interrupts(|| {
+        let mut registry = KTHREAD_REGISTRY.lock();
+        registry.try_reserve(1).map_err(|_| KthreadError::SpawnFailed)?;
+        let at = registry.partition_point(|entry| entry.tid < tid);
+        registry.insert(at, Arc::clone(&kthread));
+        Ok(())
+    })?;
     // Pass the KthreadStart pointer as the argument to kthread_entry
     // x86_64: argument passed in RDI register (System V ABI)
     // ARM64: argument passed in X0 register (AAPCS64)
@@ -180,14 +191,7 @@ where
         thread.context.x0 = Box::into_raw(start) as u64;
     }
 
-    // CRITICAL: Disable interrupts across both registry insert AND spawn to prevent
-    // a race where the timer interrupt schedules the new thread before we've finished
-    // setting up. The new thread's kthread_entry calls current_kthread() which needs
-    // the registry entry to exist.
-    without_interrupts(|| {
-        KTHREAD_REGISTRY.lock().insert(tid, Arc::clone(&kthread));
-        spawn_thread(thread, admission);
-    });
+    without_interrupts(|| spawn_thread(thread, admission));
 
     Ok(KthreadHandle { inner: kthread })
 }
@@ -362,7 +366,10 @@ pub fn kthread_exit(code: i32) -> ! {
     // Use without_interrupts to match kthread_run's locking pattern and prevent
     // preemption while holding KTHREAD_REGISTRY lock.
     without_interrupts(|| {
-        KTHREAD_REGISTRY.lock().remove(&handle.inner.tid);
+        let mut registry = KTHREAD_REGISTRY.lock();
+        if let Ok(at) = registry.binary_search_by_key(&handle.inner.tid, |entry| entry.tid) {
+            registry.remove(at);
+        }
     });
     #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
     crate::tracing::providers::teardown::record_kthread_exit_stage_for_test(handle.inner.tid);
@@ -435,11 +442,9 @@ pub fn current_kthread() -> Option<KthreadHandle> {
     // holding the lock, and another thread calling kthread_run (with IRQs disabled)
     // would deadlock trying to acquire the same lock.
     without_interrupts(|| {
-        KTHREAD_REGISTRY
-            .lock()
-            .get(&tid)
-            .cloned()
-            .map(|inner| KthreadHandle { inner })
+        let registry = KTHREAD_REGISTRY.lock();
+        let at = registry.binary_search_by_key(&tid, |entry| entry.tid).ok()?;
+        Some(KthreadHandle { inner: Arc::clone(&registry[at]) })
     })
 }
 

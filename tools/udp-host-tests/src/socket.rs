@@ -283,3 +283,5 @@ pub mod paths6;
 mod ping_groups;
 #[path = "../../../kernel/src/socket/udp.rs"]
 pub mod udp;
+#[cfg(test)]
+mod ident_checks;
