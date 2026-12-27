@@ -7,6 +7,7 @@ fn arch_interrupts_enabled() -> bool {
     true
 }
 fn arch_halt_with_interrupts() {}
+fn arch_halt_while_blocked() {}
 mod input {
     pub mod host {
         pub mod diagnostics {

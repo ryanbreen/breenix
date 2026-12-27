@@ -381,7 +381,7 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-pub fn arch_halt_with_interrupts() {}
+pub fn arch_halt_while_blocked() {}
 
 mod ack_checks;
 mod tcp6_checks;
